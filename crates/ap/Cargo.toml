@@ -11,6 +11,7 @@ libc = "0.2"
 agentfile = { path = "../agentfile" }
 extensions = { path = "../extensions" }
 erofs = { path = "../erofs" }
+extensions = { path = "../extensions" }
 git = { path = "../git" }
 guest = { path = "../guest" }
 net = { path = "../net" }

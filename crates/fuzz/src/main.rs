@@ -84,7 +84,7 @@ macro_rules! preface {
     };
 }
 
-const TARGETS: [Target; 15] = [
+const TARGETS: [Target; 16] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -935,6 +935,60 @@ const TARGETS: [Target; 15] = [
             "fuzz--x",
         ],
     },
+    Target {
+        name: "mcp",
+        check: |input| {
+            mcp_input(input);
+        },
+        corpus: &[
+            "",
+            include_str!("../../extensions/tests/mcp/agent-plugins-servers.json"),
+            include_str!("../../extensions/tests/mcp/agent-plugins-expansion.json"),
+            include_str!("../../extensions/tests/mcp/agent-plugins-paths.json"),
+            include_str!("../../extensions/tests/mcp/claude-code-plugin.json"),
+            include_str!("../../extensions/tests/mcp/claude-code-project.json"),
+        ],
+        words: &[
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            ":",
+            "\"",
+            "\\u0000",
+            "\\ud800",
+            "null",
+            "1e9",
+            "\"$schema\"",
+            "\"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json\"",
+            "\"mcpServers\"",
+            "\"type\"",
+            "\"stdio\"",
+            "\"streamable-http\"",
+            "\"http\"",
+            "\"sse\"",
+            "\"ws\"",
+            "\"command\"",
+            "\"args\"",
+            "\"env\"",
+            "\"cwd\"",
+            "\"url\"",
+            "\"headers\"",
+            "\"PLUGIN_ROOT\"",
+            "${PLUGIN_ROOT}",
+            "${PLUGIN_DATA}",
+            "./",
+            "../",
+            "http://",
+            "https://",
+            "localhost",
+            "127.0.0.1",
+            "[::1]",
+            "@",
+            "#",
+        ],
+    },
 ];
 
 /// The TLS client hello in the name check's corpus.
@@ -1004,6 +1058,40 @@ fn same_skill(skill: &extensions::skill::Skill, yaml: &str) {
                 assert_eq!(skill.metadata.get(key), Some(value), "`metadata.{key}`");
             }
         }
+    }
+}
+
+/// Reads `input` as a `.mcp.json` and as an `mcp.json`. Returns whether the
+/// Agent Plugins reader took it, and so whether the readers were compared.
+fn mcp_input(input: &str) -> bool {
+    use extensions::mcp::{self, Format};
+    let read =
+        |format: Format| mcp::find([format.file()], format, |_| Ok(input.as_bytes().to_vec()));
+    let claude = read(Format::ClaudeCode);
+    match read(Format::AgentPlugins) {
+        Ok(plugins) => {
+            same_servers(claude, plugins);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Each server that Agent Plugins takes is one that Claude Code reads the
+/// same way, except for `cwd`, which Claude Code doesn't have. So Claude
+/// Code must read what Agent Plugins reads, as the same servers.
+fn same_servers(
+    claude: Result<Vec<extensions::mcp::Server>, extensions::mcp::Error>,
+    mut plugins: Vec<extensions::mcp::Server>,
+) {
+    for server in &mut plugins {
+        if let extensions::mcp::Transport::Stdio { cwd, .. } = &mut server.transport {
+            *cwd = None;
+        }
+    }
+    match claude {
+        Ok(claude) => assert_eq!(claude, plugins, "the readers differ"),
+        Err(error) => panic!("Claude Code's reader refuses what Agent Plugins' takes: {error}"),
     }
 }
 
@@ -3052,6 +3140,36 @@ mod tests {
         for input in &corpus[1..] {
             assert!(skill_input(input), "{input:?}");
         }
+    }
+
+    #[test]
+    fn the_mcp_corpus_reads_the_same_in_both_formats() {
+        let corpus = TARGETS[15].corpus;
+        assert_eq!(TARGETS[15].name, "mcp");
+        assert!(!mcp_input(corpus[0]));
+        for input in &corpus[1..4] {
+            assert!(mcp_input(input), "{input:?}");
+        }
+        // Claude Code's examples have no `$schema`.
+        for input in &corpus[4..] {
+            assert!(!mcp_input(input), "{input:?}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the readers differ")]
+    fn servers_the_readers_read_differently_are_found() {
+        use extensions::mcp::{Server, Transport};
+        let server = |command: &str| Server {
+            name: "s".to_string(),
+            transport: Transport::Stdio {
+                command: command.to_string(),
+                args: Vec::new(),
+                env: Default::default(),
+                cwd: Some("./".to_string()),
+            },
+        };
+        same_servers(Ok(vec![server("a")]), vec![server("b")]);
     }
 
     #[test]

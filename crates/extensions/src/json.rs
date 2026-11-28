@@ -1,9 +1,10 @@
 //! A JSON reader for what `ap` reads from a harness's publisher, such as a
-//! GitHub release. It reads RFC 8259 JSON into a [`Value`], and keeps a
-//! number as its text, because nothing `ap` reads needs its value.
+//! GitHub release, and for what an extension declares, such as its MCP
+//! servers. It reads RFC 8259 JSON into a [`Value`], and keeps a number as
+//! its text, because nothing `ap` reads needs its value.
 
-/// A JSON value. An object keeps its members in order, and a repeated name
-/// keeps its first value.
+/// A JSON value. An object keeps each of its members in order, even one
+/// whose name came before, so that a reader can refuse it.
 #[derive(Debug, PartialEq)]
 pub enum Value {
     Null,
@@ -19,7 +20,8 @@ pub enum Value {
 const MAX_DEPTH: usize = 64;
 
 impl Value {
-    /// The value of the member `name`, if this is an object that has one.
+    /// The value of the first member named `name`, if this is an object
+    /// that has one.
     pub fn get(&self, name: &str) -> Option<&Value> {
         match self {
             Value::Object(members) => members
@@ -40,6 +42,13 @@ impl Value {
     pub fn as_array(&self) -> Option<&[Value]> {
         match self {
             Value::Array(values) => Some(values),
+            _ => None,
+        }
+    }
+
+    pub fn as_object(&self) -> Option<&[(String, Value)]> {
+        match self {
+            Value::Object(members) => Some(members),
             _ => None,
         }
     }
@@ -117,9 +126,7 @@ impl Reader<'_> {
                     let name = self.string()?;
                     self.eat(b':')?;
                     let value = self.value(depth + 1)?;
-                    if !members.iter().any(|(key, _)| *key == name) {
-                        members.push((name, value));
-                    }
+                    members.push((name, value));
                     if self.eat(b'}').is_some() {
                         return Some(Value::Object(members));
                     }
@@ -261,9 +268,13 @@ mod tests {
     }
 
     #[test]
-    fn a_repeated_name_keeps_its_first_value() {
-        let value = parse(r#"{"a": "one", "a": "two"}"#).unwrap();
+    fn a_repeated_name_is_kept_and_get_finds_the_first() {
+        let value = parse(r#"{"a": "one", "b": null, "a": "two"}"#).unwrap();
         assert_eq!(value.get("a").unwrap().as_str(), Some("one"));
+        let names: Vec<&str> = (value.as_object().unwrap().iter())
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(names, ["a", "b", "a"]);
     }
 
     #[test]

@@ -1,0 +1,824 @@
+//! Reads the MCP servers that a source declares, as SPEC.md's `MCP` and each
+//! format's publisher say. The fixtures are the examples that Claude Code's
+//! documentation and the Agent Plugins 1.0.0 specification publish.
+
+use std::collections::BTreeMap;
+use std::io;
+
+use extensions::mcp::{self, Error, Format, MAX_FILE, Problem, Server, Transport};
+
+const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
+
+/// The servers in a source whose only file is `format`'s, holding `text`.
+fn servers(format: Format, text: &str) -> Result<Vec<Server>, Error> {
+    mcp::find([format.file()], format, |path| {
+        assert_eq!(path, format.file());
+        Ok(text.as_bytes().to_vec())
+    })
+}
+
+/// The problem with `text` read as `format`, and the server it names.
+fn problem(format: Format, text: &str) -> (Option<String>, Problem) {
+    match servers(format, text) {
+        Err(Error::Invalid {
+            path,
+            server,
+            problem,
+        }) => {
+            assert_eq!(path, format.file());
+            (server, problem)
+        }
+        other => panic!("expected a problem, got {other:?}"),
+    }
+}
+
+/// The problem with one Agent Plugins server, whose entry is `entry`.
+fn plugins_problem(entry: &str) -> Problem {
+    let text = format!(r#"{{"$schema": "{SCHEMA}", "mcpServers": {{"s": {entry}}}}}"#);
+    let (server, problem) = problem(Format::AgentPlugins, &text);
+    assert_eq!(server.as_deref(), Some("s"), "{problem:?}");
+    problem
+}
+
+fn plugins_server(entry: &str) -> Transport {
+    let text = format!(r#"{{"$schema": "{SCHEMA}", "mcpServers": {{"s": {entry}}}}}"#);
+    let mut servers = servers(Format::AgentPlugins, &text).unwrap();
+    assert_eq!(servers.len(), 1);
+    servers.remove(0).transport
+}
+
+fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
+}
+
+fn strings(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| value.to_string()).collect()
+}
+
+fn stdio(command: &str, args: &[&str], env: &[(&str, &str)], cwd: Option<&str>) -> Transport {
+    Transport::Stdio {
+        command: command.to_string(),
+        args: strings(args),
+        env: map(env),
+        cwd: cwd.map(str::to_string),
+    }
+}
+
+fn server(name: &str, transport: Transport) -> Server {
+    Server {
+        name: name.to_string(),
+        transport,
+    }
+}
+
+/// The example `mcp.json` in §7.2.1 of the Agent Plugins specification, at
+/// tag v1.0.0.
+const PLUGINS_EXAMPLE: &str = include_str!("mcp/agent-plugins-servers.json");
+
+#[test]
+fn reads_the_agent_plugins_example() {
+    let servers = servers(Format::AgentPlugins, PLUGINS_EXAMPLE).unwrap();
+    assert_eq!(
+        servers,
+        [
+            server(
+                "local-validator",
+                stdio(
+                    "./bin/validator",
+                    &["--data", "${PLUGIN_DATA}/validator"],
+                    &[("CONFIG", "${PLUGIN_ROOT}/config.json")],
+                    Some("${PLUGIN_ROOT}"),
+                ),
+            ),
+            server(
+                "deployment-api",
+                Transport::Http {
+                    url: "https://deploy.example.com/mcp".to_string(),
+                    headers: map(&[("X-Tenant", "public-tenant")]),
+                },
+            ),
+            server(
+                "legacy-events",
+                Transport::Sse {
+                    url: "https://legacy.example.com/sse".to_string(),
+                    headers: map(&[]),
+                },
+            ),
+        ]
+    );
+}
+
+#[test]
+fn reads_the_agent_plugins_expansion_and_path_examples() {
+    // §9.2, the example of plugin variable expansion.
+    let expansion = include_str!("mcp/agent-plugins-expansion.json");
+    assert_eq!(
+        servers(Format::AgentPlugins, expansion).unwrap(),
+        [server(
+            "database",
+            stdio(
+                "npx",
+                &["--config", "${PLUGIN_ROOT}/config/db.json"],
+                &[("DATA_DIR", "${PLUGIN_DATA}/database")],
+                Some("${PLUGIN_ROOT}"),
+            ),
+        )]
+    );
+    // §4.1, the valid and the invalid relative paths.
+    let valid = include_str!("mcp/agent-plugins-paths.json");
+    assert_eq!(
+        servers(Format::AgentPlugins, valid).unwrap(),
+        [server(
+            "server",
+            stdio("./bin/server", &[], &[], Some("./data"))
+        )]
+    );
+    let invalid = valid
+        .replace("./bin/server", "../bin/server")
+        .replace("./data", "data");
+    assert_eq!(
+        problem(Format::AgentPlugins, &invalid),
+        (
+            Some("server".to_string()),
+            Problem::Command("../bin/server".to_string())
+        )
+    );
+}
+
+#[test]
+fn reads_the_claude_code_examples() {
+    // A plugin's `.mcp.json`, from Claude Code's MCP documentation.
+    let plugin = include_str!("mcp/claude-code-plugin.json");
+    assert_eq!(
+        servers(Format::ClaudeCode, plugin).unwrap(),
+        [server(
+            "database-tools",
+            stdio(
+                "${CLAUDE_PLUGIN_ROOT}/servers/db-server",
+                &["--config", "${CLAUDE_PLUGIN_ROOT}/config.json"],
+                &[("DB_URL", "${DB_URL}")],
+                None,
+            ),
+        )]
+    );
+    // A project's `.mcp.json`, with a default in a reference.
+    let project = include_str!("mcp/claude-code-project.json");
+    assert_eq!(
+        servers(Format::ClaudeCode, project).unwrap(),
+        [server(
+            "api-server",
+            Transport::Http {
+                url: "${API_BASE_URL:-https://api.example.com}/mcp".to_string(),
+                headers: map(&[("Authorization", "Bearer ${API_KEY}")]),
+            },
+        )]
+    );
+    // A plugin's `.mcp.json` may leave out the `mcpServers` wrapper.
+    let bare = r#"{"db": {"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/server.js"]}}"#;
+    assert_eq!(
+        servers(Format::ClaudeCode, bare).unwrap(),
+        [server(
+            "db",
+            stdio("node", &["${CLAUDE_PLUGIN_ROOT}/server.js"], &[], None)
+        )]
+    );
+}
+
+#[test]
+fn claude_code_names_each_transport_its_own_way() {
+    let text = r#"{"mcpServers": {
+  "a": {"type": "stdio", "command": "a"},
+  "b": {"type": "streamable-http", "url": "https://b.example/mcp"},
+  "c": {"type": "sse", "url": "https://c.example/sse"},
+  "d": {"type": "ws", "url": "wss://mcp.example.com/socket",
+        "headers": {"Authorization": "Bearer YOUR_TOKEN"}}
+}}"#;
+    let transports: Vec<Transport> = servers(Format::ClaudeCode, text)
+        .unwrap()
+        .into_iter()
+        .map(|server| server.transport)
+        .collect();
+    assert_eq!(
+        transports,
+        [
+            stdio("a", &[], &[], None),
+            Transport::Http {
+                url: "https://b.example/mcp".to_string(),
+                headers: map(&[]),
+            },
+            Transport::Sse {
+                url: "https://c.example/sse".to_string(),
+                headers: map(&[]),
+            },
+            Transport::WebSocket {
+                url: "wss://mcp.example.com/socket".to_string(),
+                headers: map(&[("Authorization", "Bearer YOUR_TOKEN")]),
+            },
+        ]
+    );
+}
+
+#[test]
+fn claude_code_skips_keys_the_model_has_no_place_for() {
+    let text = r#"{"mcpServers": {"api": {
+  "type": "http", "url": "https://mcp.example.com/mcp", "timeout": 600000,
+  "alwaysLoad": true, "headersHelper": "/opt/bin/get-mcp-auth-headers.sh",
+  "oauth": {"clientId": "your-client-id", "callbackPort": 8080}
+}}, "other": 1}"#;
+    assert_eq!(
+        servers(Format::ClaudeCode, text).unwrap(),
+        [server(
+            "api",
+            Transport::Http {
+                url: "https://mcp.example.com/mcp".to_string(),
+                headers: map(&[]),
+            },
+        )]
+    );
+}
+
+#[test]
+fn a_source_with_both_files_is_read_from_the_targets_own() {
+    let both = [".mcp.json", "mcp.json", "server.sh"];
+    for (native, file) in [
+        (Format::ClaudeCode, ".mcp.json"),
+        (Format::AgentPlugins, "mcp.json"),
+    ] {
+        let mut asked = Vec::new();
+        let read = mcp::find(both, native, |path| {
+            asked.push(path.to_string());
+            Ok(match path {
+                ".mcp.json" => br#"{"mcpServers": {"claude": {"command": "c"}}}"#.to_vec(),
+                _ => format!(r#"{{"$schema": "{SCHEMA}", "mcpServers": {{}}}}"#).into_bytes(),
+            })
+        });
+        assert_eq!(asked, [file]);
+        let names: Vec<String> = read.unwrap().into_iter().map(|s| s.name).collect();
+        let expected: &[&str] = match native {
+            Format::ClaudeCode => &["claude"],
+            Format::AgentPlugins => &[],
+        };
+        assert_eq!(names, expected);
+    }
+}
+
+#[test]
+fn a_source_with_one_file_is_read_from_it_for_either_target() {
+    for native in [Format::ClaudeCode, Format::AgentPlugins] {
+        for (file, text) in [
+            (".mcp.json", r#"{"one": {"command": "one"}}"#.to_string()),
+            (
+                "mcp.json",
+                format!(
+                    r#"{{"$schema": "{SCHEMA}",
+                    "mcpServers": {{"one": {{"type": "stdio", "command": "one"}}}}}}"#
+                ),
+            ),
+        ] {
+            let read = mcp::find([file, "README.md"], native, |path| {
+                assert_eq!(path, file);
+                Ok(text.as_bytes().to_vec())
+            });
+            assert_eq!(read.unwrap(), [server("one", stdio("one", &[], &[], None))]);
+        }
+    }
+}
+
+#[test]
+fn a_source_with_neither_file_is_an_error() {
+    let read = mcp::find(
+        ["sub/.mcp.json", "sub/mcp.json", "x.mcp.json"],
+        Format::ClaudeCode,
+        |_| panic!("nothing should be read"),
+    );
+    assert!(matches!(read, Err(Error::NoFile)), "{read:?}");
+    assert_eq!(
+        Error::NoFile.to_string(),
+        "the source has no `.mcp.json` and no `mcp.json`"
+    );
+}
+
+#[test]
+fn a_file_that_cant_be_read_is_an_error_that_names_it() {
+    let read = mcp::find(["mcp.json"], Format::ClaudeCode, |_| {
+        Err(io::Error::other("gone"))
+    });
+    match read {
+        Err(error @ Error::Read { .. }) => {
+            assert_eq!(error.to_string(), "couldn't read mcp.json: gone");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_file_that_isnt_json_is_an_error_that_names_it() {
+    for format in [Format::ClaudeCode, Format::AgentPlugins] {
+        for text in [
+            "",
+            "{",
+            "{'a': 1}",
+            "{\"a\": {}} x",
+            "\u{feff}{}",
+            "\"\\ud800\"",
+        ] {
+            assert_eq!(
+                problem(format, text),
+                (None, Problem::NotJson),
+                "{format:?} {text:?}"
+            );
+        }
+        let read = mcp::find([format.file()], format, |_| Ok(vec![b'"', 0xff, b'"']));
+        assert!(
+            matches!(
+                read,
+                Err(Error::Invalid {
+                    problem: Problem::NotJson,
+                    ..
+                })
+            ),
+            "{read:?}"
+        );
+    }
+    let error = servers(Format::AgentPlugins, "{").unwrap_err();
+    assert_eq!(error.to_string(), "mcp.json: it isn't JSON");
+}
+
+#[test]
+fn a_file_that_isnt_an_object_is_an_error() {
+    for format in [Format::ClaudeCode, Format::AgentPlugins] {
+        for text in ["[]", "null", "\"mcpServers\""] {
+            assert_eq!(problem(format, text), (None, Problem::NotObject));
+        }
+    }
+    assert_eq!(
+        problem(Format::ClaudeCode, r#"{"mcpServers": []}"#),
+        (None, Problem::Kind("mcpServers"))
+    );
+    assert_eq!(
+        problem(Format::ClaudeCode, r#"{"s": "npx"}"#),
+        (Some("s".to_string()), Problem::NotObject)
+    );
+    let error = servers(Format::ClaudeCode, r#"{"s": "npx"}"#).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        ".mcp.json: the server `s`: it isn't an object"
+    );
+}
+
+#[test]
+fn a_file_longer_than_the_bound_is_refused() {
+    let fits = format!("{}{{}}", " ".repeat(MAX_FILE - 2));
+    assert_eq!(servers(Format::ClaudeCode, &fits).unwrap(), []);
+    let long = format!(" {fits}");
+    assert_eq!(problem(Format::ClaudeCode, &long), (None, Problem::TooLong));
+    // `read` may stop one byte past the bound.
+    let read = mcp::find([".mcp.json"], Format::ClaudeCode, |_| {
+        Ok(vec![b' '; MAX_FILE + 1])
+    });
+    assert!(
+        matches!(
+            read,
+            Err(Error::Invalid {
+                problem: Problem::TooLong,
+                ..
+            })
+        ),
+        "{read:?}"
+    );
+}
+
+#[test]
+fn two_servers_with_one_name_are_an_error_that_names_both() {
+    let claude = r#"{"mcpServers": {"a": {"command": "x"}, "b": {"command": "y"},
+        "a": {"command": "z"}}}"#;
+    assert_eq!(
+        problem(Format::ClaudeCode, claude),
+        (Some("a".to_string()), Problem::Twice)
+    );
+    let plugins = format!(
+        r#"{{"$schema": "{SCHEMA}", "mcpServers": {{
+        "a": {{"type": "stdio", "command": "x"}},
+        "a": {{"type": "sse", "url": "https://a.example/sse"}}}}}}"#
+    );
+    let error = servers(Format::AgentPlugins, &plugins).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "mcp.json: the server `a` is declared twice"
+    );
+}
+
+#[test]
+fn a_key_given_twice_is_an_error() {
+    assert_eq!(
+        problem(
+            Format::ClaudeCode,
+            r#"{"s": {"command": "safe", "command": "other"}}"#
+        ),
+        (
+            Some("s".to_string()),
+            Problem::Repeated("command".to_string())
+        )
+    );
+    assert_eq!(
+        problem(
+            Format::ClaudeCode,
+            r#"{"s": {"command": "c", "env": {"A": "1", "A": "2"}}}"#
+        ),
+        (
+            Some("s".to_string()),
+            Problem::Repeated("env.A".to_string())
+        )
+    );
+    assert_eq!(
+        problem(
+            Format::ClaudeCode,
+            r#"{"mcpServers": {}, "mcpServers": {"s": {"command": "c"}}}"#
+        ),
+        (None, Problem::Repeated("mcpServers".to_string()))
+    );
+    assert_eq!(
+        plugins_problem(
+            r#"{"type": "sse", "url": "https://a.example", "headers": {"A": "1", "A": "2"}}"#
+        ),
+        Problem::Repeated("headers.A".to_string())
+    );
+}
+
+#[test]
+fn a_server_with_no_transport_the_reader_knows_is_an_error() {
+    for kind in ["sdk", "grpc", "HTTP", ""] {
+        let text = format!(r#"{{"s": {{"type": "{kind}", "url": "https://a.example"}}}}"#);
+        assert_eq!(
+            problem(Format::ClaudeCode, &text),
+            (
+                Some("s".to_string()),
+                Problem::Transport(kind.to_string(), Format::ClaudeCode)
+            )
+        );
+    }
+    for kind in ["http", "ws", "sdk"] {
+        let entry = format!(r#"{{"type": "{kind}", "url": "https://a.example"}}"#);
+        assert_eq!(
+            plugins_problem(&entry),
+            Problem::Transport(kind.to_string(), Format::AgentPlugins)
+        );
+    }
+    let error = servers(Format::ClaudeCode, r#"{"s": {"type": "sdk"}}"#).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        ".mcp.json: the server `s`: `type` is `sdk`, but the transports are `stdio`, \
+         `http` or `streamable-http`, `sse`, and `ws`"
+    );
+    let error = servers(
+        Format::AgentPlugins,
+        &format!(r#"{{"$schema": "{SCHEMA}", "mcpServers": {{"s": {{"type": "ws"}}}}}}"#),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "mcp.json: the server `s`: `type` is `ws`, but the transports are `stdio`, \
+         `streamable-http`, and `sse`"
+    );
+}
+
+#[test]
+fn claude_code_reads_a_url_with_no_type_as_an_error() {
+    assert_eq!(
+        problem(
+            Format::ClaudeCode,
+            r#"{"s": {"url": "https://a.example/mcp"}}"#
+        ),
+        (Some("s".to_string()), Problem::NoType)
+    );
+    // With no `url` and no `type`, it is a stdio server.
+    assert_eq!(
+        problem(Format::ClaudeCode, r#"{"s": {"args": []}}"#),
+        (Some("s".to_string()), Problem::Missing("command"))
+    );
+}
+
+#[test]
+fn a_value_of_the_wrong_kind_is_an_error() {
+    for (entry, key) in [
+        (r#"{"command": 1}"#, "command"),
+        (r#"{"command": "c", "args": "a b"}"#, "args"),
+        (r#"{"command": "c", "args": ["a", 1]}"#, "args"),
+        (r#"{"command": "c", "env": ["A=1"]}"#, "env"),
+        (r#"{"command": "c", "env": {"A": 1}}"#, "env"),
+        (r#"{"type": 1, "command": "c"}"#, "type"),
+        (r#"{"type": "http", "url": null}"#, "url"),
+        (
+            r#"{"type": "http", "url": "u", "headers": {"A": true}}"#,
+            "headers",
+        ),
+    ] {
+        let text = format!(r#"{{"s": {entry}}}"#);
+        assert_eq!(
+            problem(Format::ClaudeCode, &text),
+            (Some("s".to_string()), Problem::Kind(key)),
+            "{entry}"
+        );
+    }
+    assert_eq!(
+        plugins_problem(r#"{"type": "stdio", "command": "c", "cwd": ["./a"]}"#),
+        Problem::Kind("cwd")
+    );
+    assert_eq!(
+        plugins_problem(r#"{"type": "streamable-http"}"#),
+        Problem::Missing("url")
+    );
+}
+
+#[test]
+fn agent_plugins_requires_its_schema_and_nothing_else_at_the_top() {
+    let text = |top: &str| format!(r#"{{{top} "mcpServers": {{}}}}"#);
+    assert_eq!(
+        problem(Format::AgentPlugins, &text("")),
+        (None, Problem::Schema(None))
+    );
+    let older = "https://agent-plugins.org/schemas/0.9.0/mcp.schema.json";
+    assert_eq!(
+        problem(
+            Format::AgentPlugins,
+            &text(&format!(r#""$schema": "{older}","#))
+        ),
+        (None, Problem::Schema(Some(older.to_string())))
+    );
+    assert_eq!(
+        problem(Format::AgentPlugins, &text(r#""$schema": 1,"#)),
+        (None, Problem::Kind("$schema"))
+    );
+    assert_eq!(
+        problem(
+            Format::AgentPlugins,
+            &format!(r#"{{"$schema": "{SCHEMA}"}}"#)
+        ),
+        (None, Problem::Missing("mcpServers"))
+    );
+    assert_eq!(
+        problem(
+            Format::AgentPlugins,
+            &text(&format!(r#""$schema": "{SCHEMA}", "servers": {{}},"#))
+        ),
+        (None, Problem::Unknown("servers".to_string()))
+    );
+    let error = servers(Format::AgentPlugins, &text("")).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("mcp.json: its `$schema` isn't `{SCHEMA}`")
+    );
+    let error = servers(
+        Format::AgentPlugins,
+        &text(&format!(r#""$schema": "{older}","#)),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("mcp.json: its `$schema` is `{older}`, not `{SCHEMA}`")
+    );
+}
+
+#[test]
+fn agent_plugins_servers_are_closed() {
+    assert_eq!(
+        plugins_problem(r#"{"command": "c"}"#),
+        Problem::Missing("type")
+    );
+    // A key the variant doesn't define, or one that belongs to another.
+    for (entry, key) in [
+        (
+            r#"{"type": "stdio", "command": "c", "timeout": 1}"#,
+            "timeout",
+        ),
+        (
+            r#"{"type": "stdio", "command": "c", "url": "https://a.example"}"#,
+            "url",
+        ),
+        (
+            r#"{"type": "sse", "url": "https://a.example", "env": {}}"#,
+            "env",
+        ),
+        (
+            r#"{"type": "streamable-http", "url": "https://a.example", "cwd": "./"}"#,
+            "cwd",
+        ),
+    ] {
+        assert_eq!(plugins_problem(entry), Problem::Unknown(key.to_string()));
+    }
+}
+
+#[test]
+fn agent_plugins_commands_are_a_bare_name_or_a_path_inside_the_plugin() {
+    let entry = |command: &str| format!(r#"{{"type": "stdio", "command": "{command}"}}"#);
+    for command in ["npx", "./bin/server", "./a/../b", "${PLUGIN_ROOT}"] {
+        assert_eq!(
+            plugins_server(&entry(command)),
+            stdio(command, &[], &[], None)
+        );
+    }
+    for command in [
+        "",
+        "bin/server",
+        "/usr/bin/node",
+        "../x",
+        "./a/../../x",
+        "./..",
+    ] {
+        assert_eq!(
+            plugins_problem(&entry(command)),
+            Problem::Command(command.to_string())
+        );
+    }
+}
+
+#[test]
+fn agent_plugins_working_directories_take_the_specifications_forms() {
+    let entry = |cwd: &str| format!(r#"{{"type": "stdio", "command": "c", "cwd": "{cwd}"}}"#);
+    for cwd in [
+        "./",
+        "./data",
+        "${PLUGIN_ROOT}",
+        "${PLUGIN_ROOT}/a",
+        "${PLUGIN_DATA}",
+        "${PLUGIN_DATA}/a/../b",
+    ] {
+        assert_eq!(plugins_server(&entry(cwd)), stdio("c", &[], &[], Some(cwd)));
+    }
+    for cwd in [
+        "",
+        "data",
+        "/tmp",
+        ".",
+        "../x",
+        "./../x",
+        "${PLUGIN_ROOT}x",
+        "${PLUGIN_DATA}/..",
+        "${HOME}",
+    ] {
+        assert_eq!(plugins_problem(&entry(cwd)), Problem::Cwd(cwd.to_string()));
+    }
+}
+
+#[test]
+fn agent_plugins_reserves_its_own_environment_variables() {
+    for name in ["PLUGIN_ROOT", "PLUGIN_DATA"] {
+        let entry = format!(r#"{{"type": "stdio", "command": "c", "env": {{"{name}": "x"}}}}"#);
+        assert_eq!(plugins_problem(&entry), Problem::Reserved(name.to_string()));
+    }
+    // Claude Code reserves no such names.
+    let text = r#"{"s": {"command": "c", "env": {"PLUGIN_ROOT": "x"}}}"#;
+    assert_eq!(
+        servers(Format::ClaudeCode, text).unwrap(),
+        [server("s", stdio("c", &[], &[("PLUGIN_ROOT", "x")], None))]
+    );
+}
+
+#[test]
+fn agent_plugins_urls_are_absolute_and_https_unless_on_loopback() {
+    let entry = |url: &str| format!(r#"{{"type": "streamable-http", "url": "{url}"}}"#);
+    for url in [
+        "https://deploy.example.com/mcp",
+        "HTTPS://deploy.example.com",
+        "https://deploy.example.com:8443/mcp?x=1",
+        "http://localhost:8080/mcp",
+        "http://127.0.0.1/mcp",
+        "http://127.9.9.9:1",
+        "http://[::1]:3000/mcp",
+    ] {
+        assert_eq!(
+            plugins_server(&entry(url)),
+            Transport::Http {
+                url: url.to_string(),
+                headers: map(&[]),
+            }
+        );
+    }
+    for url in [
+        "",
+        "/mcp",
+        "deploy.example.com/mcp",
+        "ftp://deploy.example.com",
+        "ws://localhost",
+        "https://",
+        "https:///mcp",
+        "https://user@deploy.example.com/mcp",
+        "https://deploy.example.com/mcp#part",
+        "https://deploy.example.com/a b",
+        "http://deploy.example.com/mcp",
+        "http://10.0.0.1/mcp",
+        "http://localhost.example.com",
+        "http://[::2]/mcp",
+        "http://128.0.0.1",
+        "https://${HOST}/mcp",
+    ] {
+        assert_eq!(
+            plugins_problem(&entry(url)),
+            Problem::Url(url.to_string()),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn agent_plugins_headers_are_valid_fields_named_once_in_any_case() {
+    let entry = |headers: &str| {
+        format!(r#"{{"type": "sse", "url": "https://a.example", "headers": {headers}}}"#)
+    };
+    assert_eq!(
+        plugins_server(&entry(r#"{"X-Tenant": "a b\tc", "Accept": ""}"#)),
+        Transport::Sse {
+            url: "https://a.example".to_string(),
+            headers: map(&[("X-Tenant", "a b\tc"), ("Accept", "")]),
+        }
+    );
+    for (headers, name) in [
+        (r#"{"": "a"}"#, ""),
+        (r#"{"X Tenant": "a"}"#, "X Tenant"),
+        (r#"{"X:Tenant": "a"}"#, "X:Tenant"),
+        (r#"{"X-Tenant": "a\r\nInjected: b"}"#, "X-Tenant"),
+        (r#"{"X-Tenant": "a\u0000"}"#, "X-Tenant"),
+        (r#"{"X-Tenant": "a", "x-tenant": "b"}"#, "x-tenant"),
+    ] {
+        assert_eq!(
+            plugins_problem(&entry(headers)),
+            Problem::Header(name.to_string()),
+            "{headers}"
+        );
+    }
+}
+
+#[test]
+fn each_problem_reads_as_a_sentence() {
+    for (problem, text) in [
+        (
+            Problem::TooLong,
+            format!("it is longer than {MAX_FILE} bytes"),
+        ),
+        (Problem::NotObject, "it isn't an object".to_string()),
+        (Problem::Twice, "is declared twice".to_string()),
+        (
+            Problem::Repeated("env.A".to_string()),
+            "`env.A` appears twice".to_string(),
+        ),
+        (
+            Problem::Missing("command"),
+            "it has no `command`".to_string(),
+        ),
+        (
+            Problem::Kind("args"),
+            "`args` must be a list of text".to_string(),
+        ),
+        (
+            Problem::Kind("env"),
+            "`env` must be an object of text".to_string(),
+        ),
+        (
+            Problem::Kind("mcpServers"),
+            "`mcpServers` must be an object".to_string(),
+        ),
+        (
+            Problem::Kind("command"),
+            "`command` must be text".to_string(),
+        ),
+        (
+            Problem::NoType,
+            "it has a `url` but no `type`, so Claude Code reads it as a stdio server".to_string(),
+        ),
+        (
+            Problem::Unknown("timeout".to_string()),
+            "`timeout` isn't a key the format defines".to_string(),
+        ),
+        (
+            Problem::Command("../x".to_string()),
+            "`command` is `../x`, but it must be a bare name or a path inside the plugin that \
+             starts with `./`"
+                .to_string(),
+        ),
+        (
+            Problem::Cwd("/tmp".to_string()),
+            "`cwd` is `/tmp`, but it must start with `./`, `${PLUGIN_ROOT}`, or \
+             `${PLUGIN_DATA}`, and stay inside it"
+                .to_string(),
+        ),
+        (
+            Problem::Reserved("PLUGIN_ROOT".to_string()),
+            "`env` sets `PLUGIN_ROOT`, which the harness sets itself".to_string(),
+        ),
+        (
+            Problem::Url("http://a".to_string()),
+            "`url` is `http://a`, but it must be an absolute HTTPS URL, or HTTP on loopback, \
+             with no user and no fragment"
+                .to_string(),
+        ),
+        (
+            Problem::Header("X Y".to_string()),
+            "the header `X Y` isn't a valid HTTP field, or is named twice".to_string(),
+        ),
+    ] {
+        assert_eq!(problem.to_string(), text);
+    }
+}

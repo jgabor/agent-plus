@@ -254,6 +254,59 @@ fn missing_formatter_is_an_environment_error() {
     assert!(stderr(&output).contains("rustfmt"), "{}", stderr(&output));
 }
 
+/// A `rustc` in `dir` whose sysroot holds every target of the caller's but
+/// `aarch64-apple-darwin`. It is the compiler the gate asks about a target.
+/// `clippy-driver` still finds the caller's, because a compiler finds its
+/// sysroot from where its library is, and that library is 160 MB to copy.
+fn rustc_without_macos(dir: &Path) {
+    let rustc = common::toolchain().join("rustc");
+    let output = Command::new(&rustc)
+        .args(["--print", "sysroot"])
+        .output()
+        .unwrap();
+    let sysroot = String::from_utf8(output.stdout).unwrap();
+    let real = Path::new(sysroot.trim()).join("lib/rustlib");
+    let rustlib = dir.join("sysroot/lib/rustlib");
+    fs::create_dir_all(&rustlib).unwrap();
+    for entry in fs::read_dir(&real).unwrap() {
+        let name = entry.unwrap().file_name();
+        if name != "aarch64-apple-darwin" {
+            std::os::unix::fs::symlink(real.join(&name), rustlib.join(&name)).unwrap();
+        }
+    }
+    let script = format!(
+        "#!/bin/sh\nexec '{}' --sysroot '{}' \"$@\"\n",
+        rustc.display(),
+        dir.join("sysroot").display()
+    );
+    common::write_tool(&dir.join("rustc"), &script);
+}
+
+#[test]
+fn missing_macos_target_is_an_environment_error() {
+    let root = workspace("nomacos", GOOD);
+    let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join("nomacos-bin");
+    if bin.exists() {
+        fs::remove_dir_all(&bin).unwrap();
+    }
+    rustc_without_macos(&bin);
+    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .arg("gate")
+        .current_dir(&root)
+        .env("PATH", common::path(&[&bin]))
+        .env_remove("RUSTC")
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert!(stdout(&output).is_empty(), "{}", stdout(&output));
+    let stderr = stderr(&output);
+    assert!(
+        stderr.contains("rustup target add aarch64-apple-darwin"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn missing_cargo_is_an_environment_error() {
     let root = workspace("nocargo", GOOD);

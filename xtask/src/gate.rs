@@ -5,7 +5,7 @@ use crate::workspace::{self, no_cargo};
 use crate::{Problem, Verdict, base, bench, floors, ledger, lock, score, testrun};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
-use std::{fs, io};
+use std::{env, fs, io};
 
 struct Check {
     name: &'static str,
@@ -39,13 +39,16 @@ const CHECKS: &[Check] = &[
             "--all-targets",
             "--locked",
             "--target",
-            "aarch64-apple-darwin",
+            MACOS,
             "--",
             "-D",
             "warnings",
         ],
     },
 ];
+
+/// The target that `lint-macos` checks.
+const MACOS: &str = "aarch64-apple-darwin";
 
 /// The package that holds the T2 checks.
 pub const T2_PACKAGE: &str = "t2";
@@ -368,6 +371,19 @@ pub fn require_tools(root: &Path) -> Result<(), Problem> {
                 String::from_utf8_lossy(&output.stderr).trim()
             )));
         }
+    }
+    // The compiler cargo runs, as cargo finds it.
+    let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let output = Command::new(&rustc)
+        .args(["--print", "target-libdir", "--target", MACOS])
+        .current_dir(root)
+        .output()
+        .map_err(|error| Problem(format!("couldn't run `rustc`: {error}")))?;
+    let libdir = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() || !Path::new(libdir.trim()).is_dir() {
+        return Err(Problem(format!(
+            "the toolchain has no standard library for `{MACOS}`, which `lint-macos` needs. Install it with `rustup target add {MACOS}`"
+        )));
     }
     Ok(())
 }

@@ -1060,6 +1060,7 @@ fn a_refresh_with_no_pr_to_prove_proves_nothing() {
         assert!(!calls.contains(call), "{calls}");
     }
     assert_eq!(stdout(&output), "", "{}", stdout(&output));
+    assert_eq!(stderr(&output), "", "{}", stderr(&output));
 }
 
 /// The owner can take the approval back during the proof.

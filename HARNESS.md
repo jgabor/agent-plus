@@ -799,16 +799,16 @@ Runs every planning period. The planner reads `cargo xtask gaps`, and files
 sub-issues under a parent. Each sub-issue inherits its parent's `auto:*` label,
 whatever paths it will touch, because `merge` decides from the diff whether its
 PR waits for the owner. Before it files one, the planner looks for an open
-issue with no parent and no `auto:*`, `answer-needed`, `land-needed`, or
-`in-progress` label that already covers the gap. It adopts that issue as a
-sub-issue, with the parent's label, if it has no sub-issues of its own, and its
-definition of done names checks and not a decision of the owner's. An adopted
-issue counts as a filed one. The planner files none if the issues in progress
-and the issues `cargo xtask next` lists already fill the worker slots on Linux.
-It also keeps a parent to at most 3 open sub-issues without `land-needed`,
-whether they are blocked or not, because a sub-issue filed far ahead is written
-before the work it builds on exists. A prepared PR waiting for the owner
-doesn't count.
+issue with no parent and no `auto:*`, `answer-needed`, `land-needed`,
+`action-needed`, or `in-progress` label that already covers the gap. It adopts
+that issue as a sub-issue, with the parent's label, if it has no sub-issues of
+its own, and its definition of done names checks and not a decision of the
+owner's. An adopted issue counts as a filed one. The planner files none if the
+issues in progress and the issues `cargo xtask next` lists already fill the
+worker slots on Linux. It also keeps a parent to at most 3 open sub-issues
+without `land-needed`, whether they are blocked or not, because a sub-issue
+filed far ahead is written before the work it builds on exists. A prepared PR
+waiting for the owner doesn't count.
 
 Every run starts by adopting the issues that hold up labeled work: each open
 issue with no parent and no label, filed by the owner's account, that an open
@@ -846,23 +846,24 @@ The order of the milestones in `harness/journey.toml` is the order of the work.
 
 Runs at the triage time, after the nightly job has written the roadmap. Its
 inbox is the open issues with no parent and no `auto:*`, `answer-needed`,
-`land-needed`, or `in-progress` label, apart from the ones `xtask` writes.
-`Roadmap details` lists nearly the same issues under "To label or close". An
-agent that finds other work files it this way, so the inbox grows with every
-review.
+`land-needed`, or `in-progress` label, apart from the ones `xtask` writes. An
+issue labeled `action-needed` stays in it. `Roadmap details` lists nearly the
+same issues under "To label or close". An agent that finds other work files it
+this way, so the inbox grows with every review.
 
 The task reads each issue against `origin/main`, and closes it only with
 proof. It closes one as completed when its definition of done already holds,
 and names the commit. It closes one as a duplicate when another open issue has
 the same goal, after it copies the owner's decisions to the issue that stays.
 It checks that an issue is still in its inbox before it closes it. It never
-closes a parent, never adds or removes a label, and never works an issue.
+closes a parent, or an issue labeled `action-needed`, because only the owner
+closes those. It never adds or removes a label, and never works an issue.
 
 It says what each of the rest needs in one comment on `Roadmap details`, which
 it replaces on every run: to label, to answer, waiting, or after v0.1.0, each
-with one line of reason, and the most urgent first. The comment also lists the
-open parents whose sub-issues are all closed, labeled or not, because closing
-a parent is the owner's.
+with one line of reason, and the most urgent first. The `action-needed` issues
+come first, above all of these. The comment also lists the open parents whose sub-issues are all
+closed, labeled or not, because closing a parent is the owner's.
 
 Triage also runs `to11y rate_limit_status` for each harness the worker brief
 names. Under the owner's actions, the comment names each harness whose result

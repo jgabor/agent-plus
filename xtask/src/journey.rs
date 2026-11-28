@@ -538,8 +538,7 @@ fn run_step(
     drop(ended);
     let stopped = timer.join().unwrap_or(None);
     // What the step left running.
-    group::stop(group);
-    watcher.end();
+    watcher.stop();
     let status = status?;
     // A step that passed just as the timer fired did pass.
     if !status.success()
@@ -593,8 +592,8 @@ fn stop_late(pid: u32, group: u32) -> String {
 
 /// The step's processes in `ps`'s `text`, each as its id, its group's, and
 /// what follows them: the step's `pid` first, then each process below it, and
-/// each other process in its `group` but the group's watcher, which leads it,
-/// whose parent may have ended, with each process below that.
+/// each other process in its `group`, whose parent may have ended, with each
+/// process below that. The group's watcher leads it, and isn't the step's.
 fn step_processes<'a>(text: &'a str, pid: &str, group: &str) -> Vec<(&'a str, &'a str, &'a str)> {
     let processes: Vec<(&str, &str, &str, &str)> = text
         .lines()

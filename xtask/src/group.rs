@@ -8,13 +8,12 @@ use std::process::{Child, Command, Stdio};
 
 /// Stops the group when `xtask` dies, as on Ctrl-C, which reaches only the
 /// group of `xtask`. Only `xtask` holds the other end of its input, so the
-/// input ends when `xtask` does. It leads the group, so a `-STOP` would stop
-/// it too, and it sends only the `-KILL`, which no fork in the group escapes.
-/// It runs the same `kill` as [`stop`], because dash's builtin refuses `--`.
-/// A merge's supervisor has a watcher for the same reason.
+/// input ends when `xtask` does. It runs the same `kill` as [`stop`], because
+/// dash's builtin refuses `--`. A merge's supervisor has a watcher for the
+/// same reason.
 const WATCHER: &str = "read _; env kill -KILL -- \"-$$\"";
 
-/// Stops the group if `xtask` dies, until [`Watcher::end`].
+/// Stops the group if `xtask` dies, until [`Watcher::stop`].
 pub struct Watcher {
     process: Child,
     _alive: PipeWriter,
@@ -27,9 +26,9 @@ impl Watcher {
         self.process.id()
     }
 
-    /// Ends the watcher, so that it stops nothing, and reaps it.
-    pub fn end(mut self) {
-        let _ = self.process.kill();
+    /// Stops the group, and the watcher with it, then reaps the watcher.
+    pub fn stop(mut self) {
+        stop(self.group());
         let _ = self.process.wait();
     }
 }
@@ -55,19 +54,19 @@ pub fn start(command: &mut Command) -> io::Result<(Child, Watcher)> {
     match command.process_group(watcher.group() as i32).spawn() {
         Ok(child) => Ok((child, watcher)),
         Err(error) => {
-            watcher.end();
+            watcher.stop();
             Err(error)
         }
     }
 }
 
-/// Stops the group first, so that none of it runs while the kill goes through
-/// it. `xtask` has no dependencies, so `kill` sends the signals, and it fails
-/// on a group that is gone.
+/// Stops each process in the group. The group's watcher leads it, so a
+/// `-STOP` first would stop the watcher too, and leave nothing to stop the
+/// group if `xtask` died then. No fork in the group escapes a `-KILL`. `xtask`
+/// has no dependencies, so `kill` sends it, and it fails on a group that is
+/// gone.
 pub fn stop(group: u32) {
-    for name in ["-STOP", "-KILL"] {
-        signal(group, name);
-    }
+    signal(group, "-KILL");
 }
 
 /// Sends the signal `name`, such as `-TERM`, to each process in the group.

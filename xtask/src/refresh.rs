@@ -602,8 +602,7 @@ fn gate_main(root: &Path) -> Result<Option<String>, Problem> {
     // watcher, before its tree goes.
     drop(ended);
     let timed_out = timer.join().unwrap_or(false);
-    group::stop(group);
-    watcher.end();
+    watcher.stop();
     let status = child
         .wait()
         .map_err(|e| Problem(format!("couldn't wait for the gate: {e}")))?;

@@ -578,7 +578,7 @@ fn gate_main(root: &Path) -> Result<Option<String>, Problem> {
             .stdout(Stdio::piped()),
     )
     .map_err(|e| Problem(format!("couldn't start the gate: {e}")))?;
-    let group = child.id();
+    let group = watcher.group();
     let (ended, end) = mpsc::channel::<()>();
     let timer = thread::spawn(move || {
         let late =
@@ -597,14 +597,12 @@ fn gate_main(root: &Path) -> Result<Option<String>, Problem> {
             }
         }
     }
-    // Until the gate is reaped, its group is its own, so the timer, this, and
-    // the watcher stop nothing else. This stops what the gate left running,
-    // before its tree goes. The watcher goes next, while the group is still
-    // the gate's, so that it never signals a group that is gone.
+    // Until the watcher is reaped, the group is the gate's, so the timer and
+    // this stop nothing else. This stops what the gate left running, and the
+    // watcher, before its tree goes.
     drop(ended);
     let timed_out = timer.join().unwrap_or(false);
-    group::stop(group);
-    watcher.end();
+    watcher.stop();
     let status = child
         .wait()
         .map_err(|e| Problem(format!("couldn't wait for the gate: {e}")))?;

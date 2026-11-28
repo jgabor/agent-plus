@@ -288,6 +288,24 @@ fn a_step_stops_when_the_journey_dies() {
     assert!(!seen.contains("the step survived"), "{seen}");
 }
 
+/// The journey can die at any moment after the step starts, so a moment
+/// before its watcher starts can't be forced from outside. This is the order
+/// that rules it out: its first line finds that the step's group already has
+/// its watcher, which leads it.
+#[test]
+fn a_step_starts_once_its_watcher_runs() {
+    let script = "#!/bin/sh\nps -o args= -p $(ps -o pgid= -p $$) >&2\n";
+    let root = workspace(
+        "watched",
+        &step(1, "", "harness/journey/one.sh"),
+        &[("harness/journey/one.sh", script)],
+    );
+    let output = journey(&root);
+    let stderr = stderr(&output);
+    assert_eq!(stdout(&output), "pass step 1\njourney 1 of 1\n", "{stderr}");
+    assert!(stderr.contains("read _; env kill -KILL"), "{stderr}");
+}
+
 #[test]
 fn a_step_runs_the_installed_release_binary() {
     let script = "#!/bin/sh\n[ \"$(ap)\" = \"ap test\" ] || exit 1\ncase \"$(command -v ap)\" in */target/journey/bin/ap) ;; *) exit 1 ;; esac\n";

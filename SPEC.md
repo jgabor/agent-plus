@@ -270,6 +270,8 @@ Every ref resolves to a commit at build time and is recorded in the
 lockfile. A local path is useful when you develop a plugin or skill and want
 to try it in a sandbox.
 
+`ap build` captures a local path as [`ADD`](#add) captures a directory.
+
 `ap build` fetches a remote source, which is any form but a local path,
 with the `git` on your host. It allows `git` only the `https` and `ssh`
 transports, and `git` checks nothing out and runs no hook.

@@ -1108,8 +1108,6 @@ fn skill_layer(harness: agentfile::Harness) -> Vec<u8> {
 // spec(SKILL): The adapter writes skills to the harness's skills directory.
 #[test]
 fn each_adapter_puts_a_skill_in_its_skills_directory() {
-    assert_eq!(claude::SKILLS, "/home/agent/.claude/skills");
-    assert_eq!(codex::SKILLS, "/home/agent/.agents/skills");
     golden("skill.txt", &skill_layer(agentfile::Harness::Claude));
     golden_in(
         "codex",

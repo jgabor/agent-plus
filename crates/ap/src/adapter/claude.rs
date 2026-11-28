@@ -33,7 +33,8 @@ pub const INSTRUCTIONS: &str = "/home/agent/.claude/CLAUDE.md";
 pub const SETTINGS: &str = "/home/agent/.claude/settings.json";
 /// Where Claude Code 2.1.323 reads your personal skills, each in a
 /// directory named after it, as <https://code.claude.com/docs/en/skills>
-/// says.
+/// says. It is in Claude Code's configuration directory, so a run that sets
+/// `CLAUDE_CONFIG_DIR`, as `AUTH login` will, has to find them there.
 pub const SKILLS: &str = "/home/agent/.claude/skills";
 /// The state Claude Code keeps for itself, which says whether its onboarding
 /// is done, and which directories it trusts.

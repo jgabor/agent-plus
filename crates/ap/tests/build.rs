@@ -3516,6 +3516,7 @@ const CODEX_SKILLS: &str = "/home/agent/.agents/skills";
 
 // spec(SKILL): When `<source>` is a directory with a `SKILL.md`, `ap` installs that skill.
 // spec(Sources): | Local path | `./my-plugin` | A directory on the host, captured at build time |
+// spec(Sources): `ap build` captures a local path as [`ADD`](#add) captures a directory.
 #[test]
 fn a_local_directory_with_a_skill_md_installs_that_skill() {
     let scratch = Scratch::new("skill-one");
@@ -3525,6 +3526,7 @@ fn a_local_directory_with_a_skill_md_installs_that_skill() {
     skill(&dir.join("skills/review/inner"));
     fs::write(dir.join("skills/review/.gitignore"), "notes.txt\n").unwrap();
     fs::write(dir.join("skills/review/notes.txt"), "ignored").unwrap();
+    symlink("scripts/run.sh", dir.join("skills/review/latest")).unwrap();
 
     let out = scratch.build(&dir, &[]);
     let lines = layer_lines(&out);
@@ -3544,6 +3546,7 @@ fn a_local_directory_with_a_skill_md_installs_that_skill() {
             "inner/SKILL.md",
             "inner/scripts",
             "inner/scripts/run.sh",
+            "latest",
             "scripts",
             "scripts/run.sh",
         ]
@@ -3551,6 +3554,10 @@ fn a_local_directory_with_a_skill_md_installs_that_skill() {
     assert_eq!(
         found["scripts/run.sh"],
         common::erofs::Entry::File(0o644, b"echo review\n".to_vec())
+    );
+    assert_eq!(
+        found["latest"],
+        common::erofs::Entry::Symlink(b"scripts/run.sh".to_vec())
     );
     let agent = (guest::agent::ID as u16, guest::agent::ID as u16);
     for (path, owner) in common::erofs::read_image(&image).1 {

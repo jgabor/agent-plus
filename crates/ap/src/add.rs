@@ -43,14 +43,14 @@ pub fn owner(path: &[u8]) -> erofs::Owner {
     }
 }
 
-/// What one `ADD` puts in the image.
+/// What one `ADD` or `SKILL` puts in the image.
 pub struct Layer {
     /// Where the content lands, relative to the root of the image.
     content: Vec<u8>,
     /// The SHA-256 of the instruction, its arguments as written, the guest
-    /// path, every name, mode, symlink target, and file hash it read, and
-    /// the owner each entry gets, in lowercase hex. Times and owners on the
-    /// host don't count.
+    /// path, every name, mode, symlink target, and file hash it read, every
+    /// `.gitignore` it read, and the owner each entry gets, in lowercase
+    /// hex. Times and owners on the host don't count.
     pub key: String,
     /// One line for each special file that was skipped.
     pub warnings: Vec<String>,

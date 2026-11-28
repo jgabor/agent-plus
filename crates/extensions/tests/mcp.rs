@@ -263,14 +263,14 @@ fn claude_code_skips_keys_the_model_has_no_place_for() {
 }
 
 #[test]
-fn a_source_with_both_files_is_read_from_the_targets_own() {
+fn a_source_with_both_files_is_read_from_the_one_the_caller_prefers() {
     let both = [".mcp.json", "mcp.json", "server.sh"];
-    for (native, file) in [
+    for (prefer, file) in [
         (Format::ClaudeCode, ".mcp.json"),
         (Format::AgentPlugins, "mcp.json"),
     ] {
         let mut asked = Vec::new();
-        let read = mcp::find(both, native, |path| {
+        let read = mcp::find(both, prefer, |path| {
             asked.push(path.to_string());
             Ok(match path {
                 ".mcp.json" => br#"{"mcpServers": {"claude": {"command": "c"}}}"#.to_vec(),
@@ -279,9 +279,9 @@ fn a_source_with_both_files_is_read_from_the_targets_own() {
         });
         assert_eq!(asked, [file]);
         let (format, servers) = read.unwrap();
-        assert_eq!(format, native);
+        assert_eq!(format, prefer);
         let names: Vec<String> = servers.into_iter().map(|s| s.name).collect();
-        let expected: &[&str] = match native {
+        let expected: &[&str] = match prefer {
             Format::ClaudeCode => &["claude"],
             Format::AgentPlugins => &[],
         };
@@ -291,7 +291,7 @@ fn a_source_with_both_files_is_read_from_the_targets_own() {
 
 #[test]
 fn a_source_with_one_file_is_read_from_it_for_either_target() {
-    for native in [Format::ClaudeCode, Format::AgentPlugins] {
+    for prefer in [Format::ClaudeCode, Format::AgentPlugins] {
         for (file, format, text) in [
             (
                 ".mcp.json",
@@ -307,7 +307,7 @@ fn a_source_with_one_file_is_read_from_it_for_either_target() {
                 ),
             ),
         ] {
-            let read = mcp::find([file, "README.md"], native, |path| {
+            let read = mcp::find([file, "README.md"], prefer, |path| {
                 assert_eq!(path, file);
                 Ok(text.as_bytes().to_vec())
             });

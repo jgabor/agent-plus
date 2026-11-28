@@ -236,15 +236,14 @@ impl fmt::Display for Problem {
 
 /// The servers that a source declares, whose files are `paths`, relative to
 /// its root, with the format of the file they came from. A source with both
-/// files is read from the one in `native`, the format native to the target
-/// harness: Claude Code reads `.mcp.json`, and Codex reads `mcp.json` first.
+/// files is read from the one in `prefer`, the format the caller prefers.
 /// Servers come in the file's order.
 ///
 /// `read` returns a file's bytes. It may stop after `MAX_FILE + 1` of them,
 /// but no sooner, so a file that is too long is never read as JSON.
 pub fn find<'a>(
     paths: impl IntoIterator<Item = &'a str>,
-    native: Format,
+    prefer: Format,
     read: impl FnOnce(&str) -> io::Result<Vec<u8>>,
 ) -> Result<(Format, Vec<Server>), Error> {
     let (mut claude, mut plugins) = (false, false);
@@ -256,7 +255,7 @@ pub fn find<'a>(
         Format::ClaudeCode => claude,
         Format::AgentPlugins => plugins,
     };
-    let format = [native, native.other()]
+    let format = [prefer, prefer.other()]
         .into_iter()
         .find(has)
         .ok_or(Error::NoFile)?;

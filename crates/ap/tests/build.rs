@@ -3485,6 +3485,11 @@ fn skill(dir: &Path) {
     )
     .unwrap();
     fs::write(dir.join("scripts/run.sh"), format!("echo {name}\n")).unwrap();
+    // The layer keeps the modes, so they don't depend on the umask.
+    use std::os::unix::fs::PermissionsExt;
+    for (path, mode) in [("SKILL.md", 0o644), ("scripts/run.sh", 0o644)] {
+        fs::set_permissions(dir.join(path), fs::Permissions::from_mode(mode)).unwrap();
+    }
 }
 
 /// The paths in an image under `below`, with what each holds.
@@ -3660,10 +3665,7 @@ fn a_skill_name_no_skill_has_and_an_invalid_skill_md_fail() {
     assert!(lines[0].contains("`nope`"), "{message}");
     assert!(lines[1].starts_with("Agentfile:4: "), "{message}");
     let file = dir.join("broken/SKILL.md");
-    assert!(
-        lines[1].contains(&file.display().to_string()),
-        "{message}"
-    );
+    assert!(lines[1].contains(&file.display().to_string()), "{message}");
     assert!(lines[1].contains("`Broken`"), "{message}");
     assert!(scratch.agents().list().unwrap().is_empty());
 
@@ -3705,7 +3707,11 @@ fn two_skills_with_one_name_fail_and_the_error_names_both_lines() {
     assert!(scratch.agents().list().unwrap().is_empty());
 
     // Two in one source name its line, and both directories.
-    fs::write(dir.join("Agentfile"), "AGENT claude\nOS minimal\nSKILL ./both\n").unwrap();
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT claude\nOS minimal\nSKILL ./both\n",
+    )
+    .unwrap();
     skill(&dir.join("both/a/pdf"));
     skill(&dir.join("both/b/pdf"));
     let output = scratch.ap(&dir, &["build"]);
@@ -3734,7 +3740,11 @@ fn a_local_skill_source_outside_the_context_is_a_grant() {
 
     // Without that grant, nothing is built.
     let narrower = scratch.root.join("narrower-grants");
-    fs::write(&narrower, grants.replace(&format!("PATH {}\n", path.display()), "")).unwrap();
+    fs::write(
+        &narrower,
+        grants.replace(&format!("PATH {}\n", path.display()), ""),
+    )
+    .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_ap"))
         .arg("build")
         .arg(format!("--approve={}", narrower.display()))

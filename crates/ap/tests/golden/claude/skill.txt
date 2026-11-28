@@ -1,0 +1,18 @@
+d 755 0:0 /
+d 755 0:0 /home
+d 755 1000:1000 /home/agent
+d 755 1000:1000 /home/agent/.claude
+d 755 1000:1000 /home/agent/.claude/skills
+d 755 1000:1000 /home/agent/.claude/skills/review
+f 644 1000:1000 /home/agent/.claude/skills/review/SKILL.md
+d 750 1000:1000 /home/agent/.claude/skills/review/scripts
+f 755 1000:1000 /home/agent/.claude/skills/review/scripts/check.sh
+=== /home/agent/.claude/skills/review/SKILL.md
+---
+name: review
+description: Reviews a change.
+---
+
+Run `scripts/check.sh`.
+=== /home/agent/.claude/skills/review/scripts/check.sh
+git diff --check

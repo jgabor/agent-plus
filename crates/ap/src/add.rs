@@ -1,5 +1,6 @@
 //! Turns what an `ADD` copies into a layer, by SPEC.md's `### ADD`: the
-//! layer's key, and its EROFS image.
+//! layer's key, and its EROFS image. A local `SKILL` source is captured the
+//! same way, by SPEC.md's `### SKILL`.
 //!
 //! Every file is read once, into memory, so the key and the image come from
 //! the same bytes. A directory is walked through the handles it opens, one
@@ -68,22 +69,111 @@ impl Layer {
     /// handle that `host` opens is read, so a symlink swapped in after the
     /// check fails instead of being followed.
     pub fn read(add: &Add, host: &HostPath, guest: &str) -> io::Result<Layer> {
-        let names: Vec<&str> = guest.split('/').filter(|name| !name.is_empty()).collect();
-        let Some((last, parents)) = names.split_last() else {
+        if guest.split('/').all(str::is_empty) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "an `ADD` can't land at `/`",
             ));
-        };
-        let mut walk = Walk {
-            host,
-            ignore: None,
-            ignores: Vec::new(),
-            warnings: Vec::new(),
-        };
+        }
+        let mut walk = Walk::new(host);
         let content = walk.top()?;
-        let content_at = names.join("/").into_bytes();
+        Ok(Layer::new(walk, guest, content, |hash| {
+            field(hash, b"ADD");
+            field(hash, add.source.as_bytes());
+            match &add.destination {
+                Some(destination) => {
+                    hash.update(&[1]);
+                    field(hash, destination.as_bytes());
+                }
+                None => hash.update(&[0]),
+            }
+        }))
+    }
 
+    /// Reads the skills that `SKILL <source> <names>` installs, from the
+    /// directory `host`, which the caller resolved from the local `source`
+    /// as written, and puts each one in `skills`, the harness's skills
+    /// directory, under its name. The directory is captured as
+    /// [`Layer::read`] captures one for `ADD`, and its skills are found as
+    /// SPEC.md's `SKILL` says. Two skills in it with one name are an error.
+    pub fn skills(
+        source: &str,
+        names: &[String],
+        host: &HostPath,
+        skills: &str,
+    ) -> io::Result<(Layer, Vec<extensions::skill::Skill>)> {
+        let shown = host.path().display().to_string();
+        let mut walk = Walk::new(host);
+        let Some(Entry::Dir(mode, mut entries)) = walk.top()? else {
+            return Err(io::Error::other(format!("{shown} isn't a directory")));
+        };
+        let mut files = BTreeMap::new();
+        list_files(&entries, &mut Vec::new(), &mut files);
+        let root = (host.path().file_name())
+            .map_or(String::new(), |name| name.to_string_lossy().into_owned());
+        let asked: Vec<&str> = names.iter().map(String::as_str).collect();
+        let found =
+            extensions::skill::find(&root, files.keys().map(String::as_str), &asked, |path| {
+                match files.get(path) {
+                    Some(Some(data)) => Ok(data.to_vec()),
+                    Some(None) => Err(io::Error::other("it is a symlink")),
+                    None => Err(io::ErrorKind::NotFound.into()),
+                }
+            })
+            .map_err(|error| {
+                use extensions::skill::Error;
+                io::Error::other(match error {
+                    Error::Read { path, error } => {
+                        format!(
+                            "couldn't read {}: {error}",
+                            host.path().join(path).display()
+                        )
+                    }
+                    Error::Invalid { path, problem } => {
+                        format!("{}: {problem}", host.path().join(path).display())
+                    }
+                    error => format!("{shown}: {error}"),
+                })
+            })?;
+        for (at, one) in found.iter().enumerate() {
+            if let Some(other) = found[..at].iter().find(|other| other.name == one.name) {
+                return Err(io::Error::other(format!(
+                    "{shown}: two skills are named `{}`, in `{}` and `{}`",
+                    one.name, other.directory, one.directory
+                )));
+            }
+        }
+        let mut placed = BTreeMap::new();
+        for one in &found {
+            let entry = match one.directory.as_str() {
+                "" => Entry::Dir(mode, std::mem::take(&mut entries)),
+                directory => take(&mut entries, directory.as_bytes())
+                    .expect("a skill's directory is in the tree it was found in"),
+            };
+            placed.insert(one.name.as_bytes().to_vec(), entry);
+        }
+        let layer = Layer::new(walk, skills, Some(Entry::Dir(PARENT, placed)), |hash| {
+            field(hash, b"SKILL");
+            field(hash, source.as_bytes());
+            hash.update(&(names.len() as u64).to_le_bytes());
+            for name in names {
+                field(hash, name.as_bytes());
+            }
+        });
+        Ok((layer, found))
+    }
+
+    /// The layer that puts `content` at `guest`, which isn't `/`, from what
+    /// `walk` read. Its key starts with what `head` adds.
+    fn new(
+        walk: Walk,
+        guest: &str,
+        content: Option<Entry>,
+        head: impl FnOnce(&mut Sha256Context),
+    ) -> Layer {
+        let names: Vec<&str> = guest.split('/').filter(|name| !name.is_empty()).collect();
+        let (last, parents) = names.split_last().expect("a layer lands below `/`");
+        let content_at = names.join("/").into_bytes();
         let mut root = BTreeMap::new();
         if let Some(content) = content {
             root.insert(last.as_bytes().to_vec(), content);
@@ -94,15 +184,7 @@ impl Layer {
         }
 
         let mut hash = Sha256Context::new();
-        field(&mut hash, b"ADD");
-        field(&mut hash, add.source.as_bytes());
-        match &add.destination {
-            Some(destination) => {
-                hash.update(&[1]);
-                field(&mut hash, destination.as_bytes());
-            }
-            None => hash.update(&[0]),
-        }
+        head(&mut hash);
         field(&mut hash, guest.as_bytes());
         manifest(&mut hash, &root, &mut Vec::new(), &content_at);
         hash.update(&(walk.ignores.len() as u64).to_le_bytes());
@@ -112,12 +194,12 @@ impl Layer {
         }
         let key = hash.finish().iter().map(|b| format!("{b:02x}")).collect();
 
-        Ok(Layer {
+        Layer {
             content: content_at,
             key,
             warnings: walk.warnings,
             root,
-        })
+        }
     }
 
     /// The layer as an uncompressed EROFS image.
@@ -155,6 +237,49 @@ fn dir(mode: u16, entries: BTreeMap<Vec<u8>, Entry>) -> erofs::Dir {
         })
         .collect();
     erofs::Dir { mode, entries }
+}
+
+/// Adds each file and symlink under `entries`, which is `rel` below the
+/// top, to `files` by its path, with a file's bytes. A path that isn't UTF-8
+/// can't be a skill's, and is left out.
+fn list_files<'a>(
+    entries: &'a BTreeMap<Vec<u8>, Entry>,
+    rel: &mut Vec<u8>,
+    files: &mut BTreeMap<String, Option<&'a [u8]>>,
+) {
+    for (name, entry) in entries {
+        let len = rel.len();
+        if !rel.is_empty() {
+            rel.push(b'/');
+        }
+        rel.extend_from_slice(name);
+        let path = || String::from_utf8(rel.clone()).ok();
+        match entry {
+            Entry::Dir(_, entries) => list_files(entries, rel, files),
+            Entry::File(_, data) => {
+                if let Some(path) = path() {
+                    files.insert(path, Some(data));
+                }
+            }
+            Entry::Symlink(_) => {
+                if let Some(path) = path() {
+                    files.insert(path, None);
+                }
+            }
+        }
+        rel.truncate(len);
+    }
+}
+
+/// Takes the entry at `path`, relative to `entries`, out of the tree.
+fn take(entries: &mut BTreeMap<Vec<u8>, Entry>, path: &[u8]) -> Option<Entry> {
+    match path.iter().position(|byte| *byte == b'/') {
+        None => entries.remove(path),
+        Some(at) => match entries.get_mut(&path[..at])? {
+            Entry::Dir(_, inside) => take(inside, &path[at + 1..]),
+            _ => None,
+        },
+    }
 }
 
 /// Who owns the entry at `path` in a layer whose content lands at
@@ -224,6 +349,15 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
+    fn new(host: &HostPath) -> Walk<'_> {
+        Walk {
+            host,
+            ignore: None,
+            ignores: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
     /// What the `<src>` itself holds. It is looked at through the handle of
     /// its directory before it is opened, so a special file is skipped
     /// without opening it, and a symlink swapped in for it is refused.

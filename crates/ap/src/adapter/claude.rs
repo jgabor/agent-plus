@@ -31,6 +31,10 @@ use super::{effort_name as name, version};
 pub const INSTRUCTIONS: &str = "/home/agent/.claude/CLAUDE.md";
 /// The user settings.
 pub const SETTINGS: &str = "/home/agent/.claude/settings.json";
+/// Where Claude Code 2.1.323 reads your personal skills, each in a
+/// directory named after it, as <https://code.claude.com/docs/en/skills>
+/// says.
+pub const SKILLS: &str = "/home/agent/.claude/skills";
 /// The state Claude Code keeps for itself, which says whether its onboarding
 /// is done, and which directories it trusts.
 pub const STATE: &str = "/home/agent/.claude.json";

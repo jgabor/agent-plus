@@ -9,6 +9,7 @@
 //!   and its `schemas/1.0.0/mcp.schema.json`, at tag `v1.0.0`.
 //! - Codex, which reads `mcp.json` as Agent Plugins does, and `.mcp.json` as
 //!   Claude Code does, in <https://developers.openai.com/plugins/build/plugins.md>.
+//!   It also allows an `extensions` object in each server of `mcp.json`.
 //!
 //! A value is kept as written, so `${VAR}` is left for the harness to expand
 //! in the guest. Every byte comes from a stranger, so the reader takes no
@@ -22,8 +23,8 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::json::{self, Value};
 
-/// The most bytes a file may have. JSON's reader holds a small multiple of
-/// what it reads, so this bounds what reading one allocates.
+/// The most bytes a file may have. JSON's reader holds about 30 times what
+/// it reads at most, so this bounds what reading one allocates.
 pub const MAX_FILE: usize = 256 * 1024;
 
 /// The value of an Agent Plugins 1.0.0 `mcp.json`'s `$schema`.
@@ -183,7 +184,7 @@ impl fmt::Display for Problem {
                 let kind = match *key {
                     "args" => "a list of text",
                     "env" | "headers" => "an object of text",
-                    "mcpServers" => "an object",
+                    "mcpServers" | "extensions" => "an object",
                     _ => "text",
                 };
                 write!(f, "`{key}` must be {kind}")
@@ -234,9 +235,10 @@ impl fmt::Display for Problem {
 }
 
 /// The servers that a source declares, whose files are `paths`, relative to
-/// its root. A source with both files is read from the one in `native`, the
-/// format native to the target harness: Claude Code reads `.mcp.json`, and
-/// Codex reads `mcp.json` first. Servers come in the file's order.
+/// its root, with the format of the file they came from. A source with both
+/// files is read from the one in `native`, the format native to the target
+/// harness: Claude Code reads `.mcp.json`, and Codex reads `mcp.json` first.
+/// Servers come in the file's order.
 ///
 /// `read` returns a file's bytes. It may stop after `MAX_FILE + 1` of them,
 /// but no sooner, so a file that is too long is never read as JSON.
@@ -244,7 +246,7 @@ pub fn find<'a>(
     paths: impl IntoIterator<Item = &'a str>,
     native: Format,
     read: impl FnOnce(&str) -> io::Result<Vec<u8>>,
-) -> Result<Vec<Server>, Error> {
+) -> Result<(Format, Vec<Server>), Error> {
     let (mut claude, mut plugins) = (false, false);
     for path in paths {
         claude |= path == Format::ClaudeCode.file();
@@ -263,11 +265,14 @@ pub fn find<'a>(
         Ok(bytes) => bytes,
         Err(error) => return Err(Error::Read { path, error }),
     };
-    parse(format, &bytes).map_err(|(server, problem)| Error::Invalid {
-        path,
-        server,
-        problem,
-    })
+    match parse(format, &bytes) {
+        Ok(servers) => Ok((format, servers)),
+        Err((server, problem)) => Err(Error::Invalid {
+            path,
+            server,
+            problem,
+        }),
+    }
 }
 
 /// A problem, and the server it is in, if any.
@@ -291,12 +296,7 @@ fn parse(format: Format, bytes: &[u8]) -> Result<Vec<Server>, Failure> {
         }
         Format::AgentPlugins => {
             once(top).map_err(file)?;
-            if let Some((key, _)) = top
-                .iter()
-                .find(|(key, _)| key != "$schema" && key != "mcpServers")
-            {
-                return Err(file(Problem::Unknown(key.clone())));
-            }
+            // The `$schema` says which rules the rest is read by.
             match value.get("$schema") {
                 Some(Value::String(schema)) if schema == SCHEMA => {}
                 Some(Value::String(schema)) => {
@@ -304,6 +304,12 @@ fn parse(format: Format, bytes: &[u8]) -> Result<Vec<Server>, Failure> {
                 }
                 Some(_) => return Err(file(Problem::Kind("$schema"))),
                 None => return Err(file(Problem::Schema(None))),
+            }
+            if let Some((key, _)) = top
+                .iter()
+                .find(|(key, _)| key != "$schema" && key != "mcpServers")
+            {
+                return Err(file(Problem::Unknown(key.clone())));
             }
             servers_of(&value).map_err(file)?
         }
@@ -362,14 +368,14 @@ fn claude_code(entry: &Value) -> Result<Transport, Problem> {
 }
 
 /// An Agent Plugins server, which is one of the specification's closed
-/// variants.
+/// variants. Codex adds an `extensions` object to each, which is skipped.
 fn agent_plugins(entry: &Value) -> Result<Transport, Problem> {
     let members = entry.as_object().ok_or(Problem::NotObject)?;
     once(members)?;
     let kind = text(entry, "type")?.ok_or(Problem::Missing("type"))?;
     let keys: &[&str] = match kind.as_str() {
-        "stdio" => &["type", "command", "args", "env", "cwd"],
-        "streamable-http" | "sse" => &["type", "url", "headers"],
+        "stdio" => &["type", "command", "args", "env", "cwd", "extensions"],
+        "streamable-http" | "sse" => &["type", "url", "headers", "extensions"],
         _ => return Err(Problem::Transport(kind, Format::AgentPlugins)),
     };
     if let Some((key, _)) = members
@@ -377,6 +383,12 @@ fn agent_plugins(entry: &Value) -> Result<Transport, Problem> {
         .find(|(key, _)| !keys.contains(&key.as_str()))
     {
         return Err(Problem::Unknown(key.clone()));
+    }
+    if entry
+        .get("extensions")
+        .is_some_and(|value| value.as_object().is_none())
+    {
+        return Err(Problem::Kind("extensions"));
     }
     if kind == "stdio" {
         let cwd = text(entry, "cwd")?;
@@ -463,12 +475,12 @@ fn table(entry: &Value, key: &'static str) -> Result<BTreeMap<String, String>, P
     Ok(table)
 }
 
-/// A name with no `/`, or a path that starts with `./` and stays inside
-/// the plugin, as the specification's `command` must be.
+/// A name with no `/`, or a path that starts with `./` and names a file
+/// inside the plugin, as the specification's `command` must be.
 fn bare_or_inside(command: &str) -> bool {
     match command.strip_prefix("./") {
-        Some(path) => inside(path),
-        None => !command.is_empty() && !command.contains('/'),
+        Some(path) => inside(path).is_some_and(|depth| depth > 0),
+        None => !matches!(command, "" | "." | "..") && !command.contains('/'),
     }
 }
 
@@ -491,24 +503,21 @@ fn valid_cwd(cwd: &str) -> bool {
             }
         }
     };
-    inside(path)
+    inside(path).is_some()
 }
 
-/// Whether a relative path stays inside the directory it starts from, by
-/// its parts alone.
-fn inside(path: &str) -> bool {
+/// How deep a relative path ends inside the directory it starts from, by
+/// its parts alone, or `None` if it leaves it.
+fn inside(path: &str) -> Option<usize> {
     let mut depth = 0usize;
     for part in path.split('/') {
         match part {
             "" | "." => {}
-            ".." => match depth.checked_sub(1) {
-                Some(up) => depth = up,
-                None => return false,
-            },
+            ".." => depth = depth.checked_sub(1)?,
             _ => depth += 1,
         }
     }
-    true
+    Some(depth)
 }
 
 /// An absolute HTTP or HTTPS URL, with no user and no fragment, that uses
@@ -541,9 +550,9 @@ fn valid_url(url: &str) -> bool {
     };
     let port = match port {
         "" => true,
-        port => port
-            .strip_prefix(':')
-            .is_some_and(|digits| digits.bytes().all(|b| b.is_ascii_digit())),
+        port => port.strip_prefix(':').is_some_and(|digits| {
+            digits.bytes().all(|b| b.is_ascii_digit()) && digits.parse::<u16>().is_ok()
+        }),
     };
     let loopback = match host {
         Host::V6(address) => match address.parse::<Ipv6Addr>() {
@@ -555,7 +564,8 @@ fn valid_url(url: &str) -> bool {
             if name.is_empty() || !name.bytes().all(allowed) {
                 return false;
             }
-            name == "localhost" || name.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+            name.eq_ignore_ascii_case("localhost")
+                || name.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
         }
     };
     port && (secure || loopback)
@@ -567,9 +577,14 @@ enum Host<'a> {
 }
 
 /// An HTTP field: a name that is a token, and a value of visible
-/// characters, spaces, and tabs.
+/// characters, spaces, and tabs, with no space or tab at either end.
 fn valid_header(name: &str, value: &str) -> bool {
     let token = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
     let visible = |b: u8| b == b'\t' || (b' '..0x7f).contains(&b) || b >= 0x80;
-    !name.is_empty() && name.bytes().all(token) && value.bytes().all(visible)
+    let blank = |b: &u8| matches!(b, b' ' | b'\t');
+    !name.is_empty()
+        && name.bytes().all(token)
+        && value.bytes().all(visible)
+        && !value.as_bytes().first().is_some_and(blank)
+        && !value.as_bytes().last().is_some_and(blank)
 }

@@ -11,10 +11,12 @@ const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
 
 /// The servers in a source whose only file is `format`'s, holding `text`.
 fn servers(format: Format, text: &str) -> Result<Vec<Server>, Error> {
-    mcp::find([format.file()], format, |path| {
+    let (read, servers) = mcp::find([format.file()], format, |path| {
         assert_eq!(path, format.file());
         Ok(text.as_bytes().to_vec())
-    })
+    })?;
+    assert_eq!(read, format);
+    Ok(servers)
 }
 
 /// The problem with `text` read as `format`, and the server it names.
@@ -149,6 +151,26 @@ fn reads_the_agent_plugins_expansion_and_path_examples() {
 }
 
 #[test]
+fn reads_codexs_extensions_in_an_agent_plugins_server() {
+    // Codex's example of MCP authentication, in its plugin documentation.
+    let codex = include_str!("mcp/codex-auth.json");
+    assert_eq!(
+        servers(Format::AgentPlugins, codex).unwrap(),
+        [server(
+            "docs",
+            Transport::Http {
+                url: "https://example.com/mcp".to_string(),
+                headers: map(&[]),
+            },
+        )]
+    );
+    assert_eq!(
+        plugins_problem(r#"{"type": "stdio", "command": "c", "extensions": []}"#),
+        Problem::Kind("extensions")
+    );
+}
+
+#[test]
 fn reads_the_claude_code_examples() {
     // A plugin's `.mcp.json`, from Claude Code's MCP documentation.
     let plugin = include_str!("mcp/claude-code-plugin.json");
@@ -256,7 +278,9 @@ fn a_source_with_both_files_is_read_from_the_targets_own() {
             })
         });
         assert_eq!(asked, [file]);
-        let names: Vec<String> = read.unwrap().into_iter().map(|s| s.name).collect();
+        let (format, servers) = read.unwrap();
+        assert_eq!(format, native);
+        let names: Vec<String> = servers.into_iter().map(|s| s.name).collect();
         let expected: &[&str] = match native {
             Format::ClaudeCode => &["claude"],
             Format::AgentPlugins => &[],
@@ -268,10 +292,15 @@ fn a_source_with_both_files_is_read_from_the_targets_own() {
 #[test]
 fn a_source_with_one_file_is_read_from_it_for_either_target() {
     for native in [Format::ClaudeCode, Format::AgentPlugins] {
-        for (file, text) in [
-            (".mcp.json", r#"{"one": {"command": "one"}}"#.to_string()),
+        for (file, format, text) in [
+            (
+                ".mcp.json",
+                Format::ClaudeCode,
+                r#"{"one": {"command": "one"}}"#.to_string(),
+            ),
             (
                 "mcp.json",
+                Format::AgentPlugins,
                 format!(
                     r#"{{"$schema": "{SCHEMA}",
                     "mcpServers": {{"one": {{"type": "stdio", "command": "one"}}}}}}"#
@@ -282,7 +311,10 @@ fn a_source_with_one_file_is_read_from_it_for_either_target() {
                 assert_eq!(path, file);
                 Ok(text.as_bytes().to_vec())
             });
-            assert_eq!(read.unwrap(), [server("one", stdio("one", &[], &[], None))]);
+            assert_eq!(
+                read.unwrap(),
+                (format, vec![server("one", stdio("one", &[], &[], None))])
+            );
         }
     }
 }
@@ -566,6 +598,14 @@ fn agent_plugins_requires_its_schema_and_nothing_else_at_the_top() {
         ),
         (None, Problem::Unknown("servers".to_string()))
     );
+    // The `$schema` says which rules the other keys are read by.
+    assert_eq!(
+        problem(
+            Format::AgentPlugins,
+            &text(&format!(r#""$schema": "{older}", "servers": {{}},"#))
+        ),
+        (None, Problem::Schema(Some(older.to_string())))
+    );
     let error = servers(Format::AgentPlugins, &text("")).unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -622,6 +662,11 @@ fn agent_plugins_commands_are_a_bare_name_or_a_path_inside_the_plugin() {
     }
     for command in [
         "",
+        ".",
+        "..",
+        "./",
+        "./.",
+        "./a/..",
         "bin/server",
         "/usr/bin/node",
         "../x",
@@ -685,6 +730,7 @@ fn agent_plugins_urls_are_absolute_and_https_unless_on_loopback() {
         "HTTPS://deploy.example.com",
         "https://deploy.example.com:8443/mcp?x=1",
         "http://localhost:8080/mcp",
+        "http://LOCALHOST:65535",
         "http://127.0.0.1/mcp",
         "http://127.9.9.9:1",
         "http://[::1]:3000/mcp",
@@ -713,6 +759,8 @@ fn agent_plugins_urls_are_absolute_and_https_unless_on_loopback() {
         "http://localhost.example.com",
         "http://[::2]/mcp",
         "http://128.0.0.1",
+        "https://deploy.example.com:65536/mcp",
+        "https://deploy.example.com:x/mcp",
         "https://${HOST}/mcp",
     ] {
         assert_eq!(
@@ -741,6 +789,8 @@ fn agent_plugins_headers_are_valid_fields_named_once_in_any_case() {
         (r#"{"X:Tenant": "a"}"#, "X:Tenant"),
         (r#"{"X-Tenant": "a\r\nInjected: b"}"#, "X-Tenant"),
         (r#"{"X-Tenant": "a\u0000"}"#, "X-Tenant"),
+        (r#"{"X-Tenant": " a"}"#, "X-Tenant"),
+        (r#"{"X-Tenant": "a\t"}"#, "X-Tenant"),
         (r#"{"X-Tenant": "a", "x-tenant": "b"}"#, "x-tenant"),
     ] {
         assert_eq!(

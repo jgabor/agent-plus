@@ -945,6 +945,7 @@ const TARGETS: [Target; 16] = [
             include_str!("../../extensions/tests/mcp/agent-plugins-servers.json"),
             include_str!("../../extensions/tests/mcp/agent-plugins-expansion.json"),
             include_str!("../../extensions/tests/mcp/agent-plugins-paths.json"),
+            include_str!("../../extensions/tests/mcp/codex-auth.json"),
             include_str!("../../extensions/tests/mcp/claude-code-plugin.json"),
             include_str!("../../extensions/tests/mcp/claude-code-project.json"),
         ],
@@ -975,6 +976,7 @@ const TARGETS: [Target; 16] = [
             "\"cwd\"",
             "\"url\"",
             "\"headers\"",
+            "\"extensions\"",
             "\"PLUGIN_ROOT\"",
             "${PLUGIN_ROOT}",
             "${PLUGIN_DATA}",
@@ -1069,8 +1071,8 @@ fn mcp_input(input: &str) -> bool {
         |format: Format| mcp::find([format.file()], format, |_| Ok(input.as_bytes().to_vec()));
     let claude = read(Format::ClaudeCode);
     match read(Format::AgentPlugins) {
-        Ok(plugins) => {
-            same_servers(claude, plugins);
+        Ok((_, plugins)) => {
+            same_servers(claude.map(|(_, servers)| servers), plugins);
             true
         }
         Err(_) => false,
@@ -3147,11 +3149,11 @@ mod tests {
         let corpus = TARGETS[15].corpus;
         assert_eq!(TARGETS[15].name, "mcp");
         assert!(!mcp_input(corpus[0]));
-        for input in &corpus[1..4] {
+        for input in &corpus[1..5] {
             assert!(mcp_input(input), "{input:?}");
         }
         // Claude Code's examples have no `$schema`.
-        for input in &corpus[4..] {
+        for input in &corpus[5..] {
             assert!(!mcp_input(input), "{input:?}");
         }
     }

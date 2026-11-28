@@ -524,13 +524,13 @@ fn run_step(
         .stdout(Stdio::from(io::stderr()));
     let couldnt = |e: io::Error| Problem(format!("couldn't run {}: {e}", step.script));
     let (mut child, watcher) = group::start(&mut command).map_err(couldnt)?;
-    let leader = child.id();
+    let (pid, group) = (child.id(), watcher.group());
     let (ended, end) = mpsc::channel::<()>();
     let timer = thread::spawn(move || {
         if end.recv_timeout(Duration::from_secs(limit)) != Err(mpsc::RecvTimeoutError::Timeout) {
             return None;
         }
-        Some(stop_late(leader))
+        Some(stop_late(pid, group))
     });
     // Only the step's end says that it ended, so it is reaped before its group
     // is stopped, as a merge's worker is.
@@ -538,7 +538,7 @@ fn run_step(
     drop(ended);
     let stopped = timer.join().unwrap_or(None);
     // What the step left running.
-    group::stop(leader);
+    group::stop(group);
     watcher.end();
     let status = status?;
     // A step that passed just as the timer fired did pass.
@@ -554,11 +554,12 @@ fn run_step(
 }
 
 /// Stops a step that ran past its limit, and says what it was running: each
-/// process in its group, and each below it. The group is held still while
-/// `ps` lists them. Each other group that the step started, as GNU `timeout`
-/// starts one, is asked to end with `SIGTERM`, so that it stops what it runs.
-fn stop_late(leader: u32) -> String {
-    group::signal(leader, "-STOP");
+/// process in its group but the group's watcher, and each below it. The group
+/// is held still while `ps` lists them. Each other group that the step
+/// started, as GNU `timeout` starts one, is asked to end with `SIGTERM`, so
+/// that it stops what it runs.
+fn stop_late(pid: u32, group: u32) -> String {
+    group::signal(group, "-STOP");
     let listed = Command::new("ps")
         .args(["-A", "-o", "pid=,ppid=,pgid=,etime=,args="])
         .stdin(Stdio::null())
@@ -567,15 +568,15 @@ fn stop_late(leader: u32) -> String {
     let listing = match listed {
         Ok(output) if output.status.success() => {
             let text = String::from_utf8_lossy(&output.stdout);
-            let step = step_processes(&text, &leader.to_string());
-            let mut groups: Vec<u32> = (step.iter())
-                .filter_map(|(_, group, _)| group.parse().ok())
-                .filter(|group| *group != leader)
+            let step = step_processes(&text, &pid.to_string(), &group.to_string());
+            let mut others: Vec<u32> = (step.iter())
+                .filter_map(|(_, other, _)| other.parse().ok())
+                .filter(|other| *other != group)
                 .collect();
-            groups.sort_unstable();
-            groups.dedup();
-            for group in groups {
-                group::signal(group, "-TERM");
+            others.sort_unstable();
+            others.dedup();
+            for other in others {
+                group::signal(other, "-TERM");
             }
             let mut listing = "while these ran:".to_string();
             for (pid, _, rest) in step {
@@ -586,15 +587,15 @@ fn stop_late(leader: u32) -> String {
         Ok(output) => format!("and `ps` couldn't list what ran: {}", output.status),
         Err(e) => format!("and `ps` couldn't list what ran: {e}"),
     };
-    group::stop(leader);
+    group::stop(group);
     listing
 }
 
 /// The step's processes in `ps`'s `text`, each as its id, its group's, and
-/// what follows them: the leader first, then each process below it, and each
-/// other process in its group, whose parent may have ended, with each process
-/// below that.
-fn step_processes<'a>(text: &'a str, leader: &str) -> Vec<(&'a str, &'a str, &'a str)> {
+/// what follows them: the step's `pid` first, then each process below it, and
+/// each other process in its `group` but the group's watcher, which leads it,
+/// whose parent may have ended, with each process below that.
+fn step_processes<'a>(text: &'a str, pid: &str, group: &str) -> Vec<(&'a str, &'a str, &'a str)> {
     let processes: Vec<(&str, &str, &str, &str)> = text
         .lines()
         .filter_map(|line| {
@@ -609,22 +610,22 @@ fn step_processes<'a>(text: &'a str, leader: &str) -> Vec<(&'a str, &'a str, &'a
         })
         .collect();
     let mut left: Vec<&str> = (processes.iter())
-        .filter(|(pid, _, group, _)| *group == leader && *pid != leader)
-        .map(|(pid, _, _, _)| *pid)
+        .filter(|(id, _, of, _)| *of == group && *id != group && *id != pid)
+        .map(|(id, _, _, _)| *id)
         .collect();
-    left.push(leader);
+    left.push(pid);
     let mut seen = HashSet::new();
     let mut step = Vec::new();
     while let Some(id) = left.pop() {
         if !seen.insert(id) {
             continue;
         }
-        for &(pid, ppid, group, rest) in &processes {
-            if pid == id {
-                step.push((pid, group, rest));
+        for &(process, parent, of, rest) in &processes {
+            if process == id {
+                step.push((process, of, rest));
             }
-            if ppid == id {
-                left.push(pid);
+            if parent == id {
+                left.push(process);
             }
         }
     }
@@ -658,19 +659,22 @@ mod tests {
     #[test]
     fn a_late_step_lists_its_group_and_each_process_below_it() {
         // As `ps -A -o pid=,ppid=,pgid=,etime=,args=` prints them. The step
-        // leads group 10, 12 is a `timeout` it started, 14 is in its group
-        // but its parent ended, and 1 and 20 aren't the step's.
+        // is 10, in group 9, which its watcher leads. 12 is a `timeout` it
+        // started, 14 is in its group but its parent ended, and 1, 2, and 20
+        // aren't the step's.
         let text = "    1     0     1    05:00 init
-   10     1    10    00:10 /bin/sh step.sh
-   11    10    10    00:10 sleep 121
+    2     1     2    00:11 xtask journey
+    9     2     9    00:10 sh -c read _
+   10     2     9    00:10 /bin/sh step.sh
+   11    10     9    00:10 sleep 121
    12    10    12    00:10 timeout 130 sh -c x
    13    12    12    00:10 sh -c x
-   14     1    10    00:09 sleep 123
+   14     1     9    00:09 sleep 123
    15    14    15    00:09 timeout 900 y
    20     1    20    05:00 other
 ";
-        let listed = step_processes(text, "10");
-        assert_eq!(listed[0], ("10", "10", "00:10 /bin/sh step.sh"));
+        let listed = step_processes(text, "10", "9");
+        assert_eq!(listed[0], ("10", "9", "00:10 /bin/sh step.sh"));
         let mut ids: Vec<&str> = listed.iter().map(|(pid, _, _)| *pid).collect();
         ids.sort_unstable();
         assert_eq!(ids, ["10", "11", "12", "13", "14", "15"]);

@@ -356,8 +356,8 @@ pub fn record(name: &'static str, passed: bool, failed: &mut Failed) {
     }
 }
 
-/// Fails before any check runs when a tool is missing, because a missing tool
-/// says nothing about the change.
+/// Fails before any check runs when a tool or the macOS target is missing,
+/// because neither says anything about the change.
 pub fn require_tools(root: &Path) -> Result<(), Problem> {
     for (tool, component) in [("fmt", "rustfmt"), ("clippy", "clippy")] {
         let output = Command::new("cargo")
@@ -374,13 +374,20 @@ pub fn require_tools(root: &Path) -> Result<(), Problem> {
     }
     // The compiler cargo runs, as cargo finds it.
     let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let name = rustc.to_string_lossy();
     let output = Command::new(&rustc)
         .args(["--print", "target-libdir", "--target", MACOS])
         .current_dir(root)
         .output()
-        .map_err(|error| Problem(format!("couldn't run `rustc`: {error}")))?;
+        .map_err(|error| Problem(format!("couldn't run `{name}`: {error}")))?;
+    if !output.status.success() {
+        return Err(Problem(format!(
+            "`{name}` can't run: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
     let libdir = String::from_utf8_lossy(&output.stdout);
-    if !output.status.success() || !Path::new(libdir.trim()).is_dir() {
+    if !Path::new(libdir.trim()).is_dir() {
         return Err(Problem(format!(
             "the toolchain has no standard library for `{MACOS}`, which `lint-macos` needs. Install it with `rustup target add {MACOS}`"
         )));

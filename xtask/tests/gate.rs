@@ -308,6 +308,30 @@ fn missing_macos_target_is_an_environment_error() {
 }
 
 #[test]
+fn a_compiler_that_fails_is_an_environment_error() {
+    let root = workspace("badrustc", GOOD);
+    let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join("badrustc-bin");
+    fs::create_dir_all(&bin).unwrap();
+    let rustc = bin.join("broken-rustc");
+    common::write_tool(&rustc, "#!/bin/sh\necho planted >&2\nexit 1\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .arg("gate")
+        .current_dir(&root)
+        .env("PATH", common::path(&[]))
+        .env("RUSTC", &rustc)
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert!(stdout(&output).is_empty(), "{}", stdout(&output));
+    let stderr = stderr(&output);
+    assert!(
+        stderr.contains("broken-rustc` can't run: planted"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn missing_cargo_is_an_environment_error() {
     let root = workspace("nocargo", GOOD);
     let output = Command::new(env!("CARGO_BIN_EXE_xtask"))

@@ -803,13 +803,12 @@ issue with no parent and no `auto:*`, `answer-needed`, `land-needed`,
 `action-needed`, or `in-progress` label that already covers the gap. It adopts
 that issue as a sub-issue, with the parent's label, if it has no sub-issues of
 its own, and its definition of done names checks and not a decision of the
-owner's. An adopted
-issue counts as a filed one. The planner files none if the issues in progress
-and the issues `cargo xtask next` lists already fill the worker slots on Linux.
-It also keeps a parent to at most 3 open sub-issues without `land-needed`,
-whether they are blocked or not, because a sub-issue filed far ahead is written
-before the work it builds on exists. A prepared PR waiting for the owner
-doesn't count.
+owner's. An adopted issue counts as a filed one. The planner files none if the
+issues in progress and the issues `cargo xtask next` lists already fill the
+worker slots on Linux. It also keeps a parent to at most 3 open sub-issues
+without `land-needed`, whether they are blocked or not, because a sub-issue
+filed far ahead is written before the work it builds on exists. A prepared PR
+waiting for the owner doesn't count.
 
 Every run starts by adopting the issues that hold up labeled work: each open
 issue with no parent and no label, filed by the owner's account, that an open
@@ -863,9 +862,8 @@ closes those. It never adds or removes a label, and never works an issue.
 It says what each of the rest needs in one comment on `Roadmap details`, which
 it replaces on every run: the owner's actions first, then to label, to answer,
 waiting, or after v0.1.0, each with one line of reason, and the most urgent
-first. The comment also lists the
-open parents whose sub-issues are all closed, labeled or not, because closing
-a parent is the owner's.
+first. The comment also lists the open parents whose sub-issues are all
+closed, labeled or not, because closing a parent is the owner's.
 
 Triage also runs `to11y rate_limit_status` for each harness the worker brief
 names. Under the owner's actions, the comment names each harness whose result

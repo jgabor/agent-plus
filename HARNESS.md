@@ -1175,7 +1175,7 @@ PR's proof and its squash. The refresh lets both go before it proves `main`.
    So a run where every PR is proven pays nothing more. If `main` fails too, the
    fault is the machine's or `main`'s. Then no PR that failed that way in the
    run loses `land-needed` or gets a comment, and `refresh` names what failed
-   on stderr and in the run's summary, and exits 1. Otherwise the failure is the
+   on stderr, and exits 1. Otherwise the failure is the
    change's. For a failure that is the change's, `refresh` removes `land-needed`
    from the PR and its issue, so the dispatcher restarts the issue. It tries
    each one, even when one fails, and names each failure. Then it comments on
@@ -1184,13 +1184,12 @@ PR's proof and its squash. The refresh lets both go before it proves `main`.
    posts nothing. Either way auto-merge stays armed, so the PR merges once a
    refresh proves it, without another approval.
 
-Before each proof, `refresh` prints `refresh: proving PR 5 (1 of 2)`. In
-Actions, each proof sits in a `::group::PR 5 (1 of 2): <title>` fold, and the
-proof of `main` in its own fold. `refresh` appends a table to
-`$GITHUB_STEP_SUMMARY`, with a row per PR: the PR, the verdict (`merged`,
+Before each proof, `refresh` prints `refresh: proving PR 5 (1 of 2)`, and a
+proven PR that stays open says why in a line of its own. The owner reads a
+run in `journalctl --user -u agent-plus-refresh`. A run that found a PR ends
+its output with a table, with a row per PR: the PR, the verdict (`merged`,
 `proven`, or `not proven`), the status description, and how long the proof
-took. Under the table, a line for each proven PR that stays open says why.
-Elsewhere it prints no fold markers and writes no summary.
+took. A run that found none prints nothing.
 
 Each `prepare` proves its PR with the xtask of the `main` it fetched, as in the
 [merge sequence](#merge-sequence), so a PR that changes `xtask/` outside

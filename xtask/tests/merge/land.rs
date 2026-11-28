@@ -31,10 +31,7 @@ fn land_squashes_what_only_the_owner_may_merge() {
 #[test]
 fn land_waits_for_the_merge_slot() {
     let repo = Repo::new("land-slot").on_main();
-    let directory = repo.root.join(".git/xtask");
-    fs::create_dir_all(&directory).unwrap();
-    let held = fs::File::create(directory.join("merge.lock")).unwrap();
-    held.lock().unwrap();
+    let held = repo.hold("merge.lock");
     let child = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .args(["land", "9"])

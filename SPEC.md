@@ -1937,15 +1937,16 @@ moving it over the old one, and writes others in place.
 
 | State | Kept by | Claude Code | Codex |
 |---|---|---|---|
-| Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename |
-| First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | `~/.codex/config.toml`, which the adapter writes on every run, so nothing is kept |
-| Conversation history | `PERSIST sessions` and `PERSIST home` | A file per session in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place |
+| Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it |
+| First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run |
+| Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place |
 
 - The adapter maps each name to that harness's own files, so a `PERSIST`
   line still works after you change `AGENT`.
-- With `AUTH login`, Claude Code keeps these files in the directory that
+- With `AUTH login`, Claude Code writes these files in the directory that
   the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH](#auth)), in place of
-  `~/.claude` and `~`.
+  `~/.claude` and `~`. `PERSIST home` then keeps the rest of that directory
+  too.
 - Only `PERSIST home` keeps the rest of what a harness writes, such as the
   prompts you typed (`~/.claude/history.jsonl` and `~/.codex/history.jsonl`)
   and Claude Code's file snapshots for rewinding.
@@ -1955,8 +1956,7 @@ moving it over the old one, and writes others in place.
   `ap reset <agent>` deletes it.
 - Only `AUTH login` persists a sign-in. Without it, `PERSIST home` leaves
   out the harness's login files. Claude Code's `.claude.json` isn't a
-  credential file: `AUTH login` and `PERSIST home` both keep it, and the
-  adapter prepares it only when it is absent.
+  credential file, and the adapter prepares it only when it is absent.
 - Both names keep one history per host directory. Two directories with the
   same name both appear as `~/<name>` in the guest, and `ap` puts the right
   history in place when the run starts. A run whose working directory isn't

@@ -100,10 +100,7 @@ fn a_worktree_locked_by_a_killed_attempt_is_cleared() {
 #[test]
 fn a_merge_waits_for_the_merge_slot() {
     let repo = Repo::new("slot");
-    let directory = repo.root.join(".git/xtask");
-    fs::create_dir_all(&directory).unwrap();
-    let held = fs::File::create(directory.join("merge.lock")).unwrap();
-    held.lock().unwrap();
+    let held = repo.hold("merge.lock");
     let mut child = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .args(["merge", "9"])
@@ -360,15 +357,11 @@ fn a_waiter_keeps_its_place_while_it_waits_for_a_turn() {
     let repo = Repo::new("queue-turn");
     repo.other_pr(10, "8-y", &Pr::default());
     repo.other_pr(11, "6-w", &Pr::default());
-    let directory = repo.root.join(".git/xtask");
-    fs::create_dir_all(&directory).unwrap();
-    let turn = fs::File::create(directory.join("turn.lock")).unwrap();
-    turn.lock().unwrap();
+    let turn = repo.hold("turn.lock");
     let deadline = Instant::now() + Duration::from_secs(120);
     // It says so once it has let the slot go.
     let first = Waiter::start(&repo, &["merge", "9"], deadline);
-    let slot = fs::File::create(directory.join("merge.lock")).unwrap();
-    slot.lock().unwrap();
+    let slot = repo.hold("merge.lock");
     let waiters = [
         first,
         Waiter::start(&repo, &["prepare", "10"], deadline),
@@ -398,10 +391,7 @@ fn a_waiter_keeps_its_place_while_it_waits_for_a_turn() {
 fn a_killed_waiter_holds_no_one_up() {
     let repo = Repo::new("queue-killed");
     repo.other_pr(10, "8-y", &Pr::default());
-    let directory = repo.root.join(".git/xtask");
-    fs::create_dir_all(&directory).unwrap();
-    let held = fs::File::create(directory.join("merge.lock")).unwrap();
-    held.lock().unwrap();
+    let held = repo.hold("merge.lock");
     let deadline = Instant::now() + Duration::from_secs(120);
     let mut killed = Waiter::start(&repo, &["merge", "9"], deadline);
     let second = Waiter::start(&repo, &["merge", "10"], deadline);
@@ -410,7 +400,7 @@ fn a_killed_waiter_holds_no_one_up() {
     // watcher then kills the rest, which leaves the first number behind.
     killed.child.kill().unwrap();
     assert_eq!(killed.child.wait().unwrap().code(), None);
-    let first = directory.join("merge-queue/0.lock");
+    let first = repo.root.join(".git/xtask/merge-queue/0.lock");
     loop {
         let left = fs::File::open(&first).expect("the killed waiter's number is gone");
         if left.try_lock_shared().is_ok() {
@@ -441,10 +431,7 @@ pub(super) fn assert_merged_after(calls: &str, number: u64) {
 #[test]
 fn a_merge_whose_xtask_of_main_cant_start_ends_its_wait() {
     let repo = Repo::new("cant-start");
-    let directory = repo.root.join(".git/xtask");
-    fs::create_dir_all(&directory).unwrap();
-    let held = fs::File::create(directory.join("merge.lock")).unwrap();
-    held.lock().unwrap();
+    let held = repo.hold("merge.lock");
     // The stand-in build then leaves a program that nobody can run.
     let child = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
@@ -498,10 +485,7 @@ fn a_command_that_a_merge_starts_holds_neither_the_slot_nor_the_turn() {
 #[test]
 fn the_pr_is_read_again_after_the_slot() {
     let repo = Repo::new("read-again");
-    let directory = repo.root.join(".git/xtask");
-    fs::create_dir_all(&directory).unwrap();
-    let held = fs::File::create(directory.join("merge.lock")).unwrap();
-    held.lock().unwrap();
+    let held = repo.hold("merge.lock");
     let child = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .args(["merge", "9"])
@@ -543,10 +527,7 @@ fn the_xtask_of_main_ends_the_wait_that_the_merge_posted() {
     };
     let changed = repo.bin.join("pr-release.json");
     fs::write(&changed, pr_json(&release, "OPEN")).unwrap();
-    let directory = repo.root.join(".git/xtask");
-    fs::create_dir_all(&directory).unwrap();
-    let held = fs::File::create(directory.join("merge.lock")).unwrap();
-    held.lock().unwrap();
+    let held = repo.hold("merge.lock");
     let child = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .args(["merge", "9"])
@@ -631,10 +612,7 @@ fn a_wait_posts_nothing_on_a_merged_pr() {
 /// Runs `land` while another run holds the merge slot, and lets the slot go
 /// once `land` says that it waits for it.
 fn run_while_the_slot_is_held_for_a_moment(repo: &Repo) -> Output {
-    let directory = repo.root.join(".git/xtask");
-    fs::create_dir_all(&directory).unwrap();
-    let held = fs::File::create(directory.join("merge.lock")).unwrap();
-    held.lock().unwrap();
+    let held = repo.hold("merge.lock");
     let said = repo.temp.join("land.err");
     let child = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
@@ -677,10 +655,7 @@ fn wait_for_the_early_check(repo: &Repo) {
 /// waits for the slot.
 #[track_caller]
 fn run_while_the_slot_is_held(repo: &Repo, command: &str) -> Output {
-    let directory = repo.root.join(".git/xtask");
-    fs::create_dir_all(&directory).unwrap();
-    let held = fs::File::create(directory.join("merge.lock")).unwrap();
-    held.lock().unwrap();
+    let held = repo.hold("merge.lock");
     let mut child = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .args([command, "9"])
@@ -789,10 +764,7 @@ fn a_hill_line_the_proof_would_refuse_fails_before_the_slot() {
 #[test]
 fn the_xtask_of_main_checks_the_hill_line_again_under_the_slot() {
     let repo = Repo::new("early-hill-again");
-    let directory = repo.root.join(".git/xtask");
-    fs::create_dir_all(&directory).unwrap();
-    let held = fs::File::create(directory.join("merge.lock")).unwrap();
-    held.lock().unwrap();
+    let held = repo.hold("merge.lock");
     let child = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .args(["merge", "9"])
@@ -816,10 +788,7 @@ fn the_xtask_of_main_checks_the_hill_line_again_under_the_slot() {
 #[test]
 fn the_xtask_of_main_checks_what_waits_again_under_the_slot() {
     let repo = Repo::new("early-owner-again");
-    let directory = repo.root.join(".git/xtask");
-    fs::create_dir_all(&directory).unwrap();
-    let held = fs::File::create(directory.join("merge.lock")).unwrap();
-    held.lock().unwrap();
+    let held = repo.hold("merge.lock");
     let child = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .args(["merge", "9"])

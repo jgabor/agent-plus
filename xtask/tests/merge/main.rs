@@ -393,6 +393,15 @@ impl Repo {
         fs::write(repo.bin.join("calls"), "").unwrap();
         repo
     }
+    /// Holds a lock in the repository's lock directory, as another run would.
+    fn hold(&self, name: &str) -> fs::File {
+        let directory = self.root.join(".git/xtask");
+        fs::create_dir_all(&directory).unwrap();
+        let held = fs::File::create(directory.join(name)).unwrap();
+        held.lock().unwrap();
+        held
+    }
+
     fn set_pr(&self, pr: &Pr) {
         fs::write(self.bin.join("pr.json"), pr_json(pr, pr.state)).unwrap();
         fs::write(self.bin.join("pr-merged.json"), pr_json(pr, "MERGED")).unwrap();

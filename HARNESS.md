@@ -860,9 +860,9 @@ closes a parent, or an issue labeled `action-needed`, because only the owner
 closes those. It never adds or removes a label, and never works an issue.
 
 It says what each of the rest needs in one comment on `Roadmap details`, which
-it replaces on every run: the owner's actions first, then to label, to answer,
-waiting, or after v0.1.0, each with one line of reason, and the most urgent
-first. The comment also lists the open parents whose sub-issues are all
+it replaces on every run: to label, to answer, waiting, or after v0.1.0, each
+with one line of reason, and the most urgent first. The `action-needed` issues
+come first, above all of these. The comment also lists the open parents whose sub-issues are all
 closed, labeled or not, because closing a parent is the owner's.
 
 Triage also runs `to11y rate_limit_status` for each harness the worker brief

@@ -21,6 +21,11 @@ fn unarmed(row: &str) -> String {
     row.replace(ARMED, "null")
 }
 
+/// The table that ends a refresh's output, or nothing if there is none.
+fn summed_up(out: &str) -> &str {
+    out.find("| PR | Verdict |").map_or("", |at| &out[at..])
+}
+
 pub(super) fn merged(number: u64, head: &str) -> String {
     format!("gh pr merge {number} -R o/r --squash --delete-branch --match-head-commit {head}")
 }
@@ -233,16 +238,14 @@ fn a_refresh_proves_and_merges_each_armed_land_needed_pr_oldest_first() {
             .unwrap_or_else(|| panic!("no `{text}` in:\n{out}"))
     };
     assert!(line("refresh: proving PR 5 (1 of 2)") < line("refresh: proving PR 9 (2 of 2)"));
-    // Outside Actions, a fold marker is noise.
-    assert!(!out.contains("::"), "{out}");
     // Every PR was proven, so `main` needn't be.
     assert!(!out.contains("proving `main`"), "{out}");
 }
 
-/// In Actions, each proof folds under its PR, and the run's page sums them up.
+/// The run ends with a row per PR, in its own output, in Actions as anywhere.
 #[test]
-fn a_refresh_in_actions_folds_each_proof_and_sums_them_up() {
-    let repo = Repo::new("refresh-actions");
+fn a_refresh_sums_up_each_pr_in_its_own_output() {
+    let repo = Repo::new("refresh-sums-up");
     repo.other_pr(
         5,
         "8-y",
@@ -275,14 +278,13 @@ fn a_refresh_in_actions_folds_each_proof_and_sums_them_up() {
     ]);
     repo.set_land_needed(&[6, 7, 8]);
     repo.set_green(&four);
-    let summary = repo.temp.join("summary.md");
-    fs::write(&summary, "earlier\n").unwrap();
+    let page = repo.temp.join("summary.md");
     repo.git(&["checkout", "-q", "main"]);
     let output = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .arg("refresh")
         .env("GITHUB_ACTIONS", "true")
-        .env("GITHUB_STEP_SUMMARY", &summary)
+        .env("GITHUB_STEP_SUMMARY", &page)
         .output()
         .unwrap();
     assert_eq!(
@@ -298,45 +300,39 @@ fn a_refresh_in_actions_folds_each_proof_and_sums_them_up() {
             .unwrap_or_else(|| panic!("no `{text}` in:\n{out}"))
     };
     let proving = line("refresh: proving PR 9 (2 of 2)");
-    let opened = line("::group::PR 9 (2 of 2): Nine");
     let proved = out.find("prepare: PR 9 is ready to merge").expect(&out);
-    assert!(line("::group::PR 5 (1 of 2): t") < proving, "{out}");
-    assert!(proving < opened && opened < proved, "{out}");
-    assert!(proved < out.rfind("::endgroup::\n").unwrap(), "{out}");
-    // PR 5 failed, so `main` was proven in a fold of its own.
+    assert!(line("refresh: proving PR 5 (1 of 2)") < proving, "{out}");
+    assert!(proving < proved, "{out}");
+    // PR 5 failed, so `main` was proven before PR 9.
     assert!(
-        line("::group::PR 5 (1 of 2): t") < line("::group::`main`"),
+        line("refresh: proving PR 5 (1 of 2)")
+            < line("refresh: proving `main`, to tell a fault of this machine from the PR's"),
         "{out}"
     );
-    assert!(line("::group::`main`") < proving, "{out}");
-    assert_eq!(out.matches("::group::").count(), 3, "{out}");
-    assert_eq!(out.matches("::endgroup::").count(), 3, "{out}");
+    assert!(!out.contains("::"), "{out}");
+    assert!(!page.exists());
 
-    let summary = fs::read_to_string(&summary).unwrap();
+    let summary = summed_up(&out);
+    assert!(proved < out.find(summary).unwrap(), "{out}");
     let rows: Vec<&str> = summary.lines().collect();
     assert_eq!(
-        rows[..4],
-        [
-            "earlier",
-            "",
-            "| PR | Verdict | Status | Took |",
-            "|---|---|---|---|"
-        ]
+        rows[..2],
+        ["| PR | Verdict | Status | Took |", "|---|---|---|---|"]
     );
-    assert_eq!(rows[4], format!("| #4 | merged | {GREEN} | |"), "{summary}");
+    assert_eq!(rows[2], format!("| #4 | merged | {GREEN} | |"), "{summary}");
     assert!(
-        rows[5].starts_with("| #5 | not proven | Not proven | "),
+        rows[3].starts_with("| #5 | not proven | Not proven | "),
         "{summary}"
     );
-    assert!(rows[6].starts_with("| #9 | merged | spec "), "{summary}");
+    assert!(rows[4].starts_with("| #9 | merged | spec "), "{summary}");
     let calls = repo.calls();
     // A green head on the newest `main` needs no proof.
     assert!(calls.contains(&merged(4, &four)), "{calls}");
     assert!(!calls.contains(&format!("statuses/{four}")), "{calls}");
-    for row in &rows[5..] {
+    for row in &rows[3..] {
         assert!(row.ends_with("s |"), "{summary}");
     }
-    assert_eq!(rows.len(), 7, "{summary}");
+    assert_eq!(rows.len(), 5, "{summary}");
 }
 
 #[test]
@@ -422,13 +418,10 @@ fn a_refresh_that_can_not_prove_main_hands_no_pr_back() {
         listed(9, BRANCH, &nine, 7, false),
     ]);
     repo.set_land_needed(&[7, 8]);
-    let summary = repo.temp.join("summary.md");
     repo.git(&["checkout", "-q", "main"]);
     let output = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .arg("refresh")
-        .env("GITHUB_ACTIONS", "true")
-        .env("GITHUB_STEP_SUMMARY", &summary)
         .output()
         .unwrap();
     assert_eq!(
@@ -450,11 +443,6 @@ fn a_refresh_that_can_not_prove_main_hands_no_pr_back() {
     }
     assert!(!calls.contains("pr comment"), "{calls}");
     assert!(!calls.contains("--disable-auto"), "{calls}");
-    let summary = fs::read_to_string(&summary).unwrap();
-    assert!(
-        summary.contains("`main` can't be proven on this machine: Failed: format"),
-        "{summary}"
-    );
 }
 
 /// A gate of `main` that hangs would hold the refresh, and every refresh after
@@ -789,15 +777,12 @@ fn a_refresh_leaves_a_green_that_its_prepare_posted() {
     repo.set_open_prs(&[listed(9, BRANCH, &repo.head(), 7, false)]);
     repo.set_land_needed(&[7]);
     repo.git(&["checkout", "-q", "main"]);
-    let summary = repo.temp.join("summary.md");
 
     let output = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .arg("refresh")
         .env("KILL_ON", "state=success")
         .env("KILL_WHEN", "after")
-        .env("GITHUB_ACTIONS", "true")
-        .env("GITHUB_STEP_SUMMARY", &summary)
         .output()
         .unwrap();
     assert_eq!(
@@ -815,9 +800,9 @@ fn a_refresh_leaves_a_green_that_its_prepare_posted() {
             "success spec 0 of 2, journey 1 of 1".to_string()
         )
     );
-    let summary = fs::read_to_string(&summary).unwrap();
+    let out = stdout(&output);
     let row = "| #9 | merged | spec 0 of 2, journey 1 of 1 | ";
-    assert!(summary.contains(row), "{summary}");
+    assert!(summed_up(&out).contains(row), "{out}");
     assert!(
         repo.calls().contains(&merged(9, &repo.head())),
         "{}",
@@ -1060,7 +1045,7 @@ fn a_refresh_that_starts_while_another_runs_proves_nothing() {
 }
 
 /// A timer runs the refresh often, so a run with nothing to prove costs only
-/// what it reads from GitHub.
+/// what it reads from GitHub, and adds no table to the log.
 #[test]
 fn a_refresh_with_no_pr_to_prove_proves_nothing() {
     let repo = Repo::new("refresh-none");
@@ -1074,6 +1059,8 @@ fn a_refresh_with_no_pr_to_prove_proves_nothing() {
     for call in ["cargo build", "cargo test", "fetch", "worktree", "statuses"] {
         assert!(!calls.contains(call), "{calls}");
     }
+    assert_eq!(stdout(&output), "", "{}", stdout(&output));
+    assert_eq!(stderr(&output), "", "{}", stderr(&output));
 }
 
 /// The owner can take the approval back during the proof.
@@ -1122,18 +1109,16 @@ impl Repo {
         fs::write(self.bin.join("pr-acceptances"), posted).unwrap();
     }
 
-    /// A refresh in Actions, and the summary it wrote.
+    /// A refresh, and the table that ends its output.
     pub(super) fn refresh_summed_up(&self) -> (Output, String) {
-        let summary = self.temp.join("summary.md");
         self.git(&["checkout", "-q", "main"]);
         let output = self
             .command(env!("CARGO_BIN_EXE_xtask"))
             .arg("refresh")
-            .env("GITHUB_ACTIONS", "true")
-            .env("GITHUB_STEP_SUMMARY", &summary)
             .output()
             .unwrap();
-        (output, fs::read_to_string(&summary).unwrap_or_default())
+        let summary = summed_up(&stdout(&output)).to_string();
+        (output, summary)
     }
 }
 
@@ -1179,12 +1164,13 @@ fn a_refresh_leaves_open_a_pr_whose_proof_accepts_something_new() {
     assert!(comments.contains(&listed), "{comments}");
     let why = "PR 9 stays open, because its proof accepts what the owner didn't approve: journey fell from 2 to 1. Arming its auto-merge again approves it";
     let out = stdout(&output);
+    // Once, where it happened, and not again under the table.
+    assert_eq!(out.matches(why).count(), 1, "{out}");
     assert!(out.contains(&format!("refresh: {why}\n")), "{out}");
     assert!(
         summary.contains("| #9 | proven | spec 0 of 2, journey 1 of 1 | "),
         "{summary}"
     );
-    assert!(summary.contains(&format!("\n{why}\n")), "{summary}");
 }
 
 /// A fall no bigger than the one approved is the same reason, whatever head

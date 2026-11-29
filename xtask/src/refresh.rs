@@ -8,8 +8,7 @@ use crate::work::LAND_NEEDED;
 use crate::{Problem, Verdict, accepts, base, group, lock, merge, workspace};
 use std::collections::BTreeSet;
 use std::env;
-use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -34,7 +33,6 @@ pub fn run() -> Result<Verdict, Problem> {
     // GitHub numbers PRs in the order they were opened.
     prs.sort_by_key(|pr| pr.number);
 
-    let actions = env::var("GITHUB_ACTIONS").as_deref() == Ok("true");
     let mut verdict = Verdict::Pass;
     let mut rows = Vec::new();
     let mut ready = Vec::new();
@@ -46,7 +44,6 @@ pub fn run() -> Result<Verdict, Problem> {
             verdict: "not proven",
             said: String::new(),
             took: None,
-            open: None,
         };
         match needs_proof(&root, &gh, &pr) {
             Ok((head, true)) => {
@@ -114,16 +111,10 @@ pub fn run() -> Result<Verdict, Problem> {
             count = count.max(proofs);
             let place = format!("PR {} ({proofs} of {count})", pr.number);
             println!("refresh: proving {place}");
-            if actions {
-                println!("::group::{place}: {}", escaped(&pr.title));
-            }
             let started = Instant::now();
             // It takes the slot ahead, in this turn.
             drop(slot);
             let prepared = prepare(&root, pr.number, &turn);
-            if actions {
-                println!("::endgroup::");
-            }
             row.took = Some(started.elapsed());
             slot = lock::merge_slot(&root, true, || {})?;
             proven = prepared?;
@@ -156,9 +147,7 @@ pub fn run() -> Result<Verdict, Problem> {
                         }
                     }
                     Ok(Landed::Open(why)) => {
-                        let why = format!("PR {} stays open, because {why}", pr.number);
-                        println!("refresh: {why}");
-                        row.open = Some(why);
+                        println!("refresh: PR {} stays open, because {why}", pr.number);
                     }
                     Err(Problem(message)) => {
                         eprintln!("refresh: PR {} wasn't merged: {message}", pr.number);
@@ -211,10 +200,7 @@ pub fn run() -> Result<Verdict, Problem> {
             continue;
         }
         // A machine that can't prove `main` says nothing about the PR.
-        if machine_could_cause(&why)
-            && main_proof
-                .get_or_insert_with(|| prove_main(&root, actions))
-                .is_err()
+        if machine_could_cause(&why) && main_proof.get_or_insert_with(|| prove_main(&root)).is_err()
         {
             println!(
                 "refresh: PR {} keeps `{LAND_NEEDED}`, because `main` can't be proven on this machine either",
@@ -226,21 +212,12 @@ pub fn run() -> Result<Verdict, Problem> {
             eprintln!("refresh: PR {}: {message}", pr.number);
         }
     }
-    let mut table = summary(&rows);
     if let Some(Err(why)) = &main_proof {
-        let said = format!("`main` can't be proven on this machine: {why}");
-        eprintln!("refresh: {said}");
-        table.push_str(&format!("\n{said}\n"));
+        eprintln!("refresh: `main` can't be proven on this machine: {why}");
     }
-    if actions && let Ok(path) = env::var("GITHUB_STEP_SUMMARY") {
-        let appended = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(&path)
-            .and_then(|mut file| file.write_all(table.as_bytes()));
-        if let Err(e) = appended {
-            eprintln!("refresh: couldn't write the summary to {path}: {e}");
-        }
+    // A timer starts a run every few minutes, and most find no PR.
+    if !rows.is_empty() {
+        print!("{}", summary(&rows));
     }
     Ok(verdict)
 }
@@ -403,11 +380,9 @@ struct Row {
     said: String,
     /// How long its proof took, if it ran one.
     took: Option<Duration>,
-    /// Why a proven PR stays open, if it does.
-    open: Option<String>,
 }
 
-/// A Markdown table with a row per PR, for the page of an Actions run.
+/// A Markdown table with a row per PR, which ends the run's output.
 fn summary(rows: &[Row]) -> String {
     let mut table = String::from("\n| PR | Verdict | Status | Took |\n|---|---|---|---|\n");
     for row in rows {
@@ -429,17 +404,7 @@ fn summary(rows: &[Row]) -> String {
         }
         table.push('\n');
     }
-    for why in rows.iter().filter_map(|row| row.open.as_ref()) {
-        table.push_str(&format!("\n{why}\n"));
-    }
     table
-}
-
-/// Text that Actions reads as one workflow command's data, as written.
-fn escaped(data: &str) -> String {
-    data.replace('%', "%25")
-        .replace('\r', "%0D")
-        .replace('\n', "%0A")
 }
 
 /// A length of time, to the second, such as a proof's or a wait's.
@@ -492,16 +457,11 @@ fn current_head(root: &Path, pr: &OpenPr) -> Option<String> {
 
 /// Runs the gate on the newest `main`, in a tree of its own, and says what
 /// failed if it didn't pass.
-fn prove_main(root: &Path, actions: bool) -> Result<(), String> {
+fn prove_main(root: &Path) -> Result<(), String> {
     println!("refresh: proving `main`, to tell a fault of this machine from the PR's");
-    if actions {
-        println!("::group::`main`");
-    }
-    let proven = gate_main(root).and_then(|why| why.map_or(Ok(()), |why| Err(Problem(why))));
-    if actions {
-        println!("::endgroup::");
-    }
-    proven.map_err(|Problem(why)| why)
+    gate_main(root)
+        .and_then(|why| why.map_or(Ok(()), |why| Err(Problem(why))))
+        .map_err(|Problem(why)| why)
 }
 
 /// How long the gate of `main` may run, which is the merge timeout. A PR's
@@ -589,7 +549,7 @@ fn prepare(root: &Path, number: u64, turn: &Hold) -> Result<bool, Problem> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NOT_PROVEN, Row, escaped, machine_could_cause, queued, summary, took};
+    use super::{NOT_PROVEN, Row, machine_could_cause, queued, summary, took};
     use crate::merge;
     use std::time::Duration;
 
@@ -631,18 +591,12 @@ mod tests {
     }
 
     #[test]
-    fn a_fold_title_keeps_to_its_line() {
-        assert_eq!(escaped("100% %0A\r\nx"), "100%25 %250A%0D%0Ax");
-    }
-
-    #[test]
     fn a_summary_cell_keeps_to_its_row() {
         let row = Row {
             number: 3,
             verdict: "not proven",
             said: "a | b\nc".to_string(),
             took: None,
-            open: None,
         };
         assert!(summary(&[row]).ends_with("\n| #3 | not proven | a \\| b c | |\n"));
     }

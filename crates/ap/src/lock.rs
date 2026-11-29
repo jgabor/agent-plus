@@ -35,11 +35,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use agentfile::{Agent, Harness, print_argument, read_arguments};
+use extensions::json::{self, Value};
 
 use graviola::hashing::sha2::Sha256Context;
 
 use crate::fetch::{self, Client, Pin};
-use crate::json::{self, Value};
 use crate::store::Store;
 
 /// Where Anthropic publishes Claude Code. `<base>/<channel>` holds a

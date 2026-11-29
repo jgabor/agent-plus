@@ -16,8 +16,11 @@
 //! git credentials for the source, as for any grant that widens, and fetches
 //! again with them. The lock marks the source, so a later build lists the
 //! grant before it fetches anything, except `ap update`, which forgets the
-//! mark with the commit. The other tiers, a `REPO` with a local
-//! source, and the instructions that need any other fetch, fail.
+//! mark with the commit. Each `SKILL` with a local source is a layer that
+//! puts its skills in the harness's skills directory, as `ap::add` says, and
+//! two skills with one name fail. The other tiers, a `REPO` with a local
+//! source, a `SKILL` with a remote one, and the instructions that need any
+//! other fetch, fail.
 //!
 //! `ap update` builds the same way, once `ap::lock::Lock::forget` has
 //! forgotten what it resolves again.
@@ -46,7 +49,7 @@ use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 
 /// The instructions that need a fetch or a harness, which `ap build` can't
 /// build yet.
-const NOT_BUILT: [&str; 4] = ["PLUGIN", "SKILL", "MCP", "SEAL"];
+const NOT_BUILT: [&str; 3] = ["PLUGIN", "MCP", "SEAL"];
 
 /// Where the prompt goes in the harness configuration layer. The harness gets
 /// it at run time, so it has no file of its own in the harness's directory.
@@ -141,6 +144,7 @@ struct Planned {
 }
 
 enum Content {
+    /// An `ADD` or a `SKILL`, from what it read on the host.
     Add(add::Layer),
     Image(Vec<u8>),
     /// A layer to download, unless the store has it.
@@ -748,6 +752,19 @@ fn plan(
         };
         errors.push(fail(repo.line, message));
     }
+    for skill in sources.iter().flat_map(|sources| &sources.skill) {
+        if let Source::Remote(_) = skill.source {
+            let written = (instructions.iter())
+                .find(|instruction| instruction.line == skill.line)
+                .and_then(|instruction| instruction.arguments.first())
+                .map(|source| agentfile::print_argument(source))
+                .unwrap_or_default();
+            errors.push(fail(
+                skill.line,
+                format!("`SKILL` with a remote source, `{written}`, is not built yet"),
+            ));
+        }
+    }
     // Checking `ADD` and `SHARE` on the host needs their typed values.
     let (Some(settings), Some(sources), Some(files), Some(guest)) =
         (settings, sources, files, guest)
@@ -796,16 +813,9 @@ fn plan(
         match layer {
             Ok(layer) => {
                 warnings.extend(layer.warnings.iter().map(|w| fail(add.line, w.clone())));
-                let mut label = "ADD".to_string();
-                label.push(' ');
-                label.push_str(&agentfile::print_argument(&add.source));
-                if let Some(destination) = &add.destination {
-                    label.push(' ');
-                    label.push_str(&agentfile::print_argument(destination));
-                }
                 placed.push(Planned {
                     line: add.line,
-                    label,
+                    label: label(instructions, add.line),
                     key: layer.key.clone(),
                     level,
                     content: Content::Add(layer),
@@ -840,24 +850,47 @@ fn plan(
             history: repo.history,
             credentials: locked.credentials,
         };
-        let label = instructions
-            .iter()
-            .find(|instruction| instruction.line == line)
-            .map(|instruction| {
-                let mut label = instruction.name.clone();
-                for argument in &instruction.arguments {
-                    label.push(' ');
-                    label.push_str(&agentfile::print_argument(argument));
-                }
-                label
-            })
-            .unwrap_or_default();
         placed.push(Planned {
             line,
-            label,
+            label: label(instructions, line),
             key: repo.key(),
             level,
             content: Content::Repo(repo, cache.to_path_buf()),
+        });
+    }
+    // Each skill's name, and the line it comes from.
+    let mut named: Vec<(String, usize)> = Vec::new();
+    let skills = ap::adapter::skills(settings.agent.harness);
+    for skill in &sources.skill {
+        let Source::Local(path) = &skill.source else {
+            continue;
+        };
+        let layer = (resolved.get(path))
+            .and_then(|host| add::Layer::skills(path, &skill.names, &host, skills));
+        let (layer, found) = match layer {
+            Ok(read) => read,
+            Err(error) => {
+                errors.push(fail(skill.line, error.to_string()));
+                continue;
+            }
+        };
+        for one in found {
+            if let Some((_, first)) = named.iter().find(|(name, _)| *name == one.name) {
+                errors.push(fail(
+                    skill.line,
+                    format!("a skill named `{}` comes from line {first} too", one.name),
+                ));
+                continue;
+            }
+            named.push((one.name, skill.line));
+        }
+        warnings.extend(layer.warnings.iter().map(|w| fail(skill.line, w.clone())));
+        placed.push(Planned {
+            line: skill.line,
+            label: label(instructions, skill.line),
+            key: layer.key.clone(),
+            level,
+            content: Content::Add(layer),
         });
     }
     placed.sort_by_key(|layer| layer.line);
@@ -962,6 +995,23 @@ fn effort_warning(instructions: &[Instruction], lock: &Lock) -> Option<Error> {
         line,
         message: warning?,
     })
+}
+
+/// What `ap build` calls the layer of the instruction on `line`: the
+/// instruction and its arguments, as `ap fmt` prints them.
+fn label(instructions: &[Instruction], line: usize) -> String {
+    instructions
+        .iter()
+        .find(|instruction| instruction.line == line)
+        .map(|instruction| {
+            let mut label = instruction.name.clone();
+            for argument in &instruction.arguments {
+                label.push(' ');
+                label.push_str(&agentfile::print_argument(argument));
+            }
+            label
+        })
+        .unwrap_or_default()
 }
 
 /// The line of the `AGENT` instruction, or 1 if there is none.

@@ -48,6 +48,16 @@ pub fn reserved(harness: Harness) -> Reserved<'static> {
     }
 }
 
+/// The directory where `harness` reads skills, from SPEC.md's SKILL
+/// section. Skills are in the Agent Skills format for both, so a `SKILL`
+/// layer puts each one there as it is.
+pub fn skills(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Claude => claude::SKILLS,
+        Harness::Codex => codex::SKILLS,
+    }
+}
+
 /// The request headers that the proxy may put a hidden secret's value in,
 /// for a run of `harness`.
 pub fn headers(harness: Harness) -> &'static [&'static str] {

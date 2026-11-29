@@ -6,6 +6,8 @@
 //! adapter, for a change that means to change them. Read the diff before you
 //! commit it.
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 
@@ -1055,4 +1057,61 @@ fn the_worked_example_s_harness_rows_decide_as_its_table_says() {
     // Under `AGENT codex`, the hosts trade places.
     assert_eq!(worked_example(Codex, openai), "allow by harness host");
     assert_eq!(worked_example(Codex, anthropic), "deny by default");
+}
+
+/// What a `SKILL ./review` layer holds for `harness`, as one line for each
+/// path, with its kind, mode, and owner, then each file's content.
+fn skill_layer(harness: agentfile::Harness) -> Vec<u8> {
+    use common::erofs::Entry;
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adapter-skill");
+    let _ = fs::remove_dir_all(&root);
+    let review = root.join("review");
+    fs::create_dir_all(review.join("scripts")).unwrap();
+    fs::write(
+        review.join("SKILL.md"),
+        "---\nname: review\ndescription: Reviews a change.\n---\n\nRun `scripts/check.sh`.\n",
+    )
+    .unwrap();
+    fs::write(review.join("scripts/check.sh"), "git diff --check\n").unwrap();
+    // The modes come from the host, so they don't depend on the umask.
+    use std::os::unix::fs::PermissionsExt;
+    for (path, mode) in [
+        ("", 0o755),
+        ("scripts", 0o750),
+        ("SKILL.md", 0o644),
+        ("scripts/check.sh", 0o755),
+    ] {
+        fs::set_permissions(review.join(path), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let host = ap::paths::HostPath::resolve("./review", &root, &root).unwrap();
+    let skills = ap::adapter::skills(harness);
+    let (layer, _) = ap::add::Layer::skills("./review", &[], &host, skills).unwrap();
+    let (found, owners) = common::erofs::read_image(&layer.image().unwrap());
+    let mut listing = String::new();
+    let mut contents = String::new();
+    for (path, entry) in &found {
+        let (uid, gid) = owners[path];
+        let (kind, mode) = match entry {
+            Entry::Dir(mode) => ("d", *mode),
+            Entry::File(mode, data) => {
+                contents.push_str(&format!("=== {path}\n{}", String::from_utf8_lossy(data)));
+                ("f", *mode)
+            }
+            Entry::Symlink(_) => ("l", 0o777),
+        };
+        listing.push_str(&format!("{kind} {mode:o} {uid}:{gid} {path}\n"));
+    }
+    listing.push_str(&contents);
+    listing.into_bytes()
+}
+
+// spec(SKILL): The adapter writes skills to the harness's skills directory.
+#[test]
+fn each_adapter_puts_a_skill_in_its_skills_directory() {
+    golden("skill.txt", &skill_layer(agentfile::Harness::Claude));
+    golden_in(
+        "codex",
+        "skill.txt",
+        &skill_layer(agentfile::Harness::Codex),
+    );
 }

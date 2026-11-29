@@ -9,6 +9,7 @@ publish.workspace = true
 graviola = "0.4"
 libc = "0.2"
 agentfile = { path = "../agentfile" }
+extensions = { path = "../extensions" }
 erofs = { path = "../erofs" }
 git = { path = "../git" }
 guest = { path = "../guest" }

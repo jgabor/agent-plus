@@ -765,6 +765,10 @@ fn instructions_that_are_not_built_yet_fail() {
         assert!(line.contains("not built yet"), "{line}");
     }
     assert!(lines[0].contains("`./local`"), "{message}");
+    assert!(
+        lines[2].contains("`anthropics/skills/skills/algorithmic-art`"),
+        "{message}"
+    );
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
@@ -2565,8 +2569,8 @@ impl Remote {
     }
 }
 
-/// The image of the layer an agent's `REPO` line put, by its label.
-fn repo_layer(scratch: &Scratch, name: &str, label: &str) -> Vec<u8> {
+/// The image of the layer an agent's line put, by its label.
+fn layer_image(scratch: &Scratch, name: &str, label: &str) -> Vec<u8> {
     let agent = scratch.agent(name);
     let layer = (agent.layers.iter())
         .find(|layer| layer.instruction == label)
@@ -2650,7 +2654,7 @@ fn a_repo_lands_in_git_under_home_at_its_pinned_commit() {
         )]
     );
 
-    let image = repo_layer(&scratch, "notes", &label);
+    let image = layer_image(&scratch, "notes", &label);
     let (found, owners) = common::erofs::read_image(&image);
     let at = "/home/agent/git/tools";
     assert_eq!(
@@ -2709,9 +2713,9 @@ fn a_repo_keeps_one_commit_unless_it_asks_for_history() {
     // One ref of one repository is locked once.
     assert_eq!(source_lines(&dir).len(), 1);
 
-    let shallow = repo_layer(&scratch, "notes", &format!("REPO {url}"));
+    let shallow = layer_image(&scratch, "notes", &format!("REPO {url}"));
     let shallow = unpacked(&scratch, &shallow, "/home/agent/git/tools");
-    let whole = repo_layer(&scratch, "notes", &full);
+    let whole = layer_image(&scratch, "notes", &full);
     let agent = (guest::agent::ID as u16, guest::agent::ID as u16);
     for (path, owner) in common::erofs::read_image(&whole).1 {
         let ours = path.starts_with("/opt/full");
@@ -2782,7 +2786,7 @@ fn a_rebuild_reuses_the_locked_commit_and_update_resolves_it_again() {
     let updated = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
     assert_eq!(harness(&updated), harness(&lock));
     assert!(updated.starts_with("HARNESS claude 2.1.3 "), "{updated}");
-    let image = repo_layer(&scratch, "notes", &label);
+    let image = layer_image(&scratch, "notes", &label);
     check_clone(
         &unpacked(&scratch, &image, "/home/agent/git/tools"),
         &remote.work,
@@ -2819,7 +2823,7 @@ fn a_locked_commit_missing_from_the_cache_is_fetched_by_its_commit() {
         "{out}"
     );
     assert!(remote.server.requests() > requests);
-    let image = repo_layer(&scratch, "notes", &label);
+    let image = layer_image(&scratch, "notes", &label);
     check_clone(
         &unpacked(&scratch, &image, "/home/agent/git/tools"),
         &remote.work,
@@ -2957,7 +2961,7 @@ fn a_private_source_uses_your_credential_helper_once_you_approve_it() {
         )]
     );
     let label = format!("REPO {url}");
-    let image = repo_layer(&scratch, "notes", &label);
+    let image = layer_image(&scratch, "notes", &label);
     check_clone(
         &unpacked(&scratch, &image, "/home/agent/git/secret"),
         &remote.work,
@@ -3244,7 +3248,7 @@ fn a_private_ssh_source_uses_your_ssh_agent_once_you_approve_it() {
     assert!(used.contains("IdentityFile=none"), "{used}");
     assert!(used.contains("-F /dev/null"), "{used}");
     assert!(!used.contains("IdentityAgent=none"), "{used}");
-    let image = repo_layer(&scratch, "notes", &format!("REPO {url}"));
+    let image = layer_image(&scratch, "notes", &format!("REPO {url}"));
     check_clone(
         &unpacked(&scratch, &image, "/home/agent/git/tools"),
         &remote.work,
@@ -3376,7 +3380,7 @@ fn a_ref_resolves_to_the_commit_it_names() {
             format!("SOURCE {url} odd#name refs/heads/odd#name {first}"),
         ]
     );
-    let odd = repo_layer(&scratch, "notes", &format!("REPO {url}@odd#name ~/odd"));
+    let odd = layer_image(&scratch, "notes", &format!("REPO {url}@odd#name ~/odd"));
     let odd = unpacked(&scratch, &odd, "/home/agent/odd");
     assert_eq!(
         common::repo::run(&odd, &["rev-parse", "@{upstream}"]),
@@ -3387,7 +3391,7 @@ fn a_ref_resolves_to_the_commit_it_names() {
         ("tag", first, None),
         ("commit", first, None),
     ] {
-        let image = repo_layer(
+        let image = layer_image(
             &scratch,
             "notes",
             &format!(
@@ -3468,4 +3472,298 @@ fn a_lock_reads_and_writes_a_source() {
     ] {
         assert!(ap::lock::Lock::read(&bad).is_err(), "{bad}");
     }
+}
+
+/// Writes a skill named after `dir`, which holds a script beside its
+/// `SKILL.md`.
+fn skill(dir: &Path) {
+    let name = dir.file_name().unwrap().to_str().unwrap();
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+    fs::write(
+        dir.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: Does {name}.\n---\n\nRun the script.\n"),
+    )
+    .unwrap();
+    fs::write(dir.join("scripts/run.sh"), format!("echo {name}\n")).unwrap();
+    // The layer keeps the modes, so they don't depend on the umask.
+    use std::os::unix::fs::PermissionsExt;
+    for (path, mode) in [("SKILL.md", 0o644), ("scripts/run.sh", 0o644)] {
+        fs::set_permissions(dir.join(path), fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+/// The paths in an image under `below`, with what each holds.
+fn under(image: &[u8], below: &str) -> BTreeMap<String, common::erofs::Entry> {
+    let (found, _) = common::erofs::read_image(image);
+    found
+        .into_iter()
+        .filter_map(|(path, entry)| Some((path.strip_prefix(below)?.to_string(), entry)))
+        .collect()
+}
+
+/// The skills a layer puts in `skills`, by name.
+fn skill_names(image: &[u8], skills: &str) -> Vec<String> {
+    let mut names: Vec<String> = under(image, &format!("{skills}/"))
+        .into_keys()
+        .filter_map(|path| path.strip_suffix("/SKILL.md").map(str::to_string))
+        .collect();
+    names.sort();
+    names
+}
+
+const CLAUDE_SKILLS: &str = "/home/agent/.claude/skills";
+const CODEX_SKILLS: &str = "/home/agent/.agents/skills";
+
+// spec(SKILL): When `<source>` is a directory with a `SKILL.md`, `ap` installs that skill.
+// spec(Sources): | Local path | `./my-plugin` | A directory on the host, captured at build time |
+// spec(Sources): `ap build` captures a local path as [`ADD`](#add) captures a directory.
+#[test]
+fn a_local_directory_with_a_skill_md_installs_that_skill() {
+    let scratch = Scratch::new("skill-one");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nSKILL ./skills/review\n");
+    skill(&dir.join("skills/review"));
+    // A skill inside a skill is part of it.
+    skill(&dir.join("skills/review/inner"));
+    fs::write(dir.join("skills/review/.gitignore"), "notes.txt\n").unwrap();
+    fs::write(dir.join("skills/review/notes.txt"), "ignored").unwrap();
+    symlink("scripts/run.sh", dir.join("skills/review/latest")).unwrap();
+
+    let out = scratch.build(&dir, &[]);
+    let lines = layer_lines(&out);
+    assert!(
+        lines.contains(&("built".to_string(), "SKILL ./skills/review".to_string())),
+        "{out}"
+    );
+    let image = layer_image(&scratch, "notes", "SKILL ./skills/review");
+    let found = under(&image, &format!("{CLAUDE_SKILLS}/review/"));
+    let names: Vec<&str> = found.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            ".gitignore",
+            "SKILL.md",
+            "inner",
+            "inner/SKILL.md",
+            "inner/scripts",
+            "inner/scripts/run.sh",
+            "latest",
+            "scripts",
+            "scripts/run.sh",
+        ]
+    );
+    assert_eq!(
+        found["scripts/run.sh"],
+        common::erofs::Entry::File(0o644, b"echo review\n".to_vec())
+    );
+    assert_eq!(
+        found["latest"],
+        common::erofs::Entry::Symlink(b"scripts/run.sh".to_vec())
+    );
+    let agent = (guest::agent::ID as u16, guest::agent::ID as u16);
+    for (path, owner) in common::erofs::read_image(&image).1 {
+        let home = path.starts_with("/home/agent");
+        assert_eq!(owner, if home { agent } else { (0, 0) }, "{path}");
+    }
+}
+
+// spec(SKILL): Otherwise, `ap` installs every skill found under `<source>`, and `<name>` limits the set.
+#[test]
+fn every_skill_under_a_source_installs_and_names_limit_them() {
+    let scratch = Scratch::new("skill-many");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nSKILL ./skills\nSKILL ./more pdf\n",
+    );
+    for name in ["review", "nested/deploy"] {
+        skill(&dir.join("skills").join(name));
+    }
+    for name in ["pdf", "docx"] {
+        skill(&dir.join("more").join(name));
+    }
+
+    scratch.build(&dir, &[]);
+    let all = layer_image(&scratch, "notes", "SKILL ./skills");
+    assert_eq!(skill_names(&all, CLAUDE_SKILLS), ["deploy", "review"]);
+    let found = under(&all, &format!("{CLAUDE_SKILLS}/"));
+    assert!(found.contains_key("deploy/scripts/run.sh"), "{found:?}");
+    let picked = layer_image(&scratch, "notes", "SKILL ./more pdf");
+    assert_eq!(skill_names(&picked, CLAUDE_SKILLS), ["pdf"]);
+}
+
+// spec(SKILL): The adapter writes skills to the harness's skills directory.
+#[test]
+fn the_adapter_writes_skills_to_the_harness_skills_directory() {
+    for (harness, skills) in [
+        ("claude:2.1.323", CLAUDE_SKILLS),
+        ("codex:0.171.0", CODEX_SKILLS),
+    ] {
+        let scratch = Scratch::new(&format!("skill-dir-{}", &harness[..5]));
+        let dir = scratch.project(
+            "notes",
+            &format!("AGENT {harness}\nOS minimal\nSKILL ./review\n"),
+        );
+        skill(&dir.join("review"));
+        scratch.build(&dir, &[]);
+        let image = layer_image(&scratch, "notes", "SKILL ./review");
+        let (found, _) = common::erofs::read_image(&image);
+        let files: Vec<&str> = (found.iter())
+            .filter(|(_, entry)| !matches!(entry, common::erofs::Entry::Dir(_)))
+            .map(|(path, _)| path.as_str())
+            .collect();
+        let script = format!("{skills}/review/scripts/run.sh");
+        let manifest = format!("{skills}/review/SKILL.md");
+        assert_eq!(files, [manifest.as_str(), script.as_str()], "{harness}");
+    }
+}
+
+// spec(Build): Layers are independent, so changing one instruction rebuilds only that layer.
+#[test]
+fn a_skill_layer_is_a_hit_until_a_file_in_it_changes() {
+    let scratch = Scratch::new("skill-hit");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nSKILL ./review\nSKILL ./deploy\n",
+    );
+    skill(&dir.join("review"));
+    skill(&dir.join("deploy"));
+    scratch.build(&dir, &[]);
+    let before = snapshot(&scratch.store());
+
+    let second = layer_lines(&scratch.build(&dir, &[]));
+    assert!(
+        second.iter().all(|(status, _)| status == "hit"),
+        "{second:?}"
+    );
+    assert_eq!(snapshot(&scratch.store()), before);
+
+    fs::write(dir.join("deploy/scripts/run.sh"), "echo changed\n").unwrap();
+    let third = layer_lines(&scratch.build(&dir, &[]));
+    let statuses: Vec<(&str, &str)> = (third.iter())
+        .map(|(status, label)| (status.as_str(), label.as_str()))
+        .collect();
+    assert_eq!(
+        statuses[2..4],
+        [("hit", "SKILL ./review"), ("built", "SKILL ./deploy")],
+        "{third:?}"
+    );
+}
+
+// spec(SKILL): `SKILL` installs skills in the [Agent Skills](https://agentskills.io) format.
+#[test]
+fn a_skill_name_no_skill_has_and_an_invalid_skill_md_fail() {
+    let scratch = Scratch::new("skill-bad");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nSKILL ./skills nope\nSKILL ./broken\n",
+    );
+    skill(&dir.join("skills/review"));
+    fs::create_dir_all(dir.join("broken")).unwrap();
+    fs::write(
+        dir.join("broken/SKILL.md"),
+        "---\nname: Broken\ndescription: x\n---\n",
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines.len(), 2, "{message}");
+    assert!(lines[0].starts_with("Agentfile:3: "), "{message}");
+    assert!(lines[0].contains("`nope`"), "{message}");
+    assert!(lines[1].starts_with("Agentfile:4: "), "{message}");
+    let file = dir.join("broken/SKILL.md");
+    assert!(lines[1].contains(&file.display().to_string()), "{message}");
+    assert!(lines[1].contains("`Broken`"), "{message}");
+    assert!(scratch.agents().list().unwrap().is_empty());
+
+    // A source that holds no skill fails too, and so does a file.
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT claude\nOS minimal\nSKILL ./empty\nSKILL ./skills/review/SKILL.md\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("empty")).unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines.len(), 2, "{message}");
+    assert!(lines[0].starts_with("Agentfile:3: "), "{message}");
+    assert!(lines[0].contains("SKILL.md"), "{message}");
+    assert!(lines[1].starts_with("Agentfile:4: "), "{message}");
+    assert!(lines[1].contains("isn't a directory"), "{message}");
+}
+
+// spec(PLUGIN): Two components with the same name, from any combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
+#[test]
+fn two_skills_with_one_name_fail_and_the_error_names_both_lines() {
+    let scratch = Scratch::new("skill-twice");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nSKILL ./one\nSKILL ./two/pdf\n",
+    );
+    skill(&dir.join("one/pdf"));
+    skill(&dir.join("two/pdf"));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(message.starts_with("Agentfile:4: "), "{message}");
+    assert!(message.contains("`pdf`"), "{message}");
+    assert!(message.contains("line 3"), "{message}");
+    assert!(scratch.agents().list().unwrap().is_empty());
+
+    // Two in one source name its line, and both directories.
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT claude\nOS minimal\nSKILL ./both\n",
+    )
+    .unwrap();
+    skill(&dir.join("both/a/pdf"));
+    skill(&dir.join("both/b/pdf"));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    assert!(message.contains("`a/pdf`"), "{message}");
+    assert!(message.contains("`b/pdf`"), "{message}");
+}
+
+// spec(Grants): | Host paths outside the build context | Text paths, `ADD`, local sources, `SHARE` |
+#[test]
+fn a_local_skill_source_outside_the_context_is_a_grant() {
+    let scratch = Scratch::new("skill-outside");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nSKILL ../shared/review\n",
+    );
+    skill(&scratch.root.join("shared/review"));
+    let grants = fs::read_to_string(scratch.approval(&dir, &[], "").unwrap()).unwrap();
+    let path = scratch.root.join("shared/review");
+    assert!(
+        grants.contains(&format!("PATH {}\n", path.display())),
+        "{grants}"
+    );
+
+    // Without that grant, nothing is built.
+    let narrower = scratch.root.join("narrower-grants");
+    fs::write(
+        &narrower,
+        grants.replace(&format!("PATH {}\n", path.display()), ""),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ap"))
+        .arg("build")
+        .arg(format!("--approve={}", narrower.display()))
+        .current_dir(&dir)
+        .env_clear()
+        .env("HOME", &scratch.home)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(scratch.agents().list().unwrap().is_empty());
+
+    scratch.build(&dir, &[]);
+    let image = layer_image(&scratch, "notes", "SKILL ../shared/review");
+    assert_eq!(skill_names(&image, CLAUDE_SKILLS), ["review"]);
 }

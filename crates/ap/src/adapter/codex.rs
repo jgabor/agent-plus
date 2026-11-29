@@ -76,6 +76,11 @@ use super::{effort_name, version};
 
 /// Where `SYSTEM` goes.
 pub const INSTRUCTIONS: &str = "/home/agent/.codex/AGENTS.md";
+/// Where Codex reads your user skills, each in a directory named after it,
+/// as <https://learn.chatgpt.com/docs/build-skills> says. Codex 0.137.0 and
+/// 0.171.0 read it in `$HOME/.agents/skills`, and the deprecated
+/// `$CODEX_HOME/skills` too.
+pub const SKILLS: &str = "/home/agent/.agents/skills";
 /// The user configuration.
 pub const CONFIGURATION: &str = "/home/agent/.codex/config.toml";
 /// Where the harness layer puts Codex's code-mode host, which Codex runs

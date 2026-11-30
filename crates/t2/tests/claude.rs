@@ -6,7 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod common;
-use common::{Interactive, Scratch, pin};
+use common::{Interactive, Scratch, extensions, listed, pin};
 
 /// How long Claude Code may take to start in a guest. A start took 38 to 132
 /// seconds on a loaded machine in journey step 8.
@@ -173,6 +173,52 @@ fn reaches_its_prompt(mut run: Interactive) {
         );
         thread::sleep(Duration::from_millis(100));
     }
+}
+
+// spec(SKILL): The adapter writes skills to the harness's skills directory.
+// spec(MCP): MCP servers run inside the guest, never on your host.
+#[test]
+fn claude_code_lists_the_skill_and_the_mcp_server_it_was_given() {
+    let scratch = Scratch::new("extensions");
+    let pin = pin("claude");
+    let lines = extensions(&scratch, "extended");
+    scratch.build(
+        "extended",
+        &format!(
+            "AGENT claude:{}\nOS minimal\nNETWORK -\nMODE auto\n{lines}",
+            pin.version
+        ),
+        &pin.lock,
+    );
+    let mut run = Interactive::start(scratch.run("extended"));
+    let name = listed(&scratch, &mut run);
+    // HARNESS.md's harness probe: Claude Code reports its `init` event before
+    // it needs a sign-in, and then exits 1, with no credentials.
+    let mut args = vec![
+        "exec",
+        &name,
+        "/usr/local/bin/claude",
+        "-p",
+        "Say what you can see.",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+    ];
+    let pointer = ap::adapter::claude::mcp_arguments();
+    args.extend(pointer.iter().map(String::as_str));
+    let probe = scratch.ap(&args);
+    let shown = String::from_utf8_lossy(&probe.stdout);
+    let init = (shown.lines())
+        .find(|line| line.contains(r#""subtype":"init""#))
+        .unwrap_or_else(|| panic!("no init event: {probe:?}"));
+    assert!(init.contains(r#""tidy-notes""#), "{init}");
+    // The server ran in the guest, Claude Code connected to it, and it
+    // listed its tool.
+    assert!(
+        init.contains(r#"{"name":"notes","status":"connected""#),
+        "{init}"
+    );
+    assert!(init.contains(r#""mcp__notes__note""#), "{init}");
 }
 
 #[test]

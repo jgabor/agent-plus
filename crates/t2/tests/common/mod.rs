@@ -109,13 +109,14 @@ impl Scratch {
 
     /// `ap` with `args`, under a timeout, with no input.
     pub fn ap(&self, args: &[&str]) -> Output {
-        (self.command(Path::new("timeout")))
-            .args(["-k", "10", WITHIN])
-            .arg(&self.ap)
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+        (self.ap_command(args).stdin(Stdio::null()).output()).unwrap()
+    }
+
+    /// `ap` with `args`, under a timeout.
+    pub fn ap_command(&self, args: &[&str]) -> Command {
+        let mut command = self.command(Path::new("timeout"));
+        command.args(["-k", "10", WITHIN]).arg(&self.ap).args(args);
+        command
     }
 
     /// Builds the agent `name` from this Agentfile and lockfile, approving
@@ -213,3 +214,71 @@ impl Drop for Interactive {
         }
     }
 }
+
+/// An MCP server over stdio, in `sh`, because `OS minimal` has no Node. It
+/// answers `initialize` with the client's protocol version, lists one tool,
+/// `note`, and answers any other request with an empty result.
+const MCP_SERVER: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
+  [ -n "$id" ] || continue
+  case $line in
+    *'"method":"initialize"'*)
+      version=$(printf '%s' "$line" | sed -nE 's/.*"protocolVersion":"([^"]*)".*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"%s","capabilities":{"tools":{}},"serverInfo":{"name":"notes","version":"0"}}}\n' "$id" "$version" ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"note","description":"Takes a note.","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+    *)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+  esac
+done
+"#;
+
+/// Puts beside the Agentfile of the agent `name` a skill, `tidy-notes`, at
+/// `./skills/tidy-notes`, and at `./mcp` a `.mcp.json`, which `ap build`
+/// reads for either harness. Its one server, `notes`, is a shell script
+/// beside it. Returns the lines that install them.
+pub fn extensions(scratch: &Scratch, name: &str) -> &'static str {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch.root.join(name);
+    let skill = dir.join("skills/tidy-notes");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: tidy-notes\ndescription: Tidies notes.\n---\nTidy the notes.\n",
+    )
+    .unwrap();
+    let mcp = dir.join("mcp");
+    fs::create_dir_all(&mcp).unwrap();
+    let servers = r#"{"mcpServers":{"notes":{"command":"./server.sh"}}}"#;
+    fs::write(mcp.join(".mcp.json"), servers).unwrap();
+    fs::write(mcp.join("server.sh"), MCP_SERVER).unwrap();
+    fs::set_permissions(mcp.join("server.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    "SKILL ./skills/tidy-notes\nMCP ./mcp\n"
+}
+
+/// Waits until `ap ps` lists the run that `run` started, and returns its
+/// name. Fails if `ap run` exits first, or the run never starts.
+pub fn listed(scratch: &Scratch, run: &mut Interactive) -> String {
+    let deadline = std::time::Instant::now() + STARTS_WITHIN;
+    loop {
+        let listed = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
+        if let Some(row) = listed.lines().nth(1) {
+            return row.split_whitespace().next().unwrap().to_owned();
+        }
+        let exited = run.run.try_wait().unwrap();
+        assert!(
+            exited.is_none(),
+            "ap run exited {exited:?}: {}",
+            run.shown()
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the run never started"
+        );
+        thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// How long the VM may take to start.
+const STARTS_WITHIN: std::time::Duration = std::time::Duration::from_secs(600);

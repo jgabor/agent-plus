@@ -88,6 +88,7 @@ nightly job: main -> slow tiers -> report, or a revert PR
 | Worker | T3 Code thread, one per issue | Opus | Takes one issue from claim to merge |
 | Reviewer | Delegated agent, one per round | Another provider | Reviews a diff, and changes nothing |
 | Nightly job | T3 Code scheduled task | Sonnet | Runs `cargo xtask nightly` on `main`, and files an issue on failure |
+| Mac check | T3 Code scheduled task, on the Mac | Sonnet | Runs the tests on macOS at `main`, and files an issue on failure |
 
 | State | Stored in |
 |---|---|
@@ -340,7 +341,8 @@ Mac runs every other test, and the gate on Linux runs them all. Of
 `xtask`'s tests, the Mac runs all of those in `base`, `floors`, `mirror`,
 `quotes`, `score`, and `work`. It leaves out most that build `ap` for musl,
 which the bench, the journey, the nightly job, the gate, `merge`, `gaps`,
-`record`, and `roadmap` can each do.
+`record`, and `roadmap` can each do. The gate can't run a test on macOS, so
+the [Mac check](#mac-check) runs them there each night.
 
 **Spec findings first.** Before the tests, the gate checks what in its
 `spec` check needs no test result: a quote or a waiver that matches no
@@ -777,11 +779,12 @@ host, but its `Touches` hold on both, because both push to one `main`.
 
 ### Scheduling
 
-The dispatcher, planner, triage, and nightly job are T3 Code scheduled tasks.
-Each is bound to its own thread, whose settings give it its model and full
-access, because no one is there to answer a prompt. Each run starts a fresh
-session, so no run depends on the context of an earlier one. A run moves its
-checkout to `origin/main`, then follows its brief in `harness/tasks/`.
+The dispatcher, planner, triage, and nightly job are T3 Code scheduled tasks,
+and so is the [Mac check](#mac-check), on the Mac. Each is bound to its own
+thread, whose settings give it its model and full access, because no one is
+there to answer a prompt. Each run starts a fresh session, so no run depends on
+the context of an earlier one. A run moves its checkout to `origin/main`, then
+follows its brief in `harness/tasks/`.
 
 ### Dispatch
 
@@ -1248,6 +1251,27 @@ is a PR of its own.
   runs no code from the repository, and it is the only one whose token can
   write.
 
+### Mac check
+
+The gate on Linux decides every merge, and it can't run a test on macOS. It
+lints the workspace for macOS, and nothing more. So a test that fails only on
+macOS would wait until someone looked.
+
+So a scheduled task on the Mac follows `harness/tasks/macos.md` at the Mac
+check time. It moves its checkout to `origin/main`, and runs `cargo test
+--workspace --locked --no-fail-fast` there through `cargo xtask run`. That
+runs the tests that [Tests on macOS](#check-tiers) names. It finds a fault
+by the morning after the commit that brought it, and it blocks no PR.
+
+- The run has the Mac check limit. A run that reaches it fails.
+- When the run fails, the task files one open issue titled `` The tests fail
+  on macOS at `main` ``, with the commit, each failing test, and the first
+  lines of its output. The issue has `host:macos` and no `auto:*` label, so
+  the owner decides who works it. While that issue is open, a later failure
+  adds nothing.
+- The task merges nothing, reverts nothing, comments nothing, and adds no
+  other label.
+
 ### Nightly job
 
 Runs at the nightly time. The scheduled task runs `cargo xtask nightly`, which
@@ -1394,6 +1418,8 @@ GitHub.
 | Planning period | 1 hour |
 | Nightly time | 03:00 local |
 | Triage time | 06:00 local |
+| Mac check time | 04:00 local |
+| Mac check limit | 60 minutes |
 | Nightly limit | 110 minutes, the last 10 kept for the report |
 | Fuzzing and mutation limit | 1 hour each, or what the nightly limit leaves |
 | Memory for fuzzing, mutation, the gate's tests, and `cargo xtask run` | 8 GiB per job, and none on macOS |
@@ -1428,6 +1454,7 @@ start to fail on timing, lower the worker slots on Linux, first back to 5.
 | Worker collision | `Touches` overlap, and rebase conflict | Not dispatched together. On conflict, the worker reassesses |
 | Broken `main` | Nightly job | Bisect and revert PR |
 | A gate failure only a GitHub runner shows | [Runner gate](#runner-gate) | An issue opens |
+| A test failure only macOS shows | [Mac check](#mac-check) | An issue opens |
 | Noisy timing | Band and activity lock | Interleaved runs are repeated |
 | Disk exhaustion | Free-space check | Dispatch stops |
 | Stale VM | VM timeout | The VM exits, and the check fails |

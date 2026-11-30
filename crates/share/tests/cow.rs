@@ -783,6 +783,27 @@ fn a_reader_of_a_file_you_replaced_with_a_symlink_reads_the_file_it_opened() {
     assert_eq!(read, (0, INSIDE.to_vec()));
 }
 
+#[test]
+fn an_open_for_writing_fails_when_you_replace_the_file_with_a_symlink_as_it_copies() {
+    let tree = Tree::new("cow-write-symlink");
+    let pending = pending(&tree);
+    let root = cow_root(&tree.root, &pending);
+    let path = tree.root.join("hello.txt");
+    let mut guest = Guest::made(move || {
+        // You replace your file once the open has seen that it is one.
+        share::when_a_write_opens(Some(Box::new(move || {
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink("dir/nested.txt", &path).unwrap();
+        })));
+        Server::new(vec![root]).unwrap()
+    });
+    let hello = guest.walk("hello.txt").unwrap();
+    assert_eq!(guest.open(hello, O_RDWR), Err(EINVAL));
+    // The agent's copy is your symlink, and its placeholder stays empty.
+    assert_eq!(kind(guest.mode("hello.txt").unwrap()), S_IFLNK);
+    assert_eq!(fs::read(pending.join("tree/hello.txt")).unwrap(), b"");
+}
+
 // spec(SHARE): In a copy-on-write share, when you replace a file that the agent has open for reading, the agent keeps reading the file it opened, and its locks stay on that file.
 #[test]
 fn a_reader_of_a_file_you_replaced_with_another_file_reads_the_file_it_opened() {

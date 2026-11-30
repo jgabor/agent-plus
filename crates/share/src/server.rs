@@ -39,7 +39,7 @@ use crate::{Mode, Root};
 mod cow;
 
 #[doc(hidden)]
-pub use cow::{when_a_copy_moves, when_git_is_listed};
+pub use cow::{when_a_copy_moves, when_a_write_opens, when_git_is_listed};
 
 const IN_HEADER: usize = 40;
 const OUT_HEADER: usize = 16;

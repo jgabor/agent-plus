@@ -3866,6 +3866,80 @@ fn two_skills_with_one_name_fail_and_the_error_names_both_lines() {
     assert!(message.contains("`b/pdf`"), "{message}");
 }
 
+// spec(Build): Anything it cannot translate is a build warning.
+// spec(SKILL): Under `AGENT claude`, a skill named `synced` produces a build warning that names it, because Claude Code skips it, and is still installed.
+#[test]
+fn a_claude_code_skill_named_synced_is_a_warning() {
+    let scratch = Scratch::new("skill-synced");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nSKILL ./synced\n");
+    skill(&dir.join("synced"));
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    assert!(message.contains("`synced`"), "{message}");
+    assert!(scratch.agents().list().unwrap().is_empty());
+
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        "Agentfile:3: warning: Claude Code keeps the skill name `synced` for skills it \
+         downloads from claude.ai, so it skips this one\n"
+    );
+    let image = layer_image(&scratch, "notes", "SKILL ./synced");
+    assert_eq!(skill_names(&image, CLAUDE_SKILLS), ["synced"]);
+
+    // Codex has no such name.
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT codex\nOS minimal\nSKILL ./synced\n",
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+}
+
+// spec(Build): Anything it cannot translate is a build warning.
+// spec(SKILL): Under `AGENT claude`, a skill named `synced` produces a build warning that names it, because Claude Code skips it, and is still installed.
+#[test]
+fn a_remote_skill_named_synced_is_a_warning_on_the_first_build() {
+    let synced = |scratch: &Scratch| {
+        let remote = Remote::serve_at(scratch, "skillful/synced", Access::Public, |work| {
+            skill(&work.join("skills/synced"));
+            common::repo::run(work, &["add", "."]);
+        });
+        let url = remote.url.clone();
+        (
+            remote,
+            scratch.project("notes", &with_repo(&format!("SKILL {url}\n"))),
+        )
+    };
+    // The skill is in no download cache yet, so the build fetches it, and
+    // plans again.
+    let scratch = Scratch::new("skill-synced-remote-strict");
+    let (_remote, dir) = synced(&scratch);
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    assert!(message.contains("`synced`"), "{message}");
+    assert!(scratch.agents().list().unwrap().is_empty());
+
+    let scratch = Scratch::new("skill-synced-remote");
+    let (_remote, dir) = synced(&scratch);
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let message = stderr(&output);
+    let warned: Vec<&str> = (message.lines())
+        .filter(|line| line.contains("warning"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{message}");
+    assert!(warned[0].starts_with("Agentfile:3: warning: "), "{message}");
+    assert!(warned[0].contains("`synced`"), "{message}");
+}
+
 // spec(Grants): | Host paths outside the build context | Text paths, `ADD`, local sources, `SHARE` |
 #[test]
 fn a_local_skill_source_outside_the_context_is_a_grant() {

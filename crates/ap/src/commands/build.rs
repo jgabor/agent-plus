@@ -234,6 +234,17 @@ fn build(args: &Args) -> Result<(), String> {
             .collect();
         lines.join("\n")
     };
+    // Prints warnings, or with `--strict` fails on them.
+    let strict = args.strict;
+    let warn = |warnings: &[Error]| {
+        if strict && !warnings.is_empty() {
+            return Err(report(warnings.to_vec()));
+        }
+        for warning in warnings {
+            eprintln!("{shown}:{}: warning: {}", warning.line, warning.message);
+        }
+        Ok(())
+    };
     let instructions = agentfile::parse_for(&source, ap::adapter::reserved).map_err(report)?;
     let mut lock = read_lock(&path.with_extension("lock"), &context)?;
     // What the lockfile on disk pins, before `ap update` forgets it.
@@ -257,13 +268,8 @@ fn build(args: &Args) -> Result<(), String> {
         cache: cache.as_deref(),
     };
     let first = plan(&instructions, &mut resolved, &cached, dir_name).map_err(report)?;
-    let warnings = first.warnings;
-    if args.strict && !warnings.is_empty() {
-        return Err(report(warnings));
-    }
-    for warning in &warnings {
-        eprintln!("{shown}:{}: warning: {}", warning.line, warning.message);
-    }
+    let mut warned = first.warnings;
+    warn(&warned)?;
 
     let agents = ::store::Agents::new(&root);
     let layers = ::store::Layers::new(&root);
@@ -362,10 +368,7 @@ fn build(args: &Args) -> Result<(), String> {
         return Err(format!("{shown}:{agent_line}: {error}"));
     }
     if let Some(warning) = effort_warning(&instructions, &lock) {
-        if args.strict {
-            return Err(report(vec![warning]));
-        }
-        eprintln!("{shown}:{}: warning: {}", warning.line, warning.message);
+        warn(&[warning])?;
     }
     let cached = Cached {
         lock: &lock,
@@ -391,6 +394,12 @@ fn build(args: &Args) -> Result<(), String> {
                         "{shown}:{line}: the download cache doesn't hold the commit that was just fetched"
                     ));
                 }
+                // A remote `SKILL` that was left out can warn only now.
+                let new: Vec<Error> = (again.warnings.into_iter())
+                    .filter(|warning| !warned.contains(warning))
+                    .collect();
+                warn(&new)?;
+                warned.extend(new);
                 (again.layers, again.prompted)
             }
         };
@@ -926,6 +935,9 @@ fn plan(
             }
         };
         for one in found {
+            if let Some(warning) = ap::adapter::unloaded(settings.agent.harness, &one.name) {
+                warnings.push(fail(skill.line, warning));
+            }
             if let Err(error) = name_once(&mut named, "a skill", one.name, skill.line) {
                 errors.push(error);
             }

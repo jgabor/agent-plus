@@ -2618,7 +2618,8 @@ fn served_http2(bytes: &[u8]) -> (Vec<Served>, bool) {
 
 /// Decides each `> <name> <address> <port> [<scheme> <target>]` line, with
 /// `-` for no name, under the `NETWORK` lines of the input, and panics if a
-/// decision breaks a promise of the evaluation. Returns how many it made.
+/// decision breaks a promise of the evaluation, or a URL rule can never
+/// match. Returns how many it made.
 fn net_input(input: &str) -> usize {
     let (connections, lines): (Vec<&str>, Vec<&str>) =
         input.lines().partition(|line| line.starts_with("> "));
@@ -2628,6 +2629,11 @@ fn net_input(input: &str) -> usize {
     let Ok(network) = agentfile::Network::read(&instructions) else {
         return 0;
     };
+    for rule in &network.rules {
+        if let agentfile::Destination::Url { path, .. } = &rule.destination {
+            rule_path_matched(path);
+        }
+    }
     let mut reversed = network.rules.clone();
     reversed.reverse();
     let mut decided = 0;
@@ -2683,6 +2689,17 @@ fn net_input(input: &str) -> usize {
         decided += 1;
     }
     decided
+}
+
+/// A URL rule's `path` is one the proxy reads from a request, unchanged
+/// but for the escapes it decodes before it compares, so a request for it
+/// can match the rule.
+fn rule_path_matched(path: &str) {
+    let decoded = agentfile::unescape_unreserved(path);
+    assert!(
+        net::request_path(path) == decoded,
+        "{path:?}: the proxy refuses or changes it, so the rule can never match"
+    );
 }
 
 /// Whether the proxy decrypts a connection to `name`, which `decision`
@@ -3775,6 +3792,12 @@ mod tests {
             let ours = net::request_path(target).expect(target);
             same_path(path, Some(&ours));
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "the proxy refuses")]
+    fn a_rule_path_the_proxy_refuses_is_found() {
+        rule_path_matched("/a;b");
     }
 
     #[test]

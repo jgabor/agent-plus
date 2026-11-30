@@ -6,7 +6,7 @@
 //! the refresh. A change to this file waits for the owner, as `waits.rs` says.
 
 use crate::bench::{Band, Budget, Row};
-use crate::forge::{Armed, Forge, Gh, OpenPr, PullRequest};
+use crate::forge::{Armed, Forge, Gh, OpenPr, Posted, PullRequest};
 use crate::gate::{self, Failed, Merging};
 use crate::ledger::{self, Record, Scores};
 use crate::lock::Hold;
@@ -123,20 +123,33 @@ pub fn acceptance(head: &str, accepted: &[String]) -> String {
 pub struct Listed {
     /// When GitHub took the comment, in seconds.
     pub posted: i64,
+    /// When the comment last changed, in seconds.
+    pub edited: i64,
     pub head: String,
     pub reasons: Vec<String>,
 }
 
-/// Each list that `acceptance` wrote, oldest first, from comments with the
-/// time each was posted, in seconds.
-pub fn acceptances(comments: &[(i64, String)]) -> Vec<Listed> {
+/// Each list on PR `number` that `acceptance` wrote, oldest first.
+pub fn posted_lists(gh: &Gh, number: u64) -> Result<Vec<Listed>, Problem> {
+    Ok(acceptances(&gh.acceptances(number)?, &gh.owner()?))
+}
+
+/// Each list that `acceptance` wrote, oldest first, from the comments that
+/// `owner` posted. `prepare` posts as the owner, and a list that someone else
+/// posted is one the owner could read but never approved.
+fn acceptances(comments: &[Posted], owner: &str) -> Vec<Listed> {
     let mut listed = Vec::new();
-    for (posted, body) in comments {
-        listed.extend(lists(body).into_iter().map(|(head, reasons)| Listed {
-            posted: *posted,
-            head,
-            reasons,
-        }));
+    for comment in comments.iter().filter(|comment| comment.author == owner) {
+        listed.extend(
+            lists(&comment.body)
+                .into_iter()
+                .map(|(head, reasons)| Listed {
+                    posted: comment.posted,
+                    edited: comment.edited,
+                    head,
+                    reasons,
+                }),
+        );
     }
     listed
 }
@@ -199,10 +212,11 @@ fn fall(reason: &str) -> Option<(&str, u64)> {
 
 /// What the owner approved by arming auto-merge at `armed`, in seconds: the
 /// reasons of the newest list posted before then, since that is the one they
-/// could read. `None` when no list came before it.
+/// could read. `None` when no list came before it, or when that list changed
+/// after it, since what it said then is gone.
 fn approved(lists: &[Listed], armed: i64) -> Option<&[String]> {
-    let mut before = lists.iter().filter(|list| list.posted < armed);
-    before.next_back().map(|list| &list.reasons[..])
+    let newest = lists.iter().rfind(|list| list.posted < armed)?;
+    (newest.edited < armed).then_some(&newest.reasons[..])
 }
 
 /// What the proof of `head` accepted that arming the PR at `armed` didn't
@@ -222,7 +236,7 @@ pub fn hold_back(gh: &Gh, number: u64, command: &str, accepted: &[String]) -> Re
     let Some(armed) = gh.armed(number)?.auto_merge else {
         return Ok(());
     };
-    let lists = acceptances(&gh.acceptances(number)?);
+    let lists = posted_lists(gh, number)?;
     let new = unapproved(approved(&lists, armed), accepted);
     if new.is_empty() {
         return Ok(());
@@ -251,7 +265,7 @@ pub fn proof_unapproved(
     if !proved {
         return Ok(None);
     }
-    let lists = acceptances(&gh.acceptances(number)?);
+    let lists = posted_lists(gh, number)?;
     let new = newly_accepted(&lists, head, armed);
     Ok((!new.is_empty()).then(|| {
         format!(
@@ -771,6 +785,9 @@ mod tests {
         over_band, unapproved,
     };
     use crate::bench::Band;
+    use crate::forge::Posted;
+
+    const OWNER: &str = "o";
 
     #[test]
     fn the_band_is_whichever_is_larger() {
@@ -878,6 +895,16 @@ mod tests {
         items.iter().map(|item| item.to_string()).collect()
     }
 
+    /// A comment that the owner posted at `posted`, and never edited.
+    fn posted((posted, body): (i64, String)) -> Posted {
+        Posted {
+            author: OWNER.to_string(),
+            posted,
+            edited: posted,
+            body,
+        }
+    }
+
     #[test]
     fn each_acceptance_comment_is_read_with_its_head_and_reasons() {
         let first = acceptance(
@@ -887,30 +914,42 @@ mod tests {
         let second = acceptance("bbb", &reasons(&["spec fell from 3 to 2"]));
         let other = "The refresh couldn't prove this PR: Failed: lint\n\n- a list\n";
         let quoted = "> Merging this PR at `ccc` accepts:\n";
-        let comments = [first, other.to_string(), second, quoted.to_string()];
-        let comments: Vec<(i64, String)> = (1..).zip(comments).collect();
+        let someone_elses = acceptance("ddd", &reasons(&["it changes `y`"]));
+        let comments = [
+            first,
+            other.to_string(),
+            second,
+            quoted.to_string(),
+            someone_elses,
+        ];
+        let mut comments: Vec<Posted> = (1..).zip(comments).map(posted).collect();
+        comments[4].author = "mallory".to_string();
         let listed = |posted, head: &str, items: &[&str]| Listed {
             posted,
+            edited: posted,
             head: head.to_string(),
             reasons: reasons(items),
         };
         assert_eq!(
-            acceptances(&comments),
+            acceptances(&comments, OWNER),
             [
                 listed(1, "aaa", &["it changes `x`", "journey fell from 2 to 1"]),
                 listed(3, "bbb", &["spec fell from 3 to 2"]),
             ]
         );
-        assert!(acceptances(&[]).is_empty());
+        assert!(acceptances(&[], OWNER).is_empty());
     }
 
     /// The owner could read only a list posted before they armed the PR.
     #[test]
     fn arming_approves_the_newest_list_posted_before_it() {
-        let lists = acceptances(&[
-            (10, acceptance("aaa", &reasons(&["it changes `x`"]))),
-            (20, acceptance("bbb", &reasons(&["it changes `y`"]))),
-        ]);
+        let lists = acceptances(
+            &[
+                posted((10, acceptance("aaa", &reasons(&["it changes `x`"])))),
+                posted((20, acceptance("bbb", &reasons(&["it changes `y`"])))),
+            ],
+            OWNER,
+        );
         assert_eq!(approved(&lists, 10), None);
         assert_eq!(
             approved(&lists, 11),
@@ -922,6 +961,26 @@ mod tests {
         );
         assert_eq!(
             approved(&lists, 21),
+            Some(&reasons(&["it changes `y`"])[..])
+        );
+    }
+
+    /// What a list said when the owner armed the PR is gone once it changes.
+    #[test]
+    fn a_list_edited_after_arming_approves_nothing() {
+        let mut edited = posted((20, acceptance("bbb", &reasons(&["it changes `y`"]))));
+        edited.edited = 25;
+        let lists = acceptances(
+            &[
+                posted((10, acceptance("aaa", &reasons(&["it changes `x`"])))),
+                edited,
+            ],
+            OWNER,
+        );
+        assert_eq!(approved(&lists, 21), None);
+        assert_eq!(approved(&lists, 25), None);
+        assert_eq!(
+            approved(&lists, 26),
             Some(&reasons(&["it changes `y`"])[..])
         );
     }

@@ -28,6 +28,17 @@ pub struct Comment {
     pub body: String,
 }
 
+/// A comment that begins as `accepts::acceptance` does.
+pub struct Posted {
+    /// Empty for a deleted account.
+    pub author: String,
+    /// When GitHub took it, in seconds.
+    pub posted: i64,
+    /// When it last changed, in seconds, which is `posted` if it never did.
+    pub edited: i64,
+    pub body: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct Issue {
     pub number: u64,
@@ -379,21 +390,25 @@ impl Gh {
     }
 
     /// The comments on a PR that begin as `accepts::acceptance` does, oldest
-    /// first, each with the time GitHub took it, in seconds.
-    pub fn acceptances(&self, number: u64) -> Result<Vec<(i64, String)>, Problem> {
+    /// first.
+    pub fn acceptances(&self, number: u64) -> Result<Vec<Posted>, Problem> {
         let path = format!("{ISSUES}/{number}/comments");
         let filter = format!(
-            ".[] | select(.body | startswith({})) | [.created_at, .body] | @json",
+            ".[] | select(.body | startswith({})) | [.user.login // \"\", .created_at, .updated_at, .body] | @json",
             json::quoted(crate::accepts::ACCEPTS)
         );
         let text = self.text(&["api", &path, "--paginate", "--jq", &filter], None)?;
         let read = |line: &str| {
             let value = json::parse(line).ok()?;
-            let [posted, body] = value.as_arr()? else {
+            let [author, posted, edited, body] = value.as_arr()? else {
                 return None;
             };
-            let posted = work::seconds(posted.as_str()?)?;
-            Some((posted, body.as_str()?.to_string()))
+            Some(Posted {
+                author: author.as_str()?.to_string(),
+                posted: work::seconds(posted.as_str()?)?,
+                edited: work::seconds(edited.as_str()?)?,
+                body: body.as_str()?.to_string(),
+            })
         };
         text.lines()
             .map(|line| read(line).ok_or_else(|| unexpected("gh api comments")))

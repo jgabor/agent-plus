@@ -276,7 +276,7 @@ fn sequence(
         let body = acceptance(&recorded, &accepted);
         again(|| {
             // A call that failed can have posted it all the same.
-            let posted = accepts::acceptances(&gh.acceptances(number)?);
+            let posted = accepts::posted_lists(&gh, number)?;
             if posted.iter().any(|list| list.head == recorded) {
                 return Ok(());
             }

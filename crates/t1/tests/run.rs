@@ -1485,7 +1485,9 @@ fn the_terminals_signals_end_no_process_of_the_run_but_ap_run() {
         .filter(|pid| stat(*pid, 2) == Some(run.0.id().to_string()))
         .collect();
     for program in ["ap-run-process", "ap-network"] {
-        let found = reached.iter().filter(|pid| command_line(**pid).starts_with(program));
+        let found = reached
+            .iter()
+            .filter(|pid| command_line(**pid).starts_with(program));
         assert_eq!(found.count(), 1, "{program} in {reached:?}");
     }
     // One for the `rw` share, and one for the copy-on-write share.

@@ -625,10 +625,10 @@ fn die_with_parent() -> io::Result<()> {
 }
 
 /// Leaves to `ap run` the signals that the terminal's keys and its hangup
-/// send to its job. They reach `ap run` too, and end the run with it. The
-/// run process, the share servers, and the network process each call this
-/// first, because they stay in the job of `ap run`, so that job control
-/// pauses them with it.
+/// send to its job. They reach `ap run` too, and end the run with it. `ap`
+/// calls this first in the run process, the share servers, and the network
+/// process, which stay in the job of `ap run`, so that job control pauses
+/// them with it.
 pub fn leave_terminal_signals() {
     for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
         // SAFETY: `SIG_IGN` installs no handler, and is a valid action for

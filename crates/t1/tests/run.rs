@@ -1403,13 +1403,17 @@ fn ap_stop_stops_a_run_whose_ap_run_its_terminal_suspends_again() {
             .spawn()
             .unwrap(),
     );
-    let watched = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < watched {
+    // It takes the stop, and job control no longer suspends it.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !(ignores_job_control(run) && !stopped(run)) {
         assert_eq!(stty(&terminal, &["-g"]), modes);
+        assert!(
+            running(run),
+            "ap run ended before it was seen to take the stop"
+        );
+        assert!(Instant::now() < deadline, "ap run is still suspended");
         thread::sleep(Duration::from_millis(50));
     }
-    // It has taken the stop, and job control no longer suspends it.
-    assert!(!stopped(run), "ap run is still suspended");
     let status = wait_within(&mut stop, Duration::from_secs(30));
     let (mut stdout, mut stderr) = (stop.0.stdout.take().unwrap(), stop.0.stderr.take().unwrap());
     let mut printed = String::new();
@@ -1584,6 +1588,20 @@ fn stty(terminal: &File, args: &[&str]) -> String {
 /// Whether the process `pid` is stopped, as by `SIGSTOP`.
 fn stopped(pid: u32) -> bool {
     stat(pid, 0).as_deref() == Some("T")
+}
+
+/// Whether `pid` ignores its terminal's job control, as `ap run` does once
+/// `ap stop` has reached it: both `SIGTTOU` and `SIGTTIN`.
+fn ignores_job_control(pid: u32) -> bool {
+    let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) else {
+        return false;
+    };
+    let both = 1u64 << (libc::SIGTTOU - 1) | 1u64 << (libc::SIGTTIN - 1);
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .is_some_and(|ignored| ignored & both == both)
 }
 
 const SYS_PIDFD_OPEN: c_long = 434;

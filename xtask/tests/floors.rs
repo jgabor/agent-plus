@@ -39,7 +39,7 @@ fn workspace(name: &str, extra: &str, files: &[(&str, &str)]) -> PathBuf {
         .arg("generate-lockfile")
         .current_dir(&root)
         .env("PATH", common::path(&[]))
-        .env("CARGO_HOME", cargo_home())
+        .env("CARGO_HOME", common::cargo_home())
         .output()
         .unwrap();
     assert!(
@@ -48,11 +48,6 @@ fn workspace(name: &str, extra: &str, files: &[(&str, &str)]) -> PathBuf {
         String::from_utf8_lossy(&output.stderr)
     );
     root
-}
-
-/// Keeps the git checkouts these fixtures make out of the owner's `~/.cargo`.
-fn cargo_home() -> PathBuf {
-    Path::new(env!("CARGO_TARGET_TMPDIR")).join("floors-cargo-home")
 }
 
 /// A crate outside the workspace, which is how a third-party package looks.
@@ -67,7 +62,7 @@ fn gate(root: &Path) -> Output {
         .arg("gate")
         .current_dir(root)
         .env("PATH", common::path(&[]))
-        .env("CARGO_HOME", cargo_home())
+        .env("CARGO_HOME", common::cargo_home())
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CC")
         .env_remove("CXX")

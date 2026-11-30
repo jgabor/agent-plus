@@ -43,6 +43,16 @@ pub fn rustup_home() -> PathBuf {
     )
 }
 
+/// A cargo home for every cargo a test starts, itself or through xtask. Every
+/// cargo on the machine shares the package-cache lock in the owner's
+/// `~/.cargo`, and a download or a cache cleanup there can hold it for many
+/// seconds. The fixtures fetch no crate from a registry, so a home of their
+/// own serves.
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+pub fn cargo_home() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("cargo-home")
+}
+
 /// The directory of the `cargo` that runs these tests, which holds its `rustc`
 /// too. A fixture that finds them here skips rustup's proxy, which would
 /// otherwise start before every `cargo` and `rustc` the fixture runs.
@@ -159,6 +169,7 @@ pub fn crates(root: &Path, crates: &[(&str, &str)]) {
     let output = Command::new("cargo")
         .arg("generate-lockfile")
         .current_dir(root)
+        .env("CARGO_HOME", cargo_home())
         .env("PATH", path(&[]))
         .output()
         .unwrap();

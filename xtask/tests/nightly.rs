@@ -211,7 +211,7 @@ impl Repo {
         command
             .current_dir(&self.root)
             .env("PATH", common::path(&[&self.bin]))
-            .env("CARGO_HOME", self.root.parent().unwrap().join("cargo-home"))
+            .env("CARGO_HOME", common::cargo_home())
             // The nightly reads the paid checks' key from `HOME`, so a test
             // must never see the owner's. The toolchain stays where it is.
             .env("HOME", self.home())

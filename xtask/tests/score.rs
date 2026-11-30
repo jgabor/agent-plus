@@ -4,6 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+mod common;
+
 fn workspace(name: &str, spec: Option<&str>) -> PathBuf {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("score")
@@ -28,6 +30,7 @@ fn score(root: &Path, args: &[&str]) -> Output {
         .arg("score")
         .args(args)
         .current_dir(root)
+        .env("CARGO_HOME", common::cargo_home())
         .output()
         .unwrap()
 }
@@ -84,6 +87,7 @@ fn with_packages(name: &str, packages: &[(&str, &str)]) -> PathBuf {
     let output = Command::new("cargo")
         .arg("generate-lockfile")
         .current_dir(&root)
+        .env("CARGO_HOME", common::cargo_home())
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -94,6 +98,7 @@ fn xtask_in(root: &Path, command: &str) -> (Option<i32>, String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .arg(command)
         .current_dir(root)
+        .env("CARGO_HOME", common::cargo_home())
         .env_remove("CARGO_TARGET_DIR")
         .output()
         .unwrap();

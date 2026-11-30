@@ -145,6 +145,7 @@ esac
             .arg("mirror")
             .args(args)
             .current_dir(&self.root)
+            .env("CARGO_HOME", common::cargo_home())
             .env("PATH", path)
             .output()
             .unwrap()

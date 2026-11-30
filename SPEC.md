@@ -1122,10 +1122,12 @@ in the chain, never to the calling agent. When there is no one to ask,
 requests are denied.
 
 `MODE` governs the harness's own tools. Hooks, MCP servers, and other code
-that runs outside those tools aren't bound by it. So whatever the mode, the
-agent can still change what its `rw` shares and persisted state hold, use
-a secret's bound hosts, and reach what `NETWORK` allows. Narrow those with
-`SHARE` modes, `PERMISSIONS`, and `NETWORK` rules.
+that runs outside those tools aren't bound by it. With Claude Code, the tools
+that a command or skill allows (`allowed-tools`) also run without asking
+while it is active. So whatever the mode, the agent can still change what
+its `rw` shares and persisted state hold, use a secret's bound hosts, and
+reach what `NETWORK` allows. Narrow those with `SHARE` modes, `PERMISSIONS`,
+and `NETWORK` rules.
 
 ### ADD
 
@@ -1269,10 +1271,11 @@ that format keeps it:
   error.
 - Two components with the same name, from any combination of `PLUGIN`,
   `SKILL`, and `MCP` instructions, are an error.
-- A component keeps the fields its plugin sets, such as a command's
-  `model` and `allowed-tools`, a skill's or subagent's `model`, and an MCP
-  server's `env`. `MODEL`, `EFFORT`, `MODE`, `ENV`, and `SECRET` don't
-  change them.
+- `ap` writes each component's fields as its plugin sets them, such as a
+  command's `model` and allowed tools, a skill's or subagent's `model`, and
+  an MCP server's `env`. `MODEL`, `EFFORT`, `MODE`, `ENV`, and `SECRET`
+  don't change them, and a `${VAR}` in a server still resolves as
+  [MCP](#mcp) says.
 
 ### SKILL
 

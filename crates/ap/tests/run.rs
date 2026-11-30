@@ -382,7 +382,10 @@ fn an_agent_with_an_instruction_that_isnt_built_yet_fails_before_its_vm_starts()
     for (name, line) in [
         ("persisted", "PERSIST home"),
         ("ported", "PORT 5173"),
-        ("kept", "SHARE ./notes ~/notes\nPERMISSIONS -read:~/notes/.env"),
+        (
+            "kept",
+            "SHARE ./notes ~/notes\nPERMISSIONS -read:~/notes/.env",
+        ),
     ] {
         scratch.build(name, &format!("{RUNNABLE}{line}\n"));
         let instruction = line.lines().last().unwrap().split(' ').next().unwrap();

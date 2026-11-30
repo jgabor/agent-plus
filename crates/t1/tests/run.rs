@@ -78,6 +78,12 @@ impl Scratch {
     /// what this Agentfile asks. The lock gives the fake harness the version
     /// that `AGENT claude:<version>` names.
     fn build(&self, name: &str, agentfile: &str) {
+        self.build_locked(name, agentfile, "");
+    }
+
+    /// Builds the agent `name` as [`Scratch::build`] does, with `sources`
+    /// after the harness's line in its lockfile.
+    fn build_locked(&self, name: &str, agentfile: &str, sources: &str) {
         let dir = self.root.join(name);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("Agentfile"), agentfile).unwrap();
@@ -87,7 +93,7 @@ impl Scratch {
             .expect("no `AGENT claude:<version>`");
         fs::write(
             dir.join("Agentfile.lock"),
-            format!("HARNESS claude {version} {}\n", self.harness),
+            format!("HARNESS claude {version} {}\n{sources}", self.harness),
         )
         .unwrap();
         let instructions = agentfile::parse(agentfile).unwrap();
@@ -2678,4 +2684,119 @@ fn git_uses_a_github_token_bound_to_github_com_and_no_other() {
         "1\n",
     );
     drop(run);
+}
+
+/// `git` on the host, in `dir`, with no configuration of yours, which must
+/// succeed. Returns what it printed, trimmed.
+fn host_git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(["-c", "init.defaultBranch=main", "-c", "user.name=You"])
+        .args(["-c", "user.email=you@localhost"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// Puts a repository with one commit in the download cache, as a build
+/// fetches it from `url`, and returns the commit and the lockfile line that
+/// pins it, so that a build fetches nothing.
+fn cached_repo(scratch: &Scratch, url: &str) -> (String, String) {
+    let work = scratch.root.join("repo-work");
+    fs::create_dir_all(&work).unwrap();
+    host_git(&work, &["init", "-q"]);
+    fs::write(work.join("README.md"), "one\n").unwrap();
+    host_git(&work, &["add", "README.md"]);
+    host_git(&work, &["commit", "-q", "-m", "one"]);
+    let commit = host_git(&work, &["rev-parse", "HEAD"]);
+    let cache = scratch.home.join(".cache/ap/git");
+    fs::create_dir_all(&cache).unwrap();
+    let work = work.to_str().unwrap();
+    host_git(
+        &cache,
+        &["clone", "-q", "--bare", "--no-local", work, &commit],
+    );
+    let line = format!("SOURCE {url} HEAD refs/heads/main {commit}\n");
+    (commit, line)
+}
+
+// spec(REPO): The repository is image content.
+// spec(REPO): Changes the agent makes disappear when the run ends, unless `PERSIST home` keeps them.
+#[test]
+fn a_repo_is_clean_at_its_commit_in_every_run() {
+    let scratch = Scratch::new("repo");
+    // Nothing listens there, so the build has to use what is cached.
+    let url = "https://localhost:1/tools.git";
+    let (commit, source) = cached_repo(&scratch, url);
+    let repo = "/home/agent/git/tools";
+    scratch.build_locked("repo", &fake(&format!("REPO {url}\n")), &source);
+    // The agent writes in the repository, and the run ends.
+    let first = scratch.run(&["repo", "-p", "put git/tools/scratch.txt written"]);
+    // The repository joins the harness's workspace.
+    assert!(
+        first.contains(&format!("\"--add-dir\",\"{repo}\"")),
+        "{first}"
+    );
+    let second = scratch.run(&["repo", "-p", PROMPT]);
+    let files = array(&second, "files");
+    assert!(files.contains(&"\"git/tools/README.md\""), "{second}");
+    assert!(!files.contains(&"\"git/tools/scratch.txt\""), "{second}");
+
+    // In a run, the guest's `git` finds the repository clean at its commit.
+    scratch.build_locked(
+        "repo-held",
+        &fake(&format!(
+            "REPO {url}\nENV FAKE_HARNESS_SLEEP 300\nPROMPT {BUILT_PROMPT}\n"
+        )),
+        &source,
+    );
+    let (run, name) = start_headless(&scratch, "repo-held");
+    let git = |args: &str| {
+        let script = format!("cd {repo} && git {args}");
+        scratch.exec(&name, &["sh", "-c", &script], b"")
+    };
+    printed(&git("rev-parse HEAD"), &format!("{commit}\n"));
+    printed(&git("status --porcelain --untracked-files=all"), "");
+    drop(run);
+}
+
+// spec(MCP): MCP servers run inside the guest, never on your host.
+#[test]
+fn an_mcp_server_starts_in_the_guest_when_the_harness_asks() {
+    let scratch = Scratch::new("mcp");
+    // If the server ran on your host, it would make this file.
+    let marker = scratch.root.join("server-ran-on-the-host");
+    let source = scratch.root.join("served/mcp");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join(".mcp.json"),
+        r#"{"mcpServers":{"notes":{"command":"./server.sh"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        source.join("server.sh"),
+        format!(
+            "#!/bin/sh\ntouch '{}' 2>/dev/null\necho \"notes ran as $(id -un)\"\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(source.join("server.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    scratch.build("served", &fake("MCP ./mcp\n"));
+
+    let output = scratch.ap(&["run", "served", "-p", "mcp notes"]);
+    assert_eq!(output.status.code(), Some(STATUS), "{output:?}");
+    let stdout = String::from_utf8(output.stdout.clone()).unwrap();
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{output:?}");
+    assert!(
+        lines[0].contains("\"--mcp-config\",\"/etc/ap/mcp.json\""),
+        "{output:?}"
+    );
+    assert_eq!(lines[1], "notes ran as agent", "{output:?}");
+    assert!(!marker.exists(), "the MCP server ran on the host");
 }

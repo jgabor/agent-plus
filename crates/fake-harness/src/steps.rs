@@ -5,9 +5,9 @@ use git::{Id, Kind, Object, Repository, Target, TreeEntry};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
-use std::process::{Command, Stdio};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Who makes the commits.
@@ -90,9 +90,18 @@ fn start_server(arguments: &[String], name: &str) -> Result<(), String> {
             .map(str::to_string)
             .collect()
     };
-    let args = strings(server.get("args").and_then(Value::as_array).unwrap_or_default());
-    let env = (server.get("env").and_then(Value::as_object).unwrap_or_default().iter())
-        .filter_map(|(key, value)| Some((key, value.as_str()?)));
+    let args = strings(
+        server
+            .get("args")
+            .and_then(Value::as_array)
+            .unwrap_or_default(),
+    );
+    let env = (server
+        .get("env")
+        .and_then(Value::as_object)
+        .unwrap_or_default()
+        .iter())
+    .filter_map(|(key, value)| Some((key, value.as_str()?)));
     // The report went out first, so the server's output follows it.
     io::stdout().flush().map_err(|e| e.to_string())?;
     let status = Command::new(command)

@@ -256,11 +256,7 @@ struct Budget {
 fn budgets_at(root: &Path, commit: &str) -> Result<Vec<Budget>, Problem> {
     let text = file_at(root, commit, BUDGETS)?.unwrap_or_default();
     let bad = |e: String| Problem(format!("{BUDGETS} at {commit}: {e}"));
-    let number = |table: &Table, field: &str| match table.get(field) {
-        Some(Value::Int(number)) => Some(*number as f64),
-        Some(Value::Float(number)) => Some(*number),
-        _ => None,
-    };
+    let number = |table: &Table, field: &str| table.get(field).and_then(Value::number);
     toml::array_of_tables(&text, "budget")
         .map_err(bad)?
         .iter()

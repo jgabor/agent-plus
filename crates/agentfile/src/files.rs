@@ -16,7 +16,8 @@ pub struct Share {
 /// What an agent's writes to a share do.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShareMode {
-    /// Writes stay in the agent's overlay until `ap apply`.
+    /// Writes are kept on your host as the run's pending changes, until you
+    /// apply or discard them.
     #[default]
     CopyOnWrite,
     /// `rw`: writes change your files.

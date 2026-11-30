@@ -1201,6 +1201,10 @@ impl Channel for Host {
             .write(&mut channel)
             .map_err(protocol_failed)?;
         agent::serve(&mut channel, Some(linux::connect_to_host)).map_err(protocol_failed)?;
+        // The host hangs up only once it has what the init last sent. Until
+        // then the guest's kernel can still hold it, queued for a worker
+        // that the power-off never runs.
+        linux::wait_for_hang_up(std::os::fd::AsFd::as_fd(&channel))?;
         Ok(Event::PowerOff)
     }
 }

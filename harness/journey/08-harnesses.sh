@@ -50,7 +50,7 @@ build() {
     cat "$1/Agentfile.lock" >&2
     exit 1
   fi
-  if [ $# -gt 2 ] && [ "$(cat "$1/Agentfile.lock")" != "$3" ]; then
+  if [ $# -gt 2 ] && [ "$(grep '^HARNESS ' "$1/Agentfile.lock")" != "$3" ]; then
     echo "ap build didn't lock $2 to the pin, $3:" >&2
     cat "$1/Agentfile.lock" >&2
     exit 1

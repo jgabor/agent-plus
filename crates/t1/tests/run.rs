@@ -1174,20 +1174,47 @@ fn start_reporting(
     agent: &str,
     env: &[(&str, &str)],
 ) -> (Started, String, String) {
-    let mut run = Started(
-        Command::new(guest_binary::ap())
-            .args(["run", agent, "-p", PROMPT])
-            .env_clear()
-            .env("HOME", &scratch.home)
-            .env("XDG_RUNTIME_DIR", &scratch.runtime)
-            .envs(env.iter().copied())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            // A job of its own, as a shell with job control starts it.
-            .process_group(0)
-            .spawn()
-            .unwrap(),
-    );
+    start_run(scratch, run_command(scratch, agent, env))
+}
+
+/// Starts a headless run of `agent`, as [`start_headless`] does, as a job
+/// of its own, as a shell with job control starts it. A job is out of reach
+/// of a kill of the test's process group, so `ap run` dies with the thread
+/// that starts it.
+fn start_job(scratch: &Scratch, agent: &str) -> (Started, String) {
+    let mut command = run_command(scratch, agent, &[]);
+    command.process_group(0);
+    // SAFETY: `prctl` takes and returns plain integers.
+    unsafe {
+        command.pre_exec(|| {
+            match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        })
+    };
+    let (run, name, _) = start_run(scratch, command);
+    (run, name)
+}
+
+/// `ap run` for a headless run of `agent`, with the variables in `env`.
+fn run_command(scratch: &Scratch, agent: &str, env: &[(&str, &str)]) -> Command {
+    let mut command = Command::new(guest_binary::ap());
+    command
+        .args(["run", agent, "-p", PROMPT])
+        .env_clear()
+        .env("HOME", &scratch.home)
+        .env("XDG_RUNTIME_DIR", &scratch.runtime)
+        .envs(env.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+    command
+}
+
+/// Starts `command`, a headless `ap run`, and returns it, its name, and the
+/// harness's report, once the harness has reported.
+fn start_run(scratch: &Scratch, mut command: Command) -> (Started, String, String) {
+    let mut run = Started(command.spawn().unwrap());
     let mut report = String::new();
     BufReader::new(run.0.stdout.take().unwrap())
         .read_line(&mut report)
@@ -1324,7 +1351,7 @@ fn job_control_pauses_the_whole_run_until_ap_run_resumes() {
         "paused",
         &fake("SHARE ./out /out rw\nENV FAKE_HARNESS_SLEEP 300\n"),
     );
-    let (run, name) = start_headless(&scratch, "paused");
+    let (run, name) = start_job(&scratch, "paused");
     let job = Job(run.0.id());
     let processes = the_run(run.0.id());
     for program in ["ap-run-process", "ap-network", "ap-share-server"] {
@@ -1357,6 +1384,7 @@ fn job_control_pauses_the_whole_run_until_ap_run_resumes() {
 }
 
 // spec(ap stop): If the run's `ap run` is suspended, `ap stop` resumes it.
+// spec(ap stop): It resumes nothing else in the job of that `ap run`.
 #[test]
 fn ap_stop_resumes_a_suspended_ap_run_and_stops_the_run() {
     let scratch = Scratch::new("suspended");
@@ -1370,7 +1398,7 @@ fn ap_stop_resumes_a_suspended_ap_run_and_stops_the_run() {
         "stubborn",
         &fake("SHARE ./src /src\nENV FAKE_HARNESS_SLEEP 300\nENV FAKE_HARNESS_IGNORE_TERM 1\n"),
     );
-    let (mut run, name) = start_headless(&scratch, "stubborn");
+    let (mut run, name) = start_job(&scratch, "stubborn");
     let job = Job(run.0.id());
     let processes = the_run(run.0.id());
     let vm = run_process(run.0.id());
@@ -1601,11 +1629,7 @@ fn ap_stop_leaves_the_shells_modes_when_it_stops_a_run_from_the_background() {
     let name = rows[0].split_whitespace().next().unwrap().to_owned();
     // As Ctrl-Z would, if raw mode let it.
     let job = stat(run, 2).unwrap();
-    let status = Command::new("kill")
-        .args(["-STOP", "--", &format!("-{job}")])
-        .status()
-        .unwrap();
-    assert!(status.success(), "kill -STOP -{job}");
+    signal("-STOP", format!("-{job}"));
     let deadline = Instant::now() + Duration::from_secs(10);
     while !changed.exists() {
         assert!(

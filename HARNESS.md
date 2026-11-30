@@ -1111,9 +1111,9 @@ that a proof posted after that isn't approved, even when the proof stopped
 before it turned auto-merge off. Only a comment by the owner's account counts,
 because `prepare` posts as the owner. If that comment changed after the owner
 armed auto-merge, the approval covers nothing, because what they read is gone.
-The head in that line doesn't count. A count
-that fell is covered by a fall at least as big, on any `main`, and a reason is
-the same whichever xtask found it.
+The head in that line doesn't count. A count that fell is covered by a fall
+at least as big, on any `main`, and a reason is the same whichever xtask
+found it.
 
 `cargo xtask refresh` runs on the owner's Linux machine, in a checkout of its
 own at `~/agent-plus-refresh`. That checkout is a worktree of the repository

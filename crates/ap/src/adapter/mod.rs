@@ -65,8 +65,8 @@ pub fn unloaded(harness: Harness, name: &str) -> Option<String> {
     match harness {
         Harness::Claude => (name == claude::SYNCED).then(|| {
             format!(
-                "Claude Code keeps `{name}` for the skills it downloads from claude.ai, so it \
-                 skips the skill `{name}`"
+                "Claude Code keeps the skill name `{name}` for skills it downloads from \
+                 claude.ai, so it skips this one"
             )
         }),
         Harness::Codex => None,

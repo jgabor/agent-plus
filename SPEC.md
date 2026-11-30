@@ -1308,6 +1308,8 @@ SKILL ./skills/my-skill
 - A subdirectory that the source's commit doesn't have is an error that
   names it.
 - The adapter writes skills to the harness's skills directory.
+- Under `AGENT claude`, a skill named `synced` produces a build warning
+  that names it, because Claude Code skips it, and is still installed.
 
 ### MCP
 

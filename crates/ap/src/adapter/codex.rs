@@ -222,6 +222,21 @@ pub fn missing_transport(transport: &Transport) -> Option<&'static str> {
     }
 }
 
+/// Whether a value of `transport` names a variable as `${VAR}`, which
+/// Codex 0.172.0 passes to the server as it is, in `args`, `env`, `url`, or
+/// a header.
+pub fn unexpanded(transport: &Transport) -> bool {
+    let named = |text: &String| text.contains("${");
+    match transport {
+        Transport::Stdio {
+            command, args, env, ..
+        } => named(command) || args.iter().any(named) || env.values().any(named),
+        Transport::Http { url, headers }
+        | Transport::Sse { url, headers }
+        | Transport::WebSocket { url, headers } => named(url) || headers.values().any(named),
+    }
+}
+
 /// `table` as an inline TOML table.
 fn toml_table(table: &BTreeMap<String, String>) -> String {
     let pairs: Vec<String> = (table.iter())

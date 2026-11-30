@@ -1341,8 +1341,11 @@ Rules:
   your host: a plugin's servers, a project's `.mcp.json` or Codex project
   configuration, servers kept in Claude Code's `.claude.json`, and claude.ai
   connectors under a claude.ai sign-in. `NETWORK` applies to all of them.
-- `ap build` captures the source's directory, and a stdio server's
-  `command` that is a relative path names a file in it.
+- `ap build` captures the source's directory. A stdio server's `command`
+  with a `/` that starts with neither `/` nor `$` names a file in it, and a
+  bare name is looked up on `PATH`, as the harness does. The other values
+  are written as they are, so a relative path in `args` names a file in the
+  harness's working directory.
 - A source with both files is read from the one native to the target
   harness: `.mcp.json` for `claude`, and `mcp.json` for `codex`.
 - A `.mcp.json` with no `mcpServers` key is read as the servers themselves,
@@ -1354,6 +1357,9 @@ Rules:
 - A server whose transport the harness doesn't have, `sse` or `ws` on Codex,
   produces a build warning that names it, and isn't registered. `ap build
   --strict` makes that an error.
+- On Codex, which expands no `${VAR}` in its configuration, a server with
+  one produces a build warning that names it, and gets the text as it is.
+  `ap build --strict` makes that an error.
 
 ### COMPRESSION
 

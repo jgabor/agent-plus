@@ -683,8 +683,8 @@ fn read_lock(path: &Path, context: &Path) -> Result<Lock, String> {
 
 /// Checks the Agentfile against the host, and plans its layers: the OS first,
 /// then the locked harness, one for each `ADD`, `REPO`, `SKILL`, and `MCP`
-/// with a local source, in line order, and the harness configuration last. It returns every error it
-/// finds, or the plan.
+/// with a local source, in line order, and the harness configuration last.
+/// It returns every error it finds, or the plan.
 fn plan(
     instructions: &[Instruction],
     resolved: &mut Resolved,
@@ -926,14 +926,9 @@ fn plan(
             }
         };
         for one in found {
-            if let Some((_, first)) = named.iter().find(|(name, _)| *name == one.name) {
-                errors.push(fail(
-                    skill.line,
-                    format!("a skill named `{}` comes from line {first} too", one.name),
-                ));
-                continue;
+            if let Err(error) = name_once(&mut named, "a skill", one.name, skill.line) {
+                errors.push(error);
             }
-            named.push((one.name, skill.line));
         }
         placed.push(Planned {
             line: skill.line,
@@ -1004,7 +999,8 @@ fn plan(
                         Err(name) => errors.push(fail(
                             line,
                             format!(
-                                "the MCP server `{name}` in `{}` sets `cwd`, which is not built yet",
+                                "the MCP server `{name}` in `{}` sets `cwd`, which is not built \
+                                 yet",
                                 agentfile::print_argument(path)
                             ),
                         )),
@@ -1014,20 +1010,19 @@ fn plan(
             }
         };
         for server in found {
-            if let Some((_, first)) = servers.iter().find(|(name, _)| *name == server.name) {
-                errors.push(fail(
-                    line,
-                    format!(
-                        "an MCP server named `{}` comes from line {first} too",
-                        server.name
-                    ),
-                ));
+            let name = server.name.clone();
+            if let Err(error) = name_once(&mut servers, "an MCP server", name, line) {
+                errors.push(error);
                 continue;
             }
-            servers.push((server.name.clone(), line));
             match ap::adapter::unregistered(harness, &server) {
                 Some(warning) => warnings.push(fail(line, warning)),
-                None => registered.push(server),
+                None => {
+                    if let Some(warning) = ap::adapter::unexpanded(harness, &server) {
+                        warnings.push(fail(line, warning));
+                    }
+                    registered.push(server);
+                }
             }
         }
     }
@@ -1060,6 +1055,25 @@ fn plan(
         prompted: prompt.is_some(),
         left_out,
     })
+}
+
+/// Adds `name`, from `line`, to `named`, the names of one kind of
+/// component and the lines they come from, or fails on `line` when one
+/// came before. `what` is the kind, as "a skill".
+fn name_once(
+    named: &mut Vec<(String, usize)>,
+    what: &str,
+    name: String,
+    line: usize,
+) -> Result<(), Error> {
+    if let Some((_, first)) = named.iter().find(|(other, _)| *other == name) {
+        return Err(Error {
+            line,
+            message: format!("{what} named `{name}` comes from line {first} too"),
+        });
+    }
+    named.push((name, line));
+    Ok(())
 }
 
 /// What [`plan`] returns.

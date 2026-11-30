@@ -92,6 +92,22 @@ pub fn unregistered(harness: Harness, server: &Server) -> Option<String> {
     ))
 }
 
+/// The warning for `server` when `harness` won't expand a `${VAR}` in it:
+/// Codex expands none in its configuration, so the server gets the text as
+/// it is.
+pub fn unexpanded(harness: Harness, server: &Server) -> Option<String> {
+    match harness {
+        Harness::Claude => None,
+        Harness::Codex => codex::unexpanded(&server.transport).then(|| {
+            format!(
+                "Codex expands no `${{VAR}}` in its configuration, so the MCP server `{}` gets \
+                 it as it is",
+                server.name
+            )
+        }),
+    }
+}
+
 /// The request headers that the proxy may put a hidden secret's value in,
 /// for a run of `harness`.
 pub fn headers(harness: Harness) -> &'static [&'static str] {

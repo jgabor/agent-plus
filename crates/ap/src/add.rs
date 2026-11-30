@@ -103,10 +103,7 @@ impl Layer {
         skills: &str,
     ) -> io::Result<(Layer, Vec<extensions::skill::Skill>)> {
         let shown = host.path().display().to_string();
-        let mut walk = Walk::new(host);
-        let Some(Entry::Dir(mode, mut entries)) = walk.top()? else {
-            return Err(io::Error::other(format!("{shown} isn't a directory")));
-        };
+        let (walk, mode, mut entries) = source_dir(host)?;
         let mut files = BTreeMap::new();
         list_files(&entries, &mut Vec::new(), &mut files);
         let root = (host.path().file_name())
@@ -114,11 +111,7 @@ impl Layer {
         let asked: Vec<&str> = names.iter().map(String::as_str).collect();
         let found =
             extensions::skill::find(&root, files.keys().map(String::as_str), &asked, |path| {
-                match files.get(path) {
-                    Some(Some(data)) => Ok(data.to_vec()),
-                    Some(None) => Err(io::Error::other("it is a symlink")),
-                    None => Err(io::ErrorKind::NotFound.into()),
-                }
+                read_listed(&files, path)
             });
         let found = found_skills(found, &shown, |path| {
             host.path().join(path).display().to_string()
@@ -156,20 +149,12 @@ impl Layer {
     ) -> io::Result<(Layer, Vec<extensions::mcp::Server>)> {
         use extensions::mcp::Error;
         let shown = host.path().display().to_string();
-        let mut walk = Walk::new(host);
-        let Some(Entry::Dir(mode, entries)) = walk.top()? else {
-            return Err(io::Error::other(format!("{shown} isn't a directory")));
-        };
+        let (walk, mode, entries) = source_dir(host)?;
         let mut files = BTreeMap::new();
         list_files(&entries, &mut Vec::new(), &mut files);
-        let found =
-            extensions::mcp::find(files.keys().map(String::as_str), prefer, |path| match files
-                .get(path)
-            {
-                Some(Some(data)) => Ok(data.to_vec()),
-                Some(None) => Err(io::Error::other("it is a symlink")),
-                None => Err(io::ErrorKind::NotFound.into()),
-            });
+        let found = extensions::mcp::find(files.keys().map(String::as_str), prefer, |path| {
+            read_listed(&files, path)
+        });
         let at = |path: &str| host.path().join(path).display().to_string();
         let (_, servers) = found.map_err(|error| {
             io::Error::other(match error {
@@ -245,6 +230,30 @@ impl Layer {
             },
         )?;
         Ok(out)
+    }
+}
+
+/// What the directory `host`, a local `SKILL` or `MCP` source, holds, read
+/// as [`Layer::read`] reads one for `ADD`: the walk that read it, its mode,
+/// and its entries.
+fn source_dir(host: &HostPath) -> io::Result<(Walk<'_>, u16, BTreeMap<Vec<u8>, Entry>)> {
+    let mut walk = Walk::new(host);
+    match walk.top()? {
+        Some(Entry::Dir(mode, entries)) => Ok((walk, mode, entries)),
+        _ => Err(io::Error::other(format!(
+            "{} isn't a directory",
+            host.path().display()
+        ))),
+    }
+}
+
+/// The bytes of the file at `path` in `files`, which [`list_files`] made,
+/// for a reader in `extensions`.
+fn read_listed(files: &BTreeMap<String, Option<&[u8]>>, path: &str) -> io::Result<Vec<u8>> {
+    match files.get(path) {
+        Some(Some(data)) => Ok(data.to_vec()),
+        Some(None) => Err(io::Error::other("it is a symlink")),
+        None => Err(io::ErrorKind::NotFound.into()),
     }
 }
 

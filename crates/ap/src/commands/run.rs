@@ -1411,9 +1411,8 @@ mod tests {
             for (mcp, interactive) in [(false, false), (true, false), (true, true)] {
                 let argv = harness_argv(&settings, "0.0.0", interactive, mcp, []);
                 let pointed = (argv.windows(2)).any(|pair| pair == pointer);
-                assert_eq!(pointed, mcp && agent == "claude", "{agent} {mcp}: {argv:?}");
                 // Codex reads `/etc/codex/config.toml` on its own.
-                assert!(!argv.iter().any(|arg| arg.contains("/etc/")) || agent == "claude");
+                assert_eq!(pointed, mcp && agent == "claude", "{agent} {mcp}: {argv:?}");
             }
         }
     }

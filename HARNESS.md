@@ -526,10 +526,11 @@ security boundary. A PR waits when it:
   that can write, and a leaked token can't be taken back.
 - changes a file under `xtask/src/` that decides what a merge accepts:
   `accepts.rs`, `base.rs`, `floors.rs`, `gate.rs`, `journey.rs`, `ledger.rs`,
-  `readme.rs`, `score.rs`, `spec.rs`, `testrun.rs`, or `waits.rs`. A file
-  decides when it says what waits for the owner, what a count or a floor is
-  and whether one fell, which checks a proof runs, what makes a check pass,
-  or what the owner's approval covers.
+  `readme.rs`, `score.rs`, `spec.rs`, `testrun.rs`, `waits.rs`, or
+  `workspace.rs`. A file decides when it says what waits for the owner, what
+  a count or a floor is and whether one fell, which checks a proof runs, what
+  makes a check pass, or what the owner's approval covers. `workspace.rs`
+  decides which packages a proof tests, and which tests earn no score.
 
 Each of the others lowers the bar for later PRs, or can't be undone by a revert.
 Everything else merges under `auto:merge`: a new SPEC.md sentence with its

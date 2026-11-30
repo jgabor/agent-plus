@@ -25,7 +25,7 @@ const WORKFLOWS: &str = ".github/";
 /// which checks a proof runs, what makes a check pass, or what the owner's
 /// approval covers. This file reads the budgets itself, so that a change to
 /// how they are measured doesn't wait.
-const DECIDES: [&str; 11] = [
+const DECIDES: [&str; 12] = [
     "xtask/src/accepts.rs",
     "xtask/src/base.rs",
     "xtask/src/floors.rs",
@@ -37,11 +37,12 @@ const DECIDES: [&str; 11] = [
     "xtask/src/spec.rs",
     "xtask/src/testrun.rs",
     "xtask/src/waits.rs",
+    "xtask/src/workspace.rs",
 ];
 /// The rest of `xtask/src/`, which runs what those decide, measures, or
 /// reports. A test fails while a file is on neither list.
 #[cfg(test)]
-const RUNS: [&str; 21] = [
+const RUNS: [&str; 20] = [
     "xtask/src/bench.rs",
     "xtask/src/bisect.rs",
     "xtask/src/forge.rs",
@@ -62,7 +63,6 @@ const RUNS: [&str; 21] = [
     "xtask/src/roadmap.rs",
     "xtask/src/toml.rs",
     "xtask/src/work.rs",
-    "xtask/src/workspace.rs",
 ];
 
 /// What starts a line of a PR's body that names an action only the owner can

@@ -72,6 +72,10 @@ fn main() -> ExitCode {
         eprintln!("ap exec: {}: {error}", name.unwrap_or_default());
         return ExitCode::from(guest::agent::status_of_failure(&error));
     }
+    let in_the_job = [ap::runs::RUN_PROCESS, share::PROGRAM, ap::network::PROGRAM];
+    if (in_the_job.iter()).any(|run| program.as_deref() == Some(OsStr::new(run))) {
+        ap::runs::leave_terminal_signals();
+    }
     if program.as_deref() == Some(OsStr::new(ap::runs::RUN_PROCESS)) {
         return ExitCode::from(ap::runs::run_process(&args));
     }

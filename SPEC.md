@@ -1408,6 +1408,11 @@ ENV EDITOR ${EDITOR:-vi}
   as in `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it
   would hand the agent the value the secret hides. A value can read the
   variable of a `visible` secret.
+- A value that reads the host variable of a hidden `SEAL` is an error too,
+  as in `ENV TOKEN $DEPLOY_TOKEN` with
+  `SEAL DEPLOY_TOKEN @deploy.example.com`, because on the host that built
+  the agent, the variable usually holds the value the seal hides, and the
+  agent would read it. A value can read the variable of a `visible` seal.
 - With [`AUTH key`](#auth), a value that reads the host variable the key
   comes from is an error too, as in `ENV LEAK $ANTHROPIC_API_KEY` with
   `AGENT claude`, because it would hand the agent the key that `AUTH key`

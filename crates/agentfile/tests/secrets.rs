@@ -282,28 +282,29 @@ fn an_env_key_cannot_be_a_secret_or_a_seal() {
     }
 }
 
-// spec(ENV): A value that reads the host variable of a hidden `SECRET` is an error, as in `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it would hand the agent the value the secret hides.
-#[test]
-fn an_env_value_cannot_read_a_hidden_secret() {
+/// Checks that an `ENV` value that reads `$<name>` is an error, on a line
+/// before `declaration` or after it, and that the error names what it found.
+fn assert_env_cannot_read(declaration: &str, name: &str, kind: &str) {
     for value in [
-        "$GITHUB_TOKEN",
-        "${GITHUB_TOKEN}",
-        "${GITHUB_TOKEN:-none}",
-        "\"Bearer $GITHUB_TOKEN\"",
-        "x${GITHUB_TOKEN}y",
+        format!("${name}"),
+        format!("${{{name}}}"),
+        format!("${{{name}:-none}}"),
+        format!("\"Bearer ${name}\""),
+        format!("x${{{name}}}y"),
     ] {
         let env = format!("ENV TOKEN {value}");
-        for (lines, env_line, secret_line) in [
-            (format!("SECRET GITHUB_TOKEN\n{env}\n"), 3, 2),
-            (format!("{env}\nSECRET GITHUB_TOKEN\n"), 2, 3),
+        for (lines, env_line, declaration_line) in [
+            (format!("{declaration}\n{env}\n"), 3, 2),
+            (format!("{env}\n{declaration}\n"), 2, 3),
         ] {
             let errors = errors_after_agent(&lines);
             assert_eq!(lines_of(&errors), [env_line], "{lines:?}: {errors:?}");
             let message = &errors[0].message;
             for named in [
                 "`ENV TOKEN`",
-                "`GITHUB_TOKEN`",
-                &format!("line {secret_line}"),
+                &format!("`{name}`"),
+                &format!("line {declaration_line}"),
+                &format!("hidden `{kind}`"),
                 "Remove",
                 "`visible`",
             ] {
@@ -311,6 +312,22 @@ fn an_env_value_cannot_read_a_hidden_secret() {
             }
         }
     }
+}
+
+// spec(ENV): A value that reads the host variable of a hidden `SECRET` is an error, as in `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it would hand the agent the value the secret hides.
+#[test]
+fn an_env_value_cannot_read_a_hidden_secret() {
+    assert_env_cannot_read("SECRET GITHUB_TOKEN", "GITHUB_TOKEN", "SECRET");
+}
+
+// spec(ENV): A value that reads the host variable of a hidden `SEAL` is an error too, as in `ENV TOKEN $DEPLOY_TOKEN` with `SEAL DEPLOY_TOKEN @deploy.example.com`, because on the host that built the agent, the variable usually holds the value the seal hides, and the agent would read it.
+#[test]
+fn an_env_value_cannot_read_a_hidden_seal() {
+    assert_env_cannot_read(
+        "SEAL DEPLOY_TOKEN @deploy.example.com",
+        "DEPLOY_TOKEN",
+        "SEAL",
+    );
 }
 
 // spec(ENV): A value that reads the host variable of a hidden `SECRET` is an error, as in `ENV TOKEN $GITHUB_TOKEN` with `SECRET GITHUB_TOKEN`, because it would hand the agent the value the secret hides.
@@ -357,6 +374,17 @@ fn an_env_value_can_read_a_visible_secret() {
         "SECRET GITHUB_TOKEN visible\nSECRET GITHUB_TOKEN\nENV TOKEN $GITHUB_TOKEN\n",
         // `\$` reads no variable.
         "SECRET GITHUB_TOKEN\nENV TOKEN \\$GITHUB_TOKEN\n",
+    ] {
+        secrets_of(lines);
+    }
+}
+
+// spec(ENV): A value can read the variable of a `visible` seal.
+#[test]
+fn an_env_value_can_read_a_visible_seal() {
+    for lines in [
+        "SEAL AWS_KEY visible\nENV KEY $AWS_KEY\n",
+        "ENV KEY ${AWS_KEY:-none}\nSEAL AWS_KEY visible\n",
     ] {
         secrets_of(lines);
     }

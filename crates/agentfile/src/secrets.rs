@@ -190,6 +190,18 @@ enum Item {
     Auth(Auth),
 }
 
+impl Item {
+    /// The instruction this was read from, such as `SEAL`.
+    fn instruction(&self) -> &'static str {
+        match self {
+            Item::Env(_) => "ENV",
+            Item::Secret(_) => "SECRET",
+            Item::Seal(_) => "SEAL",
+            Item::Auth(_) => "AUTH",
+        }
+    }
+}
+
 pub(crate) fn check(instruction: &Instruction) -> Result<(), String> {
     match item(instruction) {
         Some(Err(message)) => Err(message),
@@ -250,11 +262,7 @@ fn together(instructions: &[Instruction], items: &[(usize, Item)]) -> Vec<Error>
             | Item::Seal(Secret {
                 name: key, hosts, ..
             }) => {
-                let name = if matches!(item, Item::Secret(_)) {
-                    "SECRET"
-                } else {
-                    "SEAL"
-                };
+                let name = item.instruction();
                 for host in hosts {
                     if network.as_ref().is_some_and(|network| network.denies(host)) {
                         fail(format!(
@@ -291,14 +299,18 @@ fn together(instructions: &[Instruction], items: &[(usize, Item)]) -> Vec<Error>
 }
 
 /// The errors from an `ENV` value that reads the host variable of a hidden
-/// `SECRET`, on a line before it or after. A name on several lines is
-/// visible if any of them says so.
+/// `SECRET` or `SEAL`, on a line before it or after. A name on several lines
+/// is visible if any of them says so.
 fn reads_hidden(items: &[(usize, Item)]) -> Vec<Error> {
-    // The first line that names each secret, and whether any says `visible`.
-    let mut secrets: HashMap<&str, (usize, bool)> = HashMap::new();
+    // The first line and instruction that name each secret or seal, and
+    // whether any line says `visible`.
+    let mut secrets: HashMap<&str, (usize, &str, bool)> = HashMap::new();
     for (line, item) in items {
-        if let Item::Secret(Secret { name, visible, .. }) = item {
-            secrets.entry(name).or_insert((*line, false)).1 |= *visible;
+        if let Item::Secret(Secret { name, visible, .. })
+        | Item::Seal(Secret { name, visible, .. }) = item
+        {
+            let what = item.instruction();
+            secrets.entry(name).or_insert((*line, what, false)).2 |= *visible;
         }
     }
     let mut errors = Vec::new();
@@ -309,14 +321,14 @@ fn reads_hidden(items: &[(usize, Item)]) -> Vec<Error> {
         let mut named = Vec::new();
         for part in value {
             if let Part::Variable { name, .. } = part
-                && let Some((first, false)) = secrets.get(name.as_str())
+                && let Some((first, what, false)) = secrets.get(name.as_str())
                 && !named.contains(&name)
             {
                 named.push(name);
                 errors.push(Error {
                     line: *line,
                     message: format!(
-                        "`ENV {key}` reads `${name}`, which line {first} makes a hidden `SECRET`, so the agent would see its value. Remove this `ENV` line, or mark `{name}` `visible`"
+                        "`ENV {key}` reads `${name}`, which line {first} makes a hidden `{what}`, so the agent would see its value. Remove this `ENV` line, or mark `{name}` `visible`"
                     ),
                 });
             }

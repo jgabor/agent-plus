@@ -259,18 +259,34 @@ pub fn find<'a>(
         .into_iter()
         .find(has)
         .ok_or(Error::NoFile)?;
-    let path = format.file().to_string();
-    let bytes = match read(&path) {
+    let path = format.file();
+    let bytes = match read(path) {
         Ok(bytes) => bytes,
-        Err(error) => return Err(Error::Read { path, error }),
+        Err(error) => {
+            let path = path.to_string();
+            return Err(Error::Read { path, error });
+        }
     };
-    match parse(format, &bytes) {
-        Ok(servers) => Ok((format, servers)),
-        Err((server, problem)) => Err(Error::Invalid {
-            path,
-            server,
-            problem,
-        }),
+    Ok((format, read_file(format, path, &bytes)?))
+}
+
+/// The servers in the file at `path`, written in `format`, whose bytes are
+/// `bytes`.
+pub(crate) fn read_file(format: Format, path: &str, bytes: &[u8]) -> Result<Vec<Server>, Error> {
+    parse(format, bytes).map_err(|failure| invalid(path, failure))
+}
+
+/// The Claude Code servers in `servers`, an object that a file at `path`
+/// holds inline.
+pub(crate) fn read_inline(path: &str, servers: &[(String, Value)]) -> Result<Vec<Server>, Error> {
+    entries(Format::ClaudeCode, servers).map_err(|failure| invalid(path, failure))
+}
+
+fn invalid(path: &str, (server, problem): Failure) -> Error {
+    Error::Invalid {
+        path: path.to_string(),
+        server,
+        problem,
     }
 }
 
@@ -313,6 +329,10 @@ fn parse(format: Format, bytes: &[u8]) -> Result<Vec<Server>, Failure> {
             servers_of(&value).map_err(file)?
         }
     };
+    entries(format, servers)
+}
+
+fn entries(format: Format, servers: &[(String, Value)]) -> Result<Vec<Server>, Failure> {
     let mut seen = BTreeSet::new();
     servers
         .iter()
@@ -342,7 +362,7 @@ fn servers_of(value: &Value) -> Result<&[(String, Value)], Problem> {
 
 /// Refuses an object with a name that appears twice, which JSON readers
 /// read in different ways.
-fn once(members: &[(String, Value)]) -> Result<(), Problem> {
+pub(crate) fn once(members: &[(String, Value)]) -> Result<(), Problem> {
     let mut seen = BTreeSet::new();
     match members.iter().find(|(key, _)| !seen.insert(key.as_str())) {
         Some((key, _)) => Err(Problem::Repeated(key.clone())),

@@ -5,7 +5,7 @@
 
 /// A JSON value. An object keeps each of its members in order, even one
 /// whose name came before, so that a reader can refuse it.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Null,
     Bool(bool),

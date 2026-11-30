@@ -1,0 +1,9 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "repo-policy",
+  "extensions": {
+    "com.openai": {
+      "hooks": ["./hooks/session.json", "./hooks/tools.json"]
+    }
+  }
+}

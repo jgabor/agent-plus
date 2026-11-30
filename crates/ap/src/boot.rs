@@ -641,12 +641,25 @@ pub fn boot_linked(
             .chain(link)
             .chain(layers)
             .collect();
-        vmm::confine::confine(&readable).map_err(|error| failed("can't confine ap", error))?;
+        confine(&readable).map_err(|error| failed("can't confine ap", error))?;
     }
     let stop = vcpu
         .run_waking(guest.timeout, &mut machine, &waker)
         .map_err(vm_failed)?;
     machine.outcome(stop, wants_status)
+}
+
+/// Confines this process as [`vmm::confine::confine`] does. A panic after
+/// that prints no backtrace, even when the user's environment asks Rust for
+/// one, because a backtrace makes calls that the filter kills the process
+/// for, such as one that opens this program's file.
+fn confine(readable: &[RawFd]) -> io::Result<()> {
+    std::panic::set_hook(Box::new(|info| {
+        let thread = thread::current();
+        let name = thread.name().unwrap_or("<unnamed>");
+        let _ = writeln!(io::stderr(), "\nthread '{name}' {info}");
+    }));
+    vmm::confine::confine(readable)
 }
 
 /// The kernel command line: a slot for each layer's disk after the vsock
@@ -2216,5 +2229,56 @@ mod tests {
         let mut nothing = [0];
         assert!(machine.read(0x80, &mut nothing));
         assert_eq!(nothing, [0xff]);
+    }
+
+    /// Set in the process that [`a_confined_ap_panics_under_rust_backtrace`]
+    /// starts.
+    const PANICKING_VARIABLE: &str = "AP_RUN_PANIC";
+    /// What the confined process's panic says.
+    const PANIC: &str = "a confined ap run panicked";
+    /// The status a Rust program exits with once its panic unwinds.
+    const PANICKED: i32 = 101;
+
+    /// The process that [`a_confined_ap_panics_under_rust_backtrace`]
+    /// starts. It runs before the test harness, so that it has no thread
+    /// that the filter wasn't made for.
+    #[used]
+    #[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+    static PANICKING_PROCESS: extern "C" fn() = panicking_process;
+
+    extern "C" fn panicking_process() {
+        if std::env::var_os(PANICKING_VARIABLE).is_none() {
+            return;
+        }
+        confine(&[]).unwrap();
+        let status = match std::panic::catch_unwind(|| panic!("{PANIC}")) {
+            Ok(()) => 0,
+            Err(_) => PANICKED,
+        };
+        // The process ends here, before the test harness starts.
+        // SAFETY: `_exit` ends the process at once.
+        unsafe { libc::_exit(status) };
+    }
+
+    /// `ap run` confines itself with the user's environment, which can ask
+    /// Rust for a backtrace, whose calls the filter kills it for, such as
+    /// one that opens this program's file. This starts this program again,
+    /// with `RUST_BACKTRACE` set, and it confines itself as `ap run` does,
+    /// and panics. Only Linux runs the process before the test harness.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_confined_ap_panics_under_rust_backtrace() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(PANICKING_VARIABLE, "1")
+            .env("RUST_BACKTRACE", "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.code() == Some(PANICKED) && stderr.contains(PANIC),
+            "{:?}\n{stderr}",
+            output.status
+        );
     }
 }

@@ -250,7 +250,8 @@ pub enum Changes {
 
 /// The calls the share server makes once it has opened each share's root.
 /// It has one thread, so it starts none, and it reads requests from
-/// `socket` alone. It opens a file only relative to a descriptor it holds,
+/// `socket` alone. A panic there says the id of the thread that panicked.
+/// It opens a file only relative to a descriptor it holds,
 /// one name at a time, and the opening code follows no symlink. A filter
 /// can't read a name, so Landlock holds the server to the roots too, where
 /// the kernel has it. Landlock checks an open only for reading or writing,
@@ -309,6 +310,8 @@ fn share_server_rules(
         Allow(RT_SIGACTION),
         Allow(RT_SIGRETURN),
         Allow(SIGALTSTACK),
+        // A panic says which thread panicked.
+        Allow(GETTID),
         Allow(EXIT),
         Allow(EXIT_GROUP),
     ];

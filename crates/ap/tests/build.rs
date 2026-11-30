@@ -61,6 +61,11 @@ impl Scratch {
     /// Runs `ap` as [`Scratch::ap_with`] does, and a build approves the
     /// grants in the text form `also` too.
     fn ap_granting(&self, dir: &Path, args: &[&str], env: &[(&str, &Path)], also: &str) -> Output {
+        self.command(dir, args, env, also).output().unwrap()
+    }
+
+    /// The command that [`Scratch::ap_granting`] runs.
+    fn command(&self, dir: &Path, args: &[&str], env: &[(&str, &Path)], also: &str) -> Command {
         let mut args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
         if args
             .first()
@@ -82,7 +87,7 @@ impl Scratch {
         for (name, value) in env {
             command.env(name, value);
         }
-        command.output().unwrap()
+        command
     }
 
     /// Writes the grants that the Agentfile `ap build` would read asks for,
@@ -2561,11 +2566,17 @@ impl Remote {
 
     /// Commits a change to the remote's branch, and returns the commit.
     fn advance(&mut self, data: &str) -> String {
-        let commit = common::repo::commit(&self.work, "README.md", data, data);
+        common::repo::commit(&self.work, "README.md", data, data);
+        self.push()
+    }
+
+    /// Pushes the work tree's branch to the remote, and returns its commit.
+    fn push(&mut self) -> String {
         common::repo::run(
             &self.work,
             &["push", "-q", self.bare.to_str().unwrap(), "main"],
         );
+        let commit = common::repo::run(&self.work, &["rev-parse", "HEAD"]);
         self.commits.push(commit.clone());
         commit
     }
@@ -3450,6 +3461,65 @@ fn a_repo_source_with_a_subdirectory_fails() {
     let message = stderr(&output);
     assert!(message.starts_with("Agentfile:3: "), "{message}");
     assert!(message.contains("subdirectory"), "{message}");
+}
+
+/// From #1057: the remote's tree names one tree from 62 entries, which
+/// names one from 62, and so on, four deep, down to an empty file: about
+/// 15 million entries from a few small objects. Each takes a block, so
+/// `ap build` stops when the clone would take 4 GiB, within a fixed memory
+/// and time.
+// spec(REPO): It fails the same way when the clone would take more than 4 GiB in its layer, where each file, directory, and symlink in it, `.git` too, takes its size in whole blocks of 4 KiB, and at least one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_repo_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
+    let scratch = Scratch::new("repo-wide");
+    let mut remote = Remote::new(&scratch, "tools");
+    common::repo::commit(&remote.work, "README", "", "README");
+    common::repo::commit_wide(&remote.work, "wide", &[62, 62, 62, 62]);
+    remote.push();
+    let dir = scratch.project("notes", &with_repo(&format!("REPO {}\n", remote.url)));
+
+    let mut command = scratch.command(&dir, &["build"], &[], "");
+    common::repo::limit_cpu(&mut command, 30);
+    common::repo::limit_memory(&mut command, 2 << 30);
+    let output = command.output().unwrap();
+
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{message}");
+    assert_eq!(
+        message,
+        format!(
+            "Agentfile:3: {}: the clone would take more than 4 GiB\n",
+            remote.url
+        )
+    );
+}
+
+/// From #1057: the remote's commit holds `big`, a byte more than 512 MiB
+/// of zeros, which git compresses to about half a MiB. `ap build` fails
+/// before it inflates it, within a fixed memory.
+// spec(REPO): `ap build` reads none of a `REPO`'s objects larger than 512 MiB.
+// spec(REPO): At a larger one, it fails with an error that names the source.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_repo_with_an_object_larger_than_512_mib_fails_before_it_reads_it() {
+    let scratch = Scratch::new("repo-large-object");
+    let mut remote = Remote::new(&scratch, "tools");
+    common::repo::commit_zeros(&remote.work, "big", (512 << 20) + 1, false);
+    remote.push();
+    let dir = scratch.project("notes", &with_repo(&format!("REPO {}\n", remote.url)));
+
+    let mut command = scratch.command(&dir, &["build"], &[], "");
+    common::repo::limit_memory(&mut command, 1 << 30);
+    let output = command.output().unwrap();
+
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{message}");
+    assert!(
+        message.starts_with(&format!("Agentfile:3: {}: ", remote.url)),
+        "{message}"
+    );
+    assert!(message.contains("larger than the limit"), "{message}");
 }
 
 /// A `SOURCE` line holds a repository, a ref, the full name of the ref it

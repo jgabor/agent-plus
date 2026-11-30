@@ -18,21 +18,25 @@
 //!
 //! [`Repo::image`] reads the fetched objects with `crates/git`, and writes
 //! the clone: the commit's tree, and a `.git` that holds the fetched packs,
-//! the refs, and an index that the host's `git read-tree` writes.
+//! the refs, and an index that the host's `git read-tree` writes. The
+//! clone is held in memory, so what the remote sends is bounded: it reads
+//! no object larger than [`MAX_OBJECT`], and a clone takes at most
+//! [`MAX_BLOCKS`] blocks.
 //!
 //! [`Skills::read`] finds the skills that a `SKILL` with a remote source
 //! installs, in the commit's tree below its subdirectory, by SPEC.md's
 //! `### SKILL`, and [`Skills::image`] writes them, and nothing else from the
 //! commit, into the harness's skills directory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
-use std::io::{self, Cursor};
+use std::io::{self, Cursor, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use git::{Id, Kind, Repository};
@@ -45,6 +49,18 @@ pub const DEFAULT: &str = "HEAD";
 
 /// How deep a tree may nest, as git's default `core.maxTreeDepth`.
 const MAX_DEPTH: usize = 2048;
+
+/// The largest object a `REPO` reads, 512 MiB.
+const MAX_OBJECT: usize = 512 << 20;
+
+/// A block of a layer, where each file, directory, and symlink takes whole
+/// blocks of its own.
+const BLOCK: u64 = 4096;
+
+/// The most blocks a clone takes, 4 GiB. `torvalds/linux` at depth 1
+/// took 2.1 GiB in November 2026, and `ap build` peaked at 3.7 GiB of
+/// memory for it.
+const MAX_BLOCKS: u64 = (4 << 30) / BLOCK;
 
 /// Which credentials `git` may use, by SPEC.md's Sources section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -441,18 +457,22 @@ impl Repo {
     /// `fetched`: the commit's tree at the guest path, with a `.git` beside
     /// it, all owned by `agent`.
     /// `cache` is the download cache, where `git` writes the index.
+    /// It reads no object larger than [`MAX_OBJECT`], and fails when the
+    /// clone would take more than [`MAX_BLOCKS`].
     pub fn image(&self, fetched: &Path, cache: &Path) -> io::Result<Vec<u8>> {
-        let repository = Repository::at(fetched);
+        let repository = Repository::at(fetched).with_limit(MAX_OBJECT);
         let commit = self.resolved.commit;
         let tree = (repository.object(&commit).map_err(read_failed)?)
             .ok_or_else(|| missing(&commit))?
             .commit()
             .map_err(read_failed)?
             .tree;
-        let mut root = worktree(&repository, &tree, 0)?;
+        let mut layer = Layer::new(MAX_BLOCKS);
+        let mut root = worktree(&repository, &tree, 0, &mut layer)?;
+        layer.take(0)?;
         root.entries.insert(
             b".git".to_vec(),
-            erofs::Node::Dir(self.git_dir(fetched, cache)?),
+            erofs::Node::Dir(self.git_dir(fetched, cache, &mut layer)?),
         );
         if self.guest.split('/').all(str::is_empty) {
             return Err(io::Error::new(
@@ -466,7 +486,7 @@ impl Repo {
     /// The clone's `.git`: `HEAD`, a branch for a branch and a detached
     /// `HEAD` otherwise, `origin` at the URL, the fetched packs, `shallow`
     /// as the fetch wrote it, and the commit's index.
-    fn git_dir(&self, fetched: &Path, cache: &Path) -> io::Result<erofs::Dir> {
+    fn git_dir(&self, fetched: &Path, cache: &Path, layer: &mut Layer) -> io::Result<erofs::Dir> {
         let commit = self.resolved.commit;
         let branch =
             (self.resolved.name.as_deref()).and_then(|name| name.strip_prefix("refs/heads/"));
@@ -494,22 +514,28 @@ impl Repo {
             }
             None => (format!("{commit}\n"), String::new()),
         };
-        let mut git = dir(BTreeMap::new());
-        let mut put = |name: &str, data: Vec<u8>| {
-            git.entries
-                .insert(name.as_bytes().to_vec(), file(0o644, data));
-        };
-        put("HEAD", head.into_bytes());
-        put("config", config.into_bytes());
+        let mut files = vec![("HEAD", head.into_bytes()), ("config", config.into_bytes())];
         if !refs.is_empty() {
-            put("packed-refs", refs.into_bytes());
+            files.push(("packed-refs", refs.into_bytes()));
         }
-        match fs::read(fetched.join("shallow")) {
-            Ok(shallow) => put("shallow", shallow),
+        for (_, data) in &files {
+            layer.take(data.len() as u64)?;
+        }
+        match read(&fetched.join("shallow"), layer) {
+            Ok(shallow) => files.push(("shallow", shallow)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        put("index", index(fetched, &commit, cache)?);
+        files.push(("index", index(fetched, &commit, cache, layer)?));
+        let mut git = dir(BTreeMap::new());
+        for (name, data) in files {
+            git.entries
+                .insert(name.as_bytes().to_vec(), file(0o644, data));
+        }
+        // `refs`, `refs/heads`, `refs/tags`, and `objects`.
+        for _ in 0..4 {
+            layer.take(0)?;
+        }
         let refs = BTreeMap::from([
             (b"heads".to_vec(), erofs::Node::Dir(dir(BTreeMap::new()))),
             (b"tags".to_vec(), erofs::Node::Dir(dir(BTreeMap::new()))),
@@ -518,7 +544,7 @@ impl Repo {
             .insert(b"refs".to_vec(), erofs::Node::Dir(dir(refs)));
         git.entries.insert(
             b"objects".to_vec(),
-            erofs::Node::Dir(objects(&fetched.join("objects"), 0)?),
+            erofs::Node::Dir(objects(&fetched.join("objects"), 0, layer)?),
         );
         Ok(git)
     }
@@ -650,8 +676,10 @@ impl Skills {
     pub fn image(&self) -> io::Result<Vec<u8>> {
         let repository = Repository::at(&self.fetched);
         let mut placed = BTreeMap::new();
+        // A `SKILL`'s layer has no bound.
+        let mut layer = Layer::new(u64::MAX);
         for (one, tree) in self.found.iter().zip(&self.trees) {
-            let node = erofs::Node::Dir(worktree(&repository, tree, 0)?);
+            let node = erofs::Node::Dir(worktree(&repository, tree, 0, &mut layer)?);
             placed.insert(one.name.as_bytes().to_vec(), node);
         }
         image_at(&self.skills, dir(placed))
@@ -736,8 +764,9 @@ fn too_deep() -> io::Error {
 }
 
 /// The index of `commit`'s tree, as the host's `git read-tree` writes it
-/// from the bare repository `fetched`, in the download cache `cache`.
-fn index(fetched: &Path, commit: &Id, cache: &Path) -> io::Result<Vec<u8>> {
+/// from the bare repository `fetched`, in the download cache `cache`, once
+/// `layer` has taken it.
+fn index(fetched: &Path, commit: &Id, cache: &Path, layer: &mut Layer) -> io::Result<Vec<u8>> {
     let work = Work::new(cache)?;
     let output = work.dir.join("index");
     let mut command = work.git(Credentials::Off);
@@ -750,24 +779,81 @@ fn index(fetched: &Path, commit: &Id, cache: &Path) -> io::Result<Vec<u8>> {
         ))
         .arg(commit.to_string());
     run(command, "read-tree")?;
-    fs::read(&output)
+    read(&output, layer)
 }
 
 /// The objects the fetch wrote under `dir`, its packs and any loose
-/// object, as git can't change them.
-fn objects(at: &Path, depth: usize) -> io::Result<erofs::Dir> {
+/// object, as git can't change them, once `layer` has taken each.
+fn objects(at: &Path, depth: usize, layer: &mut Layer) -> io::Result<erofs::Dir> {
     let mut entries = BTreeMap::new();
     for entry in fs::read_dir(at)? {
         let entry = entry?;
         let kind = entry.file_type()?;
         let name = entry.file_name().as_bytes().to_vec();
         if kind.is_dir() && depth == 0 {
-            entries.insert(name, erofs::Node::Dir(objects(&entry.path(), 1)?));
+            layer.take(0)?;
+            let node = erofs::Node::Dir(objects(&entry.path(), 1, layer)?);
+            entries.insert(name, node);
         } else if kind.is_file() {
-            entries.insert(name, file(0o444, fs::read(entry.path())?));
+            entries.insert(name, file(0o444, read(&entry.path(), layer)?));
         }
     }
     Ok(dir(entries))
+}
+
+/// The file at `path`, which `layer` takes before it is read.
+fn read(path: &Path, layer: &mut Layer) -> io::Result<Vec<u8>> {
+    let file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    layer.take(len)?;
+    // It may have grown since.
+    let mut data = Vec::with_capacity(len as usize);
+    file.take(len).read_to_end(&mut data)?;
+    Ok(data)
+}
+
+/// A layer as it is read: the blocks it may still take, and its blobs.
+struct Layer {
+    left: u64,
+    /// Each blob read so far, which every entry that names it shares, so
+    /// that a tree named many times costs blocks, but not memory.
+    blobs: HashMap<Id, Rc<[u8]>>,
+}
+
+impl Layer {
+    /// A layer that may take `blocks`.
+    fn new(blocks: u64) -> Layer {
+        Layer {
+            left: blocks,
+            blobs: HashMap::new(),
+        }
+    }
+
+    /// Takes what a file or symlink of `len` bytes takes, or a directory
+    /// with `len` 0: its size in whole blocks, and at least one.
+    fn take(&mut self, len: u64) -> io::Result<()> {
+        let blocks = len.div_ceil(BLOCK).max(1);
+        self.left = self.left.checked_sub(blocks).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "the clone would take more than {} GiB",
+                    (MAX_BLOCKS * BLOCK) >> 30
+                ),
+            )
+        })?;
+        Ok(())
+    }
+
+    /// The bytes of the blob `id`, read once.
+    fn blob(&mut self, repository: &Repository, id: &Id) -> io::Result<Rc<[u8]>> {
+        if let Some(data) = self.blobs.get(id) {
+            return Ok(data.clone());
+        }
+        let data: Rc<[u8]> = blob(repository, id)?.into();
+        self.blobs.insert(*id, data.clone());
+        Ok(data)
+    }
 }
 
 /// Quotes a value of git's configuration, so that it reads back as it is.
@@ -802,18 +888,24 @@ fn dir(entries: BTreeMap<Vec<u8>, erofs::Node>) -> erofs::Dir {
     }
 }
 
-fn file(mode: u16, data: Vec<u8>) -> erofs::Node {
+fn file(mode: u16, data: impl AsRef<[u8]> + 'static) -> erofs::Node {
     erofs::Node::File(erofs::File {
         mode,
-        size: data.len() as u64,
+        size: data.as_ref().len() as u64,
         content: Box::new(Cursor::new(data)),
     })
 }
 
 /// The working tree of the tree `id`, as `git checkout` writes it. A
 /// submodule is an empty directory, as git leaves one it doesn't fetch. A
-/// name that git wouldn't check out, such as `.git`, is an error.
-fn worktree(repository: &Repository, id: &Id, depth: usize) -> io::Result<erofs::Dir> {
+/// name that git wouldn't check out, such as `.git`, is an error. `layer`
+/// takes each entry once it is read.
+fn worktree(
+    repository: &Repository,
+    id: &Id,
+    depth: usize,
+    layer: &mut Layer,
+) -> io::Result<erofs::Dir> {
     if depth > MAX_DEPTH {
         return Err(too_deep());
     }
@@ -832,16 +924,15 @@ fn worktree(repository: &Repository, id: &Id, depth: usize) -> io::Result<erofs:
                 ),
             ));
         }
-        let blob = |id: &Id| blob(repository, id);
         let node = match entry.mode {
-            0o40000 => erofs::Node::Dir(worktree(repository, &entry.id, depth + 1)?),
+            0o40000 => erofs::Node::Dir(worktree(repository, &entry.id, depth + 1, layer)?),
             0o160000 => erofs::Node::Dir(dir(BTreeMap::new())),
             0o120000 => erofs::Node::Symlink(erofs::Symlink {
                 mode: 0o777,
-                target: blob(&entry.id)?,
+                target: layer.blob(repository, &entry.id)?.to_vec(),
             }),
-            0o100755 => file(0o755, blob(&entry.id)?),
-            0o100644 | 0o100664 => file(0o644, blob(&entry.id)?),
+            0o100755 => file(0o755, layer.blob(repository, &entry.id)?),
+            0o100644 | 0o100664 => file(0o644, layer.blob(repository, &entry.id)?),
             mode => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -849,6 +940,11 @@ fn worktree(repository: &Repository, id: &Id, depth: usize) -> io::Result<erofs:
                 ));
             }
         };
+        layer.take(match &node {
+            erofs::Node::File(file) => file.size,
+            erofs::Node::Symlink(symlink) => symlink.target.len() as u64,
+            erofs::Node::Dir(_) => 0,
+        })?;
         placed.insert(name, node);
     }
     Ok(dir(placed))

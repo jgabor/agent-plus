@@ -95,11 +95,12 @@ pub struct Servers {
 /// a copy-on-write share's pending directory, which must be empty. A share
 /// of kept state's directory holds what its last server kept. A server
 /// serves what the caller checked, and never opens a path itself. Each one
-/// starts without the environment variables named in `hidden`. The server
-/// of shares that aren't `rw`, the only one that keeps pending changes,
-/// starts with a copy of `kept`, if there is one, which it holds until it
-/// exits. A server of `rw` shares changes modes and times, so it holds
-/// nothing but its shares.
+/// starts without the environment variables named in `hidden`, or one that
+/// asks Rust for a backtrace, which the server's filter kills it for. The
+/// server of shares that aren't `rw`, the only one that keeps pending
+/// changes, starts with a copy of `kept`, if there is one, which it holds
+/// until it exits. A server of `rw` shares changes modes and times, so it
+/// holds nothing but its shares.
 /// Each server is killed when the thread that calls this ends, so call it
 /// from one that outlives the servers.
 pub fn start(
@@ -154,6 +155,7 @@ fn start_one(
     for name in hidden {
         command.env_remove(name);
     }
+    command.env_remove("RUST_BACKTRACE");
     command.arg0(PROGRAM);
     if kept.is_some() {
         command.arg(KEEP).arg(numbers.next().unwrap_or_default());
@@ -400,5 +402,86 @@ pub fn serve(socket: &mut (impl Read + Write), server: &mut Server) -> io::Resul
         let mut frame = (answer.len() as u32).to_le_bytes().to_vec();
         frame.extend(answer);
         socket.write_all(&frame)?;
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    /// Set in the process that
+    /// [`a_share_server_panics_under_rust_backtrace`] starts, which starts
+    /// a share server as `ap run` does.
+    const PANICKING_VARIABLE: &str = "AP_SHARE_PANIC";
+    /// What the share server's panic says.
+    const PANIC: &str = "a confined share server panicked";
+    /// The status a Rust program exits with once its panic unwinds.
+    const PANICKED: i32 = 101;
+
+    /// The processes that [`a_share_server_panics_under_rust_backtrace`]
+    /// starts. They run before the test harness, so that each is its
+    /// process's only thread, as the share server is in `ap`.
+    #[used]
+    #[unsafe(link_section = ".init_array")]
+    static PANICKING_PROCESS: extern "C" fn() = panicking_process;
+
+    extern "C" fn panicking_process() {
+        if std::env::var_os(PANICKING_VARIABLE).is_none() {
+            return;
+        }
+        // As the Rust runtime does before `main`, which hasn't run.
+        // SAFETY: ignoring a signal changes no memory.
+        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+        let cmdline = std::fs::read("/proc/self/cmdline").unwrap();
+        let status = match cmdline.starts_with(format!("{PROGRAM}\0").as_bytes()) {
+            true => panicking_server(),
+            false => starting_server(),
+        };
+        // The process ends here, before the test harness starts.
+        // SAFETY: `_exit` ends the process at once.
+        unsafe { libc::_exit(status) };
+    }
+
+    /// Starts this program as `ap run` starts the server of an `ro` share,
+    /// and returns the status it exits with, or 128 and the signal that
+    /// killed it, as a shell says.
+    fn starting_server() -> i32 {
+        let program = std::env::current_exe().unwrap();
+        let directory = File::open("/").unwrap();
+        let root = Root::new(directory.as_fd(), Mode::ReadOnly);
+        let mut servers = start(&program, &[root], &[], None).unwrap();
+        let status = servers.started[0].process.wait().unwrap();
+        (status.code()).unwrap_or_else(|| 128 + status.signal().unwrap())
+    }
+
+    /// Confines this process as the share server does, and panics.
+    fn panicking_server() -> i32 {
+        vmm::confine::confine_share_server(STDIN, vmm::confine::Changes::Nothing, &[], None)
+            .unwrap();
+        match std::panic::catch_unwind(|| panic!("{PANIC}")) {
+            Ok(()) => 0,
+            Err(_) => PANICKED,
+        }
+    }
+
+    /// A backtrace makes calls that the share server's filter kills it
+    /// for, such as one that opens this program's file. This starts this
+    /// program again, with `RUST_BACKTRACE` set, and that process starts a
+    /// share server as `ap run` does, which confines itself and panics.
+    #[test]
+    fn a_share_server_panics_under_rust_backtrace() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .env(PANICKING_VARIABLE, "1")
+            .env("RUST_BACKTRACE", "1")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.code() == Some(PANICKED) && stderr.contains(PANIC),
+            "{:?}\n{stderr}",
+            output.status
+        );
     }
 }

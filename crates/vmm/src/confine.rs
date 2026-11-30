@@ -269,7 +269,8 @@ pub enum Changes {
 /// Only an `rw` share's server makes links, because a copy-on-write share
 /// keeps a symlink as a record, and makes no hard link. It asks the
 /// processes at `times` to set the times of a copy-on-write share's
-/// copies, sending each a message, and reads their answers.
+/// copies, sending each a message, and reads their answers. A panic says
+/// the id of the thread that panicked.
 fn share_server_rules(
     socket: RawFd,
     changes: Changes,
@@ -309,6 +310,8 @@ fn share_server_rules(
         Allow(RT_SIGACTION),
         Allow(RT_SIGRETURN),
         Allow(SIGALTSTACK),
+        // A panic says which thread panicked.
+        Allow(GETTID),
         Allow(EXIT),
         Allow(EXIT_GROUP),
     ];

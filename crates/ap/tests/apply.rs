@@ -3092,3 +3092,34 @@ fn a_directory_the_agent_made_isnt_a_git_ignored_file() {
     assert_eq!(stdout(&output), "skipped 2 git-ignored files\n");
     repository.assert_last_commit(&tree, during);
 }
+
+/// From #1075: a directory the agent deleted isn't a git-ignored file,
+/// though a pattern for files names it, and one it made and removed isn't
+/// under `.git` because it was named that. A branch import counts what is
+/// beneath it, as `ap diff` does.
+// spec(SHARE): `ap diff` and `ap apply` report how many files they skipped, and why.
+#[test]
+fn a_directory_the_agent_deleted_isnt_a_git_ignored_file() {
+    let repository = Repository::new("deleted-directory-not-ignored", true, &[]);
+    let share = repository.share();
+    // `!.git` keeps `*` from hiding the line a path under `.git` gets.
+    fs::write(share.join(".gitignore"), "*\n!*/\n!*.txt\n!.git\n").unwrap();
+    let pending = &repository.pending;
+    dir(pending, "docs", 0o755);
+    repository.commit("docs/a.txt", "a\n");
+    repository.land();
+    record(pending, "DELETE \"docs/a.txt\"");
+    record(pending, "DELETE \"docs\"");
+    fs::remove_dir_all(pending.join("tree/docs")).unwrap();
+    dir(pending, "sub", 0o755);
+    dir(pending, "sub/.git", 0o755);
+    record(pending, "DELETE \"sub/.git\"");
+    fs::remove_dir(pending.join("tree/sub/.git")).unwrap();
+    let tree = repository.tree_after(&[&["rm", "-q", "-r", "docs"]]);
+
+    let (output, during) = repository.apply_timed();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    repository.assert_last_commit(&tree, during);
+}

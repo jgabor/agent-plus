@@ -6,7 +6,7 @@ use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::{OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -47,27 +47,33 @@ const NO_REBASE: &str = "the branch doesn't rebase onto `main`. Rebase it by han
 
 /// Far longer than any command in these tests runs, timeouts and all, and far
 /// shorter than the timeout of a merge whose proof runs these tests. So a
-/// merge that `Repo::output` runs, and that hangs past its own timeouts,
-/// fails its test, and doesn't stop the merge that runs it.
+/// merge that `Repo::output` or `Repo::ended` waits for, and that hangs past
+/// its own timeouts, fails its test, and doesn't stop the merge that runs it.
 const HUNG: Duration = Duration::from_secs(5 * 60);
 
-/// Runs `command` as `Command::output` does, until it has ended and closed its
-/// output, or until `hung` says that it hangs. Then it kills the command, and
-/// gives what the command had written as the error. A merge's supervisor that
-/// dies stops what the merge started.
-fn output_unless(command: &mut Command, mut hung: impl FnMut() -> bool) -> Result<Output, Output> {
-    let mut child = command
+/// Starts `command` as `Command::output` does, with no input and its output
+/// piped.
+fn piped(command: &mut Command) -> Child {
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap();
+        .unwrap()
+}
+
+/// Waits for `child` as `Child::wait_with_output` does, until it has ended
+/// and closed the output it pipes, or until `hung` says that it hangs. Then it
+/// kills the child, and gives what the child had written as the error. A
+/// merge's supervisor that dies stops what the merge started.
+fn ended_unless(mut child: Child, mut hung: impl FnMut() -> bool) -> Result<Output, Output> {
     let (said, heard) = mpsc::channel();
-    let pipes: [Box<dyn Read + Send>; 2] = [
-        Box::new(child.stdout.take().unwrap()),
-        Box::new(child.stderr.take().unwrap()),
+    let pipes: [Option<Box<dyn Read + Send>>; 2] = [
+        child.stdout.take().map(|pipe| Box::new(pipe) as _),
+        child.stderr.take().map(|pipe| Box::new(pipe) as _),
     ];
-    for (which, mut pipe) in pipes.into_iter().enumerate() {
+    for (which, pipe) in pipes.into_iter().enumerate() {
+        let Some(mut pipe) = pipe else { continue };
         let said = said.clone();
         thread::spawn(move || {
             let mut chunk = [0; 4096];
@@ -475,8 +481,16 @@ impl Repo {
     /// runs for `HUNG` is killed, and fails the test.
     #[track_caller]
     fn output(&self, command: &mut Command) -> Output {
+        self.ended(piped(command))
+    }
+
+    /// How `child` ended, with what it piped, as `Child::wait_with_output`
+    /// gives it. A child that runs for `HUNG` more is killed, and fails the
+    /// test.
+    #[track_caller]
+    fn ended(&self, child: Child) -> Output {
         let started = Instant::now();
-        match output_unless(command, || started.elapsed() > HUNG) {
+        match ended_unless(child, || started.elapsed() > HUNG) {
             Ok(output) => output,
             Err(output) => panic!(
                 "killed after {HUNG:?}, because it, or what holds its output, hung\nstdout: {}\nstderr: {}\ncalls:\n{}",

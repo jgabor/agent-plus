@@ -142,7 +142,7 @@ fn a_merge_waits_for_the_merge_slot() {
     );
     assert_eq!(posts(&repo), std::slice::from_ref(&waiting));
     held.unlock().unwrap();
-    let status = child.wait().unwrap();
+    let status = repo.ended(child).status;
     assert_eq!(status.code(), Some(0), "{heard:?}");
     assert!(repo.bin.join("merged").exists());
     // The proof then says what it does, as a merge that didn't wait does.
@@ -234,19 +234,19 @@ fn during(repo: &Repo, first: &[&str], then: &[&[&str]]) -> (Output, Vec<Output>
     let mut pids = vec![first.id()];
     pids.extend(waiters.iter().map(|waiter| waiter.child.id()));
     let done = bounded(pids);
-    let first = first.wait_with_output().unwrap();
-    let then = waiters.into_iter().map(Waiter::end).collect();
+    let first = repo.ended(first);
+    let then = waiters.into_iter().map(|waiter| waiter.end(repo)).collect();
     let _ = done.send(());
     (first, then)
 }
 
-/// Kills `pids` unless the test sends on what this gives back within five
-/// minutes, so that a run that never ends fails the test instead of hanging
-/// it. A test that panics drops it, which kills them at once.
+/// Kills `pids` unless the test sends on what this gives back within `HUNG`,
+/// so that a run that never ends fails the test instead of hanging it. A test
+/// that panics drops it, which kills them at once.
 fn bounded(pids: Vec<u32>) -> mpsc::Sender<()> {
     let (done, ended) = mpsc::channel::<()>();
     thread::spawn(move || {
-        if ended.recv_timeout(Duration::from_secs(300)).is_err() {
+        if ended.recv_timeout(HUNG).is_err() {
             for pid in pids {
                 let _ = Command::new("kill")
                     .args(["-KILL", &pid.to_string()])
@@ -306,10 +306,18 @@ impl Waiter {
     }
 
     /// How it ended, with all it said on stderr.
-    fn end(self) -> Output {
-        let mut output = self.child.wait_with_output().unwrap();
+    fn end(self, repo: &Repo) -> Output {
+        let mut output = repo.ended(self.child);
         let mut said = self.heard;
-        said.extend(self.lines.iter());
+        loop {
+            match self.lines.recv_timeout(HUNG) {
+                Ok(line) => said.push(line),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("its stderr stayed open for {HUNG:?} after it ended: {said:?}")
+                }
+            }
+        }
         output.stderr = said.join("\n").into_bytes();
         output
     }
@@ -371,7 +379,7 @@ fn a_waiter_keeps_its_place_while_it_waits_for_a_turn() {
     slot.unlock().unwrap();
     let done = bounded(waiters.iter().map(|waiter| waiter.child.id()).collect());
     for waiter in waiters {
-        let output = waiter.end();
+        let output = waiter.end(&repo);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     }
     let _ = done.send(());
@@ -410,7 +418,7 @@ fn a_killed_waiter_holds_no_one_up() {
         thread::sleep(Duration::from_millis(10));
     }
     held.unlock().unwrap();
-    let output = second.end();
+    let output = second.end(&repo);
     let _ = done.send(());
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(repo.calls().contains("gh pr merge 10 "), "{}", repo.calls());
@@ -451,7 +459,7 @@ fn a_merge_whose_xtask_of_main_cant_start_ends_its_wait() {
         thread::sleep(Duration::from_millis(10));
     }
     held.unlock().unwrap();
-    let output = child.wait_with_output().unwrap();
+    let output = repo.ended(child);
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
     assert!(
         stderr(&output).contains("couldn't run the xtask of `main`"),
@@ -508,7 +516,7 @@ fn the_pr_is_read_again_after_the_slot() {
         ..Pr::default()
     });
     held.unlock().unwrap();
-    let output = child.wait_with_output().unwrap();
+    let output = repo.ended(child);
     assert_refused(&repo, &output, "targets `release`");
     // What it waited for doesn't stay on the PR.
     let ended = last_post(&repo);
@@ -551,7 +559,7 @@ fn the_xtask_of_main_ends_the_wait_that_the_merge_posted() {
         thread::sleep(Duration::from_millis(10));
     }
     held.unlock().unwrap();
-    let output = child.wait_with_output().unwrap();
+    let output = repo.ended(child);
     assert_refused(&repo, &output, "targets `release`");
     let ended = last_post(&repo);
     assert!(ended.starts_with("failure "), "{ended}");
@@ -570,21 +578,20 @@ fn a_wait_that_an_outer_merge_posted_is_not_this_ones() {
     let changed = repo.bin.join("pr-release.json");
     fs::write(&changed, pr_json(&release, "OPEN")).unwrap();
     let outer = "0123456789abcdef0123456789abcdef01234567";
-    let output = repo
-        .command(env!("CARGO_BIN_EXE_xtask"))
-        .args(["merge", "9"])
-        .env("XTASK_MERGE_POSTED", outer)
-        .env("RUN_ON", "cargo build --quiet --package xtask")
-        .env(
-            "RUN_COMMAND",
-            format!(
-                "cp '{}' '{}'",
-                changed.display(),
-                repo.bin.join("pr.json").display()
+    let output = repo.output(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .args(["merge", "9"])
+            .env("XTASK_MERGE_POSTED", outer)
+            .env("RUN_ON", "cargo build --quiet --package xtask")
+            .env(
+                "RUN_COMMAND",
+                format!(
+                    "cp '{}' '{}'",
+                    changed.display(),
+                    repo.bin.join("pr.json").display()
+                ),
             ),
-        )
-        .output()
-        .unwrap();
+    );
     assert_refused(&repo, &output, "targets `release`");
     assert_eq!(posts(&repo), [], "{}", repo.calls());
 }
@@ -630,7 +637,7 @@ fn run_while_the_slot_is_held_for_a_moment(repo: &Repo) -> Output {
         thread::sleep(Duration::from_millis(10));
     }
     held.unlock().unwrap();
-    let mut output = child.wait_with_output().unwrap();
+    let mut output = repo.ended(child);
     output.stderr = fs::read(&said).unwrap();
     output
 }
@@ -674,7 +681,7 @@ fn run_while_the_slot_is_held(repo: &Repo, command: &str) -> Output {
         thread::sleep(Duration::from_millis(50));
     };
     held.unlock().unwrap();
-    let output = child.wait_with_output().unwrap();
+    let output = repo.ended(child);
     assert!(
         ended,
         "{command} waited for the slot\nstdout: {}\nstderr: {}",
@@ -778,7 +785,7 @@ fn the_xtask_of_main_checks_the_hill_line_again_under_the_slot() {
         ..Pr::default()
     });
     held.unlock().unwrap();
-    let output = child.wait_with_output().unwrap();
+    let output = repo.ended(child);
     assert_refused(&repo, &output, "Hill: none, <reason>");
     assert!(repo.calls().contains("git rebase"), "{}", repo.calls());
     assert_eq!(last_post(&repo), "failure Failed: hill-line");
@@ -799,7 +806,7 @@ fn the_xtask_of_main_checks_what_waits_again_under_the_slot() {
     wait_for_the_early_check(&repo);
     repo.change_branch(".github/workflows/x.yml", "name: x\n");
     held.unlock().unwrap();
-    let output = child.wait_with_output().unwrap();
+    let output = repo.ended(child);
     assert_refused(&repo, &output, "it changes `.github/workflows/x.yml`");
     assert!(repo.calls().contains("git rebase"), "{}", repo.calls());
     assert_eq!(last_post(&repo), "failure Failed: owner");
@@ -917,12 +924,11 @@ fn a_merge_resumes_from_another_worktree_and_clears_the_first() {
     let other = repo.temp.parent().unwrap().join("other");
     let name = other.display().to_string();
     repo.git(&["worktree", "add", "-q", "--detach", &name, "main"]);
-    let output = repo
-        .command(env!("CARGO_BIN_EXE_xtask"))
-        .args(["merge", "9"])
-        .current_dir(&other)
-        .output()
-        .unwrap();
+    let output = repo.output(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .args(["merge", "9"])
+            .current_dir(&other),
+    );
     assert_merged(&repo, &output);
     assert!(repo.merge_trees().is_empty(), "{:?}", repo.merge_trees());
     assert_eq!(repo.git(&["worktree", "list"]).lines().count(), 2);

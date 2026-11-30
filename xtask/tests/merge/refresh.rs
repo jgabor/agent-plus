@@ -280,13 +280,12 @@ fn a_refresh_sums_up_each_pr_in_its_own_output() {
     repo.set_green(&four);
     let page = repo.temp.join("summary.md");
     repo.git(&["checkout", "-q", "main"]);
-    let output = repo
-        .command(env!("CARGO_BIN_EXE_xtask"))
-        .arg("refresh")
-        .env("GITHUB_ACTIONS", "true")
-        .env("GITHUB_STEP_SUMMARY", &page)
-        .output()
-        .unwrap();
+    let output = repo.output(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .arg("refresh")
+            .env("GITHUB_ACTIONS", "true")
+            .env("GITHUB_STEP_SUMMARY", &page),
+    );
     assert_eq!(
         output.status.code(),
         Some(1),
@@ -419,11 +418,7 @@ fn a_refresh_that_can_not_prove_main_hands_no_pr_back() {
     ]);
     repo.set_land_needed(&[7, 8]);
     repo.git(&["checkout", "-q", "main"]);
-    let output = repo
-        .command(env!("CARGO_BIN_EXE_xtask"))
-        .arg("refresh")
-        .output()
-        .unwrap();
+    let output = repo.output(repo.command(env!("CARGO_BIN_EXE_xtask")).arg("refresh"));
     assert_eq!(
         output.status.code(),
         Some(1),
@@ -465,16 +460,15 @@ fn a_refresh_whose_gate_of_main_hangs_stops_it_at_the_timeout() {
     // asks for the formatter, which is the first thing it does. That call
     // starts the stray, and then hangs for far longer than the timeout.
     let started = Instant::now();
-    let output = repo
-        .command(env!("CARGO_BIN_EXE_xtask"))
-        .arg("refresh")
-        .env("RUN_ON", "cargo fmt --version")
-        .env("RUN_COMMAND", stray(&repo))
-        .env("HANG_ON", "cargo fmt --version")
-        .env("HANG_FOR", "60")
-        .env("XTASK_MERGE_TIMEOUT_SECONDS", "10")
-        .output()
-        .unwrap();
+    let output = repo.output(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .arg("refresh")
+            .env("RUN_ON", "cargo fmt --version")
+            .env("RUN_COMMAND", stray(&repo))
+            .env("HANG_ON", "cargo fmt --version")
+            .env("HANG_FOR", "60")
+            .env("XTASK_MERGE_TIMEOUT_SECONDS", "10"),
+    );
     assert_eq!(
         output.status.code(),
         Some(1),
@@ -778,13 +772,12 @@ fn a_refresh_leaves_a_green_that_its_prepare_posted() {
     repo.set_land_needed(&[7]);
     repo.git(&["checkout", "-q", "main"]);
 
-    let output = repo
-        .command(env!("CARGO_BIN_EXE_xtask"))
-        .arg("refresh")
-        .env("KILL_ON", "state=success")
-        .env("KILL_WHEN", "after")
-        .output()
-        .unwrap();
+    let output = repo.output(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .arg("refresh")
+            .env("KILL_ON", "state=success")
+            .env("KILL_WHEN", "after"),
+    );
     assert_eq!(
         output.status.code(),
         Some(1),
@@ -915,7 +908,7 @@ impl Repo {
         }
         meanwhile();
         held.unlock().unwrap();
-        let mut output = child.wait_with_output().unwrap();
+        let mut output = self.ended(child);
         output.stderr = fs::read(&said).unwrap();
         output
     }
@@ -1074,13 +1067,12 @@ fn a_refresh_merges_no_pr_whose_auto_merge_was_turned_off() {
     repo.git(&["checkout", "-q", "main"]);
     let disarm = format!(": > '{}'", repo.bin.join("disarmed-9").display());
 
-    let output = repo
-        .command(env!("CARGO_BIN_EXE_xtask"))
-        .arg("refresh")
-        .env("RUN_ON", "state=success")
-        .env("RUN_COMMAND", &disarm)
-        .output()
-        .unwrap();
+    let output = repo.output(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .arg("refresh")
+            .env("RUN_ON", "state=success")
+            .env("RUN_COMMAND", &disarm),
+    );
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -1112,11 +1104,7 @@ impl Repo {
     /// A refresh, and the table that ends its output.
     pub(super) fn refresh_summed_up(&self) -> (Output, String) {
         self.git(&["checkout", "-q", "main"]);
-        let output = self
-            .command(env!("CARGO_BIN_EXE_xtask"))
-            .arg("refresh")
-            .output()
-            .unwrap();
+        let output = self.output(self.command(env!("CARGO_BIN_EXE_xtask")).arg("refresh"));
         let summary = summed_up(&stdout(&output)).to_string();
         (output, summary)
     }
@@ -1207,12 +1195,12 @@ impl Repo {
     /// matches `on`.
     fn refresh_running(&self, on: &str, command: &str) -> Output {
         self.git(&["checkout", "-q", "main"]);
-        self.command(env!("CARGO_BIN_EXE_xtask"))
-            .arg("refresh")
-            .env("RUN_ON", on)
-            .env("RUN_COMMAND", command)
-            .output()
-            .unwrap()
+        self.output(
+            self.command(env!("CARGO_BIN_EXE_xtask"))
+                .arg("refresh")
+                .env("RUN_ON", on)
+                .env("RUN_COMMAND", command),
+        )
     }
 
     /// A refresh where the first call that matches `on` fails, as GitHub's
@@ -1616,18 +1604,17 @@ fn a_refresh_merges_no_pr_whose_head_moved() {
     repo.set_land_needed(&[7]);
     repo.git(&["checkout", "-q", "main"]);
 
-    let output = repo
-        .command(env!("CARGO_BIN_EXE_xtask"))
-        .arg("refresh")
-        // A PR behind `main` has its status read first after the proof,
-        // which is after the refresh read its head.
-        .env("RUN_ON", "/commits/")
-        .env(
-            "RUN_COMMAND",
-            repo.update_ref("refs/heads/7-x", "refs/heads/main"),
-        )
-        .output()
-        .unwrap();
+    let output = repo.output(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .arg("refresh")
+            // A PR behind `main` has its status read first after the proof,
+            // which is after the refresh read its head.
+            .env("RUN_ON", "/commits/")
+            .env(
+                "RUN_COMMAND",
+                repo.update_ref("refs/heads/7-x", "refs/heads/main"),
+            ),
+    );
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -1788,16 +1775,15 @@ fn a_refresh_proves_a_pr_that_an_earlier_merge_left_behind() {
     repo.set_land_needed(&[7, 8]);
     repo.git(&["checkout", "-q", "main"]);
 
-    let output = repo
-        .command(env!("CARGO_BIN_EXE_xtask"))
-        .arg("refresh")
-        .env("RUN_ON", "gh pr merge 4")
-        .env(
-            "RUN_COMMAND",
-            repo.update_ref("refs/heads/main", "refs/heads/8-y"),
-        )
-        .output()
-        .unwrap();
+    let output = repo.output(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .arg("refresh")
+            .env("RUN_ON", "gh pr merge 4")
+            .env(
+                "RUN_COMMAND",
+                repo.update_ref("refs/heads/main", "refs/heads/8-y"),
+            ),
+    );
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -1828,16 +1814,15 @@ fn a_refresh_keeps_a_pr_waiting_when_main_moved_during_its_proof() {
     repo.set_land_needed(&[7]);
     repo.git(&["checkout", "-q", "main"]);
 
-    let output = repo
-        .command(env!("CARGO_BIN_EXE_xtask"))
-        .arg("refresh")
-        .env("RUN_ON", "cargo build --release")
-        .env(
-            "RUN_COMMAND",
-            repo.update_ref("refs/heads/main", "refs/heads/7-x"),
-        )
-        .output()
-        .unwrap();
+    let output = repo.output(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .arg("refresh")
+            .env("RUN_ON", "cargo build --release")
+            .env(
+                "RUN_COMMAND",
+                repo.update_ref("refs/heads/main", "refs/heads/7-x"),
+            ),
+    );
     assert_eq!(
         output.status.code(),
         Some(1),

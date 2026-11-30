@@ -68,7 +68,13 @@ impl Times {
                 let status = match keep_only(socket.min(tree), socket.max(tree)) {
                     false => 1,
                     true => match libc::fork() {
-                        0 => serve(socket, tree, &filter),
+                        // A process group of its own, so that job control
+                        // doesn't stop it when it stops the run. It answers
+                        // only its server, which asks nothing while stopped.
+                        0 => {
+                            libc::setpgid(0, 0);
+                            serve(socket, tree, &filter)
+                        }
                         -1 => 1,
                         _ => 0,
                     },

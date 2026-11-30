@@ -1361,10 +1361,14 @@ fn job_control_pauses_the_whole_run_until_ap_run_resumes() {
 fn ap_stop_resumes_a_suspended_ap_run_and_stops_the_run() {
     let scratch = Scratch::new("suspended");
     // The harness ignores `SIGTERM`, so the run takes 10 seconds to end once
-    // `ap stop` reaches it, and its network must work meanwhile.
+    // `ap stop` reaches it, and its network and its copy-on-write share must
+    // work meanwhile.
+    let source = scratch.root.join("stubborn/src/dir");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("old"), "old\n").unwrap();
     scratch.build(
         "stubborn",
-        &fake("ENV FAKE_HARNESS_SLEEP 300\nENV FAKE_HARNESS_IGNORE_TERM 1\n"),
+        &fake("SHARE ./src /src\nENV FAKE_HARNESS_SLEEP 300\nENV FAKE_HARNESS_IGNORE_TERM 1\n"),
     );
     let (mut run, name) = start_headless(&scratch, "stubborn");
     let job = Job(run.0.id());
@@ -1406,9 +1410,13 @@ fn ap_stop_resumes_a_suspended_ap_run_and_stops_the_run() {
     let output = exec_within(
         &scratch,
         &name,
-        &["sh", "-c", "timeout 5 getent ahostsv4 example.com; echo $?"],
+        &[
+            "sh",
+            "-c",
+            "timeout 5 getent ahostsv4 example.com; echo $?; touch -d @0 /src/dir/old && echo touched",
+        ],
     );
-    printed(&output, "2\n");
+    printed(&output, "2\ntouched\n");
     let status = wait_within(&mut stop, Duration::from_secs(30));
     let (mut stdout, mut stderr) = (stop.0.stdout.take().unwrap(), stop.0.stderr.take().unwrap());
     let mut printed = String::new();
@@ -1459,11 +1467,17 @@ fn the_run(ap_run: u32) -> Vec<u32> {
 }
 
 /// Whether each of `processes` is paused: every thread of each is stopped.
+/// One that has ended, or that waits to be reaped, has stopped too.
 fn paused(processes: &[u32]) -> bool {
     processes.iter().all(|pid| {
         fs::read_dir(format!("/proc/{pid}/task"))
-            .unwrap()
-            .all(|task| stat_of(&task.unwrap().path().join("stat"), 0).as_deref() == Some("T"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .all(|task| {
+                let state = stat_of(&task.path().join("stat"), 0);
+                matches!(state.as_deref(), None | Some("T" | "Z"))
+            })
     })
 }
 

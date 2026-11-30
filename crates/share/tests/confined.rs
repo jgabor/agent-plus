@@ -465,6 +465,15 @@ fn a_confined_server_keeps_a_copy_on_write_share_s_changes_pending() {
     let (mut server, socket) = start(&[("cow", &tree.root), ("", &pending)], None);
     let mut guest = Guest::over(socket);
 
+    // A lock through a reader of your file is taken on the file it reads.
+    let nested = guest.walk("dir/nested.txt").unwrap();
+    let reader = guest.open(nested, 0).unwrap();
+    assert_eq!(guest.lock(SETLK, reader, 9, F_RDLCK, 0).0, 0);
+    assert!(host_locked(
+        &tree.root.join("dir/nested.txt"),
+        F_WRLCK as i16
+    ));
+    guest.release(reader);
     guest.overwrite("hello.txt", b"from the agent").unwrap();
     let hello = guest.walk("hello.txt").unwrap();
     let handle = guest.open(hello, O_RDWR).unwrap();

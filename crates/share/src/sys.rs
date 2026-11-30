@@ -1,6 +1,7 @@
 //! The system calls the share server makes on files, each one exactly the
 //! call its filter allows. None takes a path that can leave a descriptor,
-//! but [`parent`], which goes one directory up and reads nothing.
+//! but [`parent`], which goes one directory up and reads nothing, and
+//! [`reopen`], which leads only to a file the process holds already.
 
 use std::ffi::{CStr, CString, c_long};
 use std::io;
@@ -110,7 +111,33 @@ fn component(name: &[u8]) -> io::Result<Component> {
 /// asks for neither reading nor writing, so Landlock would check nothing.
 /// A symlink where a directory is asked for fails with `ELOOP`.
 fn openat(directory: BorrowedFd, name: &CStr, flags: i32, mode: u32) -> io::Result<OwnedFd> {
-    let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let flags = flags | libc::O_NOFOLLOW;
+    match open(directory, name, flags, mode) {
+        Ok(fd) => Ok(fd),
+        Err(error)
+            if error.raw_os_error() == Some(libc::ENOTDIR)
+                && flags & libc::O_DIRECTORY != 0
+                && is_symlink(directory, name) =>
+        {
+            Err(io::Error::from_raw_os_error(libc::ELOOP))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Opens the file `fd` has open again, as a new open file description, by
+/// its link in `descriptors`, the process's `/proc/self/fd`. Landlock
+/// checks the file it leads to, as for any other open.
+pub fn reopen(descriptors: BorrowedFd, fd: BorrowedFd, flags: i32) -> io::Result<OwnedFd> {
+    let number = CString::new(fd.as_raw_fd().to_string())
+        .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    open(descriptors, &number, flags, 0)
+}
+
+/// The `openat` call, which follows a symlink at the end unless `flags`
+/// asks it not to.
+fn open(directory: BorrowedFd, name: &CStr, flags: i32, mode: u32) -> io::Result<OwnedFd> {
+    let flags = flags | libc::O_CLOEXEC;
     // SAFETY: `name` is NUL-terminated and outlives the call, which returns
     // a new descriptor or -1.
     let fd = check(unsafe {
@@ -121,19 +148,9 @@ fn openat(directory: BorrowedFd, name: &CStr, flags: i32, mode: u32) -> io::Resu
             flags,
             mode,
         )
-    });
-    match fd {
-        // SAFETY: the descriptor is new, and nothing else owns it.
-        Ok(fd) => Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) }),
-        Err(error)
-            if error.raw_os_error() == Some(libc::ENOTDIR)
-                && flags & libc::O_DIRECTORY != 0
-                && is_symlink(directory, name) =>
-        {
-            Err(io::Error::from_raw_os_error(libc::ELOOP))
-        }
-        Err(error) => Err(error),
-    }
+    })?;
+    // SAFETY: the descriptor is new, and nothing else owns it.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
 fn is_symlink(directory: BorrowedFd, name: &CStr) -> bool {

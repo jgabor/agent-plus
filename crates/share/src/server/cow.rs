@@ -242,6 +242,9 @@ pub(super) struct Cow {
     /// Lock files on your file, for nodes that have the agent's copy now,
     /// kept so their locks hold until the guest lets them go.
     held: Vec<((u64, u64), OwnedFd)>,
+    /// `/proc/self/fd`, so a lock on your file can open the file a handle
+    /// reads again.
+    descriptors: OwnedFd,
     next_node: u64,
     next_handle: u64,
 }
@@ -1031,6 +1034,7 @@ impl Cow {
             handles: BTreeMap::new(),
             locks: BTreeMap::new(),
             held: Vec::new(),
+            descriptors: descriptors()?,
             next_node: ROOT + 1,
             next_handle: 1,
         })
@@ -2276,19 +2280,27 @@ impl Cow {
         Ok(Vec::new())
     }
 
-    /// The file that holds `owner`'s POSIX locks on `node`, opened the first
-    /// time the owner locks it: the agent's copy, open for writing, or your
-    /// file, open for reading.
-    fn lock_file(&mut self, node: u64, owner: u64) -> Result<&mut Locks, i32> {
+    /// The file that holds `owner`'s POSIX locks on the node of the handle
+    /// in `body`, opened the first time the owner locks it: the agent's
+    /// copy, open for writing, or the file of yours that the handle reads,
+    /// open for reading, which may no longer be at its path.
+    fn lock_file(&mut self, body: &[u8], owner: u64) -> Result<&mut Locks, i32> {
+        let (fd, node) = self.file(body)?;
+        let handle = u64_at(body, 0).ok_or(libc::EINVAL)?;
+        let reads_yours = matches!(
+            self.handles.get(&handle),
+            Some(Handle::File { lower: true, .. })
+        );
         if !self.locks.contains_key(&(node, owner)) {
             let path = self.path(node)?;
             let view = self.view(&path)?;
             if !is(view.stat()?.st_mode, libc::S_IFREG) {
                 return Err(libc::EINVAL);
             }
-            let fd = match view.entry {
-                Some(_) => self.open_upper(&path, LOCK_FLAGS)?,
-                None => self.open_lower(&path, READ_FLAGS)?,
+            let flags = READ_FLAGS & !libc::O_NOFOLLOW;
+            let fd = match reads_yours {
+                true => sys::reopen(self.descriptors.as_fd(), fd.as_fd(), flags).map_err(errno)?,
+                false => self.open_upper(&path, LOCK_FLAGS)?,
             };
             self.locks.insert((node, owner), Locks::new(fd));
         }
@@ -2297,7 +2309,7 @@ impl Cow {
 
     /// `struct fuse_lk_in`: the handle, the owner, the lock, and its flags.
     fn setlk(&mut self, body: &[u8], wait: bool) -> Answer {
-        let (fd, node) = self.file(body)?;
+        let (fd, _) = self.file(body)?;
         let owner = u64_at(body, 8).ok_or(libc::EINVAL)?;
         let flags = u32_at(body, 40).ok_or(libc::EINVAL)?;
         let mut lock = lock_of(body)?;
@@ -2316,7 +2328,7 @@ impl Cow {
             taken.map_err(|error| busy(error, wait))?;
             return Ok(Vec::new());
         }
-        let locks = self.lock_file(node, owner)?;
+        let locks = self.lock_file(body, owner)?;
         sys::ofd_lock(locks.fd.as_fd(), libc::F_OFD_SETLK, &mut lock)
             .map_err(|error| busy(error, wait))?;
         locks.record(&lock);
@@ -2326,10 +2338,9 @@ impl Cow {
     /// Answers with `struct fuse_lk_out`: a lock that stands in the way, or
     /// none.
     fn getlk(&mut self, body: &[u8]) -> Answer {
-        let (_, node) = self.file(body)?;
         let owner = u64_at(body, 8).ok_or(libc::EINVAL)?;
         let mut lock = lock_of(body)?;
-        let locks = self.lock_file(node, owner)?;
+        let locks = self.lock_file(body, owner)?;
         sys::ofd_lock(locks.fd.as_fd(), libc::F_OFD_GETLK, &mut lock).map_err(errno)?;
         let end = match lock.l_len {
             0 => i64::MAX,

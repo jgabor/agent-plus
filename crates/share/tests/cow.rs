@@ -831,3 +831,19 @@ fn a_reader_of_a_file_you_replaced_with_another_file_reads_the_file_it_opened() 
     assert_eq!(guest.lock(SETLK, writer, 8, F_WRLCK, 0).0, EAGAIN);
     assert!(host_locked(&opened, libc::F_WRLCK as i16));
 }
+
+#[test]
+fn a_first_lock_through_a_reader_of_a_file_you_replaced_lands_on_the_file_it_opened() {
+    let tree = Tree::new("cow-lock-replaced");
+    let path = tree.root.join("hello.txt");
+    let mut guest = Guest::cow(&tree.root, &pending(&tree));
+    let hello = guest.walk("hello.txt").unwrap();
+    let reader = guest.open(hello, 0).unwrap();
+    // You keep the file it opened under another name, and replace it.
+    let opened = tree.root.join("hello.txt~");
+    fs::rename(&path, &opened).unwrap();
+    fs::write(&path, b"yours, again").unwrap();
+    assert_eq!(guest.lock(SETLK, reader, 7, F_RDLCK, 0).0, 0);
+    assert!(host_locked(&opened, libc::F_WRLCK as i16));
+    assert!(!host_locked(&path, libc::F_WRLCK as i16));
+}

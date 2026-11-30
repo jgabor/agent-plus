@@ -581,12 +581,12 @@ impl Execs {
     }
 }
 
-/// Waits until the other end of `stream` hangs up, or this end shuts down.
-/// It reads nothing, so what waits in the stream stays for its reader.
+/// Waits until the other end of `socket` hangs up, or this end shuts down.
+/// It reads nothing, so what waits in the socket stays for its reader.
 #[cfg(target_os = "linux")]
-fn wait_for_hang_up(stream: &UnixStream) {
+pub(crate) fn wait_for_hang_up(socket: &impl AsRawFd) {
     let mut watched = libc::pollfd {
-        fd: stream.as_raw_fd(),
+        fd: socket.as_raw_fd(),
         events: libc::POLLRDHUP,
         revents: 0,
     };
@@ -600,7 +600,7 @@ fn wait_for_hang_up(stream: &UnixStream) {
 /// there before it serves `ap exec`, so nothing waits here, and this
 /// returns at once, as if the other end had hung up.
 #[cfg(target_os = "macos")]
-fn wait_for_hang_up(_stream: &UnixStream) {}
+pub(crate) fn wait_for_hang_up(_socket: &impl AsRawFd) {}
 
 /// Asks for this process to be killed when the thread that started it
 /// ends.

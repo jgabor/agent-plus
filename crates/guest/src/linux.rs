@@ -27,7 +27,6 @@ const AF_VSOCK: c_int = 40;
 const SOCK_STREAM: c_int = 1;
 const HOST_CID: u32 = 2;
 const POLLIN: c_short = 1;
-const POLLRDHUP: c_short = 0x2000;
 const FIONREAD: c_ulong = 0x541B;
 const FOREVER: c_int = -1;
 const MS_RDONLY: c_ulong = 1;
@@ -445,17 +444,6 @@ pub fn readable_within(fd: BorrowedFd, milliseconds: c_int) -> io::Result<bool> 
             Err(error) => return Err(error),
         }
     }
-}
-
-/// Waits until the far end of `socket` stops sending, or the connection
-/// fails. What waits to be read doesn't end the wait.
-pub fn wait_for_hang_up(socket: BorrowedFd) -> io::Result<()> {
-    let mut fds = [PollFd {
-        fd: socket.as_raw_fd(),
-        events: POLLRDHUP,
-        revents: 0,
-    }];
-    poll_retrying(&mut fds)
 }
 
 /// How many bytes `pipe` holds, which can be more than its nominal size.

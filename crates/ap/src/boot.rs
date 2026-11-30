@@ -1204,7 +1204,7 @@ impl Channel for Host {
         // The host hangs up only once it has what the init last sent. Until
         // then the guest's kernel can still hold it, queued for a worker
         // that the power-off never runs.
-        linux::wait_for_hang_up(std::os::fd::AsFd::as_fd(&channel))?;
+        crate::runs::wait_for_hang_up(&channel);
         Ok(Event::PowerOff)
     }
 }

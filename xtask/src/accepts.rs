@@ -331,7 +331,7 @@ const BUDGET_FIELDS: &[&str] = &["key", "name", "target", "band_pct", "band_abs"
 
 /// The budgets in `text`, the budget file, in its order. Which keys `bench.rs`
 /// can measure is for it to say.
-pub fn read_budgets(text: &str) -> Result<Vec<Budget>, String> {
+pub fn budgets_in(text: &str) -> Result<Vec<Budget>, String> {
     let mut seen = HashSet::new();
     let mut budgets = Vec::new();
     for table in toml::array_of_tables(text, "budget")? {

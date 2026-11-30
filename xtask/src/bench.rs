@@ -296,7 +296,7 @@ pub fn budgets_at(root: &Path, commit: &str) -> Result<Vec<Budget>, Problem> {
 /// program can measure.
 fn parse_budgets(text: &str) -> Result<Vec<Budget>, Problem> {
     let bad = |e: String| Problem(format!("{BUDGETS_FILE}: {e}"));
-    let budgets = accepts::read_budgets(text).map_err(bad)?;
+    let budgets = accepts::budgets_in(text).map_err(bad)?;
     for budget in &budgets {
         let key = &budget.key;
         let Some(measure) = measure_of(key) else {

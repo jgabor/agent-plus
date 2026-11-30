@@ -802,4 +802,8 @@ fn a_reader_of_a_file_you_replaced_with_another_file_reads_the_file_it_opened() 
     let moved = guest.walk("moved").unwrap();
     let writer = guest.open(moved, O_RDWR).unwrap();
     assert_eq!(guest.lock(SETLK, writer, 8, F_WRLCK, 0).0, 0);
+    assert_eq!(guest.lock(SETLK, writer, 8, F_UNLCK, 0).0, 0);
+    // Its owner's next lock is taken on the agent's copy.
+    assert_eq!(guest.lock(SETLK, writer, 7, F_WRLCK, 0).0, 0);
+    assert_eq!(guest.lock(SETLK, writer, 8, F_WRLCK, 0).0, EAGAIN);
 }

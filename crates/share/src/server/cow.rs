@@ -248,11 +248,12 @@ pub(super) struct Cow {
 
 /// The files a copy opened on the agent's copy, with their locks taken,
 /// for each lock owner, by node and owner, and each reader, by handle, that
-/// it moves there.
+/// it moves there, and the lock owners that stay on a file you replaced.
 #[derive(Default)]
 struct Moves {
     locks: Vec<((u64, u64), OwnedFd)>,
     readers: Vec<(u64, OwnedFd)>,
+    stays: Vec<(u64, u64)>,
 }
 
 /// One guest lock owner's POSIX locks on one file.
@@ -1328,6 +1329,13 @@ impl Cow {
                 self.held.push((key, std::mem::replace(&mut locks.fd, fd)));
             }
         }
+        // An owner's locks on a file you replaced hold there too, and its
+        // next lock is taken on the copy.
+        for key in moves.stays {
+            if let Some(locks) = self.locks.remove(&key) {
+                self.held.push((key, locks.fd));
+            }
+        }
         for (id, fd) in moves.readers {
             if let Some(Handle::File {
                 fd: open,
@@ -1355,6 +1363,7 @@ impl Cow {
         };
         for (&key, locks) in self.locks.range((node, 0)..=(node, u64::MAX)) {
             if !is_file(locks.fd.as_fd(), stat)? {
+                moves.stays.push(key);
                 continue;
             }
             let fd = self.open_moved(path, LOCK_FLAGS)?;

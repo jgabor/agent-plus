@@ -783,6 +783,7 @@ fn a_reader_of_a_file_you_replaced_with_a_symlink_reads_the_file_it_opened() {
     assert_eq!(read, (0, INSIDE.to_vec()));
 }
 
+// spec(SHARE): In a copy-on-write share, when you replace a file that the agent has open for reading, the agent keeps reading the file it opened, and its locks stay on that file.
 #[test]
 fn a_reader_of_a_file_you_replaced_with_another_file_reads_the_file_it_opened() {
     let tree = Tree::new("cow-reader-replaced");
@@ -791,9 +792,10 @@ fn a_reader_of_a_file_you_replaced_with_another_file_reads_the_file_it_opened() 
     let hello = guest.walk("hello.txt").unwrap();
     let reader = guest.open(hello, 0).unwrap();
     assert_eq!(guest.lock(SETLK, reader, 7, F_RDLCK, 0).0, 0);
-    let replacement = tree.root.join("replacement");
-    fs::write(&replacement, b"yours, again").unwrap();
-    fs::rename(&replacement, &path).unwrap();
+    // You keep the file it opened under another name.
+    let opened = tree.root.join("hello.txt~");
+    fs::rename(&path, &opened).unwrap();
+    fs::write(&path, b"yours, again").unwrap();
     // Renaming it makes the agent's copy, of the file that replaced it.
     assert_eq!(guest.rename(1, b"hello.txt", 1, b"moved", 0), 0);
     let read = guest.read(READ, reader, 0, 64);
@@ -806,4 +808,5 @@ fn a_reader_of_a_file_you_replaced_with_another_file_reads_the_file_it_opened() 
     // Its owner's next lock is taken on the agent's copy.
     assert_eq!(guest.lock(SETLK, writer, 7, F_WRLCK, 0).0, 0);
     assert_eq!(guest.lock(SETLK, writer, 8, F_WRLCK, 0).0, EAGAIN);
+    assert!(host_locked(&opened, libc::F_WRLCK as i16));
 }

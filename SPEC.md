@@ -1698,6 +1698,9 @@ How it works:
   each answer from your host.
 - An agent's first POSIX lock on a file fails if the name the agent last
   reached the file by is gone.
+- In a copy-on-write share, when you replace a file that the agent has
+  open for reading, the agent keeps reading the file it opened, and its
+  locks stay on that file.
 - In an `ro` or `rw` share, `fstat` on a file the agent holds open fails
   once the name the agent last reached the file by is removed, if the file
   has another hard link.

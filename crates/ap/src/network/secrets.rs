@@ -221,6 +221,7 @@ fn receive(socket: BorrowedFd, buffer: &mut [u8]) -> io::Result<usize> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_injection_reads_back_as_it_was_sent() {
         let injection = Injection {

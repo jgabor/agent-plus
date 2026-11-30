@@ -328,6 +328,15 @@ neither is built from a package's `tests/` directory, or from the packages
 `t1`, `t2`, `fuzz`, `fake-upstream`, and `fake-vm`. Every other path there
 counts, and a test fails when a package is on neither side of that rule.
 
+**Tests on macOS.** `cargo test --workspace --exclude xtask` passes on a
+Mac, and fails there only for a fault on macOS. A test, or the part of one,
+that needs Linux is compiled for Linux only, with
+`#[cfg(target_os = "linux")]`. It boots a VM, builds for musl, reads
+`/proc`, makes a Linux system call or passes Linux's number for an option or
+a signal, makes a file name that APFS refuses or folds, or reaches code that
+doesn't run on macOS yet, such as `ap run` and the share server. The Mac
+runs every other test, and the gate on Linux runs them all.
+
 **Spec findings first.** Before the tests, the gate checks what in its
 `spec` check needs no test result: a quote or a waiver that matches no
 sentence, a check of a waived sentence, a spec comment that isn't above a

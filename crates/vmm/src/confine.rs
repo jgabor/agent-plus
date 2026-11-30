@@ -18,7 +18,9 @@
 //! network, has one in [`confine_network`], or in
 //! [`confine_network_connecting`] once it may connect out.
 
-use std::ffi::{c_int, c_long, c_ulong};
+use std::ffi::c_long;
+#[cfg(target_os = "linux")]
+use std::ffi::{c_int, c_ulong};
 use std::io;
 use std::os::fd::RawFd;
 
@@ -26,9 +28,13 @@ use crate::kvm::{KVM_IRQ_LINE, KVM_RUN};
 
 // From <linux/prctl.h>, <linux/seccomp.h>, <linux/filter.h>, and
 // <linux/audit.h>.
+#[cfg(target_os = "linux")]
 const PR_SET_NO_NEW_PRIVS: c_int = 38;
+#[cfg(target_os = "linux")]
 const SYS_SECCOMP: c_long = 317;
+#[cfg(target_os = "linux")]
 const SECCOMP_SET_MODE_FILTER: c_ulong = 1;
+#[cfg(target_os = "linux")]
 const SECCOMP_FILTER_FLAG_TSYNC: c_ulong = 1;
 const RET_KILL_PROCESS: u32 = 0x8000_0000;
 const RET_ERRNO: u32 = 0x0005_0000;
@@ -135,6 +141,7 @@ struct Instruction {
 }
 
 /// `struct sock_fprog`.
+#[cfg(target_os = "linux")]
 #[repr(C)]
 struct Program {
     len: u16,
@@ -142,6 +149,7 @@ struct Program {
 }
 
 unsafe extern "C" {
+    #[cfg(target_os = "linux")]
     fn prctl(option: c_int, ...) -> c_int;
     fn syscall(number: c_long, ...) -> c_long;
 }
@@ -584,7 +592,17 @@ fn install(rules: &[Rule]) -> io::Result<()> {
     load(&compile(rules))
 }
 
+/// macOS has no seccomp, so nothing can confine a process there yet.
+#[cfg(target_os = "macos")]
+fn load(_instructions: &[Instruction]) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "the VMM's confinement doesn't run on macOS yet",
+    ))
+}
+
 /// Installs `instructions` on every thread.
+#[cfg(target_os = "linux")]
 fn load(instructions: &[Instruction]) -> io::Result<()> {
     let program = Program {
         len: instructions.len() as u16,
@@ -622,6 +640,7 @@ fn load(instructions: &[Instruction]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::c_int;
 
     const PID: u32 = 4000;
     const TID: u32 = 4001;

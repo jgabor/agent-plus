@@ -6,6 +6,15 @@
 //! section says. An agent has no persisted state or kept repositories yet,
 //! so there's nothing else to remove.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        unused_imports,
+        reason = "the tests that use them need Linux"
+    )
+)]
+
 mod common;
 
 use std::fs::{self, File, OpenOptions};
@@ -294,6 +303,7 @@ fn rm_deletes_the_logs_of_finished_runs_and_keeps_an_active_run_s() {
 }
 
 // spec(Build): `ap rm` and rebuilds free a layer only when no agent or active run still needs it, and no repository an agent kept still depends on it (see [REPO](#repo)).
+#[cfg(target_os = "linux")]
 #[test]
 fn rm_waits_for_a_starting_run_to_open_its_layers() {
     let scratch = Scratch::new("starting");
@@ -349,6 +359,7 @@ fn rm_waits_for_a_starting_run_to_open_its_layers() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_run_whose_agent_is_removed_while_it_starts_fails_with_no_record() {
     let scratch = Scratch::new("removed-while-starting");
@@ -455,6 +466,7 @@ fn rm_refuses_for_pending_changes_after_the_agent_is_gone() {
 }
 
 // spec(SHARE): `ap rm` and `ap reset` delete pending changes too, so they refuse while an agent has any, unless you pass `--force`.
+#[cfg(target_os = "linux")]
 #[test]
 fn rm_keeps_a_run_that_gains_pending_changes_while_it_removes_the_agent() {
     let scratch = Scratch::new("pending-meanwhile");
@@ -527,6 +539,7 @@ fn rm_force_deletes_the_pending_changes_of_the_agent_s_finished_runs() {
 }
 
 // spec(SHARE): `ap rm` and `ap reset` delete pending changes too, so they refuse while an agent has any, unless you pass `--force`.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_run_stays_active_while_its_share_server_answers_a_request() {
     let scratch = Scratch::new("server-answers");
@@ -582,6 +595,7 @@ fn a_run_stays_active_while_its_share_server_answers_a_request() {
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn only_the_server_that_keeps_pending_changes_holds_the_record() {
     let scratch = Scratch::new("server-keeps");

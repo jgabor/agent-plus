@@ -1,6 +1,15 @@
 //! Real Claude Code in a guest, with no credentials: a static `ap` builds an
 //! agent from Anthropic's release, and runs it in a terminal, as you would.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        unused_imports,
+        reason = "the tests that use them need Linux"
+    )
+)]
+
 use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -58,6 +67,7 @@ fn visible(screen: &str) -> String {
 }
 
 // spec(Run): The Claude Code adapter marks `/` as trusted (`projects["/"].hasTrustDialogAccepted` in `~/.claude.json`), so an interactive run whose working directory isn't in a git repository doesn't ask whether to trust it.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_interactive_claude_code_run_reaches_its_prompt_with_no_dialog() {
     let scratch = Scratch::new("dialogs");
@@ -76,6 +86,7 @@ fn an_interactive_claude_code_run_reaches_its_prompt_with_no_dialog() {
 // Claude Code 2.1.323 counts no trust record above a repository's root, so
 // the record for `/` doesn't cover this one.
 // spec(Run): Each run also marks its working directory and every directory above it as trusted, so an interactive run whose working directory is in a git repository doesn't ask whether to trust it.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_interactive_claude_code_run_in_a_shared_repository_reaches_its_prompt() {
     let scratch = Scratch::new("repository-dialog");
@@ -104,6 +115,7 @@ fn an_interactive_claude_code_run_in_a_shared_repository_reaches_its_prompt() {
 // resolves, and the guest writes them before it mounts the share that holds
 // the link.
 // spec(Run): The adapter also sets `CLAUDE_CODE_SANDBOXED`, so an interactive run whose working directory goes through a symlink doesn't ask whether to trust it.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_interactive_claude_code_run_whose_working_directory_is_a_symlink_reaches_its_prompt() {
     let scratch = Scratch::new("symlink-dialog");
@@ -129,6 +141,7 @@ fn an_interactive_claude_code_run_whose_working_directory_is_a_symlink_reaches_i
 // doesn't approve. The key isn't a real one, and nothing sends it anywhere
 // it could be used.
 // spec(AUTH): With Claude Code, the run's `~/.claude.json` approves the placeholder, so an interactive run doesn't ask whether to use the key.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_interactive_run_with_auth_key_doesnt_ask_whether_to_use_it() {
     let scratch = Scratch::new("key-dialog");
@@ -177,6 +190,7 @@ fn reaches_its_prompt(mut run: Interactive) {
 
 // spec(SKILL): The adapter writes skills to the harness's skills directory.
 // spec(MCP): MCP servers run inside the guest, never on your host.
+#[cfg(target_os = "linux")]
 #[test]
 fn claude_code_lists_the_skill_and_the_mcp_server_it_was_given() {
     let scratch = Scratch::new("extensions");

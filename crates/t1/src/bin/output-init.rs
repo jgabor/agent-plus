@@ -1,6 +1,11 @@
 //! A static `/init` for T1: it reports ready, reads one request, answers with
 //! output on both streams and a status, and powers off when the host hangs up.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, unused_imports, reason = "only the Linux guest runs this")
+)]
+
 use guest::linux::{Linux, connect_to_host};
 use guest::protocol::{MAX_OUTPUT, PORT, ToGuest, ToHost};
 use guest::{Channel, Event};
@@ -32,6 +37,11 @@ impl Channel for Answer {
     }
 }
 
+/// This runs only in the Linux guest.
+#[cfg(target_os = "macos")]
+fn main() {}
+
+#[cfg(target_os = "linux")]
 fn main() {
     let _ = guest::run(&mut Linux, &mut Answer);
 }

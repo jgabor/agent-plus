@@ -10,6 +10,8 @@
 //! check watches a real `ap boot` while its guest runs, and finds it under a
 //! filter of its own.
 
+#![cfg(target_os = "linux")]
+
 use ap::boot::{self, Guest, Report};
 use ap::fetch;
 use ap::store::Store;

@@ -1,5 +1,7 @@
 //! Echoes bytes through a real guest over virtio-vsock.
 
+#![cfg(target_os = "linux")]
+
 use std::fs;
 use std::time::Duration;
 use t1::{guest_binary, kernel};

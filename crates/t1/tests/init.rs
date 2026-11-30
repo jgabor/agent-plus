@@ -1,5 +1,7 @@
 //! Boots the pinned kernel to a static init in an in-memory initramfs.
 
+#![cfg(target_os = "linux")]
+
 use std::fs;
 use std::time::Duration;
 use t1::{guest_binary, kernel};

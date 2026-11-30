@@ -3151,6 +3151,7 @@ mod tests {
         assert_eq!(device_input(corpus[2]), 0);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_fuse_corpus_reaches_the_files() {
         let corpus = TARGETS[2].corpus;
@@ -3164,6 +3165,7 @@ mod tests {
         assert_eq!(fuse_input(corpus[4]), 1);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     #[should_panic(expected = "reached outside the share")]
     fn an_answer_holding_the_outside_file_is_found() {
@@ -3179,6 +3181,7 @@ mod tests {
         fuse_input_with(&mut server, "1 1 secret\n14 2 w:0 w:0\n15 0 1 0 w:4096\n");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_fuse_rw_corpus_changes_files_but_nothing_protected() {
         let corpus = TARGETS[3].corpus;
@@ -3191,6 +3194,7 @@ mod tests {
         assert_eq!(fuse_rw_input(corpus[3]), 5);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_root_the_guest_locked_itself_out_of_still_holds_what_is_protected() {
         // SETATTR of the root's mode to 0: SPEC.md lets the guest of an
@@ -3200,8 +3204,10 @@ mod tests {
     }
 
     /// The body of a SETATTR of a node's mode to 0.
+    #[cfg(target_os = "linux")]
     const LOCK: &str = "w:1 w:0 0 0 0 0 0 0 w:0 w:0 w:0 w:0 w:0 w:0 w:0 w:0";
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_tree_whose_modes_the_guest_took_away_is_removed() {
         let input = format!("1 1 hello.txt\n4 2 {LOCK}\n4 1 {LOCK}\n");
@@ -3210,6 +3216,7 @@ mod tests {
         assert!(!base.exists(), "the tree stayed");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_tree_a_failing_input_locked_is_removed() {
         // A root at the tree stands in for a server that escaped it, so the
@@ -3223,6 +3230,7 @@ mod tests {
         assert!(!base.exists(), "the tree stayed");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     #[should_panic(expected = "outside/secret changed")]
     fn a_change_outside_an_rw_share_is_found() {
@@ -3233,6 +3241,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     #[should_panic(expected = "outside's mode changed")]
     fn a_mode_change_outside_an_rw_share_is_found() {

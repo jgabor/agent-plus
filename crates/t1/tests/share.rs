@@ -2,6 +2,8 @@
 //! an agent whose harness is the fake one, boots it with its shares mounted,
 //! and looks at them from inside the guest with `ap exec`.
 
+#![cfg(target_os = "linux")]
+
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};

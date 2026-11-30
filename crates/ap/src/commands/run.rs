@@ -1329,6 +1329,7 @@ mod tests {
 
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_share_server_that_hangs_is_killed_at_the_deadline() {
         use std::os::unix::process::ExitStatusExt;

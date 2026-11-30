@@ -6,6 +6,11 @@
 //! loopback and connects to itself over IPv4 and IPv6, and says whether the
 //! kernel has the virtio-net driver and netfilter.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, unused_imports, reason = "only the Linux guest runs this")
+)]
+
 use std::env;
 use std::ffi::{c_int, c_short, c_ulong};
 use std::fs::{self, File};
@@ -122,6 +127,11 @@ fn connect(address: SocketAddr) -> String {
     }
 }
 
+/// This runs only in the Linux guest.
+#[cfg(target_os = "macos")]
+fn main() {}
+
+#[cfg(target_os = "linux")]
 fn main() {
     // The kernel runs a script's interpreter with the script's path after it.
     if env::args().nth(1).as_deref() == Some(SCRIPT) {

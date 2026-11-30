@@ -3,6 +3,8 @@
 //! guest boots in a process of its own, because that process confines
 //! itself, as a run's does.
 
+#![cfg(target_os = "linux")]
+
 use std::env;
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};

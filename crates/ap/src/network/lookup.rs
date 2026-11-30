@@ -250,6 +250,7 @@ mod tests {
 
     /// Asks `localhost` on a link to [`answer_lookups`], reports a host,
     /// and returns whether an answer came, and the reports.
+    #[cfg(target_os = "linux")]
     fn ask_and_report(answers: bool) -> (bool, Reports) {
         let (mine, theirs) = super::super::link().unwrap();
         let lookups = answer_lookups(theirs, answers, None);
@@ -263,6 +264,7 @@ mod tests {
         (answered, lookups.reports(Duration::from_secs(5)))
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_network_that_reaches_nothing_gets_no_lookups() {
         let (answered, reports) = ask_and_report(true);
@@ -275,6 +277,7 @@ mod tests {
         assert_eq!(reports.blocked.len(), 1, "{reports:?}");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_decision_the_network_process_reports_reaches_the_run_s_log() {
         let args: Vec<std::ffi::OsString> =

@@ -3,6 +3,8 @@
 //! This file holds one test. `reap` collects any child of the process, so a
 //! second test here could have its children taken.
 
+#![cfg(target_os = "linux")]
+
 use guest::linux::Linux;
 use guest::{Channel, Event, Mount, System, run};
 use std::ffi::{c_int, c_ulong, c_void};

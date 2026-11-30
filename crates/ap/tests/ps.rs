@@ -3,6 +3,11 @@
 //! record, and gives it a socket in the runtime directory. The boots are in
 //! `t1`.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "the tests that use them need Linux")
+)]
+
 use std::fs::{self, File};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -75,6 +80,7 @@ fn with_no_active_run_ap_ps_prints_its_header_and_exits_0() {
 
 // spec(ap ps): `ap ps` lists the active runs.
 // spec(ap ps): It prints a header row, then one row per run, newest first, with the run's name, its agent, and when it started.
+#[cfg(target_os = "linux")]
 #[test]
 fn ap_ps_lists_the_active_runs_newest_first() {
     let scratch = Scratch::new("active");
@@ -106,6 +112,7 @@ fn ap_ps_lists_the_active_runs_newest_first() {
 
 // spec(ap ps): `ap ps -a` also lists the finished runs whose logs are kept.
 // spec(ap ps): It adds each run's status: `running`, or `exited` and the run's exit status.
+#[cfg(target_os = "linux")]
 #[test]
 fn ap_ps_a_lists_the_finished_runs_with_logs_and_each_status() {
     let scratch = Scratch::new("all");

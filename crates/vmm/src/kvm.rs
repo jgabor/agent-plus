@@ -1095,6 +1095,7 @@ mod tests {
         assert!(interrupted(other, &kick, &timed_out).is_err());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_wake_before_the_run_waits_for_it_and_one_during_kicks_the_vcpu() {
         ignore_kick_signal().unwrap();
@@ -1119,6 +1120,7 @@ mod tests {
     }
 
     /// This thread's signal mask.
+    #[cfg(target_os = "linux")]
     fn signal_mask() -> sys::SignalSet {
         let mut mask = sys::EMPTY_SIGNAL_SET;
         // SAFETY: a null new set only reads the mask into `mask`.
@@ -1127,6 +1129,7 @@ mod tests {
         mask
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_kick_signal_is_unblocked_until_the_guard_drops() {
         // A thread of its own, so that no other test sees its mask change.
@@ -1151,6 +1154,7 @@ mod tests {
         .unwrap();
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_watchdog_kicks_a_vcpu_that_outlives_the_timeout() {
         ignore_kick_signal().unwrap();

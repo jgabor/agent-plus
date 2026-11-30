@@ -1,5 +1,7 @@
 //! An agent's layers, stacked under overlayfs as the guest's root.
 
+#![cfg(target_os = "linux")]
+
 use ap::boot::{self, Guest, Layer, Report};
 use erofs::{Dir, File, Node};
 use guest::protocol::ToGuest;

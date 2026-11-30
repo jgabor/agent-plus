@@ -3,6 +3,8 @@
 //! This file holds one test, because it counts the threads and descriptors of
 //! the whole process, and another test would change both.
 
+#![cfg(target_os = "linux")]
+
 use guest::agent::{Split, serve};
 use guest::protocol::{ToGuest, ToHost};
 use std::fs;

@@ -2,6 +2,8 @@
 //! one, then boots it, headless or in a terminal, and reads what the harness
 //! saw.
 
+#![cfg(target_os = "linux")]
+
 use std::ffi::{c_int, c_long, c_uint, c_void};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, PipeWriter, Read, Write};

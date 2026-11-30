@@ -37,6 +37,7 @@ fn bad_arguments_print_usage_and_exit_2() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_dynamically_linked_ap_refuses_to_boot_and_exits_125() {
     for args in [&["boot"][..], &["boot", "--timeout", "30"]] {
@@ -127,6 +128,7 @@ fn a_command_needs_something_after_the_separator() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_command_is_accepted_with_or_without_a_timeout() {
     for args in [

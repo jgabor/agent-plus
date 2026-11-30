@@ -1,5 +1,7 @@
 //! Boots the pinned kernel on real KVM.
 
+#![cfg(target_os = "linux")]
+
 use std::fs;
 use std::time::Duration;
 use vmm::serial::Serial;

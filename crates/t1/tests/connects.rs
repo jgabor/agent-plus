@@ -9,6 +9,8 @@
 //! The last check confines a process as the network process confines
 //! itself when it may connect, and makes one attempt in it.
 
+#![cfg(target_os = "linux")]
+
 use std::env;
 use std::ffi::{c_int, c_ulong};
 use std::fs::{self, File};

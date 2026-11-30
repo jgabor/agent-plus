@@ -4,6 +4,8 @@
 //! allocator never does, so these checks run a probe built for musl, which
 //! blocks its own break, confines itself, and allocates.
 
+#![cfg(target_os = "linux")]
+
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Stdio};
 use t1::guest_binary;

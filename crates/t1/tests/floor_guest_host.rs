@@ -15,6 +15,8 @@
 //! kernel of their own, which is what a guest whose kernel has been taken over
 //! could run.
 
+#![cfg(target_os = "linux")]
+
 use ap::boot::{self, Guest, Report};
 use ap::filter::Filter;
 use guest::protocol::{MAX_BODY, MAX_OUTPUT, ToGuest, ToHost};

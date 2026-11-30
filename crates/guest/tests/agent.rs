@@ -1,5 +1,7 @@
 //! The guest agent against a fake channel, running real programs.
 
+#![cfg(target_os = "linux")]
+
 use guest::agent::{self, Split};
 use guest::protocol::{GuestFile, MAX_OUTPUT, ProtocolError, ToGuest, ToHost};
 use std::fs;

@@ -351,6 +351,7 @@ fn a_symlinked_gitignore_is_not_read() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn posix_classes() {
     const CLASSES: &[&str] = &[
@@ -391,6 +392,7 @@ fn a_leading_dot_component_is_the_root() {
     assert!(!ignore.is_ignored(Path::new("./keep"), false));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn names_that_are_not_utf8() {
     let root = scratch("not-utf8");

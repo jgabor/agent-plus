@@ -10,6 +10,8 @@
 //! that sends FUSE requests its kernel never would are the share crate's
 //! tests.
 
+#![cfg(target_os = "linux")]
+
 use ap::boot::{self, Guest, Report, Shares};
 use ap::fetch;
 use ap::store::Store;

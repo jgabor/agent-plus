@@ -1,6 +1,11 @@
 //! What the T2 checks share: a home of their own for a static `ap`, and an
 //! `ap run` in a terminal of its own.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "the tests that use them need Linux")
+)]
+
 use std::fs::{self, File};
 use std::io::{self, PipeWriter, Read};
 use std::os::fd::AsFd;

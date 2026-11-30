@@ -1,6 +1,8 @@
 //! The real system calls, from a process without privileges, so that each one
 //! fails where the guest's would succeed.
 
+#![cfg(target_os = "linux")]
+
 use guest::linux::{Linux, bytes_waiting, program_has_ended};
 use guest::{Mount, System};
 use std::ffi::{CString, c_int};

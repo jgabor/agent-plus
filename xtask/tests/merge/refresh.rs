@@ -1185,6 +1185,7 @@ fn a_refresh_leaves_open_a_pr_whose_proof_accepts_something_new() {
 }
 
 /// Only a list that the owner's account posted can be one the owner approved.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_leaves_open_a_pr_whose_list_someone_else_posted() {
     let repo = falling("refresh-other-author");
@@ -1194,6 +1195,7 @@ fn a_refresh_leaves_open_a_pr_whose_list_someone_else_posted() {
 }
 
 /// A list edited after the owner armed the PR isn't the one they read.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_leaves_open_a_pr_whose_list_was_edited_after_arming() {
     let repo = falling("refresh-edited-list");

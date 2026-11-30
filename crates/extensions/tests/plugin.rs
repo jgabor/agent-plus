@@ -722,9 +722,11 @@ fn a_codex_compatibility_manifest_reads_as_codex_does() {
         ("skills/group/x/SKILL.md", &skill("x")),
         // Codex reads a skill inside another as a skill of its own.
         ("skills/group/x/y/SKILL.md", &skill("y")),
-        // Six parts down at most, and none hidden.
+        // Six folders down at most, as Codex's own test has it, and none
+        // hidden.
         ("skills/a/b/c/d/e/SKILL.md", &skill("e")),
         ("skills/a/b/c/d/e/f/SKILL.md", &skill("f")),
+        ("skills/a/b/c/d/e/f/g/SKILL.md", &skill("g")),
         ("skills/.hidden/h/SKILL.md", &skill("h")),
         (".mcp.json", CLAUDE_MCP),
         ("hooks/hooks.json", r#"{"description": "d"}"#),
@@ -737,14 +739,14 @@ fn a_codex_compatibility_manifest_reads_as_codex_does() {
         assert_eq!(plugin.format, Format::Codex);
         assert_eq!(
             names(&plugin),
-            listed(&[("skills", &["e", "x", "y"]), ("servers", &["db"])])
+            listed(&[("skills", &["e", "f", "x", "y"]), ("servers", &["db"])])
         );
     }
     // An empty `skills` is no `skills`.
     let empty = Source(source.0.clone()).with(CODEX, r#"{"skills": []}"#);
     assert_eq!(
         names(&empty.plugin(Harness::Codex))["skills"],
-        ["e", "x", "y"]
+        ["e", "f", "x", "y"]
     );
     let blank = source.with(
         CODEX,

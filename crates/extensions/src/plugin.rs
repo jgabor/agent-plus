@@ -50,8 +50,8 @@ const MAX_NAME: usize = 64;
 /// with a longer `name` after its file.
 const MAX_AGENT_NAME: usize = 256;
 
-/// How many parts a `SKILL.md`'s path under a skills directory may have,
-/// with its own, where Codex looks for them at any depth.
+/// How many folders down from a skills directory Codex reads, where it
+/// looks for skills at any depth. It finds a `SKILL.md` in the deepest.
 const MAX_SKILL_DEPTH: usize = 6;
 
 /// The files Claude Code reads hooks and MCP servers from by default.
@@ -308,8 +308,8 @@ enum Scan {
     /// The directory's own, or else one in each child, as a Claude Code
     /// manifest's `skills` has them.
     Itself,
-    /// Each one no more than [`MAX_SKILL_DEPTH`] parts down, with no
-    /// hidden part, as Codex finds them for its compatibility manifest.
+    /// Each one no more than [`MAX_SKILL_DEPTH`] folders down, with no
+    /// hidden folder, as Codex finds them for its compatibility manifest.
     /// Each is a skill, even one inside another.
     Deep,
 }
@@ -382,9 +382,6 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
                 let what = "a path, a list of paths, or an object";
                 for raw in paths(value, "commands", what).map_err(at)? {
                     let path = path(raw, false).map_err(at)?;
-                    if self.named.contains(&path) {
-                        continue;
-                    }
                     if self.is_dir(&path) {
                         if let Some(dir) = self.dir(raw, false).map_err(at)? {
                             self.commands_in(&dir);
@@ -599,7 +596,7 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
                         Scan::Children => parts == 2,
                         Scan::Portable => parts == 2 && !hidden,
                         Scan::Itself => parts <= 2,
-                        Scan::Deep => parts <= MAX_SKILL_DEPTH && !hidden,
+                        Scan::Deep => parts <= MAX_SKILL_DEPTH + 1 && !hidden,
                     }
             })
             .filter(|path| !self.read_before(&join(dir, path), scan))
@@ -623,12 +620,9 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
     /// skill read before was read with it.
     fn read_before(&self, file: &str, scan: Scan) -> bool {
         let Scan::Deep = scan else {
-            let directory = file.strip_suffix("SKILL.md").unwrap_or(file);
-            return (directory.char_indices())
-                .filter(|(_, c)| *c == '/')
-                .map(|(at, _)| join(&directory[..at], "SKILL.md"))
-                .chain(["SKILL.md".to_string()])
-                .any(|skill| self.taken.contains(&skill));
+            let directory = file.strip_suffix("/SKILL.md").unwrap_or("");
+            return (skill::ancestors(directory).chain(["", directory]))
+                .any(|holder| self.taken.contains(&join(holder, "SKILL.md")));
         };
         self.taken.contains(file)
     }
@@ -856,6 +850,15 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
     /// The files in `dir` and below it, relative to `dir`. The root's is
     /// empty.
     fn under(&self, dir: &str) -> Vec<&'a str> {
+        self.first_under(dir, usize::MAX)
+    }
+
+    fn is_dir(&self, dir: &str) -> bool {
+        !self.first_under(dir, 1).is_empty()
+    }
+
+    /// The first `most` files in `dir` and below it, relative to `dir`.
+    fn first_under(&self, dir: &str, most: usize) -> Vec<&'a str> {
         let prefix = match dir {
             "" => String::new(),
             dir => format!("{dir}/"),
@@ -863,20 +866,12 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         let from = (Bound::Included(prefix.as_str()), Bound::Unbounded);
         (self.files.range::<str, _>(from))
             .take_while(|path| path.starts_with(&prefix))
+            .take(most)
             .map(|path| {
                 let path: &'a str = path;
                 &path[prefix.len()..]
             })
             .collect()
-    }
-
-    fn is_dir(&self, dir: &str) -> bool {
-        let prefix = match dir {
-            "" => String::new(),
-            dir => format!("{dir}/"),
-        };
-        let from = (Bound::Included(prefix.as_str()), Bound::Unbounded);
-        (self.files.range::<str, _>(from).next()).is_some_and(|path| path.starts_with(&prefix))
     }
 
     /// Each Markdown file in `dir` and below it, with the folders between,

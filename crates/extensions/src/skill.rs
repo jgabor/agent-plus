@@ -213,7 +213,7 @@ pub fn find<'a>(
 }
 
 /// The directories that hold `directory`, but not the root.
-fn ancestors(directory: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn ancestors(directory: &str) -> impl Iterator<Item = &str> {
     directory
         .char_indices()
         .filter(|(_, c)| *c == '/')

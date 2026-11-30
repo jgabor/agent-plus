@@ -1,6 +1,11 @@
 //! Runs `cargo xtask roadmap` in throwaway repositories, with a fake `gh` on
 //! `PATH` standing in for GitHub, so no test reaches it.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "the tests that use them need Linux")
+)]
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -546,6 +551,7 @@ Steps:
 Nothing.
 ";
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_roadmap_shows_each_milestone_and_command_in_plain_words() {
     let repo = Repo::new("full");
@@ -554,6 +560,7 @@ fn the_roadmap_shows_each_milestone_and_command_in_plain_words() {
     assert_eq!(repo.roadmap(), format!("{HEADER}{FULL}"));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_details_show_parents_steps_proof_and_what_waits_on_the_owner() {
     let repo = Repo::new("full-details");
@@ -580,6 +587,7 @@ fn the_roadmap_leaves_the_harness_out() {
 
 /// A milestone is done when every one of its steps passes, and the first one
 /// that isn't done is the one in progress.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_roadmap_with_every_step_passing_has_nothing_in_progress() {
     let repo = Repo::new("all-done");
@@ -594,6 +602,7 @@ fn a_roadmap_with_every_step_passing_has_nothing_in_progress() {
     assert!(!text.contains("Planned"), "{text}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_milestone_after_the_one_in_progress_is_planned() {
     let repo = Repo::new("planned");
@@ -619,6 +628,7 @@ fn a_milestone_after_the_one_in_progress_is_planned() {
 }
 
 /// The gate's `spec` check is what asks for the item. The roadmap still prints.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_command_the_readme_doesnt_describe_is_shown_by_name() {
     let repo = Repo::new("no-readme");
@@ -635,6 +645,7 @@ fn a_command_the_readme_doesnt_describe_is_shown_by_name() {
 }
 
 /// The command only prints. Writing the issue is the nightly job's.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_roadmap_reads_github_and_writes_nothing() {
     let repo = Repo::new("reads");
@@ -649,6 +660,7 @@ fn the_roadmap_reads_github_and_writes_nothing() {
 }
 
 /// GitHub lists the newest first, and its order isn't the roadmap's.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_same_inputs_give_the_same_bytes_in_any_order() {
     let repo = Repo::new("order");
@@ -661,6 +673,7 @@ fn the_same_inputs_give_the_same_bytes_in_any_order() {
     assert_eq!(repo.details(), format!("{DETAILS_HEADER}{FULL_DETAILS}"));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_repository_with_no_issues_still_has_a_roadmap() {
     let repo = Repo::new("empty");
@@ -710,6 +723,7 @@ fn days_ago(days: u64) -> String {
 
 /// An action only the owner can take comes before anything else that waits
 /// on the owner, the oldest first, and isn't also an issue to label.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_owners_actions_come_first_and_oldest_first() {
     let repo = Repo::new("actions");
@@ -766,6 +780,7 @@ fn parent_line(repo: &Repo, issues: &[Issue]) -> String {
 }
 
 /// A milestone's parent is the issue with the milestone's line in its body.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_milestone_line_names_the_parent() {
     let repo = Repo::new("parent");
@@ -813,6 +828,7 @@ fn a_milestone_line_names_the_parent() {
 
 /// A sub-issue of the roadmap in another repository isn't listed, and neither
 /// is an issue in this one whose parent only shares the roadmap's number.
+#[cfg(target_os = "linux")]
 #[test]
 fn only_this_repositorys_sub_issues_count() {
     let repo = Repo::new("elsewhere");
@@ -944,6 +960,7 @@ fn busy() -> Repo {
 /// The 10 busiest Rust files come first, and then every other one with
 /// 2,000 lines or more. A file that is gone, a Markdown file, and a change
 /// from before the week aren't counted.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_details_list_the_busy_and_large_rust_files() {
     let repo = busy();
@@ -979,6 +996,7 @@ fn the_details_list_the_busy_and_large_rust_files() {
 
 /// A workspace that isn't a repository has no history to list. The test's
 /// workspace is inside this repository, so git is kept from looking above it.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_workspace_outside_git_lists_no_files() {
     let repo = Repo::new("no-git");

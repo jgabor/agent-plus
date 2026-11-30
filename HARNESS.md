@@ -339,9 +339,9 @@ doesn't always deliver to the whole group, or reaches code that doesn't run
 on macOS yet, such as `ap run` and the share server. The Mac runs every other
 test, and the gate on Linux runs them all. Of `xtask`'s tests, the Mac runs
 its unit tests, and all of those in `base`, `floors`, `lock`, `mirror`,
-`quotes`, `roadmap`, `score`, and `work`. Of the rest, it leaves out most
-that run the bench, the journey, or the nightly job, which build `ap` for
-musl, as the gate, `merge`, `gaps`, and `record` can.
+`quotes`, `score`, and `work`. Of the rest, it leaves out most that run the
+bench, the journey, or the nightly job, which build `ap` for musl, as the
+gate, `merge`, `gaps`, `record`, and `roadmap` can.
 
 **Spec findings first.** Before the tests, the gate checks what in its
 `spec` check needs no test result: a quote or a waiver that matches no

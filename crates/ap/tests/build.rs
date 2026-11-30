@@ -749,7 +749,6 @@ fn instructions_that_are_not_built_yet_fail() {
         "AGENT claude\nOS minimal\n\
          REPO ./local\n\
          PLUGIN anthropics/claude-plugins-official/external_plugins/context7\n\
-         SKILL anthropics/skills/skills/algorithmic-art\n\
          MCP anthropics/claude-plugins-official/external_plugins/github\n\
          SEAL GITHUB_TOKEN @api.github.com\n",
     );
@@ -757,18 +756,14 @@ fn instructions_that_are_not_built_yet_fail() {
     assert_eq!(output.status.code(), Some(1));
     let message = stderr(&output);
     let lines: Vec<&str> = message.lines().collect();
-    assert_eq!(lines.len(), 5, "{message}");
-    let names = ["REPO", "PLUGIN", "SKILL", "MCP", "SEAL"];
+    assert_eq!(lines.len(), 4, "{message}");
+    let names = ["REPO", "PLUGIN", "MCP", "SEAL"];
     for ((line, name), number) in lines.iter().zip(names).zip(3..) {
         assert!(line.starts_with(&format!("Agentfile:{number}: ")), "{line}");
         assert!(line.contains(&format!("`{name}`")), "{line}");
         assert!(line.contains("not built yet"), "{line}");
     }
     assert!(lines[0].contains("`./local`"), "{message}");
-    assert!(
-        lines[2].contains("`anthropics/skills/skills/algorithmic-art`"),
-        "{message}"
-    );
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
@@ -2505,36 +2500,45 @@ impl Remote {
 
     /// A remote whose server lets `access` fetch.
     fn serve(scratch: &Scratch, name: &str, access: Access) -> Remote {
+        Remote::serve_at(scratch, &format!("{name}.git"), access, |work| {
+            fs::create_dir_all(work.join("bin")).unwrap();
+            fs::write(work.join("bin/run.sh"), "#!/bin/sh\necho run\n").unwrap();
+            fs::set_permissions(
+                work.join("bin/run.sh"),
+                std::os::unix::fs::PermissionsExt::from_mode(0o755),
+            )
+            .unwrap();
+            symlink("bin/run.sh", work.join("run")).unwrap();
+            fs::write(work.join("big.bin"), POINTER).unwrap();
+            fs::write(
+                work.join(".gitattributes"),
+                "big.bin filter=lfs diff=lfs merge=lfs -text\n",
+            )
+            .unwrap();
+            fs::write(
+                work.join(".gitmodules"),
+                "[submodule \"vendor/lib\"]\n\tpath = vendor/lib\n\turl = https://localhost/lib\n",
+            )
+            .unwrap();
+            common::repo::run(work, &["add", "."]);
+            let gitlink = "160000,0123456789012345678901234567890123456789,vendor/lib";
+            common::repo::run(work, &["update-index", "--add", "--cacheinfo", gitlink]);
+        })
+    }
+
+    /// A remote that its server serves at `path`, to those `access` lets
+    /// fetch. Its first commit holds what `fill` adds to the index, and
+    /// `README.md`, and its second changes `README.md`.
+    fn serve_at(scratch: &Scratch, path: &str, access: Access, fill: impl FnOnce(&Path)) -> Remote {
         let served = scratch.root.join("served");
-        let work = scratch.root.join("work").join(name);
+        let work = scratch.root.join("work").join(path);
         fs::create_dir_all(&work).unwrap();
         common::repo::run(&work, &["init", "-q"]);
-        fs::create_dir_all(work.join("bin")).unwrap();
-        fs::write(work.join("bin/run.sh"), "#!/bin/sh\necho run\n").unwrap();
-        fs::set_permissions(
-            work.join("bin/run.sh"),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
-        symlink("bin/run.sh", work.join("run")).unwrap();
-        fs::write(work.join("big.bin"), POINTER).unwrap();
-        fs::write(
-            work.join(".gitattributes"),
-            "big.bin filter=lfs diff=lfs merge=lfs -text\n",
-        )
-        .unwrap();
-        fs::write(
-            work.join(".gitmodules"),
-            "[submodule \"vendor/lib\"]\n\tpath = vendor/lib\n\turl = https://localhost/lib\n",
-        )
-        .unwrap();
-        common::repo::run(&work, &["add", "."]);
-        let gitlink = "160000,0123456789012345678901234567890123456789,vendor/lib";
-        common::repo::run(&work, &["update-index", "--add", "--cacheinfo", gitlink]);
+        fill(&work);
         let first = common::repo::commit(&work, "README.md", "one\n", "one");
         let second = common::repo::commit(&work, "README.md", "two\n", "two");
-        let bare = served.join(format!("{name}.git"));
-        fs::create_dir_all(&served).unwrap();
+        let bare = served.join(path);
+        fs::create_dir_all(bare.parent().unwrap()).unwrap();
         let output = common::repo::git(&served)
             .args(["clone", "-q", "--bare"])
             .arg(&work)
@@ -2543,7 +2547,7 @@ impl Remote {
             .unwrap();
         assert!(output.status.success(), "{}", stderr(&output));
         let server = common::git_server::GitServer::start(&served, access);
-        let url = server.url(&format!("{name}.git"));
+        let url = server.url(path);
         Remote {
             server,
             work,
@@ -3766,4 +3770,224 @@ fn a_local_skill_source_outside_the_context_is_a_grant() {
     scratch.build(&dir, &[]);
     let image = layer_image(&scratch, "notes", "SKILL ../shared/review");
     assert_eq!(skill_names(&image, CLAUDE_SKILLS), ["review"]);
+}
+
+/// A remote whose first commit holds the skills `skills/alpha` and
+/// `skills/beta`, as [`skill`] writes them, beside `README.md`. Its server
+/// serves it at `skillful/skills`, where GitHub would serve the repository
+/// `skillful/skills`.
+fn skills_remote(scratch: &Scratch) -> Remote {
+    Remote::serve_at(scratch, "skillful/skills", Access::Public, |work| {
+        skill(&work.join("skills/alpha"));
+        skill(&work.join("skills/beta"));
+        common::repo::run(work, &["add", "."]);
+    })
+}
+
+/// The files and symlinks a layer puts in `skills`, by their paths below it.
+fn skill_files(image: &[u8], skills: &str) -> Vec<String> {
+    (under(image, &format!("{skills}/")).into_iter())
+        .filter(|(_, entry)| !matches!(entry, common::erofs::Entry::Dir(_)))
+        .map(|(path, _)| path)
+        .collect()
+}
+
+// spec(SKILL): Otherwise, `ap` installs every skill found under `<source>`, and `<name>` limits the set.
+// spec(Sources): Every ref resolves to a commit at build time and is recorded in the lockfile.
+// spec(Sources): `ap build` fetches a remote source, which is any form but a local path, with the `git` on your host.
+#[test]
+fn a_remote_skill_source_installs_its_skills_at_the_locked_commit() {
+    let scratch = Scratch::new("skill-remote");
+    let remote = skills_remote(&scratch);
+    let url = &remote.url;
+    let dir = scratch.project(
+        "notes",
+        &with_repo(&format!("SKILL {url}\nSKILL {url}@main beta\n")),
+    );
+    let out = scratch.build(&dir, &[]);
+    let lines = layer_lines(&out);
+    for label in [format!("SKILL {url}"), format!("SKILL {url}@main beta")] {
+        assert!(lines.contains(&("built".to_string(), label)), "{out}");
+    }
+    assert_eq!(
+        source_lines(&dir),
+        [
+            format!("SOURCE {url} HEAD refs/heads/main {}", remote.head()),
+            format!("SOURCE {url} main refs/heads/main {}", remote.head()),
+        ]
+    );
+
+    let all = layer_image(&scratch, "notes", &format!("SKILL {url}"));
+    assert_eq!(
+        skill_files(&all, CLAUDE_SKILLS),
+        [
+            "alpha/SKILL.md",
+            "alpha/scripts/run.sh",
+            "beta/SKILL.md",
+            "beta/scripts/run.sh",
+        ]
+    );
+    let found = under(&all, &format!("{CLAUDE_SKILLS}/"));
+    assert_eq!(
+        found["alpha/scripts/run.sh"],
+        common::erofs::Entry::File(0o644, b"echo alpha\n".to_vec())
+    );
+    let agent = (guest::agent::ID as u16, guest::agent::ID as u16);
+    for (path, owner) in common::erofs::read_image(&all).1 {
+        let home = path.starts_with("/home/agent");
+        assert_eq!(owner, if home { agent } else { (0, 0) }, "{path}");
+    }
+    let picked = layer_image(&scratch, "notes", &format!("SKILL {url}@main beta"));
+    assert_eq!(skill_names(&picked, CLAUDE_SKILLS), ["beta"]);
+}
+
+// spec(SKILL): When `<source>` is a directory with a `SKILL.md`, `ap` installs that skill.
+// spec(Sources): | Shorthand | `anthropics/skills/skills/algorithmic-art@main` | A GitHub repository (`owner/repo`), with an optional subdirectory and an optional `@ref` |
+#[test]
+fn a_remote_skill_source_with_a_subdirectory_installs_only_its_files() {
+    let scratch = Scratch::new("skill-remote-subdirectory");
+    let remote = skills_remote(&scratch);
+    let proxy = common::git_server::Proxy::start(remote.server.port);
+    let via = PathBuf::from(proxy.url());
+    let forge = "https://github.com/skillful/skills/tree/main/skills/beta";
+    let dir = scratch.project(
+        "notes",
+        &with_repo(&format!(
+            "SKILL skillful/skills/skills/alpha@main\nSKILL {forge}\n"
+        )),
+    );
+    let output = scratch.ap_with(&dir, &["build"], &[("https_proxy", &via)]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    // Every request went to the tests' server, through the proxy.
+    assert!(remote.server.requests() > 0);
+    let asked = proxy.asked();
+    assert!(asked.iter().all(|it| it == "github.com:443"), "{asked:?}");
+    // Both lines name one ref of one repository.
+    assert_eq!(
+        source_lines(&dir),
+        [format!(
+            "SOURCE https://github.com/skillful/skills main refs/heads/main {}",
+            remote.head()
+        )]
+    );
+    let alpha = layer_image(&scratch, "notes", "SKILL skillful/skills/skills/alpha@main");
+    assert_eq!(
+        skill_files(&alpha, CLAUDE_SKILLS),
+        ["alpha/SKILL.md", "alpha/scripts/run.sh"]
+    );
+    let beta = layer_image(&scratch, "notes", &format!("SKILL {forge}"));
+    assert_eq!(
+        skill_files(&beta, CLAUDE_SKILLS),
+        ["beta/SKILL.md", "beta/scripts/run.sh"]
+    );
+
+    // A subdirectory that the commit doesn't have fails, and the error
+    // names it.
+    fs::write(
+        dir.join("Agentfile"),
+        with_repo("SKILL skillful/skills/skills/gamma@main\n"),
+    )
+    .unwrap();
+    let output = scratch.ap_with(&dir, &["build"], &[("https_proxy", &via)]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    assert!(message.contains("`skills/gamma`"), "{message}");
+}
+
+// spec(Build): Builds reuse locked resolutions; `ap update` resolves them again and rebuilds the agent.
+#[test]
+fn a_remote_skill_rebuild_is_a_hit_and_update_resolves_it_again() {
+    let scratch = Scratch::new("skill-remote-locked");
+    let mut remote = skills_remote(&scratch);
+    let label = format!("SKILL {} alpha", remote.url);
+    let dir = scratch.project("notes", &with_repo(&format!("{label}\n")));
+    scratch.build(&dir, &[]);
+    let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
+    let before = snapshot(&scratch.store());
+    let requests = remote.server.requests();
+
+    let moved = remote.advance("three\n");
+    let out = scratch.build(&dir, &[]);
+    assert!(
+        layer_lines(&out).iter().all(|(status, _)| status == "hit"),
+        "{out}"
+    );
+    assert_eq!(remote.server.requests(), requests, "a rebuild made a request");
+    assert_eq!(snapshot(&scratch.store()), before);
+    assert_eq!(
+        fs::read_to_string(dir.join("Agentfile.lock")).unwrap(),
+        lock
+    );
+
+    // The skill is the same at the new commit, but its layer is keyed by
+    // the commit, so `ap update` builds it again.
+    let output = scratch.ap(&dir, &["update"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        layer_lines(&out).contains(&("built".to_string(), label.clone())),
+        "{out}"
+    );
+    assert_eq!(
+        source_lines(&dir),
+        [format!("SOURCE {} HEAD refs/heads/main {moved}", remote.url)]
+    );
+}
+
+// spec(Grants): | Your git credentials, for sources that need them | `REPO`, `PLUGIN`, `SKILL`, `MCP` |
+// spec(Sources): The lockfile records it, so a later build asks before it fetches.
+#[test]
+fn a_private_remote_skill_source_uses_your_credentials_once_you_approve_them() {
+    let scratch = Scratch::new("skill-remote-private");
+    let remote = Remote::serve_at(
+        &scratch,
+        "skillful/hidden",
+        Access::Password(SIGNED_IN),
+        |work| {
+            skill(&work.join("skills/alpha"));
+            common::repo::run(work, &["add", "."]);
+        },
+    );
+    let marker = credential_helper(&scratch);
+    let url = &remote.url;
+    let dir = scratch.project("notes", &with_repo(&format!("SKILL {url}\n")));
+    let grant = format!("CREDENTIALS {url}\n");
+
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.contains(&format!("\n  {grant}")), "{message}");
+    assert!(!marker.exists(), "a credential helper ran");
+    assert!(source_lines(&dir).is_empty());
+
+    let output = scratch.ap_granting(&dir, &["build"], &[], &grant);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(marker.exists(), "the credential helper didn't run");
+    assert_eq!(
+        source_lines(&dir),
+        [format!(
+            "SOURCE {url} HEAD refs/heads/main {} credentials",
+            remote.head()
+        )]
+    );
+    let image = layer_image(&scratch, "notes", &format!("SKILL {url}"));
+    assert_eq!(skill_names(&image, CLAUDE_SKILLS), ["alpha"]);
+
+    // A rebuild knows the source needs them, so it asks for nothing, and
+    // fetches nothing.
+    fs::remove_file(&marker).unwrap();
+    let requests = remote.server.requests();
+    let output = build_unattended(&scratch, &dir);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        layer_lines(&stdout(&output))
+            .iter()
+            .all(|(status, _)| status == "hit"),
+        "{}",
+        stdout(&output)
+    );
+    assert_eq!(remote.server.requests(), requests, "a rebuild made a request");
+    assert!(!marker.exists(), "a rebuild ran the credential helper");
 }

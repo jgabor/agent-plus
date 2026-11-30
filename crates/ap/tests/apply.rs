@@ -3102,6 +3102,7 @@ fn a_directory_the_agent_made_isnt_a_git_ignored_file() {
 fn a_directory_the_agent_deleted_isnt_a_git_ignored_file() {
     let repository = Repository::new("deleted-directory-not-ignored", true, &[]);
     let share = repository.share();
+    // `!.git` keeps `*` from hiding the line a path under `.git` gets.
     fs::write(share.join(".gitignore"), "*\n!*/\n!*.txt\n!.git\n").unwrap();
     let pending = &repository.pending;
     dir(pending, "docs", 0o755);

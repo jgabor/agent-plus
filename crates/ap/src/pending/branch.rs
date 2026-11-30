@@ -826,7 +826,8 @@ impl Share<'_> {
         // What the agent left differs from its `HEAD` only where it wrote,
         // and where that hides your files, as `changed` reads them. A
         // directory it made or deleted is no file, unless it made it in
-        // place of a git-ignored file its `HEAD` holds, which stays.
+        // place of a git-ignored file its `HEAD` holds, which stays. One of
+        // yours there was never the agent's to count.
         let mut paths = changed(&records, &host)?;
         paths.extend(
             (agent.replacing.dirs.iter())

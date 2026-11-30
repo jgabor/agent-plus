@@ -30,10 +30,61 @@ impl Scratch {
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();
         common::seed_os(&home.join(".local/share/ap"));
-        Scratch {
+        let scratch = Scratch {
             root: root.canonicalize().unwrap(),
             home: home.canonicalize().unwrap(),
-        }
+        };
+        // A `git` that reads the test's own system configuration, and never
+        // the host's, whose credential helper could keep what a test signs
+        // in with. Apple's git reads Xcode's configuration, which names
+        // `osxkeychain`, before it, so it starts by emptying the list of
+        // credential helpers.
+        let git = ["/usr/bin/git", "/bin/git"]
+            .into_iter()
+            .find(|git| Path::new(git).exists())
+            .unwrap();
+        let programs = scratch.root.join("bin");
+        fs::create_dir_all(&programs).unwrap();
+        fs::write(
+            programs.join("git"),
+            format!(
+                "#!/bin/sh\nGIT_CONFIG_SYSTEM={} exec {git} \"$@\"\n",
+                scratch.system_config().display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(
+            programs.join("git"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        fs::write(scratch.system_config(), "[credential]\n\thelper =\n").unwrap();
+        scratch
+    }
+
+    /// The system git configuration that `git` reads in [`Scratch::ap`].
+    fn system_config(&self) -> PathBuf {
+        self.root.join("system.gitconfig")
+    }
+
+    /// `ap`, in `dir`, with only `HOME`, a `PATH` that finds the `git` of
+    /// [`Scratch::new`], and `GIT_SSL_CAINFO` in its environment, so that git
+    /// trusts the certificate of the tests' git server.
+    fn ap_command(&self, dir: &Path) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ap"));
+        command
+            .current_dir(dir)
+            .env_clear()
+            .env("HOME", &self.home)
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.root.join("bin").display()),
+            )
+            .env(
+                "GIT_SSL_CAINFO",
+                common::git_server::certificate(&self.root),
+            );
+        command
     }
 
     /// Makes the directory `name` with an Agentfile, and returns its path.
@@ -45,15 +96,14 @@ impl Scratch {
         dir
     }
 
-    /// Runs `ap` in `dir`, with only `HOME` in its environment. A build
+    /// Runs `ap` in `dir`, as [`Scratch::ap_command`] does. A build
     /// approves exactly the grants its Agentfile asks for, since approval
     /// has tests of its own.
     fn ap(&self, dir: &Path, args: &[&str]) -> Output {
         self.ap_with(dir, args, &[])
     }
 
-    /// Runs `ap` as [`Scratch::ap`] does, with `env` too. Git trusts the
-    /// certificate of the tests' git server.
+    /// Runs `ap` as [`Scratch::ap`] does, with `env` too.
     fn ap_with(&self, dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> Output {
         self.ap_granting(dir, args, env, "")
     }
@@ -74,16 +124,8 @@ impl Scratch {
         {
             args.push(format!("--approve={}", file.display()));
         }
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ap"));
-        command
-            .args(args)
-            .current_dir(dir)
-            .env_clear()
-            .env("HOME", &self.home)
-            .env(
-                "GIT_SSL_CAINFO",
-                common::git_server::certificate(&self.root),
-            );
+        let mut command = self.ap_command(dir);
+        command.args(args);
         for (name, value) in env {
             command.env(name, value);
         }
@@ -1114,15 +1156,13 @@ fn a_cached_harness_that_is_not_a_file_fails_without_waiting() {
     fs::remove_file(&path).unwrap();
     let made = Command::new("mkfifo").arg(&path).status().unwrap();
     assert!(made.success());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ap"))
+    let mut child = scratch
+        .ap_command(&dir)
         .arg("build")
         .arg(format!(
             "--approve={}",
             scratch.approval(&dir, &[], "").unwrap().display()
         ))
-        .current_dir(&dir)
-        .env_clear()
-        .env("HOME", &scratch.home)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -3017,14 +3057,12 @@ fn a_source_that_needs_credentials_fails_without_them_and_names_the_source() {
     let scratch = Scratch::new("repo-private");
     let remote = Remote::serve(&scratch, "secret", Access::Private);
     let marker = scratch.root.join("helper-ran");
-    fs::write(
-        scratch.home.join(".gitconfig"),
-        format!(
-            "[credential]\n\thelper = \"!f() {{ touch {}; echo username=u; echo password=p; }}; f\"\n",
-            marker.display()
-        ),
-    )
-    .unwrap();
+    let helper = format!(
+        "[credential]\n\thelper = \"!f() {{ touch {}; echo username=u; echo password=p; }}; f\"\n",
+        marker.display()
+    );
+    fs::write(scratch.home.join(".gitconfig"), &helper).unwrap();
+    append(&scratch.system_config(), &helper);
     fs::write(
         scratch.home.join(".netrc"),
         "machine localhost login u password p\n",
@@ -3077,17 +3115,7 @@ fn credential_helper(scratch: &Scratch) -> PathBuf {
 /// Runs `ap build` in `dir` with no terminal and no `--approve`, so that it
 /// can only use what you approved before.
 fn build_unattended(scratch: &Scratch, dir: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ap"))
-        .arg("build")
-        .current_dir(dir)
-        .env_clear()
-        .env("HOME", &scratch.home)
-        .env(
-            "GIT_SSL_CAINFO",
-            common::git_server::certificate(&scratch.root),
-        )
-        .output()
-        .unwrap()
+    scratch.ap_command(dir).arg("build").output().unwrap()
 }
 
 // spec(Sources): A private source then uses your own git credentials: your ssh-agent and the credential helpers in your system and global git configuration.
@@ -3313,22 +3341,40 @@ fn what_your_credentials_fetched_reaches_no_source_without_the_grant() {
     assert_eq!(built, ["notes"]);
 }
 
-/// Your `~/.netrc`, and a header that your global configuration sends.
+/// Your `~/.netrc`, and a header that your system or global configuration
+/// sends.
 // spec(Sources): With your credentials, `git` also reads the rest of your system and global configuration and your `~/.netrc`, as it always does.
 #[test]
 fn a_private_source_signs_in_from_your_netrc_or_configuration_once_you_approve_it() {
     let netrc = format!("machine localhost login {USER} password {PASSWORD}\n");
     let header = format!("[http]\n\textraHeader = Authorization: {SIGNED_IN}\n");
-    signs_in_with("repo-netrc", ".netrc", &netrc);
-    signs_in_with("repo-header", ".gitconfig", &header);
+    signs_in_with("repo-netrc", |scratch| scratch.home.join(".netrc"), &netrc);
+    signs_in_with(
+        "repo-header",
+        |scratch| scratch.home.join(".gitconfig"),
+        &header,
+    );
+    signs_in_with("repo-system-header", Scratch::system_config, &header);
 }
 
-/// Checks that a build signs in with what `text`, in the file `file` in
-/// your home, gives, once you approve your git credentials, and not before.
-fn signs_in_with(name: &str, file: &str, text: &str) {
+/// A credential helper that only your system configuration names, as
+/// Xcode's and Homebrew's git name `osxkeychain`.
+// spec(Sources): A private source then uses your own git credentials: your ssh-agent and the credential helpers in your system and global git configuration.
+#[test]
+fn a_private_source_uses_the_credential_helper_in_your_system_configuration() {
+    let helper = format!(
+        "[credential]\n\thelper = \"!f() {{ echo username={USER}; echo password={PASSWORD}; }}; f\"\n"
+    );
+    signs_in_with("repo-system-helper", Scratch::system_config, &helper);
+}
+
+/// Checks that a build signs in with what `text`, at the end of the file
+/// that `file` names, gives, once you approve your git credentials, and not
+/// before.
+fn signs_in_with(name: &str, file: impl Fn(&Scratch) -> PathBuf, text: &str) {
     let scratch = Scratch::new(name);
     let remote = Remote::serve(&scratch, "secret", Access::Password(SIGNED_IN));
-    fs::write(scratch.home.join(file), text).unwrap();
+    append(&file(&scratch), text);
     let url = &remote.url;
     let dir = scratch.project("notes", &with_repo(&format!("REPO {url}\n")));
     let output = scratch.ap(&dir, &["build"]);
@@ -4231,12 +4277,10 @@ fn a_local_skill_source_outside_the_context_is_a_grant() {
         grants.replace(&format!("PATH {}\n", path.display()), ""),
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_ap"))
+    let output = scratch
+        .ap_command(&dir)
         .arg("build")
         .arg(format!("--approve={}", narrower.display()))
-        .current_dir(&dir)
-        .env_clear()
-        .env("HOME", &scratch.home)
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
@@ -5331,4 +5375,15 @@ fn a_variable_codex_wont_expand_is_a_warning() {
     common::pin_harness(&scratch.home, &dir);
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
+/// Adds `text` to the end of the file at `path`, which it makes if needed.
+fn append(path: &Path, text: &str) {
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    file.write_all(text.as_bytes()).unwrap();
 }

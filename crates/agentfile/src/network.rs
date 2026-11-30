@@ -89,7 +89,7 @@ impl Network {
     /// could have passes. A name is in any case, with or without a final
     /// dot.
     pub fn denies(&self, host: &str) -> bool {
-        let host = name(host);
+        let host = normal(host);
         let (ports, paths) = self.cases();
         if let Ok(address) = host.parse::<IpAddr>() {
             return refused(address)
@@ -169,7 +169,7 @@ impl Network {
     /// an address, and an empty name. A name is in any case, with or without
     /// a final dot.
     pub fn allows(&self, host: &str) -> bool {
-        let host = name(host);
+        let host = normal(host);
         let under = |host: &str, name: &str| {
             host.strip_suffix(name)
                 .is_some_and(|start| start.ends_with('.'))
@@ -332,7 +332,7 @@ fn under(host: &str, name: &str) -> bool {
 }
 
 /// `host` in lowercase, without a final dot, as the rules hold a name.
-fn name(host: &str) -> String {
+fn normal(host: &str) -> String {
     let host = host.to_ascii_lowercase();
     host.strip_suffix('.').unwrap_or(&host).to_string()
 }

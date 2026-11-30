@@ -237,7 +237,7 @@ fn an_http2_request_must_name_the_host_in_its_authority_and_host() {
     }
 }
 
-// spec(NETWORK): There, the proxy refuses an HTTP/2 request that RFC 9113 calls malformed, or whose `:scheme` isn't `https`, and asks the server never to push.
+// spec(NETWORK): There, the proxy refuses an HTTP/2 request whose `:scheme` isn't `https`, or that RFC 9113 calls malformed for a reason other than a byte in its `:path`, and asks the server never to push.
 #[test]
 fn a_malformed_http2_request_never_passes() {
     let replaced = |name: &str, value: &str| {
@@ -310,15 +310,16 @@ fn a_malformed_http2_request_never_passes() {
     assert_eq!(passed.fed, Ok(()));
 }
 
-// spec(NETWORK): In a `:path`, it takes a byte that isn't visible ASCII, a `<` or `>`, a backtick before the query, or a `"` in the query as malformed, but no other byte that RFC 3986 leaves out, such as `{` or `|`, because clients send those unescaped.
+// spec(NETWORK): It refuses a `:path` with a byte that isn't visible ASCII, a `<` or `>`, a backtick before the query, or a `"` in the query.
+// spec(NETWORK): It doesn't take the other bytes that RFC 3986 leaves out of a `:path`, such as `{` and `|`, as malformed, because some clients send them unescaped.
 #[test]
 fn an_http2_path_is_malformed_by_the_bytes_named_only() {
     let malformed = |byte: u8, query: bool| match query {
         false => b"<>`".contains(&byte),
         true => b"\"<>".contains(&byte),
     };
-    // `#` and `?` start the parts that follow the path.
-    let visible = (b'!'..=b'~').filter(|byte| !b"#?".contains(byte));
+    // `?` starts the query.
+    let visible = (b'!'..=b'~').filter(|&byte| byte != b'?');
     for byte in visible {
         for query in [false, true] {
             let path = format!(

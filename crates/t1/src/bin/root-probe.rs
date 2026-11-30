@@ -128,7 +128,7 @@ fn connect(address: SocketAddr) -> String {
 }
 
 /// This runs only in the Linux guest.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn main() {}
 
 #[cfg(target_os = "linux")]

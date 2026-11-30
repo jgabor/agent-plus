@@ -456,6 +456,7 @@ fn cached_repo(root: &Path, home: &Path, url: &str) -> String {
     format!("SOURCE {url} HEAD refs/heads/main {commit}\n")
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn an_agent_with_repo_skill_and_mcp_gets_past_the_checks() {
     let scratch = Scratch::new("extensions");

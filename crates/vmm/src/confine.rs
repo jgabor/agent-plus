@@ -597,7 +597,7 @@ fn install(rules: &[Rule]) -> io::Result<()> {
 fn load(_instructions: &[Instruction]) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "macOS has no seccomp",
+        "the VMM's confinement doesn't run on macOS yet",
     ))
 }
 

@@ -156,7 +156,7 @@ fn append_kernel_log(seen: &mut Vec<u8>) {
 }
 
 /// This runs only in the Linux guest.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn main() {}
 
 #[cfg(target_os = "linux")]

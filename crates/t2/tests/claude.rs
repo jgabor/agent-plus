@@ -190,6 +190,7 @@ fn reaches_its_prompt(mut run: Interactive) {
 
 // spec(SKILL): The adapter writes skills to the harness's skills directory.
 // spec(MCP): MCP servers run inside the guest, never on your host.
+#[cfg(target_os = "linux")]
 #[test]
 fn claude_code_lists_the_skill_and_the_mcp_server_it_was_given() {
     let scratch = Scratch::new("extensions");

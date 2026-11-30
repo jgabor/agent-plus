@@ -262,12 +262,130 @@ fn claude_code_skips_keys_the_model_has_no_place_for() {
     );
 }
 
+/// The problem with one Codex server, whose entry is `entry`.
+fn codex_problem(entry: &str) -> Problem {
+    let text = format!(r#"{{"mcpServers": {{"s": {entry}}}}}"#);
+    let (server, problem) = problem(Format::Codex, &text);
+    assert_eq!(server.as_deref(), Some("s"), "{problem:?}");
+    problem
+}
+
+#[test]
+fn reads_codexs_published_example() {
+    // The `.mcp.json` that Codex's submission page publishes for its
+    // `.codex-plugin/plugin.json` example. Codex's
+    // `codex-rs/codex-mcp/src/plugin_config.rs`, at commit
+    // ae78265f08244e7543e783f217a8b07102653208, drops `type` and reads the
+    // rest as `codex-rs/config/src/mcp_types.rs` does, where a `url` with
+    // no `command` is a Streamable HTTP server.
+    let codex = include_str!("mcp/codex-plugin.json");
+    assert_eq!(
+        servers(Format::Codex, codex).unwrap(),
+        [server(
+            "notes",
+            Transport::Http {
+                url: "https://example.com/mcp".to_string(),
+                headers: map(&[]),
+            },
+        )]
+    );
+}
+
+#[test]
+fn codex_reads_a_command_as_stdio_and_a_url_as_http() {
+    let text = r#"{"mcpServers": {
+  "a": {"command": "a", "args": ["x"], "env": {"K": "v"}, "cwd": "bin",
+        "env_vars": ["TOKEN"], "startup_timeout_sec": 5},
+  "b": {"type": "stdio", "command": "b"},
+  "c": {"url": "https://c.example/mcp", "http_headers": {"X-Tenant": "t"},
+        "headers": {"X-Ignored": "i"}, "bearer_token_env_var": "TOKEN",
+        "oauth": {"clientId": "id"}},
+  "d": {"type": "http", "url": "https://d.example/mcp"},
+  "e": {"type": "streamable_http", "url": "https://e.example/mcp"},
+  "f": {"type": "streamable-http", "url": "https://f.example/mcp"}
+}}"#;
+    let http = |url: &str, headers: &[(&str, &str)]| Transport::Http {
+        url: url.to_string(),
+        headers: map(headers),
+    };
+    assert_eq!(
+        servers(Format::Codex, text).unwrap(),
+        [
+            server("a", stdio("a", &["x"], &[("K", "v")], Some("bin"))),
+            server("b", stdio("b", &[], &[], None)),
+            // Codex reads its headers from `http_headers`, and skips
+            // Claude Code's `headers`.
+            server("c", http("https://c.example/mcp", &[("X-Tenant", "t")])),
+            server("d", http("https://d.example/mcp", &[])),
+            server("e", http("https://e.example/mcp", &[])),
+            server("f", http("https://f.example/mcp", &[])),
+        ]
+    );
+    // Like Claude Code, Codex reads a file with no `mcpServers` as the
+    // servers themselves.
+    assert_eq!(
+        servers(Format::Codex, r#"{"s": {"command": "c"}}"#).unwrap(),
+        [server("s", stdio("c", &[], &[], None))]
+    );
+}
+
+#[test]
+fn codex_refuses_a_type_that_names_another_transport() {
+    // Codex drops `type`, and warns when it names no transport it knows.
+    for (entry, kind) in [
+        (r#"{"type": "sse", "url": "https://a.example"}"#, "sse"),
+        (r#"{"type": "ws", "url": "wss://a.example"}"#, "ws"),
+        (r#"{"type": "stdio", "url": "https://a.example"}"#, "stdio"),
+        (r#"{"type": "http", "command": "c"}"#, "http"),
+    ] {
+        assert_eq!(
+            codex_problem(entry),
+            Problem::Transport(kind.to_string(), Format::Codex)
+        );
+    }
+    let error = servers(
+        Format::Codex,
+        r#"{"s": {"type": "sse", "url": "https://a.example"}}"#,
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        ".mcp.json: the server `s`: `type` is `sse`, but Codex reads a server with a \
+         `command` as `stdio`, and one with a `url` as `http`"
+    );
+}
+
+#[test]
+fn codex_refuses_a_key_of_the_other_transport() {
+    // Codex refuses each of these in `mcp_types.rs`.
+    for key in [
+        "url",
+        "http_headers",
+        "bearer_token_env_var",
+        "oauth",
+        "auth",
+    ] {
+        let entry = format!(r#"{{"command": "c", "{key}": "x"}}"#);
+        assert_eq!(codex_problem(&entry), Problem::Foreign(key, "stdio"));
+    }
+    for key in ["args", "env", "env_vars", "cwd", "bearer_token"] {
+        let entry = format!(r#"{{"url": "https://a.example", "{key}": "x"}}"#);
+        assert_eq!(codex_problem(&entry), Problem::Foreign(key, "http"));
+    }
+    assert_eq!(codex_problem("{}"), Problem::Missing("url"));
+    assert_eq!(
+        codex_problem(r#"{"url": "https://a.example", "http_headers": []}"#),
+        Problem::Kind("http_headers")
+    );
+}
+
 #[test]
 fn a_source_with_both_files_is_read_from_the_one_the_caller_prefers() {
     let both = [".mcp.json", "mcp.json", "server.sh"];
     for (prefer, file) in [
         (Format::ClaudeCode, ".mcp.json"),
         (Format::AgentPlugins, "mcp.json"),
+        (Format::Codex, ".mcp.json"),
     ] {
         let mut asked = Vec::new();
         let read = mcp::find(both, prefer, |path| {
@@ -282,7 +400,7 @@ fn a_source_with_both_files_is_read_from_the_one_the_caller_prefers() {
         assert_eq!(format, prefer);
         let names: Vec<String> = servers.into_iter().map(|s| s.name).collect();
         let expected: &[&str] = match prefer {
-            Format::ClaudeCode => &["claude"],
+            Format::ClaudeCode | Format::Codex => &["claude"],
             Format::AgentPlugins => &[],
         };
         assert_eq!(names, expected);
@@ -837,6 +955,14 @@ fn each_problem_reads_as_a_sentence() {
         (
             Problem::NoType,
             "it has a `url` but no `type`, so Claude Code reads it as a stdio server".to_string(),
+        ),
+        (
+            Problem::Kind("http_headers"),
+            "`http_headers` must be an object of text".to_string(),
+        ),
+        (
+            Problem::Foreign("url", "stdio"),
+            "`url` isn't a key of a `stdio` server, so Codex refuses it".to_string(),
         ),
         (
             Problem::Unknown("timeout".to_string()),

@@ -81,7 +81,8 @@ impl Format {
     pub fn mcp(self) -> mcp::Format {
         match self {
             Format::AgentPlugins => mcp::Format::AgentPlugins,
-            Format::ClaudeCode | Format::Codex => mcp::Format::ClaudeCode,
+            Format::ClaudeCode => mcp::Format::ClaudeCode,
+            Format::Codex => mcp::Format::Codex,
         }
     }
 }
@@ -435,7 +436,7 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             }
         }
 
-        self.default_servers()?;
+        self.default_servers(mcp::Format::ClaudeCode)?;
         if let Some(value) = key("mcpServers") {
             self.claude_servers(value, CLAUDE_CODE)?;
         }
@@ -566,19 +567,22 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             }
             None => self.skills("skills", Scan::Deep)?,
         }
+        let mcp = Format::Codex.mcp();
         match manifest.get("mcpServers") {
-            Some(Value::String(raw)) => self.claude_server_file(raw, CODEX)?,
-            Some(Value::Object(servers)) => self.inline_servers(servers, CODEX)?,
+            Some(Value::String(raw)) => self.server_file(raw, CODEX, mcp)?,
+            Some(Value::Object(servers)) => self.inline_servers(servers, CODEX, mcp)?,
             Some(_) => return Err(at(Problem::Kind("mcpServers", "a path or an object"))),
-            None => self.default_servers()?,
+            None => self.default_servers(mcp)?,
         }
         self.codex_hooks(manifest.get("hooks"), CODEX)?;
         Ok(name)
     }
 
-    fn default_servers(&mut self) -> Result<(), Error> {
+    /// The servers in `.mcp.json`, written in `format`, if the plugin has
+    /// one.
+    fn default_servers(&mut self, format: mcp::Format) -> Result<(), Error> {
         match self.files.contains(CLAUDE_MCP) {
-            true => self.servers_file(CLAUDE_MCP, mcp::Format::ClaudeCode),
+            true => self.servers_file(CLAUDE_MCP, format),
             false => Ok(()),
         }
     }
@@ -803,10 +807,11 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             Value::Array(values) => values.as_slice(),
             value => std::slice::from_ref(value),
         };
+        let mcp = mcp::Format::ClaudeCode;
         for value in values {
             match value {
-                Value::String(raw) => self.claude_server_file(raw, file)?,
-                Value::Object(servers) => self.inline_servers(servers, file)?,
+                Value::String(raw) => self.server_file(raw, file, mcp)?,
+                Value::Object(servers) => self.inline_servers(servers, file, mcp)?,
                 _ => {
                     let what = "a path, an object, or a list of them";
                     return Err(invalid(file, Problem::Kind("mcpServers", what)));
@@ -816,14 +821,15 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         Ok(())
     }
 
-    /// The servers in a Claude Code file that `file` names as `raw`.
-    fn claude_server_file(&mut self, raw: &str, file: &str) -> Result<(), Error> {
+    /// The servers in the file that `file` names as `raw`, written in
+    /// `format`.
+    fn server_file(&mut self, raw: &str, file: &str, format: mcp::Format) -> Result<(), Error> {
         let bundle = [".mcpb", ".dxt"].iter().any(|end| raw.ends_with(end));
         if bundle || raw.starts_with("https://") {
             return Err(invalid(file, Problem::Bundle(raw.to_string())));
         }
         match self.file(raw).map_err(|problem| invalid(file, problem))? {
-            Some(path) => self.servers_file(&path, mcp::Format::ClaudeCode),
+            Some(path) => self.servers_file(&path, format),
             None => Ok(()),
         }
     }
@@ -840,8 +846,13 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         Ok(())
     }
 
-    fn inline_servers(&mut self, servers: &[(String, Value)], file: &str) -> Result<(), Error> {
-        let servers = mcp::read_inline(file, servers).map_err(Error::Mcp)?;
+    fn inline_servers(
+        &mut self,
+        servers: &[(String, Value)],
+        file: &str,
+        format: mcp::Format,
+    ) -> Result<(), Error> {
+        let servers = mcp::read_inline(format, file, servers).map_err(Error::Mcp)?;
         let from = |server| (server, file.to_string());
         self.parts.servers.extend(servers.into_iter().map(from));
         Ok(())

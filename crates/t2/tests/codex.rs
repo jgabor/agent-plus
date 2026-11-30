@@ -232,10 +232,19 @@ fn subagent_efforts(upstream: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Where Codex works: in its home, or in a project that has a role in its
+/// `.codex`, as a directory Codex doesn't trust or as a share.
+#[derive(Clone, Copy, Debug)]
+enum Directory {
+    Home,
+    Project,
+    Share,
+}
+
 // spec(EFFORT): Codex then refuses to start a subagent at a level that the model's metadata doesn't list, and a model Codex doesn't know lists none.
 // spec(EFFORT): With Codex, a subagent can still run at another effort when the model asks for one as it starts the subagent, or, when the working directory is a share, when an agent role that its `.codex` defines sets one.
 #[test]
-fn codex_starts_a_subagent_only_at_a_level_its_model_lists() {
+fn what_sets_a_codex_subagents_effort() {
     let scratch = Scratch::new("codex-subagent");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
@@ -245,29 +254,49 @@ fn codex_starts_a_subagent_only_at_a_level_its_model_lists() {
         "mkdir -p \"$0/.codex/agents\" && printf %s \"$1\" > \"$0/.codex/agents/default.toml\"";
     let made = scratch.ap(&["exec", &name, "sh", "-c", set_up, project, ROLE]);
     assert_eq!(made.status.code(), Some(0), "{made:?}");
-    // Each subagent starts with none of the parent's history, so that Codex
-    // applies a role.
-    let spawn = r#"{"task_name":"helper","message":"Help.","fork_turns":"none""#;
-    // What the model asks, the run's model, its effort, where Codex works,
-    // and the effort the subagent runs at, or none when Codex refuses it.
-    let cases = [
-        ("", None, Effort::High, None, Some("high")),
+    // What the model asks as it starts the subagent, the run's model, its
+    // effort, where Codex works, and the effort the subagent runs at, or
+    // none when Codex refuses it.
+    let mut cases = vec![
+        // The subagent runs at the level of `EFFORT`.
+        ("", None, Effort::High, Directory::Home, Some("high")),
+        // The model asks for another level.
         (
             r#","reasoning_effort":"low""#,
             None,
             Effort::High,
-            None,
+            Directory::Home,
             Some("low"),
         ),
-        ("", None, Effort::High, Some(false), Some("high")),
-        ("", None, Effort::High, Some(true), Some("low")),
+        // A role applies only when the project is a share.
+        ("", None, Effort::High, Directory::Project, Some("high")),
+        ("", None, Effort::High, Directory::Share, Some("low")),
         // GPT-5.5 lists levels up to `xhigh`.
-        (r#","model":"gpt-5.5""#, None, Effort::Max, None, None),
-        ("", Some("unlisted-model"), Effort::High, None, None),
+        (
+            r#","model":"gpt-5.5""#,
+            None,
+            Effort::Max,
+            Directory::Home,
+            None,
+        ),
     ];
-    for (asked, model, effort, share, runs_at) in cases {
-        let case = format!("asked {asked:?}, {model:?}, {effort:?}, share {share:?}");
-        fs::write(upstream.join("spawn"), format!("{spawn}{asked}}}")).unwrap();
+    // A model Codex doesn't know lists no level.
+    for effort in [
+        Effort::Low,
+        Effort::Medium,
+        Effort::High,
+        Effort::Xhigh,
+        Effort::Max,
+    ] {
+        cases.push(("", Some("unlisted-model"), effort, Directory::Home, None));
+    }
+    for (asked, model, effort, directory, runs_at) in cases {
+        let case = format!("asked {asked:?}, {model:?}, {effort:?}, {directory:?}");
+        // The subagent starts with none of the parent's history, so that
+        // Codex applies a role.
+        let spawn =
+            format!(r#"{{"task_name":"helper","message":"Help.","fork_turns":"none"{asked}}}"#);
+        fs::write(upstream.join("spawn"), spawn).unwrap();
         for request in fs::read_dir(upstream.join("requests")).unwrap() {
             fs::remove_file(request.unwrap().path()).unwrap();
         }
@@ -278,11 +307,11 @@ fn codex_starts_a_subagent_only_at_a_level_its_model_lists() {
             Mode::Full,
             false,
         );
-        if let Some(share) = share {
+        if let Directory::Project | Directory::Share = directory {
             arguments.extend(["--cd".to_owned(), project.to_owned()]);
-            if share {
-                arguments.extend(ap::adapter::codex::workspace(&[project]));
-            }
+        }
+        if let Directory::Share = directory {
+            arguments.extend(ap::adapter::codex::workspace(&[project]));
         }
         let shown = exec_codex(&scratch, &name, port, arguments);
         let efforts = subagent_efforts(&upstream);

@@ -22,14 +22,15 @@
 //! Responses API: a call of Codex's code-mode `exec` tool while the request
 //! holds no tool's output, and then a message. The tool runs [`COMMAND`], or
 //! the text of `<directory>/command` when that file exists as the request
-//! arrives. When `<directory>/spawn` exists, the model instead starts a
-//! subagent: a call of `spawn_agent` with the file's text as its arguments,
-//! then a call of `wait_agent`, and then a message. It answers a subagent's
-//! request, which Codex marks with `x-openai-subagent`, with a message.
-//! Each line it gets, and each request's target, is noted in
-//! `<directory>/seen` as one line, `plain <line>`, `address <line>`, or
-//! `tls <target>`, so a check can tell what reached it. Each HTTPS request, its head and body as they arrived, is
-//! also kept whole in `<directory>/requests/<n>`, numbered from 1 in the
+//! arrives. When `<directory>/spawn` exists, the model starts a subagent
+//! instead: a call of `spawn_agent` with the file's text as its arguments,
+//! then, if the subagent started, a call of `wait_agent`, and then a
+//! message. It answers a subagent's request, which Codex marks with
+//! `x-openai-subagent`, with a message. Each line it gets, and each
+//! request's target, is noted in `<directory>/seen` as one line,
+//! `plain <line>`, `address <line>`, or `tls <target>`, so a check can tell
+//! what reached it. Each HTTPS request, its head and body as they arrived,
+//! is also kept whole in `<directory>/requests/<n>`, numbered from 1 in the
 //! order each one finished arriving.
 
 #![forbid(unsafe_code)]
@@ -282,7 +283,9 @@ fn exec_item(body: &[u8], command: &str) -> String {
 /// is an object, which says the subagent started, a call of `wait_agent`,
 /// which ends once the subagent does, and then a message. Codex offers both
 /// tools in a namespace that depends on the model, so each call names the
-/// one that offers `spawn_agent` in the body.
+/// namespace whose tools hold `spawn_agent`'s definition in the body: the
+/// nearest one before it, which is where Codex 0.171.0 puts it. Without
+/// one, the call names no namespace.
 fn spawn_item(body: &[u8], arguments: &str) -> String {
     let body = String::from_utf8_lossy(body);
     let started = body.contains(r#""call_id":"call_spawn_agent","output":"{"#);

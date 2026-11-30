@@ -226,27 +226,26 @@ fn a_codex_project_cant_change_a_subagents_effort() {
         let has_key = number.as_slice() >= [0, 145, 0].as_slice();
         for interactive in [false, true] {
             for mode in MODES {
-                let efforts = [None].into_iter().chain(EFFORTS.map(Some));
-                for (effort, model) in efforts
-                    .flat_map(|effort| [None, Some("unlisted-model")].map(|model| (effort, model)))
-                {
-                    let arguments = codex::arguments(version, model, effort, mode, interactive);
-                    let subagent: Vec<&str> = (arguments.windows(2))
-                        .filter(|pair| pair[0] == "-c")
-                        .map(|pair| pair[1].as_str())
-                        .filter(|value| value.starts_with("agents."))
-                        .collect();
-                    let run = format!("{version} {mode:?} {interactive} {effort:?} {model:?}");
-                    let expected = match effort {
-                        Some(effort) if has_key => {
-                            let (level, _) = codex::effort(version, effort);
-                            vec![format!(
-                                "agents.default_subagent_reasoning_effort=\"{level}\""
-                            )]
-                        }
-                        _ => Vec::new(),
-                    };
-                    assert_eq!(subagent, expected, "{run}");
+                for effort in [None].into_iter().chain(EFFORTS.map(Some)) {
+                    for model in [None, Some("unlisted-model")] {
+                        let arguments = codex::arguments(version, model, effort, mode, interactive);
+                        let subagent: Vec<&str> = (arguments.windows(2))
+                            .filter(|pair| pair[0] == "-c")
+                            .map(|pair| pair[1].as_str())
+                            .filter(|value| value.starts_with("agents."))
+                            .collect();
+                        let run = format!("{version} {mode:?} {interactive} {effort:?} {model:?}");
+                        let expected = match effort {
+                            Some(effort) if has_key => {
+                                let (level, _) = codex::effort(version, effort);
+                                vec![format!(
+                                    "agents.default_subagent_reasoning_effort=\"{level}\""
+                                )]
+                            }
+                            _ => Vec::new(),
+                        };
+                        assert_eq!(subagent, expected, "{run}");
+                    }
                 }
             }
         }

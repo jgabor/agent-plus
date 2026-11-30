@@ -13,8 +13,9 @@
 //!   reason. Once confined it can only write, so it can't remove its socket
 //!   itself. It stays in the process group of `ap run`, as the share servers
 //!   and the network process do, so that job control pauses the whole run
-//!   with `ap run`. It ignores the signals that the terminal's keys and its
-//!   hangup send, which reach `ap run` too, and end the run with it.
+//!   with `ap run`. Each of them ignores the signals that the terminal's
+//!   keys and its hangup send, which reach `ap run` too, and end the run
+//!   with it.
 //!
 //! Between the two, `ap run` binds the run's socket, `<name>.sock`, in the
 //! runtime directory, and keeps it until it exits. It talks to the run
@@ -623,6 +624,19 @@ fn die_with_parent() -> io::Result<()> {
     Err(crate::not_on_macos())
 }
 
+/// Leaves to `ap run` the signals that the terminal's keys and its hangup
+/// send to its job. They reach `ap run` too, and end the run with it. `ap`
+/// calls this first in the run process, the share servers, and the network
+/// process, which stay in the job of `ap run`, so that job control pauses
+/// them with it.
+pub fn leave_terminal_signals() {
+    for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
+        // SAFETY: `SIG_IGN` installs no handler, and is a valid action for
+        // each of these.
+        unsafe { libc::signal(signal, libc::SIG_IGN) };
+    }
+}
+
 /// The run process: `ap` started as [`RUN_PROCESS`] by the `ap run` whose
 /// process id is the first argument, for the run named by the second, with
 /// its end of a socket pair with `ap run` as its standard input. The third
@@ -638,12 +652,6 @@ fn die_with_parent() -> io::Result<()> {
 /// which nobody reads, because it reports how the run ended over the
 /// socket.
 pub fn run_process(args: &[OsString]) -> u8 {
-    // `ap run` takes these, and the run ends with it.
-    for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
-        // SAFETY: `SIG_IGN` installs no handler, and is a valid action for
-        // each of these.
-        unsafe { libc::signal(signal, libc::SIG_IGN) };
-    }
     let parent = args
         .first()
         .and_then(|arg| arg.to_str()?.parse::<libc::pid_t>().ok());

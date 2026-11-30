@@ -73,12 +73,15 @@ fn main() -> ExitCode {
         return ExitCode::from(guest::agent::status_of_failure(&error));
     }
     if program.as_deref() == Some(OsStr::new(ap::runs::RUN_PROCESS)) {
+        ap::runs::leave_terminal_signals();
         return ExitCode::from(ap::runs::run_process(&args));
     }
     if program.as_deref() == Some(OsStr::new(share::PROGRAM)) {
+        ap::runs::leave_terminal_signals();
         return ExitCode::from(share::main(&args));
     }
     if program.as_deref() == Some(OsStr::new(ap::network::PROGRAM)) {
+        ap::runs::leave_terminal_signals();
         return ExitCode::from(ap::network::main(&args));
     }
     if program.as_deref() == Some(OsStr::new(ap::runs::CLEANUP)) {

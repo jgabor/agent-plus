@@ -3,6 +3,8 @@
 
 #![cfg(target_os = "linux")]
 
+mod guest;
+
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
@@ -26,30 +28,38 @@ const SERVER: &str = "AP_SHARE_DEATH_SERVER";
 static STAND_IN: extern "C" fn() = stand_in;
 
 extern "C" fn stand_in() {
-    if env::var_os(PARENT).is_some() {
-        // A server of `rw` shares, and one of the others.
-        let directory = File::open(env::temp_dir()).unwrap();
-        let roots = [
-            Root::new(directory.as_fd(), Mode::ReadWrite),
-            Root::new(directory.as_fd(), Mode::ReadOnly),
-        ];
-        let exe = env::current_exe().unwrap();
-        let servers = share::start(&exe, &roots, &[PARENT.to_string()], None).unwrap();
-        let pids: Vec<_> = (servers.started.iter())
-            .map(|server| server.process.id().to_string())
-            .collect();
-        let mut stdout = std::io::stdout();
-        writeln!(stdout, "{}", pids.join(" ")).unwrap();
-        stdout.flush().unwrap();
-    } else if env::var_os(SERVER).is_none() {
-        return;
-    }
-    // A server that ignores the end of its socket, or `ap run` waiting on
-    // its run, until it is killed.
-    loop {
-        // SAFETY: `pause` takes nothing, and changes no memory.
-        unsafe { libc::pause() };
-    }
+    // The stand-in for `ap run` has both set, and the servers it starts
+    // have only the second.
+    let parent = env::var_os(PARENT).is_some();
+    guest::server_process(SERVER, |_| {
+        if parent {
+            start_servers();
+        }
+        // A server that ignores the end of its socket, or `ap run` waiting
+        // on its run, until it is killed.
+        loop {
+            // SAFETY: `pause` takes nothing, and changes no memory.
+            unsafe { libc::pause() };
+        }
+    });
+}
+
+/// Starts a server of `rw` shares, and one of the others, as `ap run`
+/// does, and writes their process ids to standard output.
+fn start_servers() {
+    let directory = File::open(env::temp_dir()).unwrap();
+    let roots = [
+        Root::new(directory.as_fd(), Mode::ReadWrite),
+        Root::new(directory.as_fd(), Mode::ReadOnly),
+    ];
+    let exe = env::current_exe().unwrap();
+    let servers = share::start(&exe, &roots, &[PARENT.to_string()], None).unwrap();
+    let pids: Vec<_> = (servers.started.iter())
+        .map(|server| server.process.id().to_string())
+        .collect();
+    let mut stdout = std::io::stdout();
+    writeln!(stdout, "{}", pids.join(" ")).unwrap();
+    stdout.flush().unwrap();
 }
 
 /// A pidfd for `pid`, which needn't be a child of this process.

@@ -59,6 +59,12 @@ pub const EFFORT_VARIABLE: &str = "CLAUDE_CODE_EFFORT_LEVEL";
 /// directory that a symlink leads to, because Claude Code looks the record
 /// up by the path the kernel resolves, and the guest writes [`STATE`]
 /// before it mounts the shares the link may lead through.
+///
+/// Claude Code 2.1.94 is the first version that reads the variable. The
+/// records in [`STATE`] still decide one thing with it set: Claude Code
+/// 2.1.323 starts the MCP servers that an agent definition in a project's
+/// `.claude/agents` declares only when the folder the definition came from
+/// has a record of its own. So the adapter keeps writing them.
 pub const SANDBOXED: &str = "CLAUDE_CODE_SANDBOXED";
 
 /// The variables the adapter sets, besides the certificate variables:

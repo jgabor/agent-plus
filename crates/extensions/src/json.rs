@@ -54,6 +54,16 @@ impl Value {
     }
 }
 
+/// The first name in `members` that appears twice, which JSON readers read
+/// in different ways.
+pub fn repeated(members: &[(String, Value)]) -> Option<&str> {
+    let mut seen = std::collections::BTreeSet::new();
+    members
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .find(|name| !seen.insert(*name))
+}
+
 /// Reads `text` as one JSON value, or `None` if it isn't one.
 pub fn parse(text: &str) -> Option<Value> {
     let mut reader = Reader {

@@ -360,12 +360,10 @@ fn servers_of(value: &Value) -> Result<&[(String, Value)], Problem> {
     servers.as_object().ok_or(Problem::Kind("mcpServers"))
 }
 
-/// Refuses an object with a name that appears twice, which JSON readers
-/// read in different ways.
-pub(crate) fn once(members: &[(String, Value)]) -> Result<(), Problem> {
-    let mut seen = BTreeSet::new();
-    match members.iter().find(|(key, _)| !seen.insert(key.as_str())) {
-        Some((key, _)) => Err(Problem::Repeated(key.clone())),
+/// Refuses an object with a name that appears twice.
+fn once(members: &[(String, Value)]) -> Result<(), Problem> {
+    match json::repeated(members) {
+        Some(key) => Err(Problem::Repeated(key.to_string())),
         None => Ok(()),
     }
 }

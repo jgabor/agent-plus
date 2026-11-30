@@ -160,7 +160,10 @@ fn reads_the_agent_plugins_examples() {
             names(&plugin),
             listed(&[
                 ("skills", &["summarize"]),
-                ("servers", &["local-server", "remote-api", "legacy-sse"]),
+                (
+                    "servers",
+                    &["local-validator", "deployment-api", "legacy-events"]
+                ),
             ])
         );
     }
@@ -557,7 +560,12 @@ fn a_claude_code_manifest_reads_each_component_key_as_claude_code_does() {
 
 #[test]
 fn a_claude_code_manifest_refuses_what_claude_code_refuses() {
-    let base = Source::new(&[("commands/c.md", ""), ("x.json", "{}"), ("dir/a.txt", "")]);
+    let base = Source::new(&[
+        ("commands/c.md", ""),
+        ("x.json", "{}"),
+        ("h.json", &hooks_file("Stop")),
+        ("dir/a.txt", ""),
+    ]);
     let manifest = |keys: &str| {
         let source = Source(base.0.clone());
         source.with(CLAUDE_CODE, &format!(r#"{{"name": "p", {keys}}}"#))
@@ -606,6 +614,16 @@ fn a_claude_code_manifest_refuses_what_claude_code_refuses() {
             Problem::Kind("hooks", "a path, a hooks object, or a list of them"),
         ),
         (r#""name": "q""#, Problem::Repeated("name".into())),
+        // A path named twice could make the reader hold one file's
+        // components many times over.
+        (
+            r#""hooks": ["./h.json", "./h.json"]"#,
+            Problem::Repeated("./h.json".into()),
+        ),
+        (
+            r#""commands": ["./commands", "./commands/"]"#,
+            Problem::Repeated("./commands/".into()),
+        ),
     ];
     for (keys, problem) in cases {
         assert_eq!(manifest(keys).problem(CLAUDE_CODE), problem, "{keys}");

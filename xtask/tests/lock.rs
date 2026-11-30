@@ -501,25 +501,7 @@ fn score_waits_for_a_running_bench() {
 
 #[test]
 fn gate_waits_for_a_running_bench() {
-    let root = workspace("gate-waits");
-    fs::write(
-        root.join("Cargo.toml"),
-        "[workspace]\nmembers = [\"demo\"]\nresolver = \"3\"\n",
-    )
-    .unwrap();
-    fs::create_dir_all(root.join("demo/src")).unwrap();
-    fs::write(
-        root.join("demo/Cargo.toml"),
-        "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
-    )
-    .unwrap();
-    fs::write(root.join("demo/src/lib.rs"), "pub fn f() {}\n").unwrap();
-    let lockfile = Command::new("cargo")
-        .arg("generate-lockfile")
-        .current_dir(&root)
-        .status()
-        .unwrap();
-    assert!(lockfile.success());
+    let root = packages("gate-waits", &[("demo", "pub fn f() {}\n")]);
     let bench = activity(&root);
     bench.lock().unwrap();
     let child = xtask(&root, &["gate"])
@@ -563,29 +545,13 @@ fn a_hold_on_another_workspace_does_not_count() {
 
 #[test]
 fn tests_run_by_score_inherit_its_hold() {
-    let root = workspace("score-inherits");
-    fs::write(
-        root.join("Cargo.toml"),
-        "[workspace]\nmembers = [\"demo\"]\nresolver = \"3\"\n",
-    )
-    .unwrap();
-    fs::create_dir_all(root.join("demo/src")).unwrap();
-    fs::write(
-        root.join("demo/Cargo.toml"),
-        "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
-    )
-    .unwrap();
-    fs::write(
-        root.join("demo/src/lib.rs"),
-        "// spec(A): One.\n#[test]\nfn one() {\n    assert!(std::env::var_os(\"XTASK_ACTIVITY_HELD\").is_some());\n}\n",
-    )
-    .unwrap();
-    let lockfile = Command::new("cargo")
-        .arg("generate-lockfile")
-        .current_dir(&root)
-        .status()
-        .unwrap();
-    assert!(lockfile.success());
+    let root = packages(
+        "score-inherits",
+        &[(
+            "demo",
+            "// spec(A): One.\n#[test]\nfn one() {\n    assert!(std::env::var_os(\"XTASK_ACTIVITY_HELD\").is_some());\n}\n",
+        )],
+    );
     let output = xtask(&root, &["score"]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout), "spec 1 of 1\n");
 }

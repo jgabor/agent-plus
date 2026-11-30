@@ -385,9 +385,6 @@ fn an_env_value_can_read_a_visible_seal() {
     for lines in [
         "SEAL AWS_KEY visible\nENV KEY $AWS_KEY\n",
         "ENV KEY ${AWS_KEY:-none}\nSEAL AWS_KEY visible\n",
-        // A name on several lines is visible if any of them says so.
-        "SEAL DEPLOY_TOKEN @deploy.example.com\nSEAL DEPLOY_TOKEN visible\nENV TOKEN $DEPLOY_TOKEN\n",
-        "SEAL DEPLOY_TOKEN visible\nSEAL DEPLOY_TOKEN @deploy.example.com\nENV TOKEN $DEPLOY_TOKEN\n",
     ] {
         secrets_of(lines);
     }

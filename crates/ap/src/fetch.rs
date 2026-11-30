@@ -40,19 +40,26 @@ pub fn os() -> Pin<'static> {
     pin(OS_PIN)
 }
 
+/// The version of the `OS minimal` layer named in `guest/os/pin.toml`.
+pub fn os_version() -> &'static str {
+    value(OS_PIN, "version")
+}
+
 fn pin(toml: &'static str) -> Pin<'static> {
-    let value = |key: &str| {
-        toml.lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(" = ")?;
-                (name == key).then(|| value.trim_matches('"'))
-            })
-            .unwrap_or_else(|| panic!("pin.toml has no {key}"))
-    };
     Pin {
-        url: value("url"),
-        sha256: value("sha256"),
+        url: value(toml, "url"),
+        sha256: value(toml, "sha256"),
     }
+}
+
+/// The value of `key` in a `pin.toml`.
+fn value(toml: &'static str, key: &str) -> &'static str {
+    toml.lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(" = ")?;
+            (name == key).then(|| value.trim_matches('"'))
+        })
+        .unwrap_or_else(|| panic!("pin.toml has no {key}"))
 }
 
 /// An HTTPS client that trusts a fixed set of roots.

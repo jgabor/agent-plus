@@ -2836,6 +2836,80 @@ fn a_rebuild_reuses_the_locked_commit_and_update_resolves_it_again() {
     assert!(source_lines(&dir).is_empty());
 }
 
+// spec(Build): It records the resolved harness version and digest, the OS image digest, the commit for every source, and the digest of every file `ap` downloads.
+// spec(Build): Builds reuse locked resolutions; `ap update` resolves them again and rebuilds the agent.
+#[test]
+fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
+    let scratch = Scratch::new("os-locked");
+    let dir = scratch.project("notes", "AGENT claude:2.1.3\nOS minimal\n");
+    let os_layer = || {
+        let agent = scratch.agent("notes");
+        let layer = agent
+            .layers
+            .iter()
+            .find(|layer| layer.instruction == "OS minimal");
+        layer.expect("no OS layer").digest.clone()
+    };
+    let path = dir.join("Agentfile.lock");
+    let lock = fs::read_to_string(&path).unwrap();
+    let harness = lock.lines().next().unwrap();
+
+    // A lockfile from before `ap` recorded the OS image gets the one `ap`
+    // pins.
+    fs::write(&path, format!("{harness}\n")).unwrap();
+    scratch.build(&dir, &[]);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{harness}\n{}", common::os_line())
+    );
+    assert_eq!(os_layer(), common::os_pin("sha256"));
+
+    // A build reuses the image the lockfile records, not the one `ap` pins.
+    let older = common::digest(b"an older OS image");
+    common::seed_layer(&scratch.store(), &older);
+    let locked = format!("{harness}\nOS minimal 13-ap.1 {older}\n");
+    fs::write(&path, &locked).unwrap();
+    let out = scratch.build(&dir, &[]);
+    assert!(
+        layer_lines(&out).contains(&("hit".to_string(), "OS minimal".to_string())),
+        "{out}"
+    );
+    assert_eq!(os_layer(), older);
+    assert_eq!(fs::read_to_string(&path).unwrap(), locked);
+
+    // `ap update` takes the image `ap` pins.
+    let output = scratch.ap(&dir, &["update"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{harness}\n{}", common::os_line())
+    );
+    assert_eq!(os_layer(), common::os_pin("sha256"));
+}
+
+/// An `OS` line holds the tier, the version of the image, and its digest.
+/// The image is downloaded from the release its version names.
+#[test]
+fn a_lock_reads_and_writes_the_os_image() {
+    let text = common::os_line();
+    let lock = ap::lock::Lock::read(&text).unwrap();
+    assert_eq!(lock.text(), text);
+    let image = lock.os.unwrap();
+    assert_eq!(image.url(), common::os_pin("url"));
+    assert_eq!(image.sha256, common::os_pin("sha256"));
+    let sha256 = common::os_pin("sha256");
+    for bad in [
+        "OS minimal 13-ap.2\n".to_string(),
+        "OS minimal 13-ap.2 abc\n".to_string(),
+        format!("OS tiny 13-ap.2 {sha256}\n"),
+        format!("OS minimal ../13 {sha256}\n"),
+        format!("OS minimal 13-ap.2 {sha256} more\n"),
+        format!("{text}{text}"),
+    ] {
+        assert!(ap::lock::Lock::read(&bad).is_err(), "{bad}");
+    }
+}
+
 /// A commit the lockfile locks, which neither the store nor the download
 /// cache holds, is fetched by its commit, even after its branch moved.
 #[test]

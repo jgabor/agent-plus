@@ -4,8 +4,9 @@
 //! harness configuration into a layer, and records the agent in the store. A
 //! layer whose key an agent already recorded is a hit, and isn't built again.
 //!
-//! The agent's bottom layer is the pinned `OS minimal` layer, downloaded only
-//! if the store doesn't have it. The harness layer comes from the file that
+//! The agent's bottom layer is the `OS minimal` layer that `Agentfile.lock`
+//! pins, or else the one `ap` pins, downloaded only if the store doesn't have
+//! it. A lock with no OS image gets that one. The harness layer comes from the file that
 //! `Agentfile.lock` pins. After approval, a lock that doesn't resolve `AGENT`
 //! resolves again, the file is downloaded into the download cache unless it
 //! holds it, and a changed lock is written, as `ap::lock::settle` says. Each
@@ -164,8 +165,8 @@ enum Content {
     /// A `SKILL` with a remote source, from its fetch in the download cache.
     Skills(source::Skills),
     Image(Vec<u8>),
-    /// A layer to download, unless the store has it.
-    Fetch(Pin<'static>),
+    /// The OS image's layer, to download unless the store has it.
+    Fetch(lock::Image),
     /// The locked harness, from its files in the download cache.
     Harness(Locked, PathBuf),
     /// A `REPO`, from its fetch in the download cache.
@@ -348,6 +349,9 @@ fn build(args: &Args) -> Result<(), String> {
     let sources = settle(&lock, &mut approving)?;
     let sources_changed = sources != on_disk;
     lock.sources = sources;
+    // A lock with no OS image gets the one the layers were planned with.
+    let os_changed = lock.os.is_none();
+    lock.os = Some(lock.image());
     let changed = lock::settle(
         &lock_path,
         &mut lock,
@@ -361,7 +365,7 @@ fn build(args: &Args) -> Result<(), String> {
         },
     )
     .map_err(|error| format!("{shown}:{agent_line}: {error}"))?;
-    if sources_changed {
+    if sources_changed || os_changed {
         lock.write(&lock_path)
             .map_err(|error| format!("ap: {error}"))?;
     }
@@ -543,8 +547,9 @@ enum Made {
     Hit(String),
     /// An image to put at a zstd level.
     Image(Vec<u8>, i8),
-    /// A layer to download at a zstd level, unless the store has it.
-    Fetch(Pin<'static>, i8),
+    /// The OS image's layer, to download at a zstd level unless the store
+    /// has it.
+    Fetch(lock::Image, i8),
 }
 
 /// Puts each layer in the store, unless an agent already recorded its key
@@ -617,13 +622,15 @@ fn store_layers(
     for (key, label, content) in made {
         let (status, digest) = match content {
             Made::Hit(digest) => ("hit", digest),
-            Made::Fetch(pin, level) => {
+            Made::Fetch(image, level) => {
+                let url = image.url();
+                let pin = Pin {
+                    url: &url,
+                    sha256: &image.sha256,
+                };
                 let fetched = fetch::layer(layers, &client, &pin, level)
                     .map_err(|error| format!("ap: {label}: {error}"))?;
-                (
-                    if fetched { "fetched" } else { "hit" },
-                    pin.sha256.to_string(),
-                )
+                (if fetched { "fetched" } else { "hit" }, image.sha256)
             }
             Made::Image(image, level) => {
                 put.push((built.len(), image, level));
@@ -803,12 +810,13 @@ fn plan(
         return Err(errors);
     };
     let level = settings.compression.level();
+    let image = cached.lock.image();
     planned.push(Planned {
         line: os_line.unwrap_or(1),
         label: "OS minimal".to_string(),
-        key: os_key(fetch::os().sha256),
+        key: os_key(&image.sha256),
         level: BASE_LEVEL,
-        content: Content::Fetch(fetch::os()),
+        content: Content::Fetch(image),
     });
     let agent_line = agent_line(instructions);
     let locked = (cached.lock.harness.as_ref()).filter(|locked| locked.resolves(&settings.agent));

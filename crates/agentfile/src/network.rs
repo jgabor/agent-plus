@@ -86,9 +86,10 @@ impl Network {
     /// and the enforcement under NETWORK in SPEC.md. A name resolves only
     /// when a name rule or the default allows it, and then its real address
     /// still meets the IP rules, so a name is denied when no address it
-    /// could have passes.
+    /// could have passes. A name is in any case, with or without a final
+    /// dot.
     pub fn denies(&self, host: &str) -> bool {
-        let host = host.to_ascii_lowercase();
+        let host = name(host);
         let (ports, paths) = self.cases();
         if let Ok(address) = host.parse::<IpAddr>() {
             return refused(address)
@@ -168,8 +169,7 @@ impl Network {
     /// an address, and an empty name. A name is in any case, with or without
     /// a final dot.
     pub fn allows(&self, host: &str) -> bool {
-        let host = host.to_ascii_lowercase();
-        let host = host.strip_suffix('.').unwrap_or(&host).to_string();
+        let host = name(host);
         let under = |host: &str, name: &str| {
             host.strip_suffix(name)
                 .is_some_and(|start| start.ends_with('.'))
@@ -329,6 +329,12 @@ impl Network {
 fn under(host: &str, name: &str) -> bool {
     host.strip_suffix(name)
         .is_some_and(|start| start.ends_with('.'))
+}
+
+/// `host` in lowercase, without a final dot, as the rules hold a name.
+fn name(host: &str) -> String {
+    let host = host.to_ascii_lowercase();
+    host.strip_suffix('.').unwrap_or(&host).to_string()
 }
 
 /// The errors from `NETWORK` rules that would make the proxy decrypt a

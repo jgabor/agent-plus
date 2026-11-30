@@ -208,8 +208,14 @@ fn each_effort_maps_to_a_level_the_version_accepts() {
 }
 
 // spec(EFFORT): With Codex 0.145.0 and later, the adapter also sets the effort a subagent starts with (`agents.default_subagent_reasoning_effort`), so a project can't use that key to pick another.
+// spec(EFFORT): Codex then refuses to start a subagent at a level that the model's metadata doesn't list, and a model Codex doesn't know lists none.
+// spec(EFFORT): With Codex, a subagent can still run at another effort when the model asks for one as it starts the subagent, or, when the working directory is a share, when an agent role that its `.codex` defines sets one.
 #[test]
 fn a_codex_project_cant_change_a_subagents_effort() {
+    // Real Codex refuses a subagent, or runs one at another effort, in T2.
+    // This checks the adapter's part: it sets the level of `EFFORT` with any
+    // model, one Codex doesn't know included, and sets no other `agents.`
+    // key, so no role of its own replaces a project's.
     for version in CODEX_VERSIONS {
         // Before 0.145.0, Codex reads the key as an agent role, and refuses
         // to start.
@@ -220,14 +226,17 @@ fn a_codex_project_cant_change_a_subagents_effort() {
         let has_key = number.as_slice() >= [0, 145, 0].as_slice();
         for interactive in [false, true] {
             for mode in MODES {
-                for effort in [None].into_iter().chain(EFFORTS.map(Some)) {
-                    let arguments = codex::arguments(version, None, effort, mode, interactive);
+                let efforts = [None].into_iter().chain(EFFORTS.map(Some));
+                for (effort, model) in efforts
+                    .flat_map(|effort| [None, Some("unlisted-model")].map(|model| (effort, model)))
+                {
+                    let arguments = codex::arguments(version, model, effort, mode, interactive);
                     let subagent: Vec<&str> = (arguments.windows(2))
                         .filter(|pair| pair[0] == "-c")
                         .map(|pair| pair[1].as_str())
                         .filter(|value| value.starts_with("agents."))
                         .collect();
-                    let run = format!("{version} {mode:?} {interactive} {effort:?}");
+                    let run = format!("{version} {mode:?} {interactive} {effort:?} {model:?}");
                     let expected = match effort {
                         Some(effort) if has_key => {
                             let (level, _) = codex::effort(version, effort);

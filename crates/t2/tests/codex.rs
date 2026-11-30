@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use agentfile::Mode;
+use agentfile::{Effort, Mode};
 use t1::started::Started;
 
 mod common;
@@ -133,11 +133,11 @@ fn requests(upstream: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The tool's outputs that requests to the fake upstream in `upstream`
-/// gave the model, which say why a tool failed.
+/// The requests to the fake upstream in `upstream` that gave the model a
+/// tool's output, which says why a tool failed.
 fn tool_outputs(upstream: &Path) -> Vec<String> {
     (requests(upstream).into_iter())
-        .filter(|text| text.contains("\"custom_tool_call_output\""))
+        .filter(|text| text.contains("_call_output\""))
         .collect()
 }
 
@@ -206,6 +206,99 @@ fn a_trusted_codex_projects_rule_runs_a_command_outside_the_sandbox() {
                 "{mode:?} with the rule {rule}: {shown}{}",
                 answers.concat()
             );
+        }
+    }
+}
+
+/// A project's agent role, which Codex applies to a subagent that starts
+/// with none of the parent's history, and which sets its effort.
+const ROLE: &str = "name = \"default\"\ndescription = \"The default role.\"\n\
+                    developer_instructions = \"Help.\"\nmodel_reasoning_effort = \"low\"\n";
+
+/// The effort of each request to the fake upstream in `upstream` that a
+/// subagent sent, which Codex marks with `x-openai-subagent`.
+fn subagent_efforts(upstream: &Path) -> Vec<String> {
+    let marker = "\"reasoning\":{\"effort\":\"";
+    (requests(upstream).into_iter())
+        .filter(|text| {
+            let head = &text[..text.find("\r\n\r\n").unwrap_or(text.len())];
+            head.to_ascii_lowercase().contains("\r\nx-openai-subagent:")
+        })
+        .map(|text| {
+            let start = text.find(marker).map_or(text.len(), |at| at + marker.len());
+            let effort = &text[start..];
+            effort[..effort.find('"').unwrap_or(0)].to_owned()
+        })
+        .collect()
+}
+
+// spec(EFFORT): Codex then refuses to start a subagent at a level that the model's metadata doesn't list, and a model Codex doesn't know lists none.
+// spec(EFFORT): With Codex, a subagent can still run at another effort when the model asks for one as it starts the subagent, or, when the working directory is a share, when an agent role that its `.codex` defines sets one.
+#[test]
+fn codex_starts_a_subagent_only_at_a_level_its_model_lists() {
+    let scratch = Scratch::new("codex-subagent");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let (_run, name) = start_codex(&scratch, &upstream, "full");
+    let project = "/home/agent/roles";
+    let set_up =
+        "mkdir -p \"$0/.codex/agents\" && printf %s \"$1\" > \"$0/.codex/agents/default.toml\"";
+    let made = scratch.ap(&["exec", &name, "sh", "-c", set_up, project, ROLE]);
+    assert_eq!(made.status.code(), Some(0), "{made:?}");
+    // Each subagent starts with none of the parent's history, so that Codex
+    // applies a role.
+    let spawn = r#"{"task_name":"helper","message":"Help.","fork_turns":"none""#;
+    // What the model asks, the run's model, its effort, where Codex works,
+    // and the effort the subagent runs at, or none when Codex refuses it.
+    let cases = [
+        ("", None, Effort::High, None, Some("high")),
+        (
+            r#","reasoning_effort":"low""#,
+            None,
+            Effort::High,
+            None,
+            Some("low"),
+        ),
+        ("", None, Effort::High, Some(false), Some("high")),
+        ("", None, Effort::High, Some(true), Some("low")),
+        // GPT-5.5 lists levels up to `xhigh`.
+        (r#","model":"gpt-5.5""#, None, Effort::Max, None, None),
+        ("", Some("unlisted-model"), Effort::High, None, None),
+    ];
+    for (asked, model, effort, share, runs_at) in cases {
+        let case = format!("asked {asked:?}, {model:?}, {effort:?}, share {share:?}");
+        fs::write(upstream.join("spawn"), format!("{spawn}{asked}}}")).unwrap();
+        for request in fs::read_dir(upstream.join("requests")).unwrap() {
+            fs::remove_file(request.unwrap().path()).unwrap();
+        }
+        let mut arguments = ap::adapter::codex::arguments(
+            pin("codex").version,
+            model,
+            Some(effort),
+            Mode::Full,
+            false,
+        );
+        if let Some(share) = share {
+            arguments.extend(["--cd".to_owned(), project.to_owned()]);
+            if share {
+                arguments.extend(ap::adapter::codex::workspace(&[project]));
+            }
+        }
+        let shown = exec_codex(&scratch, &name, port, arguments);
+        let efforts = subagent_efforts(&upstream);
+        let outputs = tool_outputs(&upstream).concat();
+        match runs_at {
+            Some(level) => {
+                assert!(!efforts.is_empty(), "{case}: {shown}{outputs}");
+                assert!(efforts.iter().all(|e| e == level), "{case}: {efforts:?}");
+            }
+            None => {
+                assert_eq!(efforts, Vec::<String>::new(), "{case}: {shown}");
+                assert!(
+                    outputs.contains("is not supported for model"),
+                    "{case}: {shown}{outputs}"
+                );
+            }
         }
     }
 }

@@ -2696,6 +2696,9 @@ fn host_git(dir: &Path, args: &[&str]) -> String {
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
         .output()
         .unwrap();
     assert!(output.status.success(), "git {args:?}: {output:?}");
@@ -2725,6 +2728,7 @@ fn cached_repo(scratch: &Scratch, url: &str) -> (String, String) {
 }
 
 // spec(REPO): The repository is image content.
+// spec(MODE): The harness's workspace is the working directory plus every `SHARE` and `REPO`.
 // spec(REPO): Changes the agent makes disappear when the run ends, unless `PERSIST home` keeps them.
 #[test]
 fn a_repo_is_clean_at_its_commit_in_every_run() {

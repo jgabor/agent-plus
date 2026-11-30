@@ -938,13 +938,15 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         })
         .collect::<Result<_, _>>()?;
     // SPEC.md's MODE: every `REPO` joins the harness's workspace too.
-    let repos: Vec<String> = (Sources::read(&instructions)
-        .map_err(unreadable)?
-        .repo
-        .iter())
-    .filter_map(|repo| placed.iter().find(|placed| placed.line == repo.line))
-    .map(|placed| placed.path.clone())
-    .collect();
+    let repos: Vec<String> = (Sources::read(&instructions).map_err(unreadable)?.repo)
+        .iter()
+        .map(|repo| {
+            (placed.iter())
+                .find(|placed| placed.line == repo.line)
+                .map(|placed| placed.path.clone())
+                .ok_or_else(|| fail(format!("line {} has no guest path", repo.line)))
+        })
+        .collect::<Result<_, _>>()?;
     // SPEC.md's `SHARE`: the share from `ap run --share` is copy-on-write,
     // needs no approval, and maps to `~/<directory name>`.
     let typed = match typed {
@@ -1141,9 +1143,9 @@ fn start(args: &Args) -> Result<Prepared, Error> {
 /// The harness's command line up to the prompt, for the `version` the build
 /// locked and the guest paths of the run's shares and repositories, each
 /// with whether it is a directory. SPEC.md's MODE section: each of them
-/// joins the harness's workspace. SPEC.md's MCP section: when the agent has an `MCP` line,
-/// `mcp`, Claude Code is pointed at the file the adapter wrote its servers
-/// in. Codex reads its own on every start.
+/// joins the harness's workspace. SPEC.md's MCP section: when the agent has
+/// an `MCP` line, `mcp`, Claude Code is pointed at the file the adapter
+/// wrote its servers in. Codex reads its own on every start.
 fn harness_argv<'a>(
     settings: &Settings,
     version: &str,

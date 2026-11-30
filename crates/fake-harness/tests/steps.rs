@@ -207,20 +207,20 @@ fn harness_with_mcp(directory: &Path, config: &Path, prompt: &str) -> Output {
 
 #[test]
 fn it_starts_the_mcp_server_its_configuration_names() {
-    use std::os::unix::fs::PermissionsExt;
     let directory = empty_directory("mcp");
+    // `sh` reads the script, which no one runs, because a file this process
+    // just wrote can still be open in a child that another test forked.
     let server = directory.join("server.sh");
     fs::write(
         &server,
-        "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$1\" \"$2\" \"$NOTE\" > started\necho the server ran\n",
+        "printf '%s|%s|%s\\n' \"$1\" \"$2\" \"$NOTE\" > started\necho the server ran\n",
     )
     .unwrap();
-    fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
     let config = directory.join("mcp.json");
     fs::write(
         &config,
         format!(
-            r#"{{"mcpServers":{{"other":{{"type":"http","url":"https://example.com"}},"notes":{{"type":"stdio","command":"{}","args":["a b","c"],"env":{{"NOTE":"hi"}}}}}}}}"#,
+            r#"{{"mcpServers":{{"other":{{"type":"http","url":"https://example.com"}},"notes":{{"type":"stdio","command":"/bin/sh","args":["{}","a b","c"],"env":{{"NOTE":"hi"}}}}}}}}"#,
             server.display()
         ),
     )

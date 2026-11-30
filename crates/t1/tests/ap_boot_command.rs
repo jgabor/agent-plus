@@ -6,7 +6,6 @@
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output, Stdio};
-use std::sync::OnceLock;
 
 use ap::fetch;
 use ap::store::Store;
@@ -17,14 +16,7 @@ const TIMED_OUT: i32 = 124;
 /// The status `ap` exits with on a usage error.
 const USAGE: i32 = 2;
 
-/// Fetched once, because the helper's partial file is named per process and
-/// these tests share one.
-fn vmlinux() -> &'static Path {
-    static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(kernel::vmlinux)
-}
-
-/// Where one test keeps its files, named per process too, because another
+/// Where one test keeps its files, named per process, because another
 /// run of this suite may share the target directory.
 fn scratch(test: &str) -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ap-boot-{test}-{}", process::id()))
@@ -36,7 +28,7 @@ fn home(test: &str) -> PathBuf {
     let home = scratch(test);
     let _ = fs::remove_dir_all(&home);
     let store = Store::new(home.join(".local/share/ap"));
-    let kernel = File::open(vmlinux()).unwrap();
+    let kernel = File::open(kernel::vmlinux()).unwrap();
     store.put(fetch::kernel().sha256, kernel).unwrap();
     home
 }

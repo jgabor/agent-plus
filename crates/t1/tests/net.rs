@@ -10,10 +10,9 @@ use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
-use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -52,12 +51,6 @@ struct Seen {
     solicitations: Vec<(Ipv6Addr, Ipv6Addr)>,
     /// Each UDP payload sent to the gateway over IPv4.
     datagrams: Vec<Vec<u8>>,
-}
-
-/// The kernel's path, fetched once for every test in this process.
-fn kernel_path() -> &'static Path {
-    static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(kernel::vmlinux)
 }
 
 fn ethernet(to: [u8; 6], kind: u16, payload: &[u8]) -> Vec<u8> {
@@ -182,7 +175,7 @@ fn boot_linked() -> (String, Seen) {
     command
         .args([CHILD_TEST, "--exact", "--nocapture", "--test-threads=1"])
         .env(LINK_VARIABLE, copy.as_raw_fd().to_string())
-        .env(KERNEL_VARIABLE, kernel_path())
+        .env(KERNEL_VARIABLE, kernel::vmlinux())
         .env(INIT_VARIABLE, guest_binary::ap())
         .env(PROBE_VARIABLE, guest_binary::build("net-probe"))
         .stdin(Stdio::null())
@@ -355,7 +348,7 @@ fn the_init_sets_up_the_link_and_its_frames_reach_one_host_socket() {
 
 #[test]
 fn a_guest_without_the_device_gets_no_link_and_no_resolver() {
-    let kernel = fs::read(kernel_path()).unwrap();
+    let kernel = fs::read(kernel::vmlinux()).unwrap();
     let init = fs::read(guest_binary::ap()).unwrap();
     let probe = fs::read(guest_binary::build("net-probe")).unwrap();
     let probe = boot_probe(Machine {

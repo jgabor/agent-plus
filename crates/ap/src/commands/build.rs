@@ -21,9 +21,12 @@
 //! `ap::source` for a remote one, and two skills with one name fail. A
 //! remote `SKILL` resolves as a `REPO` does, and its commit is fetched into
 //! the download cache unless the cache holds it, because its skills are read
-//! from there, on every build, to find two with one name. The other tiers,
-//! a `REPO` with a local source, and the instructions that need any other
-//! fetch, fail.
+//! from there, on every build, to find two with one name. Each `MCP` with a
+//! local source is a layer that captures its directory, as `ap::add` says,
+//! and the harness configuration holds the servers of every `MCP` line, in
+//! the file the adapter manages. Two servers with one name fail. The other
+//! tiers, a `REPO` with a local source, an `MCP` with a remote one, and the
+//! instructions that need any other fetch, fail.
 //!
 //! `ap update` builds the same way, once `ap::lock::Lock::forget` has
 //! forgotten what it resolves again.
@@ -39,20 +42,26 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use agentfile::{
-    Error, Files, Grants, GuestPath, Harness, Instruction, Network, Os, Policy, Secrets, Settings,
-    Source, Sources, Text,
+    Error, Files, Grants, GuestPath, Harness, Instruction, Mcp, Network, Os, Policy, Secrets,
+    Settings, Source, Sources, Text,
 };
 use ap::add;
 use ap::fetch::{self, Client, Pin};
 use ap::lock::{self, Companion, Lock, Locked};
 use ap::paths::HostPath;
 use ap::source::{self, Credentials};
+use extensions::mcp::{Server, Transport};
 use graviola::hashing::sha2::Sha256Context;
 use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 
 /// The instructions that need a fetch or a harness, which `ap build` can't
 /// build yet.
-const NOT_BUILT: [&str; 3] = ["PLUGIN", "MCP", "SEAL"];
+const NOT_BUILT: [&str; 2] = ["PLUGIN", "SEAL"];
+
+/// Where the `n`th `MCP` line with a local source is captured, as
+/// `<MCP_SOURCES>/<n>`. It is outside the agent's home, so a rebuild's files
+/// reach a persisted home, and `ADD` can't land in it.
+const MCP_SOURCES: &str = "/usr/local/lib/ap/mcp";
 
 /// Where the prompt goes in the harness configuration layer. The harness gets
 /// it at run time, so it has no file of its own in the harness's directory.
@@ -673,8 +682,8 @@ fn read_lock(path: &Path, context: &Path) -> Result<Lock, String> {
 }
 
 /// Checks the Agentfile against the host, and plans its layers: the OS first,
-/// then the locked harness, one for each `ADD`, `REPO`, and `SKILL`, in line
-/// order, and the harness configuration last. It returns every error it
+/// then the locked harness, one for each `ADD`, `REPO`, `SKILL`, and `MCP`
+/// with a local source, in line order, and the harness configuration last. It returns every error it
 /// finds, or the plan.
 fn plan(
     instructions: &[Instruction],
@@ -934,6 +943,94 @@ fn plan(
             content,
         });
     }
+    // Each MCP server's name, and the line it comes from, and the servers
+    // the harness registers.
+    let mut servers: Vec<(String, usize)> = Vec::new();
+    let mut registered = Vec::new();
+    let harness = settings.agent.harness;
+    let mut captured = 0;
+    for mcp in &sources.mcp {
+        let (line, found) = match mcp {
+            Mcp::Remote { line, name, url } => {
+                let transport = Transport::Http {
+                    url: url.clone(),
+                    headers: BTreeMap::new(),
+                };
+                let name = name.clone();
+                (*line, vec![Server { name, transport }])
+            }
+            Mcp::Declared {
+                line,
+                source: Source::Remote(remote),
+            } => {
+                errors.push(fail(
+                    *line,
+                    format!(
+                        "`MCP` with a remote source, `{}`, is not built yet",
+                        remote.repository
+                    ),
+                ));
+                continue;
+            }
+            Mcp::Declared {
+                line,
+                source: Source::Local(path),
+            } => {
+                let line = *line;
+                captured += 1;
+                let dir = format!("{MCP_SOURCES}/{captured}");
+                let format = ap::adapter::mcp_format(harness);
+                let layer = (resolved.get(path))
+                    .and_then(|host| add::Layer::mcp(path, &host, &dir, format));
+                let (layer, found) = match layer {
+                    Ok(read) => read,
+                    Err(error) => {
+                        errors.push(fail(line, error.to_string()));
+                        continue;
+                    }
+                };
+                warnings.extend(layer.warnings.iter().map(|w| fail(line, w.clone())));
+                placed.push(Planned {
+                    line,
+                    label: label(instructions, line),
+                    key: layer.key.clone(),
+                    level,
+                    content: Content::Add(layer),
+                });
+                let mut kept = Vec::new();
+                for server in found {
+                    match in_source(server, &dir) {
+                        Ok(server) => kept.push(server),
+                        Err(name) => errors.push(fail(
+                            line,
+                            format!(
+                                "the MCP server `{name}` in `{}` sets `cwd`, which is not built yet",
+                                agentfile::print_argument(path)
+                            ),
+                        )),
+                    }
+                }
+                (line, kept)
+            }
+        };
+        for server in found {
+            if let Some((_, first)) = servers.iter().find(|(name, _)| *name == server.name) {
+                errors.push(fail(
+                    line,
+                    format!(
+                        "an MCP server named `{}` comes from line {first} too",
+                        server.name
+                    ),
+                ));
+                continue;
+            }
+            servers.push((server.name.clone(), line));
+            match ap::adapter::unregistered(harness, &server) {
+                Some(warning) => warnings.push(fail(line, warning)),
+                None => registered.push(server),
+            }
+        }
+    }
     placed.sort_by_key(|layer| layer.line);
     planned.extend(placed);
     for share in &files.share {
@@ -946,7 +1043,8 @@ fn plan(
         return Err(errors);
     }
     let line = text_line.unwrap_or(1);
-    let image = configuration(&settings, &system, prompt.as_deref())
+    let mcp = (!sources.mcp.is_empty()).then_some(registered.as_slice());
+    let image = configuration(&settings, &system, prompt.as_deref(), mcp)
         .map_err(|error| vec![fail(line, error.to_string())])?;
     planned.push(Planned {
         line,
@@ -1160,13 +1258,32 @@ fn read_text(host: &HostPath) -> io::Result<Vec<u8>> {
     Ok(value)
 }
 
+/// `server`, from an `MCP` source captured at `dir`, with a stdio
+/// `command` that is a relative path made absolute in `dir`, as SPEC.md's
+/// MCP section says. A relative path has a `/`, and starts with neither `/`
+/// nor a variable. A server that sets a working directory is its name.
+fn in_source(mut server: Server, dir: &str) -> Result<Server, String> {
+    if let Transport::Stdio { command, cwd, .. } = &mut server.transport {
+        if cwd.is_some() {
+            return Err(server.name);
+        }
+        if command.contains('/') && !command.starts_with(['/', '$']) {
+            *command = format!("{dir}/{}", command.trim_start_matches("./"));
+        }
+    }
+    Ok(server)
+}
+
 /// The harness configuration layer, as an uncompressed EROFS image: the
-/// files the harness's adapter renders, and the prompt at [`PROMPT`]. What
-/// it puts in the agent's home is the agent's, so the harness can change it.
+/// files the harness's adapter renders, the MCP servers in the file the
+/// adapter manages when the Agentfile has an `MCP` line, and the prompt at
+/// [`PROMPT`]. What it puts in the agent's home is the agent's, so the
+/// harness can change it.
 fn configuration(
     settings: &Settings,
     system: &[Vec<u8>],
     prompt: Option<&[u8]>,
+    mcp: Option<&[Server]>,
 ) -> io::Result<Vec<u8>> {
     let mut root = erofs::Dir {
         mode: 0o755,
@@ -1177,6 +1294,10 @@ fn configuration(
         Harness::Codex => ap::adapter::codex::files(system),
     };
     for (path, content) in files {
+        insert(&mut root, path, text_file(content));
+    }
+    if let Some(servers) = mcp {
+        let (path, content) = ap::adapter::mcp_file(settings.agent.harness, servers);
         insert(&mut root, path, text_file(content));
     }
     if let Some(prompt) = prompt {

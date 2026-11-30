@@ -70,7 +70,10 @@
 //! 0.15.0 `SYSTEM` would go to another file. So the adapter starts at
 //! 0.137.0, where every mode means what SPEC.md says.
 
+use std::collections::BTreeMap;
+
 use agentfile::{Effort, Mode};
+use extensions::mcp::{Server, Transport};
 
 use super::{effort_name, version};
 
@@ -83,6 +86,12 @@ pub const INSTRUCTIONS: &str = "/home/agent/.codex/AGENTS.md";
 pub const SKILLS: &str = "/home/agent/.agents/skills";
 /// The user configuration.
 pub const CONFIGURATION: &str = "/home/agent/.codex/config.toml";
+/// The file the adapter writes the MCP servers in: Codex's system
+/// configuration, which Codex reads each time it starts, below the user's,
+/// as <https://learn.chatgpt.com/docs/config-file/config-basic> says. Codex
+/// 0.172.0 reads it. It is outside the agent's home, so a rebuild's servers
+/// reach a persisted home.
+pub const MCP_CONFIG: &str = "/etc/codex/config.toml";
 /// Where the harness layer puts Codex's code-mode host, which Codex runs
 /// its tools through: beside Codex, where Codex 0.171.0 looks for it.
 pub const CODE_MODE_HOST: &str = "/usr/local/bin/codex-code-mode-host";
@@ -166,6 +175,59 @@ pub fn files(system: &[Vec<u8>]) -> Vec<(&'static str, Vec<u8>)> {
     }
     files.push((CONFIGURATION, CONFIGURATION_TEXT.as_bytes().to_vec()));
     files
+}
+
+/// What [`MCP_CONFIG`] holds for `servers`, in their order, as the
+/// `mcp_servers` tables of <https://learn.chatgpt.com/docs/extend/mcp>.
+/// Each value is written as it is. A server whose transport Codex doesn't
+/// have, which [`missing_transport`] names, is left out.
+pub fn mcp(servers: &[Server]) -> Vec<u8> {
+    let tables: Vec<String> = (servers.iter())
+        .filter_map(|server| {
+            let mut table = format!("[mcp_servers.{}]\n", toml_string(&server.name));
+            match &server.transport {
+                Transport::Stdio {
+                    command, args, env, ..
+                } => {
+                    table.push_str(&format!("command = {}\n", toml_string(command)));
+                    if !args.is_empty() {
+                        let args: Vec<String> = args.iter().map(|arg| toml_string(arg)).collect();
+                        table.push_str(&format!("args = [{}]\n", args.join(", ")));
+                    }
+                    if !env.is_empty() {
+                        table.push_str(&format!("env = {}\n", toml_table(env)));
+                    }
+                }
+                Transport::Http { url, headers } => {
+                    table.push_str(&format!("url = {}\n", toml_string(url)));
+                    if !headers.is_empty() {
+                        table.push_str(&format!("http_headers = {}\n", toml_table(headers)));
+                    }
+                }
+                Transport::Sse { .. } | Transport::WebSocket { .. } => return None,
+            }
+            Some(table)
+        })
+        .collect();
+    tables.join("\n").into_bytes()
+}
+
+/// The transport of `transport`, if Codex doesn't have it. Codex has
+/// stdio and Streamable HTTP only.
+pub fn missing_transport(transport: &Transport) -> Option<&'static str> {
+    match transport {
+        Transport::Sse { .. } => Some("sse"),
+        Transport::WebSocket { .. } => Some("ws"),
+        Transport::Stdio { .. } | Transport::Http { .. } => None,
+    }
+}
+
+/// `table` as an inline TOML table.
+fn toml_table(table: &BTreeMap<String, String>) -> String {
+    let pairs: Vec<String> = (table.iter())
+        .map(|(key, value)| format!("{} = {}", toml_string(key), toml_string(value)))
+        .collect();
+    format!("{{ {} }}", pairs.join(", "))
 }
 
 /// Why `ap` can't configure this version of Codex, if it can't.

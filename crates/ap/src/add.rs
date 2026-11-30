@@ -1,6 +1,6 @@
 //! Turns what an `ADD` copies into a layer, by SPEC.md's `### ADD`: the
-//! layer's key, and its EROFS image. A local `SKILL` source is captured the
-//! same way, by SPEC.md's `### SKILL`.
+//! layer's key, and its EROFS image. A local `SKILL` or `MCP` source is
+//! captured the same way, by SPEC.md's `### SKILL` and `### MCP`.
 //!
 //! Every file is read once, into memory, so the key and the image come from
 //! the same bytes. A directory is walked through the handles it opens, one
@@ -43,7 +43,7 @@ pub fn owner(path: &[u8]) -> erofs::Owner {
     }
 }
 
-/// What one `ADD` or `SKILL` puts in the image.
+/// What one `ADD`, `SKILL`, or `MCP` puts in the image.
 pub struct Layer {
     /// Where the content lands, relative to the root of the image.
     content: Vec<u8>,
@@ -141,6 +141,57 @@ impl Layer {
             }
         });
         Ok((layer, found))
+    }
+
+    /// Reads the MCP servers that `MCP <source>` registers, from the
+    /// directory `host`, which the caller resolved from the local `source`
+    /// as written, and captures the directory at `guest`, as [`Layer::read`]
+    /// captures one for `ADD`. The servers are in the source's `.mcp.json`
+    /// or `mcp.json`, read from the one in `prefer` when it has both.
+    pub fn mcp(
+        source: &str,
+        host: &HostPath,
+        guest: &str,
+        prefer: extensions::mcp::Format,
+    ) -> io::Result<(Layer, Vec<extensions::mcp::Server>)> {
+        use extensions::mcp::Error;
+        let shown = host.path().display().to_string();
+        let mut walk = Walk::new(host);
+        let Some(Entry::Dir(mode, entries)) = walk.top()? else {
+            return Err(io::Error::other(format!("{shown} isn't a directory")));
+        };
+        let mut files = BTreeMap::new();
+        list_files(&entries, &mut Vec::new(), &mut files);
+        let found =
+            extensions::mcp::find(files.keys().map(String::as_str), prefer, |path| match files
+                .get(path)
+            {
+                Some(Some(data)) => Ok(data.to_vec()),
+                Some(None) => Err(io::Error::other("it is a symlink")),
+                None => Err(io::ErrorKind::NotFound.into()),
+            });
+        let at = |path: &str| host.path().join(path).display().to_string();
+        let (_, servers) = found.map_err(|error| {
+            io::Error::other(match error {
+                Error::NoFile => format!("{shown}: {error}"),
+                Error::Read { path, error } => format!("couldn't read {}: {error}", at(&path)),
+                Error::Invalid {
+                    path,
+                    server,
+                    problem,
+                } => Error::Invalid {
+                    path: at(&path),
+                    server,
+                    problem,
+                }
+                .to_string(),
+            })
+        })?;
+        let layer = Layer::new(walk, guest, Some(Entry::Dir(mode, entries)), |hash| {
+            field(hash, b"MCP");
+            field(hash, source.as_bytes());
+        });
+        Ok((layer, servers))
     }
 
     /// The layer that puts `content` at `guest`, which isn't `/`, from what

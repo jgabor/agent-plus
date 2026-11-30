@@ -1,0 +1,23 @@
+{
+  "mcpServers": {
+    "notes": {
+      "type": "stdio",
+      "command": "/usr/local/lib/ap/mcp/1/server.sh",
+      "args": ["--root", "${NOTES_ROOT}"],
+      "env": {
+        "NOTES_TOKEN": "${NOTES_TOKEN}"
+      }
+    },
+    "docs": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${DOCS_TOKEN}"
+      }
+    },
+    "events": {
+      "type": "sse",
+      "url": "https://mcp.example.com/sse"
+    }
+  }
+}

@@ -4403,7 +4403,7 @@ fn a_transport_codex_doesnt_have_is_a_warning() {
 }
 
 // spec(MCP): A `.mcp.json` with no `mcpServers` key is read as the servers themselves, as Claude Code reads a plugin's.
-// spec(MCP): A key that no harness has a place for, such as Claude Code's `headersHelper` and `oauth`, is dropped.
+// spec(MCP): Keys outside the neutral model, such as Claude Code's `headersHelper` and `oauth`, are dropped, even for Claude Code.
 #[test]
 fn a_flat_mcp_json_registers_its_servers_and_unknown_keys_are_dropped() {
     let scratch = Scratch::new("mcp-flat");

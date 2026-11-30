@@ -1341,6 +1341,19 @@ Rules:
   your host: a plugin's servers, a project's `.mcp.json` or Codex project
   configuration, servers kept in Claude Code's `.claude.json`, and claude.ai
   connectors under a claude.ai sign-in. `NETWORK` applies to all of them.
+- `ap build` captures the source's directory, and a stdio server's
+  `command` that is a relative path names a file in it.
+- A source with both files is read from the one native to the target
+  harness: `.mcp.json` for `claude`, and `mcp.json` for `codex`.
+- A `.mcp.json` with no `mcpServers` key is read as the servers themselves,
+  as Claude Code reads a plugin's.
+- A server that breaks its format's rules fails the build, and the error
+  names the file and the server.
+- Keys outside the neutral model, such as Claude Code's `headersHelper` and
+  `oauth`, are dropped, even for Claude Code.
+- A server whose transport the harness doesn't have, `sse` or `ws` on Codex,
+  produces a build warning that names it, and isn't registered. `ap build
+  --strict` makes that an error.
 
 ### COMPRESSION
 

@@ -1115,3 +1115,68 @@ fn each_adapter_puts_a_skill_in_its_skills_directory() {
         &skill_layer(agentfile::Harness::Codex),
     );
 }
+
+/// A server of each form, as `ap build` hands them to an adapter: `notes`
+/// from `MCP ./servers`, whose command is the script beside its
+/// `.mcp.json`, and `docs` from `MCP docs <url>`. `events` has a transport
+/// that Codex doesn't, so Codex leaves it out.
+fn mcp_servers() -> Vec<extensions::mcp::Server> {
+    use extensions::mcp::{Server, Transport};
+    let text = |pairs: &[(&str, &str)]| {
+        (pairs.iter())
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    };
+    vec![
+        Server {
+            name: "notes".to_owned(),
+            transport: Transport::Stdio {
+                command: "/usr/local/lib/ap/mcp/1/server.sh".to_owned(),
+                args: vec!["--root".to_owned(), "${NOTES_ROOT}".to_owned()],
+                env: text(&[("NOTES_TOKEN", "${NOTES_TOKEN}")]),
+                cwd: None,
+            },
+        },
+        Server {
+            name: "docs".to_owned(),
+            transport: Transport::Http {
+                url: "https://mcp.example.com/mcp".to_owned(),
+                headers: text(&[("Authorization", "Bearer ${DOCS_TOKEN}")]),
+            },
+        },
+        Server {
+            name: "events".to_owned(),
+            transport: Transport::Sse {
+                url: "https://mcp.example.com/sse".to_owned(),
+                headers: text(&[]),
+            },
+        },
+    ]
+}
+
+// spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages and points the harness at it (`--mcp-config` for Claude Code), so a rebuild's changes reach a persisted home.
+#[test]
+fn each_adapter_writes_mcp_servers_to_its_file() {
+    let servers = mcp_servers();
+    let (path, claude_file) = ap::adapter::mcp_file(agentfile::Harness::Claude, &servers);
+    assert_eq!(path, "/etc/ap/mcp.json");
+    golden("mcp.json", &claude_file);
+    assert_eq!(
+        claude::mcp_arguments(),
+        ["--mcp-config", "/etc/ap/mcp.json"]
+    );
+    let (path, codex_file) = ap::adapter::mcp_file(agentfile::Harness::Codex, &servers);
+    assert_eq!(path, "/etc/codex/config.toml");
+    golden_in("codex", "mcp.toml", &codex_file);
+    let events = &servers[2];
+    assert_eq!(
+        ap::adapter::unregistered(agentfile::Harness::Codex, events).as_deref(),
+        Some("Codex has no `sse` transport, so the MCP server `events` isn't registered")
+    );
+    assert_eq!(
+        ap::adapter::unregistered(agentfile::Harness::Claude, events),
+        None
+    );
+    // With no servers, Claude Code's file still names none.
+    assert_eq!(claude::mcp(&[]), b"{\n  \"mcpServers\": {}\n}\n".to_vec());
+}

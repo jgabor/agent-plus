@@ -7,6 +7,7 @@ pub mod claude;
 pub mod codex;
 
 use agentfile::{Auth, Harness, Reserved};
+use extensions::mcp::{Format, Server};
 use guest::agent::BUNDLE_VARIABLES;
 
 /// The variables `ap` sets for every run, after `ENV`, from SPEC.md's ENV
@@ -56,6 +57,39 @@ pub fn skills(harness: Harness) -> &'static str {
         Harness::Claude => claude::SKILLS,
         Harness::Codex => codex::SKILLS,
     }
+}
+
+/// The format of MCP configuration native to `harness`, which a source with
+/// both a `.mcp.json` and an `mcp.json` is read from, as SPEC.md's MCP
+/// section says.
+pub fn mcp_format(harness: Harness) -> Format {
+    match harness {
+        Harness::Claude => Format::ClaudeCode,
+        Harness::Codex => Format::AgentPlugins,
+    }
+}
+
+/// The file the adapter for `harness` writes `servers` in, by guest path,
+/// with its content, from SPEC.md's MCP section.
+pub fn mcp_file(harness: Harness, servers: &[Server]) -> (&'static str, Vec<u8>) {
+    match harness {
+        Harness::Claude => (claude::MCP_CONFIG, claude::mcp(servers)),
+        Harness::Codex => (codex::MCP_CONFIG, codex::mcp(servers)),
+    }
+}
+
+/// Why `harness` can't register `server`, if it can't: Codex has no `sse`
+/// or `ws` transport.
+pub fn unregistered(harness: Harness, server: &Server) -> Option<String> {
+    let missing = match harness {
+        Harness::Claude => None,
+        Harness::Codex => codex::missing_transport(&server.transport),
+    }?;
+    let name = reserved(harness).harness;
+    Some(format!(
+        "{name} has no `{missing}` transport, so the MCP server `{}` isn't registered",
+        server.name
+    ))
 }
 
 /// The request headers that the proxy may put a hidden secret's value in,

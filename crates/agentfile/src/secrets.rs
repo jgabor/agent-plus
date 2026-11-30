@@ -190,6 +190,18 @@ enum Item {
     Auth(Auth),
 }
 
+impl Item {
+    /// The instruction this was read from, such as `SEAL`.
+    fn instruction(&self) -> &'static str {
+        match self {
+            Item::Env(_) => "ENV",
+            Item::Secret(_) => "SECRET",
+            Item::Seal(_) => "SEAL",
+            Item::Auth(_) => "AUTH",
+        }
+    }
+}
+
 pub(crate) fn check(instruction: &Instruction) -> Result<(), String> {
     match item(instruction) {
         Some(Err(message)) => Err(message),
@@ -250,11 +262,7 @@ fn together(instructions: &[Instruction], items: &[(usize, Item)]) -> Vec<Error>
             | Item::Seal(Secret {
                 name: key, hosts, ..
             }) => {
-                let name = if matches!(item, Item::Secret(_)) {
-                    "SECRET"
-                } else {
-                    "SEAL"
-                };
+                let name = item.instruction();
                 for host in hosts {
                     if network.as_ref().is_some_and(|network| network.denies(host)) {
                         fail(format!(
@@ -298,12 +306,12 @@ fn reads_hidden(items: &[(usize, Item)]) -> Vec<Error> {
     // whether any line says `visible`.
     let mut secrets: HashMap<&str, (usize, &str, bool)> = HashMap::new();
     for (line, item) in items {
-        let (what, Secret { name, visible, .. }) = match item {
-            Item::Secret(secret) => ("SECRET", secret),
-            Item::Seal(seal) => ("SEAL", seal),
-            _ => continue,
-        };
-        secrets.entry(name).or_insert((*line, what, false)).2 |= *visible;
+        if let Item::Secret(Secret { name, visible, .. })
+        | Item::Seal(Secret { name, visible, .. }) = item
+        {
+            let what = item.instruction();
+            secrets.entry(name).or_insert((*line, what, false)).2 |= *visible;
+        }
     }
     let mut errors = Vec::new();
     for (line, item) in items {

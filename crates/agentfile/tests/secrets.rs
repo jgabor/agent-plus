@@ -320,7 +320,7 @@ fn an_env_value_cannot_read_a_hidden_secret() {
     assert_env_cannot_read("SECRET GITHUB_TOKEN", "GITHUB_TOKEN", "SECRET");
 }
 
-// spec(ENV): A value that reads the host variable of a hidden `SEAL` is an error too, as in `ENV TOKEN $DEPLOY_TOKEN` with `SEAL DEPLOY_TOKEN @deploy.example.com`, because the host that built the agent usually holds the value the seal hides.
+// spec(ENV): A value that reads the host variable of a hidden `SEAL` is an error too, as in `ENV TOKEN $DEPLOY_TOKEN` with `SEAL DEPLOY_TOKEN @deploy.example.com`, because on the host that built the agent, the variable usually holds the value the seal hides, and the agent would read it.
 #[test]
 fn an_env_value_cannot_read_a_hidden_seal() {
     assert_env_cannot_read(

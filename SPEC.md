@@ -1410,9 +1410,9 @@ ENV EDITOR ${EDITOR:-vi}
   variable of a `visible` secret.
 - A value that reads the host variable of a hidden `SEAL` is an error too,
   as in `ENV TOKEN $DEPLOY_TOKEN` with
-  `SEAL DEPLOY_TOKEN @deploy.example.com`, because the host that built the
-  agent usually holds the value the seal hides. A value can read the variable
-  of a `visible` seal.
+  `SEAL DEPLOY_TOKEN @deploy.example.com`, because on the host that built
+  the agent, the variable usually holds the value the seal hides, and the
+  agent would read it. A value can read the variable of a `visible` seal.
 - With [`AUTH key`](#auth), a value that reads the host variable the key
   comes from is an error too, as in `ENV LEAK $ANTHROPIC_API_KEY` with
   `AGENT claude`, because it would hand the agent the key that `AUTH key`

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "my-plugin",
+  "version": "0.1.0",
+  "description": "Reusable skills and MCP servers",
+  "extensions": {
+    "com.openai": {
+      "apps": "./.app.json",
+      "hooks": "./hooks/hooks.json",
+      "onboardingSkill": "./skills/setup/SKILL.md",
+      "interface": {
+        "displayName": "My Plugin",
+        "shortDescription": "Reusable skills and MCP servers",
+        "longDescription": "Distribute skills and MCP servers together.",
+        "developerName": "Your team",
+        "category": "Productivity",
+        "capabilities": ["Read", "Write"],
+        "websiteURL": "https://example.com",
+        "privacyPolicyURL": "https://example.com/privacy",
+        "termsOfServiceURL": "https://example.com/terms",
+        "defaultPrompt": [
+          "Use My Plugin to summarize new CRM notes.",
+          "Use My Plugin to triage new customer follow-ups."
+        ],
+        "brandColor": "#10A37F",
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/logo.png"
+      }
+    }
+  }
+}

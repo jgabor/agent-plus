@@ -1,0 +1,1254 @@
+//! Reads a plugin's manifest and components into the neutral model that
+//! SPEC.md's `PLUGIN` describes, from a Claude Code, Agent Plugins 1.0, or
+//! Codex plugin. Each format follows its publisher, each read on 2026-11-30:
+//!
+//! - Claude Code's `.claude-plugin/plugin.json` and default locations, in
+//!   <https://code.claude.com/docs/en/plugins-reference.md> and
+//!   <https://code.claude.com/docs/en/plugins/components.md>.
+//! - Agent Plugins 1.0.0's root `plugin.json`, in §4 to §8 of
+//!   <https://github.com/agentplugins/agent-plugins-spec/blob/v1.0.0/spec/1.0.0.md>
+//!   and its `schemas/1.0.0/plugin.schema.json`, at tag `v1.0.0`.
+//! - Codex's `extensions.com.openai` object in a root `plugin.json`, and its
+//!   `.codex-plugin/plugin.json`, in
+//!   <https://developers.openai.com/plugins/build/plugins.md> and
+//!   <https://developers.openai.com/plugins/deploy/submission.md>. Neither
+//!   page says what an inline hooks object holds, so that follows
+//!   `codex-rs/core-plugins/src/manifest.rs` and
+//!   `codex-rs/config/src/hook_config.rs` in openai/codex, at commit
+//!   ae78265f08244e7543e783f217a8b07102653208.
+//!
+//! Every byte comes from a stranger. Each JSON file may have no more than
+//! [`mcp::MAX_FILE`] bytes, a subagent's front matter no more than
+//! [`skill::MAX_FRONT_MATTER`], and a command's file is never read.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::io;
+use std::ops::Bound;
+
+use agentfile::Harness;
+
+use crate::json::{self, Value};
+use crate::mcp::{self, Server};
+use crate::skill::{self, Skill};
+
+/// Claude Code's manifest.
+pub const CLAUDE_CODE: &str = ".claude-plugin/plugin.json";
+/// The Agent Plugins manifest, at the plugin's root.
+pub const ROOT: &str = "plugin.json";
+/// Codex's compatibility manifest.
+pub const CODEX: &str = ".codex-plugin/plugin.json";
+
+/// The value of an Agent Plugins 1.0.0 `plugin.json`'s `$schema`.
+const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
+
+/// The most characters a plugin's name may have, in Agent Plugins and in
+/// Codex.
+const MAX_NAME: usize = 64;
+
+/// The most characters a subagent's `name` may have. Claude Code names one
+/// with a longer `name` after its file.
+const MAX_AGENT_NAME: usize = 256;
+
+/// How many folders down from a skills directory Codex reads, where it
+/// looks for skills at any depth. It finds a `SKILL.md` in the deepest.
+const MAX_SKILL_DEPTH: usize = 6;
+
+/// The files Claude Code reads hooks and MCP servers from by default.
+const HOOKS: &str = "hooks/hooks.json";
+const CLAUDE_MCP: &str = ".mcp.json";
+
+/// Characters that change the direction text is shown in, which Claude Code
+/// refuses in a plugin's name.
+const BIDI: [char; 12] = [
+    '\u{61c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}',
+    '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+];
+
+/// The format a plugin was read in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// `.claude-plugin/plugin.json`, or no manifest at all.
+    ClaudeCode,
+    /// A root `plugin.json`, read as Codex reads it.
+    AgentPlugins,
+    /// `.codex-plugin/plugin.json`, with no root `plugin.json`.
+    Codex,
+}
+
+impl Format {
+    /// The format its MCP servers are written in.
+    pub fn mcp(self) -> mcp::Format {
+        match self {
+            Format::AgentPlugins => mcp::Format::AgentPlugins,
+            Format::ClaudeCode | Format::Codex => mcp::Format::ClaudeCode,
+        }
+    }
+}
+
+/// One plugin, in the neutral model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plugin {
+    pub name: String,
+    pub format: Format,
+    pub skills: Vec<Skill>,
+    pub commands: Vec<Command>,
+    pub agents: Vec<Agent>,
+    pub hooks: Vec<Hook>,
+    pub servers: Vec<Server>,
+}
+
+/// A command, which the user runs by name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Command {
+    /// Its name after the plugin's, such as `db:migrate`.
+    pub name: String,
+    pub body: Body,
+    /// What an entry in the manifest's `commands` object sets.
+    pub description: Option<String>,
+    pub argument_hint: Option<String>,
+    pub model: Option<String>,
+    pub allowed_tools: Option<Vec<String>>,
+}
+
+/// Where a command's Markdown is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Body {
+    /// A file, relative to the plugin's root.
+    File(String),
+    /// Text in the manifest.
+    Inline(String),
+}
+
+/// A subagent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Agent {
+    /// Its name after the plugin's, such as `review:security`.
+    pub name: String,
+    /// Its Markdown file, relative to the plugin's root.
+    pub file: String,
+}
+
+/// One group of hooks on an event, such as one matcher and its handlers,
+/// kept as written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hook {
+    pub event: String,
+    pub group: Value,
+}
+
+/// What kind of component a name belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Skill,
+    Command,
+    Agent,
+    Server,
+}
+
+/// A component, and the file it came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin {
+    pub kind: Kind,
+    pub file: String,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    /// The source has no manifest, and nothing in Claude Code's default
+    /// locations.
+    Empty,
+    /// The plugin is named after its directory, whose name isn't one a
+    /// plugin may have.
+    Directory(String),
+    /// A file couldn't be read.
+    Read {
+        path: String,
+        error: io::Error,
+    },
+    /// A file breaks its format.
+    Invalid {
+        path: String,
+        problem: Problem,
+    },
+    Skill(skill::Error),
+    Mcp(mcp::Error),
+    /// Two components have one name.
+    Twice {
+        name: String,
+        first: Origin,
+        second: Origin,
+    },
+}
+
+/// What is wrong with a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// It is longer than [`mcp::MAX_FILE`].
+    TooLong,
+    NotJson,
+    NotObject,
+    /// A key appears twice in one object, with the object's key before it
+    /// when it isn't the file's.
+    Repeated(String),
+    Missing(&'static str),
+    /// A key's value isn't one of the kinds it may be, which the second
+    /// says.
+    Kind(&'static str, &'static str),
+    /// A root `plugin.json`, in a plugin with no other manifest, whose
+    /// `$schema` isn't Agent Plugins 1.0.0's, with the one it has.
+    Schema(Option<String>),
+    /// The plugin's `name` breaks its format's rules.
+    Name(String),
+    /// A path that doesn't start with `./`, or that leaves the plugin.
+    Path(String),
+    /// A path that names nothing in the plugin.
+    NotFound(String),
+    /// A command or subagent path that isn't a Markdown file.
+    NotMarkdown(String),
+    /// An MCP bundle, which only Claude Code unpacks.
+    Bundle(String),
+    /// The hooks on an event aren't a list of objects.
+    Event(String),
+    /// A Codex hooks file has a key Codex doesn't define.
+    Unknown(String),
+    /// A command in the manifest's `commands` object that sets both
+    /// `source` and `content`, or neither.
+    Command(String),
+}
+
+/// Reads the plugin in a directory named `directory`, whose files are
+/// `paths`, relative to it, with `/` between their parts, for the harness
+/// `target`.
+///
+/// A plugin with several manifests is read from the one native to `target`,
+/// then from Agent Plugins', then from the others in the order Claude Code,
+/// Agent Plugins, Codex. A root `plugin.json` is Agent Plugins' only when
+/// its `$schema` is 1.0.0's. A source with no manifest is read from Claude
+/// Code's default locations, and is named after `directory`.
+///
+/// `read` returns a file's bytes. It may stop after [`mcp::MAX_FILE`]` + 1`
+/// of them, but no sooner.
+pub fn read<'a, R>(
+    directory: &str,
+    paths: impl IntoIterator<Item = &'a str>,
+    target: Harness,
+    read: R,
+) -> Result<Plugin, Error>
+where
+    R: FnMut(&str) -> io::Result<Vec<u8>>,
+{
+    let mut source = Source {
+        directory,
+        files: paths.into_iter().collect(),
+        read,
+        named: BTreeSet::new(),
+        taken: BTreeSet::new(),
+        parts: Parts::default(),
+    };
+    let root = match source.files.contains(ROOT) {
+        true => Some(source.json(ROOT)),
+        false => None,
+    };
+    let agent_plugins = matches!(&root, Some(Ok(manifest)) if schema(manifest) == Some(SCHEMA));
+    let order = match target {
+        Harness::Claude => [Format::ClaudeCode, Format::AgentPlugins, Format::Codex],
+        Harness::Codex => [Format::AgentPlugins, Format::Codex, Format::ClaudeCode],
+    };
+    let found = order.into_iter().find(|format| match format {
+        Format::ClaudeCode => source.files.contains(CLAUDE_CODE),
+        Format::AgentPlugins => agent_plugins,
+        Format::Codex => source.files.contains(CODEX),
+    });
+    let name = match (found, root) {
+        (Some(Format::AgentPlugins), Some(Ok(manifest))) => source.agent_plugins(&manifest)?,
+        (Some(Format::ClaudeCode), _) => {
+            let manifest = source.json(CLAUDE_CODE)?;
+            source.claude_code(Some(&manifest))?
+        }
+        (Some(Format::Codex), _) => {
+            let manifest = source.json(CODEX)?;
+            source.codex(&manifest)?
+        }
+        (_, Some(Err(error))) => return Err(error),
+        (_, Some(Ok(manifest))) => {
+            let schema = schema(&manifest).map(str::to_string);
+            return Err(invalid(ROOT, Problem::Schema(schema)));
+        }
+        (_, None) => source.claude_code(None)?,
+    };
+    source
+        .parts
+        .finish(name, found.unwrap_or(Format::ClaudeCode))
+}
+
+/// What a plugin's components are read from, and what has been read.
+struct Source<'a, R> {
+    directory: &'a str,
+    files: BTreeSet<&'a str>,
+    read: R,
+    /// The paths that manifests named. One named again adds nothing.
+    named: BTreeSet<String>,
+    /// The files read as components. Each is read as one at most, so no
+    /// manifest can make the reader hold one file's components many times
+    /// over.
+    taken: BTreeSet<String>,
+    parts: Parts,
+}
+
+/// Which `SKILL.md` files in a directory are skills.
+#[derive(Clone, Copy)]
+enum Scan {
+    /// One in each child of the directory, as Claude Code's `skills/` has
+    /// them.
+    Children,
+    /// One in each child that isn't hidden, as Codex reads Agent Plugins'
+    /// `skills/`.
+    Portable,
+    /// The directory's own, or else one in each child, as a Claude Code
+    /// manifest's `skills` has them.
+    Itself,
+    /// Each one no more than [`MAX_SKILL_DEPTH`] folders down, with no
+    /// hidden folder, as Codex finds them for its compatibility manifest.
+    /// Each is a skill, even one inside another.
+    Deep,
+}
+
+/// The components read so far, each command and server with the file it
+/// came from.
+#[derive(Default)]
+struct Parts {
+    skills: Vec<Skill>,
+    commands: Vec<(Command, String)>,
+    agents: Vec<Agent>,
+    hooks: Vec<Hook>,
+    servers: Vec<(Server, String)>,
+}
+
+impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
+    /// Reads a plugin with Claude Code's manifest, or with none, and returns
+    /// its name. Its `skills` adds to `skills/`, `commands` and `agents`
+    /// replace their folders, and `hooks` and `mcpServers` add to their
+    /// files.
+    fn claude_code(&mut self, manifest: Option<&Value>) -> Result<String, Error> {
+        let at = |problem| invalid(CLAUDE_CODE, problem);
+        let name = match manifest {
+            Some(manifest) => {
+                once(manifest).map_err(at)?;
+                let name = text(manifest, "name").map_err(at)?;
+                let name = name.ok_or(at(Problem::Missing("name")))?;
+                if !claude_name(name) {
+                    return Err(at(Problem::Name(name.to_string())));
+                }
+                name.to_string()
+            }
+            None => String::new(),
+        };
+        let key = |key| manifest.and_then(|manifest| manifest.get(key));
+
+        self.skills("skills", Scan::Children)?;
+        match key("skills") {
+            Some(value) => {
+                for raw in paths(value, "skills", "a path or a list of paths").map_err(at)? {
+                    if let Some(dir) = self.dir(raw, true).map_err(at)? {
+                        self.skills(&dir, Scan::Itself)?;
+                    }
+                }
+            }
+            None if !self.is_dir("skills") && self.files.contains("SKILL.md") => {
+                self.skills("", Scan::Itself)?;
+            }
+            None => {}
+        }
+
+        match key("commands") {
+            None => self.commands_in("commands"),
+            Some(Value::Object(entries)) => {
+                if let Some(name) = json::repeated(entries) {
+                    return Err(at(Problem::Repeated(format!("commands.{name}"))));
+                }
+                for (name, entry) in entries {
+                    let Some(command) = self.command(name, entry).map_err(at)? else {
+                        continue;
+                    };
+                    let file = match &command.body {
+                        Body::File(file) => file.clone(),
+                        Body::Inline(_) => CLAUDE_CODE.to_string(),
+                    };
+                    self.parts.commands.push((command, file));
+                }
+            }
+            Some(value) => {
+                let what = "a path, a list of paths, or an object";
+                for raw in paths(value, "commands", what).map_err(at)? {
+                    let path = path(raw, false).map_err(at)?;
+                    if self.is_dir(&path) {
+                        if let Some(dir) = self.dir(raw, false).map_err(at)? {
+                            self.commands_in(&dir);
+                        }
+                        continue;
+                    }
+                    if let Some(file) = self.markdown(raw).map_err(at)? {
+                        self.push_command(String::new(), file);
+                    }
+                }
+            }
+        }
+
+        match key("agents") {
+            None => {
+                for (folders, file) in self.markdown_in("agents") {
+                    self.agent(&file, &folders)?;
+                }
+            }
+            Some(value) => {
+                for raw in paths(value, "agents", "a path or a list of paths").map_err(at)? {
+                    if let Some(file) = self.markdown(raw).map_err(at)? {
+                        self.agent(&file, "")?;
+                    }
+                }
+            }
+        }
+
+        if self.files.contains(HOOKS) {
+            self.hooks_file(HOOKS, false)?;
+        }
+        if let Some(value) = key("hooks") {
+            let what = "a path, a hooks object, or a list of them";
+            let values = match value {
+                Value::Array(values) => values.as_slice(),
+                value => std::slice::from_ref(value),
+            };
+            for value in values {
+                match value {
+                    Value::String(raw) => {
+                        if let Some(file) = self.file(raw).map_err(at)? {
+                            self.hooks_file(&file, false)?;
+                        }
+                    }
+                    Value::Object(_) => {
+                        let hooks = events(value).map_err(at)?;
+                        self.parts.hooks.extend(hooks);
+                    }
+                    _ => return Err(at(Problem::Kind("hooks", what))),
+                }
+            }
+        }
+
+        self.default_servers()?;
+        if let Some(value) = key("mcpServers") {
+            self.claude_servers(value, CLAUDE_CODE)?;
+        }
+        if manifest.is_some() {
+            return Ok(name);
+        }
+        if self.parts.is_empty() {
+            return Err(Error::Empty);
+        }
+        self.directory_name(claude_name)
+    }
+
+    /// The plugin's name when it comes from its directory, which must be a
+    /// name its format takes.
+    fn directory_name(&self, valid: fn(&str) -> bool) -> Result<String, Error> {
+        match valid(self.directory) {
+            true => Ok(self.directory.to_string()),
+            false => Err(Error::Directory(self.directory.to_string())),
+        }
+    }
+
+    /// Reads a plugin with an Agent Plugins `plugin.json` at its root, as
+    /// Codex reads it, and returns its name.
+    fn agent_plugins(&mut self, manifest: &Value) -> Result<String, Error> {
+        let at = |problem| invalid(ROOT, problem);
+        once(manifest).map_err(at)?;
+        // §5.2: a key the schema doesn't have is reported and ignored, and
+        // any other break of the schema rejects the plugin.
+        for (key, value) in manifest.as_object().unwrap_or_default() {
+            let problem = match key.as_str() {
+                "version" => Problem::Kind("version", "text"),
+                "description" => Problem::Kind("description", "text"),
+                "homepage" => Problem::Kind("homepage", "text"),
+                "repository" => Problem::Kind("repository", "text"),
+                "license" => Problem::Kind("license", "text"),
+                "name" => Problem::Kind("name", "text"),
+                "author" => Problem::Kind("author", "an object of `name`, `email`, and `url` text"),
+                "keywords" => Problem::Kind("keywords", "a list of text"),
+                "extensions" => Problem::Kind("extensions", "an object of objects"),
+                _ => continue,
+            };
+            let fits = match (key.as_str(), value) {
+                ("author", Value::Object(members)) => {
+                    json::repeated(members).is_none()
+                        && members.iter().all(|(key, value)| {
+                            matches!(key.as_str(), "name" | "email" | "url")
+                                && value.as_str().is_some()
+                        })
+                }
+                ("keywords", Value::Array(values)) => values.iter().all(|v| v.as_str().is_some()),
+                // §8.1: an `extensions` that isn't an object is ignored.
+                ("extensions", Value::Object(members)) => {
+                    if let Some(name) = json::repeated(members) {
+                        return Err(at(Problem::Repeated(format!("extensions.{name}"))));
+                    }
+                    members.iter().all(|(_, value)| value.as_object().is_some())
+                }
+                ("extensions", _) => true,
+                ("author" | "keywords", _) => false,
+                (_, value) => value.as_str().is_some(),
+            };
+            if !fits {
+                return Err(at(problem));
+            }
+        }
+        let name = text(manifest, "name").map_err(at)?;
+        let name = name.ok_or(at(Problem::Missing("name")))?;
+        if !agent_plugins_name(name) {
+            return Err(at(Problem::Name(name.to_string())));
+        }
+
+        self.skills("skills", Scan::Portable)?;
+        let mcp = mcp::Format::AgentPlugins;
+        if self.files.contains(mcp.file()) {
+            self.servers_file(mcp.file(), mcp)?;
+        }
+        // Codex's hooks come from its object in `extensions`, or, when that
+        // is absent, from its compatibility manifest. The two aren't merged.
+        let openai = match manifest.get("extensions") {
+            Some(extensions @ Value::Object(_)) => extensions.get("com.openai"),
+            _ => None,
+        };
+        let (hooks, file) = match openai {
+            Some(openai) => {
+                once(openai).map_err(|problem| match problem {
+                    Problem::Repeated(key) => at(Problem::Repeated(format!("com.openai.{key}"))),
+                    problem => at(problem),
+                })?;
+                (openai.get("hooks").cloned(), ROOT)
+            }
+            None if self.files.contains(CODEX) => {
+                let overlay = self.json(CODEX)?;
+                once(&overlay).map_err(|problem| invalid(CODEX, problem))?;
+                (overlay.get("hooks").cloned(), CODEX)
+            }
+            None => (None, ROOT),
+        };
+        self.codex_hooks(hooks.as_ref(), file)?;
+        Ok(name.to_string())
+    }
+
+    /// Reads a plugin whose only manifest Codex reads is
+    /// `.codex-plugin/plugin.json`, and returns its name. Each component is
+    /// where its key says, or else where Codex looks by default: skills in
+    /// `skills/`, servers in `.mcp.json`, and hooks in `hooks/hooks.json`.
+    /// Servers inline in the manifest replace `.mcp.json`. A blank or
+    /// missing `name` is the directory's.
+    fn codex(&mut self, manifest: &Value) -> Result<String, Error> {
+        let at = |problem| invalid(CODEX, problem);
+        once(manifest).map_err(at)?;
+        let name = match text(manifest, "name").map_err(at)? {
+            Some(name) if !name.trim().is_empty() => match codex_name(name) {
+                true => name.to_string(),
+                false => return Err(at(Problem::Name(name.to_string()))),
+            },
+            _ => self.directory_name(codex_name)?,
+        };
+        // An empty list is no list.
+        let skills = (manifest.get("skills"))
+            .filter(|value| value.as_array().is_none_or(|values| !values.is_empty()));
+        match skills {
+            Some(value) => {
+                for raw in paths(value, "skills", "a path or a list of paths").map_err(at)? {
+                    if let Some(dir) = self.dir(raw, false).map_err(at)? {
+                        self.skills(&dir, Scan::Deep)?;
+                    }
+                }
+            }
+            None => self.skills("skills", Scan::Deep)?,
+        }
+        match manifest.get("mcpServers") {
+            Some(Value::String(raw)) => self.claude_server_file(raw, CODEX)?,
+            Some(Value::Object(servers)) => self.inline_servers(servers, CODEX)?,
+            Some(_) => return Err(at(Problem::Kind("mcpServers", "a path or an object"))),
+            None => self.default_servers()?,
+        }
+        self.codex_hooks(manifest.get("hooks"), CODEX)?;
+        Ok(name)
+    }
+
+    fn default_servers(&mut self) -> Result<(), Error> {
+        match self.files.contains(CLAUDE_MCP) {
+            true => self.servers_file(CLAUDE_MCP, mcp::Format::ClaudeCode),
+            false => Ok(()),
+        }
+    }
+
+    /// The skills in `dir`, found as `scan` says, as `skill::find` reads
+    /// them. A `SKILL.md` read before adds nothing.
+    fn skills(&mut self, dir: &str, scan: Scan) -> Result<(), Error> {
+        let inside: Vec<&str> = (self.under(dir).into_iter())
+            .filter(|path| {
+                let parts = path.split('/').count();
+                let hidden = path.split('/').any(|part| part.starts_with('.'));
+                let skill = *path == "SKILL.md" || path.ends_with("/SKILL.md");
+                skill
+                    && match scan {
+                        Scan::Children => parts == 2,
+                        Scan::Portable => parts == 2 && !hidden,
+                        Scan::Itself => parts <= 2,
+                        Scan::Deep => parts <= MAX_SKILL_DEPTH + 1 && !hidden,
+                    }
+            })
+            .filter(|path| !self.read_before(&join(dir, path), scan))
+            .collect();
+        match scan {
+            // Codex reads each `SKILL.md` as a skill, even one inside
+            // another.
+            Scan::Deep => {
+                for path in inside {
+                    self.find(dir, vec![path])?;
+                }
+                Ok(())
+            }
+            _ if inside.is_empty() => Ok(()),
+            _ => self.find(dir, inside),
+        }
+    }
+
+    /// Whether the skill whose file is `file` was read before. Outside
+    /// [`Scan::Deep`], a skill inside another belongs to it, so one inside a
+    /// skill read before was read with it.
+    fn read_before(&self, file: &str, scan: Scan) -> bool {
+        let Scan::Deep = scan else {
+            let directory = file.strip_suffix("/SKILL.md").unwrap_or("");
+            return (skill::ancestors(directory).chain(["", directory]))
+                .any(|holder| self.taken.contains(&join(holder, "SKILL.md")));
+        };
+        self.taken.contains(file)
+    }
+
+    /// The skills that `skill::find` finds in `inside`, the paths of
+    /// `SKILL.md` files relative to `dir`.
+    fn find(&mut self, dir: &str, inside: Vec<&str>) -> Result<(), Error> {
+        let name = match dir.rsplit_once('/') {
+            Some((_, last)) => last,
+            None if dir.is_empty() => self.directory,
+            None => dir,
+        };
+        let read = &mut self.read;
+        let found = skill::find(name, inside, &[], |path| read(&join(dir, path)));
+        let within = |path: String| join(dir, &path);
+        let skills = found.map_err(|error| {
+            Error::Skill(match error {
+                skill::Error::Read { path, error } => skill::Error::Read {
+                    path: within(path),
+                    error,
+                },
+                skill::Error::Invalid { path, problem } => skill::Error::Invalid {
+                    path: within(path),
+                    problem,
+                },
+                error => error,
+            })
+        })?;
+        for mut skill in skills {
+            skill.directory = within(skill.directory);
+            self.taken.insert(join(&skill.directory, "SKILL.md"));
+            self.parts.skills.push(skill);
+        }
+        Ok(())
+    }
+
+    /// A command from an entry in the manifest's `commands` object, unless
+    /// its file was read before.
+    fn command(&mut self, name: &str, entry: &Value) -> Result<Option<Command>, Problem> {
+        let wrong = || Problem::Command(name.to_string());
+        let Value::Object(_) = entry else {
+            return Err(wrong());
+        };
+        once(entry).map_err(|problem| match problem {
+            Problem::Repeated(key) => Problem::Repeated(format!("commands.{name}.{key}")),
+            problem => problem,
+        })?;
+        let body = match (text(entry, "source")?, text(entry, "content")?) {
+            (Some(raw), None) => match self.markdown(raw)? {
+                Some(file) if self.taken.insert(file.clone()) => Body::File(file),
+                _ => return Ok(None),
+            },
+            (None, Some(content)) => Body::Inline(content.to_string()),
+            _ => return Err(wrong()),
+        };
+        let owned = |key| text(entry, key).map(|value| value.map(str::to_string));
+        let tools = Problem::Kind("allowedTools", "a list of text");
+        let allowed_tools = match entry.get("allowedTools") {
+            None => None,
+            Some(Value::Array(values)) => Some(
+                (values.iter())
+                    .map(|tool| tool.as_str().map(str::to_string))
+                    .collect::<Option<_>>()
+                    .ok_or(tools)?,
+            ),
+            Some(_) => return Err(tools),
+        };
+        Ok(Some(Command {
+            name: name.to_string(),
+            body,
+            description: owned("description")?,
+            argument_hint: owned("argumentHint")?,
+            model: owned("model")?,
+            allowed_tools,
+        }))
+    }
+
+    /// Each Markdown file in `dir` and below it is a command, named by its
+    /// path from `dir`.
+    fn commands_in(&mut self, dir: &str) {
+        for (folders, file) in self.markdown_in(dir) {
+            self.push_command(folders, file);
+        }
+    }
+
+    /// The command in `file`, named after the folders it is in and its
+    /// file's name, unless the file was read before.
+    fn push_command(&mut self, folders: String, file: String) {
+        if !self.taken.insert(file.clone()) {
+            return;
+        }
+        let name = match folders.as_str() {
+            "" => stem(&file).to_string(),
+            folders => format!("{folders}:{}", stem(&file)),
+        };
+        let command = Command {
+            name,
+            body: Body::File(file.clone()),
+            description: None,
+            argument_hint: None,
+            model: None,
+            allowed_tools: None,
+        };
+        self.parts.commands.push((command, file));
+    }
+
+    /// The subagent in `file`, named after the folders it is in, then the
+    /// `name` in its front matter, or its file's name.
+    fn agent(&mut self, file: &str, folders: &str) -> Result<(), Error> {
+        if !self.taken.insert(file.to_string()) {
+            return Ok(());
+        }
+        let bytes = self.bytes(file)?;
+        let own = skill::front_matter_name(&bytes)
+            .filter(|name| !name.is_empty() && name.chars().count() <= MAX_AGENT_NAME)
+            .unwrap_or_else(|| stem(file).to_string());
+        let name = match folders {
+            "" => own,
+            folders => format!("{folders}:{own}"),
+        };
+        self.parts.agents.push(Agent {
+            name,
+            file: file.to_string(),
+        });
+        Ok(())
+    }
+
+    /// Codex's hooks: `value` from `file`, or, without one,
+    /// `hooks/hooks.json`. Each is a path or an inline hooks file, alone or
+    /// in a list of one kind.
+    fn codex_hooks(&mut self, value: Option<&Value>, file: &str) -> Result<(), Error> {
+        let at = |problem| invalid(file, problem);
+        let what = "a path, a list of paths, a hooks object, or a list of hooks objects";
+        let values = match value {
+            Some(Value::Array(values)) => values.as_slice(),
+            Some(value) => std::slice::from_ref(value),
+            None => &[],
+        };
+        if values.is_empty() {
+            if self.files.contains(HOOKS) {
+                self.hooks_file(HOOKS, true)?;
+            }
+            return Ok(());
+        }
+        if values.iter().all(|value| value.as_str().is_some()) {
+            for raw in values.iter().filter_map(Value::as_str) {
+                if let Some(path) = self.file(raw).map_err(at)? {
+                    self.hooks_file(&path, true)?;
+                }
+            }
+        } else if values.iter().all(|value| value.as_object().is_some()) {
+            for value in values {
+                let hooks = wrapped(value, true).map_err(at)?;
+                self.parts.hooks.extend(hooks);
+            }
+        } else {
+            return Err(at(Problem::Kind("hooks", what)));
+        }
+        Ok(())
+    }
+
+    /// The hooks in a hooks file, read as Codex reads one when `codex` says
+    /// so, unless the file was read before.
+    fn hooks_file(&mut self, path: &str, codex: bool) -> Result<(), Error> {
+        if !self.taken.insert(path.to_string()) {
+            return Ok(());
+        }
+        let value = self.json(path)?;
+        let hooks = wrapped(&value, codex).map_err(|problem| invalid(path, problem))?;
+        self.parts.hooks.extend(hooks);
+        Ok(())
+    }
+
+    /// Claude Code's `mcpServers` in `file`: a path to a file of servers,
+    /// the servers inline, or a list of either.
+    fn claude_servers(&mut self, value: &Value, file: &str) -> Result<(), Error> {
+        let values = match value {
+            Value::Array(values) => values.as_slice(),
+            value => std::slice::from_ref(value),
+        };
+        for value in values {
+            match value {
+                Value::String(raw) => self.claude_server_file(raw, file)?,
+                Value::Object(servers) => self.inline_servers(servers, file)?,
+                _ => {
+                    let what = "a path, an object, or a list of them";
+                    return Err(invalid(file, Problem::Kind("mcpServers", what)));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The servers in a Claude Code file that `file` names as `raw`.
+    fn claude_server_file(&mut self, raw: &str, file: &str) -> Result<(), Error> {
+        let bundle = [".mcpb", ".dxt"].iter().any(|end| raw.ends_with(end));
+        if bundle || raw.starts_with("https://") {
+            return Err(invalid(file, Problem::Bundle(raw.to_string())));
+        }
+        match self.file(raw).map_err(|problem| invalid(file, problem))? {
+            Some(path) => self.servers_file(&path, mcp::Format::ClaudeCode),
+            None => Ok(()),
+        }
+    }
+
+    /// The servers in the file at `path`, unless it was read before.
+    fn servers_file(&mut self, path: &str, format: mcp::Format) -> Result<(), Error> {
+        if !self.taken.insert(path.to_string()) {
+            return Ok(());
+        }
+        let bytes = self.bytes(path)?;
+        let servers = mcp::read_file(format, path, &bytes).map_err(Error::Mcp)?;
+        let from = |server| (server, path.to_string());
+        self.parts.servers.extend(servers.into_iter().map(from));
+        Ok(())
+    }
+
+    fn inline_servers(&mut self, servers: &[(String, Value)], file: &str) -> Result<(), Error> {
+        let servers = mcp::read_inline(file, servers).map_err(Error::Mcp)?;
+        let from = |server| (server, file.to_string());
+        self.parts.servers.extend(servers.into_iter().map(from));
+        Ok(())
+    }
+
+    /// The files in `dir` and below it, relative to `dir`. The root's is
+    /// empty.
+    fn under(&self, dir: &str) -> Vec<&'a str> {
+        self.first_under(dir, usize::MAX)
+    }
+
+    fn is_dir(&self, dir: &str) -> bool {
+        !self.first_under(dir, 1).is_empty()
+    }
+
+    /// The first `most` files in `dir` and below it, relative to `dir`.
+    fn first_under(&self, dir: &str, most: usize) -> Vec<&'a str> {
+        let prefix = match dir {
+            "" => String::new(),
+            dir => format!("{dir}/"),
+        };
+        let from = (Bound::Included(prefix.as_str()), Bound::Unbounded);
+        (self.files.range::<str, _>(from))
+            .take_while(|path| path.starts_with(&prefix))
+            .take(most)
+            .map(|path| {
+                let path: &'a str = path;
+                &path[prefix.len()..]
+            })
+            .collect()
+    }
+
+    /// Each Markdown file in `dir` and below it, with the folders between,
+    /// joined by `:`.
+    fn markdown_in(&self, dir: &str) -> Vec<(String, String)> {
+        (self.under(dir).into_iter())
+            .filter(|path| path.ends_with(".md"))
+            .map(|path| {
+                let folders = match path.rsplit_once('/') {
+                    Some((folders, _)) => folders.replace('/', ":"),
+                    None => String::new(),
+                };
+                (folders, join(dir, path))
+            })
+            .collect()
+    }
+
+    /// The file a manifest names as `raw`, which must be there, or `None`
+    /// if a manifest named it before.
+    fn file(&mut self, raw: &str) -> Result<Option<String>, Problem> {
+        let path = path(raw, false)?;
+        if !self.files.contains(path.as_str()) {
+            return Err(Problem::NotFound(raw.to_string()));
+        }
+        Ok(self.named.insert(path.clone()).then_some(path))
+    }
+
+    /// The directory a manifest names as `raw`, which must be there, or
+    /// `None` if a manifest named it before. With `dot`, `.` is the plugin's
+    /// root.
+    fn dir(&mut self, raw: &str, dot: bool) -> Result<Option<String>, Problem> {
+        let path = path(raw, dot)?;
+        if self.named.contains(&path) {
+            return Ok(None);
+        }
+        if !self.is_dir(&path) {
+            return Err(Problem::NotFound(raw.to_string()));
+        }
+        Ok(self.named.insert(path.clone()).then_some(path))
+    }
+
+    /// The Markdown file a manifest names as `raw`, which must be there, or
+    /// `None` if a manifest named it before.
+    fn markdown(&mut self, raw: &str) -> Result<Option<String>, Problem> {
+        let path = path(raw, false)?;
+        if !self.files.contains(path.as_str()) || !path.ends_with(".md") {
+            return match self.files.contains(path.as_str()) || self.is_dir(&path) {
+                true => Err(Problem::NotMarkdown(raw.to_string())),
+                false => Err(Problem::NotFound(raw.to_string())),
+            };
+        }
+        Ok(self.named.insert(path.clone()).then_some(path))
+    }
+
+    fn bytes(&mut self, path: &str) -> Result<Vec<u8>, Error> {
+        (self.read)(path).map_err(|error| Error::Read {
+            path: path.to_string(),
+            error,
+        })
+    }
+
+    /// The JSON object in the file at `path`.
+    fn json(&mut self, path: &str) -> Result<Value, Error> {
+        let bytes = self.bytes(path)?;
+        json::object(&bytes, mcp::MAX_FILE).map_err(|refusal| invalid(path, refusal.into()))
+    }
+}
+
+impl Parts {
+    /// The plugin, unless two of its components have one name. A skill and
+    /// a command share names, because Claude Code runs both as
+    /// `/<plugin>:<name>`. A subagent and an MCP server each have names of
+    /// their own.
+    fn finish(self, name: String, format: Format) -> Result<Plugin, Error> {
+        let skills = self.skills.iter().map(|skill| {
+            let file = join(&skill.directory, "SKILL.md");
+            (0, skill.name.as_str(), Kind::Skill, file)
+        });
+        let commands = (self.commands.iter())
+            .map(|(command, file)| (0, command.name.as_str(), Kind::Command, file.clone()));
+        let agents = (self.agents.iter())
+            .map(|agent| (1, agent.name.as_str(), Kind::Agent, agent.file.clone()));
+        let servers = (self.servers.iter())
+            .map(|(server, file)| (2, server.name.as_str(), Kind::Server, file.clone()));
+        let mut seen = BTreeMap::new();
+        for (space, name, kind, file) in skills.chain(commands).chain(agents).chain(servers) {
+            let origin = Origin { kind, file };
+            if let Some(first) = seen.insert((space, name), origin.clone()) {
+                return Err(Error::Twice {
+                    name: name.to_string(),
+                    first,
+                    second: origin,
+                });
+            }
+        }
+        let plugin = Plugin {
+            name,
+            format,
+            skills: self.skills,
+            commands: self
+                .commands
+                .into_iter()
+                .map(|(command, _)| command)
+                .collect(),
+            agents: self.agents,
+            hooks: self.hooks,
+            servers: self.servers.into_iter().map(|(server, _)| server).collect(),
+        };
+        Ok(plugin)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.skills.is_empty()
+            && self.commands.is_empty()
+            && self.agents.is_empty()
+            && self.hooks.is_empty()
+            && self.servers.is_empty()
+    }
+}
+
+/// A manifest's `$schema`, if it is text.
+fn schema(manifest: &Value) -> Option<&str> {
+    manifest.get("$schema").and_then(Value::as_str)
+}
+
+fn invalid(path: &str, problem: Problem) -> Error {
+    Error::Invalid {
+        path: path.to_string(),
+        problem,
+    }
+}
+
+/// Refuses an object with a key that appears twice.
+fn once(value: &Value) -> Result<(), Problem> {
+    match json::repeated(value.as_object().unwrap_or_default()) {
+        Some(key) => Err(Problem::Repeated(key.to_string())),
+        None => Ok(()),
+    }
+}
+
+/// The value of `key`, which must be text if it is there.
+fn text<'v>(value: &'v Value, key: &'static str) -> Result<Option<&'v str>, Problem> {
+    match value.get(key) {
+        None => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text)),
+        Some(_) => Err(Problem::Kind(key, "text")),
+    }
+}
+
+/// A path, or a list of them.
+fn paths<'v>(
+    value: &'v Value,
+    key: &'static str,
+    what: &'static str,
+) -> Result<Vec<&'v str>, Problem> {
+    let wrong = Problem::Kind(key, what);
+    match value {
+        Value::String(path) => Ok(vec![path]),
+        Value::Array(values) => (values.iter())
+            .map(Value::as_str)
+            .collect::<Option<_>>()
+            .ok_or(wrong),
+        _ => Err(wrong),
+    }
+}
+
+/// The path that a manifest names as `raw`, relative to the plugin's root.
+/// Each format's paths start with `./`, and `.` is the root itself where
+/// `dot` allows it, and nowhere else. A path with `..` in it is refused, as Claude Code's
+/// validator refuses one, so no path leaves the plugin.
+fn path(raw: &str, dot: bool) -> Result<String, Problem> {
+    let wrong = || Problem::Path(raw.to_string());
+    let rest = match raw.strip_prefix("./") {
+        Some(rest) => rest,
+        None if dot && raw == "." => "",
+        None => return Err(wrong()),
+    };
+    let mut parts = Vec::new();
+    for part in rest.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return Err(wrong()),
+            part => parts.push(part),
+        }
+    }
+    if parts.is_empty() && !dot {
+        return Err(wrong());
+    }
+    Ok(parts.join("/"))
+}
+
+fn join(dir: &str, path: &str) -> String {
+    match (dir, path) {
+        ("", path) => path.to_string(),
+        (dir, "") => dir.to_string(),
+        (dir, path) => format!("{dir}/{path}"),
+    }
+}
+
+/// A file's name, without `.md`.
+fn stem(file: &str) -> &str {
+    let name = file.rsplit_once('/').map_or(file, |(_, name)| name);
+    name.strip_suffix(".md").unwrap_or(name)
+}
+
+/// The hooks in a hooks file, whose events are under its `hooks` key.
+/// Claude Code requires that key, and reads no other. Codex reads one
+/// without it as having no hooks, and refuses any key but it and
+/// `description`.
+fn wrapped(value: &Value, codex: bool) -> Result<Vec<Hook>, Problem> {
+    once(value)?;
+    if codex {
+        let members = value.as_object().unwrap_or_default();
+        if let Some((key, _)) =
+            (members.iter()).find(|(key, _)| key != "hooks" && key != "description")
+        {
+            return Err(Problem::Unknown(key.clone()));
+        }
+        text(value, "description")?;
+    }
+    match value.get("hooks") {
+        Some(events_) => events(events_),
+        None if codex => Ok(Vec::new()),
+        None => Err(Problem::Missing("hooks")),
+    }
+}
+
+/// The hooks in an object of events, each with a list of groups.
+fn events(value: &Value) -> Result<Vec<Hook>, Problem> {
+    let events = value
+        .as_object()
+        .ok_or(Problem::Kind("hooks", "an object of events"))?;
+    if let Some(event) = json::repeated(events) {
+        return Err(Problem::Repeated(format!("hooks.{event}")));
+    }
+    let mut hooks = Vec::new();
+    for (event, groups) in events {
+        let groups = (groups.as_array())
+            .filter(|groups| groups.iter().all(|group| group.as_object().is_some()))
+            .ok_or_else(|| Problem::Event(event.clone()))?;
+        hooks.extend(groups.iter().map(|group| Hook {
+            event: event.clone(),
+            group: group.clone(),
+        }));
+    }
+    Ok(hooks)
+}
+
+/// A name Claude Code takes: not empty, with no whitespace, `@`, `:`, path
+/// separator, control character, or character that changes the direction
+/// of text.
+fn claude_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '@' | ':' | '/' | '\\')
+                || BIDI.contains(&c)
+        })
+}
+
+/// A name Codex takes in `.codex-plugin/plugin.json`: one Claude Code takes,
+/// of no more than 64 characters.
+fn codex_name(name: &str) -> bool {
+    claude_name(name) && name.chars().count() <= MAX_NAME
+}
+
+/// A name Agent Plugins takes: 1 to 64 of `a-z`, `0-9`, `-`, and `.`,
+/// starting and ending with a letter or digit, with no `--` or `..`.
+fn agent_plugins_name(name: &str) -> bool {
+    let edge =
+        |byte: Option<&u8>| byte.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    let bytes = name.as_bytes();
+    (1..=MAX_NAME).contains(&bytes.len())
+        && (bytes.iter()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-.".contains(b))
+        && edge(bytes.first())
+        && edge(bytes.last())
+        && !name.contains("--")
+        && !name.contains("..")
+}
+
+impl From<json::Refusal> for Problem {
+    fn from(refusal: json::Refusal) -> Problem {
+        match refusal {
+            json::Refusal::TooLong => Problem::TooLong,
+            json::Refusal::NotJson => Problem::NotJson,
+            json::Refusal::NotObject => Problem::NotObject,
+        }
+    }
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Kind::Skill => "skill",
+            Kind::Command => "command",
+            Kind::Agent => "subagent",
+            Kind::Server => "MCP server",
+        })
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Empty => write!(
+                f,
+                "the source has no plugin manifest, and nothing in Claude Code's default \
+                 locations"
+            ),
+            Error::Directory(name) => write!(
+                f,
+                "the plugin is named after its directory, but {name:?} isn't a name a plugin \
+                 may have"
+            ),
+            Error::Read { path, error } => write!(f, "couldn't read {path}: {error}"),
+            Error::Invalid { path, problem } => write!(f, "{path}: {problem}"),
+            Error::Skill(error) => write!(f, "{error}"),
+            Error::Mcp(error) => write!(f, "{error}"),
+            Error::Twice {
+                name,
+                first,
+                second,
+            } => write!(
+                f,
+                "two components are named `{name}`: the {} in {}, and the {} in {}",
+                first.kind, first.file, second.kind, second.file
+            ),
+        }
+    }
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let max = mcp::MAX_FILE;
+        match self {
+            Problem::TooLong => write!(f, "it is longer than {max} bytes"),
+            Problem::NotJson => write!(f, "it isn't JSON"),
+            Problem::NotObject => write!(f, "it isn't an object"),
+            Problem::Repeated(key) => write!(f, "`{key}` appears twice"),
+            Problem::Missing(key) => write!(f, "it has no `{key}`"),
+            Problem::Kind(key, what) => write!(f, "`{key}` must be {what}"),
+            Problem::Schema(None) => write!(
+                f,
+                "it has no `$schema`, so it isn't `{SCHEMA}`, and the plugin has no other \
+                 manifest"
+            ),
+            Problem::Schema(Some(schema)) => write!(
+                f,
+                "its `$schema` is `{schema}`, not `{SCHEMA}`, and the plugin has no other \
+                 manifest"
+            ),
+            Problem::Name(name) => {
+                write!(
+                    f,
+                    "`name` is {name:?}, which isn't a name its format allows"
+                )
+            }
+            Problem::Path(path) => {
+                write!(f, "`{path}` must start with `./`, and have no `..` in it")
+            }
+            Problem::NotFound(path) => write!(f, "`{path}` names nothing in the plugin"),
+            Problem::NotMarkdown(path) => write!(f, "`{path}` isn't a Markdown file"),
+            Problem::Bundle(path) => {
+                write!(
+                    f,
+                    "`{path}` is an MCP bundle, which only Claude Code unpacks"
+                )
+            }
+            Problem::Unknown(key) => write!(f, "`{key}` isn't a key the format defines"),
+            Problem::Event(event) => {
+                write!(f, "the hooks on `{event}` must be a list of objects")
+            }
+            Problem::Command(name) => write!(
+                f,
+                "the command `{name}` must be an object that sets one of `source` and `content`"
+            ),
+        }
+    }
+}

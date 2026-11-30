@@ -145,6 +145,16 @@ pub enum Problem {
     Header(String),
 }
 
+impl From<json::Refusal> for Problem {
+    fn from(refusal: json::Refusal) -> Problem {
+        match refusal {
+            json::Refusal::TooLong => Problem::TooLong,
+            json::Refusal::NotJson => Problem::NotJson,
+            json::Refusal::NotObject => Problem::NotObject,
+        }
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -259,18 +269,34 @@ pub fn find<'a>(
         .into_iter()
         .find(has)
         .ok_or(Error::NoFile)?;
-    let path = format.file().to_string();
-    let bytes = match read(&path) {
+    let path = format.file();
+    let bytes = match read(path) {
         Ok(bytes) => bytes,
-        Err(error) => return Err(Error::Read { path, error }),
+        Err(error) => {
+            let path = path.to_string();
+            return Err(Error::Read { path, error });
+        }
     };
-    match parse(format, &bytes) {
-        Ok(servers) => Ok((format, servers)),
-        Err((server, problem)) => Err(Error::Invalid {
-            path,
-            server,
-            problem,
-        }),
+    Ok((format, read_file(format, path, &bytes)?))
+}
+
+/// The servers in the file at `path`, written in `format`, whose bytes are
+/// `bytes`.
+pub(crate) fn read_file(format: Format, path: &str, bytes: &[u8]) -> Result<Vec<Server>, Error> {
+    parse(format, bytes).map_err(|failure| invalid(path, failure))
+}
+
+/// The Claude Code servers in `servers`, an object that a file at `path`
+/// holds inline.
+pub(crate) fn read_inline(path: &str, servers: &[(String, Value)]) -> Result<Vec<Server>, Error> {
+    entries(Format::ClaudeCode, servers).map_err(|failure| invalid(path, failure))
+}
+
+fn invalid(path: &str, (server, problem): Failure) -> Error {
+    Error::Invalid {
+        path: path.to_string(),
+        server,
+        problem,
     }
 }
 
@@ -279,12 +305,8 @@ type Failure = (Option<String>, Problem);
 
 fn parse(format: Format, bytes: &[u8]) -> Result<Vec<Server>, Failure> {
     let file = |problem| (None, problem);
-    if bytes.len() > MAX_FILE {
-        return Err(file(Problem::TooLong));
-    }
-    let text = std::str::from_utf8(bytes).map_err(|_| file(Problem::NotJson))?;
-    let value = json::parse(text).ok_or_else(|| file(Problem::NotJson))?;
-    let top = value.as_object().ok_or_else(|| file(Problem::NotObject))?;
+    let value = json::object(bytes, MAX_FILE).map_err(|refusal| file(refusal.into()))?;
+    let top = value.as_object().unwrap_or_default();
     let servers = match format {
         // Claude Code reads a file with no `mcpServers` as the servers
         // themselves.
@@ -313,6 +335,10 @@ fn parse(format: Format, bytes: &[u8]) -> Result<Vec<Server>, Failure> {
             servers_of(&value).map_err(file)?
         }
     };
+    entries(format, servers)
+}
+
+fn entries(format: Format, servers: &[(String, Value)]) -> Result<Vec<Server>, Failure> {
     let mut seen = BTreeSet::new();
     servers
         .iter()
@@ -340,12 +366,10 @@ fn servers_of(value: &Value) -> Result<&[(String, Value)], Problem> {
     servers.as_object().ok_or(Problem::Kind("mcpServers"))
 }
 
-/// Refuses an object with a name that appears twice, which JSON readers
-/// read in different ways.
+/// Refuses an object with a name that appears twice.
 fn once(members: &[(String, Value)]) -> Result<(), Problem> {
-    let mut seen = BTreeSet::new();
-    match members.iter().find(|(key, _)| !seen.insert(key.as_str())) {
-        Some((key, _)) => Err(Problem::Repeated(key.clone())),
+    match json::repeated(members) {
+        Some(key) => Err(Problem::Repeated(key.to_string())),
         None => Ok(()),
     }
 }

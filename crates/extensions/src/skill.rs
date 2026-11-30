@@ -213,7 +213,7 @@ pub fn find<'a>(
 }
 
 /// The directories that hold `directory`, but not the root.
-fn ancestors(directory: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn ancestors(directory: &str) -> impl Iterator<Item = &str> {
     directory
         .char_indices()
         .filter(|(_, c)| *c == '/')
@@ -251,6 +251,14 @@ fn parse(directory: &str, name: &str, bytes: &[u8]) -> Result<Skill, Problem> {
         MAX_COMPATIBILITY,
     )?;
     Ok(skill)
+}
+
+/// The `name` in the front matter at the start of `bytes`, if it has front
+/// matter that this reader takes, and a `name` in it. A Claude Code
+/// subagent's file starts with front matter of the same form.
+pub(crate) fn front_matter_name(bytes: &[u8]) -> Option<String> {
+    let yaml = std::str::from_utf8(front_matter(bytes).ok()?).ok()?;
+    Keys::read(yaml).ok()?.name
 }
 
 /// The YAML between a first line of `---` and the next line of `---`. A

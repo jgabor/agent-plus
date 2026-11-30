@@ -5,7 +5,7 @@
 
 /// A JSON value. An object keeps each of its members in order, even one
 /// whose name came before, so that a reader can refuse it.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Null,
     Bool(bool),
@@ -52,6 +52,38 @@ impl Value {
             _ => None,
         }
     }
+}
+
+/// Why bytes aren't one JSON object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    TooLong,
+    NotJson,
+    NotObject,
+}
+
+/// Reads `bytes`, of which there may be no more than `max`, as one JSON
+/// object. The bound comes first, so a file that is too long is never
+/// parsed.
+pub fn object(bytes: &[u8], max: usize) -> Result<Value, Refusal> {
+    if bytes.len() > max {
+        return Err(Refusal::TooLong);
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| Refusal::NotJson)?;
+    match parse(text).ok_or(Refusal::NotJson)? {
+        value @ Value::Object(_) => Ok(value),
+        _ => Err(Refusal::NotObject),
+    }
+}
+
+/// The first name in `members` that appears twice, which JSON readers read
+/// in different ways.
+pub fn repeated(members: &[(String, Value)]) -> Option<&str> {
+    let mut seen = std::collections::BTreeSet::new();
+    members
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .find(|name| !seen.insert(*name))
 }
 
 /// Reads `text` as one JSON value, or `None` if it isn't one.

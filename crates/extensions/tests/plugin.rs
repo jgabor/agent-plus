@@ -1,0 +1,992 @@
+//! Reads a plugin into the neutral model, as SPEC.md's `PLUGIN` and each
+//! format's publisher say. The fixtures are the manifests that the Agent
+//! Plugins 1.0.0 specification, Codex's documentation, and Claude Code's
+//! documentation publish.
+
+use std::collections::BTreeMap;
+use std::io;
+
+use agentfile::Harness;
+use extensions::mcp::{self, MAX_FILE};
+use extensions::plugin::{
+    self, Body, CLAUDE_CODE, CODEX, Error, Format, Kind, Origin, Plugin, Problem, ROOT,
+};
+
+const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
+const MCP_SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
+
+const BOTH: [Harness; 2] = [Harness::Claude, Harness::Codex];
+
+/// A source's files, by path.
+struct Source(BTreeMap<String, Vec<u8>>);
+
+impl Source {
+    fn new(files: &[(&str, &str)]) -> Source {
+        Source(
+            files
+                .iter()
+                .map(|(path, text)| (path.to_string(), text.as_bytes().to_vec()))
+                .collect(),
+        )
+    }
+
+    fn with(mut self, path: &str, text: &str) -> Source {
+        self.0.insert(path.to_string(), text.as_bytes().to_vec());
+        self
+    }
+
+    fn read(&self, target: Harness) -> Result<Plugin, Error> {
+        plugin::read(
+            "source",
+            self.0.keys().map(String::as_str),
+            target,
+            |path| match self.0.get(path) {
+                Some(bytes) => Ok(bytes.clone()),
+                None => panic!("read a file the source doesn't have: {path}"),
+            },
+        )
+    }
+
+    fn plugin(&self, target: Harness) -> Plugin {
+        self.read(target).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// The problem with the file at `path`, for each target.
+    fn problem(&self, path: &str) -> Problem {
+        let problems: Vec<Problem> = BOTH
+            .iter()
+            .map(|target| match self.read(*target) {
+                Err(Error::Invalid {
+                    path: found,
+                    problem,
+                }) => {
+                    assert_eq!(found, path, "{problem:?}");
+                    problem
+                }
+                other => panic!("expected a problem in {path}, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(problems[0], problems[1]);
+        problems[0].clone()
+    }
+}
+
+fn skill(name: &str) -> String {
+    format!("---\nname: {name}\ndescription: Does {name}.\n---\nBody.\n")
+}
+
+fn root(name: &str) -> String {
+    format!(r#"{{"$schema": "{SCHEMA}", "name": "{name}"}}"#)
+}
+
+fn named(name: &str) -> String {
+    format!(r#"{{"name": "{name}"}}"#)
+}
+
+fn names(plugin: &Plugin) -> BTreeMap<&'static str, Vec<String>> {
+    BTreeMap::from([
+        (
+            "skills",
+            plugin.skills.iter().map(|s| s.name.clone()).collect(),
+        ),
+        (
+            "commands",
+            plugin.commands.iter().map(|c| c.name.clone()).collect(),
+        ),
+        (
+            "agents",
+            plugin.agents.iter().map(|a| a.name.clone()).collect(),
+        ),
+        (
+            "hooks",
+            plugin.hooks.iter().map(|h| h.event.clone()).collect(),
+        ),
+        (
+            "servers",
+            plugin.servers.iter().map(|s| s.name.clone()).collect(),
+        ),
+    ])
+}
+
+fn listed(pairs: &[(&'static str, &[&str])]) -> BTreeMap<&'static str, Vec<String>> {
+    let mut all: BTreeMap<&'static str, Vec<String>> =
+        ["skills", "commands", "agents", "hooks", "servers"]
+            .into_iter()
+            .map(|kind| (kind, Vec::new()))
+            .collect();
+    for (kind, names) in pairs {
+        all.insert(kind, names.iter().map(|name| name.to_string()).collect());
+    }
+    all
+}
+
+fn hooks_file(event: &str) -> String {
+    format!(
+        r#"{{"hooks": {{"{event}": [{{"hooks": [{{"type": "command", "command": "true"}}]}}]}}}}"#
+    )
+}
+
+const CLAUDE_MCP: &str = r#"{"mcpServers": {"db": {"command": "node"}}}"#;
+
+fn plugins_mcp(server: &str) -> String {
+    format!(
+        r#"{{"$schema": "{MCP_SCHEMA}", "mcpServers": {{"{server}": {{"type": "stdio", "command": "x"}}}}}}"#
+    )
+}
+
+#[test]
+fn reads_the_agent_plugins_examples() {
+    let minimal = include_str!("plugin/agent-plugins-minimal.json");
+    let source = Source::new(&[(ROOT, minimal)]);
+    for target in BOTH {
+        let plugin = source.plugin(target);
+        assert_eq!(plugin.name, "minimal-plugin");
+        assert_eq!(plugin.format, Format::AgentPlugins);
+        assert_eq!(names(&plugin), listed(&[]));
+    }
+
+    // §6.1's reports-plugin, with the full manifest of §5.2.
+    let full = include_str!("plugin/agent-plugins-full.json");
+    let source = Source::new(&[
+        (ROOT, full),
+        ("skills/summarize/SKILL.md", &skill("summarize")),
+        ("mcp.json", include_str!("mcp/agent-plugins-servers.json")),
+    ]);
+    for target in BOTH {
+        let plugin = source.plugin(target);
+        assert_eq!(plugin.name, "plugin-name");
+        assert_eq!(plugin.skills[0].directory, "skills/summarize");
+        assert_eq!(
+            names(&plugin),
+            listed(&[
+                ("skills", &["summarize"]),
+                (
+                    "servers",
+                    &["local-validator", "deployment-api", "legacy-events"]
+                ),
+            ])
+        );
+    }
+
+    let extensions = include_str!("plugin/agent-plugins-extensions.json");
+    let plugin = Source::new(&[(ROOT, extensions)]).plugin(Harness::Claude);
+    assert_eq!(plugin.name, "example-plugin");
+}
+
+#[test]
+fn reads_the_codex_examples() {
+    let first = Source::new(&[
+        (ROOT, include_str!("plugin/codex-first-plugin.json")),
+        ("skills/hello/SKILL.md", &skill("hello")),
+    ]);
+    let plugin = first.plugin(Harness::Codex);
+    assert_eq!(plugin.name, "my-first-plugin");
+    assert_eq!(names(&plugin), listed(&[("skills", &["hello"])]));
+
+    let openai = Source::new(&[
+        (ROOT, include_str!("plugin/codex-openai.json")),
+        ("skills/setup/SKILL.md", &skill("setup")),
+        ("hooks/hooks.json", &hooks_file("SessionStart")),
+        (".app.json", r#"{"apps": {}}"#),
+    ]);
+    let plugin = openai.plugin(Harness::Codex);
+    assert_eq!(plugin.name, "my-plugin");
+    assert_eq!(
+        names(&plugin),
+        listed(&[("skills", &["setup"]), ("hooks", &["SessionStart"])])
+    );
+
+    // The same notes plugin in both of Codex's formats.
+    let skills = ("skills/get-started/SKILL.md", skill("get-started"));
+    let portable = Source::new(&[
+        (ROOT, include_str!("plugin/codex-notes-plugin.json")),
+        (skills.0, &skills.1),
+        (
+            "mcp.json",
+            &format!(
+                r#"{{"$schema": "{MCP_SCHEMA}", "mcpServers": {{"notes": {{"type": "streamable-http", "url": "https://example.com/mcp"}}}}}}"#
+            ),
+        ),
+    ]);
+    let legacy = Source::new(&[
+        (CODEX, include_str!("plugin/codex-notes-legacy.json")),
+        (skills.0, &skills.1),
+        (
+            ".mcp.json",
+            r#"{"mcpServers": {"notes": {"type": "http", "url": "https://example.com/mcp"}}}"#,
+        ),
+    ]);
+    for (source, format) in [(portable, Format::AgentPlugins), (legacy, Format::Codex)] {
+        for target in BOTH {
+            let plugin = source.plugin(target);
+            assert_eq!(plugin.name, "acme-notes");
+            assert_eq!(plugin.format, format);
+            assert_eq!(
+                names(&plugin),
+                listed(&[("skills", &["get-started"]), ("servers", &["notes"])])
+            );
+        }
+    }
+}
+
+#[test]
+fn reads_the_claude_code_example() {
+    let source = Source::new(&[
+        (
+            CLAUDE_CODE,
+            include_str!("plugin/claude-code-deploy-tools.json"),
+        ),
+        ("extra-skills/audit/SKILL.md", &skill("audit")),
+        ("skills/deploy/SKILL.md", &skill("deploy")),
+        ("commands/status.md", "Show the status.\n"),
+        (
+            "commands/ignored.md",
+            "The manifest replaces this folder.\n",
+        ),
+        ("agents/reviewer.md", "---\nname: reviewer\n---\nReview.\n"),
+        ("config/extra-hooks.json", &hooks_file("PreToolUse")),
+        ("hooks/hooks.json", &hooks_file("PostToolUse")),
+        ("server.js", ""),
+        (".lsp.json", "{}"),
+        ("styles/terse.md", ""),
+        ("themes/dark.json", "{}"),
+        ("config/monitors.json", "[]"),
+    ]);
+    let plugin = source.plugin(Harness::Claude);
+    assert_eq!(plugin.name, "deploy-tools");
+    assert_eq!(plugin.format, Format::ClaudeCode);
+    assert_eq!(
+        names(&plugin),
+        listed(&[
+            ("skills", &["deploy", "audit"]),
+            ("commands", &["status", "about"]),
+            ("agents", &["reviewer"]),
+            ("hooks", &["PostToolUse", "PreToolUse"]),
+            ("servers", &["deploy-api"]),
+        ])
+    );
+    let about = &plugin.commands[1];
+    assert_eq!(
+        about.body,
+        Body::Inline("Explain what the deploy-tools plugin provides.".into())
+    );
+    assert_eq!(about.description.as_deref(), Some("Describe this plugin"));
+    assert_eq!(
+        plugin.commands[0].body,
+        Body::File("commands/status.md".into())
+    );
+}
+
+#[test]
+fn a_plugin_with_several_manifests_is_read_from_the_targets_first() {
+    let all = Source::new(&[
+        (CLAUDE_CODE, &named("from-claude")),
+        (ROOT, &root("from-root")),
+        (CODEX, &named("from-codex")),
+    ]);
+    let name = |source: &Source, target| source.plugin(target).name;
+    assert_eq!(name(&all, Harness::Claude), "from-claude");
+    assert_eq!(name(&all, Harness::Codex), "from-root");
+
+    // Agent Plugins comes before the others.
+    let no_claude = Source::new(&[(ROOT, &root("from-root")), (CODEX, &named("from-codex"))]);
+    assert_eq!(name(&no_claude, Harness::Claude), "from-root");
+    let no_root = Source::new(&[
+        (CLAUDE_CODE, &named("from-claude")),
+        (CODEX, &named("from-codex")),
+    ]);
+    assert_eq!(name(&no_root, Harness::Claude), "from-claude");
+    assert_eq!(name(&no_root, Harness::Codex), "from-codex");
+    let only_claude = Source::new(&[(CLAUDE_CODE, &named("from-claude"))]);
+    assert_eq!(name(&only_claude, Harness::Codex), "from-claude");
+    let only_codex = Source::new(&[(CODEX, &named("from-codex"))]);
+    assert_eq!(name(&only_codex, Harness::Claude), "from-codex");
+    assert_eq!(only_codex.plugin(Harness::Claude).format, Format::Codex);
+
+    // A root `plugin.json` that isn't Agent Plugins' is no manifest, when
+    // the plugin has another.
+    for text in [named("other").as_str(), "not json"] {
+        let source = Source::new(&[(ROOT, text), (CODEX, &named("from-codex"))]);
+        for target in BOTH {
+            assert_eq!(name(&source, target), "from-codex");
+        }
+    }
+}
+
+#[test]
+fn a_root_plugin_json_with_no_agent_plugins_schema_and_no_other_manifest_is_an_error() {
+    let other = r#"{"$schema": "https://example.com/plugin.json", "name": "p"}"#;
+    assert_eq!(
+        Source::new(&[(ROOT, other)]).problem(ROOT),
+        Problem::Schema(Some("https://example.com/plugin.json".into()))
+    );
+    assert_eq!(
+        Source::new(&[(ROOT, &named("p"))]).problem(ROOT),
+        Problem::Schema(None)
+    );
+    let older = SCHEMA.replace("1.0.0", "0.9.0");
+    let message = Source::new(&[(ROOT, &format!(r#"{{"$schema": "{older}", "name": "p"}}"#))])
+        .read(Harness::Codex)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains(ROOT) && message.contains(&older),
+        "{message}"
+    );
+    assert_eq!(
+        Source::new(&[(ROOT, "[]")]).problem(ROOT),
+        Problem::NotObject
+    );
+}
+
+#[test]
+fn a_source_with_no_manifest_is_read_from_claude_codes_default_locations() {
+    let source = Source::new(&[
+        ("skills/review/SKILL.md", &skill("review")),
+        ("commands/db/migrate.md", "Migrate.\n"),
+        ("commands/notes.txt", "Not a command.\n"),
+        (
+            "agents/review/security.md",
+            "---\nname: audit\n---\nAudit.\n",
+        ),
+        ("agents/helper.md", "No front matter.\n"),
+        ("hooks/hooks.json", &hooks_file("Stop")),
+        (".mcp.json", CLAUDE_MCP),
+        ("mcp.json", "an Agent Plugins file, which isn't read"),
+        ("README.md", "Hello.\n"),
+    ]);
+    for target in BOTH {
+        let plugin = source.plugin(target);
+        assert_eq!(plugin.name, "source");
+        assert_eq!(plugin.format, Format::ClaudeCode);
+        assert_eq!(
+            names(&plugin),
+            listed(&[
+                ("skills", &["review"]),
+                ("commands", &["db:migrate"]),
+                ("agents", &["helper", "review:audit"]),
+                ("hooks", &["Stop"]),
+                ("servers", &["db"]),
+            ])
+        );
+        assert_eq!(plugin.agents[1].file, "agents/review/security.md");
+    }
+
+    // With no `skills/`, a `SKILL.md` at the root is the one skill.
+    let single = Source::new(&[("SKILL.md", &skill("source"))]);
+    let plugin = single.plugin(Harness::Claude);
+    assert_eq!(names(&plugin), listed(&[("skills", &["source"])]));
+    assert_eq!(plugin.skills[0].directory, "");
+
+    // The name comes from the directory, so it must be one a plugin may
+    // have.
+    let result = plugin::read(
+        "a:b",
+        ["commands/c.md"],
+        Harness::Claude,
+        |_| Ok(Vec::new()),
+    );
+    assert!(matches!(result, Err(Error::Directory(name)) if name == "a:b"));
+}
+
+#[test]
+fn a_source_with_nothing_in_those_locations_is_an_error() {
+    let sources = [
+        Source::new(&[]),
+        Source::new(&[("README.md", "Hello.\n"), ("src/main.rs", "")]),
+        Source::new(&[("skills/notes.md", ""), ("commands/a.txt", "")]),
+        Source::new(&[(".mcp.json", "{}")]),
+    ];
+    for source in sources {
+        for target in BOTH {
+            assert!(matches!(source.read(target), Err(Error::Empty)));
+        }
+    }
+    // Before its directory's name is looked at.
+    let empty = plugin::read("a b", ["README.md"], Harness::Claude, |_| Ok(Vec::new()));
+    assert!(matches!(empty, Err(Error::Empty)), "{empty:?}");
+}
+
+#[test]
+fn a_root_plugin_json_reads_skills_and_mcp_servers_as_agent_plugins_says() {
+    let source = Source::new(&[
+        (ROOT, &root("p")),
+        ("skills/a/SKILL.md", &skill("a")),
+        // Only an immediate child of `skills/` is a skill.
+        ("skills/group/b/SKILL.md", &skill("b")),
+        ("mcp.json", &plugins_mcp("portable")),
+        // These are Claude Code's, which a root `plugin.json` doesn't read.
+        (".mcp.json", CLAUDE_MCP),
+        ("commands/c.md", ""),
+        ("agents/d.md", ""),
+        ("SKILL.md", &skill("source")),
+    ]);
+    for target in BOTH {
+        let plugin = source.plugin(target);
+        assert_eq!(
+            names(&plugin),
+            listed(&[("skills", &["a"]), ("servers", &["portable"])])
+        );
+    }
+    // Codex skips a hidden folder.
+    let hidden = source.with("skills/.c/SKILL.md", &skill("c"));
+    assert_eq!(names(&hidden.plugin(Harness::Codex))["skills"], ["a"]);
+}
+
+#[test]
+fn a_root_plugin_json_reads_hooks_as_codex_does() {
+    let openai = |hooks: &str| {
+        format!(
+            r#"{{"$schema": "{SCHEMA}", "name": "p", "extensions": {{"com.openai": {{{hooks}}}}}}}"#
+        )
+    };
+    let files = [
+        ("hooks/hooks.json", hooks_file("Default")),
+        ("hooks/a.json", hooks_file("A")),
+        ("hooks/b.json", hooks_file("B")),
+    ];
+    let source = |manifest: &str| {
+        let mut source = Source::new(&[(ROOT, manifest)]);
+        for (path, text) in &files {
+            source = source.with(path, text);
+        }
+        source
+    };
+    let events = |source: Source| -> Vec<String> {
+        let plugin = source.plugin(Harness::Claude);
+        assert_eq!(plugin, source.plugin(Harness::Codex));
+        plugin.hooks.into_iter().map(|hook| hook.event).collect()
+    };
+
+    // The `hooks` key replaces `hooks/hooks.json`, in each of its forms.
+    let cases = [
+        (r#""hooks": "./hooks/a.json""#, vec!["A"]),
+        (
+            r#""hooks": ["./hooks/a.json", "./hooks/b.json"]"#,
+            vec!["A", "B"],
+        ),
+        (
+            r#""hooks": {"hooks": {"Inline": [{"hooks": []}]}}"#,
+            vec!["Inline"],
+        ),
+        (
+            r#""hooks": [{"hooks": {"One": []}}, {"description": "d", "hooks": {"Two": [{}]}}]"#,
+            vec!["Two"],
+        ),
+        ("", vec!["Default"]),
+    ];
+    for (hooks, expected) in cases {
+        assert_eq!(events(source(&openai(hooks))), expected, "{hooks}");
+    }
+
+    // With no `com.openai` object, `.codex-plugin/plugin.json` has them.
+    let overlay = r#"{"name": "o", "hooks": "./hooks/b.json"}"#;
+    assert_eq!(events(source(&root("p")).with(CODEX, overlay)), ["B"]);
+    // An object that is there replaces it, even without `hooks`.
+    let other = openai(r#""interface": {}"#);
+    assert_eq!(events(source(&other).with(CODEX, overlay)), ["Default"]);
+    // An `extensions` that isn't an object is ignored, as §8.1 says.
+    let ignored = format!(r#"{{"$schema": "{SCHEMA}", "name": "p", "extensions": []}}"#);
+    assert_eq!(events(source(&ignored).with(CODEX, overlay)), ["B"]);
+    assert_eq!(events(source(&root("p"))), ["Default"]);
+
+    // An inline object is a hooks file, with its `hooks` key.
+    // Codex reads one with no `hooks` as having none, and refuses one with
+    // a key it doesn't define.
+    assert_eq!(
+        source(&openai(r#""hooks": {"Stop": []}"#)).problem(ROOT),
+        Problem::Unknown("Stop".into())
+    );
+    assert!(events(source(&openai(r#""hooks": {"description": "d"}"#))).is_empty());
+    let twice = openai(r#""hooks": "./hooks/a.json", "hooks": "./hooks/b.json""#);
+    assert_eq!(
+        source(&twice).problem(ROOT),
+        Problem::Repeated("com.openai.hooks".into())
+    );
+    assert_eq!(
+        source(&openai(r#""hooks": ["./hooks/a.json", {"hooks": {}}]"#)).problem(ROOT),
+        Problem::Kind(
+            "hooks",
+            "a path, a list of paths, a hooks object, or a list of hooks objects"
+        )
+    );
+}
+
+#[test]
+fn a_claude_code_manifest_reads_each_component_key_as_claude_code_does() {
+    let base = || {
+        Source::new(&[
+            ("skills/a/SKILL.md", &skill("a")),
+            ("more/b/SKILL.md", &skill("b")),
+            ("one/SKILL.md", &skill("one")),
+            ("commands/c.md", ""),
+            ("other/d.md", ""),
+            ("other/sub/e.md", ""),
+            ("agents/f.md", ""),
+            ("custom/review/g.md", ""),
+            ("hooks/hooks.json", &hooks_file("Default")),
+            ("hooks/more.json", &hooks_file("More")),
+            (".mcp.json", CLAUDE_MCP),
+            (
+                "servers.json",
+                r#"{"api": {"type": "http", "url": "https://a"}}"#,
+            ),
+        ])
+    };
+    let with = |keys: &str| {
+        base()
+            .with(CLAUDE_CODE, &format!(r#"{{"name": "p"{keys}}}"#))
+            .plugin(Harness::Claude)
+    };
+    assert_eq!(
+        names(&with("")),
+        listed(&[
+            ("skills", &["a"]),
+            ("commands", &["c"]),
+            ("agents", &["f"]),
+            ("hooks", &["Default"]),
+            ("servers", &["db"]),
+        ])
+    );
+    let plugin = with(
+        r#", "skills": ["./more/", "./one"],
+        "commands": ["./other", "./commands/c.md"],
+        "agents": "./custom/review/g.md",
+        "hooks": ["./hooks/more.json", {"Inline": [{}]}],
+        "mcpServers": ["./servers.json", {"inline": {"command": "x"}}]"#,
+    );
+    assert_eq!(
+        names(&plugin),
+        listed(&[
+            // `skills` adds to `skills/`, and `commands` and `agents` replace
+            // their folders.
+            ("skills", &["a", "b", "one"]),
+            ("commands", &["d", "sub:e", "c"]),
+            // A subagent the manifest names has no folder in its name.
+            ("agents", &["g"]),
+            // `hooks` and `mcpServers` add to their files.
+            ("hooks", &["Default", "More", "Inline"]),
+            ("servers", &["db", "api", "inline"]),
+        ])
+    );
+    assert_eq!(plugin.skills[2].directory, "one");
+    // `.` is the plugin's root, whose `one/` holds a skill.
+    let root_skill = with(r#", "skills": ".""#);
+    assert_eq!(names(&root_skill)["skills"], ["a", "one"]);
+}
+
+#[test]
+fn a_claude_code_manifest_refuses_what_claude_code_refuses() {
+    let base = Source::new(&[
+        ("commands/c.md", ""),
+        ("x.json", "{}"),
+        ("h.json", &hooks_file("Stop")),
+        ("dir/a.txt", ""),
+    ]);
+    let manifest = |keys: &str| {
+        let source = Source(base.0.clone());
+        source.with(CLAUDE_CODE, &format!(r#"{{"name": "p", {keys}}}"#))
+    };
+    let cases = [
+        (
+            r#""commands": "commands/c.md""#,
+            Problem::Path("commands/c.md".into()),
+        ),
+        (
+            r#""commands": "./../c.md""#,
+            Problem::Path("./../c.md".into()),
+        ),
+        (
+            r#""commands": "./nothing.md""#,
+            Problem::NotFound("./nothing.md".into()),
+        ),
+        (r#""agents": "./dir""#, Problem::NotMarkdown("./dir".into())),
+        (
+            r#""agents": "./x.json""#,
+            Problem::NotMarkdown("./x.json".into()),
+        ),
+        (
+            r#""skills": "./x.json""#,
+            Problem::NotFound("./x.json".into()),
+        ),
+        (
+            r#""mcpServers": "./bundle.mcpb""#,
+            Problem::Bundle("./bundle.mcpb".into()),
+        ),
+        (
+            r#""mcpServers": "https://example.com/s.mcpb""#,
+            Problem::Bundle("https://example.com/s.mcpb".into()),
+        ),
+        (
+            r#""commands": {"a": {"source": "./commands/c.md", "content": "x"}}"#,
+            Problem::Command("a".into()),
+        ),
+        (r#""commands": {"a": {}}"#, Problem::Command("a".into())),
+        (
+            r#""commands": 1"#,
+            Problem::Kind("commands", "a path, a list of paths, or an object"),
+        ),
+        (
+            r#""hooks": [1]"#,
+            Problem::Kind("hooks", "a path, a hooks object, or a list of them"),
+        ),
+        (r#""name": "q""#, Problem::Repeated("name".into())),
+        // The root is a skills path only.
+        (r#""commands": "./""#, Problem::Path("./".into())),
+        (r#""agents": ".""#, Problem::Path(".".into())),
+        (
+            r#""commands": {"a": {"source": "./commands/c.md", "source": "./x.md"}}"#,
+            Problem::Repeated("commands.a.source".into()),
+        ),
+    ];
+    for (keys, problem) in cases {
+        assert_eq!(manifest(keys).problem(CLAUDE_CODE), problem, "{keys}");
+    }
+    let names = [
+        ("", ""),
+        ("a b", "a b"),
+        ("a@b", "a@b"),
+        ("a:b", "a:b"),
+        ("a/b", "a/b"),
+        (r"a\\b", "a\\b"),
+        ("a\u{202e}b", "a\u{202e}b"),
+        (r"a\u0001b", "a\u{1}b"),
+    ];
+    for (json, name) in names {
+        let source = Source::new(&[(CLAUDE_CODE, &format!(r#"{{"name": "{json}"}}"#))]);
+        assert_eq!(source.problem(CLAUDE_CODE), Problem::Name(name.into()));
+    }
+    let source = Source::new(&[(CLAUDE_CODE, "{}")]);
+    assert_eq!(source.problem(CLAUDE_CODE), Problem::Missing("name"));
+}
+
+#[test]
+fn a_file_is_read_as_one_component_at_most() {
+    // Naming a default location again adds nothing, as it adds nothing to
+    // Claude Code.
+    let source = Source::new(&[
+        (
+            CLAUDE_CODE,
+            r#"{"name": "p", "skills": ["./skills/", "./skills/x"],
+            "hooks": ["./hooks/hooks.json", "./hooks/hooks.json"],
+            "mcpServers": "./.mcp.json",
+            "commands": ["./a", "./a/b", "./a/b/c", "./a/b/c/x.md", "./a"]}"#,
+        ),
+        ("skills/x/SKILL.md", &skill("x")),
+        ("hooks/hooks.json", &hooks_file("Stop")),
+        (".mcp.json", CLAUDE_MCP),
+        ("a/b/c/x.md", ""),
+    ]);
+    let plugin = source.plugin(Harness::Claude);
+    assert_eq!(
+        names(&plugin),
+        listed(&[
+            ("skills", &["x"]),
+            // Nested folders don't make one file many commands.
+            ("commands", &["b:c:x"]),
+            ("hooks", &["Stop"]),
+            ("servers", &["db"]),
+        ])
+    );
+
+    // A skill inside one read before was read with it.
+    let nested = Source::new(&[
+        (
+            CLAUDE_CODE,
+            r#"{"name": "p", "skills": ["./skills/a", "./skills/a/sub"]}"#,
+        ),
+        ("skills/a/SKILL.md", &skill("a")),
+        ("skills/a/sub/SKILL.md", &skill("sub")),
+    ]);
+    assert_eq!(names(&nested.plugin(Harness::Claude))["skills"], ["a"]);
+
+    // So what the reader holds grows with the files, not with the
+    // manifest's paths times the files.
+    let depth = 300;
+    let dirs: Vec<String> = (1..=depth).map(|n| "d/".repeat(n)).collect();
+    let listed: Vec<String> = dirs.iter().map(|dir| format!("\"./{dir}\"")).collect();
+    let manifest = format!(r#"{{"name": "p", "commands": [{}]}}"#, listed.join(", "));
+    let mut source = Source::new(&[(CLAUDE_CODE, &manifest)]);
+    for (n, dir) in dirs.iter().enumerate() {
+        source = source.with(&format!("{dir}{n}.md"), "");
+    }
+    assert_eq!(source.plugin(Harness::Claude).commands.len(), depth);
+}
+
+#[test]
+fn a_codex_compatibility_manifest_reads_as_codex_does() {
+    // With no keys, skills are in `skills/` at any depth, servers in
+    // `.mcp.json`, and hooks in `hooks/hooks.json`.
+    let source = Source::new(&[
+        (CODEX, "{}"),
+        ("skills/group/x/SKILL.md", &skill("x")),
+        // Codex reads a skill inside another as a skill of its own.
+        ("skills/group/x/y/SKILL.md", &skill("y")),
+        // Six folders down at most, as Codex's own test has it, and none
+        // hidden.
+        ("skills/a/b/c/d/e/SKILL.md", &skill("e")),
+        ("skills/a/b/c/d/e/f/SKILL.md", &skill("f")),
+        ("skills/a/b/c/d/e/f/g/SKILL.md", &skill("g")),
+        ("skills/.hidden/h/SKILL.md", &skill("h")),
+        (".mcp.json", CLAUDE_MCP),
+        ("hooks/hooks.json", r#"{"description": "d"}"#),
+        ("commands/c.md", ""),
+    ]);
+    for target in BOTH {
+        let plugin = source.plugin(target);
+        // A blank or missing `name` is the directory's.
+        assert_eq!(plugin.name, "source");
+        assert_eq!(plugin.format, Format::Codex);
+        assert_eq!(
+            names(&plugin),
+            listed(&[("skills", &["e", "f", "x", "y"]), ("servers", &["db"])])
+        );
+    }
+    // An empty `skills` is no `skills`.
+    let empty = Source(source.0.clone()).with(CODEX, r#"{"skills": []}"#);
+    assert_eq!(
+        names(&empty.plugin(Harness::Codex))["skills"],
+        ["e", "f", "x", "y"]
+    );
+    let blank = source.with(
+        CODEX,
+        r#"{"name": " ", "mcpServers": {"m": {"command": "x"}}}"#,
+    );
+    let plugin = blank.plugin(Harness::Codex);
+    assert_eq!(plugin.name, "source");
+    // Servers inline in the manifest replace `.mcp.json`.
+    assert_eq!(names(&plugin)["servers"], ["m"]);
+    let long = Source::new(&[(CODEX, &named(&"a".repeat(65)))]);
+    assert_eq!(long.problem(CODEX), Problem::Name("a".repeat(65)));
+    let hooks = Source::new(&[(CODEX, "{}"), ("hooks/hooks.json", r#"{"Stop": []}"#)]);
+    assert_eq!(
+        hooks.problem("hooks/hooks.json"),
+        Problem::Unknown("Stop".into())
+    );
+    let hooks = Source::new(&[(CODEX, "{}"), ("hooks/hooks.json", r#"{"description": 1}"#)]);
+    assert_eq!(
+        hooks.problem("hooks/hooks.json"),
+        Problem::Kind("description", "text")
+    );
+}
+
+#[test]
+fn a_root_plugin_json_refuses_what_agent_plugins_refuses() {
+    let manifest = |rest: &str| {
+        Source::new(&[(
+            ROOT,
+            &format!(r#"{{"$schema": "{SCHEMA}", "name": "p"{rest}}}"#),
+        )])
+    };
+    let cases = [
+        (r#", "version": 1"#, Problem::Kind("version", "text")),
+        (
+            r#", "author": {"name": "a", "x": "y"}"#,
+            Problem::Kind("author", "an object of `name`, `email`, and `url` text"),
+        ),
+        (
+            r#", "keywords": [1]"#,
+            Problem::Kind("keywords", "a list of text"),
+        ),
+        (
+            r#", "extensions": {"com.example": 1}"#,
+            Problem::Kind("extensions", "an object of objects"),
+        ),
+        (r#", "name": "q""#, Problem::Repeated("name".into())),
+    ];
+    for (rest, problem) in cases {
+        assert_eq!(manifest(rest).problem(ROOT), problem, "{rest}");
+    }
+    // An unknown key is reported and ignored, as §5.2 says, and `ap` has no
+    // report for it.
+    assert_eq!(
+        manifest(r#", "skills": 1"#).plugin(Harness::Codex).name,
+        "p"
+    );
+
+    for name in ["My-Plugin", "-start", "has--double", "too.many..dots", ""] {
+        let source = Source::new(&[(ROOT, &root(name))]);
+        assert_eq!(source.problem(ROOT), Problem::Name(name.into()));
+    }
+    for name in ["my-plugin", "acme.tools", "lint3r", "a", &"a".repeat(64)] {
+        let source = Source::new(&[(ROOT, &root(name))]);
+        assert_eq!(source.plugin(Harness::Claude).name, name);
+    }
+    let long = Source::new(&[(ROOT, &root(&"a".repeat(65)))]);
+    assert_eq!(long.problem(ROOT), Problem::Name("a".repeat(65)));
+}
+
+#[test]
+fn two_components_with_one_name_are_an_error_that_names_both() {
+    let twice = |source: Source| match source.read(Harness::Claude) {
+        Err(Error::Twice {
+            name,
+            first,
+            second,
+        }) => (name, first, second),
+        other => panic!("expected two with one name, got {other:?}"),
+    };
+    let at = |kind, file: &str| Origin {
+        kind,
+        file: file.to_string(),
+    };
+    // A skill and a command are both run as `/<plugin>:<name>`.
+    let (name, first, second) = twice(Source::new(&[
+        ("skills/review/SKILL.md", &skill("review")),
+        ("commands/review.md", ""),
+    ]));
+    assert_eq!(name, "review");
+    assert_eq!(first, at(Kind::Skill, "skills/review/SKILL.md"));
+    assert_eq!(second, at(Kind::Command, "commands/review.md"));
+
+    let (name, first, second) = twice(Source::new(&[
+        ("agents/a.md", "---\nname: b\n---\n"),
+        ("agents/b.md", ""),
+    ]));
+    assert_eq!(name, "b");
+    assert_eq!(first, at(Kind::Agent, "agents/a.md"));
+    assert_eq!(second, at(Kind::Agent, "agents/b.md"));
+
+    let (name, first, second) = twice(Source::new(&[
+        (".mcp.json", CLAUDE_MCP),
+        (
+            CLAUDE_CODE,
+            r#"{"name": "p", "mcpServers": {"db": {"command": "y"}}}"#,
+        ),
+    ]));
+    assert_eq!(name, "db");
+    assert_eq!(first, at(Kind::Server, ".mcp.json"));
+    assert_eq!(second, at(Kind::Server, CLAUDE_CODE));
+
+    let (name, first, second) = twice(Source::new(&[
+        (CLAUDE_CODE, r#"{"name": "p", "skills": "./more"}"#),
+        ("skills/x/SKILL.md", &skill("x")),
+        ("more/x/SKILL.md", &skill("x")),
+    ]));
+    assert_eq!(name, "x");
+    assert_eq!(first, at(Kind::Skill, "skills/x/SKILL.md"));
+    assert_eq!(second, at(Kind::Skill, "more/x/SKILL.md"));
+
+    let message = Error::Twice {
+        name: "review".into(),
+        first: at(Kind::Skill, "skills/review/SKILL.md"),
+        second: at(Kind::Command, "commands/review.md"),
+    }
+    .to_string();
+    assert!(
+        message.contains("`review`")
+            && message.contains("skills/review/SKILL.md")
+            && message.contains("commands/review.md"),
+        "{message}"
+    );
+
+    // A subagent may share a name with a command, because Claude Code names
+    // them apart.
+    let plugin = Source::new(&[("agents/x.md", ""), ("commands/x.md", "")]);
+    assert_eq!(plugin.plugin(Harness::Claude).agents[0].name, "x");
+}
+
+#[test]
+fn each_error_names_its_file() {
+    let bad_skill = Source::new(&[("skills/a/SKILL.md", "no front matter")]);
+    match bad_skill.read(Harness::Claude) {
+        Err(error @ Error::Skill(_)) => {
+            assert!(error.to_string().contains("skills/a/SKILL.md"), "{error}")
+        }
+        other => panic!("{other:?}"),
+    }
+    let bad_root_skill = Source::new(&[("SKILL.md", &skill("other"))]);
+    assert!(
+        bad_root_skill
+            .read(Harness::Claude)
+            .unwrap_err()
+            .to_string()
+            .contains("SKILL.md")
+    );
+    let bad_mcp = Source::new(&[(ROOT, &root("p")), ("mcp.json", CLAUDE_MCP)]);
+    match bad_mcp.read(Harness::Codex) {
+        Err(Error::Mcp(mcp::Error::Invalid { path, .. })) => assert_eq!(path, "mcp.json"),
+        other => panic!("{other:?}"),
+    }
+    let bad_inline = Source::new(&[(
+        CLAUDE_CODE,
+        r#"{"name": "p", "mcpServers": {"s": {"url": "https://a"}}}"#,
+    )]);
+    match bad_inline.read(Harness::Claude) {
+        Err(Error::Mcp(mcp::Error::Invalid { path, server, .. })) => {
+            assert_eq!((path.as_str(), server.as_deref()), (CLAUDE_CODE, Some("s")))
+        }
+        other => panic!("{other:?}"),
+    }
+    let bad_hooks = Source::new(&[("hooks/hooks.json", r#"{"Stop": []}"#)]);
+    assert_eq!(
+        bad_hooks.problem("hooks/hooks.json"),
+        Problem::Missing("hooks")
+    );
+    let bad_events = Source::new(&[("hooks/hooks.json", r#"{"hooks": {"Stop": [1]}}"#)]);
+    assert_eq!(
+        bad_events.problem("hooks/hooks.json"),
+        Problem::Event("Stop".into())
+    );
+    assert_eq!(
+        Source::new(&[(CLAUDE_CODE, "{")]).problem(CLAUDE_CODE),
+        Problem::NotJson
+    );
+    for (path, problem) in [
+        (CLAUDE_CODE, Problem::NotJson),
+        ("hooks/hooks.json", Problem::Missing("hooks")),
+    ] {
+        let error = Error::Invalid {
+            path: path.to_string(),
+            problem,
+        };
+        assert!(
+            error.to_string().starts_with(&format!("{path}: ")),
+            "{error}"
+        );
+    }
+    let unread = plugin::read("source", [CLAUDE_CODE], Harness::Claude, |_| {
+        Err(io::Error::other("gone"))
+    });
+    match unread {
+        Err(error @ Error::Read { .. }) => {
+            assert!(error.to_string().contains(CLAUDE_CODE), "{error}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_file_longer_than_the_bound_is_refused_before_it_is_read_as_json() {
+    let long = format!(r#"{{"name": "p", "x": "{}"}}"#, "a".repeat(MAX_FILE));
+    assert_eq!(
+        Source::new(&[(CLAUDE_CODE, &long)]).problem(CLAUDE_CODE),
+        Problem::TooLong
+    );
+    let hooks = Source::new(&[("hooks/hooks.json", &long)]);
+    assert_eq!(hooks.problem("hooks/hooks.json"), Problem::TooLong);
+    // A subagent's name comes from no more than its front matter's bound.
+    let far = format!(
+        "---\ndescription: {}\nname: far\n---\n",
+        "a".repeat(extensions::skill::MAX_FRONT_MATTER)
+    );
+    let plugin = Source::new(&[("agents/near.md", &far)]).plugin(Harness::Claude);
+    assert_eq!(plugin.agents[0].name, "near");
+}
+
+#[test]
+fn a_subagent_is_named_by_its_front_matter_or_else_its_file() {
+    let long = "a".repeat(257);
+    let cases = [
+        ("---\nname: given\n---\n", "given"),
+        ("---\nname: [not, text]\n---\n", "file"),
+        ("---\nname: : :\n---\n", "file"),
+        (&*format!("---\nname: {long}\n---\n"), "file"),
+        (&*format!("---\nname: {}\n---\n", &long[1..]), &long[1..]),
+        ("No front matter.\n", "file"),
+    ];
+    for (text, name) in cases {
+        let plugin = Source::new(&[("agents/file.md", text)]).plugin(Harness::Claude);
+        assert_eq!(plugin.agents[0].name, name, "{text:?}");
+    }
+}

@@ -145,15 +145,7 @@ fn each_proof_of_a_pr_that_changes_xtask_gets_the_timeout() {
 #[test]
 fn the_wait_for_a_place_does_not_count_against_the_timeout() {
     let repo = Repo::new("place-wait");
-    let directory = repo.root.join(".git/xtask");
-    fs::create_dir_all(&directory).unwrap();
-    let place = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(directory.join("place-0.lock"))
-        .unwrap();
-    place.lock().unwrap();
+    let place = repo.hold("place-0.lock");
     let mut merge = timed_merge(&repo)
         .env("XTASK_PLACES", "1")
         .stdout(Stdio::piped())
@@ -194,18 +186,7 @@ fn the_wait_for_a_place_does_not_count_against_the_timeout() {
 #[test]
 fn the_proofs_wait_for_the_activity_lock_does_not_count_against_the_timeout() {
     let repo = Repo::new("activity-wait");
-    let directory = repo.root.join(".git/xtask");
-    fs::create_dir_all(&directory).unwrap();
-    let lock = |name: &str| {
-        fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(directory.join(name))
-            .unwrap()
-    };
-    let place = lock("place-0.lock");
-    place.lock().unwrap();
+    let place = repo.hold("place-0.lock");
     // To files, because nothing reads a pipe while this waits.
     let said = |name: &str| fs::File::create(repo.temp.join(name)).unwrap();
     let mut merge = timed_merge(&repo)
@@ -214,12 +195,11 @@ fn the_proofs_wait_for_the_activity_lock_does_not_count_against_the_timeout() {
         .stderr(said("merge.err"))
         .spawn()
         .unwrap();
-    let ahead = directory.join("ahead.lock");
+    let ahead = repo.root.join(".git/xtask/ahead.lock");
     common::wait_until("the merge never waited for a place", || {
         common::locked(&ahead)
     });
-    let turnstile = lock("turnstile.lock");
-    turnstile.lock().unwrap();
+    let turnstile = repo.hold("turnstile.lock");
     place.unlock().unwrap();
     common::wait_until("the merge never took the place", || !common::locked(&ahead));
     // The wait alone now outlasts the timeout.

@@ -821,44 +821,21 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let secrets = Secrets::read(&instructions).map_err(unreadable)?;
     let mut given = Vec::new();
     let mut hidden = Vec::new();
-    for (at, secret) in secrets.secrets.iter().enumerate() {
-        let same = |other: &&agentfile::Secret| other.name == secret.name;
-        if secrets.secrets[..at].iter().any(|other| same(&other)) {
-            continue;
-        }
-        // A name on several lines is visible if any of them says so, as
-        // its grant is.
-        let visible = secrets
-            .secrets
-            .iter()
-            .filter(same)
-            .any(|other| other.visible);
+    for secret in &secrets.secrets {
         let shown = format!("`SECRET {}`", secret.name);
         let value = super::secret::value(&secret.name, &shown).map_err(fail)?;
-        if visible {
+        if secret.visible {
             given.push((secret.name.as_bytes().to_vec(), value));
             continue;
         }
         let placeholder = random_placeholder()
             .map_err(|error| fail(format!("can't make a placeholder: {error}")))?;
         given.push((secret.name.as_bytes().to_vec(), placeholder.clone()));
-        // A name on several lines is bound to each of their hosts.
-        let mut hosts: Vec<String> = Vec::new();
-        for host in secrets
-            .secrets
-            .iter()
-            .filter(same)
-            .flat_map(|other| &other.hosts)
-        {
-            if !hosts.contains(host) {
-                hosts.push(host.clone());
-            }
-        }
         hidden.push(Hidden {
             name: secret.name.clone(),
             value,
             placeholder,
-            hosts,
+            hosts: secret.hosts.clone(),
             required: false,
         });
     }

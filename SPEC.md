@@ -1455,7 +1455,8 @@ SECRET STRIPE_API_KEY @api.stripe.com
 SECRET AWS_SECRET_ACCESS_KEY visible
 ```
 
-Every `SECRET` is a [grant](#grants).
+Every `SECRET` is a [grant](#grants). A name can appear on only one
+`SECRET` line.
 
 **Where the value comes from.** At run time, `ap` reads the value from the
 host environment variable `<name>`. If that is unset, it runs the command
@@ -1576,6 +1577,7 @@ Every `SEAL` is a [grant](#grants).
 - **Planned.** `ap push` never includes sealed layers, so a sealed secret can't
   reach a registry. A pulled agent has no sealed layer, so it reads the secret
   from your environment or secret store, like any other secret.
+- A name can appear on only one `SEAL` line.
 - A name can't appear in both `SECRET` and `SEAL`.
 - A `SEAL` can't use a name `ap` or the adapter sets, or one the harness
   reads for sign-in, and can't bind one of the harness's own hosts, as a

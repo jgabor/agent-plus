@@ -797,12 +797,13 @@ fn tell_supervisor(report: u8) -> Result<(), Problem> {
     fs::File::from(fd).write_all(&[report]).map_err(couldnt)
 }
 
-/// Runs this merge again as a worker in a process group of its own, which
-/// everything the merge starts joins, and stops the group when the worker
-/// ends, however it ends. So nothing the merge started outlives it, even a
-/// command that ignores its parent's exit. Only `gh pr merge` leaves the
-/// group, so that it keeps the slot until it finishes, and the journey's
-/// steps, which run in groups of their own that their watchers stop.
+/// Runs this merge again as a worker in a process group that its watcher
+/// leads, which everything the merge starts joins, and stops the group when
+/// the worker ends, however it ends. So nothing the merge started outlives it,
+/// even a command that ignores its parent's exit. Only `gh pr merge` leaves
+/// the group, so that it keeps the slot until it finishes, and the journey's
+/// steps and the bench's runs, which run in groups of their own that their
+/// watchers and `timeout` stop.
 fn supervise(pr: &str) -> ! {
     match supervised(pr) {
         Ok(code) => process::exit(code),

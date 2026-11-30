@@ -628,18 +628,14 @@ fn check_version(version: &str) -> io::Result<()> {
 }
 
 /// The digest a Claude Code manifest gives for `platform`'s file: the
-/// `checksum` in the object that the key `platform` names.
+/// `checksum` of `platform` in its `platforms`.
 fn checksum(manifest: &str, platform: &str) -> Option<String> {
-    let key = format!("\"{platform}\"");
-    let (_, rest) = manifest.split_once(&key)?;
-    let rest = rest.trim_start().strip_prefix(':')?.trim_start();
-    let object = rest.strip_prefix('{')?;
-    let object = &object[..object.find(['{', '}'])?];
-    let (_, rest) = object.split_once("\"checksum\"")?;
-    let rest = rest.trim_start().strip_prefix(':')?.trim_start();
-    let rest = rest.strip_prefix('"')?;
-    let (digest, _) = rest.split_once('"')?;
-    is_digest(digest).then(|| digest.to_string())
+    let manifest = json::parse(manifest)?;
+    let digest = manifest.get("platforms")?.get(platform)?.get("checksum")?;
+    digest
+        .as_str()
+        .filter(|digest| is_digest(digest))
+        .map(str::to_string)
 }
 
 /// Replaces the file at `path` with `text`. The file appears complete, or
@@ -742,4 +738,35 @@ fn is_digest(text: &str) -> bool {
         && text
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Manifests that a scan for strings reads wrongly: one escapes the
+    /// platform's key, and one puts an object before the checksum.
+    #[test]
+    fn checksum_reads_the_manifest_as_json() {
+        let digest = "2".repeat(64);
+        let escaped =
+            format!(r#"{{ "platforms": {{ "linux\u002dx64": {{ "checksum": "{digest}" }} }} }}"#);
+        let nested = format!(
+            r#"{{
+  "platforms": {{
+    "linux-x64": {{
+      "signature": {{ "kind": "none" }},
+      "checksum": "{digest}"
+    }}
+  }}
+}}"#
+        );
+        for manifest in [escaped, nested] {
+            assert_eq!(
+                checksum(&manifest, "linux-x64"),
+                Some(digest.clone()),
+                "{manifest}"
+            );
+        }
+    }
 }

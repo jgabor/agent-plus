@@ -150,9 +150,10 @@ pub enum Error {
     /// A frame other than HEADERS or PRIORITY on a stream that is idle, by
     /// section 5.1. A server that never pushes has every even stream idle.
     Idle,
-    /// DATA or HEADERS on a stream after the client ended it, a stream
-    /// error by section 5.1. On a closed stream, it is a connection error,
-    /// which section 5.1 allows.
+    /// DATA or HEADERS on a stream after the client ended it, or a frame
+    /// other than PRIORITY or RST_STREAM after the client reset it, a
+    /// stream error by section 5.1. On a stream that closed otherwise, it
+    /// is a connection error, which section 5.1 allows.
     StreamClosed,
     /// HEADERS that open a stream past SETTINGS_MAX_CONCURRENT_STREAMS, a
     /// stream error by section 5.1.2.
@@ -778,7 +779,7 @@ fn priority_fields(out: &mut Vec<u8>, priority: &Priority) {
 const WINDOW: i64 = 65_535;
 /// The largest a window can be, by section 6.9.1.
 const MAX_WINDOW: i64 = STREAM_MASK as i64;
-/// How many of the streams it reset a `Connection` remembers.
+/// How many of the streams it or the client reset a `Connection` remembers.
 const RESETS: usize = 64;
 
 /// What a frame means for its stream, by section 5.1.
@@ -828,17 +829,19 @@ pub enum Refused {
 /// flow-control windows. It does no I/O. The caller gives it each frame the
 /// `Reader` reads, and each HEADERS, DATA, and RST_STREAM it writes.
 ///
-/// It discards what comes on a stream it reset, as section 5.1 says, for
-/// the last `RESETS` of them. Past that, a frame on an older one is refused
-/// as on any closed stream.
+/// It discards what comes on a stream it reset, and refuses what comes on
+/// one the client reset as a stream error, as section 5.1 says, for the
+/// last `RESETS` of them. Past that, a frame on an older one is refused as
+/// on any closed stream.
 ///
 /// One that watches a connection whose server is another program keeps no
 /// windows, since only the server knows what it granted.
 pub struct Connection {
     /// The streams that are open or half-closed.
     streams: BTreeMap<u32, Stream>,
-    /// The streams it reset, newest last.
-    resets: VecDeque<u32>,
+    /// The streams it or the client reset, newest last, and whether the
+    /// client did.
+    resets: VecDeque<(u32, bool)>,
     /// The highest stream id the client has opened.
     last: u32,
     max_streams: usize,
@@ -866,10 +869,21 @@ struct Stream {
     local_end: bool,
 }
 
+/// A frame other than PRIORITY or RST_STREAM on a stream the client reset,
+/// a stream error by section 5.1. The stream stays as it was.
+fn after_reset(stream: u32) -> Result<Option<Event>, Refused> {
+    Err(Refused::Stream {
+        stream,
+        error: Error::StreamClosed,
+    })
+}
+
 /// What a stream id is to the connection.
+#[derive(Clone, Copy)]
 enum Known {
     Live,
     Reset,
+    ResetByClient,
     Closed,
     Idle,
 }
@@ -961,10 +975,12 @@ impl Connection {
             Frame::RstStream { stream, code } => match self.known(stream) {
                 Known::Idle => refuse(Error::Idle),
                 Known::Live => {
-                    self.streams.remove(&stream);
+                    self.reset(stream, true);
                     Ok(Some(Event::Reset { stream, code }))
                 }
-                Known::Reset | Known::Closed => Ok(None),
+                // Nothing answers a RST_STREAM with another, by section
+                // 5.4.2.
+                Known::Reset | Known::ResetByClient | Known::Closed => Ok(None),
             },
             Frame::WindowUpdate { stream, increment } => self.window_update(stream, increment),
             Frame::Settings(settings) => {
@@ -991,8 +1007,11 @@ impl Connection {
     fn known(&self, stream: u32) -> Known {
         if self.streams.contains_key(&stream) {
             Known::Live
-        } else if self.resets.contains(&stream) {
-            Known::Reset
+        } else if let Some(&(_, by_client)) = self.resets.iter().find(|(id, _)| *id == stream) {
+            match by_client {
+                true => Known::ResetByClient,
+                false => Known::Reset,
+            }
         } else if !stream.is_multiple_of(2) && stream <= self.last {
             Known::Closed
         } else {
@@ -1044,6 +1063,7 @@ impl Connection {
                 }))
             }
             Known::Reset => Ok(None),
+            Known::ResetByClient => after_reset(stream),
             Known::Closed => Err(Refused::Connection(Error::StreamId)),
         }
     }
@@ -1057,24 +1077,32 @@ impl Connection {
     ) -> Result<Option<Event>, Refused> {
         let length = flow_length(&data, padding) as i64;
         let padding = length - data.len() as i64;
-        match self.known(stream) {
+        let known = self.known(stream);
+        match known {
             Known::Idle => return Err(Refused::Connection(Error::Idle)),
             Known::Closed => return Err(Refused::Connection(Error::StreamClosed)),
-            Known::Reset | Known::Live => {}
+            Known::Reset | Known::ResetByClient | Known::Live => {}
+        }
+        if self.windows {
+            // Even DATA that is refused counts toward the connection's
+            // window, by section 6.9.
+            if length > self.receive {
+                return Err(Refused::Connection(Error::FlowControl));
+            }
+            self.receive -= length;
+            if !matches!(known, Known::Live) {
+                self.unannounced += length;
+            }
+        }
+        match known {
+            Known::Reset => return Ok(None),
+            Known::ResetByClient => return after_reset(stream),
+            _ => {}
         }
         if !self.windows {
             return self.watched_data(stream, data, end_stream);
         }
-        // Even DATA that is refused counts toward the connection's window,
-        // by section 6.9.
-        if length > self.receive {
-            return Err(Refused::Connection(Error::FlowControl));
-        }
-        self.receive -= length;
-        let Some(open) = self.streams.get_mut(&stream) else {
-            self.unannounced += length;
-            return Ok(None);
-        };
+        let open = self.streams.get_mut(&stream).expect("a live stream");
         // An empty DATA frame needs no window, by section 6.9.1.
         if open.remote_end || length > open.receive.max(0) {
             self.unannounced += length;
@@ -1097,16 +1125,13 @@ impl Connection {
         }))
     }
 
-    /// DATA on a live or reset stream of a connection it watches.
+    /// DATA on a live stream of a connection it watches.
     fn watched_data(
         &mut self,
         stream: u32,
         data: Vec<u8>,
         end_stream: bool,
     ) -> Result<Option<Event>, Refused> {
-        if !self.streams.contains_key(&stream) {
-            return Ok(None);
-        }
         if end_stream {
             self.end(stream, true);
         }
@@ -1135,6 +1160,7 @@ impl Connection {
         match self.known(stream) {
             Known::Idle => return Err(Refused::Connection(Error::Idle)),
             Known::Reset | Known::Closed => return Ok(None),
+            Known::ResetByClient => return after_reset(stream),
             Known::Live => {}
         }
         if increment == 0 {
@@ -1153,16 +1179,17 @@ impl Connection {
 
     /// Closes `stream` for a stream error.
     fn refuse(&mut self, stream: u32, error: Error) -> Result<Option<Event>, Refused> {
-        self.reset(stream);
+        self.reset(stream, false);
         Err(Refused::Stream { stream, error })
     }
 
-    fn reset(&mut self, stream: u32) {
+    /// Closes a live stream that it or the client reset.
+    fn reset(&mut self, stream: u32, by_client: bool) {
         self.streams.remove(&stream);
         if self.resets.len() == RESETS {
             self.resets.pop_front();
         }
-        self.resets.push_back(stream);
+        self.resets.push_back((stream, by_client));
     }
 
     /// Ends one side of a live stream, and closes it once both have ended.
@@ -1247,7 +1274,7 @@ impl Connection {
             Frame::RstStream { stream, .. } => {
                 let open = self.streams.contains_key(stream);
                 if open {
-                    self.reset(*stream);
+                    self.reset(*stream, false);
                 }
                 return open;
             }

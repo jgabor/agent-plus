@@ -19,6 +19,9 @@
 //!   moves `HEAD`, or the branch it names, to the new commit. It writes the
 //!   objects itself, because a guest may have no `git`, and leaves the index
 //!   as it was.
+//! - `mcp <name>` starts the stdio MCP server `<name>` from the file that
+//!   `--mcp-config` names in its arguments, as a harness would, and waits
+//!   for it to exit 0. The server's output follows the report.
 //!
 //! Each path is relative to the working directory. Other lines are left
 //! alone, and the first step that fails stops it with status 1.
@@ -103,7 +106,7 @@ fn main() -> ExitCode {
         }
     }
     if let Some(prompt) = arguments.last()
-        && let Err(e) = steps::take(prompt)
+        && let Err(e) = steps::take(prompt, &arguments)
     {
         eprintln!("fake-harness: {e}");
         return ExitCode::FAILURE;

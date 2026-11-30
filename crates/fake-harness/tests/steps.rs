@@ -190,3 +190,63 @@ fn it_commits_an_executable_file_as_one() {
         "100644 plain.txt\n100755 run.sh\n"
     );
 }
+
+/// Runs the fake harness in `directory` headless, pointed at the MCP
+/// configuration `config`, as the Claude Code adapter starts it.
+fn harness_with_mcp(directory: &Path, config: &Path, prompt: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fake-harness"))
+        .arg("-p")
+        .arg("--mcp-config")
+        .arg(config)
+        .args(["--", prompt])
+        .current_dir(directory)
+        .env_clear()
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn it_starts_the_mcp_server_its_configuration_names() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = empty_directory("mcp");
+    let server = directory.join("server.sh");
+    fs::write(
+        &server,
+        "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$1\" \"$2\" \"$NOTE\" > started\necho the server ran\n",
+    )
+    .unwrap();
+    fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+    let config = directory.join("mcp.json");
+    fs::write(
+        &config,
+        format!(
+            r#"{{"mcpServers":{{"other":{{"type":"http","url":"https://example.com"}},"notes":{{"type":"stdio","command":"{}","args":["a b","c"],"env":{{"NOTE":"hi"}}}}}}}}"#,
+            server.display()
+        ),
+    )
+    .unwrap();
+    let output = harness_with_mcp(&directory, &config, "mcp notes");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(directory.join("started")).unwrap(),
+        "a b|c|hi\n"
+    );
+    // The server's output follows the report.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.ends_with("}\nthe server ran\n"), "{stdout}");
+
+    for (prompt, says) in [
+        ("mcp missing", "no MCP server is named missing"),
+        ("mcp other", "the MCP server other has no command"),
+    ] {
+        let output = harness_with_mcp(&directory, &config, prompt);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(says), "{stderr}");
+    }
+    // Without `--mcp-config`, there is nothing to start.
+    let output = harness(&directory, "mcp notes");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no --mcp-config"), "{stderr}");
+}

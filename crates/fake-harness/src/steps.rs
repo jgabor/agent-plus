@@ -1,9 +1,11 @@
-//! The steps a prompt asks for: `put`, `delete`, and `commit`.
+//! The steps a prompt asks for: `put`, `delete`, `commit`, and `mcp`.
 
+use extensions::json::{self, Value};
 use git::{Id, Kind, Object, Repository, Target, TreeEntry};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
+use std::process::{Command, Stdio};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,8 +15,9 @@ const IDENTITY: &str = "Fake Harness <fake-harness@localhost>";
 
 /// Takes each step in `prompt`, one per line, in order, and stops at the
 /// first one that fails. A line that starts with no step's word is left
-/// alone, so a prompt can say other things too.
-pub fn take(prompt: &str) -> Result<(), String> {
+/// alone, so a prompt can say other things too. `arguments` are the
+/// harness's own, which name its MCP configuration.
+pub fn take(prompt: &str, arguments: &[String]) -> Result<(), String> {
     // What changed since the last commit, by path: a file's mode in git and
     // its new contents, or `None` for a deleted file.
     let mut changes: Changes = BTreeMap::new();
@@ -59,10 +62,49 @@ pub fn take(prompt: &str) -> Result<(), String> {
                 commit(&changes, rest).map_err(|e| format!("couldn't commit: {e}"))?;
                 changes.clear();
             }
+            "mcp" => start_server(arguments, rest)?,
             _ => {}
         }
     }
     Ok(())
+}
+
+/// Starts the stdio MCP server `name` from the file that follows
+/// `--mcp-config` in `arguments`, as a harness does: its `command`, with its
+/// `args`, and its `env` added to the harness's own. Its output follows the
+/// harness's, and it fails unless the server exits 0.
+fn start_server(arguments: &[String], name: &str) -> Result<(), String> {
+    let config = (arguments.windows(2))
+        .find(|pair| pair[0] == "--mcp-config")
+        .map(|pair| &pair[1])
+        .ok_or("there is no --mcp-config to find an MCP server in")?;
+    let text = fs::read_to_string(config).map_err(|e| format!("couldn't read {config}: {e}"))?;
+    let servers = json::parse(&text)
+        .and_then(|value| value.get("mcpServers").cloned())
+        .ok_or_else(|| format!("{config} has no mcpServers"))?;
+    let server = (servers.get(name)).ok_or_else(|| format!("no MCP server is named {name}"))?;
+    let command = (server.get("command").and_then(Value::as_str))
+        .ok_or_else(|| format!("the MCP server {name} has no command"))?;
+    let strings = |values: &[Value]| -> Vec<String> {
+        (values.iter().filter_map(Value::as_str))
+            .map(str::to_string)
+            .collect()
+    };
+    let args = strings(server.get("args").and_then(Value::as_array).unwrap_or_default());
+    let env = (server.get("env").and_then(Value::as_object).unwrap_or_default().iter())
+        .filter_map(|(key, value)| Some((key, value.as_str()?)));
+    // The report went out first, so the server's output follows it.
+    io::stdout().flush().map_err(|e| e.to_string())?;
+    let status = Command::new(command)
+        .args(args)
+        .envs(env)
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|e| format!("couldn't start the MCP server {name}: {e}"))?;
+    match status.success() {
+        true => Ok(()),
+        false => Err(format!("the MCP server {name} ended with {status}")),
+    }
 }
 
 /// The components of a relative path, which stays below the working

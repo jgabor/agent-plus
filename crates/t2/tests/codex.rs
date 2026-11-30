@@ -8,6 +8,8 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use agentfile::{Effort, Mode};
 use t1::started::Started;
@@ -446,9 +448,6 @@ fn codex_loads_nothing_from_a_share_that_isnt_its_working_directory() {
         fs::write(upstream.join("command"), format!("echo ran > {wrote}")).unwrap();
         let mut arguments =
             ap::adapter::codex::arguments(pin("codex").version, None, None, Mode::Edit, false);
-        // The hook: Codex runs one only once you trust it, so this run skips
-        // that trust.
-        arguments.insert(0, "--dangerously-bypass-hook-trust".to_owned());
         arguments.extend(["--cd".to_owned(), cwd.to_owned()]);
         arguments.extend(ap::adapter::codex::workspace(&[here, there]));
         let shown = exec_codex(&scratch, &name, port, arguments);
@@ -465,6 +464,70 @@ fn codex_loads_nothing_from_a_share_that_isnt_its_working_directory() {
             .iter()
             .any(|text| text.contains(instructions));
         assert_eq!(instructed, loads, "{case}: {shown}");
+    }
+}
+
+/// How long an interactive Codex may take to ask the fake upstream, as its
+/// model, for a tool and get the tool's output, far past the slowest seen.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(600);
+
+// spec(Run): The Codex adapter also passes `--dangerously-bypass-hook-trust`, so in a headless and an interactive run, Codex runs a hook from a share that is its working directory without asking you to review it, and outside its sandbox, even with `MODE read`.
+#[test]
+fn codex_runs_a_hook_from_its_working_directory_outside_its_sandbox() {
+    let scratch = Scratch::new("codex-hooks");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let (_run, name) = start_codex(&scratch, &upstream, "read");
+    let project = "/home/agent/project";
+    let provider = format!(
+        "model_providers.fake={{name=\"fake\",base_url=\"https://host.ap.internal:{port}/v1\",\
+         wire_api=\"responses\"}}"
+    );
+    for (runs, interactive) in [false, true].into_iter().enumerate() {
+        let case = format!("interactive {interactive}");
+        // A hook of its own each time, which writes outside the workspace,
+        // where the read-only sandbox lets nothing write.
+        let ran = format!("{project}-hook-ran-{interactive}");
+        let hook = HOOK.replace("$0", &ran);
+        let set_up = "mkdir -p \"$0/.codex\" && printf %s \"$1\" > \"$0/.codex/hooks.json\"";
+        let made = scratch.ap(&["exec", &name, "sh", "-c", set_up, project, &hook]);
+        assert_eq!(made.status.code(), Some(0), "{made:?}");
+        let version = pin("codex").version;
+        let mut arguments =
+            ap::adapter::codex::arguments(version, None, None, Mode::Read, interactive);
+        arguments.extend(["--cd".to_owned(), project.to_owned()]);
+        arguments.extend(ap::adapter::codex::workspace(&[project]));
+        let shown = if interactive {
+            let mut args = vec!["exec", &name, "/usr/local/bin/codex"];
+            args.extend(arguments.iter().map(String::as_str));
+            args.extend(["-c", "model_provider=\"fake\"", "-c", &provider]);
+            args.push("Run the tool.");
+            let mut codex = Interactive::start(scratch.ap_command(&args));
+            // Codex runs a `SessionStart` hook before the session's first
+            // request, so it has run once the model has the tool's output.
+            // Without the bypass, Codex 0.171.0 asks whether to trust the
+            // hook first, and sends nothing.
+            let deadline = Instant::now() + ANSWERS_WITHIN;
+            while tool_outputs(&upstream).len() <= runs {
+                let exited = codex.run.try_wait();
+                assert!(
+                    matches!(exited, Ok(None)),
+                    "{case}: Codex exited {exited:?}: {}",
+                    codex.shown()
+                );
+                assert!(
+                    Instant::now() < deadline,
+                    "{case}: Codex never ran the tool: {}",
+                    codex.shown()
+                );
+                thread::sleep(Duration::from_millis(100));
+            }
+            codex.shown()
+        } else {
+            exec_codex(&scratch, &name, port, arguments)
+        };
+        let hooked = scratch.ap(&["exec", &name, "test", "-e", &ran]);
+        assert_eq!(hooked.status.code(), Some(0), "{case}: {shown}");
     }
 }
 

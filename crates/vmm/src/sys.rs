@@ -9,7 +9,11 @@ const PROT_READ: c_int = 1;
 const PROT_WRITE: c_int = 2;
 const MAP_SHARED: c_int = 1;
 const MAP_PRIVATE: c_int = 2;
+#[cfg(target_os = "linux")]
 const MAP_ANONYMOUS: c_int = 0x20;
+/// So that the device tests, which need only memory, run on macOS too.
+#[cfg(target_os = "macos")]
+const MAP_ANONYMOUS: c_int = 0x1000;
 
 /// `sigset_t`, which is 128 bytes on both glibc and musl.
 pub type SignalSet = [u64; 16];

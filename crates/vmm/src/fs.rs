@@ -308,8 +308,8 @@ fn write_at(memory: &GuestMemory, chain: &Chain, mut bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixStream;
-    use std::thread;
+    #[cfg(target_os = "linux")]
+    use std::{os::unix::net::UnixStream, thread};
 
     const SIZE: u16 = 8;
     const QUEUE_SELECT: u64 = 0x030;
@@ -330,6 +330,7 @@ mod tests {
     const USED: u64 = 0x3000;
     const REQUEST_AT: u64 = 0x4000;
     const ANSWER_AT: u64 = 0x8000;
+    #[cfg(target_os = "linux")]
     const SO_SNDBUF: c_int = 7;
 
     /// Answers each request with its own bytes reversed, and records what
@@ -555,6 +556,7 @@ mod tests {
         assert_eq!(u32::from_le_bytes(len), 0);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_relay_frames_a_request_and_reads_the_answer() {
         let (mine, theirs) = UnixStream::pair().unwrap();
@@ -578,6 +580,7 @@ mod tests {
         assert_eq!(server.join().unwrap(), (7, b"hello".to_vec()));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_relay_gives_up_at_the_deadline_and_at_a_hang_up() {
         let (mine, theirs) = UnixStream::pair().unwrap();
@@ -597,6 +600,7 @@ mod tests {
         assert!(relay.call(0, b"x").is_err());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_server_that_stops_reading_can_t_hold_a_request_past_the_deadline() {
         let (mine, theirs) = UnixStream::pair().unwrap();
@@ -622,6 +626,7 @@ mod tests {
         drop(theirs);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn after_a_failure_the_relay_fails_every_request() {
         let (mine, mut theirs) = UnixStream::pair().unwrap();

@@ -2,6 +2,8 @@
 //! binary, because it measures the whole process, and other tests map memory
 //! of their own.
 
+#![cfg(target_os = "linux")]
+
 use std::fs;
 use vmm::GuestMemory;
 

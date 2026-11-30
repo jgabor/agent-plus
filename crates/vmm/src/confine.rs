@@ -1198,13 +1198,17 @@ mod tests {
     /// Set in the process that
     /// [`a_confined_network_process_reports_its_panic`] starts, which
     /// confines itself.
+    #[cfg(target_os = "linux")]
     const PANICKING_VARIABLE: &str = "VMM_CONFINED_PANIC";
     /// What the confined process's panic says.
+    #[cfg(target_os = "linux")]
     const PANIC: &str = "a confined network process panicked";
     /// The status the confined process exits with once its panic unwinds,
     /// as a Rust program's does.
+    #[cfg(target_os = "linux")]
     const PANICKED: i32 = 101;
 
+    #[cfg(target_os = "linux")]
     unsafe extern "C" {
         fn _exit(status: c_int) -> !;
     }
@@ -1212,10 +1216,12 @@ mod tests {
     /// The process that [`a_confined_network_process_reports_its_panic`]
     /// starts. It runs before the test harness, so that it is the process's
     /// only thread, as the network process is in `ap`.
+    #[cfg(target_os = "linux")]
     #[used]
-    #[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+    #[unsafe(link_section = ".init_array")]
     static PANICKING_PROCESS: extern "C" fn() = panicking_process;
 
+    #[cfg(target_os = "linux")]
     extern "C" fn panicking_process() {
         if std::env::var_os(PANICKING_VARIABLE).is_none() {
             return;
@@ -1277,11 +1283,14 @@ mod tests {
     /// Set in the process that
     /// [`a_confined_network_process_waits_on_after_a_stop`] starts, which
     /// confines itself.
+    #[cfg(target_os = "linux")]
     const WAITING_VARIABLE: &str = "VMM_CONFINED_WAIT";
 
+    #[cfg(target_os = "linux")]
     const POLLIN: i16 = 1;
 
     /// `struct pollfd`.
+    #[cfg(target_os = "linux")]
     #[repr(C)]
     struct PollFd {
         fd: c_int,
@@ -1293,10 +1302,12 @@ mod tests {
     /// starts. It waits on its link, standard input, as the network process
     /// does, once it has said on standard output that it is confined. It
     /// exits 0 if the link woke it, and 2 otherwise.
+    #[cfg(target_os = "linux")]
     #[used]
-    #[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+    #[unsafe(link_section = ".init_array")]
     static WAITING_PROCESS: extern "C" fn() = waiting_process;
 
+    #[cfg(target_os = "linux")]
     extern "C" fn waiting_process() {
         if std::env::var_os(WAITING_VARIABLE).is_none() {
             return;

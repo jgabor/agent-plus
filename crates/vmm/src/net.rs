@@ -280,7 +280,7 @@ fn deliver(memory: &GuestMemory, chain: &Chain, frame: &[u8]) -> u32 {
     len
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::os::unix::net::UnixDatagram;

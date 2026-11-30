@@ -109,6 +109,12 @@ impl GuestPath {
 }
 
 impl GuestPath {
+    /// `path`, a guest path, as an absolute one with no `.` or `..`. `~/`
+    /// and a relative path start in the agent's home.
+    pub fn absolute(path: &str) -> String {
+        join(&resolve(path))
+    }
+
     /// The guest path of the share that `ap run --share` adds, from the name
     /// of its directory: `~/<name>`. It fails when that path is reserved, or
     /// overlaps one of the destinations in `placed`.

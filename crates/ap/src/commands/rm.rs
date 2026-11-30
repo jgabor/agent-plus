@@ -19,8 +19,9 @@
 //! removes. An active run keeps them, as it keeps its log, because its
 //! share server may still be writing them.
 //!
-//! An agent has no persisted state or kept repositories yet, so there's
-//! nothing else to remove.
+//! It also removes the agent's persisted state, as the PERSIST section
+//! says, with the runs and under the same lock. An agent has no kept
+//! repositories yet, so there's nothing else to remove.
 
 use std::ffi::OsString;
 
@@ -84,12 +85,19 @@ fn remove(name: &str, force: bool) -> Result<(), String> {
     // An agent removed while it ran leaves that run's log, which goes now.
     let (removed, runs) = ::store::Agents::new(&root)
         .remove_then(name, || {
-            remove_runs(&runs, name, force).map_err(|error| {
+            let removed = remove_runs(&runs, name, force).map_err(|error| {
                 std::io::Error::new(
                     error.kind(),
                     format!("can't remove the runs of {name}: {error}"),
                 )
-            })
+            })?;
+            ap::store::remove_state(&root, name).map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("can't remove the persisted state of {name}: {error}"),
+                )
+            })?;
+            Ok(removed)
         })
         .map_err(|error| format!("ap: {error}"))?;
     match removed || runs > 0 {

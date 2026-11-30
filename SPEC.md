@@ -2047,6 +2047,8 @@ moving it over the old one, and writes others in place.
   same name both appear as `~/<name>` in the guest, and `ap` puts the right
   history in place when the run starts. A run whose working directory isn't
   a share uses one history for the agent.
+- A working directory inside a directory share, such as a `WORKDIR` in a
+  subdirectory of one, uses that share's history.
 - Persisted state is readable by everything in the guest.
 - Concurrent runs of the same agent share the sign-in and its sessions.
   When another run renames a file or directory, a run sees it removed and

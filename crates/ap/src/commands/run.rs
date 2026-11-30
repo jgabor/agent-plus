@@ -1056,12 +1056,13 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         .collect();
     let directory = match (&typed, files.workdir, &directory_shares[..]) {
         (Some(typed), _, _) => typed.clone(),
-        (None, Some(workdir), _) => guest_path(&workdir.path),
+        (None, Some(workdir), _) => GuestPath::absolute(&workdir.path),
         (None, None, [only]) => (*only).clone(),
         (None, None, _) => HOME.to_owned(),
     };
     // SPEC.md's PERSIST: one history for each host directory, which is the
-    // directory share the harness starts in, or else one for the agent.
+    // directory share the harness starts in, or one it starts beneath, or
+    // else one for the agent.
     let started_in = typed_host.or_else(|| {
         (shares.iter().zip(&checked))
             .filter(|(_, (_, directory))| *directory)
@@ -1333,23 +1334,6 @@ fn expand(value: &[Part]) -> Result<Vec<u8>, String> {
 /// Whether the guest path `path` is `directory` or beneath it.
 fn within(path: &str, directory: &str) -> bool {
     (path.strip_prefix(directory)).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
-
-/// A guest path as an absolute one. `~/` and relative paths start in the
-/// agent's home.
-fn guest_path(path: &str) -> String {
-    let path = match path.strip_prefix("~/") {
-        Some(rest) => rest.trim_start_matches('/'),
-        None if path == "~" => "",
-        None => path,
-    };
-    if path.starts_with('/') {
-        path.to_owned()
-    } else if path.is_empty() {
-        HOME.to_owned()
-    } else {
-        format!("{HOME}/{path}")
-    }
 }
 
 #[cfg(test)]

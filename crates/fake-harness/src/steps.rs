@@ -153,10 +153,10 @@ fn append_session(id: &str, text: &str) -> Result<(), String> {
     let file = match codex() {
         true => {
             let name = format!("rollout-{id}.jsonl");
-            let mut found = Vec::new();
-            find(&history, &name, &mut found);
-            match found.pop() {
-                Some(found) => found,
+            let mut kept = Vec::new();
+            super::list_files(&history, "", &mut kept);
+            match (kept.iter()).find(|path| Path::new(path).file_name() == Some(name.as_ref())) {
+                Some(found) => history.join(found),
                 None => history.join(today()).join(name),
             }
         }
@@ -180,18 +180,6 @@ fn append_session(id: &str, text: &str) -> Result<(), String> {
     session
         .write_all(format!("{text}\n").as_bytes())
         .map_err(failed)
-}
-
-/// Each file named `name` below `directory`.
-fn find(directory: &Path, name: &str, found: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            find(&path, name, found);
-        } else if entry.file_name() == name {
-            found.push(path);
-        }
-    }
 }
 
 /// Today's date in UTC, as Codex names a day's directory:

@@ -2543,7 +2543,7 @@ fn a_run_starts_its_share_servers_and_cleanup_without_a_hidden_secret_s_variable
         fs::create_dir_all(scratch.root.join("shared").join(dir)).unwrap();
     }
     let shares = "SHARE ./notes rw\nSHARE ./refs ro\nSHARE ./work\n";
-    scratch.build("shared", &fake(&format!("{SECRETS}{shares}")));
+    scratch.build("kept", &fake(&format!("{SECRETS}{shares}")));
     let (run, _, _) = start_reporting(
         &scratch,
         "shared",
@@ -2991,6 +2991,7 @@ fn persist_sessions_keeps_the_harness_s_history_between_runs() {
 
 // spec(PERSIST): Both names keep one history per host directory.
 // spec(PERSIST): Two directories with the same name both appear as `~/<name>` in the guest, and `ap` puts the right history in place when the run starts.
+// spec(PERSIST): A working directory inside a directory share, such as a `WORKDIR` in a subdirectory of one, uses that share's history.
 #[test]
 fn persist_sessions_keeps_a_history_for_each_host_directory() {
     let scratch = Scratch::new("persist-directories");
@@ -3017,8 +3018,30 @@ fn persist_sessions_keeps_a_history_for_each_host_directory() {
     assert_eq!(sessions(&run(&b, PROMPT)), session("in b"));
     // A run in no share has the agent's own.
     assert_eq!(sessions(&scratch.run(&["kept", "-p", PROMPT])), "");
+
+    // The history belongs to the host directory, however it is shared, and
+    // a working directory beneath the share uses it too.
+    fs::create_dir_all(Path::new(&a).join("sub")).unwrap();
+    let shared = format!("PERSIST sessions\nSHARE {a} ~/project\n");
+    scratch.build("kept", &fake(&shared));
+    let only = scratch.run(&["kept", "-p", PROMPT]);
+    assert!(
+        only.contains("\"directory\":\"/home/agent/project\""),
+        "{only}"
+    );
+    assert_eq!(sessions(&only), session("in a"), "{only}");
+    let workdir = format!("{shared}WORKDIR ~/project/gone/../sub\n");
+    scratch.build("kept", &fake(&workdir));
+    let beneath = scratch.run(&["kept", "-p", PROMPT]);
+    assert!(
+        beneath.contains("\"directory\":\"/home/agent/project/sub\""),
+        "{beneath}"
+    );
+    assert_eq!(sessions(&beneath), session("in a"), "{beneath}");
 }
 
+// spec(PERSIST): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` |
+// spec(PERSIST): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place |
 // spec(PERSIST): The adapter maps each name to that harness's own files, so a `PERSIST` line still works after you change `AGENT`.
 // spec(PERSIST): With `PERSIST sessions` and no `PERSIST home`, the Codex adapter gives each run its own `CODEX_SQLITE_HOME`, because that database's write-ahead log can't be shared between VMs.
 // spec(PERSIST): That database is discarded when the run ends, so Codex's goals, memory state, and conversation index don't carry over to later runs.
@@ -3039,6 +3062,7 @@ fn persist_sessions_keeps_each_harness_s_own_history() {
     let first = scratch.run(&["switched", "-p", "session c1 codex"]);
     assert_eq!(sessions(&first), "", "{first}");
     assert_eq!(seen(&first, "CODEX_SQLITE_HOME"), "/tmp", "{first}");
+    scratch.run(&["switched", "-p", "session c1 more"]);
     let second = scratch.run(&["switched", "-p", PROMPT]);
     let held = sessions(&second);
     let (path, text) = held.split_once(':').unwrap();
@@ -3049,7 +3073,7 @@ fn persist_sessions_keeps_each_harness_s_own_history() {
             if year.len() == 4 && month.len() == 2 && date.len() == 2),
         "{second}"
     );
-    assert_eq!(text, r#""codex\n""#, "{second}");
+    assert_eq!(text, r#""codex\nmore\n""#, "{second}");
     assert!(
         !array(&second, "files").contains(&"\"state.sqlite\""),
         "{second}"

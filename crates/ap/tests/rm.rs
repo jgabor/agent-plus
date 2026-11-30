@@ -229,6 +229,28 @@ fn rm_removes_the_agent_and_frees_only_its_own_layers() {
     assert_eq!(scratch.digests("two"), twos);
 }
 
+// spec(ap rm): `ap rm <agent>` removes an agent and its persisted state.
+#[test]
+fn rm_removes_the_agent_s_persisted_state_and_no_other() {
+    let scratch = Scratch::new("state");
+    let store = scratch.home.join(".local/share/ap");
+    for name in ["one", "two"] {
+        let dir = scratch.project(name, SIMPLE, name);
+        scratch.build(&dir, SIMPLE_GRANTS);
+        let kept = ap::store::sessions(&store, name, "claude", None).unwrap();
+        fs::write(kept.join("records"), "FILE \"s1.jsonl\" 600\n").unwrap();
+    }
+
+    scratch.ok_in(&scratch.root, &["rm", "one"]);
+
+    assert!(!store.join("state/one").exists());
+    assert!(
+        store
+            .join("state/two/sessions/claude/agent/records")
+            .is_file()
+    );
+}
+
 #[test]
 fn rm_keeps_the_approval_of_the_agentfile() {
     let scratch = Scratch::new("approval");

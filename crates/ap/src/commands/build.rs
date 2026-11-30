@@ -926,6 +926,9 @@ fn plan(
             }
         };
         for one in found {
+            if let Some(warning) = ap::adapter::unloaded(settings.agent.harness, &one.name) {
+                warnings.push(fail(skill.line, warning));
+            }
             if let Err(error) = name_once(&mut named, "a skill", one.name, skill.line) {
                 errors.push(error);
             }

@@ -59,6 +59,20 @@ pub fn skills(harness: Harness) -> &'static str {
     }
 }
 
+/// The warning for a skill named `name` when `harness` won't load it:
+/// Claude Code skips one named `synced`.
+pub fn unloaded(harness: Harness, name: &str) -> Option<String> {
+    match harness {
+        Harness::Claude => (name == claude::SYNCED).then(|| {
+            format!(
+                "Claude Code keeps `{name}` for the skills it downloads from claude.ai, so it \
+                 skips the skill `{name}`"
+            )
+        }),
+        Harness::Codex => None,
+    }
+}
+
 /// The format of MCP configuration native to `harness`, which a source with
 /// both a `.mcp.json` and an `mcp.json` is read from, as SPEC.md's MCP
 /// section says.

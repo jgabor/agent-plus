@@ -3866,6 +3866,38 @@ fn two_skills_with_one_name_fail_and_the_error_names_both_lines() {
     assert!(message.contains("`b/pdf`"), "{message}");
 }
 
+// spec(Build): Anything it cannot translate is a build warning.
+#[test]
+fn a_claude_code_skill_named_synced_is_a_warning() {
+    let scratch = Scratch::new("skill-synced");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nSKILL ./synced\n");
+    skill(&dir.join("synced"));
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    assert!(message.contains("`synced`"), "{message}");
+    assert!(scratch.agents().list().unwrap().is_empty());
+
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        "Agentfile:3: warning: Claude Code keeps `synced` for the skills it downloads from \
+         claude.ai, so it skips the skill `synced`\n"
+    );
+
+    // Codex has no such name.
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT codex\nOS minimal\nSKILL ./synced\n",
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+}
+
 // spec(Grants): | Host paths outside the build context | Text paths, `ADD`, local sources, `SHARE` |
 #[test]
 fn a_local_skill_source_outside_the_context_is_a_grant() {

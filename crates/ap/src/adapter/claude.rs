@@ -39,6 +39,10 @@ pub const SETTINGS: &str = "/home/agent/.claude/settings.json";
 /// says. It is in Claude Code's configuration directory, so a run that sets
 /// `CLAUDE_CONFIG_DIR`, as `AUTH login` will, has to find them there.
 pub const SKILLS: &str = "/home/agent/.claude/skills";
+/// The skill name Claude Code keeps for the skills it downloads from
+/// claude.ai, so it skips a skill you author with it, as
+/// <https://code.claude.com/docs/en/skills> says.
+pub const SYNCED: &str = "synced";
 /// The state Claude Code keeps for itself, which says whether its onboarding
 /// is done, and which directories it trusts.
 pub const STATE: &str = "/home/agent/.claude.json";

@@ -43,11 +43,11 @@ pub fn rustup_home() -> PathBuf {
     )
 }
 
-/// A cargo home for every cargo a test starts, itself or through xtask. Every
-/// cargo on the machine shares the package-cache lock in the owner's
-/// `~/.cargo`, and a download or a cache cleanup there can hold it for many
-/// seconds. The fixtures fetch no crate from a registry, so a home of their
-/// own serves.
+/// A cargo home for each cargo a test starts that resolves dependencies,
+/// itself or through xtask. Such a cargo takes the package-cache lock in its
+/// home, and in the owner's `~/.cargo` a download or a cache cleanup can hold
+/// that lock for many seconds. The fixtures fetch no crate from a registry,
+/// only local git and path dependencies, so a home of their own serves.
 #[allow(dead_code, reason = "each test binary uses only some of this module")]
 pub fn cargo_home() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("cargo-home")

@@ -189,7 +189,6 @@ esac
         let mut command = Command::new(program);
         command
             .current_dir(&self.root)
-            .env("CARGO_HOME", common::cargo_home())
             .env("PATH", common::path(&[&self.bin]))
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null")

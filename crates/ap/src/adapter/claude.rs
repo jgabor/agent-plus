@@ -23,7 +23,10 @@
 //!
 //! `--permission-mode` takes `auto` from 2.1.71.
 
+use std::collections::BTreeMap;
+
 use agentfile::{Effort, Mode};
+use extensions::mcp::{Server, Transport};
 
 use super::{effort_name as name, version};
 
@@ -39,6 +42,11 @@ pub const SKILLS: &str = "/home/agent/.claude/skills";
 /// The state Claude Code keeps for itself, which says whether its onboarding
 /// is done, and which directories it trusts.
 pub const STATE: &str = "/home/agent/.claude.json";
+
+/// The file the adapter writes the MCP servers in, which `--mcp-config`
+/// points Claude Code at each time it starts. It is outside the agent's
+/// home, so a rebuild's servers reach a persisted home.
+pub const MCP_CONFIG: &str = "/etc/ap/mcp.json";
 
 /// The variable that sets the effort of a version without `--effort`.
 pub const EFFORT_VARIABLE: &str = "CLAUDE_CODE_EFFORT_LEVEL";
@@ -178,6 +186,76 @@ pub fn state(directory: &str, placeholder: Option<&[u8]>) -> Vec<u8> {
     }
     state.extend_from_slice(b"\n}\n");
     state
+}
+
+/// What [`MCP_CONFIG`] holds for `servers`, in their order, in the format
+/// of Claude Code's `.mcp.json`. Each value is written as it is, so Claude
+/// Code expands a `${VAR}` in it in the guest, as Claude Code 2.1.331 does
+/// in a file that `--mcp-config` names.
+pub fn mcp(servers: &[Server]) -> Vec<u8> {
+    if servers.is_empty() {
+        return b"{\n  \"mcpServers\": {}\n}\n".to_vec();
+    }
+    let entries: Vec<String> = (servers.iter())
+        .map(|server| {
+            let remote = |kind: &str, url: &str, headers: &BTreeMap<String, String>| {
+                let mut fields = vec![
+                    format!("\"type\": \"{kind}\""),
+                    format!("\"url\": {}", json_string(url)),
+                ];
+                if !headers.is_empty() {
+                    fields.push(format!("\"headers\": {}", json_object(headers)));
+                }
+                fields
+            };
+            let fields = match &server.transport {
+                Transport::Stdio {
+                    command, args, env, ..
+                } => {
+                    let mut fields = vec![
+                        "\"type\": \"stdio\"".to_owned(),
+                        format!("\"command\": {}", json_string(command)),
+                    ];
+                    if !args.is_empty() {
+                        let args: Vec<String> = args.iter().map(|arg| json_string(arg)).collect();
+                        fields.push(format!("\"args\": [{}]", args.join(", ")));
+                    }
+                    if !env.is_empty() {
+                        fields.push(format!("\"env\": {}", json_object(env)));
+                    }
+                    fields
+                }
+                Transport::Http { url, headers } => remote("http", url, headers),
+                Transport::Sse { url, headers } => remote("sse", url, headers),
+                Transport::WebSocket { url, headers } => remote("ws", url, headers),
+            };
+            format!(
+                "    {}: {{\n      {}\n    }}",
+                json_string(&server.name),
+                fields.join(",\n      ")
+            )
+        })
+        .collect();
+    format!(
+        "{{\n  \"mcpServers\": {{\n{}\n  }}\n}}\n",
+        entries.join(",\n")
+    )
+    .into_bytes()
+}
+
+/// `table`, which isn't empty, as a JSON object inside a server.
+fn json_object(table: &BTreeMap<String, String>) -> String {
+    let members: Vec<String> = (table.iter())
+        .map(|(key, value)| format!("        {}: {}", json_string(key), json_string(value)))
+        .collect();
+    format!("{{\n{}\n      }}", members.join(",\n"))
+}
+
+/// The arguments that point Claude Code at [`MCP_CONFIG`]. Claude Code
+/// 2.1.331 reads each file that `--mcp-config` names, and loads the servers
+/// it finds on its own too.
+pub fn mcp_arguments() -> Vec<String> {
+    vec!["--mcp-config".to_owned(), MCP_CONFIG.to_owned()]
 }
 
 /// `directory` and every directory above it, from `/` down, with `.` and

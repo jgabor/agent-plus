@@ -764,6 +764,8 @@ fn instructions_that_are_not_built_yet_fail() {
         assert!(line.contains("not built yet"), "{line}");
     }
     assert!(lines[0].contains("`./local`"), "{message}");
+    // `MCP` with a remote source names it.
+    assert!(lines[2].contains("claude-plugins-official"), "{message}");
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
@@ -4071,4 +4073,418 @@ fn a_skill_fetched_before_its_repository_needed_credentials_is_kept() {
             format!("SOURCE {url} {first} - {first} credentials"),
         ]
     );
+}
+
+/// Where `ap build` captures the `n`th `MCP` line with a local source.
+fn mcp_dir(n: usize) -> String {
+    format!("/usr/local/lib/ap/mcp/{n}")
+}
+
+/// Writes an MCP source at `dir`: `file`, holding `manifest`, and a server
+/// script beside it.
+fn mcp_source(dir: &Path, file: &str, manifest: &str) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join(file), manifest).unwrap();
+    fs::write(dir.join("server.sh"), "#!/bin/sh\nexec cat\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    for (path, mode) in [(file, 0o644), ("server.sh", 0o755)] {
+        fs::set_permissions(dir.join(path), fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+/// The file at `path` in the agent's harness configuration layer, if it
+/// has one.
+fn configured(scratch: &Scratch, name: &str, path: &str) -> Option<String> {
+    let image = layer_image(scratch, name, "harness configuration");
+    let (found, _) = common::erofs::read_image(&image);
+    match found.get(path)? {
+        common::erofs::Entry::File(_, data) => Some(String::from_utf8(data.clone()).unwrap()),
+        entry => panic!("{path} is {entry:?}"),
+    }
+}
+
+const CLAUDE_MCP: &str = "/etc/ap/mcp.json";
+const CODEX_MCP: &str = "/etc/codex/config.toml";
+
+/// A Claude Code `.mcp.json` with one stdio server, `notes`, whose command
+/// is the script beside it.
+const NOTES_MCP: &str = r#"{
+  "mcpServers": {
+    "notes": {
+      "command": "./server.sh",
+      "args": ["--root", "${NOTES_ROOT}"],
+      "env": { "NOTES_TOKEN": "${NOTES_TOKEN}" }
+    }
+  }
+}
+"#;
+
+/// An Agent Plugins 1.0 `mcp.json` with one stdio server, `notes`, whose
+/// command is the script beside it.
+const NOTES_PLUGINS_MCP: &str = r#"{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "notes": {
+      "type": "stdio",
+      "command": "./server.sh",
+      "args": ["--root", "${NOTES_ROOT}"]
+    }
+  }
+}
+"#;
+
+// spec(MCP): The first form registers the servers declared in the source's `.mcp.json` or `mcp.json`.
+// spec(MCP): `ap build` captures the source's directory.
+// spec(MCP): A stdio server's `command` with a `/` that starts with neither `/` nor `$` names a file in it, and a bare name is looked up on `PATH`, as the harness does.
+// spec(MCP): The other values are written as they are, so a relative path in `args` names a file in the harness's working directory.
+// spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages and points the harness at it (`--mcp-config` for Claude Code), so a rebuild's changes reach a persisted home.
+#[test]
+fn a_local_mcp_source_registers_its_servers_for_claude_code() {
+    let scratch = Scratch::new("mcp-local-claude");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nMCP ./servers\n");
+    mcp_source(&dir.join("servers"), ".mcp.json", NOTES_MCP);
+
+    let out = scratch.build(&dir, &[]);
+    assert!(
+        layer_lines(&out).contains(&("built".to_string(), "MCP ./servers".to_string())),
+        "{out}"
+    );
+    let image = layer_image(&scratch, "notes", "MCP ./servers");
+    let found = under(&image, &format!("{}/", mcp_dir(1)));
+    assert_eq!(
+        found["server.sh"],
+        common::erofs::Entry::File(0o755, b"#!/bin/sh\nexec cat\n".to_vec())
+    );
+    assert!(found.contains_key(".mcp.json"), "{found:?}");
+
+    let file = configured(&scratch, "notes", CLAUDE_MCP).expect("no MCP file");
+    let command = format!("\"command\": \"{}/server.sh\"", mcp_dir(1));
+    assert!(file.contains(&command), "{file}");
+    assert!(file.contains("\"type\": \"stdio\""), "{file}");
+    // A variable is left for Claude Code to expand in the guest.
+    assert!(file.contains("\"${NOTES_ROOT}\""), "{file}");
+    assert!(
+        file.contains("\"NOTES_TOKEN\": \"${NOTES_TOKEN}\""),
+        "{file}"
+    );
+
+    // A bare name and an argument are written as they are.
+    let manifest = r#"{"mcpServers": {"node": {"command": "node", "args": ["./index.js"]}}}"#;
+    fs::write(dir.join("servers/.mcp.json"), manifest).unwrap();
+    scratch.build(&dir, &[]);
+    let file = configured(&scratch, "notes", CLAUDE_MCP).expect("no MCP file");
+    assert!(file.contains("\"command\": \"node\""), "{file}");
+    assert!(file.contains("\"args\": [\"./index.js\"]"), "{file}");
+    // The file is outside the agent's home, so a persisted home can't keep
+    // an old one.
+    assert!(!CLAUDE_MCP.starts_with("/home/agent"));
+}
+
+// spec(MCP): The first form registers the servers declared in the source's `.mcp.json` or `mcp.json`.
+// spec(MCP): `ap build` captures the source's directory.
+// spec(MCP): A stdio server's `command` with a `/` that starts with neither `/` nor `$` names a file in it, and a bare name is looked up on `PATH`, as the harness does.
+// spec(MCP): The other values are written as they are, so a relative path in `args` names a file in the harness's working directory.
+// spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages and points the harness at it (`--mcp-config` for Claude Code), so a rebuild's changes reach a persisted home.
+#[test]
+fn a_local_mcp_source_registers_its_servers_for_codex() {
+    let scratch = Scratch::new("mcp-local-codex");
+    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\n");
+    mcp_source(&dir.join("servers"), "mcp.json", NOTES_PLUGINS_MCP);
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let file = configured(&scratch, "notes", CODEX_MCP).expect("no MCP file");
+    assert!(file.contains("[mcp_servers.\"notes\"]\n"), "{file}");
+    let command = format!("command = \"{}/server.sh\"\n", mcp_dir(1));
+    assert!(file.contains(&command), "{file}");
+    assert!(
+        file.contains("args = [\"--root\", \"${NOTES_ROOT}\"]\n"),
+        "{file}"
+    );
+    assert!(!CODEX_MCP.starts_with("/home/agent"));
+}
+
+// spec(MCP): The second form registers a remote server that speaks MCP over HTTP.
+#[test]
+fn an_mcp_line_with_a_url_registers_a_remote_server() {
+    for (harness, path, expected) in [
+        (
+            "claude",
+            CLAUDE_MCP,
+            "\"docs\": {\n      \"type\": \"http\",\n      \"url\": \"https://mcp.example.com/mcp\"\n    }",
+        ),
+        (
+            "codex:0.171.0",
+            CODEX_MCP,
+            "[mcp_servers.\"docs\"]\nurl = \"https://mcp.example.com/mcp\"\n",
+        ),
+    ] {
+        let scratch = Scratch::new(&format!("mcp-url-{}", &harness[..5]));
+        let dir = scratch.project(
+            "notes",
+            &format!("AGENT {harness}\nOS minimal\nMCP docs https://mcp.example.com/mcp\n"),
+        );
+        let out = scratch.build(&dir, &[]);
+        // A server with a URL needs no layer of its own.
+        assert!(
+            !layer_lines(&out)
+                .iter()
+                .any(|(_, label)| label.starts_with("MCP")),
+            "{out}"
+        );
+        let file = configured(&scratch, "notes", path).expect("no MCP file");
+        assert!(file.contains(expected), "{harness}: {file}");
+    }
+}
+
+#[test]
+fn an_agent_without_mcp_lines_has_no_mcp_file() {
+    for (harness, path) in [("claude", CLAUDE_MCP), ("codex:0.171.0", CODEX_MCP)] {
+        let scratch = Scratch::new(&format!("mcp-none-{}", &harness[..5]));
+        let dir = scratch.project("notes", &format!("AGENT {harness}\nOS minimal\n"));
+        scratch.build(&dir, &[]);
+        assert_eq!(configured(&scratch, "notes", path), None, "{harness}");
+    }
+}
+
+// spec(MCP): A source with both files is read from the one native to the target harness: `.mcp.json` for `claude`, and `mcp.json` for `codex`.
+#[test]
+fn a_source_with_both_files_is_read_from_the_targets_own() {
+    let plugins = NOTES_PLUGINS_MCP.replace("\"notes\"", "\"plugins\"");
+    for (harness, path, server) in [
+        ("claude", CLAUDE_MCP, "notes"),
+        ("codex:0.171.0", CODEX_MCP, "plugins"),
+    ] {
+        let scratch = Scratch::new(&format!("mcp-both-{}", &harness[..5]));
+        let dir = scratch.project(
+            "notes",
+            &format!("AGENT {harness}\nOS minimal\nMCP ./servers\n"),
+        );
+        mcp_source(&dir.join("servers"), ".mcp.json", NOTES_MCP);
+        fs::write(dir.join("servers/mcp.json"), &plugins).unwrap();
+        scratch.build(&dir, &[]);
+        let file = configured(&scratch, "notes", path).expect("no MCP file");
+        let other = if server == "notes" {
+            "plugins"
+        } else {
+            "notes"
+        };
+        assert!(file.contains(&format!("\"{server}\"")), "{harness}: {file}");
+        assert!(!file.contains(&format!("\"{other}\"")), "{harness}: {file}");
+    }
+}
+
+// spec(Build): Layers are independent, so changing one instruction rebuilds only that layer.
+#[test]
+fn an_mcp_layer_is_a_hit_until_a_file_in_it_changes() {
+    let scratch = Scratch::new("mcp-hit");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nMCP ./servers\nMCP docs https://mcp.example.com/mcp\n",
+    );
+    mcp_source(&dir.join("servers"), ".mcp.json", NOTES_MCP);
+    scratch.build(&dir, &[]);
+    let before = snapshot(&scratch.store());
+
+    let second = layer_lines(&scratch.build(&dir, &[]));
+    assert!(
+        second.iter().all(|(status, _)| status == "hit"),
+        "{second:?}"
+    );
+    assert_eq!(snapshot(&scratch.store()), before);
+
+    fs::write(dir.join("servers/server.sh"), "#!/bin/sh\nexec tee\n").unwrap();
+    let third = layer_lines(&scratch.build(&dir, &[]));
+    let statuses: Vec<(&str, &str)> = (third.iter())
+        .map(|(status, label)| (status.as_str(), label.as_str()))
+        .collect();
+    assert_eq!(
+        statuses[2..],
+        [("built", "MCP ./servers"), ("hit", "harness configuration")],
+        "{third:?}"
+    );
+}
+
+// spec(MCP): A server that breaks its format's rules fails the build, and the error names the file and the server.
+#[test]
+fn an_mcp_source_with_no_manifest_or_a_rejected_one_fails() {
+    let scratch = Scratch::new("mcp-bad");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nMCP ./empty\nMCP ./broken\n",
+    );
+    fs::create_dir_all(dir.join("empty")).unwrap();
+    mcp_source(
+        &dir.join("broken"),
+        ".mcp.json",
+        r#"{"mcpServers": {"good": {"command": "true"}, "bad": {"command": 7}}}"#,
+    );
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines.len(), 2, "{message}");
+    assert!(lines[0].starts_with("Agentfile:3: "), "{message}");
+    assert!(lines[0].contains(".mcp.json"), "{message}");
+    assert!(lines[0].contains("mcp.json"), "{message}");
+    assert!(
+        lines[0].contains(&dir.join("empty").display().to_string()),
+        "{message}"
+    );
+    assert!(lines[1].starts_with("Agentfile:4: "), "{message}");
+    let file = dir.join("broken/.mcp.json");
+    assert!(lines[1].contains(&file.display().to_string()), "{message}");
+    assert!(lines[1].contains("`bad`"), "{message}");
+    assert!(scratch.agents().list().unwrap().is_empty());
+}
+
+// spec(PLUGIN): Two components with the same name, from any combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
+#[test]
+fn two_mcp_servers_with_one_name_fail_and_the_error_names_both_lines() {
+    let scratch = Scratch::new("mcp-twice");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nMCP ./one\nMCP ./two\nMCP notes https://mcp.example.com/mcp\n",
+    );
+    mcp_source(&dir.join("one"), ".mcp.json", NOTES_MCP);
+    mcp_source(&dir.join("two"), ".mcp.json", NOTES_MCP);
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines.len(), 2, "{message}");
+    for (line, number) in lines.iter().zip(4..) {
+        assert!(
+            line.starts_with(&format!("Agentfile:{number}: ")),
+            "{message}"
+        );
+        assert!(line.contains("`notes`"), "{message}");
+        assert!(line.contains("line 3"), "{message}");
+    }
+    assert!(scratch.agents().list().unwrap().is_empty());
+}
+
+// spec(MCP): A server whose transport the harness doesn't have, `sse` or `ws` on Codex, produces a build warning that names it, and isn't registered.
+// spec(MCP): `ap build --strict` makes that an error.
+#[test]
+fn a_transport_codex_doesnt_have_is_a_warning() {
+    let scratch = Scratch::new("mcp-sse-codex");
+    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\n");
+    mcp_source(
+        &dir.join("servers"),
+        ".mcp.json",
+        r#"{"mcpServers": {
+          "events": {"type": "sse", "url": "https://mcp.example.com/sse"},
+          "socket": {"type": "ws", "url": "wss://mcp.example.com/ws"},
+          "notes": {"command": "./server.sh"}
+        }}"#,
+    );
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let message = stderr(&output);
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines.len(), 2, "{message}");
+    for (line, server) in lines.iter().zip(["events", "socket"]) {
+        assert!(line.starts_with("Agentfile:3: warning: "), "{message}");
+        assert!(line.contains(&format!("`{server}`")), "{message}");
+    }
+    let file = configured(&scratch, "notes", CODEX_MCP).expect("no MCP file");
+    assert!(file.contains("\"notes\""), "{file}");
+    assert!(
+        !file.contains("events") && !file.contains("socket"),
+        "{file}"
+    );
+
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).starts_with("Agentfile:3: "),
+        "{}",
+        stderr(&output)
+    );
+
+    // Claude Code has both.
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT claude\nOS minimal\nMCP ./servers\n",
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let file = configured(&scratch, "notes", CLAUDE_MCP).expect("no MCP file");
+    assert!(file.contains("\"type\": \"sse\""), "{file}");
+    assert!(file.contains("\"type\": \"ws\""), "{file}");
+}
+
+// spec(MCP): A `.mcp.json` with no `mcpServers` key is read as the servers themselves, as Claude Code reads a plugin's.
+// spec(MCP): Keys outside the neutral model, such as Claude Code's `headersHelper` and `oauth`, are dropped, even for Claude Code.
+#[test]
+fn a_flat_mcp_json_registers_its_servers_and_unknown_keys_are_dropped() {
+    let scratch = Scratch::new("mcp-flat");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nMCP ./servers\n");
+    mcp_source(
+        &dir.join("servers"),
+        ".mcp.json",
+        r#"{"docs": {"type": "http", "url": "https://mcp.example.com/mcp",
+          "headersHelper": "./headers.sh", "oauth": {"clientId": "x"}}}"#,
+    );
+    scratch.build(&dir, &[]);
+    let file = configured(&scratch, "notes", CLAUDE_MCP).expect("no MCP file");
+    assert!(file.contains("\"docs\""), "{file}");
+    assert!(!file.contains("headersHelper"), "{file}");
+    assert!(!file.contains("oauth"), "{file}");
+}
+
+#[test]
+fn an_mcp_server_with_a_working_directory_is_not_built_yet() {
+    let scratch = Scratch::new("mcp-cwd");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nMCP ./servers\n");
+    let manifest = NOTES_PLUGINS_MCP.replace(
+        "\"type\": \"stdio\",",
+        "\"type\": \"stdio\",\n      \"cwd\": \"./data\",",
+    );
+    mcp_source(&dir.join("servers"), "mcp.json", &manifest);
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    assert!(message.contains("`cwd`"), "{message}");
+    assert!(message.contains("`notes`"), "{message}");
+    assert!(message.contains("not built yet"), "{message}");
+}
+
+// spec(MCP): On Codex, which expands no `${VAR}` in its configuration, a server with one produces a build warning that names it, and gets the text as it is.
+// spec(MCP): `ap build --strict` makes that an error.
+#[test]
+fn a_variable_codex_wont_expand_is_a_warning() {
+    let scratch = Scratch::new("mcp-variable-codex");
+    let dir = scratch.project(
+        "notes",
+        "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\nMCP plain https://mcp.example.com/mcp\n",
+    );
+    mcp_source(&dir.join("servers"), "mcp.json", NOTES_PLUGINS_MCP);
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(message.starts_with("Agentfile:3: warning: "), "{message}");
+    assert!(message.contains("`notes`"), "{message}");
+    let file = configured(&scratch, "notes", CODEX_MCP).expect("no MCP file");
+    assert!(file.contains("\"${NOTES_ROOT}\""), "{file}");
+
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).starts_with("Agentfile:3: "),
+        "{}",
+        stderr(&output)
+    );
+
+    // Claude Code expands it.
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT claude\nOS minimal\nMCP ./servers\n",
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }

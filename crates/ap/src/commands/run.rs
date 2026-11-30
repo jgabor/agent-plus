@@ -1094,7 +1094,9 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     // The share from `--share` is a directory.
     let kinds = (checked.iter().map(|(_, directory)| *directory)).chain(std::iter::repeat(true));
     let shared = shares.iter().map(String::as_str).zip(kinds);
-    let argv = harness_argv(&settings, version, interactive, shared);
+    // A build records each `MCP` line, which the adapter wrote a file for.
+    let mcp = (record.declared.iter()).any(|declared| declared.name == "MCP");
+    let argv = harness_argv(&settings, version, interactive, mcp, shared);
 
     let layers = record
         .layers
@@ -1139,11 +1141,14 @@ fn start(args: &Args) -> Result<Prepared, Error> {
 /// The harness's command line up to the prompt, for the `version` the build
 /// locked and the guest paths of the run's shares, each with whether it is a
 /// directory. SPEC.md's MODE section: every share joins the harness's
-/// workspace.
+/// workspace. SPEC.md's MCP section: when the agent has an `MCP` line,
+/// `mcp`, Claude Code is pointed at the file the adapter wrote its servers
+/// in. Codex reads its own on every start.
 fn harness_argv<'a>(
     settings: &Settings,
     version: &str,
     interactive: bool,
+    mcp: bool,
     shares: impl IntoIterator<Item = (&'a str, bool)>,
 ) -> Vec<String> {
     let workspace = ap::adapter::workspace(shares);
@@ -1160,6 +1165,9 @@ fn harness_argv<'a>(
                 settings.effort,
                 settings.mode,
             ));
+            if mcp {
+                argv.extend(ap::adapter::claude::mcp_arguments());
+            }
             argv.extend(ap::adapter::claude::workspace(&workspace));
         }
         Harness::Codex => {
@@ -1385,10 +1393,26 @@ mod tests {
             let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
             let settings = Settings::read(&instructions).unwrap();
             for interactive in [false, true] {
-                let argv = harness_argv(&settings, "0.0.0", interactive, shares);
+                let argv = harness_argv(&settings, "0.0.0", interactive, false, shares);
                 let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
                 let tail = [&workspace[..], &["--"]].concat();
                 assert!(argv.ends_with(&tail), "{agent} {interactive}: {argv:?}");
+            }
+        }
+    }
+
+    // spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages and points the harness at it (`--mcp-config` for Claude Code), so a rebuild's changes reach a persisted home.
+    #[test]
+    fn a_run_points_claude_code_at_the_mcp_file_of_an_agent_with_mcp() {
+        let pointer = ["--mcp-config", "/etc/ap/mcp.json"];
+        for agent in ["claude", "codex"] {
+            let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
+            let settings = Settings::read(&instructions).unwrap();
+            for (mcp, interactive) in [(false, false), (true, false), (true, true)] {
+                let argv = harness_argv(&settings, "0.0.0", interactive, mcp, []);
+                let pointed = (argv.windows(2)).any(|pair| pair == pointer);
+                // Codex reads `/etc/codex/config.toml` on its own.
+                assert_eq!(pointed, mcp && agent == "claude", "{agent} {mcp}: {argv:?}");
             }
         }
     }

@@ -1,11 +1,12 @@
 //! `cargo xtask bench`: interleaved runs of the base and candidate builds.
-//! Whether a value is over its band, and whether the bench passes, is for
-//! `accepts.rs` to say.
+//! A budget's target and band, whether a value is over its band, and whether
+//! the bench passes, are for `accepts.rs` to say.
 
+use crate::accepts::Budget;
 use crate::ledger::{self, Measured};
-use crate::toml::{self, Table, Value};
+use crate::toml::{self, Value};
 use crate::{Problem, Verdict, accepts, base, journey, lock, workspace};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -22,7 +23,6 @@ const BOOT_TIMEOUT_SECONDS: &str = "30";
 /// What every build of `ap` exits with when it doesn't know its arguments. A
 /// boot that fails exits with 124 or 125.
 const USAGE_STATUS: i32 = 2;
-const FIELDS: &[&str] = &["key", "name", "target", "band_pct", "band_abs"];
 /// The harness that the no-op build's lockfile pins, and its SHA-256. Any
 /// fixed bytes will do, since `ap build` only stores them.
 const NOOP_HARNESS: &str = "fake harness\n";
@@ -59,19 +59,6 @@ const IDLE_AGENTFILE: &str =
 /// `timeout`'s arguments for every `ap run`. It stops a run that hangs, and
 /// with it the VM that its `ap run` holds.
 const RUN_TIMEOUT: [&str; 3] = ["-k", "10", "120"];
-
-pub struct Budget {
-    pub key: String,
-    pub name: String,
-    pub target: Option<f64>,
-    pub band: Option<Band>,
-}
-
-#[derive(Clone, Copy)]
-pub struct Band {
-    pub pct: f64,
-    pub abs: f64,
-}
 
 #[derive(Clone, Copy)]
 enum Measure {
@@ -305,66 +292,28 @@ pub fn budgets_at(root: &Path, commit: &str) -> Result<Vec<Budget>, Problem> {
     parse_budgets(&base::git_text(root, &["show", &object])?)
 }
 
+/// The budgets that `accepts.rs` reads from `text`, each with a key this
+/// program can measure.
 fn parse_budgets(text: &str) -> Result<Vec<Budget>, Problem> {
     let bad = |e: String| Problem(format!("{BUDGETS_FILE}: {e}"));
-    let tables = toml::array_of_tables(text, "budget").map_err(bad)?;
-    let mut seen = HashSet::new();
-    let mut budgets = Vec::new();
-    for table in tables {
-        let budget = read_budget(&table).map_err(bad)?;
-        if !seen.insert(budget.key.clone()) {
-            return Err(bad(format!("`{}` appears twice", budget.key)));
+    let budgets = accepts::read_budgets(text).map_err(bad)?;
+    for budget in &budgets {
+        let key = &budget.key;
+        let Some(measure) = measure_of(key) else {
+            return Err(bad(format!(
+                "`{key}` isn't a budget this program can measure"
+            )));
+        };
+        // No bench compares a pinned size, so a band or a target would do nothing.
+        if matches!(measure, Measure::Pinned(_))
+            && (budget.target.is_some() || budget.band.is_some())
+        {
+            return Err(bad(format!(
+                "`{key}` is only recorded, so it can't have a target or a band"
+            )));
         }
-        budgets.push(budget);
     }
     Ok(budgets)
-}
-
-fn read_budget(table: &Table) -> Result<Budget, String> {
-    if let Some((field, _)) = table.entries().find(|(k, _)| !FIELDS.contains(k)) {
-        return Err(format!("a budget has an unknown field `{field}`"));
-    }
-    let key = table.str("key").ok_or("a budget has no `key`")?;
-    let Some(measure) = measure_of(key) else {
-        return Err(format!("`{key}` isn't a budget this program can measure"));
-    };
-    // No bench compares a pinned size, so a band or a target would do nothing.
-    if matches!(measure, Measure::Pinned(_))
-        && let Some(field) = ["target", "band_pct", "band_abs"]
-            .into_iter()
-            .find(|field| table.get(field).is_some())
-    {
-        return Err(format!(
-            "`{key}` is only recorded, so it can't have `{field}`"
-        ));
-    }
-    let name = table
-        .str("name")
-        .ok_or_else(|| format!("`{key}` has no `name`"))?;
-    let pct = number(table, "band_pct", key)?;
-    let abs = number(table, "band_abs", key)?;
-    Ok(Budget {
-        key: key.to_string(),
-        name: name.to_string(),
-        target: number(table, "target", key)?,
-        band: (pct.is_some() || abs.is_some()).then(|| Band {
-            pct: pct.unwrap_or(0.0),
-            abs: abs.unwrap_or(0.0),
-        }),
-    })
-}
-
-fn number(table: &Table, field: &str, key: &str) -> Result<Option<f64>, String> {
-    let Some(value) = table.get(field) else {
-        return Ok(None);
-    };
-    let value = value
-        .number()
-        .ok_or_else(|| format!("`{field}` of `{key}` isn't a number"))?;
-    if value < 0.0 {
-        return Err(format!("`{field}` of `{key}` is negative"));
-    }
-    Ok(Some(value))
 }
 
 /// Whether `key` is the size of a guest file that `guest/` pins, which a

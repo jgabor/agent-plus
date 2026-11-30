@@ -531,6 +531,8 @@ security boundary. A PR waits when it:
   a count or a floor is and whether one fell, which checks a proof runs, what
   makes a check pass, or what the owner's approval covers. `workspace.rs`
   decides which packages a proof tests, and which tests earn no score.
+  `accepts.rs` reads each budget's target and band, because a band read as
+  missing does what removing it does.
 
 Each of the others lowers the bar for later PRs, or can't be undone by a revert.
 Everything else merges under `auto:merge`: a new SPEC.md sentence with its

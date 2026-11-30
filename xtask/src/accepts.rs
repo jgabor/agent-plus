@@ -1,18 +1,20 @@
 //! What a merge accepts: whether a PR may merge, which checks its proof runs,
-//! what the budgets count is and whether the bench passes, which counts fell,
-//! and what the owner's approval covers, in a merge and in a refresh.
+//! each budget's target and band, what the budgets count is and whether the
+//! bench passes, which counts fell, and what the owner's approval covers, in a
+//! merge and in a refresh.
 //! `merge.rs` runs the sequence around it: the timeout, the slot, the trees,
 //! and the statuses. `bench.rs` measures the budgets, and `refresh.rs` runs
 //! the refresh. A change to this file waits for the owner, as `waits.rs` says.
 
-use crate::bench::{Band, Budget, Row};
+use crate::bench::Row;
 use crate::forge::{Armed, Forge, Gh, OpenPr, Posted, PullRequest};
 use crate::gate::{self, Failed, Merging};
 use crate::ledger::{self, Record, Scores};
 use crate::lock::Hold;
 use crate::merge::{GOING, SLOT, WAITING};
+use crate::toml::{self, Table};
 use crate::{Problem, Verdict, base, bench, journey, lock, waits, work};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 const AUTO_MERGE: &str = "auto:merge";
@@ -310,6 +312,72 @@ pub fn approval(now: &Armed) -> Result<i64, String> {
     }
     now.auto_merge
         .ok_or_else(|| "its auto-merge was turned off".to_string())
+}
+
+pub struct Budget {
+    pub key: String,
+    pub name: String,
+    pub target: Option<f64>,
+    pub band: Option<Band>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Band {
+    pub pct: f64,
+    pub abs: f64,
+}
+
+const BUDGET_FIELDS: &[&str] = &["key", "name", "target", "band_pct", "band_abs"];
+
+/// The budgets in `text`, the budget file, in its order. Which keys `bench.rs`
+/// can measure is for it to say.
+pub fn read_budgets(text: &str) -> Result<Vec<Budget>, String> {
+    let mut seen = HashSet::new();
+    let mut budgets = Vec::new();
+    for table in toml::array_of_tables(text, "budget")? {
+        let budget = read_budget(&table)?;
+        if !seen.insert(budget.key.clone()) {
+            return Err(format!("`{}` appears twice", budget.key));
+        }
+        budgets.push(budget);
+    }
+    Ok(budgets)
+}
+
+/// A budget with no band can't fail, so a field that is read as missing does
+/// what removing it does.
+fn read_budget(table: &Table) -> Result<Budget, String> {
+    if let Some((field, _)) = table.entries().find(|(k, _)| !BUDGET_FIELDS.contains(k)) {
+        return Err(format!("a budget has an unknown field `{field}`"));
+    }
+    let key = table.str("key").ok_or("a budget has no `key`")?;
+    let name = table
+        .str("name")
+        .ok_or_else(|| format!("`{key}` has no `name`"))?;
+    let pct = budget_number(table, "band_pct", key)?;
+    let abs = budget_number(table, "band_abs", key)?;
+    Ok(Budget {
+        key: key.to_string(),
+        name: name.to_string(),
+        target: budget_number(table, "target", key)?,
+        band: (pct.is_some() || abs.is_some()).then(|| Band {
+            pct: pct.unwrap_or(0.0),
+            abs: abs.unwrap_or(0.0),
+        }),
+    })
+}
+
+fn budget_number(table: &Table, field: &str, key: &str) -> Result<Option<f64>, String> {
+    let Some(value) = table.get(field) else {
+        return Ok(None);
+    };
+    let value = value
+        .number()
+        .ok_or_else(|| format!("`{field}` of `{key}` isn't a number"))?;
+    if value < 0.0 {
+        return Err(format!("`{field}` of `{key}` is negative"));
+    }
+    Ok(Some(value))
 }
 
 /// How many budgets with a target meet it, and how many have one. A budget
@@ -781,10 +849,9 @@ pub fn proves_with_its_own(tree: &Path, main: &str, mode: Mode) -> Result<bool, 
 #[cfg(test)]
 mod tests {
     use super::{
-        BENCHED, Listed, NOT_BENCHED, acceptance, acceptances, affects_a_budget, approved,
+        BENCHED, Band, Listed, NOT_BENCHED, acceptance, acceptances, affects_a_budget, approved,
         over_band, unapproved,
     };
-    use crate::bench::Band;
     use crate::forge::Posted;
 
     const OWNER: &str = "o";

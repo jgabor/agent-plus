@@ -215,6 +215,18 @@ fn a_pr_that_changes_whether_a_value_is_over_its_band_waits() {
     }
 }
 
+/// Reading a band as missing does what removing it does, and misreading a
+/// target moves the budgets count.
+#[test]
+fn a_pr_that_changes_how_a_target_or_a_band_is_read_waits() {
+    let path = defining("read_budget");
+    let repo = changing("waits-read", &[], &[(&path, "// a laxer reader\n")]);
+    assert_waits(
+        &repo,
+        &format!("it changes `{path}`, which decides what waits for the owner"),
+    );
+}
+
 #[test]
 fn a_pr_that_changes_how_a_budget_is_measured_merges() {
     let path = defining("measure_of");

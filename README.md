@@ -39,8 +39,10 @@ as one binary for each supported host:
 | Windows x86_64 | next |
 | macOS on Intel | not planned |
 
-Nothing else needs to be installed. `ap` downloads the OS image and the
-harness the first time an agent needs them.
+`ap` downloads the OS image and the harness the first time an agent needs
+them. It needs `git` on your host for two things: `ap build` uses it to
+fetch a remote source, such as a plugin from GitHub, and `ap apply` uses it
+to import a branch. An agent with no remote source builds without it.
 
 `ap` needs a reasonably modern CPU: Intel Broadwell or AMD Zen and newer on
 x86_64, or the ARMv8 crypto extensions on arm64 (Apple M1 and newer; a

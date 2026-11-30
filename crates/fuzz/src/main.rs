@@ -84,7 +84,7 @@ macro_rules! preface {
     };
 }
 
-const TARGETS: [Target; 16] = [
+const TARGETS: [Target; 17] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -991,6 +991,97 @@ const TARGETS: [Target; 16] = [
             "#",
         ],
     },
+    Target {
+        name: "plugin",
+        check: |input| {
+            plugin_input(input);
+        },
+        corpus: &[
+            "",
+            include_str!("../../extensions/tests/plugin/agent-plugins-minimal.json"),
+            include_str!("../../extensions/tests/plugin/agent-plugins-full.json"),
+            include_str!("../../extensions/tests/plugin/agent-plugins-extensions.json"),
+            include_str!("../../extensions/tests/plugin/codex-first-plugin.json"),
+            include_str!("../../extensions/tests/plugin/codex-openai.json"),
+            include_str!("../../extensions/tests/plugin/codex-hooks.json"),
+            include_str!("../../extensions/tests/plugin/codex-notes-plugin.json"),
+            include_str!("../../extensions/tests/plugin/codex-notes-legacy.json"),
+            include_str!("../../extensions/tests/plugin/claude-code-deploy-tools.json"),
+        ],
+        words: &[
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            ":",
+            "\"",
+            "\\u0000",
+            "null",
+            "\"$schema\"",
+            "\"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json\"",
+            "\"name\"",
+            "\"author\"",
+            "\"keywords\"",
+            "\"extensions\"",
+            "\"com.openai\"",
+            "\"skills\"",
+            "\"commands\"",
+            "\"agents\"",
+            "\"hooks\"",
+            "\"mcpServers\"",
+            "\"source\"",
+            "\"content\"",
+            "\"allowedTools\"",
+            "\"command\"",
+            "\".\"",
+            "\"./\"",
+            "\"./skills/\"",
+            "\"./commands/status.md\"",
+            "\"./agents/reviewer.md\"",
+            "\"./hooks/hooks.json\"",
+            "\"./.mcp.json\"",
+            "\"./x.mcpb\"",
+            "../",
+            "--",
+            "..",
+        ],
+    },
+];
+
+/// The files beside the manifest in the plugin check's source, which the
+/// corpus's manifests name.
+const PLUGIN_FILES: [(&str, &str); 14] = [
+    ("skills/s/SKILL.md", "---\nname: s\ndescription: d\n---\n"),
+    (
+        "skills/get-started/SKILL.md",
+        "---\nname: get-started\ndescription: d\n---\n",
+    ),
+    (
+        "skills/setup/SKILL.md",
+        "---\nname: setup\ndescription: d\n---\n",
+    ),
+    (
+        "extra-skills/x/SKILL.md",
+        "---\nname: x\ndescription: d\n---\n",
+    ),
+    ("commands/status.md", ""),
+    ("agents/reviewer.md", "---\nname: reviewer\n---\n"),
+    ("hooks/hooks.json", r#"{"hooks": {"Stop": [{}]}}"#),
+    ("hooks/session.json", r#"{"hooks": {"SessionStart": [{}]}}"#),
+    ("hooks/tools.json", r#"{"hooks": {"PreToolUse": [{}]}}"#),
+    (
+        "config/extra-hooks.json",
+        r#"{"hooks": {"PostToolUse": [{}]}}"#,
+    ),
+    (".mcp.json", r#"{"mcpServers": {"m": {"command": "x"}}}"#),
+    (
+        "mcp.json",
+        r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+            "mcpServers": {"p": {"type": "stdio", "command": "x"}}}"#,
+    ),
+    (".app.json", r#"{"apps": {}}"#),
+    ("server.js", ""),
 ];
 
 /// The TLS client hello in the name check's corpus.
@@ -1095,6 +1186,40 @@ fn same_servers(
         Ok(claude) => assert_eq!(claude, plugins, "the readers differ"),
         Err(error) => panic!("Claude Code's reader refuses what Agent Plugins' takes: {error}"),
     }
+}
+
+/// Reads `input` as each of the three manifests, in a plugin that has no
+/// other. With one manifest, the target harness can't change what is read,
+/// so both targets must read it the same way. Returns how many of the three
+/// the reader took.
+fn plugin_input(input: &str) -> usize {
+    use extensions::plugin::{self, CLAUDE_CODE, CODEX, ROOT};
+    let mut took = 0;
+    for manifest in [CLAUDE_CODE, ROOT, CODEX] {
+        let read = |target| {
+            let paths = PLUGIN_FILES.iter().map(|(path, _)| *path);
+            plugin::read("fuzz", paths.chain([manifest]), target, |path| {
+                let file = PLUGIN_FILES.iter().find(|(name, _)| *name == path);
+                Ok(file.map_or(input, |(_, text)| text).as_bytes().to_vec())
+            })
+        };
+        match (
+            read(agentfile::Harness::Claude),
+            read(agentfile::Harness::Codex),
+        ) {
+            (Ok(claude), Ok(codex)) => {
+                assert_eq!(claude, codex, "the targets read {manifest} differently");
+                took += 1;
+            }
+            (Err(claude), Err(codex)) => assert_eq!(
+                claude.to_string(),
+                codex.to_string(),
+                "the targets refuse {manifest} differently"
+            ),
+            (claude, codex) => panic!("one target read {manifest}: {claude:?}, {codex:?}"),
+        }
+    }
+    took
 }
 
 const DEVICE_MEMORY: usize = 1 << 16;
@@ -3155,6 +3280,16 @@ mod tests {
         // Claude Code's examples have no `$schema`.
         for input in &corpus[5..] {
             assert!(!mcp_input(input), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn the_plugin_corpus_reads_as_a_manifest() {
+        let corpus = TARGETS[16].corpus;
+        assert_eq!(TARGETS[16].name, "plugin");
+        assert_eq!(plugin_input(corpus[0]), 0);
+        for input in &corpus[1..] {
+            assert!(plugin_input(input) > 0, "{input:?}");
         }
     }
 

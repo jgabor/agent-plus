@@ -63,8 +63,8 @@ Draft model: `claude-fable-5-2`, at effort `high`
    Go on when it returns, or when it times out.
 5. Count the issues that take a worker slot on Linux: the entries of `cargo
    xtask next`, and the issues in progress on Linux, which leaves out those
-   with `host:macos`, because the Mac holds them. `next` lists an issue whose
-   lease expired, and it is still in progress, so count each issue once:
+   with `host:macos`, because the Mac holds them. `next` also lists an
+   abandoned issue, which is still in progress, so count each issue once:
 
    ```sh
    cargo xtask next > target/next.json

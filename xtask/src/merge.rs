@@ -9,14 +9,14 @@ use crate::accepts::{
 };
 use crate::forge::{Gh, PullRequest};
 use crate::lock::{self, Hold};
-use crate::{Problem, Verdict, base, bench, journey, ledger, testrun, waits, workspace};
+use crate::{Problem, Verdict, base, bench, group, journey, ledger, testrun, waits, workspace};
 use std::env;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,11 +47,6 @@ pub const GOING: u8 = b'g';
 /// Set in the worker that a merge runs in, to the id of the worker's parent,
 /// or of the xtask of `main` that the worker runs, which names itself.
 const WORKER_OF: &str = "XTASK_MERGE_WORKER_OF";
-/// Stops the worker's group when the supervisor dies, as on Ctrl-C, which
-/// reaches only the supervisor's process group. Only the supervisor holds the
-/// other end of its input, so the input ends when the supervisor does. It runs
-/// the same `kill` as `stop_group`, because dash's builtin refuses `--`.
-const WATCHER: &str = "read _; env kill -STOP -- \"-$1\"; env kill -KILL -- \"-$1\"";
 /// Set in a merge that runs the xtask of `main`, to that `main`.
 const CHECKS_OF: &str = "XTASK_MERGE_CHECKS_OF";
 /// Set in the xtask of `main` that a merge runs, to the head on which the
@@ -802,11 +797,13 @@ fn tell_supervisor(report: u8) -> Result<(), Problem> {
     fs::File::from(fd).write_all(&[report]).map_err(couldnt)
 }
 
-/// Runs this merge again as a worker in a process group of its own, which
-/// everything the merge starts joins, and stops the group when the worker
-/// ends, however it ends. So nothing the merge started outlives it, even a
-/// command that ignores its parent's exit. Only `gh pr merge` leaves the
-/// group, so that it keeps the slot until it finishes.
+/// Runs this merge again as a worker in a process group that its watcher
+/// leads, which everything the merge starts joins, and stops the group when
+/// the worker ends, however it ends. So nothing the merge started outlives it,
+/// even a command that ignores its parent's exit. Only `gh pr merge` leaves
+/// the group, so that it keeps the slot until it finishes, and the journey's
+/// steps and the bench's runs, which run in groups of their own that their
+/// watchers and `timeout` stop.
 fn supervise(pr: &str) -> ! {
     match supervised(pr) {
         Ok(code) => process::exit(code),
@@ -821,35 +818,21 @@ fn supervised(pr: &str) -> Result<i32, Problem> {
     let couldnt = |what: &str, e: io::Error| Problem(format!("couldn't {what}: {e}"));
     let (reports, report) = io::pipe().map_err(|e| couldnt("make a pipe", e))?;
     let program = env::current_exe().map_err(|e| couldnt("find this program", e))?;
-    let mut worker = process::Command::new(program)
-        .args(env::args_os().skip(1))
-        .env(WORKER_OF, process::id().to_string())
-        .stdin(report)
-        .process_group(0)
-        .spawn()
-        .map_err(|e| couldnt("start the merge", e))?;
-    let group = worker.id();
-    // Until the worker is reaped, its group exists, even if it has exited.
-    let (watched, _alive) = io::pipe().map_err(|e| couldnt("make a pipe", e))?;
-    let watcher = process::Command::new("sh")
-        .args(["-c", WATCHER, "sh", &group.to_string()])
-        .stdin(watched)
-        .stdout(process::Stdio::null())
-        .stderr(process::Stdio::null())
-        .process_group(0)
-        .spawn();
-    if let Err(error) = watcher {
-        stop_group(group);
-        let _ = worker.wait();
-        return Err(couldnt("start the merge's watcher", error));
-    }
+    let (mut worker, watcher) = group::start(
+        process::Command::new(program)
+            .args(env::args_os().skip(1))
+            .env(WORKER_OF, process::id().to_string())
+            .stdin(report),
+    )
+    .map_err(|e| couldnt("start the merge", e))?;
+    let group = watcher.group();
     let seconds = env::var(TIMEOUT_OVERRIDE)
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(TIMEOUT_SECONDS);
     let timed_out = time_out(reports, group, seconds);
     let status = worker.wait().map_err(|e| couldnt("wait for the merge", e));
-    stop_group(group);
+    watcher.stop();
     let status = status?;
     if status.code().is_none() && timed_out.load(Ordering::SeqCst) {
         eprintln!("merge: stopped at the {seconds} second timeout. Run it again to restart");
@@ -922,7 +905,7 @@ fn time_out(reports: io::PipeReader, group: u32, seconds: u64) -> Arc<AtomicBool
             }
         }
         said.store(true, Ordering::SeqCst);
-        stop_group(group);
+        group::stop(group);
     });
     timed_out
 }
@@ -938,24 +921,6 @@ fn left_after(last: u8, report: u8, left: Duration, spent: Duration, whole: Dura
         left
     } else {
         left.saturating_sub(spent)
-    }
-}
-
-/// Stops the group first, so that none of it runs while the kill goes through
-/// it. The worker holds the slot, and frees it only as it dies. `xtask` has no
-/// dependencies, so `kill` sends the signals. An empty group is already
-/// stopped, so `kill` failing on one is no problem.
-fn stop_group(group: u32) {
-    let target = format!("-{group}");
-    for signal in ["-STOP", "-KILL"] {
-        let sent = process::Command::new("kill")
-            .args([signal, "--", &target])
-            .stdout(process::Stdio::null())
-            .stderr(process::Stdio::null())
-            .status();
-        if let Err(error) = sent {
-            eprintln!("merge: couldn't stop process group {group}: {error}");
-        }
     }
 }
 

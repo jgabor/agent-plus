@@ -41,7 +41,7 @@ post_comment() {{
   tick=$(( $(cat '{bin}/clock' 2>/dev/null || echo 0) + 1 )); echo "$tick" > '{bin}/clock'
   at=$(printf '{CLOCK}T%02d:%02d:00Z' $((tick / 60)) $((tick % 60)))
   printf '%s' "$body" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' |
-    awk -v at="$at" 'BEGIN {{ printf "[\"%s\",\"", at }} {{ printf "%s\\n", $0 }} END {{ print "\"]" }}' >> '{bin}/pr-acceptances'
+    awk -v at="$at" 'BEGIN {{ printf "[\"o\",\"%s\",\"%s\",\"", at, at }} {{ printf "%s\\n", $0 }} END {{ print "\"]" }}' >> '{bin}/pr-acceptances'
 }}
 maybe_kill() {{
   if [ -n "$KILL_ON" ] && [ ! -f '{bin}/killed' ] && [ "$KILL_WHEN" = "$1" ]; then

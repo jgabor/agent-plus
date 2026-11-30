@@ -1086,18 +1086,29 @@ fn a_refresh_merges_no_pr_whose_auto_merge_was_turned_off() {
     assert!(!calls.contains("/labels/"), "{calls}");
 }
 
+/// Before the fake `gh` says the owner armed the PR.
+const BEFORE_ARMING: &str = "2025-12-31T00:00:00Z";
+
 impl Repo {
     /// The comment that a proof of an earlier head left, which the owner
     /// approved by arming auto-merge.
     pub(super) fn approved(&self, reasons: &[&str]) {
+        self.listed_before_arming("o", BEFORE_ARMING, reasons);
+    }
+
+    /// A list of `reasons` that `author` posted before the owner armed the
+    /// PR, and that last changed `edited`.
+    fn listed_before_arming(&self, author: &str, edited: &str, reasons: &[&str]) {
         let lines: Vec<String> = reasons.iter().map(|reason| format!("- {reason}")).collect();
         let body = format!(
             "Merging this PR at `0123456789abcdef0123456789abcdef01234567` accepts:\n\n{}\n",
             lines.join("\n")
         );
         fs::write(self.bin.join("pr-comments"), format!("{body}\n")).unwrap();
-        // Before the owner armed the PR.
-        let posted = format!("[\"2025-12-31T00:00:00Z\",{}]\n", quoted(&body));
+        let posted = format!(
+            "[\"{author}\",\"{BEFORE_ARMING}\",\"{edited}\",{}]\n",
+            quoted(&body)
+        );
         fs::write(self.bin.join("pr-acceptances"), posted).unwrap();
     }
 
@@ -1159,6 +1170,44 @@ fn a_refresh_leaves_open_a_pr_whose_proof_accepts_something_new() {
         summary.contains("| #9 | proven | spec 0 of 2, journey 1 of 1 | "),
         "{summary}"
     );
+}
+
+/// Only a list that the owner's account posted can be one the owner approved.
+#[test]
+fn a_refresh_leaves_open_a_pr_whose_list_someone_else_posted() {
+    let repo = falling("refresh-other-author");
+    repo.listed_before_arming("mallory", BEFORE_ARMING, &["journey fell from 2 to 1"]);
+
+    assert_left_open(&repo);
+}
+
+/// A list edited after the owner armed the PR isn't the one they read.
+#[test]
+fn a_refresh_leaves_open_a_pr_whose_list_was_edited_after_arming() {
+    let repo = falling("refresh-edited-list");
+    repo.listed_before_arming("o", "2026-01-01T00:00:01Z", &["journey fell from 2 to 1"]);
+
+    assert_left_open(&repo);
+}
+
+/// Asserts that a refresh proved the PR, found its fall unapproved, and left
+/// it open with auto-merge off.
+fn assert_left_open(repo: &Repo) {
+    let (output, summary) = repo.refresh_summed_up();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    let calls = repo.calls();
+    assert!(calls.contains("gh pr merge 9 --disable-auto"), "{calls}");
+    assert!(!calls.contains(&merged(9, &repo.head())), "{calls}");
+    let why = "PR 9 stays open, because its proof accepts what the owner didn't approve: journey fell from 2 to 1.";
+    let out = stdout(&output);
+    assert!(out.contains(why), "{out}");
+    assert!(summary.contains("| #9 | proven | "), "{summary}");
 }
 
 /// A fall no bigger than the one approved is the same reason, whatever head

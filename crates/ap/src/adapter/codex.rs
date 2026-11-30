@@ -223,8 +223,8 @@ pub fn missing_transport(transport: &Transport) -> Option<&'static str> {
 }
 
 /// Whether a value of `transport` names a variable as `${VAR}`, which
-/// Codex 0.172.0 passes to the server as it is, in `args`, `env`, `url`, or
-/// a header.
+/// Codex 0.172.0 passes to the server as it is, in `command`, `args`,
+/// `env`, `url`, or a header.
 pub fn unexpanded(transport: &Transport) -> bool {
     let named = |text: &String| text.contains("${");
     match transport {

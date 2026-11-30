@@ -1363,7 +1363,7 @@ GitHub.
 
 | Setting | Initial value |
 |---|---|
-| Worker slots on Linux | 5 |
+| Worker slots on Linux | 10 |
 | Worker slots on a Mac | 1 |
 | Measuring slots | 1 |
 | Merge slots | 1 |
@@ -1388,9 +1388,9 @@ alone. macOS has no systemd, and nothing there limits a whole process tree, so
 `cargo xtask run` and a test run there have no memory limit. A job with a time
 limit doesn't start there, so fuzzing and mutation run only on Linux.
 
-The places stay at 2, below the 5 worker slots on Linux, because three test
+The places stay at 2, below the 10 worker slots on Linux, because three test
 runs at once failed on timing in 13 of 18 runs on the owner's host. If gates
-start to fail on timing, lower the worker slots on Linux to 4.
+start to fail on timing, lower the worker slots on Linux.
 
 ## Failure handling
 

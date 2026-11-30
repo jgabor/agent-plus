@@ -1,10 +1,10 @@
 //! Feeds generated text to the code that reads untrusted input, and stops at
 //! the first panic. It needs no fuzzing engine, so it builds on stable. Where
-//! httparse, hyper, h2, iri-string, smoltcp, yaml-rust2's loader, `git`, or
-//! `sha1sum` does the same job, a target compares the two. miniz_oxide
-//! compresses the loose objects that `crates/git` and `git` both read. Those
-//! crates are pure Rust, so the fuzzer adds no C to the tree. A run is
-//! reproduced by passing its seed again.
+//! httparse, hyper, h2, iri-string, smoltcp, yaml-rust2's loader,
+//! serde_json, `git`, or `sha1sum` does the same job, a target compares the
+//! two. miniz_oxide compresses the loose objects that `crates/git` and `git`
+//! both read. Those crates are pure Rust, so the fuzzer adds no C to the
+//! tree. A run is reproduced by passing its seed again.
 
 #![forbid(unsafe_code)]
 
@@ -103,7 +103,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 18] = [
+const TARGETS: [Target; 19] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -1067,6 +1067,53 @@ const TARGETS: [Target; 18] = [
         ],
     },
     Target {
+        name: "json",
+        check: |input| {
+            json_input(input);
+        },
+        corpus: &[
+            "",
+            "{}",
+            "[1,-0,0.5,-1.25e+3,6E-2,1e400,12345678901234567890123456789]",
+            "{\"a\":1,\"a\":[true,false,null],\"b\":{\"a\":\"x\"}}",
+            " \t\r\n\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u00e9\\ud83e\\udd80\u{7f}é🦀\" ",
+            concat!(four!(four!(four!("["))), four!(four!(four!("]")))),
+            include_str!("../../extensions/tests/mcp/agent-plugins-servers.json"),
+            include_str!("../../extensions/tests/plugin/agent-plugins-full.json"),
+        ],
+        words: &[
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            ":",
+            "\"",
+            "\\",
+            "\\u",
+            "\\u0000",
+            "\\ud800",
+            "\\udc00",
+            "\\ud83e\\udd80",
+            "\\/",
+            "\\b",
+            "null",
+            "true",
+            "false",
+            "-",
+            "0",
+            "01",
+            ".",
+            "e",
+            "E+",
+            "1e400",
+            "\"a\":",
+            "\u{7f}",
+            "\u{feff}",
+            "\u{2028}",
+        ],
+    },
+    Target {
         name: "h2-streams",
         check: |input| {
             h2_streams_input(input);
@@ -1320,6 +1367,93 @@ fn plugin_input(input: &str) -> usize {
         }
     }
     took
+}
+
+/// How deeply our JSON reader lets arrays and objects nest, as `MAX_DEPTH`
+/// in `crates/extensions/src/json.rs` says.
+const JSON_DEPTH: usize = 64;
+
+/// Reads `input` with our JSON reader and with serde_json. Returns whether
+/// ours took it.
+fn json_input(input: &str) -> bool {
+    let ours = extensions::json::parse(input);
+    same_json(ours.as_ref(), serde_json::from_str(input));
+    ours.is_some()
+}
+
+/// Both readers take the same JSON, and read it as the same value. Ours
+/// also refuses what nests deeper than [`JSON_DEPTH`].
+fn same_json(
+    ours: Option<&extensions::json::Value>,
+    theirs: Result<serde_json::Value, serde_json::Error>,
+) {
+    match (ours, theirs) {
+        (Some(ours), Ok(theirs)) => {
+            assert!(
+                depth(&theirs) <= JSON_DEPTH,
+                "the reader took JSON too deep"
+            );
+            same_value(ours, &theirs);
+        }
+        (None, Ok(theirs)) => assert!(
+            depth(&theirs) > JSON_DEPTH,
+            "the reader refuses JSON that serde_json takes: {theirs}"
+        ),
+        (Some(ours), Err(error)) => {
+            panic!("the reader takes JSON that serde_json refuses: {ours:?}, {error}")
+        }
+        (None, Err(_)) => {}
+    }
+}
+
+/// How many arrays and objects nest at the deepest point of `value`.
+fn depth(value: &serde_json::Value) -> usize {
+    use serde_json::Value;
+    match value {
+        Value::Array(values) => 1 + values.iter().map(depth).max().unwrap_or(0),
+        Value::Object(members) => 1 + members.values().map(depth).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// A number's text as serde_json keeps it with `arbitrary_precision`, which
+/// writes its exponent as `e` and a sign.
+fn kept(number: &str) -> String {
+    match number.split_once(['e', 'E']) {
+        Some((base, exponent)) if exponent.starts_with(['+', '-']) => format!("{base}e{exponent}"),
+        Some((base, exponent)) => format!("{base}e+{exponent}"),
+        None => number.to_string(),
+    }
+}
+
+/// A repeated name is the one allowed difference: ours keeps each member,
+/// and serde_json keeps the value of the last one.
+fn same_value(ours: &extensions::json::Value, theirs: &serde_json::Value) {
+    use extensions::json::Value as Ours;
+    use serde_json::Value as Theirs;
+    match (ours, theirs) {
+        (Ours::Null, Theirs::Null) => {}
+        (Ours::Bool(ours), Theirs::Bool(theirs)) if ours == theirs => {}
+        (Ours::Number(ours), Theirs::Number(theirs)) if kept(ours) == theirs.to_string() => {}
+        (Ours::String(ours), Theirs::String(theirs)) if ours == theirs => {}
+        (Ours::Array(ours), Theirs::Array(theirs)) if ours.len() == theirs.len() => {
+            for (ours, theirs) in ours.iter().zip(theirs) {
+                same_value(ours, theirs);
+            }
+        }
+        (Ours::Object(ours), Theirs::Object(theirs))
+            if ours.iter().all(|(name, _)| theirs.contains_key(name)) =>
+        {
+            for (name, theirs) in theirs {
+                let last = ours.iter().rev().find(|(ours, _)| ours == name);
+                let Some((_, ours)) = last else {
+                    panic!("the JSON readers differ: no `{name}` in ours");
+                };
+                same_value(ours, theirs);
+            }
+        }
+        _ => panic!("the JSON readers differ: {ours:?} and {theirs}"),
+    }
 }
 
 const DEVICE_MEMORY: usize = 1 << 16;
@@ -3698,6 +3832,69 @@ mod tests {
         for input in &corpus[1..] {
             assert!(plugin_input(input) > 0, "{input:?}");
         }
+    }
+
+    #[test]
+    fn the_json_corpus_reads_as_serde_json_reads_it() {
+        let corpus = TARGETS[17].corpus;
+        assert_eq!(TARGETS[17].name, "json");
+        assert!(!json_input(corpus[0]));
+        for input in &corpus[1..] {
+            assert!(json_input(input), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn json_nested_past_the_readers_depth_is_refused_by_it_alone() {
+        let deep = format!(
+            "{}{}",
+            "[".repeat(JSON_DEPTH + 1),
+            "]".repeat(JSON_DEPTH + 1)
+        );
+        assert!(!json_input(&deep));
+        assert!(serde_json::from_str::<serde_json::Value>(&deep).is_ok());
+    }
+
+    #[test]
+    fn serde_json_keeps_the_last_of_a_repeated_name() {
+        let input = r#"{"a":1,"b":2,"a":3}"#;
+        let theirs: serde_json::Value = serde_json::from_str(input).unwrap();
+        assert_eq!(theirs.to_string(), r#"{"a":3,"b":2}"#);
+        assert!(json_input(input));
+    }
+
+    #[test]
+    #[should_panic(expected = "the JSON readers differ")]
+    fn a_value_serde_json_reads_differently_is_found() {
+        let ours = extensions::json::parse(r#"{"a":[1,"x"]}"#);
+        same_json(ours.as_ref(), serde_json::from_str(r#"{"a":[1,"y"]}"#));
+    }
+
+    #[test]
+    #[should_panic(expected = "the JSON readers differ")]
+    fn a_number_serde_json_reads_differently_is_found() {
+        let ours = extensions::json::parse("[1E2]");
+        same_json(ours.as_ref(), serde_json::from_str("[1e3]"));
+    }
+
+    #[test]
+    #[should_panic(expected = "the JSON readers differ")]
+    fn a_member_only_ours_has_is_found() {
+        let ours = extensions::json::parse(r#"{"a":1,"b":2}"#);
+        same_json(ours.as_ref(), serde_json::from_str(r#"{"a":1}"#));
+    }
+
+    #[test]
+    #[should_panic(expected = "serde_json refuses")]
+    fn json_only_the_reader_takes_is_found() {
+        let ours = extensions::json::parse("[1]");
+        same_json(ours.as_ref(), serde_json::from_str("[1,]"));
+    }
+
+    #[test]
+    #[should_panic(expected = "serde_json takes")]
+    fn json_only_serde_json_takes_is_found() {
+        same_json(None, serde_json::from_str("[1]"));
     }
 
     #[test]

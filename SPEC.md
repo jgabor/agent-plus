@@ -2292,9 +2292,12 @@ allow one.
   puts in no secret's value, it offers `h2` too, and the guest gets HTTP/2
   only when the server chose it. There, the proxy refuses an HTTP/2 request
   that RFC 9113 calls malformed, or whose `:scheme` isn't `https`, and asks
-  the server never to push. It passes the guest's frames on without
-  priority signals, frames of a type it doesn't know, or the debug data of
-  `GOAWAY`.
+  the server never to push. In a `:path`, it takes a byte that isn't
+  visible ASCII, a `<` or `>`, a backtick before the query, or a `"` in the
+  query as malformed, but no other byte that RFC 3986 leaves out, such as
+  `{` or `|`, because clients send those unescaped. It passes the guest's
+  frames on without priority signals, frames of a type it doesn't know, or
+  the debug data of `GOAWAY`.
 - **Harness hosts are never decrypted for a rule.** A rule set that would
   need it, such as a URL rule for a harness host or `-console.anthropic.com`
   under `+anthropic.com`, is a build error, because those connections can

@@ -61,6 +61,7 @@ fn repository(name: &str, extra: &[(&str, &str)]) -> PathBuf {
     let lockfile = Command::new("cargo")
         .arg("generate-lockfile")
         .current_dir(&root)
+        .env("CARGO_HOME", common::cargo_home())
         .output()
         .unwrap();
     assert!(lockfile.status.success());
@@ -75,6 +76,7 @@ fn gaps(root: &Path, args: &[&str]) -> Output {
         .arg("gaps")
         .args(args)
         .current_dir(root)
+        .env("CARGO_HOME", common::cargo_home())
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("XTASK_ACTIVITY_HELD")
         .output()
@@ -116,6 +118,7 @@ fn gaps_with_issues(root: &Path, issues: &[(u64, &str, &str)]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_xtask"))
         .arg("gaps")
         .current_dir(root)
+        .env("CARGO_HOME", common::cargo_home())
         .env("PATH", common::path(&[&bin]))
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("XTASK_ACTIVITY_HELD")

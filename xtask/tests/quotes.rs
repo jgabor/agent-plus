@@ -4,6 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+mod common;
+
 const SPEC: &str = "# A\n\nOne. Two.\n\n## B\n\nThree.\n";
 const CHECK_ONE: &str = "// spec(A): One.\n#[test]\nfn one() {}\n";
 
@@ -37,6 +39,7 @@ fn workspace(name: &str, spec: &str, lib: &str, files: &[(&str, &str)]) -> PathB
     let output = Command::new("cargo")
         .arg("generate-lockfile")
         .current_dir(&root)
+        .env("CARGO_HOME", common::cargo_home())
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -47,6 +50,7 @@ fn xtask(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(args)
         .current_dir(root)
+        .env("CARGO_HOME", common::cargo_home())
         .env_remove("CARGO_TARGET_DIR")
         .output()
         .unwrap()

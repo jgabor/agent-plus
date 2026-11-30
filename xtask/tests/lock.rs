@@ -62,6 +62,7 @@ fn xtask(root: &Path, args: &[&str]) -> Command {
     command
         .args(args)
         .current_dir(root)
+        .env("CARGO_HOME", common::cargo_home())
         .env_remove(HOLD_ENV)
         .env_remove(PLACE_ENV)
         .env_remove(PLACES_ENV)

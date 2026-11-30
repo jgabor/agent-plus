@@ -29,6 +29,7 @@ fn isolated(program: impl AsRef<std::ffi::OsStr>, root: &Path) -> Command {
     let mut command = Command::new(program);
     command
         .current_dir(root)
+        .env("CARGO_HOME", common::cargo_home())
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("PATH", common::path(&[]))

@@ -249,6 +249,7 @@ impl Repo {
         let lockfile = Command::new("cargo")
             .arg("generate-lockfile")
             .current_dir(&repo.root)
+            .env("CARGO_HOME", common::cargo_home())
             .output()
             .unwrap();
         assert!(lockfile.status.success());
@@ -283,6 +284,7 @@ impl Repo {
         Command::new(env!("CARGO_BIN_EXE_xtask"))
             .args(args)
             .current_dir(&self.root)
+            .env("CARGO_HOME", common::cargo_home())
             .env("PATH", common::path(&[&self.bin]))
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("XTASK_ACTIVITY_HELD")
@@ -982,6 +984,7 @@ fn a_workspace_outside_git_lists_no_files() {
     let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(["roadmap", "--details"])
         .current_dir(&repo.root)
+        .env("CARGO_HOME", common::cargo_home())
         .env("PATH", common::path(&[&repo.bin]))
         .env("GIT_CEILING_DIRECTORIES", repo.root.parent().unwrap())
         .env_remove("CARGO_TARGET_DIR")

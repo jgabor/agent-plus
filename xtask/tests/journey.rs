@@ -5,6 +5,8 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+mod common;
+
 const AP: &str = "fn main() {\n    println!(\"ap test\");\n}\n";
 const PASS: &str = "#!/bin/sh\nexit 0\n";
 const FAIL: &str = "#!/bin/sh\nexit 1\n";
@@ -56,6 +58,7 @@ fn workspace_with(name: &str, journey: &str, files: &[(&str, &str)]) -> PathBuf 
     let output = Command::new("cargo")
         .arg("generate-lockfile")
         .current_dir(&root)
+        .env("CARGO_HOME", common::cargo_home())
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -78,6 +81,7 @@ fn journey_command(root: &Path, args: &[&str]) -> Command {
         .arg("journey")
         .args(args)
         .current_dir(root)
+        .env("CARGO_HOME", common::cargo_home())
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("XTASK_ACTIVITY_HELD")
         .env_remove(STEP_SECONDS)

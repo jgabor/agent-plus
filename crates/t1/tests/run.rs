@@ -1403,11 +1403,14 @@ fn ap_stop_stops_a_run_whose_ap_run_its_terminal_suspends_again() {
             .spawn()
             .unwrap(),
     );
-    // It takes the stop, and job control no longer suspends it. Once it
-    // ignores job control, nothing suspends it again.
-    let deadline = Instant::now() + LATER;
+    // It takes the stop, and job control no longer suspends it.
+    let deadline = Instant::now() + Duration::from_secs(30);
     while !(ignores_job_control(run) && !stopped(run)) {
         assert_eq!(stty(&terminal, &["-g"]), modes);
+        assert!(
+            running(run),
+            "ap run ended before it was seen to take the stop"
+        );
         assert!(Instant::now() < deadline, "ap run is still suspended");
         thread::sleep(Duration::from_millis(50));
     }

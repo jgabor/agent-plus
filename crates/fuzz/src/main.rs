@@ -1814,10 +1814,10 @@ fn h2_frames_input(input: &str) -> usize {
 /// quotient's, counting round the streams the client opened, and SETTINGS
 /// apply once the client acknowledges them. It stops at the first error.
 ///
-/// It panics if the client's view of a window goes past 2^31-1, if
-/// `updates` gives an increment of 0, if the connection takes DATA past the
-/// window it gave the client, or if `window` allows DATA past the window
-/// the client gave. Returns how many frames the connection took.
+/// It panics if `updates` takes a window past 2^31-1 or gives an increment
+/// of 0, if the connection takes DATA past the window it gave the client,
+/// or if `window` allows DATA past the window the client gave. Returns how
+/// many frames the connection took.
 fn h2_streams_input(input: &str) -> usize {
     let mut server = Server::new();
     let mut bytes = Vec::new();

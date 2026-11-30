@@ -529,7 +529,10 @@ impl Repo {
         // Taken before `git` writes it.
         let most = layer.index;
         layer.take(most)?;
-        files.push(("index", index(fetched, &commit, cache, most)?));
+        let index = index(fetched, &commit, cache, most)?;
+        // What git wrote takes its own size.
+        layer.left += blocks(most) - blocks(index.len() as u64);
+        files.push(("index", index));
         let mut git = dir(BTreeMap::new());
         for (name, data) in files {
             git.entries
@@ -963,6 +966,13 @@ fn worktree(
                 ),
             ));
         }
+        // A layer can't hold a longer name, so none is kept.
+        if name.len() > 255 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the tree has an entry with a name longer than 255 bytes",
+            ));
+        }
         let node = match entry.mode {
             0o40000 => {
                 let below = prefix + len + 1;
@@ -1058,6 +1068,29 @@ mod tests {
         );
     }
 
+    /// A name of 255 bytes is read, and one of 256, which a layer can't
+    /// hold, is refused.
+    #[test]
+    fn a_name_longer_than_a_layer_holds_is_refused() {
+        let dir = bare("long-name");
+        let repository = Repository::at(&dir);
+        let empty = repository.write(&blob_of(Vec::new())).unwrap();
+        let read = |len: usize| {
+            let tree = Object::tree(vec![entry(0o100644, &vec![b'a'; len], empty)]);
+            let tree = repository.write(&tree).unwrap();
+            let read = worktree(&repository, &tree, 0, 0, &mut Layer::new(MAX_BLOCKS));
+            read.map(|_| ()).map_err(|error| error.to_string())
+        };
+        let (fits, longer) = (read(255), read(256));
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(fits, Ok(()));
+        assert_eq!(
+            longer,
+            Err("the tree has an entry with a name longer than 255 bytes".to_string())
+        );
+    }
+
     /// The host's `git read-tree` is the oracle: the index it writes of a
     /// tree with a file, a script, a symlink, a submodule, and directories
     /// with long names is no longer than [`Layer::index`] says, and longer
@@ -1090,11 +1123,12 @@ mod tests {
         let written = index(&dir, &commit, &dir, layer.index).map(|index| index.len());
         fs::remove_dir_all(&dir).unwrap();
 
-        // Seven entries, and four trees below the top.
+        // Seven entries, each with up to 7 NULs fewer than it allows, and
+        // four tree lines, with counts of 1 digit where it allows 20.
         let written = written.unwrap() as u64;
         assert!(written <= layer.index, "{written} > {}", layer.index);
         assert!(
-            layer.index - written <= 7 * 7 + 5 * 38,
+            layer.index - written <= 7 * 7 + 4 * 38,
             "{written}, {}",
             layer.index
         );

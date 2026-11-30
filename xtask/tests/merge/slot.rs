@@ -240,9 +240,9 @@ fn during(repo: &Repo, first: &[&str], then: &[&[&str]]) -> (Output, Vec<Output>
     (first, then)
 }
 
-/// Kills `pids` unless the test sends on what this gives back within `HUNG`,
-/// so that a run that never ends fails the test instead of hanging it. A test
-/// that panics drops it, which kills them at once.
+/// Kills `pids` unless the test sends on what this gives back within `HUNG`.
+/// A test that panics drops it, which kills them at once, so that a panic
+/// while one waits leaves none of the others running.
 fn bounded(pids: Vec<u32>) -> mpsc::Sender<()> {
     let (done, ended) = mpsc::channel::<()>();
     thread::spawn(move || {
@@ -309,8 +309,10 @@ impl Waiter {
     fn end(self, repo: &Repo) -> Output {
         let mut output = repo.ended(self.child);
         let mut said = self.heard;
+        let deadline = Instant::now() + HUNG;
         loop {
-            match self.lines.recv_timeout(HUNG) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
                 Ok(line) => said.push(line),
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {

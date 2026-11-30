@@ -33,6 +33,7 @@ fn timed_merge(repo: &Repo) -> Command {
     command
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_merge_past_its_timeout_stops_and_can_restart() {
     let repo = Repo::new("timeout");
@@ -300,6 +301,7 @@ fn the_build_of_its_own_xtask_waits_for_the_activity_lock_off_the_timeout() {
 /// proof of its own xtask keeps the place of the proof before it, so a run
 /// that waits for a place goes only after both. The run starts to wait in the
 /// first proof's format check, which waits at a FIFO until it does.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_proof_of_its_own_xtask_keeps_the_place_of_the_proof_before_it() {
     let repo = changing(
@@ -615,6 +617,7 @@ pub(super) fn assert_stray_stopped(repo: &Repo) {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_merge_past_its_timeout_stops_what_it_started() {
     let repo = Repo::new("timeout-stray");
@@ -635,11 +638,18 @@ fn a_merge_past_its_timeout_stops_what_it_started() {
                 std::os::unix::process::parent_id().to_string(),
             ),
     );
-    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}{}",
+        stdout(&output),
+        stderr(&output)
+    );
     assert!(stderr(&output).contains("timeout"), "{}", stderr(&output));
     assert_stray_stopped(&repo);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_merge_that_ends_stops_what_it_started() {
     let repo = Repo::new("ended-stray");
@@ -651,6 +661,7 @@ fn a_merge_that_ends_stops_what_it_started() {
 /// As on Ctrl-C, which reaches the caller's process group but not the merge's,
 /// and as when a test gives up on a merge that hangs, so that the test fails,
 /// and the merge whose proof runs the tests goes on.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_merge_whose_caller_is_killed_stops_what_it_started() {
     let repo = Repo::new("caller-killed");

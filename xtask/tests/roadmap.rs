@@ -904,6 +904,8 @@ impl Repo {
                 .current_dir(&self.root)
                 .env("GIT_AUTHOR_DATE", &date)
                 .env("GIT_COMMITTER_DATE", &date)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
                 .output()
                 .unwrap();
             assert!(output.status.success(), "{output:?}");

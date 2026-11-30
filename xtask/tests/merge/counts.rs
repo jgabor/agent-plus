@@ -10,6 +10,7 @@ pub(super) fn with_base(name: &str, proven: u32, passing: u32) -> Repo {
     )
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_lowered_spec_count_needs_the_owner() {
     let repo = with_base("lower-spec", 1, 1);
@@ -25,6 +26,7 @@ fn a_lowered_spec_count_needs_the_owner() {
     assert_prepared(&repo, &repo.prepare());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_lowered_journey_count_needs_the_owner() {
     let repo = with_base("lower-journey", 0, 2);
@@ -36,6 +38,7 @@ fn a_lowered_journey_count_needs_the_owner() {
 /// The base build is fast and the candidate sleeps, in the same run. The
 /// sleep is the target, so the candidate always misses it, and the base has
 /// all of it to spare.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_lowered_budget_count_needs_the_owner() {
     let budgets = "[[budget]]\nkey = \"version_ms\"\nname = \"v\"\ntarget = 150.0\n";
@@ -54,6 +57,7 @@ fn a_lowered_budget_count_needs_the_owner() {
 
 /// Both builds miss a target that the base's record meets, as on a loaded
 /// machine, so the base is counted from this run and the count holds.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_target_both_builds_miss_in_one_run_lowers_no_count() {
     let budgets = "[[budget]]\nkey = \"version_ms\"\nname = \"v\"\ntarget = 0.000001\n";
@@ -78,6 +82,7 @@ fn a_target_both_builds_miss_in_one_run_lowers_no_count() {
 /// The base can't boot, so this run has no boot value for it, and its record's
 /// value doesn't stand in. The candidate meets the target, so the count rises
 /// and the PR needs no `Hill: none` line.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_budget_the_base_cant_be_measured_for_isnt_met_for_it() {
     let budgets = "[[budget]]\nkey = \"boot_ms\"\nname = \"boot\"\ntarget = 10000.0\nband_pct = 10.0\nband_abs = 25.0\n";
@@ -106,6 +111,7 @@ fn a_budget_the_base_cant_be_measured_for_isnt_met_for_it() {
 
 /// With no bench, both counts come from the ledger, and the candidate's
 /// record carries the base's values.
+#[cfg(target_os = "linux")]
 #[test]
 fn without_a_bench_both_budget_counts_come_from_the_ledger() {
     let budgets = "[[budget]]\nkey = \"version_ms\"\nname = \"v\"\ntarget = 0.000001\n";
@@ -123,6 +129,7 @@ fn without_a_bench_both_budget_counts_come_from_the_ledger() {
     assert_merged(&repo, &output);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_change_that_raises_nothing_needs_a_hill_none_line() {
     let repo = Repo::new("no-hill");
@@ -164,6 +171,7 @@ fn a_change_no_count_comes_from_needs_a_hill_none_line_before_the_gate() {
     assert_eq!(last_post(&repo), "failure Failed: hill-line");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_change_that_raises_a_count_needs_no_hill_none_line() {
     let base = record(0, 1, "");
@@ -184,6 +192,7 @@ fn a_change_that_raises_a_count_needs_no_hill_none_line() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_bench_runs_only_when_a_budget_can_be_affected() {
     let repo = Repo::new("no-bench");
@@ -216,6 +225,7 @@ fn the_bench_runs_only_when_a_budget_can_be_affected() {
 }
 
 /// An integration test isn't part of the `ap` that the bench measures.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_change_only_to_the_tests_of_a_crate_runs_no_bench() {
     let base = record(0, 1, "");
@@ -231,6 +241,7 @@ fn a_change_only_to_the_tests_of_a_crate_runs_no_bench() {
 }
 
 /// Neither change loosens a budget, so each merges.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_change_to_how_budgets_are_measured_runs_the_bench() {
     for (index, (path, content)) in [
@@ -256,6 +267,7 @@ fn a_change_to_how_budgets_are_measured_runs_the_bench() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_slowdown_needs_a_reason_in_the_pr_body() {
     let base = record(0, 1, "");

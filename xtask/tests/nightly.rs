@@ -1,6 +1,15 @@
 //! Runs `report` and `nightly` in real git repositories, with a fake `gh` on
 //! `PATH` standing in for GitHub, so no test reaches it.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        unused_imports,
+        reason = "the tests that use them need Linux"
+    )
+)]
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -687,6 +696,7 @@ fn nightly_takes_no_arguments() {
     assert_eq!(repo.calls(), Vec::<String>::new());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn nightly_files_and_pins_the_report_issue_the_first_time() {
     let repo = Repo::new("first-night");
@@ -727,6 +737,7 @@ fn nightly_files_and_pins_the_report_issue_the_first_time() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn nightly_reuses_the_pinned_report_issue() {
     let repo = Repo::new("pinned");
@@ -750,6 +761,7 @@ fn nightly_reuses_the_pinned_report_issue() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn nightly_pins_a_report_issue_that_lost_its_pin() {
     let repo = Repo::new("unpinned");
@@ -768,6 +780,7 @@ fn nightly_pins_a_report_issue_that_lost_its_pin() {
 
 /// Each issue's body is what `cargo xtask roadmap` prints, from the same run
 /// of the journey that the night's check used.
+#[cfg(target_os = "linux")]
 #[test]
 fn nightly_writes_the_roadmap_and_its_details_to_their_issues() {
     let repo = Repo::new("roadmap-written");
@@ -820,6 +833,7 @@ fn nightly_writes_the_roadmap_and_its_details_to_their_issues() {
 
 /// The first night after the roadmap issue is opened, its details have no
 /// issue yet.
+#[cfg(target_os = "linux")]
 #[test]
 fn nightly_files_the_details_issue_when_there_is_none() {
     let repo = Repo::new("roadmap-details-filed");
@@ -843,6 +857,7 @@ fn nightly_files_the_details_issue_when_there_is_none() {
 }
 
 /// Writing the same roadmap again would only add an edit to the issue.
+#[cfg(target_os = "linux")]
 #[test]
 fn nightly_leaves_an_unchanged_roadmap_alone() {
     let repo = Repo::new("roadmap-unchanged");
@@ -868,6 +883,7 @@ fn nightly_leaves_an_unchanged_roadmap_alone() {
 }
 
 /// Closing the roadmap issue is how the owner turns the roadmap off.
+#[cfg(target_os = "linux")]
 #[test]
 fn nightly_writes_no_roadmap_without_an_open_issue_for_it() {
     let repo = Repo::new("roadmap-closed");
@@ -886,6 +902,7 @@ fn nightly_writes_no_roadmap_without_an_open_issue_for_it() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_roadmap_that_cant_be_written_is_an_error() {
     let repo = Repo::new("roadmap-refused");
@@ -914,6 +931,7 @@ fn a_roadmap_that_cant_be_written_is_an_error() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_failing_gate_still_posts_the_report() {
     let repo = Repo::with(
@@ -985,6 +1003,7 @@ fn a_journey_below_the_ledger_fails() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_journey_level_with_the_ledger_passes() {
     let repo = Repo::new("journey-level");
@@ -1003,6 +1022,7 @@ fn a_journey_level_with_the_ledger_passes() {
 /// The fixture's step 2 spends. With the key, it runs and counts like any
 /// other step, and so does step 3, which needs it. The key is a word that no
 /// path in the output holds, so finding it there means it leaked.
+#[cfg(target_os = "linux")]
 #[test]
 fn nightly_runs_the_spend_steps_with_the_paid_checks_key() {
     let repo = Repo::with(
@@ -1046,6 +1066,7 @@ fn nightly_runs_the_spend_steps_with_the_paid_checks_key() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn nightly_without_the_paid_checks_key_runs_no_spend_step() {
     let repo = Repo::with(
@@ -1070,6 +1091,7 @@ fn nightly_without_the_paid_checks_key_runs_no_spend_step() {
 }
 
 /// Each spend step gets its own provider's key, and no other.
+#[cfg(target_os = "linux")]
 #[test]
 fn nightly_gives_each_spend_step_only_its_own_key() {
     let repo = Repo::with(
@@ -1100,6 +1122,7 @@ fn nightly_gives_each_spend_step_only_its_own_key() {
 
 /// A spend step whose provider has no key, or an empty one, is skipped, even
 /// when another provider has one.
+#[cfg(target_os = "linux")]
 #[test]
 fn nightly_skips_a_spend_step_without_its_own_key() {
     for openai in [None, Some(" \n")] {
@@ -1143,6 +1166,7 @@ fn skips_without_its_own_key(openai: Option<&str>) {
 
 /// The ledger counts no step that spends, so a passing one can't hide a step
 /// that fell.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_passing_spend_step_does_not_hide_a_fall() {
     let repo = Repo::new("paid-hides-fall");
@@ -1196,6 +1220,7 @@ fn a_t2_package_runs_and_can_fail() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_passing_t2_package_is_reported() {
     let manifest = "[package]\nname = \"t2\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
@@ -1243,6 +1268,7 @@ fn a_gate_stopped_before_the_tests_fails_t2_and_writes_no_roadmap() {
 }
 
 /// The gate's run of `t2` is the nightly job's T2 check, so `t2` runs once.
+#[cfg(target_os = "linux")]
 #[test]
 fn t2_runs_once() {
     let manifest = "[package]\nname = \"t2\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
@@ -1302,6 +1328,7 @@ fn a_t1_package_s_ignored_tests_run_and_can_fail() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_passing_t1_release_test_is_reported() {
     let manifest = "[package]\nname = \"t1\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
@@ -1352,6 +1379,7 @@ const T2: [(&str, &str); 3] = [
     ("crates/t2/harnesses.lock", PINS),
 ];
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_nightly_builds_each_harness_from_its_channel_and_names_its_version() {
     let files = [&T2[..], &[("harness/journey/08-harnesses.sh", CHANNELS)]].concat();
@@ -1382,6 +1410,7 @@ fn the_nightly_builds_each_harness_from_its_channel_and_names_its_version() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_harness_channel_that_fails_its_check_fails_the_nightly() {
     // Claude Code comes out behind the pin, and Codex never gets locked.
@@ -1785,6 +1814,7 @@ fn assert_mutation_ran(repo: &Repo, output: &Output, code: i32, state: &str) {
     assert_eq!(check_state(&comment, "mutation"), state, "{comment}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_surviving_mutant_opens_an_issue() {
     let repo = Repo::new("survivor");
@@ -1811,6 +1841,7 @@ fn a_surviving_mutant_opens_an_issue() {
     assert!(!calls.contains("--label"), "{calls}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_mutants_issue_folds_its_list() {
     let repo = Repo::new("folded-survivors");
@@ -1831,6 +1862,7 @@ fn a_mutants_issue_folds_its_list() {
     assert!(calls.contains(fold), "{calls}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn one_missed_mutant_is_counted_as_one() {
     let repo = Repo::new("one-survivor");
@@ -1845,6 +1877,7 @@ fn one_missed_mutant_is_counted_as_one() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn mutants_run_as_one_contained_job() {
     let repo = Repo::new("memory");
@@ -1921,6 +1954,7 @@ exec sleep 3608";
 "#;
 
 /// `cargo mutants` gives `cargo` the runner for each test binary.
+#[cfg(target_os = "linux")]
 #[test]
 fn each_test_of_mutants_is_a_job_of_its_own() {
     let repo = Repo::with(
@@ -1952,6 +1986,7 @@ fn each_test_of_mutants_is_a_job_of_its_own() {
 /// Mutants crash on purpose, so a test binary's job may write a core of at
 /// most 1 byte. When `core_pattern` is a pipe, the kernel skips the dump at
 /// that limit, where at 0 it still records the crash.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_test_job_dumps_no_core() {
     let repo = Repo::new("test-core");
@@ -1974,6 +2009,7 @@ fn a_test_job_dumps_no_core() {
 /// When the kernel kills a test over the memory limit, a process it started
 /// mustn't live on into the next mutant, and `cargo mutants` must go on. One
 /// that did took the rest of a nightly run with it.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_mutant_over_the_memory_limit_takes_only_its_own_processes() {
     let repo = Repo::with(
@@ -2006,6 +2042,7 @@ fn a_mutant_over_the_memory_limit_takes_only_its_own_processes() {
     assert_eq!(repo.read_bin("tested"), "101", "the test failed");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn mutants_build_in_the_target_directory() {
     let repo = Repo::new("mutants-tmp");
@@ -2017,6 +2054,7 @@ fn mutants_build_in_the_target_directory() {
     assert!(tmp.ends_with("/target/mutants/tmp"), "{tmp}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn no_survivors_open_no_issue() {
     let repo = Repo::new("no-survivors");
@@ -2031,6 +2069,7 @@ fn no_survivors_open_no_issue() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn only_changed_crates_of_the_product_are_mutated() {
     let (demo, fake, t1, other) = (
@@ -2064,6 +2103,7 @@ fn only_changed_crates_of_the_product_are_mutated() {
     assert!(calls.ends_with(" -o target/mutants -p demo"), "{calls}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn each_crate_gets_its_own_issue() {
     let demo = manifest("demo");
@@ -2090,6 +2130,7 @@ fn each_crate_gets_its_own_issue() {
     assert!(repo.read_bin("mutants-calls").ends_with(" -p ap -p demo"));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn an_open_issue_for_a_crate_isnt_filed_again() {
     let repo = Repo::new("survivor-open");
@@ -2107,6 +2148,7 @@ fn an_open_issue_for_a_crate_isnt_filed_again() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_long_list_of_survivors_is_cut_short() {
     let repo = Repo::new("many-survivors");
@@ -2128,6 +2170,7 @@ fn a_long_list_of_survivors_is_cut_short() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn mutation_stops_at_its_limit_and_keeps_what_it_found() {
     let repo = Repo::new("mutation-limit");
@@ -2201,6 +2244,7 @@ impl Drop for Reap {
 /// The fake `systemd-run` kills a process group, which a process can leave.
 /// `cargo mutants` starts its workers in groups of their own, so only a real
 /// scope contains them. This job starts one in a new session and group.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_real_scope_stops_a_process_that_left_the_job_group() {
     let repo = Repo::new("real-scope");
@@ -2265,6 +2309,7 @@ impl Drop for Slice {
 /// A test binary's job stays in the slice of the job that runs `cargo mutants`,
 /// and stops when that job stops. This job starts one with the runner that
 /// `cargo` would use.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_test_job_stays_in_the_slice_of_its_outer_job() {
     let repo = Repo::new("real-slice");
@@ -2316,6 +2361,7 @@ sleep 30
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn mutation_that_cant_test_the_baseline_fails() {
     let repo = Repo::new("baseline");
@@ -2330,6 +2376,7 @@ fn mutation_that_cant_test_the_baseline_fails() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn an_earlier_result_isnt_read_again() {
     let repo = Repo::new("stale");
@@ -2357,6 +2404,7 @@ fn with_fuzz(name: &str, main: &str) -> Repo {
     )
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn fuzzing_runs_for_an_hour_within_the_memory_limit() {
     let repo = with_fuzz(
@@ -2400,6 +2448,7 @@ fn runtime(line: &str) -> u64 {
 /// The night keeps 600 seconds for the report, so a night of 800 leaves the
 /// steps at most 200 between them, however long the steps before took. That's
 /// shorter than the fuzzer's build gets on its own.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_step_gets_only_the_time_the_night_has_left() {
     let repo = with_fuzz(
@@ -2439,6 +2488,7 @@ fn a_step_gets_only_the_time_the_night_has_left() {
 
 /// A night of 600 seconds is all the report's, so a step with a limit of its
 /// own has no time left. It fails without starting, and the report still goes.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_step_with_no_time_left_fails_and_the_report_goes_out() {
     let repo = with_fuzz("night-over", "fn main() {}\n");
@@ -2504,6 +2554,7 @@ fn a_hung_fuzz_target_is_killed_and_fails() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn code_a_report_covered_isnt_mutated_again() {
     let repo = Repo::new("mutation-reported");
@@ -2515,6 +2566,7 @@ fn code_a_report_covered_isnt_mutated_again() {
     assert!(!repo.bin.join("mutants-calls").exists());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_change_older_than_a_day_is_mutated_if_no_report_covered_it() {
     let repo = Repo::new("mutation-unreported");
@@ -2529,6 +2581,7 @@ fn a_change_older_than_a_day_is_mutated_if_no_report_covered_it() {
     assert!(repo.bin.join("mutants-calls").exists());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn mutants_run_under_the_activity_lock() {
     let repo = Repo::new("mutation-lock");
@@ -2541,6 +2594,7 @@ fn mutants_run_under_the_activity_lock() {
     assert_eq!(repo.read_bin("lock"), "held");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_fuzzer_is_built_to_panic_on_overflow() {
     let repo = with_fuzz(
@@ -2566,6 +2620,7 @@ fn a_mutation_run_killed_before_its_limit_fails() {
     assert_mutation_ran(&repo, &output, 1, "fail");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_night_mutation_failed_is_tried_again() {
     let repo = Repo::new("mutation-retried");
@@ -2592,6 +2647,7 @@ fn a_night_mutation_failed_is_tried_again() {
 }
 
 /// The same, when the report folds its checks.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_night_mutation_failed_is_tried_again_from_a_folded_report() {
     let repo = Repo::new("mutation-retried-folded");
@@ -2617,6 +2673,7 @@ fn a_night_mutation_failed_is_tried_again_from_a_folded_report() {
 }
 
 /// The same, when the report puts its checks on one line.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_night_mutation_failed_is_tried_again_from_a_checks_line() {
     let repo = Repo::new("mutation-retried-line");
@@ -2646,6 +2703,7 @@ fn a_night_mutation_failed_is_tried_again_from_a_checks_line() {
     assert!(repo.bin.join("mutants-calls").exists());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_job_itself_keeps_the_activity_lock() {
     let repo = Repo::new("mutation-lock-passed");
@@ -2657,6 +2715,7 @@ fn the_job_itself_keeps_the_activity_lock() {
     assert!(stdin.ends_with("/.git/xtask/activity.lock"), "{stdin}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_waiting_issue_that_mentions_failure_isnt_a_failed_night() {
     let repo = Repo::new("mutation-title");
@@ -2672,6 +2731,7 @@ fn a_waiting_issue_that_mentions_failure_isnt_a_failed_night() {
     assert_mutation_ran(&repo, &output, 0, "skip");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_hold_inherited_from_a_parent_still_runs_the_job() {
     let repo = Repo::new("mutation-inherited");
@@ -2834,6 +2894,7 @@ fn a_reflow_changes_nothing() {
 
 /// The comment for a report with a change ends at its checks, as any other
 /// does, and asks nothing of its reader.
+#[cfg(target_os = "linux")]
 #[test]
 fn nightly_ends_a_report_with_changes_at_its_checks() {
     let repo = with_rules("last-line");
@@ -2899,6 +2960,7 @@ fn a_change_to_a_marked_paragraph_is_listed() {
 /// knows the job holds the lock, and keeps the turnstile, as a bench does,
 /// before the step ends. Mutation testing comes later, and writes
 /// `mutants-calls` when it runs.
+#[cfg(target_os = "linux")]
 #[test]
 fn nightly_lets_a_waiting_bench_go_between_its_checks() {
     let name = "bench-between";

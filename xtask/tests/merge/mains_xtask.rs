@@ -47,6 +47,7 @@ fn assert_proven_by_mains_xtask(name: &str, checkout: impl Fn(&Repo)) {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_checkout_behind_main_proves_a_pr_with_the_xtask_of_main() {
     assert_proven_by_mains_xtask("checks-behind", |repo| {
@@ -54,6 +55,7 @@ fn a_checkout_behind_main_proves_a_pr_with_the_xtask_of_main() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_checkout_with_changes_under_xtask_proves_a_pr_with_the_xtask_of_main() {
     assert_proven_by_mains_xtask("checks-changed", |repo| {
@@ -62,6 +64,7 @@ fn a_checkout_with_changes_under_xtask_proves_a_pr_with_the_xtask_of_main() {
     });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_checkout_of_main_proves_a_pr_with_the_xtask_of_main() {
     assert_proven_by_mains_xtask("checks-main", |repo| {
@@ -103,6 +106,7 @@ fn a_pr_that_lets_itself_through_still_waits() {
 }
 
 /// What `main` measures after the merge is what its own runner says.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_changes_the_journey_runner_is_recorded_by_its_own() {
     failing();
@@ -126,6 +130,7 @@ fn a_pr_that_changes_the_journey_runner_is_recorded_by_its_own() {
 }
 
 /// A merge that lands while this one builds the checks changes them.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_merge_builds_the_xtask_of_main_again_if_main_moves() {
     let repo = Repo::new("checks-moved");
@@ -146,6 +151,7 @@ fn a_merge_builds_the_xtask_of_main_again_if_main_moves() {
 
 /// Another merge builds the xtask of `main` in the same place while this one
 /// runs its checks, and this one goes on running its own.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_merge_keeps_its_xtask_of_main_while_another_builds_one() {
     let repo = Repo::new("checks-shared");
@@ -166,6 +172,7 @@ fn a_merge_keeps_its_xtask_of_main_while_another_builds_one() {
 
 /// The xtask that a revert puts back was measured already, and may not know
 /// how to `prove`.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_exact_revert_of_a_change_to_xtask_is_proven_by_mains_alone() {
     let (repo, _) = revert_of(
@@ -181,6 +188,7 @@ fn an_exact_revert_of_a_change_to_xtask_is_proven_by_mains_alone() {
 
 /// Its own xtask is built from `xtask/src`, which is `main`'s, so it would
 /// prove the same thing again.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_change_only_to_xtask_tests_is_not_proven_by_its_own_xtask() {
     let repo = changing(

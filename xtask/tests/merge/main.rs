@@ -2,6 +2,15 @@
 //! and a fake `gh` log every call, and can kill `xtask` at a chosen call, so
 //! that each step of the merge is tested for recovery. No test reaches GitHub.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        unused_imports,
+        reason = "the tests that use them need Linux"
+    )
+)]
+
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Read};

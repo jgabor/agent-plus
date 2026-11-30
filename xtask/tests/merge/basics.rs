@@ -1,6 +1,7 @@
 use super::prepare::posts;
 use super::*;
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_merge_records_pushes_verifies_and_squashes() {
     let repo = Repo::new("happy");
@@ -47,6 +48,7 @@ fn a_merge_records_pushes_verifies_and_squashes() {
 const FETCHES: &str = "#!/bin/sh\nmkdir -p \"$HOME/.local/share/ap/zstd-layers\" \"$XDG_CACHE_HOME/ap\"\necho os >\"$HOME/.local/share/ap/zstd-layers/0a0a\"\necho harness >\"$XDG_CACHE_HOME/ap/harness\"\n";
 const OS_PIN: &str = "url = \"https://example.com/os\"\nsha256 = \"0a0a\"\n";
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_proof_records_and_prints_where_its_time_went_and_what_it_fetched() {
     let base = record(0, 1, "");
@@ -102,6 +104,7 @@ fn a_proof_records_and_prints_where_its_time_went_and_what_it_fetched() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_merge_leaves_the_callers_checkout_alone() {
     let repo = Repo::new("alone");
@@ -113,6 +116,7 @@ fn a_merge_leaves_the_callers_checkout_alone() {
     assert_eq!(repo.git(&["worktree", "list"]).lines().count(), 1);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_merge_works_from_a_checkout_of_main() {
     let repo = Repo::new("from-main");
@@ -120,6 +124,7 @@ fn a_merge_works_from_a_checkout_of_main() {
     assert_merged(&repo, &repo.merge());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_merge_rebases_onto_the_newest_main() {
     let repo = Repo::new("rebase");
@@ -142,6 +147,7 @@ fn a_conflict_stops_the_merge_and_leaves_the_branch() {
     assert_eq!(repo.git(&["worktree", "list"]).lines().count(), 1);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_record_left_at_the_tip_is_replaced() {
     let repo = Repo::new("left-record");
@@ -153,6 +159,7 @@ fn a_record_left_at_the_tip_is_replaced() {
     assert!(record.contains("pr = 9\n"), "{record}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_without_auto_merge_needs_the_owner() {
     let repo = Repo::new("auto-pr");
@@ -195,6 +202,7 @@ fn a_standing_change_request_is_refused() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_change_request_that_was_answered_does_not_block() {
     for (index, reviews) in [
@@ -308,6 +316,7 @@ fn a_check_that_needs_a_short_path_fails_the_proof() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_callers_cargo_settings_do_not_reach_the_merge() {
     let repo = Repo::new("caller-config");
@@ -318,6 +327,7 @@ fn the_callers_cargo_settings_do_not_reach_the_merge() {
     assert_merged(&repo, &repo.merge());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_record_commit_that_changes_more_is_not_merged() {
     let repo = Repo::new("sneaky");

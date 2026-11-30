@@ -1,5 +1,10 @@
 //! Runs the real `xtask` binary against throwaway workspaces.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "the tests that use them need Linux")
+)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -361,6 +366,7 @@ fn runaway() {
 }
 ";
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_test_over_the_memory_limit_is_killed_and_the_gate_fails() {
     let root = workspace("runaway", RUNAWAY);

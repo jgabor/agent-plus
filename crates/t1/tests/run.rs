@@ -1464,6 +1464,60 @@ fn ap_stop_resumes_a_suspended_ap_run_and_stops_the_run() {
     drop(job);
 }
 
+/// Ctrl-C in a headless run's terminal, and the terminal's other keys and
+/// its hangup, reach each process in the job of `ap run`. They end `ap run`,
+/// and the run with it, but nothing else ends by them: the run's other
+/// processes go on until their part of the run is done.
+#[test]
+fn the_terminals_signals_end_no_process_of_the_run_but_ap_run() {
+    let scratch = Scratch::new("interrupted");
+    let out = scratch.root.join("interrupted/out");
+    fs::create_dir_all(&out).unwrap();
+    fs::create_dir_all(scratch.root.join("interrupted/src")).unwrap();
+    scratch.build(
+        "interrupted",
+        &fake("SHARE ./out /out rw\nSHARE ./src /src\nENV FAKE_HARNESS_SLEEP 300\n"),
+    );
+    let (run, name) = start_job(&scratch, "interrupted");
+    // What the terminal's keys reach but `ap run` itself, which they end.
+    let reached: Vec<u32> = (the_run(run.0.id()).into_iter())
+        .filter(|pid| *pid != run.0.id())
+        .filter(|pid| stat(*pid, 2) == Some(run.0.id().to_string()))
+        .collect();
+    for program in ["ap-run-process", "ap-network"] {
+        let found = reached.iter().filter(|pid| command_line(**pid).starts_with(program));
+        assert_eq!(found.count(), 1, "{program} in {reached:?}");
+    }
+    // One for the `rw` share, and one for the copy-on-write share.
+    let servers = (reached.iter()).filter(|pid| command_line(**pid).starts_with("ap-share-server"));
+    assert_eq!(servers.count(), 2, "{reached:?}");
+
+    // As Ctrl-C, Ctrl-\, and a closed terminal do.
+    for name in ["-INT", "-QUIT", "-HUP"] {
+        for pid in &reached {
+            signal(name, pid);
+        }
+    }
+    let output = exec_within(
+        &scratch,
+        &name,
+        &[
+            "sh",
+            "-c",
+            "echo on > /out/after && touch /src/after && timeout 5 getent ahostsv4 example.com; echo $?",
+        ],
+    );
+    // `NETWORK -` allows no name, so the network process says it doesn't
+    // exist.
+    printed(&output, "2\n");
+    assert_eq!(fs::read_to_string(out.join("after")).unwrap(), "on\n");
+    let gone: Vec<String> = (reached.iter())
+        .filter(|pid| !running(**pid))
+        .map(|pid| command_line(*pid))
+        .collect();
+    assert_eq!(gone, Vec::<String>::new());
+}
+
 /// The job that `ap run` leads in a process group of its own, as a shell's
 /// job control sees it. It resumes the job when it drops, so that a failed
 /// test leaves no part of the run stopped.

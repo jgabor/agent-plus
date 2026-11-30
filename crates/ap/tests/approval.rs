@@ -2,6 +2,11 @@
 //! works" under SPEC.md's Grants section: on a terminal, without one, and
 //! with `--approve=<file>`.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "the tests that use them need Linux")
+)]
+
 mod common;
 
 use std::ffi::CStr;
@@ -541,6 +546,7 @@ fn a_share_that_now_resolves_outside_asks_again_at_run() {
 }
 
 // spec(SHARE): A `<src>` outside the build context, and any `rw` share, is a [grant](#grants).
+#[cfg(target_os = "linux")]
 #[test]
 fn an_rw_share_that_now_resolves_elsewhere_asks_again_at_run() {
     let scratch = Scratch::new("share-rw");

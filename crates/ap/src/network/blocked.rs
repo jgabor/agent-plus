@@ -392,6 +392,7 @@ mod tests {
     }
 
     // spec(Run): It lists each host once, and at most 100 hosts, and then says that it left others out.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_run_lists_each_host_once_and_at_most_100() {
         let (mine, theirs) = super::super::link().unwrap();
@@ -450,6 +451,7 @@ mod tests {
         assert_eq!(hosts.len(), 100, "{text}");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_report_that_didn_t_fit_is_sent_the_next_time() {
         let (mine, theirs) = super::super::link().unwrap();
@@ -481,6 +483,7 @@ mod tests {
     }
 
     // spec(ap logs): On a host with URL rules, the rule can also be the request path, or, for traffic that isn't HTTP, the host's URL rules.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_request_denied_on_your_host_names_what_denied_it() {
         let (mine, theirs) = super::super::link().unwrap();
@@ -527,6 +530,7 @@ mod tests {
 
     // spec(Run): It leaves out UDP that a host's URL rules deny, which no rule can allow.
     // spec(Run): It also leaves out TCP that a host's URL rules refuse because it isn't HTTP.
+    #[cfg(target_os = "linux")]
     #[test]
     fn traffic_that_url_rules_refuse_as_not_http_is_no_blocked_host() {
         let (mine, theirs) = super::super::link().unwrap();
@@ -557,6 +561,7 @@ mod tests {
     }
 
     // spec(Run): Where no rule for a host alone would allow what it blocked, such as a request that a `-` URL rule denies, it says so.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_denied_request_gets_a_rule_only_where_the_rule_would_allow_it() {
         let (mine, theirs) = super::super::link().unwrap();

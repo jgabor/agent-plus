@@ -3,6 +3,15 @@
 //! got past its checks fails when it reads that layer. The boots themselves
 //! are in the package `t1`.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        unused_imports,
+        reason = "the tests that use them need Linux"
+    )
+)]
+
 mod common;
 
 use std::ffi::OsStr;
@@ -178,6 +187,7 @@ fn bad_arguments_print_usage_and_exit_2() {
 }
 
 // spec(Run): Anything else is an agent name.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_argument_that_isnt_a_path_names_a_built_agent() {
     let scratch = Scratch::new("name");
@@ -200,6 +210,7 @@ fn an_argument_that_isnt_a_path_names_a_built_agent() {
 }
 
 // spec(Run): **Exit status.** If `ap` fails before the harness starts, for example on a missing secret or a refused approval, it exits with status 125.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_run_that_fails_before_the_harness_starts_exits_125() {
     let scratch = Scratch::new("before");
@@ -220,6 +231,7 @@ fn a_run_that_fails_before_the_harness_starts_exits_125() {
 // spec(Run): `ap run -i` forces interactive and submits the prompt as the first message.
 // spec(PROMPT): An agent with a `PROMPT` runs headless: `ap run <agent>` gives the prompt to the harness, streams the output, and exits with the harness's status.
 // spec(PROMPT): An empty prompt clears `PROMPT` for that run.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_run_without_a_prompt_or_with_i_is_interactive_and_needs_a_terminal() {
     let scratch = Scratch::new("interactive");
@@ -265,6 +277,7 @@ fn a_flag_that_isnt_built_yet_is_named() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn an_agent_with_host_ip_and_url_rules_runs() {
     let scratch = Scratch::new("network");
@@ -285,6 +298,7 @@ fn an_agent_with_host_ip_and_url_rules_runs() {
 // spec(Grants): Options you type on the command line (for example, `ap run --share .`) are already your decision and need no approval.
 // spec(NETWORK): **Command line.** `ap run --network=<rule>` adds rules for a single run.
 // spec(NETWORK): The checks that `ap build` runs on `NETWORK` and `SECRET` rules run again on the merged rules, and a failure fails the run.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_run_with_network_asks_nothing_and_checks_the_merged_rules() {
     let scratch = Scratch::new("run-network");
@@ -326,6 +340,7 @@ fn a_run_with_network_asks_nothing_and_checks_the_merged_rules() {
 
 // spec(NETWORK): The checks that `ap build` runs on `NETWORK` and `SECRET` rules run again on the merged rules, and a failure fails the run.
 // spec(NETWORK): **Harness hosts are never decrypted for a rule.** A rule set that would need it, such as a URL rule for a harness host or `-console.anthropic.com` under `+anthropic.com`, is a build error, because those connections can carry your subscription sign-in.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_run_refuses_typed_rules_that_would_decrypt_a_harness_host() {
     let scratch = Scratch::new("run-decrypt");
@@ -463,6 +478,7 @@ fn an_agent_with_repo_skill_and_mcp_gets_past_the_checks() {
 // spec(SECRET): If that is unset, it runs the command that `ap secret set <name> --command` kept (see [ap secret](#ap-secret)).
 // spec(SECRET): A missing value makes the run fail, and the error names the secret.
 // spec(SECRET): `ap run` runs the command with `sh -c` on the host, once per run, before any VM starts.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_secret_s_value_comes_from_its_variable_then_its_command() {
     let scratch = Scratch::new("secret-variable");
@@ -527,6 +543,7 @@ fn secret_set(scratch: &Scratch, name: &str, command: &str) {
 }
 
 // spec(SECRET): Its standard input and standard error stay on the terminal, so a password manager can prompt.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_secret_s_command_reads_and_asks_on_your_terminal() {
     let scratch = Scratch::new("secret-terminal");
@@ -620,6 +637,7 @@ fn an_agentfile_can_t_name_a_secret_s_command() {
 
 // spec(AUTH): On your host, `ap` reads `ANTHROPIC_API_KEY` for Claude Code and `CODEX_API_KEY` for Codex, the way it reads any [secret](#secret).
 // spec(AUTH): **`AUTH key`** uses the harness's API key.
+#[cfg(target_os = "linux")]
 #[test]
 fn auth_key_and_token_need_their_variable_before_the_vm_starts() {
     let scratch = Scratch::new("auth");
@@ -656,6 +674,7 @@ fn auth_key_and_token_need_their_variable_before_the_vm_starts() {
 }
 
 // spec(SECRET): `AUTH key` and `AUTH token` read their variable in the same way.
+#[cfg(target_os = "linux")]
 #[test]
 fn auth_key_and_token_run_their_variable_s_command() {
     let scratch = Scratch::new("auth-command");
@@ -712,6 +731,7 @@ fn past_checks(output: &Output) {
 // spec(SHARE): A missing `<src>` is an error, at build time and at run time.
 // spec(SHARE): At every run, `ap` canonicalizes `<src>` again.
 // spec(Grants): Share sources resolve at run time, so they are checked again at every run.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_missing_share_source_fails_the_build_and_the_run() {
     let scratch = Scratch::new("share-missing");
@@ -735,6 +755,7 @@ fn a_missing_share_source_fails_the_build_and_the_run() {
 }
 
 // spec(SHARE): `ap build` records whether `<src>` is a file or a directory, and a run fails if that changed, because it can change the working directory (see [Run](#run)).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_share_source_that_changed_kind_fails_the_run() {
     let scratch = Scratch::new("share-kind");
@@ -766,6 +787,7 @@ fn a_share_source_that_changed_kind_fails_the_run() {
 // spec(Grants): The build context is pinned.
 // spec(Grants): `ap build` records its canonical path, and a run with a relative `SHARE` fails if that path no longer canonicalizes to itself, for example because a directory in it became a symlink.
 // spec(SHARE): `<src>` is stored relative to the build context and resolved at run time, against the directory the agent was built from, which is pinned (see [Grants](#grants)).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_relative_share_fails_once_the_build_context_is_a_link() {
     let scratch = Scratch::new("share-pinned");
@@ -794,6 +816,7 @@ fn a_relative_share_fails_once_the_build_context_is_a_link() {
 }
 
 // spec(SHARE): `<src>` is stored relative to the build context and resolved at run time, against the directory the agent was built from, which is pinned (see [Grants](#grants)).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_relative_share_resolves_against_the_directory_built_from() {
     let scratch = Scratch::new("share-relative");
@@ -837,6 +860,7 @@ fn a_relative_share_resolves_against_the_directory_built_from() {
 }
 
 // spec(SHARE): `SHARE` gives the agent a live view of a host file or directory while it runs.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_run_with_ro_and_rw_directory_shares_gets_past_its_checks() {
     let scratch = Scratch::new("share-modes");
@@ -864,6 +888,7 @@ fn a_copy_on_write_file_share_is_not_built_yet() {
 }
 
 // spec(SHARE): **Bringing changes back.** Unapplied copy-on-write changes are kept per run, and they survive the end of the run until you apply or discard them.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_run_keeps_a_pending_directory_for_each_copy_on_write_share() {
     let scratch = Scratch::new("share-pending");
@@ -943,6 +968,7 @@ fn approvals(home: &Path) -> Vec<(String, Vec<u8>)> {
 // spec(SHARE): `ap run --share <directory>` adds a copy-on-write share for a single run.
 // spec(Grants): Options you type on the command line (for example, `ap run --share .`) are already your decision and need no approval.
 // spec(Run): **Flags.** `ap run` takes `-p`/`--prompt`, `-i`, `-t`, `--share`, `--network`, `--resume`, `--gui`, and `--approve=<file>`.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_run_with_share_asks_nothing_and_keeps_its_changes_pending() {
     let scratch = Scratch::new("run-share");
@@ -964,6 +990,7 @@ fn a_run_with_share_asks_nothing_and_keeps_its_changes_pending() {
 
 // spec(SHARE): The run fails if the path isn't a directory, or if its name is missing, as for `/`, or isn't UTF-8.
 // spec(SHARE): It can appear once and takes no destination: the path resolves against your current directory, it maps to `~/<directory name>`, and it becomes the working directory, ahead of any `WORKDIR` in the Agentfile.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_run_takes_share_once_and_only_for_a_directory() {
     let scratch = Scratch::new("run-share-once");
@@ -1004,6 +1031,7 @@ fn a_run_takes_share_once_and_only_for_a_directory() {
 }
 
 // spec(SHARE): A destination that overlaps another one fails the run.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_run_whose_share_overlaps_a_destination_fails() {
     let scratch = Scratch::new("run-share-overlap");

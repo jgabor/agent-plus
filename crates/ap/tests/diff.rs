@@ -7,6 +7,15 @@
 //! what `git diff --no-index` prints for the same two files, and any
 //! difference fails the test.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        unused_imports,
+        reason = "the tests that use them need Linux"
+    )
+)]
+
 mod common;
 
 use common::repo;
@@ -303,6 +312,7 @@ fn hunks_of_large_files_are_the_ones_git_prints() {
 
 // spec(SHARE): `ap diff <agent | run>` shows what changed, during a run or after it.
 // spec(SHARE): It uses no pager and no color.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_shows_changed_added_and_deleted_text_files() {
     let scratch = Scratch::new("text");
@@ -384,6 +394,7 @@ fn diff_shows_changed_added_and_deleted_text_files() {
 }
 
 // spec(SHARE): A binary file, a mode change, and a symlink each get one line instead.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_binary_file_a_mode_change_and_a_symlink_each_get_one_line() {
     let scratch = Scratch::new("lines");
@@ -420,6 +431,7 @@ fn a_binary_file_a_mode_change_and_a_symlink_each_get_one_line() {
 // spec(SHARE): So does a file that `ap apply` would skip, other than a git-ignored one, and the line says why.
 // spec(SHARE): Git-ignored files are neither shown nor applied.
 // spec(SHARE): `ap diff` and `ap apply` report how many files they skipped, and why.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_file_apply_would_skip_gets_a_line_that_says_why() {
     let scratch = Scratch::new("skipped");
@@ -467,6 +479,7 @@ fn a_file_apply_would_skip_gets_a_line_that_says_why() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_repository_s_own_git_directory_isn_t_shown_as_files() {
     let scratch = Scratch::new("repository");
@@ -489,6 +502,7 @@ fn a_repository_s_own_git_directory_isn_t_shown_as_files() {
 // spec(SHARE): For a share whose root holds a `.git` directory, the first line says how many commits the branch would carry.
 // spec(SHARE): It counts the commits the agent's `HEAD` reaches that your repository doesn't have.
 // spec(SHARE): When `ap` reads git state that an agent wrote, here or in a persisted repository, it reads refs, objects, the index, and ignore files with its own code.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_first_line_says_how_many_commits_the_branch_would_carry() {
     let scratch = Scratch::new("commits");
@@ -542,6 +556,7 @@ fn the_first_line_says_how_many_commits_the_branch_would_carry() {
 /// a diff. The file it deleted beside the ignored one is shown deleted, as
 /// it is from the last commit.
 // spec(SHARE): So does a file that `ap apply` would skip, other than a git-ignored one, and the line says why.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_file_in_place_of_a_directory_with_an_ignored_file_gets_a_line() {
     let scratch = Scratch::new("file-for-ignored");
@@ -585,6 +600,7 @@ fn a_file_in_place_of_a_directory_with_an_ignored_file_gets_a_line() {
 /// can't read, because the agent wrote other contents under its name, is
 /// history that can't be read, said on the first line.
 // spec(SHARE): If `ap` can't read the agent's history, the line says why instead.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_tree_that_can_t_be_read_is_said_on_the_first_line() {
     let scratch = Scratch::new("tree-unread");
@@ -623,6 +639,7 @@ fn a_tree_that_can_t_be_read_is_said_on_the_first_line() {
 /// A history `ap` can't read, such as one whose object format isn't
 /// SHA-1, still shows the agent's files.
 // spec(SHARE): If `ap` can't read the agent's history, the line says why instead.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_history_that_can_t_be_read_still_shows_the_files() {
     let scratch = Scratch::new("sha256");
@@ -699,6 +716,7 @@ fn first_line(
 // spec(SHARE): `ap diff` reads the tree of the agent's `HEAD` in each directory that holds a path the agent changed, and beneath each directory the agent replaced with a file or symlink.
 // spec(SHARE): Each time, it reads at most a million paths, and at most 64 MiB of paths in all, and none longer than 1024 bytes.
 // spec(SHARE): Past any of these limits, or at such an entry, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_head_with_too_many_paths_beneath_what_the_agent_replaced_is_said_first() {
     let cases = [
@@ -752,6 +770,7 @@ fn a_head_with_too_many_paths_beneath_what_the_agent_replaced_is_said_first() {
 // spec(SHARE): `ap diff` reads the tree of the agent's `HEAD` in each directory that holds a path the agent changed, and beneath each directory the agent replaced with a file or symlink.
 // spec(SHARE): It reads no tree entry whose name is empty, `.`, or `..`, or holds a `/`, which `git fsck --strict` refuses.
 // spec(SHARE): Past any of these limits, or at such an entry, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_head_with_a_name_git_refuses_is_said_first() {
     let commit = |guest: &Path| repo::commit_named(guest, b"");
@@ -767,6 +786,7 @@ fn a_head_with_a_name_git_refuses_is_said_first() {
 /// says why on the first line, before it inflates, within a fixed time.
 // spec(SHARE): `ap diff` and `ap apply` read none of the agent's objects or pack indexes larger than 512 MiB.
 // spec(SHARE): At a larger one, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_object_larger_than_the_limit_is_said_first() {
     for loose in [true, false] {
@@ -793,6 +813,7 @@ fn an_object_larger_than_the_limit_is_said_first() {
 /// line, before it reads it, within a fixed time.
 // spec(SHARE): Nor do they read the agent's `HEAD`, one of its loose refs, or its `packed-refs` when it is larger than that.
 // spec(SHARE): At a larger one, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_ref_file_larger_than_the_limit_is_said_first() {
     let files = ["HEAD", "refs/heads/main", "packed-refs"];
@@ -832,6 +853,7 @@ fn a_ref_file_larger_than_the_limit_is_said_first() {
 /// 512 MiB long. `ap diff` reads only `limit`, within a fixed memory and
 /// time.
 // spec(SHARE): `ap diff` and `ap apply` skip each file the agent wrote that is larger than 512 MiB, say why, and read none of it.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_file_larger_than_the_limit_gets_a_line_unread() {
     let scratch = Scratch::new("too-large-file");
@@ -858,6 +880,7 @@ fn a_file_larger_than_the_limit_gets_a_line_unread() {
 
 /// What the agent named, such as a pack, reaches your terminal only with
 /// its control characters escaped.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_name_the_agent_chose_prints_no_control_characters() {
     let scratch = Scratch::new("controls");
@@ -908,6 +931,7 @@ fn escaped(name: &str) -> String {
 }
 
 // spec(Grants): `ap diff` and `ap logs` do the same for names that an agent chose.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_path_the_agent_chose_prints_with_controls_and_overrides_escaped() {
     let scratch = Scratch::new("escaped");
@@ -963,6 +987,7 @@ fn a_path_the_agent_chose_prints_with_controls_and_overrides_escaped() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_deleted_directory_shows_each_of_your_files_in_it() {
     let scratch = Scratch::new("directory");
@@ -995,6 +1020,7 @@ fn a_deleted_directory_shows_each_of_your_files_in_it() {
 }
 
 // spec(SHARE): It exits 0 whether or not anything changed.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_exits_0_when_nothing_changed() {
     let scratch = Scratch::new("nothing");
@@ -1015,6 +1041,7 @@ fn diff_exits_0_when_nothing_changed() {
 
 // spec(SHARE): Each path is relative to its share's root.
 // spec(SHARE): When a run has more than one copy-on-write share, each share's changes start with a line that names its root.
+#[cfg(target_os = "linux")]
 #[test]
 fn each_share_s_changes_start_with_a_line_that_names_it() {
     let scratch = Scratch::new("shares");
@@ -1053,6 +1080,7 @@ fn each_share_s_changes_start_with_a_line_that_names_it() {
 // spec(SHARE): `ap diff`, `ap apply`, and `ap discard` take an agent or a run.
 // spec(SHARE): A name means an agent in the store if there is one, and a run otherwise.
 // spec(SHARE): With an agent name, `ap diff`, `ap apply`, and `ap discard` act on its single run with pending changes.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_name_means_an_agent_first_then_a_run() {
     let scratch = Scratch::new("names");
@@ -1166,6 +1194,7 @@ fn discard_throws_the_changes_away_but_not_while_the_run_is_active() {
     assert_eq!(yours, "yours\n");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_file_that_replaces_a_directory_shows_the_directory_s_files_deleted() {
     let scratch = Scratch::new("replaced");
@@ -1211,6 +1240,7 @@ fn a_file_that_replaces_a_directory_shows_the_directory_s_files_deleted() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn your_files_are_never_read_through_a_symlink() {
     let scratch = Scratch::new("through");
@@ -1243,6 +1273,7 @@ fn your_files_are_never_read_through_a_symlink() {
 
 /// The share server's order for a rename: the tree first, then the
 /// records.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_reads_an_active_run_while_its_agent_renames_files() {
     let scratch = Scratch::new("renaming");
@@ -1275,6 +1306,7 @@ fn diff_reads_an_active_run_while_its_agent_renames_files() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_repository_s_files_you_changed_too_are_still_shown() {
     let scratch = Scratch::new("repository-conflict");
@@ -1295,6 +1327,7 @@ fn a_repository_s_files_you_changed_too_are_still_shown() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_file_you_add_to_a_directory_the_agent_deleted_is_skipped() {
     let scratch = Scratch::new("added-to-deleted");
@@ -1314,6 +1347,7 @@ fn a_file_you_add_to_a_directory_the_agent_deleted_is_skipped() {
 }
 
 // spec(SHARE): A mode change line shows any change to a file's permission bits.
+#[cfg(target_os = "linux")]
 #[test]
 fn any_change_of_permission_bits_is_a_mode_change() {
     let scratch = Scratch::new("permissions");
@@ -1361,6 +1395,7 @@ fn discard_with_nothing_pending_does_nothing() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_symlink_shows_once_and_only_when_it_changed() {
     let scratch = Scratch::new("symlinks");
@@ -1388,6 +1423,7 @@ fn a_symlink_shows_once_and_only_when_it_changed() {
 }
 
 // spec(SHARE): Your `.gitignore` files in the share decide which files are git-ignored, and ones the agent wrote don't.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_gitignore_the_agent_wrote_hides_nothing() {
     let scratch = Scratch::new("gitignore");
@@ -1411,6 +1447,7 @@ fn a_gitignore_the_agent_wrote_hides_nothing() {
 }
 
 // spec(SHARE): A run has pending changes once its agent changes a file in a copy-on-write share, even if it changes the file back.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_change_the_agent_undid_is_still_pending() {
     let scratch = Scratch::new("undone");
@@ -1434,6 +1471,7 @@ fn a_change_the_agent_undid_is_still_pending() {
     assert_eq!(stdout(&output), "");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_file_you_add_beneath_nested_directories_the_agent_deleted_is_skipped() {
     let scratch = Scratch::new("nested-deleted");
@@ -1465,6 +1503,7 @@ fn a_file_you_add_beneath_nested_directories_the_agent_deleted_is_skipped() {
 
 /// The agent turns `a` from a file into a directory and back, in the
 /// share server's order: the tree first, then the records.
+#[cfg(target_os = "linux")]
 #[test]
 fn diff_reads_an_active_run_while_its_agent_replaces_a_file_with_a_directory() {
     let scratch = Scratch::new("replacing");
@@ -1502,6 +1541,7 @@ fn diff_reads_an_active_run_while_its_agent_replaces_a_file_with_a_directory() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_share_whose_directory_became_a_symlink_fails() {
     let scratch = Scratch::new("root-symlink");
@@ -1530,6 +1570,7 @@ fn a_share_whose_directory_became_a_symlink_fails() {
 
 // spec(SHARE): A directory gets no line of its own, as in `git diff`.
 // spec(SHARE): `ap diff` counts them across every share.
+#[cfg(target_os = "linux")]
 #[test]
 fn directories_get_no_line_and_ignored_files_count_across_shares() {
     let scratch = Scratch::new("directories");
@@ -1558,6 +1599,7 @@ fn directories_get_no_line_and_ignored_files_count_across_shares() {
     assert_eq!(stdout(&output), "skipped 2 git-ignored files\n");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_directory_the_agent_made_again_gets_no_line() {
     let scratch = Scratch::new("opaque");
@@ -1588,6 +1630,7 @@ fn a_directory_the_agent_made_again_gets_no_line() {
 
 /// The share server records the share's root as `""`, when the agent
 /// changes the root itself, as `chmod` on it does.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_change_to_the_share_s_own_directory_gets_no_line() {
     let scratch = Scratch::new("root");

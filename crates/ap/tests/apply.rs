@@ -4,6 +4,8 @@
 //! and makes a run active the way a run process does, by holding the lock on
 //! its record.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use common::repo;

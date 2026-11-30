@@ -1199,6 +1199,7 @@ mod tests {
 
     /// The line `ap logs` shows for UDP to `example.com` on `port`, under
     /// the `NETWORK` rules of `rules`, with the secrets of `injection`.
+    #[cfg(target_os = "linux")]
     fn udp_line(rules: &[&str], injection: Injection, port: u16) -> String {
         let args: Vec<std::ffi::OsString> = (std::iter::once("--").chain(rules.iter().copied()))
             .map(Into::into)
@@ -1224,6 +1225,7 @@ mod tests {
     }
 
     // spec(ap logs): On a host the proxy decrypts that has no URL rules, the rule for UDP that decryption denies, such as QUIC, is the host's decryption.
+    #[cfg(target_os = "linux")]
     #[test]
     fn udp_that_decryption_denies_is_logged_as_the_host_s_decryption() {
         let host = ["-", "+example.com"];
@@ -1261,6 +1263,7 @@ mod tests {
     /// `ap run` holds the other end of the socket the proxy asks for
     /// lookups on, so it ending ends the run, and the proxy with it. The
     /// network process says something only when its proxy fails.
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_proxy_ends_without_failing_when_ap_run_ends_first() {
         let instructions = agentfile::parse("AGENT claude\nNETWORK +\n").unwrap();

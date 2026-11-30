@@ -3,6 +3,11 @@
 //! holding the lock on its record, and plays the run's `ap run` on its
 //! socket. What the guest does with the command is checked in `t1`.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "the tests that use them need Linux")
+)]
+
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -95,6 +100,7 @@ fn command(stream: &mut UnixStream) -> Exec {
 
 // spec(ap exec): `ap exec <run> <command> [<arg>...]` runs a command inside an active run, and exits with the command's status.
 // spec(ap exec): Its standard input, output, and error are those of `ap exec`.
+#[cfg(target_os = "linux")]
 #[test]
 fn ap_exec_passes_its_input_and_output_through_and_exits_with_the_command_s_status() {
     let scratch = Scratch::new("status");
@@ -171,6 +177,7 @@ fn exec_in_terminal(name: &str, size: Size, both: bool) -> Exec {
 }
 
 // spec(ap exec): When both standard input and standard output of `ap exec` are terminals, the command gets a terminal too.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_command_gets_a_terminal_of_your_terminal_s_size_only_when_both_ends_are_terminals() {
     let size = Size {
@@ -188,6 +195,7 @@ fn the_command_gets_a_terminal_of_your_terminal_s_size_only_when_both_ends_are_t
 }
 
 // spec(ap exec): If the run has finished or doesn't exist, `ap exec` says so on standard error and exits with status 125.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_run_that_has_finished_or_does_not_exist_fails_with_125() {
     let scratch = Scratch::new("gone");
@@ -208,6 +216,7 @@ fn a_run_that_has_finished_or_does_not_exist_fails_with_125() {
 }
 
 // spec(ap exec): If the run ends while the command runs, `ap exec` exits with status 125.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_run_that_ends_while_the_command_runs_fails_with_125() {
     let scratch = Scratch::new("ended");
@@ -229,6 +238,7 @@ fn a_run_that_ends_while_the_command_runs_fails_with_125() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_command_the_guest_refused_fails_with_the_status_it_gave() {
     let scratch = Scratch::new("refused");

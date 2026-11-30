@@ -1215,6 +1215,7 @@ mod tests {
     use super::*;
     use guest::protocol::Exec as ExecRequest;
     use std::cell::RefCell;
+    #[cfg(target_os = "linux")]
     use std::os::unix::net::{UnixDatagram, UnixStream};
     use std::rc::Rc;
 
@@ -2145,6 +2146,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn each_device_has_its_slot_and_the_line_after_the_one_before() {
         let memory = memory();

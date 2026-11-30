@@ -928,13 +928,8 @@ fn a_rule_that_would_decrypt_a_harness_host_fails_on_its_line() {
             4,
             "-other.harness.example",
         ),
-        // The proxy decrypts every connection that the `+` rule allows,
-        // whatever port the `-` rule names.
-        (
-            "NETWORK -\nNETWORK +api.harness.example\nNETWORK -api.harness.example:22",
-            4,
-            "-api.harness.example:22",
-        ),
+        // A `-` rule on one port makes the proxy decrypt the harness host
+        // on that port, where the `+` rule allows it too.
         (
             "NETWORK +harness.example\nNETWORK -other.harness.example:22",
             3,
@@ -1006,5 +1001,58 @@ fn rules_that_decrypt_no_harness_host_pass() {
     ] {
         let errors = reserved_errors(rules);
         assert!(errors.is_empty(), "{rules}: {errors:?}");
+    }
+}
+
+// spec(NETWORK): The narrower rule is a `-` rule that covers the connection's port: one for a name under the `+` rule's, a URL rule for the `+` rule's own name, or a rule for that name on one port when the `+` rule names no port.
+// spec(NETWORK): Only a connection on a port that the `+` rule covers is decrypted for it.
+#[test]
+fn a_narrower_rule_counts_only_on_the_ports_it_covers() {
+    for rules in [
+        // The `-` rule denies the harness host on port 22, and the proxy
+        // decrypts it on no other port.
+        "NETWORK -\nNETWORK +api.harness.example\nNETWORK -api.harness.example:22",
+        // The `+` rule allows the harness host only on port 443, which the
+        // `-` rule doesn't cover.
+        "NETWORK +harness.example:443\nNETWORK -other.harness.example:22",
+        "NETWORK +harness.example:443\nNETWORK -http://other.harness.example/x",
+    ] {
+        let errors = reserved_errors(rules);
+        assert!(errors.is_empty(), "{rules}: {errors:?}");
+    }
+}
+
+/// The errors from `lines` under `AGENT claude`, with Claude Code's hosts
+/// as its adapter lists them.
+fn claude_errors(lines: &str) -> Vec<Error> {
+    let instructions = parse(&format!("AGENT claude\n{lines}")).unwrap();
+    let lists = Reserved {
+        harness: "Claude Code",
+        hosts: &[
+            "api.anthropic.com",
+            "claude.ai",
+            "console.anthropic.com",
+            "platform.claude.com",
+        ],
+        ..Reserved::default()
+    };
+    reserved(&instructions, &lists)
+}
+
+// spec(NETWORK): The narrower rule is a `-` rule that covers the connection's port: one for a name under the `+` rule's, a URL rule for the `+` rule's own name, or a rule for that name on one port when the `+` rule names no port.
+// spec(NETWORK): Only a connection on a port that the `+` rule covers is decrypted for it.
+#[test]
+fn claude_code_hosts_are_decrypted_only_on_the_ports_a_narrower_rule_covers() {
+    let errors = claude_errors("NETWORK +api.anthropic.com\nNETWORK -api.anthropic.com:80");
+    assert!(errors.is_empty(), "{errors:?}");
+    // `+anthropic.com` allows `api.anthropic.com` on every port, so a `-`
+    // rule on any port beneath it makes the proxy decrypt it there.
+    for port in [443, 80] {
+        let rule = format!("-console.anthropic.com:{port}");
+        let errors = claude_errors(&format!("NETWORK +anthropic.com\nNETWORK {rule}"));
+        assert_eq!(lines_of(&errors), [3], "{rule}: {errors:?}");
+        let message = &errors[0].message;
+        assert!(message.contains(&format!("`{rule}`")), "{message}");
+        assert!(message.contains("`api.anthropic.com`"), "{message}");
     }
 }

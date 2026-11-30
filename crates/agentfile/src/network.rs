@@ -22,6 +22,16 @@ pub enum Scheme {
     Https,
 }
 
+impl Scheme {
+    /// The port a URL with this scheme and no port of its own names.
+    pub fn port(self) -> u16 {
+        match self {
+            Scheme::Http => 80,
+            Scheme::Https => 443,
+        }
+    }
+}
+
 /// What a `NETWORK` rule names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Destination {
@@ -278,11 +288,10 @@ impl Network {
                     port: only_port,
                     path: prefix,
                 } => {
-                    let default = match (only, scheme) {
-                        (Scheme::Https, Scheme::Https) => 443,
-                        (Scheme::Http, Scheme::Http) => 80,
-                        _ => return None,
-                    };
+                    if *only != scheme {
+                        return None;
+                    }
+                    let default = scheme.port();
                     // As the proxy matches it.
                     let prefix = unescape_unreserved(prefix).unwrap_or_else(|| prefix.clone());
                     let under = path == prefix
@@ -326,7 +335,7 @@ fn under(host: &str, name: &str) -> bool {
 /// connection to one of `hosts`, the harness's own hosts, by the decryption
 /// under NETWORK in SPEC.md: a URL rule for one, and a `-` rule narrower than
 /// a `+` host rule that one is under, when a name rule allows a connection to
-/// it on a port that the `+` rule covers. It reads no IP rule. Each error is
+/// it on a port that both rules cover. It reads no IP rule. Each error is
 /// on the line of the rule that turns decryption on. It finds none while
 /// `NETWORK` has errors of its own.
 pub(crate) fn decrypting(
@@ -345,18 +354,18 @@ pub(crate) fn decrypting(
         .collect();
     let shown = |at: usize| written[at].arguments[0].as_str();
     let (ports, _) = network.cases();
-    // For each harness host that no URL rule names, each port that a name
-    // rule allows it on, with the `+` host rules it is under on that port,
-    // in rule order. It doesn't depend on the `-` rule, so it is found once.
-    let covered: Vec<(String, Vec<Vec<usize>>)> = (hosts.iter())
+    // Each harness host that no URL rule names, each port that a name rule
+    // allows it on, and each `+` host rule it is under on that port, in that
+    // order. It doesn't depend on the `-` rule, so it is found once.
+    let covered: Vec<(String, u16, usize)> = (hosts.iter())
         .map(|own| own.to_ascii_lowercase())
         .filter(|own| !url_host(&network, own))
-        .map(|own| {
-            let broad = (ports.iter().copied())
+        .flat_map(|own| {
+            (ports.iter().copied())
                 .filter(|&port| {
                     network.name_decision(&own, Scheme::Https, port, "/") == Some(Sign::Allow)
                 })
-                .map(|port| {
+                .flat_map(|port| {
                     (network.rules.iter().enumerate())
                         .filter(|(_, broad)| {
                             broad.sign == Sign::Allow
@@ -364,11 +373,10 @@ pub(crate) fn decrypting(
                                     if (own == *broader || under(&own, broader))
                                         && at.is_none_or(|at| at == port))
                         })
-                        .map(|(at, _)| at)
-                        .collect()
+                        .map(|(at, _)| (own.clone(), port, at))
+                        .collect::<Vec<_>>()
                 })
-                .collect();
-            (own, broad)
+                .collect::<Vec<_>>()
         })
         .collect();
     let mut errors = Vec::new();
@@ -379,30 +387,32 @@ pub(crate) fn decrypting(
                 "`{}` is a URL rule for `{own}`, one of {harness}'s own hosts, so the proxy would decrypt its connections, which can carry your subscription sign-in",
                 shown(at)
             ),
-            Destination::Host { name, .. } | Destination::Url { host: name, .. }
-                if narrow.sign == Sign::Deny =>
-            {
-                // Whether it is a URL rule, and the port a host rule names.
-                let (url, only) = match narrow.destination {
-                    Destination::Host { port, .. } => (false, port),
-                    _ => (true, None),
+            _ if narrow.sign == Sign::Deny => {
+                // Its name, whether it is a URL rule, and the one port it
+                // covers, if it names one: a URL rule's port follows from
+                // its scheme.
+                let (name, url, only) = match &narrow.destination {
+                    Destination::Host { name, port } => (name, false, *port),
+                    Destination::Url {
+                        scheme, host, port, ..
+                    } => (host, true, Some(port.unwrap_or(scheme.port()))),
+                    Destination::Address { .. } => continue,
                 };
-                let narrower = |broad: &NetworkRule| match &broad.destination {
+                // A narrower rule counts only on a port it covers, since a
+                // reused connection reaches no other.
+                let narrower = |broad: &NetworkRule, at: u16| match &broad.destination {
                     Destination::Host {
                         name: broader,
                         port,
-                    } if broad.sign == Sign::Allow => {
+                    } if broad.sign == Sign::Allow && only.is_none_or(|only| only == at) => {
                         under(name, broader)
                             || name == broader && (url || only.is_some() && port.is_none())
                     }
                     _ => false,
                 };
-                let found = covered.iter().find_map(|(own, by_port)| {
-                    (by_port.iter().flatten())
-                        .find(|&&broad| narrower(&network.rules[broad]))
-                        .map(|&broad| (own, broad))
-                });
-                let Some((own, broad)) = found else {
+                let found = (covered.iter())
+                    .find(|&&(_, port, broad)| narrower(&network.rules[broad], port));
+                let Some(&(ref own, _, broad)) = found else {
                     continue;
                 };
                 format!(

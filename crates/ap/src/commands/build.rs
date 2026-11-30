@@ -1508,12 +1508,7 @@ fn unpacked(what: &str, path: &Path, sha256: &str) -> io::Result<(u64, Box<dyn R
 /// Checks that the file at `path`, read whole into `hash`, has the digest
 /// `sha256`.
 fn check_digest(sha256: &str, path: &Path, hash: &RefCell<Sha256Context>) -> io::Result<()> {
-    let actual: String = hash
-        .replace(Sha256Context::new())
-        .finish()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let actual = ::store::hex(hash.replace(Sha256Context::new()).finish());
     if actual != sha256 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1562,7 +1557,7 @@ fn harness_key(locked: &Locked) -> String {
         hash.update(b"\0bwrap\0");
         hash.update(bwrap.as_bytes());
     }
-    hash.finish().iter().map(|b| format!("{b:02x}")).collect()
+    ::store::hex(hash.finish())
 }
 
 /// The OS layer's key, from the digest it is pinned to.
@@ -1570,7 +1565,7 @@ fn os_key(sha256: &str) -> String {
     let mut hash = Sha256Context::new();
     hash.update(b"OS minimal\0");
     hash.update(sha256.as_bytes());
-    hash.finish().iter().map(|b| format!("{b:02x}")).collect()
+    ::store::hex(hash.finish())
 }
 
 /// The harness configuration's key. The image is a function of everything it
@@ -1579,5 +1574,5 @@ fn configuration_key(image: &[u8]) -> String {
     let mut hash = Sha256Context::new();
     hash.update(b"harness configuration\0");
     hash.update(image);
-    hash.finish().iter().map(|b| format!("{b:02x}")).collect()
+    ::store::hex(hash.finish())
 }

@@ -138,7 +138,7 @@ impl Layers {
             }
             decoded => decoded?,
         }
-        let actual = hex(&hash.finish());
+        let actual = hex(hash.finish());
         if actual != digest {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -262,14 +262,16 @@ pub(crate) fn sync_up_from(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn sha256(data: &[u8]) -> String {
+/// The SHA-256 of `data`, in lowercase hex.
+pub fn sha256(data: &[u8]) -> String {
     let mut hash = Sha256Context::new();
     hash.update(data);
-    hex(&hash.finish())
+    hex(hash.finish())
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+/// A SHA-256 digest in lowercase hex.
+pub fn hex(digest: [u8; 32]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Removes an unfinished file, whichever way its writer returns.

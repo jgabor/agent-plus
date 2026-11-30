@@ -208,7 +208,7 @@ impl Layer {
             field(&mut hash, dir);
             field(&mut hash, content);
         }
-        let key = hash.finish().iter().map(|b| format!("{b:02x}")).collect();
+        let key = ::store::hex(hash.finish());
 
         Layer {
             content: content_at,

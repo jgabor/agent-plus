@@ -141,6 +141,14 @@ pub fn scope(
     Ok(command)
 }
 
+/// Why `command`, from `scope`, couldn't start. It names the program that
+/// failed, which is `systemd-run`, or the job's own program on macOS, where
+/// nothing wraps it.
+pub fn couldnt_start(command: &Command, error: io::Error) -> Problem {
+    let program = command.get_program().to_string_lossy();
+    Problem(format!("couldn't run `{program}`: {error}"))
+}
+
 /// A shell script that runs its arguments as a job of its own. Going over the
 /// job's memory limit kills the whole job at once. Otherwise the kernel can
 /// kill a process and leave its children running, or pick the script's caller.
@@ -230,13 +238,14 @@ pub fn run(
     limit: u64,
 ) -> Result<Finished, Problem> {
     let started = Instant::now();
-    let status = scope(program, arguments, Some(limit))?
+    let mut command = scope(program, arguments, Some(limit))?;
+    let status = command
         .envs(variables.iter().copied())
         .current_dir(root)
         .stdin(hold.as_stdin()?)
         .stdout(Stdio::from(io::stderr()))
         .status()
-        .map_err(|error| Problem(format!("couldn't run `systemd-run`: {error}")))?;
+        .map_err(|error| couldnt_start(&command, error))?;
     Ok(Finished {
         status,
         timed_out: started.elapsed() >= Duration::from_secs(limit),
@@ -245,8 +254,21 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::{Deadline, in_user_manager};
+    use super::{Deadline, couldnt_start, in_user_manager};
+    use std::process::Command;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn names_the_program_it_couldnt_start() {
+        let mut command = Command::new("cargo");
+        command.current_dir("/nonexistent/directory");
+        let error = command.spawn().expect_err("no such directory");
+        let problem = couldnt_start(&command, error);
+        assert!(
+            problem.0.starts_with("couldn't run `cargo`: "),
+            "{problem:?}"
+        );
+    }
 
     #[test]
     fn a_step_gets_only_the_time_left_before_the_kept_share() {

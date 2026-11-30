@@ -332,6 +332,9 @@ fn harness_configuration_directories_are_reserved() {
         "ADD ./.claude",
         "SHARE ~/.codex",
         "REPO anthropics/skills ~/.claude/skills",
+        "ADD ./x ~/.agents/skills/x",
+        "SHARE ./a ~/.agents/skills ro",
+        "ADD ./a ~/.agents",
         "ADD ./a ~",
         "ADD ./a /home",
         "SHARE ~ ro",
@@ -351,6 +354,7 @@ fn a_reserved_harness_directory_points_to_the_instructions_that_configure_it() {
 fn paths_beside_harness_directories_are_free() {
     for line in [
         "ADD ./a ~/.claude-notes",
+        "ADD ./a ~/.agents/notes",
         "ADD ./a ~/.config",
         "ADD ./a ~/claude",
     ] {

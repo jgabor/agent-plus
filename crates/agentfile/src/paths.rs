@@ -15,8 +15,8 @@ const SYSTEM: [&str; 10] = [
 ];
 
 /// The harness configuration directories a destination may not overlap,
-/// under `/home/agent`.
-const HARNESS: [&str; 2] = [".claude", ".codex"];
+/// under `/home/agent`. Codex reads user skills from `~/.agents/skills`.
+const HARNESS: [&str; 3] = [".claude", ".codex", ".agents/skills"];
 
 /// Where one `ADD`, `SHARE`, or `REPO` lands in the guest.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,11 +213,8 @@ fn reserved(parts: &[String]) -> Result<(), String> {
             "the destination `{path}` is reserved, because it overlaps {name}"
         ));
     }
-    let home = resolve("~");
     for name in HARNESS {
-        let mut config = home.clone();
-        config.push(name.to_string());
-        if overlap(parts, &config) {
+        if overlap(parts, &resolve(&format!("~/{name}"))) {
             return Err(format!(
                 "the destination `{path}` is reserved, because it overlaps the harness configuration directory `~/{name}`. Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`, and `PERSIST` instead"
             ));

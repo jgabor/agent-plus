@@ -6,3 +6,6 @@ rustls 0.23.46 An empty main, unless the nightly-only read_buf feature sets one 
 heapless 0.9.3 Sets cfgs from the target name, and runs only rustc on a Rust probe for the ARM clrex instruction. Compiles no C.
 smoltcp 0.14.0 Writes a config.rs of size constants from its defaults, SMOLTCP_ variables, and features. Runs and compiles nothing.
 httparse 1.10.1 Runs only `rustc --version`, and sets SIMD cfgs from it and the target's features. Compiles nothing.
+serde_core 1.0.229 Writes a module that re-exports its private items, runs only `rustc --version`, and sets cfgs from it. Compiles nothing.
+serde_json 1.0.154 Reads the target's arch and pointer width, and sets one cfg for the width of its arithmetic. Runs and compiles nothing.
+zmij 1.0.23 Runs only `rustc --version`, and sets cfgs from it and OPT_LEVEL. Compiles nothing.

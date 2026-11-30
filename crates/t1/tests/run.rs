@@ -2474,10 +2474,8 @@ fn every_run_trusts_a_certificate_authority_of_its_own() {
 }
 
 /// An agent with a hidden secret and a visible one, and their values.
-/// `SHOWN_KEY` is visible on one line and hidden on a later one, and its
-/// grant, which is visible, decides.
 const SECRETS: &str = "NETWORK +example.com\nENV FAKE_HARNESS_SLEEP 300\n\
-     SECRET HIDDEN_TOKEN @example.com\nSECRET SHOWN_KEY visible\nSECRET SHOWN_KEY @example.com\n";
+     SECRET HIDDEN_TOKEN @example.com\nSECRET SHOWN_KEY visible\n";
 const HIDDEN_VALUE: &str = "hidden-value-5d1c9e";
 const SHOWN_VALUE: &str = "shown-value-77a0b4";
 

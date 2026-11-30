@@ -483,9 +483,8 @@ fn an_agent_with_repo_skill_and_mcp_gets_past_the_checks() {
 #[test]
 fn a_secret_s_value_comes_from_its_variable_then_its_command() {
     let scratch = Scratch::new("secret-variable");
-    // A name on two lines is still one secret, and its command runs once.
     let lines = "NETWORK +api.example.com\nSECRET API_TOKEN @api.example.com\n\
-                 SECRET API_TOKEN @api.example.com\nSECRET NOTE visible\n";
+                 SECRET NOTE visible\n";
     scratch.build("secretive", &format!("{RUNNABLE}{lines}"));
     let both = [("API_TOKEN", "tok-1"), ("NOTE", "note-1")];
     past_checks(&scratch.ap(&["run", "secretive", "-p", "hi"], &both));

@@ -916,15 +916,13 @@ fn a_mac_has_one_worker_slot() {
 
 #[test]
 fn a_claim_takes_a_slot_only_on_its_own_host() {
-    let paths = ["`a`", "`b`", "`c`", "`d`", "`e`"];
-    let mut issues: Vec<String> = (5..10)
-        .zip(paths)
-        .map(|(number, path)| open(number, &["auto:merge"], path))
+    let mut issues: Vec<String> = (5..15)
+        .map(|number| open(number, &["auto:merge"], &format!("`p{number}`")))
         .collect();
     issues.push(claimed_on_a_mac(2, "`z`"));
     assert_eq!(
         on_each_host("host-mac-held", &issues),
-        (vec![5, 6, 7, 8, 9], vec![])
+        ((5..15).collect(), vec![])
     );
     let linux_held = [claimed(2, "`z`"), open(7, MAC, "`a`")];
     assert_eq!(

@@ -87,18 +87,9 @@ const KEYS: usize = 4096;
 /// The flags SPEC.md gives `ap run` that aren't built yet.
 const FLAGS_NOT_BUILT: [&str; 4] = ["-t", "--resume", "--gui", "--approve"];
 
-/// The instructions a run can't honor yet. `ap build` refuses the ones that
-/// need a fetch, so an agent that has them can't be built either.
-const NOT_BUILT: [&str; 8] = [
-    "PERSIST",
-    "PORT",
-    "PERMISSIONS",
-    "REPO",
-    "PLUGIN",
-    "SKILL",
-    "MCP",
-    "SEAL",
-];
+/// The instructions a run can't honor yet. `ap build` refuses `PLUGIN` and
+/// `SEAL`, so an agent that has them can't be built either.
+const NOT_BUILT: [&str; 5] = ["PERSIST", "PORT", "PERMISSIONS", "PLUGIN", "SEAL"];
 
 /// The arguments of `ap run`.
 pub struct Args {

@@ -11,6 +11,7 @@ use std::io::{Read, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -55,6 +56,12 @@ impl Scratch {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("Agentfile"), agentfile).unwrap();
         common::pin_harness(&self.home, &dir);
+        self.build_locked(&dir, agentfile);
+    }
+
+    /// Builds the agent from this Agentfile in `dir`, with the lockfile
+    /// there, approving what it asks.
+    fn build_locked(&self, dir: &Path, agentfile: &str) {
         let instructions = agentfile::parse(agentfile).unwrap();
         let grants = ap::approval::grants(&instructions, |text| {
             ap::paths::HostPath::resolve(text, &dir, &self.home)
@@ -371,6 +378,82 @@ fn an_agent_with_an_instruction_that_isnt_built_yet_fails_before_its_vm_starts()
         &scratch.ap(&["run", "signed", "-p", "hi"], &[]),
         "`AUTH login` is not built yet",
     );
+    fs::create_dir_all(scratch.root.join("kept/notes")).unwrap();
+    for (name, line) in [
+        ("persisted", "PERSIST home"),
+        ("ported", "PORT 5173"),
+        ("kept", "SHARE ./notes ~/notes\nPERMISSIONS -read:~/notes/.env"),
+    ] {
+        scratch.build(name, &format!("{RUNNABLE}{line}\n"));
+        let instruction = line.lines().last().unwrap().split(' ').next().unwrap();
+        refused(
+            &scratch.ap(&["run", name, "-p", "hi"], &[]),
+            &format!("`{instruction}` is not built yet"),
+        );
+    }
+}
+
+/// Puts in `dir` a skill, `review`, and a `.mcp.json` whose one server,
+/// `notes`, is a shell script beside it.
+fn extensions(dir: &Path) {
+    let skill = dir.join("skills/review");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: review\ndescription: Reviews a change.\n---\nReview it.\n",
+    )
+    .unwrap();
+    let mcp = dir.join("mcp");
+    fs::create_dir_all(&mcp).unwrap();
+    fs::write(
+        mcp.join(".mcp.json"),
+        r#"{"mcpServers":{"notes":{"command":"./server.sh"}}}"#,
+    )
+    .unwrap();
+    fs::write(mcp.join("server.sh"), "#!/bin/sh\necho notes\n").unwrap();
+    fs::set_permissions(mcp.join("server.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Puts a repository with one commit in the download cache under `home`, as
+/// a build fetches it from `url`, and returns the lockfile line that pins
+/// it, so a build fetches nothing.
+fn cached_repo(root: &Path, home: &Path, url: &str) -> String {
+    let work = root.join("repo-work");
+    fs::create_dir_all(&work).unwrap();
+    common::repo::run(&work, &["init", "-q"]);
+    let commit = common::repo::commit(&work, "README.md", "one\n", "one");
+    let cache = home.join(".cache/ap/git");
+    fs::create_dir_all(&cache).unwrap();
+    common::repo::run(
+        &cache,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            "--no-local",
+            work.to_str().unwrap(),
+            &commit,
+        ],
+    );
+    format!("SOURCE {url} HEAD refs/heads/main {commit}\n")
+}
+
+#[test]
+fn an_agent_with_repo_skill_and_mcp_gets_past_the_checks() {
+    let scratch = Scratch::new("extensions");
+    let dir = scratch.root.join("extended");
+    extensions(&dir);
+    // Nothing listens there, so the build has to use what is cached.
+    let url = "https://localhost:1/tools.git";
+    let source = cached_repo(&scratch.root, &scratch.home, url);
+    let agentfile = format!("{RUNNABLE}REPO {url}\nSKILL ./skills/review\nMCP ./mcp\n");
+    fs::write(dir.join("Agentfile"), &agentfile).unwrap();
+    common::pin_harness(&scratch.home, &dir);
+    let mut lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
+    lock.push_str(&source);
+    fs::write(dir.join("Agentfile.lock"), lock).unwrap();
+    scratch.build_locked(&dir, &agentfile);
+    past_checks(&scratch.ap(&["run", "extended", "-p", "hi"], &[]));
 }
 
 // spec(SECRET): **Where the value comes from.** At run time, `ap` reads the value from the host environment variable `<name>`.

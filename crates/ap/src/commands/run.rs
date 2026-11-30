@@ -267,6 +267,9 @@ fn run_agent(
         .collect::<io::Result<Vec<_>>>()
         .map_err(fail("can't start the share server"))?;
     let mut servers: Vec<Child> = started.into_iter().map(|server| server.process).collect();
+    for server in &servers {
+        runs::pauses_with(server.id());
+    }
     let link = share::inheritable(&mut command, network_link.as_fd())
         .map_err(fail("can't start the network process"))?;
     drop(network_link);
@@ -282,6 +285,8 @@ fn run_agent(
     let their_record =
         share::inheritable(&mut command, record.as_fd()).map_err(fail("can't start the run"))?;
     drop(record);
+    // Never reaped, so its id stays its own until `ap run` exits.
+    runs::pauses_with(network_process.id());
     drop(network_process);
     for secret in &names {
         command.env_remove(secret);
@@ -304,6 +309,7 @@ fn run_agent(
         .stdout(held.try_clone().map_err(fail("can't start the run"))?)
         .spawn()
         .map_err(fail("can't start the run process"))?;
+    runs::pauses_with(process.id());
     // The command holds this process's copy of the run process's end of the
     // socket, which must close so that the run's end reads as an end.
     drop(command);
@@ -345,11 +351,13 @@ fn run_agent(
     let end = relay(&mut stream, &execs, &mut log).map_err(fail("lost the run"));
     drop(raw);
     // The run process exits once it has reported, so this doesn't wait long.
+    runs::reaping(process.id());
     let exited = process.wait();
     // Each share server ends once it has answered what the run process
     // sent, and the run is active until then, so `ap run` exits after it.
     let deadline = Instant::now() + SERVER_WAIT;
     for server in &mut servers {
+        runs::reaping(server.id());
         wait_or_kill(server, deadline);
     }
     drop(held);

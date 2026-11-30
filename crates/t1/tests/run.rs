@@ -1370,10 +1370,21 @@ fn ap_stop_resumes_a_suspended_ap_run_and_stops_the_run() {
     let job = Job(run.0.id());
     let processes = the_run(run.0.id());
     let vm = run_process(run.0.id());
+    // Another part of the job, as `less` is in `ap run ... | less`.
+    let other = Started(
+        Command::new("sleep")
+            .arg(TIMEOUT)
+            .process_group(run.0.id() as i32)
+            .spawn()
+            .unwrap(),
+    );
 
     // As Ctrl-Z does. The run's socket is served by `ap run`.
     job.signal("-TSTP");
-    paused_within(&processes, Duration::from_secs(10));
+    paused_within(
+        &[&processes[..], &[other.0.id()]].concat(),
+        Duration::from_secs(10),
+    );
     let mut stop = Started(
         Command::new(guest_binary::ap())
             .args(["stop", &name])
@@ -1409,6 +1420,11 @@ fn ap_stop_resumes_a_suspended_ap_run_and_stops_the_run() {
     let status = wait_within(&mut run, Duration::from_secs(10));
     assert_eq!(status.code(), Some(137), "{status:?}");
     assert_eq!(scratch.ps(), Vec::<String>::new());
+    // `ap stop` resumed the run, and nothing else in its job.
+    assert!(
+        paused(&[other.0.id()]),
+        "ap stop resumed the rest of the job"
+    );
     drop(job);
 }
 
@@ -1419,13 +1435,8 @@ struct Job(u32);
 
 impl Job {
     /// Sends `signal` to every process in the job.
-    fn signal(&self, signal: &str) {
-        let group = format!("-{}", self.0);
-        let status = Command::new("kill")
-            .args([signal, "--", &group])
-            .status()
-            .unwrap();
-        assert!(status.success(), "kill {signal} -- {group}");
+    fn signal(&self, name: &str) {
+        signal(name, format!("-{}", self.0));
     }
 }
 
@@ -1716,13 +1727,15 @@ unsafe extern "C" {
     fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
 }
 
-/// Sends `signal` to the process `pid`, which this test started.
-fn signal(signal: &str, pid: u32) {
+/// Sends `signal` to `target`, a process this test started, or the group
+/// it leads as `-<id>`.
+fn signal(signal: &str, target: impl std::fmt::Display) {
+    let target = target.to_string();
     let status = Command::new("kill")
-        .args([signal, &pid.to_string()])
+        .args([signal, "--", &target])
         .status()
         .unwrap();
-    assert!(status.success(), "kill {signal} {pid}");
+    assert!(status.success(), "kill {signal} -- {target}");
 }
 
 #[test]

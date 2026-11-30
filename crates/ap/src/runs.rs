@@ -56,7 +56,7 @@
 //! process, so `ap stop` reads its end once the VM has stopped. From the
 //! stop on, the terminal's job control no longer suspends `ap run`, so it
 //! gets that far even from the background of its terminal. `ap stop`
-//! resumes `ap run` alone, so `ap run` resumes the rest of its job.
+//! resumes `ap run` alone, so `ap run` resumes the run's other processes.
 //!
 //! `ap run` writes what it shows of the run's output to the run's log, in the
 //! same messages the run process sends it, and `ap logs` reads them back.
@@ -954,8 +954,7 @@ pub fn stopping() -> bool {
 /// that a run `ap stop` has reached can end, and `ap run` with it, even from
 /// the background of its terminal. From here, writes and changes to the
 /// terminal's modes go through, and reads from it fail. Then it resumes the
-/// rest of this process's job, which holds the run's other processes:
-/// `ap stop` resumed only this one.
+/// run's other processes, which `ap stop` didn't.
 fn ignore_job_control() {
     // First, so that what sees job control ignored sees the stop too.
     STOPPING.store(true, Ordering::SeqCst);
@@ -964,9 +963,33 @@ fn ignore_job_control() {
         // either signal.
         unsafe { libc::signal(signal, libc::SIG_IGN) };
     }
-    // SAFETY: `kill` takes and returns plain integers. `SIGCONT` does
-    // nothing to a process that runs.
-    unsafe { libc::kill(0, libc::SIGCONT) };
+    // Held while it signals, so none of them is reaped meanwhile.
+    let paused = PAUSED_WITH.lock().unwrap_or_else(PoisonError::into_inner);
+    for pid in paused.iter() {
+        // SAFETY: `kill` takes and returns plain integers. `SIGCONT` does
+        // nothing to a process that runs.
+        unsafe { libc::kill(*pid as libc::pid_t, libc::SIGCONT) };
+    }
+}
+
+/// The run's other processes, which job control pauses with `ap run`: the
+/// run process, the share servers, and the network process. `ap stop`
+/// resumes `ap run` alone, so `ap run` resumes these once the stop reaches
+/// it, and nothing else in its job. Each is a child of `ap run` that it
+/// hasn't reaped while it is listed, so its id is still its own.
+static PAUSED_WITH: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// Lists `pid`, a child of `ap run`, as one of the run's other processes.
+pub fn pauses_with(pid: u32) {
+    let mut paused = PAUSED_WITH.lock().unwrap_or_else(PoisonError::into_inner);
+    paused.push(pid);
+}
+
+/// Takes `pid` off the list of the run's other processes, before `ap run`
+/// reaps it.
+pub fn reaping(pid: u32) {
+    let mut paused = PAUSED_WITH.lock().unwrap_or_else(PoisonError::into_inner);
+    paused.retain(|listed| *listed != pid);
 }
 
 /// Stops the run, as `ap stop` asked: the harness gets `SIGTERM`, and if the

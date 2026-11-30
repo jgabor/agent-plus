@@ -2631,7 +2631,7 @@ fn net_input(input: &str) -> usize {
     };
     for rule in &network.rules {
         if let agentfile::Destination::Url { path, .. } = &rule.destination {
-            rule_path_matched(path);
+            rule_path_can_match(path);
         }
     }
     let mut reversed = network.rules.clone();
@@ -2694,10 +2694,10 @@ fn net_input(input: &str) -> usize {
 /// A URL rule's `path` is one the proxy reads from a request, unchanged
 /// but for the escapes it decodes before it compares, so a request for it
 /// can match the rule.
-fn rule_path_matched(path: &str) {
-    let decoded = agentfile::unescape_unreserved(path);
+fn rule_path_can_match(path: &str) {
+    let decoded = agentfile::unescape_unreserved(path).expect(path);
     assert!(
-        net::request_path(path) == decoded,
+        net::request_path(path) == Some(decoded),
         "{path:?}: the proxy refuses or changes it, so the rule can never match"
     );
 }
@@ -3797,7 +3797,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "the proxy refuses")]
     fn a_rule_path_the_proxy_refuses_is_found() {
-        rule_path_matched("/a;b");
+        rule_path_can_match("/a;b");
     }
 
     #[test]

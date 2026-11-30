@@ -2276,6 +2276,19 @@ fn a_secret_cannot_bind_a_harness_host_or_use_a_sign_in_name() {
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
+// spec(NETWORK): Names match in any case, with or without a final dot.
+#[test]
+fn a_rule_allows_a_bound_host_with_a_final_dot() {
+    let scratch = Scratch::new("final-dot");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nNETWORK -\nNETWORK +github.com\n\
+         SECRET GH_TOKEN @github.com. @API.GitHub.com.\n",
+    );
+    scratch.build(&dir, &[]);
+    assert_eq!(scratch.agents().list().unwrap().len(), 1);
+}
+
 // spec(ENV): `ap` sets `HOME`, `USER`, and `LOGNAME` for every run, so a key that names one of them is an error too.
 #[test]
 fn env_cannot_set_what_every_run_sets() {

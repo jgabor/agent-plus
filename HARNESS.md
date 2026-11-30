@@ -797,7 +797,8 @@ runs only on Linux. When it is missing or fails, and on a Mac, the dispatcher
 goes on, and a worker started against a limit stops at its first turn, as
 before. A result with a `stale` entry counts as a failure. `to11y` gives one
 when it can't renew a reading, and its `blocked` is the old reading's, which
-may have ended. Triage tells the owner which harness's check is stale.
+may have ended. Triage tells the owner which harness's check fails or is
+stale.
 
 A Mac runs a dispatcher of its own, with the same brief. `next` there names
 only issues with `host:macos`, against the Mac's own worker slots, and `next`

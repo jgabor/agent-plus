@@ -1183,6 +1183,8 @@ fn start_reporting(
             .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
+            // A job of its own, as a shell with job control starts it.
+            .process_group(0)
             .spawn()
             .unwrap(),
     );
@@ -1311,22 +1313,67 @@ fn ap_stop_powers_the_vm_off_when_the_harness_ignores_sigterm() {
     assert_eq!(scratch.status_of(&name).as_deref(), Some("exited 137"));
 }
 
+// spec(Run): **Suspended.** While job control suspends `ap run`, the whole run is paused: the harness and its VM, its shares, and its network.
+// spec(Run): When `ap run` resumes, the run goes on from where it was.
+#[test]
+fn job_control_pauses_the_whole_run_until_ap_run_resumes() {
+    let scratch = Scratch::new("paused");
+    let out = scratch.root.join("paused/out");
+    fs::create_dir_all(&out).unwrap();
+    scratch.build(
+        "paused",
+        &fake("SHARE ./out /out rw\nENV FAKE_HARNESS_SLEEP 300\n"),
+    );
+    let (run, name) = start_headless(&scratch, "paused");
+    let job = Job(run.0.id());
+    let processes = of_the_run(run.0.id());
+    for program in ["ap-run-process", "ap-network", "ap-share-server"] {
+        assert!(
+            (processes.iter()).any(|pid| command_line(*pid).starts_with(program)),
+            "no {program} in {processes:?}"
+        );
+    }
+
+    // As Ctrl-Z does.
+    job.signal("-TSTP");
+    job.paused_within(&processes, Duration::from_secs(10));
+
+    // As `fg` does.
+    job.signal("-CONT");
+    let output = exec_within(
+        &scratch,
+        &name,
+        &[
+            "sh",
+            "-c",
+            "echo on > /out/resumed && timeout 30 getent ahostsv4 example.com; echo $?",
+        ],
+    );
+    // `NETWORK -` allows no name, so the network process says it doesn't
+    // exist.
+    printed(&output, "2\n");
+    assert_eq!(fs::read_to_string(out.join("resumed")).unwrap(), "on\n");
+    drop(job);
+}
+
 // spec(ap stop): If the run's `ap run` is suspended, `ap stop` resumes it.
 #[test]
 fn ap_stop_resumes_a_suspended_ap_run_and_stops_the_run() {
     let scratch = Scratch::new("suspended");
-    scratch.build("sleepy", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
-    let (mut run, name) = start_headless(&scratch, "sleepy");
+    // The harness ignores `SIGTERM`, so the run takes 10 seconds to end once
+    // `ap stop` reaches it, and its network must work meanwhile.
+    scratch.build(
+        "stubborn",
+        &fake("ENV FAKE_HARNESS_SLEEP 300\nENV FAKE_HARNESS_IGNORE_TERM 1\n"),
+    );
+    let (mut run, name) = start_headless(&scratch, "stubborn");
+    let job = Job(run.0.id());
+    let processes = of_the_run(run.0.id());
     let vm = run_process(run.0.id());
 
-    // As Ctrl-Z would. The run process goes on, in a process group of its
-    // own, but the run's socket is served by `ap run`.
-    signal("-STOP", run.0.id());
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !stopped(run.0.id()) && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert!(stopped(run.0.id()), "ap run didn't stop");
+    // As Ctrl-Z does. The run's socket is served by `ap run`.
+    job.signal("-TSTP");
+    job.paused_within(&processes, Duration::from_secs(10));
     let mut stop = Started(
         Command::new(guest_binary::ap())
             .args(["stop", &name])
@@ -1339,6 +1386,18 @@ fn ap_stop_resumes_a_suspended_ap_run_and_stops_the_run() {
             .spawn()
             .unwrap(),
     );
+    // `ap run` ignores job control once the stop reaches it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ignores_job_control(run.0.id()) {
+        assert!(Instant::now() < deadline, "the stop didn't reach ap run");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let output = exec_within(
+        &scratch,
+        &name,
+        &["sh", "-c", "timeout 5 getent ahostsv4 example.com; echo $?"],
+    );
+    printed(&output, "2\n");
     let status = wait_within(&mut stop, Duration::from_secs(30));
     let (mut stdout, mut stderr) = (stop.0.stdout.take().unwrap(), stop.0.stderr.take().unwrap());
     let mut printed = String::new();
@@ -1348,8 +1407,70 @@ fn ap_stop_resumes_a_suspended_ap_run_and_stops_the_run() {
     assert_eq!(printed, "", "{status:?}");
     ended(&[vm], Instant::now(), "the VM outlived ap stop");
     let status = wait_within(&mut run, Duration::from_secs(10));
-    assert_eq!(status.code(), Some(128 + 15), "{status:?}");
+    assert_eq!(status.code(), Some(137), "{status:?}");
     assert_eq!(scratch.ps(), Vec::<String>::new());
+    drop(job);
+}
+
+/// The job that `ap run` leads in a process group of its own, as a shell's
+/// job control sees it. It resumes the job when it drops, so that a failed
+/// test leaves no part of the run stopped.
+struct Job(u32);
+
+impl Job {
+    /// Sends `signal` to every process in the job.
+    fn signal(&self, signal: &str) {
+        let group = format!("-{}", self.0);
+        let status = Command::new("kill")
+            .args([signal, "--", &group])
+            .status()
+            .unwrap();
+        assert!(status.success(), "kill {signal} -- {group}");
+    }
+
+    /// Whether `ap run` and each of `processes` is paused: every thread of
+    /// each is stopped.
+    fn paused(&self, processes: &[u32]) -> bool {
+        (processes.iter().chain([&self.0])).all(|pid| {
+            fs::read_dir(format!("/proc/{pid}/task"))
+                .unwrap()
+                .all(|task| stat_of(&task.unwrap().path().join("stat"), 0).as_deref() == Some("T"))
+        })
+    }
+
+    /// Fails unless the job is [`paused`](Job::paused) within `limit`.
+    #[track_caller]
+    fn paused_within(&self, processes: &[u32], limit: Duration) {
+        let deadline = Instant::now() + limit;
+        while !self.paused(processes) {
+            assert!(
+                Instant::now() < deadline,
+                "the run didn't pause: {}",
+                (processes.iter().chain([&self.0]))
+                    .map(|pid| format!("{} {:?}", command_line(*pid), stat(*pid, 0)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .args(["-CONT", "--", &format!("-{}", self.0)])
+            .status();
+    }
+}
+
+/// The processes of the run that `ap run` serves: each one it started but
+/// the cleanup process, which only removes the run's socket.
+fn of_the_run(ap_run: u32) -> Vec<u32> {
+    descendants(ap_run)
+        .into_iter()
+        .filter(|pid| !command_line(*pid).starts_with("ap-run-cleanup"))
+        .collect()
 }
 
 // spec(ap stop): If the run's `ap run` is suspended, `ap stop` resumes it.
@@ -1497,7 +1618,13 @@ fn ap_stop_leaves_the_shells_modes_when_it_stops_a_run_from_the_background() {
 /// Field `index` of `/proc/<pid>/stat`, after its command, where 0 is its
 /// state and 2 its process group, while the process `pid` exists.
 fn stat(pid: u32, index: usize) -> Option<String> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat_of(Path::new(&format!("/proc/{pid}/stat")), index)
+}
+
+/// Field `index` of `path`, a `stat` file of a process or a thread, as
+/// [`stat`] reads it.
+fn stat_of(path: &Path, index: usize) -> Option<String> {
+    let stat = fs::read_to_string(path).ok()?;
     let after = stat.rsplit_once(") ")?.1;
     Some(after.split(' ').nth(index)?.to_owned())
 }
@@ -1706,7 +1833,8 @@ fn a_run_whose_run_process_ended_is_not_listed_while_ap_run_is_stopped() {
     stdout.read_line(&mut report).unwrap();
     assert_eq!(scratch.ps().len(), 1);
 
-    // As Ctrl-Z would, while the harness finishes.
+    // `ap run` alone, while the harness finishes, which job control
+    // wouldn't let it do.
     signal("-STOP", run.0.id());
     let processes = descendants(run.0.id());
     assert_eq!(processes.len(), 3, "{processes:?}");

@@ -435,6 +435,9 @@ directory) and writes an image into the local store.
 - **End.** A run that `ap run` started ends when that `ap run` exits, for
   any reason, including a closed terminal or a killed `ap run` process, and
   its VM stops with it.
+- **Suspended.** While job control suspends `ap run`, the whole run is
+  paused: the harness and its VM, its shares, and its network. When
+  `ap run` resumes, the run goes on from where it was.
 - **Flags.** `ap run` takes `-p`/`--prompt`, `-i`, `-t`, `--share`,
   `--network`, `--resume`, `--gui`, and `--approve=<file>`. Of these, only
   `-p`, `--share`, and `--network` change what the Agentfile says, and only

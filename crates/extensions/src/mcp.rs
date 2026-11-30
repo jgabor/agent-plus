@@ -145,6 +145,16 @@ pub enum Problem {
     Header(String),
 }
 
+impl From<json::Refusal> for Problem {
+    fn from(refusal: json::Refusal) -> Problem {
+        match refusal {
+            json::Refusal::TooLong => Problem::TooLong,
+            json::Refusal::NotJson => Problem::NotJson,
+            json::Refusal::NotObject => Problem::NotObject,
+        }
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -295,12 +305,8 @@ type Failure = (Option<String>, Problem);
 
 fn parse(format: Format, bytes: &[u8]) -> Result<Vec<Server>, Failure> {
     let file = |problem| (None, problem);
-    if bytes.len() > MAX_FILE {
-        return Err(file(Problem::TooLong));
-    }
-    let text = std::str::from_utf8(bytes).map_err(|_| file(Problem::NotJson))?;
-    let value = json::parse(text).ok_or_else(|| file(Problem::NotJson))?;
-    let top = value.as_object().ok_or_else(|| file(Problem::NotObject))?;
+    let value = json::object(bytes, MAX_FILE).map_err(|refusal| file(refusal.into()))?;
+    let top = value.as_object().unwrap_or_default();
     let servers = match format {
         // Claude Code reads a file with no `mcpServers` as the servers
         // themselves.

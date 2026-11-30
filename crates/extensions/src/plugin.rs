@@ -154,7 +154,7 @@ pub enum Error {
     /// The source has no manifest, and nothing in Claude Code's default
     /// locations.
     Empty,
-    /// The source has no manifest, and its directory's name isn't one a
+    /// The plugin is named after its directory, whose name isn't one a
     /// plugin may have.
     Directory(String),
     /// A file couldn't be read.
@@ -206,6 +206,8 @@ pub enum Problem {
     Bundle(String),
     /// The hooks on an event aren't a list of objects.
     Event(String),
+    /// A Codex hooks file has a key Codex doesn't define.
+    Unknown(String),
     /// A command in the manifest's `commands` object that sets both
     /// `source` and `content`, or neither.
     Command(String),
@@ -237,6 +239,7 @@ where
         files: paths.into_iter().collect(),
         read,
         named: BTreeSet::new(),
+        taken: BTreeSet::new(),
         parts: Parts::default(),
     };
     let root = match source.files.contains(ROOT) {
@@ -270,9 +273,6 @@ where
         }
         (_, None) => source.claude_code(None)?,
     };
-    if found.is_none() && source.parts.is_empty() {
-        return Err(Error::Empty);
-    }
     source
         .parts
         .finish(name, found.unwrap_or(Format::ClaudeCode))
@@ -283,9 +283,27 @@ struct Source<'a, R> {
     directory: &'a str,
     files: BTreeSet<&'a str>,
     read: R,
-    /// The paths that manifests named, so that none is read twice.
+    /// The paths that manifests named. One named again adds nothing.
     named: BTreeSet<String>,
+    /// The files read as components. Each is read as one at most, so no
+    /// manifest can make the reader hold one file's components many times
+    /// over.
+    taken: BTreeSet<String>,
     parts: Parts,
+}
+
+/// Which `SKILL.md` files in a directory are skills.
+#[derive(Clone, Copy)]
+enum Scan {
+    /// One in each child of the directory, as Agent Plugins and Claude
+    /// Code's `skills/` have them.
+    Children,
+    /// The directory's own, or else one in each child, as a Claude Code
+    /// manifest's `skills` has them.
+    Itself,
+    /// Any, at any depth, as Codex finds them for its compatibility
+    /// manifest. A skill inside another belongs to it.
+    Deep,
 }
 
 /// The components read so far, each command and server with the file it
@@ -316,21 +334,21 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
                 }
                 name.to_string()
             }
-            None if claude_name(self.directory) => self.directory.to_string(),
-            None => return Err(Error::Directory(self.directory.to_string())),
+            None => String::new(),
         };
         let key = |key| manifest.and_then(|manifest| manifest.get(key));
 
-        self.skills("skills", false)?;
+        self.skills("skills", Scan::Children)?;
         match key("skills") {
             Some(value) => {
                 for raw in paths(value, "skills", "a path or a list of paths").map_err(at)? {
-                    let dir = self.dir(raw, true).map_err(at)?;
-                    self.skills(&dir, true)?;
+                    if let Some(dir) = self.dir(raw, true).map_err(at)? {
+                        self.skills(&dir, Scan::Itself)?;
+                    }
                 }
             }
             None if !self.is_dir("skills") && self.files.contains("SKILL.md") => {
-                self.skills("", true)?;
+                self.skills("", Scan::Itself)?;
             }
             None => {}
         }
@@ -342,7 +360,9 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
                     return Err(at(Problem::Repeated(format!("commands.{name}"))));
                 }
                 for (name, entry) in entries {
-                    let command = self.command(name, entry).map_err(at)?;
+                    let Some(command) = self.command(name, entry).map_err(at)? else {
+                        continue;
+                    };
                     let file = match &command.body {
                         Body::File(file) => file.clone(),
                         Body::Inline(_) => CLAUDE_CODE.to_string(),
@@ -355,15 +375,14 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
                 for raw in paths(value, "commands", what).map_err(at)? {
                     let path = path(raw, false).map_err(at)?;
                     if self.is_dir(&path) {
-                        let dir = self.dir(raw, false).map_err(at)?;
-                        self.commands_in(&dir);
+                        if let Some(dir) = self.dir(raw, false).map_err(at)? {
+                            self.commands_in(&dir);
+                        }
                         continue;
                     }
-                    let file = self.markdown(raw).map_err(at)?;
-                    let name = stem(&file).to_string();
-                    self.parts
-                        .commands
-                        .push((command(name, Body::File(file.clone())), file));
+                    if let Some(file) = self.markdown(raw).map_err(at)? {
+                        self.push_command(String::new(), file);
+                    }
                 }
             }
         }
@@ -376,14 +395,15 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             }
             Some(value) => {
                 for raw in paths(value, "agents", "a path or a list of paths").map_err(at)? {
-                    let file = self.markdown(raw).map_err(at)?;
-                    self.agent(&file, "")?;
+                    if let Some(file) = self.markdown(raw).map_err(at)? {
+                        self.agent(&file, "")?;
+                    }
                 }
             }
         }
 
         if self.files.contains(HOOKS) {
-            self.hooks_file(HOOKS)?;
+            self.hooks_file(HOOKS, false)?;
         }
         if let Some(value) = key("hooks") {
             let what = "a path, a hooks object, or a list of them";
@@ -394,8 +414,9 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             for value in values {
                 match value {
                     Value::String(raw) => {
-                        let file = self.file(raw).map_err(at)?;
-                        self.hooks_file(&file)?;
+                        if let Some(file) = self.file(raw).map_err(at)? {
+                            self.hooks_file(&file, false)?;
+                        }
                     }
                     Value::Object(_) => {
                         let hooks = events(value).map_err(at)?;
@@ -406,13 +427,26 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             }
         }
 
-        if self.files.contains(CLAUDE_MCP) {
-            self.servers_file(CLAUDE_MCP, mcp::Format::ClaudeCode)?;
-        }
+        self.default_servers()?;
         if let Some(value) = key("mcpServers") {
             self.claude_servers(value, CLAUDE_CODE)?;
         }
-        Ok(name)
+        if manifest.is_some() {
+            return Ok(name);
+        }
+        if self.parts.is_empty() {
+            return Err(Error::Empty);
+        }
+        self.directory_name(claude_name)
+    }
+
+    /// The plugin's name when it comes from its directory, which must be a
+    /// name its format takes.
+    fn directory_name(&self, valid: fn(&str) -> bool) -> Result<String, Error> {
+        match valid(self.directory) {
+            true => Ok(self.directory.to_string()),
+            false => Err(Error::Directory(self.directory.to_string())),
+        }
     }
 
     /// Reads a plugin with an Agent Plugins `plugin.json` at its root, as
@@ -465,7 +499,7 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             return Err(at(Problem::Name(name.to_string())));
         }
 
-        self.skills("skills", false)?;
+        self.skills("skills", Scan::Children)?;
         let mcp = mcp::Format::AgentPlugins;
         if self.files.contains(mcp.file()) {
             self.servers_file(mcp.file(), mcp)?;
@@ -477,7 +511,13 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             _ => None,
         };
         let (hooks, file) = match openai {
-            Some(openai) => (openai.get("hooks").cloned(), ROOT),
+            Some(openai) => {
+                once(openai).map_err(|problem| match problem {
+                    Problem::Repeated(key) => at(Problem::Repeated(format!("com.openai.{key}"))),
+                    problem => at(problem),
+                })?;
+                (openai.get("hooks").cloned(), ROOT)
+            }
             None if self.files.contains(CODEX) => {
                 let overlay = self.json(CODEX)?;
                 once(&overlay).map_err(|problem| invalid(CODEX, problem))?;
@@ -490,42 +530,61 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
     }
 
     /// Reads a plugin whose only manifest Codex reads is
-    /// `.codex-plugin/plugin.json`, and returns its name. Its components are
-    /// where its keys say, and its hooks are in `hooks/hooks.json` when it
-    /// has no `hooks`.
+    /// `.codex-plugin/plugin.json`, and returns its name. Each component is
+    /// where its key says, or else where Codex looks by default: skills in
+    /// `skills/`, at any depth, servers in `.mcp.json`, and hooks in
+    /// `hooks/hooks.json`. A blank or missing `name` is the directory's.
     fn codex(&mut self, manifest: &Value) -> Result<String, Error> {
         let at = |problem| invalid(CODEX, problem);
         once(manifest).map_err(at)?;
-        let name = text(manifest, "name").map_err(at)?;
-        let name = name.ok_or(at(Problem::Missing("name")))?;
-        if !claude_name(name) || name.chars().count() > MAX_NAME {
-            return Err(at(Problem::Name(name.to_string())));
-        }
-        if let Some(value) = manifest.get("skills") {
-            for raw in paths(value, "skills", "a path or a list of paths").map_err(at)? {
-                let dir = self.dir(raw, false).map_err(at)?;
-                self.skills(&dir, true)?;
+        let name = match text(manifest, "name").map_err(at)? {
+            Some(name) if !name.trim().is_empty() => match codex_name(name) {
+                true => name.to_string(),
+                false => return Err(at(Problem::Name(name.to_string()))),
+            },
+            _ => self.directory_name(codex_name)?,
+        };
+        match manifest.get("skills") {
+            Some(value) => {
+                for raw in paths(value, "skills", "a path or a list of paths").map_err(at)? {
+                    if let Some(dir) = self.dir(raw, false).map_err(at)? {
+                        self.skills(&dir, Scan::Deep)?;
+                    }
+                }
             }
+            None => self.skills("skills", Scan::Deep)?,
         }
         match manifest.get("mcpServers") {
             Some(Value::String(raw)) => self.claude_server_file(raw, CODEX)?,
-            Some(Value::Object(servers)) => self.inline_servers(servers, CODEX)?,
+            Some(Value::Object(servers)) => {
+                self.inline_servers(servers, CODEX)?;
+                self.default_servers()?;
+            }
             Some(_) => return Err(at(Problem::Kind("mcpServers", "a path or an object"))),
-            None => {}
+            None => self.default_servers()?,
         }
         self.codex_hooks(manifest.get("hooks"), CODEX)?;
-        Ok(name.to_string())
+        Ok(name)
     }
 
-    /// The skills in `dir`: the one whose `SKILL.md` is in `dir` itself, if
-    /// `itself` allows one and there is one, or else one in each child of
-    /// `dir` that has a `SKILL.md`. Neither format looks deeper.
-    fn skills(&mut self, dir: &str, itself: bool) -> Result<(), Error> {
+    fn default_servers(&mut self) -> Result<(), Error> {
+        match self.files.contains(CLAUDE_MCP) {
+            true => self.servers_file(CLAUDE_MCP, mcp::Format::ClaudeCode),
+            false => Ok(()),
+        }
+    }
+
+    /// The skills in `dir`, found as `scan` says, as `skill::find` reads
+    /// them. A `SKILL.md` read before adds nothing.
+    fn skills(&mut self, dir: &str, scan: Scan) -> Result<(), Error> {
         let inside: Vec<&str> = (self.under(dir).into_iter())
-            .filter(|path| match path.split_once('/') {
-                None => itself && *path == "SKILL.md",
-                Some((_, rest)) => rest == "SKILL.md",
+            .filter(|path| match (scan, path.split_once('/')) {
+                (Scan::Deep, _) => *path == "SKILL.md" || path.ends_with("/SKILL.md"),
+                (Scan::Itself, None) => *path == "SKILL.md",
+                (_, Some((_, rest))) => rest == "SKILL.md",
+                (Scan::Children, None) => false,
             })
+            .filter(|path| !self.taken.contains(&join(dir, path)))
             .collect();
         if inside.is_empty() {
             return Ok(());
@@ -553,19 +612,28 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         })?;
         for mut skill in skills {
             skill.directory = within(skill.directory);
+            self.taken.insert(join(&skill.directory, "SKILL.md"));
             self.parts.skills.push(skill);
         }
         Ok(())
     }
 
-    /// A command from an entry in the manifest's `commands` object.
-    fn command(&mut self, name: &str, entry: &Value) -> Result<Command, Problem> {
+    /// A command from an entry in the manifest's `commands` object, unless
+    /// its file was read before.
+    fn command(&mut self, name: &str, entry: &Value) -> Result<Option<Command>, Problem> {
         let wrong = || Problem::Command(name.to_string());
         let Value::Object(_) = entry else {
             return Err(wrong());
         };
+        once(entry).map_err(|problem| match problem {
+            Problem::Repeated(key) => Problem::Repeated(format!("commands.{name}.{key}")),
+            problem => problem,
+        })?;
         let body = match (text(entry, "source")?, text(entry, "content")?) {
-            (Some(raw), None) => Body::File(self.markdown(raw)?),
+            (Some(raw), None) => match self.markdown(raw)? {
+                Some(file) if self.taken.insert(file.clone()) => Body::File(file),
+                _ => return Ok(None),
+            },
             (None, Some(content)) => Body::Inline(content.to_string()),
             _ => return Err(wrong()),
         };
@@ -581,33 +649,51 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             ),
             Some(_) => return Err(tools),
         };
-        Ok(Command {
+        Ok(Some(Command {
             name: name.to_string(),
             body,
             description: owned("description")?,
             argument_hint: owned("argumentHint")?,
             model: owned("model")?,
             allowed_tools,
-        })
+        }))
     }
 
     /// Each Markdown file in `dir` and below it is a command, named by its
     /// path from `dir`.
     fn commands_in(&mut self, dir: &str) {
         for (folders, file) in self.markdown_in(dir) {
-            let name = match folders.as_str() {
-                "" => stem(&file).to_string(),
-                folders => format!("{folders}:{}", stem(&file)),
-            };
-            self.parts
-                .commands
-                .push((command(name, Body::File(file.clone())), file));
+            self.push_command(folders, file);
         }
+    }
+
+    /// The command in `file`, named after the folders it is in and its
+    /// file's name, unless the file was read before.
+    fn push_command(&mut self, folders: String, file: String) {
+        if !self.taken.insert(file.clone()) {
+            return;
+        }
+        let name = match folders.as_str() {
+            "" => stem(&file).to_string(),
+            folders => format!("{folders}:{}", stem(&file)),
+        };
+        let command = Command {
+            name,
+            body: Body::File(file.clone()),
+            description: None,
+            argument_hint: None,
+            model: None,
+            allowed_tools: None,
+        };
+        self.parts.commands.push((command, file));
     }
 
     /// The subagent in `file`, named after the folders it is in, then the
     /// `name` in its front matter, or its file's name.
     fn agent(&mut self, file: &str, folders: &str) -> Result<(), Error> {
+        if !self.taken.insert(file.to_string()) {
+            return Ok(());
+        }
         let bytes = self.bytes(file)?;
         let own = skill::front_matter_name(&bytes)
             .filter(|name| !name.is_empty() && name.chars().count() <= MAX_AGENT_NAME)
@@ -636,18 +722,19 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         };
         if values.is_empty() {
             if self.files.contains(HOOKS) {
-                self.hooks_file(HOOKS)?;
+                self.hooks_file(HOOKS, true)?;
             }
             return Ok(());
         }
         if values.iter().all(|value| value.as_str().is_some()) {
             for raw in values.iter().filter_map(Value::as_str) {
-                let path = self.file(raw).map_err(at)?;
-                self.hooks_file(&path)?;
+                if let Some(path) = self.file(raw).map_err(at)? {
+                    self.hooks_file(&path, true)?;
+                }
             }
         } else if values.iter().all(|value| value.as_object().is_some()) {
             for value in values {
-                let hooks = wrapped(value).map_err(at)?;
+                let hooks = wrapped(value, true).map_err(at)?;
                 self.parts.hooks.extend(hooks);
             }
         } else {
@@ -656,10 +743,14 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         Ok(())
     }
 
-    /// The hooks in a hooks file, whose events are under its `hooks` key.
-    fn hooks_file(&mut self, path: &str) -> Result<(), Error> {
+    /// The hooks in a hooks file, read as Codex reads one when `codex` says
+    /// so, unless the file was read before.
+    fn hooks_file(&mut self, path: &str, codex: bool) -> Result<(), Error> {
+        if !self.taken.insert(path.to_string()) {
+            return Ok(());
+        }
         let value = self.json(path)?;
-        let hooks = wrapped(&value).map_err(|problem| invalid(path, problem))?;
+        let hooks = wrapped(&value, codex).map_err(|problem| invalid(path, problem))?;
         self.parts.hooks.extend(hooks);
         Ok(())
     }
@@ -690,11 +781,17 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         if bundle || raw.starts_with("https://") {
             return Err(invalid(file, Problem::Bundle(raw.to_string())));
         }
-        let path = self.file(raw).map_err(|problem| invalid(file, problem))?;
-        self.servers_file(&path, mcp::Format::ClaudeCode)
+        match self.file(raw).map_err(|problem| invalid(file, problem))? {
+            Some(path) => self.servers_file(&path, mcp::Format::ClaudeCode),
+            None => Ok(()),
+        }
     }
 
+    /// The servers in the file at `path`, unless it was read before.
     fn servers_file(&mut self, path: &str, format: mcp::Format) -> Result<(), Error> {
+        if !self.taken.insert(path.to_string()) {
+            return Ok(());
+        }
         let bytes = self.bytes(path)?;
         let servers = mcp::read_file(format, path, &bytes).map_err(Error::Mcp)?;
         let from = |server| (server, path.to_string());
@@ -745,46 +842,38 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             .collect()
     }
 
-    /// The file a manifest names as `raw`, which must be there.
-    fn file(&mut self, raw: &str) -> Result<String, Problem> {
-        let path = self.named(raw, false)?;
-        match self.files.contains(path.as_str()) {
-            true => Ok(path),
-            false => Err(Problem::NotFound(raw.to_string())),
+    /// The file a manifest names as `raw`, which must be there, or `None`
+    /// if a manifest named it before.
+    fn file(&mut self, raw: &str) -> Result<Option<String>, Problem> {
+        let path = path(raw, false)?;
+        if !self.files.contains(path.as_str()) {
+            return Err(Problem::NotFound(raw.to_string()));
         }
+        Ok(self.named.insert(path.clone()).then_some(path))
     }
 
-    /// The directory a manifest names as `raw`, which must be there. With
-    /// `dot`, `.` is the plugin's root.
-    fn dir(&mut self, raw: &str, dot: bool) -> Result<String, Problem> {
-        let path = self.named(raw, dot)?;
-        match self.is_dir(&path) {
-            true => Ok(path),
-            false => Err(Problem::NotFound(raw.to_string())),
-        }
-    }
-
-    /// The Markdown file a manifest names as `raw`, which must be there.
-    fn markdown(&mut self, raw: &str) -> Result<String, Problem> {
-        let path = self.named(raw, false)?;
-        if self.files.contains(path.as_str()) && path.ends_with(".md") {
-            return Ok(path);
-        }
-        match self.files.contains(path.as_str()) || self.is_dir(&path) {
-            true => Err(Problem::NotMarkdown(raw.to_string())),
-            false => Err(Problem::NotFound(raw.to_string())),
-        }
-    }
-
-    /// The path a manifest names as `raw`, which no manifest named before.
-    /// So a manifest can't make the reader read one file, or hold one
-    /// folder's components, many times over.
-    fn named(&mut self, raw: &str, dot: bool) -> Result<String, Problem> {
+    /// The directory a manifest names as `raw`, which must be there, or
+    /// `None` if a manifest named it before. With `dot`, `.` is the plugin's
+    /// root.
+    fn dir(&mut self, raw: &str, dot: bool) -> Result<Option<String>, Problem> {
         let path = path(raw, dot)?;
-        match self.named.insert(path.clone()) {
-            true => Ok(path),
-            false => Err(Problem::Repeated(raw.to_string())),
+        if !self.is_dir(&path) {
+            return Err(Problem::NotFound(raw.to_string()));
         }
+        Ok(self.named.insert(path.clone()).then_some(path))
+    }
+
+    /// The Markdown file a manifest names as `raw`, which must be there, or
+    /// `None` if a manifest named it before.
+    fn markdown(&mut self, raw: &str) -> Result<Option<String>, Problem> {
+        let path = path(raw, false)?;
+        if !self.files.contains(path.as_str()) || !path.ends_with(".md") {
+            return match self.files.contains(path.as_str()) || self.is_dir(&path) {
+                true => Err(Problem::NotMarkdown(raw.to_string())),
+                false => Err(Problem::NotFound(raw.to_string())),
+            };
+        }
+        Ok(self.named.insert(path.clone()).then_some(path))
     }
 
     fn bytes(&mut self, path: &str) -> Result<Vec<u8>, Error> {
@@ -797,16 +886,14 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
     /// The JSON object in the file at `path`.
     fn json(&mut self, path: &str) -> Result<Value, Error> {
         let bytes = self.bytes(path)?;
-        let at = |problem| invalid(path, problem);
-        if bytes.len() > mcp::MAX_FILE {
-            return Err(at(Problem::TooLong));
-        }
-        let text = std::str::from_utf8(&bytes).map_err(|_| at(Problem::NotJson))?;
-        let value = json::parse(text).ok_or_else(|| at(Problem::NotJson))?;
-        match value {
-            Value::Object(_) => Ok(value),
-            _ => Err(at(Problem::NotObject)),
-        }
+        json::object(&bytes, mcp::MAX_FILE).map_err(|refusal| {
+            let problem = match refusal {
+                json::Refusal::TooLong => Problem::TooLong,
+                json::Refusal::NotJson => Problem::NotJson,
+                json::Refusal::NotObject => Problem::NotObject,
+            };
+            invalid(path, problem)
+        })
     }
 }
 
@@ -867,17 +954,6 @@ fn schema(manifest: &Value) -> Option<&str> {
     manifest.get("$schema").and_then(Value::as_str)
 }
 
-fn command(name: String, body: Body) -> Command {
-    Command {
-        name,
-        body,
-        description: None,
-        argument_hint: None,
-        model: None,
-        allowed_tools: None,
-    }
-}
-
 fn invalid(path: &str, problem: Problem) -> Error {
     Error::Invalid {
         path: path.to_string(),
@@ -921,7 +997,7 @@ fn paths<'v>(
 
 /// The path that a manifest names as `raw`, relative to the plugin's root.
 /// Each format's paths start with `./`, and `.` is the root itself where
-/// `dot` allows it. A path with `..` in it is refused, as Claude Code's
+/// `dot` allows it, and nowhere else. A path with `..` in it is refused, as Claude Code's
 /// validator refuses one, so no path leaves the plugin.
 fn path(raw: &str, dot: bool) -> Result<String, Problem> {
     let wrong = || Problem::Path(raw.to_string());
@@ -937,6 +1013,9 @@ fn path(raw: &str, dot: bool) -> Result<String, Problem> {
             ".." => return Err(wrong()),
             part => parts.push(part),
         }
+    }
+    if parts.is_empty() && !dot {
+        return Err(wrong());
     }
     Ok(parts.join("/"))
 }
@@ -956,9 +1035,24 @@ fn stem(file: &str) -> &str {
 }
 
 /// The hooks in a hooks file, whose events are under its `hooks` key.
-fn wrapped(value: &Value) -> Result<Vec<Hook>, Problem> {
+/// Claude Code requires that key, and reads no other. Codex reads one
+/// without it as having no hooks, and refuses any key but it and
+/// `description`.
+fn wrapped(value: &Value, codex: bool) -> Result<Vec<Hook>, Problem> {
     once(value)?;
-    events(value.get("hooks").ok_or(Problem::Missing("hooks"))?)
+    if codex {
+        let members = value.as_object().unwrap_or_default();
+        if let Some((key, _)) =
+            (members.iter()).find(|(key, _)| key != "hooks" && key != "description")
+        {
+            return Err(Problem::Unknown(key.clone()));
+        }
+    }
+    match value.get("hooks") {
+        Some(events_) => events(events_),
+        None if codex => Ok(Vec::new()),
+        None => Err(Problem::Missing("hooks")),
+    }
 }
 
 /// The hooks in an object of events, each with a list of groups.
@@ -993,6 +1087,12 @@ fn claude_name(name: &str) -> bool {
                 || matches!(c, '@' | ':' | '/' | '\\')
                 || BIDI.contains(&c)
         })
+}
+
+/// A name Codex takes in `.codex-plugin/plugin.json`: one Claude Code takes,
+/// of no more than 64 characters.
+fn codex_name(name: &str) -> bool {
+    claude_name(name) && name.chars().count() <= MAX_NAME
 }
 
 /// A name Agent Plugins takes: 1 to 64 of `a-z`, `0-9`, `-`, and `.`,
@@ -1030,8 +1130,8 @@ impl fmt::Display for Error {
             ),
             Error::Directory(name) => write!(
                 f,
-                "the source has no plugin manifest, so it is named after its directory, but \
-                 {name:?} isn't a name a plugin may have"
+                "the plugin is named after its directory, but {name:?} isn't a name a plugin \
+                 may have"
             ),
             Error::Read { path, error } => write!(f, "couldn't read {path}: {error}"),
             Error::Invalid { path, problem } => write!(f, "{path}: {problem}"),
@@ -1087,6 +1187,7 @@ impl fmt::Display for Problem {
                     "`{path}` is an MCP bundle, which only Claude Code unpacks"
                 )
             }
+            Problem::Unknown(key) => write!(f, "`{key}` isn't a key the format defines"),
             Problem::Event(event) => {
                 write!(f, "the hooks on `{event}` must be a list of objects")
             }

@@ -380,9 +380,12 @@ fn a_source_with_no_manifest_is_read_from_claude_codes_default_locations() {
 
     // The name comes from the directory, so it must be one a plugin may
     // have.
-    let result = plugin::read("a:b", ["SKILL.md"], Harness::Claude, |_| {
-        Ok(skill("a:b").into_bytes())
-    });
+    let result = plugin::read(
+        "a:b",
+        ["commands/c.md"],
+        Harness::Claude,
+        |_| Ok(Vec::new()),
+    );
     assert!(matches!(result, Err(Error::Directory(name)) if name == "a:b"));
 }
 
@@ -399,6 +402,9 @@ fn a_source_with_nothing_in_those_locations_is_an_error() {
             assert!(matches!(source.read(target), Err(Error::Empty)));
         }
     }
+    // Before its directory's name is looked at.
+    let empty = plugin::read("a b", ["README.md"], Harness::Claude, |_| Ok(Vec::new()));
+    assert!(matches!(empty, Err(Error::Empty)), "{empty:?}");
 }
 
 #[test]
@@ -482,9 +488,17 @@ fn a_root_plugin_json_reads_hooks_as_codex_does() {
     assert_eq!(events(source(&root("p"))), ["Default"]);
 
     // An inline object is a hooks file, with its `hooks` key.
+    // Codex reads one with no `hooks` as having none, and refuses one with
+    // a key it doesn't define.
     assert_eq!(
         source(&openai(r#""hooks": {"Stop": []}"#)).problem(ROOT),
-        Problem::Missing("hooks")
+        Problem::Unknown("Stop".into())
+    );
+    assert!(events(source(&openai(r#""hooks": {"description": "d"}"#))).is_empty());
+    let twice = openai(r#""hooks": "./hooks/a.json", "hooks": "./hooks/b.json""#);
+    assert_eq!(
+        source(&twice).problem(ROOT),
+        Problem::Repeated("com.openai.hooks".into())
     );
     assert_eq!(
         source(&openai(r#""hooks": ["./hooks/a.json", {"hooks": {}}]"#)).problem(ROOT),
@@ -614,15 +628,12 @@ fn a_claude_code_manifest_refuses_what_claude_code_refuses() {
             Problem::Kind("hooks", "a path, a hooks object, or a list of them"),
         ),
         (r#""name": "q""#, Problem::Repeated("name".into())),
-        // A path named twice could make the reader hold one file's
-        // components many times over.
+        // The root is a skills path only.
+        (r#""commands": "./""#, Problem::Path("./".into())),
+        (r#""agents": ".""#, Problem::Path(".".into())),
         (
-            r#""hooks": ["./h.json", "./h.json"]"#,
-            Problem::Repeated("./h.json".into()),
-        ),
-        (
-            r#""commands": ["./commands", "./commands/"]"#,
-            Problem::Repeated("./commands/".into()),
+            r#""commands": {"a": {"source": "./commands/c.md", "source": "./x.md"}}"#,
+            Problem::Repeated("commands.a.source".into()),
         ),
     ];
     for (keys, problem) in cases {
@@ -644,6 +655,86 @@ fn a_claude_code_manifest_refuses_what_claude_code_refuses() {
     }
     let source = Source::new(&[(CLAUDE_CODE, "{}")]);
     assert_eq!(source.problem(CLAUDE_CODE), Problem::Missing("name"));
+}
+
+#[test]
+fn a_file_is_read_as_one_component_at_most() {
+    // Naming a default location again adds nothing, as it adds nothing to
+    // Claude Code.
+    let source = Source::new(&[
+        (
+            CLAUDE_CODE,
+            r#"{"name": "p", "skills": ["./skills/", "./skills/x"],
+            "hooks": ["./hooks/hooks.json", "./hooks/hooks.json"],
+            "mcpServers": "./.mcp.json",
+            "commands": ["./a", "./a/b", "./a/b/c", "./a/b/c/x.md", "./a"]}"#,
+        ),
+        ("skills/x/SKILL.md", &skill("x")),
+        ("hooks/hooks.json", &hooks_file("Stop")),
+        (".mcp.json", CLAUDE_MCP),
+        ("a/b/c/x.md", ""),
+    ]);
+    let plugin = source.plugin(Harness::Claude);
+    assert_eq!(
+        names(&plugin),
+        listed(&[
+            ("skills", &["x"]),
+            // Nested folders don't make one file many commands.
+            ("commands", &["b:c:x"]),
+            ("hooks", &["Stop"]),
+            ("servers", &["db"]),
+        ])
+    );
+
+    // So what the reader holds grows with the files, not with the
+    // manifest's paths times the files.
+    let depth = 300;
+    let dirs: Vec<String> = (1..=depth).map(|n| "d/".repeat(n)).collect();
+    let listed: Vec<String> = dirs.iter().map(|dir| format!("\"./{dir}\"")).collect();
+    let manifest = format!(r#"{{"name": "p", "commands": [{}]}}"#, listed.join(", "));
+    let mut source = Source::new(&[(CLAUDE_CODE, &manifest)]);
+    for (n, dir) in dirs.iter().enumerate() {
+        source = source.with(&format!("{dir}{n}.md"), "");
+    }
+    assert_eq!(source.plugin(Harness::Claude).commands.len(), depth);
+}
+
+#[test]
+fn a_codex_compatibility_manifest_reads_as_codex_does() {
+    // With no keys, skills are in `skills/` at any depth, servers in
+    // `.mcp.json`, and hooks in `hooks/hooks.json`.
+    let source = Source::new(&[
+        (CODEX, "{}"),
+        ("skills/group/x/SKILL.md", &skill("x")),
+        ("skills/group/x/inner/y/SKILL.md", &skill("y")),
+        (".mcp.json", CLAUDE_MCP),
+        ("hooks/hooks.json", r#"{"description": "d"}"#),
+        ("commands/c.md", ""),
+    ]);
+    for target in BOTH {
+        let plugin = source.plugin(target);
+        // A blank or missing `name` is the directory's.
+        assert_eq!(plugin.name, "source");
+        assert_eq!(plugin.format, Format::Codex);
+        assert_eq!(
+            names(&plugin),
+            listed(&[("skills", &["x"]), ("servers", &["db"])])
+        );
+    }
+    let blank = source.with(
+        CODEX,
+        r#"{"name": " ", "mcpServers": {"m": {"command": "x"}}}"#,
+    );
+    let plugin = blank.plugin(Harness::Codex);
+    assert_eq!(plugin.name, "source");
+    assert_eq!(names(&plugin)["servers"], ["m", "db"]);
+    let long = Source::new(&[(CODEX, &named(&"a".repeat(65)))]);
+    assert_eq!(long.problem(CODEX), Problem::Name("a".repeat(65)));
+    let hooks = Source::new(&[(CODEX, "{}"), ("hooks/hooks.json", r#"{"Stop": []}"#)]);
+    assert_eq!(
+        hooks.problem("hooks/hooks.json"),
+        Problem::Unknown("Stop".into())
+    );
 }
 
 #[test]

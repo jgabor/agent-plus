@@ -44,13 +44,11 @@ const FSYNC: u32 = 20;
 static SERVER_PROCESS: extern "C" fn() = server_process;
 
 extern "C" fn server_process() {
-    let Some(args) = env::var_os(ARGS) else {
-        return;
-    };
-    // As the Rust runtime does before `main`, which hasn't run.
-    // SAFETY: ignoring a signal changes no memory.
-    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
-    let args: Vec<OsString> = args.to_str().unwrap().lines().map(OsString::from).collect();
+    guest::server_process(ARGS, serve);
+}
+
+fn serve(args: String) -> u8 {
+    let args: Vec<OsString> = args.lines().map(OsString::from).collect();
     // A copy of the aim's descriptor, which the server doesn't close.
     let aim = env::var(AIM).ok().map(|aim| {
         let mut lines = aim.lines();
@@ -63,7 +61,6 @@ extern "C" fn server_process() {
         let changes = ["fchmod", "futimens", "raise"].map(|change| changes.contains(&change));
         (fd.try_clone_to_owned().unwrap(), call, path, changes)
     });
-    assert!(alone(), "the server's process has threads it doesn't own");
     let status = share::main(&args);
     if let (0, Some((directory, openat2, path, changes))) = (status, aim) {
         turn(&directory, openat2, &path, changes);
@@ -72,9 +69,8 @@ extern "C" fn server_process() {
         // SAFETY: `flock` takes and returns plain integers.
         unsafe { libc::flock(fd.parse().unwrap(), libc::LOCK_UN) };
     }
-    // The process ends here, before the test harness starts.
-    // SAFETY: `_exit` ends the process at once.
-    unsafe { libc::_exit(i32::from(status)) };
+    // The process ends with this status, before the test harness starts.
+    status
 }
 
 /// What a server's code could do if it were turned against its rules: take

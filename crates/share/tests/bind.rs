@@ -30,23 +30,14 @@ const ARGS: &str = "AP_SHARE_BIND_ARGS";
 static SERVER_PROCESS: extern "C" fn() = server_process;
 
 extern "C" fn server_process() {
-    let Some(args) = env::var_os(ARGS) else {
-        return;
-    };
-    // As the Rust runtime does before `main`, which hasn't run.
-    // SAFETY: ignoring a signal changes no memory.
-    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
-    let args = args.into_string().unwrap();
+    guest::server_process(ARGS, serve);
+}
+
+fn serve(args: String) -> u8 {
     let (from, to) = args.split_once('\n').unwrap();
-    assert!(alone(), "the server's process has threads it doesn't own");
     // SAFETY: both calls take nothing, and can't fail.
     let me = unsafe { (libc::geteuid(), libc::getegid()) };
-    // SAFETY: this call takes only flags.
-    let unshared = unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) };
-    assert_eq!(unshared, 0, "{}", std::io::Error::last_os_error());
-    fs::write("/proc/self/setgroups", "deny").unwrap();
-    fs::write("/proc/self/uid_map", format!("{0} {0} 1\n", me.0)).unwrap();
-    fs::write("/proc/self/gid_map", format!("{0} {0} 1\n", me.1)).unwrap();
+    user_namespace(libc::CLONE_NEWNS, me)().unwrap();
     let path = |path: &str| std::ffi::CString::new(path).unwrap();
     let (from, to) = (path(from), path(to));
     // SAFETY: both paths are valid strings, and a bind takes no data.
@@ -63,9 +54,7 @@ extern "C" fn server_process() {
     // Opened here, so that it reaches the bind, which is in this namespace
     // alone.
     let root = File::open("/").unwrap().into_raw_fd();
-    let status = share::main(&[OsString::from("ro"), OsString::from(root.to_string())]);
-    // SAFETY: `_exit` ends the process at once.
-    unsafe { libc::_exit(i32::from(status)) };
+    share::main(&[OsString::from("ro"), OsString::from(root.to_string())])
 }
 
 // spec(SHARE): The agent sees only what is under the share's root.

@@ -9,9 +9,8 @@ mod guest;
 
 use guest::*;
 use std::env;
-use std::ffi::{CString, OsString};
+use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
@@ -52,36 +51,10 @@ impl Guest {
 static SERVER_PROCESS: extern "C" fn() = server_process;
 
 extern "C" fn server_process() {
-    let Some(args) = env::var_os(ARGS) else {
-        return;
-    };
-    // As the Rust runtime does before `main`, which hasn't run.
-    // SAFETY: ignoring a signal changes no memory.
-    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
-    let args: Vec<OsString> = args.to_str().unwrap().lines().map(OsString::from).collect();
-    assert!(alone(), "the server's process has threads it doesn't own");
-    let status = share::main(&args);
-    // SAFETY: `_exit` ends the process at once.
-    unsafe { libc::_exit(i32::from(status)) };
-}
-
-/// Writes `data` to `path` without allocating, as a forked child must.
-fn write_proc(path: &CString, data: &[u8]) -> io::Result<()> {
-    // SAFETY: both pointers are valid for the lengths given, and the
-    // descriptor is closed before returning.
-    unsafe {
-        let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let written = libc::write(fd, data.as_ptr().cast(), data.len());
-        let error = io::Error::last_os_error();
-        libc::close(fd);
-        if written != data.len() as isize {
-            return Err(error);
-        }
-    }
-    Ok(())
+    guest::server_process(ARGS, |args| {
+        let args: Vec<OsString> = args.lines().map(OsString::from).collect();
+        share::main(&args)
+    });
 }
 
 // spec(SHARE): In a share, what your user owns on your host appears owned by the agent's user, and what your primary group owns appears owned by the agent's group.
@@ -146,33 +119,16 @@ fn a_host_user_whose_uid_isn_t_1000_reads_and_writes_its_own_files() {
 /// and gid 1001 in a user namespace that maps them to this user, so it owns
 /// the tree as 1001.
 fn start_as_other(mode: &str, root: &Path) -> (Child, Guest) {
-    // SAFETY: both calls take nothing, and can't fail.
-    let me = unsafe { (libc::geteuid(), libc::getegid()) };
     let (mine, theirs) = UnixStream::pair().unwrap();
     let mut command = Command::new(env::current_exe().unwrap());
     let inherited = share::inheritable(&mut command, File::open(root).unwrap().as_fd()).unwrap();
     let args = format!("{mode}\n{}", inherited.as_raw_fd());
-    let setgroups = CString::new("/proc/self/setgroups").unwrap();
-    let uid_map = CString::new("/proc/self/uid_map").unwrap();
-    let gid_map = CString::new("/proc/self/gid_map").unwrap();
-    let uid_line = format!("{OTHER} {} 1\n", me.0);
-    let gid_line = format!("{OTHER} {} 1\n", me.1);
     command
         .env(ARGS, args)
         .stdin(OwnedFd::from(theirs))
         .stdout(Stdio::null());
-    // SAFETY: the closure runs in the forked child, and makes only system
-    // calls, on memory made before the fork.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::unshare(libc::CLONE_NEWUSER) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            write_proc(&setgroups, b"deny")?;
-            write_proc(&uid_map, uid_line.as_bytes())?;
-            write_proc(&gid_map, gid_line.as_bytes())
-        });
-    }
+    // SAFETY: the call allocates nothing, and makes only system calls.
+    unsafe { command.pre_exec(user_namespace(0, (OTHER, OTHER))) };
     let server = command.spawn().unwrap();
     // The command holds the server's end of the socket.
     drop(command);

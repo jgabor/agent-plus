@@ -5,7 +5,10 @@
 
 use share::{Mode, Root, Server};
 use std::collections::BTreeSet;
+use std::env;
+use std::ffi::CStr;
 use std::fs::{self, File};
+use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
@@ -55,8 +58,69 @@ pub const S_IFREG: u32 = 0o100_000;
 /// Whether this process has one thread. The filter a server installs
 /// confines every thread of its process, so a thread of the test harness
 /// would die at its next call that the filter refuses.
-pub fn alone() -> bool {
+fn alone() -> bool {
     fs::read_dir("/proc/self/task").unwrap().count() == 1
+}
+
+/// The body of a server's process, which a test starts by running its own
+/// program again with `var` set. A function in `.init_array` calls this
+/// before the test harness starts, so that the process has one thread, as
+/// it does in `ap`. If `var` is set, this runs `serve` with its value, and
+/// ends the process with the status `serve` returns. Otherwise it returns.
+pub fn server_process(var: &str, serve: impl FnOnce(String) -> u8) {
+    let Some(value) = env::var_os(var) else {
+        return;
+    };
+    // As the Rust runtime does before `main`, which hasn't run.
+    // SAFETY: ignoring a signal changes no memory.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    assert!(alone(), "the server's process has threads it doesn't own");
+    let status = serve(value.into_string().unwrap());
+    // SAFETY: `_exit` ends the process at once.
+    unsafe { libc::_exit(i32::from(status)) };
+}
+
+/// A call that moves this process into a new user namespace, and into the
+/// other new namespaces `flags` names, where this process's user and group
+/// have the uid and gid `inside`. The call allocates nothing, so a forked
+/// child can make it.
+pub fn user_namespace(
+    flags: libc::c_int,
+    inside: (u32, u32),
+) -> impl Fn() -> io::Result<()> + Send + Sync + 'static {
+    // SAFETY: both calls take nothing, and can't fail.
+    let me = unsafe { (libc::geteuid(), libc::getegid()) };
+    let uid_line = format!("{} {} 1\n", inside.0, me.0);
+    let gid_line = format!("{} {} 1\n", inside.1, me.1);
+    move || {
+        // SAFETY: this call takes only flags.
+        if unsafe { libc::unshare(libc::CLONE_NEWUSER | flags) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        write_proc(c"/proc/self/setgroups", b"deny")?;
+        write_proc(c"/proc/self/uid_map", uid_line.as_bytes())?;
+        write_proc(c"/proc/self/gid_map", gid_line.as_bytes())
+    }
+}
+
+/// Writes `data` to `path` without allocating.
+fn write_proc(path: &CStr, data: &[u8]) -> io::Result<()> {
+    // SAFETY: both pointers are valid for the lengths given, and the
+    // descriptor is closed before returning.
+    unsafe {
+        let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let written = libc::write(fd, data.as_ptr().cast(), data.len());
+        let error = io::Error::last_os_error();
+        libc::close(fd);
+        match usize::try_from(written) {
+            Ok(written) if written == data.len() => Ok(()),
+            Ok(_) => Err(io::Error::from_raw_os_error(libc::EIO)),
+            Err(_) => Err(error),
+        }
+    }
 }
 
 /// A directory tree with a share's root and a host file beside it.

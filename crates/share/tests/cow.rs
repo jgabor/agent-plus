@@ -782,3 +782,24 @@ fn a_reader_of_a_file_you_replaced_with_a_symlink_reads_the_file_it_opened() {
     let read = guest.read(READ, reader, 0, 64);
     assert_eq!(read, (0, INSIDE.to_vec()));
 }
+
+#[test]
+fn a_reader_of_a_file_you_replaced_with_another_file_reads_the_file_it_opened() {
+    let tree = Tree::new("cow-reader-replaced");
+    let path = tree.root.join("hello.txt");
+    let mut guest = Guest::cow(&tree.root, &pending(&tree));
+    let hello = guest.walk("hello.txt").unwrap();
+    let reader = guest.open(hello, 0).unwrap();
+    assert_eq!(guest.lock(SETLK, reader, 7, F_RDLCK, 0).0, 0);
+    let replacement = tree.root.join("replacement");
+    fs::write(&replacement, b"yours, again").unwrap();
+    fs::rename(&replacement, &path).unwrap();
+    // Renaming it makes the agent's copy, of the file that replaced it.
+    assert_eq!(guest.rename(1, b"hello.txt", 1, b"moved", 0), 0);
+    let read = guest.read(READ, reader, 0, 64);
+    assert_eq!(read, (0, INSIDE.to_vec()));
+    // The lock stays on the file it was taken on.
+    let moved = guest.walk("moved").unwrap();
+    let writer = guest.open(moved, O_RDWR).unwrap();
+    assert_eq!(guest.lock(SETLK, writer, 8, F_WRLCK, 0).0, 0);
+}

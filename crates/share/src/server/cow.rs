@@ -617,6 +617,12 @@ fn names(fd: BorrowedFd) -> Result<Vec<(Vec<u8>, u8, u64)>, i32> {
     }
 }
 
+/// Whether `fd` is open on the file that `stat` describes.
+fn is_file(fd: BorrowedFd, stat: &libc::stat) -> Result<bool, i32> {
+    let found = sys::fstat(fd).map_err(errno)?;
+    Ok((found.st_dev, found.st_ino) == (stat.st_dev, stat.st_ino))
+}
+
 /// The access and modification times that `stat` describes, as
 /// `futimens` takes them.
 fn times_of(stat: &libc::stat) -> [libc::timespec; 2] {
@@ -1295,7 +1301,7 @@ impl Cow {
                     // placeholder, so what the guest has open of your file
                     // stays there.
                     let moves = match kind {
-                        libc::S_IFREG => self.ready_moves(path)?,
+                        libc::S_IFREG => self.ready_moves(path, &stat)?,
                         _ => Moves::default(),
                     };
                     Ok((entry, moves))
@@ -1338,26 +1344,33 @@ impl Cow {
     }
 
     /// Opens the agent's copy at `path` for each lock owner and each reader
-    /// the guest has of your file there, and takes their locks on it, so
-    /// that the copy's record is kept only once nothing can fail its move.
-    fn ready_moves(&self, path: &[u8]) -> Result<Moves, i32> {
+    /// the guest has of your file there, which `stat` describes, and takes
+    /// their locks on it, so that the copy's record is kept only once
+    /// nothing can fail its move. One that opened a file you have since
+    /// replaced stays on it.
+    fn ready_moves(&self, path: &[u8], stat: &libc::stat) -> Result<Moves, i32> {
         let mut moves = Moves::default();
         let Some(node) = self.paths.get(path).copied() else {
             return Ok(moves);
         };
         for (&key, locks) in self.locks.range((node, 0)..=(node, u64::MAX)) {
+            if !is_file(locks.fd.as_fd(), stat)? {
+                continue;
+            }
             let fd = self.open_moved(path, LOCK_FLAGS)?;
             locks.take(fd.as_fd())?;
             moves.locks.push((key, fd));
         }
         for (&id, handle) in &self.handles {
             if let Handle::File {
+                fd: open_fd,
                 node: open,
                 lower: true,
                 flock,
                 ..
             } = handle
                 && *open == node
+                && is_file(open_fd.as_fd(), stat)?
             {
                 let fd = self.open_moved(path, READ_FLAGS)?;
                 if let Some(operation) = *flock {
@@ -1385,8 +1398,7 @@ impl Cow {
     /// Copies your file at `path`, which `stat` describes, to `copy`.
     fn copy_file(&self, path: &[u8], stat: &libc::stat, copy: BorrowedFd) -> Result<(), i32> {
         let from = self.open_lower(path, READ_FLAGS)?;
-        let found = sys::fstat(from.as_fd()).map_err(errno)?;
-        if (found.st_dev, found.st_ino) != (stat.st_dev, stat.st_ino) {
+        if !is_file(from.as_fd(), stat)? {
             return Err(libc::ESTALE);
         }
         copy_contents(from.as_fd(), copy).map_err(errno)

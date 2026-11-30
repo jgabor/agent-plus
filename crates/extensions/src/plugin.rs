@@ -50,6 +50,10 @@ const MAX_NAME: usize = 64;
 /// with a longer `name` after its file.
 const MAX_AGENT_NAME: usize = 256;
 
+/// How many parts a `SKILL.md`'s path under a skills directory may have,
+/// with its own, where Codex looks for them at any depth.
+const MAX_SKILL_DEPTH: usize = 6;
+
 /// The files Claude Code reads hooks and MCP servers from by default.
 const HOOKS: &str = "hooks/hooks.json";
 const CLAUDE_MCP: &str = ".mcp.json";
@@ -295,14 +299,18 @@ struct Source<'a, R> {
 /// Which `SKILL.md` files in a directory are skills.
 #[derive(Clone, Copy)]
 enum Scan {
-    /// One in each child of the directory, as Agent Plugins and Claude
-    /// Code's `skills/` have them.
+    /// One in each child of the directory, as Claude Code's `skills/` has
+    /// them.
     Children,
+    /// One in each child that isn't hidden, as Codex reads Agent Plugins'
+    /// `skills/`.
+    Portable,
     /// The directory's own, or else one in each child, as a Claude Code
     /// manifest's `skills` has them.
     Itself,
-    /// Any, at any depth, as Codex finds them for its compatibility
-    /// manifest. A skill inside another belongs to it.
+    /// Each one no more than [`MAX_SKILL_DEPTH`] parts down, with no
+    /// hidden part, as Codex finds them for its compatibility manifest.
+    /// Each is a skill, even one inside another.
     Deep,
 }
 
@@ -374,6 +382,9 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
                 let what = "a path, a list of paths, or an object";
                 for raw in paths(value, "commands", what).map_err(at)? {
                     let path = path(raw, false).map_err(at)?;
+                    if self.named.contains(&path) {
+                        continue;
+                    }
                     if self.is_dir(&path) {
                         if let Some(dir) = self.dir(raw, false).map_err(at)? {
                             self.commands_in(&dir);
@@ -499,7 +510,7 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             return Err(at(Problem::Name(name.to_string())));
         }
 
-        self.skills("skills", Scan::Children)?;
+        self.skills("skills", Scan::Portable)?;
         let mcp = mcp::Format::AgentPlugins;
         if self.files.contains(mcp.file()) {
             self.servers_file(mcp.file(), mcp)?;
@@ -532,8 +543,9 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
     /// Reads a plugin whose only manifest Codex reads is
     /// `.codex-plugin/plugin.json`, and returns its name. Each component is
     /// where its key says, or else where Codex looks by default: skills in
-    /// `skills/`, at any depth, servers in `.mcp.json`, and hooks in
-    /// `hooks/hooks.json`. A blank or missing `name` is the directory's.
+    /// `skills/`, servers in `.mcp.json`, and hooks in `hooks/hooks.json`.
+    /// Servers inline in the manifest replace `.mcp.json`. A blank or
+    /// missing `name` is the directory's.
     fn codex(&mut self, manifest: &Value) -> Result<String, Error> {
         let at = |problem| invalid(CODEX, problem);
         once(manifest).map_err(at)?;
@@ -544,7 +556,10 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             },
             _ => self.directory_name(codex_name)?,
         };
-        match manifest.get("skills") {
+        // An empty list is no list.
+        let skills = (manifest.get("skills"))
+            .filter(|value| value.as_array().is_none_or(|values| !values.is_empty()));
+        match skills {
             Some(value) => {
                 for raw in paths(value, "skills", "a path or a list of paths").map_err(at)? {
                     if let Some(dir) = self.dir(raw, false).map_err(at)? {
@@ -556,10 +571,7 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         }
         match manifest.get("mcpServers") {
             Some(Value::String(raw)) => self.claude_server_file(raw, CODEX)?,
-            Some(Value::Object(servers)) => {
-                self.inline_servers(servers, CODEX)?;
-                self.default_servers()?;
-            }
+            Some(Value::Object(servers)) => self.inline_servers(servers, CODEX)?,
             Some(_) => return Err(at(Problem::Kind("mcpServers", "a path or an object"))),
             None => self.default_servers()?,
         }
@@ -578,17 +590,52 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
     /// them. A `SKILL.md` read before adds nothing.
     fn skills(&mut self, dir: &str, scan: Scan) -> Result<(), Error> {
         let inside: Vec<&str> = (self.under(dir).into_iter())
-            .filter(|path| match (scan, path.split_once('/')) {
-                (Scan::Deep, _) => *path == "SKILL.md" || path.ends_with("/SKILL.md"),
-                (Scan::Itself, None) => *path == "SKILL.md",
-                (_, Some((_, rest))) => rest == "SKILL.md",
-                (Scan::Children, None) => false,
+            .filter(|path| {
+                let parts = path.split('/').count();
+                let hidden = path.split('/').any(|part| part.starts_with('.'));
+                let skill = *path == "SKILL.md" || path.ends_with("/SKILL.md");
+                skill
+                    && match scan {
+                        Scan::Children => parts == 2,
+                        Scan::Portable => parts == 2 && !hidden,
+                        Scan::Itself => parts <= 2,
+                        Scan::Deep => parts <= MAX_SKILL_DEPTH && !hidden,
+                    }
             })
-            .filter(|path| !self.taken.contains(&join(dir, path)))
+            .filter(|path| !self.read_before(&join(dir, path), scan))
             .collect();
-        if inside.is_empty() {
-            return Ok(());
+        match scan {
+            // Codex reads each `SKILL.md` as a skill, even one inside
+            // another.
+            Scan::Deep => {
+                for path in inside {
+                    self.find(dir, vec![path])?;
+                }
+                Ok(())
+            }
+            _ if inside.is_empty() => Ok(()),
+            _ => self.find(dir, inside),
         }
+    }
+
+    /// Whether the skill whose file is `file` was read before. Outside
+    /// [`Scan::Deep`], a skill inside another belongs to it, so one inside a
+    /// skill read before was read with it.
+    fn read_before(&self, file: &str, scan: Scan) -> bool {
+        let Scan::Deep = scan else {
+            let directory = file.strip_suffix("SKILL.md").unwrap_or(file);
+            return (directory.char_indices())
+                .filter(|(_, c)| *c == '/')
+                .map(|(at, _)| join(&directory[..at], "SKILL.md"))
+                .chain(["SKILL.md".to_string()])
+                .any(|skill| self.taken.contains(&skill));
+        };
+        self.taken.contains(file)
+    }
+
+    /// The skills that `skill::find` finds in `inside`, the paths of
+    /// `SKILL.md` files relative to `dir`.
+    fn find(&mut self, dir: &str, inside: Vec<&str>) -> Result<(), Error> {
         let name = match dir.rsplit_once('/') {
             Some((_, last)) => last,
             None if dir.is_empty() => self.directory,
@@ -824,7 +871,12 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
     }
 
     fn is_dir(&self, dir: &str) -> bool {
-        !self.under(dir).is_empty()
+        let prefix = match dir {
+            "" => String::new(),
+            dir => format!("{dir}/"),
+        };
+        let from = (Bound::Included(prefix.as_str()), Bound::Unbounded);
+        (self.files.range::<str, _>(from).next()).is_some_and(|path| path.starts_with(&prefix))
     }
 
     /// Each Markdown file in `dir` and below it, with the folders between,
@@ -857,6 +909,9 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
     /// root.
     fn dir(&mut self, raw: &str, dot: bool) -> Result<Option<String>, Problem> {
         let path = path(raw, dot)?;
+        if self.named.contains(&path) {
+            return Ok(None);
+        }
         if !self.is_dir(&path) {
             return Err(Problem::NotFound(raw.to_string()));
         }
@@ -886,14 +941,7 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
     /// The JSON object in the file at `path`.
     fn json(&mut self, path: &str) -> Result<Value, Error> {
         let bytes = self.bytes(path)?;
-        json::object(&bytes, mcp::MAX_FILE).map_err(|refusal| {
-            let problem = match refusal {
-                json::Refusal::TooLong => Problem::TooLong,
-                json::Refusal::NotJson => Problem::NotJson,
-                json::Refusal::NotObject => Problem::NotObject,
-            };
-            invalid(path, problem)
-        })
+        json::object(&bytes, mcp::MAX_FILE).map_err(|refusal| invalid(path, refusal.into()))
     }
 }
 
@@ -1047,6 +1095,7 @@ fn wrapped(value: &Value, codex: bool) -> Result<Vec<Hook>, Problem> {
         {
             return Err(Problem::Unknown(key.clone()));
         }
+        text(value, "description")?;
     }
     match value.get("hooks") {
         Some(events_) => events(events_),
@@ -1107,6 +1156,16 @@ fn agent_plugins_name(name: &str) -> bool {
         && edge(bytes.last())
         && !name.contains("--")
         && !name.contains("..")
+}
+
+impl From<json::Refusal> for Problem {
+    fn from(refusal: json::Refusal) -> Problem {
+        match refusal {
+            json::Refusal::TooLong => Problem::TooLong,
+            json::Refusal::NotJson => Problem::NotJson,
+            json::Refusal::NotObject => Problem::NotObject,
+        }
+    }
 }
 
 impl fmt::Display for Kind {

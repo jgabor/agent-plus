@@ -428,6 +428,9 @@ fn a_root_plugin_json_reads_skills_and_mcp_servers_as_agent_plugins_says() {
             listed(&[("skills", &["a"]), ("servers", &["portable"])])
         );
     }
+    // Codex skips a hidden folder.
+    let hidden = source.with("skills/.c/SKILL.md", &skill("c"));
+    assert_eq!(names(&hidden.plugin(Harness::Codex))["skills"], ["a"]);
 }
 
 #[test]
@@ -686,6 +689,17 @@ fn a_file_is_read_as_one_component_at_most() {
         ])
     );
 
+    // A skill inside one read before was read with it.
+    let nested = Source::new(&[
+        (
+            CLAUDE_CODE,
+            r#"{"name": "p", "skills": ["./skills/a", "./skills/a/sub"]}"#,
+        ),
+        ("skills/a/SKILL.md", &skill("a")),
+        ("skills/a/sub/SKILL.md", &skill("sub")),
+    ]);
+    assert_eq!(names(&nested.plugin(Harness::Claude))["skills"], ["a"]);
+
     // So what the reader holds grows with the files, not with the
     // manifest's paths times the files.
     let depth = 300;
@@ -706,7 +720,12 @@ fn a_codex_compatibility_manifest_reads_as_codex_does() {
     let source = Source::new(&[
         (CODEX, "{}"),
         ("skills/group/x/SKILL.md", &skill("x")),
-        ("skills/group/x/inner/y/SKILL.md", &skill("y")),
+        // Codex reads a skill inside another as a skill of its own.
+        ("skills/group/x/y/SKILL.md", &skill("y")),
+        // Six parts down at most, and none hidden.
+        ("skills/a/b/c/d/e/SKILL.md", &skill("e")),
+        ("skills/a/b/c/d/e/f/SKILL.md", &skill("f")),
+        ("skills/.hidden/h/SKILL.md", &skill("h")),
         (".mcp.json", CLAUDE_MCP),
         ("hooks/hooks.json", r#"{"description": "d"}"#),
         ("commands/c.md", ""),
@@ -718,22 +737,34 @@ fn a_codex_compatibility_manifest_reads_as_codex_does() {
         assert_eq!(plugin.format, Format::Codex);
         assert_eq!(
             names(&plugin),
-            listed(&[("skills", &["x"]), ("servers", &["db"])])
+            listed(&[("skills", &["e", "x", "y"]), ("servers", &["db"])])
         );
     }
+    // An empty `skills` is no `skills`.
+    let empty = Source(source.0.clone()).with(CODEX, r#"{"skills": []}"#);
+    assert_eq!(
+        names(&empty.plugin(Harness::Codex))["skills"],
+        ["e", "x", "y"]
+    );
     let blank = source.with(
         CODEX,
         r#"{"name": " ", "mcpServers": {"m": {"command": "x"}}}"#,
     );
     let plugin = blank.plugin(Harness::Codex);
     assert_eq!(plugin.name, "source");
-    assert_eq!(names(&plugin)["servers"], ["m", "db"]);
+    // Servers inline in the manifest replace `.mcp.json`.
+    assert_eq!(names(&plugin)["servers"], ["m"]);
     let long = Source::new(&[(CODEX, &named(&"a".repeat(65)))]);
     assert_eq!(long.problem(CODEX), Problem::Name("a".repeat(65)));
     let hooks = Source::new(&[(CODEX, "{}"), ("hooks/hooks.json", r#"{"Stop": []}"#)]);
     assert_eq!(
         hooks.problem("hooks/hooks.json"),
         Problem::Unknown("Stop".into())
+    );
+    let hooks = Source::new(&[(CODEX, "{}"), ("hooks/hooks.json", r#"{"description": 1}"#)]);
+    assert_eq!(
+        hooks.problem("hooks/hooks.json"),
+        Problem::Kind("description", "text")
     );
 }
 

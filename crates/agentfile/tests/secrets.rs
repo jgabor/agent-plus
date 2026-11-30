@@ -369,9 +369,6 @@ fn an_env_value_can_read_a_visible_secret() {
     for lines in [
         "SECRET AWS_KEY visible\nENV KEY $AWS_KEY\n",
         "ENV KEY ${AWS_KEY:-none}\nSECRET AWS_KEY visible\n",
-        // A name on several lines is visible if any of them says so.
-        "SECRET GITHUB_TOKEN\nSECRET GITHUB_TOKEN visible\nENV TOKEN $GITHUB_TOKEN\n",
-        "SECRET GITHUB_TOKEN visible\nSECRET GITHUB_TOKEN\nENV TOKEN $GITHUB_TOKEN\n",
         // `\$` reads no variable.
         "SECRET GITHUB_TOKEN\nENV TOKEN \\$GITHUB_TOKEN\n",
     ] {
@@ -534,6 +531,31 @@ fn seal_takes_the_same_arguments_as_secret() {
     let secret = error_of("SECRET STRIPE_API_KEY\n");
     let seal = error_of("SEAL STRIPE_API_KEY\n");
     assert_eq!(seal.message, secret.message.replace("`SECRET`", "`SEAL`"));
+}
+
+// spec(SECRET): A name can appear on only one `SECRET` line.
+// spec(SEAL): A name can appear on only one `SEAL` line.
+#[test]
+fn a_name_on_more_than_one_line_is_an_error() {
+    for what in ["SECRET", "SEAL"] {
+        for (lines, expected) in [
+            ("{w} TOKEN @a.example.com\n{w} TOKEN visible\n", vec![3]),
+            ("{w} TOKEN visible\n{w} TOKEN visible\n", vec![3]),
+            (
+                "{w} TOKEN @a.example.com\n{w} TOKEN @b.example.com\n{w} TOKEN visible\n",
+                vec![3, 4],
+            ),
+        ] {
+            let lines = lines.replace("{w}", what);
+            let errors = errors_after_agent(&lines);
+            assert_eq!(lines_of(&errors), expected, "{lines:?}: {errors:?}");
+            for error in &errors {
+                for word in ["`TOKEN`", "line 2", what] {
+                    assert!(error.message.contains(word), "{lines:?}: {errors:?}");
+                }
+            }
+        }
+    }
 }
 
 // spec(SEAL): A name can't appear in both `SECRET` and `SEAL`.

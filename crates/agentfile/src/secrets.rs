@@ -274,12 +274,16 @@ fn together(instructions: &[Instruction], items: &[(usize, Item)]) -> Vec<Error>
                     fail(format!(
                         "`ENV` sets `{key}` on line {first}, so it can't be a `{name}`"
                     ));
-                } else if let Some((first, other)) = held.get(key.as_str())
-                    && *other != name
-                {
-                    fail(format!(
-                        "`{key}` is a `{other}` on line {first}, so it can't be a `{name}` too"
-                    ));
+                } else if let Some((first, other)) = held.get(key.as_str()) {
+                    fail(if *other == name {
+                        format!(
+                            "`{name}` names `{key}` twice, and line {first} already names it. Put its hosts and `visible` on one line"
+                        )
+                    } else {
+                        format!(
+                            "`{key}` is a `{other}` on line {first}, so it can't be a `{name}` too"
+                        )
+                    });
                 }
                 held.entry(key).or_insert((*line, name));
             }
@@ -299,18 +303,17 @@ fn together(instructions: &[Instruction], items: &[(usize, Item)]) -> Vec<Error>
 }
 
 /// The errors from an `ENV` value that reads the host variable of a hidden
-/// `SECRET` or `SEAL`, on a line before it or after. A name on several lines
-/// is visible if any of them says so.
+/// `SECRET` or `SEAL`, on a line before it or after.
 fn reads_hidden(items: &[(usize, Item)]) -> Vec<Error> {
     // The first line and instruction that name each secret or seal, and
-    // whether any line says `visible`.
+    // whether it is visible. [`together`] fails a name on a later line.
     let mut secrets: HashMap<&str, (usize, &str, bool)> = HashMap::new();
     for (line, item) in items {
         if let Item::Secret(Secret { name, visible, .. })
         | Item::Seal(Secret { name, visible, .. }) = item
         {
             let what = item.instruction();
-            secrets.entry(name).or_insert((*line, what, false)).2 |= *visible;
+            secrets.entry(name).or_insert((*line, what, *visible));
         }
     }
     let mut errors = Vec::new();

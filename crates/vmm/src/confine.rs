@@ -1276,8 +1276,8 @@ mod tests {
     /// A call that waits for a time, such as `poll` with a timeout, goes on
     /// through `restart_syscall` when a stop or a freeze interrupted it. The
     /// network process waits so, and so does a VMM thread that parks for a
-    /// time, and the network process is in the process group of `ap run`,
-    /// which a terminal stops.
+    /// time, and the run process and the network process are in the process
+    /// group of `ap run`, which job control stops.
     #[test]
     fn every_filter_lets_a_wait_go_on_after_a_stop() {
         let socket = SOCKET as RawFd;

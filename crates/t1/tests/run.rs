@@ -4,7 +4,7 @@
 
 #![cfg(target_os = "linux")]
 
-use std::ffi::{c_int, c_long, c_uint, c_void};
+use std::ffi::{c_int, c_void};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, PipeWriter, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
@@ -1326,7 +1326,7 @@ fn job_control_pauses_the_whole_run_until_ap_run_resumes() {
     );
     let (run, name) = start_headless(&scratch, "paused");
     let job = Job(run.0.id());
-    let processes = of_the_run(run.0.id());
+    let processes = the_run(run.0.id());
     for program in ["ap-run-process", "ap-network", "ap-share-server"] {
         assert!(
             (processes.iter()).any(|pid| command_line(*pid).starts_with(program)),
@@ -1336,7 +1336,7 @@ fn job_control_pauses_the_whole_run_until_ap_run_resumes() {
 
     // As Ctrl-Z does.
     job.signal("-TSTP");
-    job.paused_within(&processes, Duration::from_secs(10));
+    paused_within(&processes, Duration::from_secs(10));
 
     // As `fg` does.
     job.signal("-CONT");
@@ -1368,12 +1368,12 @@ fn ap_stop_resumes_a_suspended_ap_run_and_stops_the_run() {
     );
     let (mut run, name) = start_headless(&scratch, "stubborn");
     let job = Job(run.0.id());
-    let processes = of_the_run(run.0.id());
+    let processes = the_run(run.0.id());
     let vm = run_process(run.0.id());
 
     // As Ctrl-Z does. The run's socket is served by `ap run`.
     job.signal("-TSTP");
-    job.paused_within(&processes, Duration::from_secs(10));
+    paused_within(&processes, Duration::from_secs(10));
     let mut stop = Started(
         Command::new(guest_binary::ap())
             .args(["stop", &name])
@@ -1427,50 +1427,50 @@ impl Job {
             .unwrap();
         assert!(status.success(), "kill {signal} -- {group}");
     }
-
-    /// Whether `ap run` and each of `processes` is paused: every thread of
-    /// each is stopped.
-    fn paused(&self, processes: &[u32]) -> bool {
-        (processes.iter().chain([&self.0])).all(|pid| {
-            fs::read_dir(format!("/proc/{pid}/task"))
-                .unwrap()
-                .all(|task| stat_of(&task.unwrap().path().join("stat"), 0).as_deref() == Some("T"))
-        })
-    }
-
-    /// Fails unless the job is [`paused`](Job::paused) within `limit`.
-    #[track_caller]
-    fn paused_within(&self, processes: &[u32], limit: Duration) {
-        let deadline = Instant::now() + limit;
-        while !self.paused(processes) {
-            assert!(
-                Instant::now() < deadline,
-                "the run didn't pause: {}",
-                (processes.iter().chain([&self.0]))
-                    .map(|pid| format!("{} {:?}", command_line(*pid), stat(*pid, 0)))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
 }
 
 impl Drop for Job {
     fn drop(&mut self) {
+        // The job may have ended.
         let _ = Command::new("kill")
             .args(["-CONT", "--", &format!("-{}", self.0)])
+            .stderr(Stdio::null())
             .status();
     }
 }
 
-/// The processes of the run that `ap run` serves: each one it started but
-/// the cleanup process, which only removes the run's socket.
-fn of_the_run(ap_run: u32) -> Vec<u32> {
-    descendants(ap_run)
-        .into_iter()
-        .filter(|pid| !command_line(*pid).starts_with("ap-run-cleanup"))
-        .collect()
+/// `ap run` and the processes of the run it serves: each one it started
+/// but the cleanup process, which only removes the run's socket.
+fn the_run(ap_run: u32) -> Vec<u32> {
+    let started = descendants(ap_run).into_iter();
+    let run = started.filter(|pid| !command_line(*pid).starts_with("ap-run-cleanup"));
+    [ap_run].into_iter().chain(run).collect()
+}
+
+/// Whether each of `processes` is paused: every thread of each is stopped.
+fn paused(processes: &[u32]) -> bool {
+    processes.iter().all(|pid| {
+        fs::read_dir(format!("/proc/{pid}/task"))
+            .unwrap()
+            .all(|task| stat_of(&task.unwrap().path().join("stat"), 0).as_deref() == Some("T"))
+    })
+}
+
+/// Fails unless each of `processes` is [`paused`] within `limit`.
+#[track_caller]
+fn paused_within(processes: &[u32], limit: Duration) {
+    let deadline = Instant::now() + limit;
+    while !paused(processes) {
+        assert!(
+            Instant::now() < deadline,
+            "the run didn't pause: {}",
+            (processes.iter())
+                .map(|pid| format!("{} {:?}", command_line(*pid), stat(*pid, 0)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 // spec(ap stop): If the run's `ap run` is suspended, `ap stop` resumes it.
@@ -1479,31 +1479,24 @@ fn of_the_run(ap_run: u32) -> Vec<u32> {
 #[test]
 fn ap_stop_stops_a_run_whose_ap_run_its_terminal_suspends_again() {
     let scratch = Scratch::new("background");
-    // The harness ignores `SIGTERM`, so the run takes 10 seconds to end once
-    // `ap stop` reaches it, while `ap run` must leave the modes alone.
-    scratch.build("open", &fake("ENV FAKE_HARNESS_IGNORE_TERM 1\n"));
+    scratch.build("open", &fake(""));
     let (_controller, terminal) = open_terminal(size(24, 80)).unwrap();
     // Raw mode can't be set from the background, so `ap run` stops on
-    // `SIGTTOU`, and again each time it resumes.
+    // `SIGTTOU`, and the whole run with it, and again each time it resumes.
     let shell = as_job(&scratch, &terminal, "", "");
     let deadline = Instant::now() + SHOWN_WITHIN;
     let (run, rows) = loop {
         let found = ap_runs(&shell);
-        // The run is listed once the run process holds its record. The
-        // harness ignores `SIGTERM` before it reports, and its report waits
-        // for the suspended `ap run`, so a stop from here finds it ignored.
+        // `ap run` starts every process of the run before it stops, and the
+        // run is listed once `ap run` locks its record.
         if let [run] = found[..]
-            && stopped(run)
-            && waiting_to_be_read(run, b"{\"arguments\":")
+            && paused(&the_run(run))
             && let rows = scratch.ps()
             && rows.len() == 1
         {
             break (run, rows);
         }
-        assert!(
-            Instant::now() < deadline,
-            "ap run didn't stop, or the harness didn't report: {found:?}"
-        );
+        assert!(Instant::now() < deadline, "the run didn't pause: {found:?}");
         thread::sleep(Duration::from_millis(10));
     };
     let vm = run_process(run);
@@ -1524,17 +1517,8 @@ fn ap_stop_stops_a_run_whose_ap_run_its_terminal_suspends_again() {
             .spawn()
             .unwrap(),
     );
-    // It takes the stop, and job control no longer suspends it.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !(ignores_job_control(run) && !stopped(run)) {
-        assert_eq!(stty(&terminal, &["-g"]), modes);
-        assert!(
-            running(run),
-            "ap run ended before it was seen to take the stop"
-        );
-        assert!(Instant::now() < deadline, "ap run is still suspended");
-        thread::sleep(Duration::from_millis(50));
-    }
+    // `ap run` ends in the background, where job control suspended it until
+    // the stop, and the harness ends on `SIGTERM`.
     let status = wait_within(&mut stop, Duration::from_secs(30));
     let (mut stdout, mut stderr) = (stop.0.stdout.take().unwrap(), stop.0.stderr.take().unwrap());
     let mut printed = String::new();
@@ -1548,7 +1532,7 @@ fn ap_stop_stops_a_run_whose_ap_run_its_terminal_suspends_again() {
     let deadline = Instant::now() + Duration::from_secs(5);
     ended(&[run], deadline, "ap run outlived ap stop");
     assert_eq!(scratch.ps(), Vec::<String>::new());
-    assert_eq!(scratch.status_of(&name).as_deref(), Some("exited 137"));
+    assert_eq!(scratch.status_of(&name).as_deref(), Some("exited 143"));
     assert_eq!(stty(&terminal, &["-g"]), modes);
 }
 
@@ -1712,11 +1696,6 @@ fn stty(terminal: &File, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-/// Whether the process `pid` is stopped, as by `SIGSTOP`.
-fn stopped(pid: u32) -> bool {
-    stat(pid, 0).as_deref() == Some("T")
-}
-
 /// Whether `pid` ignores its terminal's job control, as `ap run` does once
 /// `ap stop` has reached it: both `SIGTTOU` and `SIGTTIN`.
 fn ignores_job_control(pid: u32) -> bool {
@@ -1731,77 +1710,10 @@ fn ignores_job_control(pid: u32) -> bool {
         .is_some_and(|ignored| ignored & both == both)
 }
 
-const SYS_PIDFD_OPEN: c_long = 434;
-const SYS_PIDFD_GETFD: c_long = 438;
-const MSG_PEEK: c_int = 2;
-const MSG_DONTWAIT: c_int = 0x40;
-const EBADF: i32 = 9;
-
 unsafe extern "C" {
-    fn syscall(number: c_long, ...) -> c_long;
     fn recv(fd: c_int, buffer: *mut c_void, length: usize, flags: c_int) -> isize;
     fn send(fd: c_int, buffer: *const c_void, length: usize, flags: c_int) -> isize;
     fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
-}
-
-/// Whether `text` waits to be read on one of the sockets of `pid`, a process
-/// this test started, as what the run process sends waits for an `ap run`
-/// that is suspended. The test takes a copy of each socket, as an ancestor
-/// may, and looks without taking anything.
-fn waiting_to_be_read(pid: u32, text: &[u8]) -> bool {
-    // SAFETY: `pidfd_open` takes and returns plain integers.
-    let pidfd = unsafe { syscall(SYS_PIDFD_OPEN, pid as c_int, 0 as c_uint) };
-    assert!(pidfd >= 0, "pidfd_open: {}", io::Error::last_os_error());
-    // SAFETY: the descriptor is new, and nothing else owns it.
-    let pidfd = unsafe { OwnedFd::from_raw_fd(pidfd as c_int) };
-    let mut buffer = vec![0u8; 64 << 10];
-    for entry in fs::read_dir(format!("/proc/{pid}/fd")).unwrap() {
-        let entry = entry.unwrap();
-        let socket = fs::read_link(entry.path()).is_ok_and(|target| {
-            target
-                .as_os_str()
-                .as_encoded_bytes()
-                .starts_with(b"socket:")
-        });
-        let Some(theirs) = entry
-            .file_name()
-            .to_str()
-            .and_then(|n| n.parse::<c_int>().ok())
-        else {
-            continue;
-        };
-        if !socket {
-            continue;
-        }
-        // SAFETY: `pidfd_getfd` takes and returns plain integers.
-        let ours = unsafe { syscall(SYS_PIDFD_GETFD, pidfd.as_raw_fd(), theirs, 0 as c_uint) };
-        if ours < 0 {
-            let error = io::Error::last_os_error();
-            // It closed since it was listed.
-            assert_eq!(error.raw_os_error(), Some(EBADF), "pidfd_getfd: {error}");
-            continue;
-        }
-        // SAFETY: the descriptor is new, and nothing else owns it.
-        let ours = unsafe { OwnedFd::from_raw_fd(ours as c_int) };
-        // SAFETY: the buffer is valid for its whole length, which `recv`
-        // writes no further than.
-        let peeked = unsafe {
-            recv(
-                ours.as_raw_fd(),
-                buffer.as_mut_ptr().cast(),
-                buffer.len(),
-                MSG_PEEK | MSG_DONTWAIT,
-            )
-        };
-        if let Ok(peeked) = usize::try_from(peeked)
-            && buffer[..peeked]
-                .windows(text.len())
-                .any(|window| window == text)
-        {
-            return true;
-        }
-    }
-    false
 }
 
 /// Sends `signal` to the process `pid`, which this test started.

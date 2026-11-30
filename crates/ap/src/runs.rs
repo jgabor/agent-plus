@@ -1,17 +1,20 @@
 //! A run's processes, and the socket `ap run` talks to them over.
 //!
-//! `ap run` records the run in the store, and starts two processes, each in a
-//! process group of its own, so that a key the terminal turns into a signal
-//! reaches only `ap run`:
+//! `ap run` records the run in the store, and starts two processes:
 //!
 //! - The cleanup process removes the run's socket once `ap run` and the run
 //!   process have both exited. Each holds the write end of the pipe it reads,
 //!   so it reads the end of the pipe only then. It starts before the socket
-//!   exists, so no way out of `ap run` leaves the socket behind.
+//!   exists, so no way out of `ap run` leaves the socket behind. It has a
+//!   process group of its own, so that nothing the terminal sends reaches
+//!   it.
 //! - The run process holds the VM, and is confined as `ap boot` is. Its
 //!   parent's death kills it, so the VM stops when `ap run` exits, for any
 //!   reason. Once confined it can only write, so it can't remove its socket
-//!   itself.
+//!   itself. It stays in the process group of `ap run`, as the share servers
+//!   and the network process do, so that job control pauses the whole run
+//!   with `ap run`. It ignores the signals that the terminal's keys and its
+//!   hangup send, which reach `ap run` too, and end the run with it.
 //!
 //! Between the two, `ap run` binds the run's socket, `<name>.sock`, in the
 //! runtime directory, and keeps it until it exits. It talks to the run
@@ -52,7 +55,8 @@
 //! `ap run` holds the connection until it exits itself, after the run
 //! process, so `ap stop` reads its end once the VM has stopped. From the
 //! stop on, the terminal's job control no longer suspends `ap run`, so it
-//! gets that far even from the background of its terminal.
+//! gets that far even from the background of its terminal. `ap stop`
+//! resumes `ap run` alone, so `ap run` resumes the rest of its job.
 //!
 //! `ap run` writes what it shows of the run's output to the run's log, in the
 //! same messages the run process sends it, and `ap logs` reads them back.
@@ -634,6 +638,12 @@ fn die_with_parent() -> io::Result<()> {
 /// which nobody reads, because it reports how the run ended over the
 /// socket.
 pub fn run_process(args: &[OsString]) -> u8 {
+    // `ap run` takes these, and the run ends with it.
+    for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
+        // SAFETY: `SIG_IGN` installs no handler, and is a valid action for
+        // each of these.
+        unsafe { libc::signal(signal, libc::SIG_IGN) };
+    }
     let parent = args
         .first()
         .and_then(|arg| arg.to_str()?.parse::<libc::pid_t>().ok());
@@ -943,7 +953,9 @@ pub fn stopping() -> bool {
 /// Keeps the terminal's job control from suspending this process again, so
 /// that a run `ap stop` has reached can end, and `ap run` with it, even from
 /// the background of its terminal. From here, writes and changes to the
-/// terminal's modes go through, and reads from it fail.
+/// terminal's modes go through, and reads from it fail. Then it resumes the
+/// rest of this process's job, which holds the run's other processes:
+/// `ap stop` resumed only this one.
 fn ignore_job_control() {
     // First, so that what sees job control ignored sees the stop too.
     STOPPING.store(true, Ordering::SeqCst);
@@ -952,6 +964,9 @@ fn ignore_job_control() {
         // either signal.
         unsafe { libc::signal(signal, libc::SIG_IGN) };
     }
+    // SAFETY: `kill` takes and returns plain integers. `SIGCONT` does
+    // nothing to a process that runs.
+    unsafe { libc::kill(0, libc::SIGCONT) };
 }
 
 /// Stops the run, as `ap stop` asked: the harness gets `SIGTERM`, and if the

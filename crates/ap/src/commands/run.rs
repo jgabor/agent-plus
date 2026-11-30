@@ -297,10 +297,11 @@ fn run_agent(
     for server in serving {
         command.arg(share_sockets[server].as_raw_fd().to_string());
     }
+    // In this process's group, as the share servers and the network process
+    // are, so that job control pauses the whole run with `ap run`.
     let mut process = command
         .stdin(OwnedFd::from(theirs))
         .stdout(held.try_clone().map_err(fail("can't start the run"))?)
-        .process_group(0)
         .spawn()
         .map_err(fail("can't start the run process"))?;
     // The command holds this process's copy of the run process's end of the

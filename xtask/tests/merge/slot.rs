@@ -2,6 +2,7 @@ use super::prepare::{last_post, posts};
 use super::waits::changing;
 use super::*;
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_kill_at_each_step_resumes() {
     let cases = [
@@ -45,6 +46,7 @@ fn a_kill_at_each_step_resumes() {
 
 /// A killed run leaves its tree, and a later merge of another PR removes it,
 /// but not the tree of a run that still holds it.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_merge_removes_trees_no_live_run_holds() {
     let repo = Repo::new("sweep");
@@ -81,6 +83,7 @@ fn a_merge_removes_trees_no_live_run_holds() {
     drop(held);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_worktree_locked_by_a_killed_attempt_is_cleared() {
     let repo = Repo::new("locked-worktree");
@@ -97,6 +100,7 @@ fn a_worktree_locked_by_a_killed_attempt_is_cleared() {
     assert_eq!(repo.git(&["worktree", "list"]).lines().count(), 1);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_merge_waits_for_the_merge_slot() {
     let repo = Repo::new("slot");
@@ -162,6 +166,7 @@ fn a_merge_waits_for_the_merge_slot() {
 /// A second merge waits for the slot while the first builds the xtask of
 /// `main`. The first lets the slot go to run that xtask, which takes it again,
 /// and the second doesn't take it in between.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_merge_keeps_its_turn_from_the_slot_to_its_proof() {
     let repo = Repo::new("turn");
@@ -327,6 +332,7 @@ impl Waiter {
 
 /// Three runs wait for the slot, one after another, behind a merge that hands
 /// it to the xtask of `main`, and each gets it in the order it came.
+#[cfg(target_os = "linux")]
 #[test]
 fn waiters_get_the_merge_slot_in_the_order_they_came() {
     let repo = Repo::new("queue");
@@ -362,6 +368,7 @@ fn waiters_get_the_merge_slot_in_the_order_they_came() {
 /// The first waiter gets the slot during a turn, and waits for the turn to end.
 /// Two more come while the turn's holder has the slot back, as a refresh does
 /// for its squash. The refresh lets the turn go first, and then the slot.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_waiter_keeps_its_place_while_it_waits_for_a_turn() {
     let repo = Repo::new("queue-turn");
@@ -397,6 +404,7 @@ fn a_waiter_keeps_its_place_while_it_waits_for_a_turn() {
 }
 
 /// A waiter that is killed while it waits holds up none that came after it.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_killed_waiter_holds_no_one_up() {
     let repo = Repo::new("queue-killed");
@@ -473,6 +481,7 @@ fn a_merge_whose_xtask_of_main_cant_start_ends_its_wait() {
 
 /// So neither the slot nor the turn outlives a killed merge in a command it
 /// started. Only `gh pr merge` keeps the slot.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_command_that_a_merge_starts_holds_neither_the_slot_nor_the_turn() {
     // Before the turn, and in the xtask of `main` after it.
@@ -496,6 +505,7 @@ fn a_command_that_a_merge_starts_holds_neither_the_slot_nor_the_turn() {
 /// before the merge's watcher starts can't be forced from outside. This is the
 /// order that rules it out: a command that the merge starts finds that its
 /// group already has its watcher, which leads it.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_merge_starts_once_its_watcher_runs() {
     let repo = Repo::new("watched");
@@ -713,6 +723,7 @@ fn run_while_the_slot_is_held(repo: &Repo, command: &str) -> Output {
 
 /// A PR that waits for the owner fails `merge` before the slot, with the words
 /// it fails with under the slot.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_waits_fails_before_the_slot() {
     let repo = changing(
@@ -735,6 +746,7 @@ fn a_pr_that_waits_fails_before_the_slot() {
 
 /// A change that `main` already has, as from a squashed PR that the branch
 /// was built on, is no part of what merging the branch changes.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_change_main_already_has_does_not_fail_before_the_slot() {
     let repo = changing(
@@ -832,6 +844,7 @@ fn the_xtask_of_main_checks_what_waits_again_under_the_slot() {
     assert_eq!(last_post(&repo), "failure Failed: owner");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_branch_that_moved_during_the_merge_is_not_overwritten() {
     let repo = Repo::new("moved");
@@ -844,6 +857,7 @@ fn a_branch_that_moved_during_the_merge_is_not_overwritten() {
     assert!(!repo.calls().contains("gh pr merge"), "{}", repo.calls());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_main_that_moved_during_the_proof_stops_the_merge() {
     let repo = Repo::new("main-moved");
@@ -858,6 +872,7 @@ fn a_main_that_moved_during_the_proof_stops_the_merge() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_changed_during_the_proof_is_refused() {
     let cases = [
@@ -887,6 +902,7 @@ fn a_pr_that_changed_during_the_proof_is_refused() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_long_reason_is_cut_to_what_github_keeps() {
     let repo = Repo::new("long-reason");
@@ -905,6 +921,7 @@ fn a_long_reason_is_cut_to_what_github_keeps() {
 
 /// The checks read no PR label, and a person can park or unpark the issue at
 /// any moment.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_label_the_checks_do_not_read_can_change_during_the_proof() {
     for label in ["land-needed", "answer-needed", "spec-change", "other"] {
@@ -918,6 +935,7 @@ fn a_label_the_checks_do_not_read_can_change_during_the_proof() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_killed_merge_keeps_the_slot_until_its_squash_finishes() {
     let repo = Repo::new("squash-outlives");
@@ -936,6 +954,7 @@ fn a_killed_merge_keeps_the_slot_until_its_squash_finishes() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_merge_resumes_from_another_worktree_and_clears_the_first() {
     let repo = Repo::new("other-worktree");

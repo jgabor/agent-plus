@@ -341,6 +341,7 @@ fn a_planted_break_is_bisected_and_reverted() {
     assert_eq!(repo.git(&["status", "--porcelain"]), "");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_revert_is_prepared_after_the_issue_hears_of_it() {
     let repo = Repo::new("prepared", FAST);
@@ -445,6 +446,7 @@ fn the_bisect_starts_at_the_newest_passing_nightly() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_passing_night_files_nothing() {
     let repo = Repo::new("passing", FAST);
@@ -631,6 +633,7 @@ fn a_report_that_cant_be_posted_still_gets_a_response() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_response_holds_its_slot_from_the_lookup_to_the_outcome() {
     let repo = Repo::new("slot", FAST);

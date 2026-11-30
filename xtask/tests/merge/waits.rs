@@ -37,6 +37,7 @@ fn assert_waits(repo: &Repo, reason: &str) {
     assert!(comments.contains(reason), "{comments}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_rewrites_a_spec_sentence_waits() {
     let repo = changing("waits-spec", &[], &[("SPEC.md", "# A\n\nOne. Three.\n")]);
@@ -46,6 +47,7 @@ fn a_pr_that_rewrites_a_spec_sentence_waits() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_adds_a_waiver_waits() {
     let repo = changing(
@@ -59,6 +61,7 @@ fn a_pr_that_adds_a_waiver_waits() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_widens_a_band_waits() {
     let wider = BUDGETS.replace("band_pct = 20.0", "band_pct = 30.0");
@@ -69,6 +72,7 @@ fn a_pr_that_widens_a_band_waits() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_raises_a_target_waits() {
     let tight = "[[budget]]\nkey = \"version_ms\"\nname = \"v\"\ntarget = 1000.0\n";
@@ -84,12 +88,14 @@ fn a_pr_that_raises_a_target_waits() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_removes_a_budget_waits() {
     let repo = changing("waits-budget", &[], &[("harness/budgets.toml", "")]);
     assert_waits(&repo, "it removes the budget `version_ms`");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_audits_a_build_script_waits() {
     let repo = changing(
@@ -105,6 +111,7 @@ fn a_pr_that_audits_a_build_script_waits() {
 
 pub(super) const TWO_GATE_TESTS: &str = "#[test]\nfn one() {}\n\n#[test]\nfn two() {}\n";
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_lowers_the_number_of_gate_tests_waits() {
     let repo = changing(
@@ -115,6 +122,7 @@ fn a_pr_that_lowers_the_number_of_gate_tests_waits() {
     assert_waits(&repo, "the number of tests under `xtask/` fell from 2 to 1");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_changes_github_waits() {
     let repo = changing(
@@ -125,6 +133,7 @@ fn a_pr_that_changes_github_waits() {
     assert_waits(&repo, "it changes `.github/workflows/x.yml`");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_changes_what_waits_waits() {
     let repo = changing(
@@ -139,6 +148,7 @@ fn a_pr_that_changes_what_waits_waits() {
 }
 
 /// How a fallen count is found decides what a merge accepts.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_changes_how_a_fallen_count_is_found_waits() {
     let repo = changing(
@@ -153,6 +163,7 @@ fn a_pr_that_changes_how_a_fallen_count_is_found_waits() {
 }
 
 /// Which tests earn no score decides what a count is.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_changes_which_tests_earn_no_score_waits() {
     let path = defining("packages");
@@ -190,6 +201,7 @@ fn defining(name: &str) -> String {
 /// Making a value never over its band does what widening its band does. What
 /// the budgets count is, whether the bench passes, and what the owner's
 /// approval covers in a refresh decide too.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_changes_whether_a_value_is_over_its_band_waits() {
     let rules = [
@@ -217,6 +229,7 @@ fn a_pr_that_changes_whether_a_value_is_over_its_band_waits() {
 
 /// Reading a band as missing does what removing it does, and misreading a
 /// target moves the budgets count.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_changes_how_a_target_or_a_band_is_read_waits() {
     let path = defining("read_budget");
@@ -227,6 +240,7 @@ fn a_pr_that_changes_how_a_target_or_a_band_is_read_waits() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_changes_how_a_budget_is_measured_merges() {
     let path = defining("measure_of");
@@ -235,6 +249,7 @@ fn a_pr_that_changes_how_a_budget_is_measured_merges() {
 }
 
 /// The timeout is how a merge runs, not what it accepts.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_changes_the_timeout_merges() {
     let repo = changing(
@@ -245,6 +260,7 @@ fn a_pr_that_changes_the_timeout_merges() {
     assert_merged(&repo, &repo.merge());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_adds_a_spec_sentence_with_its_check_merges() {
     let check = "// spec(A): Three.\n#[test]\nfn three() {}\n";
@@ -259,12 +275,14 @@ fn a_pr_that_adds_a_spec_sentence_with_its_check_merges() {
     assert_merged(&repo, &repo.merge());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_reflows_a_spec_paragraph_merges() {
     let repo = changing("free-reflow", &[], &[("SPEC.md", "# A\n\nOne.\nTwo.\n")]);
     assert_merged(&repo, &repo.merge());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_edits_the_rules_merges() {
     let repo = changing(
@@ -280,6 +298,7 @@ fn a_pr_that_edits_the_rules_merges() {
 }
 
 /// Tests are counted, not named, so one can be renamed or moved.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_changes_xtask_and_keeps_its_tests_merges() {
     let repo = changing(
@@ -332,6 +351,7 @@ impl Repo {
 
 /// The owner's merge is the one moment sure to reach them, so it comes before
 /// anything else that merging accepts, and before the gate runs.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_leaves_the_owner_an_action_waits() {
     let repo = changing(
@@ -382,6 +402,7 @@ fn an_owner_action_that_names_no_waiting_issue_is_refused() {
 
 /// An approval covers an owner action as it covers any other reason: only if
 /// the comment listed it when the owner armed auto-merge.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_approval_covers_an_owner_action_only_if_it_listed_it() {
     use super::refresh::{falling, merged};

@@ -1,5 +1,14 @@
 //! Runs `journey` against small workspaces with their own `ap` and steps.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        unused_imports,
+        reason = "the tests that use them need Linux"
+    )
+)]
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -112,6 +121,7 @@ fn assert_journey(root: &Path, expected: &str) {
     assert_eq!(stdout(&output), expected, "{}", stderr(&output));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_passing_step_counts() {
     let root = workspace(
@@ -122,6 +132,7 @@ fn a_passing_step_counts() {
     assert_journey(&root, "pass step 1\njourney 1 of 1\n");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_step_finds_the_fake_harness_beside_ap() {
     let manifest = manifest().replace("\"ap\"", "\"fake-harness\"");
@@ -140,6 +151,7 @@ fn a_step_finds_the_fake_harness_beside_ap() {
     assert_journey(&root, "pass step 1\njourney 1 of 1\n");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_failing_step_does_not_count() {
     let root = workspace(
@@ -150,6 +162,7 @@ fn a_failing_step_does_not_count() {
     assert_journey(&root, "fail step 1\njourney 0 of 1\n");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_step_with_no_script_yet_fails() {
     let root = workspace("no-script", &step(1, "", "harness/journey/one.sh"), &[]);
@@ -158,6 +171,7 @@ fn a_step_with_no_script_yet_fails() {
     assert!(stderr(&output).contains("one.sh"), "{}", stderr(&output));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_step_is_skipped_unless_every_need_passes() {
     let toml = format!(
@@ -180,6 +194,7 @@ fn a_step_is_skipped_unless_every_need_passes() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_spend_step_and_what_needs_it_do_not_run() {
     let toml = format!(
@@ -198,6 +213,7 @@ fn a_spend_step_and_what_needs_it_do_not_run() {
     assert!(!root.join("target/journey/ran").exists());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_step_naming_a_floor_fails_while_its_check_does_not_exist() {
     let toml = "[[step]]\nid = 1\nname = \"s\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/one.sh\"\nfloor = \"floor_guest_host\"\n";
@@ -211,6 +227,7 @@ fn a_step_naming_a_floor_fails_while_its_check_does_not_exist() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_step_naming_a_floor_passes_once_its_check_exists() {
     let toml = "[[step]]\nid = 1\nname = \"s\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/one.sh\"\nfloor = \"floor_guest_host\"\n";
@@ -230,6 +247,7 @@ fn a_step_naming_a_floor_passes_once_its_check_exists() {
     assert_journey(&root, "pass step 1\njourney 1 of 1\n");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_step_that_runs_past_its_limit_fails_and_the_journey_goes_on() {
     let toml = format!(
@@ -268,6 +286,7 @@ fn a_step_that_runs_past_its_limit_fails_and_the_journey_goes_on() {
     assert!(!stderr.contains("survived\n"), "{stderr}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_step_stops_when_the_journey_dies() {
     let root = workspace(
@@ -296,6 +315,7 @@ fn a_step_stops_when_the_journey_dies() {
 /// before its watcher starts can't be forced from outside. This is the order
 /// that rules it out: its first line finds that the step's group already has
 /// its watcher, which leads it.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_step_starts_once_its_watcher_runs() {
     let script = "#!/bin/sh\nps -o args= -p $(ps -o pgid= -p $$) >&2\n";
@@ -310,6 +330,7 @@ fn a_step_starts_once_its_watcher_runs() {
     assert!(stderr.contains("read _; env kill -KILL"), "{stderr}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_step_runs_the_installed_release_binary() {
     let script = "#!/bin/sh\n[ \"$(ap)\" = \"ap test\" ] || exit 1\ncase \"$(command -v ap)\" in */target/journey/bin/ap) ;; *) exit 1 ;; esac\n";
@@ -321,6 +342,7 @@ fn a_step_runs_the_installed_release_binary() {
     assert_journey(&root, "pass step 1\njourney 1 of 1\n");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_step_gets_a_clean_environment() {
     let script = "#!/bin/sh\n[ -z \"${JOURNEY_LEAK:-}\" ] || exit 1\ncase \"$HOME\" in */target/journey/*) ;; *) exit 1 ;; esac\n[ -d \"$HOME\" ] || exit 1\n[ -z \"$(ls -A \"$PWD\")\" ] || exit 1\n";
@@ -332,6 +354,7 @@ fn a_step_gets_a_clean_environment() {
     assert_journey(&root, "pass step 1\njourney 1 of 1\n");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn each_run_starts_clean() {
     let script =
@@ -345,6 +368,7 @@ fn each_run_starts_clean() {
     assert_journey(&root, "pass step 1\njourney 1 of 1\n");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn steps_share_a_download_cache_and_each_starts_with_an_empty_store() {
     // The first step downloads into the cache and fills its store. The second
@@ -405,6 +429,7 @@ fn os_workspace(name: &str, plain: Option<&str>, script: &str) -> PathBuf {
     workspace(name, &toml, &files)
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn every_step_but_the_fifth_starts_with_the_os_layer_from_the_tree() {
     // Step 5 proves that `ap build` fetches the layer, so its store starts
@@ -422,6 +447,7 @@ fn every_step_but_the_fifth_starts_with_the_os_layer_from_the_tree() {
     assert_eq!(fs::read_to_string(tree).unwrap(), "os\n");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn each_step_starts_with_an_empty_store_when_the_tree_holds_no_os_layer() {
     let root = os_workspace("no-os", None, "[ ! -e \"$store\" ]\n");
@@ -431,6 +457,7 @@ fn each_step_starts_with_an_empty_store_when_the_tree_holds_no_os_layer() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_copy_of_the_os_layer_that_does_not_match_its_pin_is_not_used() {
     let root = os_workspace("wrong-os", Some("other\n"), "[ ! -e \"$store\" ]\n");
@@ -440,6 +467,7 @@ fn a_copy_of_the_os_layer_that_does_not_match_its_pin_is_not_used() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn steps_run_in_id_order() {
     let toml = format!(
@@ -468,6 +496,7 @@ fn marked(root: &Path) -> Vec<String> {
     ran
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_named_step_runs_with_the_steps_it_needs_and_no_other() {
     let toml = format!(
@@ -490,6 +519,7 @@ fn a_named_step_runs_with_the_steps_it_needs_and_no_other() {
     assert_eq!(marked(&root), ["step-1", "step-2", "step-4"]);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_named_step_that_fails_exits_1() {
     let toml = format!(
@@ -511,6 +541,7 @@ fn a_named_step_that_fails_exits_1() {
     assert_eq!(marked(&root), ["step-1"]);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_named_step_whose_need_fails_is_skipped_and_exits_1() {
     let toml = format!(
@@ -532,6 +563,7 @@ fn a_named_step_whose_need_fails_is_skipped_and_exits_1() {
     assert!(marked(&root).is_empty());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_named_step_that_spends_is_skipped_and_exits_1() {
     let toml = format!(
@@ -671,6 +703,7 @@ fn a_mistyped_floor_is_a_problem() {
     assert!(stderr(&output).contains("floor"), "{}", stderr(&output));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_comment_is_not_a_floor_check() {
     let toml = "[[step]]\nid = 1\nname = \"s\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/one.sh\"\nfloor = \"floor_guest_host\"\n";
@@ -708,6 +741,7 @@ fn assert_problem(name: &str, toml: &str, word: &str) {
     assert!(stderr(&output).contains(word), "{}", stderr(&output));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn steps_in_several_milestones_run() {
     let toml = format!(
@@ -885,6 +919,7 @@ fn has_interpreter(elf: &[u8]) -> bool {
     (0..entries).any(|i| word(table + i * entry_size, 4) == PT_INTERP)
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_installed_binary_is_statically_linked() {
     let root = workspace(
@@ -901,6 +936,7 @@ fn the_installed_binary_is_statically_linked() {
     assert!(!has_interpreter(&installed));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_binary_is_built_without_a_c_compiler() {
     let script = "fn main() {\n    for name in [\"CC\", \"CXX\"] {\n        assert_eq!(std::env::var(name).as_deref(), Ok(\"false\"));\n    }\n}\n";

@@ -214,7 +214,12 @@ fn foreign_source_and_prebuilt_files_fail() {
     ];
     common::each(&extensions, |extension| {
         let file = format!("vendor/dep/native/thing.{extension}");
-        let name = format!("foreign-{extension}");
+        // APFS folds case, so `c` and `C` would share one directory.
+        let hex: String = extension
+            .bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let name = format!("foreign-{hex}");
         let root = workspace(
             &name,
             DEP_WITH_BUILD_SCRIPT,

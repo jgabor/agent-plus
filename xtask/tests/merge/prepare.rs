@@ -35,6 +35,7 @@ fn the_gate_posts_no_status() {
     assert_eq!(posts(&repo), []);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn prepare_records_pushes_posts_and_never_squashes() {
     let repo = Repo::new("prepare");
@@ -47,6 +48,7 @@ fn prepare_records_pushes_posts_and_never_squashes() {
 }
 
 /// The phases go on the head that GitHub shows, and the score on the new one.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_proof_says_which_phase_it_is_in_and_then_the_score() {
     for command in ["merge", "prepare", "land"] {
@@ -75,6 +77,7 @@ fn a_proof_says_which_phase_it_is_in_and_then_the_score() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_proof_names_the_bench_only_when_it_runs() {
     let base = record(0, 1, "");
@@ -116,6 +119,7 @@ fn a_proof_names_the_bench_only_when_it_runs() {
 }
 
 /// The proof is complete once it is green, whatever the squash does.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_squash_that_fails_leaves_the_proof_green() {
     let repo = Repo::new("squash-fails");
@@ -132,6 +136,7 @@ fn a_squash_that_fails_leaves_the_proof_green() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_status_links_to_its_run_only_inside_one() {
     let run = [
@@ -156,6 +161,7 @@ fn a_status_links_to_its_run_only_inside_one() {
 }
 
 /// A `pending` only says what is happening, so losing one loses nothing else.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pending_that_can_not_be_posted_changes_nothing() {
     let repo = Repo::new("prepare-no-pending");
@@ -193,6 +199,7 @@ fn a_thread_that_does_not_hold_the_issue_can_not_merge_or_prepare() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_thread_that_holds_the_issue_merges_and_prepares() {
     let repo = Repo::new("holder-merges");
@@ -206,6 +213,7 @@ fn the_thread_that_holds_the_issue_merges_and_prepares() {
     assert_prepared(&repo, &output);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn with_no_live_claim_any_thread_prepares() {
     for (labels, lease) in [
@@ -220,6 +228,7 @@ fn with_no_live_claim_any_thread_prepares() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn prepare_needs_no_auto_merge_and_takes_a_pr_that_waits() {
     let repo = Repo::new("prepare-waits");
@@ -242,6 +251,7 @@ fn merge_has_no_owner_flag_and_prepare_takes_one_pr() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_prepare_can_run_again() {
     let repo = Repo::new("prepare-again");
@@ -251,6 +261,7 @@ fn a_prepare_can_run_again() {
     assert_eq!(repo.commits_on_branch(), 2);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_killed_prepare_is_not_green_and_resumes() {
     let repo = Repo::new("prepare-killed");
@@ -266,6 +277,7 @@ fn a_killed_prepare_is_not_green_and_resumes() {
     assert_eq!(repo.commits_on_branch(), 2);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_lowered_count_is_accepted_in_one_comment_and_merge_refuses_it() {
     let repo = with_base("accept-spec", 1, 1);
@@ -281,6 +293,7 @@ fn a_lowered_count_is_accepted_in_one_comment_and_merge_refuses_it() {
     assert!(comments.contains("journey fell from 2 to 1"), "{comments}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_prepared_branch_reads_its_own_record() {
     let repo = with_base("own-record", 0, 2);

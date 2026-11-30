@@ -3,6 +3,11 @@
 //! it. The band is wide and the planted sleep long, so a busy machine doesn't
 //! change a result.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "the tests that use them need Linux")
+)]
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -200,6 +205,7 @@ fn assert_problem(output: &Output, message: &str) {
     assert!(stderr(output).contains(message), "{}", stderr(output));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn level_builds_pass() {
     let repo = Repo::new("level", BUDGETS);
@@ -210,6 +216,7 @@ fn level_builds_pass() {
     assert!(out.contains("recorded binary_bytes "), "{out}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn boot_is_measured_for_the_base_and_the_candidate() {
     let repo = Repo::with("boot", BOOT_BUDGETS, BOOTS, &[]);
@@ -221,6 +228,7 @@ fn boot_is_measured_for_the_base_and_the_candidate() {
     assert!(repo.record().contains("boot_ms = "));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_planted_boot_slowdown_fails() {
     let repo = Repo::with("boot-slow", BOOT_BUDGETS, BOOTS, &[]);
@@ -235,6 +243,7 @@ fn a_planted_boot_slowdown_fails() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn boot_is_timed_to_the_ready_line_and_not_to_the_exit() {
     let repo = Repo::with("boot-exit", BOOT_BUDGETS, BOOTS, &[]);
@@ -242,6 +251,7 @@ fn boot_is_timed_to_the_ready_line_and_not_to_the_exit() {
     assert_passes(&repo.bench());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn each_build_gets_one_warm_up_and_all_runs_share_a_home() {
     let repo = Repo::with("boot-warm", BOOT_BUDGETS, COUNTS_RUNS, &[]);
@@ -250,6 +260,7 @@ fn each_build_gets_one_warm_up_and_all_runs_share_a_home() {
     assert_eq!(runs.lines().count(), 2 * (1 + 15));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_base_with_no_boot_command_is_no_comparison() {
     let repo = Repo::with("boot-none", BOOT_BUDGETS, NO_BOOT, &[]);
@@ -262,6 +273,7 @@ fn a_base_with_no_boot_command_is_no_comparison() {
 }
 
 /// Old builds can't change, so the exit status decides, and not the wording.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_base_that_exits_with_the_usage_status_is_no_comparison_whatever_it_says() {
     let reworded = NO_BOOT.replace("usage: ap --version", "try `ap --version`");
@@ -280,6 +292,7 @@ fn a_base_that_exits_with_the_usage_status_is_no_comparison_whatever_it_says() {
 /// renamed.
 const BOOT_WITHOUT_TIMEOUT: &str = "fn main() -> std::process::ExitCode {\n    let args: Vec<String> = std::env::args().skip(1).collect();\n    if args == [\"boot\"] {\n        println!(\"7.3.3-ap.1\");\n    } else if args != [\"--version\"] {\n        eprintln!(\"usage: ap boot\");\n        return std::process::ExitCode::from(2);\n    }\n    std::process::ExitCode::SUCCESS\n}\n";
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_base_whose_boot_rejects_the_timeout_is_a_problem() {
     let repo = Repo::with("boot-renamed", BOOT_BUDGETS, BOOT_WITHOUT_TIMEOUT, &[]);
@@ -293,6 +306,7 @@ fn a_base_whose_boot_rejects_the_timeout_is_a_problem() {
     assert_problem(&output, "--timeout");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_failed_boot_that_prints_usage_text_is_a_problem() {
     let confused = BOOT_FAILS
@@ -310,6 +324,7 @@ fn a_candidate_with_no_boot_command_is_a_problem() {
     assert_problem(&repo.bench(), "boot");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_boot_that_writes_more_errors_than_a_pipe_holds_is_a_problem() {
     let loud = BOOT_FAILS.replace(
@@ -321,6 +336,7 @@ fn a_boot_that_writes_more_errors_than_a_pipe_holds_is_a_problem() {
     assert_problem(&repo.bench(), "no kvm");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_base_whose_boot_fails_is_a_problem() {
     let repo = Repo::with("boot-broken", BOOT_BUDGETS, BOOT_FAILS, &[]);
@@ -335,6 +351,7 @@ fn slow_build() -> String {
     )
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn noop_build_is_measured_for_the_base_and_the_candidate() {
     let repo = Repo::with("build", BUILD_BUDGETS, BUILDS, &[]);
@@ -346,6 +363,7 @@ fn noop_build_is_measured_for_the_base_and_the_candidate() {
     assert!(repo.record().contains("noop_build_ms = "));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_planted_noop_build_slowdown_fails() {
     let repo = Repo::with("build-slow", BUILD_BUDGETS, BUILDS, &[]);
@@ -360,6 +378,7 @@ fn a_planted_noop_build_slowdown_fails() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn each_binary_builds_once_to_warm_up_in_a_home_of_its_own() {
     let repo = Repo::with("build-warm", BUILD_BUDGETS, BUILDS, &[]);
@@ -371,6 +390,7 @@ fn each_binary_builds_once_to_warm_up_in_a_home_of_its_own() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_base_with_no_build_command_is_no_comparison() {
     let repo = Repo::with("build-none", BUILD_BUDGETS, NO_BOOT, &[]);
@@ -387,6 +407,7 @@ fn a_base_with_no_build_command_is_no_comparison() {
 
 /// A base from before `--approve`, which builds without approving anything.
 /// It can't do the work the candidate is timed on, so it isn't compared.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_base_whose_build_rejects_approve_is_no_comparison() {
     let old = BUILDS.replace(
@@ -406,6 +427,7 @@ fn a_base_whose_build_rejects_approve_is_no_comparison() {
 
 /// A candidate that asks for a grant the base doesn't know approves its own
 /// grants, and the base approves its own.
+#[cfg(target_os = "linux")]
 #[test]
 fn each_build_approves_the_grants_it_asks_for() {
     let repo = Repo::with("build-grant", BUILD_BUDGETS, BUILDS, &[]);
@@ -423,6 +445,7 @@ fn a_candidate_with_no_build_command_is_a_problem() {
     assert_problem(&repo.bench(), "build");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_base_whose_build_fails_is_a_problem() {
     let broken = BUILDS.replace(
@@ -517,6 +540,7 @@ fn slow_run(at: &str) -> String {
     )
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn run_is_measured_for_the_base_and_the_candidate() {
     let repo = run_repo("run", RUNS);
@@ -528,6 +552,7 @@ fn run_is_measured_for_the_base_and_the_candidate() {
     assert!(repo.record().contains("run_ms = "));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_planted_run_slowdown_fails() {
     let repo = run_repo("run-slow", RUNS);
@@ -542,6 +567,7 @@ fn a_planted_run_slowdown_fails() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn run_is_timed_to_the_first_output_and_not_to_the_exit() {
     let repo = run_repo("run-exit", RUNS);
@@ -551,6 +577,7 @@ fn run_is_timed_to_the_first_output_and_not_to_the_exit() {
 
 /// Each binary builds an agent of its own, so each runs what it built, and
 /// all runs share one `HOME`, so they share one store and download cache.
+#[cfg(target_os = "linux")]
 #[test]
 fn each_binary_builds_its_agent_and_runs_it_once_to_warm_up_in_one_home() {
     let repo = run_repo("run-warm", RUNS);
@@ -567,6 +594,7 @@ fn each_binary_builds_its_agent_and_runs_it_once_to_warm_up_in_one_home() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn every_run_has_a_timeout() {
     let repo = run_repo("run-timeout", RUNS);
@@ -578,6 +606,7 @@ fn every_run_has_a_timeout() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_base_with_no_run_command_is_no_comparison() {
     let old = RUNS.replace("Some(\"run\") =>", "Some(\"gone\") =>");
@@ -592,6 +621,7 @@ fn a_base_with_no_run_command_is_no_comparison() {
 
 /// A base from before `ap run` may not build today's Agentfile either, so it
 /// isn't asked to.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_base_with_no_run_command_is_not_asked_to_build() {
     let repo = run_repo("run-none-build", NO_BOOT);
@@ -614,6 +644,7 @@ fn a_candidate_with_no_run_command_is_a_problem() {
 
 /// A candidate that records the harness as a grant under `NETWORK -` runs
 /// next to a base that doesn't know that grant.
+#[cfg(target_os = "linux")]
 #[test]
 fn each_run_approves_the_grants_its_build_asks_for() {
     let repo = run_repo("run-grant", RUNS);
@@ -624,6 +655,7 @@ fn each_run_approves_the_grants_its_build_asks_for() {
     assert!(out.contains("pass run_ms base "), "{out}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_base_whose_run_fails_is_a_problem() {
     let broken = RUNS.replace(
@@ -635,6 +667,7 @@ fn a_base_whose_run_fails_is_a_problem() {
     assert_problem(&repo.bench(), "no kvm");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_run_that_prints_nothing_is_a_problem() {
     let silent = RUNS.replace("println!(\"{{\\\"arguments\\\":[]}}\");", "");
@@ -644,6 +677,7 @@ fn a_run_that_prints_nothing_is_a_problem() {
     assert_problem(&repo.bench(), "printed nothing");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn run_needs_the_fake_harness_package() {
     let repo = Repo::with("run-no-harness", RUN_BUDGETS, RUNS, &[]);
@@ -756,6 +790,7 @@ fn idle_runs(repo: &Repo) -> Vec<String> {
     runs.lines().map(str::to_string).collect()
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn idle_is_measured_for_the_base_and_the_candidate() {
     let repo = idle_repo("idle", IDLES);
@@ -766,6 +801,7 @@ fn idle_is_measured_for_the_base_and_the_candidate() {
     assert!(repo.record().contains("idle_mib = "));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_planted_idle_regression_fails() {
     let repo = idle_repo("idle-larger", IDLES);
@@ -782,6 +818,7 @@ fn a_planted_idle_regression_fails() {
 
 /// The memory is counted where it is held, and only while it is: a block the
 /// process under `ap run` holds counts, at its size.
+#[cfg(target_os = "linux")]
 #[test]
 fn idle_counts_every_process_under_ap_run() {
     let repo = idle_repo("idle-held", &larger_hold(64));
@@ -800,6 +837,7 @@ fn idle_counts_every_process_under_ap_run() {
 /// Each binary builds an agent of its own, whose harness waits, and runs it
 /// once to warm up. Every run is under `timeout`, and has stopped, with every
 /// process it started, by the time the bench ends.
+#[cfg(target_os = "linux")]
 #[test]
 fn every_idle_run_waits_has_a_timeout_and_stops() {
     let repo = idle_repo("idle-stops", IDLES);
@@ -824,6 +862,7 @@ fn every_idle_run_waits_has_a_timeout_and_stops() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_base_with_no_run_command_has_no_idle_comparison() {
     let repo = idle_repo("idle-none", NO_BOOT);
@@ -835,6 +874,7 @@ fn a_base_with_no_run_command_has_no_idle_comparison() {
     assert!(repo.record().contains("idle_mib = "));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn an_idle_run_that_fails_before_it_reports_is_a_problem() {
     let broken = IDLES.replace(
@@ -846,6 +886,7 @@ fn an_idle_run_that_fails_before_it_reports_is_a_problem() {
     assert_problem(&repo.bench(), "no kvm");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn an_idle_run_that_prints_nothing_is_a_problem() {
     let silent = IDLES
@@ -857,6 +898,7 @@ fn an_idle_run_that_prints_nothing_is_a_problem() {
     assert_problem(&repo.bench(), "printed nothing");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_planted_sleep_fails() {
     let repo = Repo::new("sleep", BUDGETS);
@@ -875,6 +917,7 @@ fn a_planted_sleep_fails() {
     assert!(!repo.result_exists());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_faster_build_passes() {
     let repo = Repo::with("faster", BUDGETS, SLOW, &[]);
@@ -882,6 +925,7 @@ fn a_faster_build_passes() {
     assert_passes(&repo.bench());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_slowdown_with_a_reason_passes() {
     let repo = Repo::new("reason", BUDGETS);
@@ -901,6 +945,7 @@ fn a_slowdown_with_a_reason_passes() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn an_empty_reason_does_not_count() {
     let repo = Repo::new("empty-reason", BUDGETS);
@@ -909,6 +954,7 @@ fn an_empty_reason_does_not_count() {
     assert_eq!(repo.bench().status.code(), Some(1));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_slowdown_with_no_open_pr_fails() {
     let repo = Repo::new("no-pr", BUDGETS);
@@ -917,6 +963,7 @@ fn a_slowdown_with_no_open_pr_fails() {
     assert_eq!(repo.bench().status.code(), Some(1));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_budget_with_no_band_can_not_fail() {
     let budgets = "[[budget]]\nkey = \"version_ms\"\nname = \"v\"\n";
@@ -933,6 +980,7 @@ fn a_budget_with_no_band_can_not_fail() {
 
 /// Git gives an exported file its commit's date, so a base committed before
 /// an earlier build looks unchanged to Cargo.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_new_base_older_than_the_last_build_is_built() {
     let repo = Repo::new("old-base", BUDGETS);
@@ -959,6 +1007,7 @@ fn a_new_base_older_than_the_last_build_is_built() {
     assert_passes(&repo.bench());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_base_does_not_build_with_the_candidates_cargo_config() {
     let ap = "fn main() {\n    #[cfg(candidate_only)]\n    std::thread::sleep(std::time::Duration::from_millis(150));\n}\n";
@@ -978,6 +1027,7 @@ fn the_base_does_not_build_with_the_candidates_cargo_config() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_temp_directory_inside_the_checkout_is_a_problem() {
     let repo = Repo::new("tmpdir", BUDGETS);
@@ -992,6 +1042,7 @@ fn a_temp_directory_inside_the_checkout_is_a_problem() {
     assert_problem(&output, "TMPDIR");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_commit_made_during_the_bench_gets_no_result() {
     let repo = Repo::new("moved", BUDGETS);
@@ -1059,6 +1110,7 @@ fn a_candidate_that_does_not_build_is_a_problem() {
     assert_problem(&repo.bench(), "candidate");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_build_that_exits_with_a_failure_is_a_problem() {
     let repo = Repo::new("exits", BUDGETS);
@@ -1066,6 +1118,7 @@ fn a_build_that_exits_with_a_failure_is_a_problem() {
     assert_problem(&repo.bench(), "--version");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_bench_can_not_run_under_xtask_run() {
     let repo = Repo::new("nested", BUDGETS);
@@ -1084,6 +1137,7 @@ fn bench_takes_no_arguments() {
     assert_problem(&repo.xtask(&["bench", "extra"]), "takes no arguments");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn record_takes_the_measured_values_and_carries_the_rest() {
     let previous = record_text("idle_mib = 141.2\nversion_ms = 99999\n");
@@ -1102,6 +1156,7 @@ fn record_takes_the_measured_values_and_carries_the_rest() {
     assert!(text.contains("reason = \"\"\n"), "{text}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn record_ignores_a_bench_of_another_commit() {
     let previous = record_text("version_ms = 99999\n");
@@ -1117,6 +1172,7 @@ fn record_ignores_a_bench_of_another_commit() {
     assert!(text.contains("version_ms = 99999\n"), "{text}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_bench_of_a_dirty_tree_leaves_nothing_to_record() {
     let repo = Repo::new("dirty", BUDGETS);
@@ -1127,6 +1183,7 @@ fn a_bench_of_a_dirty_tree_leaves_nothing_to_record() {
     assert!(!repo.result_exists());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_failed_bench_removes_an_earlier_result() {
     let repo = Repo::new("failed", BUDGETS);
@@ -1287,6 +1344,7 @@ fn copies_with_os(repo: &Repo, os: &str) {
 
 /// The bench puts the guest files that the tree holds into each store before
 /// its first command, so no command downloads one.
+#[cfg(target_os = "linux")]
 #[test]
 fn every_store_holds_the_tree_s_guest_files_before_its_first_command() {
     for (store, counts, root) in guest_files_held("copied", |repo| copies_with_os(repo, OS_LAYER)) {
@@ -1310,6 +1368,7 @@ fn every_store_holds_the_tree_s_guest_files_before_its_first_command() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_copy_whose_digest_isn_t_the_pin_s_isn_t_used() {
     let wrong = |repo: &Repo| copies_with_os(repo, "not the os layer\n");
@@ -1327,6 +1386,7 @@ fn a_copy_whose_digest_isn_t_the_pin_s_isn_t_used() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_tree_with_no_copies_benches_with_empty_stores() {
     for (store, counts, _) in guest_files_held("none", |_| {}) {

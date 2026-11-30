@@ -220,6 +220,7 @@ fn remove_deletes_only_its_own_worktree_when_a_name_differs_by_a_space() {
     assert!(repo.has_branch());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn remove_refuses_a_worktree_path_that_isnt_utf8_and_deletes_nothing() {
     use std::os::unix::ffi::OsStrExt;

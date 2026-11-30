@@ -9,6 +9,7 @@ fn main_commit(repo: &Repo) -> String {
     repo.origin(&["rev-parse", "refs/heads/main"])
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_record_names_the_main_it_was_measured_on() {
     let repo = Repo::new("record-base");
@@ -19,6 +20,7 @@ fn a_record_names_the_main_it_was_measured_on() {
     assert!(record.contains(&format!("base = \"{main}\"\n")), "{record}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_record_measured_on_an_older_main_is_not_the_floor() {
     let repo = Repo::new("stale-record");
@@ -93,6 +95,7 @@ fn assert_floor_held(repo: &Repo, output: &Output) {
     assert!(!repo.calls().contains("gh pr merge"), "{}", repo.calls());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_owner_can_merge_an_exact_revert_that_removes_a_check() {
     let (repo, _) = revert_of_a_check("exact-revert", None);
@@ -186,6 +189,7 @@ fn a_revert_that_edits_the_ledger_keeps_the_floor() {
     assert_floor_held(&repo, &repo.prepare());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_owner_can_merge_a_revert_of_a_commit_that_broke_the_build() {
     let broken = "fn main() { not rust }\n";

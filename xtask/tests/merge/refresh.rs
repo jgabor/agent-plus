@@ -128,6 +128,7 @@ impl Repo {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_proves_and_merges_each_armed_land_needed_pr_oldest_first() {
     let repo = Repo::new("refresh");
@@ -243,6 +244,7 @@ fn a_refresh_proves_and_merges_each_armed_land_needed_pr_oldest_first() {
 }
 
 /// The run ends with a row per PR, in its own output, in Actions as anywhere.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_sums_up_each_pr_in_its_own_output() {
     let repo = Repo::new("refresh-sums-up");
@@ -334,6 +336,7 @@ fn a_refresh_sums_up_each_pr_in_its_own_output() {
     assert_eq!(rows.len(), 5, "{summary}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_failed_refresh_turns_that_pr_red_and_goes_on_to_the_next() {
     let repo = Repo::new("refresh-fails");
@@ -595,6 +598,7 @@ fn a_refresh_runs_nothing_from_a_fork() {
     assert!(added[0].contains("xtask-main-"), "{calls}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_keeps_the_branchs_budgets_and_runs_no_bench() {
     let base = record(0, 1, "version_ms = 99\n");
@@ -632,6 +636,7 @@ fn fetching(kernel: &str) -> String {
 }
 
 /// A pinned size is the same on every machine, so it follows the rebased tree.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_kept_record_has_the_sizes_that_the_rebased_tree_pins() {
     let (old, new) = ("an old kernel\n", "a new kernel, larger\n");
@@ -763,6 +768,7 @@ fn a_refresh_that_can_not_prove_main_still_hands_back_a_pr_refused_in_words() {
 }
 
 /// A `prepare` that was stopped after it posted the green did prove the PR.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_leaves_a_green_that_its_prepare_posted() {
     let repo = Repo::new("refresh-green");
@@ -804,6 +810,7 @@ fn a_refresh_leaves_a_green_that_its_prepare_posted() {
 }
 
 /// The queue position only says what is happening, as any `pending` does.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_proves_a_pr_whose_queue_position_can_not_be_posted() {
     let repo = Repo::new("refresh-no-pending");
@@ -852,6 +859,7 @@ fn a_refresh_leaves_a_pr_alone_until_its_auto_merge_is_armed() {
 
 /// An armed PR on the newest `main` that was never proven, or whose proof
 /// failed, is proven again.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_proves_an_armed_pr_that_is_up_to_date_but_not_green() {
     let repo = Repo::new("refresh-not-green");
@@ -922,6 +930,7 @@ fn waited_on(head: &str) -> [(String, String); 2] {
 
 /// The refresh takes the merge slot before it proves a PR, as a worker's merge
 /// does, so one lock orders both.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_waits_for_the_merge_slot() {
     let repo = Repo::armed_behind("refresh-slot");
@@ -1001,6 +1010,7 @@ fn a_refresh_leaves_a_pr_whose_issue_lost_land_needed_while_it_waited() {
 /// A worker's merge that comes during the refresh's proof waits until the
 /// refresh has squashed the PR it proved, so no merge moves `main` between the
 /// proof and its squash.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_keeps_the_merge_slot_from_its_proof_to_its_squash() {
     let repo = Repo::armed_behind("refresh-turn");
@@ -1057,6 +1067,7 @@ fn a_refresh_with_no_pr_to_prove_proves_nothing() {
 }
 
 /// The owner can take the approval back during the proof.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_merges_no_pr_whose_auto_merge_was_turned_off() {
     let repo = Repo::new("refresh-disarmed");
@@ -1135,6 +1146,7 @@ pub(super) fn falling(name: &str) -> Repo {
 /// The owner's approval covers only what the comment listed when they armed
 /// the PR, so a refresh that finds more turns auto-merge off before the green
 /// that GitHub's auto-merge would act on.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_leaves_open_a_pr_whose_proof_accepts_something_new() {
     let repo = falling("refresh-new-reason");
@@ -1173,6 +1185,7 @@ fn a_refresh_leaves_open_a_pr_whose_proof_accepts_something_new() {
 }
 
 /// Only a list that the owner's account posted can be one the owner approved.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_leaves_open_a_pr_whose_list_someone_else_posted() {
     let repo = falling("refresh-other-author");
@@ -1182,6 +1195,7 @@ fn a_refresh_leaves_open_a_pr_whose_list_someone_else_posted() {
 }
 
 /// A list edited after the owner armed the PR isn't the one they read.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_leaves_open_a_pr_whose_list_was_edited_after_arming() {
     let repo = falling("refresh-edited-list");
@@ -1212,6 +1226,7 @@ fn assert_left_open(repo: &Repo) {
 
 /// A fall no bigger than the one approved is the same reason, whatever head
 /// or `main` it was measured on.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_merges_a_pr_whose_proof_accepts_what_was_approved() {
     let repo = falling("refresh-same-reason");
@@ -1287,6 +1302,7 @@ fn assert_kept(output: &Output, calls: &str) {
 
 /// A GitHub call that fails after the proof passed gets a second try, so the
 /// PR merges in the same run, with one comment.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_merges_a_pr_whose_comment_fails_once_after_its_proof() {
     let repo = falling("refresh-comment-once");
@@ -1311,6 +1327,7 @@ fn a_refresh_merges_a_pr_whose_comment_fails_once_after_its_proof() {
     assert!(!comments.contains("takes it up"), "{comments}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_merges_a_pr_whose_green_fails_once_after_its_proof() {
     let repo = Repo::new("refresh-green-once");
@@ -1337,6 +1354,7 @@ fn a_refresh_merges_a_pr_whose_green_fails_once_after_its_proof() {
 /// `prepare` pushes only a head it proved, so whatever stops it after the
 /// push is never the change's. The PR keeps `land-needed`, and the next run
 /// finishes it.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_keeps_a_pr_that_github_fails_after_its_proof() {
     let repo = falling("refresh-comment-fails");
@@ -1372,6 +1390,7 @@ fn a_refresh_keeps_a_pr_that_github_fails_after_its_proof() {
 
 /// A call can fail after the proof and before the push, and then the
 /// status says so.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_keeps_a_pr_that_github_fails_before_its_push() {
     let repo = Repo::new("refresh-read-fails");
@@ -1395,6 +1414,7 @@ fn a_refresh_keeps_a_pr_that_github_fails_before_its_push() {
 
 /// A status that `prepare` posted can fail to read back, and then the
 /// refresh posts nothing over it.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_keeps_a_pr_whose_status_it_can_not_read_after_the_proof() {
     let repo = Repo::new("refresh-status-unread");
@@ -1421,6 +1441,7 @@ fn a_refresh_keeps_a_pr_whose_status_it_can_not_read_after_the_proof() {
 }
 
 /// GitHub can fail the refresh's read of where the proof left the PR too.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_keeps_a_pr_whose_head_it_can_not_read_after_the_proof() {
     let repo = falling("refresh-head-unread");
@@ -1436,6 +1457,7 @@ fn a_refresh_keeps_a_pr_whose_head_it_can_not_read_after_the_proof() {
 
 /// A proof that accepts something new turns auto-merge off, and that call
 /// gets a second try too.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_turns_auto_merge_off_when_the_first_try_fails() {
     let repo = falling("refresh-disarm-once");
@@ -1468,6 +1490,7 @@ fn a_refresh_turns_auto_merge_off_when_the_first_try_fails() {
 
 /// A call that turned auto-merge off can fail all the same, and the second
 /// try finds it off.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_reads_auto_merge_again_before_it_turns_it_off_again() {
     let repo = falling("refresh-disarmed-anyway");
@@ -1509,6 +1532,7 @@ impl Repo {
 /// A proof can post its comment and then fail to turn auto-merge off. The
 /// owner armed the PR before that comment, so they didn't approve it, and
 /// the next proof doesn't take it as approved.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_merges_nothing_listed_after_the_owner_armed_it_until_they_arm_it_again() {
     let repo = falling("refresh-listed-after-arming");
@@ -1565,6 +1589,7 @@ fn a_refresh_merges_nothing_listed_after_the_owner_armed_it_until_they_arm_it_ag
 }
 
 /// A comment call can fail after GitHub took the comment.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_comment_that_was_posted_is_not_posted_again() {
     let repo = falling("refresh-comment-posted");
@@ -1644,6 +1669,7 @@ fn a_refresh_hands_back_a_pr_whose_check_fails() {
 }
 
 /// A head that a person pushed after the proof isn't the one it proved.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_merges_no_pr_whose_head_moved() {
     let repo = Repo::new("refresh-head-moved");
@@ -1802,6 +1828,7 @@ fn a_refresh_that_merges_says_so_when_a_later_step_fails() {
 
 /// Each merge moves `main`, so a PR that was green on the old one is proven
 /// again before it merges.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_proves_a_pr_that_an_earlier_merge_left_behind() {
     let repo = Repo::new("refresh-left-behind");
@@ -1854,6 +1881,7 @@ fn a_refresh_proves_a_pr_that_an_earlier_merge_left_behind() {
 
 /// A proof that fails only because `main` moved says nothing about the
 /// change, so the PR keeps waiting for the next run.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_keeps_a_pr_waiting_when_main_moved_during_its_proof() {
     let repo = Repo::new("refresh-main-moved");
@@ -1891,6 +1919,7 @@ fn a_refresh_keeps_a_pr_waiting_when_main_moved_during_its_proof() {
 
 /// Every `prepare` builds the xtask of the newest `main`, whatever `refresh`
 /// was built from.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_built_from_an_older_main_proves_with_the_newest() {
     let repo = Repo::new("refresh-older-checks");
@@ -1913,6 +1942,7 @@ fn a_refresh_built_from_an_older_main_proves_with_the_newest() {
 }
 
 /// It also waits for the owner, which a refresh proves like any other.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_proves_a_change_to_xtask_with_its_own_xtask_too() {
     failing();

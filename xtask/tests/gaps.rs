@@ -1,5 +1,10 @@
 //! Runs `cargo xtask gaps` against throwaway repositories.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "the tests that use them need Linux")
+)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -134,6 +139,7 @@ fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn lists_steps_then_budgets_then_promises_in_order() {
     let root = repository("order", &[("harness/ledger/3.toml", RECORD)]);
@@ -156,6 +162,7 @@ fn lists_steps_then_budgets_then_promises_in_order() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn json_carries_the_same_list() {
     let root = repository("json", &[("harness/ledger/3.toml", RECORD)]);
@@ -175,6 +182,7 @@ fn json_carries_the_same_list() {
 
 /// The milestone to work on is the first in roadmap order with a step that
 /// doesn't pass. When every step passes, there is none.
+#[cfg(target_os = "linux")]
 #[test]
 fn no_milestone_is_named_once_every_step_passes() {
     let root = repository(
@@ -194,6 +202,7 @@ fn no_milestone_is_named_once_every_step_passes() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_waived_sentence_is_not_a_gap() {
     let root = repository(
@@ -208,6 +217,7 @@ fn a_waived_sentence_is_not_a_gap() {
     assert!(output.contains("promise B: Alpha."), "{output}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn without_a_record_every_budget_with_a_target_is_missed() {
     let root = repository("no-record", &[]);
@@ -222,6 +232,7 @@ fn without_a_record_every_budget_with_a_target_is_missed() {
     assert!(!output.contains("binary_bytes"), "{output}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_broken_quote_fails_as_it_does_in_score() {
     let root = repository(
@@ -249,6 +260,7 @@ fn a_stray_argument_exits_2() {
 
 /// `gaps` runs no step that spends, so the nightly job's last run, in the
 /// details it wrote, says whether one passes.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_step_that_spends_passes_when_the_nightly_job_passed_it() {
     let root = repository("paid-pass", &[("harness/journey.toml", PAID)]);
@@ -271,6 +283,7 @@ fn a_step_that_spends_passes_when_the_nightly_job_passed_it() {
 
 /// A step that spends, which the nightly job failed, skipped, or ran under
 /// another id or name, still keeps its milestone current.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_step_that_spends_is_a_gap_unless_the_nightly_job_passed_it() {
     let root = repository("paid-gap", &[("harness/journey.toml", PAID)]);
@@ -288,6 +301,7 @@ fn a_step_that_spends_is_a_gap_unless_the_nightly_job_passed_it() {
 
 /// Only the open issue titled `Roadmap details` is the nightly job's record,
 /// and a repository without one has no step that spends passing.
+#[cfg(target_os = "linux")]
 #[test]
 fn only_the_details_issue_says_a_step_that_spends_passed() {
     let root = repository("paid-other", &[("harness/journey.toml", PAID)]);

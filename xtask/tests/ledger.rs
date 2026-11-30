@@ -1,5 +1,10 @@
 //! Runs `record` and `score` in real git repositories.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "the tests that use them need Linux")
+)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -124,6 +129,7 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn record_writes_the_scores_of_the_current_head() {
     let repo = Repo::new("writes", &[]);
@@ -144,6 +150,7 @@ fn record_writes_the_scores_of_the_current_head() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn record_carries_budgets_over_from_the_previous_record() {
     let previous = record_text(5, "boot_ms = 141.2\nbinary_bytes = 9312000\n");
@@ -186,6 +193,7 @@ fn pinned_repo(name: &str) -> Repo {
     repo
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn record_writes_the_sizes_of_the_pinned_guest_files() {
     let repo = pinned_repo("pinned");
@@ -202,6 +210,7 @@ fn record_writes_the_sizes_of_the_pinned_guest_files() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn record_refuses_a_guest_file_that_isnt_what_its_pin_names() {
     let repo = pinned_repo("pinned-stale");
@@ -216,6 +225,7 @@ fn record_refuses_a_guest_file_that_isnt_what_its_pin_names() {
     assert!(!repo.root.join("harness/ledger/6.toml").exists());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn record_refuses_a_pinned_guest_file_that_the_tests_didnt_fetch() {
     let repo = pinned_repo("pinned-missing");
@@ -230,6 +240,7 @@ fn record_refuses_a_pinned_guest_file_that_the_tests_didnt_fetch() {
     assert!(!repo.root.join("harness/ledger/6.toml").exists());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn record_can_write_over_an_earlier_attempt() {
     let repo = Repo::new("again", &[]);

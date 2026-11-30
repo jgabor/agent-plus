@@ -334,12 +334,13 @@ servers, so code that ran once can add a server that starts on later runs.
   calls: the system C toolchain on Linux, or the Xcode Command Line Tools
   on macOS.
 
-That covers everything `ap` runs on your host, including the VMM, the
-network stack, TLS ([graviola](https://github.com/ctz/graviola)), the
-filesystem, and the display codec. It can't cover what runs inside the
-guest: the Linux kernel, the Debian userland, Chromium, the harnesses, and
-the xkbcommon library our compositor needs come from their own projects,
-pinned by digest.
+That covers all of `ap`, including the VMM, the network stack, TLS
+([graviola](https://github.com/ctz/graviola)), the filesystem, and the
+display codec. It doesn't cover the `git` on your host, which `ap build`
+runs to fetch a remote source, and `ap apply` runs to import a branch. It
+can't cover what runs inside the guest: the Linux kernel, the Debian
+userland, Chromium, the harnesses, and the xkbcommon library our compositor
+needs come from their own projects, pinned by digest.
 
 ### Prior art
 

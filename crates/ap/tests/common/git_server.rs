@@ -235,3 +235,78 @@ fn backend(
     response.extend_from_slice(content);
     Ok(response)
 }
+
+/// An HTTPS proxy on loopback that takes every `CONNECT` to the tests' git
+/// server, whatever host it names. With `https_proxy` set to it, `git`
+/// fetches a source that only GitHub's forms can name, such as one with a
+/// subdirectory, from that server. Its thread ends with the test process.
+pub struct Proxy {
+    pub port: u16,
+    /// What each `CONNECT` asked for, such as `github.com:443`, in order.
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Proxy {
+    /// A proxy to the git server on `port`.
+    pub fn start(port: u16) -> Proxy {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let own = listener.local_addr().unwrap().port();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let recorded = asked.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(client) = stream else { continue };
+                let recorded = recorded.clone();
+                thread::spawn(move || {
+                    let _ = tunnel(client, port, &recorded);
+                });
+            }
+        });
+        Proxy { port: own, asked }
+    }
+
+    /// The value of `https_proxy` that sends `git` here.
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+/// Reads a `CONNECT` from `client`, and then copies bytes both ways between
+/// it and the git server on `port`.
+fn tunnel(client: std::net::TcpStream, port: u16, asked: &Mutex<Vec<String>>) -> io::Result<()> {
+    let mut reader = BufReader::new(client.try_clone()?);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let mut parts = line.split_whitespace();
+    if parts.next() != Some("CONNECT") {
+        return Ok(());
+    }
+    asked
+        .lock()
+        .unwrap()
+        .push(parts.next().unwrap_or("").to_string());
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header)? == 0 || header.trim_end().is_empty() {
+            break;
+        }
+    }
+    let server = std::net::TcpStream::connect(("127.0.0.1", port))?;
+    let mut to_client = client.try_clone()?;
+    to_client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
+    let mut to_server = server.try_clone()?;
+    let up = thread::spawn(move || {
+        // What the client sent after its headers is already buffered.
+        let _ = io::copy(&mut reader, &mut to_server);
+        let _ = to_server.shutdown(std::net::Shutdown::Write);
+    });
+    let mut from_server = server;
+    let _ = io::copy(&mut from_server, &mut to_client);
+    let _ = to_client.shutdown(std::net::Shutdown::Write);
+    let _ = up.join();
+    Ok(())
+}

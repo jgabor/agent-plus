@@ -89,24 +89,26 @@ pub fn pin_harness(home: &Path, dir: &Path) {
     .unwrap();
 }
 
-// A self-signed certificate for `localhost`, valid until 2126. It's trusted
-// only by the clients these tests build, so its key protects nothing.
+// A self-signed certificate for `localhost` and `github.com`, valid until
+// 2126. It's trusted only by the clients these tests build, so its key
+// protects nothing. `github.com` lets a test reach its own server through a
+// proxy, as a source that only GitHub's forms can name.
 const CERT: &str = "-----BEGIN CERTIFICATE-----
-MIIBkjCCATigAwIBAgIUKo7VEB3v57sU3eXd/W6G4jkwzgcwCgYIKoZIzj0EAwIw
-FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTEwOTE0NDYwNloYDzIxMjYxMDE2
-MTQ0NjA2WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO
-PQMBBwNCAATLNXdJ+wCT3FFz+TbeyJz0PfkxNEKCiqGEuHaCoco3ZuRptVGExCa4
-JrgarkFAnFDBVnliryVLZIZmJyvgP+kKo2YwZDAdBgNVHQ4EFgQUJGEA0tybv+W0
-+Ax4bN+yZx27vs4wHwYDVR0jBBgwFoAUJGEA0tybv+W0+Ax4bN+yZx27vs4wFAYD
-VR0RBA0wC4IJbG9jYWxob3N0MAwGA1UdEwEB/wQCMAAwCgYIKoZIzj0EAwIDSAAw
-RQIgChZzpHJEJfBlwLJjLMDLVaM6+T5/tyvUKuTEchZ8veICIQCpQZUh7CGuu45X
-UUYQOfUpWKiQ8qAUv2Yto+dEVabYcA==
+MIIBfTCCASOgAwIBAgIUevk+zpA3P7/meoCIVgwj4T33hqAwCgYIKoZIzj0EAwIw
+FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTEzMDEwMzAxMFoYDzIxMjYxMTA2
+MTAzMDEwWjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO
+PQMBBwNCAARQZI1Prritf2bKkrPtRSlxmiyZaV+ikV449wERuUslN+j5vd7y1Jjo
+wUMwodSwFhcHvOY5HYshJDoMDYxbTD36o1EwTzAdBgNVHQ4EFgQUg7uG341D27Z4
+oFcvfmxGshf+ydwwIAYDVR0RBBkwF4IJbG9jYWxob3N0ggpnaXRodWIuY29tMAwG
+A1UdEwEB/wQCMAAwCgYIKoZIzj0EAwIDSAAwRQIgbZTTXGeTjjP5ae9MtDfHBVYw
+Cuk9PVpYbyzRENmK1dACIQD5oBI4ok4Hdlxgb28WD7RqMc0F0/To1N6YhkQ5mu/N
+kA==
 -----END CERTIFICATE-----
 ";
 const KEY: &str = "-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgB9RUgEImB2I1Guvk
-eXVzHPDywIrYfllulLAfhVrw5tmhRANCAATLNXdJ+wCT3FFz+TbeyJz0PfkxNEKC
-iqGEuHaCoco3ZuRptVGExCa4JrgarkFAnFDBVnliryVLZIZmJyvgP+kK
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg7KU1ClZJ9g1KkzE6
+Vds97YyfjjvvgBhtOWImcdXndcuhRANCAARQZI1Prritf2bKkrPtRSlxmiyZaV+i
+kV449wERuUslN+j5vd7y1JjowUMwodSwFhcHvOY5HYshJDoMDYxbTD36
 -----END PRIVATE KEY-----
 ";
 
@@ -201,7 +203,7 @@ impl Server {
 }
 
 /// The configuration of a TLS server that presents the certificate for
-/// `localhost`.
+/// `localhost` and `github.com`.
 fn tls_config() -> Arc<ServerConfig> {
     let certs = vec![CertificateDer::from_pem_slice(CERT.as_bytes()).unwrap()];
     let key = PrivateKeyDer::from_pem_slice(KEY.as_bytes()).unwrap();

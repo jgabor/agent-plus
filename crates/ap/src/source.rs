@@ -19,6 +19,11 @@
 //! [`Repo::image`] reads the fetched objects with `crates/git`, and writes
 //! the clone: the commit's tree, and a `.git` that holds the fetched packs,
 //! the refs, and an index that the host's `git read-tree` writes.
+//!
+//! [`Skills::read`] finds the skills that a `SKILL` with a remote source
+//! installs, in the commit's tree below its subdirectory, by SPEC.md's
+//! `### SKILL`, and [`Skills::image`] writes them, and nothing else from the
+//! commit, into the harness's skills directory.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -158,16 +163,7 @@ pub fn fetch(
     cache: &Path,
     credentials: Credentials,
 ) -> io::Result<PathBuf> {
-    let dir = cache.join("git");
-    let mut name = match history {
-        true => format!("{commit}.history"),
-        false => commit.to_string(),
-    };
-    if credentials == Credentials::Yours {
-        name.push('.');
-        name.push_str(&sha256_hex(url.as_bytes()));
-    }
-    let fetched = dir.join(name);
+    let fetched = fetched(url, commit, history, cache, credentials);
     if fs::symlink_metadata(&fetched).is_ok() {
         return Ok(fetched);
     }
@@ -215,6 +211,38 @@ pub fn fetch(
             format!("{}: {error}", fetched.display()),
         )),
     }
+}
+
+/// The bare repository that [`fetch`] would return, if the download cache
+/// `cache` holds it, without fetching anything.
+pub fn cached(
+    url: &str,
+    commit: &Id,
+    history: bool,
+    cache: &Path,
+    credentials: Credentials,
+) -> Option<PathBuf> {
+    let fetched = fetched(url, commit, history, cache, credentials);
+    fs::symlink_metadata(&fetched).is_ok().then_some(fetched)
+}
+
+/// Where [`fetch`] keeps what it fetched, as this module says.
+fn fetched(
+    url: &str,
+    commit: &Id,
+    history: bool,
+    cache: &Path,
+    credentials: Credentials,
+) -> PathBuf {
+    let mut name = match history {
+        true => format!("{commit}.history"),
+        false => commit.to_string(),
+    };
+    if credentials == Credentials::Yours {
+        name.push('.');
+        name.push_str(&sha256_hex(url.as_bytes()));
+    }
+    cache.join("git").join(name)
 }
 
 /// A directory of its own in the download cache, which holds what `git`
@@ -356,7 +384,21 @@ fn run(mut command: Command, what: &str) -> io::Result<Output> {
 fn sha256_hex(data: &[u8]) -> String {
     let mut hash = Sha256Context::new();
     hash.update(data);
-    hash.finish().iter().map(|b| format!("{b:02x}")).collect()
+    hex(&hash.finish())
+}
+
+/// The SHA-256 of `fields`, each after its length, so that none can run
+/// into the next, in lowercase hex.
+fn key<'a>(fields: impl IntoIterator<Item = &'a [u8]>) -> String {
+    let mut hash = Sha256Context::new();
+    for field in fields {
+        crate::add::field(&mut hash, field);
+    }
+    hex(&hash.finish())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn read_failed(error: git::Error) -> io::Error {
@@ -384,19 +426,15 @@ impl Repo {
     /// The layer's key: the SHA-256 of everything the image is made from,
     /// in lowercase hex.
     pub fn key(&self) -> String {
-        let mut hash = Sha256Context::new();
-        let mut field = |bytes: &[u8]| {
-            hash.update(&(bytes.len() as u64).to_le_bytes());
-            hash.update(bytes);
-        };
-        field(b"REPO");
-        field(self.url.as_bytes());
-        field(&self.resolved.commit.0);
-        field(self.resolved.name.as_deref().unwrap_or("").as_bytes());
-        field(self.guest.as_bytes());
-        field(&[u8::from(self.history)]);
-        field(&[u8::from(self.credentials)]);
-        hash.finish().iter().map(|b| format!("{b:02x}")).collect()
+        key([
+            &b"REPO"[..],
+            self.url.as_bytes(),
+            &self.resolved.commit.0,
+            self.resolved.name.as_deref().unwrap_or("").as_bytes(),
+            self.guest.as_bytes(),
+            &[u8::from(self.history)],
+            &[u8::from(self.credentials)],
+        ])
     }
 
     /// The layer as an uncompressed EROFS image, from the bare repository
@@ -416,36 +454,13 @@ impl Repo {
             b".git".to_vec(),
             erofs::Node::Dir(self.git_dir(fetched, cache)?),
         );
-
-        let names: Vec<&str> = (self.guest.split('/'))
-            .filter(|name| !name.is_empty())
-            .collect();
-        let Some((last, parents)) = names.split_last() else {
+        if self.guest.split('/').all(str::is_empty) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "a `REPO` can't land at `/`",
             ));
-        };
-        let mut top = BTreeMap::from([(last.as_bytes().to_vec(), erofs::Node::Dir(root))]);
-        for name in parents.iter().rev() {
-            let dir = erofs::Node::Dir(erofs::Dir {
-                mode: 0o755,
-                entries: top,
-            });
-            top = BTreeMap::from([(name.as_bytes().to_vec(), dir)]);
         }
-        let content = names.join("/").into_bytes();
-        let owner = |path: &[u8]| crate::add::entry_owner(&content, path);
-        let mut image = Vec::new();
-        let root = erofs::Dir {
-            mode: 0o755,
-            entries: top,
-        };
-        erofs::write_owned(root, &owner, &mut image).map_err(|error| match error {
-            erofs::Error::Io(error) => error,
-            error => io::Error::new(io::ErrorKind::InvalidData, error.to_string()),
-        })?;
-        Ok(image)
+        image_at(&self.guest, root)
     }
 
     /// The clone's `.git`: `HEAD`, a branch for a branch and a detached
@@ -507,6 +522,217 @@ impl Repo {
         );
         Ok(git)
     }
+}
+
+/// An uncompressed EROFS image that holds `content` at the absolute `guest`
+/// path, which isn't `/`, owned by `agent`, with the directories above it
+/// owned as [`crate::add::owner`] says.
+fn image_at(guest: &str, content: erofs::Dir) -> io::Result<Vec<u8>> {
+    let names: Vec<&str> = guest.split('/').filter(|name| !name.is_empty()).collect();
+    let mut top = erofs::Node::Dir(content);
+    for name in names.iter().rev() {
+        top = erofs::Node::Dir(dir(BTreeMap::from([(name.as_bytes().to_vec(), top)])));
+    }
+    let erofs::Node::Dir(root) = top else {
+        unreachable!("only directories nest");
+    };
+    let content = names.join("/").into_bytes();
+    let owner = |path: &[u8]| crate::add::entry_owner(&content, path);
+    let mut image = Vec::new();
+    erofs::write_owned(root, &owner, &mut image).map_err(|error| match error {
+        erofs::Error::Io(error) => error,
+        error => io::Error::new(io::ErrorKind::InvalidData, error.to_string()),
+    })?;
+    Ok(image)
+}
+
+/// One `SKILL` line with a remote source, read from its fetch, which
+/// [`Skills::image`] turns into a layer.
+pub struct Skills {
+    /// The skills it installs, in the order of their directories.
+    pub found: Vec<extensions::skill::Skill>,
+    /// The tree of each skill's directory, in the same order.
+    trees: Vec<Id>,
+    /// The bare repository the fetch wrote.
+    fetched: PathBuf,
+    /// The harness's skills directory, where the layer puts them.
+    skills: String,
+    /// What the layer is keyed by: the URL, the commit, the subdirectory,
+    /// the names, and whether your credentials fetched it.
+    key: String,
+}
+
+impl Skills {
+    /// Reads the skills that `SKILL <source> <names>` installs, where
+    /// `source` is `remote` and resolved to `commit`, from the bare
+    /// repository `fetched`, which your credentials fetched if
+    /// `credentials`. They go in `skills`, the harness's skills directory.
+    /// Only the tree below the source's subdirectory is read, and a
+    /// subdirectory the commit doesn't have is an error that names it. The
+    /// skills are found as SPEC.md's `SKILL` says, and two with one name are
+    /// an error.
+    pub fn read(
+        remote: &agentfile::Remote,
+        commit: &Id,
+        names: &[String],
+        credentials: bool,
+        fetched: &Path,
+        skills: &str,
+    ) -> io::Result<Skills> {
+        let repository = Repository::at(fetched);
+        let mut tree = (repository.object(commit).map_err(read_failed)?)
+            .ok_or_else(|| missing(commit))?
+            .commit()
+            .map_err(read_failed)?
+            .tree;
+        let subdirectory = remote.subdirectory.as_deref().unwrap_or("");
+        tree = subtree(&repository, &tree, subdirectory)?.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{commit} has no directory `{}`", printable(subdirectory)),
+            )
+        })?;
+        let mut files = BTreeMap::new();
+        list(&repository, &tree, &mut String::new(), 0, &mut files)?;
+        let root = match subdirectory.rsplit_once('/') {
+            Some((_, last)) => last,
+            None if subdirectory.is_empty() => remote.name(),
+            None => subdirectory,
+        };
+        let asked: Vec<&str> = names.iter().map(String::as_str).collect();
+        let at = |path: &str| match subdirectory {
+            "" => path.to_string(),
+            subdirectory => format!("{subdirectory}/{path}"),
+        };
+        let found =
+            extensions::skill::find(root, files.keys().map(String::as_str), &asked, |path| {
+                match files.get(path) {
+                    Some((0o120000, _)) => Err(io::Error::other("it is a symlink")),
+                    Some((_, id)) => blob(&repository, id),
+                    None => Err(io::ErrorKind::NotFound.into()),
+                }
+            });
+        let found = crate::add::found_skills(found, &format!("{commit}"), at)?;
+        let mut trees = Vec::new();
+        for one in &found {
+            let id = subtree(&repository, &tree, &one.directory)?;
+            trees.push(id.ok_or_else(|| missing(&tree))?);
+        }
+        let credentials = [u8::from(credentials)];
+        let count = (names.len() as u64).to_le_bytes();
+        let fields: [&[u8]; 7] = [
+            b"SKILL",
+            remote.repository.as_bytes(),
+            &commit.0,
+            subdirectory.as_bytes(),
+            skills.as_bytes(),
+            &credentials,
+            &count,
+        ];
+        let fields = fields.into_iter().chain(names.iter().map(String::as_bytes));
+        Ok(Skills {
+            found,
+            trees,
+            fetched: fetched.to_path_buf(),
+            skills: skills.to_string(),
+            key: key(fields),
+        })
+    }
+
+    /// The layer's key.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// The layer as an uncompressed EROFS image: each skill's directory, as
+    /// `git checkout` writes it, under its name in the skills directory, all
+    /// owned by `agent`.
+    pub fn image(&self) -> io::Result<Vec<u8>> {
+        let repository = Repository::at(&self.fetched);
+        let mut placed = BTreeMap::new();
+        for (one, tree) in self.found.iter().zip(&self.trees) {
+            let node = erofs::Node::Dir(worktree(&repository, tree, 0)?);
+            placed.insert(one.name.as_bytes().to_vec(), node);
+        }
+        image_at(&self.skills, dir(placed))
+    }
+}
+
+/// The entries of the tree `id`.
+fn entries(repository: &Repository, id: &Id) -> io::Result<Vec<git::TreeEntry>> {
+    (repository.object(id).map_err(read_failed)?)
+        .ok_or_else(|| missing(id))?
+        .entries()
+        .map_err(read_failed)
+}
+
+/// The tree at `path`, relative to the tree `id`, with `/` between its
+/// parts, or `None` if there is no directory there.
+fn subtree(repository: &Repository, id: &Id, path: &str) -> io::Result<Option<Id>> {
+    let mut id = *id;
+    for part in path.split('/').filter(|part| !part.is_empty()) {
+        let found = entries(repository, &id)?
+            .into_iter()
+            .find(|entry| entry.mode == 0o40000 && entry.name == part.as_bytes());
+        match found {
+            Some(entry) => id = entry.id,
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(id))
+}
+
+/// The bytes of the blob `id`.
+fn blob(repository: &Repository, id: &Id) -> io::Result<Vec<u8>> {
+    let object = (repository.object(id).map_err(read_failed)?).ok_or_else(|| missing(id))?;
+    if object.kind != Kind::Blob {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{id} is a {}, not a blob", object.kind),
+        ));
+    }
+    Ok(object.data)
+}
+
+/// Adds each file and symlink in the tree `id`, which is `rel` below the
+/// top, to `files` by its path, with its mode and blob. A path that isn't
+/// UTF-8 can't be a skill's, and is left out, as is a submodule.
+fn list(
+    repository: &Repository,
+    id: &Id,
+    rel: &mut String,
+    depth: usize,
+    files: &mut BTreeMap<String, (u32, Id)>,
+) -> io::Result<()> {
+    if depth > MAX_DEPTH {
+        return Err(too_deep());
+    }
+    for entry in entries(repository, id)? {
+        let Ok(name) = std::str::from_utf8(&entry.name) else {
+            continue;
+        };
+        let len = rel.len();
+        if !rel.is_empty() {
+            rel.push('/');
+        }
+        rel.push_str(name);
+        match entry.mode {
+            0o40000 => list(repository, &entry.id, rel, depth + 1, files)?,
+            0o160000 => {}
+            mode => {
+                files.insert(rel.clone(), (mode, entry.id));
+            }
+        }
+        rel.truncate(len);
+    }
+    Ok(())
+}
+
+fn too_deep() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("the tree nests deeper than {MAX_DEPTH} directories"),
+    )
 }
 
 /// The index of `commit`'s tree, as the host's `git read-tree` writes it
@@ -589,17 +815,10 @@ fn file(mode: u16, data: Vec<u8>) -> erofs::Node {
 /// name that git wouldn't check out, such as `.git`, is an error.
 fn worktree(repository: &Repository, id: &Id, depth: usize) -> io::Result<erofs::Dir> {
     if depth > MAX_DEPTH {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("the tree nests deeper than {MAX_DEPTH} directories"),
-        ));
+        return Err(too_deep());
     }
-    let tree = repository
-        .object(id)
-        .map_err(read_failed)?
-        .ok_or_else(|| missing(id))?;
-    let mut entries = BTreeMap::new();
-    for entry in tree.entries().map_err(read_failed)? {
+    let mut placed = BTreeMap::new();
+    for entry in entries(repository, id)? {
         let name = entry.name;
         if matches!(&name[..], b"" | b"." | b"..")
             || name.eq_ignore_ascii_case(b".git")
@@ -613,19 +832,7 @@ fn worktree(repository: &Repository, id: &Id, depth: usize) -> io::Result<erofs:
                 ),
             ));
         }
-        let blob = |id: &Id| -> io::Result<Vec<u8>> {
-            let object = repository
-                .object(id)
-                .map_err(read_failed)?
-                .ok_or_else(|| missing(id))?;
-            if object.kind != Kind::Blob {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("{id} is a {}, not a blob", object.kind),
-                ));
-            }
-            Ok(object.data)
-        };
+        let blob = |id: &Id| blob(repository, id);
         let node = match entry.mode {
             0o40000 => erofs::Node::Dir(worktree(repository, &entry.id, depth + 1)?),
             0o160000 => erofs::Node::Dir(dir(BTreeMap::new())),
@@ -642,7 +849,7 @@ fn worktree(repository: &Repository, id: &Id, depth: usize) -> io::Result<erofs:
                 ));
             }
         };
-        entries.insert(name, node);
+        placed.insert(name, node);
     }
-    Ok(dir(entries))
+    Ok(dir(placed))
 }

@@ -16,11 +16,14 @@
 //! git credentials for the source, as for any grant that widens, and fetches
 //! again with them. The lock marks the source, so a later build lists the
 //! grant before it fetches anything, except `ap update`, which forgets the
-//! mark with the commit. Each `SKILL` with a local source is a layer that
-//! puts its skills in the harness's skills directory, as `ap::add` says, and
-//! two skills with one name fail. The other tiers, a `REPO` with a local
-//! source, a `SKILL` with a remote one, and the instructions that need any
-//! other fetch, fail.
+//! mark with the commit. Each `SKILL` is a layer that puts its skills in the
+//! harness's skills directory, as `ap::add` says for a local source, and
+//! `ap::source` for a remote one, and two skills with one name fail. A
+//! remote `SKILL` resolves as a `REPO` does, and its commit is fetched into
+//! the download cache unless the cache holds it, because its skills are read
+//! from there, on every build, to find two with one name. The other tiers,
+//! a `REPO` with a local source, and the instructions that need any other
+//! fetch, fail.
 //!
 //! `ap update` builds the same way, once `ap::lock::Lock::forget` has
 //! forgotten what it resolves again.
@@ -146,6 +149,8 @@ struct Planned {
 enum Content {
     /// An `ADD` or a `SKILL`, from what it read on the host.
     Add(add::Layer),
+    /// A `SKILL` with a remote source, from its fetch in the download cache.
+    Skills(source::Skills),
     Image(Vec<u8>),
     /// A layer to download, unless the store has it.
     Fetch(Pin<'static>),
@@ -242,8 +247,8 @@ fn build(args: &Args) -> Result<(), String> {
         lock: &lock,
         cache: cache.as_deref(),
     };
-    let (planned, warnings, prompted) =
-        plan(&instructions, &mut resolved, &cached, dir_name).map_err(report)?;
+    let first = plan(&instructions, &mut resolved, &cached, dir_name).map_err(report)?;
+    let warnings = first.warnings;
     if args.strict && !warnings.is_empty() {
         return Err(report(warnings));
     }
@@ -269,12 +274,9 @@ fn build(args: &Args) -> Result<(), String> {
         ap::approval::grants(&instructions, |text| resolved.get(text)).map_err(report)?;
     // A source that the lock says needed your git credentials needs them
     // again, so you approve them before anything is fetched.
-    let named: Vec<String> = (Sources::read(&instructions).unwrap_or_default().repo)
+    let named: Vec<String> = remotes(&instructions)
         .into_iter()
-        .filter_map(|repo| match repo.source {
-            Source::Remote(remote) => Some(remote.repository),
-            Source::Local(_) => None,
-        })
+        .map(|line| line.remote.repository)
         .collect();
     for locked in &lock.sources {
         if locked.credentials && named.contains(&locked.repository) {
@@ -361,17 +363,26 @@ fn build(args: &Args) -> Result<(), String> {
         cache: Some(&cache),
     };
 
-    // A changed lock plans the layers again, with the harness it locks.
-    let mut planned = (!changed).then_some((planned, prompted));
+    // A changed lock plans the layers again, with the harness it locks, and
+    // so does a plan that left out a remote `SKILL` that only now is in the
+    // download cache.
+    let mut planned =
+        (!changed && first.left_out.is_none()).then_some((first.layers, first.prompted));
     let mut use_cache = true;
     let lines = loop {
         // The first try uses the planned layers. A retry plans them again.
         let (current, prompted) = match planned.take() {
             Some(current) => current,
             None => {
-                let (layers, _, prompted) =
+                let again =
                     plan(&instructions, &mut resolved, &cached, dir_name).map_err(report)?;
-                (layers, prompted)
+                // Every source is settled now, so nothing is left out.
+                if let Some(line) = again.left_out {
+                    return Err(format!(
+                        "{shown}:{line}: the download cache doesn't hold the commit that was just fetched"
+                    ));
+                }
+                (again.layers, again.prompted)
             }
         };
         // Text stays in the layers. Only that there is a prompt is kept, which
@@ -538,6 +549,7 @@ fn store_layers(
         }
         let image = match content {
             Content::Add(add) => add.image(),
+            Content::Skills(skills) => skills.image(),
             Content::Image(image) => Ok(image),
             Content::Harness(locked, path) => harness(&locked, &path),
             Content::Repo(mut repo, cache) => {
@@ -661,16 +673,15 @@ fn read_lock(path: &Path, context: &Path) -> Result<Lock, String> {
 }
 
 /// Checks the Agentfile against the host, and plans its layers: the OS first,
-/// then the locked harness, one for each `ADD`, in line order, and the harness
-/// configuration last. It returns every error it finds, or the layers and the
-/// warnings.
-/// The agent's layers, any warnings, and whether it has a non-empty prompt.
+/// then the locked harness, one for each `ADD`, `REPO`, and `SKILL`, in line
+/// order, and the harness configuration last. It returns every error it
+/// finds, or the plan.
 fn plan(
     instructions: &[Instruction],
     resolved: &mut Resolved,
     cached: &Cached,
     dir_name: &str,
-) -> Result<(Vec<Planned>, Vec<Error>, bool), Vec<Error>> {
+) -> Result<Plan, Vec<Error>> {
     let mut errors = Vec::new();
     let settings = take(&mut errors, Settings::read(instructions));
     // The line of the `OS` instruction, if there is one.
@@ -751,19 +762,6 @@ fn plan(
             Source::Remote(_) => continue,
         };
         errors.push(fail(repo.line, message));
-    }
-    for skill in sources.iter().flat_map(|sources| &sources.skill) {
-        if let Source::Remote(_) = skill.source {
-            let written = (instructions.iter())
-                .find(|instruction| instruction.line == skill.line)
-                .and_then(|instruction| instruction.arguments.first())
-                .map(|source| agentfile::print_argument(source))
-                .unwrap_or_default();
-            errors.push(fail(
-                skill.line,
-                format!("`SKILL` with a remote source, `{written}`, is not built yet"),
-            ));
-        }
     }
     // Checking `ADD` and `SHARE` on the host needs their typed values.
     let (Some(settings), Some(sources), Some(files), Some(guest)) =
@@ -861,17 +859,61 @@ fn plan(
     // Each skill's name, and the line it comes from.
     let mut named: Vec<(String, usize)> = Vec::new();
     let skills = ap::adapter::skills(settings.agent.harness);
+    let mut left_out = None;
     for skill in &sources.skill {
-        let Source::Local(path) = &skill.source else {
-            continue;
-        };
-        let layer = (resolved.get(path))
-            .and_then(|host| add::Layer::skills(path, &skill.names, &host, skills));
-        let (layer, found) = match layer {
-            Ok(read) => read,
-            Err(error) => {
-                errors.push(fail(skill.line, error.to_string()));
-                continue;
+        let (content, found, key) = match &skill.source {
+            Source::Local(path) => {
+                let layer = (resolved.get(path))
+                    .and_then(|host| add::Layer::skills(path, &skill.names, &host, skills));
+                match layer {
+                    Ok((layer, found)) => {
+                        let warned = layer.warnings.iter();
+                        warnings.extend(warned.map(|w| fail(skill.line, w.clone())));
+                        let key = layer.key.clone();
+                        (Content::Add(layer), found, key)
+                    }
+                    Err(error) => {
+                        errors.push(fail(skill.line, error.to_string()));
+                        continue;
+                    }
+                }
+            }
+            Source::Remote(remote) => {
+                let reference = remote.reference.as_deref().unwrap_or(source::DEFAULT);
+                let locked = cached.lock.source(&remote.repository, reference);
+                let fetched = locked.zip(cached.cache).and_then(|(locked, cache)| {
+                    let credentials = match locked.credentials {
+                        true => Credentials::Yours,
+                        false => Credentials::Off,
+                    };
+                    let commit = &locked.resolved.commit;
+                    source::cached(&remote.repository, commit, false, cache, credentials)
+                        .map(|fetched| (locked, fetched))
+                });
+                let Some((locked, fetched)) = fetched else {
+                    // `ap build` fetches it after approval, and plans again.
+                    left_out.get_or_insert(skill.line);
+                    continue;
+                };
+                let read = source::Skills::read(
+                    remote,
+                    &locked.resolved.commit,
+                    &skill.names,
+                    locked.credentials,
+                    &fetched,
+                    skills,
+                );
+                match read {
+                    Ok(read) => {
+                        let found = read.found.clone();
+                        let key = read.key().to_string();
+                        (Content::Skills(read), found, key)
+                    }
+                    Err(error) => {
+                        errors.push(fail(skill.line, format!("{}: {error}", remote.repository)));
+                        continue;
+                    }
+                }
             }
         };
         for one in found {
@@ -884,13 +926,12 @@ fn plan(
             }
             named.push((one.name, skill.line));
         }
-        warnings.extend(layer.warnings.iter().map(|w| fail(skill.line, w.clone())));
         placed.push(Planned {
             line: skill.line,
             label: label(instructions, skill.line),
-            key: layer.key.clone(),
+            key,
             level,
-            content: Content::Add(layer),
+            content,
         });
     }
     placed.sort_by_key(|layer| layer.line);
@@ -915,14 +956,65 @@ fn plan(
         content: Content::Image(image),
     });
     warnings.sort_by_key(|warning| warning.line);
-    Ok((planned, warnings, prompt.is_some()))
+    Ok(Plan {
+        layers: planned,
+        warnings,
+        prompted: prompt.is_some(),
+        left_out,
+    })
 }
 
-/// What the lock pins for each `REPO` with a remote source, in line order,
-/// one for each repository and ref. A source the lock doesn't pin resolves,
-/// and its commit is fetched into the download cache `cache`, with your git
-/// credentials if `approving` approves them. An error comes with its line,
-/// and a refusal of your credentials with none.
+/// What [`plan`] returns.
+struct Plan {
+    layers: Vec<Planned>,
+    warnings: Vec<Error>,
+    /// Whether the agent has a non-empty prompt.
+    prompted: bool,
+    /// The line of the first remote `SKILL` that the plan left out, because
+    /// the lock doesn't pin it or the download cache doesn't hold its
+    /// commit, and only a fetch can read its skills.
+    left_out: Option<usize>,
+}
+
+/// A `REPO` or `SKILL` line with a remote source.
+struct RemoteLine {
+    line: usize,
+    remote: agentfile::Remote,
+    /// Whether it keeps the whole history, which only a `REPO` can.
+    history: bool,
+    /// Whether it is a `SKILL`, whose skills are read from its fetch.
+    skill: bool,
+}
+
+/// Each `REPO` and `SKILL` with a remote source, in line order.
+fn remotes(instructions: &[Instruction]) -> Vec<RemoteLine> {
+    let sources = Sources::read(instructions).unwrap_or_default();
+    let repos =
+        (sources.repo.into_iter()).map(|repo| (repo.line, repo.source, repo.history, false));
+    let skills = (sources.skill.into_iter()).map(|skill| (skill.line, skill.source, false, true));
+    let mut remotes: Vec<RemoteLine> = repos
+        .chain(skills)
+        .filter_map(|(line, source, history, skill)| match source {
+            Source::Remote(remote) => Some(RemoteLine {
+                line,
+                remote,
+                history,
+                skill,
+            }),
+            Source::Local(_) => None,
+        })
+        .collect();
+    remotes.sort_by_key(|remote| remote.line);
+    remotes
+}
+
+/// What the lock pins for each `REPO` and `SKILL` with a remote source, in
+/// line order, one for each repository and ref. A source the lock doesn't
+/// pin resolves, and its commit is fetched into the download cache `cache`,
+/// with your git credentials if `approving` approves them. So is the commit
+/// of each `SKILL` that the cache doesn't hold, with your credentials when
+/// the source needs them. An error comes with its line, and a refusal of
+/// your credentials with none.
 fn settle_sources(
     instructions: &[Instruction],
     lock: &Lock,
@@ -930,44 +1022,75 @@ fn settle_sources(
     approving: &mut Approving,
 ) -> Result<Vec<lock::Source>, (Option<usize>, String)> {
     let mut settled: Vec<lock::Source> = Vec::new();
-    let sources = Sources::read(instructions).unwrap_or_default();
-    for repo in &sources.repo {
-        let Source::Remote(remote) = &repo.source else {
-            continue;
-        };
+    // Each `SKILL`'s line, repository, and commit.
+    let mut skills = Vec::new();
+    for RemoteLine {
+        line,
+        remote,
+        history,
+        skill,
+    } in remotes(instructions)
+    {
         let repository = &remote.repository;
         let reference = remote.reference.as_deref().unwrap_or(source::DEFAULT);
-        if settled
-            .iter()
-            .any(|source| &source.repository == repository && source.reference == reference)
-        {
-            continue;
-        }
-        let resolved = match lock.source(repository, reference) {
-            Some(locked) => locked.resolved.clone(),
-            // A new resolution is fetched before the lock records it, so
-            // the lock records only a commit the remote has.
-            None => (approving
-                .anonymous_first(repository, |credentials| {
-                    let resolved = source::resolve(repository, reference, cache, credentials)?;
-                    source::fetch(
-                        repository,
-                        &resolved.commit,
-                        repo.history,
-                        cache,
-                        credentials,
-                    )?;
-                    Ok(resolved)
-                })
-                .map_err(|refused| (None, refused))?)
-            .map_err(|error| (Some(repo.line), format!("{repository}: {error}")))?,
+        let failed = |error: io::Error| (Some(line), format!("{repository}: {error}"));
+        let earlier = (settled.iter())
+            .find(|source| &source.repository == repository && source.reference == reference);
+        let commit = match (earlier, lock.source(repository, reference)) {
+            (Some(earlier), _) => earlier.resolved.commit,
+            (None, locked) => {
+                let resolved = match locked {
+                    Some(locked) => locked.resolved.clone(),
+                    // A new resolution is fetched before the lock records
+                    // it, so the lock records only a commit the remote has.
+                    None => (approving
+                        .anonymous_first(repository, |credentials| {
+                            let resolved =
+                                source::resolve(repository, reference, cache, credentials)?;
+                            source::fetch(
+                                repository,
+                                &resolved.commit,
+                                history,
+                                cache,
+                                credentials,
+                            )?;
+                            Ok(resolved)
+                        })
+                        .map_err(|refused| (None, refused))?)
+                    .map_err(failed)?,
+                };
+                let commit = resolved.commit;
+                settled.push(lock::Source {
+                    repository: repository.clone(),
+                    reference: reference.to_string(),
+                    resolved,
+                    credentials: false,
+                });
+                commit
+            }
         };
-        settled.push(lock::Source {
-            repository: repository.clone(),
-            reference: reference.to_string(),
-            resolved,
-            credentials: false,
-        });
+        if skill {
+            skills.push((line, repository.clone(), commit));
+        }
+    }
+    // A `SKILL`'s skills are read from a fetch of its one commit, which the
+    // cache keeps apart by whether your credentials fetched it. A fetch that
+    // finds a repository needs them makes each fetch of it again, with them.
+    loop {
+        let needed = approving.grants.credentials.len();
+        for (line, repository, commit) in &skills {
+            let fetch = |credentials| source::fetch(repository, commit, false, cache, credentials);
+            let fetched = match approving.needs(repository) {
+                true => fetch(Credentials::Yours),
+                false => approving
+                    .anonymous_first(repository, fetch)
+                    .map_err(|refused| (None, refused))?,
+            };
+            fetched.map_err(|error| (Some(*line), format!("{repository}: {error}")))?;
+        }
+        if approving.grants.credentials.len() == needed {
+            break;
+        }
     }
     // Every ref of a repository that needs your credentials is marked.
     for source in &mut settled {

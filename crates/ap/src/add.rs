@@ -119,30 +119,10 @@ impl Layer {
                     Some(None) => Err(io::Error::other("it is a symlink")),
                     None => Err(io::ErrorKind::NotFound.into()),
                 }
-            })
-            .map_err(|error| {
-                use extensions::skill::Error;
-                io::Error::other(match error {
-                    Error::Read { path, error } => {
-                        format!(
-                            "couldn't read {}: {error}",
-                            host.path().join(path).display()
-                        )
-                    }
-                    Error::Invalid { path, problem } => {
-                        format!("{}: {problem}", host.path().join(path).display())
-                    }
-                    error => format!("{shown}: {error}"),
-                })
-            })?;
-        for (at, one) in found.iter().enumerate() {
-            if let Some(other) = found[..at].iter().find(|other| other.name == one.name) {
-                return Err(io::Error::other(format!(
-                    "{shown}: two skills are named `{}`, in `{}` and `{}`",
-                    one.name, other.directory, one.directory
-                )));
-            }
-        }
+            });
+        let found = found_skills(found, &shown, |path| {
+            host.path().join(path).display().to_string()
+        })?;
         let mut placed = BTreeMap::new();
         for one in &found {
             let entry = match one.directory.as_str() {
@@ -215,6 +195,33 @@ impl Layer {
         )?;
         Ok(out)
     }
+}
+
+/// The skills that [`extensions::skill::find`] found in the tree shown as
+/// `shown`, or its error, with each path in the tree as `at` shows it. Two
+/// skills with one name are an error too.
+pub fn found_skills(
+    found: Result<Vec<extensions::skill::Skill>, extensions::skill::Error>,
+    shown: &str,
+    at: impl Fn(&str) -> String,
+) -> io::Result<Vec<extensions::skill::Skill>> {
+    use extensions::skill::Error;
+    let found = found.map_err(|error| {
+        io::Error::other(match error {
+            Error::Read { path, error } => format!("couldn't read {}: {error}", at(&path)),
+            Error::Invalid { path, problem } => format!("{}: {problem}", at(&path)),
+            error => format!("{shown}: {error}"),
+        })
+    })?;
+    for (index, one) in found.iter().enumerate() {
+        if let Some(other) = found[..index].iter().find(|other| other.name == one.name) {
+            return Err(io::Error::other(format!(
+                "{shown}: two skills are named `{}`, in `{}` and `{}`",
+                one.name, other.directory, one.directory
+            )));
+        }
+    }
+    Ok(found)
 }
 
 fn dir(mode: u16, entries: BTreeMap<Vec<u8>, Entry>) -> erofs::Dir {
@@ -293,7 +300,7 @@ pub fn entry_owner(content: &[u8], path: &[u8]) -> erofs::Owner {
 }
 
 /// Adds a field that can't run into the next one.
-fn field(hash: &mut Sha256Context, bytes: &[u8]) {
+pub(crate) fn field(hash: &mut Sha256Context, bytes: &[u8]) {
     hash.update(&(bytes.len() as u64).to_le_bytes());
     hash.update(bytes);
 }

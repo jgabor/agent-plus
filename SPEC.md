@@ -1295,6 +1295,8 @@ SKILL ./skills/my-skill
   skill.
 - Otherwise, `ap` installs every skill found under `<source>`, and `<name>`
   limits the set.
+- A subdirectory that the source's commit doesn't have is an error that
+  names it.
 - The adapter writes skills to the harness's skills directory.
 
 ### MCP

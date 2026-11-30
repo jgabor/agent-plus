@@ -18,7 +18,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use share::records::{Words, mode, number, valid_path};
+use share::records::{self, Words, mode, number, valid_path};
 
 use crate::gitignore::Gitignore;
 use crate::unified;
@@ -1428,24 +1428,10 @@ fn prune_tree(tree: &Path, path: &[u8], keep: &BTreeSet<Vec<u8>>) -> io::Result<
     Ok(left)
 }
 
-/// Quotes a record's word, as the share server does.
-fn record_word(out: &mut Vec<u8>, word: &[u8]) {
-    out.extend(b" \"");
-    for &byte in word {
-        match byte {
-            b'"' => out.extend(b"\\\""),
-            b'\\' => out.extend(b"\\\\"),
-            0x20..0x7f => out.push(byte),
-            _ => out.extend(format!("\\x{byte:02x}").bytes()),
-        }
-    }
-    out.push(b'"');
-}
-
 /// The `BASE` record of `path`.
 fn base_record(out: &mut Vec<u8>, path: &[u8], base: Option<&Base>) {
     out.extend(b"BASE");
-    record_word(out, path);
+    records::quote(out, path);
     let time = |time: i128| {
         let second = 1_000_000_000;
         format!("{}.{:09}", time.div_euclid(second), time.rem_euclid(second))
@@ -1477,7 +1463,7 @@ fn entry_record(out: &mut Vec<u8>, path: &[u8], entry: &Entry) {
         Entry::Deleted => "DELETE",
     };
     out.extend(word.bytes());
-    record_word(out, path);
+    records::quote(out, path);
     match entry {
         Entry::File { mode } => out.extend(format!(" {mode:o}").bytes()),
         Entry::Dir { mode, opaque } => {
@@ -1486,7 +1472,7 @@ fn entry_record(out: &mut Vec<u8>, path: &[u8], entry: &Entry) {
                 out.extend(b" opaque");
             }
         }
-        Entry::Symlink { target } => record_word(out, target),
+        Entry::Symlink { target } => records::quote(out, target),
         Entry::Special { kind } => match kind.as_str() {
             "CHAR" | "BLOCK" => out.extend(b" 0 0 0"),
             _ => out.extend(b" 0"),
@@ -1870,6 +1856,14 @@ mod tests {
         assert_eq!(records.entries.len(), entries.len());
         assert_eq!(records.bases[&b"a file"[..]], Some(base));
         assert_eq!(records.bases[&b"gone"[..]], None);
+    }
+
+    #[test]
+    fn a_record_quotes_its_words_as_the_share_server_does() {
+        let mut out = Vec::new();
+        // An é, a control character, and a byte that isn't UTF-8.
+        base_record(&mut out, b"\xc3\xa9\x7f\xff", None);
+        assert_eq!(out, b"BASE \"\xc3\xa9\\x7f\\xff\" none\n");
     }
 
     #[test]

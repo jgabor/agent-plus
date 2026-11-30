@@ -876,10 +876,10 @@ come first, above all of these. The comment also lists the open parents whose su
 closed, labeled or not, because closing a parent is the owner's.
 
 Triage also runs `to11y rate_limit_status` for each harness the worker brief
-names. Under the owner's actions, the comment names each harness whose result
-is stale, because nothing skips that harness while it is blocked until the
-owner fixes the check, which is usually its sign-in. It names no usage
-figure, plan, or reset time.
+names. Under the owner's actions, the comment names each harness whose check
+exits 1, or whose result is stale, because nothing skips that harness while it
+is blocked until the owner fixes the check, which is usually its sign-in. It
+names no usage figure, plan, or reset time.
 
 ### Worker
 

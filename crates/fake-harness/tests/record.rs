@@ -83,6 +83,9 @@ fn it_records_its_working_directory() {
     assert!(out.contains(&expected), "{out}");
 }
 
+/// The fake harness reads the guest's `/proc` and `/etc/passwd`. macOS has
+/// no `/proc`, and keeps its users elsewhere.
+#[cfg(target_os = "linux")]
 #[test]
 fn it_records_its_user_by_name() {
     let directory = empty_directory("user");

@@ -3,7 +3,6 @@
 //! checks in `fs/erofs/super.c`, `inode.c`, and `dir.c`.
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Cursor, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -736,7 +735,13 @@ fn mkerofs_writes_a_directory_as_it_is_on_disk() {
     fs::hard_link(tree.join("usr/bin/su"), tree.join("usr/bin/su-again")).expect("hard link");
     std::os::unix::fs::symlink("usr/bin", tree.join("bin")).expect("symlink");
     std::os::unix::fs::symlink("/nowhere", tree.join("dangling")).expect("symlink");
-    fs::write(tree.join(OsStr::from_bytes(b"\xffname")), b"not UTF-8").expect("write");
+    // APFS refuses a name that isn't UTF-8.
+    #[cfg(target_os = "linux")]
+    fs::write(
+        tree.join(std::ffi::OsStr::from_bytes(b"\xffname")),
+        b"not UTF-8",
+    )
+    .expect("write");
     fs::set_permissions(tree.join("tmp"), fs::Permissions::from_mode(0o1777)).expect("chmod");
     fs::set_permissions(tree.join("empty"), fs::Permissions::from_mode(0o700)).expect("chmod");
 

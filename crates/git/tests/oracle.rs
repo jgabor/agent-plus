@@ -633,6 +633,9 @@ fn a_broken_loose_ref_is_left_out_as_git_leaves_it_out() {
     assert_refs_match(&root);
 }
 
+/// APFS refuses a file name that isn't UTF-8, so only Linux has such a
+/// loose ref.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_ref_whose_name_is_not_utf8_leaves_the_others_readable() {
     use std::ffi::OsStr;

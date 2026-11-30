@@ -61,9 +61,9 @@ pub const EFFORT_VARIABLE: &str = "CLAUDE_CODE_EFFORT_LEVEL";
 /// before it mounts the shares the link may lead through.
 ///
 /// Claude Code 2.1.94 is the first version that reads the variable. The
-/// records in [`STATE`] still decide one thing with it set: Claude Code
-/// 2.1.323 starts the MCP servers that an agent definition in a project's
-/// `.claude/agents` declares only when the folder the definition came from
+/// records in [`STATE`] still count with it set: Claude Code 2.1.323 skips
+/// the MCP servers and hooks that an agent definition in a project's
+/// `.claude/agents` declares, unless the folder that holds that `.claude`
 /// has a record of its own. So the adapter keeps writing them.
 pub const SANDBOXED: &str = "CLAUDE_CODE_SANDBOXED";
 

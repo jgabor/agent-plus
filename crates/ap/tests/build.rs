@@ -4035,14 +4035,18 @@ fn a_skill_fetched_before_its_repository_needed_credentials_is_kept() {
     // The download cache holds the commit, fetched without credentials.
     let dir = scratch.project("notes", &with_repo(&format!("SKILL {} alpha\n", open.url)));
     scratch.build(&dir, &[]);
-    // A lock that pins the private one, without the mark.
+    // A lock that pins both refs of the private one, without the mark. Only
+    // the second line's fetch, after the first line's commit came from the
+    // cache, finds that the repository needs credentials.
     let head = open.head();
     let first = &open.commits[0];
     let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
     let harness = lock.lines().next().unwrap();
     fs::write(
         dir.join("Agentfile.lock"),
-        format!("{harness}\nSOURCE {url} HEAD refs/heads/main {head}\n"),
+        format!(
+            "{harness}\nSOURCE {url} HEAD refs/heads/main {head}\nSOURCE {url} {first} - {first}\n"
+        ),
     )
     .unwrap();
     let alpha = format!("SKILL {url} alpha");

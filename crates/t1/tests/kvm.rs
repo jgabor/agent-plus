@@ -1,5 +1,7 @@
 //! Hand-assembled 16-bit guest code, run on real KVM.
 
+#![cfg(target_os = "linux")]
+
 use std::time::{Duration, Instant};
 use vmm::{GuestMemory, Stop, Vcpu, Vm};
 

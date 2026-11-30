@@ -9,6 +9,8 @@
 //! hold it. On the host, it reads the environment and arguments of each
 //! process that `ap run` started.
 
+#![cfg(target_os = "linux")]
+
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};

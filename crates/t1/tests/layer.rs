@@ -1,5 +1,7 @@
 //! Mounts a stored layer in a real guest, from a read-only virtio-blk disk.
 
+#![cfg(target_os = "linux")]
+
 use erofs::{Dir, File, Node};
 use std::collections::BTreeMap;
 use std::fs;

@@ -1,6 +1,8 @@
 //! The boot API that `ap boot` uses, on a real guest. `ap_boot_command` runs
 //! `ap` itself as the init.
 
+#![cfg(target_os = "linux")]
+
 use ap::boot::{self, Error, Guest, Report};
 use guest::protocol::ToGuest;
 use std::fs;

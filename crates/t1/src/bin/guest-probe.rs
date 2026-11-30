@@ -10,6 +10,11 @@
 //! - `/stop-early`, if present, powers off without waiting for the host, for
 //!   a frame the host is still waiting to see the end of.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, unused_imports, reason = "only the Linux guest runs this")
+)]
+
 use guest::linux::{Linux, connect_to_host};
 use guest::protocol::{MAX_OUTPUT, PORT, ToGuest, ToHost};
 use guest::{Channel, Event};
@@ -150,6 +155,11 @@ fn append_kernel_log(seen: &mut Vec<u8>) {
     }
 }
 
+/// This runs only in the Linux guest.
+#[cfg(not(target_os = "linux"))]
+fn main() {}
+
+#[cfg(target_os = "linux")]
 fn main() {
     let _ = guest::run(&mut Linux, &mut Probe);
 }

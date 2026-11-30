@@ -3,6 +3,8 @@
 //! layer the tree keeps, so it makes no request. Only the nightly job runs the
 //! test that downloads it from the real release.
 
+#![cfg(target_os = "linux")]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};

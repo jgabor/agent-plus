@@ -2,6 +2,8 @@
 //! mounts and drives, what a harness needs to start and to sandbox its
 //! commands, and the transport for shares.
 
+#![cfg(target_os = "linux")]
+
 use std::fs;
 use std::time::Duration;
 use t1::{guest_binary, kernel};

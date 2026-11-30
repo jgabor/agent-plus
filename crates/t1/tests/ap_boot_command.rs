@@ -1,6 +1,8 @@
 //! `ap boot` itself: a static `ap`, run as a program on the host, boots the
 //! pinned kernel with itself as the guest's init.
 
+#![cfg(target_os = "linux")]
+
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output, Stdio};

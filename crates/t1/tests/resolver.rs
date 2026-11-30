@@ -7,6 +7,8 @@
 //! only a loopback interface, so that it can listen on the loopback's DNS
 //! port, and so that no answer can come from anywhere but `ap`.
 
+#![cfg(target_os = "linux")]
+
 use std::env;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, ErrorKind};

@@ -10,6 +10,15 @@
 //! that sends FUSE requests its kernel never would are the share crate's
 //! tests.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        unused_imports,
+        reason = "the tests that use them need Linux"
+    )
+)]
+
 use ap::boot::{self, Guest, Report, Shares};
 use ap::fetch;
 use ap::store::Store;
@@ -136,6 +145,7 @@ fn result<'a>(log: &'a str, name: &str) -> &'a str {
 
 // spec(SHARE): The agent sees only what is under the share's root.
 // spec(SHARE): A symlink inside the share appears to the guest as a symlink and is resolved inside the guest, never on your host, so it can't reach host files outside the share.
+#[cfg(target_os = "linux")]
 #[test]
 fn floor_share_root() {
     let base = tree();
@@ -184,6 +194,7 @@ fn children(pid: u32) -> Vec<String> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_machine_with_no_share_starts_no_share_server() {
     let home =

@@ -9,6 +9,8 @@
 //! process confines itself, and makes one attempt in it, as
 //! `floor_vmm_confined` does for the run process.
 
+#![cfg(target_os = "linux")]
+
 use std::env;
 use std::ffi::{c_int, c_ulong};
 use std::fs::{self, File};

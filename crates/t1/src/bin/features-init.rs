@@ -1,6 +1,11 @@
 //! A static `/init` for T1: it logs what the kernel offers runs and harnesses,
 //! and powers off.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, unused_imports, reason = "only the Linux guest runs this")
+)]
+
 use guest::linux::Linux;
 use guest::{MOUNTS, System};
 use std::ffi::{c_int, c_ulong};
@@ -60,6 +65,11 @@ unsafe extern "C" {
     fn prctl(option: c_int, ...) -> c_int;
 }
 
+/// This runs only in the Linux guest.
+#[cfg(not(target_os = "linux"))]
+fn main() {}
+
+#[cfg(target_os = "linux")]
 fn main() {
     let mut system = Linux;
     for mount in &MOUNTS {

@@ -3,6 +3,11 @@
 //! guest boots in a process of its own, because that process confines
 //! itself, as a run's does.
 
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "the tests that use them need Linux")
+)]
+
 use std::env;
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -294,6 +299,7 @@ fn hex(address: Ipv6Addr) -> String {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_init_sets_up_the_link_and_its_frames_reach_one_host_socket() {
     let (probe, seen) = boot_linked();
@@ -351,6 +357,7 @@ fn the_init_sets_up_the_link_and_its_frames_reach_one_host_socket() {
     assert!(probe.contains("answer=pong from 10.0.2.2:7\n"), "{probe}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_guest_without_the_device_gets_no_link_and_no_resolver() {
     let kernel = fs::read(kernel_path()).unwrap();

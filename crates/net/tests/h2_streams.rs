@@ -239,6 +239,10 @@ fn a_frame_after_the_clients_reset_is_a_stream_error_5_1() {
     // A watching connection refuses it too.
     let mut connection = watched(&[headers(1, false), reset(1)]);
     assert_eq!(
+        connection.receive(window_update(1, 10)),
+        stream_error(1, Error::StreamClosed)
+    );
+    assert_eq!(
         connection.receive(data(1, 1, false)),
         stream_error(1, Error::StreamClosed)
     );

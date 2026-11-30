@@ -151,9 +151,10 @@ pub enum Error {
     /// section 5.1. A server that never pushes has every even stream idle.
     Idle,
     /// DATA or HEADERS on a stream after the client ended it, or a frame
-    /// other than PRIORITY or RST_STREAM after the client reset it, a
-    /// stream error by section 5.1. On a stream that closed otherwise, it
-    /// is a connection error, which section 5.1 allows.
+    /// other than PRIORITY or RST_STREAM after the client reset it, while
+    /// the connection remembers the reset, a stream error by section 5.1.
+    /// On a stream that closed otherwise, it is a connection error, which
+    /// section 5.1 allows.
     StreamClosed,
     /// HEADERS that open a stream past SETTINGS_MAX_CONCURRENT_STREAMS, a
     /// stream error by section 5.1.2.

@@ -22,10 +22,15 @@
 //! Responses API: a call of Codex's code-mode `exec` tool while the request
 //! holds no tool's output, and then a message. The tool runs [`COMMAND`], or
 //! the text of `<directory>/command` when that file exists as the request
-//! arrives. Each line it gets, and each request's target, is noted in
-//! `<directory>/seen` as one line, `plain <line>`, `address <line>`, or
-//! `tls <target>`, so a check can tell what reached it. Each HTTPS request, its head and body as they arrived, is
-//! also kept whole in `<directory>/requests/<n>`, numbered from 1 in the
+//! arrives. When `<directory>/spawn` exists, the model starts a subagent
+//! instead: a call of `spawn_agent` with the file's text as its arguments,
+//! then, if the subagent started, a call of `wait_agent`, and then a
+//! message. It answers a subagent's request, which Codex marks with
+//! `x-openai-subagent`, with a message. Each line it gets, and each
+//! request's target, is noted in `<directory>/seen` as one line,
+//! `plain <line>`, `address <line>`, or `tls <target>`, so a check can tell
+//! what reached it. Each HTTPS request, its head and body as they arrived,
+//! is also kept whole in `<directory>/requests/<n>`, numbered from 1 in the
 //! order each one finished arriving.
 
 #![forbid(unsafe_code)]
@@ -57,12 +62,14 @@ const COMMAND: &str = "echo the tool ran > tool-ran";
 /// Where each line that reached the upstream is noted.
 type Seen = Arc<Mutex<File>>;
 
-/// Where each HTTPS request is kept whole, how many came so far, and the
-/// file that can name the command the fake model's tool runs.
+/// Where each HTTPS request is kept whole, how many came so far, the file
+/// that can name the command the fake model's tool runs, and the file that
+/// can hold the arguments it starts a subagent with.
 struct Requests {
     directory: PathBuf,
     count: AtomicUsize,
     command: PathBuf,
+    spawn: PathBuf,
 }
 
 impl Requests {
@@ -109,6 +116,7 @@ fn serve(directory: &Path) -> io::Result<()> {
         directory: directory.join("requests"),
         count: AtomicUsize::new(0),
         command: directory.join("command"),
+        spawn: directory.join("spawn"),
     });
     fs::create_dir_all(&requests.directory)?;
 
@@ -196,6 +204,7 @@ fn https(
         let model = line.starts_with("POST ") && target.ends_with("/responses");
         let mut request = line.into_bytes();
         let mut length = 0;
+        let mut subagent = false;
         let mut header = String::new();
         while stream.read_line(&mut header)? > 0 {
             request.extend_from_slice(header.as_bytes());
@@ -207,6 +216,9 @@ fn https(
             {
                 length = value.trim().parse().map_err(io::Error::other)?;
             }
+            if let Some((name, _)) = header.split_once(':') {
+                subagent |= name.eq_ignore_ascii_case("x-openai-subagent");
+            }
             header.clear();
         }
         let start = request.len();
@@ -214,11 +226,16 @@ fn https(
         requests.keep(&request)?;
         let answer = match model {
             true => {
-                let command = match fs::read_to_string(&requests.command) {
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => COMMAND.to_owned(),
-                    command => command?,
+                let body = &request[start..];
+                let item = match (subagent, read(&requests.spawn)?) {
+                    (true, _) => MESSAGE.to_owned(),
+                    (false, Some(arguments)) => spawn_item(body, &arguments),
+                    (false, None) => {
+                        let command = read(&requests.command)?;
+                        exec_item(body, command.as_deref().unwrap_or(COMMAND))
+                    }
                 };
-                model_answer(&request[start..], &command)
+                model_answer(&item)
             }
             false => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
         };
@@ -226,24 +243,70 @@ fn https(
     }
 }
 
-/// The fake model's answer to a request with this body, as a stream of
-/// server-sent events: a call of Codex's code-mode `exec` tool that runs
-/// `command`, until the body holds the output of a tool's call, and then a
-/// message.
-fn model_answer(body: &[u8], command: &str) -> Vec<u8> {
-    let answered = body
-        .windows(b"_call_output\"".len())
-        .any(|window| window == b"_call_output\"");
-    let item = match answered {
-        false => format!(
+/// The fake model's last answer, a message.
+const MESSAGE: &str = r#"{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done","annotations":[]}]}"#;
+
+/// The text of the file at `path`, or `None` when it doesn't exist.
+fn read(path: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        text => text.map(Some),
+    }
+}
+
+/// How many outputs of a tool's call a request's body holds.
+fn outputs(body: &[u8]) -> usize {
+    let output = b"_call_output\"";
+    (body.windows(output.len()))
+        .filter(|window| window == output)
+        .count()
+}
+
+/// The fake model's answer to a request with this body: a call of Codex's
+/// code-mode `exec` tool that runs `command`, until the body holds the
+/// output of a tool's call, and then a message.
+fn exec_item(body: &[u8], command: &str) -> String {
+    match outputs(body) {
+        0 => format!(
             r#"{{"type":"custom_tool_call","id":"ctc_1","call_id":"call_1","namespace":"functions","name":"exec","status":"completed","input":{}}}"#,
             quoted(&format!(
                 "text(JSON.stringify(await tools.exec_command({{cmd: {}}})));",
                 quoted(command)
             ))
         ),
-        true => r#"{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done","annotations":[]}]}"#.to_string(),
+        _ => MESSAGE.to_owned(),
+    }
+}
+
+/// The fake model's answer to a request with this body when it starts a
+/// subagent: a call of `spawn_agent` with `arguments`, then, once its output
+/// is an object, which says the subagent started, a call of `wait_agent`,
+/// which ends once the subagent does, and then a message. Codex offers both
+/// tools in a namespace that depends on the model, so each call names the
+/// namespace whose tools hold `spawn_agent`'s definition in the body: the
+/// nearest one before it, which is where Codex 0.171.0 puts it. Without
+/// one, the call names no namespace.
+fn spawn_item(body: &[u8], arguments: &str) -> String {
+    let body = String::from_utf8_lossy(body);
+    let started = body.contains(r#""call_id":"call_spawn_agent","output":"{"#);
+    let (name, arguments) = match (outputs(body.as_bytes()), started) {
+        (0, _) => ("spawn_agent", arguments),
+        (1, true) => ("wait_agent", r#"{"timeout_ms":300000}"#),
+        _ => return MESSAGE.to_owned(),
     };
+    let namespace = "\"type\":\"namespace\",\"name\":";
+    let offered = (body.find(r#""type":"function","name":"spawn_agent""#)).unwrap_or(0);
+    let namespace = (body[..offered].rfind(namespace))
+        .and_then(|at| body[at + namespace.len()..].split(',').next())
+        .map_or(String::new(), |name| format!(r#""namespace":{name},"#));
+    format!(
+        r#"{{"type":"function_call","id":"fc_1","call_id":"call_{name}",{namespace}"name":"{name}","status":"completed","arguments":{}}}"#,
+        quoted(arguments)
+    )
+}
+
+/// The fake model's answer with `item`, as a stream of server-sent events.
+fn model_answer(item: &str) -> Vec<u8> {
     let usage = r#"{"input_tokens":1,"output_tokens":1,"total_tokens":2,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0}}"#;
     let events = [
         (

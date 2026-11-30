@@ -1,0 +1,34 @@
+issue = 1069
+pr = 1234
+commit = "5b4dbafb28483ca2d3d521537d2e7515167f0f94"
+base = "95605aa40bf849fc7a473b7b985cafbeab6c4516"
+date = "2026-11-30"
+host = "linux-x86_64"
+spec = { proven = 734, promises = 1100 }
+journey = { passing = 11, steps = 19 }
+reason = ""
+
+[budgets]
+binary_bytes = 8864688
+boot_ms = 110.73
+idle_mib = 48.81
+kernel_bytes = 15363160
+noop_build_ms = 1.34
+os_bytes = 183574528
+run_ms = 132.08
+version_ms = 0.26
+
+[seconds]
+slot = 5949.3
+place = 0.0
+activity_lock = 0.0
+lint = 14.1
+tests = 254.7
+t2 = 75.6
+journey = 92.4
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.5, 5 = 17.1, 6 = 0.1, 7 = 0.4, 8 = 46.5, 9 = 0.7, 10 = 5.0, 11 = 6.8, 14 = 0.0, 15 = 0.0, 16 = 0.0, 17 = 0.0 }
+programs = [{ package = "xtask", name = "tests/merge/main.rs", seconds = 131.2 }, { package = "ap", name = "tests/build.rs", seconds = 51.3 }, { package = "t2", name = "tests/codex.rs", seconds = 37.8 }, { package = "ap", name = "tests/apply.rs", seconds = 36.1 }, { package = "t2", name = "tests/claude.rs", seconds = 35.8 }, { package = "ap", name = "tests/decrypt.rs", seconds = 30.1 }, { package = "t1", name = "tests/connects.rs", seconds = 29.9 }, { package = "xtask", name = "tests/base.rs", seconds = 22.9 }, { package = "t1", name = "tests/floor_guest_host.rs", seconds = 22.8 }, { package = "t1", name = "tests/ap_boot_command.rs", seconds = 18.5 }]
+
+[downloads]
+layers = 1
+files = 4

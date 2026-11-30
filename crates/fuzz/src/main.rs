@@ -1377,27 +1377,24 @@ const JSON_DEPTH: usize = 64;
 /// ours took it.
 fn json_input(input: &str) -> bool {
     let ours = extensions::json::parse(input);
-    same_json(ours.as_ref(), serde_json::from_str(input));
+    same_json(ours.as_ref(), input);
     ours.is_some()
 }
 
-/// Both readers take the same JSON, and read it as the same value. Ours
-/// also refuses what nests deeper than [`JSON_DEPTH`].
-fn same_json(
-    ours: Option<&extensions::json::Value>,
-    theirs: Result<serde_json::Value, serde_json::Error>,
-) {
-    match (ours, theirs) {
-        (Some(ours), Ok(theirs)) => {
-            assert!(
-                depth(&theirs) <= JSON_DEPTH,
-                "the reader took JSON too deep"
-            );
-            same_value(ours, &theirs);
+/// serde_json takes `theirs` as the JSON our reader read as `ours`, and reads
+/// the same value, unless it nests deeper than [`JSON_DEPTH`], which ours
+/// refuses. With `arbitrary_precision`, serde_json also reads an object
+/// whose one member is named `$serde_json::private::Number` as a number,
+/// which a generated input is unlikely to reach.
+fn same_json(ours: Option<&extensions::json::Value>, theirs: &str) {
+    match (ours, serde_json::from_str(theirs)) {
+        (Some(ours), Ok(value)) => {
+            assert!(depth(theirs) <= JSON_DEPTH, "the reader took JSON too deep");
+            same_value(ours, &value);
         }
-        (None, Ok(theirs)) => assert!(
-            depth(&theirs) > JSON_DEPTH,
-            "the reader refuses JSON that serde_json takes: {theirs}"
+        (None, Ok(value)) => assert!(
+            depth(theirs) > JSON_DEPTH,
+            "the reader refuses JSON that serde_json takes: {value}"
         ),
         (Some(ours), Err(error)) => {
             panic!("the reader takes JSON that serde_json refuses: {ours:?}, {error}")
@@ -1406,14 +1403,27 @@ fn same_json(
     }
 }
 
-/// How many arrays and objects nest at the deepest point of `value`.
-fn depth(value: &serde_json::Value) -> usize {
-    use serde_json::Value;
-    match value {
-        Value::Array(values) => 1 + values.iter().map(depth).max().unwrap_or(0),
-        Value::Object(members) => 1 + members.values().map(depth).max().unwrap_or(0),
-        _ => 0,
+/// How many arrays and objects nest at the deepest point of `json`, which is
+/// valid JSON. It reads the text, because serde_json's value drops each
+/// member of a repeated name but the last.
+fn depth(json: &str) -> usize {
+    let (mut open, mut deepest) = (0, 0);
+    let (mut in_string, mut escaped) = (false, false);
+    for byte in json.bytes() {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' if in_string => escaped = true,
+            b'"' => in_string = !in_string,
+            _ if in_string => {}
+            b'[' | b'{' => {
+                open += 1;
+                deepest = deepest.max(open);
+            }
+            b']' | b'}' => open -= 1,
+            _ => {}
+        }
     }
+    deepest
 }
 
 /// A number's text as serde_json keeps it with `arbitrary_precision`, which
@@ -3845,6 +3855,23 @@ mod tests {
     }
 
     #[test]
+    fn json_nested_too_deep_in_a_repeated_name_is_refused_by_the_reader_alone() {
+        let deep = format!(
+            "{{\"a\":{}{},\"a\":1}}",
+            "[".repeat(JSON_DEPTH),
+            "]".repeat(JSON_DEPTH)
+        );
+        assert!(!json_input(&deep));
+    }
+
+    #[test]
+    fn brackets_in_a_json_string_dont_nest() {
+        let brackets = format!("[\"\\\"{}\"]", "[".repeat(JSON_DEPTH));
+        assert_eq!(depth(&brackets), 1);
+        assert!(json_input(&brackets));
+    }
+
+    #[test]
     fn json_nested_past_the_readers_depth_is_refused_by_it_alone() {
         let deep = format!(
             "{}{}",
@@ -3867,34 +3894,34 @@ mod tests {
     #[should_panic(expected = "the JSON readers differ")]
     fn a_value_serde_json_reads_differently_is_found() {
         let ours = extensions::json::parse(r#"{"a":[1,"x"]}"#);
-        same_json(ours.as_ref(), serde_json::from_str(r#"{"a":[1,"y"]}"#));
+        same_json(ours.as_ref(), r#"{"a":[1,"y"]}"#);
     }
 
     #[test]
     #[should_panic(expected = "the JSON readers differ")]
     fn a_number_serde_json_reads_differently_is_found() {
         let ours = extensions::json::parse("[1E2]");
-        same_json(ours.as_ref(), serde_json::from_str("[1e3]"));
+        same_json(ours.as_ref(), "[1e3]");
     }
 
     #[test]
     #[should_panic(expected = "the JSON readers differ")]
     fn a_member_only_ours_has_is_found() {
         let ours = extensions::json::parse(r#"{"a":1,"b":2}"#);
-        same_json(ours.as_ref(), serde_json::from_str(r#"{"a":1}"#));
+        same_json(ours.as_ref(), r#"{"a":1}"#);
     }
 
     #[test]
     #[should_panic(expected = "serde_json refuses")]
     fn json_only_the_reader_takes_is_found() {
         let ours = extensions::json::parse("[1]");
-        same_json(ours.as_ref(), serde_json::from_str("[1,]"));
+        same_json(ours.as_ref(), "[1,]");
     }
 
     #[test]
     #[should_panic(expected = "serde_json takes")]
     fn json_only_serde_json_takes_is_found() {
-        same_json(None, serde_json::from_str("[1]"));
+        same_json(None, "[1]");
     }
 
     #[test]

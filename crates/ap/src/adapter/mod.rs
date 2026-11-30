@@ -73,6 +73,26 @@ pub fn unloaded(harness: Harness, name: &str) -> Option<String> {
     }
 }
 
+/// Where `harness` keeps its conversation history, by guest path, from
+/// SPEC.md's `PERSIST` table. A run with `PERSIST sessions` mounts the
+/// history it keeps there.
+pub fn sessions(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Claude => claude::SESSIONS,
+        Harness::Codex => codex::SESSIONS,
+    }
+}
+
+/// The variables the adapter for `harness` sets for a run with `PERSIST
+/// sessions` and no `PERSIST home`, from SPEC.md's `PERSIST` section: for
+/// Codex, a `CODEX_SQLITE_HOME` of the run's own, which ends with it.
+pub fn sessions_environment(harness: Harness) -> &'static [(&'static str, &'static str)] {
+    match harness {
+        Harness::Claude => &[],
+        Harness::Codex => &[(codex::SQLITE_HOME, codex::RUN_SQLITE_HOME)],
+    }
+}
+
 /// The format of MCP configuration native to `harness`, which a source with
 /// both a `.mcp.json` and an `mcp.json` is read from, as SPEC.md's MCP
 /// section says.

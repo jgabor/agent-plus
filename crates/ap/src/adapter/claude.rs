@@ -43,6 +43,9 @@ pub const SKILLS: &str = "/home/agent/.claude/skills";
 /// claude.ai, so it skips a skill you author with it, as
 /// <https://code.claude.com/docs/en/skills> says.
 pub const SYNCED: &str = "synced";
+/// Where Claude Code keeps each session's files, in a directory for the
+/// working directory, appended in place, from SPEC.md's `PERSIST` table.
+pub const SESSIONS: &str = "/home/agent/.claude/projects";
 /// The state Claude Code keeps for itself, which says whether its onboarding
 /// is done, and which directories it trusts.
 pub const STATE: &str = "/home/agent/.claude.json";

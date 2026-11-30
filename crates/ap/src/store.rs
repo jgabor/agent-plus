@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -31,6 +32,40 @@ pub fn declared(agent: &::store::Agent) -> Vec<agentfile::Instruction> {
             text: None,
         })
         .collect()
+}
+
+/// The directory in the store at `root` that keeps `agent`'s conversation
+/// history for the harness `harness`, from SPEC.md's `PERSIST` section,
+/// made if it is missing. There is one for each host directory the harness
+/// starts in, named by the SHA-256 of its canonical path, `host`, and one
+/// named `agent` for a run that starts in no share. It and each directory
+/// the store makes above it are yours alone. `agent` must be a valid name.
+pub fn sessions(
+    root: &Path,
+    agent: &str,
+    harness: &str,
+    host: Option<&Path>,
+) -> io::Result<PathBuf> {
+    let key = match host {
+        None => "agent".to_owned(),
+        Some(host) => {
+            let mut hash = Sha256Context::new();
+            hash.update(host.as_os_str().as_encoded_bytes());
+            hash.finish().iter().map(|b| format!("{b:02x}")).collect()
+        }
+    };
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700);
+    let mut dir = root.to_path_buf();
+    fs::create_dir_all(&dir)?;
+    for part in ["state", agent, "sessions", harness, &key] {
+        dir.push(part);
+        match builder.create(&dir) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(dir)
 }
 
 fn absolute(value: Option<&OsStr>) -> Option<&Path> {

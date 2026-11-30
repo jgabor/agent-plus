@@ -19,6 +19,13 @@
 //! Paths section gives it. The share from `--share` needs no approval. It
 //! is copy-on-write, and the guest mounts it at `~/<directory name>`.
 //!
+//! With `PERSIST sessions`, the harness's conversation history for the
+//! host directory it starts in is one more root, a share of kept state in
+//! the store, as [`ap::store::sessions`] says. The guest mounts it where the
+//! adapter says the harness keeps its history, so a run with no `SHARE`
+//! starts a share server too. `PERSIST home` fails with 125, as not built
+//! yet.
+//!
 //! The guest's network follows the agent's rules in `NETWORK`, merged with
 //! the ones from `--network`. A host with URL rules has each request to it
 //! decided, as [`ap::network`] says. An instruction in [`NOT_BUILT`], or a
@@ -60,7 +67,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agentfile::{
     Auth, Files, GuestPath, Harness, Instruction, Network, Os, Part, Secrets, Settings, Share,
-    ShareMode, Sources,
+    ShareMode, Sources, State,
 };
 use ap::boot::Error;
 use ap::filter::Filter;
@@ -88,8 +95,9 @@ const KEYS: usize = 4096;
 const FLAGS_NOT_BUILT: [&str; 4] = ["-t", "--resume", "--gui", "--approve"];
 
 /// The instructions a run can't honor yet. `ap build` refuses `PLUGIN` and
-/// `SEAL`, so an agent that has them can't be built either.
-const NOT_BUILT: [&str; 5] = ["PERSIST", "PORT", "PERMISSIONS", "PLUGIN", "SEAL"];
+/// `SEAL`, so an agent that has them can't be built either. `PERSIST home`
+/// isn't built yet either, though `PERSIST sessions` is.
+const NOT_BUILT: [&str; 4] = ["PORT", "PERMISSIONS", "PLUGIN", "SEAL"];
 
 /// The arguments of `ap run`.
 pub struct Args {
@@ -876,6 +884,9 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         }
     }
     let files = Files::read(&instructions).map_err(unreadable)?;
+    if (files.persist.iter()).any(|persist| persist.state == State::Home) {
+        return Err(fail("`PERSIST home` is not built yet".to_owned()));
+    }
     let home_dir = home.clone().unwrap_or_default();
     let checked = check_shares(&root, &record, &instructions, &files.share, &home_dir)?;
     let mut roots = Vec::new();
@@ -935,6 +946,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         .collect::<Result<_, _>>()?;
     // SPEC.md's `SHARE`: the share from `ap run --share` is copy-on-write,
     // needs no approval, and maps to `~/<directory name>`.
+    let mut typed_host = None;
     let typed = match typed {
         None => None,
         Some(typed) => {
@@ -956,6 +968,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                 mode: share::Mode::CopyOnWrite(()),
                 host: host.path().to_owned(),
             });
+            typed_host = Some(host.path().to_owned());
             Some(path)
         }
     };
@@ -1047,6 +1060,14 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         (None, None, [only]) => (*only).clone(),
         (None, None, _) => HOME.to_owned(),
     };
+    // SPEC.md's PERSIST: one history for each host directory, which is the
+    // directory share the harness starts in, or else one for the agent.
+    let started_in = typed_host.or_else(|| {
+        (shares.iter().zip(&checked))
+            .filter(|(_, (_, directory))| *directory)
+            .find(|(path, _)| within(&directory, path))
+            .map(|(_, (host, _))| host.path().to_owned())
+    });
     let mut written = ap::adapter::run_files(harness, &directory, placeholder_given.as_deref());
     // SPEC.md's SECRET: git signs in to `github.com` with a token bound to
     // it, as the proxy reads the host.
@@ -1085,6 +1106,24 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     // A build records each `MCP` line, which the adapter wrote a file for.
     let mcp = (record.declared.iter()).any(|declared| declared.name == "MCP");
     let argv = harness_argv(&settings, version, interactive, mcp, shared);
+    // The history isn't part of the harness's workspace.
+    if (files.persist.iter()).any(|persist| persist.state == State::Sessions) {
+        let kept =
+            ap::store::sessions(&root, &name, ap::lock::name(harness), started_in.as_deref())
+                .and_then(|kept| Ok((File::open(&kept)?, kept)));
+        let (directory, kept) =
+            kept.map_err(|error| fail(format!("can't keep the agent's sessions: {error}")))?;
+        roots.push(Opened {
+            directory,
+            file: None,
+            mode: share::Mode::State,
+            host: kept,
+        });
+        shares.push(ap::adapter::sessions(harness).to_owned());
+        for (key, value) in ap::adapter::sessions_environment(harness) {
+            env.insert(key.as_bytes().to_vec(), value.as_bytes().to_vec());
+        }
+    }
 
     let layers = record
         .layers
@@ -1289,6 +1328,11 @@ fn expand(value: &[Part]) -> Result<Vec<u8>, String> {
         }
     }
     Ok(expanded)
+}
+
+/// Whether the guest path `path` is `directory` or beneath it.
+fn within(path: &str, directory: &str) -> bool {
+    (path.strip_prefix(directory)).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// A guest path as an absolute one. `~/` and relative paths start in the

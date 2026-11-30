@@ -392,8 +392,7 @@ fn sha256_hex(data: &[u8]) -> String {
 fn key<'a>(fields: impl IntoIterator<Item = &'a [u8]>) -> String {
     let mut hash = Sha256Context::new();
     for field in fields {
-        hash.update(&(field.len() as u64).to_le_bytes());
-        hash.update(field);
+        crate::add::field(&mut hash, field);
     }
     hex(&hash.finish())
 }

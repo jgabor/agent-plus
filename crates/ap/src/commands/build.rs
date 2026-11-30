@@ -366,7 +366,8 @@ fn build(args: &Args) -> Result<(), String> {
     // A changed lock plans the layers again, with the harness it locks, and
     // so does a plan that left out a remote `SKILL` that only now is in the
     // download cache.
-    let mut planned = (!changed && first.complete).then_some((first.layers, first.prompted));
+    let mut planned =
+        (!changed && first.left_out.is_none()).then_some((first.layers, first.prompted));
     let mut use_cache = true;
     let lines = loop {
         // The first try uses the planned layers. A retry plans them again.
@@ -375,6 +376,12 @@ fn build(args: &Args) -> Result<(), String> {
             None => {
                 let again =
                     plan(&instructions, &mut resolved, &cached, dir_name).map_err(report)?;
+                // Every source is settled now, so nothing is left out.
+                if let Some(line) = again.left_out {
+                    return Err(format!(
+                        "{shown}:{line}: the download cache doesn't hold the commit that was just fetched"
+                    ));
+                }
                 (again.layers, again.prompted)
             }
         };
@@ -852,7 +859,7 @@ fn plan(
     // Each skill's name, and the line it comes from.
     let mut named: Vec<(String, usize)> = Vec::new();
     let skills = ap::adapter::skills(settings.agent.harness);
-    let mut complete = true;
+    let mut left_out = None;
     for skill in &sources.skill {
         let (content, found, key) = match &skill.source {
             Source::Local(path) => {
@@ -885,7 +892,7 @@ fn plan(
                 });
                 let Some((locked, fetched)) = fetched else {
                     // `ap build` fetches it after approval, and plans again.
-                    complete = false;
+                    left_out.get_or_insert(skill.line);
                     continue;
                 };
                 let read = source::Skills::read(
@@ -953,7 +960,7 @@ fn plan(
         layers: planned,
         warnings,
         prompted: prompt.is_some(),
-        complete,
+        left_out,
     })
 }
 
@@ -963,10 +970,10 @@ struct Plan {
     warnings: Vec<Error>,
     /// Whether the agent has a non-empty prompt.
     prompted: bool,
-    /// Whether every layer is planned. A remote `SKILL` that the lock
-    /// doesn't pin, or whose commit the download cache doesn't hold, is left
-    /// out, because only a fetch can read its skills.
-    complete: bool,
+    /// The line of the first remote `SKILL` that the plan left out, because
+    /// the lock doesn't pin it or the download cache doesn't hold its
+    /// commit, and only a fetch can read its skills.
+    left_out: Option<usize>,
 }
 
 /// A `REPO` or `SKILL` line with a remote source.
@@ -1015,6 +1022,8 @@ fn settle_sources(
     approving: &mut Approving,
 ) -> Result<Vec<lock::Source>, (Option<usize>, String)> {
     let mut settled: Vec<lock::Source> = Vec::new();
+    // Each `SKILL`'s line, repository, and commit.
+    let mut skills = Vec::new();
     for RemoteLine {
         line,
         remote,
@@ -1060,18 +1069,28 @@ fn settle_sources(
                 commit
             }
         };
-        if !skill {
-            continue;
+        if skill {
+            skills.push((line, repository.clone(), commit));
         }
-        // A `SKILL`'s skills are read from a fetch of its one commit.
-        let fetch = |credentials| source::fetch(repository, &commit, false, cache, credentials);
-        let fetched = match approving.needs(repository) {
-            true => fetch(Credentials::Yours),
-            false => approving
-                .anonymous_first(repository, fetch)
-                .map_err(|refused| (None, refused))?,
-        };
-        fetched.map_err(failed)?;
+    }
+    // A `SKILL`'s skills are read from a fetch of its one commit, which the
+    // cache keeps apart by whether your credentials fetched it. A fetch that
+    // finds a repository needs them makes each fetch of it again, with them.
+    loop {
+        let needed = approving.grants.credentials.len();
+        for (line, repository, commit) in &skills {
+            let fetch = |credentials| source::fetch(repository, commit, false, cache, credentials);
+            let fetched = match approving.needs(repository) {
+                true => fetch(Credentials::Yours),
+                false => approving
+                    .anonymous_first(repository, fetch)
+                    .map_err(|refused| (None, refused))?,
+            };
+            fetched.map_err(|error| (Some(*line), format!("{repository}: {error}")))?;
+        }
+        if approving.grants.credentials.len() == needed {
+            break;
+        }
     }
     // Every ref of a repository that needs your credentials is marked.
     for source in &mut settled {

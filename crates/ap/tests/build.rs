@@ -3851,6 +3851,7 @@ fn a_remote_skill_source_installs_its_skills_at_the_locked_commit() {
 }
 
 // spec(SKILL): When `<source>` is a directory with a `SKILL.md`, `ap` installs that skill.
+// spec(SKILL): A subdirectory that the source's commit doesn't have is an error that names it.
 // spec(Sources): | Shorthand | `anthropics/skills/skills/algorithmic-art@main` | A GitHub repository (`owner/repo`), with an optional subdirectory and an optional `@ref` |
 #[test]
 fn a_remote_skill_source_with_a_subdirectory_installs_only_its_files() {
@@ -4010,4 +4011,60 @@ fn a_private_remote_skill_source_uses_your_credentials_once_you_approve_them() {
         "a rebuild made a request"
     );
     assert!(!marker.exists(), "a rebuild ran the credential helper");
+}
+
+/// A `SKILL` fetched without credentials, whose repository a later line
+/// finds needs them, is fetched again with them, so its layer isn't left
+/// out.
+#[test]
+fn a_skill_fetched_before_its_repository_needed_credentials_is_kept() {
+    let scratch = Scratch::new("skill-remote-later-credentials");
+    let fill = |work: &Path| {
+        skill(&work.join("skills/alpha"));
+        skill(&work.join("skills/beta"));
+        common::repo::run(work, &["add", "."]);
+    };
+    let open = Remote::serve_at(&scratch, "skillful/skills", Access::Public, fill);
+    // The same repository, which another server serves only with
+    // credentials.
+    let served = scratch.root.join("served");
+    let private = common::git_server::GitServer::start(&served, Access::Password(SIGNED_IN));
+    let url = private.url("skillful/skills");
+    credential_helper(&scratch);
+
+    // The download cache holds the commit, fetched without credentials.
+    let dir = scratch.project("notes", &with_repo(&format!("SKILL {} alpha\n", open.url)));
+    scratch.build(&dir, &[]);
+    // A lock that pins the private one, without the mark.
+    let head = open.head();
+    let first = &open.commits[0];
+    let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
+    let harness = lock.lines().next().unwrap();
+    fs::write(
+        dir.join("Agentfile.lock"),
+        format!("{harness}\nSOURCE {url} HEAD refs/heads/main {head}\n"),
+    )
+    .unwrap();
+    let alpha = format!("SKILL {url} alpha");
+    let beta = format!("SKILL {url}@{first} beta");
+    fs::write(
+        dir.join("Agentfile"),
+        with_repo(&format!("{alpha}\n{beta}\n")),
+    )
+    .unwrap();
+    let grant = format!("CREDENTIALS {url}\n");
+    let output = scratch.ap_granting(&dir, &["build"], &[], &grant);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let labels: Vec<String> = (scratch.agent("notes").layers.iter())
+        .map(|layer| layer.instruction.clone())
+        .collect();
+    assert!(labels.contains(&alpha), "{labels:?}");
+    assert!(labels.contains(&beta), "{labels:?}");
+    assert_eq!(
+        source_lines(&dir),
+        [
+            format!("SOURCE {url} HEAD refs/heads/main {head} credentials"),
+            format!("SOURCE {url} {first} - {first} credentials"),
+        ]
+    );
 }

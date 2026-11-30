@@ -300,7 +300,7 @@ pub fn entry_owner(content: &[u8], path: &[u8]) -> erofs::Owner {
 }
 
 /// Adds a field that can't run into the next one.
-fn field(hash: &mut Sha256Context, bytes: &[u8]) {
+pub(crate) fn field(hash: &mut Sha256Context, bytes: &[u8]) {
     hash.update(&(bytes.len() as u64).to_le_bytes());
     hash.update(bytes);
 }

@@ -277,11 +277,7 @@ impl Proxy {
 
 /// Reads a `CONNECT` from `client`, and then copies bytes both ways between
 /// it and the git server on `port`.
-fn tunnel(
-    client: std::net::TcpStream,
-    port: u16,
-    asked: &Mutex<Vec<String>>,
-) -> io::Result<()> {
+fn tunnel(client: std::net::TcpStream, port: u16, asked: &Mutex<Vec<String>>) -> io::Result<()> {
     let mut reader = BufReader::new(client.try_clone()?);
     let mut line = String::new();
     reader.read_line(&mut line)?;

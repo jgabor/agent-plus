@@ -3800,24 +3800,21 @@ fn a_remote_skill_source_installs_its_skills_at_the_locked_commit() {
     let scratch = Scratch::new("skill-remote");
     let remote = skills_remote(&scratch);
     let url = &remote.url;
-    let dir = scratch.project(
-        "notes",
-        &with_repo(&format!("SKILL {url}\nSKILL {url}@main beta\n")),
-    );
+    let dir = scratch.project("notes", &with_repo(&format!("SKILL {url}\n")));
     let out = scratch.build(&dir, &[]);
-    let lines = layer_lines(&out);
-    for label in [format!("SKILL {url}"), format!("SKILL {url}@main beta")] {
-        assert!(lines.contains(&("built".to_string(), label)), "{out}");
-    }
+    let label = format!("SKILL {url}");
+    assert!(
+        layer_lines(&out).contains(&("built".to_string(), label.clone())),
+        "{out}"
+    );
     assert_eq!(
         source_lines(&dir),
-        [
-            format!("SOURCE {url} HEAD refs/heads/main {}", remote.head()),
-            format!("SOURCE {url} main refs/heads/main {}", remote.head()),
-        ]
+        [format!(
+            "SOURCE {url} HEAD refs/heads/main {}",
+            remote.head()
+        )]
     );
-
-    let all = layer_image(&scratch, "notes", &format!("SKILL {url}"));
+    let all = layer_image(&scratch, "notes", &label);
     assert_eq!(
         skill_files(&all, CLAUDE_SKILLS),
         [
@@ -3837,8 +3834,20 @@ fn a_remote_skill_source_installs_its_skills_at_the_locked_commit() {
         let home = path.starts_with("/home/agent");
         assert_eq!(owner, if home { agent } else { (0, 0) }, "{path}");
     }
-    let picked = layer_image(&scratch, "notes", &format!("SKILL {url}@main beta"));
-    assert_eq!(skill_names(&picked, CLAUDE_SKILLS), ["beta"]);
+
+    // Names limit the set, and a ref resolves to the commit it names.
+    let picked = format!("SKILL {url}@main beta");
+    fs::write(dir.join("Agentfile"), with_repo(&format!("{picked}\n"))).unwrap();
+    scratch.build(&dir, &[]);
+    assert_eq!(
+        source_lines(&dir),
+        [format!(
+            "SOURCE {url} main refs/heads/main {}",
+            remote.head()
+        )]
+    );
+    let image = layer_image(&scratch, "notes", &picked);
+    assert_eq!(skill_names(&image, CLAUDE_SKILLS), ["beta"]);
 }
 
 // spec(SKILL): When `<source>` is a directory with a `SKILL.md`, `ap` installs that skill.
@@ -3914,7 +3923,11 @@ fn a_remote_skill_rebuild_is_a_hit_and_update_resolves_it_again() {
         layer_lines(&out).iter().all(|(status, _)| status == "hit"),
         "{out}"
     );
-    assert_eq!(remote.server.requests(), requests, "a rebuild made a request");
+    assert_eq!(
+        remote.server.requests(),
+        requests,
+        "a rebuild made a request"
+    );
     assert_eq!(snapshot(&scratch.store()), before);
     assert_eq!(
         fs::read_to_string(dir.join("Agentfile.lock")).unwrap(),
@@ -3932,7 +3945,10 @@ fn a_remote_skill_rebuild_is_a_hit_and_update_resolves_it_again() {
     );
     assert_eq!(
         source_lines(&dir),
-        [format!("SOURCE {} HEAD refs/heads/main {moved}", remote.url)]
+        [format!(
+            "SOURCE {} HEAD refs/heads/main {moved}",
+            remote.url
+        )]
     );
 }
 
@@ -3988,6 +4004,10 @@ fn a_private_remote_skill_source_uses_your_credentials_once_you_approve_them() {
         "{}",
         stdout(&output)
     );
-    assert_eq!(remote.server.requests(), requests, "a rebuild made a request");
+    assert_eq!(
+        remote.server.requests(),
+        requests,
+        "a rebuild made a request"
+    );
     assert!(!marker.exists(), "a rebuild ran the credential helper");
 }

@@ -58,11 +58,18 @@ impl Repo {
     /// The repository's name, without a trailing `.git`. `None` for a local
     /// path, because the name comes from its canonical path on the host.
     pub fn name(&self) -> Option<&str> {
-        let Source::Remote(remote) = &self.source else {
-            return None;
-        };
-        let last = remote.repository.rsplit('/').next()?;
-        Some(last.strip_suffix(".git").unwrap_or(last))
+        match &self.source {
+            Source::Remote(remote) => Some(remote.name()),
+            Source::Local(_) => None,
+        }
+    }
+}
+
+impl Remote {
+    /// The repository's name, without a trailing `.git`.
+    pub fn name(&self) -> &str {
+        let last = self.repository.rsplit('/').next().unwrap_or_default();
+        last.strip_suffix(".git").unwrap_or(last)
     }
 }
 

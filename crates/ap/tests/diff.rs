@@ -134,6 +134,17 @@ fn record(pending: &Path, line: &str) {
     records.write_all(format!("{line}\n").as_bytes()).unwrap();
 }
 
+/// A record of `kind`, with each name quoted as the share server quotes
+/// it, then `rest`.
+fn words(kind: &str, names: &[&str], rest: &str) -> String {
+    let mut line = kind.as_bytes().to_vec();
+    for name in names {
+        share::records::quote(&mut line, name.as_bytes());
+    }
+    line.extend(rest.as_bytes());
+    String::from_utf8(line).unwrap()
+}
+
 /// The `BASE` line the share server writes for your file at `path`, as it
 /// is now.
 fn base(share: &Path, path: &str) -> String {
@@ -901,9 +912,10 @@ fn a_name_the_agent_chose_prints_no_control_characters() {
     let pack = pending.join("tree/.git/objects/pack");
     fs::create_dir_all(&pack).unwrap();
     for (ext, data) in [("idx", "not an index"), ("pack", "not a pack")] {
-        fs::write(pack.join(format!("pack-\x1b]52;c;aGk=\x07.{ext}")), data).unwrap();
-        let path = format!(".git/objects/pack/pack-\\x1b]52;c;aGk=\\x07.{ext}");
-        record(&pending, &format!("FILE \"{path}\" 444"));
+        let name = format!("pack-\x1b]52;c;aGk=\x07.{ext}");
+        fs::write(pack.join(&name), data).unwrap();
+        let path = format!(".git/objects/pack/{name}");
+        record(&pending, &words("FILE", &[&path], " 444"));
     }
 
     let output = scratch.ap(&["diff", &run]);
@@ -915,19 +927,6 @@ fn a_name_the_agent_chose_prints_no_control_characters() {
     assert!(first.starts_with(&expected), "{shown:?}");
     assert!(!shown.contains(['\x1b', '\x07']), "{shown:?}");
     assert_eq!(shown.lines().count(), 1, "{shown:?}");
-}
-
-/// A name as a record holds it: in quotes, with each byte that isn't
-/// printable ASCII, and `"` and `\\`, as `\\xNN`.
-fn escaped(name: &str) -> String {
-    let plain = |byte: u8| (0x20..0x7f).contains(&byte) && byte != b'"' && byte != b'\\';
-    let inner: String = (name.bytes())
-        .map(|byte| match plain(byte) {
-            true => char::from(byte).to_string(),
-            false => format!("\\x{byte:02x}"),
-        })
-        .collect();
-    format!("\"{inner}\"")
 }
 
 // spec(Grants): `ap diff` and `ap logs` do the same for names that an agent chose.
@@ -944,17 +943,13 @@ fn a_path_the_agent_chose_prints_with_controls_and_overrides_escaped() {
         ("\u{2067}bin\u{2069}", b"\0"),
     ] {
         fs::write(pending.join("tree").join(name), data).unwrap();
-        record(&pending, &format!("FILE {} 644", escaped(name)));
+        record(&pending, &words("FILE", &[name], " 644"));
     }
     // A symlink whose name rings the bell, and whose target overrides.
     fs::write(pending.join("tree/link\x07"), "").unwrap();
     record(
         &pending,
-        &format!(
-            "SYMLINK {} {}",
-            escaped("link\x07"),
-            escaped("\u{202d}target")
-        ),
+        &words("SYMLINK", &["link\x07", "\u{202d}target"], ""),
     );
 
     let output = scratch.ap(&["diff", &run]);

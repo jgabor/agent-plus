@@ -162,7 +162,7 @@ fn the_wait_for_a_place_does_not_count_against_the_timeout() {
         .unwrap();
     thread::sleep(PAST_THE_TIMEOUT);
     if merge.try_wait().unwrap().is_some() {
-        let output = merge.wait_with_output().unwrap();
+        let output = repo.ended(merge);
         panic!(
             "the merge didn't wait for the place:\n{}\n{}",
             stdout(&output),
@@ -171,7 +171,7 @@ fn the_wait_for_a_place_does_not_count_against_the_timeout() {
     }
     assert_eq!(last_post(&repo), "pending Waiting: a place");
     place.unlock().unwrap();
-    assert_merged(&repo, &merge.wait_with_output().unwrap());
+    assert_merged(&repo, &repo.ended(merge));
     let said: Vec<String> = posts(&repo).into_iter().map(|(_, said)| said).collect();
     assert_eq!(
         said,
@@ -233,7 +233,7 @@ fn the_proofs_wait_for_the_activity_lock_does_not_count_against_the_timeout() {
     }
     assert_eq!(last_post(&repo), "pending Waiting: the activity lock");
     turnstile.unlock().unwrap();
-    let status = merge.wait().unwrap();
+    let status = repo.ended(merge).status;
     let output = Output {
         status,
         stdout: fs::read(repo.temp.join("merge.out")).unwrap(),
@@ -306,7 +306,7 @@ fn the_build_of_its_own_xtask_waits_for_the_activity_lock_off_the_timeout() {
         );
     }
     drop((activity, turnstile));
-    let status = merge.wait().unwrap();
+    let status = repo.ended(merge).status;
     let output = Output {
         status,
         stdout: fs::read(repo.temp.join("merge.out")).unwrap(),
@@ -345,7 +345,7 @@ fn the_proof_of_its_own_xtask_keeps_the_place_of_the_proof_before_it() {
         .unwrap();
     common::meet(&ready, false);
     let calls = repo.bin.join("calls");
-    let mut waiter = repo
+    let waiter = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .args(["run", "sh", "-c", "echo 'waiter ran' >> \"$0\""])
         .arg(&calls)
@@ -357,8 +357,8 @@ fn the_proof_of_its_own_xtask_keeps_the_place_of_the_proof_before_it() {
         common::locked(&queue)
     });
     common::meet(&go, true);
-    let output = merge.wait_with_output().unwrap();
-    assert!(waiter.wait().unwrap().success());
+    let output = repo.ended(merge);
+    assert!(repo.ended(waiter).status.success());
     assert_merged(&repo, &output);
     let calls = repo.calls();
     let ran = calls.find("waiter ran").expect("the run never ran");
@@ -680,7 +680,7 @@ fn a_merge_whose_caller_is_killed_stops_what_it_started() {
         .env("RUN_ON", "cargo fmt")
         .env("RUN_COMMAND", format!("{}; sleep 30", stray(&repo)));
     let started = Instant::now();
-    let killed = output_unless(&mut merge, || {
+    let killed = ended_unless(piped(&mut merge), || {
         stray_pid(&repo).is_some() || started.elapsed() > HUNG
     });
     assert!(killed.is_err(), "the merge ended on its own: {killed:?}");

@@ -14,7 +14,7 @@ impl Repo {
     /// Runs another xtask from this checkout, as a checkout whose xtask isn't
     /// `main`'s would.
     fn run_as(&self, binary: &Path, args: &[&str]) -> Output {
-        self.command(binary).args(args).output().unwrap()
+        self.output(self.command(binary).args(args))
     }
 
     /// The record at the head of the PR's branch.

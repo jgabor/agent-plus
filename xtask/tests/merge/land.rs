@@ -42,7 +42,7 @@ fn land_waits_for_the_merge_slot() {
     thread::sleep(Duration::from_millis(500));
     assert!(!repo.calls().contains("git fetch"), "{}", repo.calls());
     held.unlock().unwrap();
-    let output = child.wait_with_output().unwrap();
+    let output = repo.ended(child);
     assert_eq!(output.status.code(), Some(0));
     assert!(repo.bin.join("merged").exists());
 }

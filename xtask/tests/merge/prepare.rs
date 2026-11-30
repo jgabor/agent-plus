@@ -142,12 +142,11 @@ fn a_status_links_to_its_run_only_inside_one() {
     let link = " -f target_url=https://github.com/o/r/actions/runs/5";
     for (name, known, linked) in [("linked", &run[..], 4), ("unlinked", &run[..2], 0)] {
         let repo = Repo::new(&format!("status-{name}"));
-        let output = repo
-            .command(env!("CARGO_BIN_EXE_xtask"))
-            .args(["prepare", "9"])
-            .envs(known.iter().copied())
-            .output()
-            .unwrap();
+        let output = repo.output(
+            repo.command(env!("CARGO_BIN_EXE_xtask"))
+                .args(["prepare", "9"])
+                .envs(known.iter().copied()),
+        );
         assert_prepared(&repo, &output);
         let calls = repo.calls();
         let ending = calls.lines().filter(|line| line.ends_with(link)).count();
@@ -255,13 +254,12 @@ fn a_prepare_can_run_again() {
 #[test]
 fn a_killed_prepare_is_not_green_and_resumes() {
     let repo = Repo::new("prepare-killed");
-    let killed = repo
-        .command(env!("CARGO_BIN_EXE_xtask"))
-        .args(["prepare", "9"])
-        .env("KILL_ON", "state=success")
-        .env("KILL_WHEN", "before")
-        .output()
-        .unwrap();
+    let killed = repo.output(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .args(["prepare", "9"])
+            .env("KILL_ON", "state=success")
+            .env("KILL_WHEN", "before"),
+    );
     assert_eq!(killed.status.code(), None);
     repo.forget_calls();
     assert_prepared(&repo, &repo.prepare());

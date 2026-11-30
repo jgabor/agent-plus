@@ -61,16 +61,21 @@ Draft model: `claude-fable-5-2`, at effort `high`
    ```
 
    Go on when it returns, or when it times out.
-5. Run `cargo xtask next` and count its entries. Then count the issues in
-   progress on Linux, which leaves out those with `host:macos`, because the
-   Mac holds them:
+5. Count the issues that take a worker slot on Linux: the entries of `cargo
+   xtask next`, and the issues in progress on Linux, which leaves out those
+   with `host:macos`, because the Mac holds them. `next` lists an issue whose
+   lease expired, and it is still in progress, so count each issue once:
 
    ```sh
-   gh issue list --state open --label in-progress --limit 1000 --json labels \
-     --jq 'map(select(all(.labels[]; .name != "host:macos"))) | length'
+   cargo xtask next > target/next.json
+   gh issue list --state open --label in-progress --limit 1000 \
+     --json number,labels --jq 'map(select(all(.labels[];
+     .name != "host:macos")) | .number)' > target/held.json
+   jq -s '.[0] + (.[1] | map(.issue)) | unique | length' \
+     target/held.json target/next.json
    ```
 
-   If the two counts add up to 10 or more, say so and stop.
+   If the count is 10 or more, say so and stop.
 6. Find the parent: the open issue that has an `auto:*` label, no
    `answer-needed` label, and a line in its body that reads `Milestone:
    <name>.`, with your milestone's name. Search with `gh issue list --state

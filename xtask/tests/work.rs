@@ -666,8 +666,7 @@ fn entries_are_in_number_order_up_to_the_free_slots() {
 
     let mut full = issues;
     full.extend(
-        [1, 2, 3, 4, 17, 18, 19, 20, 21, 22]
-            .map(|number| claimed(number, &format!("`q{number}`"))),
+        [1, 2, 3, 4, 17, 18, 19, 20, 21, 22].map(|number| claimed(number, &format!("`q{number}`"))),
     );
     assert_eq!(listed("slots-full", &full), Vec::<u64>::new());
 }

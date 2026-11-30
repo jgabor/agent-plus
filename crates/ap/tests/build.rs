@@ -2244,6 +2244,11 @@ fn a_secret_cannot_bind_a_harness_host_or_use_a_sign_in_name() {
         ),
         (
             "claude",
+            "SECRET MINE @API.Anthropic.com.",
+            "API.Anthropic.com.",
+        ),
+        (
+            "claude",
             "SECRET MINE @platform.claude.com visible",
             "platform.claude.com",
         ),

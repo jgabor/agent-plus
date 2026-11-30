@@ -334,14 +334,13 @@ Linux is compiled for Linux only, with `#[cfg(target_os = "linux")]`. It
 boots a VM, builds for musl, needs a systemd scope or a limit on the memory
 or time of a process tree, reads `/proc`, makes a Linux system call or
 passes Linux's number for an option or a signal, makes a file name that
-APFS refuses or folds, stops a process group with one signal, which macOS
-doesn't always deliver to the whole group, or reaches code that doesn't run
-on macOS yet, such as `ap run` and the share server. The Mac runs every other
-test, and the gate on Linux runs them all. Of `xtask`'s tests, the Mac runs
-its unit tests, and all of those in `base`, `floors`, `lock`, `mirror`,
-`quotes`, `score`, and `work`. Of the rest, it leaves out most that run the
-bench, the journey, or the nightly job, which build `ap` for musl, as the
-gate, `merge`, `gaps`, `record`, and `roadmap` can.
+APFS refuses or folds, or reaches code that doesn't run on macOS yet, such
+as `ap run`, the share server, and how `xtask` stops a process group. The
+Mac runs every other test, and the gate on Linux runs them all. Of
+`xtask`'s tests, the Mac runs all of those in `base`, `floors`, `mirror`,
+`quotes`, `score`, and `work`. It leaves out most that build `ap` for musl,
+which the bench, the journey, the nightly job, the gate, `merge`, `gaps`,
+`record`, and `roadmap` can each do.
 
 **Spec findings first.** Before the tests, the gate checks what in its
 `spec` check needs no test result: a quote or a waiver that matches no

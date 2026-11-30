@@ -641,13 +641,7 @@ fn a_merge_past_its_timeout_stops_what_it_started() {
                 std::os::unix::process::parent_id().to_string(),
             ),
     );
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "{}{}",
-        stdout(&output),
-        stderr(&output)
-    );
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
     assert!(stderr(&output).contains("timeout"), "{}", stderr(&output));
     assert_stray_stopped(&repo);
 }

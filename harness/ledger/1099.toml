@@ -1,0 +1,33 @@
+issue = 1099
+pr = 1243
+commit = "61d035f4cb4befb6529992431e8dc5d350c011d7"
+base = "5b20aa8d41d9fbd9484d0e6e32c09d7226f93f3e"
+date = "2026-11-30"
+host = "linux-x86_64"
+spec = { proven = 732, promises = 1100 }
+journey = { passing = 11, steps = 19 }
+reason = ""
+
+[budgets]
+binary_bytes = 8864688
+boot_ms = 110.73
+idle_mib = 48.81
+kernel_bytes = 15363160
+noop_build_ms = 1.34
+os_bytes = 183574528
+run_ms = 132.08
+version_ms = 0.26
+
+[seconds]
+slot = 6332.2
+place = 0.0
+activity_lock = 0.0
+lint = 24.3
+tests = 251.0
+journey = 91.2
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.4, 5 = 19.3, 6 = 0.1, 7 = 0.4, 8 = 44.2, 9 = 0.7, 10 = 5.0, 11 = 6.8, 14 = 0.0, 15 = 0.0, 16 = 0.0, 17 = 0.0 }
+programs = [{ package = "xtask", name = "tests/merge/main.rs", seconds = 118.0 }, { package = "ap", name = "tests/build.rs", seconds = 47.9 }, { package = "ap", name = "tests/apply.rs", seconds = 40.8 }, { package = "ap", name = "tests/decrypt.rs", seconds = 30.1 }, { package = "t1", name = "tests/connects.rs", seconds = 26.7 }, { package = "xtask", name = "tests/base.rs", seconds = 26.1 }, { package = "git", name = "tests/oracle.rs", seconds = 20.2 }, { package = "t1", name = "tests/ap_boot_command.rs", seconds = 19.4 }, { package = "xtask", name = "tests/bisect.rs", seconds = 19.1 }, { package = "xtask", name = "tests/floors.rs", seconds = 18.1 }]
+
+[downloads]
+layers = 1
+files = 4

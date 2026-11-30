@@ -468,7 +468,7 @@ impl Repo {
             .map_err(read_failed)?
             .tree;
         let mut layer = Layer::new(MAX_BLOCKS);
-        let mut root = worktree(&repository, &tree, 0, &mut layer)?;
+        let mut root = worktree(&repository, &tree, 0, 0, &mut layer)?;
         layer.take(0)?;
         root.entries.insert(
             b".git".to_vec(),
@@ -521,12 +521,15 @@ impl Repo {
         for (_, data) in &files {
             layer.take(data.len() as u64)?;
         }
-        match read(&fetched.join("shallow"), layer) {
+        match read(&fetched.join("shallow"), |len| layer.take(len)) {
             Ok(shallow) => files.push(("shallow", shallow)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        files.push(("index", index(fetched, &commit, cache, layer)?));
+        // Taken before `git` writes it.
+        let most = layer.index;
+        layer.take(most)?;
+        files.push(("index", index(fetched, &commit, cache, most)?));
         let mut git = dir(BTreeMap::new());
         for (name, data) in files {
             git.entries
@@ -679,7 +682,7 @@ impl Skills {
         // A `SKILL`'s layer has no bound.
         let mut layer = Layer::new(u64::MAX);
         for (one, tree) in self.found.iter().zip(&self.trees) {
-            let node = erofs::Node::Dir(worktree(&repository, tree, 0, &mut layer)?);
+            let node = erofs::Node::Dir(worktree(&repository, tree, 0, 0, &mut layer)?);
             placed.insert(one.name.as_bytes().to_vec(), node);
         }
         image_at(&self.skills, dir(placed))
@@ -764,9 +767,9 @@ fn too_deep() -> io::Error {
 }
 
 /// The index of `commit`'s tree, as the host's `git read-tree` writes it
-/// from the bare repository `fetched`, in the download cache `cache`, once
-/// `layer` has taken it.
-fn index(fetched: &Path, commit: &Id, cache: &Path, layer: &mut Layer) -> io::Result<Vec<u8>> {
+/// from the bare repository `fetched`, in the download cache `cache`. It
+/// is refused when it is longer than `most`, which [`Layer::index`] says.
+fn index(fetched: &Path, commit: &Id, cache: &Path, most: u64) -> io::Result<Vec<u8>> {
     let work = Work::new(cache)?;
     let output = work.dir.join("index");
     let mut command = work.git(Credentials::Off);
@@ -779,7 +782,13 @@ fn index(fetched: &Path, commit: &Id, cache: &Path, layer: &mut Layer) -> io::Re
         ))
         .arg(commit.to_string());
     run(command, "read-tree")?;
-    read(&output, layer)
+    read(&output, |len| match len <= most {
+        true => Ok(()),
+        false => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "git wrote a longer index than the tree can have",
+        )),
+    })
 }
 
 /// The objects the fetch wrote under `dir`, its packs and any loose
@@ -795,17 +804,18 @@ fn objects(at: &Path, depth: usize, layer: &mut Layer) -> io::Result<erofs::Dir>
             let node = erofs::Node::Dir(objects(&entry.path(), 1, layer)?);
             entries.insert(name, node);
         } else if kind.is_file() {
-            entries.insert(name, file(0o444, read(&entry.path(), layer)?));
+            let data = read(&entry.path(), |len| layer.take(len))?;
+            entries.insert(name, file(0o444, data));
         }
     }
     Ok(dir(entries))
 }
 
-/// The file at `path`, which `layer` takes before it is read.
-fn read(path: &Path, layer: &mut Layer) -> io::Result<Vec<u8>> {
+/// The file at `path`, once `take` accepts its length, before it is read.
+fn read(path: &Path, take: impl FnOnce(u64) -> io::Result<()>) -> io::Result<Vec<u8>> {
     let file = fs::File::open(path)?;
     let len = file.metadata()?.len();
-    layer.take(len)?;
+    take(len)?;
     // It may have grown since.
     let mut data = Vec::with_capacity(len as usize);
     file.take(len).read_to_end(&mut data)?;
@@ -815,6 +825,13 @@ fn read(path: &Path, layer: &mut Layer) -> io::Result<Vec<u8>> {
 /// A layer as it is read: the blocks it may still take, and its blobs.
 struct Layer {
     left: u64,
+    /// The most bytes git's index of the trees read so far can take. Each
+    /// file, symlink, and submodule has an entry of 62 bytes, its path, and
+    /// 1 to 8 NULs. Each tree has a line in the cache-tree extension: its
+    /// name, a NUL, two counts of at most 20 digits with a space and a
+    /// newline, and its id. The header, the extension's header, and the
+    /// checksum take 40 bytes.
+    index: u64,
     /// Each blob read so far, which every entry that names it shares, so
     /// that a tree named many times costs blocks, but not memory.
     blobs: HashMap<Id, Rc<[u8]>>,
@@ -825,6 +842,8 @@ impl Layer {
     fn new(blocks: u64) -> Layer {
         Layer {
             left: blocks,
+            // The root tree's line too.
+            index: 40 + 63,
             blobs: HashMap::new(),
         }
     }
@@ -832,7 +851,11 @@ impl Layer {
     /// Takes what a file or symlink of `len` bytes takes, or a directory
     /// with `len` 0: its size in whole blocks, and at least one.
     fn take(&mut self, len: u64) -> io::Result<()> {
-        let blocks = len.div_ceil(BLOCK).max(1);
+        self.take_blocks(blocks(len))
+    }
+
+    /// Takes `blocks`, or fails when fewer are left.
+    fn take_blocks(&mut self, blocks: u64) -> io::Result<()> {
         self.left = self.left.checked_sub(blocks).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -854,6 +877,11 @@ impl Layer {
         self.blobs.insert(*id, data.clone());
         Ok(data)
     }
+}
+
+/// The blocks that `len` bytes take, and at least one.
+fn blocks(len: u64) -> u64 {
+    len.div_ceil(BLOCK).max(1)
 }
 
 /// Quotes a value of git's configuration, so that it reads back as it is.
@@ -898,20 +926,31 @@ fn file(mode: u16, data: impl AsRef<[u8]> + 'static) -> erofs::Node {
 
 /// The working tree of the tree `id`, as `git checkout` writes it. A
 /// submodule is an empty directory, as git leaves one it doesn't fetch. A
-/// name that git wouldn't check out, such as `.git`, is an error. `layer`
-/// takes each entry once it is read.
+/// name that git wouldn't check out, such as `.git`, is an error. The
+/// tree is `prefix` bytes below the top, with a `/` after its path.
+/// `layer` takes a block for each entry before any is read, so that the
+/// trees above the one being read hold no more than they took, and the
+/// rest of a file or symlink once it is read.
 fn worktree(
     repository: &Repository,
     id: &Id,
     depth: usize,
+    prefix: u64,
     layer: &mut Layer,
 ) -> io::Result<erofs::Dir> {
     if depth > MAX_DEPTH {
         return Err(too_deep());
     }
+    let entries = entries(repository, id)?;
+    layer.take_blocks(entries.len() as u64)?;
     let mut placed = BTreeMap::new();
-    for entry in entries(repository, id)? {
+    for entry in entries {
         let name = entry.name;
+        let len = name.len() as u64;
+        layer.index += match entry.mode {
+            0o40000 => len + 63,
+            _ => 62 + prefix + len + 8,
+        };
         if matches!(&name[..], b"" | b"." | b"..")
             || name.eq_ignore_ascii_case(b".git")
             || name.contains(&b'/')
@@ -925,7 +964,10 @@ fn worktree(
             ));
         }
         let node = match entry.mode {
-            0o40000 => erofs::Node::Dir(worktree(repository, &entry.id, depth + 1, layer)?),
+            0o40000 => {
+                let below = prefix + len + 1;
+                erofs::Node::Dir(worktree(repository, &entry.id, depth + 1, below, layer)?)
+            }
             0o160000 => erofs::Node::Dir(dir(BTreeMap::new())),
             0o120000 => erofs::Node::Symlink(erofs::Symlink {
                 mode: 0o777,
@@ -940,12 +982,121 @@ fn worktree(
                 ));
             }
         };
-        layer.take(match &node {
-            erofs::Node::File(file) => file.size,
-            erofs::Node::Symlink(symlink) => symlink.target.len() as u64,
+        layer.take_blocks(match &node {
+            erofs::Node::File(file) => blocks(file.size) - 1,
+            erofs::Node::Symlink(symlink) => blocks(symlink.target.len() as u64) - 1,
             erofs::Node::Dir(_) => 0,
         })?;
         placed.insert(name, node);
     }
     Ok(dir(placed))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use git::{Object, TreeEntry};
+
+    use super::*;
+
+    /// An empty bare repository of the test's own, which host `git` makes.
+    fn bare(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ap-source-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let status = Command::new("git")
+            .args(["init", "-q", "--bare"])
+            .arg(&dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        dir
+    }
+
+    fn blob_of(data: Vec<u8>) -> Object {
+        Object {
+            kind: Kind::Blob,
+            data,
+        }
+    }
+
+    fn entry(mode: u32, name: &[u8], id: Id) -> TreeEntry {
+        TreeEntry {
+            mode,
+            name: name.to_vec(),
+            id,
+        }
+    }
+
+    /// A tree whose first entry is a tree that git won't check out, and
+    /// whose others are four empty files, in a layer of four blocks. The
+    /// layer takes a block for each of the five entries before it reads
+    /// one, so the tree waiting above the bad one is refused first.
+    #[test]
+    fn a_tree_is_taken_before_the_trees_below_it_are_read() {
+        let dir = bare("taken-first");
+        let repository = Repository::at(&dir);
+        let empty = repository.write(&blob_of(Vec::new())).unwrap();
+        let bad = Object::tree(vec![entry(0o100644, b".git", empty)]);
+        let bad = repository.write(&bad).unwrap();
+        let mut entries = vec![entry(0o40000, b"!", bad)];
+        for name in [b"a", b"b", b"c", b"d"] {
+            entries.push(entry(0o100644, name, empty));
+        }
+        let top = repository.write(&Object::tree(entries)).unwrap();
+
+        let Err(error) = worktree(&repository, &top, 0, 0, &mut Layer::new(4)) else {
+            panic!("the tree was read");
+        };
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert!(
+            error.to_string().contains("would take more than"),
+            "{error}"
+        );
+    }
+
+    /// The host's `git read-tree` is the oracle: the index it writes of a
+    /// tree with a file, a script, a symlink, a submodule, and directories
+    /// with long names is no longer than [`Layer::index`] says, and longer
+    /// by no more than the NULs and digits that it allows for.
+    #[test]
+    fn git_writes_no_longer_an_index_than_the_layer_takes() {
+        let dir = bare("index");
+        let repository = Repository::at(&dir);
+        let data = repository.write(&blob_of(b"data\n".to_vec())).unwrap();
+        let mut id = Object::tree(vec![
+            entry(0o100644, b"file", data),
+            entry(0o100755, b"run.sh", data),
+            entry(0o120000, b"link", data),
+            entry(0o160000, b"vendor", data),
+        ]);
+        let mut tree = repository.write(&id).unwrap();
+        for depth in 0..3 {
+            let name = vec![b'a' + depth; 200];
+            id = Object::tree(vec![
+                entry(0o40000, &name, tree),
+                entry(0o100644, b"README", data),
+            ]);
+            tree = repository.write(&id).unwrap();
+        }
+        let commit = Object::new_commit(tree, &[], "A <a@example.com>", 0, "m\n");
+        let commit = repository.write(&commit).unwrap();
+
+        let mut layer = Layer::new(MAX_BLOCKS);
+        worktree(&repository, &tree, 0, 0, &mut layer).unwrap();
+        let written = index(&dir, &commit, &dir, layer.index).map(|index| index.len());
+        fs::remove_dir_all(&dir).unwrap();
+
+        // Seven entries, and four trees below the top.
+        let written = written.unwrap() as u64;
+        assert!(written <= layer.index, "{written} > {}", layer.index);
+        assert!(
+            layer.index - written <= 7 * 7 + 5 * 38,
+            "{written}, {}",
+            layer.index
+        );
+    }
 }

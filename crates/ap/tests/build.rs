@@ -3495,6 +3495,54 @@ fn a_repo_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
     );
 }
 
+/// From #1057's review: the remote's tree has a hundred directories in a
+/// line, each with a name of 255 bytes, over a tree that names one tree
+/// from 62 entries, and so on, three deep, down to an empty file. Its
+/// entries take about half a million blocks, well within 4 GiB, but the
+/// path of each file below the line is 25 KiB long, so git's index of them
+/// would take 6 GiB. `ap build` stops before git writes it, within a fixed
+/// memory and time.
+// spec(REPO): It fails the same way when the clone would take more than 4 GiB in its layer, where each file, directory, and symlink in it, `.git` too, takes its size in whole blocks of 4 KiB, and at least one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_repo_whose_paths_are_long_fails_before_git_writes_its_index() {
+    let scratch = Scratch::new("repo-long-paths");
+    let mut remote = Remote::new(&scratch, "tools");
+    let work = remote.work.clone();
+    let git = |args: &[&str]| common::repo::run(&work, args);
+    let mktree = |text: String| common::repo::run_with(&work, &["mktree"], text.as_bytes());
+    common::repo::commit(&work, "README", "", "README");
+    common::repo::commit_wide(&work, "wide", &[62, 62, 62]);
+    let name = "d".repeat(255);
+    let mut tree = git(&["rev-parse", "HEAD:wide"]);
+    for _ in 0..100 {
+        tree = mktree(format!("040000 tree {tree}\t{name}\n"));
+    }
+    let root = mktree(format!(
+        "{}\n040000 tree {tree}\tlong\n",
+        git(&["ls-tree", "HEAD"])
+    ));
+    let commit = git(&["commit-tree", &root, "-p", "HEAD", "-m", "long"]);
+    git(&["update-ref", "HEAD", &commit]);
+    remote.push();
+    let dir = scratch.project("notes", &with_repo(&format!("REPO {}\n", remote.url)));
+
+    let mut command = scratch.command(&dir, &["build"], &[], "");
+    common::repo::limit_cpu(&mut command, 30);
+    common::repo::limit_memory(&mut command, 2 << 30);
+    let output = command.output().unwrap();
+
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{message}");
+    assert_eq!(
+        message,
+        format!(
+            "Agentfile:3: {}: the clone would take more than 4 GiB\n",
+            remote.url
+        )
+    );
+}
+
 /// From #1057: the remote's commit holds `big`, a byte more than 512 MiB
 /// of zeros, which git compresses to about half a MiB. `ap build` fails
 /// before it inflates it, within a fixed memory.

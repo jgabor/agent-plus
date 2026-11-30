@@ -95,11 +95,12 @@ pub struct Servers {
 /// a copy-on-write share's pending directory, which must be empty. A share
 /// of kept state's directory holds what its last server kept. A server
 /// serves what the caller checked, and never opens a path itself. Each one
-/// starts without the environment variables named in `hidden`. The server
-/// of shares that aren't `rw`, the only one that keeps pending changes,
-/// starts with a copy of `kept`, if there is one, which it holds until it
-/// exits. A server of `rw` shares changes modes and times, so it holds
-/// nothing but its shares.
+/// starts without the environment variables named in `hidden`, or one that
+/// asks Rust for a backtrace, which the server's filter kills it for. The
+/// server of shares that aren't `rw`, the only one that keeps pending
+/// changes, starts with a copy of `kept`, if there is one, which it holds
+/// until it exits. A server of `rw` shares changes modes and times, so it
+/// holds nothing but its shares.
 /// Each server is killed when the thread that calls this ends, so call it
 /// from one that outlives the servers.
 pub fn start(

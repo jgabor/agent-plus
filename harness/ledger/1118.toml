@@ -1,0 +1,35 @@
+issue = 1118
+pr = 1265
+commit = "2bcbc37580f46c8f640375d79e821964408182cf"
+base = "87e7b94fb1e5122f3570841ca2bc0fd19b3052ce"
+date = "2026-11-30"
+host = "linux-x86_64"
+spec = { proven = 737, promises = 1103 }
+journey = { passing = 11, steps = 19 }
+reason = ""
+
+[budgets]
+binary_bytes = 8852432
+boot_ms = 110.53
+idle_mib = 48.51
+kernel_bytes = 15363160
+noop_build_ms = 1.34
+os_bytes = 183574528
+run_ms = 132.54
+version_ms = 0.23
+
+[seconds]
+slot = 283.5
+place = 0.0
+activity_lock = 0.0
+lint = 14.3
+tests = 180.3
+t2 = 72.8
+journey = 89.7
+bench = 27.2
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.4, 5 = 18.3, 6 = 0.0, 7 = 0.4, 8 = 44.7, 9 = 0.7, 10 = 5.0, 11 = 6.8, 14 = 0.0, 15 = 0.0, 16 = 0.0, 17 = 0.0 }
+programs = [{ package = "xtask", name = "tests/merge/main.rs", seconds = 90.6 }, { package = "ap", name = "tests/build.rs", seconds = 40.6 }, { package = "t2", name = "tests/claude.rs", seconds = 35.9 }, { package = "t2", name = "tests/codex.rs", seconds = 35.0 }, { package = "ap", name = "tests/decrypt.rs", seconds = 30.0 }, { package = "t1", name = "tests/connects.rs", seconds = 23.9 }, { package = "ap", name = "tests/apply.rs", seconds = 18.2 }, { package = "t1", name = "tests/floor_guest_host.rs", seconds = 17.4 }, { package = "t1", name = "tests/floor_hidden_secret.rs", seconds = 15.2 }, { package = "t1", name = "tests/floor_closed_network.rs", seconds = 13.6 }]
+
+[downloads]
+layers = 1
+files = 4

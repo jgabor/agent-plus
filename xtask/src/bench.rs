@@ -355,12 +355,12 @@ fn read_budget(table: &Table) -> Result<Budget, String> {
 }
 
 fn number(table: &Table, field: &str, key: &str) -> Result<Option<f64>, String> {
-    let value = match table.get(field) {
-        None => return Ok(None),
-        Some(Value::Int(number)) => *number as f64,
-        Some(Value::Float(number)) => *number,
-        Some(_) => return Err(format!("`{field}` of `{key}` isn't a number")),
+    let Some(value) = table.get(field) else {
+        return Ok(None);
     };
+    let value = value
+        .number()
+        .ok_or_else(|| format!("`{field}` of `{key}` isn't a number"))?;
     if value < 0.0 {
         return Err(format!("`{field}` of `{key}` is negative"));
     }

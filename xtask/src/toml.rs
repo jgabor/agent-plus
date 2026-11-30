@@ -10,6 +10,17 @@ pub enum Value {
     Table(Table),
 }
 
+impl Value {
+    /// The number an integer or a float holds.
+    pub fn number(&self) -> Option<f64> {
+        match self {
+            Value::Int(number) => Some(*number as f64),
+            Value::Float(number) => Some(*number),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Table {
     entries: Vec<(String, Value)>,
@@ -299,6 +310,17 @@ fn read_array(text: &str) -> Result<(Value, &str), String> {
 #[cfg(test)]
 mod tests {
     use super::{Value, array_of_tables, arrays_of_tables, document, quoted};
+
+    #[test]
+    fn a_number_is_an_integer_or_a_float_and_nothing_else() {
+        let table = document("i = 3\nf = 1.5\ns = \"3\"\nb = true\na = [1]\n").unwrap();
+        let number = |key| table.get(key).and_then(Value::number);
+        assert_eq!(number("i"), Some(3.0));
+        assert_eq!(number("f"), Some(1.5));
+        assert_eq!(number("s"), None);
+        assert_eq!(number("b"), None);
+        assert_eq!(number("a"), None);
+    }
 
     #[test]
     fn reads_tables_of_several_names_in_file_order() {

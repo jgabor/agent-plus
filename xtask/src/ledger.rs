@@ -169,11 +169,9 @@ fn tenths(seconds: f64) -> String {
 }
 
 fn number(value: &Value, name: &str) -> Result<f64, String> {
-    match value {
-        Value::Int(number) => Ok(*number as f64),
-        Value::Float(number) => Ok(*number),
-        _ => Err(format!("`{name}` isn't a number")),
-    }
+    value
+        .number()
+        .ok_or_else(|| format!("`{name}` isn't a number"))
 }
 
 impl Record {

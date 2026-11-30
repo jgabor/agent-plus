@@ -356,6 +356,37 @@ fn a_file_you_changed_too_is_reported_and_stays_pending() {
     assert_eq!(scratch.read("mine.txt"), "yours, again\n");
 }
 
+/// From #1039: `ap apply` rewrites the records of a file that stays
+/// pending, and a path that isn't ASCII reads back as it was.
+#[test]
+fn a_path_that_isn_t_ascii_stays_pending_as_it_was() {
+    let scratch = Scratch::new("quoting");
+    let share = &scratch.share;
+    fs::write(share.join("café.txt"), "mine\n").unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    change(share, &pending, "café.txt", 0o644, b"the agent's\n");
+    write(&pending, "other.txt", 0o644, b"other\n");
+    fs::write(share.join("café.txt"), "yours, again\n").unwrap();
+
+    let output = scratch.ap(&["apply", &run]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let skipped = stdout(&output);
+    assert_eq!(
+        skipped,
+        "skipped \"caf\\303\\251.txt\": it changed on your side after the agent first changed it\n"
+    );
+    assert_eq!(scratch.read("other.txt"), "other\n");
+    for command in ["diff", "apply"] {
+        let output = scratch.ap(&[command, &run]);
+        assert_eq!(stdout(&output), skipped, "{command}: {}", stderr(&output));
+    }
+    assert_eq!(scratch.read("café.txt"), "yours, again\n");
+
+    let output = scratch.ap(&["discard", &run]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(!scratch.store().join("pending").join(&run).exists());
+}
+
 /// From #857: you change a file in place beneath a directory the agent
 /// removed, and add one deeper down, beneath a directory its records name
 /// nothing of, as they do with a directory it replaced. Neither moves the

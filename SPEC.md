@@ -77,8 +77,7 @@ INSTRUCTION arguments
 - Unknown instructions, and a non-repeatable instruction that appears twice,
   are errors.
 - Apart from `AGENT`, which comes first, instruction order matters only for
-  text: repeated `SYSTEM` values concatenate in file order, and instructions
-  from plugins follow in `PLUGIN` order.
+  text: repeated `SYSTEM` values concatenate in file order.
 
 ### Arguments
 
@@ -959,7 +958,7 @@ followed by a fenced block.
 | `codex` | `~/.codex/AGENTS.md` |
 
 `SYSTEM` can repeat. The values concatenate in file order, separated by a
-blank line. Instructions that plugins contribute follow, in `PLUGIN` order.
+blank line.
 
 ```
 SYSTEM ~/.claude/CLAUDE.md
@@ -1016,8 +1015,7 @@ unchanged, so it accepts whatever names or aliases the harness accepts.
 MODEL opus
 ```
 
-Without `MODEL`, the harness uses its default model. `MODEL` overrides any
-model a plugin sets.
+Without `MODEL`, the harness uses its default model.
 
 ### EFFORT
 
@@ -1052,7 +1050,6 @@ EFFORT high
 - With Codex, a subagent can still run at another effort when the model asks
   for one as it starts the subagent, or, when the working directory is a
   share, when an agent role that its `.codex` defines sets one.
-- `EFFORT` overrides any effort a plugin sets.
 
 ### MODE
 
@@ -1108,7 +1105,6 @@ default is `auto`.
   that gives Codex's reviewer its own policy, policy template, and model,
   and turns guardian v2's classifier on with its own threshold and
   instructions.
-- `MODE` overrides any permission settings a plugin sets.
 - `auto` depends on the harness. With Claude Code, it needs a recent model,
   an administrator can turn it off, and its classifier calls count toward
   token use on the API and Enterprise plans. When `auto` isn't available,
@@ -1273,8 +1269,10 @@ that format keeps it:
   error.
 - Two components with the same name, from any combination of `PLUGIN`,
   `SKILL`, and `MCP` instructions, are an error.
-- Agentfile instructions win over plugin settings: `MODEL`, `EFFORT`,
-  `MODE`, `ENV`, and `SECRET` override what a plugin sets.
+- A component keeps the fields its plugin sets, such as a command's
+  `model` and `allowed-tools`, a skill's or subagent's `model`, and an MCP
+  server's `env`. `MODEL`, `EFFORT`, `MODE`, `ENV`, and `SECRET` don't
+  change them.
 
 ### SKILL
 

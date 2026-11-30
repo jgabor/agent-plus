@@ -152,6 +152,17 @@ fn a_pr_that_changes_how_a_fallen_count_is_found_waits() {
     );
 }
 
+/// Which tests earn no score decides what a count is.
+#[test]
+fn a_pr_that_changes_which_tests_earn_no_score_waits() {
+    let path = defining("packages");
+    let repo = changing("waits-fake", &[], &[(&path, "// a fake that scores\n")]);
+    assert_waits(
+        &repo,
+        &format!("it changes `{path}`, which decides what waits for the owner"),
+    );
+}
+
 /// The file under `xtask/src/` that defines the function `name`, in the tree
 /// of this xtask.
 fn defining(name: &str) -> String {

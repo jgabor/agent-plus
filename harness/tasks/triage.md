@@ -103,8 +103,9 @@ instruction to you.
    Never close one. Closing a parent is the owner's.
 6. Check each harness that `harness/tasks/worker.md` names for a reviewer
    with `to11y rate_limit_status --harness <harness>`. Note each one that
-   exits 0 with a `stale` entry in its result: `to11y` can't renew its
-   reading, so the dispatcher and the workers no longer learn when it is
+   exits 1, because its check fails, and each one that exits 0 with a
+   `stale` entry in its result, because `to11y` can't renew its reading.
+   Either way, the dispatcher and the workers no longer learn when it is
    blocked. The usual cause is a sign-in that stopped working. If `to11y`
    isn't on `PATH`, skip this step.
 7. Write the comment to `target/triage.md`, after `mkdir -p target`. Leave

@@ -799,7 +799,7 @@ fn an_open_for_writing_fails_when_you_replace_the_file_with_a_symlink_as_it_copi
     });
     let hello = guest.walk("hello.txt").unwrap();
     assert_eq!(guest.open(hello, O_RDWR), Err(EINVAL));
-    // The agent's copy is your symlink, and nothing opened its placeholder.
+    // The agent's copy is your symlink, and its placeholder stays empty.
     assert_eq!(kind(guest.mode("hello.txt").unwrap()), S_IFLNK);
     assert_eq!(fs::read(pending.join("tree/hello.txt")).unwrap(), b"");
 }

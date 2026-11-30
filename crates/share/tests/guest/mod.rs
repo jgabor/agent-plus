@@ -115,11 +115,12 @@ fn write_proc(path: &CStr, data: &[u8]) -> io::Result<()> {
         let written = libc::write(fd, data.as_ptr().cast(), data.len());
         let error = io::Error::last_os_error();
         libc::close(fd);
-        if written != data.len() as isize {
-            return Err(error);
+        match usize::try_from(written) {
+            Ok(written) if written == data.len() => Ok(()),
+            Ok(_) => Err(io::Error::from_raw_os_error(libc::EIO)),
+            Err(_) => Err(error),
         }
     }
-    Ok(())
 }
 
 /// A directory tree with a share's root and a host file beside it.

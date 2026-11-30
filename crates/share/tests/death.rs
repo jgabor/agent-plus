@@ -21,8 +21,9 @@ const PARENT: &str = "AP_SHARE_DEATH_PARENT";
 const SERVER: &str = "AP_SHARE_DEATH_SERVER";
 
 /// The processes the test starts, when it starts this program again with
-/// [`PARENT`] or [`SERVER`] set. They run before the test harness, so each
-/// is its process's only thread, as `ap run` is when it starts the servers.
+/// [`SERVER`] set, and [`PARENT`] too for the stand-in for `ap run`. They
+/// run before the test harness, so each is its process's only thread, as
+/// `ap run` is when it starts the servers.
 #[used]
 #[unsafe(link_section = ".init_array")]
 static STAND_IN: extern "C" fn() = stand_in;

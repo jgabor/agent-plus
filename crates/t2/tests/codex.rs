@@ -2,6 +2,8 @@
 //! from OpenAI's release, and Codex runs a tool when the fake upstream, as
 //! its model, asks it to.
 
+#![cfg(target_os = "linux")]
+
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};

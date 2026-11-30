@@ -3,6 +3,8 @@
 //! This file holds one test. While a program runs, `serve` reaps any child of
 //! the process, so a second test here could have its children taken.
 
+#![cfg(target_os = "linux")]
+
 use guest::System;
 use guest::agent::{Split, serve};
 use guest::linux::Linux;

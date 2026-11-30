@@ -755,21 +755,28 @@ fn status_of_exit(status: ExitStatus) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::c_int;
-    use std::io::pipe;
-    use std::os::fd::{AsRawFd, BorrowedFd};
-    use std::time::Duration;
+    #[cfg(target_os = "linux")]
+    use std::{
+        ffi::c_int,
+        io::pipe,
+        os::fd::{AsRawFd, BorrowedFd},
+        time::Duration,
+    };
 
+    #[cfg(target_os = "linux")]
     const F_SETPIPE_SZ: c_int = 1031;
 
+    #[cfg(target_os = "linux")]
     unsafe extern "C" {
         fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
     }
 
     /// A forwarding thread that the scheduler keeps off the CPU before every
     /// read, for longer than a drain could reasonably wait.
+    #[cfg(target_os = "linux")]
     struct Starved(PipeReader);
 
+    #[cfg(target_os = "linux")]
     impl Read for Starved {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
             thread::sleep(Duration::from_millis(150));
@@ -777,6 +784,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     impl AsFd for Starved {
         fn as_fd(&self) -> BorrowedFd<'_> {
             self.0.as_fd()
@@ -837,6 +845,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_program_in_a_terminal_sees_its_size_and_what_the_host_types() {
         let mut sent = Vec::new();
@@ -923,6 +932,7 @@ mod tests {
 
     /// A terminal holds what was written in more than one buffer, and
     /// its byte count sees only the first.
+    #[cfg(target_os = "linux")]
     #[test]
     fn everything_a_finished_program_left_in_a_terminal_is_delivered() {
         const WRITTEN: usize = 40_000;
@@ -964,6 +974,7 @@ mod tests {
         assert!(with_agent(b"agents:x:7:\n", line).is_some());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_delayed_forwarder_still_delivers_a_finished_programs_output() {
         let (reader, mut writer) = pipe().unwrap();
@@ -989,6 +1000,7 @@ mod tests {
     /// Splicing lets a pipe hold far more than its nominal size, so a program
     /// can exit with a megabyte still queued. A background job may hold the
     /// pipe open as well, and neither may cost the program its output.
+    #[cfg(target_os = "linux")]
     #[test]
     fn everything_queued_when_the_program_ends_is_delivered() {
         const QUEUED: usize = 400 * 1024;

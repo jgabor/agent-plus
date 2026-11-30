@@ -237,7 +237,7 @@ fn an_http2_request_must_name_the_host_in_its_authority_and_host() {
     }
 }
 
-// spec(NETWORK): There, the proxy refuses an HTTP/2 request that RFC 9113 calls malformed, or whose `:scheme` isn't `https`, and asks the server never to push.
+// spec(NETWORK): There, the proxy refuses an HTTP/2 request whose `:scheme` isn't `https`, or that RFC 9113 calls malformed for a reason other than a byte in its `:path`, and asks the server never to push.
 #[test]
 fn a_malformed_http2_request_never_passes() {
     let replaced = |name: &str, value: &str| {
@@ -310,20 +310,32 @@ fn a_malformed_http2_request_never_passes() {
     assert_eq!(passed.fed, Ok(()));
 }
 
-// spec(NETWORK): There, the proxy refuses an HTTP/2 request that RFC 9113 calls malformed, or whose `:scheme` isn't `https`, and asks the server never to push.
+// spec(NETWORK): It refuses a `:path` with a byte that isn't visible ASCII, a `<` or `>`, a backtick before the query, or a `"` in the query.
+// spec(NETWORK): It doesn't take the other bytes that RFC 3986 leaves out of a `:path`, such as `{` and `|`, as malformed, because some clients send them unescaped.
 #[test]
-fn an_http2_path_that_a_server_would_reset_never_passes() {
-    // The `http` crate, which the `h2` crate's server reads `:path` with, is
-    // the oracle: a server built on it resets a stream whose path it
-    // refuses. `#` and `?` start the parts that follow the path.
-    let visible = (b'!'..=b'~').filter(|byte| !b"#?".contains(byte));
-    for byte in visible.map(char::from) {
-        for path in [format!("/allowed/{byte}"), format!("/allowed?{byte}")] {
+fn an_http2_path_is_malformed_by_the_bytes_named_only() {
+    let malformed = |byte: u8, query: bool| match query {
+        false => b"<>`".contains(&byte),
+        true => b"\"<>".contains(&byte),
+    };
+    // `?` starts the query.
+    let visible = (b'!'..=b'~').filter(|&byte| byte != b'?');
+    for byte in visible {
+        for query in [false, true] {
+            let path = format!(
+                "/allowed{}{}",
+                ["/", "?"][usize::from(query)],
+                char::from(byte)
+            );
+            // The `http` crate, which the `h2` crate's server reads `:path`
+            // with, is the oracle: a server built on it resets a stream
+            // whose path it refuses.
             let read = http::uri::PathAndQuery::try_from(&path[..]).is_ok();
+            assert_eq!(read, !malformed(byte, query), "{path}");
             let passed = fed(&client(&[headers(1, request(&path), true)]), 64);
-            match read {
-                true => assert_eq!(heads(&passed.frames), [request(&path)], "{path}"),
-                false => {
+            match malformed(byte, query) {
+                false => assert_eq!(heads(&passed.frames), [request(&path)], "{path}"),
+                true => {
                     assert_eq!(passed.fed, Err(Refused), "{path}");
                     assert!(heads(&passed.frames).is_empty(), "{path}");
                     assert!(passed.asked.is_empty(), "{path}");
@@ -331,9 +343,16 @@ fn an_http2_path_that_a_server_would_reset_never_passes() {
             }
         }
     }
-    let checked = |path| fed(&client(&[headers(1, request(path), true)]), 64).fed;
-    assert_eq!(checked("/allowed/<"), Err(Refused));
-    assert_eq!(checked("/allowed/a"), Ok(()));
+    for invisible in [" ", "\t", "\x01", "\x7f", "\u{e9}"] {
+        for path in [
+            format!("/allowed/a{invisible}b"),
+            format!("/allowed?a{invisible}b"),
+        ] {
+            let passed = fed(&client(&[headers(1, request(&path), true)]), 64);
+            assert_eq!(passed.fed, Err(Refused), "{path:?}");
+            assert!(heads(&passed.frames).is_empty(), "{path:?}");
+        }
+    }
 }
 
 #[test]

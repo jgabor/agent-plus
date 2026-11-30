@@ -332,7 +332,7 @@ fn under(host: &str, name: &str) -> bool {
 }
 
 /// `host` in lowercase, without a final dot, as the rules hold a name.
-fn normal(host: &str) -> String {
+pub(crate) fn normal(host: &str) -> String {
     let host = host.to_ascii_lowercase();
     host.strip_suffix('.').unwrap_or(&host).to_string()
 }

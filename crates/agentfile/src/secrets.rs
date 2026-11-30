@@ -150,9 +150,10 @@ pub fn reserved(instructions: &[Instruction], reserved: &Reserved) -> Vec<Error>
                 Item::Secret(Secret { name, hosts, .. }) | Item::Seal(Secret { name, hosts, .. }),
             )) => {
                 let what = &instruction.name;
-                let own = hosts
-                    .iter()
-                    .find(|host| (reserved.hosts.iter()).any(|own| own.eq_ignore_ascii_case(host)));
+                let own = hosts.iter().find(|host| {
+                    let host = crate::network::normal(host);
+                    (reserved.hosts.iter()).any(|own| own.eq_ignore_ascii_case(&host))
+                });
                 if reserved.set.contains(&name.as_str()) {
                     format!("`ap` sets `{name}` for {harness}, so it can't be a `{what}`")
                 } else if reserved.sign_in.contains(&name.as_str()) {

@@ -3,20 +3,16 @@
 //! its model, asks it to.
 
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use agentfile::Mode;
 use t1::started::Started;
 
 mod common;
-use common::{Interactive, Scratch, pin};
+use common::{Interactive, Scratch, extensions, listed, pin};
 
-/// How long the VM may take to start.
-const STARTS_WITHIN: Duration = Duration::from_secs(600);
 /// How long the fake upstream may run, in seconds.
 const UPSTREAM_TIMEOUT: &str = "1200";
 
@@ -95,21 +91,7 @@ fn start_codex(scratch: &Scratch, upstream: &Path, word: &str) -> (Interactive, 
         .env("SSL_CERT_FILE", upstream.join("ca.pem"))
         .env("UPSTREAM", "unused");
     let mut run = Interactive::start(command);
-    let deadline = Instant::now() + STARTS_WITHIN;
-    let name = loop {
-        let listed = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
-        if let Some(row) = listed.lines().nth(1) {
-            break row.split_whitespace().next().unwrap().to_owned();
-        }
-        let exited = run.run.try_wait().unwrap();
-        assert!(
-            exited.is_none(),
-            "ap run exited {exited:?}: {}",
-            run.shown()
-        );
-        assert!(Instant::now() < deadline, "the run never started");
-        thread::sleep(Duration::from_millis(100));
-    };
+    let name = listed(scratch, &mut run);
     (run, name)
 }
 
@@ -360,4 +342,94 @@ fn codex_loads_nothing_from_a_share_that_isnt_its_working_directory() {
             .any(|text| text.contains(instructions));
         assert_eq!(instructed, loads, "{case}: {shown}");
     }
+}
+
+/// Starts `codex app-server` in the run `name`, with the `-c` overrides the
+/// adapter gives a run in `mode`, as HARNESS.md's harness probe does. It
+/// sends `initialize`, `initialized`, and then each of `requests`, a method
+/// and its parameters, with the ids 2 and up. Returns the line that answers
+/// each request, in order, once each has its answer.
+fn app_server(scratch: &Scratch, name: &str, mode: Mode, requests: &[(&str, &str)]) -> Vec<String> {
+    let arguments = ap::adapter::codex::arguments(pin("codex").version, None, None, mode, false);
+    let overrides = (arguments.windows(2))
+        .filter(|pair| pair[0] == "-c")
+        .flat_map(|pair| pair.iter().map(String::as_str));
+    let mut args = vec!["exec", name, "/usr/local/bin/codex", "app-server"];
+    args.extend(overrides);
+    let mut server = Started(
+        scratch
+            .ap_command(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut input = server.0.stdin.take().unwrap();
+    let mut lines = vec![
+        r#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"t2","version":"0"}}}"#
+            .to_owned(),
+        r#"{"method":"initialized"}"#.to_owned(),
+    ];
+    for (id, (method, params)) in (2..).zip(requests) {
+        lines.push(format!(
+            r#"{{"id":{id},"method":"{method}","params":{params}}}"#
+        ));
+    }
+    for line in lines {
+        writeln!(input, "{line}").unwrap();
+    }
+    let mut answers: Vec<Option<String>> = vec![None; requests.len()];
+    let mut seen = Vec::new();
+    for line in BufReader::new(server.0.stdout.take().unwrap()).lines() {
+        let line = line.unwrap();
+        for (id, answer) in (2..).zip(answers.iter_mut()) {
+            if line.starts_with(&format!(r#"{{"id":{id},"#)) {
+                *answer = Some(line.clone());
+            }
+        }
+        seen.push(line);
+        if answers.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    // The end of its input stops the app-server.
+    drop(input);
+    (answers.into_iter())
+        .map(|answer| answer.unwrap_or_else(|| panic!("no answer to every request: {seen:?}")))
+        .collect()
+}
+
+// spec(SKILL): The adapter writes skills to the harness's skills directory.
+// spec(MCP): MCP servers run inside the guest, never on your host.
+#[test]
+fn codex_lists_the_skill_and_the_mcp_server_it_was_given() {
+    let scratch = Scratch::new("codex-extensions");
+    let pin = pin("codex");
+    let lines = extensions(&scratch, "extended");
+    scratch.build(
+        "extended",
+        &format!(
+            "AGENT codex:{}\nOS minimal\nNETWORK -\nMODE auto\n{lines}",
+            pin.version
+        ),
+        &pin.lock,
+    );
+    let mut run = Interactive::start(scratch.run("extended"));
+    let name = listed(&scratch, &mut run);
+    let answers = app_server(
+        &scratch,
+        &name,
+        Mode::Auto,
+        &[
+            ("thread/start", "{}"),
+            ("skills/list", "{}"),
+            ("mcpServerStatus/list", "{}"),
+        ],
+    );
+    assert!(answers[0].contains(r#""result""#), "{answers:?}");
+    assert!(answers[1].contains(r#""name":"tidy-notes""#), "{answers:?}");
+    assert!(answers[2].contains(r#""name":"notes""#), "{answers:?}");
+    // The server ran in the guest, and listed its tool.
+    assert!(answers[2].contains(r#""note""#), "{answers:?}");
 }

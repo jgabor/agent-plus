@@ -60,7 +60,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agentfile::{
     Auth, Files, GuestPath, Harness, Instruction, Network, Os, Part, Secrets, Settings, Share,
-    ShareMode,
+    ShareMode, Sources,
 };
 use ap::boot::Error;
 use ap::filter::Filter;
@@ -87,18 +87,9 @@ const KEYS: usize = 4096;
 /// The flags SPEC.md gives `ap run` that aren't built yet.
 const FLAGS_NOT_BUILT: [&str; 4] = ["-t", "--resume", "--gui", "--approve"];
 
-/// The instructions a run can't honor yet. `ap build` refuses the ones that
-/// need a fetch, so an agent that has them can't be built either.
-const NOT_BUILT: [&str; 8] = [
-    "PERSIST",
-    "PORT",
-    "PERMISSIONS",
-    "REPO",
-    "PLUGIN",
-    "SKILL",
-    "MCP",
-    "SEAL",
-];
+/// The instructions a run can't honor yet. `ap build` refuses `PLUGIN` and
+/// `SEAL`, so an agent that has them can't be built either.
+const NOT_BUILT: [&str; 5] = ["PERSIST", "PORT", "PERMISSIONS", "PLUGIN", "SEAL"];
 
 /// The arguments of `ap run`.
 pub struct Args {
@@ -946,6 +937,16 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                 .ok_or_else(|| fail(format!("line {} has no guest path", share.line)))
         })
         .collect::<Result<_, _>>()?;
+    // SPEC.md's MODE: every `REPO` joins the harness's workspace too.
+    let repos: Vec<String> = (Sources::read(&instructions).map_err(unreadable)?.repo)
+        .iter()
+        .map(|repo| {
+            (placed.iter())
+                .find(|placed| placed.line == repo.line)
+                .map(|placed| placed.path.clone())
+                .ok_or_else(|| fail(format!("line {} has no guest path", repo.line)))
+        })
+        .collect::<Result<_, _>>()?;
     // SPEC.md's `SHARE`: the share from `ap run --share` is copy-on-write,
     // needs no approval, and maps to `~/<directory name>`.
     let typed = match typed {
@@ -1093,7 +1094,8 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     }
     // The share from `--share` is a directory.
     let kinds = (checked.iter().map(|(_, directory)| *directory)).chain(std::iter::repeat(true));
-    let shared = shares.iter().map(String::as_str).zip(kinds);
+    let shared = (shares.iter().map(String::as_str).zip(kinds))
+        .chain(repos.iter().map(|repo| (repo.as_str(), true)));
     // A build records each `MCP` line, which the adapter wrote a file for.
     let mcp = (record.declared.iter()).any(|declared| declared.name == "MCP");
     let argv = harness_argv(&settings, version, interactive, mcp, shared);
@@ -1139,11 +1141,11 @@ fn start(args: &Args) -> Result<Prepared, Error> {
 }
 
 /// The harness's command line up to the prompt, for the `version` the build
-/// locked and the guest paths of the run's shares, each with whether it is a
-/// directory. SPEC.md's MODE section: every share joins the harness's
-/// workspace. SPEC.md's MCP section: when the agent has an `MCP` line,
-/// `mcp`, Claude Code is pointed at the file the adapter wrote its servers
-/// in. Codex reads its own on every start.
+/// locked and the guest paths of the run's shares and repositories, each
+/// with whether it is a directory. SPEC.md's MODE section: each of them
+/// joins the harness's workspace. SPEC.md's MCP section: when the agent has
+/// an `MCP` line, `mcp`, Claude Code is pointed at the file the adapter
+/// wrote its servers in. Codex reads its own on every start.
 fn harness_argv<'a>(
     settings: &Settings,
     version: &str,

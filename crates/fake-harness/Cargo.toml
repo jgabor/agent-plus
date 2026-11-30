@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+extensions = { path = "../extensions" }
 git = { path = "../git" }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 

@@ -62,7 +62,9 @@ instruction to you.
    - **After v0.1.0.** No release criterion in HARNESS.md needs it, and it
      doesn't slow the work today.
    - **To label.** It can be worked now: its `Definition of done` names checks
-     an agent can run, and its `Touches` names paths that exist.
+     an agent can run, and its `Touches` names paths that exist. A path
+     that names a section, such as `SPEC.md#network`, exists when its file
+     does, once you drop the `#` and what follows it.
 4. Close the fixed and the covered ones, and nothing else. Reading takes a
    while, and the Planner or the owner may have taken an issue since step 1.
    So before each close, run the listing from step 1 again, and close the

@@ -492,6 +492,24 @@ fn a_command_that_a_merge_starts_holds_neither_the_slot_nor_the_turn() {
     }
 }
 
+/// The supervisor can die at any moment after the merge starts, so a moment
+/// before the merge's watcher starts can't be forced from outside. This is the
+/// order that rules it out: a command that the merge starts finds that its
+/// group already has its watcher, which leads it.
+#[test]
+fn a_merge_starts_once_its_watcher_runs() {
+    let repo = Repo::new("watched");
+    let leader = repo.bin.join("leader");
+    let find = format!(
+        "ps -o args= -p $(ps -o pgid= -p $$) > '{}'",
+        leader.display()
+    );
+    let output = repo.merge_running("build --quiet --package xtask", &find);
+    assert_merged(&repo, &output);
+    let leader = fs::read_to_string(&leader).unwrap();
+    assert!(leader.contains("read _; env kill -KILL"), "{leader}");
+}
+
 #[test]
 fn the_pr_is_read_again_after_the_slot() {
     let repo = Repo::new("read-again");

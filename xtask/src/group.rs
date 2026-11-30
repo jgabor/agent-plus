@@ -9,8 +9,7 @@ use std::process::{Child, Command, Stdio};
 /// Stops the group when `xtask` dies, as on Ctrl-C, which reaches only the
 /// group of `xtask`. Only `xtask` holds the other end of its input, so the
 /// input ends when `xtask` does. It runs the same `kill` as [`stop`], because
-/// dash's builtin refuses `--`. A merge's supervisor has a watcher for the
-/// same reason.
+/// dash's builtin refuses `--`.
 const WATCHER: &str = "read _; env kill -KILL -- \"-$$\"";
 
 /// Stops the group if `xtask` dies, until [`Watcher::stop`].

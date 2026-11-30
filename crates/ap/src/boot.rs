@@ -13,9 +13,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use guest::linux::{self, Linux};
 use guest::protocol::{EXEC_PORT, KEYS_PORT, MAX_BODY, PORT, Start, ToGuest, ToHost};
-use guest::{Channel, Event, agent, net, root, share};
+#[cfg(target_os = "linux")]
+use guest::{
+    Channel, Event, agent,
+    linux::{self, Linux},
+};
+use guest::{net, root, share};
 use vmm::block::{Block, Disk};
 use vmm::fs::{Fs, Relay as ShareRelay};
 use vmm::initramfs::{self, Entry};
@@ -46,6 +50,7 @@ const LAST_LINE: u32 = 15;
 const MAX_DEVICES: usize = (LAST_LINE - LINE) as usize;
 const COMMAND_LINE: &str = "console=ttyS0 reboot=t virtio_mmio.device=4K@0xd0000000:5";
 const GUEST_CID: u64 = 3;
+#[cfg(target_os = "linux")]
 const RELEASE_FILE: &str = "/proc/sys/kernel/osrelease";
 const HEADER_SIZE: usize = 4;
 
@@ -1171,14 +1176,23 @@ fn device_offset(address: u64) -> Option<(usize, u64)> {
 
 /// Runs the guest's init until the machine powers off. Returns only if the
 /// power-off itself fails.
+#[cfg(target_os = "linux")]
 pub fn init() -> io::Result<()> {
     guest::run(&mut Linux, &mut Host)
 }
 
+/// The guest is Linux, so its init never runs on macOS.
+#[cfg(target_os = "macos")]
+pub fn init() -> io::Result<()> {
+    Err(crate::not_on_macos())
+}
+
 /// The init's one job so far: report ready, then serve the host until it
 /// hangs up.
+#[cfg(target_os = "linux")]
 struct Host;
 
+#[cfg(target_os = "linux")]
 impl Channel for Host {
     fn next_event(&mut self) -> io::Result<Event> {
         let mut channel = linux::connect_to_host(PORT)?;
@@ -1191,6 +1205,7 @@ impl Channel for Host {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn protocol_failed(error: guest::protocol::ProtocolError) -> io::Error {
     io::Error::other(format!("{error:?}"))
 }

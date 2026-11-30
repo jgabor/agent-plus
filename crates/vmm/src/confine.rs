@@ -18,7 +18,9 @@
 //! network, has one in [`confine_network`], or in
 //! [`confine_network_connecting`] once it may connect out.
 
-use std::ffi::{c_int, c_long, c_ulong};
+use std::ffi::c_long;
+#[cfg(target_os = "linux")]
+use std::ffi::{c_int, c_ulong};
 use std::io;
 use std::os::fd::RawFd;
 
@@ -26,9 +28,13 @@ use crate::kvm::{KVM_IRQ_LINE, KVM_RUN};
 
 // From <linux/prctl.h>, <linux/seccomp.h>, <linux/filter.h>, and
 // <linux/audit.h>.
+#[cfg(target_os = "linux")]
 const PR_SET_NO_NEW_PRIVS: c_int = 38;
+#[cfg(target_os = "linux")]
 const SYS_SECCOMP: c_long = 317;
+#[cfg(target_os = "linux")]
 const SECCOMP_SET_MODE_FILTER: c_ulong = 1;
+#[cfg(target_os = "linux")]
 const SECCOMP_FILTER_FLAG_TSYNC: c_ulong = 1;
 const RET_KILL_PROCESS: u32 = 0x8000_0000;
 const RET_ERRNO: u32 = 0x0005_0000;
@@ -135,6 +141,7 @@ struct Instruction {
 }
 
 /// `struct sock_fprog`.
+#[cfg(target_os = "linux")]
 #[repr(C)]
 struct Program {
     len: u16,
@@ -142,6 +149,7 @@ struct Program {
 }
 
 unsafe extern "C" {
+    #[cfg(target_os = "linux")]
     fn prctl(option: c_int, ...) -> c_int;
     fn syscall(number: c_long, ...) -> c_long;
 }
@@ -584,7 +592,17 @@ fn install(rules: &[Rule]) -> io::Result<()> {
     load(&compile(rules))
 }
 
+/// macOS has no seccomp, so nothing can confine a process there yet.
+#[cfg(target_os = "macos")]
+fn load(_instructions: &[Instruction]) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "macOS has no seccomp",
+    ))
+}
+
 /// Installs `instructions` on every thread.
+#[cfg(target_os = "linux")]
 fn load(instructions: &[Instruction]) -> io::Result<()> {
     let program = Program {
         len: instructions.len() as u16,
@@ -622,6 +640,7 @@ fn load(instructions: &[Instruction]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::c_int;
 
     const PID: u32 = 4000;
     const TID: u32 = 4001;
@@ -1198,17 +1217,13 @@ mod tests {
     /// Set in the process that
     /// [`a_confined_network_process_reports_its_panic`] starts, which
     /// confines itself.
-    #[cfg(target_os = "linux")]
     const PANICKING_VARIABLE: &str = "VMM_CONFINED_PANIC";
     /// What the confined process's panic says.
-    #[cfg(target_os = "linux")]
     const PANIC: &str = "a confined network process panicked";
     /// The status the confined process exits with once its panic unwinds,
     /// as a Rust program's does.
-    #[cfg(target_os = "linux")]
     const PANICKED: i32 = 101;
 
-    #[cfg(target_os = "linux")]
     unsafe extern "C" {
         fn _exit(status: c_int) -> !;
     }
@@ -1216,12 +1231,10 @@ mod tests {
     /// The process that [`a_confined_network_process_reports_its_panic`]
     /// starts. It runs before the test harness, so that it is the process's
     /// only thread, as the network process is in `ap`.
-    #[cfg(target_os = "linux")]
     #[used]
-    #[unsafe(link_section = ".init_array")]
+    #[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
     static PANICKING_PROCESS: extern "C" fn() = panicking_process;
 
-    #[cfg(target_os = "linux")]
     extern "C" fn panicking_process() {
         if std::env::var_os(PANICKING_VARIABLE).is_none() {
             return;
@@ -1283,14 +1296,11 @@ mod tests {
     /// Set in the process that
     /// [`a_confined_network_process_waits_on_after_a_stop`] starts, which
     /// confines itself.
-    #[cfg(target_os = "linux")]
     const WAITING_VARIABLE: &str = "VMM_CONFINED_WAIT";
 
-    #[cfg(target_os = "linux")]
     const POLLIN: i16 = 1;
 
     /// `struct pollfd`.
-    #[cfg(target_os = "linux")]
     #[repr(C)]
     struct PollFd {
         fd: c_int,
@@ -1302,12 +1312,10 @@ mod tests {
     /// starts. It waits on its link, standard input, as the network process
     /// does, once it has said on standard output that it is confined. It
     /// exits 0 if the link woke it, and 2 otherwise.
-    #[cfg(target_os = "linux")]
     #[used]
-    #[unsafe(link_section = ".init_array")]
+    #[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
     static WAITING_PROCESS: extern "C" fn() = waiting_process;
 
-    #[cfg(target_os = "linux")]
     extern "C" fn waiting_process() {
         if std::env::var_os(WAITING_VARIABLE).is_none() {
             return;

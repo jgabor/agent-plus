@@ -667,6 +667,10 @@ thread_local! {
     /// a reader or a lock owner it moves there.
     static MOVING: std::cell::RefCell<Option<Moving>> =
         const { std::cell::RefCell::new(None) };
+    /// What runs on this thread once an open for writing has looked at the
+    /// file it copies.
+    static WRITING: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Runs `hook` each time a capture of `.git` on this thread has listed it,
@@ -682,6 +686,14 @@ pub fn when_git_is_listed(hook: Option<Box<dyn FnMut()>>) {
 #[doc(hidden)]
 pub fn when_a_copy_moves(hook: Option<Moving>) {
     MOVING.with(|moving| *moving.borrow_mut() = hook);
+}
+
+/// Runs `hook` each time an open for writing on this thread has looked at
+/// the file, before it copies it, until it is set again. A test replaces
+/// your file with it.
+#[doc(hidden)]
+pub fn when_a_write_opens(hook: Option<Box<dyn FnMut()>>) {
+    WRITING.with(|writing| *writing.borrow_mut() = hook);
 }
 
 /// How many times a capture copies a `.git` that changes while it copies.
@@ -1519,7 +1531,13 @@ impl Cow {
         }
         let lower = !writes(flags) && view.entry.is_none();
         let fd = if writes(flags) {
+            WRITING.with(|hook| hook.borrow_mut().as_mut().map(|hook| hook()));
             self.copy_up(path)?;
+            // You may have replaced your file since the look above, and
+            // then the copy is a placeholder for what replaced it.
+            if !matches!(self.entries.get(path), Some(Entry::File { .. })) {
+                return Err(libc::EINVAL);
+            }
             let fd = self.open_upper(path, open_flags(flags) & !libc::O_TRUNC)?;
             if flags & libc::O_TRUNC != 0 {
                 sys::ftruncate(fd.as_fd(), 0).map_err(errno)?;

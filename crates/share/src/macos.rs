@@ -80,6 +80,10 @@ pub mod server {
     /// No server moves a copy, so `hook` never runs.
     #[doc(hidden)]
     pub fn when_a_copy_moves(_hook: Option<Box<dyn FnMut() -> Result<(), i32>>>) {}
+
+    /// No server opens a file for writing, so `hook` never runs.
+    #[doc(hidden)]
+    pub fn when_a_write_opens(_hook: Option<Box<dyn FnMut()>>) {}
 }
 
 pub mod sys {

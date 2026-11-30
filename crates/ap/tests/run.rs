@@ -64,7 +64,7 @@ impl Scratch {
     fn build_locked(&self, dir: &Path, agentfile: &str) {
         let instructions = agentfile::parse(agentfile).unwrap();
         let grants = ap::approval::grants(&instructions, |text| {
-            ap::paths::HostPath::resolve(text, &dir, &self.home)
+            ap::paths::HostPath::resolve(text, dir, &self.home)
         })
         .unwrap();
         let approved = self.root.join("approved-grants");

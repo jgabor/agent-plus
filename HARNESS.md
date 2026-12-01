@@ -234,6 +234,8 @@ bench doesn't measure them. Nothing compares them, so they can't have a target
 or a band. Every record reads them from the copies that T1 fetches into
 `target/guest`. A missing copy, or one whose digest isn't the one its pin
 names, is a problem. A refreshed record reads them too, from the rebased tree.
+A record whose proof ran no test keeps its base record's, because its pins
+are that record's.
 
 The bench compares the medians of 15 interleaved pairs of base and candidate
 runs. A change that worsens a budget by more than its band fails, unless its
@@ -696,7 +698,7 @@ files = 2
 | `commit` | The rebased head that was gated. The merge is that tree plus this record |
 | `spec`, `journey` | Scores at that commit. `spec` adds `tested = false` when the proof ran no test, and `journey` adds `walked = false` when it walked no step. The counts are then its base record's |
 | `reason` | Required when a budget is outside its band, otherwise empty |
-| `budgets` | Every budget's latest value. One this change didn't measure carries over from the previous record. The pinned sizes are read for every record |
+| `budgets` | Every budget's latest value. One this change didn't measure carries over from the previous record. The pinned sizes are read for every record whose proof ran the tests |
 | `seconds` | Where the proof's time went: the waits for the merge slot, a place, and the activity lock, then `handoff` if the merge waited for the slot and a verdict was noted, then `start`, then each phase that ran, in the order it began: `lint`, `tests`, `t2`, `journey`, `bench`, and `own_xtask`. `handoff` is how much of the merge's wait came after the newest verdict of a merge that held the slot before it. `start` is the time from taking the slot to the start of the lint, by the clock, so a wait in between counts in it too. `steps` holds each journey step that ran, by its id, and `programs` the ten test programs that took longest, by package and cargo's name for each |
 | `downloads` | What the journey and the bench fetched: the pinned OS layers their stores gained, and the other files that they and the journey's download cache gained |
 

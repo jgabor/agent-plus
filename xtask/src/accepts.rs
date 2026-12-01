@@ -915,17 +915,19 @@ fn affects_a_budget(path: &str) -> bool {
         let (package, rest) = inside.split_once('/').unwrap_or((inside, ""));
         return !NOT_BENCHED.contains(&package) && !rest.starts_with("tests/");
     }
-    path.starts_with(".cargo/")
-        || path.starts_with("guest/kernel/")
-        || [
+    covers(
+        &[
+            ".cargo/",
+            "guest/kernel/",
             "Cargo.toml",
             "Cargo.lock",
             "rust-toolchain.toml",
             "harness/budgets.toml",
             "xtask/src/accepts.rs",
             "xtask/src/bench.rs",
-        ]
-        .contains(&path)
+        ],
+        path,
+    )
 }
 
 /// Whether the PR changes the xtask that proves it. Its tests aren't part of
@@ -1104,10 +1106,13 @@ mod tests {
 
     /// Each file in the workspace, and each path in the tree that it can read
     /// in a test. A test reads the tree from a path that `workspace::root()`,
-    /// `CARGO_MANIFEST_DIR`, `include_str!`, or `include_bytes!` starts. So
-    /// each function whose code names one of them is read, and each string in
-    /// it is taken as a path from the root, from its package, and from its
-    /// file's directory.
+    /// `CARGO_MANIFEST_DIR`, `include_str!`, or `include_bytes!` starts, or
+    /// from its package's directory, where it runs, with `..`. So each string
+    /// in a function whose code names one of them is taken as a path from the
+    /// root, from its package, and from its file's directory, and so is a
+    /// string that starts with `..` anywhere. A function that reads through a
+    /// helper or a constant that another function or the module holds isn't
+    /// seen, because many tests name these paths in the trees they make.
     fn read_by_tests() -> Vec<(String, String)> {
         let root = workspace::root().unwrap().canonicalize().unwrap();
         let mut read = Vec::new();
@@ -1115,20 +1120,19 @@ mod tests {
             for file in score::rust_files(&package.directory).unwrap() {
                 let text = fs::read_to_string(&file).unwrap();
                 let shown = file.strip_prefix(&root).unwrap().display().to_string();
-                for function in functions(&text) {
-                    let (code, strings) = split(function);
+                for (code, strings) in functions(&text) {
                     let reaches = code.contains("workspace::root(")
                         || code.contains("include_str!(")
                         || code.contains("include_bytes!(")
-                        || (code.contains("env!(") && strings.contains(&"CARGO_MANIFEST_DIR"));
-                    if !reaches {
-                        continue;
-                    }
+                        || strings.contains(&"CARGO_MANIFEST_DIR");
                     let directories = [&root, &package.directory, file.parent().unwrap()];
                     for string in strings.iter().filter(|s| !s.contains(char::is_whitespace)) {
                         // `concat!` puts a string that starts with `/` after a
                         // directory.
                         let string = string.trim_start_matches('/');
+                        if !reaches && !string.starts_with("..") {
+                            continue;
+                        }
                         read.extend(
                             directories
                                 .iter()
@@ -1144,13 +1148,24 @@ mod tests {
 
     #[test]
     fn the_scanner_reads_strings_raw_strings_and_code_apart() {
-        let text = "fn a() {\n    // \"not\" a string\n    let c = '\"';\n    f(\"x\\\"y\", r#\"z\"w\"#);\n}\npub(crate) fn b() {}\n";
-        let functions: Vec<&str> = functions(text).collect();
+        let text = concat!(
+            "const A: &str = r##\"\nfn not_one() {}\n\"# \"##;\n",
+            "fn a() {\n",
+            "    // \"not\" a string\n",
+            "    /* nor \" this */\n",
+            "    let c = ['\"', '\\\"'];\n",
+            "    f(\"x\\\"y\", r#\"z\"w\"#);\n",
+            "}\n",
+            "pub(crate) fn b() {}\n",
+        );
+        let functions = functions(text);
         assert_eq!(functions.len(), 3, "{functions:?}");
-        assert_eq!(functions[2], "pub(crate) fn b() {}\n");
-        let (code, strings) = split(functions[1]);
-        assert_eq!(strings, ["x\\\"y", "z\"w"]);
+        assert_eq!(functions[0].1, ["\nfn not_one() {}\n\"# "]);
+        let (code, strings) = &functions[1];
+        assert_eq!(strings, &["x\\\"y", "z\"w"]);
         assert!(code.contains("f(, );"), "{code}");
+        assert!(!code.contains("nor"), "{code}");
+        assert_eq!(functions[2].0, "pub(crate) fn b() {}\n");
         let root = Path::new("/r");
         assert_eq!(
             inside(root, Path::new("/r/xtask/../AGENTS.md")).unwrap(),
@@ -1159,9 +1174,11 @@ mod tests {
         assert_eq!(inside(root, Path::new("/r/..")), None);
     }
 
-    /// The text of each function in `text`, each from the line that starts it
-    /// to the next, and what comes before the first.
-    fn functions(text: &str) -> impl Iterator<Item = &str> {
+    /// Each function in `text`, from the line that starts it to the next, and
+    /// what comes before the first: its code with its strings and comments
+    /// left out, and its strings as they are written, escapes and all. A line
+    /// inside a string or a comment starts no function.
+    fn functions(text: &str) -> Vec<(String, Vec<&str>)> {
         let starts = |line: &str| {
             line.split_whitespace()
                 .find(|word| {
@@ -1169,41 +1186,42 @@ mod tests {
                 })
                 .is_some_and(|word| word == "fn")
         };
-        let mut at = 0;
-        let mut bounds = vec![0];
-        for line in text.split_inclusive('\n') {
-            if starts(line) {
-                bounds.push(at);
-            }
-            at += line.len();
-        }
-        bounds.push(text.len());
-        (0..bounds.len() - 1).map(move |i| &text[bounds[i]..bounds[i + 1]])
-    }
-
-    /// The code of `text` with its strings and comments left out, and its
-    /// strings as they are written, escapes and all.
-    fn split(text: &str) -> (String, Vec<&str>) {
-        let (mut code, mut strings) = (String::new(), Vec::new());
+        let mut functions = vec![(String::new(), Vec::new())];
         let mut rest = text;
+        let mut line_start = true;
         while let Some(c) = rest.chars().next() {
+            if line_start && starts(rest.split('\n').next().unwrap_or("")) {
+                functions.push((String::new(), Vec::new()));
+            }
+            let (code, strings) = functions.last_mut().unwrap();
+            line_start = false;
+            let hashes = rest
+                .strip_prefix('r')
+                .map(|raw| raw.len() - raw.trim_start_matches('#').len());
             if rest.starts_with("//") {
                 rest = rest.find('\n').map_or("", |end| &rest[end..]);
+            } else if let Some(comment) = rest.strip_prefix("/*") {
+                rest = comment.find("*/").map_or("", |end| &comment[end + 2..]);
             } else if rest.starts_with("'\"'") {
                 rest = &rest[3..];
-            } else if let Some(raw) = rest.strip_prefix("r#\"").or(rest.strip_prefix("r\"")) {
-                let end = if rest.starts_with("r#") { "\"#" } else { "\"" };
-                let close = raw.find(end).unwrap_or(raw.len());
+            } else if rest.starts_with("'\\\"'") {
+                rest = &rest[4..];
+            } else if let Some(hashes) = hashes.filter(|n| rest[1 + n..].starts_with('"')) {
+                let raw = &rest[2 + hashes..];
+                let end = format!("\"{}", "#".repeat(hashes));
+                let close = raw.find(&end).unwrap_or(raw.len());
                 strings.push(&raw[..close]);
                 rest = raw.get(close + end.len()..).unwrap_or("");
             } else if let Some(plain) = rest.strip_prefix('"') {
-                let mut close = 0;
+                let mut close = plain.len();
                 let mut escaped = false;
                 for (at, c) in plain.char_indices() {
-                    close = at;
                     match c {
                         '\\' if !escaped => escaped = true,
-                        '"' if !escaped => break,
+                        '"' if !escaped => {
+                            close = at;
+                            break;
+                        }
                         _ => escaped = false,
                     }
                 }
@@ -1211,10 +1229,11 @@ mod tests {
                 rest = plain.get(close + 1..).unwrap_or("");
             } else {
                 code.push(c);
+                line_start = c == '\n';
                 rest = &rest[c.len_utf8()..];
             }
         }
-        (code, strings)
+        functions
     }
 
     /// `path` from `root`, with each `..` taken, when it is inside.

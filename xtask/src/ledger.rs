@@ -441,7 +441,9 @@ pub struct Scores {
 
 /// The record for `commit`. Budgets that weren't measured keep their last
 /// values, and the bench's result is used only if it was for this commit. The
-/// sizes of the pinned guest files are read every time.
+/// sizes of the pinned guest files are read whenever the tests ran, which
+/// fetch them. Otherwise nothing that a test reads changed since the last
+/// record, the pins included, so its sizes stand.
 pub fn compose(
     root: &Path,
     issue: usize,
@@ -457,7 +459,9 @@ pub fn compose(
         budgets.extend(measured.budgets);
         reason = measured.reason;
     }
-    budgets.extend(bench::pinned_sizes(root, commit)?);
+    if scores.tested {
+        budgets.extend(bench::pinned_sizes(root, commit)?);
+    }
     Ok(Record {
         issue,
         pr,

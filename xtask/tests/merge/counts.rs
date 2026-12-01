@@ -376,14 +376,22 @@ fn a_change_the_journey_reads_since_the_base_record_walks_it() {
 }
 
 /// A PR that changes only what no test reads runs no test, and its record
-/// keeps its base record's spec counts, though the tests would prove none.
+/// keeps its base record's spec counts, though the tests would prove none. No
+/// test fetched the pinned kernel, so the record keeps its base record's size
+/// of it too.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_change_no_test_reads_runs_no_test() {
-    let base = record(1, 0, "");
+    let base = record(1, 0, "kernel_bytes = 21\n");
+    let budgets = format!("{BUDGETS}\n[[budget]]\nkey = \"kernel_bytes\"\nname = \"Kernel\"\n");
+    let pin = "version = \"1\"\nsha256 = \"083c89b4717f7e0be368ddf18af5cc26fb24ccd6c4e7f070226d37225b35b1b2\"\n";
     let repo = Repo::with(
         "tests-unread",
-        &[("harness/ledger/3.toml", base.as_str())],
+        &[
+            ("harness/ledger/3.toml", base.as_str()),
+            ("harness/budgets.toml", budgets.as_str()),
+            ("guest/kernel/pin.toml", pin),
+        ],
         &[("AGENTS.md", "# Rules\n")],
     );
     let output = repo.output(standing_in(&repo).args(["merge", "9"]));
@@ -424,6 +432,7 @@ fn a_change_no_test_reads_runs_no_test() {
         record.contains("spec = { proven = 1, promises = 2, tested = false }\n"),
         "{record}"
     );
+    assert!(record.contains("\nkernel_bytes = 21\n"), "{record}");
     assert_eq!(last_post(&repo), "success spec 1 of 2, journey 0 of 1");
 }
 

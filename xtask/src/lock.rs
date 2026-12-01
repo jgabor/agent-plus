@@ -365,25 +365,30 @@ fn pause_for_the_bench(directory: &Path, activity: &File, waited: Duration) -> R
         refresh::took(waited)
     );
     let started = Instant::now();
-    activity.unlock().map_err(failed)?;
-    let (taken, retaken) = channel();
-    let (directory, activity) = (
+    let (directory, retaking) = (
         directory.to_path_buf(),
         activity.try_clone().map_err(failed)?,
     );
+    activity.unlock().map_err(failed)?;
+    let (taken, retaken) = channel();
     thread::spawn(move || {
-        let _ = taken.send(share(&directory, &activity));
+        let _ = taken.send(share(&directory, &retaking));
     });
-    loop {
+    // A pause that can't hold still what starts still lasts until the lock is
+    // back, so that nothing it held goes on while the bench measures.
+    let mut holding = Ok(());
+    let shared = loop {
         match retaken.recv_timeout(Duration::from_millis(100)) {
-            Ok(shared) => break shared?,
-            Err(RecvTimeoutError::Timeout) => paused.hold_new()?,
+            Ok(shared) => break shared,
+            Err(RecvTimeoutError::Timeout) if holding.is_ok() => holding = paused.hold_new(),
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
-                return Err(Problem("couldn't take the activity lock back".to_string()));
+                break Err(Problem("couldn't take the activity lock back".to_string()));
             }
         }
-    }
+    };
     drop(paused);
+    shared.and(holding)?;
     eprintln!(
         "note: the command goes on, after a pause of {}. A time limit inside it may have run out during the pause",
         refresh::took(started.elapsed())

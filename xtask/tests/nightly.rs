@@ -2446,11 +2446,11 @@ fn a_bench_that_waits_past_the_limit_pauses_the_fuzzer() {
     let pending = common::hold(&repo.root, "turnstile.lock");
     let bench = fs::File::create(repo.root.join(".git/xtask/activity.lock")).unwrap();
     common::wait_until("the bench never got the lock", || bench.try_lock().is_ok());
-    assert_eq!(
-        common::state(&fuzzer),
-        "T",
-        "the fuzzer ran during the bench"
-    );
+    // A process can be in uninterruptible sleep for a moment, and stop as it
+    // wakes.
+    common::wait_until("the fuzzer ran during the bench", || {
+        common::state(&fuzzer) == "T"
+    });
     drop((bench, pending));
     common::meet(&target.join("fuzz-go"), true);
 

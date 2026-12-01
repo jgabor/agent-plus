@@ -985,16 +985,14 @@ fn a_run_pauses_its_command_for_a_bench_that_waited_past_the_limit() {
     );
     let paused = hear(&lines, "pauses the command");
     assert!(paused.contains("because a bench has waited"), "{paused}");
-    assert_eq!(
-        common::state(&command),
-        "T",
-        "the command ran during the bench"
-    );
-    assert_eq!(
-        common::state(&apart.0),
-        "T",
-        "its session ran during the bench"
-    );
+    // A process can be in uninterruptible sleep for a moment, and stop as it
+    // wakes.
+    common::wait_until("the command ran during the bench", || {
+        common::state(&command) == "T"
+    });
+    common::wait_until("its session ran during the bench", || {
+        common::state(&apart.0) == "T"
+    });
 
     drop((bench, pending));
     let went_on = hear(&lines, "goes on");

@@ -243,10 +243,13 @@ pub struct Paused {
 impl Paused {
     /// Starts the watcher, then holds still what runs.
     pub fn start() -> Result<Paused, Problem> {
+        use std::os::unix::process::CommandExt as _;
         let couldnt = |e: io::Error| Problem(format!("couldn't pause: {e}"));
         let (watched, tell) = io::pipe().map_err(couldnt)?;
         // Only this process holds the other end of the watcher's input, so
-        // the input ends when it does, or when the pause drops.
+        // the input ends when it does, or when the pause drops. The watcher
+        // has a group of its own, so a signal to the group of `xtask` misses
+        // it.
         let watcher = Command::new("sh")
             .args([
                 "-c",
@@ -255,6 +258,7 @@ impl Paused {
             .stdin(watched)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .process_group(0)
             .spawn()
             .map_err(couldnt)?;
         let mut paused = Paused {
@@ -294,9 +298,12 @@ impl Paused {
 
 #[cfg(target_os = "linux")]
 impl Drop for Paused {
+    /// A watcher that died lets nothing go on, so this does it itself.
     fn drop(&mut self) {
         drop(self.tell.take());
-        let _ = self.watcher.wait();
+        if !self.watcher.wait().is_ok_and(|status| status.success()) {
+            signal("-CONT", &self.held);
+        }
     }
 }
 

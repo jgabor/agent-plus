@@ -1482,13 +1482,17 @@ impl Server {
                     Mode::CopyOnWrite(_) if file.is_some() => Err(io::Error::other(
                         "a copy-on-write file share is not built yet",
                     )),
-                    Mode::State if file.is_some() => {
+                    Mode::State | Mode::Names(_) if file.is_some() => {
                         Err(io::Error::other("a share of kept state is a directory"))
                     }
                     Mode::CopyOnWrite(pending) => {
                         cow::Cow::new(directory, pending, owner).map(Served::CopyOnWrite)
                     }
-                    Mode::State => cow::Cow::state(directory, owner).map(Served::CopyOnWrite),
+                    Mode::State => cow::Cow::state(directory, None, owner).map(Served::CopyOnWrite),
+                    Mode::Names(names) => {
+                        let names = Some(names.into_parts());
+                        cow::Cow::state(directory, names, owner).map(Served::CopyOnWrite)
+                    }
                     mode => {
                         let place = root_place(&directory);
                         let read_only = matches!(mode, Mode::ReadOnly);
@@ -1522,7 +1526,9 @@ impl Server {
                     if let Some(root) = root {
                         access.push((root, Access::Read));
                     }
-                    access.push((pending, Access::ReadWrite));
+                    for pending in pending {
+                        access.push((pending, Access::ReadWrite));
+                    }
                 }
             }
         }
@@ -1544,9 +1550,9 @@ impl Server {
     /// The sockets of the processes that set the times of the copy-on-write
     /// shares' copies.
     pub(crate) fn times(&self) -> Vec<RawFd> {
-        let cow = self.shares.iter().filter_map(|share| match share {
-            Served::CopyOnWrite(share) => Some(share.times()),
-            Served::Direct(_) => None,
+        let cow = self.shares.iter().flat_map(|share| match share {
+            Served::CopyOnWrite(share) => share.times(),
+            Served::Direct(_) => Vec::new(),
         });
         cow.collect()
     }

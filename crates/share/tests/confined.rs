@@ -11,9 +11,10 @@ mod guest;
 
 use guest::*;
 use std::env;
-use std::ffi::{CStr, CString, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, File};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
@@ -44,6 +45,17 @@ const FSYNC: u32 = 20;
 static SERVER_PROCESS: extern "C" fn() = server_process;
 
 extern "C" fn server_process() {
+    // Or one that `share::start` started, as `ap` starts it.
+    if vmm::confine::started_as(share::PROGRAM) {
+        let cmdline = fs::read("/proc/self/cmdline").unwrap();
+        let mut args: Vec<_> = cmdline.split(|&byte| byte == 0).skip(1).collect();
+        args.pop();
+        let args: Vec<_> = args
+            .into_iter()
+            .map(|arg| OsStr::from_bytes(arg).into())
+            .collect();
+        vmm::confine::own_process(|| i32::from(share::main(&args)));
+    }
     guest::server_process(ARGS, serve);
 }
 
@@ -583,4 +595,49 @@ fn a_confined_server_serves_a_file_share_s_file_alone() {
     assert!(server.wait().unwrap().success());
     assert_eq!(fs::read(tree.root.join("hello.txt")).unwrap(), b"from");
     assert!(!tree.root.join("new.txt").exists());
+}
+
+#[test]
+fn a_confined_server_keeps_only_the_names_it_lists() {
+    let tree = Tree::new("confined-names");
+    let (kept, run) = (tree.base.join("kept"), tree.base.join("run"));
+    fs::create_dir(&kept).unwrap();
+    fs::create_dir(&run).unwrap();
+    let (kept_fd, run_fd) = (File::open(&kept).unwrap(), File::open(&run).unwrap());
+    let names = [c"auth.json", c"skills"].map(CStr::to_owned).to_vec();
+    let names = share::Names::new(names, run_fd.as_fd()).unwrap();
+    let root = share::Root::new(kept_fd.as_fd(), share::Mode::Names(names));
+    let program = env::current_exe().unwrap();
+    let mut servers = share::start(&program, &[root], &[], None).unwrap();
+    let share::Started {
+        mut process,
+        socket,
+    } = servers.started.remove(0);
+    let mut guest = Guest::over(socket);
+
+    let (_, handle) = guest.create(1, b"auth.json.tmp", 0).unwrap();
+    assert_eq!(guest.write(handle, 0, b"signed in"), Ok(9));
+    guest.release(handle);
+    assert_eq!(guest.rename(1, b"auth.json.tmp", 1, b"auth.json", 0), 0);
+    let (_, handle) = guest.create(1, b"history.jsonl", 0).unwrap();
+    guest.release(handle);
+    // Each store's times process sets the times of its copies.
+    for name in ["auth.json", "history.jsonl"] {
+        let node = guest.walk(name).unwrap();
+        assert_eq!(guest.setattr(node, FATTR_MTIME, 0, 0), 0, "{name}");
+        let handle = guest.open(node, O_RDWR).unwrap();
+        assert_eq!(guest.lock(SETLK, handle, 7, F_WRLCK, 0).0, 0, "{name}");
+        guest.release(handle);
+    }
+    let skills = guest.mkdir(1, b"skills").unwrap();
+    guest.mkdir(skills, b"made").unwrap();
+
+    drop(guest);
+    assert!(process.wait().unwrap().success());
+    assert_eq!(fs::read(kept.join("tree/auth.json")).unwrap(), b"signed in");
+    assert_eq!(mode_and_time(&kept.join("tree/auth.json")).1, 0);
+    assert!(kept.join("tree/skills/made").is_dir());
+    assert_eq!(mode_and_time(&run.join("tree/history.jsonl")).1, 0);
+    assert!(!kept.join("tree/history.jsonl").exists());
+    assert!(!run.join("tree/auth.json").exists());
 }

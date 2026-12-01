@@ -954,7 +954,7 @@ impl Share<'_> {
             }
         };
         // A git-ignored file the agent deleted stays where its `HEAD` holds
-        // it, so it is counted, though you don't have it.
+        // it, so it is counted, whether you have it or not.
         let mut paths = changed(&records, &host)?;
         if let Some(replacing) = &replacing {
             paths.extend(replacing.deleted.iter().cloned());

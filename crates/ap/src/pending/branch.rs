@@ -305,7 +305,8 @@ impl<'a> Agent<'a> {
                 // A submodule is as that `HEAD` holds it already, whatever
                 // the agent made in its place. A directory is there, as
                 // `left_at` reads it, where the agent made one, or wrote in
-                // one of yours, and a file the agent deleted is gone.
+                // one of yours, and gone from the share where the agent
+                // deleted it.
                 if entry.mode == GITLINK {
                     continue;
                 }
@@ -330,8 +331,8 @@ impl<'a> Agent<'a> {
                         found.files.insert(inner);
                     }
                 }
-                // A directory the agent deleted, or deleted and made again,
-                // hides what that `HEAD` holds in it, recorded or not.
+                // A directory the agent deleted, or made, may hide what that
+                // `HEAD` holds in it, with nothing recorded beneath it.
                 View::Absent | View::Agent(Entry::Dir { .. }) => {
                     self.replacing(ignore, &inner, entry.id, found)?;
                 }

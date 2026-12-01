@@ -2491,7 +2491,7 @@ fn a_deleted_directory_of_ignored_files_lands_as_committed() {
 /// `HEAD` holds it, so it is counted, though you don't have it.
 // spec(SHARE): `ap diff` and `ap apply` report how many files they skipped, and why.
 #[test]
-fn an_ignored_file_the_agent_committed_and_deleted_is_counted() {
+fn an_import_counts_an_ignored_file_the_agent_committed_and_deleted() {
     let repository = Repository::new("committed-ignored", true, &[]);
     fs::write(repository.share().join(".gitignore"), "*.log\n").unwrap();
     let guest = &repository.guest;

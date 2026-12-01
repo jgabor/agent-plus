@@ -1645,7 +1645,7 @@ fn a_change_to_the_share_s_own_directory_gets_no_line() {
 // spec(SHARE): `ap diff` and `ap apply` report how many files they skipped, and why.
 #[cfg(target_os = "linux")]
 #[test]
-fn an_ignored_file_the_agent_committed_and_deleted_is_counted() {
+fn the_diff_counts_an_ignored_file_the_agent_committed_and_deleted() {
     let scratch = Scratch::new("committed-ignored");
     let share = &scratch.share;
     repo::run(share, &["init", "-q"]);

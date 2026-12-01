@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+extensions = { path = "../extensions" }
 guest = { path = "../guest" }
 store = { path = "../store" }
 vmm = { path = "../vmm" }

@@ -22,6 +22,7 @@ use ap::fetch;
 use ap::store::Store;
 use guest::linux::{open_terminal, program_has_ended, resize, take_terminal};
 use guest::protocol::Size;
+use t1::report::{array, seen};
 use t1::started::Started;
 use t1::{guest_binary, kernel, os};
 
@@ -546,20 +547,6 @@ fn sha256(path: &Path) -> String {
     String::from_utf8(output.stdout).unwrap()[..64].to_owned()
 }
 
-/// The items of the array named `name` in the fake harness's report.
-fn array<'a>(report: &'a str, name: &str) -> Vec<&'a str> {
-    let start = format!("\"{name}\":[");
-    let at = report
-        .find(&start)
-        .unwrap_or_else(|| panic!("no {name}: {report}"));
-    let rest = &report[at + start.len()..];
-    let items = &rest[..rest.find(']').unwrap()];
-    match items {
-        "" => Vec::new(),
-        items => items.split(',').collect(),
-    }
-}
-
 fn fake(more: &str) -> String {
     format!(
         "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_WRITE ran\nENV FAKE_HARNESS_STATUS {STATUS}\n{more}"
@@ -587,14 +574,8 @@ fn a_headless_run_starts_the_harness_as_agent_and_exits_with_its_status() {
     // default mode starts it in Claude Code's manual mode.
     let first = scratch.run(&["fake", "-p", PROMPT]);
     assert_eq!(
-        array(&first, "arguments"),
-        [
-            "\"-p\"",
-            "\"--permission-mode\"",
-            "\"default\"",
-            "\"--\"",
-            &format!("\"{PROMPT}\"")
-        ],
+        array(&first, &["arguments"]),
+        ["-p", "--permission-mode", "default", "--", PROMPT],
         "{first}"
     );
     for seen in [
@@ -612,13 +593,13 @@ fn a_headless_run_starts_the_harness_as_agent_and_exits_with_its_status() {
     }
     // Every run has a network, whose only resolver is `ap`.
     assert_eq!(
-        array(&first, "interfaces"),
-        ["\"eth0\"", "\"lo\""],
+        array(&first, &["network", "interfaces"]),
+        ["eth0", "lo"],
         "{first}"
     );
     assert_eq!(
-        array(&first, "resolvers"),
-        ["\"10.0.2.2\"", "\"fd61:7000::2\""],
+        array(&first, &["network", "resolvers"]),
+        ["10.0.2.2", "fd61:7000::2"],
         "{first}"
     );
 
@@ -626,18 +607,12 @@ fn a_headless_run_starts_the_harness_as_agent_and_exits_with_its_status() {
     // file the first run wrote is gone with its overlay.
     let second = scratch.run(&["fake"]);
     assert_eq!(
-        array(&second, "arguments"),
-        [
-            "\"-p\"",
-            "\"--permission-mode\"",
-            "\"default\"",
-            "\"--\"",
-            &format!("\"{BUILT_PROMPT}\"")
-        ],
+        array(&second, &["arguments"]),
+        ["-p", "--permission-mode", "default", "--", BUILT_PROMPT],
         "{second}"
     );
     assert!(
-        !array(&second, "files").contains(&"\"ran\""),
+        !array(&second, &["files"]).iter().any(|file| file == "ran"),
         "a file the first run wrote outlasted it: {second}"
     );
 }
@@ -657,17 +632,17 @@ fn claude_code_starts_with_its_adapters_configuration() {
     );
     let report = scratch.run(&["configured", "-p", PROMPT]);
     assert_eq!(
-        array(&report, "arguments"),
+        array(&report, &["arguments"]),
         [
-            "\"-p\"",
-            "\"--model\"",
-            "\"claude-opus-5-5\"",
-            "\"--effort\"",
-            "\"xhigh\"",
-            "\"--permission-mode\"",
-            "\"bypassPermissions\"",
-            "\"--\"",
-            &format!("\"{PROMPT}\""),
+            "-p",
+            "--model",
+            "claude-opus-5-5",
+            "--effort",
+            "xhigh",
+            "--permission-mode",
+            "bypassPermissions",
+            "--",
+            PROMPT,
         ],
         "{report}"
     );
@@ -675,10 +650,10 @@ fn claude_code_starts_with_its_adapters_configuration() {
         report.contains("\"CLAUDE_CODE_SANDBOXED\":\"1\""),
         "{report}"
     );
-    let files = array(&report, "files");
+    let files = array(&report, &["files"]);
     for file in [".claude.json", ".claude/CLAUDE.md", ".claude/settings.json"] {
         assert!(
-            files.contains(&format!("\"{file}\"").as_str()),
+            files.iter().any(|found| found == file),
             "the harness can't see {file}: {report}"
         );
     }
@@ -692,14 +667,8 @@ fn claude_code_starts_with_its_adapters_configuration() {
     );
     let report = scratch.run(&["older", "-p", PROMPT]);
     assert_eq!(
-        array(&report, "arguments"),
-        [
-            "\"-p\"",
-            "\"--permission-mode\"",
-            "\"default\"",
-            "\"--\"",
-            &format!("\"{PROMPT}\""),
-        ],
+        array(&report, &["arguments"]),
+        ["-p", "--permission-mode", "default", "--", PROMPT,],
         "{report}"
     );
     assert!(
@@ -722,7 +691,9 @@ fn the_agent_can_write_in_the_directories_its_adapter_makes() {
     );
     let report = scratch.run(&["writes", "-p", PROMPT]);
     assert!(
-        array(&report, "files").contains(&"\".claude/settings.json\""),
+        array(&report, &["files"])
+            .iter()
+            .any(|file| file == ".claude/settings.json"),
         "{report}"
     );
 }
@@ -760,8 +731,8 @@ fn the_harness_changes_what_add_and_its_adapter_put_in_the_home() {
         "{report}"
     );
     assert_eq!(
-        array(&report, "files"),
-        ["\"deep/added.txt\"", "\"private.txt\""],
+        array(&report, &["files"]),
+        ["deep/added.txt", "private.txt"],
         "{report}"
     );
 
@@ -806,14 +777,8 @@ fn the_harness_starts_in_the_workdir_which_must_be_a_directory() {
     let report = scratch.run(&["tmp", "--prompt", "--help"]);
     assert!(report.contains("\"directory\":\"/tmp\""), "{report}");
     assert_eq!(
-        array(&report, "arguments"),
-        [
-            "\"-p\"",
-            "\"--permission-mode\"",
-            "\"default\"",
-            "\"--\"",
-            "\"--help\""
-        ],
+        array(&report, &["arguments"]),
+        ["-p", "--permission-mode", "default", "--", "--help"],
         "{report}"
     );
 
@@ -953,13 +918,13 @@ fn a_run_without_a_prompt_opens_the_harness_in_a_terminal_that_follows_yours() {
     scratch.build("open", &fake(""));
     let mut run = Interactive::start(&scratch, &["open"], size(30, 100));
 
-    let screen = run.wait_for("\"user\":");
+    // The whole report, which ends with the user.
+    let screen = run.wait_for("\"user\":\"agent\"}");
     assert!(screen.contains("\"terminal\":\"30x100\""), "{screen:?}");
-    assert!(screen.contains("\"user\":\"agent\""), "{screen:?}");
     // Interactive, with nothing to submit.
     assert_eq!(
-        array(&screen, "arguments"),
-        ["\"--permission-mode\"", "\"default\"", "\"--\""],
+        array(&screen, &["arguments"]),
+        ["--permission-mode", "default", "--"],
         "{screen:?}"
     );
 
@@ -1007,16 +972,11 @@ fn ap_run_i_submits_the_prompt_as_the_first_message() {
         (&["-i", "prompted", "-p", PROMPT], PROMPT),
     ] {
         let mut run = Interactive::start(&scratch, args, size(24, 80));
-        let screen = run.wait_for("\"user\":");
+        let screen = run.wait_for("\"user\":\"agent\"}");
         assert!(screen.contains("\"terminal\":\"24x80\""), "{screen:?}");
         assert_eq!(
-            array(&screen, "arguments"),
-            [
-                "\"--permission-mode\"",
-                "\"default\"",
-                "\"--\"",
-                &format!("\"{prompt}\"")
-            ],
+            array(&screen, &["arguments"]),
+            ["--permission-mode", "default", "--", prompt],
             "{args:?}: {screen:?}"
         );
         run.type_line("exit");
@@ -2479,16 +2439,6 @@ const SECRETS: &str = "NETWORK +example.com\nENV FAKE_HARNESS_SLEEP 300\n\
 const HIDDEN_VALUE: &str = "hidden-value-5d1c9e";
 const SHOWN_VALUE: &str = "shown-value-77a0b4";
 
-/// The value the harness saw for the variable `name`.
-fn seen<'a>(report: &'a str, name: &str) -> &'a str {
-    let start = format!("\"{name}\":\"");
-    let at = report
-        .find(&start)
-        .unwrap_or_else(|| panic!("the harness didn't see {name}: {report}"));
-    let rest = &report[at + start.len()..];
-    &rest[..rest.find('"').unwrap()]
-}
-
 /// Starts a run of the agent `secretive` with both values, checks that
 /// only the visible one reaches the guest, and that the run process has
 /// no copy of the hidden one, and returns the hidden secret's placeholder.
@@ -2499,7 +2449,7 @@ fn placeholder(scratch: &Scratch) -> String {
         &[("HIDDEN_TOKEN", HIDDEN_VALUE), ("SHOWN_KEY", SHOWN_VALUE)],
     );
     assert_eq!(seen(&report, "SHOWN_KEY"), SHOWN_VALUE, "{report}");
-    let placeholder = seen(&report, "HIDDEN_TOKEN").to_owned();
+    let placeholder = seen(&report, "HIDDEN_TOKEN");
     assert!(!placeholder.is_empty(), "{report}");
     assert!(!report.contains(HIDDEN_VALUE), "{report}");
     // No file in the guest holds the value.
@@ -2911,9 +2861,15 @@ fn a_repo_is_clean_at_its_commit_in_every_run() {
         "{first}"
     );
     let second = scratch.run(&["repo", "-p", PROMPT]);
-    let files = array(&second, "files");
-    assert!(files.contains(&"\"git/tools/README.md\""), "{second}");
-    assert!(!files.contains(&"\"git/tools/scratch.txt\""), "{second}");
+    let files = array(&second, &["files"]);
+    assert!(
+        files.iter().any(|file| file == "git/tools/README.md"),
+        "{second}"
+    );
+    assert!(
+        !files.iter().any(|file| file == "git/tools/scratch.txt"),
+        "{second}"
+    );
 
     // In a run, the guest's `git` finds the repository clean at its commit.
     scratch.build_locked(

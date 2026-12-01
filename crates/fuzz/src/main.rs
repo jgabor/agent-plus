@@ -9,7 +9,7 @@
 #![forbid(unsafe_code)]
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
 use std::fs::{self, File};
 use std::io::Write;
@@ -92,12 +92,19 @@ macro_rules! four {
     };
 }
 
-/// A DATA frame on stream 1 as long as a frame can be before SETTINGS
-/// change it, 16384 bytes.
+/// A DATA frame as long as a frame can be before SETTINGS change it, 16384
+/// bytes: on stream 1, or with the flags and the low byte of the stream
+/// given.
 macro_rules! longest_data {
     () => {
+        longest_data!("\0", "\x01")
+    };
+    ($flags:literal, $stream:literal) => {
         concat!(
-            "\0\x40\0\0\0\0\0\0\x01",
+            "\0\x40\0\0",
+            $flags,
+            "\0\0\0",
+            $stream,
             four!(four!(four!(four!(four!(four!("data")))))),
         )
     };
@@ -1129,35 +1136,57 @@ const TARGETS: [Target; 19] = [
                 "\0\0\x06\x04\0\0\0\0\0\0\x04\0\0\0\x64",
                 "\0\0\x11\x01\x04\0\0\0\x01\u{82}\u{87}\u{84}A\x0cexample.test",
                 "\0\0\x05\0\x01\0\0\0\x01hello",
-                "\u{4e8}",
+                "\u{5b0}",
                 "\0\0\x04\x08\0\0\0\0\x01\0\0\0\x64",
-                "\u{4e8}\u{101}",
+                "\u{5b0}\u{101}",
             ),
             // The server's SETTINGS_INITIAL_WINDOW_SIZE of 16 and
             // SETTINGS_MAX_CONCURRENT_STREAMS of 1, and the client's ACKs.
-            // A request whose 16 bytes of DATA the server gives back, a
-            // second request it refuses, and 17 bytes past the window.
+            // A request whose 16 bytes of DATA the server consumes and
+            // gives back, a second request it refuses, and 17 bytes past
+            // the window.
             concat!(
-                "\u{117}\u{109}",
+                "\u{11b}\u{10a}",
                 preface!(),
                 "\0\0\0\x04\0\0\0\0\0",
                 "\0\0\0\x04\x01\0\0\0\0",
                 "\0\0\0\x04\x01\0\0\0\0",
                 "\0\0\x11\x01\x04\0\0\0\x01\u{82}\u{87}\u{84}A\x0cexample.test",
                 "\0\0\x10\0\0\0\0\0\x010123456789abcdef",
+                "\u{165}",
                 "\0\0\x11\x01\x04\0\0\0\x03\u{82}\u{87}\u{84}A\x0cexample.test",
                 "\0\0\x11\0\0\0\0\0\x010123456789abcdefg",
             ),
             // A request with half the connection's window of DATA, which
-            // the server gives back to the connection and the stream, and
-            // a response that takes the whole window.
+            // the server holds, then consumes and gives back to the
+            // connection and the stream, and a response that takes the
+            // whole window.
             concat!(
                 preface!(),
                 "\0\0\0\x04\0\0\0\0\0",
                 "\0\0\x11\x01\x04\0\0\0\x01\u{82}\u{87}\u{84}A\x0cexample.test",
                 longest_data!(),
                 longest_data!(),
-                "\u{500fb}",
+                "\u{f3b25}\u{600fa}",
+            ),
+            // Two requests with DATA the server holds. The client resets
+            // the first and ends the second, and the server consumes both,
+            // which gives the connection its window back, so a third
+            // request can send that much. The server responds on the
+            // second, not the newest, and ends it.
+            concat!(
+                preface!(),
+                "\0\0\0\x04\0\0\0\0\0",
+                "\0\0\x11\x01\x04\0\0\0\x01\u{82}\u{87}\u{84}A\x0cexample.test",
+                "\0\0\x11\x01\x04\0\0\0\x03\u{82}\u{87}\u{84}A\x0cexample.test",
+                longest_data!(),
+                longest_data!("\x01", "\x03"),
+                "\0\0\x04\x03\0\0\0\0\x01\0\0\0\x08",
+                "\u{f3b25}\u{f3b2b}",
+                "\0\0\x11\x01\x04\0\0\0\x05\u{82}\u{87}\u{84}A\x0cexample.test",
+                longest_data!("\0", "\x05"),
+                longest_data!("\0", "\x05"),
+                "\u{118}\u{107}",
             ),
         ],
         words: &[
@@ -1181,17 +1210,20 @@ const TARGETS: [Target; 19] = [
             "\x03",
             // DATA from the server of 0 bytes, 1, and 65535, the end of
             // the first stream, its reset, an initial window of 0, 1, and
-            // 2^31-1, and at most 0 or 1 streams.
+            // 2^31-1, at most 0 or 1 streams, and consuming 1 byte, or all
+            // the first stream holds while at most 12 are open.
             "\u{100}",
-            "\u{105}",
-            "\u{500fb}",
+            "\u{106}",
+            "\u{600fa}",
             "\u{101}",
             "\u{102}",
             "\u{103}",
-            "\u{108}",
-            "\u{38a1c}",
-            "\u{104}",
             "\u{109}",
+            "\u{43f21}",
+            "\u{104}",
+            "\u{10a}",
+            "\u{10b}",
+            "\u{f3b25}",
         ],
     },
 ];
@@ -1948,21 +1980,23 @@ fn h2_frames_input(input: &str) -> usize {
 
 /// Reads `input` as what a client sends, where each character up to U+00FF
 /// is the byte of its code point, and gives each frame `Reader::client`
-/// reads to a server's `Connection`. The server consumes each DATA when it
-/// comes, and writes the WINDOW_UPDATE frames `updates` gives after each
-/// frame. Each character past U+00FF, less U+0100, is what the server does
-/// next. Divided by 5, its remainder picks DATA on the newest stream, as
-/// long as the quotient or the window, the end of a stream, its RST_STREAM,
-/// SETTINGS_INITIAL_WINDOW_SIZE of the quotient squared, or
-/// SETTINGS_MAX_CONCURRENT_STREAMS of the quotient. A stream is the
+/// reads to a server's `Connection`. The server holds the DATA it takes,
+/// and writes the WINDOW_UPDATE frames `updates` gives after each frame
+/// and each time it consumes. Each character past U+00FF, less U+0100, is
+/// what the server does next. Divided by 6, its remainder picks DATA as
+/// long as the quotient or the window, the end of a stream, its
+/// RST_STREAM, SETTINGS_INITIAL_WINDOW_SIZE of the quotient squared,
+/// SETTINGS_MAX_CONCURRENT_STREAMS of the quotient, or consuming as many
+/// bytes as the quotient of the DATA a stream holds. A stream is the
 /// quotient's, counting round the streams the client opened, and SETTINGS
 /// apply once the client acknowledges them. It stops at the first error.
 ///
 /// It panics if `updates` takes a window past 2^31-1 or gives an increment
-/// of 0, if the connection takes DATA past the window it gave the client,
-/// or if `window` allows DATA past the window the client gave. Returns how
-/// many frames the connection took.
-fn h2_streams_input(input: &str) -> usize {
+/// of 0, if the connection takes DATA past the window it gave the client or
+/// refuses DATA for flow control within it, or if `window` gives a stream
+/// other than what the client allows. Returns how many frames the
+/// connection took, and how many of the server's actions took effect.
+fn h2_streams_input(input: &str) -> (usize, usize) {
     let mut server = Server::new();
     let mut bytes = Vec::new();
     for c in input.chars() {
@@ -1971,13 +2005,13 @@ fn h2_streams_input(input: &str) -> usize {
             continue;
         }
         if !server.read(&bytes) {
-            return server.taken;
+            return (server.taken, server.acted);
         }
         bytes.clear();
         server.act(c as u32 - 0x100);
     }
     server.read(&bytes);
-    server.taken
+    (server.taken, server.acted)
 }
 
 /// Flow-control windows of one direction as the client sees them: the
@@ -2045,13 +2079,19 @@ struct Server {
     unacked: VecDeque<Vec<(u16, u32)>>,
     /// The streams the connection opened, oldest first.
     opened: Vec<u32>,
+    /// The streams the server may still send DATA on.
+    open: BTreeSet<u32>,
+    /// How many bytes of the DATA it took the server hasn't consumed, by
+    /// stream.
+    held: BTreeMap<u32, usize>,
     taken: usize,
+    acted: usize,
 }
 
 impl Server {
-    const MAX_WINDOW: i64 = (1 << 31) - 1;
     const MAX_CONCURRENT_STREAMS: u16 = 0x3;
     const INITIAL_WINDOW_SIZE: u16 = 0x4;
+    const MAX_WINDOW: i64 = (1 << 31) - 1;
 
     fn new() -> Server {
         Server {
@@ -2061,7 +2101,10 @@ impl Server {
             server: Windows::new(),
             unacked: VecDeque::new(),
             opened: Vec::new(),
+            open: BTreeSet::new(),
+            held: BTreeMap::new(),
             taken: 0,
+            acted: 0,
         }
     }
 
@@ -2083,11 +2126,11 @@ impl Server {
     }
 
     fn receive(&mut self, frame: net::h2::Frame) -> bool {
-        use net::h2::{Event, Frame, Refused};
+        use net::h2::{Error, Event, Frame, Refused};
         let mut length = None;
         match &frame {
             Frame::Data { data, padding, .. } => {
-                length = Some(data.len() + padding.map_or(0, |p| usize::from(p) + 1))
+                length = Some((data.len() + padding.map_or(0, |p| usize::from(p) + 1)) as i64)
             }
             Frame::Settings(settings) => {
                 for &(id, value) in settings {
@@ -2102,8 +2145,27 @@ impl Server {
             _ => {}
         }
         let event = match self.connection.receive(frame) {
-            Err(Refused::Connection(_)) => return false,
-            Err(Refused::Stream { .. }) => None,
+            Err(Refused::Connection(error)) => {
+                if let (Error::FlowControl, Some(length)) = (error, length) {
+                    let window = self.client.connection;
+                    assert!(
+                        length > window,
+                        "the connection refused {length} bytes of DATA within its window of {window}"
+                    );
+                }
+                return false;
+            }
+            Err(Refused::Stream { stream, error }) => {
+                if let (Error::FlowControl, Some(length)) = (error, length) {
+                    let window = self.client.streams[&stream].max(0);
+                    assert!(
+                        length > window,
+                        "the connection refused {length} bytes of DATA on stream {stream} within its window of {window}"
+                    );
+                }
+                self.open.remove(&stream);
+                None
+            }
             Ok(event) => {
                 self.taken += 1;
                 event
@@ -2113,27 +2175,31 @@ impl Server {
         // toward the connection's window, by section 6.9.
         if let Some(length) = length {
             assert!(
-                length as i64 <= self.client.connection,
+                length <= self.client.connection,
                 "the connection took {length} bytes of DATA past its window of {}",
                 self.client.connection
             );
-            self.client.connection -= length as i64;
+            self.client.connection -= length;
         }
         match event {
             Some(Event::Request { stream, .. }) => {
                 self.opened.push(stream);
+                self.open.insert(stream);
                 self.client.open(stream);
                 self.server.open(stream);
             }
             Some(Event::Data { stream, data, .. }) => {
-                let length = length.expect("DATA") as i64;
+                let length = length.expect("DATA");
                 let window = self.client.streams[&stream];
                 assert!(
                     length <= window.max(0),
                     "stream {stream} took {length} bytes of DATA past its window of {window}"
                 );
                 *self.client.streams.get_mut(&stream).expect("a stream") -= length;
-                self.connection.consumed(stream, data.len());
+                *self.held.entry(stream).or_default() += data.len();
+            }
+            Some(Event::Reset { stream, .. }) => {
+                self.open.remove(&stream);
             }
             Some(Event::Connection(Frame::SettingsAck)) => {
                 if let Some(settings) = self.unacked.pop_front() {
@@ -2143,6 +2209,7 @@ impl Server {
                             self.client.settle(value);
                         }
                     }
+                    self.acted += 1;
                 }
             }
             _ => {}
@@ -2169,14 +2236,18 @@ impl Server {
         self.check();
     }
 
-    /// Panics if `window` allows a stream more than the client does.
+    /// Panics unless `window` gives each stream what the client allows, or
+    /// nothing once the server may no longer send on it.
     fn check(&self) {
         for &stream in &self.opened {
             let window = self.connection.window(stream) as i64;
-            let allowed = self.server.allows(stream);
-            assert!(
-                window <= allowed.min(Self::MAX_WINDOW),
-                "window allows stream {stream} {window} bytes, and the client {allowed}"
+            let allowed = match self.open.contains(&stream) {
+                true => self.server.allows(stream),
+                false => 0,
+            };
+            assert_eq!(
+                window, allowed,
+                "window gives stream {stream} {window} bytes, and the client allows {allowed}"
             );
         }
     }
@@ -2184,14 +2255,13 @@ impl Server {
     /// Does what `action` says, as `h2_streams_input` reads it.
     fn act(&mut self, action: u32) {
         use net::h2::Frame;
-        let (kind, quotient) = (action % 5, action / 5);
+        let (kind, quotient) = (action % 6, action / 6);
         let picked = match self.opened.len() {
             0 => None,
             count => Some(self.opened[quotient as usize % count]),
         };
         let frame = match (kind, picked) {
-            (0, Some(_)) => {
-                let stream = *self.opened.last().expect("a stream");
+            (0, Some(stream)) => {
                 let length = (quotient as usize).min(self.connection.window(stream));
                 Frame::Data {
                     stream,
@@ -2218,12 +2288,39 @@ impl Server {
                     .push_back(vec![(Self::MAX_CONCURRENT_STREAMS, quotient)]);
                 return;
             }
+            (5, Some(stream)) => {
+                let held = self.held.entry(stream).or_default();
+                let bytes = (quotient as usize).min(*held);
+                if bytes > 0 {
+                    *held -= bytes;
+                    self.connection.consumed(stream, bytes);
+                    self.acted += 1;
+                }
+                self.update();
+                return;
+            }
             _ => return,
         };
-        if self.connection.send(&frame)
-            && let Frame::Data { stream, data, .. } = &frame
-        {
-            self.server.take(*stream, data.len());
+        if !self.connection.send(&frame) {
+            return;
+        }
+        self.acted += 1;
+        match frame {
+            Frame::Data {
+                stream,
+                data,
+                end_stream,
+                ..
+            } => {
+                self.server.take(stream, data.len());
+                if end_stream {
+                    self.open.remove(&stream);
+                }
+            }
+            Frame::RstStream { stream, .. } => {
+                self.open.remove(&stream);
+            }
+            _ => {}
         }
         self.check();
     }
@@ -4108,8 +4205,9 @@ mod tests {
             .find(|t| t.name == "h2-streams")
             .unwrap()
             .corpus;
-        let counts: Vec<usize> = corpus.iter().map(|input| h2_streams_input(input)).collect();
-        assert_eq!(counts, [0, 4, 5, 4]);
+        let counts: Vec<(usize, usize)> =
+            corpus.iter().map(|input| h2_streams_input(input)).collect();
+        assert_eq!(counts, [(0, 0), (4, 3), (5, 3), (4, 2), (9, 4)]);
         assert_eq!(longest_data!().len(), 9 + 16384);
         // A WINDOW_UPDATE on a stream the client never opened, and nothing
         // after it is taken.
@@ -4118,7 +4216,42 @@ mod tests {
             "\0\0\x04\x08\0\0\0\0\x01\0\0\0\x01",
             "\0\0\0\x04\0\0\0\0\0",
         );
-        assert_eq!(h2_streams_input(idle), 0);
+        assert_eq!(h2_streams_input(idle), (0, 0));
+    }
+
+    /// A server whose client has sent empty SETTINGS, and opened stream 1
+    /// with a request.
+    fn requested() -> Server {
+        let mut server = Server::new();
+        let request = concat!(
+            preface!(),
+            "\0\0\0\x04\0\0\0\0\0",
+            "\0\0\x11\x01\x04\0\0\0\x01\u{82}\u{87}\u{84}A\x0cexample.test",
+        );
+        let bytes: Vec<u8> = request.chars().map(|c| c as u32 as u8).collect();
+        assert!(server.read(&bytes));
+        server
+    }
+
+    #[test]
+    #[should_panic(expected = "the client allows 65536")]
+    fn a_window_below_the_clients_is_found() {
+        let mut server = requested();
+        server.server.connection += 1;
+        *server.server.streams.get_mut(&1).unwrap() += 1;
+        server.check();
+    }
+
+    #[test]
+    #[should_panic(expected = "refused 17 bytes of DATA on stream 1 within")]
+    fn data_refused_within_its_window_is_found() {
+        let mut server = requested();
+        // The server's SETTINGS_INITIAL_WINDOW_SIZE of 16, and the
+        // client's ACK, so the stream's window is 16.
+        server.act(6 * 4 + 3);
+        assert!(server.read(b"\0\0\0\x04\x01\0\0\0\0"));
+        *server.client.streams.get_mut(&1).unwrap() = 17;
+        server.read(b"\0\0\x11\0\0\0\0\0\x010123456789abcdefg");
     }
 
     #[test]

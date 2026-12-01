@@ -173,7 +173,11 @@ pub fn crates(root: &Path, crates: &[(&str, &str)]) {
         .env("PATH", path(&[]))
         .output()
         .unwrap();
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// The start of a crate from `crates`, with a `meet` for its tests. It meets

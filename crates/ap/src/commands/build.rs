@@ -6,7 +6,7 @@
 //!
 //! The agent's bottom layer is the `OS minimal` layer that `Agentfile.lock`
 //! pins, or else the one `ap` pins, downloaded only if the store doesn't have
-//! it. Once it is stored, a lock with no OS image gets it. The harness layer
+//! it. Once it is stored, the lock records it. The harness layer
 //! comes from the file that `Agentfile.lock` pins. After approval, a lock that
 //! doesn't resolve `AGENT` resolves again, the file is downloaded into the
 //! download cache unless it holds it, and a changed lock is written, as
@@ -34,7 +34,7 @@
 //! fail.
 //!
 //! `ap update` builds the same way, once `ap::lock::Lock::forget` has
-//! forgotten what it resolves again.
+//! forgotten what it resolves again, with the OS image `ap` pins.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};

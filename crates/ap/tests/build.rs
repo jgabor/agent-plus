@@ -3420,10 +3420,9 @@ fn a_private_ssh_source_uses_your_ssh_agent_once_you_approve_it() {
     let remote = Remote::new(&scratch, "tools");
     // An `ssh` that refuses a client that may not use an agent, as a host
     // does for a private repository, and otherwise runs git's command here.
-    let programs = scratch.root.join("programs");
-    fs::create_dir_all(&programs).unwrap();
+    // It sits beside the `git` of [`Scratch::new`], on the `PATH` it has.
     let log = scratch.root.join("ssh.log");
-    let ssh = programs.join("ssh");
+    let ssh = scratch.root.join("bin/ssh");
     fs::write(
         &ssh,
         format!(
@@ -3438,13 +3437,8 @@ fn a_private_ssh_source_uses_your_ssh_agent_once_you_approve_it() {
     )
     .unwrap();
     fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let path = std::env::join_paths([programs.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
-        .unwrap();
     let socket = scratch.root.join("agent.sock");
-    let env = [
-        ("PATH", Path::new(&path)),
-        ("SSH_AUTH_SOCK", socket.as_path()),
-    ];
+    let env = [("SSH_AUTH_SOCK", socket.as_path())];
     let url = format!("ssh://localhost{}", remote.bare.display());
     let dir = scratch.project("notes", &with_repo(&format!("REPO {url}\n")));
 

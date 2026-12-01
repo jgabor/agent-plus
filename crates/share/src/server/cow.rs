@@ -2093,13 +2093,10 @@ impl Cow {
         self.copy_up(&from)?;
         self.make_parents(&into)?;
         self.base(&into, None)?;
-        let target_upper = target.as_ref().is_some_and(|target| target.upper.is_some());
         let (from_dir, from_name) = self.upper_parent(&from)?;
         let (into_dir, into_name) = self.upper_parent(&into)?;
-        if target_upper && source_dir {
-            // It is empty, as the guest sees it, so it is empty in the tree.
-            sys::unlinkat(into_dir.as_fd(), &c(into_name), libc::AT_REMOVEDIR).map_err(errno)?;
-        }
+        // A directory there is empty, as the guest sees it, so it is empty in
+        // the tree, and the rename replaces it, or fails and leaves it.
         sys::renameat2(
             from_dir.as_fd(),
             &c(from_name),

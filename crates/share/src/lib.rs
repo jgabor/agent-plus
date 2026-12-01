@@ -12,10 +12,11 @@
 //! beneath that share's pending directory, and reads the share's root
 //! alone. A share of kept state is a pending directory with no root, which
 //! the next run's server shows again. One can keep only the names it lists
-//! at its root, and write the rest to a pending directory of the run's. Landlock doesn't cover a file's mode
-//! or times. A server with an `rw` share changes those, so it holds no
-//! other share. A server with none can't change them, and a process of its
-//! own, in [`times`], sets the times of the copies in a copy-on-write share
+//! at its root, and write the rest to a pending directory of the run's.
+//! Landlock doesn't cover a file's mode or times. A server with an `rw`
+//! share changes those, so it holds no other share. A server with none
+//! can't change them, and a process of its own, in [`times`], sets the
+//! times of the copies in a copy-on-write share
 //! or a share of kept state. A server of `rw` shares runs in a user
 //! namespace of its own, in [`namespace`], so it can change the mode of a
 //! file it can't read. The frames on the socket are the ones
@@ -365,10 +366,13 @@ fn open_roots(args: &[OsString], kept: Option<RawFd>) -> io::Result<Vec<Root>> {
             Some(STATE) => Mode::State,
             Some(NAMES) => {
                 let run = take(args.next())?;
-                let names = args.next().ok_or_else(usage)?.as_bytes();
-                let names = names
-                    .split(|&byte| byte == b'/')
-                    .filter(|name| !name.is_empty());
+                // No names is an empty argument, and `Names` refuses an
+                // empty name anywhere else.
+                let names = match args.next().ok_or_else(usage)?.as_bytes() {
+                    b"" => Vec::new(),
+                    names => names.split(|&byte| byte == b'/').collect(),
+                };
+                let names = names.into_iter();
                 let names = names.map(|name| CString::new(name).map_err(|_| usage()));
                 Mode::Names(Names::new(names.collect::<io::Result<_>>()?, run)?)
             }

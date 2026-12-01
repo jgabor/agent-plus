@@ -545,3 +545,27 @@ fn a_listed_directory_is_kept_with_what_it_holds() {
         assert!(Names::new(names, directory()).is_err(), "{name:?}");
     }
 }
+
+#[test]
+fn a_rename_between_two_filesystems_fails_and_changes_nothing() {
+    let kept = state("names-exdev");
+    /// A directory on another filesystem, removed when it drops.
+    struct Elsewhere(std::path::PathBuf);
+    impl Drop for Elsewhere {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let run = Elsewhere(Path::new("/dev/shm").join(format!("share-exdev-{}", std::process::id())));
+    let run = &run.0;
+    let _ = fs::remove_dir_all(run);
+    fs::create_dir(run).unwrap();
+    let devices = [&*kept, run.as_path()].map(|dir| fs::metadata(dir).unwrap().dev());
+    assert_ne!(devices[0], devices[1], "/dev/shm is another filesystem");
+    let mut guest = serve_names(&kept, run, &["skills"]);
+    guest.mkdir(1, b"skills").unwrap();
+    guest.mkdir(1, b"made").unwrap();
+    assert_eq!(guest.rename(1, b"made", 1, b"skills", 0), EXDEV);
+    assert_eq!(guest.mode("skills").map(kind), Ok(S_IFDIR));
+    assert_eq!(guest.mode("made").map(kind), Ok(S_IFDIR));
+}

@@ -256,7 +256,7 @@ fn fetched(
     };
     if credentials == Credentials::Yours {
         name.push('.');
-        name.push_str(&sha256_hex(url.as_bytes()));
+        name.push_str(&::store::sha256(url.as_bytes()));
     }
     cache.join("git").join(name)
 }
@@ -396,13 +396,6 @@ fn run(mut command: Command, what: &str) -> io::Result<Output> {
     Ok(output)
 }
 
-/// The SHA-256 of `data`, in lowercase hex.
-fn sha256_hex(data: &[u8]) -> String {
-    let mut hash = Sha256Context::new();
-    hash.update(data);
-    hex(&hash.finish())
-}
-
 /// The SHA-256 of `fields`, each after its length, so that none can run
 /// into the next, in lowercase hex.
 fn key<'a>(fields: impl IntoIterator<Item = &'a [u8]>) -> String {
@@ -410,11 +403,7 @@ fn key<'a>(fields: impl IntoIterator<Item = &'a [u8]>) -> String {
     for field in fields {
         crate::add::field(&mut hash, field);
     }
-    hex(&hash.finish())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    ::store::hex(hash.finish())
 }
 
 fn read_failed(error: git::Error) -> io::Error {

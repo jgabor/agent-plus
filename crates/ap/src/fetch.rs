@@ -143,7 +143,7 @@ pub fn layer(layers: &Layers, client: &Client, pin: &Pin, level: i8) -> io::Resu
     })?;
     let mut hash = Sha256Context::new();
     hash.update(&data);
-    let actual: String = hash.finish().iter().map(|b| format!("{b:02x}")).collect();
+    let actual = ::store::hex(hash.finish());
     if actual != pin.sha256 {
         return Err(wrong_digest(&actual, pin.sha256));
     }

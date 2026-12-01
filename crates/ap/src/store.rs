@@ -102,7 +102,7 @@ impl Store {
             file.write_all(&buffer[..read])?;
         }
 
-        let actual: String = hash.finish().iter().map(|b| format!("{b:02x}")).collect();
+        let actual = ::store::hex(hash.finish());
         if actual != sha256 {
             return Err(crate::fetch::wrong_digest(&actual, sha256));
         }

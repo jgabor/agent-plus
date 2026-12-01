@@ -410,11 +410,7 @@ impl Repo {
     }
     /// Holds a lock in the repository's lock directory, as another run would.
     fn hold(&self, name: &str) -> fs::File {
-        let directory = self.root.join(".git/xtask");
-        fs::create_dir_all(&directory).unwrap();
-        let held = fs::File::create(directory.join(name)).unwrap();
-        held.lock().unwrap();
-        held
+        common::hold(&self.root, name)
     }
 
     fn set_pr(&self, pr: &Pr) {

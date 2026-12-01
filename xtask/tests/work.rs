@@ -827,10 +827,7 @@ fn a_gh_that_fails_without_reading_its_input_reports_its_own_error() {
 fn a_claim_waits_for_another_claim_on_this_machine() {
     let repo = Repo::new("claim-lock", &[claimed(7, T)]);
     repo.git(&["checkout", "-q", "-b", "7-x"]);
-    let directory = repo.root.join(".git/xtask");
-    fs::create_dir_all(&directory).unwrap();
-    let held = fs::File::create(directory.join("claim.lock")).unwrap();
-    held.lock().unwrap();
+    let held = common::hold(&repo.root, "claim.lock");
     let mut child = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .args(["claim", "7"])

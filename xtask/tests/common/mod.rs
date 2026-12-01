@@ -118,6 +118,17 @@ pub fn meet(path: &Path, write: bool) {
     );
 }
 
+/// Holds the lock `name` in the lock directory of the repository at `root`,
+/// as another run of xtask would, until the file it returns is dropped.
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+pub fn hold(root: &Path, name: &str) -> fs::File {
+    let directory = root.join(".git/xtask");
+    fs::create_dir_all(&directory).unwrap();
+    let held = fs::File::create(directory.join(name)).unwrap();
+    held.lock().unwrap();
+    held
+}
+
 /// Whether something holds a lock on the file at `path`, shared or alone.
 #[allow(dead_code, reason = "each test binary uses only some of this module")]
 pub fn locked(path: &Path) -> bool {

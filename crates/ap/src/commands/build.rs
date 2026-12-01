@@ -21,7 +21,10 @@
 //! `ap::source` for a remote one, and two skills with one name fail. A
 //! remote `SKILL` resolves as a `REPO` does, and its commit is fetched into
 //! the download cache unless the cache holds it, because its skills are read
-//! from there, on every build, to find two with one name. Each `MCP` with a
+//! from there, on every build, to find two with one name. When a `REPO`'s
+//! layer finds that its source needs your credentials, a `SKILL` from the
+//! same repository is fetched again with them, and the layers are planned
+//! again. Each `MCP` with a
 //! local source is a layer that captures its directory, as `ap::add` says,
 //! and the harness configuration holds the servers of every `MCP` line, in
 //! the file the adapter manages. Two servers with one name fail. The other
@@ -336,13 +339,13 @@ fn build(args: &Args) -> Result<(), String> {
     let agent = Settings::read(&instructions).map_err(report)?.agent;
     let cache = cache.ok_or("ap: HOME isn't an absolute path, so there's no download cache")?;
     let lock_path = context.join("Agentfile.lock");
-    let sources =
-        settle_sources(&instructions, &lock, &cache, &mut approving).map_err(|(line, error)| {
-            match line {
-                Some(line) => format!("{shown}:{line}: {error}"),
-                None => error,
-            }
-        })?;
+    let settle = |lock: &Lock, approving: &mut Approving| {
+        settle_sources(&instructions, lock, &cache, approving).map_err(|(line, error)| match line {
+            Some(line) => format!("{shown}:{line}: {error}"),
+            None => error,
+        })
+    };
+    let sources = settle(&lock, &mut approving)?;
     let sources_changed = sources != on_disk;
     lock.sources = sources;
     let changed = lock::settle(
@@ -370,10 +373,6 @@ fn build(args: &Args) -> Result<(), String> {
     if let Some(warning) = effort_warning(&instructions, &lock) {
         warn(&[warning])?;
     }
-    let cached = Cached {
-        lock: &lock,
-        cache: Some(&cache),
-    };
 
     // A changed lock plans the layers again, with the harness it locks, and
     // so does a plan that left out a remote `SKILL` that only now is in the
@@ -381,11 +380,17 @@ fn build(args: &Args) -> Result<(), String> {
     let mut planned =
         (!changed && first.left_out.is_none()).then_some((first.layers, first.prompted));
     let mut use_cache = true;
+    // Whether a source's layer only now needed your git credentials.
+    let mut marked = false;
     let lines = loop {
         // The first try uses the planned layers. A retry plans them again.
         let (current, prompted) = match planned.take() {
             Some(current) => current,
             None => {
+                let cached = Cached {
+                    lock: &lock,
+                    cache: Some(&cache),
+                };
                 let again =
                     plan(&instructions, &mut resolved, &cached, dir_name).map_err(report)?;
                 // Every source is settled now, so nothing is left out.
@@ -427,6 +432,22 @@ fn build(args: &Args) -> Result<(), String> {
             &mut approving,
             &report,
         )?;
+        // A locked source whose layer only now needed your git credentials.
+        let mut needed = Vec::new();
+        for locked in &mut lock.sources {
+            if !locked.credentials && approving.needs(&locked.repository) {
+                locked.credentials = true;
+                needed.push(locked.repository.clone());
+            }
+        }
+        marked |= !needed.is_empty();
+        // A `SKILL` from it was read from a fetch without them, so it is
+        // fetched again with them, and the layers are planned again.
+        let skill = |line: &RemoteLine| line.skill && needed.contains(&line.remote.repository);
+        if remotes(&instructions).iter().any(skill) {
+            lock.sources = settle(&lock, &mut approving)?;
+            continue;
+        }
         let agent = ::store::Agent {
             name: name.clone(),
             directory: directory.to_string(),
@@ -453,14 +474,6 @@ fn build(args: &Args) -> Result<(), String> {
             Err(error) => return Err(format!("ap: {error}")),
         }
     };
-    // A locked source whose layer only now needed your git credentials.
-    let mut marked = false;
-    for locked in &mut lock.sources {
-        if !locked.credentials && approving.needs(&locked.repository) {
-            locked.credentials = true;
-            marked = true;
-        }
-    }
     if marked {
         lock.write(&lock_path)
             .map_err(|error| format!("ap: {error}"))?;

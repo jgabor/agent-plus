@@ -4285,6 +4285,73 @@ fn a_skill_fetched_before_its_repository_needed_credentials_is_kept() {
     );
 }
 
+/// A `SKILL` whose commit the download cache holds from a fetch without
+/// credentials, from a repository that a `REPO` layer then finds needs
+/// them, takes its layer from a fetch with them in the same build.
+#[test]
+fn a_skill_takes_its_credentials_from_a_repo_that_finds_it_needs_them() {
+    let scratch = Scratch::new("skill-repo-credentials");
+    let fill = |work: &Path| {
+        skill(&work.join("skills/alpha"));
+        common::repo::run(work, &["add", "."]);
+    };
+    let open = Remote::serve_at(&scratch, "skillful/skills", Access::Public, fill);
+    // The same repository, which another server serves only with
+    // credentials.
+    let served = scratch.root.join("served");
+    let private = common::git_server::GitServer::start(&served, Access::Password(SIGNED_IN));
+    let url = private.url("skillful/skills");
+    let marker = credential_helper(&scratch);
+
+    // The download cache holds the commit, fetched without credentials.
+    let dir = scratch.project("notes", &with_repo(&format!("SKILL {}\n", open.url)));
+    scratch.build(&dir, &[]);
+    // A lock that pins the private one, without the mark. The `SKILL`
+    // finds its commit in the cache, so only the `REPO`, which needs the
+    // whole history, finds that the repository needs credentials.
+    let head = open.head();
+    let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
+    let harness = lock.lines().next().unwrap();
+    fs::write(
+        dir.join("Agentfile.lock"),
+        format!("{harness}\nSOURCE {url} HEAD refs/heads/main {head}\n"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("Agentfile"),
+        with_repo(&format!("REPO {url} /opt/full history\nSKILL {url}\n")),
+    )
+    .unwrap();
+    let grant = format!("CREDENTIALS {url}\n");
+    let output = scratch.ap_granting(&dir, &["build"], &[], &grant);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(marker.exists(), "the credential helper didn't run");
+    assert_eq!(
+        source_lines(&dir),
+        [format!(
+            "SOURCE {url} HEAD refs/heads/main {head} credentials"
+        )]
+    );
+    let image = layer_image(&scratch, "notes", &format!("SKILL {url}"));
+    assert_eq!(skill_names(&image, CLAUDE_SKILLS), ["alpha"]);
+
+    // The `SKILL`'s layer is keyed with credentials, so a rebuild is all
+    // hits, and fetches nothing.
+    fs::remove_file(&marker).unwrap();
+    let requests = private.requests();
+    let output = build_unattended(&scratch, &dir);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        layer_lines(&stdout(&output))
+            .iter()
+            .all(|(status, _)| status == "hit"),
+        "{}",
+        stdout(&output)
+    );
+    assert_eq!(private.requests(), requests, "a rebuild made a request");
+    assert!(!marker.exists(), "a rebuild ran the credential helper");
+}
+
 /// Where `ap build` captures the `n`th `MCP` line with a local source.
 fn mcp_dir(n: usize) -> String {
     format!("/usr/local/lib/ap/mcp/{n}")

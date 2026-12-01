@@ -166,6 +166,57 @@ fn a_chunked_body_that_ends_between_chunks_starts_over() {
     starts_over_after("between-chunks", first);
 }
 
+/// What GitHub's release asset host answers for a download link that has
+/// expired.
+fn expired() -> Vec<u8> {
+    b"HTTP/1.1 618 jwt:expired\r\nContent-Length: 0\r\n\r\n".to_vec()
+}
+
+// spec(Build): When a server answers a download with status 618, which GitHub sends for a download link that has expired, `ap` asks for it again from its first URL, at most 3 more times.
+#[test]
+fn a_download_link_that_expired_is_asked_for_again_from_the_first_url() {
+    let server = Server::start(|origin| {
+        vec![
+            ("/release", redirect(&format!("{origin}/asset?sig=old"))),
+            ("/release", redirect(&format!("{origin}/asset?sig=new"))),
+            ("/asset?sig=old", expired()),
+            ("/asset?sig=new", ok(BODY)),
+        ]
+    });
+    let root = empty_root("expired");
+    let url = server.url("/release");
+    let pin = Pin {
+        url: &url,
+        sha256: BODY_SHA256,
+    };
+    let path = fetch::fetch(&Store::new(&root), &trusting_client(), &pin).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), BODY);
+    assert_eq!(
+        *server.paths.lock().unwrap(),
+        ["/release", "/asset?sig=old", "/release", "/asset?sig=new"]
+    );
+}
+
+// spec(Build): When a server answers a download with status 618, which GitHub sends for a download link that has expired, `ap` asks for it again from its first URL, at most 3 more times.
+// spec(Build): If the last try gets status 618 too, the error says that the download link expired.
+#[test]
+fn a_download_link_that_always_expires_fails_after_4_tries_and_says_so() {
+    let server = Server::start(|origin| {
+        vec![
+            ("/release", redirect(&format!("{origin}/asset?sig=old"))),
+            ("/asset?sig=old", expired()),
+        ]
+    });
+    fails_and_stores_nothing(
+        &server,
+        "always-expired",
+        "/release",
+        BODY_SHA256,
+        "the server sent status 618, for a download link that expired",
+    );
+    assert_eq!(server.requests(), 8);
+}
+
 #[test]
 fn an_error_status_is_refused() {
     let server = Server::start(|_| Vec::new());

@@ -389,7 +389,7 @@ fn a_file_the_other_server_replaces_is_a_new_node() {
     assert_eq!(one.call(GETATTR, first, &[0; 16]).0, ENOENT);
 }
 
-// spec(PERSIST): A run sees a file or directory that another run renames as removed and made again, with a new inode number.
+// spec(PERSIST): When another run renames a file or directory, a run sees it removed and made again at the new name, with a new inode number.
 #[test]
 fn a_rename_through_the_other_server_is_a_removal_and_a_new_file() {
     let dir = state("renamed");
@@ -398,12 +398,25 @@ fn a_rename_through_the_other_server_is_a_removal_and_a_new_file() {
     let (file, handle) = one.create(1, b"file", 0).unwrap();
     one.release(handle);
     let made = one.mkdir(1, b"dir").unwrap();
+    let (child, handle) = one.create(made, b"child", 0).unwrap();
+    one.release(handle);
     assert_eq!(two.rename(1, b"file", 1, b"moved", 0), 0);
     assert_eq!(two.rename(1, b"dir", 1, b"moved-dir", 0), 0);
-    for (old, new) in [(file, "moved"), (made, "moved-dir")] {
+    // What the other run makes again at the old names is new to this one.
+    let (_, handle) = two.create(1, b"file", 0).unwrap();
+    two.release(handle);
+    let again = two.mkdir(1, b"dir").unwrap();
+    let (_, handle) = two.create(again, b"child", 0).unwrap();
+    two.release(handle);
+    for old in [file, made, child] {
         assert_eq!(one.call(GETATTR, old, &[0; 16]).0, ENOENT);
-        let (again, _) = one.lookup(1, new.as_bytes()).unwrap();
-        assert_ne!(again, old);
     }
-    assert_eq!(one.lookup(made, b"anything"), Err(ENOENT));
+    assert_eq!(one.lookup(made, b"child"), Err(ENOENT));
+    for (old, new) in [
+        (file, "moved"),
+        (made, "moved-dir"),
+        (child, "moved-dir/child"),
+    ] {
+        assert_ne!(one.walk(new).unwrap(), old);
+    }
 }

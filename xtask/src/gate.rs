@@ -2,7 +2,7 @@
 
 use crate::lock::Hold;
 use crate::workspace::{self, no_cargo};
-use crate::{Problem, Verdict, base, bench, floors, ledger, lock, score, testrun};
+use crate::{Problem, Verdict, base, bench, floors, ledger, lock, nightly, score, testrun};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::{env, fs, io};
@@ -142,9 +142,6 @@ fn test(
         kept.copy(Side::Tree);
     }
     let mut results = testrun::run_except(root, hold, Some(T2_PACKAGE))?;
-    for kept in &kept {
-        kept.copy(Side::Store);
-    }
     record("tests", results.all_passed(), failed);
     let has_t2 = workspace::packages(root)?
         .iter()
@@ -158,6 +155,9 @@ fn test(
     } else if has_t2 {
         println!("skip t2");
         eprintln!("t2: no change touches an adapter path, so T2 didn't run. HARNESS.md lists them");
+    }
+    for kept in &kept {
+        kept.copy(Side::Store);
     }
     let score = score::compute(root, &results)?;
     score::report_findings(&score);
@@ -231,8 +231,9 @@ fn compare_with_base(
 }
 
 /// A pinned guest file, or a directory of files, that t1's tests fetch into
-/// the tree. A store in the shared git directory keeps it, so that a fresh
-/// tree needn't fetch it.
+/// the tree, or a pinned harness file that T2 downloads into its cache. A
+/// store in the shared git directory keeps it, so that a fresh tree needn't
+/// fetch it.
 struct Kept {
     name: &'static str,
     digest: String,
@@ -270,6 +271,18 @@ impl Kept {
                     .map(|directory| Path::new(directory).join(&digest))
                     .into(),
                 digest,
+            });
+        }
+        // T2 keeps its downloads in `CARGO_TARGET_TMPDIR`, and `ap` names
+        // each by its digest.
+        let pins = fs::read_to_string(root.join(nightly::PINS)).unwrap_or_default();
+        for digest in harness_digests(&pins) {
+            kept.push(Kept {
+                name: "harness",
+                tree: root.join("target/tmp/t2-cache/ap").join(digest),
+                store: store.join("harnesses").join(digest),
+                files: Vec::new(),
+                digest: digest.to_string(),
             });
         }
         Ok(kept)
@@ -341,6 +354,22 @@ impl Kept {
 enum Side {
     Tree,
     Store,
+}
+
+/// The digests of the files that each `HARNESS` line in `pins` locks. A
+/// field that isn't a digest, such as `-` for a file that isn't published,
+/// names none.
+fn harness_digests(pins: &str) -> Vec<&str> {
+    let is_digest = |field: &&str| {
+        field.len() == 64
+            && field
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    pins.lines()
+        .filter_map(|line| line.strip_prefix("HARNESS "))
+        .flat_map(|rest| rest.split(' ').skip(2).filter(is_digest))
+        .collect()
 }
 
 /// The digest that the pin at `file` names, or `None` if it names none.

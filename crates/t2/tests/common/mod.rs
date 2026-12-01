@@ -57,7 +57,9 @@ const WITHIN: &str = "600";
 
 /// A home of its own, with the kernel and the OS layer in its store, so that
 /// `ap` reads none of the owner's files. Downloads go to a cache that
-/// outlasts it, so that a harness is downloaded once per tree.
+/// outlasts it, so that a harness is downloaded once per tree. The gate
+/// keeps each pinned file from that cache for the next tree, so it looks for
+/// the cache at this path.
 pub struct Scratch {
     pub root: PathBuf,
     home: PathBuf,

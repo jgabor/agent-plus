@@ -409,10 +409,16 @@ fn guest_workspace(name: &str, pins: &str, digest: &str, tree: &str, body: &str)
         format!("version = \"1\"\nurl = \"https://example.com/guest\"\nsha256 = \"{digest}\"\n"),
     )
     .unwrap();
-    // A long path in `body` would fail the gate's format check.
+    formatted_repository(&root);
+    root
+}
+
+/// Formats the workspace at `root`, and makes it a repository with no
+/// commits. A long path in a test body would fail the gate's format check.
+fn formatted_repository(root: &Path) {
     let output = Command::new("cargo")
         .args(["fmt", "--all"])
-        .current_dir(&root)
+        .current_dir(root)
         .env("CARGO_HOME", common::cargo_home())
         .env("PATH", common::path(&[]))
         .output()
@@ -420,11 +426,10 @@ fn guest_workspace(name: &str, pins: &str, digest: &str, tree: &str, body: &str)
     assert!(output.status.success(), "{}", stderr(&output));
     let output = Command::new("git")
         .args(["init", "-q"])
-        .current_dir(&root)
+        .current_dir(root)
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", stderr(&output));
-    root
 }
 
 fn kernel_store(root: &Path) -> PathBuf {
@@ -561,4 +566,69 @@ fn a_whole_os_layer_replaces_part_of_one_in_the_store() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(fs::read_to_string(zstd).unwrap(), "frame\n");
     assert_eq!(fs::read_to_string(plain).unwrap(), "os\n");
+}
+
+/// The digest of `harness\n`, a harness file that `harnesses.lock` pins.
+const HARNESS_DIGEST: &str = "c7eacb8ccadb7a650ad4eac69aca2d8bbb57d759d785ee07de32526d7a69c93f";
+
+/// A repository whose `crates/t2/harnesses.lock` pins a file with the digest
+/// of `harness\n`, and whose `t2` package has a test that runs `body` with
+/// `cached`, the path of that file in the download cache that T2 keeps.
+fn harness_workspace(name: &str, body: &str) -> PathBuf {
+    let source = format!(
+        "#[test]\nfn harness() {{\n    let cached = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../target/tmp/t2-cache/ap/{HARNESS_DIGEST}\");\n    {body}\n}}\n"
+    );
+    let root = packages(name, &[("demo", GOOD), ("t2", &source)]);
+    fs::create_dir_all(root.join("crates/t2")).unwrap();
+    fs::write(
+        root.join("crates/t2/harnesses.lock"),
+        format!("# Pins.\nHARNESS codex 0.1.0 {HARNESS_DIGEST} -\n"),
+    )
+    .unwrap();
+    formatted_repository(&root);
+    root
+}
+
+fn harness_store(root: &Path) -> PathBuf {
+    root.join(".git/xtask/harnesses").join(HARNESS_DIGEST)
+}
+
+fn store_harness(root: &Path, content: &str) {
+    let store = harness_store(root);
+    fs::create_dir_all(store.parent().unwrap()).unwrap();
+    fs::write(store, content).unwrap();
+}
+
+#[test]
+fn a_tree_without_a_pinned_harness_gets_it_from_the_store() {
+    let body = "assert_eq!(std::fs::read_to_string(&cached).unwrap(), \"harness\\n\");";
+    let root = harness_workspace("harness-out", body);
+    store_harness(&root, "harness\n");
+    let output = xtask(&root, &["gate"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(stdout(&output).contains("pass t2"), "{}", stdout(&output));
+}
+
+#[test]
+fn the_gate_keeps_the_harness_that_t2_downloaded() {
+    let body = "std::fs::create_dir_all(cached.parent().unwrap()).unwrap();\n    std::fs::write(&cached, \"harness\\n\").unwrap();";
+    let root = harness_workspace("harness-in", body);
+    let output = xtask(&root, &["gate"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(stdout(&output).contains("pass t2"), "{}", stdout(&output));
+    assert_eq!(
+        fs::read_to_string(harness_store(&root)).unwrap(),
+        "harness\n"
+    );
+}
+
+#[test]
+fn only_a_pinned_harness_moves_between_the_store_and_a_tree() {
+    let body = "assert!(!cached.exists());\n    std::fs::create_dir_all(cached.parent().unwrap()).unwrap();\n    std::fs::write(&cached, \"other\\n\").unwrap();";
+    let root = harness_workspace("harness-wrong", body);
+    store_harness(&root, "wrong\n");
+    let output = xtask(&root, &["gate"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(stdout(&output).contains("pass t2"), "{}", stdout(&output));
+    assert_eq!(fs::read_to_string(harness_store(&root)).unwrap(), "wrong\n");
 }

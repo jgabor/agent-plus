@@ -2939,7 +2939,9 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     assert_eq!(os_layer(), older);
     fs::write(&agentfile, with_repo(&repo)).unwrap();
 
-    // `ap update` takes the image `ap` pins.
+    // `ap update` takes the image `ap` pins, which the store dropped when
+    // the agent stopped using it.
+    common::seed_os(&scratch.store());
     let output = scratch.ap(&dir, &["update"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
@@ -2984,6 +2986,7 @@ fn a_locked_commit_missing_from_the_cache_is_fetched_by_its_commit() {
     remote.advance("three\n");
     let rm = scratch.ap(&dir, &["rm", "notes"]);
     assert_eq!(rm.status.code(), Some(0), "{}", stderr(&rm));
+    common::seed_os(&scratch.store());
     fs::remove_dir_all(scratch.home.join(".cache/ap/git")).unwrap();
     let requests = remote.server.requests();
 
@@ -3194,6 +3197,7 @@ fn a_private_source_uses_your_credential_helper_once_you_approve_it() {
     .unwrap();
     let rm = scratch.ap(&dir, &["rm", "notes"]);
     assert_eq!(rm.status.code(), Some(0), "{}", stderr(&rm));
+    common::seed_os(&scratch.store());
     fs::remove_dir_all(scratch.home.join(".cache/ap/git")).unwrap();
     let first = remote.server.requests();
     let output = scratch.ap_granting(&dir, &["build"], &[], &grant);
@@ -4083,9 +4087,10 @@ fn a_claude_code_skill_named_synced_is_a_warning() {
     // Codex has no such name.
     fs::write(
         dir.join("Agentfile"),
-        "AGENT codex\nOS minimal\nSKILL ./synced\n",
+        "AGENT codex:0.171.0\nOS minimal\nSKILL ./synced\n",
     )
     .unwrap();
+    common::pin_harness(&scratch.home, &dir);
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(stderr(&output), "");
@@ -5013,6 +5018,7 @@ fn a_transport_codex_doesnt_have_is_a_warning() {
         "AGENT claude\nOS minimal\nMCP ./servers\n",
     )
     .unwrap();
+    common::pin_harness(&scratch.home, &dir);
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let file = configured(&scratch, "notes", CLAUDE_MCP).expect("no MCP file");
@@ -5183,6 +5189,7 @@ fn a_variable_codex_wont_expand_is_a_warning() {
         "AGENT claude\nOS minimal\nMCP ./servers\n",
     )
     .unwrap();
+    common::pin_harness(&scratch.home, &dir);
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }

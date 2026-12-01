@@ -359,13 +359,11 @@ fn run_agent(
     let end = relay(&mut stream, &execs, &mut log).map_err(fail("lost the run"));
     drop(raw);
     // The run process exits once it has reported, so this doesn't wait long.
-    runs::reaping(process.id());
-    let exited = process.wait();
+    let exited = runs::reap(&mut process);
     // Each share server ends once it has answered what the run process
     // sent, and the run is active until then, so `ap run` exits after it.
     let deadline = Instant::now() + SERVER_WAIT;
     for server in &mut servers {
-        runs::reaping(server.id());
         wait_or_kill(server, deadline);
     }
     drop(held);
@@ -430,7 +428,7 @@ fn wait_or_kill(child: &mut Child, deadline: Instant) {
             let _ = child.kill();
         }
     }
-    let _ = child.wait();
+    let _ = runs::reap(child);
 }
 
 /// A new pidfd for `child`, or -1 where the kernel has none.

@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -31,6 +32,51 @@ pub fn declared(agent: &::store::Agent) -> Vec<agentfile::Instruction> {
             text: None,
         })
         .collect()
+}
+
+/// Where the store at `root` keeps `agent`'s persisted state, from SPEC.md's
+/// `PERSIST` section. It refuses what isn't an agent's name, such as `..`.
+fn state(root: &Path, agent: &str) -> io::Result<PathBuf> {
+    match ::store::valid_name(agent) {
+        true => Ok(root.join("state").join(agent)),
+        false => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{agent:?} isn't an agent's name"),
+        )),
+    }
+}
+
+/// The directory in the store at `root` that keeps `agent`'s conversation
+/// history for the harness `harness`, made if it is missing. There is one
+/// for each host directory the harness starts in, named by the SHA-256 of
+/// its canonical path, `host`, and one named `agent` for a run that starts
+/// in no share. Each directory this makes is yours alone.
+pub fn sessions(
+    root: &Path,
+    agent: &str,
+    harness: &str,
+    host: Option<&Path>,
+) -> io::Result<PathBuf> {
+    let key = match host {
+        None => "agent".to_owned(),
+        Some(host) => ::store::sha256(host.as_os_str().as_encoded_bytes()),
+    };
+    let dir = state(root, agent)?.join("sessions").join(harness).join(key);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    Ok(dir)
+}
+
+/// Removes `agent`'s persisted state from the store at `root`, and returns
+/// whether it had any.
+pub fn remove_state(root: &Path, agent: &str) -> io::Result<bool> {
+    match fs::remove_dir_all(state(root, agent)?) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn absolute(value: Option<&OsStr>) -> Option<&Path> {

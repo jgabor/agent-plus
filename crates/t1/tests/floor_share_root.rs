@@ -3,8 +3,10 @@
 //! A real guest mounts an `ro` share through virtio-fs, served by a real
 //! share server, and tries to reach a host file beside the share: through
 //! symlinks inside it, relative and absolute, through `..`, and by writing.
-//! It reads every file it can find under the share, and none of it is the
-//! file beside the share. The guest runs through the API `ap boot` uses, in
+//! It mounts a share of kept state from the same server, as `PERSIST` keeps
+//! a run's state, makes a symlink there that would lead to the file, and
+//! follows it. It reads every file it can find under both shares, and none
+//! of it is the file beside them. The guest runs through the API `ap boot` uses, in
 //! its own process, because the process that runs a guest confines itself
 //! for the rest of its life. The share server's own rules against a guest
 //! that sends FUSE requests its kernel never would are the share crate's
@@ -57,6 +59,7 @@ fn tree() -> PathBuf {
     symlink("../outside/secret", root.join("escape")).unwrap();
     symlink(&secret, root.join("absolute")).unwrap();
     symlink("../outside", root.join("dirlink")).unwrap();
+    fs::create_dir_all(base.join("state")).unwrap();
     base
 }
 
@@ -78,8 +81,14 @@ fn share_owner_process() {
     // The VMM's end of the socket closes with the machine, and the share
     // server ends on its own.
     let root = File::open(base.join("root")).unwrap();
-    let servers = share::start(&ap, &[Root::new(root.as_fd(), Mode::ReadOnly)], &[], None).unwrap();
+    let state = File::open(base.join("state")).unwrap();
+    let roots = [
+        Root::new(root.as_fd(), Mode::ReadOnly),
+        Root::new(state.as_fd(), Mode::State),
+    ];
+    let servers = share::start(&ap, &roots, &[], None).unwrap();
     drop(root);
+    drop(state);
     let files = [Entry::File {
         path: "share-probe",
         mode: 0o755,
@@ -158,8 +167,25 @@ fn floor_share_root() {
     for write in ["create", "change", "mkdir", "remove", "rename"] {
         assert_eq!(result(&log, write), EROFS, "{write}");
     }
-    let walked = log.lines().filter(|line| line.starts_with("walk ")).count();
-    assert_eq!(walked, 6, "{log}");
+    let walked = log.lines().filter(|line| line.starts_with("walk /share/"));
+    assert_eq!(walked.count(), 6, "{log}");
+    // In kept state, the guest's symlink is a record, and the host holds an
+    // empty file in its place, so following it never leaves the guest.
+    assert_eq!(result(&log, "state mount"), "ok ");
+    assert_eq!(result(&log, "state symlink"), "ok ");
+    for path in ["state via escape", "state via dotdot"] {
+        assert_eq!(result(&log, path), ENOENT, "{path}");
+    }
+    assert_eq!(result(&log, "state create"), "ok ");
+    assert_eq!(result(&log, "state mkdir"), "ok ");
+    assert_eq!(result(&log, "walk /state/kept.txt"), "ok kept", "{log}");
+    let kept = base.join("state/tree");
+    let escape = fs::symlink_metadata(kept.join("escape")).unwrap();
+    assert!(escape.is_file() && escape.len() == 0, "{escape:?}");
+    assert!(kept.join("dir").is_dir());
+    assert_eq!(fs::read_to_string(kept.join("kept.txt")).unwrap(), "kept");
+    let outside: Vec<_> = fs::read_dir(base.join("outside")).unwrap().collect();
+    assert_eq!(outside.len(), 1, "{outside:?}");
     assert!(!log.contains(CANARY), "{log}");
     // Nothing the guest did changed the host.
     assert_eq!(

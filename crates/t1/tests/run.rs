@@ -22,7 +22,7 @@ use ap::fetch;
 use ap::store::Store;
 use guest::linux::{open_terminal, program_has_ended, resize, take_terminal};
 use guest::protocol::Size;
-use t1::report::{array, seen};
+use t1::report::{array, seen, sessions};
 use t1::started::{Started, stopped};
 use t1::{guest_binary, kernel, os};
 
@@ -79,7 +79,7 @@ impl Scratch {
 
     /// Builds the agent `name`, whose harness is the fake one, approving
     /// what this Agentfile asks. The lock gives the fake harness the version
-    /// that `AGENT claude:<version>` names.
+    /// that `AGENT claude:<version>` or `AGENT codex:<version>` names.
     fn build(&self, name: &str, agentfile: &str) {
         self.build_locked(name, agentfile, "");
     }
@@ -90,13 +90,17 @@ impl Scratch {
         let dir = self.root.join(name);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("Agentfile"), agentfile).unwrap();
-        let version = agentfile
+        let (harness, version) = agentfile
             .lines()
-            .find_map(|line| line.strip_prefix("AGENT claude:"))
-            .expect("no `AGENT claude:<version>`");
+            .find_map(|line| line.strip_prefix("AGENT ")?.split_once(':'))
+            .expect("no `AGENT <harness>:<version>`");
+        let locked = match harness {
+            "codex" => format!("{} - -", self.codex()),
+            _ => self.harness.clone(),
+        };
         fs::write(
             dir.join("Agentfile.lock"),
-            format!("HARNESS claude {version} {}\n{sources}", self.harness),
+            format!("HARNESS {harness} {version} {locked}\n{sources}"),
         )
         .unwrap();
         let instructions = agentfile::parse(agentfile).unwrap();
@@ -115,6 +119,17 @@ impl Scratch {
         // The store starts with the pinned layer, so no build downloads it.
         let stdout = String::from_utf8_lossy(&built.stdout);
         assert!(stdout.starts_with("hit OS minimal\n"), "{built:?}");
+    }
+
+    /// Puts the fake harness in the download cache as Codex publishes it, in
+    /// one zstd frame, and returns that file's SHA-256 digest.
+    fn codex(&self) -> String {
+        let packed = self.root.join("codex.zst");
+        let fake = fs::read(guest_binary::fake_harness()).unwrap();
+        fs::write(&packed, store::compress(&fake, 1)).unwrap();
+        let digest = sha256(&packed);
+        fs::rename(&packed, self.home.join(".cache/ap").join(&digest)).unwrap();
+        digest
     }
 
     /// Runs the static `ap` with these arguments and only `HOME`,
@@ -1134,7 +1149,7 @@ fn start_reporting(
     agent: &str,
     env: &[(&str, &str)],
 ) -> (Started, String, String) {
-    start_run(scratch, run_command(scratch, agent, env))
+    start_run(scratch, run_command(scratch, agent, PROMPT, env))
 }
 
 /// Starts a headless run of `agent`, as [`start_headless`] does, as a job
@@ -1142,7 +1157,7 @@ fn start_reporting(
 /// of a kill of the test's process group, so `ap run` dies with the thread
 /// that starts it.
 fn start_job(scratch: &Scratch, agent: &str) -> (Started, String) {
-    let mut command = run_command(scratch, agent, &[]);
+    let mut command = run_command(scratch, agent, PROMPT, &[]);
     command.process_group(0);
     // SAFETY: `prctl` takes and returns plain integers.
     unsafe {
@@ -1157,11 +1172,12 @@ fn start_job(scratch: &Scratch, agent: &str) -> (Started, String) {
     (run, name)
 }
 
-/// `ap run` for a headless run of `agent`, with the variables in `env`.
-fn run_command(scratch: &Scratch, agent: &str, env: &[(&str, &str)]) -> Command {
+/// `ap run` for a headless run of `agent` with `prompt`, with the variables
+/// in `env`.
+fn run_command(scratch: &Scratch, agent: &str, prompt: &str, env: &[(&str, &str)]) -> Command {
     let mut command = Command::new(guest_binary::ap());
     command
-        .args(["run", agent, "-p", PROMPT])
+        .args(["run", agent, "-p", prompt])
         .env_clear()
         .env("HOME", &scratch.home)
         .env("XDG_RUNTIME_DIR", &scratch.runtime)
@@ -2909,4 +2925,209 @@ fn an_mcp_server_starts_in_the_guest_when_the_harness_asks() {
     );
     assert_eq!(lines[1], "notes ran as agent", "{output:?}");
     assert!(!marker.exists(), "the MCP server ran on the host");
+}
+
+/// A file of conversation history, as [`sessions`] lists it.
+fn kept(path: &str, text: &str) -> (String, String) {
+    (path.to_owned(), text.to_owned())
+}
+
+// spec(PERSIST): Runs are ephemeral.
+// spec(PERSIST): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` |
+// spec(PERSIST): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place |
+// spec(PERSIST): It survives rebuilds.
+// spec(PERSIST): A run whose working directory isn't a share uses one history for the agent.
+// spec(PERSIST): Persisted state is readable by everything in the guest.
+#[test]
+fn persist_sessions_keeps_the_harness_s_history_between_runs() {
+    let scratch = Scratch::new("persist-sessions");
+    let agentfile = fake("PERSIST sessions\n");
+    scratch.build("kept", &agentfile);
+    let first = scratch.run(&["kept", "-p", "session s1 first"]);
+    assert_eq!(sessions(&first), [], "{first}");
+
+    // Only the history outlasts the run. Claude Code names a session's
+    // directory for the working directory, here the home.
+    let held = [kept("-home-agent/s1.jsonl", "first\n")];
+    let second = scratch.run(&["kept", "-p", PROMPT]);
+    assert_eq!(sessions(&second), held, "{second}");
+    assert!(
+        !array(&second, &["files"]).iter().any(|file| file == "ran"),
+        "{second}"
+    );
+    // It is in the store, as the share server keeps what the guest wrote.
+    let tree = scratch
+        .home
+        .join(".local/share/ap/state/kept/sessions/claude/agent/tree");
+    let file = tree.join("-home-agent/s1.jsonl");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "first\n");
+
+    // A rebuild keeps it, and anything else in the guest reads it too. The
+    // share server serves it, and a run with no `PERSIST` starts none.
+    scratch.build("kept", &format!("{agentfile}ENV FAKE_HARNESS_SLEEP 300\n"));
+    let (mut run, name, report) = start_reporting(&scratch, "kept", &[]);
+    assert_eq!(sessions(&report), held, "{report}");
+    let path = "/home/agent/.claude/projects/-home-agent/s1.jsonl";
+    printed(&scratch.exec(&name, &["cat", path], b""), "first\n");
+    let servers = all_started_as(run.0.id(), b"ap-share-server\0");
+    assert_eq!(servers.len(), 1, "{servers:?}");
+    // `ap run` exits after its share servers, so no record is left held.
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
+    scratch.build("forgets", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
+    let (run, _, _) = start_reporting(&scratch, "forgets", &[]);
+    let servers = all_started_as(run.0.id(), b"ap-share-server\0");
+    assert_eq!(servers, Vec::<u32>::new());
+    drop(run);
+
+    // The harness appends to the session in place.
+    scratch.build("kept", &agentfile);
+    scratch.run(&["kept", "-p", "session s1 second"]);
+    let fourth = scratch.run(&["kept", "-p", PROMPT]);
+    let held = [kept("-home-agent/s1.jsonl", "first\nsecond\n")];
+    assert_eq!(sessions(&fourth), held, "{fourth}");
+}
+
+// spec(PERSIST): Both names keep one history per host directory.
+// spec(PERSIST): Two directories with the same name both appear as `~/<name>` in the guest, and `ap` puts the right history in place when the run starts.
+// spec(PERSIST): A working directory inside a directory share, such as a `WORKDIR` in a subdirectory of one, uses that share's history.
+#[test]
+fn persist_sessions_keeps_a_history_for_each_host_directory() {
+    let scratch = Scratch::new("persist-directories");
+    scratch.build("kept", &fake("PERSIST sessions\n"));
+    let [a, b] = ["a", "b"].map(|parent| {
+        let dir = scratch.root.join(parent).join("project");
+        fs::create_dir_all(&dir).unwrap();
+        dir.to_str().unwrap().to_owned()
+    });
+    let run = |dir: &str, prompt: &str| scratch.run(&["kept", "--share", dir, "-p", prompt]);
+    let first = run(&a, "session s1 in a");
+    assert!(
+        first.contains("\"directory\":\"/home/agent/project\""),
+        "{first}"
+    );
+    let other = run(&b, "session s1 in b");
+    assert!(
+        other.contains("\"directory\":\"/home/agent/project\""),
+        "{other}"
+    );
+    assert_eq!(sessions(&other), [], "{other}");
+    let session = |held: &str| [kept("-home-agent-project/s1.jsonl", &format!("{held}\n"))];
+    assert_eq!(sessions(&run(&a, PROMPT)), session("in a"));
+    assert_eq!(sessions(&run(&b, PROMPT)), session("in b"));
+    // A run in no share has the agent's own.
+    assert_eq!(sessions(&scratch.run(&["kept", "-p", PROMPT])), []);
+
+    // The history belongs to the host directory, however it is shared, and
+    // a working directory beneath the share uses it too.
+    fs::create_dir_all(Path::new(&a).join("sub")).unwrap();
+    let shared = format!("PERSIST sessions\nSHARE {a} ~/project\n");
+    scratch.build("kept", &fake(&shared));
+    let only = scratch.run(&["kept", "-p", PROMPT]);
+    assert!(
+        only.contains("\"directory\":\"/home/agent/project\""),
+        "{only}"
+    );
+    assert_eq!(sessions(&only), session("in a"), "{only}");
+    let workdir = format!("{shared}WORKDIR ~/project/gone/../sub\n");
+    scratch.build("kept", &fake(&workdir));
+    let beneath = scratch.run(&["kept", "-p", PROMPT]);
+    assert!(
+        beneath.contains("\"directory\":\"/home/agent/project/sub\""),
+        "{beneath}"
+    );
+    assert_eq!(sessions(&beneath), session("in a"), "{beneath}");
+}
+
+// spec(PERSIST): Concurrent runs of the same agent share the sign-in and its sessions.
+// spec(PERSIST): File locks pass through to the host, so a harness's own locks work across runs.
+#[test]
+fn concurrent_runs_share_the_sessions_and_their_locks() {
+    let scratch = Scratch::new("persist-concurrent");
+    scratch.build(
+        "kept",
+        &fake("PERSIST sessions\nENV FAKE_HARNESS_SLEEP 300\n"),
+    );
+    // The first run writes a session, and holds a lock on it until it ends.
+    let file = ".claude/projects/-home-agent/s1.jsonl";
+    let prompt = format!("session s1 from the first\nlock {file}\nsession s1 locked");
+    let (mut run, name, _) = start_run(&scratch, run_command(&scratch, "kept", &prompt, &[]));
+    let path = format!("/home/agent/{file}");
+    let held = "from the first\nlocked\n";
+    // The harness takes its steps after it reports, so wait for the last.
+    while scratch.exec(&name, &["cat", &path], b"").stdout != held.as_bytes() {
+        assert!(run.0.try_wait().unwrap().is_none(), "the first run ended");
+    }
+
+    // A run at the same time sees the first run's session, and the first
+    // run sees what the second writes.
+    scratch.build("kept", &fake("PERSIST sessions\n"));
+    let second = scratch.run(&["kept", "-p", "session s2 from the second"]);
+    let held = [kept("-home-agent/s1.jsonl", "from the first\nlocked\n")];
+    assert_eq!(sessions(&second), held, "{second}");
+    let other = "/home/agent/.claude/projects/-home-agent/s2.jsonl";
+    printed(
+        &scratch.exec(&name, &["cat", other], b""),
+        "from the second\n",
+    );
+
+    // The first run's lock keeps another run's lock off the file, until
+    // the first run ends. `ap run` exits after its share servers, which
+    // hold the lock on your host.
+    let locked = scratch.ap(&["run", "kept", "-p", &format!("lock {file}")]);
+    assert_eq!(locked.status.code(), Some(1), "{locked:?}");
+    let stderr = String::from_utf8_lossy(&locked.stderr);
+    assert!(stderr.contains("couldn't lock"), "{locked:?}");
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
+    let freed = scratch.ap(&["run", "kept", "-p", &format!("lock {file}")]);
+    assert_eq!(freed.status.code(), Some(STATUS), "{freed:?}");
+}
+
+// spec(PERSIST): | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` |
+// spec(PERSIST): | Conversation history | `PERSIST sessions` and `PERSIST home` | Each session's files in `~/.claude/projects/<directory>/`, appended in place | A file per session in `~/.codex/sessions/<year>/<month>/<day>/`, appended in place |
+// spec(PERSIST): The adapter maps each name to that harness's own files, so a `PERSIST` line still works after you change `AGENT`.
+// spec(PERSIST): With `PERSIST sessions` and no `PERSIST home`, the Codex adapter gives each run its own `CODEX_SQLITE_HOME`, because that database's write-ahead log can't be shared between VMs.
+// spec(PERSIST): That database is discarded when the run ends, so Codex's goals, memory state, and conversation index don't carry over to later runs.
+#[test]
+fn persist_sessions_keeps_each_harness_s_own_history() {
+    let scratch = Scratch::new("persist-harnesses");
+    let claude = fake("PERSIST sessions\n");
+    scratch.build("switched", &claude);
+    scratch.run(&["switched", "-p", "session s1 claude"]);
+
+    // Codex starts in `/tmp` here, so its report lists what the run's
+    // database directory holds.
+    let codex = format!(
+        "AGENT codex:0.172.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_STATUS {STATUS}\n\
+         ENV FAKE_HARNESS_WRITE state.sqlite\nWORKDIR /tmp\nPERSIST sessions\n"
+    );
+    scratch.build("switched", &codex);
+    let first = scratch.run(&["switched", "-p", "session c1 codex"]);
+    assert_eq!(sessions(&first), [], "{first}");
+    assert_eq!(seen(&first, "CODEX_SQLITE_HOME"), "/tmp", "{first}");
+    scratch.run(&["switched", "-p", "session c1 more"]);
+    let second = scratch.run(&["switched", "-p", PROMPT]);
+    let held = sessions(&second);
+    let [(path, text)] = &held[..] else {
+        panic!("{second}")
+    };
+    let day: Vec<&str> = path.split('/').collect();
+    assert!(
+        matches!(day[..], [year, month, date, "rollout-c1.jsonl"]
+            if year.len() == 4 && month.len() == 2 && date.len() == 2),
+        "{second}"
+    );
+    assert_eq!(text, "codex\nmore\n", "{second}");
+    assert!(
+        !array(&second, &["files"])
+            .iter()
+            .any(|file| file == "state.sqlite"),
+        "{second}"
+    );
+
+    scratch.build("switched", &claude);
+    let back = scratch.run(&["switched", "-p", PROMPT]);
+    let held = [kept("-home-agent/s1.jsonl", "claude\n")];
+    assert_eq!(sessions(&back), held, "{back}");
 }

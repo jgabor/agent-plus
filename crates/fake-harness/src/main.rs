@@ -22,6 +22,11 @@
 //! - `mcp <name>` starts the stdio MCP server `<name>` from the file that
 //!   `--mcp-config` names in its arguments, as a harness would, and waits
 //!   for it to exit 0. The server's output follows the report.
+//! - `session <id> <text>` appends `<text>` and a newline to the session
+//!   `<id>`, in place, where the real harness keeps it, as [`steps`] says.
+//! - `lock <path>` takes an exclusive `flock` on the file at `<path>`,
+//!   making it and the directories above it, and holds the lock until the
+//!   harness exits. It fails at once if another process holds one.
 //!
 //! Each path is relative to the working directory. Other lines are left
 //! alone, and the first step that fails stops it with status 1.
@@ -79,6 +84,18 @@ fn main() -> ExitCode {
     let directory = env::current_dir()
         .map(|d| d.to_string_lossy().into_owned())
         .unwrap_or_default();
+    // The conversation history, by path below where the harness keeps it,
+    // with what each file holds.
+    let history = steps::history();
+    let mut sessions = Vec::new();
+    list_files(&history, "", &mut sessions);
+    sessions.sort();
+    let sessions: Vec<String> = (sessions.iter())
+        .map(|path| {
+            let held = fs::read_to_string(history.join(path)).unwrap_or_default();
+            format!("{}:{}", quote(path), quote(&held))
+        })
+        .collect();
     let terminal = io::stdin().is_terminal();
     let size = if terminal {
         quote(&size())
@@ -86,13 +103,14 @@ fn main() -> ExitCode {
         "null".to_string()
     };
     println!(
-        "{{\"arguments\":{},\"directory\":{},\"environment\":{{{}}},\"files\":{},\"network\":{{\"interfaces\":{},\"resolvers\":{}}},\"terminal\":{size},\"user\":{}}}",
+        "{{\"arguments\":{},\"directory\":{},\"environment\":{{{}}},\"files\":{},\"network\":{{\"interfaces\":{},\"resolvers\":{}}},\"sessions\":{{{}}},\"terminal\":{size},\"user\":{}}}",
         array(&arguments),
         quote(&directory),
         environment.join(","),
         array(&files),
         array(&interfaces()),
         array(&resolvers()),
+        sessions.join(","),
         quote(&user()),
     );
     if terminal {

@@ -3,8 +3,9 @@
 //! stays, because it belongs to the Agentfile's path.
 //!
 //! It refuses while a run of the agent has pending changes, as the SHARE
-//! section says. An agent has no persisted state or kept repositories yet,
-//! so there's nothing else to remove.
+//! section says. It removes the agent's persisted state too, once no run of
+//! the agent is active. An agent has no kept repositories yet, so there's
+//! nothing else to remove.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -227,6 +228,59 @@ fn rm_removes_the_agent_and_frees_only_its_own_layers() {
     assert!(scratch.has_layer(&ones[3]));
     assert!(scratch.has_layer(&twos[2]));
     assert_eq!(scratch.digests("two"), twos);
+}
+
+// spec(ap rm): `ap rm <agent>` removes an agent and its persisted state.
+#[test]
+fn rm_removes_the_agent_s_persisted_state_and_no_other() {
+    let scratch = Scratch::new("state");
+    let store = scratch.home.join(".local/share/ap");
+    for name in ["one", "two"] {
+        let dir = scratch.project(name, SIMPLE, name);
+        scratch.build(&dir, SIMPLE_GRANTS);
+        let kept = ap::store::sessions(&store, name, "claude", None).unwrap();
+        fs::write(kept.join("records"), "FILE \"s1.jsonl\" 600\n").unwrap();
+    }
+
+    // What isn't an agent's name reaches no other state.
+    for name in ["", "..", "one/.."] {
+        let refused = ap::store::remove_state(&store, name).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{name}");
+    }
+    scratch.ok_in(&scratch.root, &["rm", "one"]);
+
+    assert!(!store.join("state/one").exists());
+    assert!(
+        store
+            .join("state/two/sessions/claude/agent/records")
+            .is_file()
+    );
+
+    // State that outlived its agent and runs goes too, and only once.
+    ap::store::sessions(&store, "gone", "claude", None).unwrap();
+    scratch.ok_in(&scratch.root, &["rm", "gone"]);
+    assert!(!store.join("state/gone").exists());
+    assert_eq!(scratch.ap(&["rm", "gone"]).status.code(), Some(1));
+}
+
+// spec(ap rm): While a run of the agent is active, `ap rm` keeps the agent's persisted state, as it keeps the run's log, and a later `ap rm <agent>` removes it.
+#[test]
+fn rm_keeps_the_persisted_state_while_a_run_of_the_agent_is_active() {
+    let scratch = Scratch::new("active-state");
+    let store = scratch.home.join(".local/share/ap");
+    let dir = scratch.project("notes", SIMPLE, "notes");
+    scratch.build(&dir, SIMPLE_GRANTS);
+    let kept = ap::store::sessions(&store, "notes", "claude", None).unwrap();
+    let runs = Runs::new(scratch.store());
+    let active = runs.create("notes", 1).unwrap();
+    let held = runs.hold(&active.name).unwrap();
+
+    scratch.ok_in(&scratch.root, &["rm", "notes"]);
+    assert!(kept.is_dir());
+
+    drop(held);
+    scratch.ok_in(&scratch.root, &["rm", "notes"]);
+    assert!(!store.join("state/notes").exists());
 }
 
 #[test]

@@ -394,20 +394,39 @@ fn an_agent_with_an_instruction_that_isnt_built_yet_fails_before_its_vm_starts()
         "`AUTH login` is not built yet",
     );
     fs::create_dir_all(scratch.root.join("kept/notes")).unwrap();
-    for (name, line) in [
-        ("persisted", "PERSIST home"),
-        ("ported", "PORT 5173"),
+    for (name, line, refusal) in [
+        ("persisted", "PERSIST home", "PERSIST home"),
+        ("ported", "PORT 5173", "PORT"),
         (
             "kept",
             "SHARE ./notes ~/notes\nPERMISSIONS -read:~/notes/.env",
+            "PERMISSIONS",
         ),
     ] {
         scratch.build(name, &format!("{RUNNABLE}{line}\n"));
-        let instruction = line.lines().last().unwrap().split(' ').next().unwrap();
         refused(
             &scratch.ap(&["run", name, "-p", "hi"], &[]),
-            &format!("`{instruction}` is not built yet"),
+            &format!("`{refusal}` is not built yet"),
         );
+    }
+}
+
+// spec(PERSIST): Persisted state lives in the store, under the agent's name, together with the sign-in from `AUTH login`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_with_persist_sessions_keeps_them_in_the_store_under_the_agent_s_name() {
+    let scratch = Scratch::new("sessions");
+    scratch.build("kept", &format!("{RUNNABLE}PERSIST sessions\n"));
+    past_checks(&scratch.ap(&["run", "kept", "-p", "hi"], &[]));
+    let state = scratch.home.join(".local/share/ap/state");
+    let kept = state.join("kept/sessions/claude/agent");
+    assert!(kept.is_dir(), "{kept:?}");
+    // It is yours alone, from the store's own directory for state down.
+    let mut dir = kept.as_path();
+    while dir != state.parent().unwrap() {
+        let mode = fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "{dir:?}");
+        dir = dir.parent().unwrap();
     }
 }
 

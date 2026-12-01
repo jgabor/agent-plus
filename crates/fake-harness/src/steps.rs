@@ -1,8 +1,10 @@
-//! The steps a prompt asks for: `put`, `delete`, `commit`, and `mcp`.
+//! The steps a prompt asks for: `put`, `delete`, `commit`, `mcp`,
+//! `session`, and `lock`.
 
 use extensions::json::{self, Value};
 use git::{Id, Kind, Object, Repository, Target, TreeEntry};
 use std::collections::BTreeMap;
+use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -63,9 +65,33 @@ pub fn take(prompt: &str, arguments: &[String]) -> Result<(), String> {
                 changes.clear();
             }
             "mcp" => start_server(arguments, rest)?,
+            "session" => {
+                let (id, text) = rest
+                    .split_once(' ')
+                    .filter(|(id, text)| !id.is_empty() && !id.contains('/') && !text.is_empty())
+                    .ok_or_else(|| format!("`{line}` needs a session ID and some text"))?;
+                append_session(id, text)?;
+            }
+            "lock" => lock(rest)?,
             _ => {}
         }
     }
+    Ok(())
+}
+
+/// Takes an exclusive `flock` on the file at `path` without waiting, making
+/// the file and the directories above it if they are absent, and holds the
+/// lock until the harness exits.
+fn lock(path: &str) -> Result<(), String> {
+    let failed = |e: &dyn std::fmt::Display| format!("couldn't lock {path}: {e}");
+    if let Some(parent) = Path::new(path).parent() {
+        fs::create_dir_all(parent).map_err(|e| failed(&e))?;
+    }
+    let file =
+        (fs::OpenOptions::new().create(true).append(true).open(path)).map_err(|e| failed(&e))?;
+    file.try_lock().map_err(|e| failed(&e))?;
+    // The lock ends when its file closes, so keep it open.
+    std::mem::forget(file);
     Ok(())
 }
 
@@ -114,6 +140,86 @@ fn start_server(arguments: &[String], name: &str) -> Result<(), String> {
         true => Ok(()),
         false => Err(format!("the MCP server {name} ended with {status}")),
     }
+}
+
+/// Where the harness keeps its conversation history, as SPEC.md's
+/// `PERSIST` says the real one does: in `~/.codex/sessions` when it runs as
+/// Codex, which its program's name says, and in `~/.claude/projects` when
+/// it runs as Claude Code.
+pub fn history() -> PathBuf {
+    let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
+    match codex() {
+        true => home.join(".codex/sessions"),
+        false => home.join(".claude/projects"),
+    }
+}
+
+/// Whether the harness runs as Codex.
+fn codex() -> bool {
+    let program = env::args_os().next().unwrap_or_default();
+    Path::new(&program).file_name() == Some("codex".as_ref())
+}
+
+/// Appends `text` and a newline to the session `id`, in place, where the
+/// real harness keeps it. Claude Code keeps a session in a directory for
+/// the working directory, named for its path with each character that
+/// isn't a letter or a digit as `-`. Codex keeps one file for a session,
+/// in a directory for the day it started, and goes on writing that file.
+fn append_session(id: &str, text: &str) -> Result<(), String> {
+    let history = history();
+    let file = match codex() {
+        true => {
+            let name = format!("rollout-{id}.jsonl");
+            let mut kept = Vec::new();
+            super::list_files(&history, "", &mut kept);
+            match (kept.iter()).find(|path| Path::new(path).file_name() == Some(name.as_ref())) {
+                Some(found) => history.join(found),
+                None => history.join(today()).join(name),
+            }
+        }
+        false => {
+            let directory = env::current_dir().map_err(|e| e.to_string())?;
+            let named: String = (directory.to_string_lossy().chars())
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            history.join(named).join(format!("{id}.jsonl"))
+        }
+    };
+    let failed = |e: io::Error| format!("couldn't write the session {}: {e}", file.display());
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent).map_err(failed)?;
+    }
+    let mut session = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+        .map_err(failed)?;
+    session
+        .write_all(format!("{text}\n").as_bytes())
+        .map_err(failed)
+}
+
+/// Today's date in UTC, as Codex names a day's directory:
+/// `<year>/<month>/<day>`.
+fn today() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    // Howard Hinnant's `civil_from_days`, for days since 1970-01-01.
+    let days = (seconds / 86_400) as i64 + 719_468;
+    let era = days.div_euclid(146_097);
+    let of_era = days.rem_euclid(146_097);
+    let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * shifted + 2) / 5 + 1;
+    let month = if shifted < 10 {
+        shifted + 3
+    } else {
+        shifted - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}/{month:02}/{day:02}")
 }
 
 /// The components of a relative path, which stays below the working

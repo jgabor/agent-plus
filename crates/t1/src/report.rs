@@ -30,3 +30,14 @@ pub fn array(output: &str, path: &[&str]) -> Vec<String> {
         .map(|item| item.as_str().expect("a string").to_owned())
         .collect()
 }
+
+/// The conversation history the harness found: each file's path below where
+/// the harness keeps it, and what it holds.
+pub fn sessions(output: &str) -> Vec<(String, String)> {
+    let report = read(output);
+    let found = (report.get("sessions").and_then(Value::as_object))
+        .unwrap_or_else(|| panic!("no sessions: {output:?}"));
+    (found.iter())
+        .map(|(path, held)| (path.clone(), held.as_str().expect("a string").to_owned()))
+        .collect()
+}

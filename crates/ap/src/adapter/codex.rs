@@ -107,12 +107,24 @@ pub const CODE_MODE_HOST: &str = "/usr/local/bin/codex-code-mode-host";
 /// no `bwrap` is on `PATH`.
 pub const BWRAP: &str = "/usr/local/bin/codex-resources/bwrap";
 
+/// Where Codex keeps a file for each session, in a directory for the day it
+/// started, and appends to it in place, from SPEC.md's `PERSIST` table.
+pub const SESSIONS: &str = "/home/agent/.codex/sessions";
+/// The variable that names the directory of Codex's SQLite database, which
+/// holds its goals, memory state, and conversation index.
+pub const SQLITE_HOME: &str = "CODEX_SQLITE_HOME";
+/// The [`SQLITE_HOME`] of a run with `PERSIST sessions` and no `PERSIST
+/// home`: the guest's `/tmp`, which is the run's own and ends with it,
+/// because the database's write-ahead log can't be shared between VMs.
+pub const RUN_SQLITE_HOME: &str = "/tmp";
+
 /// The variables the adapter keeps, besides the certificate variables.
 /// Codex reads its files under `CODEX_HOME`, which is `~/.codex` when it is
 /// unset. The adapter writes [`CONFIGURATION`] and [`INSTRUCTIONS`] there,
 /// `AUTH login` keeps `~/.codex/auth.json`, and `PERSIST sessions` mounts
-/// `~/.codex/sessions`, so an Agentfile that moved it would lose them all.
-pub const SET: &[&str] = &["CODEX_HOME"];
+/// [`SESSIONS`], so an Agentfile that moved it would lose them all. A run
+/// with `PERSIST sessions` sets [`SQLITE_HOME`].
+pub const SET: &[&str] = &["CODEX_HOME", SQLITE_HOME];
 
 /// The variables Codex reads for sign-in. Codex 0.169.0 looks for these
 /// three before its stored sign-in.

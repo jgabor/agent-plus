@@ -36,6 +36,9 @@ const AHEAD: &str = "ahead.lock";
 /// through its turn. Other runs leave the last place free while it is kept,
 /// so the proof under the slot has a place as soon as it asks.
 const RESERVED: &str = "reserved.lock";
+/// Kept by a bench while it waits, and passed through by each holder, as
+/// `take_shared` says.
+const TURNSTILE: &str = "turnstile.lock";
 /// Kept by a merge while the xtask of `main` that it runs takes the slot
 /// again, which every other merge lets it have first.
 const TURN: &str = "turn.lock";
@@ -364,7 +367,7 @@ pub fn exclusive(root: &Path) -> Result<Hold, Problem> {
 /// try lets go once this returns. `directory` is the lock directory.
 pub fn bench_waits(directory: &Path) -> Result<bool, Problem> {
     let free = |file: &File, shared: bool| free(file, shared).map_err(failed);
-    let turnstile = Unlocking(open(directory, "turnstile.lock")?);
+    let turnstile = Unlocking(open(directory, TURNSTILE)?);
     if free(&turnstile.0, false)? {
         return Ok(false);
     }
@@ -675,7 +678,7 @@ fn is_executable(path: &Path) -> bool {
 /// a bench isn't starved by a stream of new holders.
 fn take_shared(directory: &Path) -> Result<File, Problem> {
     let mut waiting = None;
-    let turnstile = Unlocking(open(directory, "turnstile.lock")?);
+    let turnstile = Unlocking(open(directory, TURNSTILE)?);
     take(&turnstile.0, false, Wait::Activity, &mut waiting).map_err(failed)?;
     let activity = open(directory, "activity.lock")?;
     take(&activity, true, Wait::Activity, &mut waiting).map_err(failed)?;
@@ -684,7 +687,7 @@ fn take_shared(directory: &Path) -> Result<File, Problem> {
 
 fn take_exclusive(directory: &Path) -> Result<Hold, Problem> {
     let mut waiting = None;
-    let turnstile = Unlocking(open(directory, "turnstile.lock")?);
+    let turnstile = Unlocking(open(directory, TURNSTILE)?);
     take(&turnstile.0, false, Wait::Activity, &mut waiting).map_err(failed)?;
     let activity = open(directory, "activity.lock")?;
     take(&activity, false, Wait::Activity, &mut waiting).map_err(failed)?;

@@ -11,11 +11,12 @@
 )]
 
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
 mod common;
-use common::{Interactive, Scratch, extensions, listed, pin};
+use common::{Interactive, MCP_SERVER, Scratch, extensions, listed, pin};
 
 /// How long Claude Code may take to start in a guest. A start took 38 to 132
 /// seconds on a loaded machine in journey step 8.
@@ -99,32 +100,81 @@ fn an_interactive_claude_code_run_in_a_shared_repository_reaches_its_prompt() {
         ),
         &pin.lock,
     );
-    // The least that git takes as a repository. Claude Code reads the
-    // quote and the backslash in its name from the state as JSON.
+    // Claude Code reads the quote and the backslash in its name from the
+    // state as JSON.
     let project = scratch.root.join("a \"project\" \\ here");
-    for directory in [".git/objects", ".git/refs/heads"] {
-        fs::create_dir_all(project.join(directory)).unwrap();
-    }
-    fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    repository(&project);
     let mut run = scratch.run("claude");
     run.arg("--share").arg(&project);
     reaches_its_prompt(Interactive::start(run));
 }
 
 // Claude Code 2.1.323 looks up its trust records by the path the kernel
-// resolves, and the guest writes them before it mounts the share that holds
-// the link.
+// resolves, so the variable covers a link before the guest resolves it.
 // spec(Run): The adapter also sets `CLAUDE_CODE_SANDBOXED`, so an interactive run whose working directory goes through a symlink doesn't ask whether to trust it.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_interactive_claude_code_run_whose_working_directory_is_a_symlink_reaches_its_prompt() {
     let scratch = Scratch::new("symlink-dialog");
+    linked(&scratch);
+    reaches_its_prompt(Interactive::start(scratch.run("linked")));
+}
+
+// Claude Code 2.1.323 loads the MCP servers and hooks that a project's agent
+// definition declares only when the folder that holds its `.claude` has a
+// trust record, and looks the record up by the path the kernel resolves.
+// The link is in the share, so only the guest can resolve it. HARNESS.md's
+// harness probe: Claude Code connects its servers and starts its session,
+// which runs the `SessionStart` hook, before it needs a sign-in.
+// spec(Run): Each run also marks the directory its working directory resolves to, and every directory above it, as trusted, so Claude Code loads the MCP servers and hooks that a project's agent definitions in `.claude/agents` declare even when the working directory goes through a symlink.
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_loads_a_project_agents_mcp_server_and_hook_through_a_symlink() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("symlink-agent");
+    let app = linked(&scratch);
+    fs::create_dir_all(app.join(".claude/agents")).unwrap();
+    fs::write(app.join("server.sh"), MCP_SERVER).unwrap();
+    fs::set_permissions(app.join("server.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        app.join(".claude/agents/hooked.md"),
+        "---\nname: hooked\ndescription: Has its own server and hook.\nmcpServers:\n  \
+         - inline:\n      type: stdio\n      command: /home/agent/work/repos/app/server.sh\n\
+         hooks:\n  SessionStart:\n    - hooks:\n        - type: command\n          \
+         command: touch /tmp/hooked\n---\nYou are hooked.\n",
+    )
+    .unwrap();
+    let mut run = Interactive::start(scratch.run("linked"));
+    let name = listed(&scratch, &mut run);
+    let init = init_event(&scratch, &name, &["--agent", "hooked"]);
+    assert!(
+        init.contains(r#"{"name":"inline","status":"connected""#),
+        "{init}"
+    );
+    let hooked = scratch.ap(&["exec", &name, "test", "-e", "/tmp/hooked"]);
+    assert_eq!(
+        hooked.status.code(),
+        Some(0),
+        "the hook didn't run: {hooked:?}"
+    );
+}
+
+/// Makes the least that git takes as a repository at `directory`.
+fn repository(directory: &Path) {
+    for git in [".git/objects", ".git/refs/heads"] {
+        fs::create_dir_all(directory.join(git)).unwrap();
+    }
+    fs::write(directory.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
+/// Builds the agent `linked`, whose working directory is `~/work/current`,
+/// a symlink in its share to the repository `~/work/repos/app`. Returns the
+/// repository's host path.
+fn linked(scratch: &Scratch) -> PathBuf {
     let pin = pin("claude");
     let work = scratch.root.join("linked/work");
-    for directory in [".git/objects", ".git/refs/heads"] {
-        fs::create_dir_all(work.join("repos/app").join(directory)).unwrap();
-    }
-    fs::write(work.join("repos/app/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let app = work.join("repos/app");
+    repository(&app);
     std::os::unix::fs::symlink("repos/app", work.join("current")).unwrap();
     scratch.build(
         "linked",
@@ -134,7 +184,30 @@ fn an_interactive_claude_code_run_whose_working_directory_is_a_symlink_reaches_i
         ),
         &pin.lock,
     );
-    reaches_its_prompt(Interactive::start(scratch.run("linked")));
+    app
+}
+
+/// The `init` event of Claude Code, run with `arguments` in the run `name`.
+/// HARNESS.md's harness probe: Claude Code reports it before it needs a
+/// sign-in, and then exits 1, with no credentials.
+fn init_event(scratch: &Scratch, name: &str, arguments: &[&str]) -> String {
+    let mut args = vec![
+        "exec",
+        name,
+        "/usr/local/bin/claude",
+        "-p",
+        "Say what you can see.",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+    ];
+    args.extend(arguments);
+    let probe = scratch.ap(&args);
+    let shown = String::from_utf8_lossy(&probe.stdout);
+    (shown.lines())
+        .find(|line| line.contains(r#""subtype":"init""#))
+        .unwrap_or_else(|| panic!("no init event: {probe:?}"))
+        .to_owned()
 }
 
 // Claude Code asks whether to use a key from its environment that its state
@@ -206,25 +279,9 @@ fn claude_code_lists_the_skill_and_the_mcp_server_it_was_given() {
     );
     let mut run = Interactive::start(scratch.run("extended"));
     let name = listed(&scratch, &mut run);
-    // HARNESS.md's harness probe: Claude Code reports its `init` event before
-    // it needs a sign-in, and then exits 1, with no credentials.
-    let mut args = vec![
-        "exec",
-        &name,
-        "/usr/local/bin/claude",
-        "-p",
-        "Say what you can see.",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-    ];
     let pointer = ap::adapter::claude::mcp_arguments();
-    args.extend(pointer.iter().map(String::as_str));
-    let probe = scratch.ap(&args);
-    let shown = String::from_utf8_lossy(&probe.stdout);
-    let init = (shown.lines())
-        .find(|line| line.contains(r#""subtype":"init""#))
-        .unwrap_or_else(|| panic!("no init event: {probe:?}"));
+    let pointer: Vec<&str> = pointer.iter().map(String::as_str).collect();
+    let init = init_event(&scratch, &name, &pointer);
     assert!(init.contains(r#""tidy-notes""#), "{init}");
     // The server ran in the guest, Claude Code connected to it, and it
     // listed its tool.

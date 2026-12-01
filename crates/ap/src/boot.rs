@@ -1224,13 +1224,21 @@ impl Channel for Host {
         ToHost::Ready(release.trim_ascii().to_vec())
             .write(&mut channel)
             .map_err(protocol_failed)?;
-        agent::serve(&mut channel, Some(linux::connect_to_host)).map_err(protocol_failed)?;
+        agent::serve(&mut channel, Some(linux::connect_to_host), resolved)
+            .map_err(protocol_failed)?;
         // The host hangs up only once it has what the init last sent. Until
         // then the guest's kernel can still hold it, queued for a worker
         // that the power-off never runs.
         crate::runs::wait_for_hang_up(&channel);
         Ok(Event::PowerOff)
     }
+}
+
+/// What `file` holds when the run's working directory resolves to
+/// `directory`, from the adapter.
+#[cfg(target_os = "linux")]
+fn resolved(file: &guest::protocol::GuestFile, directory: &[u8]) -> Option<Vec<u8>> {
+    crate::adapter::resolved_file(&file.path, &file.contents, directory)
 }
 
 #[cfg(target_os = "linux")]

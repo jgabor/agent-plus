@@ -197,6 +197,17 @@ pub fn run_files(
     }
 }
 
+/// What a file from [`run_files`], at the guest path `path`, holds when the
+/// run's working directory resolves to `directory` in the guest, or `None`
+/// when it holds the same: Claude Code's [`claude::STATE`] trusts
+/// `directory` too, from [`claude::trust`].
+pub fn resolved_file(path: &[u8], contents: &[u8], directory: &[u8]) -> Option<Vec<u8>> {
+    let directory = std::str::from_utf8(directory).ok()?;
+    (path == claude::STATE.as_bytes())
+        .then(|| claude::trust(contents, directory))
+        .flatten()
+}
+
 /// The secrets that git can use for HTTPS to `github.com`, from SPEC.md's
 /// SECRET section, the one it uses first.
 pub const GIT_TOKENS: [&str; 2] = ["GH_TOKEN", "GITHUB_TOKEN"];

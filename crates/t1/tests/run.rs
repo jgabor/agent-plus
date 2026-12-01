@@ -2662,6 +2662,34 @@ fn auth_key_approves_only_the_runs_placeholder() {
     drop(run);
 }
 
+// Claude Code looks its trust records up by the path the kernel resolves.
+// The link is in the share, so only the guest can resolve it.
+// spec(Run): Each run also marks the directory its working directory resolves to, and every directory above it, as trusted, so Claude Code loads the MCP servers and hooks that a project's agent definitions in `.claude/agents` declare even when the working directory goes through a symlink.
+#[test]
+fn claude_codes_state_trusts_the_directory_a_symlinked_working_directory_resolves_to() {
+    let scratch = Scratch::new("trust-resolved");
+    let work = scratch.root.join("linked/work");
+    fs::create_dir_all(work.join("repos/app")).unwrap();
+    std::os::unix::fs::symlink("repos/app", work.join("current")).unwrap();
+    let workdir = "ENV FAKE_HARNESS_SLEEP 300\nSHARE ./work\nWORKDIR ~/work/current\n";
+    scratch.build("linked", &fake(workdir));
+    let (run, name, _) = start_reporting(&scratch, "linked", &[]);
+    let trusted: String = ["/", "/home", "/home/agent", "/home/agent/work"]
+        .into_iter()
+        .chain(["/home/agent/work/current", "/home/agent/work/repos"])
+        .chain(["/home/agent/work/repos/app"])
+        .map(|path| format!("    \"{path}\": {{\n      \"hasTrustDialogAccepted\": true\n    }}"))
+        .collect::<Vec<_>>()
+        .join(",\n");
+    printed(
+        &scratch.exec(&name, &["cat", "/home/agent/.claude.json"], b""),
+        &format!(
+            "{{\n  \"hasCompletedOnboarding\": true,\n  \"projects\": {{\n{trusted}\n  }}\n}}\n"
+        ),
+    );
+    drop(run);
+}
+
 // spec(SECRET): A missing value makes the run fail, and the error names the secret.
 // spec(Run): **Exit status.** If `ap` fails before the harness starts, for example on a missing secret or a refused approval, it exits with status 125.
 #[test]

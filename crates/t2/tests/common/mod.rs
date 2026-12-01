@@ -223,7 +223,7 @@ impl Drop for Interactive {
 /// An MCP server over stdio, in `sh`, because `OS minimal` has no Node. It
 /// answers `initialize` with the client's protocol version, lists one tool,
 /// `note`, and answers any other request with an empty result.
-const MCP_SERVER: &str = r#"#!/bin/sh
+pub const MCP_SERVER: &str = r#"#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
   [ -n "$id" ] || continue

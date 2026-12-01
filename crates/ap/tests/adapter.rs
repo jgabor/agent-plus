@@ -1042,17 +1042,66 @@ fn a_runs_state_trusts_its_working_directory_and_every_directory_above_it() {
     // The path is made normal, and written as a JSON string.
     let state = claude::state("/home//agent/./x/../a \"b\" \\c\u{1}/", None);
     let state = String::from_utf8(state).unwrap();
-    let parsed = extensions::json::parse(&state).expect(&state);
-    let Some(extensions::json::Value::Object(projects)) = parsed.get("projects") else {
-        panic!("{state}");
-    };
-    let trusted: Vec<&str> = projects.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(
-        trusted,
+        trusted(&state),
         ["/", "/home", "/home/agent", "/home/agent/a \"b\" \\c\u{1}"],
         "{state}"
     );
     assert!(ap::adapter::run_files(agentfile::Harness::Codex, "/home/agent", None).is_empty());
+}
+
+// Claude Code looks its trust records up by the path the kernel resolves, so
+// the state trusts the path the guest resolves the working directory to.
+// spec(Run): Each run also marks the directory its working directory resolves to, and every directory above it, as trusted, so Claude Code loads the MCP servers and hooks that a project's agent definitions in `.claude/agents` declare even when the working directory goes through a symlink.
+#[test]
+fn a_runs_state_also_trusts_the_directory_its_working_directory_resolves_to() {
+    let placeholder = b"0123456789abcdef0123456789abcdef";
+    let files = ap::adapter::run_files(
+        agentfile::Harness::Claude,
+        "/home/agent/work/current",
+        Some(placeholder),
+    );
+    let (path, given) = (files[0].0.as_bytes(), &files[0].1);
+    let resolved = |directory: &str| {
+        ap::adapter::resolved_file(path, given, directory.as_bytes())
+            .map(|state| String::from_utf8(state).unwrap())
+    };
+    let state = resolved("/home/agent/work/a \"b\" \\c").expect("no new records");
+    assert_eq!(
+        trusted(&state),
+        [
+            "/",
+            "/home",
+            "/home/agent",
+            "/home/agent/work",
+            "/home/agent/work/current",
+            "/home/agent/work/a \"b\" \\c",
+        ],
+        "{state}"
+    );
+    // The rest of the state stays as it was.
+    let approved = &placeholder[12..];
+    let approved = std::str::from_utf8(approved).unwrap();
+    assert!(state.ends_with(&format!(
+        "\n  }},\n  \"customApiKeyResponses\": {{\n    \"approved\": [\"{approved}\"]\n  }}\n}}\n"
+    )));
+    // A directory it trusts already, a path that isn't text, and another
+    // file change nothing.
+    assert_eq!(resolved("/home/agent/work"), None);
+    assert_eq!(resolved("/home/agent/work/current/"), None);
+    let text = ap::adapter::resolved_file(path, given, b"/home/agent/\xff");
+    assert_eq!(text, None);
+    let other = ap::adapter::resolved_file(claude::SETTINGS.as_bytes(), given, b"/x");
+    assert_eq!(other, None);
+}
+
+/// The directories that `state`, Claude Code's, trusts, in its order.
+fn trusted(state: &str) -> Vec<String> {
+    let parsed = extensions::json::parse(state).expect(state);
+    let Some(extensions::json::Value::Object(projects)) = parsed.get("projects") else {
+        panic!("{state}");
+    };
+    projects.iter().map(|(path, _)| path.clone()).collect()
 }
 
 /// How the proxy decides an HTTPS request for `url`, such as

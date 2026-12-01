@@ -640,6 +640,61 @@ fn load(instructions: &[Instruction]) -> io::Result<()> {
     }
 }
 
+/// Set to the panic that the process [`check_panic`] starts makes.
+const PANIC_VARIABLE: &str = "VMM_CONFINED_PANIC";
+/// The status a Rust program exits with once its panic unwinds.
+const PANICKED: i32 = 101;
+
+/// Starts this program again to panic with `panic`, and checks that it
+/// exits as a Rust program does once its panic unwinds, and says `panic`.
+/// It asks Rust for a backtrace if `backtrace` is set, and for none
+/// otherwise. A function the test puts in `.init_array` asks
+/// [`panics_with`] in that process, and if so, confines it, or starts the
+/// process that confines itself, and panics with [`panic_status`], before
+/// the test harness starts a thread the filter wasn't made for.
+#[doc(hidden)]
+pub fn check_panic(panic: &str, backtrace: bool) {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.env(PANIC_VARIABLE, panic);
+    match backtrace {
+        true => command.env("RUST_BACKTRACE", "1"),
+        false => command
+            .env_remove("RUST_BACKTRACE")
+            .env_remove("RUST_LIB_BACKTRACE"),
+    };
+    let output = command.stdin(std::process::Stdio::null()).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.code() == Some(PANICKED) && stderr.contains(panic),
+        "{:?}\n{stderr}",
+        output.status
+    );
+}
+
+/// Whether [`check_panic`] started this process to panic with `panic`.
+#[doc(hidden)]
+pub fn panics_with(panic: &str) -> bool {
+    std::env::var_os(PANIC_VARIABLE).is_some_and(|value| value == panic)
+}
+
+/// Panics with `panic`, and returns the status a Rust program exits with
+/// once its panic unwinds, or 0 if it didn't unwind.
+#[doc(hidden)]
+pub fn panic_status(panic: &str) -> i32 {
+    match std::panic::catch_unwind(|| panic!("{panic}")) {
+        Ok(()) => 0,
+        Err(_) => PANICKED,
+    }
+}
+
+/// The status a process exited with, or 128 and the signal that killed it,
+/// as a shell says.
+#[doc(hidden)]
+pub fn shell_status(status: std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    (status.code()).unwrap_or_else(|| 128 + status.signal().unwrap())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1217,15 +1272,8 @@ mod tests {
         }
     }
 
-    /// Set in the process that
-    /// [`a_confined_network_process_reports_its_panic`] starts, which
-    /// confines itself.
-    const PANICKING_VARIABLE: &str = "VMM_CONFINED_PANIC";
     /// What the confined process's panic says.
     const PANIC: &str = "a confined network process panicked";
-    /// The status the confined process exits with once its panic unwinds,
-    /// as a Rust program's does.
-    const PANICKED: i32 = 101;
 
     unsafe extern "C" {
         fn _exit(status: c_int) -> !;
@@ -1239,38 +1287,25 @@ mod tests {
     static PANICKING_PROCESS: extern "C" fn() = panicking_process;
 
     extern "C" fn panicking_process() {
-        if std::env::var_os(PANICKING_VARIABLE).is_none() {
+        if !panics_with(PANIC) {
             return;
         }
         let threads = std::fs::read_dir("/proc/self/task").unwrap().count();
         assert_eq!(threads, 1, "the network process has threads it doesn't own");
         confine_network(0).unwrap();
-        let unwound = std::panic::catch_unwind(|| panic!("{PANIC}")).is_err();
         // SAFETY: `_exit` ends the process at once.
-        unsafe { _exit(if unwound { PANICKED } else { 0 }) };
+        unsafe { _exit(panic_status(PANIC)) };
     }
 
     /// A panic says which thread panicked, which takes the thread's id. The
     /// network process panics when it can't write to its standard error,
-    /// which can be a terminal that closed. Only Linux runs the process
+    /// which can be a terminal that closed. A backtrace reads this program's
+    /// file, so the process asks for none. Only Linux runs the process
     /// before the test harness.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_confined_network_process_reports_its_panic() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .env(PANICKING_VARIABLE, "1")
-            // A backtrace reads this program's file.
-            .env_remove("RUST_BACKTRACE")
-            .env_remove("RUST_LIB_BACKTRACE")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.code() == Some(PANICKED) && stderr.contains(PANIC),
-            "{:?}\n{stderr}",
-            output.status
-        );
+        check_panic(PANIC, false);
     }
 
     /// A call that waits for a time, such as `poll` with a timeout, goes on

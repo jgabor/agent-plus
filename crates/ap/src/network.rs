@@ -485,14 +485,8 @@ mod tests {
         assert!(!decrypts_under("NETWORK +\nNETWORK -gist.github.com\n"));
     }
 
-    /// Set in the process that
-    /// [`a_network_process_panics_under_rust_backtrace`] starts, which
-    /// starts a network process as `ap run` does.
-    const PANICKING_VARIABLE: &str = "AP_NETWORK_PANIC";
     /// What the network process's panic says.
     const PANIC: &str = "a confined network process panicked";
-    /// The status a Rust program exits with once its panic unwinds.
-    const PANICKED: i32 = 101;
 
     /// The processes that [`a_network_process_panics_under_rust_backtrace`]
     /// starts. They run before the test harness, so that each is its
@@ -503,7 +497,7 @@ mod tests {
     static PANICKING_PROCESS: extern "C" fn() = panicking_process;
 
     extern "C" fn panicking_process() {
-        if std::env::var_os(PANICKING_VARIABLE).is_none() {
+        if !vmm::confine::panics_with(PANIC) {
             return;
         }
         // As the Rust runtime does before `main`, which hasn't run.
@@ -523,11 +517,9 @@ mod tests {
     /// returns the status that process exits with, or 128 and the signal
     /// that killed it, as a shell says.
     fn starting_network() -> c_int {
-        use std::os::unix::process::ExitStatusExt;
         let program = std::env::current_exe().unwrap();
         let mut started = start(&program, &[], &Injection::default()).unwrap();
-        let status = started.process.wait().unwrap();
-        (status.code()).unwrap_or_else(|| 128 + status.signal().unwrap())
+        vmm::confine::shell_status(started.process.wait().unwrap())
     }
 
     /// Does what the network process does before it confines itself,
@@ -541,10 +533,7 @@ mod tests {
         Injection::receive(lookups.as_fd()).unwrap();
         // SAFETY: standard input is the link that `start` passed.
         confine(unsafe { BorrowedFd::borrow_raw(STDIN) }).unwrap();
-        match std::panic::catch_unwind(|| panic!("{PANIC}")) {
-            Ok(()) => 0,
-            Err(_) => PANICKED,
-        }
+        vmm::confine::panic_status(PANIC)
     }
 
     /// A backtrace makes calls that the network process's filter kills it
@@ -555,17 +544,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_network_process_panics_under_rust_backtrace() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .env(PANICKING_VARIABLE, "1")
-            .env("RUST_BACKTRACE", "1")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.code() == Some(PANICKED) && stderr.contains(PANIC),
-            "{:?}\n{stderr}",
-            output.status
-        );
+        vmm::confine::check_panic(PANIC, true);
     }
 }

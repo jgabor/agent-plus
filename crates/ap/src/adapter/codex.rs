@@ -118,13 +118,23 @@ pub const SQLITE_HOME: &str = "CODEX_SQLITE_HOME";
 /// because the database's write-ahead log can't be shared between VMs.
 pub const RUN_SQLITE_HOME: &str = "/tmp";
 
+/// The variable that names the directory Codex reads its files under.
+const HOME: &str = "CODEX_HOME";
+/// The directory every run names in [`HOME`]: `~/.codex`, which Codex uses
+/// when [`HOME`] is unset.
+const HOME_DIRECTORY: &str = "/home/agent/.codex";
+
 /// The variables the adapter keeps, besides the certificate variables.
-/// Codex reads its files under `CODEX_HOME`, which is `~/.codex` when it is
-/// unset. The adapter writes [`CONFIGURATION`] and [`INSTRUCTIONS`] there,
-/// `AUTH login` keeps `~/.codex/auth.json`, and `PERSIST sessions` mounts
-/// [`SESSIONS`], so an Agentfile that moved it would lose them all. A run
-/// with `PERSIST sessions` sets [`SQLITE_HOME`].
-pub const SET: &[&str] = &["CODEX_HOME", SQLITE_HOME];
+/// Every run sets [`HOME`]. The adapter writes [`CONFIGURATION`] and
+/// [`INSTRUCTIONS`] there, `AUTH login` keeps `~/.codex/auth.json`, and
+/// `PERSIST sessions` mounts [`SESSIONS`], so an Agentfile that moved it
+/// would lose them all. A run with `PERSIST sessions` sets [`SQLITE_HOME`].
+pub const SET: &[&str] = &[HOME, SQLITE_HOME];
+
+/// The variables every run of Codex gets: [`HOME`].
+pub fn environment() -> Vec<(String, String)> {
+    vec![(HOME.to_owned(), HOME_DIRECTORY.to_owned())]
+}
 
 /// The variables Codex reads for sign-in. Codex 0.169.0 looks for these
 /// three before its stored sign-in.

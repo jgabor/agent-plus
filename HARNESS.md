@@ -539,7 +539,9 @@ security boundary. A PR waits when it:
   makes a check pass, or what the owner's approval covers. `workspace.rs`
   decides which packages a proof tests, and which tests earn no score.
   `accepts.rs` reads each budget's target and band, because a band read as
-  missing does what removing it does.
+  missing does what removing it does. It also picks the fields of GitHub that
+  the owner's approval is read from, such as when auto-merge was armed,
+  because reading another one in its place weakens the approval.
 
 Each of the others lowers the bar for later PRs, or can't be undone by a revert.
 Everything else merges under `auto:merge`: a new SPEC.md sentence with its

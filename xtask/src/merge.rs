@@ -395,13 +395,17 @@ fn run_the_checks_of(
     let ended = xtask
         .wait()
         .map_err(|e| Problem(format!("couldn't wait for the xtask of `main`: {e}")))?;
-    drop(turn);
     if outer {
         // The merge has its verdict, so the removal is off the timeout.
         let _ = tell_supervisor(WAITING);
-        if let Err(Problem(message)) = Tree::sweep(root) {
-            eprintln!("merge: couldn't remove the trees that merges left: {message}");
+        // Before the turn goes, so that the next proof takes it.
+        if let Err(Problem(message)) = Tree::keep_left(root) {
+            eprintln!("merge: couldn't keep what the proof built: {message}");
         }
+    }
+    drop(turn);
+    if outer && let Err(Problem(message)) = Tree::sweep(root) {
+        eprintln!("merge: couldn't remove the trees that merges left: {message}");
     }
     // The shell's own codes, when it couldn't run that xtask, which then
     // ended nothing this one posted. No xtask exits with either.
@@ -456,7 +460,12 @@ impl Checks {
     /// a copy. Two runs that keep the same `main` each rename a whole copy to
     /// its name.
     fn build(&self, root: &Path, prefix: &str, main: &str) -> Result<PathBuf, Problem> {
-        let tree = Tree::at(root, self.directory.join(format!("{prefix}tree")), main)?;
+        let tree = Tree::at(
+            root,
+            self.directory.join(format!("{prefix}tree")),
+            main,
+            false,
+        )?;
         // Another run kept it while this one waited for the tree.
         if let Some(kept) = self.kept(main) {
             return Ok(kept);
@@ -1558,23 +1567,23 @@ impl Tree {
     }
 
     pub fn create(root: &Path, number: u64, commit: &str) -> Result<Tree, Problem> {
-        Tree::at(root, Tree::path(root, number)?, commit)
+        Tree::at(root, Tree::path(root, number)?, commit, true)
     }
 
     /// For a proof of `main` alone, as long as a PR's, so that it fails where
     /// a PR's would.
     pub fn of_main(root: &Path, commit: &str) -> Result<Tree, Problem> {
         let name = format!("xtask-main-{}", repository(root)?);
-        Tree::at(root, long(&bench::temp_outside(root)?, &name), commit)
+        Tree::at(root, long(&bench::temp_outside(root)?, &name), commit, true)
     }
 
     /// Starts from a new worktree, because an earlier attempt may have died
-    /// at any point in this one. Its `target/` is what the last tree kept.
-    /// It checks its files out after it takes that, so each is newer than
-    /// whatever Cargo built there, and Cargo builds each of the workspace's
-    /// crates again. Cargo trusts only a crate from a registry or git by what
-    /// it is, and not by the time of its files.
-    fn at(root: &Path, path: PathBuf, commit: &str) -> Result<Tree, Problem> {
+    /// at any point in this one. A tree that `takes` starts with the `target/`
+    /// that the last tree kept. It checks its files out after it takes that,
+    /// so each is newer than whatever Cargo built there, and Cargo builds each
+    /// of the workspace's crates again. Cargo trusts only a crate from a
+    /// registry or git by what it is, and not by the time of its files.
+    fn at(root: &Path, path: PathBuf, commit: &str, takes: bool) -> Result<Tree, Problem> {
         let held = hold(&path, true)?.expect("a blocking lock is always taken");
         Tree::clear(root, &path);
         let name = path.to_string_lossy();
@@ -1588,7 +1597,7 @@ impl Tree {
             commit,
         ];
         base::git_text(root, &add)?;
-        if let Ok(kept) = kept_target(root) {
+        if takes && let Ok(kept) = kept_target(root) {
             // Nothing kept, or another tree took it first.
             let _ = fs::rename(kept, path.join("target"));
         }
@@ -1612,6 +1621,29 @@ impl Tree {
     /// is proven again. The system's temp directory is swept too, for trees
     /// left there before `temp_outside` chose another place.
     fn sweep(root: &Path) -> Result<(), Problem> {
+        for tree in Tree::left(root)? {
+            if let Some(_held) = hold(&tree, false)? {
+                Tree::clear(root, &tree);
+                let _ = fs::remove_file(lock_of(&tree));
+            }
+        }
+        Ok(())
+    }
+
+    /// Keeps the `target/` of each merge tree that no live run holds, which
+    /// takes far less time than removing the tree.
+    fn keep_left(root: &Path) -> Result<(), Problem> {
+        let kept = kept_target(root)?;
+        for tree in Tree::left(root)? {
+            if let Some(_held) = hold(&tree, false)? {
+                keep_target(&tree.join("target"), &kept, KEPT_TARGET_BYTES);
+            }
+        }
+        Ok(())
+    }
+
+    /// This repository's merge trees, in either place, held or not.
+    fn left(root: &Path) -> Result<Vec<PathBuf>, Problem> {
         let prefix = format!("xtask-merge-{}-", repository(root)?);
         let mut places = vec![bench::temp_outside(root)?];
         places.extend(fs::canonicalize(env::temp_dir()).ok());
@@ -1628,13 +1660,7 @@ impl Tree {
         }
         trees.sort();
         trees.dedup();
-        for tree in trees {
-            if let Some(_held) = hold(&tree, false)? {
-                Tree::clear(root, &tree);
-                let _ = fs::remove_file(lock_of(&tree));
-            }
-        }
-        Ok(())
+        Ok(trees)
     }
 
     /// Does what it can, and the next attempt clears the rest. `--force` twice
@@ -1655,7 +1681,7 @@ impl Tree {
 /// The most that a kept `target/` may hold. One proof's Cargo output, from
 /// nothing, is about 6 GB. Cargo never deletes what it built before, so a
 /// kept one grows with each proof, until it is over this and starts again.
-const KEPT_TARGET_BYTES: u64 = 12_000_000_000;
+const KEPT_TARGET_BYTES: u64 = 10_000_000_000;
 
 /// Where a tree's `target/` waits for the next tree, beside the trees.
 fn kept_target(root: &Path) -> Result<PathBuf, Problem> {
@@ -1675,6 +1701,9 @@ fn keep_target(target: &Path, kept: &Path, bound: u64) {
     let Ok(entries) = fs::read_dir(target) else {
         return;
     };
+    if kept.exists() {
+        return;
+    }
     for entry in entries.flatten() {
         let path = entry.path();
         if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {

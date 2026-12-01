@@ -1030,7 +1030,8 @@ slot, except in a refresh's turn.
 A proof keeps what Cargo built for the next proof, in the same place, so the
 next one compiles no crate from a registry again. When a tree goes, its
 `target/` moves to one directory of the repository there, unless another
-tree's is there already. Only the directories that Cargo builds in, which
+tree's is there already. A merge moves it before it lets the turn go, so the
+next proof takes it. Only the directories that Cargo builds in, which
 hold its lock file, move, and only while they hold 10 GB or less, because
 Cargo never removes what it built. The next tree takes that directory before
 it checks out its files. So each file is newer than what Cargo built, and

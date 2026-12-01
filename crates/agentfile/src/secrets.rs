@@ -267,7 +267,7 @@ fn together(instructions: &[Instruction], items: &[(usize, Item)]) -> Vec<Error>
                 for host in hosts {
                     if network.as_ref().is_some_and(|network| network.denies(host)) {
                         // A rule can't end with a dot.
-                        let rule = host.strip_suffix('.').unwrap_or(host);
+                        let rule = crate::network::normal(host);
                         fail(format!(
                             "`NETWORK` denies `{host}`, a bound host of `{key}`. Allow it, such as with `NETWORK +{rule}`"
                         ));

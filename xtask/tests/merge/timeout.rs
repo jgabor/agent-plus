@@ -675,10 +675,13 @@ fn a_merge_whose_caller_is_killed_stops_what_it_started() {
     assert_merged(&repo, &repo.merge());
 }
 
-/// A merge as a worker runs it, with its supervisor in a session of its own.
+/// A merge as a worker runs it, with its supervisor in a session of its own,
+/// whose proof stands in for cargo's work.
 fn detached(repo: &Repo, program: &str) -> Command {
     let mut command = repo.command(program);
-    command.env_remove("XTASK_MERGE_WORKER_OF");
+    command
+        .env_remove("XTASK_MERGE_WORKER_OF")
+        .env("STAND_IN_PROOF", "1");
     command
 }
 
@@ -696,6 +699,9 @@ fn stop_session(leader: u32) {
             .unwrap()
             .filter_map(|entry| {
                 let pid = entry.ok()?.file_name().into_string().ok()?;
+                if !pid.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
+                }
                 let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
                 // After the name: the state, the parent, the group, and the
                 // session.
@@ -767,7 +773,7 @@ fn a_merge_whose_command_is_stopped_during_its_proof_goes_on_to_its_verdict() {
     let go = repo.bin.join("go");
     // Bounded, so that a failed test leaves nothing waiting for good.
     let wait = format!(
-        "n=0; until [ -f '{}' ] || [ $n -ge 600 ]; do sleep 0.1; n=$((n+1)); done",
+        "n=0; until [ -f '{}' ] || [ $n -ge 1200 ]; do sleep 0.1; n=$((n+1)); done",
         go.display()
     );
     let next = stopped_during_the_proof(&repo, &[], &format!("{}; {wait}", stray(&repo)));

@@ -441,6 +441,10 @@ fn a_killed_waiter_holds_no_one_up() {
         &["merge", "9"],
         deadline,
     );
+    // It holds no run until it holds the slot, so a command that starts it
+    // again after a stop waits for the slot, and not for this one.
+    let run = repo.root.join(".git/xtask/merge-runs/merge-9.lock");
+    assert!(!common::locked(&run), "a merge that waits holds its run");
     let second = Waiter::start_as(&mut standing_in(&repo), &["merge", "10"], deadline);
     let done = bounded(vec![second.child.id()]);
     // The pid of a child this test started. Its supervisor then stops the

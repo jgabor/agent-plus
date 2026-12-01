@@ -17,6 +17,7 @@
 //! | 0.138.0 | `model_reasoning_effort` takes `max` |
 //! | 0.145.0 | `[agents]` takes `default_subagent_reasoning_effort` |
 //! | 0.147.0 | `codex exec` has `--approve-for-me` |
+//! | 0.152.0 | an MCP server's name can have `:`, `@`, `/`, and `.` |
 //! | 0.156.0 | the interactive `codex` has `--no-daemon`, and `[auto_review]` takes `experimental_policy_template` |
 //! | 0.157.0 | `[auto_review]` takes `extra_policy` |
 //! | 0.160.0 | `[auto_review]` takes `experimental_conversation_history_prompt` |
@@ -167,6 +168,9 @@ const SUBAGENT_EFFORT_FROM: [u64; 3] = [0, 145, 0];
 const APPROVE_FOR_ME_FROM: [u64; 3] = [0, 147, 0];
 /// The first version whose interactive `codex` has `--no-daemon`.
 const NO_DAEMON_FROM: [u64; 3] = [0, 156, 0];
+/// The first version that starts an MCP server whose name has `:`, `@`,
+/// `/`, or `.`.
+const NAME_PUNCTUATION_FROM: [u64; 3] = [0, 152, 0];
 
 /// A Codex version, as its three numbers.
 type Version = [u64; 3];
@@ -272,6 +276,26 @@ pub fn missing_transport(transport: &Transport) -> Option<&'static str> {
         Transport::WebSocket { .. } => Some("ws"),
         Transport::Stdio { .. } | Transport::Http { .. } => None,
     }
+}
+
+/// The characters besides ASCII letters and digits that this version of
+/// Codex starts an MCP server with in its name. Codex lists a server with
+/// any other name, but starts none, and says nothing. The rule is
+/// `validate_mcp_server_name` in `codex-rs/codex-mcp/src/rmcp_client.rs`:
+/// `^[a-zA-Z0-9_-]+$` in 0.137.0 and 0.151.0, and `^[a-zA-Z0-9_:@/.-]+$`
+/// in 0.152.0 and 0.172.0.
+pub fn name_punctuation(version_text: &str) -> &'static str {
+    match version(version_text).as_slice() >= NAME_PUNCTUATION_FROM.as_slice() {
+        true => "_-:@/.",
+        false => "_-",
+    }
+}
+
+/// Whether this version of Codex starts an MCP server named `name`, as
+/// [`name_punctuation`] says.
+pub fn starts(version_text: &str, name: &str) -> bool {
+    let punctuation = name_punctuation(version_text);
+    !name.is_empty() && (name.chars()).all(|c| c.is_ascii_alphanumeric() || punctuation.contains(c))
 }
 
 /// Whether a value of `transport` that [`mcp`] writes as it is names a

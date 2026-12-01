@@ -126,6 +126,22 @@ pub fn unregistered(harness: Harness, server: &Server) -> Option<String> {
     ))
 }
 
+/// Why `harness` at `version` won't start `server`, if it won't: Codex
+/// starts a server only by a name of the characters it takes.
+pub fn unstarted(harness: Harness, version: &str, server: &Server) -> Option<String> {
+    match harness {
+        Harness::Claude => None,
+        Harness::Codex => (!codex::starts(version, &server.name)).then(|| {
+            format!(
+                "Codex {version} won't start the MCP server `{}`, because a name it starts has \
+                 only ASCII letters, digits, and `{}`",
+                server.name,
+                codex::name_punctuation(version)
+            )
+        }),
+    }
+}
+
 /// The warning for `server` when `harness` won't expand a `${VAR}` in it:
 /// Codex expands none in its configuration, so the server gets the text as
 /// it is.

@@ -5099,6 +5099,72 @@ fn a_transport_codex_doesnt_have_is_a_warning() {
     assert!(file.contains("\"type\": \"ws\""), "{file}");
 }
 
+// spec(MCP): On Codex, a server whose name the locked version won't start fails the build, and the error names the server.
+// spec(MCP): Codex 0.152.0 and later start a name made of ASCII letters, digits, and `_-:@/.`, and older versions start one made of ASCII letters, digits, and `_-`.
+#[test]
+fn a_name_codex_wont_start_fails_the_build() {
+    let scratch = Scratch::new("mcp-name-codex");
+    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\n");
+    // A `.mcp.json` with a stdio server by each name.
+    let manifest = |names: &[&str]| {
+        let servers: Vec<String> = (names.iter())
+            .map(|name| format!("{name:?}: {{\"command\": \"./server.sh\"}}"))
+            .collect();
+        format!("{{\"mcpServers\": {{{}}}}}", servers.join(", "))
+    };
+    let names = [
+        "a b", "a+b", "a~b", "é", "a.b", "a:b", "a/b", "a@b", "Ab_9-x",
+    ];
+    mcp_source(&dir.join("servers"), ".mcp.json", &manifest(&names));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let message = stderr(&output);
+    let lines: Vec<&str> = message.lines().collect();
+    let refused: Vec<&str> = (names.iter().copied())
+        .filter(|name| lines.iter().any(|line| line.contains(&format!("`{name}`"))))
+        .collect();
+    assert_eq!(refused, ["a b", "a+b", "a~b", "é"], "{message}");
+    assert_eq!(lines.len(), refused.len(), "{message}");
+    for line in lines {
+        assert!(line.starts_with("Agentfile:3: Codex 0.171.0 "), "{message}");
+    }
+    assert!(scratch.agents().get("notes").unwrap().is_none());
+
+    // Codex 0.151.0 starts no name with `:`, `@`, `/`, or `.`.
+    let names = ["a.b", "a:b", "a/b", "a@b", "Ab_9-x"];
+    mcp_source(&dir.join("servers"), ".mcp.json", &manifest(&names));
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT codex:0.151.0\nOS minimal\nMCP ./servers\n",
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let message = stderr(&output);
+    let lines: Vec<&str> = message.lines().collect();
+    let refused: Vec<&str> = (names.iter().copied())
+        .filter(|name| lines.iter().any(|line| line.contains(&format!("`{name}`"))))
+        .collect();
+    assert_eq!(refused, ["a.b", "a:b", "a/b", "a@b"], "{message}");
+    assert_eq!(lines.len(), refused.len(), "{message}");
+    for line in lines {
+        assert!(line.starts_with("Agentfile:3: Codex 0.151.0 "), "{message}");
+    }
+
+    // Codex 0.171.0 starts them all, so they build.
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\n",
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let file = configured(&scratch, "notes", CODEX_MCP).expect("no MCP file");
+    for name in names {
+        assert!(file.contains(&format!("{name:?}")), "{file}");
+    }
+}
+
 // spec(MCP): A `.mcp.json` with no `mcpServers` key is read as the servers themselves, as Claude Code reads a plugin's.
 // spec(MCP): Keys outside the neutral model, such as Claude Code's `headersHelper` and `oauth`, are dropped, even for Claude Code.
 #[test]

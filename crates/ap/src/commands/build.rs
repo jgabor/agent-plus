@@ -1063,6 +1063,15 @@ fn plan(
             match ap::adapter::unregistered(harness, &server) {
                 Some(warning) => warnings.push(fail(line, warning)),
                 None => {
+                    // Without a locked version, `ap build` plans again once
+                    // it locks one.
+                    let unstarted = locked.and_then(|locked| {
+                        ap::adapter::unstarted(harness, &locked.version, &server)
+                    });
+                    if let Some(error) = unstarted {
+                        errors.push(fail(line, error));
+                        continue;
+                    }
                     if let Some(warning) = ap::adapter::unexpanded(harness, &server) {
                         warnings.push(fail(line, warning));
                     }

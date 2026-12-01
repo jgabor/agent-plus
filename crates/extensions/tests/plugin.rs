@@ -1456,7 +1456,7 @@ fn a_component_key_that_is_null_or_the_wrong_kind_is_an_error_that_names_it() {
     }
 }
 
-// spec(PLUGIN): A path that a manifest gives for skills, commands, subagents, hooks, or MCP servers is an error that names it when it doesn't start with `./`, has a `..` part, or names nothing in the plugin.
+// spec(PLUGIN): A path that `ap` reads skills, commands, subagents, hooks, or MCP servers from is an error that names it when it doesn't start with `./`, has a `..` part, or names nothing in the plugin.
 // spec(PLUGIN): The plugin's root, `./` or `.`, is a path only in a Claude Code manifest's `skills`.
 #[test]
 fn a_manifest_path_starts_with_dot_slash_and_names_something_in_the_plugin() {

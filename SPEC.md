@@ -1281,10 +1281,11 @@ A root `plugin.json` is read as Codex reads it, whatever the target harness.
 
 - The plugin's name comes from `plugin.json`, its skills from `skills/`,
   and its MCP servers from `mcp.json`, as Agent Plugins 1.0 says.
-- It has no hooks, because Codex loads none from it. The `hooks` key of
-  its `extensions.com.openai` object or of `.codex-plugin/plugin.json`, and
-  `hooks/hooks.json`, are left unread, and each one that is there produces
-  a build warning that names it.
+- It has no hooks, because Codex loads none from it. When the `hooks` key
+  of its `extensions.com.openai` object or, when that object is absent, of
+  `.codex-plugin/plugin.json` names any, a build warning names that key.
+  When that key isn't there, a `hooks/hooks.json` gets the warning instead.
+  A `hooks` key that is `null` or empty names none. `ap` reads neither.
 
 A plugin with a broken component, such as a skill that breaks the Agent
 Skills specification, a hooks file that isn't one, or an MCP server that
@@ -1295,8 +1296,8 @@ breaks its file's format, is an error that names the component's file.
 - A manifest's `name`, or a key that `ap` reads skills, commands, subagents,
   hooks, or MCP servers from, is an error that names it when its value is
   `null` or of a kind the format doesn't take.
-- A path that a manifest gives for skills, commands, subagents, hooks, or MCP
-  servers is an error that names it when it doesn't start with `./`, has a
+- A path that `ap` reads skills, commands, subagents, hooks, or MCP servers
+  from is an error that names it when it doesn't start with `./`, has a
   `..` part, or names nothing in the plugin. The plugin's root, `./` or `.`,
   is a path only in a Claude Code manifest's `skills`.
 - A list in a `hooks` key that Codex reads is an error when it mixes paths

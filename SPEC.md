@@ -1437,9 +1437,12 @@ Rules:
 - A server whose transport the harness doesn't have, `sse` or `ws` on Codex,
   produces a build warning that names it, and isn't registered. `ap build
   --strict` makes that an error.
-- On Codex, which expands no `${VAR}` in its configuration, a server with
-  one produces a build warning that names it, and gets the text as it is.
-  `ap build --strict` makes that an error.
+- On Codex, which expands no `${VAR}` in its configuration, the adapter
+  names the variable where Codex reads one from the guest environment: a
+  stdio server's `env` entry `X` whose value is `${X}`, a header whose value
+  is `${VAR}`, and an `Authorization` header whose value is `Bearer ${VAR}`.
+  A server with any other `${VAR}` produces a build warning that names it,
+  and gets the text as it is. `ap build --strict` makes that an error.
 
 ### COMPRESSION
 

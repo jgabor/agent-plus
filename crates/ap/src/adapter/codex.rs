@@ -161,6 +161,9 @@ const NO_DAEMON_FROM: [u64; 3] = [0, 156, 0];
 /// A Codex version, as its three numbers.
 type Version = [u64; 3];
 
+/// Keys and values, in order.
+type Pairs<'a> = Vec<(&'a str, &'a str)>;
+
 /// The `[auto_review]` keys that give the reviewer instructions, each with
 /// the first version that takes it and the first that no longer does.
 const REVIEWER_TEXT: [(&str, Version, Option<Version>); 4] = [
@@ -202,8 +205,13 @@ pub fn files(system: &[Vec<u8>]) -> Vec<(&'static str, Vec<u8>)> {
 
 /// What [`MCP_CONFIG`] holds for `servers`, in their order, as the
 /// `mcp_servers` tables of <https://learn.chatgpt.com/docs/extend/mcp>.
-/// Each value is written as it is. A server whose transport Codex doesn't
-/// have, which [`missing_transport`] names, is left out.
+/// Codex 0.172.0 expands no `${VAR}` there, but reads a variable it is
+/// given by name: a stdio server's `env_vars` from Codex's own environment,
+/// and an HTTP server's `env_http_headers` and `bearer_token_env_var`. Codex
+/// 0.137.0 takes all three. So [`env`] and [`headers`] give Codex by name
+/// each value that is only a variable, and each other value is written as
+/// it is. A server whose transport Codex doesn't have, which
+/// [`missing_transport`] names, is left out.
 pub fn mcp(servers: &[Server]) -> Vec<u8> {
     let tables: Vec<String> = (servers.iter())
         .filter_map(|server| {
@@ -217,14 +225,28 @@ pub fn mcp(servers: &[Server]) -> Vec<u8> {
                         let args: Vec<String> = args.iter().map(|arg| toml_string(arg)).collect();
                         table.push_str(&format!("args = [{}]\n", args.join(", ")));
                     }
+                    let (named, env) = self::env(env);
                     if !env.is_empty() {
-                        table.push_str(&format!("env = {}\n", toml_table(env)));
+                        table.push_str(&format!("env = {}\n", toml_table(&env)));
+                    }
+                    if !named.is_empty() {
+                        let named: Vec<String> =
+                            named.iter().map(|name| toml_string(name)).collect();
+                        table.push_str(&format!("env_vars = [{}]\n", named.join(", ")));
                     }
                 }
                 Transport::Http { url, headers } => {
                     table.push_str(&format!("url = {}\n", toml_string(url)));
+                    let (bearer, named, headers) = self::headers(headers);
                     if !headers.is_empty() {
-                        table.push_str(&format!("http_headers = {}\n", toml_table(headers)));
+                        table.push_str(&format!("http_headers = {}\n", toml_table(&headers)));
+                    }
+                    if !named.is_empty() {
+                        table.push_str(&format!("env_http_headers = {}\n", toml_table(&named)));
+                    }
+                    if let Some(bearer) = bearer {
+                        table
+                            .push_str(&format!("bearer_token_env_var = {}\n", toml_string(bearer)));
                     }
                 }
                 Transport::Sse { .. } | Transport::WebSocket { .. } => return None,
@@ -245,24 +267,78 @@ pub fn missing_transport(transport: &Transport) -> Option<&'static str> {
     }
 }
 
-/// Whether a value of `transport` names a variable as `${VAR}`, which
-/// Codex 0.172.0 passes to the server as it is, in `command`, `args`,
-/// `env`, `url`, or a header.
+/// Whether a value of `transport` that [`mcp`] writes as it is names a
+/// variable as `${VAR}`, which Codex 0.172.0 passes to the server as it is.
 pub fn unexpanded(transport: &Transport) -> bool {
-    let named = |text: &String| text.contains("${");
+    let named = |text: &str| text.contains("${");
     match transport {
         Transport::Stdio {
             command, args, env, ..
-        } => named(command) || args.iter().any(named) || env.values().any(named),
+        } => {
+            named(command)
+                || args.iter().any(|arg| named(arg))
+                || self::env(env).1.iter().any(|(_, value)| named(value))
+        }
         Transport::Http { url, headers }
         | Transport::Sse { url, headers }
-        | Transport::WebSocket { url, headers } => named(url) || headers.values().any(named),
+        | Transport::WebSocket { url, headers } => {
+            named(url)
+                || self::headers(headers)
+                    .2
+                    .iter()
+                    .any(|(_, value)| named(value))
+        }
     }
 }
 
-/// `table` as an inline TOML table.
-fn toml_table(table: &BTreeMap<String, String>) -> String {
-    let pairs: Vec<String> = (table.iter())
+/// A stdio server's `env`, as Codex takes it: the name of each entry whose
+/// value is that same variable, for `env_vars`, and the other entries.
+fn env(env: &BTreeMap<String, String>) -> (Vec<&str>, Pairs<'_>) {
+    let mut named = Vec::new();
+    let mut rest = Vec::new();
+    for (key, value) in env {
+        match variable(value) {
+            Some(name) if name == key => named.push(name),
+            _ => rest.push((key.as_str(), value.as_str())),
+        }
+    }
+    (named, rest)
+}
+
+/// An HTTP server's headers, as Codex takes them: the variable of the first
+/// `Authorization` header that is `Bearer ${VAR}`, for
+/// `bearer_token_env_var`, each other header that is only a variable, with
+/// its name, for `env_http_headers`, and the other headers.
+fn headers(headers: &BTreeMap<String, String>) -> (Option<&str>, Pairs<'_>, Pairs<'_>) {
+    let mut bearer = None;
+    let mut named = Vec::new();
+    let mut rest = Vec::new();
+    for (key, value) in headers {
+        let token = (value.strip_prefix("Bearer "))
+            .and_then(variable)
+            .filter(|_| key.eq_ignore_ascii_case("Authorization"));
+        match (token, variable(value)) {
+            (Some(token), _) if bearer.is_none() => bearer = Some(token),
+            (_, Some(name)) => named.push((key.as_str(), name)),
+            _ => rest.push((key.as_str(), value.as_str())),
+        }
+    }
+    (bearer, named, rest)
+}
+
+/// The variable `text` is, if it is only `${VAR}`, with a name a shell
+/// would take: a letter or `_`, then letters, digits, and `_`.
+fn variable(text: &str) -> Option<&str> {
+    let name = text.strip_prefix("${")?.strip_suffix('}')?;
+    let mut characters = name.chars();
+    let first = characters.next()?;
+    let word = |character: char| character == '_' || character.is_ascii_alphanumeric();
+    (word(first) && !first.is_ascii_digit() && characters.all(word)).then_some(name)
+}
+
+/// `pairs` as an inline TOML table.
+fn toml_table(pairs: &[(&str, &str)]) -> String {
+    let pairs: Vec<String> = (pairs.iter())
         .map(|(key, value)| format!("{} = {}", toml_string(key), toml_string(value)))
         .collect();
     format!("{{ {} }}", pairs.join(", "))

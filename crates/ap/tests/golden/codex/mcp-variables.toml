@@ -1,0 +1,31 @@
+[mcp_servers."tracker"]
+command = "tracker"
+env = { "LEVEL" = "debug" }
+env_vars = ["TRACKER_TOKEN"]
+
+[mcp_servers."search"]
+url = "https://mcp.example.com/mcp"
+http_headers = { "X-Team" = "core" }
+env_http_headers = { "X-Api-Key" = "SEARCH_KEY" }
+bearer_token_env_var = "SEARCH_TOKEN"
+
+[mcp_servers."renamed"]
+command = "tracker"
+env = { "TOKEN" = "${TRACKER_TOKEN}" }
+
+[mcp_servers."inside"]
+command = "tracker"
+env = { "TOKEN" = "${TRACKER_TOKEN}x" }
+
+[mcp_servers."prefixed"]
+url = "https://mcp.example.com/mcp"
+http_headers = { "X-Api-Key" = "Key ${SEARCH_KEY}" }
+
+[mcp_servers."default"]
+url = "https://mcp.example.com/mcp"
+http_headers = { "X-Api-Key" = "${SEARCH_KEY:-none}" }
+
+[mcp_servers."twice"]
+url = "https://mcp.example.com/mcp"
+http_headers = { "authorization" = "Bearer ${SEARCH_KEY}" }
+bearer_token_env_var = "SEARCH_TOKEN"

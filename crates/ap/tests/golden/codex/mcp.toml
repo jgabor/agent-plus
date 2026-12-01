@@ -1,8 +1,8 @@
 [mcp_servers."notes"]
 command = "/usr/local/lib/ap/mcp/1/server.sh"
 args = ["--root", "${NOTES_ROOT}"]
-env = { "NOTES_TOKEN" = "${NOTES_TOKEN}" }
+env_vars = ["NOTES_TOKEN"]
 
 [mcp_servers."docs"]
 url = "https://mcp.example.com/mcp"
-http_headers = { "Authorization" = "Bearer ${DOCS_TOKEN}" }
+bearer_token_env_var = "DOCS_TOKEN"

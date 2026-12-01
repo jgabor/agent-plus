@@ -1042,13 +1042,8 @@ fn a_runs_state_trusts_its_working_directory_and_every_directory_above_it() {
     // The path is made normal, and written as a JSON string.
     let state = claude::state("/home//agent/./x/../a \"b\" \\c\u{1}/", None);
     let state = String::from_utf8(state).unwrap();
-    let parsed = extensions::json::parse(&state).expect(&state);
-    let Some(extensions::json::Value::Object(projects)) = parsed.get("projects") else {
-        panic!("{state}");
-    };
-    let trusted: Vec<&str> = projects.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(
-        trusted,
+        trusted(&state),
         ["/", "/home", "/home/agent", "/home/agent/a \"b\" \\c\u{1}"],
         "{state}"
     );
@@ -1072,13 +1067,8 @@ fn a_runs_state_also_trusts_the_directory_its_working_directory_resolves_to() {
             .map(|state| String::from_utf8(state).unwrap())
     };
     let state = resolved("/home/agent/work/a \"b\" \\c").expect("no new records");
-    let parsed = extensions::json::parse(&state).expect(&state);
-    let Some(extensions::json::Value::Object(projects)) = parsed.get("projects") else {
-        panic!("{state}");
-    };
-    let trusted: Vec<&str> = projects.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(
-        trusted,
+        trusted(&state),
         [
             "/",
             "/home",
@@ -1103,6 +1093,15 @@ fn a_runs_state_also_trusts_the_directory_its_working_directory_resolves_to() {
     assert_eq!(text, None);
     let other = ap::adapter::resolved_file(claude::SETTINGS.as_bytes(), given, b"/x");
     assert_eq!(other, None);
+}
+
+/// The directories that `state`, Claude Code's, trusts, in its order.
+fn trusted(state: &str) -> Vec<String> {
+    let parsed = extensions::json::parse(state).expect(state);
+    let Some(extensions::json::Value::Object(projects)) = parsed.get("projects") else {
+        panic!("{state}");
+    };
+    projects.iter().map(|(path, _)| path.clone()).collect()
 }
 
 /// How the proxy decides an HTTPS request for `url`, such as

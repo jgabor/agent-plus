@@ -19,6 +19,7 @@ use std::io;
 
 use crate::json::{self, Value};
 use crate::mcp;
+use crate::plugin;
 
 /// The format of a marketplace manifest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,7 +131,7 @@ pub fn read(
             json::Refusal::NotObject => Problem::NotObject,
         })
     })?;
-    if let Some(key) = repeated(&manifest) {
+    if let Some(key) = plugin::repeated(&manifest) {
         return Err(invalid(Problem::Repeated(key)));
     }
     let root = match manifest.get("metadata").and_then(|it| it.get("pluginRoot")) {
@@ -170,7 +171,7 @@ fn source(format: Format, entry: &Value, root: Option<&str>) -> Result<Source, E
         Some(Value::String(raw)) => match (format, root) {
             (Format::ClaudeCode, Some(root)) if raw != "." && !raw.contains('/') => {
                 let root = path(root)?;
-                Ok(Source::Path(join(&root, &path(&format!("./{raw}"))?)))
+                Ok(Source::Path(plugin::join(&root, &path(&format!("./{raw}"))?)))
             }
             _ => path(raw).map(Source::Path),
         },
@@ -192,45 +193,9 @@ fn source(format: Format, entry: &Value, root: Option<&str>) -> Result<Source, E
 /// with `./`, or is `.` for the root, and has no `..` or `\` in it, as both
 /// harnesses require.
 fn path(raw: &str) -> Result<String, EntryProblem> {
-    let wrong = || EntryProblem::Path(raw.to_string());
-    let rest = match raw.strip_prefix("./") {
-        Some(rest) => rest,
-        None if raw == "." => "",
-        None => return Err(wrong()),
-    };
-    if rest.contains('\\') {
-        return Err(wrong());
-    }
-    let mut parts = Vec::new();
-    for part in rest.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => return Err(wrong()),
-            part => parts.push(part),
-        }
-    }
-    Ok(parts.join("/"))
-}
-
-fn join(dir: &str, path: &str) -> String {
-    match (dir, path) {
-        ("", path) => path.to_string(),
-        (dir, "") => dir.to_string(),
-        (dir, path) => format!("{dir}/{path}"),
-    }
-}
-
-/// A key that appears twice in one object in `value`, after the keys of
-/// the objects it is in.
-fn repeated(value: &Value) -> Option<String> {
-    match value {
-        Value::Object(members) => match json::repeated(members) {
-            Some(key) => Some(key.to_string()),
-            None => (members.iter())
-                .find_map(|(key, value)| Some(format!("{key}.{}", repeated(value)?))),
-        },
-        Value::Array(values) => values.iter().find_map(repeated),
-        _ => None,
+    match plugin::path(raw, true) {
+        Ok(path) if !raw.contains('\\') => Ok(path),
+        _ => Err(EntryProblem::Path(raw.to_string())),
     }
 }
 

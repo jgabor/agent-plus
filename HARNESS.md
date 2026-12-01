@@ -926,8 +926,8 @@ figure, plan, or reset time.
     `merge` and `prepare` run as a background command with the harness's
     longest limit, because a wait for the slot can take an hour, and the
     worker waits for it without polling. If the harness stops it all the
-    same, the worker stops what is left in the command's session, except a
-    `gh pr merge` that keeps the slot, and starts it again.
+    same, the worker starts it again, and the new command waits for a merge
+    that goes on without it, as the [Merge sequence](#merge-sequence) says.
 11. Remove the worktree and its local branch with `cargo xtask remove`, after
     a merge, or after parking with `land-needed` because `prepare` passed.
 
@@ -1083,10 +1083,19 @@ same. In a GitHub Actions run, each status links to the run. A `pending` or
 `failure` that can't be posted is reported, and changes nothing else.
 
 A merge past the merge timeout stops, with every command it started, and
-releases the slot. So does a merge whose caller stops, as on Ctrl-C. Running it
-again starts over from the fetch, and so does running it after a kill at any
-step. A merge stopped at the timeout posts `failure` on the head that the PR
-shows. One whose caller stops it can leave `pending` until the next proof.
+releases the slot. So does a merge whose caller stops before it holds the slot,
+as on Ctrl-C. Once it has held the slot, a merge goes on without its caller, to
+its verdict or to the timeout, because one that stopped then would wait at the
+back of the queue again. A worker's harness can stop the command, and Claude
+Code does so by killing each process in the command's session, so the merge's
+supervisor runs in a session of its own. While such a merge goes on, the next
+`merge`, `prepare`, or `land` of the PR waits for it, and proves nothing. It
+then says what that merge said, and ends as it ended. A merge that another
+merge's proof starts, as that proof's tests do, keeps its supervisor in its
+caller, so that it ends with that proof. Running a merge again otherwise
+starts over from the fetch, and so does running it after a kill at any step. A
+merge stopped at the timeout posts `failure` on the head that the PR shows.
+One whose caller stops it can leave `pending` until the next proof.
 The timeout stops while `main`'s xtask waits to take the slot again, because
 the slot is let go as the merge starts that xtask.
 The timeout starts again when `main`'s xtask takes the slot, and when a PR's own

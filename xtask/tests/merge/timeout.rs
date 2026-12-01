@@ -653,9 +653,10 @@ fn a_merge_that_ends_stops_what_it_started() {
     assert_stray_stopped(&repo);
 }
 
-/// As on Ctrl-C, which reaches the caller's process group but not the merge's,
-/// and as when a test gives up on a merge that hangs, so that the test fails,
-/// and the merge whose proof runs the tests goes on.
+/// As when a test gives up on a merge that hangs, so that the test fails, and
+/// the merge whose proof runs the tests goes on. A merge that a merge's tests
+/// start keeps its supervisor in the process that the test starts, so that
+/// killing that process stops the merge.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_merge_whose_caller_is_killed_stops_what_it_started() {

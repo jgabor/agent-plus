@@ -684,7 +684,8 @@ fn detached(repo: &Repo, program: &str) -> Command {
 
 /// What the next merge of PR 9 says while it waits for one that goes on
 /// without its command.
-const JOINS: &str = "merge: PR 9 waits for the run that an earlier command started, and ends as that run ends";
+const JOINS: &str =
+    "merge: PR 9 waits for the run that an earlier command started, and ends as that run ends";
 
 /// Kills each process in the session that `leader` leads, and again until
 /// none is left, as Claude Code stops a background command.

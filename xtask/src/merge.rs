@@ -902,7 +902,8 @@ fn supervised(root: &Path, number: u64, run: Option<&Run>) -> Result<process::Ex
         .is_ok()
     {}
     if status.code().is_none() && watch.timed_out.load(Ordering::SeqCst) {
-        let said = format!("merge: stopped at the {seconds} second timeout. Run it again to restart");
+        let said =
+            format!("merge: stopped at the {seconds} second timeout. Run it again to restart");
         match run {
             Some(run) => run.say(&said),
             None => eprintln!("{said}"),
@@ -1026,9 +1027,9 @@ impl Run {
         };
         let _ = io::stdout().write_all(&read("out")?);
         let _ = io::stderr().write_all(&read("err")?);
-        let ended = read("end").ok().and_then(|code| {
-            String::from_utf8_lossy(&code).trim().parse::<i32>().ok()
-        });
+        let ended = read("end")
+            .ok()
+            .and_then(|code| String::from_utf8_lossy(&code).trim().parse::<i32>().ok());
         let code = ended.ok_or_else(|| {
             Problem(format!(
                 "the run of PR {number} that an earlier command started ended without saying how"

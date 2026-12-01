@@ -508,6 +508,31 @@ fn a_confined_server_keeps_a_copy_on_write_share_s_changes_pending() {
 }
 
 #[test]
+fn a_confined_copy_on_write_server_locks_the_file_a_reader_opened() {
+    let tree = Tree::new("confined-cow-lock");
+    let pending = tree.base.join("pending");
+    fs::create_dir(&pending).unwrap();
+    let (mut server, socket) = start(&[("cow", &tree.root), ("", &pending)], None);
+    let mut guest = Guest::over(socket);
+
+    let path = tree.root.join("hello.txt");
+    let opened = File::open(&path).unwrap();
+    let hello = guest.walk("hello.txt").unwrap();
+    let reader = guest.open(hello, 0).unwrap();
+    // You save over it as an editor does, so the file it opened has no name.
+    let saved = tree.root.join("hello.txt.new");
+    fs::write(&saved, b"yours, again").unwrap();
+    fs::rename(&saved, &path).unwrap();
+    assert_eq!(guest.lock(SETLK, reader, 7, F_RDLCK, 0).0, 0);
+    let unnamed = format!("/proc/self/fd/{}", opened.as_raw_fd());
+    assert!(host_locked(Path::new(&unnamed), F_WRLCK as i16));
+    assert!(!host_locked(&path, F_WRLCK as i16));
+
+    drop(guest);
+    assert!(server.wait().unwrap().success());
+}
+
+#[test]
 fn a_copy_on_write_server_can_t_change_the_mode_or_times_of_your_file() {
     for call in ["fchmod", "futimens"] {
         let tree = Tree::new(&format!("confined-cow-turned-{call}"));

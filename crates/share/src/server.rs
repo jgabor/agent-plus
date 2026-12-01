@@ -562,6 +562,16 @@ fn busy(error: io::Error, wait: bool) -> i32 {
     }
 }
 
+/// `/proc/self/fd`, opened with `O_PATH`. Open it before the process is
+/// confined, because the filter refuses an open by a path from the top.
+fn descriptors() -> io::Result<OwnedFd> {
+    let open = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+        .open("/proc/self/fd")?;
+    Ok(open.into())
+}
+
 impl Share {
     fn new(
         root: OwnedFd,
@@ -586,11 +596,7 @@ impl Share {
                 Some((name, fd))
             }
         };
-        let descriptors = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
-            .open("/proc/self/fd")?
-            .into();
+        let descriptors = descriptors()?;
         let root = Rc::new(root);
         let node = Node {
             fd: Rc::clone(&root),

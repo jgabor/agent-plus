@@ -74,30 +74,12 @@ impl Repo {
         fs::create_dir_all(&repo.bin).unwrap();
         repo.set_gh("echo \"unexpected gh call: $*\" >&2\nexit 3\n");
         let files = [
-            (
-                "Cargo.toml",
-                "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n",
-            ),
-            (".gitignore", "/target\n"),
             ("SPEC.md", "# A\n\nOne.\n"),
-            (
-                "crates/ap/Cargo.toml",
-                "[package]\nname = \"ap\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
-            ),
-            ("crates/ap/src/main.rs", ap),
             ("harness/budgets.toml", budgets),
             ("harness/journey.toml", JOURNEY),
             ("harness/journey/one.sh", "#!/bin/sh\nexit 0\n"),
         ];
-        for (path, content) in files.iter().chain(extra) {
-            repo.write(path, content);
-        }
-        let output = repo
-            .command("cargo")
-            .arg("generate-lockfile")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{}", stderr(&output));
+        common::workspace(&repo.root, ap, files.iter().chain(extra));
         repo.git(&["init", "-q", "-b", "main"]);
         repo.commit();
         repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);

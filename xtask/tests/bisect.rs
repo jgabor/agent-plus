@@ -117,28 +117,13 @@ impl Repo {
         fs::write(repo.bin.join("passing"), "").unwrap();
         repo.set_issues(NO_ISSUES);
         repo.set_issue_comment(None);
-        let manifest = "[package]\nname = \"ap\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
-        for (path, content) in [
-            (
-                "Cargo.toml",
-                "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n",
-            ),
-            (".gitignore", "/target\n"),
+        let files = [
             ("SPEC.md", "# A\n\nOne.\n"),
-            ("crates/ap/Cargo.toml", manifest),
-            ("crates/ap/src/main.rs", ap),
             ("harness/budgets.toml", BUDGETS),
             ("harness/journey.toml", JOURNEY),
             ("harness/journey/one.sh", "#!/bin/sh\nexit 0\n"),
-        ] {
-            repo.write(path, content);
-        }
-        let output = repo
-            .command("cargo")
-            .arg("generate-lockfile")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{}", stderr(&output));
+        ];
+        common::workspace(&repo.root, ap, &files);
         let origin = repo.origin.display().to_string();
         let output = repo
             .command("git")

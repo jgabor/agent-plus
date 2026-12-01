@@ -155,28 +155,64 @@ pub fn wait_until(why: &str, mut ready: impl FnMut() -> bool) {
     }
 }
 
+/// The manifest of a package named `name`.
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+pub fn manifest(name: &str) -> String {
+    format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n")
+}
+
 /// Writes a workspace of crates into `root`, each a name and the `lib.rs` it
 /// holds, with its lockfile.
 #[allow(dead_code, reason = "each test binary uses only some of this module")]
 pub fn crates(root: &Path, crates: &[(&str, &str)]) {
     let members: Vec<String> = crates.iter().map(|(name, _)| format!("{name:?}")).collect();
-    fs::write(
-        root.join("Cargo.toml"),
-        format!(
-            "[workspace]\nmembers = [{}]\nresolver = \"3\"\n",
-            members.join(", ")
-        ),
-    )
-    .unwrap();
+    let root_manifest = format!(
+        "[workspace]\nmembers = [{}]\nresolver = \"3\"\n",
+        members.join(", ")
+    );
+    write(root, "Cargo.toml", &root_manifest);
     for (name, source) in crates {
-        fs::create_dir_all(root.join(name).join("src")).unwrap();
-        fs::write(
-            root.join(name).join("Cargo.toml"),
-            format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n"),
-        )
-        .unwrap();
-        fs::write(root.join(name).join("src/lib.rs"), source).unwrap();
+        write(root, &format!("{name}/Cargo.toml"), &manifest(name));
+        write(root, &format!("{name}/src/lib.rs"), source);
     }
+    lockfile(root);
+}
+
+/// Writes a workspace into `root` like this repository's, with every crate
+/// under `crates/`, and a binary `ap` whose `main.rs` is `ap`. Then writes
+/// `files`, each a path in `root` and what it holds, over what is there, and
+/// the lockfile.
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+pub fn workspace<'a>(
+    root: &Path,
+    ap: &str,
+    files: impl IntoIterator<Item = &'a (&'a str, &'a str)>,
+) {
+    write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n",
+    );
+    write(root, ".gitignore", "/target\n");
+    write(root, "crates/ap/Cargo.toml", &manifest("ap"));
+    write(root, "crates/ap/src/main.rs", ap);
+    for (path, content) in files {
+        write(root, path, content);
+    }
+    lockfile(root);
+}
+
+/// Writes `content` to `path` in `root`, with the directories it needs.
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+fn write(root: &Path, path: &str, content: &str) {
+    let path = root.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+/// Writes the lockfile of the workspace in `root`.
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+fn lockfile(root: &Path) {
     let output = Command::new("cargo")
         .arg("generate-lockfile")
         .current_dir(root)

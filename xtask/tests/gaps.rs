@@ -24,19 +24,9 @@ fn repository(name: &str, extra: &[(&str, &str)]) -> PathBuf {
     if root.exists() {
         fs::remove_dir_all(&root).unwrap();
     }
-    let manifest = |name: &str| {
-        format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n")
-    };
-    let (ap, demo) = (manifest("ap"), manifest("demo"));
+    let demo = common::manifest("demo");
     let files = [
-        (
-            "Cargo.toml",
-            "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n",
-        ),
-        (".gitignore", "/target\n"),
         ("SPEC.md", SPEC),
-        ("crates/ap/Cargo.toml", &ap),
-        ("crates/ap/src/main.rs", "fn main() {}\n"),
         ("crates/demo/Cargo.toml", &demo),
         ("crates/demo/src/lib.rs", CHECK_YANKEE),
         ("harness/budgets.toml", BUDGETS),
@@ -44,11 +34,7 @@ fn repository(name: &str, extra: &[(&str, &str)]) -> PathBuf {
         ("harness/journey/ok.sh", "exit 0\n"),
         ("harness/journey/bad.sh", "exit 1\n"),
     ];
-    for (path, content) in files.iter().chain(extra) {
-        let path = root.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
+    common::workspace(&root, "fn main() {}\n", files.iter().chain(extra));
     let git = |args: &[&str]| {
         let output = Command::new("git")
             .args(args)
@@ -63,13 +49,6 @@ fn repository(name: &str, extra: &[(&str, &str)]) -> PathBuf {
             .unwrap();
         assert!(output.status.success(), "{args:?}");
     };
-    let lockfile = Command::new("cargo")
-        .arg("generate-lockfile")
-        .current_dir(&root)
-        .env("CARGO_HOME", common::cargo_home())
-        .output()
-        .unwrap();
-    assert!(lockfile.status.success());
     git(&["init", "-q", "-b", "main"]);
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "start"]);

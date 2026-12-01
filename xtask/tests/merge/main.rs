@@ -362,32 +362,16 @@ impl Repo {
         repo.write_tools();
         repo.set_pr(&Pr::default());
         repo.set_issue(&["auto:merge"]);
-        let ap = "[package]\nname = \"ap\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
-        let demo = "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+        let demo = common::manifest("demo");
         let files = [
-            (
-                "Cargo.toml",
-                "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n",
-            ),
-            (".gitignore", "/target\n"),
             ("SPEC.md", SPEC),
-            ("crates/ap/Cargo.toml", ap),
-            ("crates/ap/src/main.rs", FAST),
-            ("crates/demo/Cargo.toml", demo),
+            ("crates/demo/Cargo.toml", demo.as_str()),
             ("crates/demo/src/lib.rs", NO_CHECK),
             ("harness/budgets.toml", BUDGETS),
             ("harness/journey.toml", JOURNEY),
             ("harness/journey/one.sh", "#!/bin/sh\nexit 0\n"),
         ];
-        for (path, content) in files.iter().chain(on_main) {
-            repo.write(path, content);
-        }
-        let output = repo
-            .command("cargo")
-            .arg("generate-lockfile")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{}", stderr(&output));
+        common::workspace(&repo.root, FAST, files.iter().chain(on_main));
         let origin = repo.origin.display().to_string();
         let output = repo
             .command("git")

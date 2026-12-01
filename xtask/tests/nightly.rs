@@ -184,31 +184,13 @@ impl Repo {
         // doesn't depend on whether this machine has it.
         repo.set_mutants("echo \"this test runs no mutants\" >&2\nexit 1\n");
         let files = [
-            (
-                "Cargo.toml",
-                "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n",
-            ),
-            (".gitignore", "/target\n"),
             ("SPEC.md", "# A\n\nOne.\n"),
-            (
-                "crates/ap/Cargo.toml",
-                "[package]\nname = \"ap\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
-            ),
-            ("crates/ap/src/main.rs", ap),
             ("harness/budgets.toml", BUDGETS),
             ("harness/journey.toml", JOURNEY),
             ("harness/journey/ok.sh", "#!/bin/sh\nexit 0\n"),
             ("harness/journey/bad.sh", "#!/bin/sh\nexit 1\n"),
         ];
-        for (path, content) in files.iter().chain(extra) {
-            repo.write(path, content);
-        }
-        let output = repo
-            .command("cargo")
-            .arg("generate-lockfile")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{}", stderr(&output));
+        common::workspace(&repo.root, ap, files.iter().chain(extra));
         repo.git(&["init", "-q", "-b", "main"]);
         repo.commit("Start", 72);
         repo.sync();

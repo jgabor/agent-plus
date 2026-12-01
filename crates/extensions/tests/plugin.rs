@@ -851,6 +851,47 @@ fn a_codex_compatibility_manifest_reads_as_codex_does() {
 }
 
 #[test]
+fn a_codex_manifest_reads_inline_servers_wrapped_in_mcp_servers() {
+    // Codex's `codex-rs/core-plugins/src/loader.rs`, at commit
+    // ae78265f08244e7543e783f217a8b07102653208, parses an inline
+    // `mcpServers` with `parse_plugin_mcp_config`, as it does a `.mcp.json`,
+    // which unwraps the servers in its own `mcpServers`.
+    let wrapped =
+        r#"{"mcpServers": {"mcpServers": {"notes": {"url": "https://example.com/mcp"}}}}"#;
+    let codex = Source::new(&[(CODEX, wrapped)]);
+    let plugin = codex.plugin(Harness::Codex);
+    assert_eq!(names(&plugin)["servers"], ["notes"]);
+    assert_eq!(
+        plugin.servers[0].transport,
+        mcp::Transport::Http {
+            url: "https://example.com/mcp".to_string(),
+            headers: BTreeMap::new(),
+        }
+    );
+    // Claude Code reads the inline object as the servers themselves, so the
+    // one it wraps is a server named `mcpServers`, with no `command`.
+    let claude = Source::new(&[(
+        CLAUDE_CODE,
+        r#"{"name": "p", "mcpServers": {"mcpServers": {"notes": {"url": "https://example.com/mcp"}}}}"#,
+    )]);
+    match claude.read(Harness::Claude) {
+        Err(Error::Mcp(mcp::Error::Invalid {
+            path,
+            server,
+            problem,
+        })) => assert_eq!(
+            (path.as_str(), server.as_deref(), problem),
+            (
+                CLAUDE_CODE,
+                Some("mcpServers"),
+                mcp::Problem::Missing("command")
+            )
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn a_root_plugin_json_refuses_what_agent_plugins_refuses() {
     let manifest = |rest: &str| {
         Source::new(&[(

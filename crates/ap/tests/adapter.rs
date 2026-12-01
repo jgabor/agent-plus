@@ -543,6 +543,7 @@ fn a_codex_agentfile_without_mode_starts_in_auto() {
         [
             "exec",
             "--skip-git-repo-check",
+            "--dangerously-bypass-hook-trust",
             "--approve-for-me",
             "-c",
             "sandbox_workspace_write.network_access=true",
@@ -797,6 +798,25 @@ fn a_codex_share_that_is_the_working_directory_keeps_its_rules() {
                     let trusted = format!("\"{share}\"={{trust_level=\"trusted\"}}");
                     assert!(projects[0].contains(&trusted), "{run} {share}");
                 }
+            }
+        }
+    }
+}
+
+// spec(Run): The Codex adapter also passes `--dangerously-bypass-hook-trust`, so in a headless and an interactive run, Codex runs a hook from a share that is its working directory without asking you to review it.
+// spec(Run): Such a hook runs outside Codex's sandbox.
+// spec(Run): In a headless run, Codex warns that the flag is on.
+#[test]
+fn every_codex_run_bypasses_hook_trust() {
+    // Real Codex runs the hook in T2. This checks the adapter's part: the
+    // flag, once, in every run.
+    for version in CODEX_VERSIONS {
+        for interactive in [false, true] {
+            for mode in MODES {
+                let arguments = codex::arguments(version, None, None, mode, interactive);
+                let bypass = "--dangerously-bypass-hook-trust";
+                let given = arguments.iter().filter(|a| *a == bypass).count();
+                assert_eq!(given, 1, "{version} {mode:?} {interactive}");
             }
         }
     }

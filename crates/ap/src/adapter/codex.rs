@@ -61,6 +61,13 @@
 //! can't take away a lower layer's file. So can the model, when it starts
 //! the subagent.
 //!
+//! Codex runs a hook, from a project or a plugin, only once you trust its
+//! exact definition, and keeps that trust in `~/.codex`, which a run
+//! discards. Without that trust, an interactive Codex 0.171.0 asks about the
+//! hook before its prompt, and `codex exec` skips it. So the adapter passes
+//! `--dangerously-bypass-hook-trust`, which Codex 0.137.0 to 0.171.0 take
+//! for both. Codex then shows a warning that the flag is on.
+//!
 //! An interactive Codex 0.169.0 without `-c` overrides uses a background
 //! server, which installs a package of its own and updates it. An
 //! interactive run passes `--no-daemon` wherever the version has it.
@@ -270,7 +277,8 @@ pub fn effort(version_text: &str, effort: Effort) -> (&'static str, Option<Strin
 }
 
 /// The arguments after `codex` for this version: `exec` for a headless run,
-/// which skips the git repository check, then the mode, the model, and the effort. `model` is passed unchanged.
+/// which skips the git repository check, then the bypass of hook trust, the
+/// mode, the model, and the effort. `model` is passed unchanged.
 /// Without a model or an effort, Codex uses its own default. The effort is
 /// set for plan mode too, and for the subagents it starts where the version
 /// takes that.
@@ -298,6 +306,8 @@ pub fn arguments(
     } else if at_least(&NO_DAEMON_FROM) {
         arguments.push("--no-daemon".to_owned());
     }
+    // A trusted share's hooks run as its rules do, as the module says.
+    arguments.push("--dangerously-bypass-hook-trust".to_owned());
     match mode {
         Mode::Full => arguments.push("--dangerously-bypass-approvals-and-sandbox".to_owned()),
         Mode::Auto if !interactive && at_least(&APPROVE_FOR_ME_FROM) => {

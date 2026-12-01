@@ -5,10 +5,16 @@
 //! A build asks for every grant. A run asks again only for its shares, which
 //! resolve again at every run. The promises that need a pulled image, or
 //! another agent, aren't kept yet.
+//!
+//! A run also asks you before it opens a URL that the guest asks it to, by
+//! **Sign-in** under SPEC.md's Run section. [`Opening`] decides what to ask,
+//! and [`open`] opens what you said yes to.
 
 use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
 
 use agentfile::{Error, Grants, Instruction, Location, PathGrant, print_argument};
 use store::Approvals;
@@ -179,10 +185,165 @@ fn listed(file: &Path) -> Result<Grants, String> {
     })
 }
 
+/// The program that opens a URL on your host.
+#[cfg(target_os = "macos")]
+const OPENER: &str = "open";
+#[cfg(not(target_os = "macos"))]
+const OPENER: &str = "xdg-open";
+
+/// The question about a URL that the guest asked to open, of which one is
+/// open at a time.
+#[derive(Default)]
+pub struct Opening {
+    /// The URL the open question is about.
+    asked: Option<String>,
+}
+
+impl Opening {
+    /// Takes the guest's request to open `url`. Returns the question to show
+    /// you, or `None` when the URL is refused, or when a question is open,
+    /// which drops the request.
+    pub fn ask(&mut self, url: &[u8]) -> Option<String> {
+        if self.asked.is_some() {
+            return None;
+        }
+        let url = openable(url)?;
+        self.asked = Some(url.to_owned());
+        Some(format!(
+            "ap: open in your browser? [y/N] {}",
+            print_argument(url)
+        ))
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    /// Closes the question with your answer, the first key you typed: `y` or
+    /// `Y` is yes, and any other no. Returns the URL to open on yes.
+    pub fn answer(&mut self, key: u8) -> Option<String> {
+        let url = self.asked.take()?;
+        matches!(key, b'y' | b'Y').then_some(url)
+    }
+}
+
+/// `url`, if it starts with `https://` and a host, and is printable ASCII,
+/// as a URL is.
+fn openable(url: &[u8]) -> Option<&str> {
+    if !url.iter().all(|byte| (b'!'..=b'~').contains(byte)) {
+        return None;
+    }
+    let url = std::str::from_utf8(url).ok()?;
+    let rest = url.strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = match host.strip_prefix('[') {
+        Some(literal) => literal.split_once(']')?.0,
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    (!host.is_empty()).then_some(url)
+}
+
+/// Starts your host's opener with `url` as its one argument, and no shell.
+/// It gets none of your terminal, so it can't draw over the harness, and a
+/// thread waits for it, so that it leaves nothing behind.
+pub fn open(url: &str) -> io::Result<()> {
+    let mut opener = Command::new(OPENER)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    thread::spawn(move || opener.wait());
+    Ok(())
+}
+
 /// Each line, indented by two spaces.
 fn indented(lines: impl Iterator<Item = String>) -> String {
     lines
         .map(|line| format!("  {line}"))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // spec(Run): It asks only for a URL that starts with `https://` and a host, and refuses any other URL without asking.
+    #[test]
+    fn only_a_url_that_starts_with_https_and_a_host_is_asked_about() {
+        for url in [
+            "https://example.com",
+            "https://example.com/sign-in?code=1#done",
+            "https://user@example.com:8443/",
+            "https://[::1]:8443/",
+            "https://example.com?x",
+        ] {
+            assert!(Opening::default().ask(url.as_bytes()).is_some(), "{url}");
+        }
+        for url in [
+            &b"http://example.com"[..],
+            b"HTTPS://example.com",
+            b"file:///etc/passwd",
+            b"javascript:alert(1)",
+            b"-https://example.com",
+            b"--help",
+            b"https://",
+            b"https:///path",
+            b"https://user@/",
+            b"https://:443/",
+            b"https://[]/",
+            b"https://example.com/\x1b[2J",
+            b"https://example.com/\n",
+            b"https://example.com/a b",
+            b"https://example.com/\x7f",
+            "https://example.com/\u{202e}".as_bytes(),
+            b"https://example.com/\xff",
+            b"",
+        ] {
+            let mut opening = Opening::default();
+            assert_eq!(opening.ask(url), None, "{url:?}");
+            assert!(!opening.is_open());
+        }
+    }
+
+    // spec(Run): The question shows the URL escaped as approval prompts are (see [Grants](#grants)), on one line at the bottom of your terminal, and no is the default.
+    #[test]
+    fn the_question_shows_the_url_escaped_and_no_is_the_default() {
+        let url = r#"https://example.com/a\b"c"#;
+        let question = Opening::default().ask(url.as_bytes()).unwrap();
+        assert_eq!(
+            question,
+            format!("ap: open in your browser? [y/N] {}", print_argument(url))
+        );
+        assert!(question.ends_with(r#" "https://example.com/a\\\\b\"c""#));
+        for key in [b'\r', b'\n', b'n', b'N', b'\x1b', b' ', b'\0', b'q'] {
+            let mut opening = Opening::default();
+            opening.ask(b"https://example.com").unwrap();
+            assert_eq!(opening.answer(key), None, "{key}");
+            assert!(!opening.is_open());
+        }
+        for key in [b'y', b'Y'] {
+            let mut opening = Opening::default();
+            opening.ask(b"https://example.com").unwrap();
+            assert_eq!(opening.answer(key).as_deref(), Some("https://example.com"));
+            assert!(!opening.is_open());
+        }
+        // With no question open, a key answers nothing.
+        assert_eq!(Opening::default().answer(b'y'), None);
+    }
+
+    // spec(Run): One question is open at a time, and a request that arrives while one is open is dropped.
+    #[test]
+    fn a_request_while_a_question_is_open_is_dropped() {
+        let mut opening = Opening::default();
+        opening.ask(b"https://first.example").unwrap();
+        for _ in 0..1000 {
+            assert_eq!(opening.ask(b"https://second.example"), None);
+        }
+        assert_eq!(opening.answer(b'y').as_deref(), Some("https://first.example"));
+        // Once it is answered, the next request is asked about.
+        assert!(opening.ask(b"https://second.example").is_some());
+    }
 }

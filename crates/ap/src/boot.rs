@@ -13,7 +13,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use guest::protocol::{EXEC_PORT, KEYS_PORT, MAX_BODY, PORT, Start, ToGuest, ToHost};
+use guest::protocol::{EXEC_PORT, KEYS_PORT, MAX_BODY, OPEN_PORT, PORT, Start, ToGuest, ToHost};
 #[cfg(target_os = "linux")]
 use guest::{
     Channel, Event, agent,
@@ -83,6 +83,9 @@ pub enum Report<'a> {
     Exec(u32, &'a ToHost),
     /// The guest took one more message for the command with this id.
     ExecTook(u32),
+    /// A program in the guest asks to open this URL. The guest chose every
+    /// byte.
+    Open(&'a [u8]),
 }
 
 /// What a machine boots.
@@ -381,7 +384,8 @@ fn bare_output(
         Report::Stderr(bytes) => {
             let _ = stderr.write_all(&stderr_filter.push(bytes));
         }
-        Report::Exec(..) | Report::ExecTook(_) => {}
+        // `ap boot` has no harness, so nothing asks to open a URL.
+        Report::Exec(..) | Report::ExecTook(_) | Report::Open(_) => {}
     }
 }
 
@@ -457,6 +461,7 @@ fn relayed(
         Report::Stderr(bytes) => relay.send(Piece::Stderr(bytes.to_vec())),
         Report::Exec(id, message) => relay.send(Piece::Exec(id, message.clone())),
         Report::ExecTook(id) => relay.send(Piece::ExecTook(id)),
+        Report::Open(url) => relay.send(Piece::Open(url.to_vec())),
     });
     relay.finish();
     result.map(|status| status.unwrap_or(0))
@@ -468,6 +473,7 @@ enum Piece {
     Stderr(Vec<u8>),
     Exec(u32, ToHost),
     ExecTook(u32),
+    Open(Vec<u8>),
 }
 
 /// Hands output to a thread of its own, so that a reader that doesn't read
@@ -537,6 +543,7 @@ fn forward(pieces: &Receiver<Piece>, written: &Sender<()>, mut output: impl FnMu
             Piece::Stderr(bytes) => output(Report::Stderr(bytes)),
             Piece::Exec(id, message) => output(Report::Exec(*id, message)),
             Piece::ExecTook(id) => output(Report::ExecTook(*id)),
+            Piece::Open(url) => output(Report::Open(url)),
         }
         if written.send(()).is_err() {
             return;
@@ -757,6 +764,9 @@ struct Machine<'vm, F, I> {
     spares: VecDeque<Connection>,
     /// Each command's connection, and what it has sent of a frame so far.
     bound: BTreeMap<u32, (Connection, Vec<u8>)>,
+    /// The connection that asks to open a URL, and what it has sent of its
+    /// frame so far. There is one at a time.
+    opening: Option<(Connection, Vec<u8>)>,
 }
 
 /// What the guest reported about a command beside the harness, kept until the
@@ -813,9 +823,10 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
             })
             .collect();
         let net = parts.net.zip(lines.next());
-        // Only a run has keys for its harness, and commands beside it.
+        // Only a run has keys for its harness, commands beside it, and URLs
+        // to open.
         let ports: &[u32] = match input {
-            Some(_) => &[PORT, EXEC_PORT, KEYS_PORT],
+            Some(_) => &[PORT, EXEC_PORT, KEYS_PORT, OPEN_PORT],
             None => &[PORT],
         };
         Machine {
@@ -839,6 +850,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
             keys: None,
             spares: VecDeque::new(),
             bound: BTreeMap::new(),
+            opening: None,
         }
     }
 
@@ -881,14 +893,17 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
     }
 
     /// Takes the connections the guest has opened: the first to [`PORT`] is
-    /// the init's, the first to [`KEYS_PORT`] takes the harness's keys, and
-    /// each to [`EXEC_PORT`] waits for a command.
+    /// the init's, the first to [`KEYS_PORT`] takes the harness's keys, each
+    /// to [`EXEC_PORT`] waits for a command, and one to [`OPEN_PORT`] asks to
+    /// open a URL, unless another still does.
     fn accept(&mut self) {
         while let Some(connection) = self.vsock.accept() {
             match connection.port() {
                 EXEC_PORT => self.spares.push_back(connection),
                 KEYS_PORT if self.keys.is_none() => self.keys = Some(connection),
                 KEYS_PORT => self.vsock.close(connection),
+                OPEN_PORT if self.opening.is_none() => self.opening = Some((connection, Vec::new())),
+                OPEN_PORT => self.vsock.reset(connection),
                 _ if self.connection.is_none() => self.connection = Some(connection),
                 _ => self.vsock.close(connection),
             }
@@ -954,6 +969,34 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                 ExecReport::Message(id, message) => (self.on_report)(Report::Exec(*id, message)),
                 ExecReport::Took(id) => (self.on_report)(Report::ExecTook(*id)),
             }
+        }
+    }
+
+    /// Reads the request to open a URL, once it has all come, and reports it.
+    /// The connection is closed then, so the guest knows it was taken, and
+    /// one that sends anything else, or ends first, is reset.
+    fn serve_open(&mut self) {
+        let Some((connection, mut frame)) = self.opening.take() else {
+            return;
+        };
+        let mut buffer = [0; 4096];
+        while !frame_is_complete(&frame) {
+            let len = self.vsock.recv(connection, &mut buffer);
+            if len == 0 {
+                match self.vsock.guest_finished(connection) {
+                    true => self.vsock.reset(connection),
+                    false => self.opening = Some((connection, frame)),
+                }
+                return;
+            }
+            frame.extend_from_slice(&buffer[..len]);
+        }
+        match ToHost::read(&mut frame.as_slice()) {
+            Ok(Some(ToHost::Open(url))) => {
+                self.vsock.close(connection);
+                (self.on_report)(Report::Open(&url));
+            }
+            _ => self.vsock.reset(connection),
         }
     }
 
@@ -1150,6 +1193,7 @@ impl<F: FnMut(Report), I: Line> Ports for Machine<'_, F, I> {
         self.run_host();
         self.pass_input();
         self.serve_execs();
+        self.serve_open();
         interrupt |= self.vsock.service(self.memory);
         if interrupt {
             self.interrupt.pulse();
@@ -1164,6 +1208,7 @@ impl<F: FnMut(Report), I: Line> Ports for Machine<'_, F, I> {
         }
         self.pass_input();
         self.serve_execs();
+        self.serve_open();
         if self.vsock.service(self.memory) {
             self.interrupt.pulse();
         }
@@ -1565,6 +1610,7 @@ mod tests {
         Stderr(Vec<u8>),
         Exec(u32, ToHost),
         ExecTook(u32),
+        Open(Vec<u8>),
     }
 
     type Reports<'a> = Box<dyn FnMut(Report) + 'a>;
@@ -1602,6 +1648,9 @@ mod tests {
     const MORE_KEYS: u32 = 5002;
     /// The guest port of a connection for a command beside the harness.
     const COMMAND: u32 = 5003;
+    /// The guest ports of the connections that ask to open a URL.
+    const OPENING: u32 = 5004;
+    const MORE_OPENING: u32 = 5005;
 
     fn table(queue: u16) -> u64 {
         0x1_0000 * (u64::from(queue) + 1)
@@ -1658,6 +1707,7 @@ mod tests {
                     Report::Stderr(bytes) => Seen::Stderr(bytes.to_vec()),
                     Report::Exec(id, message) => Seen::Exec(id, message.clone()),
                     Report::ExecTook(id) => Seen::ExecTook(id),
+                    Report::Open(url) => Seen::Open(url.to_vec()),
                 });
             });
             let lines = Rc::clone(&pulses);
@@ -2284,5 +2334,84 @@ mod tests {
     #[test]
     fn a_confined_ap_panics_under_rust_backtrace() {
         vmm::confine::check_panic(PANIC, true);
+    }
+
+    #[test]
+    fn a_request_to_open_a_url_is_reported_as_it_came_and_its_connection_closed() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started(&memory, &input);
+        driver.seen();
+        let url = b"-file:///etc/passwd\x1b[2J".to_vec();
+        driver.connect(OPENING, OPEN_PORT);
+        driver.say(OPENING, OPEN_PORT, &[ToHost::Open(url.clone())]);
+        assert_eq!(driver.seen(), [Seen::Open(url)]);
+        assert!(driver.shut_down(OPENING));
+        assert!(!driver.was_reset(OPENING));
+        // The next one is read as the first was.
+        driver.connect(MORE_OPENING, OPEN_PORT);
+        driver.say(MORE_OPENING, OPEN_PORT, &[ToHost::Open(b"b".to_vec())]);
+        assert_eq!(driver.seen(), [Seen::Open(b"b".to_vec())]);
+    }
+
+    #[test]
+    fn one_request_to_open_a_url_is_read_at_a_time() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started(&memory, &input);
+        driver.seen();
+        let mut frame = Vec::new();
+        ToHost::Open(b"https://a.example".to_vec())
+            .write(&mut frame)
+            .unwrap();
+        driver.connect(OPENING, OPEN_PORT);
+        driver.packet(OPENING, OPEN_PORT, OP_RW, 0, &frame[..5]);
+        driver.connect(MORE_OPENING, OPEN_PORT);
+        assert!(driver.was_reset(MORE_OPENING));
+        assert_eq!(driver.seen(), []);
+        driver.packet(OPENING, OPEN_PORT, OP_RW, 0, &frame[5..]);
+        assert_eq!(driver.seen(), [Seen::Open(b"https://a.example".to_vec())]);
+    }
+
+    #[test]
+    fn a_connection_to_open_a_url_that_sends_anything_else_is_reset() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started(&memory, &input);
+        driver.seen();
+        driver.connect(OPENING, OPEN_PORT);
+        driver.say(OPENING, OPEN_PORT, &[ToHost::Stdout(b"x".to_vec())]);
+        assert!(driver.was_reset(OPENING));
+        driver.connect(MORE_OPENING, OPEN_PORT);
+        let oversized = ((MAX_BODY + 1) as u32).to_le_bytes();
+        driver.packet(MORE_OPENING, OPEN_PORT, OP_RW, 0, &oversized);
+        assert!(driver.was_reset(MORE_OPENING));
+        assert_eq!(driver.seen(), []);
+        // Nothing reached the init's connection, and the run goes on.
+        assert!(!driver.shut_down(INIT));
+    }
+
+    #[test]
+    fn a_request_to_open_a_url_on_the_init_s_connection_is_refused() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started(&memory, &input);
+        driver.seen();
+        driver.say(INIT, PORT, &[ToHost::Open(b"https://a.example".to_vec())]);
+        assert_eq!(driver.seen(), []);
+        let error = driver.machine.outcome(Stop::Shutdown, true).unwrap_err();
+        assert_eq!(error.to_string(), "the guest's init didn't report ready");
+    }
+
+    #[test]
+    fn only_a_run_takes_requests_to_open_a_url() {
+        let memory = memory();
+        let mut driver = Driver::new(&memory, no_parts(), Some(&run()), None);
+        driver.connect(INIT, PORT);
+        driver.say(INIT, PORT, &[ready()]);
+        driver.connect(OPENING, OPEN_PORT);
+        assert!(driver.was_reset(OPENING));
+        driver.say(OPENING, OPEN_PORT, &[ToHost::Open(b"https://a.example".to_vec())]);
+        assert_eq!(driver.seen(), [Seen::Ready("6.1.0".to_owned())]);
     }
 }

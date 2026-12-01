@@ -46,6 +46,11 @@
 //! directory. Each command has its own connection, so one that doesn't read
 //! its input, or whose output isn't read, holds back only itself.
 //!
+//! Before the harness starts, the init binds its own program at [`OPENER`],
+//! in place of what the root had there. A harness that opens a URL runs it,
+//! by that name or through `BROWSER`, and it asks the host to open the URL,
+//! as [`ask_to_open`] says.
+//!
 //! The init doesn't change user itself. std spawns a program that changes
 //! user through a Unix socket, and the guest kernel has none. So the init
 //! starts its own program as [`AS_AGENT`], which becomes `agent` in
@@ -54,7 +59,8 @@
 
 use crate::linux::{self, O_NOFOLLOW, bytes_waiting, program_has_ended, readable_within};
 use crate::protocol::{
-    EXEC_PORT, Exec, GuestFile, KEYS_PORT, MAX_OUTPUT, ProtocolError, Size, Start, ToGuest, ToHost,
+    EXEC_PORT, Exec, GuestFile, KEYS_PORT, MAX_OUTPUT, OPEN_PORT, ProtocolError, Size, Start,
+    ToGuest, ToHost,
 };
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -103,6 +109,9 @@ pub const AS_AGENT: &str = "ap-as-agent";
 pub const EXEC_AS_AGENT: &str = "ap-exec-as-agent";
 /// The init's own program, which exec can reach after the root moves.
 const SELF: &str = "/proc/self/exe";
+/// Where the init binds its own program for a harness that opens a URL. It
+/// is first on the harness's `PATH`, and the host names it in `BROWSER`.
+pub const OPENER: &str = "/usr/local/bin/xdg-open";
 
 /// Output waiting to be sent. The bound stops a program from filling the
 /// guest's memory faster than the host reads.
@@ -436,6 +445,8 @@ pub fn name_bundle(env: &mut Vec<(Vec<u8>, Vec<u8>)>) {
 /// another path.
 fn harness(start: &Start, resolved: Resolved) -> Result<Command, String> {
     add_account(Path::new("/")).map_err(|error| format!("can't add the user agent: {error}"))?;
+    // Before the shares, so the program is in the run's own root.
+    place_opener().map_err(|error| format!("can't put {OPENER} in place: {error}"))?;
     // After the account, which makes the home, and before the shares, so a
     // file can only be in the run's own root.
     let mut written = Vec::new();
@@ -528,6 +539,53 @@ fn harness(start: &Start, resolved: Resolved) -> Result<Command, String> {
         )
         .current_dir(directory);
     Ok(command)
+}
+
+/// Binds the init's own program at [`OPENER`], in place of what the root had
+/// there, which it removes first, so that a symlink there leads nowhere.
+fn place_opener() -> io::Result<()> {
+    let path = Path::new(OPENER);
+    if let Some(directory) = path.parent() {
+        fs::create_dir_all(directory)?;
+    }
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o755)
+        .open(path)?;
+    let program = linux::open_path(Path::new(SELF), true)?;
+    linux::bind(&program, &linux::open_path(path, false)?)
+}
+
+/// What [`OPENER`] does, with the arguments after its name: it asks the host
+/// to open the one URL it is given, on a connection of its own to
+/// [`OPEN_PORT`], and waits for the host to take it. The host checks the URL
+/// and asks you, so the bytes go as they are. Returns the status to exit
+/// with: 0 once the host took the request, which doesn't mean it opened the
+/// URL, and 1 if it didn't.
+pub fn ask_to_open(args: &[OsString]) -> u8 {
+    let [url] = args else {
+        eprintln!("usage: xdg-open url");
+        return 1;
+    };
+    let asked = linux::connect_to_host(OPEN_PORT).and_then(|mut host| {
+        ToHost::Open(url.as_bytes().to_vec())
+            .write(&mut host)
+            .map_err(|error| io::Error::other(format!("{error:?}")))?;
+        // The host hangs up once it has the request.
+        io::copy(&mut host, &mut io::sink()).map(drop)
+    });
+    match asked {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("xdg-open: can't ask the host to open the URL: {error}");
+            1
+        }
+    }
 }
 
 /// Becomes `agent`, with no other groups, and execs `argv`. A terminal on

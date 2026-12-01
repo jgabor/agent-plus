@@ -121,6 +121,8 @@ const TOOK: u8 = 14;
 const STOP: u8 = 15;
 /// A network decision, which only a run's log holds.
 const DECISION: u8 = 16;
+/// A program in the guest asks to open a URL.
+const OPEN: u8 = 17;
 
 /// How long a harness has to exit after `SIGTERM`, before `ap stop` powers
 /// the VM off.
@@ -178,6 +180,8 @@ pub enum FromRun {
     End(End),
     /// A message for the `ap exec` with this id: its tag and its body.
     ForExec(u32, u8, Vec<u8>),
+    /// A program in the guest asks to open this URL, which `ap run` checks.
+    Open(Vec<u8>),
 }
 
 /// What a run's log holds.
@@ -339,7 +343,7 @@ pub fn send_to_exec(stream: &mut impl Write, message: &FromRun) -> io::Result<()
                 &[&[*status], reason.as_bytes()].concat(),
             );
         }
-        FromRun::ForExec(..) => return Err(bad_message()),
+        FromRun::ForExec(..) | FromRun::Open(_) => return Err(bad_message()),
     }
     stream.write_all(&frame)
 }
@@ -361,6 +365,7 @@ pub fn read_from_run(stream: &mut impl Read) -> io::Result<Option<FromRun>> {
         (FOR_EXEC, [a, b, c, d, tag, rest @ ..]) => {
             FromRun::ForExec(u32::from_le_bytes([*a, *b, *c, *d]), *tag, rest.to_vec())
         }
+        (OPEN, _) => FromRun::Open(body),
         _ => return Err(bad_message()),
     }))
 }
@@ -867,8 +872,10 @@ fn serve(
                 let body = [&[FAILED_STATUS], &boot::shown(reason).into_bytes()[..]].concat();
                 push_exec_frame(&mut message, id, FAILED, &body);
             }
-            Report::Exec(_, ToHost::Ready(_)) => return,
+            Report::Exec(_, ToHost::Ready(_) | ToHost::Open(_)) => return,
             Report::ExecTook(id) => push_exec_frame(&mut message, id, TOOK, &[]),
+            // Passed on as it came. `ap run` checks it.
+            Report::Open(url) => push_frame(&mut message, OPEN, url),
         }
         output.send(&message);
     };
@@ -1237,6 +1244,7 @@ mod tests {
         push_frame(&mut stream, STDOUT, b"out");
         push_frame(&mut stream, STDERR, b"");
         push_frame(&mut stream, FAILED, b"\x7cthe guest didn't finish");
+        push_frame(&mut stream, OPEN, b"-x\x1b");
         push_frame(&mut stream, EXITED, &[3]);
         let mut reader = stream.as_slice();
         let mut read = || read_from_run(&mut reader).unwrap();
@@ -1249,6 +1257,7 @@ mod tests {
                 "the guest didn't finish".to_owned()
             )))
         );
+        assert_eq!(read(), Some(FromRun::Open(b"-x\x1b".to_vec())));
         assert_eq!(read(), Some(FromRun::End(End::Exited(3))));
         assert_eq!(read(), None);
     }

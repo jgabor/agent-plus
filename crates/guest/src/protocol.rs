@@ -3,7 +3,8 @@
 //! A frame is a body length as a little-endian `u32`, then the body: one tag
 //! byte and a payload. Each direction has its own type and its own tags, so a
 //! request can only travel to the guest. [`ToHost`] reports what happened, and
-//! has no way to ask the host for anything.
+//! asks the host for one thing only: to open a URL, which [`ToHost::Open`]
+//! carries on a connection of its own to [`OPEN_PORT`].
 
 use std::io::{self, Read, Write};
 
@@ -19,6 +20,9 @@ pub const EXEC_PORT: u32 = 1025;
 /// The vsock port the agent connects to on the host, once, for what the host
 /// types into a harness in a terminal, and the terminal's new sizes.
 pub const KEYS_PORT: u32 = 1026;
+/// The vsock port that a program in the guest connects to on the host, once
+/// for each URL it asks the host to open.
+pub const OPEN_PORT: u32 = 1027;
 
 const RUN: u8 = 1;
 const STDOUT: u8 = 2;
@@ -34,6 +38,7 @@ const EXEC: u8 = 11;
 const EXEC_IN_TERMINAL: u8 = 12;
 const END_OF_INPUT: u8 = 13;
 const TERMINATE: u8 = 14;
+const OPEN: u8 = 15;
 
 /// Why a frame was refused. The stream can't be trusted after any of these.
 #[derive(Debug)]
@@ -183,6 +188,8 @@ pub enum ToHost {
     Ready(Vec<u8>),
     /// The harness couldn't start, for this reason.
     Failed(Vec<u8>),
+    /// Asks the host to open this URL. The guest chose every byte.
+    Open(Vec<u8>),
 }
 
 impl ToGuest {
@@ -441,6 +448,7 @@ impl ToHost {
             (EXITED, _) => Err(ProtocolError::Malformed),
             (READY, release) => Ok(Some(ToHost::Ready(release.to_vec()))),
             (FAILED, reason) => Ok(Some(ToHost::Failed(reason.to_vec()))),
+            (OPEN, url) => Ok(Some(ToHost::Open(url.to_vec()))),
             (tag, _) => Err(ProtocolError::UnknownTag(tag)),
         }
     }
@@ -452,6 +460,7 @@ impl ToHost {
             ToHost::Exited(status) => write_frame(writer, EXITED, &[*status]),
             ToHost::Ready(release) => write_frame(writer, READY, release),
             ToHost::Failed(reason) => write_frame(writer, FAILED, reason),
+            ToHost::Open(url) => write_frame(writer, OPEN, url),
         }
     }
 }

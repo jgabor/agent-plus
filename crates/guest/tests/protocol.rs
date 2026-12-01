@@ -18,6 +18,7 @@ const EXEC: u8 = 11;
 const EXEC_IN_TERMINAL: u8 = 12;
 const END_OF_INPUT: u8 = 13;
 const TERMINATE: u8 = 14;
+const OPEN: u8 = 15;
 
 fn frame(body: &[u8]) -> Vec<u8> {
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
@@ -195,6 +196,8 @@ fn every_message_survives_the_wire() {
         ToHost::Exited(0),
         ToHost::Exited(255),
         ToHost::Failed(b"no prompt".to_vec()),
+        ToHost::Open(b"https://example.com/sign-in".to_vec()),
+        ToHost::Open(vec![0, 255, b'\n']),
     ] {
         let mut wire = Vec::new();
         message.write(&mut wire).unwrap();
@@ -617,10 +620,21 @@ fn no_message_to_the_host_can_ask_it_to_run_anything() {
 
 #[test]
 fn the_guest_refuses_what_only_the_host_reads() {
-    assert!(matches!(
-        to_guest(frame(&[STDOUT, b'x'])),
-        Err(ProtocolError::UnknownTag(STDOUT))
-    ));
+    for tag in [STDOUT, OPEN] {
+        assert!(matches!(
+            to_guest(frame(&[tag, b'x'])),
+            Err(ProtocolError::UnknownTag(found)) if found == tag
+        ));
+    }
+}
+
+#[test]
+fn a_request_to_open_a_url_carries_its_bytes_as_they_are() {
+    let url = b"-https://example.com/\x1b[2J\0".to_vec();
+    let mut wire = Vec::new();
+    ToHost::Open(url.clone()).write(&mut wire).unwrap();
+    assert_eq!(wire[4], OPEN);
+    assert_eq!(to_host(wire).unwrap(), Some(ToHost::Open(url)));
 }
 
 #[test]
@@ -644,7 +658,7 @@ fn every_unknown_tag_is_refused() {
                 Err(ProtocolError::UnknownTag(found)) if found == tag
             ));
         }
-        if !(STDOUT..=READY).contains(&tag) && tag != FAILED {
+        if !(STDOUT..=READY).contains(&tag) && ![FAILED, OPEN].contains(&tag) {
             assert!(matches!(
                 to_host(frame(&[tag, 0])),
                 Err(ProtocolError::UnknownTag(found)) if found == tag

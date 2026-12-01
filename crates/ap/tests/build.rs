@@ -3724,6 +3724,33 @@ fn a_repo_with_an_object_larger_than_512_mib_fails_before_it_reads_it() {
     assert!(message.contains("larger than the limit"), "{message}");
 }
 
+/// From #1231: the remote's commit holds `big`, 64 KiB more than 512 MiB of
+/// zeros, as a delta of a few KiB that copies a blob of 64 KiB over and
+/// over. The `git` that fetches it fails before it inflates it, within a
+/// fixed memory, where it would otherwise fetch it whole.
+// spec(Sources): As `git` fetches, it holds no object larger than 512 MiB in memory.
+// spec(Sources): A fetch that would hold one fails with an error that names the source.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_remote_source_with_a_delta_larger_than_512_mib_fails_as_git_fetches_it() {
+    let scratch = Scratch::new("repo-large-delta");
+    let remote = Remote::new(&scratch, "tools");
+    common::repo::commit_delta(&remote.bare, "big", (512 << 20) + (64 << 10));
+    let dir = scratch.project("notes", &with_repo(&format!("REPO {}\n", remote.url)));
+
+    let mut command = scratch.command(&dir, &["build"], &[], "");
+    common::repo::limit_memory(&mut command, 1 << 30);
+    let output = command.output().unwrap();
+
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{message}");
+    assert!(
+        message.starts_with(&format!("Agentfile:3: {}: git fetch failed: ", remote.url)),
+        "{message}"
+    );
+    assert!(message.contains("over limit"), "{message}");
+}
+
 /// A `SOURCE` line holds a repository, a ref, the full name of the ref it
 /// resolved through or `-`, a commit, and `credentials` if it needed them.
 #[test]

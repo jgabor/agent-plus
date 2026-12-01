@@ -154,6 +154,79 @@ pub fn commit_zeros(dir: &Path, path: &str, size: u64, loose: bool) -> String {
     blob
 }
 
+/// Commits `path` in the repository `dir` after its `HEAD`, as `size` zero
+/// bytes, beside `base`, as 64 KiB of zeros, and returns the name of the
+/// blob at `path`. A pack of their own holds `base` whole, and the blob at
+/// `path` as a delta against it that copies `base` over and over, so that
+/// the pack is a few KiB whatever `size` is, and git inflates the blob only
+/// when it resolves the delta. `size` is a whole number of 64 KiB.
+pub fn commit_delta(dir: &Path, path: &str, size: u64) -> String {
+    const BASE: u64 = 64 << 10;
+    assert_eq!(size % BASE, 0);
+    // The delta's header holds the sizes of its base and its result.
+    let mut delta = Vec::new();
+    for mut value in [BASE, size] {
+        while value >= 0x80 {
+            delta.push(0x80 | value as u8);
+            value >>= 7;
+        }
+        delta.push(value as u8);
+    }
+    // Each copy of offset 0 and length 0, which means 64 KiB.
+    delta.resize(delta.len() + (size / BASE) as usize, 0x80);
+    let mut pack = b"PACK\0\0\0\x02\0\0\0\x02".to_vec();
+    let at = pack.len();
+    pack_entry(&mut pack, 3, &[], &[0; BASE as usize]);
+    // The delta's base is this far back, in git's offset encoding.
+    let mut back = pack.len() - at;
+    let mut ofs = vec![back as u8 & 0x7f];
+    while back >= 0x80 {
+        back = (back >> 7) - 1;
+        ofs.push(0x80 | (back as u8 & 0x7f));
+    }
+    ofs.reverse();
+    pack_entry(&mut pack, 6, &ofs, &delta);
+    let trailer = sha1_smol::Sha1::from(&pack).digest().bytes();
+    pack.extend_from_slice(&trailer);
+    run_with(dir, &["index-pack", "--stdin"], &pack);
+
+    let blob = |size: u64| {
+        let listing = run(
+            dir,
+            &[
+                "cat-file",
+                "--batch-all-objects",
+                "--batch-check=%(objectname) %(objecttype) %(objectsize)",
+            ],
+        );
+        let wanted = format!(" blob {size}");
+        let found = listing.lines().find(|line| line.ends_with(&wanted));
+        found.unwrap().split(' ').next().unwrap().to_string()
+    };
+    let (base, blob) = (blob(BASE), blob(size));
+    let listing = run(dir, &["ls-tree", "HEAD"]);
+    let root = format!("{listing}\n100644 blob {base}\tbase\n100644 blob {blob}\t{path}\n");
+    let root = run_with(dir, &["mktree"], root.as_bytes());
+    commit_tree(dir, &root, path);
+    blob
+}
+
+/// Adds an entry of `kind` to `pack`: its header, `base`, and `data`
+/// compressed.
+fn pack_entry(pack: &mut Vec<u8>, kind: u8, base: &[u8], data: &[u8]) {
+    let mut size = data.len();
+    let mut byte = (kind << 4) | (size & 0x0f) as u8;
+    size >>= 4;
+    while size > 0 {
+        pack.push(0x80 | byte);
+        byte = (size & 0x7f) as u8;
+        size >>= 7;
+    }
+    pack.push(byte);
+    pack.extend_from_slice(base);
+    pack.extend(miniz_oxide::deflate::compress_to_vec_zlib(data, 6));
+}
+
 fn entry(mode: u32, name: &[u8], id: git::Id) -> git::TreeEntry {
     git::TreeEntry {
         mode,

@@ -274,6 +274,8 @@ to try it in a sandbox.
 `ap build` fetches a remote source, which is any form but a local path,
 with the `git` on your host. It allows `git` only the `https` and `ssh`
 transports, and `git` checks nothing out and runs no hook.
+As `git` fetches, it holds no object larger than 512 MiB in memory. A fetch
+that would hold one fails with an error that names the source.
 
 `ap build` fetches each source without credentials first. A private source
 then uses your own git credentials: your ssh-agent and the credential

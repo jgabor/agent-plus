@@ -14,7 +14,8 @@
 //! apart. With yours, it also has your home and your global configuration,
 //! so its credential helpers find what they keep, and your ssh-agent. Either
 //! way `git` may use only the `https` and `ssh` transports, checks every
-//! object it receives, checks nothing out, and runs no hook.
+//! object it receives, checks nothing out, runs no hook, and holds no
+//! object larger than [`MAX_OBJECT`] in memory.
 //!
 //! [`Repo::image`] reads the fetched objects with `crates/git`, and writes
 //! the clone: the commit's tree, and a `.git` that holds the fetched packs,
@@ -302,7 +303,8 @@ impl Work {
 
     /// `git`, with `credentials`, as this module says. Of the environment
     /// that names git, only `GIT_SSL_CAINFO`, the certificates you trust,
-    /// stays. It speaks English, so that [`ASKED`] reads what it says.
+    /// stays. It speaks English, so that [`ASKED`] reads what it says, and
+    /// allocates no more at once than an object of [`MAX_OBJECT`] takes.
     fn git(&self, credentials: Credentials) -> Command {
         let mut command = Command::new("git");
         for (name, _) in std::env::vars_os() {
@@ -361,6 +363,9 @@ impl Work {
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_SSH_VARIANT", "ssh")
             .env("LC_ALL", "C")
+            // No allocation holds an object larger than one `ap` reads,
+            // with the NUL git adds after it, whatever the remote sends.
+            .env("GIT_ALLOC_LIMIT", (MAX_OBJECT + 1).to_string())
             // No repository around the directory it works in, such as your
             // project's, gives git its configuration.
             .env(

@@ -293,17 +293,21 @@ pub fn place(root: &Path, slot: Option<&Hold>) -> Result<Hold, Problem> {
 
 /// Most tests keep their fixtures at a fixed path in `CARGO_TARGET_TMPDIR`,
 /// and delete it before they start, so a second run with the same target
-/// directory would delete what the first uses. A relative `CARGO_TARGET_DIR`
-/// is taken from `root`, where the tests run.
+/// directory would delete what the first uses.
 fn take_target(root: &Path) -> Result<File, Problem> {
-    let target = env::var_os("CARGO_TARGET_DIR")
-        .map_or_else(|| root.join("target"), |target| root.join(target));
+    let target = target(root);
     fs::create_dir_all(&target)
         .map_err(|e| Problem(format!("couldn't create {}: {e}", target.display())))?;
     let file = open(&target, "tests.lock")?;
     take(&file, false, Wait::Target, &mut None)
         .map_err(|e| Problem(format!("couldn't take {}: {e}", target.display())))?;
     Ok(file)
+}
+
+/// The target directory that the tests in `root` build into. A relative
+/// `CARGO_TARGET_DIR` is taken from `root`, where the tests run.
+pub fn target(root: &Path) -> PathBuf {
+    env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), |target| root.join(target))
 }
 
 fn places() -> Result<usize, Problem> {

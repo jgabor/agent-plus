@@ -35,7 +35,7 @@ const HARNESSES_SCRIPT: &str = "harness/journey/08-harnesses.sh";
 /// Where that check runs, apart from the journey.
 const HARNESSES_DIRECTORY: &str = "target/harnesses";
 /// The lockfile line of each harness that a proof tests.
-const PINS: &str = "crates/t2/harnesses.lock";
+pub const PINS: &str = "crates/t2/harnesses.lock";
 /// Each harness, and the channel the check builds it from.
 const CHANNELS: [(&str, &str); 2] = [("claude", "claude:stable"), ("codex", "codex:latest")];
 

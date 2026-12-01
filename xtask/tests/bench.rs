@@ -453,6 +453,8 @@ fn a_lockfile_line_the_base_rejects_leaves_the_base_measured() {
             "    // sleep",
             "    if !lock.contains(\"\\nOS \") {\n        std::fs::write(dir.join(\"Agentfile.lock\"), format!(\"{lock}OS minimal\\n\")).unwrap();\n    }\n    // sleep",
         );
+    assert_eq!(newer.matches("OS minimal").count(), 1, "{newer}");
+    assert!(newer.contains(".lines().next()"), "{newer}");
     repo.plant(&newer);
     let output = repo.bench();
     assert_passes(&output);

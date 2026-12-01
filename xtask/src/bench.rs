@@ -787,10 +787,9 @@ fn noop_builds(
     if directory.exists() {
         fs::remove_dir_all(directory).map_err(problem)?;
     }
-    let names = ["base", "candidate"];
-    let homes = names.map(|name| directory.join("home").join(name));
-    let grants = names.map(|name| directory.join("grants").join(name));
-    let agents = names.map(|name| directory.join("agent").join(name));
+    let homes = SIDES.map(|name| directory.join("home").join(name));
+    let grants = SIDES.map(|name| directory.join("grants").join(name));
+    let agents = SIDES.map(|name| directory.join("agent").join(name));
     for (home, agent) in homes.iter().zip(&agents) {
         let cache = home.join(".cache/ap");
         fs::create_dir_all(&cache).map_err(problem)?;
@@ -802,13 +801,12 @@ fn noop_builds(
             fs::write(&path, content).map_err(problem)?;
         }
     }
-    let of = |binary: &Path| usize::from(binary != base);
     let asks = |binary: &Path| {
-        let i = of(binary);
+        let i = side(binary, base);
         ask(binary, &agents[i], &homes[i], &grants[i])
     };
     let builds = |binary: &Path| {
-        let i = of(binary);
+        let i = side(binary, base);
         build_once(binary, &grants[i], &agents[i], &homes[i])
     };
     let timed = |binary: &Path| builds(binary)?.ok_or_else(|| no_build(binary));
@@ -825,6 +823,15 @@ fn noop_builds(
         .map(|_| timed(candidate))
         .collect::<Result<_, _>>()?;
     Ok((None, median(after)))
+}
+
+/// The names of the two builds that the bench compares, in the order that
+/// `side` indexes.
+const SIDES: [&str; 2] = ["base", "candidate"];
+
+/// Which of `SIDES` `binary` is.
+fn side(binary: &Path, base: &Path) -> usize {
+    usize::from(binary != base)
 }
 
 fn no_build(binary: &Path) -> Problem {
@@ -950,21 +957,15 @@ fn runs(
     fs::create_dir_all(&cache).map_err(problem)?;
     fs::copy(harness, cache.join(&digest)).map_err(problem)?;
     copies.put(&home)?;
-    let agents = [directory.join("base"), directory.join("candidate")];
+    let agents = SIDES.map(|name| directory.join(name));
     for agent in &agents {
         fs::create_dir_all(agent).map_err(problem)?;
         fs::write(agent.join("Agentfile"), agentfile).map_err(problem)?;
         let lock = format!("HARNESS claude 0.0.0 {digest}\n");
         fs::write(agent.join("Agentfile.lock"), lock).map_err(problem)?;
     }
-    let agent_of = |binary: &Path| {
-        if binary == base {
-            &agents[0]
-        } else {
-            &agents[1]
-        }
-    };
-    let name_of = |binary: &Path| if binary == base { "base" } else { "candidate" };
+    let agent_of = |binary: &Path| &agents[side(binary, base)];
+    let name_of = |binary: &Path| SIDES[side(binary, base)];
     let timed = |binary: &Path| once(binary, name_of(binary), &home)?.ok_or_else(|| no_run(binary));
     let warm = |binary: &Path| {
         let grants = directory.join("grants").join(name_of(binary));

@@ -62,10 +62,9 @@ pub const EFFORT_VARIABLE: &str = "CLAUDE_CODE_EFFORT_LEVEL";
 /// every directory. Claude Code 2.1.323 reads it only in its checks for a
 /// directory's trust, before any record in [`STATE`]. Those checks also
 /// decide whether a repository's permission rules apply, and background
-/// sessions it starts get the variable too. A record can't cover a working
-/// directory that a symlink leads to, because Claude Code looks the record
-/// up by the path the kernel resolves, and the guest writes [`STATE`]
-/// before it mounts the shares the link may lead through.
+/// sessions it starts get the variable too. A working directory that a
+/// symlink leads to has its records only once the guest has mounted the
+/// shares the link may lead through, from [`trust`].
 ///
 /// Claude Code 2.1.94 is the first version that reads the variable. The
 /// records in [`STATE`] still count with it set: Claude Code 2.1.323 skips
@@ -178,14 +177,7 @@ const APPROVED_CHARACTERS: usize = 20;
 /// uses a key from its environment without asking only when its state lists
 /// the key's last 20 characters in `customApiKeyResponses.approved`.
 pub fn state(directory: &str, placeholder: Option<&[u8]>) -> Vec<u8> {
-    let projects: Vec<String> = (trusted(directory).iter())
-        .map(|path| {
-            format!(
-                "    {}: {{\n      \"hasTrustDialogAccepted\": true\n    }}",
-                json_string(path)
-            )
-        })
-        .collect();
+    let projects: Vec<String> = trusted(directory).iter().map(|path| record(path)).collect();
     let mut state = format!(
         "{{\n  \"hasCompletedOnboarding\": true,\n  \"projects\": {{\n{}\n  }}",
         projects.join(",\n")
@@ -199,6 +191,37 @@ pub fn state(directory: &str, placeholder: Option<&[u8]>) -> Vec<u8> {
     }
     state.extend_from_slice(b"\n}\n");
     state
+}
+
+/// `state`, from [`state`], with `directory` and every directory above it
+/// trusted too, after the directories it trusts already, or `None` when it
+/// trusts them all. The guest gives `directory` once its shares are
+/// mounted, as the path the run's working directory resolves to. Claude Code
+/// 2.1.323 loads the MCP servers and hooks that an agent definition in a
+/// project's `.claude/agents` declares only when the folder that holds that
+/// `.claude` has a record, and looks the record up by the path the kernel
+/// resolves.
+pub fn trust(state: &[u8], directory: &str) -> Option<Vec<u8>> {
+    let contains = |text: &[u8]| (state.windows(text.len())).any(|window| window == text);
+    let added: Vec<String> = (trusted(directory).iter())
+        .map(|path| record(path))
+        .filter(|record| !contains(record.as_bytes()))
+        .collect();
+    if added.is_empty() {
+        return None;
+    }
+    // The first line that closes an object in two spaces closes `projects`.
+    let end = (state.windows(4)).position(|window| window == b"\n  }")?;
+    let added = format!(",\n{}", added.join(",\n"));
+    Some([&state[..end], added.as_bytes(), &state[end..]].concat())
+}
+
+/// The record in [`STATE`] that trusts `path`.
+fn record(path: &str) -> String {
+    format!(
+        "    {}: {{\n      \"hasTrustDialogAccepted\": true\n    }}",
+        json_string(path)
+    )
 }
 
 /// What [`MCP_CONFIG`] holds for `servers`, in their order, in the format

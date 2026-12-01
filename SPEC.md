@@ -483,6 +483,10 @@ directory) and writes an image into the local store.
   directory is in a git repository doesn't ask whether to trust it. The
   adapter also sets `CLAUDE_CODE_SANDBOXED`, so an interactive run whose
   working directory goes through a symlink doesn't ask whether to trust it.
+  Each run also marks the directory its working directory resolves to, and
+  every directory above it, as trusted, so Claude Code loads the MCP servers
+  and hooks that a project's agent definitions in `.claude/agents` declare
+  even when the working directory goes through a symlink.
 - **Ephemeral.** Every run starts from the image with an empty writable
   overlay, and the overlay is discarded when the run ends. Three things
   outlast it: the state that `AUTH login` and `PERSIST` keep (see

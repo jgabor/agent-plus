@@ -13,7 +13,10 @@
 //! certificate authority joins the end of the root's [`BUNDLE`], and each of
 //! [`BUNDLE_VARIABLES`] names the bundle, in place of any value `ENV` gave.
 //! Each file the host gives is written in the root then too, once `agent`
-//! has its home, in place of what was there, and belongs to `agent`.
+//! has its home, in place of what was there, and belongs to `agent`. Once
+//! the shares are mounted, the working directory is resolved, and when it
+//! resolves to another path, each file is written again, through the handle
+//! it was written with, with what a [`Resolved`] gives for that path.
 //!
 //! A start with a terminal runs the harness in a new one, which it gets as
 //! its controlling terminal, and owns. What the terminal shows goes to the
@@ -136,14 +139,23 @@ impl Split for File {
 /// Opens a new connection to this port on the host.
 pub type Connect = fn(u32) -> io::Result<File>;
 
+/// What a file the host gave holds instead, when the working directory
+/// resolves to this path, or `None` when it holds the same.
+pub type Resolved = fn(&GuestFile, &[u8]) -> Option<Vec<u8>>;
+
 /// Serves requests until the host hangs up, or until a harness has ended.
 /// With `connect`, a harness that starts can have commands run beside it,
 /// and a harness in a terminal can take keys. Without it, a harness in a
-/// terminal fails to start.
+/// terminal fails to start. `resolved` gives what the host's files hold
+/// when the working directory resolves to another path.
 ///
 /// A refused frame ends the service. The caller powers off, and a program
 /// still running goes with the machine.
-pub fn serve(channel: &mut impl Split, connect: Option<Connect>) -> Result<(), ProtocolError> {
+pub fn serve(
+    channel: &mut impl Split,
+    connect: Option<Connect>,
+    resolved: Resolved,
+) -> Result<(), ProtocolError> {
     while let Some(request) = ToGuest::read(channel)? {
         match request {
             ToGuest::Run { argv } => {
@@ -153,7 +165,7 @@ pub fn serve(channel: &mut impl Split, connect: Option<Connect>) -> Result<(), P
                 run(command, channel, FromHost::Nothing, exec_refused)?;
             }
             ToGuest::Start(mut start) => {
-                let command = trusted(&mut start).and_then(|()| harness(&start));
+                let command = trusted(&mut start).and_then(|()| harness(&start, resolved));
                 if let (Ok(_), Some(connect)) = (&command, connect) {
                     let context = Context {
                         env: start.env.clone(),
@@ -332,16 +344,20 @@ pub fn name_bundle(env: &mut Vec<(Vec<u8>, Vec<u8>)>) {
     }
 }
 
-/// The harness's command, as `agent`, or why it can't start.
-fn harness(start: &Start) -> Result<Command, String> {
+/// The harness's command, as `agent`, or why it can't start. `resolved`
+/// gives what the host's files hold when the working directory resolves to
+/// another path.
+fn harness(start: &Start, resolved: Resolved) -> Result<Command, String> {
     add_account(Path::new("/")).map_err(|error| format!("can't add the user agent: {error}"))?;
     // After the account, which makes the home, and before the shares, so a
     // file can only be in the run's own root.
+    let mut written = Vec::new();
     for file in &start.files {
         let path = OsStr::from_bytes(&file.path).to_string_lossy();
-        place(Path::new("/"), file)
-            .and_then(|written| fchown(&written, Some(ID), Some(ID)))
+        let handle = place(Path::new("/"), file)
+            .and_then(|handle| fchown(&handle, Some(ID), Some(ID)).map(|()| handle))
             .map_err(|error| format!("can't write {path}: {error}"))?;
+        written.push(handle);
     }
     // After the account, which would try to give the agent a share's root.
     for (index, share) in start.shares.iter().enumerate() {
@@ -359,6 +375,22 @@ fn harness(start: &Start) -> Result<Command, String> {
             "the working directory {} isn't a directory",
             directory.to_string_lossy()
         ));
+    }
+    // A symlink on the way, in the root or in a share, resolves only now.
+    // The handles keep each file in the run's own root.
+    let real = fs::canonicalize(directory).map_err(|error| {
+        let shown = directory.to_string_lossy();
+        format!("can't resolve the working directory {shown}: {error}")
+    })?;
+    if real.as_os_str() != directory {
+        for (file, handle) in start.files.iter().zip(&written) {
+            if let Some(contents) = resolved(file, real.as_os_str().as_bytes()) {
+                let path = OsStr::from_bytes(&file.path).to_string_lossy();
+                (handle.set_len(0))
+                    .and_then(|()| handle.write_all_at(&contents, 0))
+                    .map_err(|error| format!("can't write {path}: {error}"))?;
+            }
+        }
     }
     let prompt = match &start.prompt {
         Some(prompt) => prompt.clone(),

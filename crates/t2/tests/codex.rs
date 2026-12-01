@@ -8,8 +8,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use agentfile::{Effort, Mode};
 use t1::started::Started;
@@ -152,19 +151,10 @@ fn interactive_codex(
     args.extend(["-c", "model_provider=\"fake\"", "-c", &provider]);
     args.push("Run the tool.");
     let mut codex = Interactive::start(scratch.ap_command(&args));
-    let deadline = Instant::now() + ANSWERS_WITHIN;
-    while tool_outputs(upstream).len() <= runs {
-        let exited = codex.run.try_wait();
-        let ran = matches!(exited, Ok(None));
-        assert!(ran, "{case}: Codex exited {exited:?}: {}", codex.shown());
-        let late = Instant::now() >= deadline;
-        assert!(
-            !late,
-            "{case}: the model got no tool's output: {}",
-            codex.shown()
-        );
-        thread::sleep(Duration::from_millis(100));
-    }
+    let what = format!("the model to get a tool's output, {case}");
+    codex.wait_until(&what, ANSWERS_WITHIN, |_| {
+        tool_outputs(upstream).len() > runs
+    });
     codex.shown()
 }
 

@@ -150,6 +150,23 @@ fn a_merge_builds_the_xtask_of_main_again_if_main_moves() {
     repo.origin(&["merge-base", "--is-ancestor", &later, &repo.head()]);
 }
 
+/// A build before the slot that fails costs only time: the merge builds under
+/// the slot instead.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_merge_whose_build_before_the_slot_fails_builds_under_it() {
+    let repo = Repo::new("checks-early-fails");
+    repo.forget_calls();
+    let output = repo.merge_running("cargo build --quiet --package xtask", "exit 1");
+    assert_merged(&repo, &output);
+    assert_eq!(builds(&repo), 2, "{}", repo.calls());
+    assert!(
+        stderr(&output).contains("the xtask of `main` is built under the slot, because"),
+        "{}",
+        stderr(&output)
+    );
+}
+
 /// Another merge builds the xtask of `main` in the same place while it waits
 /// for the slot, and this one goes on running its own.
 #[cfg(target_os = "linux")]

@@ -3,6 +3,7 @@ use super::prepare::{last_post, posts};
 use super::timeout::standing_in;
 use super::waits::changing;
 use super::*;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -283,6 +284,31 @@ fn a_merge_that_waited_records_how_long_the_slot_was_kept_after_a_verdict() {
     );
     let (waited, handoff) = (second[0].1, second[3].1);
     assert!(handoff <= waited, "{second:?}");
+}
+
+/// A verdict from before the merge began to wait, as when a refresh held the
+/// slot only to squash, counts only for the wait that came after it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_handoff_counts_only_the_wait_after_an_older_verdict() {
+    let repo = Repo::new("handoff-old");
+    let locks = repo.root.join(".git/xtask");
+    fs::create_dir_all(&locks).unwrap();
+    let an_hour_ago = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 3600;
+    fs::write(locks.join("merge-verdict"), an_hour_ago.to_string()).unwrap();
+    let slot = repo.hold("merge.lock");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let waiter = Waiter::start(&repo, &["merge", "9"], deadline);
+    slot.unlock().unwrap();
+    assert_merged(&repo, &waiter.end(&repo));
+    let head = repo.head();
+    let spent = spent(&repo.origin(&["show", &format!("{head}:harness/ledger/7.toml")]));
+    let seconds = |key: &str| spent.iter().find(|(name, _)| name == key).unwrap().1;
+    assert!(seconds("handoff") <= seconds("slot"), "{spent:?}");
 }
 
 /// Runs `xtask` with `first`, which pauses once it holds the slot, before it

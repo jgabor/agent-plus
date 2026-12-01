@@ -146,13 +146,13 @@ fn sequence(
             Decision::Merged => {}
         }
     }
-    if outer {
-        Tree::sweep(&root)?;
-    }
     // The xtask of `main` takes the slot again, ahead of every other merge,
     // because the merge that runs it lets it go, and the timeout has started
     // by then. So does a merge that a refresh runs in its turn.
     tell_supervisor(WAITING)?;
+    if outer {
+        Tree::sweep(&root)?;
+    }
     if let Some(fetched) = early {
         build_before_the_slot(&root, &fetched.main);
     }
@@ -451,6 +451,10 @@ impl Checks {
     /// its name.
     fn build(&self, root: &Path, prefix: &str, main: &str) -> Result<PathBuf, Problem> {
         let tree = Tree::at(root, self.directory.join(format!("{prefix}tree")), main)?;
+        // Another run kept it while this one waited for the tree.
+        if let Some(kept) = self.kept(main) {
+            return Ok(kept);
+        }
         let target = self.directory.join(format!("{prefix}target"));
         let built = build_xtask(&tree.path, &target, &lock::shared(&tree.path)?)?;
         drop(tree);
@@ -470,7 +474,8 @@ impl Checks {
     /// Removes the copies that no process runs, which a run leaves when it
     /// ends, except the one for `main`, which the merge in the slot runs
     /// next. Only a merge in the slot sweeps, so a copy that a merge keeps
-    /// before the slot can go only when `main` has moved on. It sees only the
+    /// before the slot goes only if the slot's holder runs another `main`,
+    /// and then that merge builds under the slot. It sees only the
     /// processes of its own PID namespace. Where the processes can't be
     /// listed, as on macOS, it keeps them all.
     fn sweep(&self, main: &str) {
@@ -587,8 +592,8 @@ struct Said {
     clock: Clock,
     /// When the merge took the slot, until its lint starts.
     taken: Option<f64>,
-    /// Whether the merge waited for the slot before the xtask of `main` ran.
-    queued: bool,
+    /// How long the merge waited for the slot before the xtask of `main` ran.
+    queued: f64,
     /// Where a verdict is written, once this holds the slot.
     verdicts: Option<PathBuf>,
 }
@@ -705,11 +710,8 @@ impl Status {
             if let Ok(waited) = env::var(WAITED) {
                 said.clock.add_waited(&waited);
             }
-            said.queued = said
-                .clock
-                .spent
-                .iter()
-                .any(|(name, seconds)| *name == "slot" && *seconds > 0.0);
+            let slot = said.clock.spent.iter().find(|(name, _)| *name == "slot");
+            said.queued = slot.map_or(0.0, |(_, seconds)| *seconds);
             said.taken = env::var(TAKEN).ok().and_then(|taken| taken.parse().ok());
         }
         let watched = Arc::downgrade(&status);
@@ -827,16 +829,20 @@ impl Status {
     }
 
     /// From now on, a verdict is written where the next to hold the slot
-    /// reads it. If this merge waited for the slot, the verdict of the one
-    /// before it says how long that one kept the slot after its verdict.
+    /// reads it. If this merge waited for the slot, the newest verdict says
+    /// how much of that wait came after it. A wait that began after the
+    /// verdict, as behind a refresh's squash, counts from where it began.
     fn holds_slot(&self, root: &Path) -> Result<(), Problem> {
         let file = lock::directory(root)?.join(VERDICT);
         let verdict = fs::read_to_string(&file).ok();
         let _ = fs::remove_file(&file);
         let mut said = self.said();
         let verdict = verdict.and_then(|verdict| verdict.trim().parse::<f64>().ok());
-        if let (true, Some(verdict), Some(taken)) = (said.queued, verdict, said.taken) {
-            said.clock.add(HANDOFF, (taken - verdict).max(0.0));
+        if let (Some(verdict), Some(taken)) = (verdict, said.taken)
+            && said.queued > 0.0
+        {
+            let after = (taken - verdict).clamp(0.0, said.queued);
+            said.clock.add(HANDOFF, after);
         }
         said.verdicts = Some(file);
         Ok(())
@@ -1461,24 +1467,24 @@ pub fn fetch(root: &Path, branch: &str) -> Result<Fetched, Problem> {
     let main = format!("+refs/heads/main:{MAIN}");
     let spec = format!("+refs/heads/{branch}:{remote}");
     base::git_text(root, &["fetch", "-q", "origin", &main, &spec])?;
-    let resolve = |name: &str| -> Result<String, Problem> {
-        Ok(base::git_text(root, &["rev-parse", name])?
-            .trim()
-            .to_string())
-    };
     Ok(Fetched {
-        main: resolve(MAIN)?,
-        branch: resolve(&remote)?,
+        main: resolve(root, MAIN)?,
+        branch: resolve(root, &remote)?,
     })
+}
+
+/// The commit that the ref `name` names.
+fn resolve(root: &Path, name: &str) -> Result<String, Problem> {
+    Ok(base::git_text(root, &["rev-parse", name])?
+        .trim()
+        .to_string())
 }
 
 /// Updates `main`'s remote-tracking branch, and says where it is now.
 pub fn fetch_main(root: &Path) -> Result<String, Problem> {
     let spec = format!("+refs/heads/main:{MAIN}");
     base::git_text(root, &["fetch", "-q", "origin", &spec])?;
-    Ok(base::git_text(root, &["rev-parse", MAIN])?
-        .trim()
-        .to_string())
+    resolve(root, MAIN)
 }
 
 /// Where a ref is on GitHub now, or `None` if it isn't there.
@@ -1802,13 +1808,8 @@ impl<'a> Early<'a> {
         if !base::git(root, &args)?.status.success() {
             return Ok(None);
         }
-        let resolve = |name: &str| -> Result<String, Problem> {
-            Ok(base::git_text(root, &["rev-parse", name])?
-                .trim()
-                .to_string())
-        };
-        early.main = resolve(&early.refs[0])?;
-        early.branch = resolve(&early.refs[1])?;
+        early.main = resolve(root, &early.refs[0])?;
+        early.branch = resolve(root, &early.refs[1])?;
         Ok(Some(early))
     }
 }

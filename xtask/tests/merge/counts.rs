@@ -389,20 +389,35 @@ fn a_change_no_test_reads_runs_no_test() {
     let output = repo.output(standing_in(&repo).args(["merge", "9"]));
     assert_merged(&repo, &output);
     assert!(
-        stderr(&output)
-            .contains("tests: nothing a test reads changed since the base's record, so no test ran"),
+        stderr(&output).contains(
+            "tests: nothing a test reads changed since the base's record, so no test ran"
+        ),
         "{}",
         stderr(&output)
     );
-    assert!(stdout(&output).contains("skip tests\n"), "{}", stdout(&output));
+    assert!(
+        stdout(&output).contains("skip tests\n"),
+        "{}",
+        stdout(&output)
+    );
     let calls = repo.calls();
     assert!(
         !calls.contains("Proving: tests") && !calls.contains("cargo test"),
         "{calls}"
     );
     // The floors, the lint, and the spec checks that need no test result ran.
-    for check in ["pass floors", "pass lint", "pass spec", "pass checks-kept", "pass hills"] {
-        assert!(stdout(&output).contains(check), "{check}: {}", stdout(&output));
+    for check in [
+        "pass floors",
+        "pass lint",
+        "pass spec",
+        "pass checks-kept",
+        "pass hills",
+    ] {
+        assert!(
+            stdout(&output).contains(check),
+            "{check}: {}",
+            stdout(&output)
+        );
     }
     let record = repo.origin(&["show", &format!("{}:harness/ledger/7.toml", repo.head())]);
     assert!(

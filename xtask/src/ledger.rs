@@ -756,8 +756,14 @@ mod tests {
     #[test]
     fn tests_or_a_journey_that_did_not_run_are_said_and_round_trip() {
         let ran = sample("").render();
-        assert!(ran.contains("spec = { proven = 417, promises = 812 }\n"), "{ran}");
-        assert!(ran.contains("journey = { passing = 7, steps = 19 }\n"), "{ran}");
+        assert!(
+            ran.contains("spec = { proven = 417, promises = 812 }\n"),
+            "{ran}"
+        );
+        assert!(
+            ran.contains("journey = { passing = 7, steps = 19 }\n"),
+            "{ran}"
+        );
         let carried = Record {
             tested: false,
             walked: false,

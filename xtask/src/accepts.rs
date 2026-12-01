@@ -1064,7 +1064,11 @@ mod tests {
 
     #[test]
     fn a_path_on_the_untested_list_is_one_of_them_or_under_one() {
-        for path in [".github/workflows/x.yml", "AGENTS.md", "harness/tasks/worker.md"] {
+        for path in [
+            ".github/workflows/x.yml",
+            "AGENTS.md",
+            "harness/tasks/worker.md",
+        ] {
             assert!(covers(&UNTESTED, path), "{path}");
         }
         for path in [
@@ -1148,7 +1152,10 @@ mod tests {
         assert_eq!(strings, ["x\\\"y", "z\"w"]);
         assert!(code.contains("f(, );"), "{code}");
         let root = Path::new("/r");
-        assert_eq!(inside(root, Path::new("/r/xtask/../AGENTS.md")).unwrap(), "AGENTS.md");
+        assert_eq!(
+            inside(root, Path::new("/r/xtask/../AGENTS.md")).unwrap(),
+            "AGENTS.md"
+        );
         assert_eq!(inside(root, Path::new("/r/..")), None);
     }
 

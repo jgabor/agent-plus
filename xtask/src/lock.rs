@@ -32,6 +32,10 @@ const PLACES_OVERRIDE: &str = "XTASK_PLACES";
 /// Kept by the merge slot's holder while it waits for a place, which every
 /// other run lets it have first.
 const AHEAD: &str = "ahead.lock";
+/// Kept shared by each merge from its wait for the merge slot to its end, and
+/// through its turn. Other runs leave the last place free while it is kept,
+/// so the proof under the slot has a place as soon as it asks.
+const RESERVED: &str = "reserved.lock";
 /// Kept by a merge while the xtask of `main` that it runs takes the slot
 /// again, which every other merge lets it have first.
 const TURN: &str = "turn.lock";
@@ -127,6 +131,8 @@ pub struct Hold {
     /// The target directory, which a place of this process's own comes with.
     target: Option<File>,
     place: Held,
+    /// The place of this process's own is the last, which a merge reserves.
+    last: bool,
     /// The activity lock, shared for a build or a run of the tests, and held
     /// alone by a bench.
     activity: Held,
@@ -144,6 +150,7 @@ impl Hold {
             directory: directory.to_path_buf(),
             target: None,
             place: Held::No,
+            last: false,
             activity: Held::No,
             turnstile: None,
             files: Vec::new(),
@@ -186,10 +193,11 @@ impl Hold {
 
     /// Between two parts of a run, such as two packages' tests, lets others
     /// go first. When the merge slot's holder waits for a place, it gets this
-    /// one, and when a bench waits for the activity lock, it gets that. Then
-    /// this takes back what it let go, in the usual order. Only a place of
-    /// this process's own lets anything go, so the merge slot's holder, and a
-    /// run whose parent passed its place down, go on.
+    /// one, and while a merge reserves the last place, a run that holds it
+    /// lets it go. When a bench waits for the activity lock, it gets that.
+    /// Then this takes back what it let go, in the usual order. Only a place
+    /// of this process's own lets anything go, so the merge slot's holder,
+    /// and a run whose parent passed its place down, go on.
     pub fn between(&mut self) -> Result<(), Problem> {
         let Some(waiting) = self.waiting()? else {
             return Ok(());
@@ -198,7 +206,8 @@ impl Hold {
         self.activity = Held::No;
         if waiting == Wait::Place {
             self.place = Held::No;
-            self.place = Held::Own(take_place(&self.directory, places()?, false)?);
+            let (place, last) = take_place(&self.directory, places()?, false)?;
+            (self.place, self.last) = (Held::Own(place), last);
         }
         if shared {
             self.activity = Held::Own(take_shared(&self.directory)?);
@@ -212,12 +221,13 @@ impl Hold {
     }
 
     /// What waiting work wants of this hold: the place, for the merge slot's
-    /// holder, or the activity lock, for a bench.
+    /// holder or for a merge that reserves it, or the activity lock, for a
+    /// bench.
     fn waiting(&self) -> Result<Option<Wait>, Problem> {
         if self.ahead || !matches!(self.place, Held::Own(_)) {
             return Ok(None);
         }
-        if kept(&self.directory, AHEAD)? {
+        if kept(&self.directory, AHEAD)? || self.last && reserved(&self.directory)? {
             return Ok(Some(Wait::Place));
         }
         if self.activity.any() && bench_waits(&self.directory)? {
@@ -268,7 +278,9 @@ pub fn testing(root: &Path) -> Result<Hold, Problem> {
 /// waits for its place apart from the rest, so that the wait doesn't count
 /// against its timeout. The holder of the merge slot, which it passes as
 /// `slot`, gets its place ahead of every run that waits for one, and keeps
-/// it to the end, because every merge waits for a proof under the slot.
+/// it to the end, because every merge waits for a proof under the slot. It
+/// tries the last place first, which every merge reserves from its wait for
+/// the slot, so it rarely waits.
 ///
 /// The place comes with the target directory, held alone and taken first, so
 /// a run never holds a place while it waits for the directory. A nested run
@@ -287,7 +299,8 @@ pub fn place(root: &Path, slot: Option<&Hold>) -> Result<Hold, Problem> {
         ));
     }
     hold.target = Some(take_target(root)?);
-    hold.place = Held::Own(take_place(&directory, places()?, hold.ahead)?);
+    let (place, last) = take_place(&directory, places()?, hold.ahead)?;
+    (hold.place, hold.last) = (Held::Own(place), last);
     Ok(hold)
 }
 
@@ -383,9 +396,11 @@ pub fn claim_slot(root: &Path) -> Result<Hold, Problem> {
 /// or waits for it first. Those that wait get it in the order they came, as
 /// `Ticket` says. While a merge keeps its turn, another that gets the slot
 /// lets it go, and waits for the turn to end, and keeps its place in the
-/// queue. The merge whose turn it is passes `ahead`, and skips the queue.
+/// queue. The merge whose turn it is passes `ahead`, and skips the queue. A
+/// merge reserves the last place from before it waits, as `RESERVED` says.
 pub fn merge_slot(root: &Path, ahead: bool, waiting: impl FnOnce()) -> Result<Hold, Problem> {
     let directory = directory(root)?;
+    let reserving = reserve(&directory)?;
     let mut waiting = Some(waiting);
     let mut wait = || waiting.take().map_or((), |waiting| waiting());
     // Given back once this holds the slot, so the next in the queue waits on
@@ -396,8 +411,9 @@ pub fn merge_slot(root: &Path, ahead: bool, waiting: impl FnOnce()) -> Result<Ho
         Some(Ticket::take(&directory, &mut wait)?)
     };
     loop {
-        let slot = slot(&directory, "merge.lock", &mut wait)?;
+        let mut slot = slot(&directory, "merge.lock", &mut wait)?;
         if ahead || !kept(&directory, TURN)? {
+            slot.files.push(reserving);
             return Ok(slot);
         }
         drop(slot);
@@ -494,8 +510,30 @@ fn numbers(queue: &Path) -> Result<Vec<u64>, Problem> {
 /// it runs takes the slot again, so that no other merge takes it in between.
 /// The merge holds the slot while it takes this, and no merge waits for this
 /// while it holds the slot. A refresh keeps it from a PR's proof to its squash.
+/// The turn reserves the last place too, while no merge holds the slot.
 pub fn merge_turn(root: &Path) -> Result<Hold, Problem> {
-    slot(&directory(root)?, TURN, || {})
+    let directory = directory(root)?;
+    let mut turn = slot(&directory, TURN, || {})?;
+    turn.files.push(reserve(&directory)?);
+    Ok(turn)
+}
+
+/// Reserves the last place until the file it returns closes, as `RESERVED`
+/// says.
+fn reserve(directory: &Path) -> Result<File, Problem> {
+    let file = open(directory, RESERVED)?;
+    file.lock_shared().map_err(|e| couldnt_take(RESERVED, e))?;
+    Ok(file)
+}
+
+/// Whether a merge reserves the last place. To tell, this takes the lock alone
+/// for a moment, and a merge that reserves the place in that moment waits.
+fn reserved(directory: &Path) -> Result<bool, Problem> {
+    match open(directory, RESERVED)?.try_lock() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(e)) => Err(couldnt_take(RESERVED, e)),
+    }
 }
 
 /// Whether this merge runs in a turn that its parent keeps.
@@ -688,49 +726,73 @@ impl Drop for Turnstile {
 /// which waits apart from the queue and keeps this file while it does.
 /// `flock` wakes waiters in no set order, so another waiter that gets a place
 /// while the holder waits gives it up, and waits until the holder has one.
-fn take_place(directory: &Path, count: usize, ahead: bool) -> Result<File, Problem> {
+/// While a merge reserves the last place, a waiter takes only the others, and
+/// gives the last up if a merge reserved it as the waiter took it. The holder
+/// tries the last first. Says whether the place is the last of several.
+fn take_place(directory: &Path, count: usize, ahead: bool) -> Result<(File, bool), Problem> {
     let couldnt = |e: std::io::Error| Problem(format!("couldn't take a place: {e}"));
     let mut waiting = None;
     let turn = open(directory, if ahead { AHEAD } else { "places.lock" })?;
     take(&turn, false, Wait::Place, &mut waiting).map_err(couldnt)?;
+    let last = |at: usize| count > 1 && at == count - 1;
     loop {
-        let place = free_place(directory, count, &mut waiting)?;
-        if ahead || !kept(directory, AHEAD)? {
-            return Ok(place);
+        let reserving = !ahead && count > 1 && reserved(directory)?;
+        let mut order: Vec<usize> = (0..count).filter(|&at| !reserving || !last(at)).collect();
+        if ahead {
+            order.reverse();
         }
-        drop(place);
-        let behind = open(directory, AHEAD)?;
-        take(&behind, true, Wait::Place, &mut waiting).map_err(couldnt)?;
+        let Some((place, at)) = free_place(directory, &order, reserving, &mut waiting)? else {
+            continue;
+        };
+        if ahead {
+            return Ok((place, last(at)));
+        }
+        if kept(directory, AHEAD)? {
+            drop(place);
+            let behind = open(directory, AHEAD)?;
+            take(&behind, true, Wait::Place, &mut waiting).map_err(couldnt)?;
+        } else if !last(at) || !reserved(directory)? {
+            return Ok((place, last(at)));
+        }
     }
 }
 
-/// The first place that is free, or that frees. `flock` can't wait for any one
-/// of several files, so this waits on each place in a thread of its own, and
-/// keeps the first it gets. A thread that gets one later finds nobody to hand
-/// it to, and frees it at once.
+/// The first of the places at `order` that is free, or that frees, and where
+/// it is. `flock` can't wait for any one of several files, so this waits on
+/// each place in a thread of its own, and keeps the first it gets. A thread
+/// that gets one later finds nobody to hand it to, and frees it at once. With
+/// `until_unreserved`, this also ends with `None` once no merge reserves the
+/// last place, so the caller can look again.
 fn free_place(
     directory: &Path,
-    count: usize,
+    order: &[usize],
+    until_unreserved: bool,
     waiting: &mut Option<Waiting>,
-) -> Result<File, Problem> {
+) -> Result<Option<(File, usize)>, Problem> {
     let couldnt = |e: std::io::Error| Problem(format!("couldn't take a place: {e}"));
-    let names: Vec<String> = (0..count).map(|i| format!("place-{i}.lock")).collect();
-    for name in &names {
-        let file = open(directory, name)?;
+    let name = |at: usize| format!("place-{at}.lock");
+    for &at in order {
+        let file = open(directory, &name(at))?;
         match file.try_lock() {
-            Ok(()) => return Ok(file),
+            Ok(()) => return Ok(Some((file, at))),
             Err(TryLockError::WouldBlock) => {}
             Err(TryLockError::Error(e)) => return Err(couldnt(e)),
         }
     }
     Waiting::start(waiting, Wait::Place);
     let (taken, first) = sync_channel(0);
-    for name in names {
-        let file = open(directory, &name)?;
+    let mut files: Vec<(File, Option<usize>)> = Vec::new();
+    for &at in order {
+        files.push((open(directory, &name(at))?, Some(at)));
+    }
+    if until_unreserved {
+        files.push((open(directory, RESERVED)?, None));
+    }
+    for (file, at) in files {
         let taken = taken.clone();
         thread::spawn(move || {
             if file.lock().is_ok() {
-                let _ = taken.send(file);
+                let _ = taken.send(at.map(|at| (file, at)));
             }
         });
     }
@@ -799,7 +861,10 @@ pub fn directory(root: &Path) -> Result<PathBuf, Problem> {
 mod tests {
     #[cfg(target_os = "linux")]
     use super::take_place;
-    use super::{Ticket, Turnstile, bench_waits, open, take_exclusive, take_shared};
+    use super::{
+        Ticket, Turnstile, bench_waits, merge_slot, merge_turn, open, place, reserved,
+        take_exclusive, take_shared,
+    };
     use std::fs::{self, TryLockError};
     #[cfg(target_os = "linux")]
     use std::os::unix::fs::MetadataExt;
@@ -1004,6 +1069,45 @@ mod tests {
         drop((ahead, next));
         queued.recv().unwrap().send(()).unwrap();
         fs::remove_dir_all(&path).unwrap();
+    }
+
+    /// A merge reserves the last place as it waits for the merge slot, and
+    /// while it holds the slot or keeps its turn. The slot's holder tries the
+    /// last place first.
+    #[test]
+    fn a_merge_reserves_the_last_place_for_the_proof_under_the_slot() {
+        let root = directory("reserve");
+        let path = super::directory(&root).map_err(|e| e.0).unwrap();
+        let reserved = || reserved(&path).map_err(|e| e.0).unwrap();
+        assert!(!reserved(), "no merge runs");
+        let other = open(&path, "merge.lock").map_err(|e| e.0).unwrap();
+        other.lock().unwrap();
+        let (told, heard) = channel();
+        let r = root.clone();
+        let merge = holder(move || {
+            merge_slot(&r, false, move || told.send(()).unwrap())
+                .map_err(|e| e.0)
+                .unwrap()
+        });
+        heard.recv().unwrap();
+        assert!(reserved(), "a merge waits for the slot");
+        drop(other);
+        let release = merge.recv().unwrap();
+        assert!(reserved(), "a merge holds the slot");
+        let turn = merge_turn(&root).map_err(|e| e.0).unwrap();
+        release.send(()).unwrap();
+        let proof = place(&root, Some(&turn)).map_err(|e| e.0).unwrap();
+        let free = |name: &str| {
+            open(&path, name)
+                .map_err(|e| e.0)
+                .unwrap()
+                .try_lock()
+                .is_ok()
+        };
+        assert!(!free("place-1.lock"), "the proof took another place");
+        assert!(free("place-0.lock"), "the proof took two places");
+        drop((proof, turn));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     /// A number that no waiter keeps, as a killed waiter leaves, holds no one

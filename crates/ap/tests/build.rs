@@ -3084,7 +3084,7 @@ fn build_unattended(scratch: &Scratch, dir: &Path) -> Output {
         .unwrap()
 }
 
-// spec(Sources): A private source then uses your own git credentials: your ssh-agent and the credential helpers in your global git configuration.
+// spec(Sources): A private source then uses your own git credentials: your ssh-agent and the credential helpers in your system and global git configuration.
 // spec(Sources): They are used on your host, only during the build, and they never reach the guest.
 // spec(Sources): A source that needs them is a [grant](#grants), because an Agentfile could otherwise copy your private code into its agent.
 // spec(Grants): | Your git credentials, for sources that need them | `REPO`, `PLUGIN`, `SKILL`, `MCP` |
@@ -3308,7 +3308,7 @@ fn what_your_credentials_fetched_reaches_no_source_without_the_grant() {
 }
 
 /// Your `~/.netrc`, and a header that your global configuration sends.
-// spec(Sources): With your credentials, `git` also reads the rest of your global configuration and your `~/.netrc`, as it always does.
+// spec(Sources): With your credentials, `git` also reads the rest of your system and global configuration and your `~/.netrc`, as it always does.
 #[test]
 fn a_private_source_signs_in_from_your_netrc_or_configuration_once_you_approve_it() {
     let netrc = format!("machine localhost login {USER} password {PASSWORD}\n");
@@ -3360,7 +3360,7 @@ fn a_remote_that_refuses_for_another_reason_is_not_asked_with_credentials() {
     assert!(source_lines(&dir).is_empty());
 }
 
-// spec(Sources): A private source then uses your own git credentials: your ssh-agent and the credential helpers in your global git configuration.
+// spec(Sources): A private source then uses your own git credentials: your ssh-agent and the credential helpers in your system and global git configuration.
 // spec(Sources): With them, `ssh` signs in only with your ssh-agent, and reads none of your ssh configuration.
 #[test]
 fn a_private_ssh_source_uses_your_ssh_agent_once_you_approve_it() {

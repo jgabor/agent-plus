@@ -1102,6 +1102,25 @@ fn killing_ap_run_ends_its_run_and_leaves_no_process_or_socket() {
     assert!(!socket.exists(), "{socket:?} outlived the run");
 }
 
+// spec(Run): **End.** A run that `ap run` started ends when that `ap run` exits, for any reason, including a closed terminal or a killed `ap run` process, and its VM stops with it.
+#[test]
+fn killing_ap_run_removes_the_run_s_directory_beside_the_sign_in() {
+    let scratch = Scratch::new("killed-login");
+    scratch.build("signed", &fake("AUTH login\nENV FAKE_HARNESS_SLEEP 60\n"));
+    let (mut run, name, _) = start_reporting(&scratch, "signed", &[]);
+    assert_eq!(run_states(&scratch, "signed"), [name]);
+    let processes = descendants(run.0.id());
+    run.0.kill().unwrap();
+    run.0.wait().unwrap();
+    // The cleanup process is one of them, and removes it before it exits.
+    ended(
+        &processes,
+        Instant::now() + Duration::from_secs(10),
+        "processes outlived the killed ap run",
+    );
+    assert_eq!(run_states(&scratch, "signed"), Vec::<String>::new());
+}
+
 /// A test that fails while `ap run` lasts, under `timeout` as most of these
 /// tests start it, has stopped that `ap run` by the time its guard drops,
 /// whether or not `timeout` gives `ap run` a signal when `timeout` dies. The
@@ -1539,7 +1558,8 @@ impl Drop for Job {
 }
 
 /// `ap run` and the processes of the run it serves: each one it started
-/// but the cleanup process, which only removes the run's socket.
+/// but the cleanup process, which only removes what the run leaves once it
+/// has ended.
 fn the_run(ap_run: u32) -> Vec<u32> {
     let started = descendants(ap_run).into_iter();
     let run = started.filter(|pid| !command_line(*pid).starts_with("ap-run-cleanup"));
@@ -3181,26 +3201,33 @@ fn persist_sessions_keeps_each_harness_s_own_history() {
     assert_eq!(sessions(&back), held, "{back}");
 }
 
+/// The directory in the store that keeps the persisted state of `agent`.
+fn state(scratch: &Scratch, agent: &str) -> PathBuf {
+    scratch.home.join(".local/share/ap/state").join(agent)
+}
+
 /// The directory in the store that keeps the sign-in of the agent `agent`
 /// for `harness`, as the share server keeps what the guest wrote there.
 fn sign_in(scratch: &Scratch, agent: &str, harness: &str) -> PathBuf {
-    let state = scratch.home.join(".local/share/ap/state").join(agent);
-    state.join("login").join(harness).join("tree")
+    state(scratch, agent)
+        .join("login")
+        .join(harness)
+        .join("tree")
 }
 
-/// The names in the store's directories for the runs of `agent` that keep
-/// what it writes beside its sign-in.
-fn run_states(scratch: &Scratch, agent: &str) -> Vec<String> {
-    let runs = scratch
-        .home
-        .join(".local/share/ap/state")
-        .join(agent)
-        .join("runs");
-    let mut names: Vec<String> = (fs::read_dir(runs).into_iter().flatten().flatten())
+/// The names in `dir`, in order, or none if it is missing.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = (fs::read_dir(dir).into_iter().flatten().flatten())
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
     names
+}
+
+/// The names of the runs of `agent` that have a directory beside its
+/// sign-in, for what they write there that isn't kept.
+fn run_states(scratch: &Scratch, agent: &str) -> Vec<String> {
+    names_in(&state(scratch, agent).join("runs"))
 }
 
 /// Runs `agent` headless with `prompt`, which signs the fake harness in or
@@ -3284,11 +3311,7 @@ fn auth_login_keeps_claude_code_s_sign_in_between_runs() {
         fs::read_to_string(tree.join(".claude.json")).unwrap(),
         account
     );
-    let mut kept: Vec<String> = (fs::read_dir(&tree).unwrap().flatten())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    kept.sort();
-    assert_eq!(kept, [".claude.json", ".credentials.json"]);
+    assert_eq!(names_in(&tree), [".claude.json", ".credentials.json"]);
 }
 
 // spec(PERSIST): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it |
@@ -3325,11 +3348,10 @@ fn auth_login_keeps_codex_s_sign_in_and_its_locks() {
         "{report}"
     );
     let tree = sign_in(&scratch, "signed", "codex");
-    let mut kept: Vec<String> = (fs::read_dir(&tree).unwrap().flatten())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    kept.sort();
-    assert_eq!(kept, ["auth.json", "auth.json.lock", "auth.lock"]);
+    assert_eq!(
+        names_in(&tree),
+        ["auth.json", "auth.json.lock", "auth.lock"]
+    );
 }
 
 // spec(PERSIST): Only `AUTH login` persists a sign-in.

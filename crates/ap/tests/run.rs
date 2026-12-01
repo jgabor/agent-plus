@@ -411,10 +411,19 @@ fn an_agent_with_an_instruction_that_isnt_built_yet_fails_before_its_vm_starts()
 #[test]
 fn a_run_with_persist_sessions_keeps_them_in_the_store_under_the_agent_s_name() {
     let scratch = Scratch::new("sessions");
-    scratch.build("kept", &format!("{RUNNABLE}AUTH login\nPERSIST sessions\n"));
+    scratch.build("kept", &format!("{RUNNABLE}PERSIST sessions\n"));
     past_checks(&scratch.ap(&["run", "kept", "-p", "hi"], &[]));
+    scratch.build(
+        "signed",
+        &format!("{RUNNABLE}AUTH login\nPERSIST sessions\n"),
+    );
+    past_checks(&scratch.ap(&["run", "signed", "-p", "hi"], &[]));
     let state = scratch.home.join(".local/share/ap/state");
-    for kept in ["kept/sessions/claude/agent", "kept/login/claude"] {
+    for kept in [
+        "kept/sessions/claude/agent",
+        "signed/sessions/claude/agent",
+        "signed/login/claude",
+    ] {
         let kept = state.join(kept);
         assert!(kept.is_dir(), "{kept:?}");
         // It is yours alone, from the store's own directory for state down.
@@ -426,7 +435,7 @@ fn a_run_with_persist_sessions_keeps_them_in_the_store_under_the_agent_s_name() 
         }
     }
     // The run's own directory beside the sign-in went with the run.
-    let runs = fs::read_dir(state.join("kept/runs")).unwrap();
+    let runs = fs::read_dir(state.join("signed/runs")).unwrap();
     assert_eq!(runs.count(), 0);
 }
 

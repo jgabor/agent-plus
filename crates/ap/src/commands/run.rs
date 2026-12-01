@@ -736,12 +736,13 @@ fn keep_pending(
             share::Mode::ReadWrite => share::Mode::ReadWrite,
             share::Mode::State => share::Mode::State,
             share::Mode::Names(names) => {
-                let dir = ap::store::run_state(root, agent, run).map_err(&kept)?;
+                let beside = fail("can't keep the run's files beside the agent's state");
+                let dir = ap::store::run_state(root, agent, run).map_err(&beside)?;
                 let directory = File::open(&dir);
                 run_states.0.push(dir);
                 let (names, ()) = names.into_parts();
-                let names = share::Names::new(names, directory.map_err(&kept)?);
-                share::Mode::Names(names.map_err(&kept)?)
+                let names = share::Names::new(names, directory.map_err(&beside)?);
+                share::Mode::Names(names.map_err(&beside)?)
             }
             share::Mode::CopyOnWrite(()) => {
                 if !made {

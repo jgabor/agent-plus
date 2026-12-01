@@ -956,10 +956,11 @@ fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
         // state is written in place of the image's.
         let (kept, _) = ap::adapter::persisted(harness, false, true);
         let paths: Vec<&str> = kept.iter().map(|kept| kept.path).collect();
-        assert_eq!(
-            paths,
-            [ap::adapter::persisted(harness, true, true).0[1].path]
-        );
+        let history = match harness {
+            agentfile::Harness::Claude => claude::SESSIONS,
+            agentfile::Harness::Codex => codex::SESSIONS,
+        };
+        assert_eq!(paths, [history]);
         let files = ap::adapter::run_files(harness, "/home/agent", None, false);
         assert!(files.absent.is_empty(), "{dir}");
     }

@@ -454,8 +454,8 @@ Once a bench has waited that long, the run or the job holds every process it
 started still, lets go of the lock until the bench ends, and then lets them
 go on. It says so on stderr as it pauses and as it goes on. A process whose
 parent had already ended goes on, as a daemon does. A pause lasts as long as
-the bench, about a minute, and a time limit inside the command keeps
-counting through it. A command that
+the bench, about a minute, and longer when a proof's journey ran long. A
+time limit inside the command keeps counting through it. A command that
 stopped instead would rarely finish, because a merge comes about every 15
 minutes.
 

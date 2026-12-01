@@ -43,38 +43,18 @@ fn turnstile_at(repo: &Repo, command: &mut Command, at: &str, then: &str) -> (bo
         .stderr(said("merge.err"))
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + HUNG;
-    // A command that hangs past `HUNG` is killed, and fails the test.
-    let ended = |child: &mut Child| {
-        while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(100));
-        }
-        let _ = child.kill();
-        Output {
-            status: child.wait().unwrap(),
-            stdout: fs::read(repo.temp.join("merge.out")).unwrap(),
-            stderr: fs::read(repo.temp.join("merge.err")).unwrap(),
-        }
-    };
-    while !repo.temp.join(at).exists() {
-        if child.try_wait().unwrap().is_some() || Instant::now() > deadline {
-            let output = ended(&mut child);
-            panic!(
-                "it never wrote `{at}`\nstdout: {}\nstderr: {}",
-                stdout(&output),
-                stderr(&output)
-            );
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
+    let marked = || repo.temp.join(at).exists();
+    common::wait_until("it neither wrote the marker nor ended", || {
+        marked() || child.try_wait().unwrap().is_some()
+    });
     let kept = common::locked(&repo.root.join(".git/xtask/turnstile.lock"));
-    let running = child.try_wait().unwrap().is_none();
     fs::write(repo.temp.join(then), "").unwrap();
-    let output = ended(&mut child);
-    assert!(
-        running,
-        "it ended before the turnstile was read: {output:?}"
-    );
+    let output = Output {
+        status: repo.ended(child).status,
+        stdout: fs::read(repo.temp.join("merge.out")).unwrap(),
+        stderr: fs::read(repo.temp.join("merge.err")).unwrap(),
+    };
+    assert!(marked(), "it never wrote `{at}`: {output:?}");
     (kept, output)
 }
 

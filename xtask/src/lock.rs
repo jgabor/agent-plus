@@ -59,8 +59,6 @@ const GIVE_WAY_OVERRIDE: &str = "XTASK_GIVE_WAY_SECONDS";
 /// no longer than this, and no command gives way to a bench that only asks,
 /// because this is less than `GIVE_WAY_SECONDS`.
 const ASK_SECONDS: u64 = 240;
-/// Replaces `ASK_SECONDS`.
-const ASK_OVERRIDE: &str = "XTASK_ASK_SECONDS";
 
 /// What a take waits for, when it can't have its lock at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -531,8 +529,7 @@ impl Bench {
     /// this never waits: while anything else keeps the turnstile, such as
     /// another bench that has asked already, this asks nothing.
     pub fn ask(&mut self) -> Result<(), Problem> {
-        let seconds = limit::seconds(ASK_OVERRIDE, ASK_SECONDS)?;
-        self.ask_for(Duration::from_secs(seconds))
+        self.ask_for(Duration::from_secs(ASK_SECONDS))
     }
 
     fn ask_for(&mut self, limit: Duration) -> Result<(), Problem> {

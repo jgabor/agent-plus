@@ -577,9 +577,9 @@ fn outwait_the_timeout(repo: &Repo, holding_from: Option<&str>, bench_from: &str
             fs::read_to_string(repo.temp.join("merge.err")).unwrap()
         );
     };
-    // A bench keeps the turnstile for as long as it waits for the lock. A
-    // build only passes through it, so the bench waits once the proof has
-    // reached it and the turnstile is held twice in a row.
+    // A proof's bench keeps the turnstile from its ask, through its builds
+    // and its wait for the lock, so once the bench has started and the
+    // turnstile is held twice in a row, the bench builds or waits.
     let turnstile = lock("turnstile.lock");
     let held = || match turnstile.try_lock() {
         Ok(()) => turnstile.unlock().is_err(),

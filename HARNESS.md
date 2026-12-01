@@ -1090,12 +1090,12 @@ back of the queue again. A worker's harness can stop the command, and Claude
 Code does so by killing each process in the command's session, so the merge's
 supervisor runs in a session of its own. While such a merge goes on, the next
 run of the same command for the PR waits for it, and proves nothing. It then
-says what that merge said from the slot on, and ends as it ended. A merge that
-another merge's proof starts, as that proof's tests do, keeps its supervisor
-in its caller, so that it ends with that proof. Running a merge again
-otherwise starts over from the fetch, and so does running it after a kill at
-any step. A merge stopped at the timeout posts `failure` on the head that the
-PR shows.
+says what that merge said, and ends as it ended. A merge that another merge's
+proof starts, as that proof's tests do, keeps its supervisor in its caller, so
+that it ends with that proof. So does a merge that a refresh runs in its turn,
+so that nothing it started outlives the turn. Running a merge again otherwise
+starts over from the fetch, and so does running it after a kill at any step. A
+merge stopped at the timeout posts `failure` on the head that the PR shows.
 One whose caller stops it can leave `pending` until the next proof.
 The timeout stops while `main`'s xtask waits to take the slot again, because
 the slot is let go as the merge starts that xtask.

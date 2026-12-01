@@ -721,39 +721,40 @@ fn stop_session(leader: u32) {
 
 /// Starts a merge of PR 9 with `env` as a harness starts a background command,
 /// in a session of its own, and stops it as Claude Code does once the proof
-/// begins its format check, where the proof then runs `then`. Then starts the
-/// next merge of PR 9, as the worker does, and returns once that one says it
-/// waits for the first.
+/// begins its format check, where the proof then runs `then`. The command's
+/// output goes with it, so the merge that goes on writes to closed pipes. Then
+/// starts the next merge of PR 9, as the worker does, and returns once that
+/// one says it waits for the first.
 fn stopped_during_the_proof(repo: &Repo, env: &[(&str, &str)], then: &str) -> Waiter {
     let proving = repo.bin.join("proving");
-    // To files, because the merge that goes on keeps them open.
-    let said = |name: &str| fs::File::create(repo.temp.join(name)).unwrap();
-    let mut caller = detached(repo, "setsid")
-        .arg(env!("CARGO_BIN_EXE_xtask"))
-        .args(["merge", "9"])
-        .envs(env.iter().copied())
-        .env("RUN_ON", "cargo fmt --all")
-        .env(
-            "RUN_COMMAND",
-            format!(": > '{}'; {then}", proving.display()),
-        )
-        .stdin(Stdio::null())
-        .stdout(said("first.out"))
-        .stderr(said("first.err"))
-        .spawn()
-        .unwrap();
-    common::wait_until("the proof never began", || {
-        proving.exists() || caller.try_wait().unwrap().is_some()
-    });
-    stop_session(caller.id());
-    let ended = caller.wait().unwrap();
-    assert_eq!(
-        ended.code(),
-        None,
-        "the first merge ended on its own\n{}\n{}",
-        fs::read_to_string(repo.temp.join("first.out")).unwrap(),
-        fs::read_to_string(repo.temp.join("first.err")).unwrap()
+    let mut caller = piped(
+        detached(repo, "setsid")
+            .arg(env!("CARGO_BIN_EXE_xtask"))
+            .args(["merge", "9"])
+            .envs(env.iter().copied())
+            .env("RUN_ON", "cargo fmt --all")
+            .env(
+                "RUN_COMMAND",
+                format!(": > '{}'; {then}", proving.display()),
+            ),
     );
+    let mut ended_early = None;
+    common::wait_until("the proof never began", || {
+        ended_early = caller.try_wait().unwrap();
+        proving.exists() || ended_early.is_some()
+    });
+    if ended_early.is_some() {
+        let output = repo.ended(caller);
+        panic!(
+            "the first merge ended on its own\n{}\n{}",
+            stdout(&output),
+            stderr(&output)
+        );
+    }
+    stop_session(caller.id());
+    drop(caller.stdout.take());
+    drop(caller.stderr.take());
+    assert_eq!(caller.wait().unwrap().code(), None);
     let deadline = Instant::now() + Duration::from_secs(120);
     Waiter::start_until(
         &mut detached(repo, env!("CARGO_BIN_EXE_xtask")),

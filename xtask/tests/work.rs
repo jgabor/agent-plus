@@ -823,18 +823,27 @@ fn a_gh_that_fails_without_reading_its_input_reports_its_own_error() {
     );
 }
 
+const CLAIM_WAITS: &str =
+    "note: waiting for claim.lock, which another claim or status on this machine holds";
+
 #[test]
 fn a_claim_waits_for_another_claim_on_this_machine() {
     let repo = Repo::new("claim-lock", &[claimed(7, T)]);
     repo.git(&["checkout", "-q", "-b", "7-x"]);
     let held = common::hold(&repo.root, "claim.lock");
+    let errors = repo.root.join("claim-stderr");
     let mut child = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .args(["claim", "7"])
-        .stderr(std::process::Stdio::null())
+        .stderr(fs::File::create(&errors).unwrap())
         .spawn()
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    common::wait_until("the claim never said it waits for claim.lock", || {
+        let said = fs::read_to_string(&errors).unwrap();
+        let exited = child.try_wait().unwrap();
+        assert!(exited.is_none(), "the claim didn't wait: {said}");
+        said.contains(CLAIM_WAITS)
+    });
     assert_eq!(repo.calls(), "");
     held.unlock().unwrap();
     assert_eq!(child.wait().unwrap().code(), Some(1));

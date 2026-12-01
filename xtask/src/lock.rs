@@ -364,9 +364,14 @@ pub fn bench_waits(directory: &Path) -> Result<bool, Problem> {
 }
 
 /// Held while a claim reads and writes GitHub, so that two claims on this
-/// machine can't interleave. Rules on the comments cover anything else.
+/// machine can't interleave. Rules on the comments cover anything else. Says
+/// on stderr when it has to wait.
 pub fn claim_slot(root: &Path) -> Result<Hold, Problem> {
-    slot(&directory(root)?, "claim.lock", || {})
+    slot(&directory(root)?, "claim.lock", || {
+        eprintln!(
+            "note: waiting for claim.lock, which another claim or status on this machine holds"
+        );
+    })
 }
 
 /// Held for a whole merge, so that only one runs at a time and each is tested

@@ -22,7 +22,6 @@ use std::io::Write;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitStatus, Stdio};
-use std::sync::OnceLock;
 use std::time::Duration;
 use t1::{guest_binary, kernel};
 
@@ -103,16 +102,6 @@ impl Attempt {
     }
 }
 
-fn kernel_path() -> &'static Path {
-    static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(kernel::vmlinux)
-}
-
-fn ap_path() -> &'static Path {
-    static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(guest_binary::ap)
-}
-
 /// Where one check keeps its files, named per process, because another run
 /// of this suite may share the target directory.
 fn scratch(label: &str) -> PathBuf {
@@ -154,6 +143,8 @@ fn check(label: &str, confine: bool) -> Result<(), String> {
     let directory = scratch(label);
     let target = directory.join("unrelated");
     fs::write(&target, TARGET_CONTENTS).unwrap();
+    let kernel = kernel::vmlinux();
+    let ap = guest_binary::ap();
     let mut failures = Vec::new();
     for attempt in ATTEMPTS {
         let log = directory.join(format!("{}.log", attempt.name()));
@@ -162,8 +153,8 @@ fn check(label: &str, confine: bool) -> Result<(), String> {
             .env(ATTEMPT_VARIABLE, attempt.name())
             .env(CONFINE_VARIABLE, if confine { "on" } else { "off" })
             .env(LOG_VARIABLE, &log)
-            .env(KERNEL_VARIABLE, kernel_path())
-            .env(INIT_VARIABLE, ap_path())
+            .env(KERNEL_VARIABLE, &kernel)
+            .env(INIT_VARIABLE, &ap)
             .env(TARGET_VARIABLE, &target)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -260,12 +251,15 @@ fn check_ap_boot() -> Result<(), String> {
     let home = scratch("ap-boot");
     let store = Store::new(home.join(".local/share/ap"));
     store
-        .put(fetch::kernel().sha256, File::open(kernel_path()).unwrap())
+        .put(
+            fetch::kernel().sha256,
+            File::open(kernel::vmlinux()).unwrap(),
+        )
         .unwrap();
     let own = fs::read_to_string("/proc/self/status").unwrap();
     let own_filters = status_field(&own, "Seccomp_filters").unwrap_or(0);
 
-    let mut ap = Command::new(ap_path())
+    let mut ap = Command::new(guest_binary::ap())
         .args(["boot", "--timeout", "30"])
         .env_clear()
         .env("HOME", &home)

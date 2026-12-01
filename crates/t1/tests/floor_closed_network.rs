@@ -21,7 +21,6 @@ use std::os::unix::net::UnixDatagram;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitStatus, Output, Stdio};
-use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -76,18 +75,6 @@ fn link() -> (UnixDatagram, UnixDatagram) {
     }
 }
 
-/// Built and fetched once, because the tests in this file run at once.
-fn shared() -> &'static (PathBuf, PathBuf, PathBuf) {
-    static PATHS: OnceLock<(PathBuf, PathBuf, PathBuf)> = OnceLock::new();
-    PATHS.get_or_init(|| {
-        (
-            guest_binary::ap(),
-            guest_binary::fake_harness(),
-            kernel::vmlinux(),
-        )
-    })
-}
-
 /// A home of its own, with the kernel and the OS layer in its store and the
 /// fake harness in its download cache, so that `ap` reads none of the owner's
 /// files and fetches nothing.
@@ -104,7 +91,10 @@ impl Scratch {
         let _ = fs::remove_dir_all(&root);
         let home = root.join("home");
         Store::new(home.join(".local/share/ap"))
-            .put(fetch::kernel().sha256, File::open(&shared().2).unwrap())
+            .put(
+                fetch::kernel().sha256,
+                File::open(kernel::vmlinux()).unwrap(),
+            )
             .unwrap();
         os::put(&home.join(".local/share/ap"));
         let runtime = root.join("runtime");
@@ -119,12 +109,12 @@ impl Scratch {
     /// Builds `name`, an agent with a closed network whose fake harness
     /// reports, then sleeps.
     fn build(&self, name: &str) {
-        let fake = &shared().1;
-        let sum = Command::new("sha256sum").arg(fake).output().unwrap();
+        let fake = guest_binary::fake_harness();
+        let sum = Command::new("sha256sum").arg(&fake).output().unwrap();
         let digest = String::from_utf8(sum.stdout).unwrap()[..64].to_owned();
         let cache = self.home.join(".cache/ap");
         fs::create_dir_all(&cache).unwrap();
-        fs::copy(fake, cache.join(&digest)).unwrap();
+        fs::copy(&fake, cache.join(&digest)).unwrap();
         let dir = self.root.join(name);
         fs::create_dir_all(&dir).unwrap();
         let agentfile = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
@@ -155,7 +145,7 @@ impl Scratch {
         let mut command = Command::new("timeout");
         command
             .args(["-k", "10", TIMEOUT])
-            .arg(&shared().0)
+            .arg(guest_binary::ap())
             .env_clear()
             .env("HOME", &self.home)
             .env("XDG_RUNTIME_DIR", &self.runtime);

@@ -13,6 +13,14 @@
 //! it.
 //!
 //! ```text
+//! OS minimal 13-ap.2 92bc91d05…
+//! ```
+//!
+//! `OS` holds the OS image's tier, its version, and the SHA-256 digest of
+//! its layer, which [`Image::url`] downloads. A lockfile with no `OS` line
+//! gets the image `ap` pins, [`Image::pinned`].
+//!
+//! ```text
 //! SOURCE https://github.com/torvalds/linux v6.12 refs/tags/v6.12 adc218676…
 //! SOURCE https://github.com/me/private HEAD refs/heads/main 5f0c6e1b2… credentials
 //! ```
@@ -75,6 +83,11 @@ pub const CODEX_HOST_ASSET: &str = "codex-code-mode-host-x86_64-unknown-linux-mu
 /// 0.129.0.
 pub const CODEX_BWRAP_ASSET: &str = "bwrap-x86_64-unknown-linux-musl.zst";
 
+/// Where the guest's releases are published.
+/// `<base>/os-minimal-<version>/minimal.erofs` is a version's `OS minimal`
+/// layer.
+const GUEST: &str = "https://github.com/jgabor/agent-plus-guest/releases/download";
+
 /// The prefix of a Codex release's tag, before its version.
 const CODEX_TAG: &str = "rust-v";
 
@@ -106,7 +119,32 @@ const MAX_TEXT_BYTES: u64 = 64 * 1024;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lock {
     pub harness: Option<Locked>,
+    pub os: Option<Image>,
     pub sources: Vec<Source>,
+}
+
+/// The `OS minimal` image a lockfile pins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    /// The version of the guest's release that publishes it.
+    pub version: String,
+    /// The SHA-256 digest of its layer.
+    pub sha256: String,
+}
+
+impl Image {
+    /// The image this `ap` pins, from `guest/os/pin.toml`.
+    pub fn pinned() -> Image {
+        Image {
+            version: fetch::os_version().to_string(),
+            sha256: fetch::os().sha256.to_string(),
+        }
+    }
+
+    /// Where its layer is published.
+    pub fn url(&self) -> String {
+        format!("{GUEST}/os-minimal-{}/minimal.erofs", self.version)
+    }
 }
 
 /// A remote source a lockfile pins.
@@ -222,6 +260,26 @@ impl Lock {
                         }
                     }
                 }
+                "OS" if lock.os.is_some() => {
+                    return Err(fail("a second `OS`".to_string()));
+                }
+                "OS" => match arguments.as_slice() {
+                    [tier, version, sha256]
+                        if tier == "minimal"
+                            && check_version(version).is_ok()
+                            && is_digest(sha256) =>
+                    {
+                        lock.os = Some(Image {
+                            version: version.clone(),
+                            sha256: sha256.clone(),
+                        });
+                    }
+                    _ => {
+                        return Err(fail(
+                            "`OS` takes `minimal`, a version, and a SHA-256 digest".to_string(),
+                        ));
+                    }
+                },
                 "SOURCE" => {
                     let (fields, credentials) = match arguments.as_slice() {
                         [fields @ .., last] if last == "credentials" => (fields, true),
@@ -274,9 +332,16 @@ impl Lock {
             .find(|source| source.repository == repository && source.reference == reference)
     }
 
+    /// The OS image a build uses: the one the lock records, or else the one
+    /// `ap` pins.
+    pub fn image(&self) -> Image {
+        self.os.clone().unwrap_or_else(Image::pinned)
+    }
+
     /// Forgets what `ap update` resolves again: every source, and the
     /// harness when `agent` names a channel. An exact version keeps the
-    /// digest its lock records.
+    /// digest its lock records. The OS image stays until the build replaces
+    /// it.
     pub fn forget(&mut self, agent: &Agent) {
         self.sources.clear();
         if !is_exact(&agent.version) {
@@ -292,6 +357,9 @@ impl Lock {
     /// The text of the lockfile.
     pub fn text(&self) -> String {
         let mut text = self.harness_text();
+        if let Some(image) = &self.os {
+            text.push_str(&format!("OS minimal {} {}\n", image.version, image.sha256));
+        }
         for source in &self.sources {
             let name = source.resolved.name.as_deref().unwrap_or("-");
             text.push_str(&format!(

@@ -26,11 +26,23 @@ use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 /// that records a layer's zstd level, so a build that reads the layer, as a
 /// boot does, fails. T1 builds with the real layer.
 pub fn seed_os(root: &Path) {
+    seed_layer(root, ap::fetch::os().sha256);
+}
+
+/// Puts a stand-in, as [`seed_os`] does, for the layer with the digest
+/// `sha256`.
+pub fn seed_layer(root: &Path, sha256: &str) {
     let layers = root.join("zstd-layers");
     fs::create_dir_all(&layers).unwrap();
     // A zstd skippable frame of one byte, which holds level 3.
     let level_frame = [0x5a, 0x2a, 0x4d, 0x18, 1, 0, 0, 0, 3];
-    fs::write(layers.join(ap::fetch::os().sha256), level_frame).unwrap();
+    fs::write(layers.join(sha256), level_frame).unwrap();
+}
+
+/// The lockfile's line for the `OS minimal` layer in `guest/os/pin.toml`.
+pub fn os_line() -> String {
+    let sha256 = ap::fetch::os().sha256;
+    format!("OS minimal {} {sha256}\n", ap::fetch::os_version())
 }
 
 /// The file the tests lock as their harness. A build only stores it, so any
@@ -57,8 +69,8 @@ pub fn codex_file() -> Vec<u8> {
 /// Puts the file for [`HARNESS`] in the download cache under `home`, and
 /// writes the lockfile next to the Agentfile in `dir` that pins it, for the
 /// harness the Agentfile names and the version it names, or `0.0.0` for a
-/// channel. Claude Code's file is [`HARNESS`], and Codex's is
-/// [`codex_file`].
+/// channel, and the pinned `OS minimal` layer. Claude Code's file is
+/// [`HARNESS`], and Codex's is [`codex_file`].
 pub fn pin_harness(home: &Path, dir: &Path) {
     let source = fs::read_to_string(dir.join("Agentfile")).unwrap_or_default();
     let agent = source
@@ -84,7 +96,7 @@ pub fn pin_harness(home: &Path, dir: &Path) {
     let host = if harness == "codex" { " - -" } else { "" };
     fs::write(
         dir.join("Agentfile.lock"),
-        format!("HARNESS {harness} {version} {sha256}{host}\n"),
+        format!("HARNESS {harness} {version} {sha256}{host}\n{}", os_line()),
     )
     .unwrap();
 }

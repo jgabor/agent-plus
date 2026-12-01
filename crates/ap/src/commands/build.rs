@@ -4,11 +4,13 @@
 //! harness configuration into a layer, and records the agent in the store. A
 //! layer whose key an agent already recorded is a hit, and isn't built again.
 //!
-//! The agent's bottom layer is the pinned `OS minimal` layer, downloaded only
-//! if the store doesn't have it. The harness layer comes from the file that
-//! `Agentfile.lock` pins. After approval, a lock that doesn't resolve `AGENT`
-//! resolves again, the file is downloaded into the download cache unless it
-//! holds it, and a changed lock is written, as `ap::lock::settle` says. Each
+//! The agent's bottom layer is the `OS minimal` layer that `Agentfile.lock`
+//! pins, or else the one `ap` pins, downloaded only if the store doesn't have
+//! it. Once it is stored, the lock records it. The harness layer
+//! comes from the file that `Agentfile.lock` pins. After approval, a lock that
+//! doesn't resolve `AGENT` resolves again, the file is downloaded into the
+//! download cache unless it holds it, and a changed lock is written, as
+//! `ap::lock::settle` says. Each
 //! `REPO` the lock doesn't pin resolves then too, as `ap::source` says, and
 //! its layer fetches the commit, unless the store has the layer or the
 //! download cache has the commit. Each of those fetches without credentials
@@ -32,7 +34,7 @@
 //! fail.
 //!
 //! `ap update` builds the same way, once `ap::lock::Lock::forget` has
-//! forgotten what it resolves again.
+//! forgotten what it resolves again, with the OS image `ap` pins.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -164,8 +166,8 @@ enum Content {
     /// A `SKILL` with a remote source, from its fetch in the download cache.
     Skills(source::Skills),
     Image(Vec<u8>),
-    /// A layer to download, unless the store has it.
-    Fetch(Pin<'static>),
+    /// The OS image's layer, to download unless the store has it.
+    Fetch(lock::Image),
     /// The locked harness, from its files in the download cache.
     Harness(Locked, PathBuf),
     /// A `REPO`, from its fetch in the download cache.
@@ -257,6 +259,13 @@ fn build(args: &Args) -> Result<(), String> {
     {
         lock.forget(&settings.agent);
     }
+    // The OS image the layers are built with: the one the lock records, or
+    // for `ap update` the one `ap` pins. The lock keeps the image it records
+    // until the store has this one.
+    let image = match args.update {
+        true => lock::Image::pinned(),
+        false => lock.image(),
+    };
     let cache = lock::cache(
         std::env::var_os("XDG_CACHE_HOME").as_deref(),
         Some(home.as_os_str()),
@@ -268,6 +277,7 @@ fn build(args: &Args) -> Result<(), String> {
     };
     let cached = Cached {
         lock: &lock,
+        image: &image,
         cache: cache.as_deref(),
     };
     let first = plan(&instructions, &mut resolved, &cached, dir_name).map_err(report)?;
@@ -389,6 +399,7 @@ fn build(args: &Args) -> Result<(), String> {
             None => {
                 let cached = Cached {
                     lock: &lock,
+                    image: &image,
                     cache: Some(&cache),
                 };
                 let again =
@@ -474,7 +485,10 @@ fn build(args: &Args) -> Result<(), String> {
             Err(error) => return Err(format!("ap: {error}")),
         }
     };
-    if marked {
+    // The store has the OS image now, so the lock records it.
+    let os_changed = lock.os.as_ref() != Some(&image);
+    lock.os = Some(image);
+    if marked || os_changed {
         lock.write(&lock_path)
             .map_err(|error| format!("ap: {error}"))?;
     }
@@ -543,8 +557,9 @@ enum Made {
     Hit(String),
     /// An image to put at a zstd level.
     Image(Vec<u8>, i8),
-    /// A layer to download at a zstd level, unless the store has it.
-    Fetch(Pin<'static>, i8),
+    /// The OS image's layer, to download at a zstd level unless the store
+    /// has it.
+    Fetch(lock::Image, i8),
 }
 
 /// Puts each layer in the store, unless an agent already recorded its key
@@ -617,13 +632,15 @@ fn store_layers(
     for (key, label, content) in made {
         let (status, digest) = match content {
             Made::Hit(digest) => ("hit", digest),
-            Made::Fetch(pin, level) => {
+            Made::Fetch(image, level) => {
+                let url = image.url();
+                let pin = Pin {
+                    url: &url,
+                    sha256: &image.sha256,
+                };
                 let fetched = fetch::layer(layers, &client, &pin, level)
                     .map_err(|error| format!("ap: {label}: {error}"))?;
-                (
-                    if fetched { "fetched" } else { "hit" },
-                    pin.sha256.to_string(),
-                )
+                (if fetched { "fetched" } else { "hit" }, image.sha256)
             }
             Made::Image(image, level) => {
                 put.push((built.len(), image, level));
@@ -681,6 +698,8 @@ impl Resolved {
 /// What the lockfile pins, and the download cache that holds it.
 struct Cached<'a> {
     lock: &'a Lock,
+    /// The OS image to build with.
+    image: &'a lock::Image,
     /// `None` when there is no place for the cache.
     cache: Option<&'a Path>,
 }
@@ -803,12 +822,13 @@ fn plan(
         return Err(errors);
     };
     let level = settings.compression.level();
+    let image = cached.image.clone();
     planned.push(Planned {
         line: os_line.unwrap_or(1),
         label: "OS minimal".to_string(),
-        key: os_key(fetch::os().sha256),
+        key: os_key(&image.sha256),
         level: BASE_LEVEL,
-        content: Content::Fetch(fetch::os()),
+        content: Content::Fetch(image),
     });
     let agent_line = agent_line(instructions);
     let locked = (cached.lock.harness.as_ref()).filter(|locked| locked.resolves(&settings.agent));

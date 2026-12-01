@@ -1276,7 +1276,6 @@ fn the_worked_example_s_harness_rows_decide_as_its_table_says() {
 /// What a `SKILL ./review` layer holds for `harness`, as one line for each
 /// path, with its kind, mode, and owner, then each file's content.
 fn skill_layer(harness: agentfile::Harness) -> Vec<u8> {
-    use common::erofs::Entry;
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adapter-skill");
     let _ = fs::remove_dir_all(&root);
     let review = root.join("review");
@@ -1301,7 +1300,14 @@ fn skill_layer(harness: agentfile::Harness) -> Vec<u8> {
     let skills = ap::adapter::skills(harness);
     let nested = ap::adapter::nested_skills(harness);
     let (layer, _) = ap::add::Layer::skills("./review", &[], &host, skills, nested).unwrap();
-    let (found, owners) = common::erofs::read_image(&layer.image().unwrap());
+    listed(&layer.image().unwrap()).into_bytes()
+}
+
+/// The layer `image`, as one line for each path, with its kind, mode, and
+/// owner, then each file's content.
+fn listed(image: &[u8]) -> String {
+    use common::erofs::Entry;
+    let (found, owners) = common::erofs::read_image(image);
     let mut listing = String::new();
     let mut contents = String::new();
     for (path, entry) in &found {
@@ -1317,7 +1323,7 @@ fn skill_layer(harness: agentfile::Harness) -> Vec<u8> {
         listing.push_str(&format!("{kind} {mode:o} {uid}:{gid} {path}\n"));
     }
     listing.push_str(&contents);
-    listing.into_bytes()
+    listing
 }
 
 // spec(SKILL): The adapter writes skills to the harness's skills directory.
@@ -1337,7 +1343,6 @@ fn each_adapter_puts_a_skill_in_its_skills_directory() {
 /// format, with the skill `lint` and the MCP server `notes`, and for Claude
 /// Code the command `hello`.
 fn plugin_layer(harness: agentfile::Harness) -> Vec<u8> {
-    use common::erofs::Entry;
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("adapter-plugin-{harness:?}"));
     let _ = fs::remove_dir_all(&root);
     let tools = root.join("tools");
@@ -1398,22 +1403,7 @@ fn plugin_layer(harness: agentfile::Harness) -> Vec<u8> {
     let host = ap::paths::HostPath::resolve("./tools", &root, &root).unwrap();
     let (layer, found) = ap::add::Layer::plugins("./tools", &[], &host, harness, 1).unwrap();
     let names: Vec<String> = found.into_iter().map(|plugin| plugin.name).collect();
-    let (found, owners) = common::erofs::read_image(&layer.image().unwrap());
-    let mut listing = String::new();
-    let mut contents = String::new();
-    for (path, entry) in &found {
-        let (uid, gid) = owners[path];
-        let (kind, mode) = match entry {
-            Entry::Dir(mode) => ("d", *mode),
-            Entry::File(mode, data) => {
-                contents.push_str(&format!("=== {path}\n{}", String::from_utf8_lossy(data)));
-                ("f", *mode)
-            }
-            Entry::Symlink(_) => ("l", 0o777),
-        };
-        listing.push_str(&format!("{kind} {mode:o} {uid}:{gid} {path}\n"));
-    }
-    listing.push_str(&contents);
+    let mut listing = listed(&layer.image().unwrap());
     match harness {
         agentfile::Harness::Claude => {
             let arguments = claude::plugin_arguments(names.len()).join(" ");

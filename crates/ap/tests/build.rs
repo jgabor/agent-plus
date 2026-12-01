@@ -843,7 +843,7 @@ fn build_reports_every_error() {
     assert_eq!(output.status.code(), Some(1));
     let message = stderr(&output);
     let lines: Vec<&str> = message.lines().collect();
-    assert_eq!(lines.len(), 4, "{message}");
+    assert_eq!(lines.len(), 5, "{message}");
     for (line, number) in lines.iter().zip(3..) {
         assert!(
             line.starts_with(&format!("Agentfile:{number}: ")),
@@ -5616,11 +5616,21 @@ fn plugin_script(dir: &Path) {
     use std::os::unix::fs::PermissionsExt;
     fs::write(dir.join("server.sh"), "#!/bin/sh\nexec cat\n").unwrap();
     fs::set_permissions(dir.join("server.sh"), fs::Permissions::from_mode(0o755)).unwrap();
-    fs::set_permissions(
-        dir.join("skills/lint/SKILL.md"),
-        fs::Permissions::from_mode(0o644),
-    )
-    .unwrap();
+    let files = [
+        "skills/lint/SKILL.md",
+        ".claude-plugin/plugin.json",
+        "plugin.json",
+        "commands/hello.md",
+        ".mcp.json",
+        "mcp.json",
+    ];
+    for file in files
+        .map(|file| dir.join(file))
+        .iter()
+        .filter(|path| path.exists())
+    {
+        fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+    }
 }
 
 /// The files a `PLUGIN` layer puts in the plugin directory `dir`, each with
@@ -5723,7 +5733,8 @@ fn a_claude_code_plugin_without_a_manifest_gets_one_named_after_its_directory() 
 
 /// Writes a marketplace at `dir` in `format`, `claude` or `codex`, that
 /// lists `tools` and `tidy`, each a plugin in that harness's own format in
-/// `plugins/`, and `remote`, from GitHub.
+/// `plugins/`, `remote`, from GitHub, and `lsp`, whose entry adds LSP
+/// servers to it.
 fn marketplace(dir: &Path, format: &str) {
     let file = match format {
         "claude" => ".claude-plugin/marketplace.json",
@@ -5739,6 +5750,10 @@ fn marketplace(dir: &Path, format: &str) {
         .chain([
             "{\"name\": \"remote\", \"source\": {\"source\": \"github\", \"repo\": \"me/remote\"}}"
                 .to_string(),
+            format!(
+                "{{\"name\": \"lsp\", \"source\": {}, \"lspServers\": {{}}}}",
+                path("tools")
+            ),
         ])
         .collect();
     let manifest = format!(
@@ -5819,6 +5834,27 @@ fn names_select_plugins_from_a_marketplace_in_the_harness_s_own_format() {
         file,
         "[plugins.\"tidy@ap\"]\nenabled = true\n\n[plugins.\"tools@ap\"]\nenabled = true\n"
     );
+
+    // Codex reads its own marketplace's manifest, when there are both.
+    let claude = dir.join("market/.claude-plugin/marketplace.json");
+    fs::create_dir_all(claude.parent().unwrap()).unwrap();
+    fs::write(
+        &claude,
+        "{\"name\": \"m\", \"plugins\": [{\"name\": \"other\", \"source\": \"./x\"}]}",
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./market\n",
+    )
+    .unwrap();
+    let message = stderr(&scratch.ap(&dir, &["build"]));
+    assert!(
+        message.contains("it lists `tools`, `tidy`, `remote`, `lsp`"),
+        "{message}"
+    );
 }
 
 // spec(PLUGIN): With `<name>` arguments, `<source>` must be a marketplace, and the names select the plugins to install.
@@ -5832,7 +5868,8 @@ fn a_marketplace_without_names_or_names_without_one_fail() {
          PLUGIN ./market\n\
          PLUGIN ./tools lint\n\
          PLUGIN ./market nope\n\
-         PLUGIN ./market remote\n",
+         PLUGIN ./market remote\n\
+         PLUGIN ./market lsp\n",
     );
     marketplace(&dir.join("market"), "claude");
     claude_plugin(&dir.join("tools"), Some("tools"));
@@ -5848,12 +5885,20 @@ fn a_marketplace_without_names_or_names_without_one_fail() {
         );
     }
     assert!(lines[0].contains("marketplace"), "{message}");
-    assert!(lines[0].contains("`tools`, `tidy`, `remote`"), "{message}");
+    assert!(
+        lines[0].contains("it lists `tools`, `tidy`, `remote`, `lsp`"),
+        "{message}"
+    );
     assert!(lines[1].contains("isn't a marketplace"), "{message}");
     assert!(lines[2].contains("`nope`"), "{message}");
-    assert!(lines[2].contains("`tools`, `tidy`, `remote`"), "{message}");
+    assert!(
+        lines[2].contains("it lists `tools`, `tidy`, `remote`, `lsp`"),
+        "{message}"
+    );
     assert!(lines[3].contains("`remote`"), "{message}");
     assert!(lines[3].contains("`github`"), "{message}");
+    // An entry that adds components fails only when it is picked.
+    assert!(lines[4].contains("`lspServers`"), "{message}");
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
@@ -5963,6 +6008,7 @@ fn a_plugin_in_another_harness_s_format_is_not_built_yet() {
 }
 
 // spec(PLUGIN): Two components with the same name, from any combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
+// spec(PLUGIN): Two plugins with the same name, from one `PLUGIN` instruction or several, are an error.
 #[test]
 fn a_plugin_s_skill_or_server_and_another_line_s_with_one_name_fail() {
     let scratch = Scratch::new("plugin-twice");
@@ -6007,4 +6053,17 @@ fn a_plugin_s_skill_or_server_and_another_line_s_with_one_name_fail() {
         "{message}"
     );
     assert!(message.contains("line 3"), "{message}");
+
+    // So do two from one line.
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT claude\nOS minimal\nPLUGIN ./market tools tools\n",
+    )
+    .unwrap();
+    marketplace(&dir.join("market"), "claude");
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    let twice = "Agentfile:3: a plugin named `tools` comes from line 3 too";
+    assert!(message.contains(twice), "{message}");
 }

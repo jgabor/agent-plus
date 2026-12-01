@@ -61,6 +61,9 @@ const COMPONENTS: [&str; 12] = [
 pub struct Entry {
     pub name: String,
     pub source: Source,
+    /// A key it sets that adds to its plugin's components, which `ap`
+    /// doesn't build yet.
+    pub component: Option<&'static str>,
 }
 
 /// Where an entry's plugin is.
@@ -105,8 +108,6 @@ pub enum EntryProblem {
     /// Its path doesn't start with `./`, has a `..` or `\` in it, or is a
     /// bare name with no `metadata.pluginRoot` to put it under.
     Path(String),
-    /// It sets a key that adds to its plugin's components.
-    Component(&'static str),
 }
 
 /// Reads the manifest of `format`, whose bytes `read` returns for its path.
@@ -149,9 +150,14 @@ pub fn read(
             .ok_or_else(|| invalid(Problem::Unnamed(index + 1)))?;
         let source = self::source(format, entry, root)
             .map_err(|problem| invalid(Problem::Entry(name.to_string(), problem)))?;
+        let component = match format {
+            Format::ClaudeCode => COMPONENTS.into_iter().find(|key| entry.get(key).is_some()),
+            Format::Codex => None,
+        };
         read.push(Entry {
             name: name.to_string(),
             source,
+            component,
         });
     }
     Ok(read)
@@ -162,16 +168,14 @@ pub fn read(
 /// A Codex entry may name it as text, or as an object whose `source` is
 /// `local`.
 fn source(format: Format, entry: &Value, root: Option<&str>) -> Result<Source, EntryProblem> {
-    if format == Format::ClaudeCode
-        && let Some(key) = COMPONENTS.into_iter().find(|key| entry.get(key).is_some())
-    {
-        return Err(EntryProblem::Component(key));
-    }
     match entry.get("source") {
         Some(Value::String(raw)) => match (format, root) {
-            (Format::ClaudeCode, Some(root)) if raw != "." && !raw.contains('/') => {
-                let root = path(root)?;
-                Ok(Source::Path(plugin::join(&root, &path(&format!("./{raw}"))?)))
+            (Format::ClaudeCode, Some(root))
+                if !matches!(raw.as_str(), "" | "." | "..") && !raw.contains('/') =>
+            {
+                let bare =
+                    path(&format!("./{raw}")).map_err(|_| EntryProblem::Path(raw.clone()))?;
+                Ok(Source::Path(plugin::join(&path(root)?, &bare)))
             }
             _ => path(raw).map(Source::Path),
         },
@@ -234,10 +238,6 @@ impl fmt::Display for EntryProblem {
             EntryProblem::Path(path) => write!(
                 f,
                 "has the path `{path}`, which must start with `./`, and have no `..` or `\\` in it"
-            ),
-            EntryProblem::Component(key) => write!(
-                f,
-                "sets `{key}`, and `ap` doesn't build a plugin from an entry's components yet"
             ),
         }
     }

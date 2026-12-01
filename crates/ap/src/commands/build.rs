@@ -727,8 +727,9 @@ fn read_lock(path: &Path, context: &Path) -> Result<Lock, String> {
 }
 
 /// Checks the Agentfile against the host, and plans its layers: the OS first,
-/// then the locked harness, one for each `ADD`, `REPO`, `SKILL`, and `MCP`
-/// with a local source, in line order, and the harness configuration last.
+/// then the locked harness, one for each `ADD`, `REPO`, `SKILL`, `MCP`, and
+/// `PLUGIN` with a local source, in line order, and the harness
+/// configuration last.
 /// It returns every error it finds, or the plan.
 fn plan(
     instructions: &[Instruction],
@@ -1130,14 +1131,20 @@ fn plan(
     // The first of two components with one name is the one on the earlier
     // line.
     names.sort_by_key(|(_, _, line, _)| *line);
-    let mut named: Vec<(Space, String, usize)> = Vec::new();
+    let mut named: Vec<(Space, String, usize, &str)> = Vec::new();
     for (space, name, line, what) in names {
-        match (named.iter()).find(|(other, earlier, _)| *other == space && *earlier == name) {
-            Some((_, _, first)) => errors.push(fail(
+        let earlier =
+            (named.iter()).find(|(other, earlier, ..)| *other == space && *earlier == name);
+        match earlier {
+            Some((_, _, first, kind)) if *kind == what => errors.push(fail(
                 line,
                 format!("{what} named `{name}` comes from line {first} too"),
             )),
-            None => named.push((space, name, line)),
+            Some((_, _, first, kind)) => errors.push(fail(
+                line,
+                format!("{what} named `{name}` comes from line {first} too, as {kind}"),
+            )),
+            None => named.push((space, name, line, what)),
         }
     }
     placed.sort_by_key(|layer| layer.line);

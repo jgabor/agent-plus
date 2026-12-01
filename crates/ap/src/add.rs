@@ -1,6 +1,7 @@
 //! Turns what an `ADD` copies into a layer, by SPEC.md's `### ADD`: the
-//! layer's key, and its EROFS image. A local `SKILL` or `MCP` source is
-//! captured the same way, by SPEC.md's `### SKILL` and `### MCP`.
+//! layer's key, and its EROFS image. A local `SKILL`, `MCP`, or `PLUGIN`
+//! source is captured the same way, by SPEC.md's `### SKILL`, `### MCP`, and
+//! `### PLUGIN`.
 //!
 //! Every file is read once, into memory, so the key and the image come from
 //! the same bytes. A directory is walked through the handles it opens, one
@@ -57,7 +58,7 @@ fn join(path: &mut Vec<u8>, name: &[u8]) {
     path.extend_from_slice(name);
 }
 
-/// What one `ADD`, `SKILL`, or `MCP` puts in the image.
+/// What one `ADD`, `SKILL`, `MCP`, or `PLUGIN` puts in the image.
 pub struct Layer {
     /// Where the content lands, relative to the root of the image.
     content: Vec<u8>,
@@ -180,7 +181,6 @@ impl Layer {
         guest: &str,
         prefer: extensions::mcp::Format,
     ) -> io::Result<(Layer, Vec<extensions::mcp::Server>)> {
-        use extensions::mcp::Error;
         let shown = host.path().display().to_string();
         let (walk, mode, entries) = source_dir(host)?;
         let mut files = BTreeMap::new();
@@ -189,22 +189,7 @@ impl Layer {
             read_listed(&files, path)
         });
         let at = |path: &str| host.path().join(path).display().to_string();
-        let (_, servers) = found.map_err(|error| {
-            io::Error::other(match error {
-                Error::NoFile => format!("{shown}: {error}"),
-                Error::Read { path, error } => format!("couldn't read {}: {error}", at(&path)),
-                Error::Invalid {
-                    path,
-                    server,
-                    problem,
-                } => Error::Invalid {
-                    path: at(&path),
-                    server,
-                    problem,
-                }
-                .to_string(),
-            })
-        })?;
+        let (_, servers) = found.map_err(|error| io::Error::other(mcp_error(error, at, &shown)))?;
         let layer = Layer::new(walk, guest, Some(Entry::Dir(mode, entries)), |hash| {
             field(hash, b"MCP");
             field(hash, source.as_bytes());
@@ -238,8 +223,15 @@ impl Layer {
         list_files(&entries, &mut Vec::new(), &mut files);
         let read = |path: &str| read_listed(&files, path).map(<[u8]>::to_vec);
         let at = |path: &str| host.path().join(path).display().to_string();
-        let marketplaces = [marketplace::Format::ClaudeCode, marketplace::Format::Codex];
-        let found = marketplaces
+        let own = match harness {
+            Harness::Claude => marketplace::Format::ClaudeCode,
+            Harness::Codex => marketplace::Format::Codex,
+        };
+        let other = match own {
+            marketplace::Format::ClaudeCode => marketplace::Format::Codex,
+            marketplace::Format::Codex => marketplace::Format::ClaudeCode,
+        };
+        let found = [own, other]
             .into_iter()
             .find(|format| files.contains_key(format.file()));
         let read_marketplace = |format: marketplace::Format| {
@@ -256,7 +248,10 @@ impl Layer {
             let names: Vec<String> = (entries.iter())
                 .map(|entry| format!("`{}`", entry.name))
                 .collect();
-            names.join(", ")
+            match names.is_empty() {
+                true => "it lists none".to_string(),
+                false => format!("it lists {}", names.join(", ")),
+            }
         };
         // Each plugin's directory in the source, and the name a plugin with
         // no manifest takes.
@@ -271,7 +266,7 @@ impl Layer {
                 let entries = read_marketplace(format)?;
                 return Err(fail(format!(
                     "this is a marketplace, not a plugin, so name the plugins to install from \
-                     it: {}",
+                     it, and {}",
                     listed(&entries)
                 )));
             }
@@ -286,12 +281,8 @@ impl Layer {
                         .to_string(),
                 ));
             }
-            (false, Some(_)) => {
-                let own = match harness {
-                    Harness::Claude => marketplace::Format::ClaudeCode,
-                    Harness::Codex => marketplace::Format::Codex,
-                };
-                if !files.contains_key(own.file()) {
+            (false, Some(found)) => {
+                if found != own {
                     return Err(fail(format!(
                         "this marketplace's manifest isn't {}'s own, and `ap` doesn't translate \
                          one yet",
@@ -302,10 +293,16 @@ impl Layer {
                 for name in names {
                     let Some(entry) = entries.iter().find(|entry| entry.name == *name) else {
                         return Err(fail(format!(
-                            "the marketplace has no plugin named `{name}`, only {}",
+                            "the marketplace has no plugin named `{name}`, and {}",
                             listed(&entries)
                         )));
                     };
+                    if let Some(key) = entry.component {
+                        return Err(fail(format!(
+                            "the plugin `{name}` sets `{key}` in its marketplace entry, and `ap` \
+                             doesn't build a plugin from an entry's components yet"
+                        )));
+                    }
                     let dir = match &entry.source {
                         Source::Path(dir) => dir,
                         Source::Other(kind) => {
@@ -641,29 +638,38 @@ fn plugin_error(
     at: impl Fn(&str) -> String,
     shown: &str,
 ) -> io::Error {
-    use extensions::{mcp, plugin::Error, skill};
+    use extensions::{plugin::Error, skill};
     io::Error::other(match error {
-        Error::Read { path, error }
-        | Error::Skill(skill::Error::Read { path, error })
-        | Error::Mcp(mcp::Error::Read { path, error }) => {
+        Error::Read { path, error } | Error::Skill(skill::Error::Read { path, error }) => {
             format!("couldn't read {}: {error}", at(&path))
         }
         Error::Invalid { path, problem } => format!("{}: {problem}", at(&path)),
         Error::Skill(skill::Error::Invalid { path, problem }) => {
             format!("{}: {problem}", at(&path))
         }
-        Error::Mcp(mcp::Error::Invalid {
+        Error::Mcp(error) => mcp_error(error, at, shown),
+        error => format!("{shown}: {error}"),
+    })
+}
+
+/// What `error`, from reading the MCP servers in the source shown as
+/// `shown`, says, with each path in it as `at` shows it.
+fn mcp_error(error: extensions::mcp::Error, at: impl Fn(&str) -> String, shown: &str) -> String {
+    use extensions::mcp::Error;
+    match error {
+        Error::NoFile => format!("{shown}: {error}"),
+        Error::Read { path, error } => format!("couldn't read {}: {error}", at(&path)),
+        Error::Invalid {
             path,
             server,
             problem,
-        }) => mcp::Error::Invalid {
+        } => Error::Invalid {
             path: at(&path),
             server,
             problem,
         }
         .to_string(),
-        error => format!("{shown}: {error}"),
-    })
+    }
 }
 
 /// Takes the entry at `path`, relative to `entries`, out of the tree.

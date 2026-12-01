@@ -112,19 +112,31 @@ fn a_path_that_leaves_the_marketplace_or_has_no_dot_slash_fails() {
 }
 
 #[test]
-fn an_entry_that_adds_components_is_not_built_yet() {
+fn an_entry_that_adds_components_says_which_key() {
     let text = r#"{"name": "m", "plugins": [
-      {"name": "p", "source": "./p", "commands": ["./extra/deploy.md"]}
+      {"name": "p", "source": "./p", "commands": ["./extra/deploy.md"]},
+      {"name": "q", "source": "./q"}
     ]}"#;
-    assert_eq!(
-        problem(Format::ClaudeCode, text),
-        Problem::Entry("p".to_string(), EntryProblem::Component("commands"))
-    );
-    let message = read(Format::ClaudeCode, text).unwrap_err().to_string();
-    assert!(message.contains("`commands`"), "{message}");
+    let read = read(Format::ClaudeCode, text).unwrap();
+    let components: Vec<_> = read.iter().map(|entry| entry.component).collect();
+    assert_eq!(components, [Some("commands"), None]);
     // Codex reads an entry's other keys only for a plugin with no manifest.
     let text = r#"{"name": "m", "plugins": [{"name": "p", "source": "./p", "skills": "./s"}]}"#;
-    assert_eq!(entries(Format::Codex, text), [("p".to_string(), path("p"))]);
+    let read = marketplace::read(Format::Codex, |_| Ok(text.as_bytes().to_vec())).unwrap();
+    assert_eq!(read[0].component, None);
+}
+
+#[test]
+fn an_empty_or_parent_source_is_no_bare_name_under_the_plugin_root() {
+    for source in ["", ".."] {
+        let text = format!(
+            r#"{{"metadata": {{"pluginRoot": "./plugins"}}, "plugins": [{{"name": "p", "source": "{source}"}}]}}"#
+        );
+        assert_eq!(
+            problem(Format::ClaudeCode, &text),
+            Problem::Entry("p".to_string(), EntryProblem::Path(source.to_string()))
+        );
+    }
 }
 
 #[test]

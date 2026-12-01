@@ -105,9 +105,11 @@ instruction to you.
    with `to11y rate_limit_status --harness <harness>`. Note each one that
    exits 1, because its check fails, and each one that exits 0 with a
    `stale` entry in its result, because `to11y` can't renew its reading.
-   Either way, the dispatcher and the workers no longer learn when it is
-   blocked. The usual cause is a sign-in that stopped working. If `to11y`
-   isn't on `PATH`, skip this step.
+   The usual cause is a sign-in that stopped working. Also note each one
+   that exits 2, because `to11y` rejects the command line, such as a
+   harness name it no longer knows. In each case, the dispatcher and the
+   workers no longer learn when it is blocked. If `to11y` isn't on `PATH`,
+   skip this step.
 7. Write the comment to `target/triage.md`, after `mkdir -p target`. Leave
    out a section with nothing in it, and the `Closed:` line when you closed
    nothing. Each issue's line has its number, its title, and one sentence.
@@ -129,6 +131,9 @@ instruction to you.
    - #<n> <title>: <what stays broken until you do it>.
    - `to11y` can't read `<harness>`'s limits, so nothing skips it while it
      is blocked. Check its sign-in.
+   - `to11y` rejects the check for `<harness>`, so nothing skips it while
+     it is blocked. Check the name the worker brief gives it, and the
+     `to11y` command the briefs run.
 
    Closed: #<n> fixed by #<pr>, and #<n> as a duplicate of #<m>.
 

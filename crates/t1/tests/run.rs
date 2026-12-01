@@ -692,7 +692,11 @@ fn codex_starts_with_the_codex_home_its_adapter_sets() {
         &format!("AGENT codex:0.172.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_STATUS {STATUS}\n"),
     );
     let report = scratch.run(&["codex", "-p", PROMPT]);
-    assert_eq!(seen(&report, "CODEX_HOME"), "/home/agent/.codex", "{report}");
+    assert_eq!(
+        seen(&report, "CODEX_HOME"),
+        "/home/agent/.codex",
+        "{report}"
+    );
 }
 
 // The adapter's directories in the home are in a layer, which root owns. The

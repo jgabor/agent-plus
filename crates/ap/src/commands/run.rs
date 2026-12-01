@@ -1092,11 +1092,13 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             let shown = ap::adapter::reserved(harness).harness;
             fail(format!("agent {name} has no {shown} layer"))
         })?;
-    if harness == Harness::Claude {
-        // The adapter's variables come after `ENV`'s, so they win.
-        for (key, value) in ap::adapter::claude::environment(version, settings.effort) {
-            env.insert(key.into_bytes(), value.into_bytes());
-        }
+    // The adapter's variables come after `ENV`'s, so they win.
+    let adapter = match harness {
+        Harness::Claude => ap::adapter::claude::environment(version, settings.effort),
+        Harness::Codex => ap::adapter::codex::environment(),
+    };
+    for (key, value) in adapter {
+        env.insert(key.into_bytes(), value.into_bytes());
     }
     // The share from `--share` is a directory.
     let kinds = (checked.iter().map(|(_, directory)| *directory)).chain(std::iter::repeat(true));

@@ -683,6 +683,18 @@ fn claude_code_starts_with_its_adapters_configuration() {
     assert_eq!(seen(&report, "CLAUDE_CODE_EFFORT_LEVEL"), "max", "{report}");
 }
 
+// spec(ENV): So is a key the adapter sets, such as `CLAUDE_CONFIG_DIR` or the certificate variables under [SECRET](#secret), and a name the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
+#[test]
+fn codex_starts_with_the_codex_home_its_adapter_sets() {
+    let scratch = Scratch::new("codex-home");
+    scratch.build(
+        "codex",
+        &format!("AGENT codex:0.172.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_STATUS {STATUS}\n"),
+    );
+    let report = scratch.run(&["codex", "-p", PROMPT]);
+    assert_eq!(seen(&report, "CODEX_HOME"), "/home/agent/.codex", "{report}");
+}
+
 // The adapter's directories in the home are in a layer, which root owns. The
 // harness keeps its own state beside its configuration, so it needs to write
 // there.

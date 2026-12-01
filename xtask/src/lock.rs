@@ -369,7 +369,7 @@ pub fn bench_waits(directory: &Path) -> Result<bool, Problem> {
 pub fn claim_slot(root: &Path) -> Result<Hold, Problem> {
     slot(&directory(root)?, "claim.lock", || {
         eprintln!(
-            "note: waiting for claim.lock, which another claim or status on this machine holds"
+            "note: waiting for the claim slot, which another claim or status on this machine holds"
         );
     })
 }

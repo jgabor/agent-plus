@@ -824,7 +824,7 @@ fn a_gh_that_fails_without_reading_its_input_reports_its_own_error() {
 }
 
 const CLAIM_WAITS: &str =
-    "note: waiting for claim.lock, which another claim or status on this machine holds";
+    "note: waiting for the claim slot, which another claim or status on this machine holds";
 
 #[test]
 fn a_claim_waits_for_another_claim_on_this_machine() {
@@ -838,7 +838,7 @@ fn a_claim_waits_for_another_claim_on_this_machine() {
         .stderr(fs::File::create(&errors).unwrap())
         .spawn()
         .unwrap();
-    common::wait_until("the claim never said it waits for claim.lock", || {
+    common::wait_until("the claim never said it waits for the claim slot", || {
         let said = fs::read_to_string(&errors).unwrap();
         let exited = child.try_wait().unwrap();
         assert!(exited.is_none(), "the claim didn't wait: {said}");

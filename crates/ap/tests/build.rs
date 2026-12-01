@@ -2870,20 +2870,10 @@ fn a_rebuild_reuses_the_locked_commit_and_update_resolves_it_again() {
     scratch.build(&dir, &[]);
     let locked = remote.head().to_string();
     let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
-    let requests = remote.server.requests();
-    assert!(requests > 0);
+    assert!(remote.server.requests() > 0);
 
     let moved = remote.advance("three\n");
-    let out = scratch.build(&dir, &[]);
-    assert!(
-        layer_lines(&out).iter().all(|(status, _)| status == "hit"),
-        "{out}"
-    );
-    assert_eq!(
-        remote.server.requests(),
-        requests,
-        "a rebuild made a request"
-    );
+    rebuild_hits(&scratch, &dir, &remote.server);
     assert_eq!(
         fs::read_to_string(dir.join("Agentfile.lock")).unwrap(),
         lock
@@ -3056,7 +3046,7 @@ fn a_locked_commit_missing_from_the_cache_is_fetched_by_its_commit() {
 fn a_source_that_needs_credentials_fails_without_them_and_names_the_source() {
     let scratch = Scratch::new("repo-private");
     let remote = Remote::serve(&scratch, "secret", Access::Private);
-    let marker = scratch.root.join("helper-ran");
+    let marker = helper_ran(&scratch);
     let helper = format!(
         "[credential]\n\thelper = \"!f() {{ touch {}; echo username=u; echo password=p; }}; f\"\n",
         marker.display()
@@ -3099,7 +3089,7 @@ const CONFIGURED: &str = "configured-value-71a8";
 /// helper that gives [`USER`] and [`PASSWORD`], and [`CONFIGURED`]. It
 /// returns the file the helper leaves when it gives them.
 fn credential_helper(scratch: &Scratch) -> PathBuf {
-    let marker = scratch.root.join("helper-ran");
+    let marker = helper_ran(scratch);
     let helper = format!(
         "!f() {{ test \\\"$1\\\" = get || exit 0; touch {}; echo username={USER}; echo password={PASSWORD}; }}; f",
         marker.display()
@@ -3112,10 +3102,35 @@ fn credential_helper(scratch: &Scratch) -> PathBuf {
     marker
 }
 
+/// The file a test's credential helper, such as [`credential_helper`],
+/// leaves when it runs.
+fn helper_ran(scratch: &Scratch) -> PathBuf {
+    scratch.root.join("helper-ran")
+}
+
 /// Runs `ap build` in `dir` with no terminal and no `--approve`, so that it
 /// can only use what you approved before.
 fn build_unattended(scratch: &Scratch, dir: &Path) -> Output {
     scratch.ap_command(dir).arg("build").output().unwrap()
+}
+
+/// Rebuilds the agent in `dir` as [`build_unattended`] does, and fails the
+/// test unless every layer is a hit, `server` saw no request, and no
+/// credential helper ran.
+fn rebuild_hits(scratch: &Scratch, dir: &Path, server: &common::git_server::GitServer) {
+    let requests = server.requests();
+    let output = build_unattended(scratch, dir);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        layer_lines(&out).iter().all(|(status, _)| status == "hit"),
+        "{out}"
+    );
+    assert_eq!(server.requests(), requests, "a rebuild made a request");
+    assert!(
+        !helper_ran(scratch).exists(),
+        "a rebuild ran the credential helper"
+    );
 }
 
 // spec(Sources): A private source then uses your own git credentials: your ssh-agent and the credential helpers in your system and global git configuration.
@@ -3200,22 +3215,7 @@ fn a_private_source_uses_your_credential_helper_once_you_approve_it() {
 
     // A rebuild with nothing changed fetches nothing, and keeps the grant.
     fs::remove_file(&marker).unwrap();
-    let requests = remote.server.requests();
-    let output = build_unattended(&scratch, &dir);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert!(
-        layer_lines(&stdout(&output))
-            .iter()
-            .all(|(status, _)| status == "hit"),
-        "{}",
-        stdout(&output)
-    );
-    assert_eq!(
-        remote.server.requests(),
-        requests,
-        "a rebuild made a request"
-    );
-    assert!(!marker.exists(), "a rebuild ran the credential helper");
+    rebuild_hits(&scratch, &dir, &remote.server);
     let again = scratch.ap(&dir, &["inspect", "--grants", "notes"]);
     assert_eq!(stdout(&again), stdout(&listed));
 
@@ -4571,19 +4571,9 @@ fn a_remote_skill_rebuild_is_a_hit_and_update_resolves_it_again() {
     scratch.build(&dir, &[]);
     let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
     let before = snapshot(&scratch.store());
-    let requests = remote.server.requests();
 
     let moved = remote.advance("three\n");
-    let out = scratch.build(&dir, &[]);
-    assert!(
-        layer_lines(&out).iter().all(|(status, _)| status == "hit"),
-        "{out}"
-    );
-    assert_eq!(
-        remote.server.requests(),
-        requests,
-        "a rebuild made a request"
-    );
+    rebuild_hits(&scratch, &dir, &remote.server);
     assert_eq!(snapshot(&scratch.store()), before);
     assert_eq!(
         fs::read_to_string(dir.join("Agentfile.lock")).unwrap(),
@@ -4650,22 +4640,7 @@ fn a_private_remote_skill_source_uses_your_credentials_once_you_approve_them() {
     // A rebuild knows the source needs them, so it asks for nothing, and
     // fetches nothing.
     fs::remove_file(&marker).unwrap();
-    let requests = remote.server.requests();
-    let output = build_unattended(&scratch, &dir);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert!(
-        layer_lines(&stdout(&output))
-            .iter()
-            .all(|(status, _)| status == "hit"),
-        "{}",
-        stdout(&output)
-    );
-    assert_eq!(
-        remote.server.requests(),
-        requests,
-        "a rebuild made a request"
-    );
-    assert!(!marker.exists(), "a rebuild ran the credential helper");
+    rebuild_hits(&scratch, &dir, &remote.server);
 }
 
 /// A `SKILL` fetched without credentials, whose repository a later line
@@ -4781,18 +4756,7 @@ fn a_skill_takes_its_credentials_from_a_repo_that_finds_it_needs_them() {
     // The `SKILL`'s layer is keyed with credentials, so a rebuild is all
     // hits, and fetches nothing.
     fs::remove_file(&marker).unwrap();
-    let requests = private.requests();
-    let output = build_unattended(&scratch, &dir);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert!(
-        layer_lines(&stdout(&output))
-            .iter()
-            .all(|(status, _)| status == "hit"),
-        "{}",
-        stdout(&output)
-    );
-    assert_eq!(private.requests(), requests, "a rebuild made a request");
-    assert!(!marker.exists(), "a rebuild ran the credential helper");
+    rebuild_hits(&scratch, &dir, &private);
 }
 
 /// Where `ap build` captures the `n`th `MCP` line with a local source.

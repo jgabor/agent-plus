@@ -2412,6 +2412,18 @@ fn fuzzing_runs_for_an_hour_within_the_memory_limit() {
     assert!(lines[1].ends_with("/release/fuzz 3300"), "{calls}");
 }
 
+/// Stops the night when the test fails before it ends.
+#[cfg(target_os = "linux")]
+struct Night(std::process::Child);
+
+#[cfg(target_os = "linux")]
+impl Drop for Night {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// With the limit at 0 seconds, a bench that waits while the fuzzer runs gets
 /// the activity lock, and the fuzzer is held still until the bench ends. Then
 /// the fuzzer goes on, and the night passes. The night says why it paused,
@@ -2426,14 +2438,17 @@ fn a_bench_that_waits_past_the_limit_pauses_the_fuzzer() {
     let target = repo.root.join("target");
     fs::create_dir_all(&target).unwrap();
     common::fifo(&target.join("fuzz-go"));
-    let night = repo
-        .command(env!("CARGO_BIN_EXE_xtask"))
-        .arg("nightly")
-        .env("XTASK_GIVE_WAY_SECONDS", "0")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    // A file, which a pipe that nobody reads yet can't fill.
+    let said = repo.root.parent().unwrap().join("stderr");
+    let mut night = Night(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .arg("nightly")
+            .env("XTASK_GIVE_WAY_SECONDS", "0")
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(&said).unwrap())
+            .spawn()
+            .unwrap(),
+    );
     let mut fuzzer = String::new();
     common::wait_until("the fuzzer never started", || {
         fuzzer = fs::read_to_string(target.join("fuzz-pid")).unwrap_or_default();
@@ -2451,9 +2466,9 @@ fn a_bench_that_waits_past_the_limit_pauses_the_fuzzer() {
     drop((bench, pending));
     common::meet(&target.join("fuzz-go"), true);
 
-    let output = night.wait_with_output().unwrap();
-    let said = stderr(&output);
-    assert_eq!(output.status.code(), Some(0), "{said}");
+    let status = night.0.wait().unwrap();
+    let said = fs::read_to_string(said).unwrap();
+    assert_eq!(status.code(), Some(0), "{said}");
     assert!(
         said.contains("note: pauses the command, because a bench has waited"),
         "{said}"

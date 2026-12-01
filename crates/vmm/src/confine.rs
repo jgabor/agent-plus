@@ -662,10 +662,7 @@ pub fn check_panic(panic: &str, backtrace: bool) {
             .env_remove("RUST_BACKTRACE")
             .env_remove("RUST_LIB_BACKTRACE"),
     };
-    let output = command
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+    let output = command.stdin(std::process::Stdio::null()).output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.code() == Some(PANICKED) && stderr.contains(panic),

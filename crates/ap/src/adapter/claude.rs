@@ -242,7 +242,8 @@ fn record(path: &str) -> String {
 /// What [`MCP_CONFIG`] holds for `servers`, in their order, in the format
 /// of Claude Code's `.mcp.json`. Each value is written as it is, so Claude
 /// Code expands a `${VAR}` in it in the guest, as Claude Code 2.1.331 does
-/// in a file that `--mcp-config` names.
+/// in a file that `--mcp-config` names. Claude Code 2.1.331 ignores a stdio
+/// server's `cwd` there, so a server with one starts through [`IN_CWD`].
 pub fn mcp(servers: &[Server]) -> Vec<u8> {
     if servers.is_empty() {
         return b"{\n  \"mcpServers\": {}\n}\n".to_vec();
@@ -261,8 +262,21 @@ pub fn mcp(servers: &[Server]) -> Vec<u8> {
             };
             let fields = match &server.transport {
                 Transport::Stdio {
-                    command, args, env, ..
+                    command,
+                    args,
+                    env,
+                    cwd,
                 } => {
+                    let (command, args): (&str, Vec<&str>) = match cwd {
+                        None => (command, args.iter().map(String::as_str).collect()),
+                        Some(cwd) => {
+                            let start = IN_CWD.into_iter().chain(["sh", cwd, command]);
+                            (
+                                SHELL,
+                                start.chain(args.iter().map(String::as_str)).collect(),
+                            )
+                        }
+                    };
                     let mut fields = vec![
                         "\"type\": \"stdio\"".to_owned(),
                         format!("\"command\": {}", json_string(command)),
@@ -293,6 +307,15 @@ pub fn mcp(servers: &[Server]) -> Vec<u8> {
     )
     .into_bytes()
 }
+
+/// The shell that starts a stdio server in its `cwd`, which every OS tier
+/// has.
+const SHELL: &str = "/bin/sh";
+
+/// The arguments to [`SHELL`] that start a stdio server in its `cwd`,
+/// before `sh`, the `cwd`, the server's command, and its arguments. Claude
+/// Code expands only `${VAR}`, so it leaves `$1` and `$@` to the shell.
+const IN_CWD: [&str; 2] = ["-c", "cd \"$1\" && shift && exec \"$@\""];
 
 /// `table`, which isn't empty, as a JSON object inside a server.
 fn json_object(table: &BTreeMap<String, String>) -> String {

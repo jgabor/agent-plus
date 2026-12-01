@@ -234,7 +234,8 @@ pub fn files(system: &[Vec<u8>]) -> Vec<(&'static str, Vec<u8>)> {
 /// and an HTTP server's `env_http_headers` and `bearer_token_env_var`. Codex
 /// 0.137.0 takes all three. So [`env`] and [`headers`] give Codex by name
 /// each value that is only a variable, and each other value is written as
-/// it is. A server whose transport Codex doesn't have, which
+/// it is. Codex 0.137.0 starts a stdio server in its `cwd`. A server whose
+/// transport Codex doesn't have, which
 /// [`missing_transport`] names, is left out.
 pub fn mcp(servers: &[Server]) -> Vec<u8> {
     let tables: Vec<String> = (servers.iter())
@@ -242,11 +243,17 @@ pub fn mcp(servers: &[Server]) -> Vec<u8> {
             let mut table = format!("[mcp_servers.{}]\n", toml_string(&server.name));
             match &server.transport {
                 Transport::Stdio {
-                    command, args, env, ..
+                    command,
+                    args,
+                    env,
+                    cwd,
                 } => {
                     table.push_str(&format!("command = {}\n", toml_string(command)));
                     if !args.is_empty() {
                         table.push_str(&format!("args = {}\n", toml_array(args)));
+                    }
+                    if let Some(cwd) = cwd {
+                        table.push_str(&format!("cwd = {}\n", toml_string(cwd)));
                     }
                     let (named, env) = self::env(env);
                     if !env.is_empty() {

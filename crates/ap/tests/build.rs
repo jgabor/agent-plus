@@ -5355,22 +5355,114 @@ fn a_relative_command_that_leaves_the_source_fails() {
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
+/// An Agent Plugins `mcp.json` whose servers print the directory they start
+/// in, from each form of `cwd` in the source's directory.
+const CWD_MCP: &str = r#"{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "relative": {"type": "stdio", "command": "./pwd.sh", "cwd": "./data"},
+    "root": {"type": "stdio", "command": "./pwd.sh", "cwd": "${PLUGIN_ROOT}"},
+    "below": {"type": "stdio", "command": "./pwd.sh", "cwd": "${PLUGIN_ROOT}/data/"}
+  }
+}"#;
+
+/// The directory each server in [`CWD_MCP`] starts in, below the source's.
+const CWD_STARTS: [(&str, &str); 3] = [("relative", "data"), ("root", ""), ("below", "data")];
+
+/// `at` below `dir`, or `dir` when `at` is empty.
+fn below(dir: &str, at: &str) -> String {
+    match at {
+        "" => dir.to_string(),
+        at => format!("{dir}/{at}"),
+    }
+}
+
+// spec(MCP): A stdio server's relative `cwd`, or one that starts with `${PLUGIN_ROOT}`, names a directory in the source's directory, and the server starts there on both harnesses.
+// spec(MCP): Claude Code ignores a `cwd` in its configuration, so the adapter starts such a server through `/bin/sh`, which changes to the directory first.
 #[test]
-fn an_mcp_server_with_a_working_directory_is_not_built_yet() {
-    let scratch = Scratch::new("mcp-cwd");
+fn an_mcp_server_starts_in_the_directory_its_cwd_names() {
+    for harness in ["claude", "codex:0.171.0"] {
+        let scratch = Scratch::new(&format!("mcp-cwd-{}", &harness[..5]));
+        let dir = scratch.project(
+            "notes",
+            &format!("AGENT {harness}\nOS minimal\nMCP ./servers\n"),
+        );
+        let source = dir.join("servers");
+        mcp_source(&source, "mcp.json", CWD_MCP);
+        fs::create_dir_all(source.join("data")).unwrap();
+        fs::write(source.join("pwd.sh"), "#!/bin/sh\npwd -P\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(source.join("pwd.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+        if harness != "claude" {
+            let file = configured(&scratch, "notes", CODEX_MCP).expect("no MCP file");
+            for (name, at) in CWD_STARTS {
+                let table = format!("[mcp_servers.\"{name}\"]\n");
+                let start = file.find(&table).unwrap_or_else(|| panic!("{file}"));
+                let rest = &file[start + table.len()..];
+                let table = &rest[..rest.find("\n[").unwrap_or(rest.len())];
+                let cwd = format!("cwd = \"{}\"\n", below(&mcp_dir(1), at));
+                assert!(table.contains(&cwd), "{name}: {file}");
+            }
+            continue;
+        }
+        // Each server's command runs on the host, from the source in place
+        // of its capture, and prints where it started.
+        let file = configured(&scratch, "notes", CLAUDE_MCP).expect("no MCP file");
+        let parsed = extensions::json::parse(&file).expect("not JSON");
+        let host = source.canonicalize().unwrap();
+        let host = host.to_str().unwrap();
+        for (name, at) in CWD_STARTS {
+            let server = (parsed
+                .get("mcpServers")
+                .and_then(|servers| servers.get(name)))
+            .unwrap_or_else(|| panic!("{name}: {file}"));
+            let text = |value: &extensions::json::Value| {
+                value.as_str().unwrap().replace(&mcp_dir(1), host)
+            };
+            let command = text(server.get("command").unwrap());
+            assert_eq!(command, "/bin/sh", "{name}: {file}");
+            assert!(server.get("cwd").is_none(), "{name}: {file}");
+            let args: Vec<String> = server
+                .get("args")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(text)
+                .collect();
+            let output = Command::new(&command)
+                .args(&args)
+                .current_dir(&scratch.home)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(0), "{name}: {}", stderr(&output));
+            let printed = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(printed, format!("{}\n", below(host, at)), "{name}");
+        }
+    }
+}
+
+// spec(MCP): A `cwd` in `${PLUGIN_DATA}` fails the build, and the error names the server, because `ap` makes no plugin data directory yet.
+#[test]
+fn an_mcp_server_that_starts_in_its_plugin_data_fails() {
+    let scratch = Scratch::new("mcp-cwd-data");
     let dir = scratch.project("notes", "AGENT claude\nOS minimal\nMCP ./servers\n");
     let manifest = NOTES_PLUGINS_MCP.replace(
         "\"type\": \"stdio\",",
-        "\"type\": \"stdio\",\n      \"cwd\": \"./data\",",
+        "\"type\": \"stdio\",\n      \"cwd\": \"${PLUGIN_DATA}/cache\",",
     );
     mcp_source(&dir.join("servers"), "mcp.json", &manifest);
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));
     let message = stderr(&output);
+    assert_eq!(message.lines().count(), 1, "{message}");
     assert!(message.starts_with("Agentfile:3: "), "{message}");
-    assert!(message.contains("`cwd`"), "{message}");
     assert!(message.contains("`notes`"), "{message}");
-    assert!(message.contains("not built yet"), "{message}");
+    assert!(message.contains("`${PLUGIN_DATA}/cache`"), "{message}");
+    assert!(scratch.agents().list().unwrap().is_empty());
 }
 
 // spec(MCP): A server with any other `${VAR}` produces a build warning that names it, and gets the text as it is.

@@ -1330,9 +1330,11 @@ fn read_text(host: &HostPath) -> io::Result<Vec<u8>> {
 /// `server`, from an `MCP` source captured at `dir`, with the paths in it
 /// that name the source made absolute in `dir`, as SPEC.md's MCP section
 /// says: `${CLAUDE_PLUGIN_ROOT}` in its stdio `command`, `args`, and `env`,
-/// a relative `command`, and an argument that `has_file` says is a file in
-/// the source. A relative `command` has a `/`, and starts with neither `/`
-/// nor a variable. The error is what is wrong with the server.
+/// a relative `command`, an argument that `has_file` says is a file in the
+/// source, and its `cwd`. A relative `command` has a `/`, and starts with
+/// neither `/` nor a variable. The reader has kept a `cwd` inside its root,
+/// and made a relative one start with `./`. The error is what is wrong with
+/// the server.
 fn in_source(
     mut server: Server,
     dir: &str,
@@ -1345,8 +1347,17 @@ fn in_source(
         cwd,
     } = &mut server.transport
     {
-        if cwd.is_some() {
-            return Err("sets `cwd`, which is not built yet".to_string());
+        if let Some(cwd) = cwd {
+            let rest = (cwd.strip_prefix("./"))
+                .or_else(|| cwd.strip_prefix("${PLUGIN_ROOT}"))
+                .ok_or_else(|| {
+                    format!("starts in `{cwd}`, but `ap` makes no plugin data directory yet")
+                })?;
+            let rest = rest.trim_matches('/');
+            *cwd = match rest {
+                "" => dir.to_string(),
+                rest => format!("{dir}/{rest}"),
+            };
         }
         let values = std::iter::once(&mut *command)
             .chain(args.iter_mut())

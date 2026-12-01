@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use ap::fetch;
 use ap::store::Store;
@@ -207,6 +208,31 @@ impl Interactive {
     pub fn shown(&self) -> String {
         String::from_utf8_lossy(&self.shown.lock().unwrap()).into_owned()
     }
+
+    /// Waits until `done`, given what the terminal has shown, returns true,
+    /// and asks it again every 100 ms. Fails, naming `what` it waited for,
+    /// if the run exits first, or `within` passes.
+    pub fn wait_until(&mut self, what: &str, within: Duration, mut done: impl FnMut(&str) -> bool) {
+        let deadline = Instant::now() + within;
+        loop {
+            // Read before `done` asks, so a run that gets there and then
+            // exits still passes.
+            let exited = self.run.try_wait().unwrap();
+            let shown = self.shown();
+            if done(&shown) {
+                return;
+            }
+            assert!(
+                exited.is_none(),
+                "exited {exited:?} while waiting for {what}: {shown}"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "waited {within:?} for {what}: {shown}"
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 
 impl Drop for Interactive {
@@ -265,25 +291,15 @@ pub fn extensions(scratch: &Scratch, name: &str) -> &'static str {
 /// Waits until `ap ps` lists the run that `run` started, and returns its
 /// name. Fails if `ap run` exits first, or the run never starts.
 pub fn listed(scratch: &Scratch, run: &mut Interactive) -> String {
-    let deadline = std::time::Instant::now() + STARTS_WITHIN;
-    loop {
+    let mut name = None;
+    run.wait_until("`ap ps` to list the run", STARTS_WITHIN, |_| {
         let listed = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
-        if let Some(row) = listed.lines().nth(1) {
-            return row.split_whitespace().next().unwrap().to_owned();
-        }
-        let exited = run.run.try_wait().unwrap();
-        assert!(
-            exited.is_none(),
-            "ap run exited {exited:?}: {}",
-            run.shown()
-        );
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the run never started"
-        );
-        thread::sleep(std::time::Duration::from_millis(100));
-    }
+        let row = listed.lines().nth(1);
+        name = row.map(|row| row.split_whitespace().next().unwrap().to_owned());
+        name.is_some()
+    });
+    name.unwrap()
 }
 
 /// How long the VM may take to start.
-const STARTS_WITHIN: std::time::Duration = std::time::Duration::from_secs(600);
+const STARTS_WITHIN: Duration = Duration::from_secs(600);

@@ -12,8 +12,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 mod common;
 use common::{Interactive, MCP_SERVER, Scratch, extensions, listed, pin};
@@ -236,11 +235,9 @@ fn an_interactive_run_with_auth_key_doesnt_ask_whether_to_use_it() {
 fn reaches_its_prompt(mut run: Interactive) {
     // The prompt's status line names the mode. Claude Code draws it only
     // once no dialog is in the way.
-    let deadline = Instant::now() + STARTS_WITHIN;
-    loop {
-        let exited = run.run.try_wait().unwrap();
+    run.wait_until("Claude Code's prompt", STARTS_WITHIN, |shown| {
         // Claude Code moves the cursor in place of most spaces.
-        let text = visible(&run.shown());
+        let text = visible(shown);
         assert!(
             !text.contains("Itrustthisfolder"),
             "Claude Code asked whether to trust its working directory: {text}"
@@ -249,16 +246,8 @@ fn reaches_its_prompt(mut run: Interactive) {
             !text.contains("DetectedacustomAPIkey"),
             "Claude Code asked whether to use its key: {text}"
         );
-        if text.contains("⏵⏵automodeon") {
-            break;
-        }
-        assert!(exited.is_none(), "ap run exited {exited:?}: {text}");
-        assert!(
-            Instant::now() < deadline,
-            "Claude Code never showed its prompt: {text}"
-        );
-        thread::sleep(Duration::from_millis(100));
-    }
+        text.contains("⏵⏵automodeon")
+    });
 }
 
 // spec(SKILL): The adapter writes skills to the harness's skills directory.
@@ -296,4 +285,25 @@ fn claude_code_lists_the_skill_and_the_mcp_server_it_was_given() {
 fn visible_text_drops_escape_sequences_and_whitespace() {
     let screen = "\x1b[?25l\x1b]0;title\x07⏵⏵ auto\x1b[1Cmode\x1b(B on\r\n\x1b]8;;x\x1b\\on";
     assert_eq!(visible(screen), "⏵⏵automodeonon");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wait_ends_once_the_terminal_shows_what_it_waits_for() {
+    let mut command = std::process::Command::new("sh");
+    command.args(["-c", "echo ready; exec sleep 60"]);
+    let mut run = Interactive::start(command);
+    run.wait_until("ready", Duration::from_secs(60), |shown| {
+        shown.contains("ready")
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[should_panic(expected = "while waiting for nothing")]
+fn a_wait_fails_at_once_when_the_run_exits() {
+    let mut command = std::process::Command::new("sh");
+    command.args(["-c", "exit 3"]);
+    let mut run = Interactive::start(command);
+    run.wait_until("nothing", Duration::from_secs(600), |_| false);
 }

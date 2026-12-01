@@ -560,10 +560,10 @@ fn a_root_plugin_json_reads_hooks_as_codex_does() {
         key(CODEX, "hooks")
     );
 
-    // `hooks/hooks.json` is left out unread, even when it isn't a hooks
-    // file, and a plugin without it leaves out none.
+    // `hooks/hooks.json` is left out unread, even when it isn't JSON, and
+    // a plugin without it leaves out none.
     assert_eq!(unread(source(&root("p"))), default);
-    let broken = source(&root("p")).with("hooks/hooks.json", r#"{"Stop": [1]}"#);
+    let broken = source(&root("p")).with("hooks/hooks.json", "not json");
     assert_eq!(unread(broken), default);
     assert_eq!(unread(Source::new(&[(ROOT, &root("p"))])), []);
 

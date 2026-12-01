@@ -124,11 +124,12 @@ pub struct Plugin {
     pub agents: Vec<Agent>,
     pub hooks: Vec<Hook>,
     pub servers: Vec<Server>,
-    /// The parts the model has no place for, in the order read.
+    /// The parts the reader leaves out of the model, in the order read.
     pub left_out: Vec<LeftOut>,
 }
 
-/// A part of a plugin that the neutral model has no place for.
+/// A part of a plugin that the reader leaves out of the neutral model,
+/// because the model has no place for it or the format loads none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     // Claude Code's.

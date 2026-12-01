@@ -1037,18 +1037,27 @@ impl Run {
         let _ = fs::remove_file(self.path.with_extension("end"));
         let couldnt =
             |file: &Path, e: io::Error| Problem(format!("couldn't write {}: {e}", file.display()));
-        let mut files = Vec::new();
-        for (log, extension) in [(&self.out, "out"), (&self.err, "err")] {
+        let create = |extension: &str| {
             let file = self.path.with_extension(extension);
-            let mut kept = fs::File::create(&file).map_err(|e| couldnt(&file, e))?;
-            if let Log::Said(said) = &*locked(log) {
-                kept.write_all(said).map_err(|e| couldnt(&file, e))?;
+            fs::File::create(&file)
+                .map(|kept| (file.clone(), kept))
+                .map_err(|e| couldnt(&file, e))
+        };
+        let files = [create("out")?, create("err")?];
+        // Both at once, so that nothing said in between is lost. `keep` takes
+        // one at a time, so it can't hold the other.
+        let mut logs = [locked(&self.out), locked(&self.err)];
+        let mut kept = Vec::new();
+        for (log, (file, mut into)) in logs.iter().zip(files) {
+            if let Log::Said(said) = &**log {
+                into.write_all(said).map_err(|e| couldnt(&file, e))?;
             }
-            files.push((log, kept));
+            kept.push(into);
         }
-        for (log, kept) in files {
-            *locked(log) = Log::Kept(kept);
+        for (log, into) in logs.iter_mut().zip(kept) {
+            **log = Log::Kept(into);
         }
+        drop(logs);
         *locked(&self.held) = Some(held);
         Run::sweep(&self.path);
         Ok(())
@@ -1267,7 +1276,8 @@ fn time_out(
                 Err(mpsc::RecvTimeoutError::Timeout) => break,
             }
         }
-        if !locked(&said.state).ended {
+        let state = locked(&said.state);
+        if !state.ended {
             said.timed_out.store(true, Ordering::SeqCst);
             group::stop(group);
         }

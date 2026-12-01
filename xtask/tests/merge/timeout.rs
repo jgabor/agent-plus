@@ -739,9 +739,12 @@ fn stopped_during_the_proof(repo: &Repo, env: &[(&str, &str)], then: &str) -> Wa
             ),
     );
     let mut ended_early = None;
+    // The run is held once the merge holds the slot, which is before its
+    // proof, but the supervisor's reader of the merge's reports takes it.
+    let run = repo.root.join(".git/xtask/merge-runs/merge-9.lock");
     common::wait_until("the proof never began", || {
         ended_early = caller.try_wait().unwrap();
-        proving.exists() || ended_early.is_some()
+        (proving.exists() && run.exists() && common::locked(&run)) || ended_early.is_some()
     });
     if ended_early.is_some() {
         let output = repo.ended(caller);

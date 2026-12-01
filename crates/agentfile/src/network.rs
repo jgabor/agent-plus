@@ -400,8 +400,9 @@ pub(crate) fn decrypting(
     let shown = |at: usize| written[at].arguments[0].as_str();
     let (ports, _) = network.cases();
     // Each harness host that no URL rule names, each port that a name rule
-    // allows it on, and each `+` host rule it is under on that port, in that
-    // order. It doesn't depend on the `-` rule, so it is found once.
+    // allows it on, and each `+` host rule it is under, in that order.
+    // `narrows` checks that the `+` rule covers the port. It doesn't depend
+    // on the `-` rule, so it is found once.
     let covered: Vec<(String, u16, usize)> = (hosts.iter())
         .map(|own| own.to_ascii_lowercase())
         .filter(|own| !url_host(&network, own))
@@ -414,9 +415,8 @@ pub(crate) fn decrypting(
                     (network.rules.iter().enumerate())
                         .filter(|(_, broad)| {
                             broad.sign == Sign::Allow
-                                && matches!(&broad.destination, Destination::Host { name: broader, port: at }
-                                    if (own == *broader || under(&own, broader))
-                                        && at.is_none_or(|at| at == port))
+                                && matches!(&broad.destination, Destination::Host { name: broader, .. }
+                                    if own == *broader || under(&own, broader))
                         })
                         .map(|(at, _)| (own.clone(), port, at))
                         .collect::<Vec<_>>()

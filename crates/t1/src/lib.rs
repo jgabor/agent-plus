@@ -4,7 +4,7 @@
 use std::io::{self, ErrorKind};
 use std::net::{TcpListener, UdpSocket};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 pub mod guest_binary;
 pub mod kernel;
@@ -104,4 +104,31 @@ mod tests {
         assert_eq!(tcp6.local_addr().unwrap().port(), chosen);
         assert_eq!(udp4.local_addr().unwrap().port(), chosen);
     }
+}
+
+/// Downloads `url` to `output` with `curl`, which holds a fixture's own
+/// options, and returns whether it succeeded. curl doesn't count status 618
+/// as transient, which GitHub's release asset host answers, as `618
+/// jwt:expired`, for a download link that has expired. So, as `ap` does,
+/// this asks for it again from `url`, which gets a new link, at most 3 more
+/// times.
+pub fn download(curl: &mut Command, url: &str, output: &Path) -> bool {
+    curl.args(["--fail", "--silent", "--show-error", "--location"])
+        .args([
+            "--proto",
+            "=https",
+            "--write-out",
+            "%{http_code}",
+            "--output",
+        ])
+        .arg(output)
+        .arg(url)
+        .stderr(Stdio::inherit());
+    for _ in 0..4 {
+        let tried = curl.output().expect("curl should run");
+        if tried.stdout != b"618" {
+            return tried.status.success();
+        }
+    }
+    false
 }

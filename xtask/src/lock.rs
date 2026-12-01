@@ -215,13 +215,14 @@ impl Hold {
     /// lets it go. When a bench waits for the activity lock, it gets that.
     /// Then this takes back what it let go, in the usual order. Only a place
     /// of this process's own lets anything go, so the merge slot's holder,
-    /// and a run whose parent passed its place down, go on.
+    /// and a run whose parent passed its place down, go on. While `give_way`
+    /// pauses for a bench, this waits for the pause to end.
     pub fn between(&mut self) -> Result<(), Problem> {
+        let letting_go = Arc::clone(&self.letting_go);
+        let _letting_go = letting_go.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(waiting) = self.waiting()? else {
             return Ok(());
         };
-        let letting_go = Arc::clone(&self.letting_go);
-        let _letting_go = letting_go.lock().unwrap_or_else(PoisonError::into_inner);
         if let Held::Own(activity) = &self.activity {
             activity.unlock().map_err(failed)?;
         }
@@ -288,9 +289,10 @@ impl Hold {
         })
     }
 
-    /// Whether `between` would let something go now.
+    /// Whether `between` would let something go now, or wait for a pause
+    /// that `give_way` keeps.
     pub fn waits(&self) -> Result<bool, Problem> {
-        Ok(self.waiting()?.is_some())
+        Ok(self.letting_go.try_lock().is_err() || self.waiting()?.is_some())
     }
 
     /// What waiting work wants of this hold: the place, for the merge slot's
@@ -352,17 +354,35 @@ impl Drop for GivingWay {
 }
 
 /// Holds this process's children still, and lets go of `activity`, until the
-/// bench that has `waited` ends.
+/// bench that has `waited` ends. A child can end during the pause, as one that
+/// is killed does, and this process can start another, so the pause holds
+/// still what starts until the lock is back.
 #[cfg(target_os = "linux")]
 fn pause_for_the_bench(directory: &Path, activity: &File, waited: Duration) -> Result<(), Problem> {
-    let paused = limit::pause()?;
+    let mut paused = limit::Paused::start()?;
     eprintln!(
         "note: pauses the command, because a bench has waited {} for the activity lock. It goes on once the bench ends",
         refresh::took(waited)
     );
     let started = Instant::now();
     activity.unlock().map_err(failed)?;
-    share(directory, activity)?;
+    let (taken, retaken) = channel();
+    let (directory, activity) = (
+        directory.to_path_buf(),
+        activity.try_clone().map_err(failed)?,
+    );
+    thread::spawn(move || {
+        let _ = taken.send(share(&directory, &activity));
+    });
+    loop {
+        match retaken.recv_timeout(Duration::from_millis(100)) {
+            Ok(shared) => break shared?,
+            Err(RecvTimeoutError::Timeout) => paused.hold_new()?,
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(Problem("couldn't take the activity lock back".to_string()));
+            }
+        }
+    }
     drop(paused);
     eprintln!(
         "note: the command goes on, after a pause of {}. A time limit inside it may have run out during the pause",
@@ -724,7 +744,13 @@ fn testing_heard(root: &Path) -> Result<Hold, Problem> {
     let started = Instant::now();
     let waited = Arc::new(AtomicBool::new(false));
     let heard = Arc::clone(&waited);
+    // A pause for a bench says why it waits itself.
+    let has_hold = Arc::new(AtomicBool::new(false));
+    let held = Arc::clone(&has_hold);
     watch(Box::new(move |wait| {
+        if held.load(Ordering::Relaxed) {
+            return;
+        }
         let what = match wait {
             Some(Wait::Target) => "the target directory, because another run of the tests uses it",
             Some(Wait::Place) => "a place, because other runs hold every one",
@@ -735,6 +761,7 @@ fn testing_heard(root: &Path) -> Result<Hold, Problem> {
         eprintln!("note: waiting for {what}");
     }));
     let hold = testing(root)?;
+    has_hold.store(true, Ordering::Relaxed);
     if waited.load(Ordering::Relaxed) {
         eprintln!(
             "note: waited {}, and starts the command",

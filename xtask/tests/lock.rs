@@ -928,17 +928,14 @@ fn a_run_that_does_not_wait_says_nothing_of_waits() {
     assert!(!stderr.contains("wait"), "{stderr}");
 }
 
-/// Reads `lines` up to one that holds `text`, and returns it. A run that never
-/// says it is stopped, and the limit only ends a test that already failed.
+/// Reads `lines` up to one that holds `text`, and returns it. The limit only
+/// ends a test that already failed.
 #[cfg(target_os = "linux")]
-fn hear(run: &mut Option<Child>, lines: &Receiver<String>, text: &str) -> String {
+fn hear(lines: &Receiver<String>, text: &str) -> String {
     let mut heard = Vec::new();
     loop {
         let Ok(line) = lines.recv_timeout(common::LIMIT) else {
-            kept(
-                run.take().unwrap(),
-                &format!("it never said {text:?}: {heard:?}"),
-            );
+            panic!("it never said {text:?}: {heard:?}");
         };
         if line.contains(text) {
             return line;
@@ -957,49 +954,53 @@ fn hear(run: &mut Option<Child>, lines: &Receiver<String>, text: &str) -> String
 #[test]
 fn a_run_pauses_its_command_for_a_bench_that_waited_past_the_limit() {
     let root = workspace("give-way");
-    let script = "setsid sleep 1000 & echo $$ $!; read line; echo went on";
-    let mut run = xtask(&root, &["run", "sh", "-c", script])
-        .env("XTASK_GIVE_WAY_SECONDS", "0")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = run.stdin.take().unwrap();
-    let mut stdout = BufReader::new(run.stdout.take().unwrap());
-    let lines = stderr_lines(&mut run);
-    let mut run = Some(run);
-    let mut started = String::new();
-    stdout.read_line(&mut started).unwrap();
-    let (command, apart) = started.trim().split_once(' ').unwrap();
+    let script = "echo $$; setsid sh -c 'echo $$; exec sleep 1000' & read line; echo went on";
+    let mut run = common::Ends(
+        xtask(&root, &["run", "sh", "-c", script])
+            .env("XTASK_GIVE_WAY_SECONDS", "0")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdin = run.0.stdin.take().unwrap();
+    let mut stdout = BufReader::new(run.0.stdout.take().unwrap());
+    let lines = stderr_lines(&mut run.0);
+    let mut line = || {
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        line
+    };
+    let command = line().trim().to_string();
+    // Said once it has a session of its own.
+    let apart = common::Killed(line().trim().to_string());
 
     let pending = turnstile(&root);
     pending.lock().unwrap();
     let bench = activity(&root);
-    if !takes_within(&bench, common::LIMIT) {
-        kept(run.take().unwrap(), "the bench never got the lock");
-    }
-    let paused = hear(&mut run, &lines, "pauses the command");
+    assert!(
+        takes_within(&bench, common::LIMIT),
+        "the bench never got the lock"
+    );
+    let paused = hear(&lines, "pauses the command");
     assert!(paused.contains("because a bench has waited"), "{paused}");
     assert_eq!(
-        common::state(command),
+        common::state(&command),
         "T",
         "the command ran during the bench"
     );
     assert_eq!(
-        common::state(apart),
+        common::state(&apart.0),
         "T",
         "its session ran during the bench"
     );
 
     drop((bench, pending));
-    let went_on = hear(&mut run, &lines, "goes on");
+    let went_on = hear(&lines, "goes on");
     assert!(went_on.contains("after a pause of"), "{went_on}");
     writeln!(stdin).unwrap();
-    let mut said = String::new();
-    stdout.read_line(&mut said).unwrap();
-    assert_eq!(said, "went on\n");
-    assert!(run.take().unwrap().wait().unwrap().success());
-    assert_ne!(common::state(apart), "T", "its session stayed still");
-    Command::new("kill").arg(apart).status().unwrap();
+    assert_eq!(line(), "went on\n");
+    assert!(run.0.wait().unwrap().success());
+    assert_ne!(common::state(&apart.0), "T", "its session stayed still");
 }

@@ -168,6 +168,29 @@ pub fn state(pid: &str) -> String {
     after.split_whitespace().next().unwrap().to_string()
 }
 
+/// Kills a child as the test ends, also when the test fails first.
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+pub struct Ends(pub std::process::Child);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Kills the process `pid` as the test ends, also when the test fails first.
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+pub struct Killed(pub String);
+
+#[cfg(target_os = "linux")]
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = Command::new("kill").args(["-KILL", &self.0]).status();
+    }
+}
+
 /// The manifest of a package named `name`.
 #[allow(dead_code, reason = "each test binary uses only some of this module")]
 pub fn manifest(name: &str) -> String {

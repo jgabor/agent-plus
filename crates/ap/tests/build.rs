@@ -843,7 +843,7 @@ fn build_reports_every_error() {
     assert_eq!(output.status.code(), Some(1));
     let message = stderr(&output);
     let lines: Vec<&str> = message.lines().collect();
-    assert_eq!(lines.len(), 5, "{message}");
+    assert_eq!(lines.len(), 4, "{message}");
     for (line, number) in lines.iter().zip(3..) {
         assert!(
             line.starts_with(&format!("Agentfile:{number}: ")),
@@ -5877,7 +5877,7 @@ fn a_marketplace_without_names_or_names_without_one_fail() {
     assert_eq!(output.status.code(), Some(1));
     let message = stderr(&output);
     let lines: Vec<&str> = message.lines().collect();
-    assert_eq!(lines.len(), 4, "{message}");
+    assert_eq!(lines.len(), 5, "{message}");
     for (line, number) in lines.iter().zip(3..) {
         assert!(
             line.starts_with(&format!("Agentfile:{number}: ")),

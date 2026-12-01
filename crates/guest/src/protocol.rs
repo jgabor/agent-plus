@@ -163,7 +163,7 @@ impl Share {
     }
 }
 
-/// A file the guest writes in the run's root.
+/// A file the guest writes, where and when [`Start`] says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuestFile {
     /// The guest path, which is absolute.

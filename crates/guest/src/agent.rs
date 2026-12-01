@@ -98,8 +98,6 @@ pub const BUNDLE_VARIABLES: [&str; 5] = [
 ];
 /// Linux's `O_NOFOLLOW` on x86_64.
 const O_NOFOLLOW: i32 = 0o400000;
-/// Linux's `O_PATH` on x86_64.
-const O_PATH: i32 = 0o10000000;
 /// The name the init's own program runs under to start the harness.
 pub const AS_AGENT: &str = "ap-as-agent";
 /// The name the init's own program runs under to start a command beside the
@@ -350,23 +348,35 @@ pub fn place(root: &Path, file: &GuestFile) -> io::Result<File> {
 
 /// Writes `contents` at `path`, with mode 644, only if nothing is there,
 /// not even a symlink, and gives it to `agent` if it isn't the agent's
-/// already.
+/// already. It is written whole beside `path` first, and renamed there, so
+/// another run that shares the directory never finds it part written.
 fn place_if_absent(path: &Path, contents: &[u8]) -> io::Result<()> {
-    let opened = File::options()
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let unique = fs::read_to_string("/proc/sys/kernel/random/uuid")?;
+    let mut beside = OsString::from(".");
+    beside.push(name);
+    beside.push(format!(".{}", unique.trim()));
+    let beside = path.with_file_name(beside);
+    let mut written = File::options()
         .write(true)
         .create_new(true)
         .mode(0o644)
-        .open(path);
-    let mut written = match opened {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
-        opened => opened?,
-    };
-    written.write_all(contents)?;
-    let metadata = written.metadata()?;
-    if (metadata.uid(), metadata.gid()) != (ID, ID) {
-        fchown(&written, Some(ID), Some(ID))?;
+        .open(&beside)?;
+    let placed = written.write_all(contents).and_then(|()| {
+        let metadata = written.metadata()?;
+        if (metadata.uid(), metadata.gid()) != (ID, ID) {
+            fchown(&written, Some(ID), Some(ID))?;
+        }
+        linux::rename_unless_there(&beside, path)
+    });
+    match placed {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => fs::remove_file(&beside),
+        Err(error) => {
+            let _ = fs::remove_file(&beside);
+            Err(error)
+        }
+        Ok(()) => Ok(()),
     }
-    Ok(())
 }
 
 /// What the root has at each of `names` in `directory`, with the path it
@@ -375,7 +385,7 @@ fn keep_from_image(directory: &Path, names: &[Vec<u8>]) -> Result<Vec<(PathBuf, 
     let mut kept = Vec::new();
     for name in names {
         let path = directory.join(OsStr::from_bytes(name));
-        match File::options().read(true).custom_flags(O_PATH).open(&path) {
+        match linux::open_path(&path, true) {
             Ok(image) => kept.push((path, image)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
@@ -390,20 +400,28 @@ fn keep_from_image(directory: &Path, names: &[Vec<u8>]) -> Result<Vec<(PathBuf, 
 }
 
 /// Binds `image` over `target`, which it makes, empty, if nothing is there.
-/// A symlink there is refused, because `mount` would follow it.
+/// A symlink there is refused, because a bind would follow it.
 fn show_from_image(image: &File, target: &Path) -> io::Result<()> {
-    let made = match image.metadata()?.is_dir() {
-        true => fs::create_dir(target),
-        false => File::create_new(target).map(drop),
+    // The handle holds what is checked, so nothing can swap a symlink in.
+    let open = || linux::open_path(target, false);
+    let handle = match open() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let made = match image.metadata()?.is_dir() {
+                true => fs::create_dir(target),
+                false => File::create_new(target).map(drop),
+            };
+            match made {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                made => made?,
+            }
+            open()?
+        }
+        opened => opened?,
     };
-    match made {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        made => made?,
-    }
-    if fs::symlink_metadata(target)?.is_symlink() {
+    if handle.metadata()?.is_symlink() {
         return Err(io::Error::other("the share has a symlink there"));
     }
-    linux::bind(image, target)
+    linux::bind(image, &handle)
 }
 
 /// Sets each of [`BUNDLE_VARIABLES`] in `env` to [`BUNDLE`], in place of

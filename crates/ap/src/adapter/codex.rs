@@ -107,8 +107,12 @@ pub const CODE_MODE_HOST: &str = "/usr/local/bin/codex-code-mode-host";
 /// no `bwrap` is on `PATH`.
 pub const BWRAP: &str = "/usr/local/bin/codex-resources/bwrap";
 
-/// The variables the adapter sets, besides the certificate variables.
-pub const SET: &[&str] = &[];
+/// The variables the adapter keeps, besides the certificate variables.
+/// Codex reads its configuration and writes its sessions under
+/// `CODEX_HOME`, which is `~/.codex` when it is unset. The adapter writes
+/// [`CONFIGURATION`] there, and `PERSIST sessions` mounts `~/.codex/sessions`,
+/// so an Agentfile that moved it would lose both.
+pub const SET: &[&str] = &["CODEX_HOME"];
 
 /// The variables Codex reads for sign-in. Codex 0.169.0 looks for these
 /// three before its stored sign-in.

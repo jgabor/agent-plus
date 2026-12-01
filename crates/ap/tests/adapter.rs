@@ -616,6 +616,21 @@ fn each_adapter_keeps_the_variables_the_guest_names_the_bundle_with() {
     }
 }
 
+// spec(ENV): So is a key the adapter sets, such as `CLAUDE_CONFIG_DIR` or the certificate variables under [SECRET](#secret), and a name the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
+#[test]
+fn an_agentfile_cannot_move_a_harness_home() {
+    for (agent, key) in [("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME")] {
+        for line in [format!("ENV {key} /home/agent/c"), format!("SECRET {key}")] {
+            let source = format!("AGENT {agent}\nOS minimal\n{line}\n");
+            let errors = agentfile::parse_for(&source, ap::adapter::reserved).unwrap_err();
+            assert_eq!(errors.len(), 1, "{source:?}: {errors:?}");
+            assert_eq!(errors[0].line, 3, "{source:?}: {errors:?}");
+            let message = &errors[0].message;
+            assert!(message.contains(&format!("`{key}`")), "{message}");
+        }
+    }
+}
+
 #[test]
 fn one_harness_may_use_what_the_other_keeps() {
     let claude = "ENV CODEX_API_KEY x\nSECRET OPENAI_API_KEY\nSECRET MINE @chatgpt.com\n";

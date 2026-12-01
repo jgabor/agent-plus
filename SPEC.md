@@ -1281,10 +1281,10 @@ A root `plugin.json` is read as Codex reads it, whatever the target harness.
 
 - The plugin's name comes from `plugin.json`, its skills from `skills/`,
   and its MCP servers from `mcp.json`, as Agent Plugins 1.0 says.
-- Its hooks come from the `hooks` key of the manifest's
-  `extensions.com.openai` object or, when that object is absent, of
-  `.codex-plugin/plugin.json`. When that key isn't there, they come from
-  `hooks/hooks.json`.
+- It has no hooks, because Codex loads none from it. The `hooks` key of
+  its `extensions.com.openai` object or of `.codex-plugin/plugin.json`, and
+  `hooks/hooks.json`, are left unread, and each one that is there produces
+  a build warning that names it.
 
 A plugin with a broken component, such as a skill that breaks the Agent
 Skills specification, a hooks file that isn't one, or an MCP server that

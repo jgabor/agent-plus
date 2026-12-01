@@ -272,11 +272,10 @@ pub fn answer(args: &[OsString], asked: &Asked) -> Option<Answer> {
             port,
             request,
         } => {
-            let port = match request {
-                Some((Scheme::Https, _)) => port.unwrap_or(443),
-                Some((Scheme::Http, _)) => port.unwrap_or(80),
-                None => port.unwrap_or(any_port),
-            };
+            let default = request
+                .as_ref()
+                .map_or(any_port, |(scheme, _)| scheme.port());
+            let port = port.unwrap_or(default);
             let request = (request.as_ref()).map(|(scheme, target)| Request {
                 scheme: *scheme,
                 target,

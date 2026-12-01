@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod common;
-use common::{Interactive, Scratch, extensions, listed, pin};
+use common::{Interactive, MCP_SERVER, Scratch, extensions, listed, pin};
 
 /// How long Claude Code may take to start in a guest. A start took 38 to 132
 /// seconds on a loaded machine in journey step 8.
@@ -135,6 +135,74 @@ fn an_interactive_claude_code_run_whose_working_directory_is_a_symlink_reaches_i
         &pin.lock,
     );
     reaches_its_prompt(Interactive::start(scratch.run("linked")));
+}
+
+// Claude Code 2.1.323 loads the MCP servers and hooks that a project's agent
+// definition declares only when the folder that holds its `.claude` has a
+// trust record, and looks the record up by the path the kernel resolves.
+// The link is in the share, so only the guest can resolve it. HARNESS.md's
+// harness probe: Claude Code connects its servers and starts its session,
+// which runs the `SessionStart` hook, before it needs a sign-in.
+// spec(Run): Each run also marks the directory its working directory resolves to, and every directory above it, as trusted, so Claude Code loads the MCP servers and hooks that a project's agent definitions in `.claude/agents` declare even when the working directory goes through a symlink.
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_loads_a_project_agents_mcp_server_and_hook_through_a_symlink() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("symlink-agent");
+    let pin = pin("claude");
+    let work = scratch.root.join("linked/work");
+    let app = work.join("repos/app");
+    for directory in [".git/objects", ".git/refs/heads", ".claude/agents"] {
+        fs::create_dir_all(app.join(directory)).unwrap();
+    }
+    fs::write(app.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(app.join("server.sh"), MCP_SERVER).unwrap();
+    fs::set_permissions(app.join("server.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        app.join(".claude/agents/hooked.md"),
+        "---\nname: hooked\ndescription: Has its own server and hook.\nmcpServers:\n  \
+         - inline:\n      type: stdio\n      command: /home/agent/work/repos/app/server.sh\n\
+         hooks:\n  SessionStart:\n    - hooks:\n        - type: command\n          \
+         command: touch /tmp/hooked\n---\nYou are hooked.\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("repos/app", work.join("current")).unwrap();
+    scratch.build(
+        "linked",
+        &format!(
+            "AGENT claude:{}\nOS minimal\nNETWORK -\nMODE auto\nSHARE ./work\nWORKDIR ~/work/current\n",
+            pin.version
+        ),
+        &pin.lock,
+    );
+    let mut run = Interactive::start(scratch.run("linked"));
+    let name = listed(&scratch, &mut run);
+    let probe = scratch.ap(&[
+        "exec",
+        &name,
+        "/usr/local/bin/claude",
+        "-p",
+        "Say what you can see.",
+        "--agent",
+        "hooked",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+    ]);
+    let shown = String::from_utf8_lossy(&probe.stdout);
+    let init = (shown.lines())
+        .find(|line| line.contains(r#""subtype":"init""#))
+        .unwrap_or_else(|| panic!("no init event: {probe:?}"));
+    assert!(
+        init.contains(r#"{"name":"inline","status":"connected""#),
+        "{init}"
+    );
+    let hooked = scratch.ap(&["exec", &name, "test", "-e", "/tmp/hooked"]);
+    assert_eq!(
+        hooked.status.code(),
+        Some(0),
+        "the hook didn't run: {probe:?}"
+    );
 }
 
 // Claude Code asks whether to use a key from its environment that its state

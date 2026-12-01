@@ -40,6 +40,8 @@ const MNT_DETACH: c_int = 2;
 const O_RDWR: c_int = 2;
 const O_NOCTTY: c_int = 0o400;
 const O_CLOEXEC: c_int = 0o2000000;
+/// Linux's `O_NOFOLLOW` on x86_64.
+pub const O_NOFOLLOW: c_int = 0o400000;
 const TIOCSCTTY: c_ulong = 0x540E;
 const TIOCSWINSZ: c_ulong = 0x5414;
 // _IOW('T', 0x31, int)
@@ -535,8 +537,8 @@ pub fn bind(source: &File, target: &File) -> io::Result<()> {
 /// final symlink if `follow`. std can't, because on musl it masks `O_PATH`
 /// out of the flags it is given.
 pub fn open_path(path: &Path, follow: bool) -> io::Result<File> {
+    // Linux's on x86_64.
     const O_PATH: c_int = 0o10000000;
-    const O_NOFOLLOW: c_int = 0o400000;
     let path = CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
     let flags = O_PATH | O_CLOEXEC | if follow { 0 } else { O_NOFOLLOW };
     // SAFETY: the path is a `CString` that outlives the call.
@@ -548,6 +550,7 @@ pub fn open_path(path: &Path, follow: bool) -> io::Result<File> {
 /// Renames `from` to `to`, unless something is at `to`, which fails as
 /// `AlreadyExists`.
 pub fn rename_unless_there(from: &Path, to: &Path) -> io::Result<()> {
+    // `renameat2`'s number on x86_64.
     const RENAMEAT2: c_long = 316;
     const AT_FDCWD: c_int = -100;
     const RENAME_NOREPLACE: c_uint = 1;

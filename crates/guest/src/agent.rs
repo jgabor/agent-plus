@@ -52,7 +52,7 @@
 //! [`exec_as_agent`] and then execs the harness, or as [`EXEC_AS_AGENT`]
 //! for a command beside it.
 
-use crate::linux::{self, bytes_waiting, program_has_ended, readable_within};
+use crate::linux::{self, O_NOFOLLOW, bytes_waiting, program_has_ended, readable_within};
 use crate::protocol::{
     EXEC_PORT, Exec, GuestFile, KEYS_PORT, MAX_OUTPUT, ProtocolError, Size, Start, ToGuest, ToHost,
 };
@@ -96,8 +96,6 @@ pub const BUNDLE_VARIABLES: [&str; 5] = [
     "CURL_CA_BUNDLE",
     "GIT_SSL_CAINFO",
 ];
-/// Linux's `O_NOFOLLOW` on x86_64.
-const O_NOFOLLOW: i32 = 0o400000;
 /// The name the init's own program runs under to start the harness.
 pub const AS_AGENT: &str = "ap-as-agent";
 /// The name the init's own program runs under to start a command beside the

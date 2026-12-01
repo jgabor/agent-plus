@@ -10,7 +10,14 @@ use std::process::{Child, Command, Stdio};
 /// group of `xtask`. Only `xtask` holds the other end of its input, so the
 /// input ends when `xtask` does. It runs the same `kill` as [`stop`], because
 /// dash's builtin refuses `--`.
+#[cfg(not(target_os = "macos"))]
 const WATCHER: &str = "read _; env kill -KILL -- \"-$$\"";
+
+/// On macOS, a kill from inside the group ends with the sender, as
+/// [`stop`] says, so the watcher sends its kills as [`stop`] does from a job
+/// in a group of its own, which `set -m` gives it in macOS's `sh`, bash.
+#[cfg(target_os = "macos")]
+const WATCHER: &str = "read _; set -m; while kill -KILL \"-$$\"; do :; done & wait";
 
 /// Stops the group if `xtask` dies, until [`Watcher::stop`].
 pub struct Watcher {
@@ -61,18 +68,96 @@ pub fn start(command: &mut Command) -> io::Result<(Child, Watcher)> {
 
 /// Stops each process in the group. The group's watcher leads it, so a
 /// `-STOP` first would stop the watcher too, and leave nothing to stop the
-/// group if `xtask` died then. No fork in the group escapes a `-KILL`. `xtask`
-/// has no dependencies, so `kill` sends it, and it fails on a group that is
-/// gone.
+/// group if `xtask` died then. `xtask` has no dependencies, so `kill` sends
+/// it, and it fails on a group that is gone.
+///
+/// On Linux, no fork in the group escapes a `-KILL`, and a zombie takes one,
+/// so one is enough. On macOS, a `-KILL` reaches the members it found one at
+/// a time, newest first, and stops at the sender. A shell can start its next
+/// command between its child's kill and its own, and the kill misses that
+/// one. So `stop` sends kills until one finds no member alive, because macOS
+/// signals no zombie.
 pub fn stop(group: u32) {
-    signal(group, "-KILL");
+    while signal(group, "-KILL") && cfg!(target_os = "macos") {}
 }
 
-/// Sends the signal `name`, such as `-TERM`, to each process in the group.
-pub fn signal(group: u32, name: &str) {
-    let _ = Command::new("kill")
+/// Sends the signal `name`, such as `-TERM`, to each process in the group,
+/// and says whether it reached one.
+pub fn signal(group: u32, name: &str) -> bool {
+    Command::new("kill")
         .args([name, "--", &format!("-{group}")])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Watcher, start, stop};
+    use std::io::{self, BufRead, BufReader};
+    use std::process::{Child, ChildStdout, Command, Stdio};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    /// Two shells, one in the background, that each start a `sleep` again
+    /// whenever one ends, as a script goes on to its next line. Each says when
+    /// it starts, and everything they start holds their output.
+    const SHELLS: &str =
+        "(echo; while :; do sleep 1000; done) & echo; while :; do sleep 1000; done";
+
+    /// Starts [`SHELLS`] in a group, and waits until both shells run.
+    fn shells() -> (Child, Watcher, BufReader<ChildStdout>) {
+        let (mut child, watcher) = start(
+            Command::new("sh")
+                .args(["-c", SHELLS])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null()),
+        )
+        .unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        for _ in 0..2 {
+            out.read_line(&mut String::new()).unwrap();
+        }
+        (child, watcher, out)
+    }
+
+    /// Says whether every process that holds `out` ends. The limit only
+    /// guards against a hang, since a process the stop missed never ends.
+    fn all_end(mut out: BufReader<ChildStdout>) -> bool {
+        let (ended, end) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = io::copy(&mut out, &mut io::sink());
+            let _ = ended.send(());
+        });
+        end.recv_timeout(Duration::from_secs(60)).is_ok()
+    }
+
+    #[test]
+    fn a_stop_leaves_nothing_of_the_group_running() {
+        let (mut child, watcher, out) = shells();
+        stop(watcher.group());
+        let ended = all_end(out);
+        let _ = child.wait();
+        watcher.stop();
+        assert!(ended, "a process of the group outlived its stop");
+    }
+
+    #[test]
+    fn a_watcher_whose_xtask_ends_leaves_nothing_of_the_group_running() {
+        let (mut child, watcher, out) = shells();
+        let group = watcher.group();
+        let Watcher {
+            mut process,
+            _alive,
+        } = watcher;
+        // As when `xtask` dies.
+        drop(_alive);
+        let ended = all_end(out);
+        stop(group);
+        let _ = child.wait();
+        let _ = process.wait();
+        assert!(ended, "a process of the group outlived its watcher's stop");
+    }
 }

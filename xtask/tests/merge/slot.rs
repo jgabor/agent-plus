@@ -404,7 +404,6 @@ fn a_waiter_keeps_its_place_while_it_waits_for_a_turn() {
 }
 
 /// A waiter that is killed while it waits holds up none that came after it.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_killed_waiter_holds_no_one_up() {
     let repo = Repo::new("queue-killed");

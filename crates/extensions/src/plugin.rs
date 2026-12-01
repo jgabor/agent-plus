@@ -743,7 +743,9 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             None => dir,
         };
         let read = &mut self.read;
-        let found = skill::find(name, inside, &[], |path| read(&join(dir, path)));
+        let found = skill::find(name, inside, &[], |path| {
+            read(&join(dir, path)).map(io::Cursor::new)
+        });
         let within = |path: String| join(dir, &path);
         let skills = found.map_err(|error| {
             Error::Skill(match error {

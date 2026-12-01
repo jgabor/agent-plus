@@ -674,7 +674,7 @@ impl Skills {
             extensions::skill::find(root, files.keys().map(String::as_str), &asked, |path| {
                 match files.get(path) {
                     Some((0o120000, ..)) => Err(io::Error::other("it is a symlink")),
-                    Some((_, id, _)) => blob(&repository, id),
+                    Some((_, id, _)) => blob(&repository, id).map(io::Cursor::new),
                     None => Err(io::ErrorKind::NotFound.into()),
                 }
             });

@@ -1338,6 +1338,8 @@ mod tests {
             thread::yield_now();
         }
 
+        // This leaves `STOPPING` set and job control's signals ignored in
+        // this test binary, which nothing in the library reads or needs.
         ignore_job_control();
 
         let Ok(status) = ended.recv_timeout(Duration::from_secs(60)) else {

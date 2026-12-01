@@ -307,3 +307,13 @@ fn a_wait_fails_at_once_when_the_run_exits() {
     let mut run = Interactive::start(command);
     run.wait_until("nothing", Duration::from_secs(600), |_| false);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[should_panic(expected = "waited 0ns for nothing")]
+fn a_wait_fails_once_its_time_passes() {
+    let mut command = std::process::Command::new("sh");
+    command.args(["-c", "exec sleep 60"]);
+    let mut run = Interactive::start(command);
+    run.wait_until("nothing", Duration::ZERO, |_| false);
+}

@@ -154,7 +154,7 @@ impl Drop for Scratch {
 /// `ap run` in a terminal of its own. Dropping it kills `ap run`, which
 /// stops the VM, so a failed check leaves none behind.
 pub struct Interactive {
-    pub run: Child,
+    run: Child,
     /// Everything the terminal has shown.
     shown: Arc<Mutex<Vec<u8>>>,
     /// Closing this stops the reader, which lets go of its side of the

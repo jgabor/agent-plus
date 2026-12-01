@@ -158,6 +158,16 @@ pub fn wait_until(why: &str, mut ready: impl FnMut() -> bool) {
     }
 }
 
+/// The state of process `pid`, as `/proc` gives it, such as `T` for one held
+/// still.
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+pub fn state(pid: &str) -> String {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let (_, after) = stat.rsplit_once(')').unwrap();
+    after.split_whitespace().next().unwrap().to_string()
+}
+
 /// The manifest of a package named `name`.
 #[allow(dead_code, reason = "each test binary uses only some of this module")]
 pub fn manifest(name: &str) -> String {

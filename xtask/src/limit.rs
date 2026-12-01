@@ -258,7 +258,11 @@ pub fn pause() -> Result<Paused, Problem> {
     // Only this process holds the other end of the watcher's input, so the
     // input ends when it does, or when the pause drops.
     let watcher = Command::new("sh")
-        .args(["-c", "trap '' HUP INT TERM; read _; kill -CONT \"$@\"", "sh"])
+        .args([
+            "-c",
+            "trap '' HUP INT TERM; read _; kill -CONT \"$@\"",
+            "sh",
+        ])
         .args(held.iter().map(u32::to_string))
         .stdin(watched)
         .stdout(Stdio::null())
@@ -310,7 +314,11 @@ fn descendants(pid: u32) -> Result<Vec<u32>, Problem> {
         fs::read_dir("/proc").map_err(|e| Problem(format!("couldn't read /proc: {e}")))?;
     let mut parents = Vec::new();
     for entry in entries.flatten() {
-        let Some(child) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+        let Some(child) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
             continue;
         };
         // A process can end as this reads it.
@@ -324,7 +332,12 @@ fn descendants(pid: u32) -> Result<Vec<u32>, Problem> {
     let mut found = vec![pid];
     let mut at = 0;
     while let Some(&parent) = found.get(at) {
-        found.extend(parents.iter().filter(|(_, p)| *p == parent).map(|(c, _)| *c));
+        found.extend(
+            parents
+                .iter()
+                .filter(|(_, p)| *p == parent)
+                .map(|(c, _)| *c),
+        );
         at += 1;
     }
     found.remove(0);
@@ -336,7 +349,12 @@ fn descendants(pid: u32) -> Result<Vec<u32>, Problem> {
 /// counted from its last `)`.
 #[cfg(target_os = "linux")]
 fn parent_in(stat: &str) -> Option<u32> {
-    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
 }
 
 /// Runs `program` in `root`, sending its output to stderr. If `xtask` dies, the
@@ -405,6 +423,16 @@ mod tests {
         let none: [&str; 0] = [];
         assert!(super::scope("true", &none, Some(1)).is_err());
         assert!(super::scope("true", &none, None).is_ok());
+    }
+
+    /// A name can hold spaces and parentheses, as a test's thread names do.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_parent_is_read_past_any_name() {
+        let parent = super::parent_in;
+        assert_eq!(parent("12 (sh) S 7 12 12 0 -1"), Some(7));
+        assert_eq!(parent("12 (a b) (c) R 9 12 12 0 -1"), Some(9));
+        assert_eq!(parent("12 (sh)"), None);
     }
 
     #[test]

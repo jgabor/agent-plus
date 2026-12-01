@@ -935,7 +935,10 @@ fn hear(run: &mut Option<Child>, lines: &Receiver<String>, text: &str) -> String
     let mut heard = Vec::new();
     loop {
         let Ok(line) = lines.recv_timeout(common::LIMIT) else {
-            kept(run.take().unwrap(), &format!("it never said {text:?}: {heard:?}"));
+            kept(
+                run.take().unwrap(),
+                &format!("it never said {text:?}: {heard:?}"),
+            );
         };
         if line.contains(text) {
             return line;
@@ -944,23 +947,18 @@ fn hear(run: &mut Option<Child>, lines: &Receiver<String>, text: &str) -> String
     }
 }
 
-/// The state of process `pid`, such as `T` for one held still.
-#[cfg(target_os = "linux")]
-fn state(pid: &str) -> String {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let (_, after) = stat.rsplit_once(')').unwrap();
-    after.split_whitespace().next().unwrap().to_string()
-}
-
 /// With the limit at 0 seconds, a bench that waits for a run's command gets
 /// the activity lock while the command still runs. The command is held still
-/// while the bench holds the lock, and goes on to finish once it ends. The
-/// run says why it paused, and that it went on.
+/// while the bench holds the lock, and so is a process it started in a
+/// session of its own, as `cargo mutants` starts its tests. The command goes
+/// on to finish once the bench ends. The run says why it paused, and that it
+/// went on.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_pauses_its_command_for_a_bench_that_waited_past_the_limit() {
     let root = workspace("give-way");
-    let mut run = xtask(&root, &["run", "sh", "-c", "echo $$; read line; echo went on"])
+    let script = "setsid sleep 1000 & echo $$ $!; read line; echo went on";
+    let mut run = xtask(&root, &["run", "sh", "-c", script])
         .env("XTASK_GIVE_WAY_SECONDS", "0")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -971,9 +969,9 @@ fn a_run_pauses_its_command_for_a_bench_that_waited_past_the_limit() {
     let mut stdout = BufReader::new(run.stdout.take().unwrap());
     let lines = stderr_lines(&mut run);
     let mut run = Some(run);
-    let mut command = String::new();
-    stdout.read_line(&mut command).unwrap();
-    let command = command.trim();
+    let mut started = String::new();
+    stdout.read_line(&mut started).unwrap();
+    let (command, apart) = started.trim().split_once(' ').unwrap();
 
     let pending = turnstile(&root);
     pending.lock().unwrap();
@@ -983,7 +981,16 @@ fn a_run_pauses_its_command_for_a_bench_that_waited_past_the_limit() {
     }
     let paused = hear(&mut run, &lines, "pauses the command");
     assert!(paused.contains("because a bench has waited"), "{paused}");
-    assert_eq!(state(command), "T", "the command ran during the bench");
+    assert_eq!(
+        common::state(command),
+        "T",
+        "the command ran during the bench"
+    );
+    assert_eq!(
+        common::state(apart),
+        "T",
+        "its session ran during the bench"
+    );
 
     drop((bench, pending));
     let went_on = hear(&mut run, &lines, "goes on");
@@ -993,4 +1000,6 @@ fn a_run_pauses_its_command_for_a_bench_that_waited_past_the_limit() {
     stdout.read_line(&mut said).unwrap();
     assert_eq!(said, "went on\n");
     assert!(run.take().unwrap().wait().unwrap().success());
+    assert_ne!(common::state(apart), "T", "its session stayed still");
+    Command::new("kill").arg(apart).status().unwrap();
 }

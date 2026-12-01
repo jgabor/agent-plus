@@ -255,7 +255,8 @@ impl Hold {
         let letting_go = Arc::clone(&self.letting_go);
         let thread = thread::spawn(move || {
             let mut since = None;
-            while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(Duration::from_secs(1)) {
+            while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(Duration::from_secs(1))
+            {
                 let Ok(_letting_go) = letting_go.try_lock() else {
                     since = None;
                     continue;

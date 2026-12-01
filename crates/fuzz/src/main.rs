@@ -974,6 +974,13 @@ const TARGETS: [Target; 19] = [
             include_str!("../../extensions/tests/mcp/codex-auth.json"),
             include_str!("../../extensions/tests/mcp/claude-code-plugin.json"),
             include_str!("../../extensions/tests/mcp/claude-code-project.json"),
+            include_str!("../../extensions/tests/mcp/codex-plugin.json"),
+            r#"{"mcpServers": {
+                "notes": {"url": "https://example.com/mcp", "http_headers": {"X-Tenant": "t"},
+                          "headers": {"X-Other": "o"}, "command": null},
+                "tools": {"command": "./bin/tools", "args": null, "cwd": "bin",
+                          "env": {"MODE": "fast"}, "oauth": {}}
+            }}"#,
         ],
         words: &[
             "{",
@@ -1002,6 +1009,9 @@ const TARGETS: [Target; 19] = [
             "\"cwd\"",
             "\"url\"",
             "\"headers\"",
+            "\"http_headers\"",
+            "\"streamable_http\"",
+            "\"oauth\"",
             "\"extensions\"",
             "\"PLUGIN_ROOT\"",
             "${PLUGIN_ROOT}",
@@ -1333,37 +1343,102 @@ fn same_skill(skill: &extensions::skill::Skill, yaml: &str) {
     }
 }
 
-/// Reads `input` as a `.mcp.json` and as an `mcp.json`. Returns whether the
-/// Agent Plugins reader took it, and so whether the readers were compared.
-fn mcp_input(input: &str) -> bool {
+/// Reads `input` as Claude Code's and Codex's `.mcp.json`, and as an
+/// `mcp.json`. Returns whether the Agent Plugins reader took it, and whether
+/// Codex's did, and so which readers were compared with Claude Code's.
+fn mcp_input(input: &str) -> (bool, bool) {
     use extensions::mcp::{self, Format};
     let read =
         |format: Format| mcp::find([format.file()], format, |_| Ok(input.as_bytes().to_vec()));
     let claude = read(Format::ClaudeCode);
-    match read(Format::AgentPlugins) {
-        Ok((_, plugins)) => {
-            same_servers(claude.map(|(_, servers)| servers), plugins);
-            true
+    let plugins = read(Format::AgentPlugins).map(|(_, plugins)| {
+        same_servers(claude.map(|(_, servers)| servers), plugins);
+    });
+    let codex = read(Format::Codex).map(|(_, codex)| as_claude_code(input, codex));
+    (plugins.is_ok(), codex.is_ok())
+}
+
+/// Each server that Codex takes from `input` as `codex` is one that Claude
+/// Code reads the same way, once it is spelled as Claude Code spells it:
+/// `type` is `http` when the server has a `url` and no `command` or `type`,
+/// and `streamable-http` for `streamable_http`, `headers` stands in place of
+/// `http_headers`, and there is no `null`, which Codex reads as no value.
+/// Other keys stay, because both readers skip them.
+fn as_claude_code(input: &str, codex: Vec<extensions::mcp::Server>) {
+    use extensions::json::{self, Value};
+    use extensions::mcp::{self, Format};
+    let value = json::parse(input).expect("Codex took it");
+    let wrapper = value.get("mcpServers");
+    let servers = wrapper.unwrap_or(&value);
+    let mut file = Vec::new();
+    for (name, entry) in servers.as_object().unwrap_or_default() {
+        let entry = entry.as_object().unwrap_or_default();
+        let has = |key: &str| entry.iter().any(|(k, v)| k == key && *v != Value::Null);
+        let http = Value::String("http".to_string());
+        let mut members = Vec::new();
+        if has("url") && !has("command") && !has("type") {
+            members.push(("type".to_string(), http));
         }
-        Err(_) => false,
+        for (key, value) in entry {
+            match (key.as_str(), value) {
+                (_, Value::Null) | ("headers", _) => {}
+                ("http_headers", _) => members.push(("headers".to_string(), value.clone())),
+                ("type", Value::String(kind)) if kind == "streamable_http" => {
+                    let kind = Value::String("streamable-http".to_string());
+                    members.push((key.clone(), kind));
+                }
+                _ => members.push((key.clone(), value.clone())),
+            }
+        }
+        file.push((name.clone(), Value::Object(members)));
+    }
+    let mut file = Value::Object(file);
+    if wrapper.is_some() {
+        file = Value::Object(vec![("mcpServers".to_string(), file)]);
+    }
+    let text = json_text(&file);
+    let claude = mcp::find([".mcp.json"], Format::ClaudeCode, |_| Ok(text.into_bytes()));
+    same_servers(claude.map(|(_, servers)| servers), codex);
+}
+
+/// `value` written as JSON.
+fn json_text(value: &extensions::json::Value) -> String {
+    use extensions::json::Value;
+    let quoted = |text: &str| serde_json::to_string(text).expect("text writes as JSON");
+    match value {
+        Value::Null => "null".to_string(),
+        Value::Bool(value) => value.to_string(),
+        Value::Number(number) => number.clone(),
+        Value::String(text) => quoted(text),
+        Value::Array(values) => {
+            let values: Vec<_> = values.iter().map(json_text).collect();
+            format!("[{}]", values.join(","))
+        }
+        Value::Object(members) => {
+            let members: Vec<_> = members
+                .iter()
+                .map(|(name, value)| format!("{}:{}", quoted(name), json_text(value)))
+                .collect();
+            format!("{{{}}}", members.join(","))
+        }
     }
 }
 
-/// Each server that Agent Plugins takes is one that Claude Code reads the
-/// same way, except for `cwd`, which Claude Code doesn't have. So Claude
-/// Code must read what Agent Plugins reads, as the same servers.
+/// Each server that Agent Plugins or Codex takes is one that Claude Code
+/// reads the same way, except for `cwd`, which Claude Code doesn't have. So
+/// Claude Code must read what the other reads, as the same servers.
 fn same_servers(
     claude: Result<Vec<extensions::mcp::Server>, extensions::mcp::Error>,
-    mut plugins: Vec<extensions::mcp::Server>,
+    mut other: Vec<extensions::mcp::Server>,
 ) {
-    for server in &mut plugins {
+    for server in &mut other {
         if let extensions::mcp::Transport::Stdio { cwd, .. } = &mut server.transport {
             *cwd = None;
         }
     }
     match claude {
-        Ok(claude) => assert_eq!(claude, plugins, "the readers differ"),
-        Err(error) => panic!("Claude Code's reader refuses what Agent Plugins' takes: {error}"),
+        Ok(claude) => assert_eq!(claude, other, "the readers differ"),
+        Err(error) => panic!("Claude Code's reader refuses what the other takes: {error}"),
     }
 }
 
@@ -3918,17 +3993,65 @@ mod tests {
     }
 
     #[test]
-    fn the_mcp_corpus_reads_the_same_in_both_formats() {
+    fn the_mcp_corpus_reads_the_same_in_each_format() {
         let corpus = TARGETS[15].corpus;
         assert_eq!(TARGETS[15].name, "mcp");
-        assert!(!mcp_input(corpus[0]));
-        for input in &corpus[1..5] {
-            assert!(mcp_input(input), "{input:?}");
+        // Claude Code's examples have no `$schema`, and Codex refuses a
+        // `cwd` with a `$`.
+        let took = [
+            (false, false),
+            (true, false),
+            (true, false),
+            (true, true),
+            (true, true),
+            (false, true),
+            (false, true),
+            (false, true),
+            (false, true),
+        ];
+        assert_eq!(corpus.len(), took.len());
+        for (input, took) in corpus.iter().zip(took) {
+            assert_eq!(mcp_input(input), took, "{input:?}");
         }
-        // Claude Code's examples have no `$schema`.
-        for input in &corpus[5..] {
-            assert!(!mcp_input(input), "{input:?}");
-        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the readers differ")]
+    fn a_server_codex_reads_differently_is_found() {
+        use extensions::mcp::{Server, Transport};
+        let server = Server {
+            name: "s".to_string(),
+            transport: Transport::Stdio {
+                command: "b".to_string(),
+                args: Vec::new(),
+                env: Default::default(),
+                cwd: None,
+            },
+        };
+        as_claude_code(r#"{"s": {"command": "a"}}"#, vec![server]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the readers differ")]
+    fn a_type_codex_takes_wrongly_is_found() {
+        use extensions::mcp::{Server, Transport};
+        let server = Server {
+            name: "s".to_string(),
+            transport: Transport::Http {
+                url: "https://a".to_string(),
+                headers: Default::default(),
+            },
+        };
+        as_claude_code(
+            r#"{"s": {"type": "sse", "url": "https://a"}}"#,
+            vec![server],
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the readers differ")]
+    fn a_server_codex_drops_is_found() {
+        as_claude_code(r#"{"s": {"command": "a"}}"#, Vec::new());
     }
 
     #[test]

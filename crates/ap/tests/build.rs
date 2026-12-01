@@ -2294,6 +2294,46 @@ fn a_rule_allows_a_bound_host_with_a_final_dot() {
     assert_eq!(scratch.agents().list().unwrap().len(), 1);
 }
 
+// spec(SECRET): A bound host that `NETWORK` denies is an error.
+#[test]
+fn a_denied_bound_host_with_a_final_dot_suggests_a_rule_that_parses() {
+    let scratch = Scratch::new("final-dot-denied");
+    let agentfile = "AGENT claude\nOS minimal\nNETWORK -\nSECRET X @github.com.\n";
+    let dir = scratch.project("notes", agentfile);
+    let output = scratch.ap(&dir, &["build", "-t", "notes"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:4: "), "{message}");
+    let rule = message
+        .split_once("`NETWORK +")
+        .and_then(|(_, after)| after.split_once('`'))
+        .map(|(host, _)| format!("NETWORK +{host}"))
+        .unwrap_or_else(|| panic!("no rule in {message}"));
+    assert_eq!(rule, "NETWORK +github.com", "{message}");
+    let dir = scratch.project("allowed", &format!("{agentfile}{rule}\n"));
+    scratch.build(&dir, &[]);
+    assert_eq!(scratch.agents().list().unwrap().len(), 1);
+}
+
+// spec(SECRET): A bound host with an empty label, such as `@.` or `@a..com`, is an error.
+#[test]
+fn a_bound_host_with_an_empty_label_is_an_error() {
+    let scratch = Scratch::new("empty-label");
+    for host in [".", "..", "a..com", ".com"] {
+        let dir = scratch.project(
+            &format!("x{}", host.replace('.', "d")),
+            &format!("AGENT claude\nOS minimal\nSECRET X @{host}\n"),
+        );
+        let output = scratch.ap(&dir, &["build", "-t", "notes"]);
+        assert_eq!(output.status.code(), Some(1), "{host}");
+        let message = stderr(&output);
+        assert_eq!(message.lines().count(), 1, "{message}");
+        assert!(message.starts_with("Agentfile:3: "), "{message}");
+        assert!(message.contains(&format!("`@{host}`")), "{message}");
+    }
+    assert!(scratch.agents().list().unwrap().is_empty());
+}
+
 // spec(ENV): `ap` sets `HOME`, `USER`, and `LOGNAME` for every run, so a key that names one of them is an error too.
 #[test]
 fn env_cannot_set_what_every_run_sets() {

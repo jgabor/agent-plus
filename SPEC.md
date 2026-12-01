@@ -1562,6 +1562,7 @@ Bound hosts:
   | `GITHUB_TOKEN`, `GH_TOKEN` | `github.com`, `api.github.com` |
 
 - A hidden secret with neither `@<host>` nor an adapter default is an error.
+- A bound host with an empty label, such as `@.` or `@a..com`, is an error.
 - A bound host that `NETWORK` denies is an error.
 - A bound host that is one of the harness's own hosts is an error, and so is
   a `SECRET` that uses a name the harness reads for sign-in. Use

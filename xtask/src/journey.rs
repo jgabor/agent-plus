@@ -747,7 +747,9 @@ pub(crate) mod tests {
     /// A new dependency of one of them adds a package that the journey reads.
     #[test]
     fn the_packages_read_are_what_ap_and_the_fakes_are_built_from_and_the_floors() {
-        let mut built = built_from(&["ap", FAKES[0], FAKES[1]]);
+        let mut packages = vec!["ap"];
+        packages.extend(FAKES);
+        let mut built = built_from(&packages);
         built.push(FLOORS.to_string());
         built.sort();
         let listed: Vec<&str> = READS
@@ -806,9 +808,8 @@ pub(crate) mod tests {
 
     #[test]
     fn the_scanners_find_a_wrapped_include_and_a_file_at_the_root() {
-        let text =
-            "x\n    include_str!(\n        \"../a/b.toml\"\n    );\ninclude_bytes!(r\"c/d\");";
-        assert_eq!(included(text), ["../a/b.toml", "c/d"]);
+        let text = "x\n    include_str!(\n        \"../a/b.toml\"\n    );\ninclude_bytes!(r\"c/d\");include_str!(r#\"e/f\"#);";
+        assert_eq!(included(text), ["../a/b.toml", "e/f", "c/d"]);
         let root = workspace::root().unwrap();
         let script =
             "cat \"$root/README.md\" SPEC.md \"$(dirname \"$0\")/../../crates/t2/harnesses.lock\"";
@@ -847,7 +848,9 @@ pub(crate) mod tests {
         for call in ["include_str!(", "include_bytes!("] {
             for (start, _) in text.match_indices(call) {
                 let rest = text[start + call.len()..].trim_start();
-                let rest = rest.strip_prefix('r').unwrap_or(rest);
+                let rest = rest
+                    .strip_prefix('r')
+                    .map_or(rest, |raw| raw.trim_start_matches('#'));
                 if let Some(rest) = rest.strip_prefix('"') {
                     names.push(&rest[..rest.find('"').unwrap()]);
                 }

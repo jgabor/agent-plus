@@ -1436,6 +1436,13 @@ Rules:
 - An argument that is a relative path to a file in the source's directory
   names that file, as in `"args": ["./dist/index.js"]`. Every other value is
   written as it is, so `.` in `args` names the harness's working directory.
+- A stdio server's relative `cwd`, or one that starts with
+  `${PLUGIN_ROOT}`, names a directory in the source's directory, and the
+  server starts there on both harnesses. Claude Code ignores a `cwd` in its
+  configuration, so the adapter starts such a server through `/bin/sh`,
+  which changes to the directory first.
+- A `cwd` in `${PLUGIN_DATA}` fails the build, and the error names the
+  server, because `ap` makes no plugin data directory yet.
 - A source with both files is read from the one native to the target
   harness: `.mcp.json` for `claude`, and `mcp.json` for `codex`.
 - A `.mcp.json` with no `mcpServers` key is read as the servers themselves,

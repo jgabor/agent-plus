@@ -174,8 +174,8 @@ fn a_failing_package_fails_the_run_and_the_others_finish() {
 }
 
 /// Tests that take about 0, 1, and 2 seconds. In name order, `c` starts as
-/// `a` ends, so with two threads it starts with `b` running, and its line
-/// comes a second after `b`'s.
+/// the first of `a` and `b` ends, so with two threads it starts with the
+/// other running.
 const TIMED: &str = r#"#[test]
 fn a() {}
 
@@ -192,11 +192,15 @@ fn c() {
 
 /// Runs the gate on `TIMED`, `threads` tests at once, and gives the seconds of
 /// the longest test and of all three, from the line that names the slowest
-/// program. Each bound below is half a second short of what the sleeps take,
-/// which a busy machine can only add to. A test timed from the line before
-/// its own would give `c` 1 second with two threads.
+/// program, which has no doc tests to be slower. Each bound below is half a
+/// second short of what the sleeps take, which a busy machine can only add
+/// to. A test timed from the line before its own would give `c` 1 second with
+/// two threads, and none would take 1.5.
 fn times_of_tests(name: &str, threads: &str) -> (f64, f64) {
     let root = workspace(name, TIMED);
+    let manifest = root.join("demo/Cargo.toml");
+    let lib = fs::read_to_string(&manifest).unwrap() + "\n[lib]\ndoctest = false\n";
+    fs::write(&manifest, lib).unwrap();
     let output = xtask_with(&root, &["gate"], &[("RUST_TEST_THREADS", threads)]);
     let err = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{err}");
@@ -207,9 +211,8 @@ fn times_of_tests(name: &str, threads: &str) -> (f64, f64) {
     let (_, rest) = line
         .split_once(" s: 3 tests, the longest ")
         .unwrap_or_else(|| panic!("{line}"));
-    let (longest, rest) = rest
-        .split_once(" s (c), ")
-        .unwrap_or_else(|| panic!("{line}"));
+    let (longest, rest) = rest.split_once(" s (").unwrap_or_else(|| panic!("{line}"));
+    let (_, rest) = rest.split_once("), ").unwrap_or_else(|| panic!("{line}"));
     let all = rest
         .strip_suffix(" s in all")
         .unwrap_or_else(|| panic!("{line}"));
@@ -425,15 +428,7 @@ fn runaway() {
 #[test]
 fn a_test_over_the_memory_limit_is_killed_and_the_gate_fails() {
     let root = workspace("runaway", RUNAWAY);
-    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
-        .arg("gate")
-        .current_dir(&root)
-        .env("CARGO_HOME", common::cargo_home())
-        .env("PATH", common::path(&[]))
-        .env("XTASK_MEMORY_MAX", "512M")
-        .env_remove("CARGO_TARGET_DIR")
-        .output()
-        .unwrap();
+    let output = xtask_with(&root, &["gate"], &[("XTASK_MEMORY_MAX", "512M")]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(stderr(&output).contains("SIGKILL"), "{}", stderr(&output));
     assert!(

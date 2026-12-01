@@ -204,11 +204,19 @@ struct Clock {
 }
 
 /// The tests that a block runs, and the names of those that have ended, with
-/// when their lines came.
+/// when their lines came and how they ended.
 struct Block {
     start: Instant,
     count: usize,
-    ended: Vec<(String, Instant)>,
+    ended: Vec<(String, Instant, Outcome)>,
+}
+
+/// How a test ended, as its line says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Outcome {
+    Passed,
+    Failed,
+    Ignored,
 }
 
 impl Clock {
@@ -220,17 +228,16 @@ impl Clock {
         }
     }
 
-    /// A line that starts a block while a whole block is open comes from
-    /// the output of a test that failed, which libtest prints after every
-    /// test's line, and so does any result after the last. A block whose
+    /// Once every test of a block has ended, libtest prints what the tests
+    /// that failed printed, which can hold any line, and then the block's
+    /// `test result:` line. So while that output can come, only a `test
+    /// result:` line with the block's counts ends the block. A block whose
     /// tests haven't all ended when another starts lost its program.
     fn hear(&mut self, line: &str, now: Instant) {
-        let whole = self
-            .block
-            .as_ref()
-            .is_some_and(|block| block.ended.len() == block.count);
+        let whole = self.block.as_ref().is_some_and(Block::whole);
+        let output = whole && self.block.as_ref().is_some_and(|block| block.failed() > 0);
         if let Some(count) = tests_of(line) {
-            if !whole {
+            if !output {
                 self.end();
                 self.block = Some(Block {
                     start: now,
@@ -239,12 +246,14 @@ impl Clock {
                 });
             }
         } else if line.starts_with("test result: ") {
-            self.end();
+            if !output || self.block.as_ref().is_some_and(|block| block.ends(line)) {
+                self.end();
+            }
         } else if let Some(block) = &mut self.block
             && !whole
-            && let Some((name, _)) = parse_result(line)
+            && let Some((name, outcome)) = parse_result(line)
         {
-            block.ended.push((name.to_string(), now));
+            block.ended.push((name.to_string(), now, outcome));
         }
     }
 
@@ -257,15 +266,43 @@ impl Clock {
 }
 
 impl Block {
-    /// What the block's tests took, if they all ended.
+    fn whole(&self) -> bool {
+        self.ended.len() == self.count
+    }
+
+    fn with(&self, outcome: Outcome) -> usize {
+        self.ended.iter().filter(|(.., o)| *o == outcome).count()
+    }
+
+    fn failed(&self) -> usize {
+        self.with(Outcome::Failed)
+    }
+
+    /// Whether `line` is the `test result:` line that libtest prints for this
+    /// block.
+    fn ends(&self, line: &str) -> bool {
+        let counts = format!(
+            " {} passed; {} failed; {} ignored; ",
+            self.with(Outcome::Passed),
+            self.failed(),
+            self.with(Outcome::Ignored)
+        );
+        line.starts_with("test result: ") && line.contains(&counts)
+    }
+
+    /// What the block's tests took, if they all ended. An ignored test takes
+    /// its place in the order, but didn't run.
     fn tests(&self, threads: usize) -> Option<Tests> {
-        if self.ended.len() != self.count {
+        if !self.whole() {
             return None;
         }
-        let mut by_name: Vec<&(String, Instant)> = self.ended.iter().collect();
+        let mut by_name: Vec<&(String, Instant, Outcome)> = self.ended.iter().collect();
         by_name.sort_by(|a, b| a.0.cmp(&b.0));
         let mut tests = Tests::default();
-        for (place, (name, end)) in by_name.into_iter().enumerate() {
+        for (place, (name, end, outcome)) in by_name.into_iter().enumerate() {
+            if *outcome == Outcome::Ignored {
+                continue;
+            }
             let start = place
                 .checked_sub(threads)
                 .map_or(self.start, |before| self.ended[before].1);
@@ -488,10 +525,10 @@ fn watch(mut child: Child, threads: Option<usize>) -> Result<Ended, Problem> {
     let mut clock = Clock::new(threads);
     let read = forward(stdout, |line, now| {
         clock.hear(line, now);
-        if let Some((name, passed)) = parse_result(line)
+        if let Some((name, outcome)) = parse_result(line)
             && let Some(function) = function_of(name)
         {
-            tests.push((function.to_string(), passed));
+            tests.push((function.to_string(), outcome == Outcome::Passed));
         }
     });
     clock.end();
@@ -537,15 +574,26 @@ fn forward(stream: impl Read, mut each: impl FnMut(&str, Instant)) -> Result<(),
 }
 
 /// Reads a `test path::to::name ... ok` line into the test's name, as
-/// libtest orders them, and whether it passed. An ignored test didn't pass.
-fn parse_result(line: &str) -> Option<(&str, bool)> {
+/// libtest orders them, and how it ended. A line that a program left with no
+/// outcome, because it died during the test, isn't a result.
+fn parse_result(line: &str) -> Option<(&str, Outcome)> {
     let rest = line.strip_prefix("test ")?;
     let (name, status) = rest.split_once(" ... ")?;
+    let status = status.trim_end();
+    let outcome = if status == "ok" {
+        Outcome::Passed
+    } else if status.starts_with("FAILED") {
+        Outcome::Failed
+    } else if status == "ignored" || status.starts_with("ignored, ") {
+        Outcome::Ignored
+    } else {
+        return None;
+    };
     let name = MODES
         .iter()
         .find_map(|mode| name.strip_suffix(mode))
         .unwrap_or(name);
-    Some((name, status.trim() == "ok"))
+    Some((name, outcome))
 }
 
 /// The function that a test's name ends with: `name` for `path::to::name`.
@@ -576,7 +624,9 @@ fn program_of(line: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Clock, Program, Tests, Timed, assign, function_of, parse_result, program_of};
+    use super::{
+        Clock, Outcome, Program, Tests, Timed, assign, function_of, parse_result, program_of,
+    };
     use std::time::{Duration, Instant};
 
     /// Hears `lines` on stdout, each with its second after `start`, and gives
@@ -643,16 +693,48 @@ mod tests {
         assert_eq!(clock(1, &lines), [None, tests(1, "b", 1.0, 1.0)]);
     }
 
+    /// The test that failed printed another run of libtest.
     #[test]
-    fn a_failed_tests_output_starts_no_block() {
+    fn a_failed_tests_output_neither_starts_nor_ends_a_block() {
         let lines = [
             (0.0, "running 1 test\n"),
             (1.0, "test a ... FAILED\n"),
             (1.0, "running 1 test\n"),
-            (5.0, "test b ... ok\n"),
-            (5.0, "test result: FAILED. 0 passed; 1 failed\n"),
+            (1.0, "test b ... ok\n"),
+            (
+                1.0,
+                "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured\n",
+            ),
+            (1.0, "running 0 tests\n"),
+            (
+                1.0,
+                "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured\n",
+            ),
+            (
+                5.0,
+                "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured\n",
+            ),
+            (5.0, "running 1 test\n"),
+            (7.0, "test c ... ok\n"),
         ];
-        assert_eq!(clock(1, &lines), [tests(1, "a", 1.0, 1.0)]);
+        assert_eq!(
+            clock(1, &lines),
+            [tests(1, "a", 1.0, 1.0), tests(1, "c", 2.0, 2.0)]
+        );
+    }
+
+    /// `b` is ignored, so `c` starts as `b`'s line comes, at once.
+    #[test]
+    fn an_ignored_test_takes_its_place_but_did_not_run() {
+        let lines = [
+            (0.0, "running 3 tests\n"),
+            (0.0, "test b ... ignored\n"),
+            (2.0, "test a ... ok\n"),
+            (3.0, "test c ... ok\n"),
+        ];
+        assert_eq!(clock(2, &lines), [tests(2, "c", 3.0, 5.0)]);
+        let lines = [(0.0, "running 1 test\n"), (0.0, "test a ... ignored\n")];
+        assert_eq!(clock(2, &lines), [Some(Tests::default())]);
     }
 
     #[test]
@@ -742,22 +824,28 @@ mod tests {
     fn reads_a_passing_test() {
         assert_eq!(
             parse_result("test a::b::c ... ok\n"),
-            Some(("a::b::c", true))
+            Some(("a::b::c", Outcome::Passed))
         );
         assert_eq!(function_of("a::b::c"), Some("c"));
     }
 
     #[test]
     fn reads_a_failing_test() {
-        assert_eq!(parse_result("test c ... FAILED\n"), Some(("c", false)));
+        assert_eq!(
+            parse_result("test c ... FAILED\n"),
+            Some(("c", Outcome::Failed))
+        );
     }
 
     #[test]
-    fn an_ignored_test_did_not_pass() {
-        assert_eq!(parse_result("test c ... ignored\n"), Some(("c", false)));
+    fn reads_an_ignored_test() {
+        assert_eq!(
+            parse_result("test c ... ignored\n"),
+            Some(("c", Outcome::Ignored))
+        );
         assert_eq!(
             parse_result("test c ... ignored, flaky ... #12\n"),
-            Some(("c", false))
+            Some(("c", Outcome::Ignored))
         );
     }
 
@@ -765,14 +853,17 @@ mod tests {
     fn reads_a_should_panic_test() {
         assert_eq!(
             parse_result("test a::c - should panic ... ok\n"),
-            Some(("a::c", true))
+            Some(("a::c", Outcome::Passed))
         );
     }
 
     #[test]
     fn reads_a_doc_test() {
         let line = "test src/lib.rs - f (line 5) - compile fail ... ok\n";
-        assert_eq!(parse_result(line), Some(("src/lib.rs - f (line 5)", true)));
+        assert_eq!(
+            parse_result(line),
+            Some(("src/lib.rs - f (line 5)", Outcome::Passed))
+        );
         assert_eq!(function_of("src/lib.rs - f (line 5)"), Some("src/lib.rs"));
     }
 
@@ -780,5 +871,11 @@ mod tests {
     fn other_lines_are_not_results() {
         assert_eq!(parse_result("running 1 test\n"), None);
         assert_eq!(parse_result("test result: ok. 1 passed\n"), None);
+    }
+
+    /// On one thread, libtest prints a test's name before it runs it.
+    #[test]
+    fn a_test_whose_program_died_has_no_result() {
+        assert_eq!(parse_result("test a ... \n"), None);
     }
 }

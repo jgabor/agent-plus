@@ -37,10 +37,24 @@ pub const AGENT: erofs::Owner = erofs::Owner {
 /// the image: `agent` in its home, and root elsewhere.
 pub fn owner(path: &[u8]) -> erofs::Owner {
     let home = guest::agent::HOME.trim_start_matches('/').as_bytes();
-    match path.strip_prefix(home) {
-        Some(rest) if rest.is_empty() || rest[0] == b'/' => AGENT,
-        _ => erofs::Owner::ROOT,
+    if within(path, home) {
+        AGENT
+    } else {
+        erofs::Owner::ROOT
     }
+}
+
+/// Whether `path` is `dir` or inside it.
+fn within(path: &[u8], dir: &[u8]) -> bool {
+    path == dir || crate::pending::beneath(path, dir)
+}
+
+/// Adds `name` to the relative `path`, below what it names.
+fn join(path: &mut Vec<u8>, name: &[u8]) {
+    if !path.is_empty() {
+        path.push(b'/');
+    }
+    path.extend_from_slice(name);
 }
 
 /// What one `ADD`, `SKILL`, or `MCP` puts in the image.
@@ -316,10 +330,7 @@ fn list_files<'a>(
 ) {
     for (name, entry) in entries {
         let len = rel.len();
-        if !rel.is_empty() {
-            rel.push(b'/');
-        }
-        rel.extend_from_slice(name);
+        join(rel, name);
         let path = || String::from_utf8(rel.clone()).ok();
         match entry {
             Entry::Dir(_, entries) => list_files(entries, rel, files),
@@ -353,9 +364,10 @@ fn take(entries: &mut BTreeMap<Vec<u8>, Entry>, path: &[u8]) -> Option<Entry> {
 /// `content`: `agent` for the content and what is in it, and as [`owner`]
 /// says for the directories above it.
 pub fn entry_owner(content: &[u8], path: &[u8]) -> erofs::Owner {
-    match path.strip_prefix(content) {
-        Some(rest) if rest.is_empty() || rest[0] == b'/' => AGENT,
-        _ => owner(path),
+    if within(path, content) {
+        AGENT
+    } else {
+        owner(path)
     }
 }
 
@@ -376,10 +388,7 @@ fn manifest(
     for (name, entry) in entries {
         field(hash, name);
         let len = path.len();
-        if !path.is_empty() {
-            path.push(b'/');
-        }
-        path.extend_from_slice(name);
+        join(path, name);
         let owner = entry_owner(content, path);
         hash.update(&owner.uid.to_le_bytes());
         hash.update(&owner.gid.to_le_bytes());
@@ -434,7 +443,7 @@ impl Walk<'_> {
         match stat.st_mode & libc::S_IFMT {
             libc::S_IFREG => {
                 let read = || {
-                    let file = open_at(&parent, &name, libc::O_NONBLOCK | libc::O_NOCTTY)?;
+                    let file = open_file(&parent, &name)?;
                     let stat = same(&file, &stat)?;
                     Ok(Entry::File(permissions(&stat), read_all(file, &stat)?))
                 };
@@ -470,10 +479,7 @@ impl Walk<'_> {
         let mut entries = BTreeMap::new();
         for name in list(dir).map_err(|error| self.error(rel, error))? {
             let len = rel.len();
-            if !rel.is_empty() {
-                rel.push(b'/');
-            }
-            rel.extend_from_slice(name.to_bytes());
+            join(rel, name.to_bytes());
             // An error carries the path where it happened.
             let entry = self.entry(dir, &name, rel, in_git);
             rel.truncate(len);
@@ -509,7 +515,7 @@ impl Walk<'_> {
             }
             libc::S_IFREG => {
                 let read = || {
-                    let child = open_at(dir, name, libc::O_NONBLOCK | libc::O_NOCTTY)?;
+                    let child = open_file(dir, name)?;
                     let stat = same(&child, &stat)?;
                     let data = read_all(child, &stat)?;
                     Ok(Entry::File(permissions(&stat), data))
@@ -537,15 +543,12 @@ impl Walk<'_> {
             if stat.st_mode & libc::S_IFMT != libc::S_IFREG {
                 return Ok(None);
             }
-            let file = open_at(dir, name, libc::O_NONBLOCK | libc::O_NOCTTY)?;
+            let file = open_file(dir, name)?;
             let stat = same(&file, &stat)?;
             read_all(file, &stat).map(Some)
         };
         let mut path = rel.to_vec();
-        if !path.is_empty() {
-            path.push(b'/');
-        }
-        path.extend_from_slice(name.to_bytes());
+        join(&mut path, name.to_bytes());
         let content = read().map_err(|error| self.error(&path, error))?;
         if let Some(content) = content {
             if let Some(ignore) = &mut self.ignore {
@@ -587,6 +590,13 @@ fn permissions(stat: &libc::stat) -> u16 {
     #[cfg(target_os = "macos")]
     let mode = stat.st_mode;
     mode & PERMISSIONS
+}
+
+/// Opens the file at `name`, which a stat found to be a regular file. If a
+/// FIFO is swapped in for it, the open doesn't wait for a writer, and a
+/// terminal doesn't become the controlling one, so [`same`] can refuse it.
+fn open_file(dir: &File, name: &CStr) -> io::Result<File> {
+    open_at(dir, name, libc::O_NONBLOCK | libc::O_NOCTTY)
 }
 
 /// Opens `name` in `dir` for reading, refusing a symlink.
@@ -746,6 +756,17 @@ mod tests {
     use std::fs::File;
     use std::os::fd::AsRawFd;
     use std::process::Command;
+
+    /// A FIFO swapped in for a file doesn't hold the open until a writer
+    /// comes. A test can't time that swap, but it can see the flag.
+    #[test]
+    fn a_file_is_opened_without_blocking() {
+        let dir = File::open(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let file = super::open_file(&dir, c"Cargo.toml").unwrap();
+        // SAFETY: the descriptor is open.
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        assert_ne!(flags & libc::O_NONBLOCK, 0);
+    }
 
     /// A program that starts while `list` holds its copy of the directory,
     /// as one that another thread starts would, doesn't inherit it.

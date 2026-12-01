@@ -208,6 +208,19 @@ fn the_content_belongs_to_agent_and_the_directories_above_it_to_root() {
         owners(&image),
         BTreeMap::from(want.map(|(p, o)| (p.to_string(), o)))
     );
+
+    // A name that only starts like the home is outside it.
+    let image = s.read("./tool", "/home/agents/tool").image().unwrap();
+    let want = [
+        ("/", ROOT),
+        ("/home", ROOT),
+        ("/home/agents", ROOT),
+        ("/home/agents/tool", AGENT),
+    ];
+    assert_eq!(
+        owners(&image),
+        BTreeMap::from(want.map(|(p, o)| (p.to_string(), o)))
+    );
 }
 
 // spec(ADD): Without `<dest>`, the [mirror rule](#paths) decides where the content lands.
@@ -379,6 +392,24 @@ fn a_symlinked_gitignore_and_one_inside_git_are_not_read() {
             "data/sub/a.txt",
         ]
     );
+}
+
+/// A directory it can't look into might hold a `.gitignore`, so it can't
+/// tell what git ignores there.
+#[test]
+fn a_directory_whose_gitignore_cant_be_checked_is_an_error() {
+    let s = Scratch::new("ignored-unsearchable");
+    let locked = s.context.join("data/locked");
+    fs::create_dir_all(&locked).unwrap();
+    // Listed, but not searched.
+    chmod(&locked, 0o600);
+    let result = Layer::read(&add("./data", None), &s.host("./data"), "/opt/data");
+    chmod(&locked, 0o755);
+    let Err(error) = result else {
+        panic!("a directory that might hold a .gitignore was read");
+    };
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(error.to_string().contains("locked/.gitignore: "), "{error}");
 }
 
 // spec(ADD): A file named explicitly is always copied.

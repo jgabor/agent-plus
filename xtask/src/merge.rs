@@ -394,8 +394,12 @@ fn run_the_checks_of(
         .wait()
         .map_err(|e| Problem(format!("couldn't wait for the xtask of `main`: {e}")))?;
     drop(turn);
-    if outer && let Err(Problem(message)) = Tree::sweep(root) {
-        eprintln!("merge: couldn't remove the trees that merges left: {message}");
+    if outer {
+        // The merge has its verdict, so the removal is off the timeout.
+        let _ = tell_supervisor(WAITING);
+        if let Err(Problem(message)) = Tree::sweep(root) {
+            eprintln!("merge: couldn't remove the trees that merges left: {message}");
+        }
     }
     // The shell's own codes, when it couldn't run that xtask, which then
     // ended nothing this one posted. No xtask exits with either.

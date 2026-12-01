@@ -376,6 +376,34 @@ fn the_build_before_the_slot_does_not_count_against_the_timeout() {
     assert_merged(&repo, &output);
 }
 
+/// The merge removes its proof's tree once it has its verdict, which takes
+/// seconds, and can end past the timeout. That doesn't stop a merge that
+/// passed.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_removal_after_the_verdict_does_not_count_against_the_timeout() {
+    let repo = Repo::new("removal-after-verdict");
+    let past = PAST_THE_TIMEOUT.as_secs();
+    let removed = format!(
+        "worktree remove --force --force {}/xtask-merge-",
+        repo.temp.display()
+    );
+    // The first removal clears what an earlier attempt left, and the second
+    // removes the proof's tree.
+    let slow = format!(
+        "if [ $(grep -c -- '{removed}' '{}') -ge 2 ]; then sleep {past}; else rm '{}'; fi",
+        repo.bin.join("calls").display(),
+        repo.bin.join("ran").display()
+    );
+    let output = repo.output(
+        timed_merge(&repo)
+            .env("RUN_ON", &removed)
+            .env("RUN_COMMAND", slow),
+    );
+    assert_merged(&repo, &output);
+    assert!(!last_post(&repo).starts_with("failure"), "{}", repo.calls());
+}
+
 /// The merge runs again in the xtask of `main`, which takes the slot again,
 /// and another merge can take it in between. That wait doesn't count against
 /// the timeout either. The merge's read of `main` under the slot waits until

@@ -684,18 +684,19 @@ files = 2
 | `spec`, `journey` | Scores at that commit. `journey` adds `walked = false` when the proof walked no step, and its counts are then its base record's |
 | `reason` | Required when a budget is outside its band, otherwise empty |
 | `budgets` | Every budget's latest value. One this change didn't measure carries over from the previous record. The pinned sizes are read for every record |
-| `seconds` | Where the proof's time went: the waits for the merge slot, a place, and the activity lock, then `handoff` if the merge waited for the slot, then `start`, then each phase that ran, in the order it began: `lint`, `tests`, `t2`, `journey`, `bench`, and `own_xtask`. `handoff` is how much of the merge's wait came after the newest verdict of a merge that held the slot before it. `start` is the time from taking the slot to the start of the lint, by the clock, so a wait in between counts in it too. `steps` holds each journey step that ran, by its id, and `programs` the ten test programs that took longest, by package and cargo's name for each |
+| `seconds` | Where the proof's time went: the waits for the merge slot, a place, and the activity lock, then `handoff` if the merge waited for the slot and a verdict was noted, then `start`, then each phase that ran, in the order it began: `lint`, `tests`, `t2`, `journey`, `bench`, and `own_xtask`. `handoff` is how much of the merge's wait came after the newest verdict of a merge that held the slot before it. `start` is the time from taking the slot to the start of the lint, by the clock, so a wait in between counts in it too. `steps` holds each journey step that ran, by its id, and `programs` the ten test programs that took longest, by package and cargo's name for each |
 | `downloads` | What the journey and the bench fetched: the pinned OS layers their stores gained, and the other files that they and the journey's download cache gained |
 
 `seconds` and `downloads` decide nothing, and no check reads them. `merge`,
 `prepare`, and `land` write both, and print them as the proof ends. A record is
 pushed before its verdict, so the slot's holder notes when it posted its verdict
-in a file beside the slot's lock. The next merge's xtask of `main` reads it once
-it holds the slot, for its `handoff`. A record without them is still valid. When
-the PR's own xtask proves it too, its proof counts only in `own_xtask`, and the
-steps, the programs, and the downloads are those of `main`'s xtask. `downloads`
-counts files, not bytes, because systemd counts the bytes a unit receives with a
-BPF program, and the user manager that the proof runs under can't attach one.
+in a file beside the slot's lock. The xtask of `main` that the next merge runs
+reads it once it holds the slot, for its `handoff`. A record without them is
+still valid. When the PR's own xtask proves it too, its proof counts only in
+`own_xtask`, and the steps, the programs, and the downloads are those of
+`main`'s xtask. `downloads` counts files, not bytes, because systemd counts the
+bytes a unit receives with a BPF program, and the user manager that the proof
+runs under can't attach one.
 
 A change's base scores are those of the newest record in the history of its
 base, or zero if there is none.
@@ -998,22 +999,22 @@ xtask land` follows `prepare`'s rules, and goes on through the squash. Only
 these three commands post a green `xtask/gate`, so green means complete.
 
 The checkout that a command starts from doesn't judge the PR, so it can be any
-branch, with any changes. Before the command joins the queue for the merge slot,
-it builds the xtask of the `main` that step 1 fetched, in a worktree of its own.
-Once it holds the slot, it reads where `main` is, and builds again only if
-`main` has moved, or the build before the slot failed. It runs the sequence
-again in that xtask, which reads the PR and fetches again, and builds again if
-`main` has moved by then. Before the command lets the slot go to run that xtask,
-it takes a second lock, its turn, and keeps it until that xtask ends. Another
-merge, or a refresh, that gets the slot during a turn lets it go, and waits for
-the turn to end, so the command keeps its place from the slot to its proof. The
-one that waits keeps its number, so it is still first once the turn ends. What
-takes the slot ahead in a turn, as the xtask of `main` does, takes no number.
-Nothing that a merge starts inherits the slot or the turn, except `gh pr merge`,
-which keeps the slot. The rebase and the proof run in another worktree, whose
-path is padded to 160 bytes. That is longer than a worker's worktree, and
-shorter than a `#!` line may be, so a check that passes only in a short path
-fails here too.
+branch, with any changes. Before `merge` or `prepare` joins the queue for the
+merge slot, it builds the xtask of the `main` that step 1 fetched, in a worktree
+of its own. Once a command holds the slot, it reads where `main` is, and builds
+that xtask unless a copy built for that `main` is kept, as when `main` hasn't
+moved. It runs the sequence again in that xtask, which reads the PR and fetches
+again, and builds again if `main` has moved by then. Before the command lets the
+slot go to run that xtask, it takes a second lock, its turn, and keeps it until
+that xtask ends. Another merge, or a refresh, that gets the slot during a turn
+lets it go, and waits for the turn to end, so the command keeps its place from
+the slot to its proof. The one that waits keeps its number, so it is still first
+once the turn ends. What takes the slot ahead in a turn, as the xtask of `main`
+does, takes no number. Nothing that a merge starts inherits the slot or the
+turn, except `gh pr merge`, which keeps the slot. The rebase and the proof run
+in another worktree, whose path is padded to 160 bytes. That is longer than a
+worker's worktree, and shorter than a `#!` line may be, so a check that passes
+only in a short path fails here too.
 
 These worktrees, and the tree the bench builds its base in, are kept in the
 system's temp directory, or in `/var/tmp` when only that one is on a disk,
@@ -1127,9 +1128,10 @@ starts over from the fetch, and so does running it after a kill at any step. A
 merge stopped at the timeout posts `failure` on the head that the PR shows.
 One whose caller stops it can leave `pending` until the next proof.
 The timeout stops while the command waits for the slot, and while it removes
-trees and builds the xtask of `main` before that. It stops while `main`'s
-xtask waits to take the slot again, because the slot is let go as the merge
-starts that xtask.
+trees and builds the xtask of `main` before that. It stops too once the xtask
+of `main` has ended, while the command removes trees again. It stops while
+`main`'s xtask waits to take the slot again, because the slot is let go as
+the merge starts that xtask.
 The timeout starts again when `main`'s xtask takes the slot, and when a PR's own
 xtask starts its proof, so each proof gets all of it. The PR's own xtask can't
 start it again. It stops while a proof waits for a place, and while `main`'s

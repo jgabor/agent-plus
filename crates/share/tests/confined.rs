@@ -649,9 +649,7 @@ fn a_confined_server_keeps_only_the_names_it_lists() {
 // spec(PERSIST): While job control suspends one run of an agent, the agent's other runs still reach the persisted state.
 #[test]
 fn a_server_that_job_control_stops_while_it_holds_the_records_lets_them_go_first() {
-    let tree = Tree::new("confined-stopped");
-    let state = tree.base.join("state");
-    fs::create_dir(&state).unwrap();
+    let state = state("confined-stopped");
     let (mut one, socket) = start(&[("state", &state)], None);
     let mut stopped = Guest::over(socket);
     let (mut two, socket) = start(&[("state", &state)], None);
@@ -661,7 +659,7 @@ fn a_server_that_job_control_stops_while_it_holds_the_records_lets_them_go_first
     let [times] = children(one.id())[..] else {
         panic!("no one times process: {:?}", children(one.id()));
     };
-    let _resumed = Resumed {
+    let resumed = Resumed {
         server: one.id(),
         times,
     };
@@ -675,7 +673,7 @@ fn a_server_that_job_control_stops_while_it_holds_the_records_lets_them_go_first
         (stopped, set)
     });
     let records = File::open(state.join("records")).unwrap();
-    until(|| held(&records), "the server didn't take the records");
+    until(|| held(one.id(), &records), "the server didn't take them");
     // As Ctrl-Z does.
     signal(one.id(), libc::SIGTSTP);
     until(
@@ -687,17 +685,18 @@ fn a_server_that_job_control_stops_while_it_holds_the_records_lets_them_go_first
     assert_eq!(other.lookup(1, b"file").map(|(node, _)| node > 1), Ok(true));
     // It stops once it lets the records go, as the rest of its run did.
     until(|| state_of(one.id()) == 'T', "the server didn't stop");
-    assert!(!held(&records));
+    assert!(!held(one.id(), &records));
     signal(one.id(), libc::SIGCONT);
     let (stopped, set) = setting.join().unwrap();
     assert_eq!(set, 0);
-    drop((stopped, other));
+    drop((stopped, other, resumed));
     assert!(one.wait().unwrap().success());
     assert!(two.wait().unwrap().success());
 }
 
-/// Resumes the times process and kills the server if the test fails, so
-/// that neither is left stopped.
+/// Resumes the times process and kills the server if the test fails before
+/// it drops this, so that neither is left stopped. Drop it before the server
+/// is reaped, so that its id is still the server's.
 struct Resumed {
     server: u32,
     times: u32,
@@ -706,9 +705,12 @@ struct Resumed {
 impl Drop for Resumed {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            // The server hasn't been reaped, so neither id is another's.
-            signal(self.times, libc::SIGCONT);
-            signal(self.server, libc::SIGKILL);
+            // Either may have ended, and a failed signal is no failure here.
+            // SAFETY: `kill` takes and returns plain integers.
+            unsafe {
+                libc::kill(self.times as libc::pid_t, libc::SIGCONT);
+                libc::kill(self.server as libc::pid_t, libc::SIGKILL);
+            }
         }
     }
 }
@@ -754,12 +756,18 @@ fn pending(pid: u32, signal: i32) -> bool {
     mask & 1 << (signal - 1) != 0
 }
 
-/// Whether something holds a `flock` on the file `file` has open, as
-/// `/proc/locks` shows.
-fn held(file: &File) -> bool {
-    let ino = file.metadata().unwrap().ino();
+/// Whether the process `pid` holds a `flock` on the file `file` has open,
+/// as `/proc/locks` lists a holder: `1: FLOCK  ADVISORY  WRITE <pid>
+/// <device>:<inode> ...`.
+fn held(pid: u32, file: &File) -> bool {
+    let (pid, ino) = (pid.to_string(), file.metadata().unwrap().ino());
     let locks = fs::read_to_string("/proc/locks").unwrap();
     locks.lines().any(|line| {
-        line.contains(" FLOCK ") && !line.contains("->") && line.contains(&format!(":{ino} "))
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        fields.get(1) == Some(&"FLOCK")
+            && fields.get(4) == Some(&pid.as_str())
+            && fields
+                .get(5)
+                .is_some_and(|file| file.ends_with(&format!(":{ino}")))
     })
 }

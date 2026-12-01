@@ -2562,7 +2562,6 @@ impl Cow {
     }
 }
 
-/// The answer to a request, or `None` for one that gets no answer. A share
 /// Takes the `flock` on `records`, the records of a share of kept state.
 /// Job control stops the server only once [`let_records_go`] has let them
 /// go, so a run that stops never holds up another run's server.
@@ -2583,6 +2582,7 @@ fn let_records_go(records: BorrowedFd) -> io::Result<()> {
     gone
 }
 
+/// The answer to a request, or `None` for one that gets no answer. A share
 /// of kept state holds its records for each request that can reach a
 /// path.
 pub(super) fn dispatch(share: &mut Cow, request: &Request) -> Option<Answer> {

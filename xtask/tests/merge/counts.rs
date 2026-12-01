@@ -1,4 +1,5 @@
 use super::prepare::last_post;
+use super::timeout::standing_in;
 use super::*;
 
 pub(super) fn with_base(name: &str, proven: u32, passing: u32) -> Repo {
@@ -6,7 +7,7 @@ pub(super) fn with_base(name: &str, proven: u32, passing: u32) -> Repo {
     Repo::with(
         name,
         &[("harness/ledger/3.toml", base.as_str())],
-        &[("docs.txt", "x\n")],
+        &[(JOURNEY_READS, "x\n")],
     )
 }
 
@@ -141,7 +142,8 @@ fn a_change_that_raises_nothing_needs_a_hill_none_line() {
         assert_refused(&repo, &repo.merge(), "Hill: none");
         assert_eq!(last_post(&repo), "failure Failed: hill-line");
     }
-    // A count can come from `docs.txt`, so the proof ran to find out.
+    // A count can come from what the journey reads, so the proof ran to find
+    // out.
     assert!(repo.calls().contains("cargo fmt --all"), "{}", repo.calls());
 }
 
@@ -293,4 +295,82 @@ fn a_slowdown_needs_a_reason_in_the_pr_body() {
     assert_merged(&repo, &repo.merge());
     let record = repo.origin(&["show", &format!("{}:harness/ledger/7.toml", repo.head())]);
     assert!(record.contains("reason = \"worth it\"\n"), "{record}");
+}
+
+/// A PR that changes nothing the journey reads walks no step, and its record
+/// keeps its base record's journey counts, though a walk would raise them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_change_the_journey_does_not_read_walks_no_step() {
+    let base = record(0, 0, "");
+    let repo = Repo::with(
+        "journey-unread",
+        &[("harness/ledger/3.toml", base.as_str())],
+        &[("docs.txt", "x\n")],
+    );
+    let output = repo.output(standing_in(&repo).args(["merge", "9"]));
+    assert_merged(&repo, &output);
+    assert!(
+        stderr(&output)
+            .contains("journey: nothing it reads changed since the base's record, so no step ran"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        !repo.calls().contains("Proving: journey"),
+        "{}",
+        repo.calls()
+    );
+    let record = repo.origin(&["show", &format!("{}:harness/ledger/7.toml", repo.head())]);
+    assert!(
+        record.contains("journey = { passing = 0, steps = 1, walked = false }"),
+        "{record}"
+    );
+    // What a bench would have fetched is still counted.
+    assert!(record.contains("\n[downloads]\n"), "{record}");
+    assert_eq!(last_post(&repo), "success spec 0 of 2, journey 0 of 1");
+}
+
+/// A PR that changes the journey's definition or a step walks it, and so does
+/// one whose base has moved by a change the journey reads that no record
+/// counted.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_change_the_journey_reads_since_the_base_record_walks_it() {
+    let base = record(0, 0, "");
+    let changes = [
+        (
+            "journey-definition",
+            "harness/journey.toml",
+            format!("{JOURNEY}# edited\n"),
+        ),
+        (
+            "journey-step",
+            "harness/journey/one.sh",
+            "#!/bin/sh\n# edited\nexit 0\n".to_string(),
+        ),
+        ("journey-unrecorded", "docs.txt", "x\n".to_string()),
+    ];
+    for (name, path, content) in changes {
+        let repo = Repo::with(
+            name,
+            &[("harness/ledger/3.toml", base.as_str())],
+            &[(path, content.as_str())],
+        );
+        if name == "journey-unrecorded" {
+            repo.advance_main(JOURNEY_READS, "from main\n");
+        }
+        let output = repo.output(standing_in(&repo).args(["merge", "9"]));
+        assert_merged(&repo, &output);
+        assert!(
+            repo.calls().contains("Proving: journey"),
+            "{name}: {}",
+            repo.calls()
+        );
+        let record = repo.origin(&["show", &format!("{}:harness/ledger/7.toml", repo.head())]);
+        assert!(
+            record.contains("journey = { passing = 1, steps = 1 }\n"),
+            "{name}: {record}"
+        );
+    }
 }

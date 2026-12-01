@@ -15,10 +15,62 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub const JOURNEY_FILE: &str = "harness/journey.toml";
+
+/// What the journey reads: its definition and steps, the files a step names,
+/// this runner, and what `ap` and the fakes that the steps run are built
+/// from. Each is a path, or a directory that ends in `/`. A directory under
+/// `crates/` doesn't cover its package's `tests/`, which none of them is built
+/// from, except for [`FLOORS`], whose checks a step names. Tests fail while a
+/// package they are built from, or a file that one includes or that a step
+/// names, is missing.
+const READS: [&str; 24] = [
+    ".cargo/",
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates/agentfile/",
+    "crates/ap/",
+    "crates/erofs/",
+    "crates/extensions/",
+    "crates/fake-harness/",
+    "crates/fake-upstream/",
+    "crates/git/",
+    "crates/guest/",
+    "crates/net/",
+    "crates/netstack/",
+    "crates/share/",
+    "crates/store/",
+    "crates/t1/",
+    "crates/t2/harnesses.lock",
+    "crates/vmm/",
+    "guest/kernel/pin.toml",
+    "guest/os/pin.toml",
+    "harness/journey/",
+    "harness/journey.toml",
+    "rust-toolchain.toml",
+    "xtask/src/journey.rs",
+];
+/// The package that holds the floors' checks, which a step can name.
+const FLOORS: &str = "t1";
+
+/// Whether the journey reads `path`, a path from the root.
+pub fn reads(path: &str) -> bool {
+    let floors = format!("crates/{FLOORS}/");
+    READS.iter().any(|entry| match path.strip_prefix(entry) {
+        Some("") => true,
+        Some(rest) => {
+            let built = entry.starts_with("crates/") && *entry != floors;
+            entry.ends_with('/') && !(built && rest.starts_with("tests/"))
+        }
+        None => false,
+    })
+}
+
 const STATIC_TARGET: &str = "x86_64-unknown-linux-musl";
 const FAKE_HARNESS: &str = "fake-harness";
 /// The server on your host that step 10 reaches from the guest.
 const FAKE_UPSTREAM: &str = "fake-upstream";
+/// The fakes that the steps run, built beside `ap`.
+const FAKES: [&str; 2] = [FAKE_HARNESS, FAKE_UPSTREAM];
 /// The step that proves `ap build` fetches the OS layer, so its store starts
 /// empty.
 const FETCHES_OS: i64 = 5;
@@ -451,7 +503,7 @@ fn build_if_present(root: &Path, target: &Path, package: &str) -> Result<Option<
 fn install(root: &Path, journey: &Path) -> Result<PathBuf, Problem> {
     let built = build_ap(root, &root.join("target"))?;
     let mut fakes = Vec::new();
-    for package in [FAKE_HARNESS, FAKE_UPSTREAM] {
+    for package in FAKES {
         if let Some(fake) = build_if_present(root, &root.join("target"), package)? {
             fakes.push((fake, package));
         }
@@ -634,7 +686,7 @@ fn step_processes<'a>(text: &'a str, pid: &str, group: &str) -> Vec<(&'a str, &'
 /// Escape checks are tests in the package `t1`.
 fn floor_check_exists(root: &Path, floor: &str) -> Result<bool, Problem> {
     for package in workspace::packages(root)? {
-        if package.name != "t1" {
+        if package.name != FLOORS {
             continue;
         }
         for file in score::rust_files(&package.directory)? {
@@ -652,8 +704,215 @@ fn floor_check_exists(root: &Path, floor: &str) -> Result<bool, Problem> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::step_processes;
+pub(crate) mod tests {
+    use super::{FAKES, FLOORS, READS, read_steps, reads, step_processes};
+    use crate::{base, score, workspace};
+    use std::collections::HashSet;
+    use std::fs;
+    use std::path::Path;
+
+    #[test]
+    fn a_package_s_tests_are_read_only_for_the_floors() {
+        for path in [
+            "Cargo.toml",
+            "crates/ap/src/main.rs",
+            "crates/ap/Cargo.toml",
+            "crates/fake-upstream/src/main.rs",
+            "crates/t1/src/lib.rs",
+            "crates/t1/tests/floor_guest_host.rs",
+            "crates/t2/harnesses.lock",
+            "guest/os/pin.toml",
+            "harness/journey/01-version.sh",
+            "harness/journey.toml",
+            "xtask/src/journey.rs",
+        ] {
+            assert!(reads(path), "{path}");
+        }
+        for path in [
+            "Cargo.toml.orig",
+            "crates/ap/tests/run.rs",
+            "crates/vmm/tests/boot.rs",
+            "crates/t2/src/lib.rs",
+            "crates/fuzz/src/main.rs",
+            "guest/os/build.sh",
+            "harness/journey.toml.orig",
+            "xtask/src/merge.rs",
+            "xtask/tests/journey.rs",
+            "docs.txt",
+        ] {
+            assert!(!reads(path), "{path}");
+        }
+    }
+
+    /// A new dependency of one of them adds a package that the journey reads.
+    #[test]
+    fn the_packages_read_are_what_ap_and_the_fakes_are_built_from_and_the_floors() {
+        let mut packages = vec!["ap"];
+        packages.extend(FAKES);
+        let mut built = built_from(&packages);
+        built.push(FLOORS.to_string());
+        built.sort();
+        let listed: Vec<&str> = READS
+            .iter()
+            .filter_map(|entry| entry.strip_prefix("crates/")?.strip_suffix('/'))
+            .collect();
+        assert_eq!(
+            listed, built,
+            "`READS` must name each package that `ap` and the fakes are built from, and `{FLOORS}`"
+        );
+    }
+
+    /// The definition, each step, each file in the tree that a step names,
+    /// and each file that a package a step runs is built from includes.
+    #[test]
+    fn the_journey_reads_each_file_a_step_names_or_its_binaries_include() {
+        let root = workspace::root().unwrap();
+        let tree = Tree::new(&root);
+        let mut named = vec![super::JOURNEY_FILE.to_string()];
+        for step in read_steps(&root).unwrap() {
+            // A step whose script isn't written yet names nothing.
+            let text = fs::read_to_string(root.join(&step.script)).unwrap_or_default();
+            let directory = Path::new(&step.script).parent().unwrap();
+            named.extend(tree.named(&words(&text), directory));
+            named.push(step.script);
+        }
+        for package in workspace::packages(&root).unwrap() {
+            let directory = package.directory.strip_prefix(&root).unwrap();
+            let Some(directory) = directory.to_str() else {
+                continue;
+            };
+            if !reads(&format!("{directory}/Cargo.toml")) {
+                continue;
+            }
+            for file in score::rust_files(&package.directory).unwrap() {
+                let from = file.strip_prefix(&root).unwrap();
+                if !reads(&from.to_string_lossy()) {
+                    continue;
+                }
+                let text = fs::read_to_string(&file).unwrap();
+                named.extend(tree.named(&included(&text), from.parent().unwrap()));
+            }
+        }
+        assert!(
+            named.contains(&"guest/os/pin.toml".to_string()),
+            "{named:?}"
+        );
+        assert!(
+            named.contains(&"crates/t2/harnesses.lock".to_string()),
+            "{named:?}"
+        );
+        for path in named {
+            assert!(reads(&path), "`READS` must cover `{path}`");
+        }
+    }
+
+    #[test]
+    fn the_scanners_find_a_wrapped_include_and_a_file_at_the_root() {
+        let text = "x\n    include_str!(\n        \"../a/b.toml\"\n    );\ninclude_bytes!(r\"c/d\");include_str!(r#\"e/f\"#);";
+        assert_eq!(included(text), ["../a/b.toml", "e/f", "c/d"]);
+        let root = workspace::root().unwrap();
+        let script =
+            "cat \"$root/README.md\" SPEC.md \"$(dirname \"$0\")/../../crates/t2/harnesses.lock\"";
+        assert_eq!(
+            Tree::new(&root).named(&words(script), Path::new("harness/journey")),
+            ["README.md", "crates/t2/harnesses.lock"]
+        );
+    }
+
+    /// The directory of each workspace package under `crates/` that a build
+    /// of any of `packages` compiles, in name order.
+    pub(crate) fn built_from(packages: &[&str]) -> Vec<String> {
+        let root = workspace::root().unwrap();
+        let crates = root.join("crates");
+        let all = workspace::packages(&root).unwrap();
+        let mut built: Vec<String> = all
+            .iter()
+            .filter(|package| packages.contains(&&*package.name))
+            .flat_map(|package| package.built_from.iter())
+            .map(|name| {
+                let package = all.iter().find(|p| p.name == *name).unwrap();
+                let directory = package.directory.strip_prefix(&crates).unwrap_or_else(|_| {
+                    panic!("`{name}` is built into a binary from outside `crates/`")
+                });
+                directory.to_string_lossy().into_owned()
+            })
+            .collect();
+        built.sort();
+        built.dedup();
+        built
+    }
+
+    /// What each `include_str!` and `include_bytes!` in `text` names.
+    fn included(text: &str) -> Vec<&str> {
+        let mut names = Vec::new();
+        for call in ["include_str!(", "include_bytes!("] {
+            for (start, _) in text.match_indices(call) {
+                let rest = text[start + call.len()..].trim_start();
+                let rest = rest
+                    .strip_prefix('r')
+                    .map_or(rest, |raw| raw.trim_start_matches('#'));
+                if let Some(rest) = rest.strip_prefix('"') {
+                    names.push(&rest[..rest.find('"').unwrap()]);
+                }
+            }
+        }
+        names
+    }
+
+    /// Each word of a script that has a `/` in it, which can name a file.
+    fn words(text: &str) -> Vec<&str> {
+        let path_like = |c: char| c.is_ascii_alphanumeric() || "_.-/".contains(c);
+        text.split(|c: char| !path_like(c))
+            .filter(|word| word.contains('/'))
+            .map(|word| word.trim_start_matches('/'))
+            .filter(|word| !word.is_empty())
+            .collect()
+    }
+
+    /// The files that git tracks.
+    struct Tree {
+        root: std::path::PathBuf,
+        tracked: HashSet<String>,
+    }
+
+    impl Tree {
+        fn new(root: &Path) -> Tree {
+            let listing = base::git_text(root, &["ls-files", "-z"]).unwrap();
+            Tree {
+                root: root.canonicalize().unwrap(),
+                tracked: listing
+                    .split('\0')
+                    .filter(|path| !path.is_empty())
+                    .map(str::to_string)
+                    .collect(),
+            }
+        }
+
+        /// Each of `paths` that names a tracked file, as a path from the
+        /// root. A path names it from `directory`, as a script's
+        /// `"$(dirname "$0")/../../x"` does, or from the root, as `x/y` does,
+        /// or its end does, as `"$root/x/y"` does.
+        fn named(&self, paths: &[&str], directory: &Path) -> Vec<String> {
+            paths
+                .iter()
+                .filter_map(|path| {
+                    let ends = path.match_indices('/').map(|(at, _)| &path[at + 1..]);
+                    std::iter::once(directory.join(path))
+                        .chain(
+                            std::iter::once(*path)
+                                .chain(ends)
+                                .map(Path::new)
+                                .map(Path::to_path_buf),
+                        )
+                        .find_map(|candidate| {
+                            let file = self.root.join(candidate).canonicalize().ok()?;
+                            let inside = file.strip_prefix(&self.root).ok()?.to_str()?;
+                            self.tracked.contains(inside).then(|| inside.to_string())
+                        })
+                })
+                .collect()
+        }
+    }
 
     #[test]
     fn a_late_step_lists_its_group_and_each_process_below_it() {

@@ -229,23 +229,24 @@ fn sequence(
         ..
     } = proof;
     status.proven();
-    let (steps, mut downloads) = journey::walked().unzip();
-    if let Some(downloads) = &mut downloads {
-        let (layers, files) = bench::fetched();
-        downloads.layers += layers;
-        downloads.files += files;
-    }
+    // A proof that walked no step can still have run the bench.
+    let (steps, downloads) = journey::walked().unzip();
+    let mut downloads = downloads.unwrap_or(ledger::Downloads {
+        layers: 0,
+        files: 0,
+    });
+    let (layers, files) = bench::fetched();
+    downloads.layers += layers;
+    downloads.files += files;
     let seconds = ledger::Seconds {
         spent: status.spent(),
         steps: steps.unwrap_or_default(),
         programs: testrun::slowest(SLOWEST),
     };
     println!("{command}: {}", seconds.show());
-    if let Some(downloads) = &downloads {
-        println!("{command}: {}", downloads.show());
-    }
+    println!("{command}: {}", downloads.show());
     record.seconds = Some(seconds);
-    record.downloads = downloads;
+    record.downloads = Some(downloads);
 
     if let Some(why) = again(|| changed_during_proof(&gh, &root, &scoring, &fetched.main))? {
         status.failed(&why);

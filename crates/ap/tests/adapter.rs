@@ -627,6 +627,13 @@ fn an_agentfile_cannot_move_codex_home() {
         let message = &errors[0].message;
         assert!(message.contains("`CODEX_HOME`"), "{message}");
     }
+    // The adapter sets it to the directory its own files are in.
+    let home = "/home/agent/.codex";
+    let environment = codex::environment();
+    assert_eq!(environment, [("CODEX_HOME".to_owned(), home.to_owned())]);
+    for path in [codex::INSTRUCTIONS, codex::CONFIGURATION, codex::SESSIONS] {
+        assert!(path.starts_with(&format!("{home}/")), "{path}");
+    }
 }
 
 #[test]
@@ -981,6 +988,10 @@ fn no_adapter_output_limits_how_the_harness_signs_in() {
             }
         }
     }
+    add(
+        "codex".to_owned(),
+        format!("{:?}", codex::environment()).into_bytes(),
+    );
     for (path, bytes) in codex::files(&system) {
         add(format!("codex {path}"), bytes);
     }

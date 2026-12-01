@@ -408,16 +408,9 @@ pub fn serve(socket: &mut (impl Read + Write), server: &mut Server) -> io::Resul
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use std::os::unix::process::ExitStatusExt;
 
-    /// Set in the process that
-    /// [`a_share_server_panics_under_rust_backtrace`] starts, which starts
-    /// a share server as `ap run` does.
-    const PANICKING_VARIABLE: &str = "AP_SHARE_PANIC";
     /// What the share server's panic says.
     const PANIC: &str = "a confined share server panicked";
-    /// The status a Rust program exits with once its panic unwinds.
-    const PANICKED: i32 = 101;
 
     /// The processes that [`a_share_server_panics_under_rust_backtrace`]
     /// starts. They run before the test harness, so that each is its
@@ -427,7 +420,7 @@ mod tests {
     static PANICKING_PROCESS: extern "C" fn() = panicking_process;
 
     extern "C" fn panicking_process() {
-        if std::env::var_os(PANICKING_VARIABLE).is_none() {
+        if !vmm::confine::panics_with(PANIC) {
             return;
         }
         // As the Rust runtime does before `main`, which hasn't run.
@@ -451,18 +444,14 @@ mod tests {
         let directory = File::open("/").unwrap();
         let root = Root::new(directory.as_fd(), Mode::ReadOnly);
         let mut servers = start(&program, &[root], &[], None).unwrap();
-        let status = servers.started[0].process.wait().unwrap();
-        (status.code()).unwrap_or_else(|| 128 + status.signal().unwrap())
+        vmm::confine::shell_status(servers.started[0].process.wait().unwrap())
     }
 
     /// Confines this process as the share server does, and panics.
     fn panicking_server() -> i32 {
         vmm::confine::confine_share_server(STDIN, vmm::confine::Changes::Nothing, &[], None)
             .unwrap();
-        match std::panic::catch_unwind(|| panic!("{PANIC}")) {
-            Ok(()) => 0,
-            Err(_) => PANICKED,
-        }
+        vmm::confine::panic_status(PANIC)
     }
 
     /// A backtrace makes calls that the share server's filter kills it
@@ -471,17 +460,6 @@ mod tests {
     /// share server as `ap run` does, which confines itself and panics.
     #[test]
     fn a_share_server_panics_under_rust_backtrace() {
-        let output = Command::new(std::env::current_exe().unwrap())
-            .env(PANICKING_VARIABLE, "1")
-            .env("RUST_BACKTRACE", "1")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.code() == Some(PANICKED) && stderr.contains(PANIC),
-            "{:?}\n{stderr}",
-            output.status
-        );
+        vmm::confine::check_panic(PANIC, true);
     }
 }

@@ -2231,13 +2231,8 @@ mod tests {
         assert_eq!(nothing, [0xff]);
     }
 
-    /// Set in the process that [`a_confined_ap_panics_under_rust_backtrace`]
-    /// starts.
-    const PANICKING_VARIABLE: &str = "AP_RUN_PANIC";
     /// What the confined process's panic says.
     const PANIC: &str = "a confined ap run panicked";
-    /// The status a Rust program exits with once its panic unwinds.
-    const PANICKED: i32 = 101;
 
     /// The process that [`a_confined_ap_panics_under_rust_backtrace`]
     /// starts. It runs before the test harness, so that it has no thread
@@ -2247,17 +2242,13 @@ mod tests {
     static PANICKING_PROCESS: extern "C" fn() = panicking_process;
 
     extern "C" fn panicking_process() {
-        if std::env::var_os(PANICKING_VARIABLE).is_none() {
+        if !vmm::confine::panics_with(PANIC) {
             return;
         }
         confine(&[]).unwrap();
-        let status = match std::panic::catch_unwind(|| panic!("{PANIC}")) {
-            Ok(()) => 0,
-            Err(_) => PANICKED,
-        };
         // The process ends here, before the test harness starts.
         // SAFETY: `_exit` ends the process at once.
-        unsafe { libc::_exit(status) };
+        unsafe { libc::_exit(vmm::confine::panic_status(PANIC)) };
     }
 
     /// `ap run` confines itself with the user's environment, which can ask
@@ -2268,17 +2259,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_confined_ap_panics_under_rust_backtrace() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .env(PANICKING_VARIABLE, "1")
-            .env("RUST_BACKTRACE", "1")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.code() == Some(PANICKED) && stderr.contains(PANIC),
-            "{:?}\n{stderr}",
-            output.status
-        );
+        vmm::confine::check_panic(PANIC, true);
     }
 }

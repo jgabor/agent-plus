@@ -184,31 +184,13 @@ impl Repo {
         // doesn't depend on whether this machine has it.
         repo.set_mutants("echo \"this test runs no mutants\" >&2\nexit 1\n");
         let files = [
-            (
-                "Cargo.toml",
-                "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n",
-            ),
-            (".gitignore", "/target\n"),
             ("SPEC.md", "# A\n\nOne.\n"),
-            (
-                "crates/ap/Cargo.toml",
-                "[package]\nname = \"ap\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
-            ),
-            ("crates/ap/src/main.rs", ap),
             ("harness/budgets.toml", BUDGETS),
             ("harness/journey.toml", JOURNEY),
             ("harness/journey/ok.sh", "#!/bin/sh\nexit 0\n"),
             ("harness/journey/bad.sh", "#!/bin/sh\nexit 1\n"),
         ];
-        for (path, content) in files.iter().chain(extra) {
-            repo.write(path, content);
-        }
-        let output = repo
-            .command("cargo")
-            .arg("generate-lockfile")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{}", stderr(&output));
+        common::workspace(&repo.root, ap, files.iter().chain(extra));
         repo.git(&["init", "-q", "-b", "main"]);
         repo.commit("Start", 72);
         repo.sync();
@@ -1198,12 +1180,12 @@ fn a_passing_spend_step_does_not_hide_a_fall() {
 
 #[test]
 fn a_t2_package_runs_and_can_fail() {
-    let manifest = "[package]\nname = \"t2\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+    let manifest = common::manifest("t2");
     let repo = Repo::with(
         "t2",
         "fn main() {}\n",
         &[
-            ("crates/t2/Cargo.toml", manifest),
+            ("crates/t2/Cargo.toml", &manifest),
             (
                 "crates/t2/src/lib.rs",
                 "#[test]\nfn adapter() {\n    panic!();\n}\n",
@@ -1223,12 +1205,12 @@ fn a_t2_package_runs_and_can_fail() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_passing_t2_package_is_reported() {
-    let manifest = "[package]\nname = \"t2\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+    let manifest = common::manifest("t2");
     let repo = Repo::with(
         "t2-passes",
         "fn main() {}\n",
         &[
-            ("crates/t2/Cargo.toml", manifest),
+            ("crates/t2/Cargo.toml", &manifest),
             ("crates/t2/src/lib.rs", "#[test]\nfn adapter() {}\n"),
         ],
     );
@@ -1246,12 +1228,12 @@ fn a_passing_t2_package_is_reported() {
 /// score earned can go on the roadmap.
 #[test]
 fn a_gate_stopped_before_the_tests_fails_t2_and_writes_no_roadmap() {
-    let manifest = "[package]\nname = \"t2\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+    let manifest = common::manifest("t2");
     let repo = Repo::with(
         "t2-stopped",
         "fn main() {}\n",
         &[
-            ("crates/t2/Cargo.toml", manifest),
+            ("crates/t2/Cargo.toml", &manifest),
             (
                 "crates/t2/src/lib.rs",
                 "// spec(A): Gone.\n#[test]\nfn adapter() {}\n",
@@ -1271,7 +1253,7 @@ fn a_gate_stopped_before_the_tests_fails_t2_and_writes_no_roadmap() {
 #[cfg(target_os = "linux")]
 #[test]
 fn t2_runs_once() {
-    let manifest = "[package]\nname = \"t2\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+    let manifest = common::manifest("t2");
     let counts = r#"#[test]
 fn counts() {
     use std::io::Write;
@@ -1288,7 +1270,7 @@ fn counts() {
         "t2-once",
         "fn main() {}\n",
         &[
-            ("crates/t2/Cargo.toml", manifest),
+            ("crates/t2/Cargo.toml", &manifest),
             ("crates/t2/src/lib.rs", counts),
         ],
     );
@@ -1306,12 +1288,12 @@ fn counts() {
 
 #[test]
 fn a_t1_package_s_ignored_tests_run_and_can_fail() {
-    let manifest = "[package]\nname = \"t1\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+    let manifest = common::manifest("t1");
     let repo = Repo::with(
         "t1-release",
         "fn main() {}\n",
         &[
-            ("crates/t1/Cargo.toml", manifest),
+            ("crates/t1/Cargo.toml", &manifest),
             (
                 "crates/t1/src/lib.rs",
                 "#[test]\n#[ignore = \"downloads\"]\nfn download() {\n    panic!();\n}\n",
@@ -1331,12 +1313,12 @@ fn a_t1_package_s_ignored_tests_run_and_can_fail() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_passing_t1_release_test_is_reported() {
-    let manifest = "[package]\nname = \"t1\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+    let manifest = common::manifest("t1");
     let repo = Repo::with(
         "t1-release-passes",
         "fn main() {}\n",
         &[
-            ("crates/t1/Cargo.toml", manifest),
+            ("crates/t1/Cargo.toml", &manifest),
             (
                 "crates/t1/src/lib.rs",
                 "#[test]\n#[ignore = \"downloads\"]\nfn download() {}\n",
@@ -1801,12 +1783,6 @@ fn missing_cargo_mutants_stops_nightly_before_any_step() {
 }
 
 const MISSED: &str = "crates/ap/src/main.rs:1:1: replace main with ()\n";
-const MANIFEST: &str = "[package]\nname = \"NAME\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
-
-fn manifest(name: &str) -> String {
-    MANIFEST.replace("NAME", name)
-}
-
 #[track_caller]
 fn assert_mutation_ran(repo: &Repo, output: &Output, code: i32, state: &str) {
     assert_eq!(output.status.code(), Some(code), "{}", stderr(output));
@@ -2073,12 +2049,12 @@ fn no_survivors_open_no_issue() {
 #[test]
 fn only_changed_crates_of_the_product_are_mutated() {
     let (demo, fake, t1, other) = (
-        manifest("demo"),
-        manifest("fake-x"),
-        manifest("t1"),
-        manifest("other"),
+        common::manifest("demo"),
+        common::manifest("fake-x"),
+        common::manifest("t1"),
+        common::manifest("other"),
     );
-    let tasks = manifest("xtask");
+    let tasks = common::manifest("xtask");
     let repo = Repo::with(
         "changed-crates",
         "fn main() {}\n",
@@ -2106,7 +2082,7 @@ fn only_changed_crates_of_the_product_are_mutated() {
 #[cfg(target_os = "linux")]
 #[test]
 fn each_crate_gets_its_own_issue() {
-    let demo = manifest("demo");
+    let demo = common::manifest("demo");
     let repo = Repo::with(
         "two-crates",
         "fn main() {}\n",
@@ -2393,7 +2369,7 @@ fn an_earlier_result_isnt_read_again() {
 }
 
 fn with_fuzz(name: &str, main: &str) -> Repo {
-    let fuzz = manifest("fuzz");
+    let fuzz = common::manifest("fuzz");
     Repo::with(
         name,
         "fn main() {}\n",

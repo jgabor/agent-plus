@@ -32,10 +32,6 @@ const STEP_SECONDS: &str = "XTASK_JOURNEY_STEP_SECONDS";
 /// The milestone that every step from `step` is in.
 const MILESTONE: &str = "[[milestone]]\nname = \"m\"\nsummary = \"s\"\ncommands = []\n\n";
 
-fn manifest() -> String {
-    "[package]\nname = \"ap\"\nversion = \"0.0.0\"\nedition = \"2024\"\n".to_string()
-}
-
 /// A workspace whose journey is `steps`, all in the milestone `m`.
 fn workspace(name: &str, steps: &str, files: &[(&str, &str)]) -> PathBuf {
     workspace_with(name, &format!("{MILESTONE}{steps}"), files)
@@ -49,28 +45,8 @@ fn workspace_with(name: &str, journey: &str, files: &[(&str, &str)]) -> PathBuf 
     if root.exists() {
         fs::remove_dir_all(&root).unwrap();
     }
-    let manifest = manifest();
-    let base = [
-        (
-            "Cargo.toml",
-            "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n",
-        ),
-        ("crates/ap/Cargo.toml", manifest.as_str()),
-        ("crates/ap/src/main.rs", AP),
-        ("harness/journey.toml", journey),
-    ];
-    for (path, content) in base.iter().chain(files) {
-        let path = root.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-    let output = Command::new("cargo")
-        .arg("generate-lockfile")
-        .current_dir(&root)
-        .env("CARGO_HOME", common::cargo_home())
-        .output()
-        .unwrap();
-    assert!(output.status.success());
+    let base = [("harness/journey.toml", journey)];
+    common::workspace(&root, AP, base.iter().chain(files));
     root
 }
 
@@ -135,7 +111,7 @@ fn a_passing_step_counts() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_step_finds_the_fake_harness_beside_ap() {
-    let manifest = manifest().replace("\"ap\"", "\"fake-harness\"");
+    let manifest = common::manifest("fake-harness");
     let root = workspace(
         "fake-harness",
         &step(1, "", "harness/journey/one.sh"),
@@ -231,13 +207,13 @@ fn a_step_naming_a_floor_fails_while_its_check_does_not_exist() {
 #[test]
 fn a_step_naming_a_floor_passes_once_its_check_exists() {
     let toml = "[[step]]\nid = 1\nname = \"s\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/one.sh\"\nfloor = \"floor_guest_host\"\n";
-    let t1 = "[package]\nname = \"t1\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+    let t1 = common::manifest("t1");
     let root = workspace(
         "floor-present",
         toml,
         &[
             ("harness/journey/one.sh", PASS),
-            ("crates/t1/Cargo.toml", t1),
+            ("crates/t1/Cargo.toml", &t1),
             (
                 "crates/t1/src/lib.rs",
                 "#[test]\nfn floor_guest_host() {}\n",
@@ -707,13 +683,13 @@ fn a_mistyped_floor_is_a_problem() {
 #[test]
 fn a_comment_is_not_a_floor_check() {
     let toml = "[[step]]\nid = 1\nname = \"s\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/one.sh\"\nfloor = \"floor_guest_host\"\n";
-    let t1 = "[package]\nname = \"t1\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+    let t1 = common::manifest("t1");
     let root = workspace(
         "floor-comment",
         toml,
         &[
             ("harness/journey/one.sh", PASS),
-            ("crates/t1/Cargo.toml", t1),
+            ("crates/t1/Cargo.toml", &t1),
             ("crates/t1/src/lib.rs", "// fn floor_guest_host() {}\n"),
         ],
     );

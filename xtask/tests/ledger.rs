@@ -48,30 +48,15 @@ impl Repo {
             fs::remove_dir_all(&root).unwrap();
         }
         let repo = Repo { root };
-        let ap = "[package]\nname = \"ap\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
-        let demo = "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+        let demo = common::manifest("demo");
         let base = [
-            (
-                "Cargo.toml",
-                "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n",
-            ),
-            (".gitignore", "/target\n"),
             ("SPEC.md", SPEC),
-            ("crates/ap/Cargo.toml", ap),
-            ("crates/ap/src/main.rs", AP),
-            ("crates/demo/Cargo.toml", demo),
+            ("crates/demo/Cargo.toml", demo.as_str()),
             ("crates/demo/src/lib.rs", CHECK_ONE),
             ("harness/journey.toml", JOURNEY),
             ("harness/journey/one.sh", STEP),
         ];
-        for (path, content) in base.iter().chain(extra) {
-            repo.write(path, content);
-        }
-        let output = command("cargo", &repo.root)
-            .arg("generate-lockfile")
-            .output()
-            .unwrap();
-        assert!(output.status.success());
+        common::workspace(&repo.root, AP, base.iter().chain(extra));
         repo.git(&["init", "-q", "-b", "main"]);
         repo.commit();
         repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);

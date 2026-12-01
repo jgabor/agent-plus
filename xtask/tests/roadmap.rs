@@ -229,16 +229,6 @@ impl Repo {
         common::write_tool(&repo.bin.join("gh"), GH);
         repo.set(&[], &[]);
         let files = [
-            (
-                "Cargo.toml",
-                "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n",
-            ),
-            (".gitignore", "/target\n"),
-            (
-                "crates/ap/Cargo.toml",
-                "[package]\nname = \"ap\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
-            ),
-            ("crates/ap/src/main.rs", "fn main() {}\n"),
             ("crates/ap/tests/checks.rs", CHECKS),
             ("SPEC.md", SPEC),
             ("README.md", README),
@@ -246,18 +236,7 @@ impl Repo {
             ("harness/journey/ok.sh", "exit 0\n"),
             ("harness/journey/bad.sh", "exit 1\n"),
         ];
-        for (path, content) in files {
-            let path = repo.root.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, content).unwrap();
-        }
-        let lockfile = Command::new("cargo")
-            .arg("generate-lockfile")
-            .current_dir(&repo.root)
-            .env("CARGO_HOME", common::cargo_home())
-            .output()
-            .unwrap();
-        assert!(lockfile.status.success());
+        common::workspace(&repo.root, "fn main() {}\n", &files);
         let init = Command::new("git")
             .args(["init", "-q", "-b", "main"])
             .current_dir(&repo.root)

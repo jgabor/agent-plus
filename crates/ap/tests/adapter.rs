@@ -1372,3 +1372,76 @@ fn git_signs_in_to_github_with_the_token_and_to_no_other_host() {
     );
     assert_eq!(filled(&visible, "example.com", &value), None);
 }
+
+// spec(MCP): On Codex, which expands no `${VAR}` in its configuration, the adapter gives Codex the variable's name where Codex reads one from the guest environment: a stdio server's `env` entry `X` whose value is `${X}`, a header whose value is `${VAR}`, and a server's one `Authorization` header when its value is `Bearer ${VAR}`, where the name is a letter or `_`, then letters, digits, and `_`.
+// spec(MCP): A server with any other `${VAR}` produces a build warning that names it, and gets the text as it is.
+#[test]
+fn codex_reads_a_whole_variable_from_the_guest_environment() {
+    use extensions::mcp::{Server, Transport};
+    let text = |pairs: &[(&str, &str)]| {
+        (pairs.iter())
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    };
+    let stdio = |name: &str, env| Server {
+        name: name.to_owned(),
+        transport: Transport::Stdio {
+            command: "tracker".to_owned(),
+            args: Vec::new(),
+            env,
+            cwd: None,
+        },
+    };
+    let http = |name: &str, headers| Server {
+        name: name.to_owned(),
+        transport: Transport::Http {
+            url: "https://mcp.example.com/mcp".to_owned(),
+            headers,
+        },
+    };
+    let servers = [
+        stdio(
+            "tracker",
+            text(&[("TRACKER_TOKEN", "${TRACKER_TOKEN}"), ("LEVEL", "debug")]),
+        ),
+        http(
+            "search",
+            text(&[
+                ("Authorization", "Bearer ${SEARCH_TOKEN}"),
+                ("X-Api-Key", "${SEARCH_KEY}"),
+                ("X-Team", "core"),
+            ]),
+        ),
+        // Codex can't rename a variable, or read one inside other text.
+        stdio("renamed", text(&[("TOKEN", "${TRACKER_TOKEN}")])),
+        stdio("inside", text(&[("TOKEN", "${TRACKER_TOKEN}x")])),
+        http("prefixed", text(&[("X-Api-Key", "Key ${SEARCH_KEY}")])),
+        http("default", text(&[("X-Api-Key", "${SEARCH_KEY:-none}")])),
+        // Nor a name a shell wouldn't take.
+        stdio("dashed", text(&[("TRACKER-TOKEN", "${TRACKER-TOKEN}")])),
+        // A bearer token needs the one `Authorization` header.
+        http(
+            "twice",
+            text(&[
+                ("Authorization", "${SEARCH_KEY}"),
+                ("authorization", "Bearer ${SEARCH_TOKEN}"),
+            ]),
+        ),
+    ];
+    golden_in("codex", "mcp-variables.toml", &codex::mcp(&servers));
+    let warned: Vec<&str> = (servers.iter())
+        .filter(|server| ap::adapter::unexpanded(agentfile::Harness::Codex, server).is_some())
+        .map(|server| server.name.as_str())
+        .collect();
+    assert_eq!(
+        warned,
+        [
+            "renamed", "inside", "prefixed", "default", "dashed", "twice"
+        ]
+    );
+    // Claude Code expands each one itself.
+    assert!(
+        (servers.iter())
+            .all(|server| ap::adapter::unexpanded(agentfile::Harness::Claude, server).is_none())
+    );
+}

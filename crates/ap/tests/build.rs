@@ -5101,7 +5101,7 @@ fn an_mcp_server_with_a_working_directory_is_not_built_yet() {
     assert!(message.contains("not built yet"), "{message}");
 }
 
-// spec(MCP): On Codex, which expands no `${VAR}` in its configuration, a server with one produces a build warning that names it, and gets the text as it is.
+// spec(MCP): A server with any other `${VAR}` produces a build warning that names it, and gets the text as it is.
 // spec(MCP): `ap build --strict` makes that an error.
 #[test]
 fn a_variable_codex_wont_expand_is_a_warning() {

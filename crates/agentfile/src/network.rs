@@ -204,10 +204,6 @@ impl Network {
     /// a final dot.
     pub fn allows(&self, host: &str) -> bool {
         let host = normal(host);
-        let under = |host: &str, name: &str| {
-            host.strip_suffix(name)
-                .is_some_and(|start| start.ends_with('.'))
-        };
         let url = (self.rules.iter()).any(
             |rule| matches!(&rule.destination, Destination::Url { host: name, .. } if *name == host),
         );
@@ -306,39 +302,7 @@ impl Network {
     /// The sign of the most specific URL or host rule that matches a
     /// request to `host`, if any matches.
     fn name_decision(&self, host: &str, scheme: Scheme, port: u16, path: &str) -> Option<Sign> {
-        most_specific(self.rules.iter().filter_map(|rule| {
-            let key = match &rule.destination {
-                Destination::Host { name, port: only } => {
-                    let matches = host == name
-                        || host
-                            .strip_suffix(name.as_str())
-                            .is_some_and(|start| start.ends_with('.'));
-                    (matches && only.is_none_or(|only| only == port))
-                        .then(|| (false, name.split('.').count(), only.is_some()))
-                }
-                Destination::Url {
-                    scheme: only,
-                    host: name,
-                    port: only_port,
-                    path: prefix,
-                } => {
-                    if *only != scheme {
-                        return None;
-                    }
-                    let default = scheme.port();
-                    // As the proxy matches it.
-                    let prefix = unescape_unreserved(prefix).unwrap_or_else(|| prefix.clone());
-                    let under = path == prefix
-                        || path
-                            .strip_prefix(prefix.as_str())
-                            .is_some_and(|rest| prefix.ends_with('/') || rest.starts_with('/'));
-                    (host == name && only_port.unwrap_or(default) == port && under)
-                        .then(|| (true, prefix.len(), only_port.is_some()))
-                }
-                Destination::Address { .. } => None,
-            };
-            key.map(|key| (key, rule.sign))
-        }))
+        name_rule(&self.rules, host, port, Some((scheme, path))).map(|rule| rule.sign)
     }
 
     /// The sign of the IP rule with the longest prefix that matches a
@@ -352,15 +316,56 @@ impl Network {
             } if masked(address, prefix) == Some(network)
                 && only.is_none_or(|only| only == port) =>
             {
-                Some(((prefix, only.is_some()), rule.sign))
+                Some(((prefix, only.is_some()), rule))
             }
             _ => None,
         }))
+        .map(|rule| rule.sign)
     }
 }
 
-/// Whether the name `host` is a subdomain of `name`.
-fn under(host: &str, name: &str) -> bool {
+/// The most specific URL or host rule of `rules` that matches a connection
+/// to `host` on `port`, by the evaluation under NETWORK in SPEC.md. `host`
+/// is [`crate::normal_host`]. A URL rule needs the request's scheme and its path, with
+/// unreserved characters unescaped, and matches nothing without them.
+pub fn name_rule<'a>(
+    rules: &'a [NetworkRule],
+    host: &str,
+    port: u16,
+    request: Option<(Scheme, &str)>,
+) -> Option<&'a NetworkRule> {
+    most_specific(rules.iter().filter_map(|rule| {
+        let key = match &rule.destination {
+            Destination::Host { name, port: only } => ((host == name || under(host, name))
+                && only.is_none_or(|only| only == port))
+            .then(|| (false, name.split('.').count(), only.is_some())),
+            Destination::Url {
+                scheme: only,
+                host: name,
+                port: only_port,
+                path: prefix,
+            } => {
+                let (scheme, path) = request?;
+                if host != name || *only != scheme || only_port.unwrap_or(scheme.port()) != port {
+                    return None;
+                }
+                // Only escapes, so a rule's dots never move it elsewhere.
+                let prefix = unescape_unreserved(prefix).unwrap_or_else(|| prefix.clone());
+                let below = path == prefix
+                    || path
+                        .strip_prefix(prefix.as_str())
+                        .is_some_and(|rest| prefix.ends_with('/') || rest.starts_with('/'));
+                below.then(|| (true, prefix.len(), only_port.is_some()))
+            }
+            Destination::Address { .. } => None,
+        };
+        key.map(|key| (key, rule))
+    }))
+}
+
+/// Whether the name `host` is a subdomain of `name`. Both are
+/// [`crate::normal_host`].
+pub fn under(host: &str, name: &str) -> bool {
     host.strip_suffix(name)
         .is_some_and(|start| start.ends_with('.'))
 }
@@ -479,11 +484,20 @@ fn refused(address: IpAddr) -> bool {
     }
 }
 
-/// The sign of the matches with the highest key. Equally specific matches
-/// with opposite signs deny.
-fn most_specific<K: Ord>(matches: impl Iterator<Item = (K, Sign)>) -> Option<Sign> {
-    let (_, deny) = matches.map(|(key, sign)| (key, sign == Sign::Deny)).max()?;
-    Some(if deny { Sign::Deny } else { Sign::Allow })
+/// The match with the highest key. Among equally specific matches with
+/// opposite signs, a `-` rule.
+pub fn most_specific<'a, K: Ord>(
+    matches: impl Iterator<Item = (K, &'a NetworkRule)>,
+) -> Option<&'a NetworkRule> {
+    let mut best: Option<(K, &NetworkRule)> = None;
+    for (key, rule) in matches {
+        match &best {
+            Some((top, _)) if key < *top => {}
+            Some((top, top_rule)) if key == *top && top_rule.sign == Sign::Deny => {}
+            _ => best = Some((key, rule)),
+        }
+    }
+    best.map(|(_, rule)| rule)
 }
 
 /// `address` with the bits past `prefix` cleared, or `None` when the prefix

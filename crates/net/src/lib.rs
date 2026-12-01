@@ -17,7 +17,8 @@ pub use inject::{LONGEST, Swap, inject};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use agentfile::{
-    Destination, Instruction, Network, NetworkRule, Scheme, Sign, normal_host, unescape_unreserved,
+    Destination, Instruction, Network, NetworkRule, Scheme, Sign, most_specific, name_rule,
+    name_under, normal_host, unescape_unreserved,
 };
 
 /// A connection the agent makes.
@@ -132,8 +133,8 @@ fn decision<'a>(rules: &'a [NetworkRule], default: Sign, connection: &Asked) -> 
         }
     }
     let by_name = name.and_then(|name| {
-        let request = connection.request.zip(path.as_deref());
-        name_decision(rules, &name, connection.port, request)
+        let request = (connection.request.map(|request| request.scheme)).zip(path.as_deref());
+        name_rule(rules, &name, connection.port, request)
     });
     let by_address =
         (connection.address).and_then(|address| address_decision(rules, address, connection.port));
@@ -281,17 +282,13 @@ pub fn narrowed(network: &Network, harness: &[&str], name: &str, port: u16) -> b
     if harness.iter().any(|host| host.eq_ignore_ascii_case(name)) {
         return false;
     }
-    let allowed = name_decision(&network.rules, name, port, None);
+    let allowed = name_rule(&network.rules, name, port, None);
     if !allowed.is_some_and(|rule| rule.sign == Sign::Allow) {
         return false;
     }
-    // Rules hold their names in lowercase.
-    let under = |host: &str, broad: &str| {
-        (host.strip_suffix(broad)).is_some_and(|start| start.ends_with('.'))
-    };
     (network.rules.iter()).any(|broad| {
         matches!(&broad.destination, Destination::Host { name: broad_name, .. }
-            if name == broad_name || under(name, broad_name))
+            if name == broad_name || name_under(name, broad_name))
             && (network.rules.iter()).any(|narrow| narrow.narrows(broad, port))
     })
 }
@@ -363,7 +360,7 @@ pub fn could_allow(network: &Network, harness: &[&str], name: &str) -> bool {
 pub fn refusing<'a>(network: &'a Network, name: &str) -> By<'a> {
     let name = &normal_host(name);
     let port = any_port(network);
-    let rule = name_decision(&network.rules, name, port, None);
+    let rule = name_rule(&network.rules, name, port, None);
     if let Some(rule) = rule.filter(|rule| rule.sign == Sign::Deny) {
         return By::Rule(rule);
     }
@@ -382,8 +379,7 @@ pub fn refusing<'a>(network: &'a Network, name: &str) -> By<'a> {
     std::iter::once(port)
         .chain(ports)
         .filter(|&port| {
-            name_decision(&network.rules, name, port, None)
-                .is_some_and(|rule| rule.sign == Sign::Allow)
+            name_rule(&network.rules, name, port, None).is_some_and(|rule| rule.sign == Sign::Allow)
         })
         .flat_map(|port| loopback.map(|address| (address, port)))
         .find_map(|(address, port)| {
@@ -512,52 +508,6 @@ fn suggest(
     })
 }
 
-/// The most specific URL or host rule that matches a connection to `name`
-/// on `port`. A URL rule needs the request, with its normalized path.
-fn name_decision<'a>(
-    rules: &'a [NetworkRule],
-    name: &str,
-    port: u16,
-    request: Option<(Request, &str)>,
-) -> Option<&'a NetworkRule> {
-    most_specific(rules.iter().filter_map(|rule| {
-        let key = match &rule.destination {
-            Destination::Host {
-                name: host,
-                port: only,
-            } => {
-                let matches = name == host
-                    || name
-                        .strip_suffix(host.as_str())
-                        .is_some_and(|start| start.ends_with('.'));
-                (matches && only.is_none_or(|only| only == port))
-                    .then(|| (false, host.split('.').count(), only.is_some()))
-            }
-            Destination::Url {
-                scheme,
-                host,
-                port: only,
-                path: prefix,
-            } => {
-                let (request, path) = request?;
-                // Only escapes, so a rule's dots never move it elsewhere.
-                let prefix = unescape_unreserved(prefix).unwrap_or_else(|| prefix.clone());
-                let under = path == prefix
-                    || path
-                        .strip_prefix(prefix.as_str())
-                        .is_some_and(|rest| prefix.ends_with('/') || rest.starts_with('/'));
-                (name == host
-                    && request.scheme == *scheme
-                    && only.unwrap_or(scheme.port()) == port
-                    && under)
-                    .then(|| (true, prefix.len(), only.is_some()))
-            }
-            Destination::Address { .. } => None,
-        };
-        key.map(|key| (key, rule))
-    }))
-}
-
 /// The IP rule with the longest prefix that matches a connection to
 /// `address` on `port`. An IPv4-mapped IPv6 address meets the IPv4 rules for
 /// the address it maps, and the IPv6 rules for itself. Prefixes compare in
@@ -596,22 +546,6 @@ fn address_decision(rules: &[NetworkRule], address: IpAddr, port: u16) -> Option
         };
         (matches && only.is_none_or(|only| only == port)).then_some(((bits, only.is_some()), rule))
     }))
-}
-
-/// The match with the highest key. Among equally specific matches with
-/// opposite signs, a `-` rule.
-fn most_specific<'a, K: Ord>(
-    matches: impl Iterator<Item = (K, &'a NetworkRule)>,
-) -> Option<&'a NetworkRule> {
-    let mut best: Option<(K, &NetworkRule)> = None;
-    for (key, rule) in matches {
-        match &best {
-            Some((top, _)) if key < *top => {}
-            Some((top, top_rule)) if key == *top && top_rule.sign == Sign::Deny => {}
-            _ => best = Some((key, rule)),
-        }
-    }
-    best.map(|(_, rule)| rule)
 }
 
 /// `address` with the bits past `prefix` cleared, or `None` when the prefix

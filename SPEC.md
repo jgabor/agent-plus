@@ -1284,8 +1284,9 @@ A root `plugin.json` is read as Codex reads it, whatever the target harness.
 - It has no hooks, because Codex loads none from it. When the `hooks` key
   of its `extensions.com.openai` object or, when that object is absent, of
   `.codex-plugin/plugin.json` names any, a build warning names that key.
-  When that key isn't there, a `hooks/hooks.json` gets the warning instead.
-  A `hooks` key that is `null` or empty names none. `ap` reads neither.
+  Otherwise, a `hooks/hooks.json` gets the warning. A `hooks` key that is
+  `null` or empty names none. `ap` reads no hooks from that key or from
+  `hooks/hooks.json`.
 
 A plugin with a broken component, such as a skill that breaks the Agent
 Skills specification, a hooks file that isn't one, or an MCP server that
@@ -1300,7 +1301,7 @@ breaks its file's format, is an error that names the component's file.
   from is an error that names it when it doesn't start with `./`, has a
   `..` part, or names nothing in the plugin. The plugin's root, `./` or `.`,
   is a path only in a Claude Code manifest's `skills`.
-- A list in a `hooks` key that Codex reads is an error when it mixes paths
+- A list in a `hooks` key that Codex loads is an error when it mixes paths
   and hooks objects.
 
 A file that a manifest reaches twice, such as a default location that it

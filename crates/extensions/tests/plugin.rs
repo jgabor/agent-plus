@@ -1526,7 +1526,7 @@ fn a_manifest_path_starts_with_dot_slash_and_names_something_in_the_plugin() {
     assert_eq!(names(&dots.plugin(Harness::Claude))["commands"], ["a..b"]);
 }
 
-// spec(PLUGIN): A list in a `hooks` key that Codex reads is an error when it mixes paths and hooks objects.
+// spec(PLUGIN): A list in a `hooks` key that Codex loads is an error when it mixes paths and hooks objects.
 #[test]
 fn a_hooks_list_that_codex_reads_doesnt_mix_paths_and_objects() {
     let mixed = r#"["./hooks/a.json", {"hooks": {"Stop": []}}]"#;

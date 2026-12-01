@@ -521,6 +521,16 @@ pub fn mount_file_share(tag: &str, name: &OsStr, target: &Path) -> io::Result<()
     bound
 }
 
+/// Binds what `source` is, which may be a handle opened with `O_PATH`, over
+/// `target`, where it then shows as well. The source can be hidden by a
+/// mount since it was opened.
+pub fn bind(source: &File, target: &Path) -> io::Result<()> {
+    let source = format!("/proc/self/fd/{}", source.as_raw_fd());
+    let target =
+        (target.to_str()).ok_or_else(|| io::Error::other("a share's guest path isn't text"))?;
+    mount_with(&source, target, "", MS_BIND, "")
+}
+
 pub fn connect_to_host(port: u32) -> io::Result<File> {
     // SAFETY: this call takes no pointers.
     let fd = checked(unsafe { socket(AF_VSOCK, SOCK_STREAM, 0) })?;

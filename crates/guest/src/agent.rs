@@ -13,10 +13,21 @@
 //! certificate authority joins the end of the root's [`BUNDLE`], and each of
 //! [`BUNDLE_VARIABLES`] names the bundle, in place of any value `ENV` gave.
 //! Each file the host gives is written in the root then too, once `agent`
-//! has its home, in place of what was there, and belongs to `agent`. Once
-//! the shares are mounted, the working directory is resolved, and when it
-//! resolves to another path, each file is written again, through the handle
-//! it was written with, with what a [`Resolved`] gives for that path.
+//! has its home, in place of what was there, and belongs to `agent`.
+//!
+//! A directory share can list names that show the image's own files, not
+//! the share's. Before it mounts that share, the guest keeps what the root
+//! has at each of those names, and skips a name the root doesn't have. Once
+//! the share is mounted, it binds each one back over its name, and makes an
+//! empty file or directory in the share for it to cover where the share has
+//! none. What the agent writes there stays in the run's root.
+//!
+//! Once the shares are mounted, the working directory is resolved, and when
+//! it resolves to another path, each file is written again, through the
+//! handle it was written with, with what a [`Resolved`] gives for that path.
+//! Then each file the host gives to write only when absent is written, with
+//! what a [`Resolved`] gives too, where nothing is at its path, and belongs
+//! to `agent`. A share's files already do.
 //!
 //! A start with a terminal runs the harness in a new one, which it gets as
 //! its controlling terminal, and owns. What the terminal shows goes to the
@@ -52,7 +63,7 @@ use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, chown, fchown};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -87,6 +98,8 @@ pub const BUNDLE_VARIABLES: [&str; 5] = [
 ];
 /// Linux's `O_NOFOLLOW` on x86_64.
 const O_NOFOLLOW: i32 = 0o400000;
+/// Linux's `O_PATH` on x86_64.
+const O_PATH: i32 = 0o10000000;
 /// The name the init's own program runs under to start the harness.
 pub const AS_AGENT: &str = "ap-as-agent";
 /// The name the init's own program runs under to start a command beside the
@@ -335,6 +348,64 @@ pub fn place(root: &Path, file: &GuestFile) -> io::Result<File> {
     Ok(written)
 }
 
+/// Writes `contents` at `path`, with mode 644, only if nothing is there,
+/// not even a symlink, and gives it to `agent` if it isn't the agent's
+/// already.
+fn place_if_absent(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let opened = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .open(path);
+    let mut written = match opened {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+        opened => opened?,
+    };
+    written.write_all(contents)?;
+    let metadata = written.metadata()?;
+    if (metadata.uid(), metadata.gid()) != (ID, ID) {
+        fchown(&written, Some(ID), Some(ID))?;
+    }
+    Ok(())
+}
+
+/// What the root has at each of `names` in `directory`, with the path it
+/// is shown at again. A name it doesn't have is skipped.
+fn keep_from_image(directory: &Path, names: &[Vec<u8>]) -> Result<Vec<(PathBuf, File)>, String> {
+    let mut kept = Vec::new();
+    for name in names {
+        let path = directory.join(OsStr::from_bytes(name));
+        match File::options().read(true).custom_flags(O_PATH).open(&path) {
+            Ok(image) => kept.push((path, image)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "can't keep the image's {}: {error}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(kept)
+}
+
+/// Binds `image` over `target`, which it makes, empty, if nothing is there.
+/// A symlink there is refused, because `mount` would follow it.
+fn show_from_image(image: &File, target: &Path) -> io::Result<()> {
+    let made = match image.metadata()?.is_dir() {
+        true => fs::create_dir(target),
+        false => File::create_new(target).map(drop),
+    };
+    match made {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        made => made?,
+    }
+    if fs::symlink_metadata(target)?.is_symlink() {
+        return Err(io::Error::other("the share has a symlink there"));
+    }
+    linux::bind(image, target)
+}
+
 /// Sets each of [`BUNDLE_VARIABLES`] in `env` to [`BUNDLE`], in place of
 /// any value it had.
 pub fn name_bundle(env: &mut Vec<(Vec<u8>, Vec<u8>)>) {
@@ -362,12 +433,17 @@ fn harness(start: &Start, resolved: Resolved) -> Result<Command, String> {
     // After the account, which would try to give the agent a share's root.
     for (index, share) in start.shares.iter().enumerate() {
         let path = Path::new(OsStr::from_bytes(&share.path));
+        let kept = keep_from_image(path, &share.from_image)?;
         let tag = crate::share::tag(index);
         match &share.file {
             None => linux::mount_share(&tag, path),
             Some(name) => linux::mount_file_share(&tag, OsStr::from_bytes(name), path),
         }
         .map_err(|error| format!("can't mount the share at {}: {error}", path.display()))?;
+        for (target, image) in kept {
+            show_from_image(&image, &target)
+                .map_err(|error| format!("can't show the image's {}: {error}", target.display()))?;
+        }
     }
     let directory = OsStr::from_bytes(&start.directory);
     if !fs::metadata(directory).is_ok_and(|metadata| metadata.is_dir()) {
@@ -382,15 +458,26 @@ fn harness(start: &Start, resolved: Resolved) -> Result<Command, String> {
         let shown = directory.to_string_lossy();
         format!("can't resolve the working directory {shown}: {error}")
     })?;
-    if real.as_os_str() != directory {
-        for (file, handle) in start.files.iter().zip(&written) {
-            if let Some(contents) = resolved(file, real.as_os_str().as_bytes()) {
-                let path = OsStr::from_bytes(&file.path).to_string_lossy();
-                (handle.set_len(0))
-                    .and_then(|()| handle.write_all_at(&contents, 0))
-                    .map_err(|error| format!("can't write {path}: {error}"))?;
-            }
+    let moved = real.as_os_str() != directory;
+    let resolve = |file| {
+        moved
+            .then(|| resolved(file, real.as_os_str().as_bytes()))
+            .flatten()
+    };
+    for (file, handle) in start.files.iter().zip(&written) {
+        if let Some(contents) = resolve(file) {
+            let path = OsStr::from_bytes(&file.path).to_string_lossy();
+            (handle.set_len(0))
+                .and_then(|()| handle.write_all_at(&contents, 0))
+                .map_err(|error| format!("can't write {path}: {error}"))?;
         }
+    }
+    for file in &start.absent_files {
+        let contents = resolve(file);
+        let contents = contents.as_deref().unwrap_or(&file.contents);
+        let path = Path::new(OsStr::from_bytes(&file.path));
+        place_if_absent(path, contents)
+            .map_err(|error| format!("can't write {}: {error}", path.display()))?;
     }
     let prompt = match &start.prompt {
         Some(prompt) => prompt.clone(),

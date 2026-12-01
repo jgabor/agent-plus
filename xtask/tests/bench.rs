@@ -438,6 +438,28 @@ fn each_build_approves_the_grants_it_asks_for() {
     assert!(out.contains("pass noop_build_ms base "), "{out}");
 }
 
+/// A candidate that writes a lockfile line the base can't read doesn't break
+/// the base's builds, because each builds from its own copy of the agent.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lockfile_line_the_base_rejects_leaves_the_base_measured() {
+    let repo = Repo::with("build-lock", BUILD_BUDGETS, BUILDS, &[]);
+    let newer = BUILDS
+        .replace(
+            "lock.strip_prefix",
+            "lock.lines().next().unwrap_or_default().strip_prefix",
+        )
+        .replace(
+            "    // sleep",
+            "    if !lock.contains(\"\\nOS \") {\n        std::fs::write(dir.join(\"Agentfile.lock\"), format!(\"{lock}OS minimal\\n\")).unwrap();\n    }\n    // sleep",
+        );
+    repo.plant(&newer);
+    let output = repo.bench();
+    assert_passes(&output);
+    let out = stdout(&output);
+    assert!(out.contains("pass noop_build_ms base "), "{out}");
+}
+
 #[test]
 fn a_candidate_with_no_build_command_is_a_problem() {
     let repo = Repo::with("build-lost", BUILD_BUDGETS, BUILDS, &[]);

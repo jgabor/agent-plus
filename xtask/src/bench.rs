@@ -32,17 +32,17 @@ const NOOP_HARNESS_SHA256: &str =
 /// journey step 5, with its files, and a lockfile that pins `NOOP_HARNESS`.
 const NOOP_FILES: &[(&str, &str)] = &[
     (
-        "agent/Agentfile",
+        "Agentfile",
         "AGENT claude\nOS minimal\nSYSTEM ./system.md\nPROMPT Review the notes.\nMODEL opus\nADD ./data\nADD ./src /work\nSHARE ./out\n",
     ),
     (
-        "agent/Agentfile.lock",
+        "Agentfile.lock",
         "HARNESS claude 0.0.0 1a00fe01e85b2882b602d46ed2ad4531bf806b3ba5b2a5a194219587c398606c\n",
     ),
-    ("agent/system.md", "Be careful.\n"),
-    ("agent/data", "one\n"),
-    ("agent/src/main.rs", "fn main() {}\n"),
-    ("agent/out/.keep", ""),
+    ("system.md", "Be careful.\n"),
+    ("data", "one\n"),
+    ("src/main.rs", "fn main() {}\n"),
+    ("out/.keep", ""),
 ];
 /// The agent that `run_ms` runs: the fake harness, as journey step 7 builds
 /// it, with no network, so nothing outside the machine is timed.
@@ -773,7 +773,9 @@ fn no_boot(binary: &Path) -> Problem {
 /// both builds, or for the candidate alone when the base has no `ap build`.
 /// Each build has a `HOME` of its own, so neither reads the other's store,
 /// and its download cache holds the harness the lockfile pins. Each builds
-/// the directory once to warm up, so every timed run is a rebuild.
+/// its own copy of the directory, so neither reads a lockfile the other
+/// wrote. Each builds its copy once to warm up, so every timed run is a
+/// rebuild.
 fn noop_builds(
     base: &Path,
     candidate: &Path,
@@ -785,41 +787,33 @@ fn noop_builds(
     if directory.exists() {
         fs::remove_dir_all(directory).map_err(problem)?;
     }
-    for (path, content) in NOOP_FILES {
-        let path = directory.join(path);
-        fs::create_dir_all(path.parent().expect("a file has a parent")).map_err(problem)?;
-        fs::write(&path, content).map_err(problem)?;
-    }
-    let homes = [
-        directory.join("home/base"),
-        directory.join("home/candidate"),
-    ];
-    for home in &homes {
+    let names = ["base", "candidate"];
+    let homes = names.map(|name| directory.join("home").join(name));
+    let grants = names.map(|name| directory.join("grants").join(name));
+    let agents = names.map(|name| directory.join("agent").join(name));
+    for (home, agent) in homes.iter().zip(&agents) {
         let cache = home.join(".cache/ap");
         fs::create_dir_all(&cache).map_err(problem)?;
         fs::write(cache.join(NOOP_HARNESS_SHA256), NOOP_HARNESS).map_err(problem)?;
         copies.put(home)?;
-    }
-    let home_of = |binary: &Path| if binary == base { &homes[0] } else { &homes[1] };
-    let grants = [
-        directory.join("grants/base"),
-        directory.join("grants/candidate"),
-    ];
-    let grants_of = |binary: &Path| {
-        if binary == base {
-            &grants[0]
-        } else {
-            &grants[1]
+        for (path, content) in NOOP_FILES {
+            let path = agent.join(path);
+            fs::create_dir_all(path.parent().expect("a file has a parent")).map_err(problem)?;
+            fs::write(&path, content).map_err(problem)?;
         }
+    }
+    let of = |binary: &Path| usize::from(binary != base);
+    let asks = |binary: &Path| {
+        let i = of(binary);
+        ask(binary, &agents[i], &homes[i], &grants[i])
     };
-    let agent = directory.join("agent");
-    let timed = |binary: &Path| {
-        build_once(binary, grants_of(binary), &agent, home_of(binary))?
-            .ok_or_else(|| no_build(binary))
+    let builds = |binary: &Path| {
+        let i = of(binary);
+        build_once(binary, &grants[i], &agents[i], &homes[i])
     };
-    let base_builds = ask(base, &agent, home_of(base), grants_of(base))?
-        && build_once(base, grants_of(base), &agent, home_of(base))?.is_some();
-    if !ask(candidate, &agent, home_of(candidate), grants_of(candidate))? {
+    let timed = |binary: &Path| builds(binary)?.ok_or_else(|| no_build(binary));
+    let base_builds = asks(base)? && builds(base)?.is_some();
+    if !asks(candidate)? {
         return Err(no_build(candidate));
     }
     timed(candidate)?;
@@ -1373,7 +1367,7 @@ mod tests {
         assert_eq!(digest.split(' ').next(), Some(NOOP_HARNESS_SHA256));
         let lock = NOOP_FILES
             .iter()
-            .find(|(path, _)| *path == "agent/Agentfile.lock")
+            .find(|(path, _)| *path == "Agentfile.lock")
             .map(|(_, content)| *content);
         assert_eq!(
             lock,

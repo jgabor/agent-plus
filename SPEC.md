@@ -1214,11 +1214,13 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
 - By default, `REPO` stores only the pinned commit (depth 1), leaves Git LFS
   pointers unresolved, and does not fetch submodules. `history` stores
   the full history.
-- `ap build` reads none of a `REPO`'s objects larger than 512 MiB. At a
-  larger one, it fails with an error that names the source. It fails the
-  same way when the clone would take more than 4 GiB in its layer, where
-  each file, directory, and symlink in it, `.git` too, takes its size in
-  whole blocks of 4 KiB, and at least one.
+- `ap build` reads none of a `REPO`'s objects or pack indexes larger than
+  512 MiB. At a larger one, it fails with an error that names the source.
+  It fails the same way when the `REPO`'s pack indexes are larger than
+  512 MiB in all, before it reads one. It fails the same way when the
+  clone would take more than 4 GiB in its layer, where each file,
+  directory, and symlink in it, `.git` too, takes its size in whole blocks
+  of 4 KiB, and at least one.
 - In the guest, the repository belongs to the user `agent`. A directory
   that `REPO` makes above it, outside `/home/agent`, belongs to root.
 - The clone's `origin` is the source's repository. When the ref names a

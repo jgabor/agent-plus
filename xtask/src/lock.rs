@@ -137,7 +137,9 @@ pub struct Hold {
     /// alone by a bench.
     activity: Held,
     /// A bench's turnstile.
-    turnstile: Option<Turnstile>,
+    turnstile: Option<Unlocking>,
+    /// A merge's reservation of the last place, as `RESERVED` says.
+    reservation: Option<Unlocking>,
     /// A slot.
     files: Vec<File>,
     /// The merge slot's holder took the place, and never gives it up.
@@ -153,6 +155,7 @@ impl Hold {
             last: false,
             activity: Held::No,
             turnstile: None,
+            reservation: None,
             files: Vec::new(),
             ahead: false,
         }
@@ -361,7 +364,7 @@ pub fn exclusive(root: &Path) -> Result<Hold, Problem> {
 /// try lets go once this returns. `directory` is the lock directory.
 pub fn bench_waits(directory: &Path) -> Result<bool, Problem> {
     let free = |file: &File, shared: bool| free(file, shared).map_err(failed);
-    let turnstile = Turnstile::open(directory)?;
+    let turnstile = Unlocking(open(directory, "turnstile.lock")?);
     if free(&turnstile.0, false)? {
         return Ok(false);
     }
@@ -402,7 +405,7 @@ pub fn merge_slot(root: &Path, ahead: bool, waiting: impl FnOnce()) -> Result<Ho
     loop {
         let mut slot = slot(&directory, "merge.lock", &mut wait)?;
         if ahead || !kept(&directory, TURN)? {
-            slot.files.push(reserving);
+            slot.reservation = Some(reserving);
             return Ok(slot);
         }
         drop(slot);
@@ -503,16 +506,15 @@ fn numbers(queue: &Path) -> Result<Vec<u64>, Problem> {
 pub fn merge_turn(root: &Path) -> Result<Hold, Problem> {
     let directory = directory(root)?;
     let mut turn = slot(&directory, TURN, || {})?;
-    turn.files.push(reserve(&directory)?);
+    turn.reservation = Some(reserve(&directory)?);
     Ok(turn)
 }
 
-/// Reserves the last place until the file it returns closes, as `RESERVED`
-/// says.
-fn reserve(directory: &Path) -> Result<File, Problem> {
+/// Reserves the last place until what it returns drops, as `RESERVED` says.
+fn reserve(directory: &Path) -> Result<Unlocking, Problem> {
     let file = open(directory, RESERVED)?;
     file.lock_shared().map_err(|e| couldnt_take(RESERVED, e))?;
-    Ok(file)
+    Ok(Unlocking(file))
 }
 
 /// Whether a merge reserves the last place. To tell, this takes the lock alone
@@ -673,7 +675,7 @@ fn is_executable(path: &Path) -> bool {
 /// a bench isn't starved by a stream of new holders.
 fn take_shared(directory: &Path) -> Result<File, Problem> {
     let mut waiting = None;
-    let turnstile = Turnstile::open(directory)?;
+    let turnstile = Unlocking(open(directory, "turnstile.lock")?);
     take(&turnstile.0, false, Wait::Activity, &mut waiting).map_err(failed)?;
     let activity = open(directory, "activity.lock")?;
     take(&activity, true, Wait::Activity, &mut waiting).map_err(failed)?;
@@ -682,7 +684,7 @@ fn take_shared(directory: &Path) -> Result<File, Problem> {
 
 fn take_exclusive(directory: &Path) -> Result<Hold, Problem> {
     let mut waiting = None;
-    let turnstile = Turnstile::open(directory)?;
+    let turnstile = Unlocking(open(directory, "turnstile.lock")?);
     take(&turnstile.0, false, Wait::Activity, &mut waiting).map_err(failed)?;
     let activity = open(directory, "activity.lock")?;
     take(&activity, false, Wait::Activity, &mut waiting).map_err(failed)?;
@@ -692,18 +694,12 @@ fn take_exclusive(directory: &Path) -> Result<Hold, Problem> {
     Ok(hold)
 }
 
-/// The turnstile's file. A child that another thread starts shares each open
-/// file until it runs its program, and a lock lasts until every copy closes,
-/// so this unlocks as it drops, and doesn't wait for the close.
-struct Turnstile(File);
+/// A file whose lock frees as it drops. A child that another thread starts
+/// shares each open file until it runs its program, and a lock lasts until
+/// every copy closes, so this unlocks, and doesn't wait for the close.
+struct Unlocking(File);
 
-impl Turnstile {
-    fn open(directory: &Path) -> Result<Turnstile, Problem> {
-        Ok(Turnstile(open(directory, "turnstile.lock")?))
-    }
-}
-
-impl Drop for Turnstile {
+impl Drop for Unlocking {
     fn drop(&mut self) {
         let _ = self.0.unlock();
     }
@@ -860,7 +856,7 @@ pub fn directory(root: &Path) -> Result<PathBuf, Problem> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Held, Hold, Ticket, Turnstile, bench_waits, merge_slot, merge_turn, open, reserved,
+        Held, Hold, Ticket, Unlocking, bench_waits, merge_slot, merge_turn, open, reserved,
         take_exclusive, take_place, take_shared,
     };
     use std::fs::{self, TryLockError};
@@ -969,7 +965,7 @@ mod tests {
         let path = directory("forked");
         let waits = || bench_waits(&path).map_err(|e| e.0).unwrap();
         let shared = take_shared(&path).map_err(|e| e.0).unwrap();
-        let turnstile = Turnstile::open(&path).map_err(|e| e.0).unwrap();
+        let turnstile = Unlocking(open(&path, "turnstile.lock").map_err(|e| e.0).unwrap());
         turnstile.0.lock().unwrap();
         let mut child = Command::new("cat")
             .stdin(Stdio::piped())
@@ -1110,6 +1106,31 @@ mod tests {
         drop((proof, turn));
         assert!(!reserved(), "the merge ended");
         drop(run);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A child that another test starts keeps a copy of each open file until
+    /// it runs its program, as this one does until its input closes. A
+    /// merge's reservation ends as its slot and turn drop all the same.
+    #[test]
+    fn a_reservation_ends_while_a_child_keeps_it_open() {
+        let root = directory("reserve-forked");
+        let path = super::directory(&root).map_err(|e| e.0).unwrap();
+        let reserved = || reserved(&path).map_err(|e| e.0).unwrap();
+        let slot = merge_slot(&root, true, || {}).map_err(|e| e.0).unwrap();
+        let turn = merge_turn(&root).map_err(|e| e.0).unwrap();
+        let reservation = |hold: &Hold| hold.reservation.as_ref().unwrap().0.try_clone().unwrap();
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(reservation(&slot))
+            .stderr(reservation(&turn))
+            .spawn()
+            .unwrap();
+        assert!(reserved(), "a merge holds the slot");
+        drop((slot, turn));
+        assert!(!reserved(), "the merge ended");
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
         fs::remove_dir_all(&root).unwrap();
     }
 

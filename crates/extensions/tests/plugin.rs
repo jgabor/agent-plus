@@ -868,6 +868,19 @@ fn a_codex_manifest_reads_inline_servers_wrapped_in_mcp_servers() {
             headers: BTreeMap::new(),
         }
     );
+    // A wrapper that holds no object of servers is the manifest's error.
+    let bad = Source::new(&[(CODEX, r#"{"mcpServers": {"mcpServers": []}}"#)]);
+    match bad.read(Harness::Codex) {
+        Err(Error::Mcp(mcp::Error::Invalid {
+            path,
+            server,
+            problem,
+        })) => assert_eq!(
+            (path.as_str(), server, problem),
+            (CODEX, None, mcp::Problem::Kind("mcpServers"))
+        ),
+        other => panic!("{other:?}"),
+    }
     // Claude Code reads the inline object as the servers themselves, so the
     // one it wraps is a server named `mcpServers`, with no `command`.
     let claude = Source::new(&[(

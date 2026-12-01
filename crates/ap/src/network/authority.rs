@@ -286,12 +286,14 @@ mod tests {
     static CONFINED_PROCESS: extern "C" fn() = confined_process;
 
     extern "C" fn confined_process() {
-        if std::env::var_os(CONFINED_VARIABLE).is_none() {
-            return;
+        if std::env::var_os(CONFINED_VARIABLE).is_some() {
+            vmm::confine::own_process(confined);
         }
-        // As the Rust runtime does before `main`, which hasn't run.
-        // SAFETY: ignoring a signal changes no memory.
-        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    }
+
+    /// Makes an authority, confines this process, issues a leaf, and
+    /// verifies it.
+    fn confined() -> i32 {
         let now = SystemTime::now();
         let authority = Authority::generate(now).unwrap();
         let threads = std::fs::read_dir("/proc/self/task").unwrap().count();
@@ -311,9 +313,7 @@ mod tests {
         let pages: Vec<Vec<u8>> = (0..1024).map(|_| vec![1; 4096]).collect();
         std::hint::black_box(&pages);
         println!("{VERIFIED}");
-        // The process ends here, before the test harness starts.
-        // SAFETY: `_exit` ends the process at once.
-        unsafe { libc::_exit(0) };
+        0
     }
 
     /// The network process makes its authority before it confines itself,

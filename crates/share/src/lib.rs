@@ -420,20 +420,12 @@ mod tests {
     static PANICKING_PROCESS: extern "C" fn() = panicking_process;
 
     extern "C" fn panicking_process() {
-        if !vmm::confine::panics_with(PANIC) {
-            return;
+        if vmm::confine::panics_with(PANIC) {
+            vmm::confine::own_process(|| match vmm::confine::started_as(PROGRAM) {
+                true => panicking_server(),
+                false => starting_server(),
+            });
         }
-        // As the Rust runtime does before `main`, which hasn't run.
-        // SAFETY: ignoring a signal changes no memory.
-        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
-        let cmdline = std::fs::read("/proc/self/cmdline").unwrap();
-        let status = match cmdline.starts_with(format!("{PROGRAM}\0").as_bytes()) {
-            true => panicking_server(),
-            false => starting_server(),
-        };
-        // The process ends here, before the test harness starts.
-        // SAFETY: `_exit` ends the process at once.
-        unsafe { libc::_exit(status) };
     }
 
     /// Starts this program as `ap run` starts the server of an `ro` share,

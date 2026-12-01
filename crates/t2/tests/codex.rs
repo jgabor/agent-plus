@@ -211,8 +211,9 @@ fn runs_the_tool(test: &str, word: &str, mode: Mode) {
 const ALLOW_RULE: &str = r#"prefix_rule(pattern = ["/bin/sh", "-lc"], decision = "allow")"#;
 
 // spec(MODE): With `read`, `ask`, `edit`, or `auto`, when the working directory is a share, a rule in its `.codex/rules` that allows a command lets Codex run that command outside its sandbox without asking.
+// spec(MODE): With `read` and `ask`, Codex's `read-only` sandbox lets it read every file, so the Codex adapter adds no directory with `--add-dir`, which an interactive Codex refuses with that sandbox.
 #[test]
-fn a_trusted_codex_projects_rule_runs_a_command_outside_the_sandbox() {
+fn codex_works_in_a_share_in_each_sandboxed_mode() {
     let scratch = Scratch::new("codex-rules");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
@@ -251,30 +252,20 @@ fn a_trusted_codex_projects_rule_runs_a_command_outside_the_sandbox() {
             );
         }
     }
-}
-
-// spec(MODE): With `read` and `ask`, Codex's `read-only` sandbox lets it read every file, so the Codex adapter adds no directory with `--add-dir`, which an interactive Codex refuses with that sandbox.
-#[test]
-fn an_interactive_codex_starts_in_read_and_ask_with_shares() {
-    // Each run reaches the model, and the model gets its tool's output.
-    // Whether the tool ran isn't checked, because an interactive Codex
-    // 0.171.0 doesn't always give code mode `exec_command` (#1371).
-    let scratch = Scratch::new("codex-read-only");
-    let upstream = scratch.root.join("upstream");
-    let (_upstream, port) = start_upstream(&upstream);
-    let (_run, name) = start_codex(&scratch, &upstream, "full");
-    // The working directory, and another share.
-    let project = "/home/agent/project";
-    let other = "/home/agent/other";
-    let made = scratch.ap(&["exec", &name, "mkdir", "-p", project, other]);
-    assert_eq!(made.status.code(), Some(0), "{made:?}");
-    for (runs, mode) in [Mode::Read, Mode::Ask].into_iter().enumerate() {
+    // An interactive Codex starts in `read` and `ask`, with two shares, and
+    // the model gets its tool's output. Whether the tool ran isn't checked,
+    // because an interactive Codex 0.171.0 doesn't always give code mode
+    // `exec_command` (#1371). This shares the run above, so that the T2
+    // checks don't start one more VM at once.
+    for mode in [Mode::Read, Mode::Ask] {
+        let [project, other] = [false, true].map(|rule| format!("/home/agent/{mode:?}-{rule}"));
         let mut arguments =
             ap::adapter::codex::arguments(pin("codex").version, None, None, mode, true);
-        arguments.extend(["--cd".to_owned(), project.to_owned()]);
-        arguments.extend(ap::adapter::codex::workspace(&[project, other], mode));
-        let case = format!("{mode:?}");
+        arguments.extend(["--cd".to_owned(), project.clone()]);
+        arguments.extend(ap::adapter::codex::workspace(&[&project, &other], mode));
+        let case = format!("interactive {mode:?}");
         interactive_codex(&case, &scratch, &name, &upstream, port, &arguments, runs);
+        runs += 1;
     }
 }
 

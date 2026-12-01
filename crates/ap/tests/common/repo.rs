@@ -163,7 +163,7 @@ pub fn commit_zeros(dir: &Path, path: &str, size: u64, loose: bool) -> String {
 /// than one.
 pub fn commit_delta(dir: &Path, path: &str, size: u64) -> String {
     const BASE: u64 = 64 << 10;
-    assert!(size > BASE && size % BASE == 0);
+    assert!(size > BASE && size.is_multiple_of(BASE));
     // The delta's header holds the sizes of its base and its result.
     let mut delta = Vec::new();
     for mut value in [BASE, size] {

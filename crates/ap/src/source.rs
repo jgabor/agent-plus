@@ -315,8 +315,8 @@ impl Work {
         }
         command.env_remove("SSH_ASKPASS");
         let config = [
-            // Your global configuration can't allow another transport, or
-            // stop the checks.
+            // Your system and global configuration can't allow another
+            // transport, or stop the checks.
             "protocol.allow=never",
             "protocol.ext.allow=never",
             "protocol.file.allow=never",

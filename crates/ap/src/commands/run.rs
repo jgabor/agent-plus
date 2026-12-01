@@ -1204,7 +1204,7 @@ fn harness_argv<'a>(
                 settings.mode,
                 interactive,
             ));
-            argv.extend(ap::adapter::codex::workspace(&workspace));
+            argv.extend(ap::adapter::codex::workspace(&workspace, settings.mode));
         }
     }
     // `--` keeps a prompt that starts with `-` from reading as a flag.

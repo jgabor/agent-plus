@@ -200,7 +200,7 @@ fn a_trusted_codex_projects_rule_runs_a_command_outside_the_sandbox() {
             let mut arguments =
                 ap::adapter::codex::arguments(pin("codex").version, None, None, mode, false);
             arguments.extend(["--cd".to_owned(), project.clone()]);
-            arguments.extend(ap::adapter::codex::workspace(&[&project]));
+            arguments.extend(ap::adapter::codex::workspace(&[&project], mode));
             let shown = exec_codex(&scratch, &name, port, arguments);
             // The model asked for the command, and got the tool's output.
             runs += 1;
@@ -214,6 +214,55 @@ fn a_trusted_codex_projects_rule_runs_a_command_outside_the_sandbox() {
                 answers.concat()
             );
         }
+    }
+}
+
+/// What a share that isn't Codex's working directory holds.
+const NOTE: &str = "a-note-in-another-share";
+
+// spec(MODE): With `read` and `ask`, Codex's `read-only` sandbox lets it read every file, so the Codex adapter adds no directory with `--add-dir`, which an interactive Codex refuses with that sandbox.
+#[test]
+fn an_interactive_codex_reads_its_shares_in_read_and_ask() {
+    let scratch = Scratch::new("codex-read-only");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let (_run, name) = start_codex(&scratch, &upstream, "full");
+    let provider = provider(port);
+    // The working directory, and another share that holds a file.
+    let project = "/home/agent/project";
+    let other = "/home/agent/other";
+    let set_up = format!("mkdir -p {project} {other} && echo {NOTE} > {other}/note");
+    let made = scratch.ap(&["exec", &name, "sh", "-c", &set_up]);
+    assert_eq!(made.status.code(), Some(0), "{made:?}");
+    fs::write(upstream.join("command"), format!("cat {other}/note")).unwrap();
+    for (runs, mode) in [Mode::Read, Mode::Ask].into_iter().enumerate() {
+        let mut arguments =
+            ap::adapter::codex::arguments(pin("codex").version, None, None, mode, true);
+        arguments.extend(["--cd".to_owned(), project.to_owned()]);
+        arguments.extend(ap::adapter::codex::workspace(&[project, other], mode));
+        let mut args = vec!["exec", &name, "/usr/local/bin/codex"];
+        args.extend(arguments.iter().map(String::as_str));
+        args.extend(["-c", "model_provider=\"fake\"", "-c", &provider]);
+        args.push("Run the tool.");
+        let mut codex = Interactive::start(scratch.ap_command(&args));
+        let deadline = Instant::now() + ANSWERS_WITHIN;
+        while tool_outputs(&upstream).len() <= runs {
+            let exited = codex.run.try_wait();
+            assert!(
+                matches!(exited, Ok(None)),
+                "{mode:?}: Codex exited {exited:?}: {}",
+                codex.shown()
+            );
+            assert!(
+                Instant::now() < deadline,
+                "{mode:?}: Codex never ran the tool: {}",
+                codex.shown()
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+        let answers = tool_outputs(&upstream);
+        let read = answers.iter().filter(|answer| answer.contains(NOTE));
+        assert_eq!(read.count(), runs + 1, "{mode:?}: {}", answers.concat());
     }
 }
 
@@ -318,7 +367,7 @@ fn what_sets_a_codex_subagents_effort() {
             arguments.extend(["--cd".to_owned(), project.to_owned()]);
         }
         if let Directory::Share = directory {
-            arguments.extend(ap::adapter::codex::workspace(&[project]));
+            arguments.extend(ap::adapter::codex::workspace(&[project], Mode::Full));
         }
         let shown = exec_codex(&scratch, &name, port, arguments);
         let efforts = subagent_efforts(&upstream);
@@ -378,7 +427,7 @@ fn a_trusted_codex_projects_model_catalog_reaches_the_reviewer_in_auto() {
                 interactive,
             );
             if trusted {
-                arguments.extend(ap::adapter::codex::workspace(&[project]));
+                arguments.extend(ap::adapter::codex::workspace(&[project], Mode::Auto));
             }
             let overrides = (arguments.windows(2))
                 .filter(|pair| pair[0] == "-c")
@@ -454,7 +503,7 @@ fn codex_loads_nothing_from_a_share_that_isnt_its_working_directory() {
         let mut arguments =
             ap::adapter::codex::arguments(pin("codex").version, None, None, Mode::Edit, false);
         arguments.extend(["--cd".to_owned(), cwd.to_owned()]);
-        arguments.extend(ap::adapter::codex::workspace(&[here, there]));
+        arguments.extend(ap::adapter::codex::workspace(&[here, there], Mode::Edit));
         let shown = exec_codex(&scratch, &name, port, arguments);
         let answers = tool_outputs(&upstream);
         assert_eq!(answers.len(), runs + 1, "{case}: {shown}");
@@ -516,7 +565,7 @@ fn codex_takes_a_linked_worktrees_hooks_from_its_main_checkout() {
         let mut arguments =
             ap::adapter::codex::arguments(pin("codex").version, None, None, Mode::Full, false);
         arguments.extend(["--cd".to_owned(), cwd.to_owned()]);
-        arguments.extend(ap::adapter::codex::workspace(&[main, worktree]));
+        arguments.extend(ap::adapter::codex::workspace(&[main, worktree], Mode::Full));
         let shown = exec_codex(&scratch, &name, port, arguments);
         for directory in dot_codexes {
             let ran = scratch.ap(&["exec", &name, "rm", &format!("{directory}-hook-ran")]);
@@ -560,7 +609,7 @@ fn codex_runs_a_hook_from_its_working_directory_outside_its_sandbox() {
         let mut arguments =
             ap::adapter::codex::arguments(version, None, None, Mode::Edit, interactive);
         arguments.extend(["--cd".to_owned(), project.to_owned()]);
-        arguments.extend(ap::adapter::codex::workspace(&[project]));
+        arguments.extend(ap::adapter::codex::workspace(&[project], Mode::Edit));
         let shown = if interactive {
             let mut args = vec!["exec", &name, "/usr/local/bin/codex"];
             args.extend(arguments.iter().map(String::as_str));

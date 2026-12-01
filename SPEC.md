@@ -1105,6 +1105,9 @@ default is `auto`.
   `REPO`. The adapter adds those on the harness's command line, with
   `--add-dir` or a configuration override. For a single file, it adds the
   parent directory, unless that is the home directory.
+- With `read` and `ask`, Codex's `read-only` sandbox lets it read every
+  file, so the Codex adapter adds no directory with `--add-dir`, which an
+  interactive Codex refuses with that sandbox.
 - Codex's `workspace-write` sandbox keeps network access off by default.
   With `auto`, the adapter turns it on
   (`sandbox_workspace_write.network_access`), because `NETWORK` already

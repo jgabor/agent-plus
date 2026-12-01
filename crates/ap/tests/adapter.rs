@@ -746,18 +746,44 @@ fn every_share_joins_the_claude_workspace() {
 fn every_share_joins_the_codex_workspace_and_is_trusted() {
     let (shown, directories) = shares("codex");
     let directories: Vec<&str> = directories.iter().map(String::as_str).collect();
-    let arguments = codex::workspace(&directories);
+    let arguments = codex::workspace(&directories, Mode::Edit);
     golden_in(
         "codex",
         "workspace.txt",
         format!("{shown}{arguments:?}\n").as_bytes(),
     );
-    assert!(codex::workspace(&[]).is_empty());
-    let quoted = codex::workspace(&["/srv/a\"b\\c"]);
+    assert!(codex::workspace(&[], Mode::Edit).is_empty());
+    let quoted = codex::workspace(&["/srv/a\"b\\c"], Mode::Edit);
     assert_eq!(
         quoted[3],
         r#"projects={"/srv/a\"b\\c"={trust_level="trusted"}}"#
     );
+}
+
+// spec(MODE): With `read` and `ask`, Codex's `read-only` sandbox lets it read every file, so the Codex adapter adds no directory with `--add-dir`, which an interactive Codex refuses with that sandbox.
+#[test]
+fn the_codex_adapter_adds_no_directory_to_a_read_only_sandbox() {
+    // Real Codex starts and reads another share in T2. This checks the
+    // adapter's part: `--add-dir` goes with every mode but those two, whose
+    // sandbox is `read-only`, and each share is still trusted.
+    let (_, directories) = shares("codex");
+    let directories: Vec<&str> = directories.iter().map(String::as_str).collect();
+    for version in CODEX_VERSIONS {
+        for interactive in [false, true] {
+            for mode in MODES {
+                let read_only = matches!(mode, Mode::Read | Mode::Ask);
+                let arguments = codex::arguments(version, None, None, mode, interactive);
+                let sandbox = "sandbox_mode=\"read-only\"";
+                let run = format!("{version} {mode:?} {interactive}");
+                assert_eq!(arguments.iter().any(|a| a == sandbox), read_only, "{run}");
+                let workspace = codex::workspace(&directories, mode);
+                let added = workspace.iter().filter(|a| *a == "--add-dir").count();
+                let expected = if read_only { 0 } else { directories.len() };
+                assert_eq!(added, expected, "{run}");
+                assert!(workspace.last().unwrap().starts_with("projects="), "{run}");
+            }
+        }
+    }
 }
 
 // spec(Run): When Codex's working directory isn't in a linked git worktree, Codex loads none of them from a trusted share that doesn't hold that directory.
@@ -773,7 +799,7 @@ fn the_codex_adapter_points_at_no_shares_codex_directory() {
         for interactive in [false, true] {
             for mode in MODES {
                 let mut arguments = codex::arguments(version, None, None, mode, interactive);
-                arguments.extend(codex::workspace(&directories));
+                arguments.extend(codex::workspace(&directories, mode));
                 let run = format!("{version} {mode:?} {interactive}");
                 assert!(!arguments.iter().any(|a| a.contains(".codex")), "{run}");
                 let hooks = (arguments.windows(2))
@@ -799,7 +825,7 @@ fn a_codex_share_that_is_the_working_directory_keeps_its_rules() {
         for interactive in [false, true] {
             for mode in [Mode::Read, Mode::Ask, Mode::Edit, Mode::Auto] {
                 let mut arguments = codex::arguments(version, None, None, mode, interactive);
-                arguments.extend(codex::workspace(&directories));
+                arguments.extend(codex::workspace(&directories, mode));
                 let run = format!("{version} {mode:?} {interactive}");
                 let bypass = "--dangerously-bypass-approvals-and-sandbox";
                 assert!(!arguments.iter().any(|a| a == bypass), "{run}");

@@ -207,13 +207,13 @@ fn a_step_naming_a_floor_fails_while_its_check_does_not_exist() {
 #[test]
 fn a_step_naming_a_floor_passes_once_its_check_exists() {
     let toml = "[[step]]\nid = 1\nname = \"s\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/one.sh\"\nfloor = \"floor_guest_host\"\n";
-    let t1 = "[package]\nname = \"t1\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+    let t1 = common::manifest("t1");
     let root = workspace(
         "floor-present",
         toml,
         &[
             ("harness/journey/one.sh", PASS),
-            ("crates/t1/Cargo.toml", t1),
+            ("crates/t1/Cargo.toml", &t1),
             (
                 "crates/t1/src/lib.rs",
                 "#[test]\nfn floor_guest_host() {}\n",
@@ -683,13 +683,13 @@ fn a_mistyped_floor_is_a_problem() {
 #[test]
 fn a_comment_is_not_a_floor_check() {
     let toml = "[[step]]\nid = 1\nname = \"s\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/one.sh\"\nfloor = \"floor_guest_host\"\n";
-    let t1 = "[package]\nname = \"t1\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+    let t1 = common::manifest("t1");
     let root = workspace(
         "floor-comment",
         toml,
         &[
             ("harness/journey/one.sh", PASS),
-            ("crates/t1/Cargo.toml", t1),
+            ("crates/t1/Cargo.toml", &t1),
             ("crates/t1/src/lib.rs", "// fn floor_guest_host() {}\n"),
         ],
     );

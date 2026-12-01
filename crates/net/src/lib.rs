@@ -283,13 +283,10 @@ pub fn url_rules(network: &Network, name: &str) -> bool {
 /// Whether a `+` host rule of `network` covers a connection to `name` on
 /// `port` with a narrower `-` rule beneath it, so that the proxy decrypts
 /// TLS to `name` and checks each request's host, because a client can reuse
-/// one connection for several names. A name rule must allow the connection.
-/// The narrower rule is a `-` rule on the connection's port: a host or URL
-/// rule for a name under the `+` rule's, a URL rule for its own name, or a
-/// host rule for its own name on one port when the `+` rule names no port.
-/// The default is never the `+` rule, and a harness host, one of `harness`,
-/// is never decrypted for a rule. A name is in any case, with or without a
-/// final dot.
+/// one connection for several names. A name rule must allow the connection,
+/// and [`NetworkRule::narrows`] decides which rule is narrower. The default
+/// is never the `+` rule, and a harness host, one of `harness`, is never
+/// decrypted for a rule. A name is in any case, with or without a final dot.
 pub fn narrowed(network: &Network, harness: &[&str], name: &str, port: u16) -> bool {
     let name = name.to_ascii_lowercase();
     let name = name.strip_suffix('.').unwrap_or(&name);
@@ -304,38 +301,10 @@ pub fn narrowed(network: &Network, harness: &[&str], name: &str, port: u16) -> b
     let under = |host: &str, broad: &str| {
         (host.strip_suffix(broad)).is_some_and(|start| start.ends_with('.'))
     };
-    // A narrower rule matters only on the connection's own port, since a
-    // reused connection reaches no other.
-    let narrower = |broad: &str, every_port: bool, narrow: &NetworkRule| match &narrow.destination {
-        _ if narrow.sign == Sign::Allow => false,
-        Destination::Url {
-            scheme,
-            host,
-            port: only,
-            ..
-        } => {
-            let default = match scheme {
-                Scheme::Https => 443,
-                Scheme::Http => 80,
-            };
-            only.unwrap_or(default) == port && (host == broad || under(host, broad))
-        }
-        Destination::Host { name, port: only } => {
-            only.is_none_or(|only| only == port)
-                && (under(name, broad) || name == broad && only.is_some() && every_port)
-        }
-        Destination::Address { .. } => false,
-    };
-    (network.rules.iter()).any(|broad| match &broad.destination {
-        Destination::Host {
-            name: broad_name,
-            port: only,
-        } if broad.sign == Sign::Allow => {
-            (name == broad_name || under(name, broad_name))
-                && only.is_none_or(|only| only == port)
-                && (network.rules.iter()).any(|narrow| narrower(broad_name, only.is_none(), narrow))
-        }
-        _ => false,
+    (network.rules.iter()).any(|broad| {
+        matches!(&broad.destination, Destination::Host { name: broad_name, .. }
+            if name == broad_name || under(name, broad_name))
+            && (network.rules.iter()).any(|narrow| narrow.narrows(broad, port))
     })
 }
 
@@ -582,10 +551,6 @@ fn name_decision<'a>(
                 path: prefix,
             } => {
                 let (request, path) = request?;
-                let default = match scheme {
-                    Scheme::Https => 443,
-                    Scheme::Http => 80,
-                };
                 // Only escapes, so a rule's dots never move it elsewhere.
                 let prefix = unescape_unreserved(prefix).unwrap_or_else(|| prefix.clone());
                 let under = path == prefix
@@ -594,7 +559,7 @@ fn name_decision<'a>(
                         .is_some_and(|rest| prefix.ends_with('/') || rest.starts_with('/'));
                 (name == host
                     && request.scheme == *scheme
-                    && only.unwrap_or(default) == port
+                    && only.unwrap_or(scheme.port()) == port
                     && under)
                     .then(|| (true, prefix.len(), only.is_some()))
             }

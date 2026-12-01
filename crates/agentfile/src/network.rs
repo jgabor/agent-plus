@@ -62,6 +62,40 @@ pub struct NetworkRule {
     pub destination: Destination,
 }
 
+impl NetworkRule {
+    /// Whether this is a `-` rule narrower than the `+` host rule `broad`,
+    /// for a connection on `port`, by the decryption under NETWORK in
+    /// SPEC.md. Both rules must cover the port, since a reused connection
+    /// reaches no other. The narrower rule is a host or URL rule for a name
+    /// under `broad`'s, a URL rule for its own name, or a host rule for its
+    /// own name on one port when `broad` names no port.
+    pub fn narrows(&self, broad: &NetworkRule, port: u16) -> bool {
+        let Destination::Host {
+            name: broader,
+            port: every,
+        } = &broad.destination
+        else {
+            return false;
+        };
+        if self.sign != Sign::Deny
+            || broad.sign != Sign::Allow
+            || every.is_some_and(|at| at != port)
+        {
+            return false;
+        }
+        let (name, url, only) = match &self.destination {
+            Destination::Host { name, port } => (name, false, *port),
+            Destination::Url {
+                scheme, host, port, ..
+            } => (host, true, Some(port.unwrap_or(scheme.port()))),
+            Destination::Address { .. } => return false,
+        };
+        only.is_none_or(|only| only == port)
+            && (under(name, broader)
+                || name == broader && (url || only.is_some() && every.is_none()))
+    }
+}
+
 /// The `NETWORK` rules of an Agentfile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Network {
@@ -393,31 +427,9 @@ pub(crate) fn decrypting(
                 "`{}` is a URL rule for `{own}`, one of {harness}'s own hosts, so the proxy would decrypt its connections, which can carry your subscription sign-in",
                 shown(at)
             ),
-            _ if narrow.sign == Sign::Deny => {
-                // Its name, whether it is a URL rule, and the one port it
-                // covers, if it names one: a URL rule's port follows from
-                // its scheme.
-                let (name, url, only) = match &narrow.destination {
-                    Destination::Host { name, port } => (name, false, *port),
-                    Destination::Url {
-                        scheme, host, port, ..
-                    } => (host, true, Some(port.unwrap_or(scheme.port()))),
-                    Destination::Address { .. } => continue,
-                };
-                // A narrower rule counts only on a port it covers, since a
-                // reused connection reaches no other.
-                let narrower = |broad: &NetworkRule, at: u16| match &broad.destination {
-                    Destination::Host {
-                        name: broader,
-                        port,
-                    } if broad.sign == Sign::Allow && only.is_none_or(|only| only == at) => {
-                        under(name, broader)
-                            || name == broader && (url || only.is_some() && port.is_none())
-                    }
-                    _ => false,
-                };
+            _ => {
                 let found = (covered.iter())
-                    .find(|&&(_, port, broad)| narrower(&network.rules[broad], port));
+                    .find(|&&(_, port, broad)| narrow.narrows(&network.rules[broad], port));
                 let Some(&(ref own, _, broad)) = found else {
                     continue;
                 };
@@ -427,7 +439,6 @@ pub(crate) fn decrypting(
                     shown(broad)
                 )
             }
-            _ => continue,
         };
         errors.push(Error {
             line: written[at].line,

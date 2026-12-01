@@ -16,7 +16,7 @@ pub fn seen(output: &str, name: &str) -> String {
     let report = read(output);
     let value = report.get("environment").and_then(|all| all.get(name));
     (value.and_then(Value::as_str))
-        .unwrap_or_else(|| panic!("the harness didn't see {name}: {output}"))
+        .unwrap_or_else(|| panic!("the harness didn't see {name}: {output:?}"))
         .to_owned()
 }
 
@@ -24,8 +24,8 @@ pub fn seen(output: &str, name: &str) -> String {
 pub fn array(output: &str, path: &[&str]) -> Vec<String> {
     let report = read(output);
     let found = path.iter().try_fold(&report, |value, name| value.get(name));
-    let items =
-        (found.and_then(Value::as_array)).unwrap_or_else(|| panic!("no array {path:?}: {output}"));
+    let items = (found.and_then(Value::as_array))
+        .unwrap_or_else(|| panic!("no array {path:?}: {output:?}"));
     (items.iter())
         .map(|item| item.as_str().expect("a string").to_owned())
         .collect()

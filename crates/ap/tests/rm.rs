@@ -3,8 +3,9 @@
 //! stays, because it belongs to the Agentfile's path.
 //!
 //! It refuses while a run of the agent has pending changes, as the SHARE
-//! section says. An agent has no persisted state or kept repositories yet,
-//! so there's nothing else to remove.
+//! section says. It removes the agent's persisted state too, once no run of
+//! the agent is active. An agent has no kept repositories yet, so there's
+//! nothing else to remove.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -241,6 +242,11 @@ fn rm_removes_the_agent_s_persisted_state_and_no_other() {
         fs::write(kept.join("records"), "FILE \"s1.jsonl\" 600\n").unwrap();
     }
 
+    // What isn't an agent's name reaches no other state.
+    for name in ["", "..", "one/.."] {
+        let refused = ap::store::remove_state(&store, name).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{name}");
+    }
     scratch.ok_in(&scratch.root, &["rm", "one"]);
 
     assert!(!store.join("state/one").exists());
@@ -249,6 +255,26 @@ fn rm_removes_the_agent_s_persisted_state_and_no_other() {
             .join("state/two/sessions/claude/agent/records")
             .is_file()
     );
+}
+
+// spec(ap rm): While a run of the agent is active, `ap rm` keeps the agent's persisted state, as it keeps the run's log, and a later `ap rm <agent>` removes it.
+#[test]
+fn rm_keeps_the_persisted_state_while_a_run_of_the_agent_is_active() {
+    let scratch = Scratch::new("active-state");
+    let store = scratch.home.join(".local/share/ap");
+    let dir = scratch.project("notes", SIMPLE, "notes");
+    scratch.build(&dir, SIMPLE_GRANTS);
+    let kept = ap::store::sessions(&store, "notes", "claude", None).unwrap();
+    let runs = Runs::new(scratch.store());
+    let active = runs.create("notes", 1).unwrap();
+    let held = runs.hold(&active.name).unwrap();
+
+    scratch.ok_in(&scratch.root, &["rm", "notes"]);
+    assert!(kept.is_dir());
+
+    drop(held);
+    scratch.ok_in(&scratch.root, &["rm", "notes"]);
+    assert!(!store.join("state/notes").exists());
 }
 
 #[test]

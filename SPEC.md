@@ -621,7 +621,9 @@ $ ap inspect myagent --network=https://gist.github.com/x
 says which layers it frees, and [SHARE](#share) says when it refuses.
 When it refuses, it lists the runs with pending changes, newest first.
 `ap rm --force` keeps an active run's pending changes, as it keeps the
-run's log.
+run's log. While a run of the agent is active, `ap rm` keeps the agent's
+persisted state, as it keeps the run's log, and a later `ap rm <agent>`
+removes it.
 
 ### ap run
 

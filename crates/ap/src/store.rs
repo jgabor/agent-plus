@@ -35,17 +35,22 @@ pub fn declared(agent: &::store::Agent) -> Vec<agentfile::Instruction> {
 }
 
 /// Where the store at `root` keeps `agent`'s persisted state, from SPEC.md's
-/// `PERSIST` section. `agent` must be a valid name.
-fn state(root: &Path, agent: &str) -> PathBuf {
-    root.join("state").join(agent)
+/// `PERSIST` section. It refuses what isn't an agent's name, such as `..`.
+fn state(root: &Path, agent: &str) -> io::Result<PathBuf> {
+    match ::store::valid_name(agent) {
+        true => Ok(root.join("state").join(agent)),
+        false => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{agent:?} isn't an agent's name"),
+        )),
+    }
 }
 
 /// The directory in the store at `root` that keeps `agent`'s conversation
 /// history for the harness `harness`, made if it is missing. There is one
 /// for each host directory the harness starts in, named by the SHA-256 of
 /// its canonical path, `host`, and one named `agent` for a run that starts
-/// in no share. Each directory this makes is yours alone. `agent` must be a
-/// valid name.
+/// in no share. Each directory this makes is yours alone.
 pub fn sessions(
     root: &Path,
     agent: &str,
@@ -56,7 +61,7 @@ pub fn sessions(
         None => "agent".to_owned(),
         Some(host) => ::store::sha256(host.as_os_str().as_encoded_bytes()),
     };
-    let dir = state(root, agent).join("sessions").join(harness).join(key);
+    let dir = state(root, agent)?.join("sessions").join(harness).join(key);
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -65,9 +70,9 @@ pub fn sessions(
 }
 
 /// Removes `agent`'s persisted state from the store at `root`, if it has
-/// any. `agent` must be a valid name.
+/// any.
 pub fn remove_state(root: &Path, agent: &str) -> io::Result<()> {
-    match fs::remove_dir_all(state(root, agent)) {
+    match fs::remove_dir_all(state(root, agent)?) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         removed => removed,
     }

@@ -2965,13 +2965,15 @@ fn persist_sessions_keeps_the_harness_s_history_between_runs() {
     // A rebuild keeps it, and anything else in the guest reads it too. The
     // share server serves it, and a run with no `PERSIST` starts none.
     scratch.build("kept", &format!("{agentfile}ENV FAKE_HARNESS_SLEEP 300\n"));
-    let (run, name, report) = start_reporting(&scratch, "kept", &[]);
+    let (mut run, name, report) = start_reporting(&scratch, "kept", &[]);
     assert_eq!(sessions(&report), held, "{report}");
     let path = "/home/agent/.claude/projects/-home-agent/s1.jsonl";
     printed(&scratch.exec(&name, &["cat", path], b""), "first\n");
     let servers = all_started_as(run.0.id(), b"ap-share-server\0");
     assert_eq!(servers.len(), 1, "{servers:?}");
-    drop(run);
+    // `ap run` exits after its share servers, so no record is left held.
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
     scratch.build("forgets", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
     let (run, _, _) = start_reporting(&scratch, "forgets", &[]);
     let servers = all_started_as(run.0.id(), b"ap-share-server\0");
@@ -3070,12 +3072,14 @@ fn concurrent_runs_share_the_sessions_and_their_locks() {
     );
 
     // The first run's lock keeps another run's lock off the file, until
-    // the first run ends.
+    // the first run ends. `ap run` exits after its share servers, which
+    // hold the lock on your host.
     let locked = scratch.ap(&["run", "kept", "-p", &format!("lock {file}")]);
     assert_eq!(locked.status.code(), Some(1), "{locked:?}");
     let stderr = String::from_utf8_lossy(&locked.stderr);
     assert!(stderr.contains("couldn't lock"), "{locked:?}");
-    drop(run);
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
     let freed = scratch.ap(&["run", "kept", "-p", &format!("lock {file}")]);
     assert_eq!(freed.status.code(), Some(STATUS), "{freed:?}");
 }

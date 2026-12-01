@@ -20,8 +20,10 @@
 //! share server may still be writing them.
 //!
 //! It also removes the agent's persisted state, as the PERSIST section
-//! says, with the runs and under the same lock. An agent has no kept
-//! repositories yet, so there's nothing else to remove.
+//! says, with the runs and under the same lock. An active run's share
+//! server may still be writing it, so while any run of the agent is active
+//! it stays, as that run's log does, until `ap rm` of that name runs again.
+//! An agent has no kept repositories yet, so there's nothing else to remove.
 
 use std::ffi::OsString;
 
@@ -85,12 +87,15 @@ fn remove(name: &str, force: bool) -> Result<(), String> {
     // An agent removed while it ran leaves that run's log, which goes now.
     let (removed, runs) = ::store::Agents::new(&root)
         .remove_then(name, || {
-            let removed = remove_runs(&runs, name, force).map_err(|error| {
+            let (removed, active) = remove_runs(&runs, name, force).map_err(|error| {
                 std::io::Error::new(
                     error.kind(),
                     format!("can't remove the runs of {name}: {error}"),
                 )
             })?;
+            if active {
+                return Ok(removed);
+            }
             ap::store::remove_state(&root, name).map_err(|error| {
                 std::io::Error::new(
                     error.kind(),
@@ -120,14 +125,17 @@ fn pending_runs(runs: &::store::Runs, name: &str) -> std::io::Result<Vec<String>
 }
 
 /// Removes the finished runs of the agent `name`, their logs, and their
-/// pending changes, and returns how many it removed. Without `force`, it
-/// keeps a run with pending changes, which a run that finished after the
-/// check can have. The changes go first, so a failure leaves them findable
-/// by the run's name.
-fn remove_runs(runs: &::store::Runs, name: &str, force: bool) -> std::io::Result<usize> {
+/// pending changes, and returns how many it removed, and whether a run of
+/// the agent is still active. Without `force`, it keeps a run with pending
+/// changes, which a run that finished after the check can have. The changes
+/// go first, so a failure leaves them findable by the run's name.
+fn remove_runs(runs: &::store::Runs, name: &str, force: bool) -> std::io::Result<(usize, bool)> {
     let mut removed = 0;
-    for run in runs.list()? {
-        if run.agent == name && !runs.active(&run.name)? {
+    let mut active = false;
+    for run in (runs.list()?).into_iter().filter(|run| run.agent == name) {
+        if runs.active(&run.name)? {
+            active = true;
+        } else {
             if !force && runs.has_pending(&run.name)? {
                 continue;
             }
@@ -136,5 +144,5 @@ fn remove_runs(runs: &::store::Runs, name: &str, force: bool) -> std::io::Result
             removed += 1;
         }
     }
-    Ok(removed)
+    Ok((removed, active))
 }

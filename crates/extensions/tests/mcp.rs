@@ -332,6 +332,9 @@ fn codex_reads_a_command_as_stdio_and_a_url_as_http() {
 #[test]
 fn codex_refuses_a_type_that_names_another_transport() {
     // Codex drops `type`, and warns when it names no transport it knows.
+    // Claude Code, and the file's author, read each of these as the
+    // transport it names, so a server that Codex reads as another is
+    // refused.
     for (entry, kind) in [
         (r#"{"type": "sse", "url": "https://a.example"}"#, "sse"),
         (r#"{"type": "ws", "url": "wss://a.example"}"#, "ws"),
@@ -388,7 +391,9 @@ fn codex_refuses_a_key_of_the_other_transport() {
     let text = r#"{"mcpServers": {
   "a": {"command": "a", "url": null, "oauth": {}},
   "b": {"command": "b", "oauth": "x"},
-  "c": {"command": null, "url": "https://c.example/mcp"}
+  "c": {"command": null, "url": "https://c.example/mcp", "type": null,
+        "http_headers": null},
+  "d": {"command": "d", "args": null, "env": null, "cwd": null}
 }}"#;
     assert_eq!(
         servers(Format::Codex, text).unwrap(),
@@ -402,6 +407,7 @@ fn codex_refuses_a_key_of_the_other_transport() {
                     headers: map(&[]),
                 },
             ),
+            server("d", stdio("d", &[], &[], None)),
         ]
     );
     assert_eq!(codex_problem("{}"), Problem::Missing("url"));

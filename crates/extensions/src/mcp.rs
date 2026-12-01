@@ -44,8 +44,8 @@ pub enum Format {
     ClaudeCode,
     /// Agent Plugins 1.0's `mcp.json`.
     AgentPlugins,
-    /// Codex's `.mcp.json`, which a plugin with only
-    /// `.codex-plugin/plugin.json` has.
+    /// Codex's `.mcp.json`, for a plugin read from
+    /// `.codex-plugin/plugin.json`.
     Codex,
 }
 
@@ -494,9 +494,12 @@ fn agent_plugins(entry: &Value) -> Result<Transport, Problem> {
 /// `null` as no value. Any other key is skipped, and its value isn't
 /// checked, as Claude Code's reader skips keys such as `timeout`.
 fn codex(entry: &Value) -> Result<Transport, Problem> {
-    once(entry.as_object().ok_or(Problem::NotObject)?)?;
+    let members = entry.as_object().ok_or(Problem::NotObject)?;
+    once(members)?;
+    let present = members.iter().filter(|(_, value)| *value != Value::Null);
+    let entry = &Value::Object(present.cloned().collect());
     let set = |key: &str| match entry.get(key) {
-        None | Some(Value::Null) => false,
+        None => false,
         // Codex keeps an `oauth` only when it is an object with a key.
         Some(Value::Object(members)) if key == "oauth" => !members.is_empty(),
         Some(_) => key != "oauth",

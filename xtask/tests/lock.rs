@@ -927,3 +927,70 @@ fn a_run_that_does_not_wait_says_nothing_of_waits() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!stderr.contains("wait"), "{stderr}");
 }
+
+/// Reads `lines` up to one that holds `text`, and returns it. A run that never
+/// says it is stopped, and the limit only ends a test that already failed.
+#[cfg(target_os = "linux")]
+fn hear(run: &mut Option<Child>, lines: &Receiver<String>, text: &str) -> String {
+    let mut heard = Vec::new();
+    loop {
+        let Ok(line) = lines.recv_timeout(common::LIMIT) else {
+            kept(run.take().unwrap(), &format!("it never said {text:?}: {heard:?}"));
+        };
+        if line.contains(text) {
+            return line;
+        }
+        heard.push(line);
+    }
+}
+
+/// The state of process `pid`, such as `T` for one held still.
+#[cfg(target_os = "linux")]
+fn state(pid: &str) -> String {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let (_, after) = stat.rsplit_once(')').unwrap();
+    after.split_whitespace().next().unwrap().to_string()
+}
+
+/// With the limit at 0 seconds, a bench that waits for a run's command gets
+/// the activity lock while the command still runs. The command is held still
+/// while the bench holds the lock, and goes on to finish once it ends. The
+/// run says why it paused, and that it went on.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_pauses_its_command_for_a_bench_that_waited_past_the_limit() {
+    let root = workspace("give-way");
+    let mut run = xtask(&root, &["run", "sh", "-c", "echo $$; read line; echo went on"])
+        .env("XTASK_GIVE_WAY_SECONDS", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = run.stdin.take().unwrap();
+    let mut stdout = BufReader::new(run.stdout.take().unwrap());
+    let lines = stderr_lines(&mut run);
+    let mut run = Some(run);
+    let mut command = String::new();
+    stdout.read_line(&mut command).unwrap();
+    let command = command.trim();
+
+    let pending = turnstile(&root);
+    pending.lock().unwrap();
+    let bench = activity(&root);
+    if !takes_within(&bench, common::LIMIT) {
+        kept(run.take().unwrap(), "the bench never got the lock");
+    }
+    let paused = hear(&mut run, &lines, "pauses the command");
+    assert!(paused.contains("because a bench has waited"), "{paused}");
+    assert_eq!(state(command), "T", "the command ran during the bench");
+
+    drop((bench, pending));
+    let went_on = hear(&mut run, &lines, "goes on");
+    assert!(went_on.contains("after a pause of"), "{went_on}");
+    writeln!(stdin).unwrap();
+    let mut said = String::new();
+    stdout.read_line(&mut said).unwrap();
+    assert_eq!(said, "went on\n");
+    assert!(run.take().unwrap().wait().unwrap().success());
+}

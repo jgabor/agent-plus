@@ -52,8 +52,10 @@ pub fn run() -> Result<Verdict, Problem> {
     // on the quietest machine.
     let mut checks = vec![("bench", state(bench::compare(&root, Some(""), &|_| Ok(()))))];
     // Between its checks, the job lets waiting work go first, as each run of
-    // the tests does between packages.
+    // the tests does between packages. A check that a bench waits for too
+    // long, such as fuzzing, pauses for it.
     let mut hold = lock::testing(&root)?;
+    let giving_way = hold.give_way()?;
     let (gated, t2, score) = match gate::check(&root, &mut hold, None) {
         // A gate that stopped before the tests ran no `t2` and earned no score.
         Ok((failed, score)) => (
@@ -85,7 +87,7 @@ pub fn run() -> Result<Verdict, Problem> {
     hold.between()?;
     let mutated = mutation::run(&root, &hold, deadline).transpose();
     checks.push(("mutation", mutated.map_or(SKIP, state)));
-    drop(hold);
+    drop((giving_way, hold));
 
     // A report that can't be built still leaves its result on the commit.
     let built = report::build(&root)

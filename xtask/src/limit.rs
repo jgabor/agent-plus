@@ -227,6 +227,118 @@ fn memory() -> Result<String, Problem> {
         .ok_or_else(|| Problem(format!("{MEMORY_OVERRIDE} must be a size, such as 64M")))
 }
 
+/// Every process that this one started, and theirs, held still until this
+/// drops. A process whose parent ended before the pause began has left the
+/// tree, as a daemon does, and goes on. If `xtask` dies during the pause, a
+/// watcher lets the processes go on, so that none stays stopped.
+#[cfg(target_os = "linux")]
+pub struct Paused {
+    watcher: Option<std::process::Child>,
+    alive: Option<io::PipeWriter>,
+}
+
+/// Holds every process that this one started still, with `SIGSTOP`. A
+/// process can start another before its own stop, so this looks again until
+/// it finds none it hasn't stopped. A stopped process starts nothing.
+#[cfg(target_os = "linux")]
+pub fn pause() -> Result<Paused, Problem> {
+    let mut held: Vec<u32> = Vec::new();
+    loop {
+        let found: Vec<u32> = descendants(std::process::id())?
+            .into_iter()
+            .filter(|pid| !held.contains(pid))
+            .collect();
+        if found.is_empty() {
+            break;
+        }
+        signal("-STOP", &found);
+        held.extend(found);
+    }
+    let (watched, alive) = io::pipe().map_err(|e| couldnt_pause(&held, e))?;
+    // Only this process holds the other end of the watcher's input, so the
+    // input ends when it does, or when the pause drops.
+    let watcher = Command::new("sh")
+        .args(["-c", "trap '' HUP INT TERM; read _; kill -CONT \"$@\"", "sh"])
+        .args(held.iter().map(u32::to_string))
+        .stdin(watched)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| couldnt_pause(&held, e))?;
+    Ok(Paused {
+        watcher: Some(watcher),
+        alive: Some(alive),
+    })
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Paused {
+    fn drop(&mut self) {
+        drop(self.alive.take());
+        if let Some(mut watcher) = self.watcher.take() {
+            let _ = watcher.wait();
+        }
+    }
+}
+
+/// Lets the processes go on again when the pause can't be kept.
+#[cfg(target_os = "linux")]
+fn couldnt_pause(held: &[u32], error: io::Error) -> Problem {
+    signal("-CONT", held);
+    Problem(format!("couldn't pause: {error}"))
+}
+
+/// Sends the signal `name`, such as `-STOP`, to each process in `pids`. A
+/// process that has ended is skipped.
+#[cfg(target_os = "linux")]
+fn signal(name: &str, pids: &[u32]) {
+    if pids.is_empty() {
+        return;
+    }
+    let _ = Command::new("kill")
+        .arg(name)
+        .args(pids.iter().map(u32::to_string))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// The processes that `pid` started, and theirs, as `/proc` lists them now.
+#[cfg(target_os = "linux")]
+fn descendants(pid: u32) -> Result<Vec<u32>, Problem> {
+    let entries =
+        fs::read_dir("/proc").map_err(|e| Problem(format!("couldn't read /proc: {e}")))?;
+    let mut parents = Vec::new();
+    for entry in entries.flatten() {
+        let Some(child) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        // A process can end as this reads it.
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        if let Some(parent) = parent_in(&stat) {
+            parents.push((child, parent));
+        }
+    }
+    let mut found = vec![pid];
+    let mut at = 0;
+    while let Some(&parent) = found.get(at) {
+        found.extend(parents.iter().filter(|(_, p)| *p == parent).map(|(c, _)| *c));
+        at += 1;
+    }
+    found.remove(0);
+    Ok(found)
+}
+
+/// The parent in a line of `/proc/<pid>/stat`, which reads `pid (name) state
+/// parent ...`. A name can hold spaces and parentheses, so the fields are
+/// counted from its last `)`.
+#[cfg(target_os = "linux")]
+fn parent_in(stat: &str) -> Option<u32> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+}
+
 /// Runs `program` in `root`, sending its output to stderr. If `xtask` dies, the
 /// job's limits still hold, and so does the activity lock until the job ends.
 pub fn run(

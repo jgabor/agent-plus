@@ -5100,7 +5100,7 @@ fn a_transport_codex_doesnt_have_is_a_warning() {
 }
 
 // spec(MCP): On Codex, a server whose name the locked version won't start fails the build, and the error names the server.
-// spec(MCP): Codex 0.152.0 and later start a name made of ASCII letters, digits, and `_-:@/.`, and older versions one made of ASCII letters, digits, and `_-`.
+// spec(MCP): Codex 0.152.0 and later start a name made of ASCII letters, digits, and `_-:@/.`, and older versions start one made of ASCII letters, digits, and `_-`.
 #[test]
 fn a_name_codex_wont_start_fails_the_build() {
     let scratch = Scratch::new("mcp-name-codex");
@@ -5151,16 +5151,18 @@ fn a_name_codex_wont_start_fails_the_build() {
         assert!(line.starts_with("Agentfile:3: Codex 0.151.0 "), "{message}");
     }
 
-    // The names Codex starts build.
-    mcp_source(
-        &dir.join("servers"),
-        ".mcp.json",
-        r#"{"mcpServers": {"Ab_9-x": {"command": "./server.sh"}}}"#,
-    );
+    // Codex 0.171.0 starts them all, so they build.
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\n",
+    )
+    .unwrap();
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let file = configured(&scratch, "notes", CODEX_MCP).expect("no MCP file");
-    assert!(file.contains("\"Ab_9-x\""), "{file}");
+    for name in names {
+        assert!(file.contains(&format!("{name:?}")), "{file}");
+    }
 }
 
 // spec(MCP): A `.mcp.json` with no `mcpServers` key is read as the servers themselves, as Claude Code reads a plugin's.

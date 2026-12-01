@@ -1445,8 +1445,8 @@ Rules:
   --strict` makes that an error.
 - On Codex, a server whose name the locked version won't start fails the
   build, and the error names the server. Codex 0.152.0 and later start a
-  name made of ASCII letters, digits, and `_-:@/.`, and older versions one
-  made of ASCII letters, digits, and `_-`.
+  name made of ASCII letters, digits, and `_-:@/.`, and older versions
+  start one made of ASCII letters, digits, and `_-`.
 - On Codex, which expands no `${VAR}` in its configuration, the adapter
   gives Codex the variable's name where Codex reads one from the guest
   environment: a stdio server's `env` entry `X` whose value is `${X}`, a

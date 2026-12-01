@@ -4254,6 +4254,136 @@ fn a_remote_skill_source_with_a_subdirectory_installs_only_its_files() {
     assert!(message.contains("`skills/gamma`"), "{message}");
 }
 
+/// A remote whose root is a skill named `tools`, as [`skill`] writes it,
+/// with `README` beside it, which [`common::repo::commit_wide`] names.
+fn skill_at_root(scratch: &Scratch) -> Remote {
+    Remote::serve_at(scratch, "skillful/tools", Access::Public, |work| {
+        skill(work);
+        fs::write(work.join("README"), "").unwrap();
+        common::repo::run(work, &["add", "."]);
+    })
+}
+
+/// From #1225: below the remote's root, a tree names one tree from 62
+/// entries, which names one from 62, and so on, four deep, down to an
+/// empty file, and none of them holds a `SKILL.md`: about 15 million
+/// entries from a few small objects. `ap build` stops when finding the
+/// skills would read 4 GiB, within a fixed memory and time.
+// spec(SKILL): It fails the same way when finding the skills would read more than 4 GiB of the tree below the source's subdirectory, where each entry it reads takes its path's length in whole blocks of 4 KiB, and at least one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_remote_skill_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
+    let scratch = Scratch::new("skill-wide-tree");
+    let mut remote = Remote::new(&scratch, "tools");
+    common::repo::commit(&remote.work, "README", "", "README");
+    common::repo::commit_wide(&remote.work, "wide", &[62, 62, 62, 62]);
+    remote.push();
+    let dir = scratch.project("notes", &with_repo(&format!("SKILL {}\n", remote.url)));
+
+    let mut command = scratch.command(&dir, &["build"], &[], "");
+    common::repo::limit_cpu(&mut command, 30);
+    common::repo::limit_memory(&mut command, 2 << 30);
+    let output = command.output().unwrap();
+
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{message}");
+    assert_eq!(
+        message,
+        format!(
+            "Agentfile:3: {}: finding the skills would read more than 4 GiB\n",
+            remote.url
+        )
+    );
+}
+
+/// From #1225: the remote's root is a skill, beside a tree that names one
+/// tree from 62 entries, and so on, four deep, down to an empty file. The
+/// search for skills stops at the root's `SKILL.md`, and each entry of the
+/// skill takes a block, so `ap build` stops when the skills would take
+/// 4 GiB, within a fixed memory and time.
+// spec(SKILL): It fails the same way when the skills would take more than 4 GiB in their layer, where each file, directory, and symlink takes its size in whole blocks of 4 KiB, and at least one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_remote_skill_that_names_one_tree_many_times_fails_within_a_bound() {
+    let scratch = Scratch::new("skill-wide");
+    let mut remote = skill_at_root(&scratch);
+    common::repo::commit_wide(&remote.work, "wide", &[62, 62, 62, 62]);
+    remote.push();
+    let dir = scratch.project("notes", &with_repo(&format!("SKILL {}\n", remote.url)));
+
+    let mut command = scratch.command(&dir, &["build"], &[], "");
+    common::repo::limit_cpu(&mut command, 30);
+    common::repo::limit_memory(&mut command, 2 << 30);
+    let output = command.output().unwrap();
+
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{message}");
+    assert_eq!(
+        message,
+        format!(
+            "Agentfile:3: {}: the skills would take more than 4 GiB\n",
+            remote.url
+        )
+    );
+}
+
+/// From #1225: the remote's root is a skill that holds `big`, a byte more
+/// than 512 MiB of zeros, which git compresses to about half a MiB. `ap
+/// build` fails before it inflates it, within a fixed memory.
+// spec(SKILL): `ap build` reads none of a remote `SKILL`'s objects larger than 512 MiB.
+// spec(SKILL): At a larger one, it fails with an error that names the source.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_remote_skill_with_an_object_larger_than_512_mib_fails_before_it_reads_it() {
+    let scratch = Scratch::new("skill-large-object");
+    let mut remote = skill_at_root(&scratch);
+    common::repo::commit_zeros(&remote.work, "big", (512 << 20) + 1, false);
+    remote.push();
+    let dir = scratch.project("notes", &with_repo(&format!("SKILL {}\n", remote.url)));
+
+    let mut command = scratch.command(&dir, &["build"], &[], "");
+    common::repo::limit_memory(&mut command, 1 << 30);
+    let output = command.output().unwrap();
+
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{message}");
+    assert!(
+        message.starts_with(&format!("Agentfile:3: {}: ", remote.url)),
+        "{message}"
+    );
+    assert!(message.contains("larger than the limit"), "{message}");
+}
+
+/// From #1225: the remote holds 257 skills. Without names, `ap build`
+/// fails before it reads any `SKILL.md`, and with two of them named, it
+/// installs those two.
+// spec(SKILL): It fails the same way when it would install more than 256 skills.
+#[test]
+fn a_remote_skill_source_installs_at_most_256_skills() {
+    let scratch = Scratch::new("skill-many");
+    let remote = Remote::serve_at(&scratch, "skillful/many", Access::Public, |work| {
+        for at in 0..257 {
+            skill(&work.join(format!("skills/s{at:03}")));
+        }
+        common::repo::run(work, &["add", "."]);
+    });
+    let url = &remote.url;
+    let dir = scratch.project("notes", &with_repo(&format!("SKILL {url}\n")));
+    let output = scratch.ap(&dir, &["build"]);
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{message}");
+    assert_eq!(
+        message,
+        format!("Agentfile:3: {url}: it would install more than 256 skills\n")
+    );
+
+    let picked = format!("SKILL {url} s000 s256");
+    fs::write(dir.join("Agentfile"), with_repo(&format!("{picked}\n"))).unwrap();
+    scratch.build(&dir, &[]);
+    let image = layer_image(&scratch, "notes", &picked);
+    assert_eq!(skill_names(&image, CLAUDE_SKILLS), ["s000", "s256"]);
+}
+
 // spec(Build): Builds reuse locked resolutions; `ap update` resolves them again and rebuilds the agent.
 #[test]
 fn a_remote_skill_rebuild_is_a_hit_and_update_resolves_it_again() {

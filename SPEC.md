@@ -1267,6 +1267,28 @@ A root `plugin.json` is read as Codex reads it, whatever the target harness.
   `.codex-plugin/plugin.json`. When that key isn't there, they come from
   `hooks/hooks.json`.
 
+A plugin with a broken component, such as a skill that breaks the Agent
+Skills specification, a hooks file that isn't one, or an MCP server that
+breaks its file's format, is an error that names the component's file.
+
+- A manifest, a hooks file, or an MCP file with a key twice in any one
+  object is an error that names the key.
+- A manifest's `name`, or a key that the format reads components from, such
+  as `skills` or `hooks`, is an error that names it when its value is `null`
+  or of a kind the format doesn't take.
+- A path in a manifest is an error that names it when it doesn't start with
+  `./`, has `..` in it, or names nothing in the plugin. The plugin's root,
+  `./` or `.`, is a path only in a Claude Code manifest's `skills`.
+- A list in a `hooks` key that Codex reads is an error when it mixes paths
+  and hooks objects.
+
+A file that a manifest reaches twice, such as a default location that it
+names again, or a command inside two folders that it lists, is read once, as
+the first component that reached it. Except in `.codex-plugin/plugin.json`,
+a skill inside a skill read before belongs to it, so the order of a Claude
+Code manifest's `skills` matters: `["./extra/a", "./extra/a/sub"]` gives the
+skill `a`, and `["./extra/a/sub", "./extra/a"]` gives `sub` and `a`.
+
 The plugin is parsed into a neutral model with these components: skills,
 commands, subagents, hooks, and MCP servers. That model is then rendered for
 the harness version in the lockfile, as a plugin in the harness's own
@@ -1288,6 +1310,11 @@ that format keeps it:
   error.
 - Two components with the same name, from any combination of `PLUGIN`,
   `SKILL`, and `MCP` instructions, are an error.
+- A skill and a command with one name have the same name, because Claude
+  Code runs both as `/<plugin>:<name>`. A subagent and an MCP server each
+  have names of their own, so a skill and a subagent may share one. An MCP
+  server in both `.mcp.json` and a Claude Code manifest's `mcpServers` is an
+  error too.
 - `ap` writes each component's fields as its plugin sets them, such as a
   command's `model` and allowed tools, a skill's or subagent's `model`, and
   an MCP server's `env`. `MODEL`, `EFFORT`, `MODE`, `ENV`, and `SECRET`

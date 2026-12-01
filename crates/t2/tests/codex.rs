@@ -472,7 +472,7 @@ fn codex_loads_nothing_from_a_share_that_isnt_its_working_directory() {
     }
 }
 
-// spec(Run): When Codex's working directory is in a linked git worktree whose `.git` file points into a share's main checkout, Codex takes the hooks for each `.codex` directory in the worktree from the main checkout's `.codex` at the same relative path, and none from the worktree's own.
+// spec(Run): When Codex's working directory is in a linked git worktree whose `.git` file points into a share's main checkout, Codex takes the hooks for each `.codex` directory it loads from the worktree from the main checkout's `.codex` at the same relative path, and none from the worktree's own.
 #[test]
 fn codex_takes_a_linked_worktrees_hooks_from_its_main_checkout() {
     let scratch = Scratch::new("codex-worktree-hooks");
@@ -480,45 +480,48 @@ fn codex_takes_a_linked_worktrees_hooks_from_its_main_checkout() {
     let (_upstream, port) = start_upstream(&upstream);
     let (_run, name) = start_codex(&scratch, &upstream, "full");
     // Two trusted shares: a main checkout, and a worktree linked to it as
-    // `git worktree add` links one. Each has a `.codex` with a hook.
+    // `git worktree add` links one. Each has a `.codex` at its root and in
+    // `sub`, and each `.codex` has a hook of its own.
     let (main, worktree) = ("/home/agent/main", "/home/agent/worktree");
-    let (from_main, from_worktree) = ("/home/agent/main-hook-ran", "/home/agent/worktree-hook-ran");
-    let set_up = "mkdir -p \"$0/.git/worktrees/worktree\" \"$0/.codex\" \"$1/.codex\" \
+    let dot_codexes =
+        [main, worktree].map(|checkout| [checkout.to_owned(), format!("{checkout}/sub")]);
+    let dot_codexes = dot_codexes.as_flattened();
+    let set_up = "mkdir -p \"$0/.git/worktrees/worktree\" \"$1\" \
                   && echo 'ref: refs/heads/main' > \"$0/.git/HEAD\" \
+                  && echo \"gitdir: $0/.git/worktrees/worktree\" > \"$1/.git\" \
                   && cd \"$0/.git/worktrees/worktree\" \
                   && echo 'ref: refs/heads/worktree' > HEAD && echo ../.. > commondir \
-                  && echo \"$1/.git\" > gitdir \
-                  && echo \"gitdir: $0/.git/worktrees/worktree\" > \"$1/.git\" \
-                  && printf %s \"$2\" > \"$0/.codex/hooks.json\" \
-                  && printf %s \"$3\" > \"$1/.codex/hooks.json\"";
-    let made = scratch.ap(&[
-        "exec",
-        &name,
-        "sh",
-        "-c",
-        set_up,
-        main,
-        worktree,
-        &HOOK.replace("$0", from_main),
-        &HOOK.replace("$0", from_worktree),
-    ]);
+                  && echo \"$1/.git\" > gitdir && shift \
+                  && while [ $# -gt 0 ]; do mkdir -p \"$1/.codex\" \
+                  && printf %s \"$2\" > \"$1/.codex/hooks.json\" && shift 2; done";
+    let mut args = vec!["exec", &name, "sh", "-c", set_up, main, worktree];
+    let hooks: Vec<String> = (dot_codexes.iter())
+        .map(|directory| HOOK.replace("$0", &format!("{directory}-hook-ran")))
+        .collect();
+    for (directory, hook) in dot_codexes.iter().zip(&hooks) {
+        args.extend([directory.as_str(), hook.as_str()]);
+    }
+    let made = scratch.ap(&args);
     assert_eq!(made.status.code(), Some(0), "{made:?}");
-    // Without a `.codex` in the worktree, Codex takes no hook from the
-    // main checkout either.
-    for dot_codex in [true, false] {
-        let case = format!("worktree has a .codex: {dot_codex}");
-        if !dot_codex {
+    // At the worktree's root, Codex loads its `.codex` there, and takes the
+    // main checkout's root hooks for it. With no `.codex` at the root, from
+    // `sub`, it loads only `sub`'s, and takes only the main checkout's
+    // `sub` hooks.
+    let sub = format!("{worktree}/sub");
+    for (cwd, takes) in [(worktree, main.to_owned()), (&sub, format!("{main}/sub"))] {
+        if cwd == sub {
             let removed = scratch.ap(&["exec", &name, "rm", "-r", &format!("{worktree}/.codex")]);
             assert_eq!(removed.status.code(), Some(0), "{removed:?}");
         }
         let mut arguments =
             ap::adapter::codex::arguments(pin("codex").version, None, None, Mode::Full, false);
-        arguments.extend(["--cd".to_owned(), worktree.to_owned()]);
+        arguments.extend(["--cd".to_owned(), cwd.to_owned()]);
         arguments.extend(ap::adapter::codex::workspace(&[main, worktree]));
         let shown = exec_codex(&scratch, &name, port, arguments);
-        for (ran, expected) in [(from_main, dot_codex), (from_worktree, false)] {
-            let hooked = scratch.ap(&["exec", &name, "rm", ran]);
-            assert_eq!(hooked.status.success(), expected, "{case}: {ran}: {shown}");
+        for directory in dot_codexes {
+            let ran = scratch.ap(&["exec", &name, "rm", &format!("{directory}-hook-ran")]);
+            let case = format!("working directory {cwd}, hook from {directory}");
+            assert_eq!(ran.status.success(), *directory == takes, "{case}: {shown}");
         }
     }
 }

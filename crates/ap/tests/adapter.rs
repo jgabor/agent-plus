@@ -761,7 +761,7 @@ fn every_share_joins_the_codex_workspace_and_is_trusted() {
 }
 
 // spec(Run): When Codex's working directory isn't in a linked git worktree, Codex loads none of them from a trusted share that doesn't hold that directory.
-// spec(Run): When Codex's working directory is in a linked git worktree whose `.git` file points into a share's main checkout, Codex takes the hooks for each `.codex` directory in the worktree from the main checkout's `.codex` at the same relative path, and none from the worktree's own.
+// spec(Run): When Codex's working directory is in a linked git worktree whose `.git` file points into a share's main checkout, Codex takes the hooks for each `.codex` directory it loads from the worktree from the main checkout's `.codex` at the same relative path, and none from the worktree's own.
 #[test]
 fn the_codex_adapter_points_at_no_shares_codex_directory() {
     // Real Codex decides which share's `.codex` it loads in T2. This checks

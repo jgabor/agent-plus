@@ -466,11 +466,11 @@ directory) and writes an image into the local store.
   of them from a trusted share that doesn't hold that directory. When
   Codex's working directory is in a linked git worktree whose `.git` file
   points into a share's main checkout, Codex takes the hooks for each
-  `.codex` directory in the worktree from the main checkout's `.codex` at
-  the same relative path, and none from the worktree's own. The Codex
-  adapter also passes `--dangerously-bypass-hook-trust`, so in a headless and
-  an interactive run, Codex runs a hook from a share that is its working
-  directory without asking you to review it. Such a hook runs outside
+  `.codex` directory it loads from the worktree from the main checkout's
+  `.codex` at the same relative path, and none from the worktree's own. The
+  Codex adapter also passes `--dangerously-bypass-hook-trust`, so in a
+  headless and an interactive run, Codex runs a hook from a share that is its
+  working directory without asking you to review it. Such a hook runs outside
   Codex's sandbox. In a headless run, Codex warns that the flag is on. The
   Claude Code adapter marks `/` as trusted
   (`projects["/"].hasTrustDialogAccepted` in `~/.claude.json`), so an

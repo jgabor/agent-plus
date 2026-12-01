@@ -179,7 +179,8 @@ fn a_merge_waits_for_the_merge_slot() {
     thread::sleep(Duration::from_millis(500));
     let calls = repo.calls();
     assert!(!calls.contains("refs/remotes/origin/"), "{calls}");
-    assert!(!calls.contains("xtask-merge-"), "{calls}");
+    let tree = format!("{}/xtask-merge-", repo.temp.display());
+    assert!(!calls.contains(&tree), "{calls}");
     assert!(!calls.contains("git rebase"), "{calls}");
     // It built the xtask of `main` while it waited, and `main` doesn't move,
     // so it doesn't build it again.

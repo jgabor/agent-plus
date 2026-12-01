@@ -71,26 +71,7 @@ const CHECK_ONE: &str = "// spec(A): One.\n#[test]\nfn one() {}\n";
 /// A workspace whose packages are each a name and the `src/lib.rs` it holds.
 fn with_packages(name: &str, packages: &[(&str, &str)]) -> PathBuf {
     let root = workspace(name, Some(SPEC));
-    fs::write(
-        root.join("Cargo.toml"),
-        "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n",
-    )
-    .unwrap();
-    for (package, lib) in packages {
-        let directory = root.join("crates").join(package);
-        fs::create_dir_all(directory.join("src")).unwrap();
-        let manifest =
-            format!("[package]\nname = \"{package}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n");
-        fs::write(directory.join("Cargo.toml"), manifest).unwrap();
-        fs::write(directory.join("src/lib.rs"), lib).unwrap();
-    }
-    let output = Command::new("cargo")
-        .arg("generate-lockfile")
-        .current_dir(&root)
-        .env("CARGO_HOME", common::cargo_home())
-        .output()
-        .unwrap();
-    assert!(output.status.success());
+    common::crates(&root, packages);
     root
 }
 
@@ -115,7 +96,7 @@ fn a_promise_only_a_t2_check_quotes_fails() {
     let root = with_packages("t2-only", &[("t2", CHECK_ONE)]);
     let (code, _, stderr) = xtask_in(&root, "score");
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("crates/t2/src/lib.rs:1"), "{stderr}");
+    assert!(stderr.contains("t2/src/lib.rs:1"), "{stderr}");
     assert!(stderr.contains("another tier"), "{stderr}");
 }
 
@@ -155,10 +136,10 @@ fn spec_reports_a_stale_quote_without_running_a_test() {
     let root = with_packages("spec-stale", &[("demo", MARKS)]);
     let (code, stdout, stderr) = xtask_in(&root, "spec");
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("crates/demo/src/lib.rs:1"), "{stderr}");
+    assert!(stderr.contains("demo/src/lib.rs:1"), "{stderr}");
     assert!(stderr.contains("Gone."), "{stderr}");
     assert_eq!(stdout, "");
-    assert!(!root.join("crates/demo/marker").exists(), "{stderr}");
+    assert!(!root.join("demo/marker").exists(), "{stderr}");
 }
 
 #[test]

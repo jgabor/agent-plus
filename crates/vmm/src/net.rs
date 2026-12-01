@@ -12,15 +12,15 @@
 //! frame that can't cross is dropped, as on a real link.
 
 use std::collections::VecDeque;
-use std::ffi::{c_int, c_void};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::memory::GuestMemory;
+use crate::sys::{self, SO_RCVTIMEO, SO_SNDTIMEO};
 use crate::virtio::{Chain, Transport};
 
 const DEVICE_ID: u32 = 1;
@@ -44,13 +44,6 @@ const INBOX: usize = 256;
 const RECEIVE_WAIT: Duration = Duration::from_millis(50);
 /// How long the vCPU waits for room in the socket before it drops a frame.
 const SEND_WAIT: Duration = Duration::from_millis(10);
-const SOL_SOCKET: c_int = 1;
-const SO_RCVTIMEO: c_int = 20;
-const SO_SNDTIMEO: c_int = 21;
-
-unsafe extern "C" {
-    fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, len: u32) -> c_int;
-}
 
 /// What the device and its receiver share.
 struct Link {
@@ -76,8 +69,8 @@ impl Net {
     /// A device whose frames go to `socket`. Call it before the process is
     /// confined, because it sets how long the socket's calls wait.
     pub fn new(socket: OwnedFd, mac: [u8; 6]) -> io::Result<Self> {
-        set_timeout(&socket, SO_RCVTIMEO, RECEIVE_WAIT)?;
-        set_timeout(&socket, SO_SNDTIMEO, SEND_WAIT)?;
+        sys::set_timeout(socket.as_fd(), SO_RCVTIMEO, RECEIVE_WAIT)?;
+        sys::set_timeout(socket.as_fd(), SO_SNDTIMEO, SEND_WAIT)?;
         Ok(Self {
             transport: Transport::new(DEVICE_ID, MAC_FEATURE, mac.to_vec(), QUEUES, QUEUE_SIZE),
             link: Arc::new(Link {
@@ -215,24 +208,6 @@ fn waited(error: &io::Error) -> bool {
     )
 }
 
-fn set_timeout(socket: &OwnedFd, option: c_int, wait: Duration) -> io::Result<()> {
-    let timeout = [wait.as_secs() as i64, i64::from(wait.subsec_micros())];
-    // SAFETY: `timeout` is a `struct timeval`, which outlives the call.
-    let set = unsafe {
-        setsockopt(
-            socket.as_raw_fd(),
-            SOL_SOCKET,
-            option,
-            timeout.as_ptr().cast(),
-            size_of_val(&timeout) as u32,
-        )
-    };
-    match set {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
-    }
-}
-
 /// The frame in a chain the guest queued, after its header, if it is one
 /// the link can carry and it lies in guest memory.
 fn frame(memory: &GuestMemory, chain: &Chain) -> Option<Vec<u8>> {
@@ -280,11 +255,12 @@ fn deliver(memory: &GuestMemory, chain: &Chain, frame: &[u8]) -> u32 {
     len
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::net::UnixDatagram;
     use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc;
     use std::thread;
     use std::time::Instant;
 
@@ -423,6 +399,12 @@ mod tests {
 
         /// Runs the receiver until it has read `count` frames.
         fn receive(&self, count: usize) {
+            self.receive_and(count, || {});
+        }
+
+        /// Runs the receiver until it has read `count` frames, and calls
+        /// `read` after each one.
+        fn receive_and(&self, count: usize, read: impl Fn() + Send + 'static) {
             let receiver = self.device.receiver();
             let woken = Arc::new(AtomicUsize::new(0));
             let counted = Arc::clone(&woken);
@@ -432,6 +414,7 @@ mod tests {
                     if counted.fetch_add(1, Ordering::SeqCst) + 1 == count {
                         link.gone.store(true, Ordering::SeqCst);
                     }
+                    read();
                 })
             });
             thread.join().unwrap();
@@ -541,14 +524,17 @@ mod tests {
     #[test]
     fn frames_past_the_inbox_are_dropped() {
         let driver = Driver::new();
-        // A socket holds few messages, so they are sent as they are read.
+        // A socket holds few messages, and on macOS a send to a full one
+        // fails, so each is sent once the one before it is read.
         let peer = driver.peer.try_clone().unwrap();
+        let (read, reads) = mpsc::channel();
         let sender = thread::spawn(move || {
             for _ in 0..INBOX + 3 {
                 peer.send(&frame(20)).unwrap();
+                reads.recv().unwrap();
             }
         });
-        driver.receive(INBOX + 3);
+        driver.receive_and(INBOX + 3, move || read.send(()).unwrap());
         sender.join().unwrap();
         assert_eq!(driver.device.link.inbox().len(), INBOX);
     }

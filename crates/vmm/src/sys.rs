@@ -4,6 +4,7 @@ use std::ffi::{c_int, c_ulong, c_void};
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::ptr;
+use std::time::Duration;
 
 const PROT_READ: c_int = 1;
 const PROT_WRITE: c_int = 2;
@@ -14,6 +15,24 @@ const MAP_ANONYMOUS: c_int = 0x20;
 /// So that the device tests, which need only memory, run on macOS too.
 #[cfg(target_os = "macos")]
 const MAP_ANONYMOUS: c_int = 0x1000;
+
+#[cfg(target_os = "linux")]
+const SOL_SOCKET: c_int = 1;
+#[cfg(target_os = "linux")]
+pub const SO_RCVTIMEO: c_int = 20;
+#[cfg(target_os = "linux")]
+pub const SO_SNDTIMEO: c_int = 21;
+#[cfg(all(test, target_os = "linux"))]
+pub const SO_SNDBUF: c_int = 7;
+/// So that the relay tests, which need only a socket, run on macOS too.
+#[cfg(target_os = "macos")]
+const SOL_SOCKET: c_int = 0xffff;
+#[cfg(target_os = "macos")]
+pub const SO_RCVTIMEO: c_int = 0x1006;
+#[cfg(target_os = "macos")]
+pub const SO_SNDTIMEO: c_int = 0x1005;
+#[cfg(all(test, target_os = "macos"))]
+pub const SO_SNDBUF: c_int = 0x1001;
 
 /// `sigset_t`, which is 128 bytes on both glibc and musl.
 pub type SignalSet = [u64; 16];
@@ -39,6 +58,35 @@ unsafe extern "C" {
     pub fn pthread_sigmask(how: c_int, set: *const SignalSet, old: *mut SignalSet) -> c_int;
     pub fn pthread_self() -> usize;
     pub fn pthread_kill(thread: usize, signum: c_int) -> c_int;
+    fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, len: u32) -> c_int;
+}
+
+/// Sets the socket-level option `option` of `socket` to `value`.
+pub fn set_option<T>(socket: BorrowedFd<'_>, option: c_int, value: &T) -> io::Result<()> {
+    // SAFETY: `value` is a `T`, which outlives the call, and the kernel
+    // reads no more than its size.
+    let set = unsafe {
+        setsockopt(
+            socket.as_raw_fd(),
+            SOL_SOCKET,
+            option,
+            (&raw const *value).cast(),
+            size_of::<T>() as u32,
+        )
+    };
+    match set {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Sets how long a call on `socket` waits, for `option`, which is
+/// [`SO_RCVTIMEO`] or [`SO_SNDTIMEO`].
+pub fn set_timeout(socket: BorrowedFd<'_>, option: c_int, wait: Duration) -> io::Result<()> {
+    // A `struct timeval`. On macOS its microseconds are an `int` followed by
+    // padding, which this little-endian layout fills with zeroes.
+    let timeout = [wait.as_secs() as i64, i64::from(wait.subsec_micros())];
+    set_option(socket, option, &timeout)
 }
 
 /// A readable and writable memory mapping, unmapped on drop.

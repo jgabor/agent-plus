@@ -53,6 +53,12 @@ const TURN_INHERITED: &str = "XTASK_TURN_HELD";
 const GIVE_WAY_SECONDS: u64 = 300;
 /// Replaces `GIVE_WAY_SECONDS`, so that a test needn't wait.
 const GIVE_WAY_OVERRIDE: &str = "XTASK_GIVE_WAY_SECONDS";
+/// How long a bench asks for the activity lock before it needs it, at most. A
+/// proof asks as its journey starts, and the journey and the bench's builds
+/// take about 2 minutes. So a journey that runs long holds up other runs for
+/// no longer than this, and no command gives way to a bench that only asks,
+/// because this is less than `GIVE_WAY_SECONDS`.
+const ASK_SECONDS: u64 = 240;
 
 /// What a take waits for, when it can't have its lock at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -482,7 +488,26 @@ fn inherited(name: &str, directory: &Path) -> bool {
     env::var_os(name).is_some_and(|held| Path::new(&held) == directory)
 }
 
-pub fn exclusive(root: &Path) -> Result<Hold, Problem> {
+/// A bench's way to the activity lock: a shared hold for its builds, and then
+/// the lock alone, for it to measure.
+pub struct Bench {
+    directory: PathBuf,
+    /// Kept from the builds until the bench ends.
+    turnstile: Option<Unlocking>,
+    /// Keeps the turnstile from `ask` until the builds, for a while at most.
+    asking: Option<Asking>,
+}
+
+/// A thread that keeps the turnstile until the bench takes it back, or lets
+/// it go once the limit has passed. A bench that drops lets it go at once.
+struct Asking {
+    taking: Sender<()>,
+    thread: JoinHandle<Option<Unlocking>>,
+}
+
+/// A bench can't run under `cargo xtask run`, because it would wait for its
+/// own parent.
+pub fn bench(root: &Path) -> Result<Bench, Problem> {
     let directory = directory(root)?;
     if inherited(INHERITED, &directory) {
         return Err(Problem(
@@ -490,7 +515,74 @@ pub fn exclusive(root: &Path) -> Result<Hold, Problem> {
                 .to_string(),
         ));
     }
-    take_exclusive(&directory)
+    Ok(Bench {
+        directory,
+        turnstile: None,
+        asking: None,
+    })
+}
+
+impl Bench {
+    /// Asks the runs that share the activity lock to let it go from now on,
+    /// before the bench needs it, by keeping the turnstile as a pending bench
+    /// does, for `ASK_SECONDS` at most. This process's own holds go on, and
+    /// this never waits: while anything else keeps the turnstile, such as
+    /// another bench that has asked already, this asks nothing.
+    pub fn ask(&mut self) -> Result<(), Problem> {
+        self.ask_for(Duration::from_secs(ASK_SECONDS))
+    }
+
+    fn ask_for(&mut self, limit: Duration) -> Result<(), Problem> {
+        let turnstile = Unlocking(open(&self.directory, TURNSTILE)?);
+        if !free(&turnstile.0, false).map_err(failed)? {
+            return Ok(());
+        }
+        let (taking, taken) = channel();
+        let thread = thread::spawn(move || match taken.recv_timeout(limit) {
+            Err(RecvTimeoutError::Timeout) => None,
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => Some(turnstile),
+        });
+        self.asking = Some(Asking { taking, thread });
+        Ok(())
+    }
+
+    /// Takes the turnstile back from an ask, unless its limit has passed.
+    fn take_back(&mut self) {
+        if let Some(asking) = self.asking.take() {
+            let _ = asking.taking.send(());
+            self.turnstile = asking.thread.join().ok().flatten();
+        }
+    }
+
+    /// A shared hold for the bench's builds. A bench that still asks keeps the
+    /// turnstile, so its builds don't pass through it.
+    pub fn builds(&mut self) -> Result<Hold, Problem> {
+        self.take_back();
+        let mut hold = Hold::new(&self.directory);
+        hold.activity = match self.turnstile {
+            Some(_) => {
+                let activity = open(&self.directory, "activity.lock")?;
+                take(&activity, true, Wait::Activity, &mut None).map_err(failed)?;
+                Held::Own(activity)
+            }
+            None => shared_activity(&self.directory)?,
+        };
+        Ok(hold)
+    }
+
+    /// Holds the lock alone, for the bench to measure, once every holder has
+    /// let it go.
+    pub fn measuring(mut self) -> Result<Hold, Problem> {
+        self.take_back();
+        take_exclusive(&self.directory, self.turnstile.take())
+    }
+}
+
+impl Drop for Bench {
+    /// Lets the turnstile go before this returns, as a proof that stops does.
+    fn drop(&mut self) {
+        self.take_back();
+    }
 }
 
 /// Whether a bench waits for holders that share the activity lock: something
@@ -831,10 +923,18 @@ fn share(directory: &Path, activity: &File) -> Result<(), Problem> {
     take(activity, true, Wait::Activity, &mut waiting).map_err(failed)
 }
 
-fn take_exclusive(directory: &Path) -> Result<Hold, Problem> {
+/// Takes the turnstile, unless the caller keeps it already, and then the
+/// activity lock alone.
+fn take_exclusive(directory: &Path, kept: Option<Unlocking>) -> Result<Hold, Problem> {
     let mut waiting = None;
-    let turnstile = Unlocking(open(directory, TURNSTILE)?);
-    take(&turnstile.0, false, Wait::Activity, &mut waiting).map_err(failed)?;
+    let turnstile = match kept {
+        Some(turnstile) => turnstile,
+        None => {
+            let turnstile = Unlocking(open(directory, TURNSTILE)?);
+            take(&turnstile.0, false, Wait::Activity, &mut waiting).map_err(failed)?;
+            turnstile
+        }
+    };
     let activity = open(directory, "activity.lock")?;
     take(&activity, false, Wait::Activity, &mut waiting).map_err(failed)?;
     let mut hold = Hold::new(directory);
@@ -1005,7 +1105,7 @@ pub fn directory(root: &Path) -> Result<PathBuf, Problem> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Held, Hold, Ticket, Unlocking, bench_waits, merge_slot, merge_turn, open, reserved,
+        Bench, Held, Hold, Ticket, Unlocking, bench_waits, merge_slot, merge_turn, open, reserved,
         take_exclusive, take_place, take_shared,
     };
     use std::fs::{self, TryLockError};
@@ -1068,7 +1168,7 @@ mod tests {
         let first = take_shared(&path).map_err(|e| e.0).unwrap();
 
         let p = path.clone();
-        let bench = holder(move || take_exclusive(&p).map_err(|e| e.0).unwrap());
+        let bench = holder(move || take_exclusive(&p, None).map_err(|e| e.0).unwrap());
         wait_for_turnstile(&path);
         assert!(bench.recv_timeout(WAIT).is_err(), "the bench didn't wait");
 
@@ -1099,9 +1199,103 @@ mod tests {
         turnstile.lock().unwrap();
         assert!(waits(), "a bench waits for a holder that shares the lock");
         drop((shared, turnstile));
-        let bench = take_exclusive(&path).map_err(|e| e.0).unwrap();
+        let bench = take_exclusive(&path, None).map_err(|e| e.0).unwrap();
         assert!(!waits(), "the bench holds the lock");
         drop(bench);
+        fs::remove_dir_all(&path).unwrap();
+    }
+
+    fn bench(path: &Path) -> Bench {
+        Bench {
+            directory: path.to_path_buf(),
+            turnstile: None,
+            asking: None,
+        }
+    }
+
+    /// A proof asks as its journey starts, and its journey and its bench's
+    /// builds go on under holds of its own. Other runs let the lock go, and a
+    /// new run waits until the bench ends.
+    #[test]
+    fn an_ask_keeps_the_turnstile_until_the_bench_ends() {
+        let path = directory("ask");
+        let waits = || bench_waits(&path).map_err(|e| e.0).unwrap();
+        let other = take_shared(&path).map_err(|e| e.0).unwrap();
+        let journey = take_shared(&path).map_err(|e| e.0).unwrap();
+        let mut bench = bench(&path);
+        bench.ask().map_err(|e| e.0).unwrap();
+        assert!(waits(), "the other run doesn't see a bench that waits");
+        let p = path.clone();
+        let later = holder(move || take_shared(&p).map_err(|e| e.0).unwrap());
+        assert!(
+            later.recv_timeout(WAIT).is_err(),
+            "it went ahead of the bench"
+        );
+        let builds = bench.builds().map_err(|e| e.0).unwrap();
+        drop((journey, builds));
+        let measuring = holder(move || bench.measuring().map_err(|e| e.0).unwrap());
+        assert!(
+            measuring.recv_timeout(WAIT).is_err(),
+            "the bench didn't wait for the other run"
+        );
+        drop(other);
+        let release = measuring.recv().unwrap();
+        assert!(later.recv_timeout(WAIT).is_err(), "it ran during the bench");
+        release.send(()).unwrap();
+        later.recv().unwrap().send(()).unwrap();
+        fs::remove_dir_all(&path).unwrap();
+    }
+
+    /// A bench that keeps the turnstile has asked already, so an ask doesn't
+    /// wait for it.
+    #[test]
+    fn an_ask_does_not_wait_for_another_bench() {
+        let path = directory("ask-behind");
+        let first = take_shared(&path).map_err(|e| e.0).unwrap();
+        let p = path.clone();
+        let other = holder(move || take_exclusive(&p, None).map_err(|e| e.0).unwrap());
+        wait_for_turnstile(&path);
+        let mut bench = bench(&path);
+        bench.ask().map_err(|e| e.0).unwrap();
+        assert!(bench.asking.is_none(), "it took a kept turnstile");
+        drop(first);
+        other.recv().unwrap().send(()).unwrap();
+        drop(bench.builds().map_err(|e| e.0).unwrap());
+        drop(bench.measuring().map_err(|e| e.0).unwrap());
+        fs::remove_dir_all(&path).unwrap();
+    }
+
+    /// A journey that runs long holds no one up past the limit, and the bench
+    /// then waits for the lock as one that didn't ask.
+    #[test]
+    fn an_ask_lets_the_turnstile_go_at_its_limit() {
+        let path = directory("ask-limit");
+        let waits = || bench_waits(&path).map_err(|e| e.0).unwrap();
+        let journey = take_shared(&path).map_err(|e| e.0).unwrap();
+        let mut bench = bench(&path);
+        bench.ask_for(Duration::ZERO).map_err(|e| e.0).unwrap();
+        assert!(bench.asking.is_some(), "nothing asked");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while waits() {
+            assert!(Instant::now() < deadline, "the ask outlasted its limit");
+            thread::yield_now();
+        }
+        drop((journey, bench.builds().map_err(|e| e.0).unwrap()));
+        drop(bench.measuring().map_err(|e| e.0).unwrap());
+        fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
+    fn a_bench_that_stops_after_it_asked_lets_the_turnstile_go() {
+        let path = directory("ask-stops");
+        let waits = || bench_waits(&path).map_err(|e| e.0).unwrap();
+        let shared = take_shared(&path).map_err(|e| e.0).unwrap();
+        let mut bench = bench(&path);
+        bench.ask().map_err(|e| e.0).unwrap();
+        assert!(waits(), "nothing asked");
+        drop(bench);
+        assert!(!waits(), "the turnstile is still kept");
+        drop(shared);
         fs::remove_dir_all(&path).unwrap();
     }
 

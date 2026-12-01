@@ -382,6 +382,16 @@ pub fn compare(
     pr_body: Option<&str>,
     waiting: &dyn Fn(bool) -> Result<(), Problem>,
 ) -> Result<Verdict, Problem> {
+    compare_with(root, pr_body, lock::bench(root)?, waiting)
+}
+
+/// `compare`, with a `bench` that may have asked for the lock already.
+pub fn compare_with(
+    root: &Path,
+    pr_body: Option<&str>,
+    mut bench: lock::Bench,
+    waiting: &dyn Fn(bool) -> Result<(), Problem>,
+) -> Result<Verdict, Problem> {
     let budgets = read_budgets(root)?;
     let Some(commit) = base::find(root)? else {
         return Err(Problem(
@@ -392,7 +402,7 @@ pub fn compare(
     let head = clean_head(root)?;
 
     let directory = root.join("target/bench");
-    let hold = lock::shared(root)?;
+    let hold = bench.builds()?;
     let candidate = build_candidate(root, &directory)?;
     let baseline = build_base(root, &directory, &commit)?;
     let harness = if budgets
@@ -409,7 +419,7 @@ pub fn compare(
     copies.count_pins_of(root, &commit);
 
     waiting(true)?;
-    let measuring = lock::exclusive(root);
+    let measuring = bench.measuring();
     waiting(false)?;
     let measuring = measuring?;
     let rows = measure(

@@ -465,15 +465,6 @@ fn a_confined_server_keeps_a_copy_on_write_share_s_changes_pending() {
     let (mut server, socket) = start(&[("cow", &tree.root), ("", &pending)], None);
     let mut guest = Guest::over(socket);
 
-    // A lock through a reader of your file is taken on the file it reads.
-    let nested = guest.walk("dir/nested.txt").unwrap();
-    let reader = guest.open(nested, 0).unwrap();
-    assert_eq!(guest.lock(SETLK, reader, 9, F_RDLCK, 0).0, 0);
-    assert!(host_locked(
-        &tree.root.join("dir/nested.txt"),
-        F_WRLCK as i16
-    ));
-    guest.release(reader);
     guest.overwrite("hello.txt", b"from the agent").unwrap();
     let hello = guest.walk("hello.txt").unwrap();
     let handle = guest.open(hello, O_RDWR).unwrap();
@@ -514,6 +505,31 @@ fn a_confined_server_keeps_a_copy_on_write_share_s_changes_pending() {
         b"from the agent"
     );
     assert!(records(&pending).contains(&r#"DELETE "dir""#.to_owned()));
+}
+
+#[test]
+fn a_confined_copy_on_write_server_locks_the_file_a_reader_opened() {
+    let tree = Tree::new("confined-cow-lock");
+    let pending = tree.base.join("pending");
+    fs::create_dir(&pending).unwrap();
+    let (mut server, socket) = start(&[("cow", &tree.root), ("", &pending)], None);
+    let mut guest = Guest::over(socket);
+
+    let path = tree.root.join("hello.txt");
+    let opened = File::open(&path).unwrap();
+    let hello = guest.walk("hello.txt").unwrap();
+    let reader = guest.open(hello, 0).unwrap();
+    // You save over it as an editor does, so the file it opened has no name.
+    let saved = tree.root.join("hello.txt.new");
+    fs::write(&saved, b"yours, again").unwrap();
+    fs::rename(&saved, &path).unwrap();
+    assert_eq!(guest.lock(SETLK, reader, 7, F_RDLCK, 0).0, 0);
+    let unnamed = format!("/proc/self/fd/{}", opened.as_raw_fd());
+    assert!(host_locked(Path::new(&unnamed), F_WRLCK as i16));
+    assert!(!host_locked(&path, F_WRLCK as i16));
+
+    drop(guest);
+    assert!(server.wait().unwrap().success());
 }
 
 #[test]

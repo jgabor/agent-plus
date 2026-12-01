@@ -242,8 +242,9 @@ pub(super) struct Cow {
     /// Lock files on your file, for nodes that have the agent's copy now,
     /// kept so their locks hold until the guest lets them go.
     held: Vec<((u64, u64), OwnedFd)>,
-    /// `/proc/self/fd`, so a lock on your file can open the file a handle
-    /// reads again.
+    /// `/proc/self/fd`, opened with `O_PATH` before the process is confined,
+    /// so a lock on your file can open the file a handle reads again. The
+    /// root already leads there, by `..`, so it reaches nothing more.
     descriptors: OwnedFd,
     next_node: u64,
     next_handle: u64,
@@ -1346,7 +1347,7 @@ impl Cow {
             }
         }
         // An owner's locks on a file you replaced hold there too, and its
-        // next lock is taken on the copy.
+        // next lock is taken on the file its handle has open.
         for key in moves.stays {
             if let Some(locks) = self.locks.remove(&key) {
                 self.held.push((key, locks.fd));
@@ -2299,7 +2300,9 @@ impl Cow {
             }
             let flags = READ_FLAGS & !libc::O_NOFOLLOW;
             let fd = match reads_yours {
-                true => sys::reopen(self.descriptors.as_fd(), fd.as_fd(), flags).map_err(errno)?,
+                true => {
+                    sys::open_held(self.descriptors.as_fd(), fd.as_fd(), flags).map_err(errno)?
+                }
                 false => self.open_upper(&path, LOCK_FLAGS)?,
             };
             self.locks.insert((node, owner), Locks::new(fd));

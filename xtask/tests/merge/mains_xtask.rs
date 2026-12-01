@@ -129,7 +129,8 @@ fn a_pr_that_changes_the_journey_runner_is_recorded_by_its_own() {
     assert_eq!(builds(&repo), 2, "{}", repo.calls());
 }
 
-/// A merge that lands while this one builds the checks changes them.
+/// A merge that lands while this one waits for the slot changes the checks,
+/// so it builds them again under the slot.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_merge_builds_the_xtask_of_main_again_if_main_moves() {
@@ -149,15 +150,15 @@ fn a_merge_builds_the_xtask_of_main_again_if_main_moves() {
     repo.origin(&["merge-base", "--is-ancestor", &later, &repo.head()]);
 }
 
-/// Another merge builds the xtask of `main` in the same place while this one
-/// runs its checks, and this one goes on running its own.
+/// Another merge builds the xtask of `main` in the same place while it waits
+/// for the slot, and this one goes on running its own.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_merge_keeps_its_xtask_of_main_while_another_builds_one() {
     let repo = Repo::new("checks-shared");
     repo.forget_calls();
     let other =
-        "cargo build --quiet --package xtask --target-dir \"$TMPDIR\"/xtask-checks-*/target";
+        "cargo build --quiet --package xtask --target-dir \"$TMPDIR\"/xtask-checks-*/early-target";
     let output = repo.merge_running("cargo tree", other);
 
     assert_merged(&repo, &output);
@@ -165,7 +166,7 @@ fn a_merge_keeps_its_xtask_of_main_while_another_builds_one() {
     let kept: Vec<_> = fs::read_dir(&repo.temp)
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.join("target/debug/xtask").is_file() && path.join("bin").is_dir())
+        .filter(|path| path.join("early-target/debug/xtask").is_file() && path.join("bin").is_dir())
         .collect();
     assert_eq!(kept.len(), 1, "{kept:?}");
 }

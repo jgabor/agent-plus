@@ -75,6 +75,7 @@ fn a_proof_records_and_prints_where_its_time_went_and_what_it_fetched() {
             "slot",
             "place",
             "activity_lock",
+            "start",
             "lint",
             "tests",
             "journey",
@@ -95,6 +96,7 @@ fn a_proof_records_and_prints_where_its_time_went_and_what_it_fetched() {
     let printed = stdout(&output);
     for line in [
         "merge: where the proof's time went, in seconds:\n",
+        "\n  start ",
         "\n  lint ",
         "\n  step 1 ",
         "\n  demo unittests src/lib.rs ",

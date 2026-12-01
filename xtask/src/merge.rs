@@ -22,7 +22,7 @@ use std::process;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How a proof ends that passed, and then an error stopped, as GitHub can.
 pub const PROVEN_THEN_STOPPED: &str = "Proven, then stopped by an error";
@@ -60,6 +60,18 @@ const POSTED: &str = "XTASK_MERGE_POSTED";
 const WAITED: &str = "XTASK_MERGE_WAITED";
 /// What a merge can wait for, by its key in a record.
 const WAITS: [&str; 3] = ["slot", "place", "activity_lock"];
+/// The key in a record for how long the merge before this one kept the slot
+/// after its verdict, when this one waited for it.
+const HANDOFF: &str = "handoff";
+/// The key in a record for the time from taking the slot to the lint.
+const START: &str = "start";
+/// Set in the xtask of `main` that a merge runs, to when the merge took the
+/// slot, in seconds since 1970.
+const TAKEN: &str = "XTASK_MERGE_TAKEN";
+/// The file in the lock directory where the holder of the slot writes when it
+/// posted its verdict, in seconds since 1970. The next to hold the slot reads
+/// it, and removes it.
+const VERDICT: &str = "merge-verdict";
 /// How many test programs the record names, of those that took longest.
 const SLOWEST: usize = 10;
 /// Runs the xtask of `main` in the shell's own process, which it names in
@@ -116,40 +128,51 @@ fn sequence(
     }
     let gh = Gh::new(&root);
     let status = Status::watched(&root, number);
-    if mode != Mode::Land {
+    // `main`'s xtask, which the merge runs once it holds the slot, reads the
+    // PR there, and does nothing before it.
+    let outer = !runs_the_checks_of_main();
+    let mut early = None;
+    if outer && mode != Mode::Land {
         match decide(&gh, number, mode, thread)? {
-            // In `main`'s xtask, the PR can have changed since the merge
-            // posted a wait.
-            Decision::Refused(why) => {
-                status.stops(&why);
-                return refuse(&why);
-            }
-            // `main`'s xtask, which a merge runs next, checks under the slot.
-            Decision::Ready { pr, issue, actions } if !runs_the_checks_of_main() => {
-                if fails_before_the_slot(&root, &gh, number, &pr, issue, &actions, mode)? {
+            Decision::Refused(why) => return refuse(&why),
+            Decision::Ready { pr, issue, actions } => {
+                early = Early::fetch(&root, number, &pr.head_ref)?;
+                if let Some(fetched) = &early
+                    && fails_before_the_slot(&root, &gh, fetched, &pr, issue, &actions, mode)?
+                {
                     return Ok(Verdict::Fail);
                 }
             }
-            Decision::Ready { .. } => {}
             Decision::Merged => {}
         }
+    }
+    if outer {
+        Tree::sweep(&root)?;
     }
     // The xtask of `main` takes the slot again, ahead of every other merge,
     // because the merge that runs it lets it go, and the timeout has started
     // by then. So does a merge that a refresh runs in its turn.
     tell_supervisor(WAITING)?;
-    let ahead = runs_the_checks_of_main() || lock::has_turn(&root)?;
+    if let Some(fetched) = early {
+        build_before_the_slot(&root, &fetched.main);
+    }
+    let ahead = !outer || lock::has_turn(&root)?;
     let slot = lock::merge_slot(&root, ahead, || {
         status.waits("the merge slot");
         eprintln!("{command}: PR {number} waits for the merge slot, which another run holds");
     })?;
     status.goes_on();
+    status.took_slot();
     report_slot()?;
-    Tree::sweep(&root)?;
+    if outer {
+        let main = remote_commit(&root, "refs/heads/main")?
+            .ok_or_else(|| Problem("`origin` has no `main`".to_string()))?;
+        return run_the_checks_of(&root, &main, &status, slot);
+    }
+    status.holds_slot(&root)?;
     let (pr, issue, actions) = match decide(&gh, number, mode, thread)? {
         Decision::Merged => {
             status.close();
-            Tree::clear(&root, &Tree::path(&root, number)?);
             println!("merge: PR {number} is already merged");
             return Ok(Verdict::Pass);
         }
@@ -168,7 +191,10 @@ fn sequence(
     if env::var(CHECKS_OF).ok().as_deref() != Some(fetched.main.as_str()) {
         return run_the_checks_of(&root, &fetched.main, &status, slot);
     }
-    let tree = Tree::create(&root, number, &fetched.branch)?;
+    let mut tree = Tree::create(&root, number, &fetched.branch)?;
+    // Removing it takes seconds, so the merge that ran this xtask removes it
+    // once the slot is free.
+    tree.leave();
     // Nothing was pushed, so this is the head that the PR shows.
     let unproven = |why: &str| {
         status.failed(why);
@@ -310,31 +336,35 @@ fn sequence(
 }
 
 /// The checks are those of the xtask that runs them, and the checkout this one
-/// was built from can be anything. So this builds the xtask of `main` and runs
-/// the merge again in it, which takes the slot again. If `main` moves before
-/// that one fetches, it builds again. This keeps the merge's turn until that
-/// xtask ends, so no other merge takes the slot in between, and ends as that
-/// xtask does. The xtask of `main` has its turn kept by the merge that ran it,
-/// and a merge that a refresh runs has it kept by the refresh.
+/// was built from can be anything. So this runs the merge again in the xtask
+/// of `main`, which takes the slot again. It is built before the slot, and
+/// again here only if `main` has moved since. This keeps the merge's turn
+/// until that xtask ends, so no other merge takes the slot in between, and
+/// ends as that xtask does. The xtask of `main` has its turn kept by the
+/// merge that ran it, and a merge that a refresh runs has it kept by the
+/// refresh. Once the turn is over, it removes the tree that the proof left.
 fn run_the_checks_of(
     root: &Path,
     main: &str,
     status: &Status,
     slot: Hold,
 ) -> Result<Verdict, Problem> {
-    let directory = bench::temp_outside(root)?.join(format!("xtask-checks-{}", repository(root)?));
-    let tree = Tree::at(root, directory.join("tree"), main)?;
-    let built = build_xtask(
-        &tree.path,
-        &directory.join("target"),
-        &lock::shared(&tree.path)?,
-    )?;
-    drop(tree);
-    let program = keep(&directory.join("bin"), &built, main)?;
-    let turn = if runs_the_checks_of_main() || lock::has_turn(root)? {
-        None
-    } else {
+    let checks = Checks::of(root)?;
+    let (main, program) = match checks.kept(main) {
+        Some(program) => (main.to_string(), program),
+        // `main` moved since the build before the slot.
+        None => {
+            let main = fetch_main(root)?;
+            let program = checks.build(root, "", &main)?;
+            (main, program)
+        }
+    };
+    checks.sweep(&main);
+    let outer = !runs_the_checks_of_main();
+    let turn = if outer && !lock::has_turn(root)? {
         Some(lock::merge_turn(root)?)
+    } else {
+        None
     };
     drop(slot);
     let mut command = process::Command::new("sh");
@@ -346,9 +376,10 @@ fn run_the_checks_of(
         None => command.env_remove(POSTED),
     };
     command.env(WAITED, status.waited());
+    command.env(TAKEN, status.taken());
     // It is the xtask of `main`, which takes the slot ahead anyway.
     lock::keep_turn_from(&mut command);
-    let mut checks = command
+    let mut xtask = command
         .args(["-c", AS_WORKER])
         .arg(program)
         .args(env::args_os().skip(1))
@@ -356,13 +387,16 @@ fn run_the_checks_of(
         // Rustup sets this for its children, and it would outrank the
         // toolchain file of the tree that the checks build.
         .env_remove("RUSTUP_TOOLCHAIN")
-        .env(CHECKS_OF, main)
+        .env(CHECKS_OF, &main)
         .spawn()
         .map_err(|e| Problem(format!("couldn't run the xtask of `main`: {e}")))?;
-    let ended = checks
+    let ended = xtask
         .wait()
         .map_err(|e| Problem(format!("couldn't wait for the xtask of `main`: {e}")))?;
     drop(turn);
+    if outer && let Err(Problem(message)) = Tree::sweep(root) {
+        eprintln!("merge: couldn't remove the trees that merges left: {message}");
+    }
     // The shell's own codes, when it couldn't run that xtask, which then
     // ended nothing this one posted. No xtask exits with either.
     if let Some(code @ (126 | 127)) = ended.code() {
@@ -373,44 +407,90 @@ fn run_the_checks_of(
     end_as(ended)
 }
 
-/// A copy of the xtask built from `main`, named by that commit, which no later
-/// build replaces. The next merge builds in the same target while this one
-/// runs, and the checks run this program again by its path. The caller holds
-/// the merge slot, so nothing else writes here, and it keeps its turn until
-/// the copy ends.
-fn keep(bin: &Path, built: &Path, main: &str) -> Result<PathBuf, Problem> {
-    let problem = |e: io::Error| Problem(format!("couldn't keep {}: {e}", built.display()));
-    fs::create_dir_all(bin).map_err(problem)?;
-    sweep_kept(bin);
-    let kept = bin.join(main);
-    if !kept.exists() {
-        let partial = bin.join(format!("{main}.{}", process::id()));
-        fs::copy(built, &partial).map_err(problem)?;
-        fs::rename(&partial, &kept).map_err(problem)?;
+/// Builds the xtask of `main` while the merge waits for the slot, from what it
+/// fetched then, unless a copy for that `main` is kept already. It builds in
+/// a tree and a target of its own, so the merge in the slot never waits for
+/// it. If it can't, the merge builds under the slot.
+fn build_before_the_slot(root: &Path, main: &str) {
+    let built = Checks::of(root).and_then(|checks| match checks.kept(main) {
+        Some(_) => Ok(()),
+        None => checks.build(root, "early-", main).map(drop),
+    });
+    if let Err(Problem(message)) = built {
+        eprintln!("merge: the xtask of `main` is built under the slot, because {message}");
     }
-    Ok(kept)
 }
 
-/// Removes the copies that no process runs, which a run leaves when it ends.
-/// It sees only the processes of its own PID namespace. Where the processes
-/// can't be listed, as on macOS, it keeps them all.
-fn sweep_kept(bin: &Path) {
-    let Ok(processes) = fs::read_dir("/proc") else {
-        return;
-    };
-    let running: Vec<(u64, u64)> = processes
-        .filter_map(|entry| fs::metadata(entry.ok()?.path().join("exe")).ok())
-        .map(|m| (m.dev(), m.ino()))
-        .collect();
-    let Ok(entries) = fs::read_dir(bin) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(copy) = entry.metadata() else {
-            continue;
+/// Where the xtask of `main` is built, and the copies of it that runs keep,
+/// by the commit of `main`, which no later build replaces. The next merge
+/// builds while this one runs, and the checks run their copy again by its
+/// path.
+struct Checks {
+    directory: PathBuf,
+    bin: PathBuf,
+}
+
+impl Checks {
+    fn of(root: &Path) -> Result<Checks, Problem> {
+        let name = format!("xtask-checks-{}", repository(root)?);
+        Ok(Checks::at(bench::temp_outside(root)?.join(name)))
+    }
+
+    fn at(directory: PathBuf) -> Checks {
+        let bin = directory.join("bin");
+        Checks { directory, bin }
+    }
+
+    /// The copy kept for `main`, if there is one.
+    fn kept(&self, main: &str) -> Option<PathBuf> {
+        Some(self.bin.join(main)).filter(|kept| kept.is_file())
+    }
+
+    /// Builds `main` in the tree and the target that `prefix` names, and keeps
+    /// a copy. Two runs that keep the same `main` each rename a whole copy to
+    /// its name.
+    fn build(&self, root: &Path, prefix: &str, main: &str) -> Result<PathBuf, Problem> {
+        let tree = Tree::at(root, self.directory.join(format!("{prefix}tree")), main)?;
+        let target = self.directory.join(format!("{prefix}target"));
+        let built = build_xtask(&tree.path, &target, &lock::shared(&tree.path)?)?;
+        drop(tree);
+        self.keep(&built, main)
+    }
+
+    fn keep(&self, built: &Path, main: &str) -> Result<PathBuf, Problem> {
+        let problem = |e: io::Error| Problem(format!("couldn't keep {}: {e}", built.display()));
+        fs::create_dir_all(&self.bin).map_err(problem)?;
+        let kept = self.bin.join(main);
+        let partial = self.bin.join(format!("{main}.{}", process::id()));
+        fs::copy(built, &partial).map_err(problem)?;
+        fs::rename(&partial, &kept).map_err(problem)?;
+        Ok(kept)
+    }
+
+    /// Removes the copies that no process runs, which a run leaves when it
+    /// ends, except the one for `main`, which the merge in the slot runs
+    /// next. Only a merge in the slot sweeps, so a copy that a merge keeps
+    /// before the slot can go only when `main` has moved on. It sees only the
+    /// processes of its own PID namespace. Where the processes can't be
+    /// listed, as on macOS, it keeps them all.
+    fn sweep(&self, main: &str) {
+        let Ok(processes) = fs::read_dir("/proc") else {
+            return;
         };
-        if !running.contains(&(copy.dev(), copy.ino())) {
-            let _ = fs::remove_file(entry.path());
+        let running: Vec<(u64, u64)> = processes
+            .filter_map(|entry| fs::metadata(entry.ok()?.path().join("exe")).ok())
+            .map(|m| (m.dev(), m.ino()))
+            .collect();
+        let Ok(entries) = fs::read_dir(&self.bin) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let Ok(copy) = entry.metadata() else {
+                continue;
+            };
+            if entry.file_name() != main && !running.contains(&(copy.dev(), copy.ino())) {
+                let _ = fs::remove_file(entry.path());
+            }
         }
     }
 }
@@ -505,6 +585,12 @@ struct Said {
     /// the change.
     proven: bool,
     clock: Clock,
+    /// When the merge took the slot, until its lint starts.
+    taken: Option<f64>,
+    /// Whether the merge waited for the slot before the xtask of `main` ran.
+    queued: bool,
+    /// Where a verdict is written, once this holds the slot.
+    verdicts: Option<PathBuf>,
 }
 
 /// Where a merge's time goes: what it waits for, or what its proof is doing,
@@ -533,26 +619,29 @@ impl Clock {
         self.now = what.map(|name| (name, Instant::now()));
     }
 
-    /// The seconds of each wait so far, as `WAITED` holds them.
+    /// The seconds of each wait so far, and the handoff, as `WAITED` holds
+    /// them.
     fn waited(&mut self) -> String {
         let now = self.now.map(|(name, _)| name);
         self.switch(now);
-        let waited = self.spent.iter().filter(|(name, _)| WAITS.contains(name));
+        let waited = self
+            .spent
+            .iter()
+            .filter(|(name, _)| carried(name).is_some());
         let waited: Vec<String> = waited
             .map(|(name, seconds)| format!("{name}={seconds}"))
             .collect();
         waited.join(" ")
     }
 
-    /// Adds the waits that `waited` gave.
+    /// Adds what `waited` gave.
     fn add_waited(&mut self, waited: &str) {
         for (name, seconds) in waited
             .split_whitespace()
             .filter_map(|it| it.split_once('='))
         {
-            let wait = WAITS.into_iter().find(|wait| *wait == name);
-            if let (Some(wait), Ok(seconds)) = (wait, seconds.parse()) {
-                self.add(wait, seconds);
+            if let (Some(name), Ok(seconds)) = (carried(name), seconds.parse()) {
+                self.add(name, seconds);
             }
         }
     }
@@ -563,6 +652,18 @@ impl Clock {
             None => self.spent.push((name, seconds)),
         }
     }
+}
+
+/// The key for `name`, if the xtask of `main` counts it from what the merge
+/// that ran it counted.
+fn carried(name: &str) -> Option<&'static str> {
+    WAITS.into_iter().chain([HANDOFF]).find(|key| *key == name)
+}
+
+/// Seconds since 1970.
+fn now() -> f64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0.0, |since| since.as_secs_f64())
 }
 
 /// The key in a record for what a status says the merge waits for, or what
@@ -604,6 +705,12 @@ impl Status {
             if let Ok(waited) = env::var(WAITED) {
                 said.clock.add_waited(&waited);
             }
+            said.queued = said
+                .clock
+                .spent
+                .iter()
+                .any(|(name, seconds)| *name == "slot" && *seconds > 0.0);
+            said.taken = env::var(TAKEN).ok().and_then(|taken| taken.parse().ok());
         }
         let watched = Arc::downgrade(&status);
         lock::watch(Box::new(move |wait| {
@@ -679,6 +786,9 @@ impl Status {
 
     fn proving(&self, phase: &str) {
         let mut said = self.said();
+        if let Some(taken) = said.taken.take() {
+            said.clock.add(START, now() - taken);
+        }
         said.phase = Some(phase.to_string());
         said.waiting = false;
         said.open = true;
@@ -705,10 +815,38 @@ impl Status {
         self.said().clock.waited()
     }
 
+    /// Notes when the merge took the slot, unless the merge that ran this
+    /// xtask did.
+    fn took_slot(&self) {
+        self.said().taken.get_or_insert_with(now);
+    }
+
+    /// When the merge took the slot, for `TAKEN`.
+    fn taken(&self) -> String {
+        self.said().taken.unwrap_or_else(now).to_string()
+    }
+
+    /// From now on, a verdict is written where the next to hold the slot
+    /// reads it. If this merge waited for the slot, the verdict of the one
+    /// before it says how long that one kept the slot after its verdict.
+    fn holds_slot(&self, root: &Path) -> Result<(), Problem> {
+        let file = lock::directory(root)?.join(VERDICT);
+        let verdict = fs::read_to_string(&file).ok();
+        let _ = fs::remove_file(&file);
+        let mut said = self.said();
+        let verdict = verdict.and_then(|verdict| verdict.trim().parse::<f64>().ok());
+        if let (true, Some(verdict), Some(taken)) = (said.queued, verdict, said.taken) {
+            said.clock.add(HANDOFF, (taken - verdict).max(0.0));
+        }
+        said.verdicts = Some(file);
+        Ok(())
+    }
+
     fn failed(&self, why: &str) {
         let mut said = self.said();
         said.open = false;
         self.post(&mut said, "failure", why);
+        said.decided();
     }
 
     /// Ends a `pending` that a wait posted, saying why the merge stops.
@@ -736,7 +874,17 @@ impl Status {
                 .post_status(&head, GATE, "success", Some(score), link.as_deref())
         })?;
         said.open = false;
+        said.decided();
         Ok(())
+    }
+}
+
+impl Said {
+    /// Writes when the holder of the slot posted its verdict.
+    fn decided(&self) {
+        if let Some(file) = &self.verdicts {
+            let _ = fs::write(file, now().to_string());
+        }
     }
 }
 
@@ -1324,6 +1472,15 @@ pub fn fetch(root: &Path, branch: &str) -> Result<Fetched, Problem> {
     })
 }
 
+/// Updates `main`'s remote-tracking branch, and says where it is now.
+pub fn fetch_main(root: &Path) -> Result<String, Problem> {
+    let spec = format!("+refs/heads/main:{MAIN}");
+    base::git_text(root, &["fetch", "-q", "origin", &spec])?;
+    Ok(base::git_text(root, &["rev-parse", MAIN])?
+        .trim()
+        .to_string())
+}
+
 /// Where a ref is on GitHub now, or `None` if it isn't there.
 pub fn remote_commit(root: &Path, name: &str) -> Result<Option<String>, Problem> {
     let listing = base::git_text(root, &["ls-remote", "origin", name])?;
@@ -1373,6 +1530,8 @@ fn changed_during_proof(
 pub struct Tree {
     root: PathBuf,
     pub path: PathBuf,
+    /// Whether it stays when this drops, for a sweep to remove.
+    left: bool,
     /// Says that a live run holds the tree. The kernel lets go when the run
     /// dies, so that the next merge can tell the tree was left behind.
     _held: fs::File,
@@ -1407,8 +1566,15 @@ impl Tree {
         Ok(Tree {
             root: root.to_path_buf(),
             path,
+            left: false,
             _held: held,
         })
+    }
+
+    /// Leaves the tree where it is when this drops. The next sweep removes
+    /// it, once no live run holds it.
+    fn leave(&mut self) {
+        self.left = true;
     }
 
     /// Removes this repository's merge trees that no live run holds, which
@@ -1474,6 +1640,9 @@ fn repository(root: &Path) -> Result<String, Problem> {
 
 impl Drop for Tree {
     fn drop(&mut self) {
+        if self.left {
+            return;
+        }
         Tree::clear(&self.root, &self.path);
         let _ = fs::remove_file(lock_of(&self.path));
     }
@@ -1560,16 +1729,14 @@ fn rebase(tree: &Path, main: &str) -> Result<bool, Problem> {
 fn fails_before_the_slot(
     root: &Path,
     gh: &Gh,
-    number: u64,
+    fetched: &Early,
     pr: &PullRequest,
     issue: u64,
     actions: &[String],
     mode: Mode,
 ) -> Result<bool, Problem> {
-    let Some(fetched) = Early::fetch(root, number, &pr.head_ref)? else {
-        return Ok(false);
-    };
-    let Early { main, branch, .. } = &fetched;
+    let number = fetched.number;
+    let Early { main, branch, .. } = fetched;
     let head = if record_at(root, branch, issue)? {
         format!("{branch}~1")
     } else {
@@ -1603,6 +1770,7 @@ fn fails_before_the_slot(
 /// The refs go when this does.
 struct Early<'a> {
     root: &'a Path,
+    number: u64,
     refs: [String; 2],
     main: String,
     branch: String,
@@ -1614,6 +1782,7 @@ impl<'a> Early<'a> {
         let name = format!("refs/xtask/early-{number}-{}", process::id());
         let mut early = Early {
             root,
+            number,
             refs: [format!("{name}/main"), format!("{name}/branch")],
             main: String::new(),
             branch: String::new(),
@@ -1996,13 +2165,15 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn a_kept_xtask_stays_while_it_runs() {
-        use super::keep;
+        use super::Checks;
         use std::fs;
         use std::process::{Command, Stdio};
 
-        let bin = std::env::temp_dir().join(format!("xtask-kept-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&bin);
-        let running = keep(&bin, Path::new("/bin/sh"), "running").unwrap();
+        let directory = std::env::temp_dir().join(format!("xtask-kept-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        let checks = Checks::at(directory.clone());
+        let keep = |main: &str| checks.keep(Path::new("/bin/sh"), main).unwrap();
+        let running = keep("running");
         let spawn = || {
             Command::new(&running)
                 .args(["-c", "read line"])
@@ -2021,14 +2192,16 @@ mod tests {
                 spawned => break spawned.unwrap(),
             }
         };
-        let idle = keep(&bin, Path::new("/bin/sh"), "idle").unwrap();
-        let kept = keep(&bin, Path::new("/bin/sh"), "next").unwrap();
+        let idle = keep("idle");
+        // The merge in the slot runs this one next.
+        let next = keep("next");
+        checks.sweep("next");
         drop(child.stdin.take());
         child.wait().unwrap();
 
         assert!(running.is_file());
         assert!(!idle.exists());
-        assert!(kept.is_file());
-        fs::remove_dir_all(&bin).unwrap();
+        assert!(next.is_file());
+        fs::remove_dir_all(&directory).unwrap();
     }
 }

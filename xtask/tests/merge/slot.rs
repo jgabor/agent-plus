@@ -1,3 +1,4 @@
+use super::mains_xtask::builds;
 use super::prepare::{last_post, posts};
 use super::timeout::standing_in;
 use super::waits::changing;
@@ -45,60 +46,99 @@ fn a_kill_at_each_step_resumes() {
     });
 }
 
-/// A killed run leaves its tree, and a later merge of another PR removes it,
-/// but not the tree of a run that still holds it.
+/// The merge that ran a killed proof removes the proof's tree. A tree that a
+/// run killed with its merge leaves is removed by a later merge before it
+/// waits for the slot, but not the tree of a run that still holds it.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_merge_removes_trees_no_live_run_holds() {
+fn a_merge_removes_trees_no_live_run_holds_before_the_slot() {
     let repo = Repo::new("sweep");
     let killed = repo.merge_killed("git rebase", "after");
     assert_eq!(killed.status.code(), None, "{}", stderr(&killed));
-    let left = repo.merge_trees();
-    let [left] = &left
-        .iter()
-        .filter(|n| !n.ends_with(".lock"))
-        .collect::<Vec<_>>()[..]
-    else {
-        panic!("{left:?}");
-    };
-    // The PR number ends the name, before any padding.
-    let at = left.rfind("-9").unwrap();
-    let dead = format!("{}-8{}", &left[..at], &left[at + 2..]);
-    let live = format!("{}-7{}", &left[..at], &left[at + 2..]);
-    let moved = [
-        "worktree",
-        "move",
-        &repo.temp.join(left).display().to_string(),
-        &repo.temp.join(&dead).display().to_string(),
-    ];
-    repo.git(&moved);
+    assert!(repo.merge_trees().is_empty(), "{:?}", repo.merge_trees());
+    // Where the xtask of `main` is built, whose name ends as a tree's begins.
+    let checks = fs::read_dir(&repo.temp)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .find(|name| name.starts_with("xtask-checks-"))
+        .unwrap();
+    let named = |number: u64| checks.replace("-checks-", "-merge-") + &format!("-{number}");
+    let (dead, live) = (named(8), named(7));
+    let added = repo.temp.join(&dead).display().to_string();
+    repo.git(&["worktree", "add", "-q", "--detach", &added, "HEAD"]);
     fs::create_dir(repo.temp.join(&live)).unwrap();
     let held = fs::File::create(repo.temp.join(format!("{live}.lock"))).unwrap();
     held.lock().unwrap();
 
-    assert_merged(&repo, &repo.merge());
+    let slot = repo.hold("merge.lock");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let waiter = Waiter::start(&repo, &["merge", "9"], deadline);
     let mut left = repo.merge_trees();
     left.sort();
     assert_eq!(left, [live.clone(), format!("{live}.lock")]);
     assert_eq!(repo.git(&["worktree", "list"]).lines().count(), 1);
+    slot.unlock().unwrap();
+    assert_merged(&repo, &waiter.end(&repo));
+    let mut left = repo.merge_trees();
+    left.sort();
+    assert_eq!(left, [live.clone(), format!("{live}.lock")]);
     drop(held);
 }
 
+/// The proof's tree takes seconds to remove, so the merge removes it once it
+/// holds neither the slot nor its turn. A tree that an earlier attempt left
+/// is cleared first, under the slot, which finds nothing to remove.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_merge_removes_its_tree_once_the_slot_is_free() {
+    let repo = Repo::new("removed-after");
+    let locks = repo.root.join(".git/xtask");
+    let states = repo.bin.join("states");
+    let free = format!(
+        "flock -n '{}' true && flock -n '{}' true",
+        locks.join("merge.lock").display(),
+        locks.join("turn.lock").display()
+    );
+    // Each removal of the proof's tree says whether the slot is free then.
+    let note = format!(
+        "if {free}; then echo free; else echo held; fi >> '{}'; rm '{}'",
+        states.display(),
+        repo.bin.join("ran").display()
+    );
+    let removed = format!(
+        "worktree remove --force --force {}/xtask-merge-",
+        repo.temp.display()
+    );
+    assert_merged(&repo, &repo.merge_running(&removed, &note));
+    assert_eq!(fs::read_to_string(&states).unwrap(), "held\nfree\n");
+    assert!(repo.merge_trees().is_empty(), "{:?}", repo.merge_trees());
+}
+
+/// A killed attempt can leave its worktree locked, and the merge that ran it
+/// still clears it.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_worktree_locked_by_a_killed_attempt_is_cleared() {
     let repo = Repo::new("locked-worktree");
-    assert_eq!(repo.merge_killed("cargo fmt", "before").status.code(), None);
-    let listing = repo.git(&["worktree", "list", "--porcelain"]);
-    let path = listing
-        .lines()
-        .filter_map(|line| line.strip_prefix("worktree "))
-        .nth(1)
-        .expect("the killed merge left its worktree")
-        .to_string();
-    repo.git(&["worktree", "lock", &path]);
-    assert_merged(&repo, &repo.merge());
+    let listed = repo.bin.join("listed");
+    let lock = format!(
+        "git worktree lock \"$PWD\" && git worktree list --porcelain > '{}'",
+        listed.display()
+    );
+    let killed = repo.output(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .args(["merge", "9"])
+            .env("KILL_ON", "cargo fmt")
+            .env("KILL_WHEN", "before")
+            .env("RUN_ON", "cargo fmt")
+            .env("RUN_COMMAND", lock),
+    );
+    assert_eq!(killed.status.code(), None, "{}", stderr(&killed));
+    let listing = fs::read_to_string(&listed).unwrap();
+    assert!(listing.contains("\nlocked"), "{listing}");
     assert_eq!(repo.git(&["worktree", "list"]).lines().count(), 1);
+    assert!(repo.merge_trees().is_empty(), "{:?}", repo.merge_trees());
+    assert_merged(&repo, &repo.merge());
 }
 
 #[cfg(target_os = "linux")]
@@ -138,8 +178,11 @@ fn a_merge_waits_for_the_merge_slot() {
     thread::sleep(Duration::from_millis(500));
     let calls = repo.calls();
     assert!(!calls.contains("refs/remotes/origin/"), "{calls}");
-    assert!(!calls.contains("git worktree add"), "{calls}");
+    assert!(!calls.contains("xtask-merge-"), "{calls}");
     assert!(!calls.contains("git rebase"), "{calls}");
+    // It built the xtask of `main` while it waited, and `main` doesn't move,
+    // so it doesn't build it again.
+    assert_eq!(builds(&repo), 1, "{calls}");
     let before = repo.head();
     let waiting = (
         before.clone(),
@@ -150,6 +193,7 @@ fn a_merge_waits_for_the_merge_slot() {
     let status = repo.ended(child).status;
     assert_eq!(status.code(), Some(0), "{heard:?}");
     assert!(repo.bin.join("merged").exists());
+    assert_eq!(builds(&repo), 1, "{}", repo.calls());
     // The proof then says what it does, as a merge that didn't wait does.
     let said = |commit: &String, text: &str| (commit.clone(), text.to_string());
     assert_eq!(
@@ -164,9 +208,9 @@ fn a_merge_waits_for_the_merge_slot() {
     );
 }
 
-/// A second merge waits for the slot while the first builds the xtask of
-/// `main`. The first lets the slot go to run that xtask, which takes it again,
-/// and the second doesn't take it in between.
+/// A second merge waits for the slot while the first holds it. The first lets
+/// the slot go to run the xtask of `main`, which takes it again, and the
+/// second doesn't take it in between.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_merge_keeps_its_turn_from_the_slot_to_its_proof() {
@@ -195,9 +239,56 @@ fn a_merge_keeps_its_turn_from_the_slot_to_its_proof() {
     assert_merged_after(&calls, 9);
 }
 
-/// Runs `xtask` with `first`, which pauses at its build of the xtask of
-/// `main`, starts `merge 10` then, and lets `first` go on once that merge says
-/// it waits for the slot. Gives back how each ended, and what the merge said.
+/// What a record says of where its proof's time went, by key, in order.
+fn spent(record: &str) -> Vec<(String, f64)> {
+    let (_, spent) = record.split_once("\n[seconds]\n").expect(record);
+    spent
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_once(" = "))
+        .filter_map(|(key, value)| Some((key.to_string(), value.parse().ok()?)))
+        .collect()
+}
+
+/// A merge that waited for the slot records how long the one before it kept
+/// the slot after its verdict, which is less than it waited, because the one
+/// before proved its PR meanwhile. Both record how long they held the slot
+/// before the lint.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_merge_that_waited_records_how_long_the_slot_was_kept_after_a_verdict() {
+    let repo = Repo::new("handoff");
+    repo.other_pr(10, "8-y", &Pr::default());
+    let (first, second, heard) = merge_ten_during(&repo, &["merge", "9"]);
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert_eq!(second.status.code(), Some(0), "{heard:?}");
+    let record = |branch: &str| {
+        let head = repo.head_of(branch);
+        spent(&repo.origin(&["show", &format!("{head}:harness/ledger/7.toml")]))
+    };
+    let keys = |spent: &[(String, f64)]| -> Vec<String> {
+        spent.iter().map(|(key, _)| key.clone()).take(5).collect()
+    };
+    let first = record(BRANCH);
+    assert_eq!(
+        keys(&first),
+        ["slot", "place", "activity_lock", "start", "lint"],
+        "{first:?}"
+    );
+    let second = record("8-y");
+    assert_eq!(
+        keys(&second),
+        ["slot", "place", "activity_lock", "handoff", "start"],
+        "{second:?}"
+    );
+    let (waited, handoff) = (second[0].1, second[3].1);
+    assert!(handoff <= waited, "{second:?}");
+}
+
+/// Runs `xtask` with `first`, which pauses once it holds the slot, before it
+/// runs the xtask of `main`, starts `merge 10` then, and lets `first` go on
+/// once that merge says it waits for the slot. Gives back how each ended, and
+/// what the merge said.
 pub(super) fn merge_ten_during(repo: &Repo, first: &[&str]) -> (Output, Output, Vec<String>) {
     let (first, mut then) = during(repo, first, &[&["merge", "10"]]);
     let second = then.remove(0);
@@ -205,10 +296,10 @@ pub(super) fn merge_ten_during(repo: &Repo, first: &[&str]) -> (Output, Output, 
     (first, second, heard)
 }
 
-/// Runs `xtask` with `first`, which pauses at its build of the xtask of
-/// `main`. Starts each of `then` in turn, once the one before it says that it
-/// waits for the slot, and lets `first` go on once the last says so. Gives
-/// back how each ended.
+/// Runs `xtask` with `first`, which pauses once it holds the slot, as it reads
+/// where `main` is to run its xtask. Starts each of `then` in turn, once the
+/// one before it says that it waits for the slot, and lets `first` go on once
+/// the last says so. Gives back how each ended.
 fn during(repo: &Repo, first: &[&str], then: &[&[&str]]) -> (Output, Vec<Output>) {
     let building = repo.bin.join("building");
     let go = repo.bin.join("go");
@@ -221,7 +312,7 @@ fn during(repo: &Repo, first: &[&str], then: &[&[&str]]) -> (Output, Vec<Output>
     let first = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .args(first)
-        .env("RUN_ON", "build --quiet --package xtask")
+        .env("RUN_ON", MAIN_UNDER_THE_SLOT)
         .env("RUN_COMMAND", pause)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -245,6 +336,10 @@ fn during(repo: &Repo, first: &[&str], then: &[&[&str]]) -> (Output, Vec<Output>
     let _ = done.send(());
     (first, then)
 }
+
+/// How a merge reads where `main` is, once it holds the slot. Only `main`'s
+/// xtask reads it again, and only after its proof.
+pub(super) const MAIN_UNDER_THE_SLOT: &str = "git ls-remote origin refs/heads/main";
 
 /// Kills `pids` unless the test sends on what this gives back within `HUNG`.
 /// A test that panics drops it, which kills them at once, so that a panic
@@ -521,10 +616,7 @@ fn a_merge_whose_xtask_of_main_cant_start_ends_its_wait() {
 #[test]
 fn a_command_that_a_merge_starts_holds_neither_the_slot_nor_the_turn() {
     // Before the turn, and in the xtask of `main` after it.
-    for (name, on) in [
-        ("build", "build --quiet --package xtask"),
-        ("gate", "cargo fmt"),
-    ] {
+    for (name, on) in [("slot", MAIN_UNDER_THE_SLOT), ("gate", "cargo fmt")] {
         let repo = Repo::new(&format!("no-lock-{name}"));
         let fds = repo.bin.join("fds");
         let list = format!("ls -l /proc/$$/fd/ > '{}'", fds.display());

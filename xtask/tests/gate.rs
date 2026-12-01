@@ -32,6 +32,11 @@ fn packages(name: &str, crates: &[(&str, &str)]) -> PathBuf {
 }
 
 fn xtask(dir: &Path, args: &[&str]) -> Output {
+    xtask_with(dir, args, &[])
+}
+
+/// Runs `xtask` with the variables of `env` set.
+fn xtask_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(args)
         .current_dir(dir)
@@ -39,6 +44,7 @@ fn xtask(dir: &Path, args: &[&str]) -> Output {
         .env("PATH", common::path(&[]))
         .env_remove("CARGO_TARGET_DIR")
         .env_remove(AT_ONCE_ENV)
+        .envs(env.iter().copied())
         .output()
         .unwrap()
 }
@@ -161,18 +167,67 @@ fn finishes() {
 #[test]
 fn a_failing_package_fails_the_run_and_the_others_finish() {
     let root = packages("one-fails", &[("a", FAILS), ("b", FINISHES)]);
-    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
-        .arg("gate")
-        .current_dir(&root)
-        .env("CARGO_HOME", common::cargo_home())
-        .env("PATH", common::path(&[]))
-        .env(AT_ONCE_ENV, "1")
-        .env_remove("CARGO_TARGET_DIR")
-        .output()
-        .unwrap();
+    let output = xtask_with(&root, &["gate"], &[(AT_ONCE_ENV, "1")]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(stdout(&output).contains("fail tests"));
     assert!(root.join("finished").exists(), "{}", stderr(&output));
+}
+
+/// Tests that take about 0, 1, and 2 seconds. In name order, `c` starts as
+/// `a` ends, so with two threads it starts with `b` running, and its line
+/// comes a second after `b`'s.
+const TIMED: &str = r#"#[test]
+fn a() {}
+
+#[test]
+fn b() {
+    std::thread::sleep(std::time::Duration::from_secs(1));
+}
+
+#[test]
+fn c() {
+    std::thread::sleep(std::time::Duration::from_secs(2));
+}
+"#;
+
+/// Runs the gate on `TIMED`, `threads` tests at once, and gives the seconds of
+/// the longest test and of all three, from the line that names the slowest
+/// program. Each bound below is half a second short of what the sleeps take,
+/// which a busy machine can only add to. A test timed from the line before
+/// its own would give `c` 1 second with two threads.
+fn times_of_tests(name: &str, threads: &str) -> (f64, f64) {
+    let root = workspace(name, TIMED);
+    let output = xtask_with(&root, &["gate"], &[("RUST_TEST_THREADS", threads)]);
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    let line = err
+        .lines()
+        .find_map(|line| line.strip_prefix("tests: demo unittests src/lib.rs took "))
+        .unwrap_or_else(|| panic!("no line names the slowest program in {err}"));
+    let (_, rest) = line
+        .split_once(" s: 3 tests, the longest ")
+        .unwrap_or_else(|| panic!("{line}"));
+    let (longest, rest) = rest
+        .split_once(" s (c), ")
+        .unwrap_or_else(|| panic!("{line}"));
+    let all = rest
+        .strip_suffix(" s in all")
+        .unwrap_or_else(|| panic!("{line}"));
+    (longest.parse().unwrap(), all.parse().unwrap())
+}
+
+#[test]
+fn a_run_times_each_test_on_one_thread() {
+    let (longest, all) = times_of_tests("timed-one", "1");
+    assert!(longest >= 1.5, "{longest}");
+    assert!(all >= 2.5, "{all}");
+}
+
+#[test]
+fn a_run_times_each_test_on_several_threads() {
+    let (longest, all) = times_of_tests("timed-several", "2");
+    assert!(longest >= 1.5, "{longest}");
+    assert!(all >= 2.5, "{all}");
 }
 
 #[test]

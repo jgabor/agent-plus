@@ -1,12 +1,14 @@
 //! Runs each package's tests, a few packages at a time, and keeps the result
-//! of every test by name.
+//! of every test by name, and the seconds of each test program and its tests.
 
 use crate::ledger::Program;
 use crate::lock::{self, Hold};
 use crate::{Problem, limit, workspace};
 use std::collections::HashMap;
+use std::env;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::iter::Peekable;
+use std::num::NonZero;
 use std::path::Path;
 use std::process::{Child, Stdio};
 use std::slice::Iter;
@@ -20,20 +22,95 @@ use std::time::Instant;
 const AT_ONCE: usize = 4;
 /// Replaces `AT_ONCE`, so that a test can run fewer.
 const AT_ONCE_OVERRIDE: &str = "XTASK_PACKAGES_AT_ONCE";
+/// How many tests libtest runs at once in a test program. A run sets it for
+/// each package's tests, so that it knows when each test starts.
+const THREADS: &str = "RUST_TEST_THREADS";
+/// What cargo's run of the doc tests is called among a package's programs.
+const DOC_TESTS: &str = "doc-tests";
+/// What libtest adds to a test's name in its line for some tests.
+const MODES: [&str; 3] = [" - should panic", " - compile fail", " - compile"];
 
 /// Every test program that this process's runs ran, for the ledger.
-static PROGRAMS: Mutex<Vec<Program>> = Mutex::new(Vec::new());
+static PROGRAMS: Mutex<Vec<Timed>> = Mutex::new(Vec::new());
 
 /// The `count` test programs that took longest in this process's runs,
 /// longest first.
 pub fn slowest(count: usize) -> Vec<Program> {
-    let mut programs = PROGRAMS
+    let mut programs: Vec<Program> = PROGRAMS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+        .iter()
+        .map(|timed| timed.program.clone())
+        .collect();
     programs.sort_by(|a, b| b.seconds.total_cmp(&a.seconds));
     programs.truncate(count);
     programs
+}
+
+/// A test program, and what its tests took when that is known.
+#[derive(Clone, Debug, PartialEq)]
+struct Timed {
+    program: Program,
+    tests: Option<Tests>,
+}
+
+impl Timed {
+    /// Says what the program and its tests took, for stderr.
+    fn show(&self) -> String {
+        let Program {
+            package,
+            name,
+            seconds,
+        } = &self.program;
+        let tests = match &self.tests {
+            None => String::new(),
+            Some(Tests { longest: None, .. }) => ": 0 tests".to_string(),
+            Some(Tests {
+                count,
+                longest: Some((longest, most)),
+                seconds,
+            }) => format!(
+                ": {count} {}, the longest {most:.1} s ({longest}), {seconds:.1} s in all",
+                if *count == 1 { "test" } else { "tests" }
+            ),
+        };
+        format!("tests: {package} {name} took {seconds:.1} s{tests}")
+    }
+}
+
+/// What the tests of a test program took: how many ran, the name and the
+/// seconds of the one that took longest, and the sum of their seconds.
+///
+/// A test's seconds run from when libtest started it to when its line came.
+/// With several threads, they also count the time the test waited for a CPU
+/// while others ran, and the sum can be more than the program's seconds.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Tests {
+    count: usize,
+    longest: Option<(String, f64)>,
+    seconds: f64,
+}
+
+impl Tests {
+    fn one(name: &str, seconds: f64) -> Tests {
+        Tests {
+            count: 1,
+            longest: Some((name.to_string(), seconds)),
+            seconds,
+        }
+    }
+
+    fn add(self, other: Tests) -> Tests {
+        let longest = match (self.longest, other.longest) {
+            (Some(a), Some(b)) => Some(if b.1 > a.1 { b } else { a }),
+            (a, b) => a.or(b),
+        };
+        Tests {
+            count: self.count + other.count,
+            longest,
+            seconds: self.seconds + other.seconds,
+        }
+    }
 }
 
 pub struct Results {
@@ -52,13 +129,24 @@ impl Results {
         self.by_test.get(&key).copied().unwrap_or(false)
     }
 
-    fn record(&mut self, package: &str, ended: Ended) {
-        let mut programs = PROGRAMS.lock().unwrap_or_else(PoisonError::into_inner);
-        programs.extend(ended.programs.into_iter().map(|(name, seconds)| Program {
-            package: package.to_string(),
-            name,
-            seconds,
-        }));
+    /// Keeps what the package's tests reported, and gives its programs.
+    fn record(&mut self, package: &str, ended: Ended) -> Vec<Timed> {
+        let timed: Vec<Timed> = ended
+            .programs
+            .into_iter()
+            .map(|(name, seconds, tests)| Timed {
+                program: Program {
+                    package: package.to_string(),
+                    name,
+                    seconds,
+                },
+                tests,
+            })
+            .collect();
+        PROGRAMS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(timed.iter().cloned());
         for (function, passed) in ended.tests {
             self.by_test
                 .entry((package.to_string(), function))
@@ -66,15 +154,16 @@ impl Results {
                 .or_insert(passed);
         }
         self.all_passed &= ended.passed;
+        timed
     }
 }
 
 /// What one package's `cargo test` reported: each test's function name and
-/// whether it passed, each test program's seconds, and whether the whole run
-/// passed.
+/// whether it passed, each test program's seconds and what its tests took,
+/// and whether the whole run passed.
 struct Ended {
     tests: Vec<(String, bool)>,
-    programs: Vec<(String, f64)>,
+    programs: Vec<(String, f64, Option<Tests>)>,
     passed: bool,
 }
 
@@ -88,10 +177,10 @@ struct Timing {
 }
 
 impl Timing {
-    fn hear(&mut self, line: &str) {
+    fn hear(&mut self, line: &str, now: Instant) {
         if let Some(name) = program_of(line) {
             self.end();
-            self.running = Some((name.to_string(), Instant::now()));
+            self.running = Some((name.to_string(), now));
         }
     }
 
@@ -99,6 +188,127 @@ impl Timing {
         if let Some((name, start)) = self.running.take() {
             self.ended.push((name, start.elapsed().as_secs_f64()));
         }
+    }
+}
+
+/// Times each test from the lines of libtest on a package's stdout. Each run
+/// of libtest is a block, from its `running 3 tests` line to its `test
+/// result:` line. It starts its tests in the order of their names, `threads`
+/// at a time, and starts the next as it prints a test's line. So in name
+/// order, the first `threads` tests start with the block, and each other test
+/// starts as the line comes that is `threads` lines before its own place.
+struct Clock {
+    threads: Option<usize>,
+    block: Option<Block>,
+    blocks: Vec<Option<Tests>>,
+}
+
+/// The tests that a block runs, and the names of those that have ended, with
+/// when their lines came.
+struct Block {
+    start: Instant,
+    count: usize,
+    ended: Vec<(String, Instant)>,
+}
+
+impl Clock {
+    fn new(threads: Option<usize>) -> Clock {
+        Clock {
+            threads,
+            block: None,
+            blocks: Vec::new(),
+        }
+    }
+
+    /// A line that starts a block while a whole block is open comes from
+    /// the output of a test that failed, which libtest prints after every
+    /// test's line, and so does any result after the last. A block whose
+    /// tests haven't all ended when another starts lost its program.
+    fn hear(&mut self, line: &str, now: Instant) {
+        let whole = self
+            .block
+            .as_ref()
+            .is_some_and(|block| block.ended.len() == block.count);
+        if let Some(count) = tests_of(line) {
+            if !whole {
+                self.end();
+                self.block = Some(Block {
+                    start: now,
+                    count,
+                    ended: Vec::new(),
+                });
+            }
+        } else if line.starts_with("test result: ") {
+            self.end();
+        } else if let Some(block) = &mut self.block
+            && !whole
+            && let Some((name, _)) = parse_result(line)
+        {
+            block.ended.push((name.to_string(), now));
+        }
+    }
+
+    fn end(&mut self) {
+        if let Some(block) = self.block.take() {
+            self.blocks
+                .push(self.threads.and_then(|threads| block.tests(threads)));
+        }
+    }
+}
+
+impl Block {
+    /// What the block's tests took, if they all ended.
+    fn tests(&self, threads: usize) -> Option<Tests> {
+        if self.ended.len() != self.count {
+            return None;
+        }
+        let mut by_name: Vec<&(String, Instant)> = self.ended.iter().collect();
+        by_name.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut tests = Tests::default();
+        for (place, (name, end)) in by_name.into_iter().enumerate() {
+            let start = place
+                .checked_sub(threads)
+                .map_or(self.start, |before| self.ended[before].1);
+            let seconds = end.saturating_duration_since(start).as_secs_f64();
+            tests = tests.add(Tests::one(name, seconds));
+        }
+        Some(tests)
+    }
+}
+
+/// Gives each of a package's programs what its tests took. Each program but
+/// the doc tests prints one block. Cargo runs the doc tests last, and they
+/// print one block or more. When the blocks don't fit that, no program gets
+/// any.
+fn assign(programs: &[(String, f64)], blocks: Vec<Option<Tests>>) -> Vec<Option<Tests>> {
+    let doc = programs.last().is_some_and(|(name, _)| name == DOC_TESTS);
+    let others = programs.len() - usize::from(doc);
+    let fits = if doc {
+        blocks.len() > others
+    } else {
+        blocks.len() == others
+    };
+    if !fits {
+        return vec![None; programs.len()];
+    }
+    let mut blocks = blocks.into_iter();
+    let mut assigned: Vec<Option<Tests>> = blocks.by_ref().take(others).collect();
+    if doc {
+        assigned.push(blocks.try_fold(Tests::default(), |all, block| Some(all.add(block?))));
+    }
+    assigned
+}
+
+/// How many tests libtest runs at once in each program: what `THREADS` says,
+/// or else as many as this process may run at once, as libtest would choose.
+fn threads() -> Option<usize> {
+    match env::var_os(THREADS) {
+        Some(value) => value
+            .to_str()?
+            .parse::<NonZero<usize>>()
+            .ok()
+            .map(NonZero::get),
+        None => thread::available_parallelism().ok().map(NonZero::get),
     }
 }
 
@@ -156,14 +366,23 @@ fn run_packages(
         ));
     }
     let at_once = lock::count(AT_ONCE_OVERRIDE, AT_ONCE)?;
+    let threads = threads();
     let (sender, receiver) = channel();
     let mut waiting = packages.iter().peekable();
     let mut running = 0;
     let mut passed = true;
     let mut problem = None;
+    let mut ran = Vec::new();
     loop {
         if problem.is_none()
-            && let Err(e) = start(root, hold, at_once, &mut waiting, &mut running, &sender)
+            && let Err(e) = start(
+                root,
+                hold,
+                (at_once, threads),
+                &mut waiting,
+                &mut running,
+                &sender,
+            )
         {
             problem = Some(e);
         }
@@ -175,7 +394,7 @@ fn run_packages(
         match ended {
             Ok(ended) => {
                 passed &= ended.passed;
-                results.record(&package, ended);
+                ran.extend(results.record(&package, ended));
             }
             Err(e) => {
                 passed = false;
@@ -184,6 +403,12 @@ fn run_packages(
             }
         }
     }
+    if let Some(slowest) = ran
+        .iter()
+        .max_by(|a: &&Timed, b| a.program.seconds.total_cmp(&b.program.seconds))
+    {
+        eprintln!("{}", slowest.show());
+    }
     match problem {
         Some(problem) => Err(problem),
         None => Ok(passed),
@@ -191,11 +416,11 @@ fn run_packages(
 }
 
 /// Starts waiting packages until `at_once` run, or until work waits for the
-/// hold while a package runs.
+/// hold while a package runs. Each runs `threads` tests at once.
 fn start(
     root: &Path,
     hold: &mut Hold,
-    at_once: usize,
+    (at_once, threads): (usize, Option<usize>),
     waiting: &mut Peekable<Iter<String>>,
     running: &mut usize,
     sender: &Sender<(String, Result<Ended, Problem>)>,
@@ -207,10 +432,10 @@ fn start(
             return Ok(());
         }
         let package = waiting.next().expect("a package waits").clone();
-        let child = spawn(root, &package, hold)?;
+        let child = spawn(root, &package, hold, threads)?;
         let sender = sender.clone();
         thread::spawn(move || {
-            let ended = watch(child);
+            let ended = watch(child, threads);
             let _ = sender.send((package, ended));
         });
         *running += 1;
@@ -222,8 +447,13 @@ fn start(
 /// fails, as in the gate. The package's build and tests share one memory
 /// limit, and a test that goes over it is killed, which fails the run. In a
 /// merge, our input is the pipe to the supervisor, which the tests mustn't
-/// reach.
-fn spawn(root: &Path, package: &str, hold: &Hold) -> Result<Child, Problem> {
+/// reach. Each test program runs `threads` tests at once.
+fn spawn(
+    root: &Path,
+    package: &str,
+    hold: &Hold,
+    threads: Option<usize>,
+) -> Result<Child, Problem> {
     let arguments = ["test", "--package", package, "--locked", "--no-fail-fast"];
     let mut command = limit::scope("cargo", &arguments, None)?;
     command
@@ -233,6 +463,9 @@ fn spawn(root: &Path, package: &str, hold: &Hold) -> Result<Child, Problem> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(threads) = threads {
+        command.env(THREADS, threads.to_string());
+    }
     hold.pass_to(&mut command);
     command
         .spawn()
@@ -242,37 +475,48 @@ fn spawn(root: &Path, package: &str, hold: &Hold) -> Result<Child, Problem> {
 /// Reads a package's results from its stdout as its tests run. Both of its
 /// streams go to our stderr a whole line at a time, so that stdout carries
 /// only the result, and a line from one package is never broken by another's.
-fn watch(mut child: Child) -> Result<Ended, Problem> {
+fn watch(mut child: Child, threads: Option<usize>) -> Result<Ended, Problem> {
     let stderr = child.stderr.take().expect("stderr was piped");
     let errors = thread::spawn(move || {
         let mut timing = Timing::default();
-        let read = forward(stderr, |line| timing.hear(line));
+        let read = forward(stderr, |line, now| timing.hear(line, now));
         timing.end();
         read.map(|()| timing.ended)
     });
     let stdout = child.stdout.take().expect("stdout was piped");
     let mut tests = Vec::new();
-    let read = forward(stdout, |line| {
-        if let Some((function, passed)) = parse_result(line) {
+    let mut clock = Clock::new(threads);
+    let read = forward(stdout, |line, now| {
+        clock.hear(line, now);
+        if let Some((name, passed)) = parse_result(line)
+            && let Some(function) = function_of(name)
+        {
             tests.push((function.to_string(), passed));
         }
     });
+    clock.end();
     let errors = errors.join().expect("forwarding stderr doesn't panic");
     let status = child
         .wait()
         .map_err(|e| Problem(format!("couldn't wait for `cargo test`: {e}")))?;
     let programs = read.and(errors)?;
+    let timed = assign(&programs, clock.blocks);
     Ok(Ended {
         tests,
-        programs,
+        programs: programs
+            .into_iter()
+            .zip(timed)
+            .map(|((name, seconds), tests)| (name, seconds, tests))
+            .collect(),
         passed: status.success(),
     })
 }
 
 /// Copies `stream` to our stderr a line at a time, and hands each line to
-/// `each`. A last line without a newline gets one, so that the next line on
-/// stderr, which can be another package's, starts a line of its own.
-fn forward(stream: impl Read, mut each: impl FnMut(&str)) -> Result<(), Problem> {
+/// `each`, with when it came. A last line without a newline gets one, so that
+/// the next line on stderr, which can be another package's, starts a line of
+/// its own.
+fn forward(stream: impl Read, mut each: impl FnMut(&str, Instant)) -> Result<(), Problem> {
     let mut reader = BufReader::new(stream);
     let mut bytes = Vec::new();
     loop {
@@ -283,21 +527,39 @@ fn forward(stream: impl Read, mut each: impl FnMut(&str)) -> Result<(), Problem>
         if read == 0 {
             return Ok(());
         }
+        let now = Instant::now();
         if !bytes.ends_with(b"\n") {
             bytes.push(b'\n');
         }
         let _ = io::stderr().lock().write_all(&bytes);
-        each(&String::from_utf8_lossy(&bytes));
+        each(&String::from_utf8_lossy(&bytes), now);
     }
 }
 
-/// Reads a `test path::to::name ... ok` line into the function name and
-/// whether it passed. An ignored test didn't pass.
+/// Reads a `test path::to::name ... ok` line into the test's name, as
+/// libtest orders them, and whether it passed. An ignored test didn't pass.
 fn parse_result(line: &str) -> Option<(&str, bool)> {
     let rest = line.strip_prefix("test ")?;
-    let (name, status) = rest.rsplit_once(" ... ")?;
-    let path = name.split_whitespace().next()?;
-    Some((path.rsplit("::").next()?, status.trim() == "ok"))
+    let (name, status) = rest.split_once(" ... ")?;
+    let name = MODES
+        .iter()
+        .find_map(|mode| name.strip_suffix(mode))
+        .unwrap_or(name);
+    Some((name, status.trim() == "ok"))
+}
+
+/// The function that a test's name ends with: `name` for `path::to::name`.
+fn function_of(name: &str) -> Option<&str> {
+    name.split_whitespace().next()?.rsplit("::").next()
+}
+
+/// How many tests a `running 3 tests` line says that libtest runs.
+fn tests_of(line: &str) -> Option<usize> {
+    let rest = line.strip_prefix("running ")?.trim_end();
+    let count = rest
+        .strip_suffix(" tests")
+        .or_else(|| rest.strip_suffix(" test"))?;
+    count.parse().ok()
 }
 
 /// The test program that a line of cargo's says it runs: `tests/ledger.rs`
@@ -306,7 +568,7 @@ fn parse_result(line: &str) -> Option<(&str, bool)> {
 /// columns, which a test's own output rarely does.
 fn program_of(line: &str) -> Option<&str> {
     if line.starts_with("   Doc-tests ") {
-        return Some("doc-tests");
+        return Some(DOC_TESTS);
     }
     let rest = line.strip_prefix("     Running ")?.trim_end();
     Some(rest.rsplit_once(" (").map_or(rest, |(name, _)| name))
@@ -314,7 +576,148 @@ fn program_of(line: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_result, program_of};
+    use super::{Clock, Program, Tests, Timed, assign, function_of, parse_result, program_of};
+    use std::time::{Duration, Instant};
+
+    /// Hears `lines` on stdout, each with its second after `start`, and gives
+    /// what the blocks' tests took.
+    fn clock(threads: usize, lines: &[(f64, &str)]) -> Vec<Option<Tests>> {
+        let start = Instant::now();
+        let mut clock = Clock::new(Some(threads));
+        for (second, line) in lines {
+            clock.hear(line, start + Duration::from_secs_f64(*second));
+        }
+        clock.end();
+        clock.blocks
+    }
+
+    fn tests(count: usize, longest: &str, most: f64, seconds: f64) -> Option<Tests> {
+        Some(Tests {
+            count,
+            longest: Some((longest.to_string(), most)),
+            seconds,
+        })
+    }
+
+    /// `c` starts as `a` ends, and its line comes after `b`'s.
+    const TWO_AT_ONCE: [(f64, &str); 5] = [
+        (0.0, "running 3 tests\n"),
+        (0.5, "test a ... ok\n"),
+        (1.0, "test b ... ok\n"),
+        (2.5, "test c ... ok\n"),
+        (2.5, "test result: ok. 3 passed\n"),
+    ];
+
+    #[test]
+    fn a_test_starts_as_the_test_threads_places_before_it_ends() {
+        assert_eq!(clock(2, &TWO_AT_ONCE), [tests(3, "c", 2.0, 3.5)]);
+    }
+
+    #[test]
+    fn on_one_thread_a_test_starts_as_the_one_before_it_ends() {
+        assert_eq!(clock(1, &TWO_AT_ONCE), [tests(3, "c", 1.5, 2.5)]);
+    }
+
+    /// `c` starts as `a` ends, and `d` as `b` ends, though `d`'s line comes
+    /// first.
+    #[test]
+    fn tests_start_in_the_order_of_their_names() {
+        let lines = [
+            (0.0, "running 4 tests\n"),
+            (1.0, "test a ... ok\n"),
+            (2.0, "test b ... ok\n"),
+            (3.0, "test d ... ok\n"),
+            (6.0, "test c - should panic ... ok\n"),
+        ];
+        assert_eq!(clock(2, &lines), [tests(4, "c", 5.0, 9.0)]);
+    }
+
+    #[test]
+    fn a_block_cut_short_has_no_times() {
+        let lines = [
+            (0.0, "running 2 tests\n"),
+            (1.0, "test a ... ok\n"),
+            (1.0, "running 1 test\n"),
+            (2.0, "test b ... ok\n"),
+        ];
+        assert_eq!(clock(1, &lines), [None, tests(1, "b", 1.0, 1.0)]);
+    }
+
+    #[test]
+    fn a_failed_tests_output_starts_no_block() {
+        let lines = [
+            (0.0, "running 1 test\n"),
+            (1.0, "test a ... FAILED\n"),
+            (1.0, "running 1 test\n"),
+            (5.0, "test b ... ok\n"),
+            (5.0, "test result: FAILED. 0 passed; 1 failed\n"),
+        ];
+        assert_eq!(clock(1, &lines), [tests(1, "a", 1.0, 1.0)]);
+    }
+
+    #[test]
+    fn a_block_with_no_tests_took_nothing() {
+        let lines = [(0.0, "running 0 tests\n"), (0.0, "test result: ok.\n")];
+        assert_eq!(clock(4, &lines), [Some(Tests::default())]);
+    }
+
+    fn programs(names: &[&str]) -> Vec<(String, f64)> {
+        names.iter().map(|name| (name.to_string(), 1.0)).collect()
+    }
+
+    #[test]
+    fn the_doc_tests_get_every_block_after_the_other_programs() {
+        let blocks = vec![
+            tests(1, "a", 1.0, 1.0),
+            tests(2, "b", 2.0, 3.0),
+            tests(1, "c", 4.0, 4.0),
+        ];
+        assert_eq!(
+            assign(&programs(&["unittests src/lib.rs", "doc-tests"]), blocks),
+            [tests(1, "a", 1.0, 1.0), tests(3, "c", 4.0, 7.0)]
+        );
+    }
+
+    #[test]
+    fn blocks_that_dont_fit_the_programs_time_none() {
+        let blocks = vec![tests(1, "a", 1.0, 1.0)];
+        assert_eq!(
+            assign(&programs(&["tests/a.rs", "tests/b.rs"]), blocks.clone()),
+            [None, None]
+        );
+        assert_eq!(
+            assign(&programs(&["tests/a.rs", "doc-tests"]), blocks),
+            [None, None]
+        );
+    }
+
+    #[test]
+    fn shows_a_program_and_its_tests() {
+        let timed = |tests| Timed {
+            program: Program {
+                package: "xtask".to_string(),
+                name: "tests/merge/main.rs".to_string(),
+                seconds: 140.42,
+            },
+            tests,
+        };
+        assert_eq!(
+            timed(tests(204, "timeout::a", 46.2, 913.46)).show(),
+            "tests: xtask tests/merge/main.rs took 140.4 s: 204 tests, the longest 46.2 s (timeout::a), 913.5 s in all"
+        );
+        assert_eq!(
+            timed(tests(1, "a", 1.0, 1.0)).show(),
+            "tests: xtask tests/merge/main.rs took 140.4 s: 1 test, the longest 1.0 s (a), 1.0 s in all"
+        );
+        assert_eq!(
+            timed(Some(Tests::default())).show(),
+            "tests: xtask tests/merge/main.rs took 140.4 s: 0 tests"
+        );
+        assert_eq!(
+            timed(None).show(),
+            "tests: xtask tests/merge/main.rs took 140.4 s"
+        );
+    }
 
     #[test]
     fn names_each_program_that_cargo_runs() {
@@ -337,7 +740,11 @@ mod tests {
 
     #[test]
     fn reads_a_passing_test() {
-        assert_eq!(parse_result("test a::b::c ... ok\n"), Some(("c", true)));
+        assert_eq!(
+            parse_result("test a::b::c ... ok\n"),
+            Some(("a::b::c", true))
+        );
+        assert_eq!(function_of("a::b::c"), Some("c"));
     }
 
     #[test]
@@ -349,7 +756,7 @@ mod tests {
     fn an_ignored_test_did_not_pass() {
         assert_eq!(parse_result("test c ... ignored\n"), Some(("c", false)));
         assert_eq!(
-            parse_result("test c ... ignored, flaky: #12\n"),
+            parse_result("test c ... ignored, flaky ... #12\n"),
             Some(("c", false))
         );
     }
@@ -358,8 +765,15 @@ mod tests {
     fn reads_a_should_panic_test() {
         assert_eq!(
             parse_result("test a::c - should panic ... ok\n"),
-            Some(("c", true))
+            Some(("a::c", true))
         );
+    }
+
+    #[test]
+    fn reads_a_doc_test() {
+        let line = "test src/lib.rs - f (line 5) - compile fail ... ok\n";
+        assert_eq!(parse_result(line), Some(("src/lib.rs - f (line 5)", true)));
+        assert_eq!(function_of("src/lib.rs - f (line 5)"), Some("src/lib.rs"));
     }
 
     #[test]

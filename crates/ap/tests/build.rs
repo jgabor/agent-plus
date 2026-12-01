@@ -3751,6 +3751,28 @@ fn a_remote_source_with_a_delta_larger_than_512_mib_fails_as_git_fetches_it() {
     assert!(message.contains("over limit"), "{message}");
 }
 
+/// From #1231's review: as above, but `big` is exactly 512 MiB, beside the
+/// skills that the line installs. The `git` that fetches it holds it, and
+/// the build passes, within a fixed memory.
+// spec(Sources): As `git` fetches, it holds no object larger than 512 MiB in memory.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_remote_source_with_a_delta_of_512_mib_fetches() {
+    let scratch = Scratch::new("skill-delta-512-mib");
+    let remote = skills_remote(&scratch);
+    common::repo::commit_delta(&remote.bare, "big", 512 << 20);
+    let proxy = common::git_server::Proxy::start(remote.server.port);
+    let via = PathBuf::from(proxy.url());
+    let line = "SKILL skillful/skills/skills@main\n";
+    let dir = scratch.project("notes", &with_repo(line));
+
+    let mut command = scratch.command(&dir, &["build"], &[("https_proxy", &via)], "");
+    common::repo::limit_memory(&mut command, 1 << 30);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
 /// A `SOURCE` line holds a repository, a ref, the full name of the ref it
 /// resolved through or `-`, a commit, and `credentials` if it needed them.
 #[test]

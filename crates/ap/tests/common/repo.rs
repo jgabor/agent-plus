@@ -159,10 +159,11 @@ pub fn commit_zeros(dir: &Path, path: &str, size: u64, loose: bool) -> String {
 /// blob at `path`. A pack of their own holds `base` whole, and the blob at
 /// `path` as a delta against it that copies `base` over and over, so that
 /// the pack is a few KiB whatever `size` is, and git inflates the blob only
-/// when it resolves the delta. `size` is a whole number of 64 KiB.
+/// when it resolves the delta. `size` is a whole number of 64 KiB, more
+/// than one.
 pub fn commit_delta(dir: &Path, path: &str, size: u64) -> String {
     const BASE: u64 = 64 << 10;
-    assert_eq!(size % BASE, 0);
+    assert!(size > BASE && size % BASE == 0);
     // The delta's header holds the sizes of its base and its result.
     let mut delta = Vec::new();
     for mut value in [BASE, size] {

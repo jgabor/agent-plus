@@ -1,6 +1,6 @@
 use super::counts::with_base;
 use super::prepare::{last_post, posts};
-use super::slot::{assert_merged_after, merge_ten_during};
+use super::slot::{MAIN_UNDER_THE_SLOT, assert_merged_after, merge_ten_during};
 use super::timeout::{assert_stray_stopped, stray};
 use super::*;
 
@@ -1281,6 +1281,17 @@ impl Repo {
         );
         self.refresh_running(on, &again)
     }
+
+    /// Runs `command` at each read of where `main` is after the proof, which
+    /// `main`'s xtask makes. The merge reads it under the slot before it runs
+    /// that xtask, and that read goes through.
+    fn after_the_proof(&self, command: &str) -> String {
+        format!(
+            "if [ $(grep -c '{MAIN_UNDER_THE_SLOT}' '{}') -lt 2 ]; then rm '{}'; else {command}; fi",
+            self.bin.join("calls").display(),
+            self.bin.join("ran").display()
+        )
+    }
 }
 
 /// Asserts that a refresh failed the PR, and kept it for the next run.
@@ -1400,10 +1411,15 @@ fn a_refresh_keeps_a_pr_that_github_fails_before_its_push() {
     repo.set_open_prs(&[listed(9, BRANCH, &head, 7, false)]);
     repo.set_land_needed(&[7]);
 
-    let output = repo.refresh_failing("ls-remote origin refs/heads/main");
+    let fails = format!(
+        "rm '{}'; {SOMETHING_WENT_WRONG}",
+        repo.bin.join("ran").display()
+    );
+    let output = repo.refresh_running(MAIN_UNDER_THE_SLOT, &repo.after_the_proof(&fails));
     let calls = repo.calls();
     assert_kept(&output, &calls);
-    assert_eq!(calls.matches("ls-remote origin refs/heads/main").count(), 2);
+    // Once under the slot, and twice after the proof.
+    assert_eq!(calls.matches(MAIN_UNDER_THE_SLOT).count(), 3, "{calls}");
     assert_eq!(repo.head(), head);
     assert_eq!(
         posts(&repo).pop().unwrap(),
@@ -1429,7 +1445,7 @@ fn a_refresh_keeps_a_pr_whose_status_it_can_not_read_after_the_proof() {
         repo.bin.join("ran").display()
     );
 
-    let output = repo.refresh_running("ls-remote origin refs/heads/main", &unreadable);
+    let output = repo.refresh_running(MAIN_UNDER_THE_SLOT, &repo.after_the_proof(&unreadable));
     let calls = repo.calls();
     assert_kept(&output, &calls);
     assert!(stderr(&output).contains("no status to read"));

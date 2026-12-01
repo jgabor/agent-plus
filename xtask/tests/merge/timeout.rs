@@ -360,6 +360,22 @@ fn the_proof_of_its_own_xtask_keeps_the_place_of_the_proof_before_it() {
     assert!(ran > own, "the run went between the two proofs:\n{calls}");
 }
 
+/// The build of the xtask of `main` before the slot can wait behind other
+/// work, as a wait for the slot does, so it doesn't count against the timeout
+/// either.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_build_before_the_slot_does_not_count_against_the_timeout() {
+    let repo = Repo::new("build-before-slot");
+    let past = PAST_THE_TIMEOUT.as_secs();
+    let output = repo.output(
+        timed_merge(&repo)
+            .env("RUN_ON", "cargo build --quiet --package xtask")
+            .env("RUN_COMMAND", format!("sleep {past}")),
+    );
+    assert_merged(&repo, &output);
+}
+
 /// The merge runs again in the xtask of `main`, which takes the slot again,
 /// and another merge can take it in between. That wait doesn't count against
 /// the timeout either. The merge's read of `main` under the slot waits until

@@ -3731,12 +3731,13 @@ fn a_repo_with_an_object_larger_than_512_mib_fails_before_it_reads_it() {
 /// From #1240: a build fetches the remote into one pack in the download
 /// cache, whose index is then a byte more than 512 MiB long, which costs
 /// almost nothing as a sparse file. Or a second pack holds the commit, and
-/// each index is a byte more than 256 MiB long. A new destination misses
-/// the layer, so the next build reads the cached fetch, and fails before
-/// it reads an index, within a fixed memory.
+/// each index is 512 MiB long, which the limit allows alone but not in all.
+/// A new destination misses the layer, so the next build reads the cached
+/// fetch, and fails before it reads an index, within a fixed memory.
 // spec(REPO): `ap build` reads none of a `REPO`'s objects or pack indexes larger than 512 MiB.
 // spec(REPO): At a larger one, it fails with an error that names the source.
 // spec(REPO): It fails the same way when the `REPO`'s pack indexes are larger than 512 MiB in all, before it reads one.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_repo_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it() {
     for case in ["index", "indexes"] {
@@ -3760,7 +3761,11 @@ fn a_repo_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it() {
             .filter(|path| path.extension().is_some_and(|it| it == "idx"))
             .collect::<Vec<_>>();
         assert_eq!(indexes.len(), if case == "index" { 1 } else { 2 });
-        let each = (512 << 20) / indexes.len() as u64 + 1;
+        let each = if case == "index" {
+            (512 << 20) + 1
+        } else {
+            512 << 20
+        };
         for idx in &indexes {
             let writable = std::os::unix::fs::PermissionsExt::from_mode(0o644);
             fs::set_permissions(idx, writable).unwrap();

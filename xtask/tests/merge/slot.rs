@@ -274,8 +274,17 @@ impl Waiter {
     /// waits for the slot.
     #[track_caller]
     fn start(repo: &Repo, args: &[&str], deadline: Instant) -> Waiter {
-        let mut child = repo
-            .command(env!("CARGO_BIN_EXE_xtask"))
+        Waiter::start_as(
+            &mut repo.command(env!("CARGO_BIN_EXE_xtask")),
+            args,
+            deadline,
+        )
+    }
+
+    /// Starts `args` as [`Waiter::start`] does, with what `command` sets.
+    #[track_caller]
+    fn start_as(command: &mut Command, args: &[&str], deadline: Instant) -> Waiter {
+        let mut child = command
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -410,8 +419,14 @@ fn a_killed_waiter_holds_no_one_up() {
     repo.other_pr(10, "8-y", &Pr::default());
     let held = repo.hold("merge.lock");
     let deadline = Instant::now() + Duration::from_secs(120);
-    let mut killed = Waiter::start(&repo, &["merge", "9"], deadline);
-    let second = Waiter::start(&repo, &["merge", "10"], deadline);
+    // What cargo does is no part of this, so the proofs stand in for it.
+    let merge = || {
+        let mut command = repo.command(env!("CARGO_BIN_EXE_xtask"));
+        command.env("STAND_IN_PROOF", "1");
+        command
+    };
+    let mut killed = Waiter::start_as(&mut merge(), &["merge", "9"], deadline);
+    let second = Waiter::start_as(&mut merge(), &["merge", "10"], deadline);
     let done = bounded(vec![second.child.id()]);
     // The pid of a child this test started. Its supervisor goes first, and its
     // watcher then kills the rest, which leaves the first number behind.

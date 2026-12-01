@@ -579,18 +579,36 @@ fn packages(name: &str, crates: &[(&str, &str)]) -> PathBuf {
 /// of whichever runs first say so at the FIFO `ready`, and then wait at `go`.
 /// The second package's tests write `second`.
 fn two_packages(name: &str) -> PathBuf {
-    let marks = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("lock")
-        .join(name);
     let test = format!(
-        "#[test]\nfn takes_turns() {{\n    let marks = std::path::Path::new({:?});\n    if std::fs::File::create_new(marks.join(\"first\")).is_ok() {{\n        std::fs::write(marks.join(\"ready\"), \"\").unwrap();\n        std::fs::read(marks.join(\"go\")).unwrap();\n    }} else {{\n        std::fs::write(marks.join(\"second\"), \"\").unwrap();\n    }}\n}}\n",
-        marks.display().to_string()
+        "{}\n#[test]\nfn takes_turns() {{\n    let marks = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"..\");\n    if std::fs::File::create_new(marks.join(\"first\")).is_ok() {{\n        meet(\"ready\", true);\n        meet(\"go\", false);\n    }} else {{\n        std::fs::write(marks.join(\"second\"), \"\").unwrap();\n    }}\n}}\n",
+        common::MEET
     );
     let root = packages(name, &[("a", &test), ("b", &test)]);
     for fifo in ["ready", "go"] {
         common::fifo(&root.join(fifo));
     }
     root
+}
+
+/// macOS can lose the end of a FIFO whose writer comes and goes while its
+/// reader opens it, so a meeting mustn't wait for that end. Another open copy
+/// of the FIFO that can write holds it back the same way, every time.
+#[test]
+fn a_meeting_at_a_fifo_does_not_wait_for_its_end() {
+    let root = workspace("meet-without-end");
+    let fifo = root.join("meet");
+    common::fifo(&fifo);
+    let _keeps_it_open = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&fifo)
+        .unwrap();
+    let writer = {
+        let fifo = fifo.clone();
+        thread::spawn(move || common::meet(&fifo, true))
+    };
+    common::meet(&fifo, false);
+    writer.join().unwrap();
 }
 
 /// `xtask score`, which runs each package's tests, in a host with this many

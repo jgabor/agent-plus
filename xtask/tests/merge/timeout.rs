@@ -1,4 +1,5 @@
 use super::prepare::{last_post, posts};
+use super::slot::Waiter;
 use super::waits::changing;
 use super::*;
 
@@ -636,12 +637,7 @@ fn a_merge_past_its_timeout_stops_what_it_started() {
             .env("RUN_COMMAND", stray(&repo))
             .env("HANG_ON", "cargo fmt")
             .env("HANG_FOR", "60")
-            .env("XTASK_MERGE_TIMEOUT_SECONDS", "1")
-            // As a merge that a merge's own tests start inherits it.
-            .env(
-                "XTASK_MERGE_WORKER_OF",
-                std::os::unix::process::parent_id().to_string(),
-            ),
+            .env("XTASK_MERGE_TIMEOUT_SECONDS", "1"),
     );
     assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
     assert!(stderr(&output).contains("timeout"), "{}", stderr(&output));
@@ -657,9 +653,10 @@ fn a_merge_that_ends_stops_what_it_started() {
     assert_stray_stopped(&repo);
 }
 
-/// As on Ctrl-C, which reaches the caller's process group but not the merge's,
-/// and as when a test gives up on a merge that hangs, so that the test fails,
-/// and the merge whose proof runs the tests goes on.
+/// As when a test gives up on a merge that hangs, so that the test fails, and
+/// the merge whose proof runs the tests goes on. A merge that a merge's tests
+/// start keeps its supervisor in the process that the test starts, so that
+/// killing that process stops the merge.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_merge_whose_caller_is_killed_stops_what_it_started() {
@@ -676,4 +673,153 @@ fn a_merge_whose_caller_is_killed_stops_what_it_started() {
     assert!(killed.is_err(), "the merge ended on its own: {killed:?}");
     assert_stray_stopped(&repo);
     assert_merged(&repo, &repo.merge());
+}
+
+/// A merge as a worker runs it, with its supervisor in a session of its own,
+/// whose proof stands in for cargo's work.
+fn detached(repo: &Repo, program: &str) -> Command {
+    let mut command = repo.command(program);
+    command
+        .env_remove("XTASK_MERGE_WORKER_OF")
+        .env("STAND_IN_PROOF", "1");
+    command
+}
+
+/// What the next merge of PR 9 says while it waits for one that goes on
+/// without its command.
+const JOINS: &str =
+    "merge: PR 9 waits for the run that an earlier command started, and ends as that run ends";
+
+/// Kills each process in the session that `leader` leads, and again until
+/// none is left, as Claude Code stops a background command.
+fn stop_session(leader: u32) {
+    let leader = leader.to_string();
+    loop {
+        let members: Vec<String> = fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|entry| {
+                let pid = entry.ok()?.file_name().into_string().ok()?;
+                if !pid.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
+                }
+                let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+                // After the name: the state, the parent, the group, and the
+                // session.
+                let (_, rest) = stat.rsplit_once(')')?;
+                let fields: Vec<&str> = rest.split_whitespace().collect();
+                (fields.get(3) == Some(&leader.as_str()) && fields[0] != "Z").then_some(pid)
+            })
+            .collect();
+        if members.is_empty() {
+            return;
+        }
+        for pid in members {
+            let _ = Command::new("kill").args(["-KILL", &pid]).status();
+        }
+    }
+}
+
+/// Starts a merge of PR 9 with `env` as a harness starts a background command,
+/// in a session of its own, and stops it as Claude Code does once the proof
+/// begins its format check, where the proof then runs `then`. The command's
+/// output goes with it, so the merge that goes on writes to closed pipes. Then
+/// starts the next merge of PR 9, as the worker does, and returns once that
+/// one says it waits for the first.
+fn stopped_during_the_proof(repo: &Repo, env: &[(&str, &str)], then: &str) -> Waiter {
+    let proving = repo.bin.join("proving");
+    let mut caller = piped(
+        detached(repo, "setsid")
+            .arg(env!("CARGO_BIN_EXE_xtask"))
+            .args(["merge", "9"])
+            .envs(env.iter().copied())
+            .env("RUN_ON", "cargo fmt --all")
+            .env(
+                "RUN_COMMAND",
+                format!(": > '{}'; {then}", proving.display()),
+            ),
+    );
+    let mut ended_early = None;
+    // The supervisor's reader claims the run when the merge reports the slot,
+    // so the proof can begin before the run is held.
+    let run = repo.root.join(".git/xtask/merge-runs/merge-9.lock");
+    common::wait_until("the proof never began", || {
+        ended_early = caller.try_wait().unwrap();
+        (proving.exists() && run.exists() && common::locked(&run)) || ended_early.is_some()
+    });
+    if ended_early.is_some() {
+        let output = repo.ended(caller);
+        panic!(
+            "the first merge ended on its own\n{}\n{}",
+            stdout(&output),
+            stderr(&output)
+        );
+    }
+    stop_session(caller.id());
+    drop(caller.stdout.take());
+    drop(caller.stderr.take());
+    assert_eq!(caller.wait().unwrap().code(), None);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    Waiter::start_until(
+        &mut detached(repo, env!("CARGO_BIN_EXE_xtask")),
+        &["merge", "9"],
+        JOINS,
+        deadline,
+    )
+}
+
+/// A merge whose command is stopped during its proof goes on to its verdict,
+/// and stops what it started as it ends. The next merge of the PR waits for it,
+/// and ends as it ended, with no proof of its own.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_merge_whose_command_is_stopped_during_its_proof_goes_on_to_its_verdict() {
+    let repo = Repo::new("command-stopped");
+    let go = repo.bin.join("go");
+    // Bounded, so that a failed test leaves nothing waiting for good.
+    let wait = format!(
+        "n=0; until [ -f '{}' ] || [ $n -ge 1200 ]; do sleep 0.1; n=$((n+1)); done",
+        go.display()
+    );
+    let next = stopped_during_the_proof(&repo, &[], &format!("{}; {wait}", stray(&repo)));
+    fs::write(&go, "").unwrap();
+    let output = next.end(&repo);
+    assert_merged(&repo, &output);
+    assert!(
+        stdout(&output).contains("merge: PR 9 merged at"),
+        "{}",
+        stdout(&output)
+    );
+    let calls = repo.calls();
+    assert_eq!(calls.matches("cargo fmt --all").count(), 1, "{calls}");
+    assert_eq!(
+        fs::read_to_string(repo.bin.join("merges")).unwrap(),
+        "merged\n"
+    );
+    assert_stray_stopped(&repo);
+}
+
+/// A merge that goes on without its command still stops at the timeout, and
+/// the next merge of the PR ends as it did.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_merge_that_goes_on_without_its_command_stops_at_the_timeout() {
+    let repo = Repo::new("command-stopped-timeout");
+    let timeout = TIMEOUT.to_string();
+    let env = [
+        ("HANG_ON", "cargo fmt --all"),
+        ("HANG_FOR", "600"),
+        ("XTASK_MERGE_TIMEOUT_SECONDS", timeout.as_str()),
+    ];
+    let output = stopped_during_the_proof(&repo, &env, "true").end(&repo);
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    assert!(
+        stderr(&output).contains("second timeout"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!repo.bin.join("merged").exists());
+    assert_eq!(
+        posts(&repo).pop(),
+        Some((repo.head(), "failure Stopped at the timeout".to_string()))
+    );
 }

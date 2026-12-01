@@ -447,7 +447,13 @@ impl Repo {
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@example.com")
             .env_remove("CARGO_TARGET_DIR")
-            .env_remove("XTASK_ACTIVITY_HELD");
+            .env_remove("XTASK_ACTIVITY_HELD")
+            // As a merge that a merge's own tests start inherits it, so that
+            // the merge's supervisor stays in the test's session.
+            .env(
+                "XTASK_MERGE_WORKER_OF",
+                std::os::unix::process::parent_id().to_string(),
+            );
         // The gate runs these tests inside a GitHub Actions run, whose page a
         // status would otherwise link to.
         for name in [

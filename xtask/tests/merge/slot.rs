@@ -263,8 +263,8 @@ fn bounded(pids: Vec<u32>) -> mpsc::Sender<()> {
     done
 }
 
-/// A run of `xtask` that has said it waits for the merge slot.
-struct Waiter {
+/// A run of `xtask` that has said it waits, as for the merge slot.
+pub(super) struct Waiter {
     child: std::process::Child,
     heard: Vec<String>,
     lines: mpsc::Receiver<String>,
@@ -285,6 +285,22 @@ impl Waiter {
     /// Starts `args` as [`Waiter::start`] does, with what `command` sets.
     #[track_caller]
     fn start_as(command: &mut Command, args: &[&str], deadline: Instant) -> Waiter {
+        let waits = format!(
+            "{}: PR {} waits for the merge slot, which another run holds",
+            args[0], args[1]
+        );
+        Waiter::start_until(command, args, &waits, deadline)
+    }
+
+    /// Starts `args` with what `command` sets, and returns once it says
+    /// `waits` on stderr.
+    #[track_caller]
+    pub(super) fn start_until(
+        command: &mut Command,
+        args: &[&str],
+        waits: &str,
+        deadline: Instant,
+    ) -> Waiter {
         let mut child = command
             .args(args)
             .stdout(Stdio::piped())
@@ -301,12 +317,8 @@ impl Waiter {
                 }
             }
         });
-        let waits = format!(
-            "{}: PR {} waits for the merge slot, which another run holds",
-            args[0], args[1]
-        );
         let mut heard = Vec::new();
-        while !heard.contains(&waits) {
+        while !heard.iter().any(|line| line == waits) {
             let left = deadline.saturating_duration_since(Instant::now());
             match lines.recv_timeout(left) {
                 Ok(line) => heard.push(line),
@@ -321,7 +333,7 @@ impl Waiter {
     }
 
     /// How it ended, with all it said on stderr.
-    fn end(self, repo: &Repo) -> Output {
+    pub(super) fn end(self, repo: &Repo) -> Output {
         let mut output = repo.ended(self.child);
         let mut said = self.heard;
         let deadline = Instant::now() + HUNG;
@@ -420,12 +432,26 @@ fn a_killed_waiter_holds_no_one_up() {
     repo.other_pr(10, "8-y", &Pr::default());
     let held = repo.hold("merge.lock");
     let deadline = Instant::now() + Duration::from_secs(120);
-    // What cargo does is no part of this, so the proofs stand in for it.
-    let mut killed = Waiter::start_as(&mut standing_in(&repo), &["merge", "9"], deadline);
+    // What cargo does is no part of this, so the proofs stand in for it. The
+    // killed one runs as a worker runs it, with its supervisor in a session
+    // of its own, which stops the merge when its command dies before the
+    // slot.
+    let mut killed = Waiter::start_as(
+        standing_in(&repo).env_remove("XTASK_MERGE_WORKER_OF"),
+        &["merge", "9"],
+        deadline,
+    );
+    // It holds no run until it holds the slot, so a command that starts it
+    // again after a stop waits for the slot, and not for this one.
+    let run = repo.root.join(".git/xtask/merge-runs/merge-9.lock");
+    assert!(
+        !run.exists() || !common::locked(&run),
+        "a merge that waits holds its run"
+    );
     let second = Waiter::start_as(&mut standing_in(&repo), &["merge", "10"], deadline);
     let done = bounded(vec![second.child.id()]);
-    // The pid of a child this test started. Its supervisor goes first, and its
-    // watcher then kills the rest, which leaves the first number behind.
+    // The pid of a child this test started. Its supervisor then stops the
+    // rest, which leaves the first number behind.
     killed.child.kill().unwrap();
     assert_eq!(killed.child.wait().unwrap().code(), None);
     let first = repo.root.join(".git/xtask/merge-queue/0.lock");

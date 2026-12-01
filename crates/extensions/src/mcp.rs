@@ -637,7 +637,7 @@ fn valid_cwd(cwd: &str) -> bool {
 
 /// How deep a relative path ends inside the directory it starts from, by
 /// its parts alone, or `None` if it leaves it.
-fn inside(path: &str) -> Option<usize> {
+pub fn inside(path: &str) -> Option<usize> {
     let mut depth = 0usize;
     for part in path.split('/') {
         match part {

@@ -1345,7 +1345,7 @@ fn in_source(
             *value = value.replace("${CLAUDE_PLUGIN_ROOT}", dir);
         }
         if command.contains('/') && !command.starts_with(['/', '$']) {
-            if leaves(command) {
+            if extensions::mcp::inside(command).is_none() {
                 return Err(format!("runs `{command}`, which is outside the source"));
             }
             *command = format!("{dir}/{}", command.trim_start_matches("./"));
@@ -1358,23 +1358,6 @@ fn in_source(
         }
     }
     Ok(server)
-}
-
-/// Whether the relative `path` leaves the directory it is relative to, as
-/// `..` does.
-fn leaves(path: &str) -> bool {
-    let mut depth = 0usize;
-    for name in path.split('/') {
-        match name {
-            "" | "." => {}
-            ".." => match depth.checked_sub(1) {
-                Some(up) => depth = up,
-                None => return true,
-            },
-            _ => depth += 1,
-        }
-    }
-    false
 }
 
 /// The harness configuration layer, as an uncompressed EROFS image: the

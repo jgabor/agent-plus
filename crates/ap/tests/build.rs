@@ -4853,7 +4853,8 @@ fn a_flat_mcp_json_registers_its_servers_and_unknown_keys_are_dropped() {
 /// file in it.
 const FILES_MCP: &str = r#"{"mcpServers": {
   "node": {"command": "node", "args": ["./dist/index.js", "--again", "dist/index.js",
-    "-y", "@scope/server", "./missing.js", ".", "dist", "../servers/server.sh"]},
+    "-y", "@scope/server", "./missing.js", ".", "dist", "../servers/server.sh",
+    "config.json", "./link.js", "dist/index.js/"]},
   "plugin": {"command": "${CLAUDE_PLUGIN_ROOT}/server.sh",
     "args": ["--config", "${CLAUDE_PLUGIN_ROOT}/config.json"],
     "env": {"DATA": "${CLAUDE_PLUGIN_ROOT}/data"}}
@@ -4875,6 +4876,7 @@ fn an_mcp_server_finds_a_file_in_its_source_by_an_argument_or_the_plugin_root() 
         fs::create_dir_all(source.join("dist")).unwrap();
         fs::write(source.join("dist/index.js"), "").unwrap();
         fs::write(source.join("config.json"), "{}").unwrap();
+        std::os::unix::fs::symlink("dist/index.js", source.join("link.js")).unwrap();
         let output = scratch.ap(&dir, &["build"]);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         // Codex gets no `${VAR}` to warn about.
@@ -4883,7 +4885,8 @@ fn an_mcp_server_finds_a_file_in_its_source_by_an_argument_or_the_plugin_root() 
         let file = configured(&scratch, "notes", path).expect("no MCP file");
         let at = |rest: &str| format!("\"{}/{rest}\"", mcp_dir(1));
         assert_eq!(file.matches(&at("dist/index.js")).count(), 2, "{file}");
-        for value in ["server.sh", "config.json", "data"] {
+        assert_eq!(file.matches(&at("config.json")).count(), 2, "{file}");
+        for value in ["server.sh", "data", "link.js"] {
             assert!(file.contains(&at(value)), "{harness}: {value}: {file}");
         }
         assert!(!file.contains("CLAUDE_PLUGIN_ROOT"), "{file}");
@@ -4894,6 +4897,7 @@ fn an_mcp_server_finds_a_file_in_its_source_by_an_argument_or_the_plugin_root() 
             ".",
             "dist",
             "../servers/server.sh",
+            "dist/index.js/",
         ] {
             assert!(
                 file.contains(&format!("\"{value}\"")),
@@ -4914,6 +4918,7 @@ fn a_relative_command_that_leaves_the_source_fails() {
         r#"{"mcpServers": {
           "up": {"command": "../tools/server"},
           "around": {"command": "./bin/../../tools/server"},
+          "doubled": {"command": ".//../tools/server"},
           "inside": {"command": "./bin/../server.sh"}
         }}"#,
     );
@@ -4921,10 +4926,11 @@ fn a_relative_command_that_leaves_the_source_fails() {
     assert_eq!(output.status.code(), Some(1));
     let message = stderr(&output);
     let lines: Vec<&str> = message.lines().collect();
-    assert_eq!(lines.len(), 2, "{message}");
+    assert_eq!(lines.len(), 3, "{message}");
     for (server, command) in [
         ("up", "../tools/server"),
         ("around", "./bin/../../tools/server"),
+        ("doubled", ".//../tools/server"),
     ] {
         let line = (lines.iter())
             .find(|line| line.contains(&format!("`{server}`")))

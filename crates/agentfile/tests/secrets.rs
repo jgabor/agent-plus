@@ -1061,6 +1061,13 @@ fn a_rule_that_would_decrypt_a_harness_host_fails_on_its_line() {
             2,
             "-https://other.harness.example/x",
         ),
+        // A rule for the `+` rule's own name on one port is narrower than
+        // it, where a narrower `+` rule still allows the harness host.
+        (
+            "NETWORK +harness.example\nNETWORK -harness.example:22\nNETWORK +api.harness.example:22",
+            3,
+            "-harness.example:22",
+        ),
     ] {
         let errors = reserved_errors(rules);
         assert_eq!(lines_of(&errors), [line], "{rules}: {errors:?}");
@@ -1113,6 +1120,10 @@ fn rules_that_decrypt_no_harness_host_pass() {
         "NETWORK +api.harness.example:443\nNETWORK -api.harness.example:22",
         // The rules tie, so they deny.
         "NETWORK +harness.example\nNETWORK -harness.example\nNETWORK -other.harness.example",
+        // A rule for another name is never narrower, even a URL rule.
+        "NETWORK +harness.example\nNETWORK -https://other.example/x",
+        // A rule for the `+` rule's own name on every port isn't narrower.
+        "NETWORK +harness.example\nNETWORK -harness.example\nNETWORK +api.harness.example",
     ] {
         let errors = reserved_errors(rules);
         assert!(errors.is_empty(), "{rules}: {errors:?}");
@@ -1131,6 +1142,9 @@ fn a_narrower_rule_counts_only_on_the_ports_it_covers() {
         // `-` rule doesn't cover.
         "NETWORK +harness.example:443\nNETWORK -other.harness.example:22",
         "NETWORK +harness.example:443\nNETWORK -http://other.harness.example/x",
+        // Another `+` rule allows the harness host on port 22, but not
+        // under a `+` rule with a narrower `-` rule there.
+        "NETWORK +harness.example:443\nNETWORK -other.harness.example:22\nNETWORK +api.harness.example:22",
     ] {
         let errors = reserved_errors(rules);
         assert!(errors.is_empty(), "{rules}: {errors:?}");

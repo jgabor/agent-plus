@@ -1360,27 +1360,33 @@ fn mcp_input(input: &str) -> (bool, bool) {
 
 /// Each server that Codex takes from `input` as `codex` is one that Claude
 /// Code reads the same way, once it is spelled as Claude Code spells it:
-/// with a `type` that names the transport Codex read, `headers` in place of
-/// `http_headers`, and no `null`, which Codex reads as no value. Other keys
-/// stay, because both readers skip them.
+/// `type` is `http` when the server has a `url` and no `command` or `type`,
+/// and `streamable-http` for `streamable_http`, `headers` stands in place of
+/// `http_headers`, and there is no `null`, which Codex reads as no value.
+/// Other keys stay, because both readers skip them.
 fn as_claude_code(input: &str, codex: Vec<extensions::mcp::Server>) {
     use extensions::json::{self, Value};
-    use extensions::mcp::{self, Format, Transport};
+    use extensions::mcp::{self, Format};
     let value = json::parse(input).expect("Codex took it");
     let wrapper = value.get("mcpServers");
     let servers = wrapper.unwrap_or(&value);
     let mut file = Vec::new();
-    for ((name, entry), server) in servers.as_object().unwrap_or_default().iter().zip(&codex) {
-        let kind = match server.transport {
-            Transport::Stdio { .. } => "stdio",
-            _ => "http",
-        };
-        let mut members = vec![("type".to_string(), Value::String(kind.to_string()))];
-        for (key, value) in entry.as_object().unwrap_or_default() {
-            match key.as_str() {
-                _ if *value == Value::Null => {}
-                "type" | "headers" => {}
-                "http_headers" => members.push(("headers".to_string(), value.clone())),
+    for (name, entry) in servers.as_object().unwrap_or_default() {
+        let entry = entry.as_object().unwrap_or_default();
+        let has = |key: &str| entry.iter().any(|(k, v)| k == key && *v != Value::Null);
+        let http = Value::String("http".to_string());
+        let mut members = Vec::new();
+        if has("url") && !has("command") && !has("type") {
+            members.push(("type".to_string(), http));
+        }
+        for (key, value) in entry {
+            match (key.as_str(), value) {
+                (_, Value::Null) | ("headers", _) => {}
+                ("http_headers", _) => members.push(("headers".to_string(), value.clone())),
+                ("type", Value::String(kind)) if kind == "streamable_http" => {
+                    let kind = Value::String("streamable-http".to_string());
+                    members.push((key.clone(), kind));
+                }
                 _ => members.push((key.clone(), value.clone())),
             }
         }
@@ -4023,6 +4029,12 @@ mod tests {
             },
         };
         as_claude_code(r#"{"s": {"command": "a"}}"#, vec![server]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the readers differ")]
+    fn a_server_codex_drops_is_found() {
+        as_claude_code(r#"{"s": {"command": "a"}}"#, Vec::new());
     }
 
     #[test]

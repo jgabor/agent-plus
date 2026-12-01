@@ -649,9 +649,9 @@ const PANICKED: i32 = 101;
 /// exits as a Rust program does once its panic unwinds, and says `panic`.
 /// It asks Rust for a backtrace if `backtrace` is set, and for none
 /// otherwise. A function the test puts in `.init_array` asks
-/// [`panics_with`] in that process, and if so, confines it and ends it with
-/// [`panic_status`], before the test harness starts a thread the filter
-/// wasn't made for.
+/// [`panics_with`] in that process, and if so, confines it, or starts the
+/// process that confines itself, and panics with [`panic_status`], before
+/// the test harness starts a thread the filter wasn't made for.
 #[doc(hidden)]
 pub fn check_panic(panic: &str, backtrace: bool) {
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());

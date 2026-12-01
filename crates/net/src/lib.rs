@@ -265,9 +265,8 @@ fn proxied_at<'a>(network: &'a Network, harness: &[&str], connection: &Asked) ->
 /// each HTTP request on a connection to it.
 pub fn url_rules(network: &Network, name: &str) -> bool {
     let name = &normal_host(name);
-    (network.rules.iter()).any(|rule| {
-        matches!(&rule.destination, Destination::Url { host, .. } if host.eq_ignore_ascii_case(name))
-    })
+    (network.rules.iter())
+        .any(|rule| matches!(&rule.destination, Destination::Url { host, .. } if host == name))
 }
 
 /// Whether a `+` host rule of `network` covers a connection to `name` on

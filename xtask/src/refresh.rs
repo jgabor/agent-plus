@@ -5,7 +5,7 @@
 use crate::forge::{Gh, OpenPr};
 use crate::lock::Hold;
 use crate::work::LAND_NEEDED;
-use crate::{Problem, Verdict, accepts, base, group, lock, merge, workspace};
+use crate::{Problem, Verdict, accepts, group, lock, merge, workspace};
 use std::collections::BTreeSet;
 use std::env;
 use std::io::{BufRead, BufReader};
@@ -475,10 +475,8 @@ const MAIN_SECONDS_OVERRIDE: &str = "XTASK_MERGE_TIMEOUT_SECONDS";
 /// process group of its own, which everything it starts joins, and the group
 /// is stopped once it has run for the timeout.
 fn gate_main(root: &Path) -> Result<Option<String>, Problem> {
-    let spec = format!("+refs/heads/main:{}", merge::MAIN);
-    base::git_text(root, &["fetch", "-q", "origin", &spec])?;
-    let main = base::git_text(root, &["rev-parse", merge::MAIN])?;
-    let tree = merge::Tree::of_main(root, main.trim())?;
+    let main = merge::fetch_main(root)?;
+    let tree = merge::Tree::of_main(root, &main)?;
     let program =
         env::current_exe().map_err(|e| Problem(format!("couldn't find this program: {e}")))?;
     let seconds = env::var(MAIN_SECONDS_OVERRIDE)

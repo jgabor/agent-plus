@@ -1,5 +1,5 @@
 use super::prepare::{last_post, posts};
-use super::slot::Waiter;
+use super::slot::{MAIN_UNDER_THE_SLOT, Waiter};
 use super::waits::changing;
 use super::*;
 
@@ -360,19 +360,64 @@ fn the_proof_of_its_own_xtask_keeps_the_place_of_the_proof_before_it() {
     assert!(ran > own, "the run went between the two proofs:\n{calls}");
 }
 
+/// The build of the xtask of `main` before the slot can wait behind other
+/// work, as a wait for the slot does, so it doesn't count against the timeout
+/// either.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_build_before_the_slot_does_not_count_against_the_timeout() {
+    let repo = Repo::new("build-before-slot");
+    let past = PAST_THE_TIMEOUT.as_secs();
+    let output = repo.output(
+        timed_merge(&repo)
+            .env("RUN_ON", "cargo build --quiet --package xtask")
+            .env("RUN_COMMAND", format!("sleep {past}")),
+    );
+    assert_merged(&repo, &output);
+}
+
+/// The merge removes its proof's tree once it has its verdict, which takes
+/// seconds, and can end past the timeout. That doesn't stop a merge that
+/// passed.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_removal_after_the_verdict_does_not_count_against_the_timeout() {
+    let repo = Repo::new("removal-after-verdict");
+    let past = PAST_THE_TIMEOUT.as_secs();
+    let removed = format!(
+        "worktree remove --force --force {}/xtask-merge-",
+        repo.temp.display()
+    );
+    // The first removal clears what an earlier attempt left, and the second
+    // removes the proof's tree.
+    let slow = format!(
+        "if [ $(grep -c -- '{removed}' '{}') -ge 2 ]; then sleep {past}; else rm '{}'; fi",
+        repo.bin.join("calls").display(),
+        repo.bin.join("ran").display()
+    );
+    let output = repo.output(
+        timed_merge(&repo)
+            .env("RUN_ON", &removed)
+            .env("RUN_COMMAND", slow),
+    );
+    assert_merged(&repo, &output);
+    assert!(!last_post(&repo).starts_with("failure"), "{}", repo.calls());
+}
+
 /// The merge runs again in the xtask of `main`, which takes the slot again,
 /// and another merge can take it in between. That wait doesn't count against
-/// the timeout either. The build of that xtask waits until this test is about
-/// to wait for the slot, so that it does before the merge lets the slot go.
+/// the timeout either. The merge's read of `main` under the slot waits until
+/// this test is about to wait for the slot, so that it does before the merge
+/// lets the slot go.
 #[test]
 fn the_wait_for_the_slot_in_the_xtask_of_main_does_not_count_against_the_timeout() {
     let repo = Repo::new("slot-wait-again");
-    let build = "cargo build --quiet --package xtask";
+    let held = MAIN_UNDER_THE_SLOT;
     let waiting = repo.temp.join("waiting");
     // To files, because nothing reads a pipe while this waits.
     let said = |name: &str| fs::File::create(repo.temp.join(name)).unwrap();
     let mut merge = timed_merge(&repo)
-        .env("RUN_ON", build)
+        .env("RUN_ON", held)
         .env(
             "RUN_COMMAND",
             format!(
@@ -394,9 +439,9 @@ fn the_wait_for_the_slot_in_the_xtask_of_main_does_not_count_against_the_timeout
         );
     };
     let deadline = Instant::now() + Duration::from_secs(120);
-    while !repo.calls().contains(build) {
+    while !repo.calls().contains(held) {
         if merge.try_wait().unwrap().is_some() || Instant::now() > deadline {
-            ended(&mut merge, "the merge never built the xtask of `main`");
+            ended(&mut merge, "the merge never held the slot");
         }
         thread::sleep(Duration::from_millis(100));
     }

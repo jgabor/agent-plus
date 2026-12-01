@@ -102,9 +102,10 @@ const KEYS: usize = 4096;
 /// The flags SPEC.md gives `ap run` that aren't built yet.
 const FLAGS_NOT_BUILT: [&str; 4] = ["-t", "--resume", "--gui", "--approve"];
 
-/// The instructions a run can't honor yet. `ap build` refuses `PLUGIN` and
-/// `SEAL`, so an agent that has them can't be built either. `PERSIST home`
-/// isn't built yet either, though `PERSIST sessions` is.
+/// The instructions a run can't honor yet. `ap build` refuses `SEAL`, so an
+/// agent that has it can't be built either, and a run doesn't point the
+/// harness at a `PLUGIN`'s plugins yet. `PERSIST home` isn't built yet
+/// either, though `PERSIST sessions` is.
 const NOT_BUILT: [&str; 4] = ["PORT", "PERMISSIONS", "PLUGIN", "SEAL"];
 
 /// The arguments of `ap run`.

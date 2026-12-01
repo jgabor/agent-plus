@@ -1170,7 +1170,7 @@ fn once(value: &Value) -> Result<(), Problem> {
 /// A key that appears twice in one object in `value`, after the keys of
 /// the objects it is in. An object's own comes before any in the objects
 /// inside it. `json` bounds how deep this goes.
-fn repeated(value: &Value) -> Option<String> {
+pub(crate) fn repeated(value: &Value) -> Option<String> {
     match value {
         Value::Object(members) => match json::repeated(members) {
             Some(key) => Some(key.to_string()),
@@ -1212,7 +1212,7 @@ fn paths<'v>(
 /// Each format's paths start with `./`, and `.` is the root itself where
 /// `dot` allows it, and nowhere else. A path with `..` in it is refused, as Claude Code's
 /// validator refuses one, so no path leaves the plugin.
-fn path(raw: &str, dot: bool) -> Result<String, Problem> {
+pub(crate) fn path(raw: &str, dot: bool) -> Result<String, Problem> {
     let wrong = || Problem::Path(raw.to_string());
     let rest = match raw.strip_prefix("./") {
         Some(rest) => rest,
@@ -1233,7 +1233,7 @@ fn path(raw: &str, dot: bool) -> Result<String, Problem> {
     Ok(parts.join("/"))
 }
 
-fn join(dir: &str, path: &str) -> String {
+pub(crate) fn join(dir: &str, path: &str) -> String {
     match (dir, path) {
         ("", path) => path.to_string(),
         (dir, "") => dir.to_string(),

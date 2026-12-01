@@ -1,0 +1,32 @@
+d 755 0:0 /
+d 755 0:0 /home
+d 755 1000:1000 /home/agent
+d 755 1000:1000 /home/agent/.codex
+d 755 1000:1000 /home/agent/.codex/plugins
+d 755 1000:1000 /home/agent/.codex/plugins/cache
+d 755 1000:1000 /home/agent/.codex/plugins/cache/ap
+d 755 1000:1000 /home/agent/.codex/plugins/cache/ap/tools
+d 755 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local
+f 644 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/mcp.json
+f 644 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/plugin.json
+f 755 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/server.sh
+d 755 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/skills
+d 755 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/skills/lint
+f 644 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/skills/lint/SKILL.md
+=== /home/agent/.codex/plugins/cache/ap/tools/local/mcp.json
+{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {"notes": {"type": "stdio", "command": "./server.sh"}}}
+=== /home/agent/.codex/plugins/cache/ap/tools/local/plugin.json
+{"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "tools"}
+=== /home/agent/.codex/plugins/cache/ap/tools/local/server.sh
+#!/bin/sh
+exec cat
+=== /home/agent/.codex/plugins/cache/ap/tools/local/skills/lint/SKILL.md
+---
+name: lint
+description: Lints the code.
+---
+
+Run the linter.
+=== /etc/codex/config.toml
+[plugins."tools@ap"]
+enabled = true

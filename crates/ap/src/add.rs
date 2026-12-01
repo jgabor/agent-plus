@@ -1,6 +1,7 @@
 //! Turns what an `ADD` copies into a layer, by SPEC.md's `### ADD`: the
-//! layer's key, and its EROFS image. A local `SKILL` or `MCP` source is
-//! captured the same way, by SPEC.md's `### SKILL` and `### MCP`.
+//! layer's key, and its EROFS image. A local `SKILL`, `MCP`, or `PLUGIN`
+//! source is captured the same way, by SPEC.md's `### SKILL`, `### MCP`, and
+//! `### PLUGIN`.
 //!
 //! Every file is read once, into memory, so the key and the image come from
 //! the same bytes. A directory is walked through the handles it opens, one
@@ -15,7 +16,7 @@ use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use agentfile::Add;
+use agentfile::{Add, Harness};
 use graviola::hashing::sha2::Sha256Context;
 
 use crate::gitignore::Gitignore;
@@ -57,7 +58,7 @@ fn join(path: &mut Vec<u8>, name: &[u8]) {
     path.extend_from_slice(name);
 }
 
-/// What one `ADD`, `SKILL`, or `MCP` puts in the image.
+/// What one `ADD`, `SKILL`, `MCP`, or `PLUGIN` puts in the image.
 pub struct Layer {
     /// Where the content lands, relative to the root of the image.
     content: Vec<u8>,
@@ -71,6 +72,7 @@ pub struct Layer {
     root: BTreeMap<Vec<u8>, Entry>,
 }
 
+#[derive(Clone)]
 enum Entry {
     Dir(u16, BTreeMap<Vec<u8>, Entry>),
     File(u16, Vec<u8>),
@@ -179,7 +181,6 @@ impl Layer {
         guest: &str,
         prefer: extensions::mcp::Format,
     ) -> io::Result<(Layer, Vec<extensions::mcp::Server>)> {
-        use extensions::mcp::Error;
         let shown = host.path().display().to_string();
         let (walk, mode, entries) = source_dir(host)?;
         let mut files = BTreeMap::new();
@@ -188,27 +189,194 @@ impl Layer {
             read_listed(&files, path)
         });
         let at = |path: &str| host.path().join(path).display().to_string();
-        let (_, servers) = found.map_err(|error| {
-            io::Error::other(match error {
-                Error::NoFile => format!("{shown}: {error}"),
-                Error::Read { path, error } => format!("couldn't read {}: {error}", at(&path)),
-                Error::Invalid {
-                    path,
-                    server,
-                    problem,
-                } => Error::Invalid {
-                    path: at(&path),
-                    server,
-                    problem,
-                }
-                .to_string(),
-            })
-        })?;
+        let (_, servers) = found.map_err(|error| io::Error::other(mcp_error(error, at, &shown)))?;
         let layer = Layer::new(walk, guest, Some(Entry::Dir(mode, entries)), |hash| {
             field(hash, b"MCP");
             field(hash, source.as_bytes());
         });
         Ok((layer, servers))
+    }
+
+    /// Reads the plugins that `PLUGIN <source> <names>` installs for
+    /// `harness`, from the directory `host`, which the caller resolved from
+    /// the local `source` as written, and puts each one in the adapter's
+    /// plugins directory, at the place the adapter gives the plugin that
+    /// `first` counts from 1. The directory is captured as [`Layer::read`]
+    /// captures one for `ADD`. Without names, the source is one plugin.
+    /// With names, it is a marketplace in the harness's own format, and the
+    /// names pick its entries, each a directory in it. Each plugin must be
+    /// in the harness's own format, as SPEC.md's `PLUGIN` says, and is put
+    /// there as it is, with the manifest the adapter gives one that needs
+    /// it.
+    pub fn plugins(
+        source: &str,
+        names: &[String],
+        host: &HostPath,
+        harness: Harness,
+        first: usize,
+    ) -> io::Result<(Layer, Vec<extensions::plugin::Plugin>)> {
+        use extensions::marketplace::{self, Source};
+        let shown = host.path().display().to_string();
+        let fail = |message: String| io::Error::other(format!("{shown}: {message}"));
+        let (walk, mode, entries) = source_dir(host)?;
+        let mut files = BTreeMap::new();
+        list_files(&entries, &mut Vec::new(), &mut files);
+        let read = |path: &str| read_listed(&files, path).map(<[u8]>::to_vec);
+        let at = |path: &str| host.path().join(path).display().to_string();
+        let own = match harness {
+            Harness::Claude => marketplace::Format::ClaudeCode,
+            Harness::Codex => marketplace::Format::Codex,
+        };
+        let other = match own {
+            marketplace::Format::ClaudeCode => marketplace::Format::Codex,
+            marketplace::Format::Codex => marketplace::Format::ClaudeCode,
+        };
+        let found = [own, other]
+            .into_iter()
+            .find(|format| files.contains_key(format.file()));
+        let read_marketplace = |format: marketplace::Format| {
+            marketplace::read(format, read).map_err(|error| match error {
+                marketplace::Error::Read { path, error } => {
+                    io::Error::other(format!("couldn't read {}: {error}", at(&path)))
+                }
+                marketplace::Error::Invalid { path, problem } => {
+                    io::Error::other(format!("{}: {problem}", at(&path)))
+                }
+            })
+        };
+        let listed = |entries: &[marketplace::Entry]| {
+            let names: Vec<String> = (entries.iter())
+                .map(|entry| format!("`{}`", entry.name))
+                .collect();
+            match names.is_empty() {
+                true => "it lists none".to_string(),
+                false => format!("it lists {}", names.join(", ")),
+            }
+        };
+        // Each plugin's directory in the source, and the name a plugin with
+        // no manifest takes.
+        let mut dirs: Vec<(String, String)> = Vec::new();
+        let manifests = [
+            extensions::plugin::CLAUDE_CODE,
+            extensions::plugin::ROOT,
+            extensions::plugin::CODEX,
+        ];
+        match (names.is_empty(), found) {
+            (true, Some(format)) if !manifests.iter().any(|it| files.contains_key(*it)) => {
+                let entries = read_marketplace(format)?;
+                return Err(fail(format!(
+                    "this is a marketplace, not a plugin, so name the plugins to install from \
+                     it, and {}",
+                    listed(&entries)
+                )));
+            }
+            (true, _) => {
+                let name = (host.path().file_name())
+                    .map_or(String::new(), |name| name.to_string_lossy().into_owned());
+                dirs.push((String::new(), name));
+            }
+            (false, None) => {
+                return Err(fail(
+                    "this isn't a marketplace, so `PLUGIN` can't take plugin names from it"
+                        .to_string(),
+                ));
+            }
+            (false, Some(found)) => {
+                if found != own {
+                    return Err(fail(format!(
+                        "this marketplace's manifest isn't {}'s own, and `ap` doesn't translate \
+                         one yet",
+                        crate::adapter::reserved(harness).harness
+                    )));
+                }
+                let entries = read_marketplace(own)?;
+                for name in names {
+                    let Some(entry) = entries.iter().find(|entry| entry.name == *name) else {
+                        return Err(fail(format!(
+                            "the marketplace has no plugin named `{name}`, and {}",
+                            listed(&entries)
+                        )));
+                    };
+                    if let Some(key) = entry.component {
+                        return Err(fail(format!(
+                            "the plugin `{name}` sets `{key}` in its marketplace entry, and `ap` \
+                             doesn't build a plugin from an entry's components yet"
+                        )));
+                    }
+                    let dir = match &entry.source {
+                        Source::Path(dir) => dir,
+                        Source::Other(kind) => {
+                            return Err(fail(format!(
+                                "the plugin `{name}` has a `{kind}` source, and `ap` builds a \
+                                 marketplace's plugin only from a directory in it so far"
+                            )));
+                        }
+                    };
+                    dirs.push((dir.clone(), name.clone()));
+                }
+            }
+        }
+        let mut children = BTreeMap::new();
+        let mut read_plugins = Vec::new();
+        for (index, (dir, name)) in dirs.into_iter().enumerate() {
+            let tree = match dir.as_str() {
+                "" => Some(Entry::Dir(mode, entries.clone())),
+                dir => find(&entries, dir).cloned(),
+            };
+            let Some(Entry::Dir(dir_mode, mut tree)) = tree else {
+                return Err(fail(format!(
+                    "the plugin `{name}` is at `./{dir}`, which isn't a directory in it"
+                )));
+            };
+            let inside = |path: &str| match dir.as_str() {
+                "" => path.to_string(),
+                dir => format!("{dir}/{path}"),
+            };
+            let prefix = match dir.as_str() {
+                "" => String::new(),
+                dir => format!("{dir}/"),
+            };
+            let paths = (files.keys()).filter_map(|path| path.strip_prefix(prefix.as_str()));
+            let plugin =
+                extensions::plugin::read(&name, paths, harness, |path| read(&inside(path)))
+                    .map_err(|error| plugin_error(error, |path| at(&inside(path)), &shown))?;
+            let own = match harness {
+                Harness::Claude => extensions::plugin::Format::ClaudeCode,
+                Harness::Codex => extensions::plugin::Format::AgentPlugins,
+            };
+            if plugin.format != own {
+                let format = match plugin.format {
+                    extensions::plugin::Format::ClaudeCode => "Claude Code",
+                    extensions::plugin::Format::AgentPlugins => "Agent Plugins 1.0",
+                    extensions::plugin::Format::Codex => "Codex `.codex-plugin`",
+                };
+                return Err(fail(format!(
+                    "the plugin `{}` is in the {format} format, and `ap` doesn't translate it \
+                     for {} yet",
+                    plugin.name,
+                    crate::adapter::reserved(harness).harness
+                )));
+            }
+            let has_one = files.contains_key(&inside(extensions::plugin::CLAUDE_CODE));
+            if let Some((path, manifest)) =
+                crate::adapter::plugin_manifest(harness, &plugin.name, has_one)
+            {
+                put(&mut tree, path, Entry::File(0o644, manifest));
+            }
+            let place = crate::adapter::plugin_dir(harness, first + index, &plugin.name);
+            put(&mut children, &place, Entry::Dir(dir_mode, tree));
+            read_plugins.push(plugin);
+        }
+        let guest = crate::adapter::plugins(harness);
+        let layer = Layer::new(walk, guest, Some(Entry::Dir(PARENT, children)), |hash| {
+            field(hash, b"PLUGIN");
+            field(hash, source.as_bytes());
+            hash.update(&(names.len() as u64).to_le_bytes());
+            for name in names {
+                field(hash, name.as_bytes());
+            }
+        });
+        Ok((layer, read_plugins))
     }
 
     /// Whether the content has a file or a symlink at `path`, which is
@@ -424,6 +592,83 @@ fn list_files<'a>(
             }
         }
         rel.truncate(len);
+    }
+}
+
+/// The entry at `path`, relative to `entries`.
+fn find<'a>(entries: &'a BTreeMap<Vec<u8>, Entry>, path: &str) -> Option<&'a Entry> {
+    let (name, rest) = match path.split_once('/') {
+        Some((name, rest)) => (name, Some(rest)),
+        None => (path, None),
+    };
+    match (entries.get(name.as_bytes())?, rest) {
+        (entry, None) => Some(entry),
+        (Entry::Dir(_, inside), Some(rest)) => find(inside, rest),
+        _ => None,
+    }
+}
+
+/// Puts `entry` at `path`, relative to `entries`, in place of what is
+/// there, with a directory of mode [`PARENT`] for each folder above it
+/// that isn't one.
+fn put(entries: &mut BTreeMap<Vec<u8>, Entry>, path: &str, entry: Entry) {
+    match path.split_once('/') {
+        None => {
+            entries.insert(path.as_bytes().to_vec(), entry);
+        }
+        Some((name, rest)) => {
+            let folder = (entries.entry(name.as_bytes().to_vec()))
+                .and_modify(|it| {
+                    if !matches!(it, Entry::Dir(..)) {
+                        *it = Entry::Dir(PARENT, BTreeMap::new());
+                    }
+                })
+                .or_insert_with(|| Entry::Dir(PARENT, BTreeMap::new()));
+            if let Entry::Dir(_, inside) = folder {
+                put(inside, rest, entry);
+            }
+        }
+    }
+}
+
+/// `error`, from reading the plugin shown as `shown`, with each path in it
+/// as `at` shows it.
+fn plugin_error(
+    error: extensions::plugin::Error,
+    at: impl Fn(&str) -> String,
+    shown: &str,
+) -> io::Error {
+    use extensions::{plugin::Error, skill};
+    io::Error::other(match error {
+        Error::Read { path, error } | Error::Skill(skill::Error::Read { path, error }) => {
+            format!("couldn't read {}: {error}", at(&path))
+        }
+        Error::Invalid { path, problem } => format!("{}: {problem}", at(&path)),
+        Error::Skill(skill::Error::Invalid { path, problem }) => {
+            format!("{}: {problem}", at(&path))
+        }
+        Error::Mcp(error) => mcp_error(error, at, shown),
+        error => format!("{shown}: {error}"),
+    })
+}
+
+/// What `error`, from reading the MCP servers in the source shown as
+/// `shown`, says, with each path in it as `at` shows it.
+fn mcp_error(error: extensions::mcp::Error, at: impl Fn(&str) -> String, shown: &str) -> String {
+    use extensions::mcp::Error;
+    match error {
+        Error::NoFile => format!("{shown}: {error}"),
+        Error::Read { path, error } => format!("couldn't read {}: {error}", at(&path)),
+        Error::Invalid {
+            path,
+            server,
+            problem,
+        } => Error::Invalid {
+            path: at(&path),
+            server,
+            problem,
+        }
+        .to_string(),
     }
 }
 

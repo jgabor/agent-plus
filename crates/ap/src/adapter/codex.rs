@@ -100,12 +100,28 @@ pub const SKILLS: &str = "/home/agent/.agents/skills";
 pub const SKILL_DEPTH: usize = 6;
 /// The user configuration.
 pub const CONFIGURATION: &str = "/home/agent/.codex/config.toml";
-/// The file the adapter writes the MCP servers in: Codex's system
-/// configuration, which Codex reads each time it starts, below the user's,
+/// The file the adapter writes the MCP servers and plugins in: Codex's
+/// system configuration, which Codex reads each time it starts, below the user's,
 /// as <https://learn.chatgpt.com/docs/config-file/config-basic> says. Codex
 /// 0.172.0 reads it. It is outside the agent's home, so a rebuild's servers
 /// reach a persisted home.
 pub const MCP_CONFIG: &str = "/etc/codex/config.toml";
+/// Where Codex keeps the plugins it installed and their data, in
+/// [`HOME_DIRECTORY`].
+pub const PLUGIN_STATE: &str = "/home/agent/.codex/plugins";
+/// The directory that holds the plugins from `PLUGIN`, each in a directory
+/// of its own: where Codex 0.171.0 finds the plugins it installed from the
+/// marketplace [`MARKETPLACE`], in `plugins/cache` of its home.
+pub const PLUGINS: &str = "/home/agent/.codex/plugins/cache/ap";
+/// The marketplace that Codex's configuration names the plugins in
+/// [`PLUGINS`] by. `ap` adds no marketplace by that name, so Codex never
+/// installs or refreshes them.
+pub const MARKETPLACE: &str = "ap";
+/// The version Codex 0.171.0 loads a plugin at, before any other, when the
+/// plugin has it: `local`, as `DEFAULT_PLUGIN_VERSION` and
+/// `active_plugin_version` in `codex-rs/core-plugin-common/src/installed.rs`
+/// say at tag `rust-v0.172.0`.
+const VERSION: &str = "local";
 /// Where the harness layer puts Codex's code-mode host, which Codex runs
 /// its tools through: beside Codex, where Codex 0.171.0 looks for it.
 pub const CODE_MODE_HOST: &str = "/usr/local/bin/codex-code-mode-host";
@@ -225,6 +241,30 @@ pub fn files(system: &[Vec<u8>]) -> Vec<(&'static str, Vec<u8>)> {
     }
     files.push((CONFIGURATION, CONFIGURATION_TEXT.as_bytes().to_vec()));
     files
+}
+
+/// What [`MCP_CONFIG`] holds for the plugins named `names`, in their
+/// order: a table for each, which turns it on by its key, its name, `@`,
+/// and [`MARKETPLACE`], as <https://learn.chatgpt.com/docs/config-file/config-reference>
+/// says of `plugins.<plugin>.enabled`. Codex 0.171.0 then loads each one
+/// from its directory in [`PLUGINS`] each time it starts, with no
+/// marketplace and no install step, as `load_plugin` in
+/// `codex-rs/core-plugins/src/loader.rs` does at tag `rust-v0.172.0`.
+pub fn plugins<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<u8> {
+    let tables: Vec<String> = (names.into_iter())
+        .map(|name| {
+            let key = toml_string(&format!("{name}@{MARKETPLACE}"));
+            format!("[plugins.{key}]\nenabled = true\n")
+        })
+        .collect();
+    tables.join("\n").into_bytes()
+}
+
+/// The directory in [`PLUGINS`] of the plugin named `name`: Codex finds a
+/// plugin's files in a directory named after its version, below one named
+/// after the plugin, and takes [`VERSION`] before any other.
+pub fn plugin_dir(name: &str) -> String {
+    format!("{name}/{VERSION}")
 }
 
 /// What [`MCP_CONFIG`] holds for `servers`, in their order, as the

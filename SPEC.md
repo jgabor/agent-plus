@@ -1339,6 +1339,8 @@ that format keeps it:
   have names of their own, so a skill and a subagent may share one. An MCP
   server in both `.mcp.json` and a Claude Code manifest's `mcpServers` is an
   error too.
+- Two plugins with the same name, from one `PLUGIN` instruction or several,
+  are an error.
 - `ap` writes each component's fields as its plugin sets them, such as a
   command's `model` and allowed tools, a skill's or subagent's `model`, and
   an MCP server's `env`. `MODEL`, `EFFORT`, `MODE`, `ENV`, and `SECRET`

@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod json;
+pub mod marketplace;
 pub mod mcp;
 pub mod plugin;
 pub mod skill;

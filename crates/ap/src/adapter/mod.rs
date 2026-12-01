@@ -129,7 +129,11 @@ pub fn persisted(
         Harness::Codex => (
             codex::HOME_DIRECTORY,
             codex::SIGNED_IN,
-            &[codex::INSTRUCTIONS, codex::CONFIGURATION],
+            &[
+                codex::INSTRUCTIONS,
+                codex::CONFIGURATION,
+                codex::PLUGIN_STATE,
+            ],
             codex::SESSIONS,
         ),
     };
@@ -177,6 +181,64 @@ pub fn mcp_file(harness: Harness, servers: &[Server]) -> (&'static str, Vec<u8>)
     match harness {
         Harness::Claude => (claude::MCP_CONFIG, claude::mcp(servers)),
         Harness::Codex => (codex::MCP_CONFIG, codex::mcp(servers)),
+    }
+}
+
+/// Where the adapter for `harness` puts the plugins from `PLUGIN`, each in
+/// the directory below it that [`plugin_dir`] names.
+pub fn plugins(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Claude => claude::PLUGINS,
+        Harness::Codex => codex::PLUGINS,
+    }
+}
+
+/// The directory in [`plugins`] of the `index`th plugin, counted from 1,
+/// which is named `name`.
+pub fn plugin_dir(harness: Harness, index: usize, name: &str) -> String {
+    match harness {
+        Harness::Claude => claude::plugin_dir(index),
+        Harness::Codex => codex::plugin_dir(name),
+    }
+}
+
+/// The manifest the adapter for `harness` writes in a plugin of its own
+/// format named `name`, relative to the plugin's directory, with its
+/// content, if the plugin needs one: a Claude Code plugin with none of its
+/// own, from [`claude::manifest`].
+pub fn plugin_manifest(
+    harness: Harness,
+    name: &str,
+    has_one: bool,
+) -> Option<(&'static str, Vec<u8>)> {
+    match harness {
+        Harness::Claude => (!has_one).then(|| claude::manifest(name)),
+        Harness::Codex => None,
+    }
+}
+
+/// The files the adapter for `harness` writes for MCP servers and plugins,
+/// each by guest path, with its content: the file that holds `servers`,
+/// when the Agentfile has an `MCP` line, from [`mcp_file`], and for Codex,
+/// the tables in that file that turn on each plugin named in `plugins`.
+/// Claude Code gets its plugins on its command line.
+pub fn extension_files(
+    harness: Harness,
+    servers: Option<&[Server]>,
+    plugins: &[String],
+) -> Vec<(&'static str, Vec<u8>)> {
+    let mcp = servers.map(|servers| mcp_file(harness, servers));
+    match harness {
+        Harness::Codex if !plugins.is_empty() => {
+            let mut content = mcp.map(|(_, content)| content).unwrap_or_default();
+            let tables = codex::plugins(plugins.iter().map(String::as_str));
+            if !content.is_empty() {
+                content.push(b'\n');
+            }
+            content.extend(tables);
+            vec![(codex::MCP_CONFIG, content)]
+        }
+        _ => mcp.into_iter().collect(),
     }
 }
 

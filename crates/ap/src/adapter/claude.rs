@@ -70,6 +70,12 @@ pub const STATE: &str = "/home/agent/.claude.json";
 /// home, so a rebuild's servers reach a persisted home.
 pub const MCP_CONFIG: &str = "/etc/ap/mcp.json";
 
+/// The directory that holds the plugins from `PLUGIN`, each in a directory
+/// of its own, which `--plugin-dir` points Claude Code at each time it
+/// starts. It is outside the agent's home, so a rebuild's plugins reach a
+/// persisted home.
+pub const PLUGINS: &str = "/etc/ap/plugins";
+
 /// The variable that sets the effort of a version without `--effort`.
 pub const EFFORT_VARIABLE: &str = "CLAUDE_CODE_EFFORT_LEVEL";
 
@@ -330,6 +336,35 @@ fn json_object(table: &BTreeMap<String, String>) -> String {
 /// it finds on its own too.
 pub fn mcp_arguments() -> Vec<String> {
     vec!["--mcp-config".to_owned(), MCP_CONFIG.to_owned()]
+}
+
+/// The arguments that point Claude Code at each of `count` plugins, in
+/// [`PLUGINS`]: `--plugin-dir` before each one's directory, from
+/// [`plugin_dir`]. Claude Code 2.1.323 loads the plugin in each directory
+/// that the flag names, for the session, without installing it, as
+/// <https://code.claude.com/docs/en/plugins/create.md> says.
+pub fn plugin_arguments(count: usize) -> Vec<String> {
+    (1..=count)
+        .flat_map(|index| {
+            let dir = format!("{PLUGINS}/{}", plugin_dir(index));
+            ["--plugin-dir".to_owned(), dir]
+        })
+        .collect()
+}
+
+/// The directory in [`PLUGINS`] of the `index`th plugin, counted from 1.
+/// Its manifest names it, so the directory's name needn't.
+pub fn plugin_dir(index: usize) -> String {
+    index.to_string()
+}
+
+/// The manifest of a plugin named `name` that has none of its own, where
+/// Claude Code reads one: its `.claude-plugin/plugin.json`, relative to the
+/// plugin's directory. Claude Code would name a plugin without one after
+/// its directory, which isn't the directory `ap` read it from.
+pub fn manifest(name: &str) -> (&'static str, Vec<u8>) {
+    let manifest = format!("{{\n  \"name\": {}\n}}\n", json_string(name));
+    (".claude-plugin/plugin.json", manifest.into_bytes())
 }
 
 /// `directory` and every directory above it, from `/` down, with `.` and

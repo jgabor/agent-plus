@@ -47,6 +47,8 @@ pub const GOING: u8 = b'g';
 /// Set in the worker that a merge runs in, to the id of the worker's parent,
 /// or of the xtask of `main` that the worker runs, which names itself.
 const WORKER_OF: &str = "XTASK_MERGE_WORKER_OF";
+/// Set on the supervisor that a merge starts in a session of its own.
+const SUPERVISOR: &str = "XTASK_MERGE_SUPERVISOR";
 /// Set in a merge that runs the xtask of `main`, to that `main`.
 const CHECKS_OF: &str = "XTASK_MERGE_CHECKS_OF";
 /// Set in the xtask of `main` that a merge runs, to the head on which the
@@ -99,9 +101,6 @@ fn sequence(
     keep_budgets: bool,
     thread: Option<&str>,
 ) -> Result<Verdict, Problem> {
-    if !is_worker() {
-        supervise(pr);
-    }
     let command = mode.command();
     let number: u64 = pr
         .parse()
@@ -111,6 +110,9 @@ fn sequence(
         return Err(Problem(format!(
             "`{command}` works on a repository, so run it at the top of a git checkout"
         )));
+    }
+    if !is_worker() {
+        supervise(&root, number, command);
     }
     let gh = Gh::new(&root);
     let status = Status::watched(&root, number);
@@ -797,16 +799,23 @@ fn tell_supervisor(report: u8) -> Result<(), Problem> {
     fs::File::from(fd).write_all(&[report]).map_err(couldnt)
 }
 
-/// Runs this merge again as a worker in a process group that its watcher
-/// leads, which everything the merge starts joins, and stops the group when
-/// the worker ends, however it ends. So nothing the merge started outlives it,
-/// even a command that ignores its parent's exit. Only `gh pr merge` leaves
-/// the group, so that it keeps the slot until it finishes, and the journey's
-/// steps and the bench's runs, which run in groups of their own that their
-/// watchers and `timeout` stop.
-fn supervise(pr: &str) -> ! {
-    match supervised(pr) {
-        Ok(code) => process::exit(code),
+/// Runs the merge under a supervisor, and ends as the merge does. A worker's
+/// harness can stop the command that runs a merge, as Claude Code does at its
+/// limit by killing each process in the command's session. So the supervisor
+/// runs in a session of its own, through `setsid`, which comes with Linux,
+/// where a merge runs. A merge that another merge's proof starts, as that
+/// proof's tests do, keeps its supervisor here, so that it ends with that
+/// proof.
+fn supervise(root: &Path, number: u64, command: &str) -> ! {
+    let ended = if env::var_os(SUPERVISOR).is_some() {
+        Run::start(root, number).map(|run| run.end(supervised(root, number, Some(&run))))
+    } else if cfg!(target_os = "linux") && env::var_os(WORKER_OF).is_none() {
+        detach(root, number, command)
+    } else {
+        supervised(root, number, None)
+    };
+    match ended {
+        Ok(status) => end_as(status),
         Err(Problem(message)) => {
             eprintln!("error: {message}");
             process::exit(2);
@@ -814,37 +823,226 @@ fn supervise(pr: &str) -> ! {
     }
 }
 
-fn supervised(pr: &str) -> Result<i32, Problem> {
+/// Starts the supervisor in a session of its own, waits for it, and ends as
+/// it does. If a run of the PR that another command started still goes on, as
+/// one whose command was stopped, this waits for that one instead, and ends as
+/// it ended. Only this process holds the other end of the supervisor's input,
+/// so the input ends when this process does.
+fn detach(root: &Path, number: u64, command: &str) -> Result<process::ExitStatus, Problem> {
+    if let Some(ended) = Run::join(root, number, command)? {
+        return Ok(ended);
+    }
+    let couldnt = |what: &str, e: io::Error| Problem(format!("couldn't {what}: {e}"));
+    let (input, _alive) = io::pipe().map_err(|e| couldnt("make a pipe", e))?;
+    let program = env::current_exe().map_err(|e| couldnt("find this program", e))?;
+    let mut supervisor = process::Command::new("setsid")
+        .arg(program)
+        .args(env::args_os().skip(1))
+        .env(SUPERVISOR, "1")
+        .stdin(input)
+        .spawn()
+        .map_err(|e| couldnt("start the merge", e))?;
+    supervisor
+        .wait()
+        .map_err(|e| couldnt("wait for the merge", e))
+}
+
+/// Runs this merge again as a worker in a process group that its watcher
+/// leads, which everything the merge starts joins, and stops the group when
+/// the worker ends, however it ends. So nothing the merge started outlives it,
+/// even a command that ignores its parent's exit. Only `gh pr merge` leaves
+/// the group, so that it keeps the slot until it finishes, and the journey's
+/// steps and the bench's runs, which run in groups of their own that their
+/// watchers and `timeout` stop. In a `run`, the worker's output goes to the
+/// caller and into the run, and the merge goes on once it holds the slot,
+/// even if its caller ends.
+fn supervised(root: &Path, number: u64, run: Option<&Run>) -> Result<process::ExitStatus, Problem> {
     let couldnt = |what: &str, e: io::Error| Problem(format!("couldn't {what}: {e}"));
     let (reports, report) = io::pipe().map_err(|e| couldnt("make a pipe", e))?;
     let program = env::current_exe().map_err(|e| couldnt("find this program", e))?;
-    let (mut worker, watcher) = group::start(
-        process::Command::new(program)
-            .args(env::args_os().skip(1))
-            .env(WORKER_OF, process::id().to_string())
-            .stdin(report),
-    )
-    .map_err(|e| couldnt("start the merge", e))?;
+    let mut command = process::Command::new(program);
+    command
+        .args(env::args_os().skip(1))
+        .env(WORKER_OF, process::id().to_string())
+        .env_remove(SUPERVISOR)
+        .stdin(report);
+    let (told, teed) = mpsc::channel();
+    if let Some(run) = run {
+        let (out, to_out) = io::pipe().map_err(|e| couldnt("make a pipe", e))?;
+        let (err, to_err) = io::pipe().map_err(|e| couldnt("make a pipe", e))?;
+        command.stdout(to_out).stderr(to_err);
+        tee(out, io::stdout(), &run.out, told.clone())?;
+        tee(err, io::stderr(), &run.err, told.clone())?;
+    }
+    drop(told);
+    let started = group::start(&mut command);
+    // The worker's ends of the pipes, so that only the worker's group holds
+    // them.
+    drop(command);
+    let (mut worker, watcher) = started.map_err(|e| couldnt("start the merge", e))?;
     let group = watcher.group();
     let seconds = env::var(TIMEOUT_OVERRIDE)
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(TIMEOUT_SECONDS);
-    let timed_out = time_out(reports, group, seconds);
+    let watch = time_out(reports, group, seconds);
+    if run.is_some() {
+        stop_before_the_slot(Arc::clone(&watch), group);
+    }
     let status = worker.wait().map_err(|e| couldnt("wait for the merge", e));
+    *watch.ended.lock().unwrap_or_else(PoisonError::into_inner) = true;
     watcher.stop();
     let status = status?;
-    if status.code().is_none() && timed_out.load(Ordering::SeqCst) {
-        eprintln!("merge: stopped at the {seconds} second timeout. Run it again to restart");
-        // The worker is gone, so this is the head that the PR shows.
-        match (pr.parse(), workspace::root()) {
-            (Ok(number), Ok(root)) => Status::new(&root, number).failed(STOPPED_AT_THE_TIMEOUT),
-            (_, Err(Problem(message))) => eprintln!("merge: couldn't post `{GATE}`: {message}"),
-            (Err(_), _) => {}
+    // What the worker said reaches the caller and the run before this ends.
+    // A process that left the group can keep its output open, so this waits
+    // only a moment for it.
+    let until = Instant::now() + Duration::from_secs(5);
+    while teed
+        .recv_timeout(until.saturating_duration_since(Instant::now()))
+        .is_ok()
+    {}
+    if status.code().is_none() && watch.timed_out.load(Ordering::SeqCst) {
+        let said = format!("merge: stopped at the {seconds} second timeout. Run it again to restart");
+        match run {
+            Some(run) => run.say(&said),
+            None => eprintln!("{said}"),
         }
-        return Ok(1);
+        // The worker is gone, so this is the head that the PR shows.
+        Status::new(root, number).failed(STOPPED_AT_THE_TIMEOUT);
+        return Ok(process::ExitStatus::from_raw(1 << 8));
     }
-    end_as(status)
+    Ok(status)
+}
+
+/// Copies what the worker says to `to`, the caller's, while the caller is
+/// there to read it, and into `log`, which the next command for the PR reads.
+/// Sends on `done` once nothing holds the other end of `from`.
+fn tee(
+    mut from: io::PipeReader,
+    mut to: impl Write + Send + 'static,
+    log: &fs::File,
+    done: mpsc::Sender<()>,
+) -> Result<(), Problem> {
+    let mut log = log
+        .try_clone()
+        .map_err(|e| Problem(format!("couldn't keep what the merge says: {e}")))?;
+    thread::spawn(move || {
+        let mut chunk = [0; 8192];
+        while let Ok(read @ 1..) = from.read(&mut chunk) {
+            let _ = to.write_all(&chunk[..read]).and_then(|()| to.flush());
+            let _ = log.write_all(&chunk[..read]);
+        }
+        let _ = done.send(());
+    });
+    Ok(())
+}
+
+/// Stops the worker's group if its caller ends before the worker has held
+/// the slot, as when the caller's command is stopped. Once the worker has held
+/// it, the merge goes on to its verdict, because a merge that stopped then
+/// would wait at the back of the queue again. Only the caller holds the other
+/// end of this process's input, so the input ends when the caller does.
+fn stop_before_the_slot(watch: Arc<Watch>, group: u32) {
+    thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin(), &mut io::sink());
+        let ended = watch.ended.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*ended && !watch.held.load(Ordering::SeqCst) {
+            group::stop(group);
+        }
+    });
+}
+
+/// A merge whose supervisor runs in a session of its own. It holds a lock
+/// while it runs, and keeps what the merge says and how it ends, so that the
+/// next command for the PR can wait for it, and end as it ended.
+struct Run {
+    path: PathBuf,
+    out: fs::File,
+    err: fs::File,
+    _held: fs::File,
+}
+
+impl Run {
+    /// Named by the PR, among the locks that every worktree shares.
+    fn path(root: &Path, number: u64) -> Result<PathBuf, Problem> {
+        Ok(lock::directory(root)?
+            .join("merge-runs")
+            .join(number.to_string()))
+    }
+
+    /// Holds the PR's run, once any other has ended, and starts what it keeps
+    /// afresh.
+    fn start(root: &Path, number: u64) -> Result<Run, Problem> {
+        let path = Run::path(root, number)?;
+        let held = hold(&path, true)?.expect("a blocking lock is always taken");
+        let _ = fs::remove_file(path.with_extension("end"));
+        let create = |extension: &str| {
+            let file = path.with_extension(extension);
+            fs::File::create(&file)
+                .map_err(|e| Problem(format!("couldn't create {}: {e}", file.display())))
+        };
+        Ok(Run {
+            out: create("out")?,
+            err: create("err")?,
+            path,
+            _held: held,
+        })
+    }
+
+    /// Says `text` on stderr, as the merge does.
+    fn say(&self, text: &str) {
+        eprintln!("{text}");
+        let _ = writeln!(&self.err, "{text}");
+    }
+
+    /// Keeps how the merge ended, as a code, which an error makes 2.
+    fn end(&self, ended: Result<process::ExitStatus, Problem>) -> process::ExitStatus {
+        let status = ended.unwrap_or_else(|Problem(message)| {
+            self.say(&format!("error: {message}"));
+            process::ExitStatus::from_raw(2 << 8)
+        });
+        let _ = fs::write(self.path.with_extension("end"), code(status).to_string());
+        status
+    }
+
+    /// Waits for a run of the PR that another command started, then says
+    /// what it said, and ends as it ended. `None` if no run goes on.
+    fn join(
+        root: &Path,
+        number: u64,
+        command: &str,
+    ) -> Result<Option<process::ExitStatus>, Problem> {
+        let path = Run::path(root, number)?;
+        if hold(&path, false)?.is_some() {
+            return Ok(None);
+        }
+        eprintln!(
+            "{command}: PR {number} waits for the run that an earlier command started, and ends as that run ends"
+        );
+        let _held = hold(&path, true)?;
+        let read = |extension: &str| {
+            let file = path.with_extension(extension);
+            fs::read(&file).map_err(|e| Problem(format!("couldn't read {}: {e}", file.display())))
+        };
+        let _ = io::stdout().write_all(&read("out")?);
+        let _ = io::stderr().write_all(&read("err")?);
+        let ended = read("end").ok().and_then(|code| {
+            String::from_utf8_lossy(&code).trim().parse::<i32>().ok()
+        });
+        let code = ended.ok_or_else(|| {
+            Problem(format!(
+                "the run of PR {number} that an earlier command started ended without saying how"
+            ))
+        })?;
+        Ok(Some(process::ExitStatus::from_raw(code << 8)))
+    }
+}
+
+/// The code that a shell gives for how a process ended.
+fn code(status: process::ExitStatus) -> i32 {
+    status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(9))
 }
 
 /// Exits as a child did, and dies as it did if it was killed, so that a
@@ -861,6 +1059,18 @@ fn end_as(status: process::ExitStatus) -> ! {
     process::exit(128 + signal)
 }
 
+/// What the supervisor knows of the worker, from its reports and the timeout.
+#[derive(Default)]
+struct Watch {
+    /// Whether the worker has held the slot.
+    held: AtomicBool,
+    /// Whether the timeout stopped the worker's group.
+    timed_out: AtomicBool,
+    /// Whether the worker has ended, after which nothing stops its group,
+    /// because the group's id can be another's once its watcher is reaped.
+    ended: Mutex<bool>,
+}
+
 /// Stops the worker's group once the worker has held the slot for the timeout,
 /// because a stuck merge would hold it for every other merge. A wait for the
 /// slot or a place doesn't count, because other work holds them, and neither
@@ -868,14 +1078,18 @@ fn end_as(status: process::ExitStatus) -> ! {
 /// whether it did. Only the caller exits, once the worker is reaped, because
 /// this thread can be slow to go on after the kill lands, and the caller would
 /// then see a killed worker and die as it did.
-fn time_out(reports: io::PipeReader, group: u32, seconds: u64) -> Arc<AtomicBool> {
-    let timed_out = Arc::new(AtomicBool::new(false));
-    let said = Arc::clone(&timed_out);
+fn time_out(reports: io::PipeReader, group: u32, seconds: u64) -> Arc<Watch> {
+    let watch = Arc::new(Watch::default());
+    let heard = Arc::clone(&watch);
+    let said = Arc::clone(&watch);
     let (slot_taken, taken) = mpsc::channel();
     thread::spawn(move || {
         let mut reports = reports;
         let mut report = [0; 1];
         while reports.read(&mut report).is_ok_and(|read| read > 0) {
+            if report[0] == SLOT {
+                heard.held.store(true, Ordering::SeqCst);
+            }
             if slot_taken.send(report[0]).is_err() {
                 break;
             }
@@ -904,10 +1118,10 @@ fn time_out(reports: io::PipeReader, group: u32, seconds: u64) -> Arc<AtomicBool
                 Err(mpsc::RecvTimeoutError::Timeout) => break,
             }
         }
-        said.store(true, Ordering::SeqCst);
+        said.timed_out.store(true, Ordering::SeqCst);
         group::stop(group);
     });
-    timed_out
+    watch
 }
 
 /// What is left of the timeout once `report` follows `last`. The worker ran or

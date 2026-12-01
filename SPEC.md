@@ -1595,6 +1595,10 @@ Bound hosts:
 
 - A hidden secret with neither `@<host>` nor an adapter default is an error.
 - A bound host with an empty label, such as `@.` or `@a..com`, is an error.
+- A bound host is a name that a `NETWORK` host rule takes, or an IPv4
+  address, with an optional final dot. Any other bound host, such as
+  `@-a.com`, `@1.2.3`, or a name with a label longer than 63 characters, is
+  an error.
 - A bound host that `NETWORK` denies is an error.
 - A bound host that is one of the harness's own hosts is an error, and so is
   a `SECRET` that uses a name the harness reads for sign-in. Use

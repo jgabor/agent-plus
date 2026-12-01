@@ -496,6 +496,71 @@ fn a_host_must_be_a_host_name() {
     }
 }
 
+// spec(SECRET): A bound host is a name that a `NETWORK` host rule takes, or an IPv4 address, with an optional final dot.
+#[test]
+fn a_bound_host_is_a_name_a_host_rule_takes_or_an_ipv4_address() {
+    let label = "a".repeat(63);
+    let long = format!("{label}.{label}.{label}.{}.com", "b".repeat(57));
+    assert_eq!(long.len(), 253);
+    for host in [
+        "a.com",
+        "a.com.",
+        "Api-1.Example.com",
+        "localhost",
+        "1a",
+        "xn--bcher-kva.example",
+        "host.ap.internal",
+        &format!("{label}.com"),
+        &long,
+        "10.0.0.1",
+        "10.0.0.1.",
+    ] {
+        let closed = format!("SECRET KEY @{host}\nNETWORK -\n");
+        assert_denied(&closed, "KEY", &[host]);
+        // The rule `ap` suggests for it parses, and allows it.
+        let message = &errors_after_agent(&closed)[0].message;
+        let rule = (message.split_once("`NETWORK +"))
+            .and_then(|(_, after)| after.split_once('`'))
+            .map(|(rule, _)| rule)
+            .unwrap_or_else(|| panic!("no rule in {message}"));
+        assert_allowed(&format!("{closed}NETWORK +{rule}\n"));
+    }
+}
+
+// spec(SECRET): Any other bound host, such as `@-a.com`, `@1.2.3`, or a name with a label longer than 63 characters, is an error.
+#[test]
+fn a_bound_host_no_host_rule_takes_is_an_error() {
+    let label = "a".repeat(64);
+    let long = format!("{0}.{0}.{0}.{0}.com", "a".repeat(62));
+    assert_eq!(long.len(), 255);
+    for host in [
+        "-a.com",
+        "a-.com",
+        "a.-b.com",
+        "123",
+        "1.2.3",
+        "a.123",
+        "256.1.1.1",
+        "01.2.3.4",
+        "a_b.com",
+        "a.com..",
+        &format!("{label}.com"),
+        &long,
+    ] {
+        let error = error_of(&format!("SECRET KEY @{host}\n"));
+        assert!(error.message.contains(&format!("`@{host}`")), "{error:?}");
+        let error = error_of(&format!("SEAL KEY @{host}\n"));
+        assert!(error.message.contains(&format!("`@{host}`")), "{error:?}");
+        // Nor can `NETWORK` name it.
+        assert_eq!(errors_after_agent(&format!("NETWORK +{host}\n")).len(), 1);
+    }
+    // An IP rule can name an IPv6 address, but a bound host can't be one.
+    for host in ["2001:db8::1", "[2001:db8::1]"] {
+        let error = error_of(&format!("SECRET KEY @{host}\n"));
+        assert!(error.message.contains(&format!("`@{host}`")), "{error:?}");
+    }
+}
+
 // spec(Arguments): The word is matched exactly and must be the last argument.
 #[test]
 fn visible_is_matched_exactly_and_comes_last() {

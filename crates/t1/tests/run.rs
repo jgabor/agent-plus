@@ -1107,7 +1107,10 @@ fn a_headless_run_opens_nothing() {
     let (opened, path) = fake_opener(&scratch);
     let path = path.into_string().unwrap();
     let (mut run, name, _) = start_reporting(&scratch, "sleepy", &[("PATH", &path)]);
-    printed(&scratch.exec(&name, &["xdg-open", "https://example.com"], b""), "");
+    printed(
+        &scratch.exec(&name, &["xdg-open", "https://example.com"], b""),
+        "",
+    );
     // `ap run` reads the request before the end of the run, which comes after
     // it on the same stream.
     printed(&scratch.ap(&["stop", &name]), "");

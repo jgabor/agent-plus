@@ -582,7 +582,10 @@ pub(super) fn pass_keys(writer: Arc<Mutex<UnixStream>>, end: bool, asking: Optio
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             };
-            if asking.as_ref().is_some_and(|asking| asking.answer(&keys[..count])) {
+            if asking
+                .as_ref()
+                .is_some_and(|asking| asking.answer(&keys[..count]))
+            {
                 continue;
             }
             let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
@@ -802,7 +805,9 @@ impl<O: Write, E: Write> Asking<O, E> {
         if !asked.opening.is_open() {
             return false;
         }
-        let url = asked.opening.answer(keys.first().copied().unwrap_or_default());
+        let url = asked
+            .opening
+            .answer(keys.first().copied().unwrap_or_default());
         let line = bottom_line(asked.row, "", 0);
         asked.write(false, line.as_bytes());
         for (stderr, bytes) in std::mem::take(&mut asked.held) {
@@ -833,7 +838,10 @@ impl<O: Write, E: Write> Asked<O, E> {
 /// before column `columns`, the last, so that it never wraps or scrolls.
 /// The cursor is saved first, and put back after.
 fn bottom_line(row: u16, text: &str, columns: u16) -> String {
-    let shown: String = text.chars().take(columns.saturating_sub(1).into()).collect();
+    let shown: String = text
+        .chars()
+        .take(columns.saturating_sub(1).into())
+        .collect();
     format!("\x1b7\x1b[{row};1H\x1b[2K{shown}\x1b8")
 }
 
@@ -1759,7 +1767,13 @@ mod tests {
         let (stdout, stderr) = (Sent::default(), Sent::default());
         let asking = Asking::new(stdout.clone(), stderr);
         let url = format!("https://example.com/{}", "a".repeat(200));
-        asking.ask(url.as_bytes(), Size { rows: 5, columns: 40 });
+        asking.ask(
+            url.as_bytes(),
+            Size {
+                rows: 5,
+                columns: 40,
+            },
+        );
         let question = format!("ap: open in your browser? [y/N] {url}");
         assert_eq!(
             stdout.take(),

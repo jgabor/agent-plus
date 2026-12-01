@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+use guest::protocol::ToHost;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
@@ -24,7 +25,6 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use guest::protocol::ToHost;
 use vmm::GuestMemory;
 use vmm::virtio::Transport;
 
@@ -1146,29 +1146,8 @@ const TARGETS: [Target; 20] = [
             "https://example.com/\x1b]52;c;cHduZWQ=\x07",
         ],
         words: &[
-            "https://",
-            "http://",
-            "HTTPS://",
-            "file:",
-            "-",
-            "--",
-            "@",
-            ":",
-            ":443",
-            "[",
-            "]",
-            "::1",
-            "/",
-            "?",
-            "#",
-            "%",
-            "%zz",
-            "\"",
-            "\\",
-            "\x1b",
-            "\u{9b}",
-            "\u{202e}",
-            "\u{7f}",
+            "https://", "http://", "HTTPS://", "file:", "-", "--", "@", ":", ":443", "[", "]",
+            "::1", "/", "?", "#", "%", "%zz", "\"", "\\", "\x1b", "\u{9b}", "\u{202e}", "\u{7f}",
         ],
     },
     Target {
@@ -1540,7 +1519,10 @@ fn open_input(input: &str) -> bool {
 fn same_open(input: &str, asked: Option<&str>) {
     let printable = input.bytes().all(|byte| (b'!'..=b'~').contains(&byte));
     if let Some(question) = asked {
-        assert!(printable && input.starts_with("https://"), "ap asked {input:?}");
+        assert!(
+            printable && input.starts_with("https://"),
+            "ap asked {input:?}"
+        );
         let shown = agentfile::print_argument(input);
         assert!(question.ends_with(&shown), "ap asked {question:?}");
     }
@@ -3873,7 +3855,10 @@ mod tests {
     #[test]
     #[should_panic(expected = "iri-string's host")]
     fn a_url_with_no_host_asked_about_is_found() {
-        same_open("https:///path", Some("ap: open in your browser? [y/N] https:///path"));
+        same_open(
+            "https:///path",
+            Some("ap: open in your browser? [y/N] https:///path"),
+        );
     }
 
     #[test]

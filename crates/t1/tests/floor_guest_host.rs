@@ -68,7 +68,10 @@ enum Attack {
     /// Once the command runs, asks to open each URL, on a connection of its
     /// own, and then ends the command. With `answer`, the host says yes to
     /// each question.
-    Open { urls: Vec<Vec<u8>>, answer: bool },
+    Open {
+        urls: Vec<Vec<u8>>,
+        answer: bool,
+    },
     /// A kernel of its own, with no Linux under it.
     Kernel(Vec<u8>),
 }

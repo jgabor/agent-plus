@@ -902,7 +902,9 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                 EXEC_PORT => self.spares.push_back(connection),
                 KEYS_PORT if self.keys.is_none() => self.keys = Some(connection),
                 KEYS_PORT => self.vsock.close(connection),
-                OPEN_PORT if self.opening.is_none() => self.opening = Some((connection, Vec::new())),
+                OPEN_PORT if self.opening.is_none() => {
+                    self.opening = Some((connection, Vec::new()))
+                }
                 OPEN_PORT => self.vsock.reset(connection),
                 _ if self.connection.is_none() => self.connection = Some(connection),
                 _ => self.vsock.close(connection),
@@ -2411,7 +2413,11 @@ mod tests {
         driver.say(INIT, PORT, &[ready()]);
         driver.connect(OPENING, OPEN_PORT);
         assert!(driver.was_reset(OPENING));
-        driver.say(OPENING, OPEN_PORT, &[ToHost::Open(b"https://a.example".to_vec())]);
+        driver.say(
+            OPENING,
+            OPEN_PORT,
+            &[ToHost::Open(b"https://a.example".to_vec())],
+        );
         assert_eq!(driver.seen(), [Seen::Ready("6.1.0".to_owned())]);
     }
 }

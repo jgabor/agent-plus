@@ -236,7 +236,9 @@ fn openable(url: &[u8]) -> Option<&str> {
     let url = std::str::from_utf8(url).ok()?;
     let rest = url.strip_prefix("https://")?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
     let host = match host.strip_prefix('[') {
         Some(literal) => literal.split_once(']')?.0,
         None => host.split(':').next().unwrap_or_default(),
@@ -343,7 +345,10 @@ mod tests {
         for _ in 0..1000 {
             assert_eq!(opening.ask(b"https://second.example"), None);
         }
-        assert_eq!(opening.answer(b'y').as_deref(), Some("https://first.example"));
+        assert_eq!(
+            opening.answer(b'y').as_deref(),
+            Some("https://first.example")
+        );
         // Once it is answered, the next request is asked about.
         assert!(opening.ask(b"https://second.example").is_some());
     }

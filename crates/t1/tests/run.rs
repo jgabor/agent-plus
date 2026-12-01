@@ -2544,7 +2544,7 @@ fn a_run_starts_its_share_servers_and_cleanup_without_a_hidden_secret_s_variable
         fs::create_dir_all(scratch.root.join("shared").join(dir)).unwrap();
     }
     let shares = "SHARE ./notes rw\nSHARE ./refs ro\nSHARE ./work\n";
-    scratch.build("kept", &fake(&format!("{SECRETS}{shares}")));
+    scratch.build("shared", &fake(&format!("{SECRETS}{shares}")));
     let (run, _, _) = start_reporting(
         &scratch,
         "shared",

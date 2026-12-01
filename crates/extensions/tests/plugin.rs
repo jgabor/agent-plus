@@ -208,13 +208,13 @@ fn reads_the_codex_examples() {
             ),
         ),
     ]);
+    // Its `.mcp.json` is the one the submission page publishes, with a
+    // `url` and no `type`, which Codex reads as a Streamable HTTP server.
+    let codex_mcp = include_str!("mcp/codex-plugin.json");
     let legacy = Source::new(&[
         (CODEX, include_str!("plugin/codex-notes-legacy.json")),
         (skills.0, &skills.1),
-        (
-            ".mcp.json",
-            r#"{"mcpServers": {"notes": {"type": "http", "url": "https://example.com/mcp"}}}"#,
-        ),
+        (".mcp.json", codex_mcp),
     ]);
     for (source, format) in [(portable, Format::AgentPlugins), (legacy, Format::Codex)] {
         for target in BOTH {
@@ -225,6 +225,36 @@ fn reads_the_codex_examples() {
                 names(&plugin),
                 listed(&[("skills", &["get-started"]), ("servers", &["notes"])])
             );
+            assert_eq!(
+                plugin.servers[0].transport,
+                mcp::Transport::Http {
+                    url: "https://example.com/mcp".to_string(),
+                    headers: BTreeMap::new(),
+                }
+            );
+        }
+    }
+
+    // Servers inline in Codex's manifest are read the same way.
+    let inline = Source::new(&[(
+        CODEX,
+        r#"{"mcpServers": {"notes": {"url": "https://example.com/mcp"}}}"#,
+    )]);
+    assert_eq!(names(&inline.plugin(Harness::Codex))["servers"], ["notes"]);
+
+    // A Claude Code plugin's `.mcp.json` is still read as Claude Code reads
+    // it, which takes a `url` with no `type` for a stdio server.
+    let claude = Source::new(&[
+        (CLAUDE_CODE, &named("acme-notes")),
+        (".mcp.json", codex_mcp),
+    ]);
+    for target in BOTH {
+        match claude.read(target) {
+            Err(Error::Mcp(mcp::Error::Invalid { path, problem, .. })) => {
+                assert_eq!(path, ".mcp.json");
+                assert_eq!(problem, mcp::Problem::NoType);
+            }
+            other => panic!("expected a problem, got {other:?}"),
         }
     }
 }

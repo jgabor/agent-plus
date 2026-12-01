@@ -7,9 +7,13 @@
 //! - Agent Plugins 1.0.0's `mcp.json`, in §7.2 and §9 of
 //!   <https://github.com/agentplugins/agent-plugins-spec/blob/v1.0.0/spec/1.0.0.md>
 //!   and its `schemas/1.0.0/mcp.schema.json`, at tag `v1.0.0`.
-//! - Codex, which reads `mcp.json` as Agent Plugins does, and `.mcp.json` as
-//!   Claude Code does, in <https://developers.openai.com/plugins/build/plugins.md>.
-//!   It also allows an `extensions` object in each server of `mcp.json`.
+//! - Codex, which reads `mcp.json` as Agent Plugins does, in
+//!   <https://developers.openai.com/plugins/build/plugins.md>, and allows an
+//!   `extensions` object in each of its servers.
+//! - Codex's `.mcp.json`, read on 2026-12-01 in
+//!   `codex-rs/codex-mcp/src/plugin_config.rs` and
+//!   `codex-rs/config/src/mcp_types.rs` in openai/codex, at commit
+//!   ae78265f08244e7543e783f217a8b07102653208.
 //!
 //! A value is kept as written, so `${VAR}` is left for the harness to expand
 //! in the guest. Every byte comes from a stranger, so the reader takes no
@@ -40,20 +44,23 @@ pub enum Format {
     ClaudeCode,
     /// Agent Plugins 1.0's `mcp.json`.
     AgentPlugins,
+    /// Codex's `.mcp.json`, for a plugin read from
+    /// `.codex-plugin/plugin.json`.
+    Codex,
 }
 
 impl Format {
     /// The file at a source's root that holds this format.
     pub fn file(self) -> &'static str {
         match self {
-            Format::ClaudeCode => ".mcp.json",
+            Format::ClaudeCode | Format::Codex => ".mcp.json",
             Format::AgentPlugins => "mcp.json",
         }
     }
 
     fn other(self) -> Format {
         match self {
-            Format::ClaudeCode => Format::AgentPlugins,
+            Format::ClaudeCode | Format::Codex => Format::AgentPlugins,
             Format::AgentPlugins => Format::ClaudeCode,
         }
     }
@@ -69,7 +76,8 @@ pub struct Server {
 /// How the harness reaches a server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Transport {
-    /// A process the harness starts. Only Agent Plugins has `cwd`.
+    /// A process the harness starts. Only Agent Plugins and Codex have
+    /// `cwd`.
     Stdio {
         command: String,
         args: Vec<String>,
@@ -125,8 +133,12 @@ pub enum Problem {
     Missing(&'static str),
     /// A Claude Code server has a `url` but no `type`.
     NoType,
-    /// The server's `type` names no transport that its format defines.
+    /// The server's `type` names no transport that its format defines, or,
+    /// in Codex's, not the one Codex reads the server as.
     Transport(String, Format),
+    /// A Codex server has a key that Codex refuses in a server of the
+    /// transport it reads, with that transport.
+    Foreign(&'static str, &'static str),
     /// An Agent Plugins file's `$schema` isn't 1.0.0's, with the one it has.
     Schema(Option<String>),
     /// A key that Agent Plugins doesn't define where it appears.
@@ -134,8 +146,9 @@ pub enum Problem {
     /// An Agent Plugins `command` that isn't a bare name or a path inside
     /// the plugin.
     Command(String),
-    /// An Agent Plugins `cwd` that isn't one of the specification's forms.
-    Cwd(String),
+    /// A `cwd` that isn't one of its format's forms: in Agent Plugins, the
+    /// specification's, and in Codex, a relative path inside the plugin.
+    Cwd(String, Format),
     /// An Agent Plugins `env` that sets a variable the harness sets.
     Reserved(String),
     /// An Agent Plugins `url` that breaks the specification's rules.
@@ -193,7 +206,7 @@ impl fmt::Display for Problem {
             Problem::Kind(key) => {
                 let kind = match *key {
                     "args" => "a list of text",
-                    "env" | "headers" => "an object of text",
+                    "env" | "headers" | "http_headers" => "an object of text",
                     "mcpServers" | "extensions" => "an object",
                     _ => "text",
                 };
@@ -208,11 +221,23 @@ impl fmt::Display for Problem {
             ),
             Problem::Transport(kind, format) => {
                 let known = match format {
-                    Format::ClaudeCode => "`stdio`, `http` or `streamable-http`, `sse`, and `ws`",
-                    Format::AgentPlugins => "`stdio`, `streamable-http`, and `sse`",
+                    Format::ClaudeCode => {
+                        "the transports are `stdio`, `http` or `streamable-http`, `sse`, and `ws`"
+                    }
+                    Format::AgentPlugins => {
+                        "the transports are `stdio`, `streamable-http`, and `sse`"
+                    }
+                    Format::Codex => {
+                        "Codex reads a server with a `command` as `stdio`, and one with a `url` as \
+                         `http`"
+                    }
                 };
-                write!(f, "`type` is `{kind}`, but the transports are {known}")
+                write!(f, "`type` is `{kind}`, but {known}")
             }
+            Problem::Foreign(key, transport) => write!(
+                f,
+                "`{key}` isn't a key of a `{transport}` server, so Codex refuses it"
+            ),
             Problem::Schema(None) => write!(f, "its `$schema` isn't `{SCHEMA}`"),
             Problem::Schema(Some(schema)) => {
                 write!(f, "its `$schema` is `{schema}`, not `{SCHEMA}`")
@@ -223,7 +248,11 @@ impl fmt::Display for Problem {
                 "`command` is `{command}`, but it must be a bare name or a path inside the \
                  plugin that starts with `./`"
             ),
-            Problem::Cwd(cwd) => write!(
+            Problem::Cwd(cwd, Format::Codex) => write!(
+                f,
+                "`cwd` is `{cwd}`, but it must be a relative path inside the plugin, with no `$`"
+            ),
+            Problem::Cwd(cwd, _) => write!(
                 f,
                 "`cwd` is `{cwd}`, but it must start with `./`, `${{PLUGIN_ROOT}}`, or \
                  `${{PLUGIN_DATA}}`, and stay inside it"
@@ -262,7 +291,7 @@ pub fn find<'a>(
         plugins |= path == Format::AgentPlugins.file();
     }
     let has = |format: &Format| match format {
-        Format::ClaudeCode => claude,
+        Format::ClaudeCode | Format::Codex => claude,
         Format::AgentPlugins => plugins,
     };
     let format = [prefer, prefer.other()]
@@ -286,10 +315,14 @@ pub(crate) fn read_file(format: Format, path: &str, bytes: &[u8]) -> Result<Vec<
     parse(format, bytes).map_err(|failure| invalid(path, failure))
 }
 
-/// The Claude Code servers in `servers`, an object that a file at `path`
-/// holds inline.
-pub(crate) fn read_inline(path: &str, servers: &[(String, Value)]) -> Result<Vec<Server>, Error> {
-    entries(Format::ClaudeCode, servers).map_err(|failure| invalid(path, failure))
+/// The servers in `servers`, an object that a file at `path` holds inline,
+/// written in `format`.
+pub(crate) fn read_inline(
+    format: Format,
+    path: &str,
+    servers: &[(String, Value)],
+) -> Result<Vec<Server>, Error> {
+    entries(format, servers).map_err(|failure| invalid(path, failure))
 }
 
 fn invalid(path: &str, (server, problem): Failure) -> Error {
@@ -308,10 +341,10 @@ fn parse(format: Format, bytes: &[u8]) -> Result<Vec<Server>, Failure> {
     let value = json::object(bytes, MAX_FILE).map_err(|refusal| file(refusal.into()))?;
     let top = value.as_object().unwrap_or_default();
     let servers = match format {
-        // Claude Code reads a file with no `mcpServers` as the servers
-        // themselves.
-        Format::ClaudeCode if value.get("mcpServers").is_none() => top,
-        Format::ClaudeCode => {
+        // Claude Code and Codex read a file with no `mcpServers` as the
+        // servers themselves.
+        Format::ClaudeCode | Format::Codex if value.get("mcpServers").is_none() => top,
+        Format::ClaudeCode | Format::Codex => {
             once(top).map_err(file)?;
             servers_of(&value).map_err(file)?
         }
@@ -350,6 +383,7 @@ fn entries(format: Format, servers: &[(String, Value)]) -> Result<Vec<Server>, F
             let transport = match format {
                 Format::ClaudeCode => claude_code(entry),
                 Format::AgentPlugins => agent_plugins(entry),
+                Format::Codex => codex(entry),
             };
             Ok(Server {
                 name: name.clone(),
@@ -382,10 +416,14 @@ fn claude_code(entry: &Value) -> Result<Transport, Problem> {
         None if entry.get("url").is_some() => Err(Problem::NoType),
         None | Some("stdio") => stdio(entry, None),
         Some("http" | "streamable-http") => {
-            remote(entry).map(|(url, headers)| Transport::Http { url, headers })
+            remote(entry, "headers").map(|(url, headers)| Transport::Http { url, headers })
         }
-        Some("sse") => remote(entry).map(|(url, headers)| Transport::Sse { url, headers }),
-        Some("ws") => remote(entry).map(|(url, headers)| Transport::WebSocket { url, headers }),
+        Some("sse") => {
+            remote(entry, "headers").map(|(url, headers)| Transport::Sse { url, headers })
+        }
+        Some("ws") => {
+            remote(entry, "headers").map(|(url, headers)| Transport::WebSocket { url, headers })
+        }
         Some(other) => Err(Problem::Transport(other.to_string(), Format::ClaudeCode)),
     }
 }
@@ -424,7 +462,7 @@ fn agent_plugins(entry: &Value) -> Result<Transport, Problem> {
                 return Err(Problem::Command(command.clone()));
             }
             if let Some(cwd) = cwd.as_ref().filter(|cwd| !valid_cwd(cwd)) {
-                return Err(Problem::Cwd(cwd.clone()));
+                return Err(Problem::Cwd(cwd.clone(), Format::AgentPlugins));
             }
             if let Some(name) = RESERVED.iter().find(|name| env.contains_key(**name)) {
                 return Err(Problem::Reserved(name.to_string()));
@@ -432,7 +470,7 @@ fn agent_plugins(entry: &Value) -> Result<Transport, Problem> {
         }
         return Ok(transport);
     }
-    let (url, headers) = remote(entry)?;
+    let (url, headers) = remote(entry, "headers")?;
     if !valid_url(&url) {
         return Err(Problem::Url(url));
     }
@@ -448,6 +486,70 @@ fn agent_plugins(entry: &Value) -> Result<Transport, Problem> {
         _ => Transport::Http { url, headers },
     })
 }
+
+/// A Codex server. Codex drops `type`, and reads a server with a `command`
+/// as stdio, and one with a `url` as Streamable HTTP, whose headers are
+/// `http_headers`. A `type` that names another transport, or a key that
+/// Codex refuses in a server of that transport, is refused. Codex reads a
+/// `null` as no value. Any other key is skipped, and its value isn't
+/// checked, as Claude Code's reader skips keys such as `timeout`.
+fn codex(entry: &Value) -> Result<Transport, Problem> {
+    let members = entry.as_object().ok_or(Problem::NotObject)?;
+    once(members)?;
+    let present = members.iter().filter(|(_, value)| *value != Value::Null);
+    let entry = &Value::Object(present.cloned().collect());
+    let set = |key: &str| match entry.get(key) {
+        None => false,
+        // Codex keeps an `oauth` only when it is an object with a key.
+        Some(Value::Object(members)) if key == "oauth" => !members.is_empty(),
+        Some(_) => key != "oauth",
+    };
+    let is_stdio = set("command");
+    let (transport, kinds, refused): (_, &[&str], &[&'static str]) = match is_stdio {
+        true => ("stdio", &["stdio"], &CODEX_NOT_STDIO),
+        false => (
+            "http",
+            &["http", "streamable_http", "streamable-http"],
+            &CODEX_NOT_HTTP,
+        ),
+    };
+    if let Some(kind) = text(entry, "type")?.filter(|kind| !kinds.contains(&kind.as_str())) {
+        return Err(Problem::Transport(kind, Format::Codex));
+    }
+    if let Some(key) = refused.iter().find(|key| set(key)) {
+        return Err(Problem::Foreign(key, transport));
+    }
+    if !is_stdio {
+        let (url, headers) = remote(entry, "http_headers")?;
+        return Ok(Transport::Http { url, headers });
+    }
+    // Codex reads a relative `cwd` from the plugin's root, which is what
+    // Agent Plugins' `./` means.
+    let cwd = match text(entry, "cwd")? {
+        Some(cwd) if cwd.starts_with('/') || cwd.contains('$') || inside(&cwd).is_none() => {
+            return Err(Problem::Cwd(cwd, Format::Codex));
+        }
+        Some(cwd) => Some(format!("./{}", cwd.strip_prefix("./").unwrap_or(&cwd))),
+        None => None,
+    };
+    stdio(entry, cwd)
+}
+
+/// The keys that Codex refuses in a stdio server.
+const CODEX_NOT_STDIO: [&str; 9] = [
+    "url",
+    "bearer_token_env_var",
+    "bearer_token",
+    "http_headers_helper",
+    "http_headers",
+    "env_http_headers",
+    "oauth",
+    "oauth_resource",
+    "auth",
+];
+
+/// The keys that Codex refuses in a Streamable HTTP server.
+const CODEX_NOT_HTTP: [&str; 5] = ["args", "env", "env_vars", "cwd", "bearer_token"];
 
 fn stdio(entry: &Value, cwd: Option<String>) -> Result<Transport, Problem> {
     let args = match entry.get("args") {
@@ -467,9 +569,13 @@ fn stdio(entry: &Value, cwd: Option<String>) -> Result<Transport, Problem> {
     })
 }
 
-fn remote(entry: &Value) -> Result<(String, BTreeMap<String, String>), Problem> {
+/// A remote server's `url`, and its headers, from the key `headers`.
+fn remote(
+    entry: &Value,
+    headers: &'static str,
+) -> Result<(String, BTreeMap<String, String>), Problem> {
     let url = text(entry, "url")?.ok_or(Problem::Missing("url"))?;
-    Ok((url, table(entry, "headers")?))
+    Ok((url, table(entry, headers)?))
 }
 
 /// The value of `key`, which must be text if it is there.

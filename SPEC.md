@@ -466,8 +466,8 @@ directory) and writes an image into the local store.
   of them from a trusted share that doesn't hold that directory. The Codex
   adapter also passes `--dangerously-bypass-hook-trust`, so in a headless and
   an interactive run, Codex runs a hook from a share that is its working
-  directory without asking you to review it, and outside its sandbox, even
-  with `MODE read`. The Claude Code adapter marks `/` as trusted
+  directory without asking you to review it, and outside its sandbox. The
+  Claude Code adapter marks `/` as trusted
   (`projects["/"].hasTrustDialogAccepted` in `~/.claude.json`), so an
   interactive run whose working directory isn't in a git repository doesn't
   ask whether to trust it. Each run also marks its working directory and

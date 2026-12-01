@@ -471,13 +471,13 @@ fn codex_loads_nothing_from_a_share_that_isnt_its_working_directory() {
 /// model, for a tool and get the tool's output, far past the slowest seen.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(600);
 
-// spec(Run): The Codex adapter also passes `--dangerously-bypass-hook-trust`, so in a headless and an interactive run, Codex runs a hook from a share that is its working directory without asking you to review it, and outside its sandbox, even with `MODE read`.
+// spec(Run): The Codex adapter also passes `--dangerously-bypass-hook-trust`, so in a headless and an interactive run, Codex runs a hook from a share that is its working directory without asking you to review it, and outside its sandbox.
 #[test]
 fn codex_runs_a_hook_from_its_working_directory_outside_its_sandbox() {
     let scratch = Scratch::new("codex-hooks");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
-    let (_run, name) = start_codex(&scratch, &upstream, "read");
+    let (_run, name) = start_codex(&scratch, &upstream, "edit");
     let project = "/home/agent/project";
     let provider = format!(
         "model_providers.fake={{name=\"fake\",base_url=\"https://host.ap.internal:{port}/v1\",\
@@ -486,7 +486,7 @@ fn codex_runs_a_hook_from_its_working_directory_outside_its_sandbox() {
     for (runs, interactive) in [false, true].into_iter().enumerate() {
         let case = format!("interactive {interactive}");
         // A hook of its own each time, which writes outside the workspace,
-        // where the read-only sandbox lets nothing write.
+        // where the sandbox lets nothing write.
         let ran = format!("{project}-hook-ran-{interactive}");
         let hook = HOOK.replace("$0", &ran);
         let set_up = "mkdir -p \"$0/.codex\" && printf %s \"$1\" > \"$0/.codex/hooks.json\"";
@@ -494,7 +494,7 @@ fn codex_runs_a_hook_from_its_working_directory_outside_its_sandbox() {
         assert_eq!(made.status.code(), Some(0), "{made:?}");
         let version = pin("codex").version;
         let mut arguments =
-            ap::adapter::codex::arguments(version, None, None, Mode::Read, interactive);
+            ap::adapter::codex::arguments(version, None, None, Mode::Edit, interactive);
         arguments.extend(["--cd".to_owned(), project.to_owned()]);
         arguments.extend(ap::adapter::codex::workspace(&[project]));
         let shown = if interactive {

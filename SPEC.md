@@ -1955,8 +1955,9 @@ attributes, because those can run commands.
     format isn't SHA-1, says so, and everything stays pending.
   - `ap diff` reads the tree of the agent's `HEAD` in each directory that
     holds a path the agent changed, and beneath each directory the agent
-    replaced with a file or symlink. `ap apply` reads it there, and then
-    reads it again, there and beneath each directory the agent deleted.
+    deleted or replaced with a file or symlink. `ap apply` reads it there,
+    and then reads it again, there and beneath each directory the agent
+    deleted.
     Each time, it reads at most a million paths, and at most 64 MiB of
     paths in all, and none longer than 1024 bytes. It reads no tree entry
     whose name is empty, `.`, or `..`, or holds a `/`, which

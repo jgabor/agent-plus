@@ -545,7 +545,7 @@ fn a_root_plugin_json_reads_hooks_as_codex_does() {
     let twice = openai(r#""hooks": "./hooks/a.json", "hooks": "./hooks/b.json""#);
     assert_eq!(
         source(&twice).problem(ROOT),
-        Problem::Repeated("com.openai.hooks".into())
+        Problem::Repeated("extensions.com.openai.hooks".into())
     );
     assert_eq!(
         source(&openai(r#""hooks": ["./hooks/a.json", {"hooks": {}}]"#)).problem(ROOT),
@@ -704,6 +704,8 @@ fn a_claude_code_manifest_refuses_what_claude_code_refuses() {
     assert_eq!(source.problem(CLAUDE_CODE), Problem::Missing("name"));
 }
 
+// spec(PLUGIN): A file that a manifest reaches twice, such as a default location that it names again, or a command inside two folders that it lists, is read once, as the first component that reached it.
+// spec(PLUGIN): Except in `.codex-plugin/plugin.json`, a skill inside a skill read before belongs to it, so the order of a Claude Code manifest's `skills` matters: `["./extra/a", "./extra/a/sub"]` gives the skill `a`, and `["./extra/a/sub", "./extra/a"]` gives `sub` and `a`.
 #[test]
 fn a_file_is_read_as_one_component_at_most() {
     // Naming a default location again adds nothing, as it adds nothing to
@@ -733,16 +735,50 @@ fn a_file_is_read_as_one_component_at_most() {
         ])
     );
 
-    // A skill inside one read before was read with it.
-    let nested = Source::new(&[
+    // A file two kinds of component reach is the first one's.
+    let both = Source::new(&[
         (
             CLAUDE_CODE,
-            r#"{"name": "p", "skills": ["./skills/a", "./skills/a/sub"]}"#,
+            r#"{"name": "p", "commands": "./x.md", "agents": "./x.md",
+            "hooks": "./x.json", "mcpServers": "./x.json"}"#,
         ),
-        ("skills/a/SKILL.md", &skill("a")),
-        ("skills/a/sub/SKILL.md", &skill("sub")),
+        ("x.md", ""),
+        ("x.json", &hooks_file("Stop")),
     ]);
-    assert_eq!(names(&nested.plugin(Harness::Claude))["skills"], ["a"]);
+    assert_eq!(
+        names(&both.plugin(Harness::Claude)),
+        listed(&[("commands", &["x"]), ("hooks", &["Stop"])])
+    );
+
+    // A skill inside one read before was read with it, so the order of
+    // `skills` matters.
+    let nested = |skills: &str| {
+        let source = Source::new(&[
+            (
+                CLAUDE_CODE,
+                &format!(r#"{{"name": "p", "skills": {skills}}}"#),
+            ),
+            ("extra/a/SKILL.md", &skill("a")),
+            ("extra/a/sub/SKILL.md", &skill("sub")),
+        ]);
+        names(&source.plugin(Harness::Claude))["skills"].clone()
+    };
+    assert_eq!(nested(r#"["./extra/a", "./extra/a/sub"]"#), ["a"]);
+    assert_eq!(nested(r#"["./extra/a/sub", "./extra/a"]"#), ["sub", "a"]);
+    // A compatibility manifest reads each as a skill, in either order.
+    for skills in [
+        r#"["./extra/a", "./extra/a/sub"]"#,
+        r#"["./extra/a/sub", "./extra/a"]"#,
+    ] {
+        let source = Source::new(&[
+            (CODEX, &format!(r#"{{"name": "p", "skills": {skills}}}"#)),
+            ("extra/a/SKILL.md", &skill("a")),
+            ("extra/a/sub/SKILL.md", &skill("sub")),
+        ]);
+        let mut found = names(&source.plugin(Harness::Codex))["skills"].clone();
+        found.sort();
+        assert_eq!(found, ["a", "sub"], "{skills}");
+    }
 
     // So what the reader holds grows with the files, not with the
     // manifest's paths times the files.
@@ -860,6 +896,9 @@ fn a_root_plugin_json_refuses_what_agent_plugins_refuses() {
     assert_eq!(long.problem(ROOT), Problem::Name("a".repeat(65)));
 }
 
+// spec(PLUGIN): A skill and a command with one name have the same name, because Claude Code runs both as `/<plugin>:<name>`.
+// spec(PLUGIN): A subagent and an MCP server each have names of their own, so a skill and a subagent may share one.
+// spec(PLUGIN): An MCP server in both `.mcp.json` and a Claude Code manifest's `mcpServers` is an error too.
 #[test]
 fn two_components_with_one_name_are_an_error_that_names_both() {
     let twice = |source: Source| match source.read(Harness::Claude) {
@@ -924,10 +963,24 @@ fn two_components_with_one_name_are_an_error_that_names_both() {
         "{message}"
     );
 
-    // A subagent may share a name with a command, because Claude Code names
-    // them apart.
-    let plugin = Source::new(&[("agents/x.md", ""), ("commands/x.md", "")]);
-    assert_eq!(plugin.plugin(Harness::Claude).agents[0].name, "x");
+    // A subagent may share a name with a command or a skill, and an MCP
+    // server with any of them, because Claude Code names them apart.
+    let plugin = Source::new(&[
+        ("agents/x.md", ""),
+        ("commands/x.md", ""),
+        ("agents/y.md", ""),
+        ("skills/y/SKILL.md", &skill("y")),
+        (".mcp.json", r#"{"mcpServers": {"y": {"command": "node"}}}"#),
+    ]);
+    assert_eq!(
+        names(&plugin.plugin(Harness::Claude)),
+        listed(&[
+            ("skills", &["y"]),
+            ("commands", &["x"]),
+            ("agents", &["x", "y"]),
+            ("servers", &["y"]),
+        ])
+    );
 }
 
 #[test]
@@ -1194,4 +1247,255 @@ fn a_plugin_with_none_of_those_parts_has_none_left_out() {
             assert_eq!(left_out(&plugin), [], "{:?}", source.0.keys());
         }
     }
+}
+
+// spec(PLUGIN): A plugin with a broken component, such as a skill that breaks the Agent Skills specification, a hooks file that isn't one, or an MCP server that breaks its file's format, is an error that names the component's file.
+#[test]
+fn a_broken_component_fails_the_whole_plugin_and_names_its_file() {
+    // Each beside a sound component of its kind.
+    let sound = [
+        ("skills/good/SKILL.md", skill("good")),
+        ("hooks/good.json", hooks_file("Stop")),
+    ];
+    let broken = [
+        (
+            "skills/bad/SKILL.md",
+            "no front matter",
+            "skills/bad/SKILL.md",
+        ),
+        ("hooks/hooks.json", r#"{"Stop": []}"#, "hooks/hooks.json"),
+        (
+            ".mcp.json",
+            r#"{"mcpServers": {"good": {"command": "node"}, "bad": {"url": "https://a"}}}"#,
+            ".mcp.json",
+        ),
+    ];
+    for (path, text, named) in broken {
+        let mut source = Source::new(&[
+            (
+                CLAUDE_CODE,
+                r#"{"name": "p", "hooks": "./hooks/good.json"}"#,
+            ),
+            (path, text),
+        ]);
+        for (path, text) in &sound {
+            source = source.with(path, text);
+        }
+        for target in BOTH {
+            let error = source.read(target).unwrap_err();
+            assert!(error.to_string().contains(named), "{error}");
+        }
+    }
+}
+
+// spec(PLUGIN): A manifest, a hooks file, or an MCP file with a key twice in any one object is an error that names the key.
+#[test]
+fn a_key_twice_in_any_object_is_an_error_that_names_it() {
+    let group = r#"{"Stop": [{"matcher": "a", "matcher": "b", "hooks": []}]}"#;
+    let mcp =
+        r#"{"type": "stdio", "command": "x", "extensions": {"com.openai": {"a": 1, "a": 2}}}"#;
+    let cases = [
+        (
+            Source::new(&[(CLAUDE_CODE, r#"{"name": "p", "name": "q"}"#)]),
+            CLAUDE_CODE,
+            "name",
+        ),
+        (
+            Source::new(&[(
+                CLAUDE_CODE,
+                &format!(r#"{{"name": "p", "hooks": {group}}}"#),
+            )]),
+            CLAUDE_CODE,
+            "hooks.Stop.matcher",
+        ),
+        (
+            Source::new(&[(
+                CLAUDE_CODE,
+                r#"{"name": "p", "userConfig": {"k": {"type": "string", "type": "number"}}}"#,
+            )]),
+            CLAUDE_CODE,
+            "userConfig.k.type",
+        ),
+        (
+            Source::new(&[(
+                ROOT,
+                &format!(
+                    r#"{{"$schema": "{SCHEMA}", "name": "p", "extensions": {{"com.example": {{"a": 1, "a": 2}}}}}}"#
+                ),
+            )]),
+            ROOT,
+            "extensions.com.example.a",
+        ),
+        (
+            Source::new(&[(CODEX, r#"{"name": "p", "interface": {"a": "x", "a": "y"}}"#)]),
+            CODEX,
+            "interface.a",
+        ),
+        (
+            Source::new(&[("hooks/hooks.json", &format!(r#"{{"hooks": {group}}}"#))]),
+            "hooks/hooks.json",
+            "hooks.Stop.matcher",
+        ),
+        (
+            Source::new(&[
+                (ROOT, &root("p")),
+                (
+                    "mcp.json",
+                    &format!(r#"{{"$schema": "{MCP_SCHEMA}", "mcpServers": {{"s": {mcp}}}}}"#),
+                ),
+            ]),
+            "mcp.json",
+            "mcpServers.s.extensions.com.openai.a",
+        ),
+        (
+            Source::new(&[(".mcp.json", r#"{"mcpServers": {}, "mcpServers": {}}"#)]),
+            ".mcp.json",
+            "mcpServers",
+        ),
+    ];
+    for (source, path, key) in cases {
+        assert_eq!(source.problem(path), Problem::Repeated(key.into()), "{key}");
+        let message = source.read(Harness::Claude).unwrap_err().to_string();
+        assert!(
+            message.starts_with(&format!("{path}: ")) && message.contains(&format!("`{key}`")),
+            "{message}"
+        );
+    }
+}
+
+// spec(PLUGIN): A manifest's `name`, or a key that `ap` reads skills, commands, subagents, hooks, or MCP servers from, is an error that names it when its value is `null` or of a kind the format doesn't take.
+#[test]
+fn a_component_key_that_is_null_or_the_wrong_kind_is_an_error_that_names_it() {
+    let kind = |source: Source, path: &str| match source.problem(path) {
+        Problem::Kind(key, _) => key,
+        other => panic!("expected the wrong kind, got {other:?}"),
+    };
+    for value in ["null", "1"] {
+        let claude = [
+            "name",
+            "skills",
+            "commands",
+            "agents",
+            "hooks",
+            "mcpServers",
+        ];
+        for key in claude {
+            let manifest = format!(r#"{{"name": "p", "{key}": {value}}}"#);
+            let manifest = manifest.replacen(r#""name": "p", "name""#, r#""name""#, 1);
+            let source = Source::new(&[(CLAUDE_CODE, &manifest)]);
+            assert_eq!(kind(source, CLAUDE_CODE), key, "{manifest}");
+        }
+        for key in ["name", "skills", "hooks", "mcpServers"] {
+            let manifest = format!(r#"{{"{key}": {value}}}"#);
+            let source = Source::new(&[(CODEX, &manifest)]);
+            assert_eq!(kind(source, CODEX), key, "{manifest}");
+        }
+        let manifest = format!(r#"{{"$schema": "{SCHEMA}", "name": {value}}}"#);
+        assert_eq!(kind(Source::new(&[(ROOT, &manifest)]), ROOT), "name");
+        let manifest = format!(
+            r#"{{"$schema": "{SCHEMA}", "name": "p", "extensions": {{"com.openai": {{"hooks": {value}}}}}}}"#
+        );
+        assert_eq!(kind(Source::new(&[(ROOT, &manifest)]), ROOT), "hooks");
+        let overlay = format!(r#"{{"hooks": {value}}}"#);
+        let source = Source::new(&[(ROOT, &root("p")), (CODEX, &overlay)]);
+        assert_eq!(kind(source, CODEX), "hooks");
+    }
+}
+
+// spec(PLUGIN): A path that a manifest gives for skills, commands, subagents, hooks, or MCP servers is an error that names it when it doesn't start with `./`, has a `..` part, or names nothing in the plugin.
+// spec(PLUGIN): The plugin's root, `./` or `.`, is a path only in a Claude Code manifest's `skills`.
+#[test]
+fn a_manifest_path_starts_with_dot_slash_and_names_something_in_the_plugin() {
+    let files = [
+        ("skills/s/SKILL.md", skill("s")),
+        ("commands/c.md", String::new()),
+        ("hooks/hooks.json", hooks_file("Stop")),
+        (".mcp.json", CLAUDE_MCP.to_string()),
+    ];
+    let source = |manifest: (&str, String)| {
+        let mut source = Source::new(&[(manifest.0, &manifest.1)]);
+        for (path, text) in &files {
+            source = source.with(path, text);
+        }
+        source
+    };
+    let claude = |key: &str, raw: &str| {
+        let manifest = format!(r#"{{"name": "p", "{key}": "{raw}"}}"#);
+        (CLAUDE_CODE, manifest)
+    };
+    let codex = |key: &str, raw: &str| (CODEX, format!(r#"{{"name": "p", "{key}": "{raw}"}}"#));
+    let openai = |_: &str, raw: &str| {
+        let manifest = format!(
+            r#"{{"$schema": "{SCHEMA}", "name": "p", "extensions": {{"com.openai": {{"hooks": "{raw}"}}}}}}"#
+        );
+        (ROOT, manifest)
+    };
+    type Manifest = fn(&str, &str) -> (&'static str, String);
+    let keys: [(Manifest, &[&str]); 3] = [
+        (
+            claude,
+            &["skills", "commands", "agents", "hooks", "mcpServers"],
+        ),
+        (codex, &["skills", "hooks", "mcpServers"]),
+        (openai, &["hooks"]),
+    ];
+    for (manifest, keys) in keys {
+        for key in keys {
+            for raw in ["hooks/hooks.json", "./../x", "./a/../b", "./nothing"] {
+                let (path, text) = manifest(key, raw);
+                let problem = source((path, text.clone())).problem(path);
+                let expected = match raw {
+                    "./nothing" => Problem::NotFound(raw.into()),
+                    raw => Problem::Path(raw.into()),
+                };
+                assert_eq!(problem, expected, "{text}");
+                let message = source((path, text)).read(Harness::Claude).unwrap_err();
+                assert!(message.to_string().contains(raw), "{message}");
+            }
+            for raw in ["./", "."] {
+                let (path, text) = manifest(key, raw);
+                if path == CLAUDE_CODE && *key == "skills" {
+                    let plugin = source((path, text)).plugin(Harness::Claude);
+                    assert_eq!(names(&plugin)["skills"], ["s"]);
+                    continue;
+                }
+                let problem = source((path, text.clone())).problem(path);
+                assert_eq!(problem, Problem::Path(raw.into()), "{text}");
+            }
+        }
+    }
+    // Only a whole part is `..`.
+    let dots = Source::new(&[
+        (CLAUDE_CODE, r#"{"name": "p", "commands": "./a..b.md"}"#),
+        ("a..b.md", ""),
+    ]);
+    assert_eq!(names(&dots.plugin(Harness::Claude))["commands"], ["a..b"]);
+}
+
+// spec(PLUGIN): A list in a `hooks` key that Codex reads is an error when it mixes paths and hooks objects.
+#[test]
+fn a_hooks_list_that_codex_reads_doesnt_mix_paths_and_objects() {
+    let mixed = r#"["./hooks/a.json", {"hooks": {"Stop": []}}]"#;
+    let what = "a path, a list of paths, a hooks object, or a list of hooks objects";
+    let a = hooks_file("A");
+    let openai = format!(
+        r#"{{"$schema": "{SCHEMA}", "name": "p", "extensions": {{"com.openai": {{"hooks": {mixed}}}}}}}"#
+    );
+    let compatibility = format!(r#"{{"name": "p", "hooks": {mixed}}}"#);
+    let cases = [
+        (Source::new(&[(ROOT, &openai)]), ROOT),
+        (Source::new(&[(CODEX, &compatibility)]), CODEX),
+        (
+            Source::new(&[(ROOT, &root("p")), (CODEX, &compatibility)]),
+            CODEX,
+        ),
+    ];
+    for (source, path) in cases {
+        let source = source.with("hooks/a.json", &a);
+        assert_eq!(source.problem(path), Problem::Kind("hooks", what), "{path}");
+    }
+    // Claude Code's `hooks` takes one.
+    let claude = r#"{"name": "p", "hooks": ["./hooks/a.json", {"B": [{}]}]}"#;
+    let source = Source::new(&[(CLAUDE_CODE, claude), ("hooks/a.json", &a)]);
+    assert_eq!(names(&source.plugin(Harness::Claude))["hooks"], ["A", "B"]);
 }

@@ -250,8 +250,8 @@ pub enum Problem {
     TooLong,
     NotJson,
     NotObject,
-    /// A key appears twice in one object, with the object's key before it
-    /// when it isn't the file's.
+    /// A key appears twice in one object, after the keys of the objects it
+    /// is in, joined by `.`.
     Repeated(String),
     Missing(&'static str),
     /// A key's value isn't one of the kinds it may be, which the second
@@ -427,9 +427,6 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         match key("commands") {
             None => self.commands_in("commands"),
             Some(Value::Object(entries)) => {
-                if let Some(name) = json::repeated(entries) {
-                    return Err(at(Problem::Repeated(format!("commands.{name}"))));
-                }
                 for (name, entry) in entries {
                     let Some(command) = self.command(name, entry).map_err(at)? else {
                         continue;
@@ -564,19 +561,12 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
                 _ => continue,
             };
             let fits = match (key.as_str(), value) {
-                ("author", Value::Object(members)) => {
-                    json::repeated(members).is_none()
-                        && members.iter().all(|(key, value)| {
-                            matches!(key.as_str(), "name" | "email" | "url")
-                                && value.as_str().is_some()
-                        })
-                }
+                ("author", Value::Object(members)) => members.iter().all(|(key, value)| {
+                    matches!(key.as_str(), "name" | "email" | "url") && value.as_str().is_some()
+                }),
                 ("keywords", Value::Array(values)) => values.iter().all(|v| v.as_str().is_some()),
                 // §8.1: an `extensions` that isn't an object is ignored.
                 ("extensions", Value::Object(members)) => {
-                    if let Some(name) = json::repeated(members) {
-                        return Err(at(Problem::Repeated(format!("extensions.{name}"))));
-                    }
                     members.iter().all(|(_, value)| value.as_object().is_some())
                 }
                 ("extensions", _) => true,
@@ -609,10 +599,6 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         let overlay;
         let (extension, file, apps_key, onboarding) = match openai {
             Some(openai) => {
-                once(openai).map_err(|problem| match problem {
-                    Problem::Repeated(key) => at(Problem::Repeated(format!("com.openai.{key}"))),
-                    problem => at(problem),
-                })?;
                 let apps_key = "extensions.com.openai.apps";
                 (Some(openai), ROOT, apps_key, openai.get("onboardingSkill"))
             }
@@ -794,10 +780,6 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         let Value::Object(_) = entry else {
             return Err(wrong());
         };
-        once(entry).map_err(|problem| match problem {
-            Problem::Repeated(key) => Problem::Repeated(format!("commands.{name}.{key}")),
-            problem => problem,
-        })?;
         let body = match (text(entry, "source")?, text(entry, "content")?) {
             (Some(raw), None) => match self.markdown(raw)? {
                 Some(file) if self.taken.insert(file.clone()) => Body::File(file),
@@ -964,6 +946,11 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             return Ok(());
         }
         let bytes = self.bytes(path)?;
+        // `mcp` reads only the objects it needs, and refuses a key twice in
+        // those.
+        if let Ok(value) = json::object(&bytes, mcp::MAX_FILE) {
+            once(&value).map_err(|problem| invalid(path, problem))?;
+        }
         let servers = mcp::read_file(format, path, &bytes).map_err(Error::Mcp)?;
         let from = |server| (server, path.to_string());
         self.parts.servers.extend(servers.into_iter().map(from));
@@ -1159,11 +1146,26 @@ fn invalid(path: &str, problem: Problem) -> Error {
     }
 }
 
-/// Refuses an object with a key that appears twice.
+/// Refuses a value with a key twice in any one object, however deep.
 fn once(value: &Value) -> Result<(), Problem> {
-    match json::repeated(value.as_object().unwrap_or_default()) {
-        Some(key) => Err(Problem::Repeated(key.to_string())),
+    match repeated(value) {
+        Some(key) => Err(Problem::Repeated(key)),
         None => Ok(()),
+    }
+}
+
+/// A key that appears twice in one object in `value`, after the keys of
+/// the objects it is in. An object's own comes before any in the objects
+/// inside it. `json` bounds how deep this goes.
+fn repeated(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(members) => match json::repeated(members) {
+            Some(key) => Some(key.to_string()),
+            None => (members.iter())
+                .find_map(|(key, value)| Some(format!("{key}.{}", repeated(value)?))),
+        },
+        Value::Array(values) => values.iter().find_map(repeated),
+        _ => None,
     }
 }
 
@@ -1259,9 +1261,6 @@ fn events(value: &Value) -> Result<Vec<Hook>, Problem> {
     let events = value
         .as_object()
         .ok_or(Problem::Kind("hooks", "an object of events"))?;
-    if let Some(event) = json::repeated(events) {
-        return Err(Problem::Repeated(format!("hooks.{event}")));
-    }
     let mut hooks = Vec::new();
     for (event, groups) in events {
         let groups = (groups.as_array())

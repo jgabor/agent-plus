@@ -50,7 +50,9 @@
 //! runs do. Each takes a `flock` on `records` for each request that names a
 //! path, and reads first what the other recorded since, so it changes the
 //! tree and records the change while the other waits. A server that starts
-//! takes it too. A last line with no newline is one a server stopped
+//! takes it too. Job control that stops a server's run stops the server
+//! only once it has let the `flock` go, so the other never waits for a run
+//! that stopped. A last line with no newline is one a server stopped
 //! writing, so it goes, and so does whatever the tree holds with no record,
 //! when the next server starts.
 //!
@@ -1102,12 +1104,12 @@ impl Cow {
         let records = sys::create_beneath(directory.as_fd(), RECORDS, flags, FILE_MODE)?;
         // Another server may be changing the tree, and holds the records
         // until it has recorded that.
-        sys::flock(records.as_fd(), libc::LOCK_EX)?;
+        hold_records(records.as_fd())?;
         let mut kept = Kept::default();
         let read = kept
             .read(records.as_fd(), &ours)
             .and_then(|_| prune(tree.as_fd(), b"", &kept.entries, &ours));
-        sys::flock(records.as_fd(), libc::LOCK_UN)?;
+        let_records_go(records.as_fd())?;
         read?;
         let shared = Store::serving(directory, tree, records, kept.len)?;
         let (store, listed) = match (names, run) {
@@ -1193,7 +1195,7 @@ impl Cow {
     /// names nothing from now on. The records can't tell a rename from a
     /// removal, so a node the other server moved names nothing too.
     fn hold(&mut self) -> Result<(), i32> {
-        sys::flock(self.shared().records.as_fd(), libc::LOCK_EX).map_err(errno)?;
+        hold_records(self.shared().records.as_fd()).map_err(errno)?;
         let mut kept = Kept {
             entries: std::mem::take(&mut self.entries),
             xattrs: std::mem::take(&mut self.xattrs),
@@ -1219,7 +1221,7 @@ impl Cow {
 
     /// Lets the `flock` on the records go.
     fn let_go(&self) {
-        let _ = sys::flock(self.shared().records.as_fd(), libc::LOCK_UN);
+        let _ = let_records_go(self.shared().records.as_fd());
     }
 
     /// The sockets of the processes that set the times of the copies.
@@ -2558,6 +2560,26 @@ impl Cow {
     fn statfs(&self) -> Answer {
         statfs(self.root.as_ref().unwrap_or(&self.shared().pending).as_fd())
     }
+}
+
+/// Takes the `flock` on `records`, the records of a share of kept state.
+/// Job control stops the server only once [`let_records_go`] has let them
+/// go, so a run that stops never holds up another run's server.
+fn hold_records(records: BorrowedFd) -> io::Result<()> {
+    sys::job_control(libc::SIG_BLOCK);
+    let held = sys::flock(records, libc::LOCK_EX);
+    if held.is_err() {
+        sys::job_control(libc::SIG_UNBLOCK);
+    }
+    held
+}
+
+/// Lets the `flock` on `records` go, and then lets job control stop the
+/// server.
+fn let_records_go(records: BorrowedFd) -> io::Result<()> {
+    let gone = sys::flock(records, libc::LOCK_UN);
+    sys::job_control(libc::SIG_UNBLOCK);
+    gone
 }
 
 /// The answer to a request, or `None` for one that gets no answer. A share

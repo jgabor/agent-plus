@@ -403,6 +403,23 @@ pub fn flock(fd: BorrowedFd, operation: i32) -> io::Result<()> {
     check(unsafe { libc::syscall(libc::SYS_flock, fd.as_raw_fd(), operation) }).map(drop)
 }
 
+/// Holds back the signals by which job control stops a process, or lets
+/// them through again, as `how` says: `SIG_BLOCK` or `SIG_UNBLOCK`. A stop
+/// that comes while they are held back takes effect once they are let
+/// through.
+pub fn job_control(how: i32) {
+    // SAFETY: `set` is a valid `sigset_t` once emptied, and outlives each
+    // call. A mask that changes only these signals can't fail.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for signal in [libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU] {
+            libc::sigaddset(&mut set, signal);
+        }
+        libc::pthread_sigmask(how, &set, std::ptr::null_mut());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

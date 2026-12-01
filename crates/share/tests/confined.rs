@@ -73,6 +73,10 @@ fn serve(args: String) -> u8 {
         let changes = ["fchmod", "futimens", "raise"].map(|change| changes.contains(&change));
         (fd.try_clone_to_owned().unwrap(), call, path, changes)
     });
+    // The server adopts its times process, so a test finds it among the
+    // server's children.
+    // SAFETY: `prctl` takes and returns plain integers.
+    assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0);
     let status = share::main(&args);
     if let (0, Some((directory, openat2, path, changes))) = (status, aim) {
         turn(&directory, openat2, &path, changes);
@@ -640,4 +644,130 @@ fn a_confined_server_keeps_only_the_names_it_lists() {
     assert_eq!(mode_and_time(&run.join("tree/history.jsonl")).1, 0);
     assert!(!kept.join("tree/history.jsonl").exists());
     assert!(!run.join("tree/auth.json").exists());
+}
+
+// spec(PERSIST): While job control suspends one run of an agent, the agent's other runs still reach the persisted state.
+#[test]
+fn a_server_that_job_control_stops_while_it_holds_the_records_lets_them_go_first() {
+    let state = state("confined-stopped");
+    let (mut one, socket) = start(&[("state", &state)], None);
+    let mut stopped = Guest::over(socket);
+    let (mut two, socket) = start(&[("state", &state)], None);
+    let mut other = Guest::over(socket);
+    let (file, handle) = stopped.create(1, b"file", 0).unwrap();
+    stopped.release(handle);
+    let [times] = children(one.id())[..] else {
+        panic!("no one times process: {:?}", children(one.id()));
+    };
+    let resumed = Resumed {
+        server: one.id(),
+        times,
+    };
+
+    // The server holds the records while its times process sets the times,
+    // which it can't while stopped.
+    signal(times, libc::SIGSTOP);
+    until(|| state_of(times) == 'T', "the times process didn't stop");
+    let setting = std::thread::spawn(move || {
+        let set = stopped.setattr(file, FATTR_MTIME, 0, 0);
+        (stopped, set)
+    });
+    let records = File::open(state.join("records")).unwrap();
+    until(|| held(one.id(), &records), "the server didn't take them");
+    // As Ctrl-Z does.
+    signal(one.id(), libc::SIGTSTP);
+    until(
+        || state_of(one.id()) == 'T' || pending(one.id(), libc::SIGTSTP),
+        "the stop didn't reach the server",
+    );
+    signal(times, libc::SIGCONT);
+
+    assert_eq!(other.lookup(1, b"file").map(|(node, _)| node > 1), Ok(true));
+    // It stops once it lets the records go, as the rest of its run did.
+    until(|| state_of(one.id()) == 'T', "the server didn't stop");
+    assert!(!held(one.id(), &records));
+    signal(one.id(), libc::SIGCONT);
+    let (stopped, set) = setting.join().unwrap();
+    assert_eq!(set, 0);
+    drop((stopped, other, resumed));
+    assert!(one.wait().unwrap().success());
+    assert!(two.wait().unwrap().success());
+}
+
+/// Resumes the times process and kills the server if the test fails before
+/// it drops this, so that neither is left stopped. Drop it before the server
+/// is reaped, so that its id is still the server's.
+struct Resumed {
+    server: u32,
+    times: u32,
+}
+
+impl Drop for Resumed {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            // Either may have ended, and a failed signal is no failure here.
+            // SAFETY: `kill` takes and returns plain integers.
+            unsafe {
+                libc::kill(self.times as libc::pid_t, libc::SIGCONT);
+                libc::kill(self.server as libc::pid_t, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+fn signal(pid: u32, signal: i32) {
+    // SAFETY: `kill` takes and returns plain integers.
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, signal) }, 0);
+}
+
+/// Waits for `done`, and fails with `message` if it takes a minute.
+#[track_caller]
+fn until(done: impl Fn() -> bool, message: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "{message}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// The children of the process `pid`.
+fn children(pid: u32) -> Vec<u32> {
+    let children = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap();
+    children
+        .split_whitespace()
+        .map(|child| child.parse().unwrap())
+        .collect()
+}
+
+/// The state of the process `pid`, where `T` is stopped.
+fn state_of(pid: u32) -> char {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let after = stat.rsplit_once(") ").unwrap().1;
+    after.chars().next().unwrap()
+}
+
+/// Whether `signal` waits for the process `pid` to take it.
+fn pending(pid: u32, signal: i32) -> bool {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let mask = (status.lines())
+        .find_map(|line| line.strip_prefix("ShdPnd:"))
+        .map(|mask| u64::from_str_radix(mask.trim(), 16).unwrap())
+        .unwrap();
+    mask & 1 << (signal - 1) != 0
+}
+
+/// Whether the process `pid` holds a `flock` on the file `file` has open,
+/// as `/proc/locks` lists a holder: `1: FLOCK  ADVISORY  WRITE <pid>
+/// <device>:<inode> ...`.
+fn held(pid: u32, file: &File) -> bool {
+    let (pid, ino) = (pid.to_string(), file.metadata().unwrap().ino());
+    let locks = fs::read_to_string("/proc/locks").unwrap();
+    locks.lines().any(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        fields.get(1) == Some(&"FLOCK")
+            && fields.get(4) == Some(&pid.as_str())
+            && fields
+                .get(5)
+                .is_some_and(|file| file.ends_with(&format!(":{ino}")))
+    })
 }

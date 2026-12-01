@@ -2121,6 +2121,8 @@ moving it over the old one, and writes others in place.
   shared between VMs. That database is discarded when the run ends, so
   Codex's goals, memory state, and conversation index don't carry over to
   later runs.
+- While job control suspends one run of an agent, the agent's other runs
+  still reach the persisted state.
 - With `PERSIST home`, only one run of the agent can be active at a time. A
   second run fails, and the error names the active one. Files the adapter
   manages (the harness binary and its generated configuration) are

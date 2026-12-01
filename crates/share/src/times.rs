@@ -70,7 +70,8 @@ impl Times {
                     true => match libc::fork() {
                         // A process group of its own, so that job control
                         // doesn't stop it when it stops the run. It answers
-                        // only its server, which asks nothing while stopped.
+                        // only its server, which asks nothing while stopped,
+                        // and stops only once it has an answer.
                         0 => {
                             libc::setpgid(0, 0);
                             serve(socket, tree, &filter)

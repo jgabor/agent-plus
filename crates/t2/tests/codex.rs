@@ -132,6 +132,42 @@ fn exec_codex(scratch: &Scratch, name: &str, port: u16, arguments: Vec<String>) 
     shown
 }
 
+/// Runs an interactive Codex in the run `name`, with `arguments` from the
+/// adapter, and the fake upstream in `upstream`, at `port`, as its model's
+/// provider. Returns what its terminal showed once the model has had more
+/// than `runs` tools' output in all, and stops it. Fails if Codex exits
+/// first, with `case` in the message.
+fn interactive_codex(
+    case: &str,
+    scratch: &Scratch,
+    name: &str,
+    upstream: &Path,
+    port: u16,
+    arguments: &[String],
+    runs: usize,
+) -> String {
+    let provider = provider(port);
+    let mut args = vec!["exec", name, "/usr/local/bin/codex"];
+    args.extend(arguments.iter().map(String::as_str));
+    args.extend(["-c", "model_provider=\"fake\"", "-c", &provider]);
+    args.push("Run the tool.");
+    let mut codex = Interactive::start(scratch.ap_command(&args));
+    let deadline = Instant::now() + ANSWERS_WITHIN;
+    while tool_outputs(upstream).len() <= runs {
+        let exited = codex.run.try_wait();
+        let ran = matches!(exited, Ok(None));
+        assert!(ran, "{case}: Codex exited {exited:?}: {}", codex.shown());
+        let late = Instant::now() >= deadline;
+        assert!(
+            !late,
+            "{case}: the model got no tool's output: {}",
+            codex.shown()
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+    codex.shown()
+}
+
 /// The requests to the fake upstream in `upstream`.
 fn requests(upstream: &Path) -> Vec<String> {
     let requests = fs::read_dir(upstream.join("requests")).unwrap();
@@ -175,8 +211,9 @@ fn runs_the_tool(test: &str, word: &str, mode: Mode) {
 const ALLOW_RULE: &str = r#"prefix_rule(pattern = ["/bin/sh", "-lc"], decision = "allow")"#;
 
 // spec(MODE): With `read`, `ask`, `edit`, or `auto`, when the working directory is a share, a rule in its `.codex/rules` that allows a command lets Codex run that command outside its sandbox without asking.
+// spec(MODE): With `read` and `ask`, Codex's `read-only` sandbox lets it read every file, so the Codex adapter adds no directory with `--add-dir`, which an interactive Codex refuses with that sandbox.
 #[test]
-fn a_trusted_codex_projects_rule_runs_a_command_outside_the_sandbox() {
+fn codex_works_in_a_share_in_each_sandboxed_mode() {
     let scratch = Scratch::new("codex-rules");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
@@ -200,7 +237,7 @@ fn a_trusted_codex_projects_rule_runs_a_command_outside_the_sandbox() {
             let mut arguments =
                 ap::adapter::codex::arguments(pin("codex").version, None, None, mode, false);
             arguments.extend(["--cd".to_owned(), project.clone()]);
-            arguments.extend(ap::adapter::codex::workspace(&[&project]));
+            arguments.extend(ap::adapter::codex::workspace(&[&project], mode));
             let shown = exec_codex(&scratch, &name, port, arguments);
             // The model asked for the command, and got the tool's output.
             runs += 1;
@@ -214,6 +251,23 @@ fn a_trusted_codex_projects_rule_runs_a_command_outside_the_sandbox() {
                 answers.concat()
             );
         }
+    }
+    // An interactive Codex starts in `read` and `ask`, with two shares, and
+    // the model gets its tool's output. Whether the tool ran isn't checked,
+    // because an interactive Codex 0.171.0 doesn't always give code mode
+    // `exec_command` (#1371). This shares the run above, so that the T2
+    // checks don't start one more VM at once. The command writes nothing,
+    // so that `ask` never waits for an approval.
+    fs::write(upstream.join("command"), "true").unwrap();
+    for mode in [Mode::Read, Mode::Ask] {
+        let [project, other] = [false, true].map(|rule| format!("/home/agent/{mode:?}-{rule}"));
+        let mut arguments =
+            ap::adapter::codex::arguments(pin("codex").version, None, None, mode, true);
+        arguments.extend(["--cd".to_owned(), project.clone()]);
+        arguments.extend(ap::adapter::codex::workspace(&[&project, &other], mode));
+        let case = format!("interactive {mode:?}");
+        interactive_codex(&case, &scratch, &name, &upstream, port, &arguments, runs);
+        runs += 1;
     }
 }
 
@@ -318,7 +372,7 @@ fn what_sets_a_codex_subagents_effort() {
             arguments.extend(["--cd".to_owned(), project.to_owned()]);
         }
         if let Directory::Share = directory {
-            arguments.extend(ap::adapter::codex::workspace(&[project]));
+            arguments.extend(ap::adapter::codex::workspace(&[project], Mode::Full));
         }
         let shown = exec_codex(&scratch, &name, port, arguments);
         let efforts = subagent_efforts(&upstream);
@@ -378,7 +432,7 @@ fn a_trusted_codex_projects_model_catalog_reaches_the_reviewer_in_auto() {
                 interactive,
             );
             if trusted {
-                arguments.extend(ap::adapter::codex::workspace(&[project]));
+                arguments.extend(ap::adapter::codex::workspace(&[project], Mode::Auto));
             }
             let overrides = (arguments.windows(2))
                 .filter(|pair| pair[0] == "-c")
@@ -454,7 +508,7 @@ fn codex_loads_nothing_from_a_share_that_isnt_its_working_directory() {
         let mut arguments =
             ap::adapter::codex::arguments(pin("codex").version, None, None, Mode::Edit, false);
         arguments.extend(["--cd".to_owned(), cwd.to_owned()]);
-        arguments.extend(ap::adapter::codex::workspace(&[here, there]));
+        arguments.extend(ap::adapter::codex::workspace(&[here, there], Mode::Edit));
         let shown = exec_codex(&scratch, &name, port, arguments);
         let answers = tool_outputs(&upstream);
         assert_eq!(answers.len(), runs + 1, "{case}: {shown}");
@@ -516,7 +570,7 @@ fn codex_takes_a_linked_worktrees_hooks_from_its_main_checkout() {
         let mut arguments =
             ap::adapter::codex::arguments(pin("codex").version, None, None, Mode::Full, false);
         arguments.extend(["--cd".to_owned(), cwd.to_owned()]);
-        arguments.extend(ap::adapter::codex::workspace(&[main, worktree]));
+        arguments.extend(ap::adapter::codex::workspace(&[main, worktree], Mode::Full));
         let shown = exec_codex(&scratch, &name, port, arguments);
         for directory in dot_codexes {
             let ran = scratch.ap(&["exec", &name, "rm", &format!("{directory}-hook-ran")]);
@@ -544,7 +598,6 @@ fn codex_runs_a_hook_from_its_working_directory_outside_its_sandbox() {
     let (_upstream, port) = start_upstream(&upstream);
     let (_run, name) = start_codex(&scratch, &upstream, "edit");
     let project = "/home/agent/project";
-    let provider = provider(port);
     for (runs, interactive) in [false, true].into_iter().enumerate() {
         let case = format!("interactive {interactive}");
         // A hook of its own each time, which writes outside the workspace.
@@ -560,33 +613,13 @@ fn codex_runs_a_hook_from_its_working_directory_outside_its_sandbox() {
         let mut arguments =
             ap::adapter::codex::arguments(version, None, None, Mode::Edit, interactive);
         arguments.extend(["--cd".to_owned(), project.to_owned()]);
-        arguments.extend(ap::adapter::codex::workspace(&[project]));
+        arguments.extend(ap::adapter::codex::workspace(&[project], Mode::Edit));
         let shown = if interactive {
-            let mut args = vec!["exec", &name, "/usr/local/bin/codex"];
-            args.extend(arguments.iter().map(String::as_str));
-            args.extend(["-c", "model_provider=\"fake\"", "-c", &provider]);
-            args.push("Run the tool.");
-            let mut codex = Interactive::start(scratch.ap_command(&args));
             // Codex runs a `SessionStart` hook before the session's first
             // request, so it has run once the model has the tool's output.
             // Without the bypass, Codex 0.171.0 asks whether to trust the
             // hook first, and sends nothing.
-            let deadline = Instant::now() + ANSWERS_WITHIN;
-            while tool_outputs(&upstream).len() <= runs {
-                let exited = codex.run.try_wait();
-                assert!(
-                    matches!(exited, Ok(None)),
-                    "{case}: Codex exited {exited:?}: {}",
-                    codex.shown()
-                );
-                assert!(
-                    Instant::now() < deadline,
-                    "{case}: Codex never ran the tool: {}",
-                    codex.shown()
-                );
-                thread::sleep(Duration::from_millis(100));
-            }
-            codex.shown()
+            interactive_codex(&case, &scratch, &name, &upstream, port, &arguments, runs)
         } else {
             exec_codex(&scratch, &name, port, arguments)
         };

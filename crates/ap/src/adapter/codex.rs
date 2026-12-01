@@ -399,11 +399,15 @@ pub fn arguments(
 /// `projects` table. The table is written whole, because Codex splits a
 /// dotted key at every `.`, including one inside a quoted path.
 /// Codex 0.137.0 and 0.169.0 take both, and load a trusted directory's
-/// `.codex/config.toml`.
-pub fn workspace(directories: &[&str]) -> Vec<String> {
+/// `.codex/config.toml`. In `read` and `ask`, the `read-only` sandbox reads
+/// every file, and an interactive Codex 0.171.0 refuses to start with
+/// `--add-dir`, so only the override is given.
+pub fn workspace(directories: &[&str], mode: Mode) -> Vec<String> {
     let mut arguments = Vec::new();
-    for directory in directories {
-        arguments.extend(["--add-dir".to_owned(), (*directory).to_owned()]);
+    if !matches!(mode, Mode::Read | Mode::Ask) {
+        for directory in directories {
+            arguments.extend(["--add-dir".to_owned(), (*directory).to_owned()]);
+        }
     }
     if !directories.is_empty() {
         let projects: Vec<String> = (directories.iter())

@@ -110,9 +110,9 @@ impl Layer {
     /// directory, under its name. The directory is captured as
     /// [`Layer::read`] captures one for `ADD`, and its skills are found as
     /// SPEC.md's `SKILL` says. With `nested`, which
-    /// [`crate::adapter::nested_skills`] gives, each `SKILL.md` inside one,
-    /// no more than `nested` folders below `skills` and in no hidden folder,
-    /// is read as a skill too, after the ones it installs. Two skills in it
+    /// [`crate::adapter::nested_skills`] gives, each `SKILL.md` file inside
+    /// one, no more than `nested` folders below `skills` and in no hidden
+    /// folder, is read as a skill too, after the ones it installs. Two skills in it
     /// with one name are an error.
     pub fn skills(
         source: &str,
@@ -136,8 +136,10 @@ impl Layer {
         let mut found = read_skills(found, &shown, at)?;
         let installed = found.len();
         if let Some(depth) = nested {
+            // A symlink is no `SKILL.md` to the harness.
+            let regular = || (files.iter()).filter_map(|(path, data)| data.map(|_| path));
             let inside: Vec<&str> = (found.iter())
-                .flat_map(|one| inside(&one.directory, files.keys(), depth))
+                .flat_map(|one| inside(&one.directory, regular(), depth))
                 .collect();
             for path in inside {
                 let one =

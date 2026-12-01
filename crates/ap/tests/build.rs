@@ -4177,11 +4177,13 @@ fn two_skills_with_one_name_fail_and_the_error_names_both_lines() {
 #[test]
 fn a_codex_skill_inside_a_skill_is_checked_as_one() {
     let scratch = Scratch::new("skill-nested");
-    let agentfile = |harness: &str, lines: &str| format!("AGENT {harness}\nOS minimal\n{lines}");
-    let dir = scratch.project(
-        "notes",
-        &agentfile("codex:0.171.0", "SKILL ./review\nSKILL ./inner\n"),
-    );
+    let codex = |lines: &str| format!("AGENT codex:0.171.0\nOS minimal\n{lines}");
+    let dir = scratch.project("notes", &codex("SKILL ./review\nSKILL ./inner\n"));
+    // Each Agentfile is pinned, so no build downloads a harness.
+    let write = |agentfile: String| {
+        fs::write(dir.join("Agentfile"), agentfile).unwrap();
+        common::pin_harness(&scratch.home, &dir);
+    };
     skill(&dir.join("review"));
     skill(&dir.join("review/inner"));
     skill(&dir.join("inner"));
@@ -4195,20 +4197,13 @@ fn a_codex_skill_inside_a_skill_is_checked_as_one() {
     assert!(scratch.agents().list().unwrap().is_empty());
 
     // Claude Code reads no skill inside another, so it is part of `review`.
-    fs::write(
-        dir.join("Agentfile"),
-        agentfile("claude", "SKILL ./review\nSKILL ./inner\n"),
-    )
-    .unwrap();
+    write("AGENT claude\nOS minimal\nSKILL ./review\nSKILL ./inner\n".to_string());
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 
-    // Two in one source name its line, and both directories.
-    fs::write(
-        dir.join("Agentfile"),
-        agentfile("codex:0.171.0", "SKILL ./both\n"),
-    )
-    .unwrap();
+    // Two in one source name its line, and both directories, where the
+    // source's own skill is `.`.
+    write(codex("SKILL ./both\n"));
     skill(&dir.join("both/review"));
     skill(&dir.join("both/review/x/inner"));
     skill(&dir.join("both/inner"));
@@ -4218,10 +4213,16 @@ fn a_codex_skill_inside_a_skill_is_checked_as_one() {
     assert!(message.starts_with("Agentfile:3: "), "{message}");
     assert!(message.contains("`inner`"), "{message}");
     assert!(message.contains("`review/x/inner`"), "{message}");
+    write(codex("SKILL ./both/review\n"));
+    skill(&dir.join("both/review/y/review"));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.contains("in `.` and `y/review`"), "{message}");
 
     // An invalid one fails, and the error names its file, down to the sixth
-    // folder below the skills directory. Below that, or in a hidden folder,
-    // Codex doesn't look.
+    // folder below the skills directory. Below that, in a hidden folder, or
+    // behind a symlink, Codex doesn't look.
     let broken = |at: &str| {
         let dir = dir.join(at);
         fs::create_dir_all(&dir).unwrap();
@@ -4232,11 +4233,9 @@ fn a_codex_skill_inside_a_skill_is_checked_as_one() {
     broken("deep/a/b/c/d/e/f");
     broken("deep/.hidden/broken");
     broken("deep/a/.b/broken");
-    fs::write(
-        dir.join("Agentfile"),
-        agentfile("codex:0.171.0", "SKILL ./deep\n"),
-    )
-    .unwrap();
+    fs::create_dir_all(dir.join("deep/linked")).unwrap();
+    symlink("../a/b/c/d/e/f/SKILL.md", dir.join("deep/linked/SKILL.md")).unwrap();
+    write(codex("SKILL ./deep\n"));
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     broken("deep/a/b/c/d/e");

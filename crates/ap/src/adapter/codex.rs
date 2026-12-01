@@ -295,8 +295,7 @@ pub fn name_punctuation(version_text: &str) -> &'static str {
 /// [`name_punctuation`] says.
 pub fn starts(version_text: &str, name: &str) -> bool {
     let punctuation = name_punctuation(version_text);
-    !name.is_empty()
-        && (name.chars()).all(|c| c.is_ascii_alphanumeric() || punctuation.contains(c))
+    !name.is_empty() && (name.chars()).all(|c| c.is_ascii_alphanumeric() || punctuation.contains(c))
 }
 
 /// Whether a value of `transport` that [`mcp`] writes as it is names a

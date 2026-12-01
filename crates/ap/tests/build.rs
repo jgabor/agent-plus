@@ -5112,7 +5112,9 @@ fn a_name_codex_wont_start_fails_the_build() {
             .collect();
         format!("{{\"mcpServers\": {{{}}}}}", servers.join(", "))
     };
-    let names = ["a b", "a+b", "a~b", "é", "a.b", "a:b", "a/b", "a@b", "Ab_9-x"];
+    let names = [
+        "a b", "a+b", "a~b", "é", "a.b", "a:b", "a/b", "a@b", "Ab_9-x",
+    ];
     mcp_source(&dir.join("servers"), ".mcp.json", &manifest(&names));
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));

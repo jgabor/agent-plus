@@ -22,13 +22,19 @@ const TIMEOUT: u64 = 45;
 /// A wait that outlasts the timeout.
 const PAST_THE_TIMEOUT: Duration = Duration::from_secs(TIMEOUT + 2);
 
-/// A merge of the PR with `TIMEOUT`, whose proof stands in for cargo's work,
-/// as `STAND_IN_PROOF` in the tools says.
-fn timed_merge(repo: &Repo) -> Command {
+/// `xtask`, whose proof stands in for cargo's work, as `STAND_IN_PROOF` in
+/// the tools says.
+pub(super) fn standing_in(repo: &Repo) -> Command {
     let mut command = repo.command(env!("CARGO_BIN_EXE_xtask"));
+    command.env("STAND_IN_PROOF", "1");
+    command
+}
+
+/// A merge of the PR with `TIMEOUT`, whose proof stands in for cargo's work.
+fn timed_merge(repo: &Repo) -> Command {
+    let mut command = standing_in(repo);
     command
         .args(["merge", "9"])
-        .env("STAND_IN_PROOF", "1")
         .env("XTASK_MERGE_TIMEOUT_SECONDS", TIMEOUT.to_string());
     command
 }
@@ -69,7 +75,6 @@ fn a_merge_past_its_timeout_stops_and_can_restart() {
 
 /// The supervisor says that it stopped the merge even when GitHub takes no
 /// status, and the merge ends as it would have.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_timeout_that_can_not_be_posted_is_still_a_timeout() {
     let repo = Repo::new("timeout-unposted");
@@ -92,7 +97,6 @@ fn a_timeout_that_can_not_be_posted_is_still_a_timeout() {
 /// supervisor. Every cargo call tries to pause the timeout, so one that could
 /// would stop it until the hang ends. The hang is at the proof's last cargo
 /// call, and outlasts the timeout by far.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_command_the_proof_runs_cannot_pause_the_timeout() {
     let repo = Repo::new("timeout-paused");
@@ -465,7 +469,6 @@ fn a_benchs_wait_for_the_activity_lock_in_its_own_xtask_does_not_count_either() 
 /// A PR's own xtask can say that its bench waits for the lock when it holds
 /// the lock itself. The xtask of `main` sees that the bench doesn't wait, so
 /// the timeout runs on, and stops the merge long before the bench would end.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout() {
     lying();
@@ -620,7 +623,6 @@ pub(super) fn assert_stray_stopped(repo: &Repo) {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_merge_past_its_timeout_stops_what_it_started() {
     let repo = Repo::new("timeout-stray");

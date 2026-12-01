@@ -741,12 +741,17 @@ fn agent_text((rule, name): &(Sign, String)) -> String {
 /// Whether printing shows `c` as an escape: control characters,
 /// bidirectional controls, and whitespace other than a space.
 fn hidden(c: char) -> bool {
-    c.is_control()
-        || (c.is_whitespace() && c != ' ')
-        || matches!(
-            c,
-            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-        )
+    c.is_control() || (c.is_whitespace() && c != ' ') || changes_direction(c)
+}
+
+/// Whether `c` changes the direction text is shown in: the Arabic letter
+/// mark, the left-to-right and right-to-left marks, and the bidirectional
+/// embeddings, overrides, and isolates.
+pub fn changes_direction(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 /// One argument as printed: escaped, and quoted when the argument reader

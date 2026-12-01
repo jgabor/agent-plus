@@ -17,7 +17,7 @@ pub use inject::{LONGEST, Swap, inject};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use agentfile::{
-    Destination, Instruction, Network, NetworkRule, Scheme, Sign, unescape_unreserved,
+    Destination, Instruction, Network, NetworkRule, Scheme, Sign, normal_host, unescape_unreserved,
 };
 
 /// A connection the agent makes.
@@ -113,13 +113,7 @@ pub fn decide_by_name<'a>(
 /// Decides `connection` as [`decide`] does, by its name alone when its
 /// address is unknown.
 fn decision<'a>(rules: &'a [NetworkRule], default: Sign, connection: &Asked) -> Decision<'a> {
-    let name = connection.name.map(|name| {
-        let name = name.to_ascii_lowercase();
-        match name.strip_suffix('.') {
-            Some(name) => name.to_string(),
-            None => name,
-        }
-    });
+    let name = connection.name.map(normal_host);
     let mut path = None;
     if let (Some(name), Some(request)) = (&name, &connection.request) {
         let has_url_rules = rules
@@ -235,10 +229,7 @@ pub fn by_name<'a>(
 /// Decides `connection` as [`proxied`] does, by its name alone when its
 /// address is unknown.
 fn proxied_at<'a>(network: &'a Network, harness: &[&str], connection: &Asked) -> Proxied<'a> {
-    let name = connection.name.map(|name| {
-        let name = name.to_ascii_lowercase();
-        name.strip_suffix('.').map(str::to_owned).unwrap_or(name)
-    });
+    let name = connection.name.map(normal_host);
     let loopback = match connection.address {
         Some(address) => refused(address),
         None => name.as_deref() == Some(YOUR_HOST),
@@ -273,8 +264,7 @@ fn proxied_at<'a>(network: &'a Network, harness: &[&str], connection: &Asked) ->
 /// Whether `network` has URL rules for `name`, so that the proxy reads
 /// each HTTP request on a connection to it.
 pub fn url_rules(network: &Network, name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    let name = name.strip_suffix('.').unwrap_or(&name);
+    let name = &normal_host(name);
     (network.rules.iter()).any(|rule| {
         matches!(&rule.destination, Destination::Url { host, .. } if host.eq_ignore_ascii_case(name))
     })
@@ -288,8 +278,7 @@ pub fn url_rules(network: &Network, name: &str) -> bool {
 /// is never the `+` rule, and a harness host, one of `harness`, is never
 /// decrypted for a rule. A name is in any case, with or without a final dot.
 pub fn narrowed(network: &Network, harness: &[&str], name: &str, port: u16) -> bool {
-    let name = name.to_ascii_lowercase();
-    let name = name.strip_suffix('.').unwrap_or(&name);
+    let name = &normal_host(name);
     if harness.iter().any(|host| host.eq_ignore_ascii_case(name)) {
         return false;
     }
@@ -316,11 +305,11 @@ pub fn could_request(network: &Network, harness: &[&str], connection: &Connectio
     if proxied(network, harness, connection).allows() {
         return true;
     }
-    let name = connection.name.unwrap_or_default();
+    let name = normal_host(connection.name.unwrap_or_default());
     (network.rules.iter()).any(|rule| match &rule.destination {
         Destination::Url {
             scheme, host, path, ..
-        } if rule.sign == Sign::Allow && host.eq_ignore_ascii_case(name.trim_end_matches('.')) => {
+        } if rule.sign == Sign::Allow && *host == name => {
             let request = Request {
                 scheme: *scheme,
                 target: path,
@@ -350,12 +339,14 @@ fn refused(address: IpAddr) -> bool {
 /// away. A name is in any case, with or without a final dot. An address, or
 /// an empty name, is never one to answer.
 pub fn could_allow(network: &Network, harness: &[&str], name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    let name = name.strip_suffix('.').unwrap_or(&name);
-    if name.is_empty() || name.parse::<IpAddr>().is_ok() {
+    // `denies` drops the final dot itself, so it gets `name` as it came.
+    let normal = normal_host(name);
+    if normal.is_empty() || normal.parse::<IpAddr>().is_ok() {
         return false;
     }
-    let harness_host = harness.iter().any(|host| host.eq_ignore_ascii_case(name));
+    let harness_host = harness
+        .iter()
+        .any(|host| host.eq_ignore_ascii_case(&normal));
     if harness_host && network.default == Sign::Deny {
         let opened = Network {
             default: Sign::Allow,
@@ -371,8 +362,7 @@ pub fn could_allow(network: &Network, harness: &[&str], name: &str) -> bool {
 /// the `-` IP rule that refuses your host's loopback for [`YOUR_HOST`], or
 /// else the default.
 pub fn refusing<'a>(network: &'a Network, name: &str) -> By<'a> {
-    let name = name.to_ascii_lowercase();
-    let name = name.strip_suffix('.').unwrap_or(&name);
+    let name = &normal_host(name);
     let port = any_port(network);
     let rule = name_decision(&network.rules, name, port, None);
     if let Some(rule) = rule.filter(|rule| rule.sign == Sign::Deny) {

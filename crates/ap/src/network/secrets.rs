@@ -33,9 +33,7 @@ pub struct Injection {
 /// Whether a secret bound to `host` is bound to `name`: in any case, and
 /// with or without a trailing dot on either.
 pub fn same_host(host: &str, name: &str) -> bool {
-    let host = host.strip_suffix('.').unwrap_or(host);
-    let name = name.strip_suffix('.').unwrap_or(name);
-    host.eq_ignore_ascii_case(name)
+    agentfile::normal_host(host) == agentfile::normal_host(name)
 }
 
 /// The bytes sent at once.

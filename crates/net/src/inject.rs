@@ -76,10 +76,9 @@ fn hosts_name(head: &[u8], name: &str) -> bool {
         .filter(|header| header.name.eq_ignore_ascii_case("host"))
         .map(|header| header.value.trim_ascii());
     match (hosts.next(), hosts.next()) {
-        (Some(host), None) => crate::check::host_name(host).is_some_and(|host| {
-            let name = name.strip_suffix('.').unwrap_or(name);
-            host.eq_ignore_ascii_case(name)
-        }),
+        (Some(host), None) => {
+            crate::check::host_name(host).is_some_and(|host| host == agentfile::normal_host(name))
+        }
         _ => false,
     }
 }

@@ -255,6 +255,12 @@ fn rm_removes_the_agent_s_persisted_state_and_no_other() {
             .join("state/two/sessions/claude/agent/records")
             .is_file()
     );
+
+    // State that outlived its agent and runs goes too, and only once.
+    ap::store::sessions(&store, "gone", "claude", None).unwrap();
+    scratch.ok_in(&scratch.root, &["rm", "gone"]);
+    assert!(!store.join("state/gone").exists());
+    assert_eq!(scratch.ap(&["rm", "gone"]).status.code(), Some(1));
 }
 
 // spec(ap rm): While a run of the agent is active, `ap rm` keeps the agent's persisted state, as it keeps the run's log, and a later `ap rm <agent>` removes it.

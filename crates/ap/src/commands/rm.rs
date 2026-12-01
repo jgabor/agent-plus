@@ -84,8 +84,9 @@ fn remove(name: &str, force: bool) -> Result<(), String> {
     }
     // The runs go before the lock does, so no run of the agent starts while
     // they are looked at, and none is found finished before it has begun.
-    // An agent removed while it ran leaves that run's log, which goes now.
-    let (removed, runs) = ::store::Agents::new(&root)
+    // An agent removed while it ran leaves that run's log and the agent's
+    // state, which go now.
+    let (removed, left) = ::store::Agents::new(&root)
         .remove_then(name, || {
             let (removed, active) = remove_runs(&runs, name, force).map_err(|error| {
                 std::io::Error::new(
@@ -94,18 +95,18 @@ fn remove(name: &str, force: bool) -> Result<(), String> {
                 )
             })?;
             if active {
-                return Ok(removed);
+                return Ok(removed > 0);
             }
-            ap::store::remove_state(&root, name).map_err(|error| {
+            let state = ap::store::remove_state(&root, name).map_err(|error| {
                 std::io::Error::new(
                     error.kind(),
                     format!("can't remove the persisted state of {name}: {error}"),
                 )
             })?;
-            Ok(removed)
+            Ok(removed > 0 || state)
         })
         .map_err(|error| format!("ap: {error}"))?;
-    match removed || runs > 0 {
+    match removed || left {
         true => Ok(()),
         false => Err(unknown()),
     }

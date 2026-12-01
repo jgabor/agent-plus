@@ -69,12 +69,13 @@ pub fn sessions(
     Ok(dir)
 }
 
-/// Removes `agent`'s persisted state from the store at `root`, if it has
-/// any.
-pub fn remove_state(root: &Path, agent: &str) -> io::Result<()> {
+/// Removes `agent`'s persisted state from the store at `root`, and returns
+/// whether it had any.
+pub fn remove_state(root: &Path, agent: &str) -> io::Result<bool> {
     match fs::remove_dir_all(state(root, agent)?) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        removed => removed,
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
 

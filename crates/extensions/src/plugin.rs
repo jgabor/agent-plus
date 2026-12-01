@@ -88,13 +88,6 @@ const APPS: &str = ".app.json";
 /// Where a Codex manifest names its onboarding skill.
 const ONBOARDING: &str = "extensions.com.openai.onboardingSkill";
 
-/// Characters that change the direction text is shown in, which Claude Code
-/// refuses in a plugin's name.
-const BIDI: [char; 12] = [
-    '\u{61c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}',
-    '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
-];
-
 /// The format a plugin was read in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -1283,7 +1276,7 @@ fn claude_name(name: &str) -> bool {
             c.is_whitespace()
                 || c.is_control()
                 || matches!(c, '@' | ':' | '/' | '\\')
-                || BIDI.contains(&c)
+                || agentfile::changes_direction(c)
         })
 }
 

@@ -20,7 +20,8 @@ mod format;
 pub use format::format;
 mod grants;
 pub use grants::{
-    Grants, Location, PathGrant, Widening, arguments as read_arguments, printed as print_argument,
+    Grants, Location, PathGrant, Widening, arguments as read_arguments, changes_direction,
+    printed as print_argument,
 };
 mod network;
 pub use network::{

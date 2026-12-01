@@ -9,7 +9,8 @@ use std::io;
 use agentfile::Harness;
 use extensions::mcp::{self, MAX_FILE};
 use extensions::plugin::{
-    self, Body, CLAUDE_CODE, CODEX, Error, Format, Kind, Origin, Plugin, Problem, ROOT,
+    self, Body, CLAUDE_CODE, CODEX, Error, Format, Kind, LeftOut, Origin, Part, Plugin, Problem,
+    ROOT,
 };
 
 const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
@@ -304,6 +305,19 @@ fn reads_the_claude_code_example() {
     assert_eq!(
         plugin.commands[0].body,
         Body::File("commands/status.md".into())
+    );
+    // Its `lspServers` adds to `.lsp.json`, and its other keys replace
+    // their folders, such as `themes/`.
+    assert_eq!(
+        left_out(&plugin),
+        [
+            (Part::LspServers, ".lsp.json", None),
+            (Part::LspServers, CLAUDE_CODE, Some("lspServers")),
+            (Part::OutputStyles, CLAUDE_CODE, Some("outputStyles")),
+            (Part::Themes, CLAUDE_CODE, Some("experimental.themes")),
+            (Part::Monitors, CLAUDE_CODE, Some("experimental.monitors")),
+            (Part::UserConfig, CLAUDE_CODE, Some("userConfig")),
+        ]
     );
 }
 
@@ -1018,5 +1032,166 @@ fn a_subagent_is_named_by_its_front_matter_or_else_its_file() {
     for (text, name) in cases {
         let plugin = Source::new(&[("agents/file.md", text)]).plugin(Harness::Claude);
         assert_eq!(plugin.agents[0].name, name, "{text:?}");
+    }
+}
+
+/// What the reader left out of `plugin`, as (part, file, key).
+fn left_out(plugin: &Plugin) -> Vec<(Part, &str, Option<&str>)> {
+    (plugin.left_out.iter())
+        .map(|LeftOut { part, file, key }| (*part, file.as_str(), *key))
+        .collect()
+}
+
+#[test]
+fn each_part_the_model_has_no_place_for_is_named_with_where_it_is() {
+    // Each of Claude Code's, in its default location.
+    let defaults = Source::new(&[
+        (".lsp.json", "{}"),
+        ("output-styles/terse.md", ""),
+        ("workflows/release.js", ""),
+        ("themes/dark.json", "{}"),
+        ("monitors/monitors.json", "[]"),
+        ("bin/deploy-tool", ""),
+    ]);
+    for target in BOTH {
+        let plugin = defaults.plugin(target);
+        assert_eq!(names(&plugin), listed(&[]));
+        assert_eq!(
+            left_out(&plugin),
+            [
+                (Part::LspServers, ".lsp.json", None),
+                (Part::OutputStyles, "output-styles", None),
+                (Part::Workflows, "workflows", None),
+                (Part::Themes, "themes", None),
+                (Part::Monitors, "monitors/monitors.json", None),
+                (Part::Executables, "bin", None),
+            ]
+        );
+    }
+
+    // The rest of Claude Code's keys, and the old top-level places of
+    // `themes` and `monitors`, which still load.
+    let keys = Source::new(&[
+        (
+            CLAUDE_CODE,
+            r#"{"name": "p", "workflows": "./flows/", "themes": "./t/",
+                "monitors": [{"name": "m", "command": "true"}],
+                "channels": [{"server": "chat"}]}"#,
+        ),
+        ("flows/a.js", ""),
+        ("workflows/ignored.js", ""),
+        ("t/dark.json", "{}"),
+        ("bin/tool", ""),
+    ]);
+    assert_eq!(
+        left_out(&keys.plugin(Harness::Claude)),
+        [
+            (Part::Workflows, CLAUDE_CODE, Some("workflows")),
+            (Part::Themes, CLAUDE_CODE, Some("themes")),
+            (Part::Monitors, CLAUDE_CODE, Some("monitors")),
+            (Part::Executables, "bin", None),
+            (Part::Channels, CLAUDE_CODE, Some("channels")),
+        ]
+    );
+
+    // Codex's, under its object in a root `plugin.json`, which an overlay
+    // doesn't add to.
+    let openai = Source::new(&[
+        (ROOT, include_str!("plugin/codex-openai.json")),
+        (
+            CODEX,
+            r#"{"apps": "./.app.json", "extensions": {"com.openai": {"onboardingSkill": "./x"}}}"#,
+        ),
+        ("skills/setup/SKILL.md", &skill("setup")),
+        ("hooks/hooks.json", &hooks_file("SessionStart")),
+        (".app.json", r#"{"apps": {}}"#),
+    ]);
+    for target in BOTH {
+        assert_eq!(
+            left_out(&openai.plugin(target)),
+            [
+                (Part::Apps, ROOT, Some("extensions.com.openai.apps")),
+                (
+                    Part::OnboardingSkill,
+                    ROOT,
+                    Some("extensions.com.openai.onboardingSkill")
+                ),
+            ]
+        );
+    }
+
+    // Codex's in its compatibility manifest, whether that is the plugin's
+    // manifest or the overlay on a root `plugin.json`.
+    let overlay = r#"{"apps": "./apps.json",
+        "extensions": {"com.openai": {"onboardingSkill": "skills/setup/SKILL.md"}}}"#;
+    let codex = Source::new(&[
+        (CODEX, overlay),
+        ("skills/setup/SKILL.md", &skill("setup")),
+        ("apps.json", r#"{"apps": {}}"#),
+        (".app.json", r#"{"apps": {}}"#),
+    ]);
+    let portable = Source(codex.0.clone()).with(ROOT, &root("p"));
+    for source in [codex, portable] {
+        assert_eq!(
+            left_out(&source.plugin(Harness::Codex)),
+            [
+                (Part::Apps, CODEX, Some("apps")),
+                (
+                    Part::OnboardingSkill,
+                    CODEX,
+                    Some("extensions.com.openai.onboardingSkill")
+                ),
+            ]
+        );
+    }
+
+    // With no `apps`, or a null one, Codex's compatibility manifest reads
+    // `.app.json`. A root `plugin.json` never does.
+    for manifest in ["{}", r#"{"apps": null}"#] {
+        let default = Source::new(&[(CODEX, manifest), (".app.json", r#"{"apps": {}}"#)]);
+        assert_eq!(
+            left_out(&default.plugin(Harness::Codex)),
+            [(Part::Apps, ".app.json", None)]
+        );
+        let portable = default.with(ROOT, &root("p"));
+        assert_eq!(left_out(&portable.plugin(Harness::Codex)), []);
+    }
+}
+
+#[test]
+fn a_plugin_with_none_of_those_parts_has_none_left_out() {
+    let sources = [
+        Source::new(&[(ROOT, include_str!("plugin/agent-plugins-minimal.json"))]),
+        Source::new(&[
+            (ROOT, include_str!("plugin/codex-first-plugin.json")),
+            ("skills/hello/SKILL.md", &skill("hello")),
+        ]),
+        Source::new(&[("skills/review/SKILL.md", &skill("review"))]),
+        // Another format's parts are no part of this one.
+        Source::new(&[(CLAUDE_CODE, &named("p")), (".app.json", "{}")]),
+        Source::new(&[(ROOT, &root("p")), (".lsp.json", "{}"), ("bin/tool", "")]),
+        Source::new(&[(CODEX, "{}"), ("themes/dark.json", "{}")]),
+        // A key with nothing in it declares nothing, and still replaces
+        // its folder. A file isn't a folder.
+        Source::new(&[
+            (
+                CLAUDE_CODE,
+                r#"{"name": "p", "userConfig": {}, "channels": [], "lspServers": [],
+                    "outputStyles": [], "experimental": {"themes": []}}"#,
+            ),
+            ("output-styles/terse.md", ""),
+            ("themes/dark.json", "{}"),
+            ("bin", ""),
+        ]),
+        Source::new(&[(
+            CODEX,
+            r#"{"apps": "", "extensions": {"com.openai": {"onboardingSkill": null}}}"#,
+        )]),
+    ];
+    for source in sources {
+        for target in BOTH {
+            let plugin = source.plugin(target);
+            assert_eq!(left_out(&plugin), [], "{:?}", source.0.keys());
+        }
     }
 }

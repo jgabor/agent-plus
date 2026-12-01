@@ -12,8 +12,10 @@
 //!   `.codex-plugin/plugin.json`, in
 //!   <https://developers.openai.com/plugins/build/plugins.md> and
 //!   <https://developers.openai.com/plugins/deploy/submission.md>. Neither
-//!   page says what an inline hooks object holds, so that follows
-//!   `codex-rs/core-plugins/src/manifest.rs` and
+//!   page says what an inline hooks object holds, or where apps are when no
+//!   manifest names them, so those follow
+//!   `codex-rs/core-plugins/src/manifest.rs`,
+//!   `codex-rs/core-plugins/src/loader.rs`, and
 //!   `codex-rs/config/src/hook_config.rs` in openai/codex, at commit
 //!   ae78265f08244e7543e783f217a8b07102653208.
 //!
@@ -58,6 +60,34 @@ const MAX_SKILL_DEPTH: usize = 6;
 const HOOKS: &str = "hooks/hooks.json";
 const CLAUDE_MCP: &str = ".mcp.json";
 
+/// Claude Code's parts that the model has no place for, each with its
+/// default file or folder, if it has one, and the manifest's keys that
+/// declare it. A key replaces the default, except `lspServers`, which adds
+/// to `.lsp.json`.
+const CLAUDE_LEFT_OUT: [(Part, Option<&str>, &[&str]); 8] = [
+    (Part::LspServers, Some(".lsp.json"), &["lspServers"]),
+    (Part::OutputStyles, Some("output-styles"), &["outputStyles"]),
+    (Part::Workflows, Some("workflows"), &["workflows"]),
+    (
+        Part::Themes,
+        Some("themes"),
+        &["experimental.themes", "themes"],
+    ),
+    (
+        Part::Monitors,
+        Some("monitors/monitors.json"),
+        &["experimental.monitors", "monitors"],
+    ),
+    (Part::Executables, Some("bin"), &[]),
+    (Part::UserConfig, None, &["userConfig"]),
+    (Part::Channels, None, &["channels"]),
+];
+
+/// The file Codex reads apps from when no manifest names one.
+const APPS: &str = ".app.json";
+/// Where a Codex manifest names its onboarding skill.
+const ONBOARDING: &str = "extensions.com.openai.onboardingSkill";
+
 /// Characters that change the direction text is shown in, which Claude Code
 /// refuses in a plugin's name.
 const BIDI: [char; 12] = [
@@ -97,6 +127,37 @@ pub struct Plugin {
     pub agents: Vec<Agent>,
     pub hooks: Vec<Hook>,
     pub servers: Vec<Server>,
+    /// The parts the model has no place for, in the order read.
+    pub left_out: Vec<LeftOut>,
+}
+
+/// A part of a plugin that the neutral model has no place for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    // Claude Code's.
+    LspServers,
+    OutputStyles,
+    Workflows,
+    Themes,
+    Monitors,
+    /// The files in `bin/`, which Claude Code puts on the Bash tool's `PATH`.
+    Executables,
+    UserConfig,
+    Channels,
+    // Codex's.
+    Apps,
+    OnboardingSkill,
+}
+
+/// A part the reader leaves out of the model, and where it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOut {
+    pub part: Part,
+    /// The file or folder it is in, relative to the plugin's root, or the
+    /// manifest that declares it.
+    pub file: String,
+    /// The manifest's key that declares it, when one does.
+    pub key: Option<&'static str>,
 }
 
 /// A command, which the user runs by name.
@@ -324,6 +385,7 @@ struct Parts {
     agents: Vec<Agent>,
     hooks: Vec<Hook>,
     servers: Vec<(Server, String)>,
+    left_out: Vec<LeftOut>,
 }
 
 impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
@@ -440,6 +502,29 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         if let Some(value) = key("mcpServers") {
             self.claude_servers(value, CLAUDE_CODE)?;
         }
+
+        for (part, default, keys) in CLAUDE_LEFT_OUT {
+            let set: Vec<(&'static str, &Value)> = (keys.iter())
+                .filter_map(|&key| {
+                    let value = (key.split('.')).try_fold(manifest?, |value, step| value.get(step));
+                    Some((key, value?))
+                })
+                .collect();
+            if let Some(default) = default
+                && (set.is_empty() || part == Part::LspServers)
+                && match default.ends_with(".json") {
+                    true => self.files.contains(default),
+                    false => self.is_dir(default),
+                }
+            {
+                self.leave_out(part, default, None);
+            }
+            for (key, value) in set {
+                if declares(value) {
+                    self.leave_out(part, CLAUDE_CODE, Some(key));
+                }
+            }
+        }
         if manifest.is_some() {
             return Ok(name);
         }
@@ -519,22 +604,30 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             Some(extensions @ Value::Object(_)) => extensions.get("com.openai"),
             _ => None,
         };
-        let (hooks, file) = match openai {
+        // Its apps and onboarding skill come from the same place. Codex
+        // reads no `.app.json` for it.
+        let overlay;
+        let (extension, file, apps_key, onboarding) = match openai {
             Some(openai) => {
                 once(openai).map_err(|problem| match problem {
                     Problem::Repeated(key) => at(Problem::Repeated(format!("com.openai.{key}"))),
                     problem => at(problem),
                 })?;
-                (openai.get("hooks").cloned(), ROOT)
+                let apps_key = "extensions.com.openai.apps";
+                (Some(openai), ROOT, apps_key, openai.get("onboardingSkill"))
             }
             None if self.files.contains(CODEX) => {
-                let overlay = self.json(CODEX)?;
+                overlay = self.json(CODEX)?;
                 once(&overlay).map_err(|problem| invalid(CODEX, problem))?;
-                (overlay.get("hooks").cloned(), CODEX)
+                (Some(&overlay), CODEX, "apps", onboarding(&overlay))
             }
-            None => (None, ROOT),
+            None => (None, ROOT, "apps", None),
         };
-        self.codex_hooks(hooks.as_ref(), file)?;
+        self.codex_hooks(extension.and_then(|value| value.get("hooks")), file)?;
+        let apps = extension
+            .and_then(|value| value.get("apps"))
+            .map(|value| (value, apps_key));
+        self.codex_left_out(file, apps, onboarding, false);
         Ok(name.to_string())
     }
 
@@ -575,7 +668,38 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             None => self.default_servers(mcp)?,
         }
         self.codex_hooks(manifest.get("hooks"), CODEX)?;
+        let apps = manifest.get("apps").map(|value| (value, "apps"));
+        self.codex_left_out(CODEX, apps, onboarding(manifest), true);
         Ok(name)
+    }
+
+    /// Codex's apps, which `apps` declares in `file` under its key, or else
+    /// are in `.app.json` when `fallback` says Codex reads it, and its
+    /// onboarding skill, which `onboarding` declares in `file`.
+    fn codex_left_out(
+        &mut self,
+        file: &str,
+        apps: Option<(&Value, &'static str)>,
+        onboarding: Option<&Value>,
+        fallback: bool,
+    ) {
+        match apps.filter(|(value, _)| !matches!(value, Value::Null)) {
+            Some((value, key)) if declares(value) => self.leave_out(Part::Apps, file, Some(key)),
+            Some(_) => {}
+            None if fallback && self.files.contains(APPS) => self.leave_out(Part::Apps, APPS, None),
+            None => {}
+        }
+        if onboarding.is_some_and(declares) {
+            self.leave_out(Part::OnboardingSkill, file, Some(ONBOARDING));
+        }
+    }
+
+    fn leave_out(&mut self, part: Part, file: &str, key: Option<&'static str>) {
+        self.parts.left_out.push(LeftOut {
+            part,
+            file: file.to_string(),
+            key,
+        });
     }
 
     /// The servers in `.mcp.json`, written in `format`, if the plugin has
@@ -990,6 +1114,7 @@ impl Parts {
             agents: self.agents,
             hooks: self.hooks,
             servers: self.servers.into_iter().map(|(server, _)| server).collect(),
+            left_out: self.left_out,
         };
         Ok(plugin)
     }
@@ -1000,7 +1125,26 @@ impl Parts {
             && self.agents.is_empty()
             && self.hooks.is_empty()
             && self.servers.is_empty()
+            && self.left_out.is_empty()
     }
+}
+
+/// Whether a key's value declares something: it isn't null, empty text, an
+/// empty list, or an empty object.
+fn declares(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(values) => !values.is_empty(),
+        Value::Object(members) => !members.is_empty(),
+        _ => true,
+    }
+}
+
+/// The onboarding skill a Codex compatibility manifest names.
+fn onboarding(manifest: &Value) -> Option<&Value> {
+    let openai = manifest.get("extensions")?.get("com.openai")?;
+    openai.get("onboardingSkill")
 }
 
 /// A manifest's `$schema`, if it is text.

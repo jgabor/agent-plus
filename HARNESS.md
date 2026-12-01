@@ -1027,6 +1027,21 @@ and again once the xtask of `main` has ended and it has let the turn go,
 which removes the tree of that xtask's proof. So it removes none under the
 slot, except in a refresh's turn.
 
+A proof keeps what Cargo built for the next proof, in the same place, so the
+next one compiles no crate from a registry again. When a tree goes, its
+`target/` moves to one directory of the repository there, unless another
+tree's is there already. Only the directories that Cargo builds in, which
+hold its lock file, move, and only while they hold 10 GB or less, because
+Cargo never removes what it built. The next tree takes that directory before
+it checks out its files. So each file is newer than what Cargo built, and
+Cargo builds each crate of the workspace again. It trusts a crate from a
+registry or git by its version and checksum, not by the time of its files,
+and marks a crate built only once it is, so a killed proof leaves the next
+one only what Cargo finished. A proof whose bench passed also keeps the
+candidate `ap` there, named by the tree of its head with the record, which a
+squash gives `main`. A bench takes its base's `ap` from there when a proof
+built it, and builds it otherwise. The newest 8 are kept.
+
 A PR that changes `xtask/` outside `xtask/tests/` is proven twice. `main`'s
 xtask proves it, so that it can't pass by changing its judge. The xtask of its
 rebased tree proves it too, through its `prove` command, so that the record says

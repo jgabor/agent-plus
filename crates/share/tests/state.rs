@@ -388,3 +388,22 @@ fn a_file_the_other_server_replaces_is_a_new_node() {
     assert_ne!(again, first);
     assert_eq!(one.call(GETATTR, first, &[0; 16]).0, ENOENT);
 }
+
+// spec(PERSIST): A run sees a file or directory that another run renames as removed and made again, with a new inode number.
+#[test]
+fn a_rename_through_the_other_server_is_a_removal_and_a_new_file() {
+    let dir = state("renamed");
+    let mut one = serve(&dir);
+    let mut two = serve(&dir);
+    let (file, handle) = one.create(1, b"file", 0).unwrap();
+    one.release(handle);
+    let made = one.mkdir(1, b"dir").unwrap();
+    assert_eq!(two.rename(1, b"file", 1, b"moved", 0), 0);
+    assert_eq!(two.rename(1, b"dir", 1, b"moved-dir", 0), 0);
+    for (old, new) in [(file, "moved"), (made, "moved-dir")] {
+        assert_eq!(one.call(GETATTR, old, &[0; 16]).0, ENOENT);
+        let (again, _) = one.lookup(1, new.as_bytes()).unwrap();
+        assert_ne!(again, old);
+    }
+    assert_eq!(one.lookup(made, b"anything"), Err(ENOENT));
+}

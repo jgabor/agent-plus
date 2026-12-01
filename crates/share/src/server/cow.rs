@@ -1073,8 +1073,9 @@ impl Cow {
     }
 
     /// Takes the `flock` on the records of a share of kept state, and reads
-    /// what another server recorded since. A node at a path it removed, or
-    /// moved, names nothing from now on, as when this server does that.
+    /// what another server recorded since. A node at a path it removed
+    /// names nothing from now on. The records can't tell a rename from a
+    /// removal, so a node the other server moved names nothing too.
     fn hold(&mut self) -> Result<(), i32> {
         sys::flock(self.records.as_fd(), libc::LOCK_EX).map_err(errno)?;
         let mut kept = Kept {
@@ -2424,8 +2425,8 @@ impl Cow {
 }
 
 /// The answer to a request, or `None` for one that gets no answer. A share
-/// of kept state holds its records for each request but one that names
-/// only a handle, or nothing.
+/// of kept state holds its records for each request that can reach a
+/// path.
 pub(super) fn dispatch(share: &mut Cow, request: &Request) -> Option<Answer> {
     let holds = share.kept()
         && !matches!(

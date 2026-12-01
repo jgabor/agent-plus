@@ -2011,8 +2011,10 @@ moving it over the old one, and writes others in place.
   history in place when the run starts. A run whose working directory isn't
   a share uses one history for the agent.
 - Persisted state is readable by everything in the guest.
-- Concurrent runs of the same agent share the sign-in and its sessions. File
-  locks pass through to the host, so a harness's own locks work across runs.
+- Concurrent runs of the same agent share the sign-in and its sessions. A
+  run sees a file or directory that another run renames as removed and made
+  again, with a new inode number. File locks pass through to the host, so a
+  harness's own locks work across runs.
   Those locks protect the file, not the token exchange, so two runs can
   still race a refresh. OpenAI says not to share one `auth.json` across
   concurrent jobs, and a lost race can sign Codex out until you sign in

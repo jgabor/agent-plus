@@ -9,7 +9,7 @@
 mod guest;
 
 use guest::*;
-use share::{Mode, Root, Server};
+use share::{Mode, Names, Root, Server};
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -418,5 +418,130 @@ fn a_rename_through_the_other_server_is_a_removal_and_a_new_file() {
         (child, "moved-dir/child"),
     ] {
         assert_ne!(one.walk(new).unwrap(), old);
+    }
+}
+
+/// A guest of a share of kept state in `kept` that keeps only `names` at
+/// its root, and everything else in `run`.
+fn serve_names(kept: &Path, run: &Path, names: &[&str]) -> Guest {
+    let kept = OwnedFd::from(File::open(kept).unwrap());
+    let run = OwnedFd::from(File::open(run).unwrap());
+    let names = names.iter().map(|name| CString::new(*name).unwrap());
+    let names = Names::new(names.collect(), run).unwrap();
+    Guest::serving(Root::new(kept, Mode::Names(names)))
+}
+
+/// Writes `data` to a new file `name` in `parent`.
+fn write_new(guest: &mut Guest, parent: u64, name: &[u8], data: &[u8]) {
+    let (_, handle) = guest.create(parent, name, 0).unwrap();
+    assert_eq!(guest.write(handle, 0, data), Ok(data.len() as u32));
+    guest.release(handle);
+}
+
+#[test]
+fn a_share_of_listed_names_keeps_them_alone() {
+    let kept = state("names");
+    const SIGN_IN: &[&str] = &[".credentials.json"];
+    let run = state("names-run-1");
+    let mut guest = serve_names(&kept, &run, SIGN_IN);
+    write_new(&mut guest, 1, b".credentials.json", b"old");
+    drop(guest);
+    drop(run);
+
+    let run = state("names-run-2");
+    let mut guest = serve_names(&kept, &run, SIGN_IN);
+    assert_eq!(guest.read_file(".credentials.json").unwrap(), b"old");
+    write_new(&mut guest, 1, b".credentials.json.tmp", b"new");
+    let renamed = guest.rename(1, b".credentials.json.tmp", 1, b".credentials.json", 0);
+    assert_eq!(renamed, 0);
+    write_new(&mut guest, 1, b"history.jsonl", b"history");
+    let todos = guest.mkdir(1, b"todos").unwrap();
+    write_new(&mut guest, todos, b"a.json", b"todo");
+    let expected = [".", "..", ".credentials.json", "history.jsonl", "todos"];
+    assert_eq!(guest.list(1), expected.map(String::from).into());
+    drop(guest);
+    // What the guest wrote but the share doesn't keep went to the run's
+    // directory.
+    assert_eq!(
+        fs::read(run.join("tree/history.jsonl")).unwrap(),
+        b"history"
+    );
+    assert!(!kept.join("tree/history.jsonl").exists());
+    drop(run);
+
+    let run = state("names-run-3");
+    let mut guest = serve_names(&kept, &run, SIGN_IN);
+    assert_eq!(guest.read_file(".credentials.json").unwrap(), b"new");
+    assert_eq!(
+        guest.list(1),
+        [".", "..", ".credentials.json"].map(String::from).into()
+    );
+    assert_eq!(guest.lookup(1, b".credentials.json.tmp"), Err(ENOENT));
+    drop(guest);
+    plain(&kept);
+}
+
+// spec(PERSIST): When another run renames a file or directory, a run sees it removed and made again at the new name, with a new inode number.
+#[test]
+fn two_servers_of_listed_names_share_their_locks_and_renames() {
+    let kept = state("names-two");
+    let (run_one, run_two) = (state("names-two-1"), state("names-two-2"));
+    const AUTH: &[&str] = &["auth.json", "auth.json.lock"];
+    let mut one = serve_names(&kept, &run_one, AUTH);
+    let mut two = serve_names(&kept, &run_two, AUTH);
+    let (_, mine) = one.create(1, b"auth.json.lock", 0).unwrap();
+    let node = two.walk("auth.json.lock").unwrap();
+    let theirs = two.open(node, O_RDWR).unwrap();
+    for flags in [LK_FLOCK, 0] {
+        assert_eq!(one.lock(SETLK, mine, 7, F_WRLCK, flags).0, 0);
+        assert_eq!(two.lock(SETLK, theirs, 8, F_WRLCK, flags).0, EAGAIN);
+        assert_eq!(one.lock(SETLK, mine, 7, F_UNLCK, flags).0, 0);
+        assert_eq!(two.lock(SETLK, theirs, 8, F_WRLCK, flags).0, 0);
+        assert_eq!(two.lock(SETLK, theirs, 8, F_UNLCK, flags).0, 0);
+    }
+
+    write_new(&mut one, 1, b"auth.json", b"first");
+    let (first, _) = two.lookup(1, b"auth.json").unwrap();
+    // The other server's name for its sign-in isn't this one's to see.
+    write_new(&mut one, 1, b"auth.json.tmp", b"second");
+    assert_eq!(two.lookup(1, b"auth.json.tmp"), Err(ENOENT));
+    assert_eq!(one.rename(1, b"auth.json.tmp", 1, b"auth.json", 0), 0);
+    assert_eq!(two.call(GETATTR, first, &[0; 16]).0, ENOENT);
+    let (again, _) = two.lookup(1, b"auth.json").unwrap();
+    assert_ne!(again, first);
+    assert_eq!(two.read_file("auth.json").unwrap(), b"second");
+    // And back, to a name the share doesn't keep.
+    assert_eq!(two.rename(1, b"auth.json", 1, b"auth.json.old", 0), 0);
+    assert_eq!(one.lookup(1, b"auth.json"), Err(ENOENT));
+    assert_eq!(two.read_file("auth.json.old").unwrap(), b"second");
+    assert_eq!(one.lookup(1, b"auth.json.old"), Err(ENOENT));
+}
+
+#[test]
+fn a_listed_directory_is_kept_with_what_it_holds() {
+    let kept = state("names-dir");
+    let run = state("names-dir-1");
+    let mut guest = serve_names(&kept, &run, &["skills"]);
+    let made = guest.mkdir(1, b"made").unwrap();
+    let inner = guest.mkdir(made, b"inner").unwrap();
+    write_new(&mut guest, inner, b"SKILL.md", b"skill");
+    assert_eq!(guest.rename(1, b"made", 1, b"skills", 0), 0);
+    drop(guest);
+    drop(run);
+
+    let run = state("names-dir-2");
+    let mut guest = serve_names(&kept, &run, &["skills"]);
+    let skill = guest.read_file("skills/inner/SKILL.md");
+    assert_eq!(skill.unwrap(), b"skill");
+    assert_eq!(
+        guest.list(1),
+        [".", "..", "skills"].map(String::from).into()
+    );
+    drop(guest);
+
+    let directory = || OwnedFd::from(File::open(&*run).unwrap());
+    for name in ["a/b", ".", "..", "", "/"] {
+        let names = vec![CString::new(name).unwrap()];
+        assert!(Names::new(names, directory()).is_err(), "{name:?}");
     }
 }

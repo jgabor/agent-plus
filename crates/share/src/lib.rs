@@ -11,7 +11,8 @@
 //! [`server`] protects against. It writes a copy-on-write share's changes
 //! beneath that share's pending directory, and reads the share's root
 //! alone. A share of kept state is a pending directory with no root, which
-//! the next run's server shows again. Landlock doesn't cover a file's mode
+//! the next run's server shows again. One can keep only the names it lists
+//! at its root, and write the rest to a pending directory of the run's. Landlock doesn't cover a file's mode
 //! or times. A server with an `rw` share changes those, so it holds no
 //! other share. A server with none can't change them, and a process of its
 //! own, in [`times`], sets the times of the copies in a copy-on-write share
@@ -56,7 +57,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 pub use namespace::spawn as spawn_read_write;
-pub use root::{Mode, Root};
+pub use root::{Mode, Names, Root};
 pub use server::Server;
 #[doc(hidden)]
 pub use server::{when_a_copy_moves, when_a_write_opens, when_git_is_listed};
@@ -67,6 +68,7 @@ const READ_ONLY: &str = "ro";
 const READ_WRITE: &str = "rw";
 const COPY_ON_WRITE: &str = "cow";
 const STATE: &str = "state";
+const NAMES: &str = "names";
 /// Before a share's mode, names the one file a file share shows.
 const FILE: &str = "file";
 /// Before the shares, names a descriptor the server holds until it exits.
@@ -147,8 +149,10 @@ fn start_one(
     }
     for root in roots {
         inherited.push(inheritable(&mut command, root.directory)?);
-        if let Mode::CopyOnWrite(pending) = root.mode {
-            inherited.push(inheritable(&mut command, pending)?);
+        match &root.mode {
+            Mode::CopyOnWrite(pending) => inherited.push(inheritable(&mut command, *pending)?),
+            Mode::Names(names) => inherited.push(inheritable(&mut command, *names.run())?),
+            _ => {}
         }
     }
     let mut numbers = inherited.iter().map(|fd| fd.as_raw_fd().to_string());
@@ -165,11 +169,17 @@ fn start_one(
             command.arg(FILE).arg(OsStr::from_bytes(name.as_bytes()));
         }
         let mut next = || numbers.next().unwrap_or_default();
-        match root.mode {
+        match &root.mode {
             Mode::ReadOnly => command.arg(READ_ONLY).arg(next()),
             Mode::ReadWrite => command.arg(READ_WRITE).arg(next()),
             Mode::CopyOnWrite(_) => command.arg(COPY_ON_WRITE).arg(next()).arg(next()),
             Mode::State => command.arg(STATE).arg(next()),
+            // No name holds a `/`, so the names are one argument.
+            Mode::Names(names) => {
+                let names = names.names().iter().map(|name| name.as_bytes());
+                let names = names.collect::<Vec<_>>().join(&b'/');
+                (command.arg(NAMES).arg(next()).arg(next())).arg(OsStr::from_bytes(&names))
+            }
         };
     }
     command.stdin(OwnedFd::from(theirs)).stdout(Stdio::null());
@@ -239,7 +249,9 @@ pub fn inheritable(command: &mut Command, fd: BorrowedFd) -> io::Result<OwnedFd>
 /// The share server's process: `args` are a mode and the number of an
 /// inherited descriptor of a root directory for each share, and for a
 /// copy-on-write share the number of its pending directory's after it. A
-/// share of kept state is `state` and its directory's number. A file share
+/// share of kept state is `state` and its directory's number. One that
+/// keeps only some names is `names`, its directory's number, the run's
+/// directory's, and the names, joined by `/`. A file share
 /// has `file` and the file's name before its mode. The shares are all
 /// `rw`, or none of them are. Before them, `keep` and the number of
 /// another inherited descriptor name one it holds until it exits, so that a
@@ -307,7 +319,7 @@ fn open_kept(arg: &OsString) -> io::Result<RawFd> {
 fn open_roots(args: &[OsString], kept: Option<RawFd>) -> io::Result<Vec<Root>> {
     let usage = || {
         io::Error::other(
-            "usage: ap-share-server [keep descriptor] ([file name] (ro | rw) descriptor | cow descriptor descriptor | state descriptor)...",
+            "usage: ap-share-server [keep descriptor] ([file name] (ro | rw) descriptor | cow descriptor descriptor | state descriptor | names descriptor descriptor names)...",
         )
     };
     let mut taken: Vec<i32> = kept.into_iter().collect();
@@ -351,6 +363,15 @@ fn open_roots(args: &[OsString], kept: Option<RawFd>) -> io::Result<Vec<Root>> {
             Some(READ_WRITE) => Mode::ReadWrite,
             Some(COPY_ON_WRITE) => Mode::CopyOnWrite(take(args.next())?),
             Some(STATE) => Mode::State,
+            Some(NAMES) => {
+                let run = take(args.next())?;
+                let names = args.next().ok_or_else(usage)?.as_bytes();
+                let names = names
+                    .split(|&byte| byte == b'/')
+                    .filter(|name| !name.is_empty());
+                let names = names.map(|name| CString::new(name).map_err(|_| usage()));
+                Mode::Names(Names::new(names.collect::<io::Result<_>>()?, run)?)
+            }
             _ => return Err(usage()),
         };
         roots.push(Root {

@@ -705,6 +705,10 @@ fn keep_pending(
             share::Mode::ReadOnly => share::Mode::ReadOnly,
             share::Mode::ReadWrite => share::Mode::ReadWrite,
             share::Mode::State => share::Mode::State,
+            share::Mode::Names(_) => {
+                let names = "a share that keeps only some names is not built yet";
+                return Err(Error::Failed(names.to_owned()));
+            }
             share::Mode::CopyOnWrite(()) => {
                 if !made {
                     runs.create_pending(run).map_err(&kept)?;

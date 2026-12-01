@@ -53,6 +53,14 @@
 //! takes it too. A last line with no newline is one a server stopped
 //! writing, so it goes, and so does whatever the tree holds with no record,
 //! when the next server starts.
+//!
+//! A share of kept state can keep only the names it lists at its root,
+//! each with everything beneath it. Its directory then holds those alone,
+//! and a pending directory of the run's holds the root and every other
+//! name, as a copy-on-write share's does. No other server reads it, and the
+//! run removes it when it ends. A rename from one to the other moves the
+//! copy from one tree to the other, and records it in both.
+//!
 //! It takes what overlayfs needs of its upper layer, which a share of your
 //! files refuses: a chown to the owner a file has, `RENAME_WHITEOUT`, which
 //! leaves a whiteout, a `CHAR` numbered 0 0, `RENAME_EXCHANGE`, and
@@ -218,21 +226,54 @@ enum Handle {
     Dir { entries: Vec<Dirent> },
 }
 
-pub(super) struct Cow {
-    /// Your files, or none in a share of kept state.
-    root: Option<OwnedFd>,
-    owner: Owner,
+/// Where a share keeps the agent's changes: a pending directory, the tree
+/// and the records in it, and the process that sets the times of the
+/// copies in the tree.
+struct Store {
     pending: OwnedFd,
-    /// The copy of your `.git`, if the root held one when the run started.
-    git: Option<OwnedFd>,
     tree: OwnedFd,
-    /// The process that sets the times of the copies in `tree`.
     times: Times,
     records: OwnedFd,
     /// How far `records` has been read and written, so a record that fails
     /// half-written goes. In a share of kept state, another server can
     /// append to it, so this is its length only while the share holds it.
     recorded: std::cell::Cell<u64>,
+}
+
+impl Store {
+    /// A store in `pending`, which must be empty, so a run never takes
+    /// over another's changes.
+    fn new(pending: OwnedFd) -> io::Result<Self> {
+        sys::mkdirat(pending.as_fd(), TREE, DIR_MODE)?;
+        let tree = sys::open_beneath(pending.as_fd(), TREE, libc::O_PATH | libc::O_DIRECTORY)?;
+        let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_EXCL;
+        let records = sys::create_beneath(pending.as_fd(), RECORDS, flags, FILE_MODE)?;
+        Self::serving(pending, tree, records, 0)
+    }
+
+    fn serving(pending: OwnedFd, tree: OwnedFd, records: OwnedFd, len: u64) -> io::Result<Self> {
+        Ok(Self {
+            times: Times::start(tree.as_fd())?,
+            pending,
+            tree,
+            records,
+            recorded: std::cell::Cell::new(len),
+        })
+    }
+}
+
+pub(super) struct Cow {
+    /// Your files, or none in a share of kept state.
+    root: Option<OwnedFd>,
+    owner: Owner,
+    /// The copy of your `.git`, if the root held one when the run started.
+    git: Option<OwnedFd>,
+    /// Where the agent's changes go.
+    store: Store,
+    /// In a share of kept state that keeps only the names it lists at its
+    /// root, those names, and the store in the share's directory that
+    /// keeps them. `store` is then the run's, and holds the rest.
+    listed: Option<(BTreeSet<Vec<u8>>, Store)>,
     /// What the agent made of each path it changed.
     entries: BTreeMap<Vec<u8>, Entry>,
     /// The extended attributes of each path that has any, by name, in a
@@ -378,6 +419,12 @@ fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
         .map(|end| &path[..end])
 }
 
+/// Whether `path` is one of `names`, or beneath one.
+fn listed(names: &BTreeSet<Vec<u8>>, path: &[u8]) -> bool {
+    let first = path.split(|&byte| byte == b'/').next().unwrap_or_default();
+    names.contains(first)
+}
+
 /// Whether `path` is beneath `dir`.
 fn beneath(path: &[u8], dir: &[u8]) -> bool {
     match dir.is_empty() {
@@ -442,8 +489,12 @@ impl Kept {
     /// Reads what `records` holds past what has been read, in order, with
     /// its `flock` held, and returns each path a `DELETE` removed. A last
     /// line with no newline is then one that a server stopped writing, so it
-    /// goes.
-    fn read(&mut self, records: BorrowedFd) -> io::Result<Vec<Vec<u8>>> {
+    /// goes. A record of a path that `ours` refuses is read and left out.
+    fn read(
+        &mut self,
+        records: BorrowedFd,
+        ours: &dyn Fn(&[u8]) -> bool,
+    ) -> io::Result<Vec<Vec<u8>>> {
         let mut deleted = Vec::new();
         if sys::fstat(records)?.st_size as u64 == self.len {
             return Ok(deleted);
@@ -465,7 +516,7 @@ impl Kept {
         }
         for line in text[..len].split_inclusive(|&byte| byte == b'\n') {
             let line = &line[..line.len() - 1];
-            let path = self.read_line(line).ok_or_else(|| {
+            let path = self.read_line(line, ours).ok_or_else(|| {
                 let line = String::from_utf8_lossy(line);
                 io::Error::new(io::ErrorKind::InvalidData, format!("bad record {line:?}"))
             })?;
@@ -475,8 +526,9 @@ impl Kept {
         Ok(deleted)
     }
 
-    /// Reads one record, and returns its path if it is a `DELETE`.
-    fn read_line(&mut self, line: &[u8]) -> Option<Option<Vec<u8>>> {
+    /// Reads one record, and returns its path if it is a `DELETE` of a path
+    /// that `ours` takes.
+    fn read_line(&mut self, line: &[u8], ours: &dyn Fn(&[u8]) -> bool) -> Option<Option<Vec<u8>>> {
         let mut words = Words::new(line);
         let word = words.bare()?;
         let path = words.quoted()?;
@@ -486,6 +538,7 @@ impl Kept {
         if !root && !valid_path(&path) {
             return None;
         }
+        let ours = ours(&path);
         let entry = match word {
             b"FILE" => Entry::File {
                 mode: mode(words.bare()?)?,
@@ -514,9 +567,11 @@ impl Kept {
                 Entry::Special { mode, rdev }
             }
             b"DELETE" => {
-                self.entries.retain(|other, _| !beneath(other, &path));
-                self.xattrs
-                    .retain(|other, _| *other != path && !beneath(other, &path));
+                if ours {
+                    self.entries.retain(|other, _| !beneath(other, &path));
+                    self.xattrs
+                        .retain(|other, _| *other != path && !beneath(other, &path));
+                }
                 Entry::Deleted
             }
             b"XATTR" => {
@@ -527,6 +582,9 @@ impl Kept {
                     None => Some(words.quoted()?),
                 };
                 words.end()?;
+                if !ours {
+                    return Some(None);
+                }
                 let held = self.xattrs.entry(path.clone()).or_default();
                 match value {
                     Some(value) => {
@@ -544,6 +602,9 @@ impl Kept {
             _ => return None,
         };
         words.end()?;
+        if !ours {
+            return Some(None);
+        }
         let deleted = (entry == Entry::Deleted).then(|| path.clone());
         self.entries.insert(path, entry);
         Some(deleted)
@@ -859,14 +920,22 @@ fn remove_tree(directory: BorrowedFd, name: &CStr) -> io::Result<()> {
 
 /// Removes what the tree of a share of kept state holds beneath `path` with
 /// no record: what a server that stopped between changing the tree and
-/// recording it left there.
-fn prune(tree: BorrowedFd, path: &[u8], entries: &BTreeMap<Vec<u8>, Entry>) -> io::Result<()> {
+/// recording it left there. It leaves what `ours` refuses alone.
+fn prune(
+    tree: BorrowedFd,
+    path: &[u8],
+    entries: &BTreeMap<Vec<u8>, Entry>,
+    ours: &dyn Fn(&[u8]) -> bool,
+) -> io::Result<()> {
     let dir = sys::open_beneath(tree, &c(path), libc::O_PATH | libc::O_DIRECTORY)?;
     for (name, _, _) in names(dir.as_fd()).map_err(io::Error::from_raw_os_error)? {
         let at = join(path, &name);
+        if !ours(&at) {
+            continue;
+        }
         match entries.get(&at) {
             // A filesystem may not say what kind a name is.
-            Some(Entry::Dir { .. }) => match prune(tree, &at, entries) {
+            Some(Entry::Dir { .. }) => match prune(tree, &at, entries, ours) {
                 Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {}
                 pruned => pruned?,
             },
@@ -998,21 +1067,32 @@ impl Cow {
                 return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
             }
         }
-        sys::mkdirat(pending.as_fd(), TREE, DIR_MODE)?;
-        let tree = sys::open_beneath(pending.as_fd(), TREE, libc::O_PATH | libc::O_DIRECTORY)?;
-        let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_EXCL;
-        let records = sys::create_beneath(pending.as_fd(), RECORDS, flags, FILE_MODE)?;
-        let git = capture(root.as_fd(), pending.as_fd())?;
+        let store = Store::new(pending)?;
+        let git = capture(root.as_fd(), store.pending.as_fd())?;
         let made = Kept::default();
-        Self::serving(Some(root), pending, owner, git, tree, records, made)
+        Self::serving(Some(root), owner, git, store, None, made)
     }
 
     /// A share of kept state in `directory`, which holds what an earlier
-    /// run's guest wrote, or nothing.
-    pub(super) fn state(directory: OwnedFd, owner: Owner) -> io::Result<Self> {
+    /// run's guest wrote, or nothing. With `names`, it keeps only the names
+    /// listed there, and the rest in the run's directory, which must be
+    /// empty.
+    pub(super) fn state(
+        directory: OwnedFd,
+        names: Option<(Vec<CString>, OwnedFd)>,
+        owner: Owner,
+    ) -> io::Result<Self> {
         if !is(sys::fstat(directory.as_fd())?.st_mode, libc::S_IFDIR) {
             return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
         }
+        let (names, run) = match names {
+            Some((names, run)) => {
+                let names = names.into_iter().map(CString::into_bytes);
+                (Some(names.collect::<BTreeSet<_>>()), Some(run))
+            }
+            None => (None, None),
+        };
+        let ours = |path: &[u8]| names.as_ref().is_none_or(|names| listed(names, path));
         match sys::mkdirat(directory.as_fd(), TREE, DIR_MODE) {
             Err(error) if error.raw_os_error() != Some(libc::EEXIST) => return Err(error),
             _ => {}
@@ -1025,32 +1105,32 @@ impl Cow {
         sys::flock(records.as_fd(), libc::LOCK_EX)?;
         let mut kept = Kept::default();
         let read = kept
-            .read(records.as_fd())
-            .and_then(|_| prune(tree.as_fd(), b"", &kept.entries));
+            .read(records.as_fd(), &ours)
+            .and_then(|_| prune(tree.as_fd(), b"", &kept.entries, &ours));
         sys::flock(records.as_fd(), libc::LOCK_UN)?;
         read?;
-        Self::serving(None, directory, owner, None, tree, records, kept)
+        let shared = Store::serving(directory, tree, records, kept.len)?;
+        let (store, listed) = match (names, run) {
+            (Some(names), Some(run)) => (Store::new(run)?, Some((names, shared))),
+            _ => (shared, None),
+        };
+        Self::serving(None, owner, None, store, listed, kept)
     }
 
     fn serving(
         root: Option<OwnedFd>,
-        pending: OwnedFd,
         owner: Owner,
         git: Option<OwnedFd>,
-        tree: OwnedFd,
-        records: OwnedFd,
+        store: Store,
+        listed: Option<(BTreeSet<Vec<u8>>, Store)>,
         kept: Kept,
     ) -> io::Result<Self> {
-        let times = Times::start(tree.as_fd())?;
         Ok(Self {
             root,
             owner,
-            pending,
             git,
-            tree,
-            times,
-            records,
-            recorded: std::cell::Cell::new(kept.len),
+            store,
+            listed,
             entries: kept.entries,
             xattrs: kept.xattrs,
             based: BTreeSet::new(),
@@ -1071,9 +1151,35 @@ impl Cow {
         })
     }
 
-    /// The share's root, if it has one, and its pending directory.
-    pub(super) fn directories(&self) -> (Option<BorrowedFd<'_>>, BorrowedFd<'_>) {
-        (self.root.as_ref().map(AsFd::as_fd), self.pending.as_fd())
+    /// The share's root, if it has one, and its pending directories.
+    pub(super) fn directories(&self) -> (Option<BorrowedFd<'_>>, Vec<BorrowedFd<'_>>) {
+        let stores = self.stores().map(|store| store.pending.as_fd());
+        (self.root.as_ref().map(AsFd::as_fd), stores.collect())
+    }
+
+    /// Each store the share has.
+    fn stores(&self) -> impl Iterator<Item = &Store> {
+        std::iter::once(&self.store).chain(self.listed.as_ref().map(|(_, store)| store))
+    }
+
+    /// Whether `path` is one of the names the share keeps, or beneath one,
+    /// in a share that keeps only the names it lists.
+    fn is_listed(&self, path: &[u8]) -> bool {
+        matches!(&self.listed, Some((names, _)) if listed(names, path))
+    }
+
+    /// The store that holds `path`.
+    fn store(&self, path: &[u8]) -> &Store {
+        match &self.listed {
+            Some((names, store)) if listed(names, path) => store,
+            _ => &self.store,
+        }
+    }
+
+    /// The store in the directory of a share of kept state, which other
+    /// servers can serve too.
+    fn shared(&self) -> &Store {
+        self.listed.as_ref().map_or(&self.store, |(_, store)| store)
     }
 
     /// Whether this is a share of kept state, which shows none of your
@@ -1087,15 +1193,16 @@ impl Cow {
     /// names nothing from now on. The records can't tell a rename from a
     /// removal, so a node the other server moved names nothing too.
     fn hold(&mut self) -> Result<(), i32> {
-        sys::flock(self.records.as_fd(), libc::LOCK_EX).map_err(errno)?;
+        sys::flock(self.shared().records.as_fd(), libc::LOCK_EX).map_err(errno)?;
         let mut kept = Kept {
             entries: std::mem::take(&mut self.entries),
             xattrs: std::mem::take(&mut self.xattrs),
-            len: self.recorded.get(),
+            len: self.shared().recorded.get(),
         };
-        let read = kept.read(self.records.as_fd());
+        let ours = |path: &[u8]| self.listed.is_none() || self.is_listed(path);
+        let read = kept.read(self.shared().records.as_fd(), &ours);
         (self.entries, self.xattrs) = (kept.entries, kept.xattrs);
-        self.recorded.set(kept.len);
+        self.shared().recorded.set(kept.len);
         match read {
             Ok(deleted) => {
                 for path in deleted {
@@ -1112,12 +1219,12 @@ impl Cow {
 
     /// Lets the `flock` on the records go.
     fn let_go(&self) {
-        let _ = sys::flock(self.records.as_fd(), libc::LOCK_UN);
+        let _ = sys::flock(self.shared().records.as_fd(), libc::LOCK_UN);
     }
 
-    /// The socket of the process that sets the times of the copies.
-    pub(super) fn times(&self) -> RawFd {
-        self.times.socket()
+    /// The sockets of the processes that set the times of the copies.
+    pub(super) fn times(&self) -> Vec<RawFd> {
+        self.stores().map(|store| store.times.socket()).collect()
     }
 
     fn open_lower(&self, path: &[u8], flags: i32) -> Result<OwnedFd, i32> {
@@ -1145,7 +1252,19 @@ impl Cow {
     }
 
     fn open_upper(&self, path: &[u8], flags: i32) -> Result<OwnedFd, i32> {
-        sys::open_beneath(self.tree.as_fd(), &c(path), flags).map_err(errno)
+        sys::open_beneath(self.store(path).tree.as_fd(), &c(path), flags).map_err(errno)
+    }
+
+    /// The directory in the tree that holds `path`, which may be in
+    /// another store than the directory's own path, and `path`'s name there.
+    fn upper_parent<'a>(&self, path: &'a [u8]) -> Result<(OwnedFd, &'a [u8]), i32> {
+        let (dir, name) = split(path);
+        let flags = libc::O_PATH | libc::O_DIRECTORY;
+        let tree = self.store(path).tree.as_fd();
+        Ok((
+            sys::open_beneath(tree, &c(dir), flags).map_err(errno)?,
+            name,
+        ))
     }
 
     /// What the guest sees at `path`.
@@ -1221,26 +1340,28 @@ impl Cow {
         }
     }
 
-    fn record(&self, mut line: Vec<u8>) -> Result<(), i32> {
+    /// Records `line`, a change to `path`, in the store that holds `path`.
+    fn record(&self, path: &[u8], mut line: Vec<u8>) -> Result<(), i32> {
+        let store = self.store(path);
         line.push(b'\n');
         // The file is open to append, so this lands at its end.
-        let written = sys::pwrite(self.records.as_fd(), &line, 0);
+        let written = sys::pwrite(store.records.as_fd(), &line, 0);
         if let Ok(len) = written
             && len == line.len()
         {
-            self.recorded.set(self.recorded.get() + len as u64);
+            store.recorded.set(store.recorded.get() + len as u64);
             return Ok(());
         }
         // A record is a whole line or none, so the next one starts on a line
         // of its own.
-        let _ = sys::ftruncate(self.records.as_fd(), self.recorded.get());
+        let _ = sys::ftruncate(store.records.as_fd(), store.recorded.get());
         Err(written.map_or_else(errno, |_| libc::EIO))
     }
 
     /// Records that `path` is now `entry`. A deleted path's extended
     /// attributes go with it, and those of everything beneath it.
     fn set(&mut self, path: &[u8], entry: Entry) -> Result<(), i32> {
-        self.record(line(path, &entry))?;
+        self.record(path, line(path, &entry))?;
         if entry == Entry::Deleted {
             self.take_xattrs(path);
         }
@@ -1265,7 +1386,7 @@ impl Cow {
     /// Records each of `held`, the extended attributes of `path`.
     fn set_xattrs(&mut self, path: &[u8], held: Xattrs) -> Result<(), i32> {
         for (name, value) in &held {
-            self.record(xattr_line(path, name, Some(value)))?;
+            self.record(path, xattr_line(path, name, Some(value)))?;
         }
         self.xattrs.insert(path.to_vec(), held);
         Ok(())
@@ -1300,22 +1421,22 @@ impl Cow {
                 found.as_ref()
             }
         };
-        self.record(base_line(path, stat))?;
+        self.record(path, base_line(path, stat))?;
         self.based.insert(path.to_vec());
         Ok(())
     }
 
     /// Makes `path`'s directory in the tree.
     fn mkdir_upper(&self, path: &[u8]) -> Result<(), i32> {
-        let (dir, name) = split(path);
-        let dir = self.open_upper(dir, libc::O_PATH | libc::O_DIRECTORY)?;
+        let (dir, name) = self.upper_parent(path)?;
         sys::mkdirat(dir.as_fd(), &c(name), DIR_MODE).map_err(errno)
     }
 
     /// Makes `path` a regular file in the tree, open with `flags`.
     fn create_upper(&self, path: &[u8], flags: i32) -> Result<OwnedFd, i32> {
         let flags = flags | libc::O_EXCL | libc::O_NOFOLLOW;
-        sys::create_beneath(self.tree.as_fd(), &c(path), flags, FILE_MODE).map_err(errno)
+        let tree = self.store(path).tree.as_fd();
+        sys::create_beneath(tree, &c(path), flags, FILE_MODE).map_err(errno)
     }
 
     /// Makes each directory above `path` in the tree.
@@ -1354,7 +1475,7 @@ impl Cow {
                 if view.upper.is_none() {
                     self.mkdir_upper(path)?;
                 }
-                self.times.set(path, &times_of(&stat))?;
+                self.store(path).times.set(path, &times_of(&stat))?;
                 let entry = Entry::Dir {
                     mode,
                     opaque: false,
@@ -1377,7 +1498,7 @@ impl Cow {
                             rdev: encode(stat.st_rdev),
                         },
                     };
-                    self.times.set(path, &times_of(&stat))?;
+                    self.store(path).times.set(path, &times_of(&stat))?;
                     // The copy of a symlink or a special file is a
                     // placeholder, so what the guest has open of your file
                     // stays there.
@@ -1474,8 +1595,7 @@ impl Cow {
 
     /// Removes `path` from the tree.
     fn unlink_upper(&self, path: &[u8], flags: i32) -> Result<(), i32> {
-        let (dir, name) = split(path);
-        let dir = self.open_upper(dir, libc::O_PATH | libc::O_DIRECTORY)?;
+        let (dir, name) = self.upper_parent(path)?;
         sys::unlinkat(dir.as_fd(), &c(name), flags).map_err(errno)
     }
 
@@ -1637,8 +1757,22 @@ impl Cow {
                 .copied()
                 .unwrap_or(1 << 63 | host)
         };
+        let mut uppers = Vec::new();
         if let Some(upper) = &view.upper {
-            for (name, _, host) in names(upper.as_fd())? {
+            uppers.push((upper.as_fd(), self.is_listed(path)));
+        }
+        // At the root of a share that keeps only the names it lists, those
+        // are in a tree of their own.
+        if path.is_empty()
+            && let Some((_, store)) = &self.listed
+        {
+            uppers.push((store.tree.as_fd(), true));
+        }
+        for (upper, kept) in uppers {
+            for (name, _, host) in names(upper)? {
+                if self.is_listed(&join(path, &name)) != kept {
+                    continue;
+                }
                 let kind = match self.entries.get(&join(path, &name)) {
                     Some(Entry::Deleted) => continue,
                     Some(entry) => entry.mode() >> 12,
@@ -1960,11 +2094,8 @@ impl Cow {
         self.make_parents(&into)?;
         self.base(&into, None)?;
         let target_upper = target.as_ref().is_some_and(|target| target.upper.is_some());
-        let (from_dir, from_name) = split(&from);
-        let (into_dir, into_name) = split(&into);
-        let flags = libc::O_PATH | libc::O_DIRECTORY;
-        let from_dir = self.open_upper(from_dir, flags)?;
-        let into_dir = self.open_upper(into_dir, flags)?;
+        let (from_dir, from_name) = self.upper_parent(&from)?;
+        let (into_dir, into_name) = self.upper_parent(&into)?;
         if target_upper && source_dir {
             // It is empty, as the guest sees it, so it is empty in the tree.
             sys::unlinkat(into_dir.as_fd(), &c(into_name), libc::AT_REMOVEDIR).map_err(errno)?;
@@ -1984,7 +2115,7 @@ impl Cow {
         self.take_xattrs(&into);
         if replaced {
             // Read in order, the records drop what was there first.
-            self.record(line(&into, &Entry::Deleted))?;
+            self.record(&into, line(&into, &Entry::Deleted))?;
         }
         let mut entry = self.entries.remove(&from).ok_or(libc::EIO)?;
         if let Entry::Dir { opaque, .. } = &mut entry {
@@ -2024,13 +2155,12 @@ impl Cow {
         if !self.entries.contains_key(from) || !self.entries.contains_key(into) {
             return Err(libc::EIO);
         }
-        let (from_dir, from_name) = split(from);
-        let (into_dir, into_name) = split(into);
-        let flags = libc::O_PATH | libc::O_DIRECTORY;
+        let (from_dir, from_name) = self.upper_parent(from)?;
+        let (into_dir, into_name) = self.upper_parent(into)?;
         sys::renameat2(
-            self.open_upper(from_dir, flags)?.as_fd(),
+            from_dir.as_fd(),
             &c(from_name),
-            self.open_upper(into_dir, flags)?.as_fd(),
+            into_dir.as_fd(),
             &c(into_name),
             libc::RENAME_EXCHANGE,
         )
@@ -2042,8 +2172,8 @@ impl Cow {
             taken.push((entries, self.take_xattrs(path)));
         }
         // Read in order, the records drop what was at both places first.
-        self.record(line(from, &Entry::Deleted))?;
-        self.record(line(into, &Entry::Deleted))?;
+        self.record(from, line(from, &Entry::Deleted))?;
+        self.record(into, line(into, &Entry::Deleted))?;
         for ((entries, xattrs), to) in taken.into_iter().zip([into, from]) {
             for (rest, entry) in entries {
                 self.set(&[to, &rest].concat(), entry)?;
@@ -2119,7 +2249,7 @@ impl Cow {
         if flags & XATTR_REPLACE != 0 && !held {
             return Err(libc::ENODATA);
         }
-        self.record(xattr_line(&path, &name, Some(value)))?;
+        self.record(&path, xattr_line(&path, &name, Some(value)))?;
         self.xattrs
             .entry(path)
             .or_default()
@@ -2155,7 +2285,7 @@ impl Cow {
         if !held.contains_key(name) {
             return Err(libc::ENODATA);
         }
-        self.record(xattr_line(&path, name, None))?;
+        self.record(&path, xattr_line(&path, name, None))?;
         if let Some(held) = self.xattrs.get_mut(&path) {
             held.remove(name);
             if held.is_empty() {
@@ -2238,7 +2368,7 @@ impl Cow {
         if valid & times != 0 {
             let access = time(valid, FATTR_ATIME, FATTR_ATIME_NOW, field(32)?, word(56)?);
             let modify = time(valid, FATTR_MTIME, FATTR_MTIME_NOW, field(40)?, word(60)?);
-            self.times.set(&path, &[access, modify])?;
+            self.store(&path).times.set(&path, &[access, modify])?;
         }
         Ok(attr_out(
             &self.attributes(node, &self.view(&path)?)?,
@@ -2288,7 +2418,9 @@ impl Cow {
             let access = time(valid, FATTR_ATIME, FATTR_ATIME_NOW, field(32)?, word(56)?);
             let modify = time(valid, FATTR_MTIME, FATTR_MTIME_NOW, field(40)?, word(60)?);
             // Its name is gone, so the times process takes the file itself.
-            self.times.set_unnamed(fd.as_fd(), &[access, modify])?;
+            self.store
+                .times
+                .set_unnamed(fd.as_fd(), &[access, modify])?;
         }
         let mut stat = sys::fstat(fd.as_fd()).map_err(errno)?;
         stat.st_ino = node;
@@ -2427,7 +2559,7 @@ impl Cow {
     }
 
     fn statfs(&self) -> Answer {
-        statfs(self.root.as_ref().unwrap_or(&self.pending).as_fd())
+        statfs(self.root.as_ref().unwrap_or(&self.shared().pending).as_fd())
     }
 }
 

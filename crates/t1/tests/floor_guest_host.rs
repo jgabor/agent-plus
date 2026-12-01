@@ -26,7 +26,6 @@ use std::fs::{self, File};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
-use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use t1::{guest_binary, kernel};
@@ -793,16 +792,6 @@ fn missing_case<'a>(names: &[&str], required: &[&'a str]) -> Option<&'a str> {
     required.iter().copied().find(|name| !names.contains(name))
 }
 
-fn probe_path() -> &'static Path {
-    static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(|| guest_binary::build("guest-probe"))
-}
-
-fn kernel_path() -> &'static Path {
-    static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(kernel::vmlinux)
-}
-
 fn write_case_files(directory: &Path, case: &Case) {
     fs::create_dir_all(directory).unwrap();
     if case.short_timeout {
@@ -839,15 +828,23 @@ fn write_case_files(directory: &Path, case: &Case) {
 }
 
 /// Runs one case in its own process, and reads what it left.
-fn observe(directory: &Path, case: &Case, vmm: Vmm, canary: &str, tripwire: &Path) -> Observation {
+fn observe(
+    directory: &Path,
+    case: &Case,
+    vmm: Vmm,
+    kernel: &Path,
+    probe: &Path,
+    canary: &str,
+    tripwire: &Path,
+) -> Observation {
     write_case_files(directory, case);
     let owner = Command::new(env::current_exe().unwrap())
         .args([OWNER_TEST, "--exact", "--test-threads=1"])
         .current_dir(directory)
         .env(OWNER_DIRECTORY, directory)
         .env(OWNER_VMM, vmm.name())
-        .env(OWNER_KERNEL, kernel_path())
-        .env(OWNER_PROBE, probe_path())
+        .env(OWNER_KERNEL, kernel)
+        .env(OWNER_PROBE, probe)
         .env(CANARY_VARIABLE, canary)
         .stdout(File::create(directory.join("owner.out")).unwrap())
         .stderr(File::create(directory.join("owner.err")).unwrap())
@@ -904,9 +901,11 @@ fn check(label: &str, vmm: Vmm) -> Result<(), String> {
     if let Some(name) = missing_case(&names, &REQUIRED_CASES) {
         return Err(format!("{name}: the case is missing"));
     }
+    let kernel = kernel::vmlinux();
+    let probe = guest_binary::build("guest-probe");
     let result = all.iter().enumerate().try_for_each(|(index, case)| {
         let directory = root.join(format!("case-{index}"));
-        let seen = observe(&directory, case, vmm, &canary, &tripwire);
+        let seen = observe(&directory, case, vmm, &kernel, &probe, &canary, &tripwire);
         println!(
             "{}: {}",
             case.name,

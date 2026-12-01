@@ -61,7 +61,36 @@ pub fn sessions(
         None => "agent".to_owned(),
         Some(host) => ::store::sha256(host.as_os_str().as_encoded_bytes()),
     };
-    let dir = state(root, agent)?.join("sessions").join(harness).join(key);
+    made(state(root, agent)?.join("sessions").join(harness).join(key))
+}
+
+/// The directory in the store at `root` that keeps `agent`'s sign-in from
+/// `AUTH login` for the harness `harness`, made if it is missing, and yours
+/// alone.
+pub fn login(root: &Path, agent: &str, harness: &str) -> io::Result<PathBuf> {
+    made(state(root, agent)?.join("login").join(harness))
+}
+
+/// A new directory in the store at `root` for the run `run` of `agent`,
+/// yours alone, which keeps what the guest writes beside the sign-in at a
+/// name that isn't kept. It is beside the agent's state, on its filesystem,
+/// so a file the guest renames between them moves. The run removes it when
+/// it ends.
+pub fn run_state(root: &Path, agent: &str, run: &str) -> io::Result<PathBuf> {
+    if !::store::valid_run_name(run) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{run:?} isn't a run's name"),
+        ));
+    }
+    let dir = made(state(root, agent)?.join("runs"))?.join(run);
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    Ok(dir)
+}
+
+/// `dir`, made with the directories above it if they are missing, each
+/// yours alone.
+fn made(dir: PathBuf) -> io::Result<PathBuf> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

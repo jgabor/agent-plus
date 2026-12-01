@@ -1,0 +1,4 @@
+share /home/agent/.codex keeps auth.json auth.lock auth.json.lock
+share /home/agent/.codex shows the image's AGENTS.md config.toml
+share /home/agent/.codex/sessions keeps everything
+env CODEX_SQLITE_HOME=/tmp

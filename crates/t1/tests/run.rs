@@ -3180,3 +3180,198 @@ fn persist_sessions_keeps_each_harness_s_own_history() {
     let held = [kept("-home-agent/s1.jsonl", "claude\n")];
     assert_eq!(sessions(&back), held, "{back}");
 }
+
+/// The directory in the store that keeps the sign-in of the agent `agent`
+/// for `harness`, as the share server keeps what the guest wrote there.
+fn sign_in(scratch: &Scratch, agent: &str, harness: &str) -> PathBuf {
+    let state = scratch.home.join(".local/share/ap/state").join(agent);
+    state.join("login").join(harness).join("tree")
+}
+
+/// The names in the store's directories for the runs of `agent` that keep
+/// what it writes beside its sign-in.
+fn run_states(scratch: &Scratch, agent: &str) -> Vec<String> {
+    let runs = scratch
+        .home
+        .join(".local/share/ap/state")
+        .join(agent)
+        .join("runs");
+    let mut names: Vec<String> = (fs::read_dir(runs).into_iter().flatten().flatten())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Runs `agent` headless with `prompt`, which signs the fake harness in or
+/// asks whether it is, and returns its status, the report, and what the
+/// harness printed after it.
+fn run_signed(scratch: &Scratch, agent: &str, prompt: &str) -> (Option<i32>, String, String) {
+    let output = scratch.ap(&["run", agent, "-p", prompt]);
+    let stdout = String::from_utf8(output.stdout.clone()).unwrap();
+    let (report, after) = stdout.split_once('\n').unwrap_or((&stdout, ""));
+    assert!(report.starts_with("{\"arguments\":"), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    (
+        output.status.code(),
+        report.to_owned(),
+        format!("{after}{stderr}"),
+    )
+}
+
+// spec(AUTH): | `login` | Through its own login flow, inside the agent. The sign-in is kept between runs | The harness's credential file |
+// spec(AUTH): `ap` never reads, parses, or sends the credentials that flow creates.
+// spec(AUTH): The harness's own credential file stays in the agent's persisted state (see [PERSIST](#persist)), much as a dev container keeps credentials in a volume.
+// spec(AUTH): With Claude Code, the adapter sets `CLAUDE_CONFIG_DIR`, so `.claude.json`, the record that you finished first-launch setup, is kept too.
+// spec(AUTH): A headless run can't complete a login flow, so one that isn't signed in, including a called run, ends with the harness's error and status.
+// spec(PERSIST): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it |
+// spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run |
+// spec(PERSIST): With `AUTH login`, Claude Code writes these files in the directory that the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH](#auth)), in place of `~/.claude` and `~`.
+// spec(PERSIST): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
+#[test]
+fn auth_login_keeps_claude_code_s_sign_in_between_runs() {
+    let scratch = Scratch::new("login-claude");
+    scratch.build("signed", &fake("AUTH login\nSYSTEM Be careful.\n"));
+
+    // A run that isn't signed in ends as the harness does.
+    let (status, first, said) = run_signed(&scratch, "signed", "signed-in");
+    assert_eq!(status, Some(1), "{said}");
+    assert!(said.contains("fake-harness: not signed in"), "{said}");
+    // Claude Code's state is in its configuration directory, beside the
+    // image's files, and the adapter prepared it there.
+    assert_eq!(seen(&first, "CLAUDE_CONFIG_DIR"), "/home/agent/.claude");
+    let files = array(&first, &["files"]);
+    for file in [
+        ".claude/.claude.json",
+        ".claude/CLAUDE.md",
+        ".claude/settings.json",
+    ] {
+        assert!(files.iter().any(|found| found == file), "{file}: {first}");
+    }
+    let tree = sign_in(&scratch, "signed", "claude");
+    let prepared = fs::read_to_string(tree.join(".claude.json")).unwrap();
+    assert!(
+        prepared.contains("\"hasCompletedOnboarding\": true"),
+        "{prepared}"
+    );
+    assert!(!tree.join(".credentials.json").exists());
+
+    // The harness signs in, which replaces each file by rename, and writes
+    // what isn't kept beside them.
+    let prompt = "sign-in not json, just bytes\nput .claude/history.jsonl typed";
+    let (status, _, said) = run_signed(&scratch, "signed", prompt);
+    assert_eq!(status, Some(STATUS), "{said}");
+    let account = "{\"oauthAccount\":\"not json, just bytes\"}\n";
+    // Each is in the store as the harness wrote it.
+    for (name, held) in [
+        (".credentials.json", "not json, just bytes\n"),
+        (".claude.json", account),
+    ] {
+        assert_eq!(fs::read_to_string(tree.join(name)).unwrap(), held, "{name}");
+    }
+
+    // The next run is signed in, keeps the harness's own `.claude.json`,
+    // and has nothing else the last one wrote.
+    let (status, second, said) = run_signed(&scratch, "signed", "signed-in");
+    assert_eq!(status, Some(STATUS), "{said}");
+    assert_eq!(said, "signed in as not json, just bytes\n");
+    let files = array(&second, &["files"]);
+    assert!(
+        !files.iter().any(|file| file == ".claude/history.jsonl"),
+        "{second}"
+    );
+    assert_eq!(
+        fs::read_to_string(tree.join(".claude.json")).unwrap(),
+        account
+    );
+    let mut kept: Vec<String> = (fs::read_dir(&tree).unwrap().flatten())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    kept.sort();
+    assert_eq!(kept, [".claude.json", ".credentials.json"]);
+}
+
+// spec(PERSIST): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it |
+// spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run |
+#[test]
+fn auth_login_keeps_codex_s_sign_in_and_its_locks() {
+    let scratch = Scratch::new("login-codex");
+    let codex = format!(
+        "AGENT codex:0.172.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_STATUS {STATUS}\n\
+         AUTH login\nSYSTEM Be careful.\n"
+    );
+    scratch.build("signed", &codex);
+    let (status, _, said) = run_signed(&scratch, "signed", "signed-in");
+    assert_eq!(status, Some(1), "{said}");
+    let prompt = "sign-in codex token\nput .codex/history.jsonl typed";
+    let (status, _, said) = run_signed(&scratch, "signed", prompt);
+    assert_eq!(status, Some(STATUS), "{said}");
+
+    let (status, report, said) = run_signed(&scratch, "signed", "signed-in");
+    assert_eq!(status, Some(STATUS), "{said}");
+    assert_eq!(said, "signed in as codex token\n");
+    let files = array(&report, &["files"]);
+    for file in [
+        ".codex/auth.json",
+        ".codex/auth.lock",
+        ".codex/auth.json.lock",
+        ".codex/config.toml",
+        ".codex/AGENTS.md",
+    ] {
+        assert!(files.iter().any(|found| found == file), "{file}: {report}");
+    }
+    assert!(
+        !files.iter().any(|file| file == ".codex/history.jsonl"),
+        "{report}"
+    );
+    let tree = sign_in(&scratch, "signed", "codex");
+    let mut kept: Vec<String> = (fs::read_dir(&tree).unwrap().flatten())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    kept.sort();
+    assert_eq!(kept, ["auth.json", "auth.json.lock", "auth.lock"]);
+}
+
+// spec(PERSIST): Only `AUTH login` persists a sign-in.
+// spec(PERSIST): Concurrent runs of the same agent share the sign-in and its sessions.
+#[test]
+fn auth_login_keeps_the_sign_in_beside_the_sessions_and_only_those() {
+    let scratch = Scratch::new("login-sessions");
+    // Without `AUTH login`, the sessions are kept and the sign-in isn't.
+    scratch.build("sessions", &fake("PERSIST sessions\n"));
+    scratch.run(&["sessions", "-p", "sign-in lost\nsession s1 kept"]);
+    let (status, report, said) = run_signed(&scratch, "sessions", "signed-in");
+    assert_eq!(status, Some(1), "{said}");
+    assert_eq!(sessions(&report), [kept("-home-agent/s1.jsonl", "kept\n")]);
+
+    // With `AUTH login` and no `PERSIST`, the sign-in is kept and the
+    // sessions aren't.
+    scratch.build("signed", &fake("AUTH login\n"));
+    scratch.run(&["signed", "-p", "sign-in token\nsession s1 lost"]);
+    let (status, report, said) = run_signed(&scratch, "signed", "signed-in");
+    assert_eq!(status, Some(STATUS), "{said}");
+    assert_eq!(sessions(&report), [], "{report}");
+
+    // With both, each is kept, and a run at the same time shares them. The
+    // run's own directory is in the store until the run ends.
+    let both = "AUTH login\nPERSIST sessions\n";
+    scratch.build(
+        "signed",
+        &fake(&format!("{both}ENV FAKE_HARNESS_SLEEP 300\n")),
+    );
+    let (mut run, name, _) = start_reporting(&scratch, "signed", &[]);
+    assert_eq!(run_states(&scratch, "signed"), std::slice::from_ref(&name));
+    scratch.build("signed", &fake(both));
+    scratch.run(&["signed", "-p", "session s1 both\nsign-in again"]);
+    let path = "/home/agent/.claude/.credentials.json";
+    printed(&scratch.exec(&name, &["cat", path], b""), "again\n");
+    let projects = "/home/agent/.claude/projects/-home-agent/s1.jsonl";
+    printed(&scratch.exec(&name, &["cat", projects], b""), "both\n");
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
+    assert_eq!(run_states(&scratch, "signed"), Vec::<String>::new());
+    let (status, report, said) = run_signed(&scratch, "signed", "signed-in");
+    assert_eq!(status, Some(STATUS), "{said}");
+    assert_eq!(said, "signed in as again\n");
+    assert_eq!(sessions(&report), [kept("-home-agent/s1.jsonl", "both\n")]);
+}

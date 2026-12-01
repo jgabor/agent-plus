@@ -122,8 +122,12 @@ pub const RUN_SQLITE_HOME: &str = "/tmp";
 /// The variable that names the directory Codex reads its files under.
 const HOME: &str = "CODEX_HOME";
 /// The directory every run names in [`HOME`]: `~/.codex`, which Codex uses
-/// when [`HOME`] is unset.
-const HOME_DIRECTORY: &str = "/home/agent/.codex";
+/// when [`HOME`] is unset. It holds [`INSTRUCTIONS`] and [`CONFIGURATION`].
+pub const HOME_DIRECTORY: &str = "/home/agent/.codex";
+/// The names in [`HOME_DIRECTORY`] that `AUTH login` keeps, from SPEC.md's
+/// `PERSIST` table: the sign-in, which Codex replaces by rename, and the
+/// two locks Codex takes to change it.
+pub const SIGNED_IN: &[&str] = &["auth.json", "auth.lock", "auth.json.lock"];
 
 /// The variables the adapter keeps, besides the certificate variables.
 /// Every run sets [`HOME`]. The adapter writes [`CONFIGURATION`] and

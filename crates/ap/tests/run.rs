@@ -388,11 +388,6 @@ fn a_run_refuses_typed_rules_that_would_decrypt_a_harness_host() {
 #[test]
 fn an_agent_with_an_instruction_that_isnt_built_yet_fails_before_its_vm_starts() {
     let scratch = Scratch::new("instructions");
-    scratch.build("signed", &format!("{RUNNABLE}AUTH login\n"));
-    refused(
-        &scratch.ap(&["run", "signed", "-p", "hi"], &[]),
-        "`AUTH login` is not built yet",
-    );
     fs::create_dir_all(scratch.root.join("kept/notes")).unwrap();
     for (name, line, refusal) in [
         ("persisted", "PERSIST home", "PERSIST home"),
@@ -416,18 +411,23 @@ fn an_agent_with_an_instruction_that_isnt_built_yet_fails_before_its_vm_starts()
 #[test]
 fn a_run_with_persist_sessions_keeps_them_in_the_store_under_the_agent_s_name() {
     let scratch = Scratch::new("sessions");
-    scratch.build("kept", &format!("{RUNNABLE}PERSIST sessions\n"));
+    scratch.build("kept", &format!("{RUNNABLE}AUTH login\nPERSIST sessions\n"));
     past_checks(&scratch.ap(&["run", "kept", "-p", "hi"], &[]));
     let state = scratch.home.join(".local/share/ap/state");
-    let kept = state.join("kept/sessions/claude/agent");
-    assert!(kept.is_dir(), "{kept:?}");
-    // It is yours alone, from the store's own directory for state down.
-    let mut dir = kept.as_path();
-    while dir != state.parent().unwrap() {
-        let mode = fs::metadata(dir).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700, "{dir:?}");
-        dir = dir.parent().unwrap();
+    for kept in ["kept/sessions/claude/agent", "kept/login/claude"] {
+        let kept = state.join(kept);
+        assert!(kept.is_dir(), "{kept:?}");
+        // It is yours alone, from the store's own directory for state down.
+        let mut dir = kept.as_path();
+        while dir != state.parent().unwrap() {
+            let mode = fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{dir:?}");
+            dir = dir.parent().unwrap();
+        }
     }
+    // The run's own directory beside the sign-in went with the run.
+    let runs = fs::read_dir(state.join("kept/runs")).unwrap();
+    assert_eq!(runs.count(), 0);
 }
 
 /// Puts in `dir` a skill, `review`, and a `.mcp.json` whose one server,

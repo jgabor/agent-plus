@@ -19,12 +19,19 @@
 //! Paths section gives it. The share from `--share` needs no approval. It
 //! is copy-on-write, and the guest mounts it at `~/<directory name>`.
 //!
-//! With `PERSIST sessions`, the harness's conversation history for the
-//! host directory it starts in is one more root, a share of kept state in
-//! the store, as [`ap::store::sessions`] says. The guest mounts it where the
-//! adapter says the harness keeps its history, so a run with no `SHARE`
-//! starts a share server too. `PERSIST home` fails with 125, as not built
-//! yet.
+//! With `AUTH login`, the harness's configuration directory is one more
+//! root, a share of kept state in the store, as [`ap::store::login`] says,
+//! which keeps only the names of the harness's sign-in that the adapter
+//! lists. What the guest writes at any other name there goes to a directory
+//! of the run's, beside the agent's state, which is removed when the run
+//! ends, by `ap run` or else by the cleanup process. The guest shows the
+//! image's files at the names the adapter manages, and writes Claude Code's
+//! first-launch state there only when it is absent. With `PERSIST
+//! sessions`, the harness's conversation history for the host directory it
+//! starts in is one more root after that, a share of kept state in the
+//! store, as [`ap::store::sessions`] says. The guest mounts each where the
+//! adapter says the harness keeps it, so a run with no `SHARE` starts a
+//! share server too. `PERSIST home` fails with 125, as not built yet.
 //!
 //! The guest's network follows the agent's rules in `NETWORK`, merged with
 //! the ones from `--network`. A host with URL rules has each request to it
@@ -47,11 +54,11 @@
 //! names, in the same way. A key is a hidden secret bound to the hosts the
 //! adapter lists for it, and the network process refuses a request to them
 //! that doesn't carry its placeholder. A token is visible. `AUTH login`
-//! fails with 125, as not built yet.
+//! reads nothing, and keeps the sign-in as above.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CString, OsString};
-use std::fs::{DirBuilder, File};
+use std::fs::{self, DirBuilder, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
@@ -69,6 +76,7 @@ use agentfile::{
     Auth, Files, GuestPath, Harness, Instruction, Network, Os, Part, Secrets, Settings, Share,
     ShareMode, Sources, State,
 };
+use ap::adapter::{Keeps, RunFiles};
 use ap::boot::Error;
 use ap::filter::Filter;
 use ap::network::{Hidden, Injection, same_host};
@@ -211,7 +219,7 @@ fn run_agent(
     let run = runs
         .create(&name, started)
         .map_err(fail("can't record the run"))?;
-    let shares = keep_pending(&runs, &run.name, shares)?;
+    let (shares, run_states) = keep_pending(root, &name, &runs, &run.name, shares)?;
     // No process this one starts gets a hidden value, not even through the
     // environment it would inherit.
     let names: Vec<String> = (injection.secrets.iter())
@@ -239,6 +247,7 @@ fn run_agent(
     cleanup
         .arg0(runs::CLEANUP)
         .arg(dir.join(&socket_name))
+        .args(&run_states.0)
         .stdin(lifeline)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -366,6 +375,8 @@ fn run_agent(
     for server in &mut servers {
         wait_or_kill(server, deadline);
     }
+    // No server writes in them now.
+    drop(run_states);
     drop(held);
     // SPEC.md's Run, under **Blocked hosts**. The network process ends once
     // the run process has, and its reports end with it.
@@ -680,34 +691,57 @@ fn show(log: &mut impl Write, stderr: bool, shown: &[u8], terminal: &mut impl Wr
     let _ = terminal.flush();
 }
 
-/// A share of a run, opened: its root, as [`share::Root`] has it, and the
-/// path of the share's directory on your host.
+/// A share of a run, opened: its root, as [`share::Root`] has it, the
+/// path of the share's directory on your host, and the names in its root
+/// that the guest shows from the image.
 struct Opened {
     directory: File,
     file: Option<CString>,
     mode: share::Mode<()>,
     host: PathBuf,
+    from_image: Vec<Vec<u8>>,
 }
 
-/// The roots of a run's shares, in share order. Each copy-on-write share
-/// gets a directory of its own in the run's pending directory, which this
-/// makes first, if the run has one.
+/// The directories of a run in the agent's state, which last only as long
+/// as the run, and are removed when this drops.
+struct RunStates(Vec<PathBuf>);
+
+impl Drop for RunStates {
+    fn drop(&mut self) {
+        for dir in &self.0 {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// The roots of the run `run` of `agent`'s shares, in share order, in the
+/// store at `root`. Each copy-on-write share gets a directory of its own in
+/// the run's pending directory, which this makes first, if the run has one.
+/// A share of kept state that keeps only some names gets a directory of the
+/// run's in the agent's state, which it returns too.
 fn keep_pending(
+    root: &Path,
+    agent: &str,
     runs: &::store::Runs,
     run: &str,
     shares: Vec<Opened>,
-) -> Result<Vec<share::Root<File>>, Error> {
+) -> Result<(Vec<share::Root<File>>, RunStates), Error> {
     let kept = fail("can't keep the run's changes");
     let mut made = false;
     let mut roots = Vec::new();
+    let mut run_states = RunStates(Vec::new());
     for opened in shares {
         let mode = match opened.mode {
             share::Mode::ReadOnly => share::Mode::ReadOnly,
             share::Mode::ReadWrite => share::Mode::ReadWrite,
             share::Mode::State => share::Mode::State,
-            share::Mode::Names(_) => {
-                let names = "a share that keeps only some names is not built yet";
-                return Err(Error::Failed(names.to_owned()));
+            share::Mode::Names(names) => {
+                let dir = ap::store::run_state(root, agent, run).map_err(&kept)?;
+                let directory = File::open(&dir);
+                run_states.0.push(dir);
+                let (names, ()) = names.into_parts();
+                let names = share::Names::new(names, directory.map_err(&kept)?);
+                share::Mode::Names(names.map_err(&kept)?)
             }
             share::Mode::CopyOnWrite(()) => {
                 if !made {
@@ -724,7 +758,7 @@ fn keep_pending(
             mode,
         });
     }
-    Ok(roots)
+    Ok((roots, run_states))
 }
 
 /// The store's root, the agent's layers, its shares' roots, how to start
@@ -857,9 +891,9 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         .map_err(unreadable)?
         .agent
         .harness;
+    let login = secrets.auth == Some(Auth::Login);
     match secrets.auth {
-        None => {}
-        Some(Auth::Login) => return Err(fail("`AUTH login` is not built yet".to_owned())),
+        None | Some(Auth::Login) => {}
         Some(auth) => {
             let method = if auth == Auth::Key { "key" } else { "token" };
             let sign_in = ap::adapter::sign_in(harness, auth)
@@ -920,6 +954,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             file,
             mode,
             host: host.path().to_owned(),
+            from_image: Vec::new(),
         });
     }
     let context_name = Path::new(&record.directory)
@@ -969,6 +1004,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                 file: None,
                 mode: share::Mode::CopyOnWrite(()),
                 host: host.path().to_owned(),
+                from_image: Vec::new(),
             });
             typed_host = Some(host.path().to_owned());
             Some(path)
@@ -1071,7 +1107,10 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             .find(|(path, _)| within(&directory, path))
             .map(|(_, (host, _))| host.path().to_owned())
     });
-    let mut written = ap::adapter::run_files(harness, &directory, placeholder_given.as_deref());
+    let RunFiles {
+        mut written,
+        absent,
+    } = ap::adapter::run_files(harness, &directory, placeholder_given.as_deref(), login);
     // SPEC.md's SECRET: git signs in to `github.com` with a token bound to
     // it, as the proxy reads the host.
     let bound = |token: &&str| {
@@ -1111,23 +1150,40 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     // A build records each `MCP` line, which the adapter wrote a file for.
     let mcp = (record.declared.iter()).any(|declared| declared.name == "MCP");
     let argv = harness_argv(&settings, version, interactive, mcp, shared);
-    // The history isn't part of the harness's workspace.
-    if (files.persist.iter()).any(|persist| persist.state == State::Sessions) {
-        let kept =
-            ap::store::sessions(&root, &name, ap::lock::name(harness), started_in.as_deref())
-                .and_then(|kept| Ok((File::open(&kept)?, kept)));
-        let (directory, kept) =
-            kept.map_err(|error| fail(format!("can't keep the agent's sessions: {error}")))?;
+    // The sign-in and the history aren't part of the harness's workspace.
+    let sessions = (files.persist.iter()).any(|persist| persist.state == State::Sessions);
+    let (persisted, variables) = ap::adapter::persisted(harness, login, sessions);
+    for kept in persisted {
+        let harness = ap::lock::name(harness);
+        let (what, host, mode) = match kept.keeps {
+            Keeps::SignIn(names) => {
+                let names =
+                    (names.iter()).map(|name| CString::new(*name).map_err(io::Error::other));
+                let names = names.collect::<io::Result<_>>();
+                let mode = names.and_then(|names| share::Names::new(names, ()));
+                let host = ap::store::login(&root, &name, harness);
+                ("sign-in", host, mode.map(share::Mode::Names))
+            }
+            Keeps::Sessions => {
+                let host = ap::store::sessions(&root, &name, harness, started_in.as_deref());
+                ("sessions", host, Ok(share::Mode::State))
+            }
+        };
+        let failed = |error: io::Error| fail(format!("can't keep the agent's {what}: {error}"));
+        let host = host.map_err(failed)?;
         roots.push(Opened {
-            directory,
+            directory: File::open(&host).map_err(failed)?,
             file: None,
-            mode: share::Mode::State,
-            host: kept,
+            mode: mode.map_err(failed)?,
+            host,
+            from_image: (kept.from_image.iter())
+                .map(|name| name.as_bytes().to_vec())
+                .collect(),
         });
-        shares.push(ap::adapter::sessions(harness).to_owned());
-        for (key, value) in ap::adapter::sessions_environment(harness) {
-            env.insert(key.as_bytes().to_vec(), value.as_bytes().to_vec());
-        }
+        shares.push(kept.path.to_owned());
+    }
+    for (key, value) in variables {
+        env.insert(key.as_bytes().to_vec(), value.as_bytes().to_vec());
     }
 
     let layers = record
@@ -1146,16 +1202,11 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             .map(|(path, opened)| GuestShare {
                 path: path.into_bytes(),
                 file: (opened.file.as_ref()).map(|name| name.as_bytes().to_vec()),
-                from_image: Vec::new(),
+                from_image: opened.from_image.clone(),
             })
             .collect(),
-        files: (written.into_iter())
-            .map(|(path, contents)| GuestFile {
-                path: path.as_bytes().to_vec(),
-                contents,
-            })
-            .collect(),
-        absent_files: Vec::new(),
+        files: guest_files(written),
+        absent_files: guest_files(absent),
         // The network process makes the run's authority, once it starts.
         authority: Vec::new(),
         prompt: args.prompt.clone(),
@@ -1170,6 +1221,16 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         secrets: hidden,
     };
     Ok((root, layers, roots, start, network, injection))
+}
+
+/// `files`, by guest path, as the guest takes them.
+fn guest_files(files: Vec<(&str, Vec<u8>)>) -> Vec<GuestFile> {
+    (files.into_iter())
+        .map(|(path, contents)| GuestFile {
+            path: path.as_bytes().to_vec(),
+            contents,
+        })
+        .collect()
 }
 
 /// The harness's command line up to the prompt, for the `version` the build

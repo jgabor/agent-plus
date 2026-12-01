@@ -1,5 +1,5 @@
 //! The steps a prompt asks for: `put`, `delete`, `commit`, `mcp`,
-//! `session`, and `lock`.
+//! `session`, `lock`, `sign-in`, and `signed-in`.
 
 use extensions::json::{self, Value};
 use git::{Id, Kind, Object, Repository, Target, TreeEntry};
@@ -73,6 +73,9 @@ pub fn take(prompt: &str, arguments: &[String]) -> Result<(), String> {
                 append_session(id, text)?;
             }
             "lock" => lock(rest)?,
+            "sign-in" if !rest.is_empty() => sign_in(rest)?,
+            "sign-in" => return Err(format!("`{line}` needs some text")),
+            "signed-in" => signed_in()?,
             _ => {}
         }
     }
@@ -143,14 +146,88 @@ fn start_server(arguments: &[String], name: &str) -> Result<(), String> {
 }
 
 /// Where the harness keeps its conversation history, as SPEC.md's
-/// `PERSIST` says the real one does: in `~/.codex/sessions` when it runs as
-/// Codex, which its program's name says, and in `~/.claude/projects` when
-/// it runs as Claude Code.
+/// `PERSIST` says the real one does: in `sessions` in its [`configuration`]
+/// when it runs as Codex, which its program's name says, and in `projects`
+/// there when it runs as Claude Code.
 pub fn history() -> PathBuf {
-    let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
-    match codex() {
-        true => home.join(".codex/sessions"),
-        false => home.join(".claude/projects"),
+    configuration().join(match codex() {
+        true => "sessions",
+        false => "projects",
+    })
+}
+
+/// The directory the harness keeps its files in, as the real one does:
+/// `CODEX_HOME` for Codex, and `CLAUDE_CONFIG_DIR` for Claude Code, or
+/// `~/.codex` and `~/.claude` when it is unset.
+fn configuration() -> PathBuf {
+    let (variable, otherwise) = match codex() {
+        true => ("CODEX_HOME", ".codex"),
+        false => ("CLAUDE_CONFIG_DIR", ".claude"),
+    };
+    match env::var_os(variable) {
+        Some(directory) => PathBuf::from(directory),
+        None => PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(otherwise),
+    }
+}
+
+/// The file that holds the harness's sign-in, where SPEC.md's `PERSIST`
+/// says the real one keeps it: `auth.json` for Codex, and
+/// `.credentials.json` for Claude Code, in its [`configuration`].
+fn credentials() -> PathBuf {
+    configuration().join(match codex() {
+        true => "auth.json",
+        false => ".credentials.json",
+    })
+}
+
+/// Signs in with `text`, as the real harness does once its login flow
+/// ends: it replaces its [`credentials`] by rename with `text` and a
+/// newline. Claude Code also records the account in its first-launch state,
+/// `.claude.json`, which it replaces by rename too. That is in
+/// `CLAUDE_CONFIG_DIR`, or in the home when it is unset. Codex holds both
+/// its locks, `auth.lock` and `auth.json.lock`, while it writes.
+fn sign_in(text: &str) -> Result<(), String> {
+    let credentials = credentials();
+    let failed = |path: &Path, e: io::Error| format!("couldn't sign in at {}: {e}", path.display());
+    let held = match codex() {
+        true => ["auth.lock", "auth.json.lock"]
+            .map(|name| configuration().join(name))
+            .into_iter()
+            .map(|path| {
+                let file = (fs::OpenOptions::new().create(true).append(true).open(&path))
+                    .map_err(|e| failed(&path, e))?;
+                file.lock().map_err(|e| failed(&path, e))?;
+                Ok(file)
+            })
+            .collect::<Result<Vec<_>, String>>()?,
+        false => {
+            let state = match env::var_os("CLAUDE_CONFIG_DIR") {
+                Some(directory) => PathBuf::from(directory),
+                None => PathBuf::from(env::var_os("HOME").unwrap_or_default()),
+            }
+            .join(".claude.json");
+            let account = format!("{{\"oauthAccount\":\"{text}\"}}\n");
+            replace(&state, account.as_bytes()).map_err(|e| failed(&state, e))?;
+            Vec::new()
+        }
+    };
+    replace(&credentials, format!("{text}\n").as_bytes()).map_err(|e| failed(&credentials, e))?;
+    drop(held);
+    Ok(())
+}
+
+/// Says what the harness signed in with, or fails, as a real harness that
+/// isn't signed in does when it runs headless.
+fn signed_in() -> Result<(), String> {
+    match fs::read_to_string(credentials()) {
+        Ok(text) => {
+            println!("signed in as {}", text.trim_end());
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            Err("not signed in. Run /login to sign in".to_string())
+        }
+        Err(e) => Err(format!("couldn't read the sign-in: {e}")),
     }
 }
 
@@ -361,7 +438,7 @@ fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     let mut temp = path.as_os_str().to_owned();
-    temp.push(".lock");
+    temp.push(format!(".tmp.{}", std::process::id()));
     fs::write(&temp, contents)?;
     fs::rename(&temp, path)
 }

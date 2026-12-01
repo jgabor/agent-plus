@@ -909,6 +909,62 @@ fn sign_ins(harness: agentfile::Harness) -> String {
     lines
 }
 
+/// What a run of `harness` with `AUTH login` starts with, and with
+/// `sessions`, `PERSIST sessions` too: each share of the agent's state, in
+/// the order the guest mounts it, with what it keeps and the names that
+/// show the image's files, then the adapter's variables for them, then the
+/// files the run writes, and those it writes only when absent.
+fn login_start(harness: agentfile::Harness, sessions: bool) -> String {
+    let mut lines = String::new();
+    let (kept, environment) = ap::adapter::persisted(harness, true, sessions);
+    for kept in kept {
+        let keeps = match kept.keeps {
+            ap::adapter::Keeps::SignIn(names) => names.join(" "),
+            ap::adapter::Keeps::Sessions => "everything".to_owned(),
+        };
+        lines.push_str(&format!("share {} keeps {keeps}\n", kept.path));
+        if !kept.from_image.is_empty() {
+            let shown = kept.from_image.join(" ");
+            lines.push_str(&format!("share {} shows the image's {shown}\n", kept.path));
+        }
+    }
+    for (key, value) in environment {
+        lines.push_str(&format!("env {key}={value}\n"));
+    }
+    let files = ap::adapter::run_files(harness, "/home/agent", None, true);
+    for (path, _) in files.written {
+        lines.push_str(&format!("file {path}\n"));
+    }
+    for (path, _) in files.absent {
+        lines.push_str(&format!("file {path} when absent\n"));
+    }
+    lines
+}
+
+// spec(PERSIST): With `AUTH login`, Claude Code writes these files in the directory that the adapter names in `CLAUDE_CONFIG_DIR` (see [AUTH](#auth)), in place of `~/.claude` and `~`.
+// spec(PERSIST): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
+#[test]
+fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
+    for (dir, harness) in [
+        ("claude", agentfile::Harness::Claude),
+        ("codex", agentfile::Harness::Codex),
+    ] {
+        golden_in(dir, "login.txt", login_start(harness, false).as_bytes());
+        let both = login_start(harness, true);
+        golden_in(dir, "login-sessions.txt", both.as_bytes());
+        // Without `AUTH login`, nothing of it is kept, and Claude Code's
+        // state is written in place of the image's.
+        let (kept, _) = ap::adapter::persisted(harness, false, true);
+        let paths: Vec<&str> = kept.iter().map(|kept| kept.path).collect();
+        assert_eq!(
+            paths,
+            [ap::adapter::persisted(harness, true, true).0[1].path]
+        );
+        let files = ap::adapter::run_files(harness, "/home/agent", None, false);
+        assert!(files.absent.is_empty(), "{dir}");
+    }
+}
+
 // spec(AUTH): On your host, `ap` reads `ANTHROPIC_API_KEY` for Claude Code and `CODEX_API_KEY` for Codex, the way it reads any [secret](#secret).
 #[test]
 fn each_adapter_signs_in_with_a_key_and_claude_code_with_a_token() {
@@ -996,8 +1052,9 @@ fn no_adapter_output_limits_how_the_harness_signs_in() {
         add(format!("codex {path}"), bytes);
     }
     for harness in [agentfile::Harness::Claude, agentfile::Harness::Codex] {
-        for given in [None, Some(&placeholder[..])] {
-            for (path, bytes) in ap::adapter::run_files(harness, "/home/agent", given) {
+        for (given, login) in [(None, false), (Some(&placeholder[..]), false), (None, true)] {
+            let files = ap::adapter::run_files(harness, "/home/agent", given, login);
+            for (path, bytes) in files.written.into_iter().chain(files.absent) {
                 add(format!("{harness:?} run {path}"), bytes);
             }
         }
@@ -1062,20 +1119,26 @@ fn another_providers_names_are_not_claude_codes_sign_in() {
 #[test]
 fn a_keyed_runs_state_approves_its_placeholder_alone() {
     let placeholder = b"0123456789abcdef0123456789abcdef";
-    let files = ap::adapter::run_files(agentfile::Harness::Claude, "/", Some(placeholder));
-    let paths: Vec<&str> = files.iter().map(|(path, _)| *path).collect();
+    let files = ap::adapter::run_files(agentfile::Harness::Claude, "/", Some(placeholder), false);
+    let paths: Vec<&str> = files.written.iter().map(|(path, _)| *path).collect();
     assert_eq!(paths, [claude::STATE]);
-    golden("claude-key.json", &files[0].1);
-    assert!(ap::adapter::run_files(agentfile::Harness::Codex, "/", Some(placeholder)).is_empty());
+    golden("claude-key.json", &files.written[0].1);
+    let codex = ap::adapter::run_files(agentfile::Harness::Codex, "/", Some(placeholder), false);
+    assert_eq!(codex, ap::adapter::RunFiles::default());
 }
 
 // spec(Run): Each run also marks its working directory and every directory above it as trusted, so an interactive run whose working directory is in a git repository doesn't ask whether to trust it.
 #[test]
 fn a_runs_state_trusts_its_working_directory_and_every_directory_above_it() {
-    let files = ap::adapter::run_files(agentfile::Harness::Claude, "/home/agent/project", None);
-    let paths: Vec<&str> = files.iter().map(|(path, _)| *path).collect();
+    let files = ap::adapter::run_files(
+        agentfile::Harness::Claude,
+        "/home/agent/project",
+        None,
+        false,
+    );
+    let paths: Vec<&str> = files.written.iter().map(|(path, _)| *path).collect();
     assert_eq!(paths, [claude::STATE]);
-    golden("claude-run.json", &files[0].1);
+    golden("claude-run.json", &files.written[0].1);
     // The path is made normal, and written as a JSON string.
     let state = claude::state("/home//agent/./x/../a \"b\" \\c\u{1}/", None);
     let state = String::from_utf8(state).unwrap();
@@ -1084,7 +1147,8 @@ fn a_runs_state_trusts_its_working_directory_and_every_directory_above_it() {
         ["/", "/home", "/home/agent", "/home/agent/a \"b\" \\c\u{1}"],
         "{state}"
     );
-    assert!(ap::adapter::run_files(agentfile::Harness::Codex, "/home/agent", None).is_empty());
+    let codex = ap::adapter::run_files(agentfile::Harness::Codex, "/home/agent", None, false);
+    assert_eq!(codex, ap::adapter::RunFiles::default());
 }
 
 // Claude Code looks its trust records up by the path the kernel resolves, so
@@ -1097,8 +1161,9 @@ fn a_runs_state_also_trusts_the_directory_its_working_directory_resolves_to() {
         agentfile::Harness::Claude,
         "/home/agent/work/current",
         Some(placeholder),
+        false,
     );
-    let (path, given) = (files[0].0.as_bytes(), &files[0].1);
+    let (path, given) = (files.written[0].0.as_bytes(), &files.written[0].1);
     let resolved = |directory: &str| {
         ap::adapter::resolved_file(path, given, directory.as_bytes())
             .map(|state| String::from_utf8(state).unwrap())
@@ -1130,6 +1195,21 @@ fn a_runs_state_also_trusts_the_directory_its_working_directory_resolves_to() {
     assert_eq!(text, None);
     let other = ap::adapter::resolved_file(claude::SETTINGS.as_bytes(), given, b"/x");
     assert_eq!(other, None);
+    // With `AUTH login`, the state the run writes only when it is absent
+    // trusts that directory too.
+    let files = ap::adapter::run_files(
+        agentfile::Harness::Claude,
+        "/home/agent/work/current",
+        None,
+        true,
+    );
+    let (path, given) = (files.absent[0].0.as_bytes(), &files.absent[0].1);
+    let state = ap::adapter::resolved_file(path, given, b"/home/agent/work/a");
+    let state = String::from_utf8(state.expect("no new records")).unwrap();
+    assert!(
+        trusted(&state).ends_with(&["/home/agent/work/a".to_owned()]),
+        "{state}"
+    );
 }
 
 /// The directories that `state`, Claude Code's, trusts, in its order.

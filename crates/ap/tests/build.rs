@@ -2837,6 +2837,7 @@ fn a_rebuild_reuses_the_locked_commit_and_update_resolves_it_again() {
 }
 
 // spec(Build): It records the resolved harness version and digest, the OS image digest, the commit for every source, and the digest of every file `ap` downloads.
+// spec(Build): A lockfile from before `ap` recorded the OS image gets the one `ap` pins.
 // spec(Build): Builds reuse locked resolutions; `ap update` resolves them again and rebuilds the agent.
 #[test]
 fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
@@ -2862,7 +2863,7 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
         fs::read_to_string(&path).unwrap(),
         format!("{harness}\n{}", common::os_line())
     );
-    assert_eq!(os_layer(), common::os_pin("sha256"));
+    assert_eq!(os_layer(), ap::fetch::os().sha256);
 
     // A build reuses the image the lockfile records, not the one `ap` pins.
     let older = common::digest(b"an older OS image");
@@ -2877,6 +2878,16 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     assert_eq!(os_layer(), older);
     assert_eq!(fs::read_to_string(&path).unwrap(), locked);
 
+    // An update that fails before it stores the image `ap` pins leaves the
+    // lockfile as it was.
+    let agentfile = dir.join("Agentfile");
+    fs::write(&agentfile, "AGENT claude:2.1.3\nOS minimal\nEFFORT xhigh\n").unwrap();
+    let output = scratch.ap(&dir, &["update", "--strict"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(fs::read_to_string(&path).unwrap(), locked);
+    assert_eq!(os_layer(), older);
+    fs::write(&agentfile, "AGENT claude:2.1.3\nOS minimal\n").unwrap();
+
     // `ap update` takes the image `ap` pins.
     let output = scratch.ap(&dir, &["update"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -2884,7 +2895,7 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
         fs::read_to_string(&path).unwrap(),
         format!("{harness}\n{}", common::os_line())
     );
-    assert_eq!(os_layer(), common::os_pin("sha256"));
+    assert_eq!(os_layer(), ap::fetch::os().sha256);
 }
 
 /// An `OS` line holds the tier, the version of the image, and its digest.
@@ -2895,9 +2906,9 @@ fn a_lock_reads_and_writes_the_os_image() {
     let lock = ap::lock::Lock::read(&text).unwrap();
     assert_eq!(lock.text(), text);
     let image = lock.os.unwrap();
-    assert_eq!(image.url(), common::os_pin("url"));
-    assert_eq!(image.sha256, common::os_pin("sha256"));
-    let sha256 = common::os_pin("sha256");
+    assert_eq!(image.url(), ap::fetch::os().url);
+    assert_eq!(image.sha256, ap::fetch::os().sha256);
+    let sha256 = ap::fetch::os().sha256;
     for bad in [
         "OS minimal 13-ap.2\n".to_string(),
         "OS minimal 13-ap.2 abc\n".to_string(),

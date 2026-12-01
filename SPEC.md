@@ -398,7 +398,8 @@ directory) and writes an image into the local store.
   layer.
 - **Lockfile.** `ap build` writes `Agentfile.lock` next to the Agentfile. It
   records the resolved harness version and digest, the OS image digest, the
-  commit for every source, and the digest of every file `ap` downloads.
+  commit for every source, and the digest of every file `ap` downloads. A
+  lockfile from before `ap` recorded the OS image gets the one `ap` pins.
   Builds reuse locked resolutions; `ap update` resolves them again and
   rebuilds the agent. An `AGENT` that names an exact version keeps the
   digest the lockfile records for it. Commit the lockfile for reproducible

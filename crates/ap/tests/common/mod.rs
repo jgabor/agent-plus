@@ -39,19 +39,10 @@ pub fn seed_layer(root: &Path, sha256: &str) {
     fs::write(layers.join(sha256), level_frame).unwrap();
 }
 
-/// The value of `key` in `guest/os/pin.toml`.
-pub fn os_pin(key: &str) -> String {
-    include_str!("../../../../guest/os/pin.toml")
-        .lines()
-        .find_map(|line| line.strip_prefix(&format!("{key} = ")))
-        .unwrap_or_else(|| panic!("pin.toml has no {key}"))
-        .trim_matches('"')
-        .to_string()
-}
-
 /// The lockfile's line for the `OS minimal` layer in `guest/os/pin.toml`.
 pub fn os_line() -> String {
-    format!("OS minimal {} {}\n", os_pin("version"), os_pin("sha256"))
+    let sha256 = ap::fetch::os().sha256;
+    format!("OS minimal {} {sha256}\n", ap::fetch::os_version())
 }
 
 /// The file the tests lock as their harness. A build only stores it, so any

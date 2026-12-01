@@ -6,10 +6,10 @@
 //!
 //! The agent's bottom layer is the `OS minimal` layer that `Agentfile.lock`
 //! pins, or else the one `ap` pins, downloaded only if the store doesn't have
-//! it. A lock with no OS image gets that one. The harness layer comes from
-//! the file that `Agentfile.lock` pins. After approval, a lock that doesn't
-//! resolve `AGENT` resolves again, the file is downloaded into the download
-//! cache unless it holds it, and a changed lock is written, as
+//! it. Once it is stored, a lock with no OS image gets it. The harness layer
+//! comes from the file that `Agentfile.lock` pins. After approval, a lock that
+//! doesn't resolve `AGENT` resolves again, the file is downloaded into the
+//! download cache unless it holds it, and a changed lock is written, as
 //! `ap::lock::settle` says. Each
 //! `REPO` the lock doesn't pin resolves then too, as `ap::source` says, and
 //! its layer fetches the commit, unless the store has the layer or the
@@ -254,7 +254,6 @@ fn build(args: &Args) -> Result<(), String> {
     let mut lock = read_lock(&path.with_extension("lock"), &context)?;
     // What the lockfile on disk pins, before `ap update` forgets it.
     let on_disk = lock.sources.clone();
-    let os_on_disk = lock.os.clone();
     if args.update
         && let Ok(settings) = Settings::read(&instructions)
     {
@@ -351,9 +350,6 @@ fn build(args: &Args) -> Result<(), String> {
     let sources = settle(&lock, &mut approving)?;
     let sources_changed = sources != on_disk;
     lock.sources = sources;
-    // A lock with no OS image gets the one the layers were planned with.
-    lock.os = Some(lock.image());
-    let os_changed = lock.os != os_on_disk;
     let changed = lock::settle(
         &lock_path,
         &mut lock,
@@ -367,7 +363,7 @@ fn build(args: &Args) -> Result<(), String> {
         },
     )
     .map_err(|error| format!("{shown}:{agent_line}: {error}"))?;
-    if sources_changed || os_changed {
+    if sources_changed {
         lock.write(&lock_path)
             .map_err(|error| format!("ap: {error}"))?;
     }
@@ -480,7 +476,12 @@ fn build(args: &Args) -> Result<(), String> {
             Err(error) => return Err(format!("ap: {error}")),
         }
     };
-    if marked {
+    // The lock records the OS image the layers were built with only now that
+    // the store has it.
+    let image = Some(lock.image());
+    let os_changed = lock.os != image;
+    lock.os = image;
+    if marked || os_changed {
         lock.write(&lock_path)
             .map_err(|error| format!("ap: {error}"))?;
     }

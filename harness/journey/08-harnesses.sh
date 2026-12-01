@@ -7,9 +7,10 @@ set -eu
 # so each harness is downloaded once.
 #
 # Each harness is built at the version that `crates/t2/harnesses.lock` pins,
-# and its lockfile has to be that pin's line. With `channel`, which is the
-# nightly job's check, each comes from its channel instead, `claude:stable`
-# and `codex:latest`, and its lockfile is what that channel gave.
+# and its lockfile's harness line has to be that pin's line. With
+# `channel`, which is the nightly job's check, each comes from its channel
+# instead, `claude:stable` and `codex:latest`, and its lockfile is what that
+# channel gave.
 
 pins="$(dirname "$0")/../../crates/t2/harnesses.lock"
 
@@ -25,8 +26,8 @@ pinned() {
 # fails unless the lockfile pins that harness by an exact version and a
 # digest, which for Codex the digests of the code-mode host and of
 # bubblewrap, each or `-`, follow. When a third argument is given, the
-# lockfile has to be that line. Each agent is named for its harness, which
-# its grants name under `NETWORK -`.
+# lockfile's harness line has to be that line. Each agent is named for its
+# harness, which its grants name under `NETWORK -`.
 build() {
   mkdir -p "$1"
   printf 'AGENT %s\nNETWORK -\nPOLICY +\n' "$1" >"$1.grants"

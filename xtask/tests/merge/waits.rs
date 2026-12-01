@@ -209,6 +209,8 @@ fn sources_where(matches: impl Fn(&str) -> bool) -> Vec<String> {
 /// The owner's approval covers the lists that the owner posted before arming
 /// auto-merge, and that didn't change after. Reading another field in place
 /// of one of these weakens it, so each file that names one decides.
+/// `autoMergeRequest` isn't one, since `forge.rs` reads it only to pick the PRs
+/// that a refresh looks at, and the approval reads it again.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_changes_which_fields_the_approval_reads_waits() {

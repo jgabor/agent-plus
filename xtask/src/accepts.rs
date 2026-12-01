@@ -4,7 +4,8 @@
 //! merge and in a refresh, with the fields of GitHub it is read from.
 //! `merge.rs` runs the sequence around it: the timeout, the slot, the trees,
 //! and the statuses. `bench.rs` measures the budgets, `refresh.rs` runs the
-//! refresh, and `forge.rs` runs `gh`. A change to this file waits for the owner, as `waits.rs` says.
+//! refresh, and `forge.rs` runs `gh`. A change to this file waits for the
+//! owner, as `waits.rs` says.
 
 use crate::bench::Row;
 use crate::forge::{self, Forge, Gh, OpenPr, PullRequest};

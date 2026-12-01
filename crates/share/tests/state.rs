@@ -13,9 +13,11 @@ use share::{Mode, Root, Server};
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::thread;
 
 const SETXATTR: u32 = 21;
 const GETXATTR: u32 = 22;
@@ -29,31 +31,6 @@ const ENOSPC: i32 = 28;
 /// The agent's uid and gid in the guest, which own everything in the share.
 const AGENT: u32 = 1000;
 const OPAQUE: &[u8] = b"trusted.overlay.opaque";
-
-/// An empty directory for a share of kept state, removed when it drops.
-struct State(PathBuf);
-
-impl std::ops::Deref for State {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for State {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn state(label: &str) -> State {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("share-state-{label}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    State(dir)
-}
 
 fn serve(dir: &Path) -> Guest {
     Guest::with(dir, Mode::State)
@@ -298,4 +275,148 @@ fn a_copy_on_write_share_takes_none_of_what_overlayfs_needs() {
     }
     let hello = guest.walk("hello.txt").unwrap();
     assert_eq!(chown(&mut guest, hello, AGENT, AGENT), EPERM);
+}
+
+#[test]
+fn two_servers_serve_one_share_and_each_sees_what_the_other_records() {
+    let dir = state("two");
+    let mut one = serve(&dir);
+    let mut two = serve(&dir);
+    let (_, handle) = one.create(1, b"session", 0).unwrap();
+    assert_eq!(one.write(handle, 0, b"first"), Ok(5));
+    one.release(handle);
+    assert_eq!(two.read_file("session").unwrap(), b"first");
+    let made = two.mkdir(1, b"made").unwrap();
+    assert_eq!(one.mode("made").map(kind), Ok(S_IFDIR));
+    assert_eq!(two.rename(1, b"session", made, b"moved", 0), 0);
+    assert_eq!(one.lookup(1, b"session"), Err(ENOENT));
+    assert_eq!(one.read_file("made/moved").unwrap(), b"first");
+    let theirs = one.walk("made").unwrap();
+    let (_, handle) = one.create(theirs, b"gone", 0).unwrap();
+    one.release(handle);
+    assert_eq!(two.remove(UNLINK, made, b"gone"), 0);
+    assert_eq!(one.lookup(theirs, b"gone"), Err(ENOENT));
+    assert_eq!(
+        one.list(theirs),
+        [".", "..", "moved"].map(String::from).into()
+    );
+
+    // Both make one new directory, and the second finds it there.
+    assert!(one.mkdir(1, b"both").is_ok());
+    assert_eq!(two.mkdir(1, b"both"), Err(EEXIST));
+    assert_eq!(two.mode("both").map(kind), Ok(S_IFDIR));
+    drop((one, two));
+
+    let mut next = serve(&dir);
+    let expected = [".", "..", "both", "made"].map(String::from);
+    assert_eq!(next.list(1), expected.into());
+    assert_eq!(next.read_file("made/moved").unwrap(), b"first");
+    drop(next);
+    plain(&dir);
+}
+
+#[test]
+fn a_lock_through_one_server_holds_against_the_other() {
+    let dir = state("locks");
+    let mut one = serve(&dir);
+    let mut two = serve(&dir);
+    let (_, mine) = one.create(1, b"lock", 0).unwrap();
+    let node = two.walk("lock").unwrap();
+    let theirs = two.open(node, O_RDWR).unwrap();
+    for flags in [LK_FLOCK, 0] {
+        assert_eq!(one.lock(SETLK, mine, 7, F_WRLCK, flags).0, 0);
+        assert_eq!(two.lock(SETLK, theirs, 8, F_WRLCK, flags).0, EAGAIN);
+        assert_eq!(two.lock(SETLK, theirs, 8, F_RDLCK, flags).0, EAGAIN);
+        assert_eq!(one.lock(SETLK, mine, 7, F_UNLCK, flags).0, 0);
+        assert_eq!(two.lock(SETLK, theirs, 8, F_WRLCK, flags).0, 0);
+        assert_eq!(one.lock(SETLK, mine, 7, F_RDLCK, flags).0, EAGAIN);
+        assert_eq!(two.lock(SETLK, theirs, 8, F_UNLCK, flags).0, 0);
+    }
+}
+
+/// Whether something waits for a `flock` on the file `file` has open, as
+/// `/proc/locks` shows.
+fn waits_for(file: &File) -> bool {
+    let ino = file.metadata().unwrap().ino();
+    let locks = fs::read_to_string("/proc/locks").unwrap();
+    locks
+        .lines()
+        .any(|line| line.contains("-> FLOCK") && line.contains(&format!(":{ino} ")))
+}
+
+fn flock(file: &File, operation: i32) {
+    // SAFETY: `file` is open, and the call takes no pointer.
+    assert_eq!(unsafe { libc::flock(file.as_raw_fd(), operation) }, 0);
+}
+
+#[test]
+fn a_server_that_starts_while_another_changes_the_tree_keeps_the_change() {
+    let dir = state("starting");
+    drop(serve(&dir));
+    // A server holds the records while it changes the tree and records
+    // the change, and this one has made a file it hasn't recorded yet.
+    let mut records = OpenOptions::new()
+        .append(true)
+        .open(dir.join("records"))
+        .unwrap();
+    flock(&records, libc::LOCK_EX);
+    fs::write(dir.join("tree/made"), b"").unwrap();
+    let starting = thread::spawn({
+        let dir = dir.to_path_buf();
+        move || serve(&dir)
+    });
+    while !starting.is_finished() && !waits_for(&records) {
+        thread::yield_now();
+    }
+    records.write_all(b"FILE \"made\" 644\n").unwrap();
+    flock(&records, libc::LOCK_UN);
+    let mut guest = starting.join().unwrap();
+    assert_eq!(guest.mode("made"), Ok(S_IFREG | 0o644));
+}
+
+#[test]
+fn a_file_the_other_server_replaces_is_a_new_node() {
+    let dir = state("replaced");
+    let mut one = serve(&dir);
+    let mut two = serve(&dir);
+    let (first, handle) = one.create(1, b"x", 0).unwrap();
+    one.release(handle);
+    assert_eq!(two.remove(UNLINK, 1, b"x"), 0);
+    let (_, handle) = two.create(1, b"x", 0).unwrap();
+    two.release(handle);
+    let (again, _) = one.lookup(1, b"x").unwrap();
+    assert_ne!(again, first);
+    assert_eq!(one.call(GETATTR, first, &[0; 16]).0, ENOENT);
+}
+
+// spec(PERSIST): When another run renames a file or directory, a run sees it removed and made again at the new name, with a new inode number.
+#[test]
+fn a_rename_through_the_other_server_is_a_removal_and_a_new_file() {
+    let dir = state("renamed");
+    let mut one = serve(&dir);
+    let mut two = serve(&dir);
+    let (file, handle) = one.create(1, b"file", 0).unwrap();
+    one.release(handle);
+    let made = one.mkdir(1, b"dir").unwrap();
+    let (child, handle) = one.create(made, b"child", 0).unwrap();
+    one.release(handle);
+    assert_eq!(two.rename(1, b"file", 1, b"moved", 0), 0);
+    assert_eq!(two.rename(1, b"dir", 1, b"moved-dir", 0), 0);
+    // What the other run makes again at the old names is new to this one.
+    let (_, handle) = two.create(1, b"file", 0).unwrap();
+    two.release(handle);
+    let again = two.mkdir(1, b"dir").unwrap();
+    let (_, handle) = two.create(again, b"child", 0).unwrap();
+    two.release(handle);
+    for old in [file, made, child] {
+        assert_eq!(one.call(GETATTR, old, &[0; 16]).0, ENOENT);
+    }
+    assert_eq!(one.lookup(made, b"child"), Err(ENOENT));
+    for (old, new) in [
+        (file, "moved"),
+        (made, "moved-dir"),
+        (child, "moved-dir/child"),
+    ] {
+        assert_ne!(one.walk(new).unwrap(), old);
+    }
 }

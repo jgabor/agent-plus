@@ -644,14 +644,17 @@ impl Skills {
             None if subdirectory.is_empty() => remote.name(),
             None => subdirectory,
         };
-        // Each `SKILL.md` is a skill's, as no other is listed below it.
-        let installs = (files.keys())
-            .filter(|path| {
-                let name = path.rsplit('/').nth(1).unwrap_or(root);
-                names.is_empty() || names.iter().any(|asked| asked == name)
-            })
-            .count();
-        if installs > MAX_SKILLS {
+        // Each `SKILL.md` is a skill's, as none is listed below another. One
+        // that isn't asked for is kept, so that a name no skill has is the
+        // error.
+        let mut other = false;
+        files.retain(|path, _| {
+            let name = path.rsplit('/').nth(1).unwrap_or(root);
+            names.is_empty()
+                || names.iter().any(|asked| asked == name)
+                || !std::mem::replace(&mut other, true)
+        });
+        if files.len() - usize::from(other) > MAX_SKILLS {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("it would install more than {MAX_SKILLS} skills"),
@@ -665,17 +668,18 @@ impl Skills {
         let found =
             extensions::skill::find(root, files.keys().map(String::as_str), &asked, |path| {
                 match files.get(path) {
-                    Some((0o120000, _)) => Err(io::Error::other("it is a symlink")),
-                    Some((_, id)) => blob(&repository, id),
+                    Some((0o120000, ..)) => Err(io::Error::other("it is a symlink")),
+                    Some((_, id, _)) => blob(&repository, id),
                     None => Err(io::ErrorKind::NotFound.into()),
                 }
             });
         let found = crate::add::found_skills(found, &format!("{commit}"), at)?;
-        let mut trees = Vec::new();
-        for one in &found {
-            let id = subtree(&repository, &tree, &one.directory)?;
-            trees.push(id.ok_or_else(|| missing(&tree))?);
-        }
+        let trees = (found.iter())
+            .map(|one| match one.directory.as_str() {
+                "" => files[SKILL_MD].2,
+                directory => files[&format!("{directory}/{SKILL_MD}")].2,
+            })
+            .collect();
         let credentials = [u8::from(credentials)];
         let count = (names.len() as u64).to_le_bytes();
         let fields: [&[u8]; 7] = [
@@ -714,6 +718,7 @@ impl Skills {
         let mut layer = Layer::new(MAX_BLOCKS, "the skills would take");
         let place = || {
             for (one, tree) in self.found.iter().zip(&self.trees) {
+                layer.take(0)?;
                 let node = erofs::Node::Dir(worktree(&repository, tree, 0, 0, &mut layer)?);
                 placed.insert(one.name.as_bytes().to_vec(), node);
             }
@@ -761,8 +766,8 @@ fn blob(repository: &Repository, id: &Id) -> io::Result<Vec<u8>> {
 }
 
 /// Adds the `SKILL.md` of each directory in the tree `id`, which is `rel`
-/// below the top, to `files` by its path, with its mode and blob, where
-/// it is a file or a symlink. Below a directory that has one, it reads no
+/// below the top, to `files` by its path, with its mode, its blob, and the
+/// directory's tree, where it is a file or a symlink. Below a directory that has one, it reads no
 /// further, as no skill is found there. A path that isn't UTF-8 can't be a
 /// skill's, and is left out. `read` takes the length of each entry's path
 /// before any directory is followed.
@@ -772,7 +777,7 @@ fn list(
     rel: &mut String,
     depth: usize,
     read: &mut Layer,
-    files: &mut BTreeMap<String, (u32, Id)>,
+    files: &mut BTreeMap<String, (u32, Id, Id)>,
 ) -> io::Result<()> {
     if depth > MAX_DEPTH {
         return Err(too_deep());
@@ -791,7 +796,7 @@ fn list(
             rel.push('/');
         }
         rel.push_str(SKILL_MD);
-        files.insert(rel.clone(), (entry.mode, entry.id));
+        files.insert(rel.clone(), (entry.mode, entry.id, *id));
         rel.truncate(at);
         return Ok(());
     }

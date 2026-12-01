@@ -4356,11 +4356,11 @@ fn a_remote_skill_with_an_object_larger_than_512_mib_fails_before_it_reads_it() 
 
 /// From #1225: the remote holds 257 skills. Without names, `ap build`
 /// fails before it reads any `SKILL.md`, and with two of them named, it
-/// installs those two.
+/// installs those two. A name that none has fails as it would with fewer.
 // spec(SKILL): It fails the same way when it would install more than 256 skills.
 #[test]
 fn a_remote_skill_source_installs_at_most_256_skills() {
-    let scratch = Scratch::new("skill-many");
+    let scratch = Scratch::new("skill-remote-many");
     let remote = Remote::serve_at(&scratch, "skillful/many", Access::Public, |work| {
         for at in 0..257 {
             skill(&work.join(format!("skills/s{at:03}")));
@@ -4382,6 +4382,17 @@ fn a_remote_skill_source_installs_at_most_256_skills() {
     scratch.build(&dir, &[]);
     let image = layer_image(&scratch, "notes", &picked);
     assert_eq!(skill_names(&image, CLAUDE_SKILLS), ["s000", "s256"]);
+
+    // A name that no skill has is still the error.
+    fs::write(
+        dir.join("Agentfile"),
+        with_repo(&format!("SKILL {url} nope\n")),
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{message}");
+    assert!(message.contains("no skill is named `nope`"), "{message}");
 }
 
 // spec(Build): Builds reuse locked resolutions; `ap update` resolves them again and rebuilds the agent.

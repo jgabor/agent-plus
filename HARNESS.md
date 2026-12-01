@@ -1265,10 +1265,10 @@ by the morning after the commit that brought it, and it blocks no PR.
 
 - The run has the Mac check limit. A run that reaches it fails.
 - When the run fails, the task files one open issue titled `` The tests fail
-  on macOS at `main` ``, with the commit, each failing test, and the first
-  lines of its output. The issue has `host:macos` and no `auto:*` label, so
-  the owner decides who works it. While that issue is open, a later failure
-  adds nothing.
+  on macOS at `main` ``, with the commit, each failing test or target, and
+  the lines that show how it failed. The issue has `host:macos` and no
+  `auto:*` label, so the owner decides who works it. While that issue is
+  open, a later failure adds nothing.
 - The task merges nothing, reverts nothing, comments nothing, and adds no
   other label.
 

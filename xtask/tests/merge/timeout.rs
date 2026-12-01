@@ -739,8 +739,8 @@ fn stopped_during_the_proof(repo: &Repo, env: &[(&str, &str)], then: &str) -> Wa
             ),
     );
     let mut ended_early = None;
-    // The run is held once the merge holds the slot, which is before its
-    // proof, but the supervisor's reader of the merge's reports takes it.
+    // The supervisor's reader claims the run when the merge reports the slot,
+    // so the proof can begin before the run is held.
     let run = repo.root.join(".git/xtask/merge-runs/merge-9.lock");
     common::wait_until("the proof never began", || {
         ended_early = caller.try_wait().unwrap();

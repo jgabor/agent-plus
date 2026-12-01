@@ -24,12 +24,12 @@
 //! from there, on every build, to find two with one name. When a `REPO`'s
 //! layer finds that its source needs your credentials, a `SKILL` from the
 //! same repository is fetched again with them, and the layers are planned
-//! again. Each `MCP` with a
-//! local source is a layer that captures its directory, as `ap::add` says,
-//! and the harness configuration holds the servers of every `MCP` line, in
-//! the file the adapter manages. Two servers with one name fail. The other
-//! tiers, a `REPO` with a local source, an `MCP` with a remote one, and the
-//! instructions that need any other fetch, fail.
+//! again. Each `MCP` with a local source is a layer that captures its
+//! directory, as `ap::add` says, and the harness configuration holds the
+//! servers of every `MCP` line, in the file the adapter manages. Two servers
+//! with one name fail. The other tiers, a `REPO` with a local source, an
+//! `MCP` with a remote one, and the instructions that need any other fetch,
+//! fail.
 //!
 //! `ap update` builds the same way, once `ap::lock::Lock::forget` has
 //! forgotten what it resolves again.

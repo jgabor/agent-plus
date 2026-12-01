@@ -316,12 +316,18 @@ pub(crate) fn read_file(format: Format, path: &str, bytes: &[u8]) -> Result<Vec<
 }
 
 /// The servers in `servers`, an object that a file at `path` holds inline,
-/// written in `format`.
+/// written in `format`. Codex reads it as it reads a `.mcp.json`, as
+/// `codex-rs/core-plugins/src/loader.rs` does at the commit above, so it may
+/// wrap the servers in its own `mcpServers`.
 pub(crate) fn read_inline(
     format: Format,
     path: &str,
     servers: &[(String, Value)],
 ) -> Result<Vec<Server>, Error> {
+    let servers = match format {
+        Format::Codex => servers_in(servers).map_err(|problem| invalid(path, (None, problem)))?,
+        Format::ClaudeCode | Format::AgentPlugins => servers,
+    };
     entries(format, servers).map_err(|failure| invalid(path, failure))
 }
 
@@ -341,13 +347,7 @@ fn parse(format: Format, bytes: &[u8]) -> Result<Vec<Server>, Failure> {
     let value = json::object(bytes, MAX_FILE).map_err(|refusal| file(refusal.into()))?;
     let top = value.as_object().unwrap_or_default();
     let servers = match format {
-        // Claude Code and Codex read a file with no `mcpServers` as the
-        // servers themselves.
-        Format::ClaudeCode | Format::Codex if value.get("mcpServers").is_none() => top,
-        Format::ClaudeCode | Format::Codex => {
-            once(top).map_err(file)?;
-            servers_of(&value).map_err(file)?
-        }
+        Format::ClaudeCode | Format::Codex => servers_in(top).map_err(file)?,
         Format::AgentPlugins => {
             once(top).map_err(file)?;
             // The `$schema` says which rules the rest is read by.
@@ -365,7 +365,7 @@ fn parse(format: Format, bytes: &[u8]) -> Result<Vec<Server>, Failure> {
             {
                 return Err(file(Problem::Unknown(key.clone())));
             }
-            servers_of(&value).map_err(file)?
+            servers_of(top).map_err(file)?
         }
     };
     entries(format, servers)
@@ -393,9 +393,19 @@ fn entries(format: Format, servers: &[(String, Value)]) -> Result<Vec<Server>, F
         .collect()
 }
 
-fn servers_of(value: &Value) -> Result<&[(String, Value)], Problem> {
-    let servers = value
-        .get("mcpServers")
+/// The servers in `top`, an object that Claude Code or Codex reads as the
+/// servers themselves when it has no `mcpServers`.
+fn servers_in(top: &[(String, Value)]) -> Result<&[(String, Value)], Problem> {
+    if !top.iter().any(|(key, _)| key == "mcpServers") {
+        return Ok(top);
+    }
+    once(top)?;
+    servers_of(top)
+}
+
+fn servers_of(top: &[(String, Value)]) -> Result<&[(String, Value)], Problem> {
+    let (_, servers) = (top.iter())
+        .find(|(key, _)| key == "mcpServers")
         .ok_or(Problem::Missing("mcpServers"))?;
     servers.as_object().ok_or(Problem::Kind("mcpServers"))
 }

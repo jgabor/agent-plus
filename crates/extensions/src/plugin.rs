@@ -18,6 +18,10 @@
 //!   `codex-rs/core-plugins/src/loader.rs`, and
 //!   `codex-rs/config/src/hook_config.rs` in openai/codex, at commit
 //!   ae78265f08244e7543e783f217a8b07102653208.
+//! - Codex loads no hooks from a plugin whose manifest is a root
+//!   `plugin.json`, though its docs show them there. That follows
+//!   `codex-rs/core-plugins/src/loader.rs` in openai/codex, at commit
+//!   9a8b299471fb645d2c2b6d6191d465bdfe4642e3.
 //!
 //! Every byte comes from a stranger. Each JSON file may have no more than
 //! [`mcp::MAX_FILE`] bytes, a subagent's front matter no more than
@@ -120,11 +124,12 @@ pub struct Plugin {
     pub agents: Vec<Agent>,
     pub hooks: Vec<Hook>,
     pub servers: Vec<Server>,
-    /// The parts the model has no place for, in the order read.
+    /// The parts the reader leaves out of the model, in the order read.
     pub left_out: Vec<LeftOut>,
 }
 
-/// A part of a plugin that the neutral model has no place for.
+/// A part of a plugin that the reader leaves out of the neutral model,
+/// because the model has no place for it or the format loads none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     // Claude Code's.
@@ -138,6 +143,8 @@ pub enum Part {
     UserConfig,
     Channels,
     // Codex's.
+    /// Hooks, which Codex loads none of from a root `plugin.json`.
+    Hooks,
     Apps,
     OnboardingSkill,
 }
@@ -581,28 +588,39 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         if self.files.contains(mcp.file()) {
             self.servers_file(mcp.file(), mcp)?;
         }
-        // Codex's hooks come from its object in `extensions`, or, when that
-        // is absent, from its compatibility manifest. The two aren't merged.
+        // Codex's hooks, apps, and onboarding skill are in its object in
+        // `extensions`, or, when that is absent, in its compatibility
+        // manifest. The two aren't merged.
         let openai = match manifest.get("extensions") {
             Some(extensions @ Value::Object(_)) => extensions.get("com.openai"),
             _ => None,
         };
-        // Its apps and onboarding skill come from the same place. Codex
-        // reads no `.app.json` for it.
         let overlay;
-        let (extension, file, apps_key, onboarding) = match openai {
+        let (extension, file, [hooks_key, apps_key], onboarding) = match openai {
             Some(openai) => {
-                let apps_key = "extensions.com.openai.apps";
-                (Some(openai), ROOT, apps_key, openai.get("onboardingSkill"))
+                let keys = ["extensions.com.openai.hooks", "extensions.com.openai.apps"];
+                (Some(openai), ROOT, keys, openai.get("onboardingSkill"))
             }
             None if self.files.contains(CODEX) => {
                 overlay = self.json(CODEX)?;
                 once(&overlay).map_err(|problem| invalid(CODEX, problem))?;
-                (Some(&overlay), CODEX, "apps", onboarding(&overlay))
+                (
+                    Some(&overlay),
+                    CODEX,
+                    ["hooks", "apps"],
+                    onboarding(&overlay),
+                )
             }
-            None => (None, ROOT, "apps", None),
+            None => (None, ROOT, ["hooks", "apps"], None),
         };
-        self.codex_hooks(extension.and_then(|value| value.get("hooks")), file)?;
+        // Codex loads no hooks from it, so `ap` reads none. They are where
+        // the key names any, or else in `hooks/hooks.json`.
+        match extension.and_then(|value| value.get("hooks")) {
+            Some(hooks) if declares(hooks) => self.leave_out(Part::Hooks, file, Some(hooks_key)),
+            _ if self.files.contains(HOOKS) => self.leave_out(Part::Hooks, HOOKS, None),
+            _ => {}
+        }
+        // Nor does it read `.app.json` for it.
         let apps = extension
             .and_then(|value| value.get("apps"))
             .map(|value| (value, apps_key));
@@ -646,7 +664,7 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             Some(_) => return Err(at(Problem::Kind("mcpServers", "a path or an object"))),
             None => self.default_servers(mcp)?,
         }
-        self.codex_hooks(manifest.get("hooks"), CODEX)?;
+        self.codex_hooks(manifest.get("hooks"))?;
         let apps = manifest.get("apps").map(|value| (value, "apps"));
         self.codex_left_out(CODEX, apps, onboarding(manifest), true);
         Ok(name)
@@ -855,11 +873,11 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         Ok(())
     }
 
-    /// Codex's hooks: `value` from `file`, or, without one,
-    /// `hooks/hooks.json`. Each is a path or an inline hooks file, alone or
-    /// in a list of one kind.
-    fn codex_hooks(&mut self, value: Option<&Value>, file: &str) -> Result<(), Error> {
-        let at = |problem| invalid(file, problem);
+    /// Codex's hooks: `value` from its compatibility manifest, or, without
+    /// one, `hooks/hooks.json`. Each is a path or an inline hooks file,
+    /// alone or in a list of one kind.
+    fn codex_hooks(&mut self, value: Option<&Value>) -> Result<(), Error> {
+        let at = |problem| invalid(CODEX, problem);
         let what = "a path, a list of paths, a hooks object, or a list of hooks objects";
         let values = match value {
             Some(Value::Array(values)) => values.as_slice(),

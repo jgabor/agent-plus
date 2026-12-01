@@ -204,7 +204,7 @@ pub fn workspace<'a>(
 
 /// Writes `content` to `path` in `root`, with the directories it needs.
 #[allow(dead_code, reason = "each test binary uses only some of this module")]
-fn write(root: &Path, path: &str, content: &str) {
+pub fn write(root: &Path, path: &str, content: &str) {
     let path = root.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, content).unwrap();
@@ -212,7 +212,7 @@ fn write(root: &Path, path: &str, content: &str) {
 
 /// Writes the lockfile of the workspace in `root`.
 #[allow(dead_code, reason = "each test binary uses only some of this module")]
-fn lockfile(root: &Path) {
+pub fn lockfile(root: &Path) {
     let output = Command::new("cargo")
         .arg("generate-lockfile")
         .current_dir(root)

@@ -9,10 +9,6 @@ mod common;
 const SPEC: &str = "# A\n\nOne. Two.\n\n## B\n\nThree.\n";
 const CHECK_ONE: &str = "// spec(A): One.\n#[test]\nfn one() {}\n";
 
-fn package_manifest(name: &str) -> String {
-    format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n")
-}
-
 /// A workspace with `crates/demo`, whose `src/lib.rs` is `lib`.
 fn workspace(name: &str, spec: &str, lib: &str, files: &[(&str, &str)]) -> PathBuf {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -21,7 +17,7 @@ fn workspace(name: &str, spec: &str, lib: &str, files: &[(&str, &str)]) -> PathB
     if root.exists() {
         fs::remove_dir_all(&root).unwrap();
     }
-    let manifest = package_manifest("demo");
+    let manifest = common::manifest("demo");
     let base = [
         (
             "Cargo.toml",
@@ -32,17 +28,9 @@ fn workspace(name: &str, spec: &str, lib: &str, files: &[(&str, &str)]) -> PathB
         ("crates/demo/src/lib.rs", lib),
     ];
     for (path, content) in base.iter().chain(files) {
-        let path = root.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
+        common::write(&root, path, content);
     }
-    let output = Command::new("cargo")
-        .arg("generate-lockfile")
-        .current_dir(&root)
-        .env("CARGO_HOME", common::cargo_home())
-        .output()
-        .unwrap();
-    assert!(output.status.success());
+    common::lockfile(&root);
     root
 }
 
@@ -205,7 +193,7 @@ fn two_checks_with_one_name_in_a_package_fail() {
 #[test]
 fn one_name_in_two_packages_is_fine() {
     let lib = "// spec(A): One.\n#[test]\nfn same() {}\n";
-    let other = package_manifest("other");
+    let other = common::manifest("other");
     let other_lib = "// spec(A): Two.\n#[test]\nfn same() {}\n";
     let root = workspace(
         "two-packages",
@@ -379,8 +367,8 @@ fn this_repository_merges_waivers_by_union() {
 /// `crates/demo` holds `CHECK_ONE`, with these lines appended to its manifest,
 /// beside `crates/fake-vm`, an empty package named like a fake.
 fn score_with_demo_manifest(name: &str, extra: &str, files: &[(&str, &str)]) -> Output {
-    let demo = format!("{}{extra}", package_manifest("demo"));
-    let fake = package_manifest("fake-vm");
+    let demo = format!("{}{extra}", common::manifest("demo"));
+    let fake = common::manifest("fake-vm");
     let mut all = vec![
         ("crates/demo/Cargo.toml", demo.as_str()),
         ("crates/fake-vm/Cargo.toml", fake.as_str()),
@@ -429,7 +417,7 @@ fn a_fake_reached_through_another_package_earns_nothing() {
     let extra = "\n[dependencies]\nmiddle = { path = \"../middle\" }\n";
     let middle = format!(
         "{}\n[dependencies]\nfake-vm = {{ path = \"../fake-vm\" }}\n",
-        package_manifest("middle")
+        common::manifest("middle")
     );
     let files = [
         ("crates/middle/Cargo.toml", middle.as_str()),
@@ -446,7 +434,7 @@ fn a_dependency_with_a_fake_only_in_its_own_tests_still_earns() {
     let extra = "\n[dependencies]\nmiddle = { path = \"../middle\" }\n";
     let middle = format!(
         "{}\n[dev-dependencies]\nfake-vm = {{ path = \"../fake-vm\" }}\n",
-        package_manifest("middle")
+        common::manifest("middle")
     );
     let files = [
         ("crates/middle/Cargo.toml", middle.as_str()),
@@ -460,7 +448,7 @@ fn a_dependency_with_a_fake_only_in_its_own_tests_still_earns() {
 
 #[test]
 fn a_check_inside_a_fake_earns_nothing() {
-    let fake = package_manifest("fake-vm");
+    let fake = common::manifest("fake-vm");
     let root = workspace(
         "fake-itself",
         SPEC,
@@ -476,8 +464,8 @@ fn a_check_inside_a_fake_earns_nothing() {
 #[test]
 fn a_stale_quote_beside_a_fake_still_fails() {
     let extra = "\n[dependencies]\nfake-vm = { path = \"../fake-vm\" }\n";
-    let demo = format!("{}{extra}", package_manifest("demo"));
-    let fake = package_manifest("fake-vm");
+    let demo = format!("{}{extra}", common::manifest("demo"));
+    let fake = common::manifest("fake-vm");
     let root = workspace(
         "fake-stale",
         SPEC,
@@ -494,7 +482,7 @@ fn a_stale_quote_beside_a_fake_still_fails() {
 #[test]
 fn a_dependency_not_named_like_a_fake_earns() {
     let extra = "\n[dependencies]\nfaker = { path = \"../faker\" }\n";
-    let faker = package_manifest("faker");
+    let faker = common::manifest("faker");
     let files = [
         ("crates/faker/Cargo.toml", faker.as_str()),
         ("crates/faker/src/lib.rs", ""),

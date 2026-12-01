@@ -1,0 +1,33 @@
+issue = 1304
+pr = 1372
+commit = "51a63645183bc605a5f916f47ba189fd6aca44b4"
+base = "28ce19d016f7093dd75fe5f4c78fbeb401318153"
+date = "2026-12-01"
+host = "linux-x86_64"
+spec = { proven = 779, promises = 1129 }
+journey = { passing = 11, steps = 19 }
+reason = ""
+
+[budgets]
+binary_bytes = 8872912
+boot_ms = 111.48
+idle_mib = 48.77
+kernel_bytes = 15363160
+noop_build_ms = 1.31
+os_bytes = 183574528
+run_ms = 133.12
+version_ms = 0.23
+
+[seconds]
+slot = 836.8
+place = 92.8
+activity_lock = 0.0
+lint = 25.4
+tests = 237.2
+journey = 106.7
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.5, 5 = 23.8, 6 = 0.1, 7 = 0.8, 8 = 47.9, 9 = 1.0, 10 = 5.3, 11 = 7.2, 14 = 0.0, 15 = 0.0, 16 = 0.0, 17 = 0.0 }
+programs = [{ package = "xtask", name = "tests/merge/main.rs", seconds = 111.7 }, { package = "ap", name = "tests/build.rs", seconds = 41.5 }, { package = "ap", name = "tests/apply.rs", seconds = 31.5 }, { package = "ap", name = "tests/decrypt.rs", seconds = 30.1 }, { package = "t1", name = "tests/connects.rs", seconds = 25.0 }, { package = "xtask", name = "tests/nightly.rs", seconds = 23.5 }, { package = "t1", name = "tests/floor_guest_host.rs", seconds = 21.3 }, { package = "xtask", name = "tests/bisect.rs", seconds = 20.4 }, { package = "git", name = "tests/oracle.rs", seconds = 18.1 }, { package = "t1", name = "tests/floor_hidden_secret.rs", seconds = 17.8 }]
+
+[downloads]
+layers = 1
+files = 4

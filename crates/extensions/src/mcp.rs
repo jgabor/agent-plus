@@ -146,8 +146,9 @@ pub enum Problem {
     /// An Agent Plugins `command` that isn't a bare name or a path inside
     /// the plugin.
     Command(String),
-    /// An Agent Plugins `cwd` that isn't one of the specification's forms.
-    Cwd(String),
+    /// A `cwd` that isn't one of its format's forms: in Agent Plugins, the
+    /// specification's, and in Codex, a relative path inside the plugin.
+    Cwd(String, Format),
     /// An Agent Plugins `env` that sets a variable the harness sets.
     Reserved(String),
     /// An Agent Plugins `url` that breaks the specification's rules.
@@ -247,7 +248,11 @@ impl fmt::Display for Problem {
                 "`command` is `{command}`, but it must be a bare name or a path inside the \
                  plugin that starts with `./`"
             ),
-            Problem::Cwd(cwd) => write!(
+            Problem::Cwd(cwd, Format::Codex) => write!(
+                f,
+                "`cwd` is `{cwd}`, but it must be a relative path inside the plugin, with no `$`"
+            ),
+            Problem::Cwd(cwd, _) => write!(
                 f,
                 "`cwd` is `{cwd}`, but it must start with `./`, `${{PLUGIN_ROOT}}`, or \
                  `${{PLUGIN_DATA}}`, and stay inside it"
@@ -411,10 +416,14 @@ fn claude_code(entry: &Value) -> Result<Transport, Problem> {
         None if entry.get("url").is_some() => Err(Problem::NoType),
         None | Some("stdio") => stdio(entry, None),
         Some("http" | "streamable-http") => {
-            remote(entry).map(|(url, headers)| Transport::Http { url, headers })
+            remote(entry, "headers").map(|(url, headers)| Transport::Http { url, headers })
         }
-        Some("sse") => remote(entry).map(|(url, headers)| Transport::Sse { url, headers }),
-        Some("ws") => remote(entry).map(|(url, headers)| Transport::WebSocket { url, headers }),
+        Some("sse") => {
+            remote(entry, "headers").map(|(url, headers)| Transport::Sse { url, headers })
+        }
+        Some("ws") => {
+            remote(entry, "headers").map(|(url, headers)| Transport::WebSocket { url, headers })
+        }
         Some(other) => Err(Problem::Transport(other.to_string(), Format::ClaudeCode)),
     }
 }
@@ -453,7 +462,7 @@ fn agent_plugins(entry: &Value) -> Result<Transport, Problem> {
                 return Err(Problem::Command(command.clone()));
             }
             if let Some(cwd) = cwd.as_ref().filter(|cwd| !valid_cwd(cwd)) {
-                return Err(Problem::Cwd(cwd.clone()));
+                return Err(Problem::Cwd(cwd.clone(), Format::AgentPlugins));
             }
             if let Some(name) = RESERVED.iter().find(|name| env.contains_key(**name)) {
                 return Err(Problem::Reserved(name.to_string()));
@@ -461,7 +470,7 @@ fn agent_plugins(entry: &Value) -> Result<Transport, Problem> {
         }
         return Ok(transport);
     }
-    let (url, headers) = remote(entry)?;
+    let (url, headers) = remote(entry, "headers")?;
     if !valid_url(&url) {
         return Err(Problem::Url(url));
     }
@@ -481,11 +490,18 @@ fn agent_plugins(entry: &Value) -> Result<Transport, Problem> {
 /// A Codex server. Codex drops `type`, and reads a server with a `command`
 /// as stdio, and one with a `url` as Streamable HTTP, whose headers are
 /// `http_headers`. A `type` that names another transport, or a key that
-/// Codex refuses in a server of that transport, is refused. Any other key,
-/// such as Claude Code's `headers`, is skipped, as Codex skips it.
+/// Codex refuses in a server of that transport, is refused. Codex reads a
+/// `null` as no value. Any other key is skipped, and its value isn't
+/// checked, as Claude Code's reader skips keys such as `timeout`.
 fn codex(entry: &Value) -> Result<Transport, Problem> {
     once(entry.as_object().ok_or(Problem::NotObject)?)?;
-    let is_stdio = entry.get("command").is_some();
+    let set = |key: &str| match entry.get(key) {
+        None | Some(Value::Null) => false,
+        // Codex keeps an `oauth` only when it is an object with a key.
+        Some(Value::Object(members)) if key == "oauth" => !members.is_empty(),
+        Some(_) => key != "oauth",
+    };
+    let is_stdio = set("command");
     let (transport, kinds, refused): (_, &[&str], &[&'static str]) = match is_stdio {
         true => ("stdio", &["stdio"], &CODEX_NOT_STDIO),
         false => (
@@ -497,16 +513,23 @@ fn codex(entry: &Value) -> Result<Transport, Problem> {
     if let Some(kind) = text(entry, "type")?.filter(|kind| !kinds.contains(&kind.as_str())) {
         return Err(Problem::Transport(kind, Format::Codex));
     }
-    if let Some(key) = refused.iter().find(|key| entry.get(key).is_some()) {
+    if let Some(key) = refused.iter().find(|key| set(key)) {
         return Err(Problem::Foreign(key, transport));
     }
-    if is_stdio {
-        return stdio(entry, text(entry, "cwd")?);
+    if !is_stdio {
+        let (url, headers) = remote(entry, "http_headers")?;
+        return Ok(Transport::Http { url, headers });
     }
-    Ok(Transport::Http {
-        url: text(entry, "url")?.ok_or(Problem::Missing("url"))?,
-        headers: table(entry, "http_headers")?,
-    })
+    // Codex reads a relative `cwd` from the plugin's root, which is what
+    // Agent Plugins' `./` means.
+    let cwd = match text(entry, "cwd")? {
+        Some(cwd) if cwd.starts_with('/') || cwd.contains('$') || inside(&cwd).is_none() => {
+            return Err(Problem::Cwd(cwd, Format::Codex));
+        }
+        Some(cwd) => Some(format!("./{}", cwd.strip_prefix("./").unwrap_or(&cwd))),
+        None => None,
+    };
+    stdio(entry, cwd)
 }
 
 /// The keys that Codex refuses in a stdio server.
@@ -543,9 +566,13 @@ fn stdio(entry: &Value, cwd: Option<String>) -> Result<Transport, Problem> {
     })
 }
 
-fn remote(entry: &Value) -> Result<(String, BTreeMap<String, String>), Problem> {
+/// A remote server's `url`, and its headers, from the key `headers`.
+fn remote(
+    entry: &Value,
+    headers: &'static str,
+) -> Result<(String, BTreeMap<String, String>), Problem> {
     let url = text(entry, "url")?.ok_or(Problem::Missing("url"))?;
-    Ok((url, table(entry, "headers")?))
+    Ok((url, table(entry, headers)?))
 }
 
 /// The value of `key`, which must be text if it is there.

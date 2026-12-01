@@ -311,7 +311,7 @@ fn codex_reads_a_command_as_stdio_and_a_url_as_http() {
     assert_eq!(
         servers(Format::Codex, text).unwrap(),
         [
-            server("a", stdio("a", &["x"], &[("K", "v")], Some("bin"))),
+            server("a", stdio("a", &["x"], &[("K", "v")], Some("./bin"))),
             server("b", stdio("b", &[], &[], None)),
             // Codex reads its headers from `http_headers`, and skips
             // Claude Code's `headers`.
@@ -357,26 +357,85 @@ fn codex_refuses_a_type_that_names_another_transport() {
 
 #[test]
 fn codex_refuses_a_key_of_the_other_transport() {
-    // Codex refuses each of these in `mcp_types.rs`.
-    for key in [
-        "url",
-        "http_headers",
-        "bearer_token_env_var",
-        "oauth",
-        "auth",
+    // Codex refuses each of these, with a value of its kind, in
+    // `mcp_types.rs`.
+    for (key, value) in [
+        ("url", r#""https://a.example""#),
+        ("bearer_token_env_var", r#""TOKEN""#),
+        ("bearer_token", r#""t""#),
+        ("http_headers_helper", r#""/bin/h""#),
+        ("http_headers", r#"{"A": "b"}"#),
+        ("env_http_headers", r#"{"A": "B"}"#),
+        ("oauth", r#"{"client_id": "x"}"#),
+        ("oauth_resource", r#""https://a.example""#),
+        ("auth", r#""oauth""#),
     ] {
-        let entry = format!(r#"{{"command": "c", "{key}": "x"}}"#);
+        let entry = format!(r#"{{"command": "c", "{key}": {value}}}"#);
         assert_eq!(codex_problem(&entry), Problem::Foreign(key, "stdio"));
     }
-    for key in ["args", "env", "env_vars", "cwd", "bearer_token"] {
-        let entry = format!(r#"{{"url": "https://a.example", "{key}": "x"}}"#);
+    for (key, value) in [
+        ("args", r#"["a"]"#),
+        ("env", r#"{"A": "b"}"#),
+        ("env_vars", r#"["A"]"#),
+        ("cwd", r#""./""#),
+        ("bearer_token", r#""t""#),
+    ] {
+        let entry = format!(r#"{{"url": "https://a.example", "{key}": {value}}}"#);
         assert_eq!(codex_problem(&entry), Problem::Foreign(key, "http"));
     }
+    // Codex reads a `null` as no value, and drops an `oauth` that isn't
+    // an object with a key.
+    let text = r#"{"mcpServers": {
+  "a": {"command": "a", "url": null, "oauth": {}},
+  "b": {"command": "b", "oauth": "x"},
+  "c": {"command": null, "url": "https://c.example/mcp"}
+}}"#;
+    assert_eq!(
+        servers(Format::Codex, text).unwrap(),
+        [
+            server("a", stdio("a", &[], &[], None)),
+            server("b", stdio("b", &[], &[], None)),
+            server(
+                "c",
+                Transport::Http {
+                    url: "https://c.example/mcp".to_string(),
+                    headers: map(&[]),
+                },
+            ),
+        ]
+    );
     assert_eq!(codex_problem("{}"), Problem::Missing("url"));
     assert_eq!(
         codex_problem(r#"{"url": "https://a.example", "http_headers": []}"#),
         Problem::Kind("http_headers")
     );
+}
+
+#[test]
+fn codex_reads_a_relative_cwd_from_the_plugin_root() {
+    // Codex joins a relative `cwd` to the plugin's root, which Agent
+    // Plugins writes with `./`.
+    let entry = |cwd: &str| format!(r#"{{"command": "c", "cwd": "{cwd}"}}"#);
+    for (cwd, read) in [
+        ("bin", "./bin"),
+        ("./bin", "./bin"),
+        ("a/../b", "./a/../b"),
+        ("", "./"),
+    ] {
+        let text = format!(r#"{{"s": {}}}"#, entry(cwd));
+        assert_eq!(
+            servers(Format::Codex, &text).unwrap(),
+            [server("s", stdio("c", &[], &[], Some(read)))]
+        );
+    }
+    // Codex keeps an absolute path as a path on the host, and expands no
+    // `${PLUGIN_ROOT}`.
+    for cwd in ["/srv", "../x", "a/../../x", "${PLUGIN_ROOT}/bin", "$HOME"] {
+        assert_eq!(
+            codex_problem(&entry(cwd)),
+            Problem::Cwd(cwd.to_string(), Format::Codex)
+        );
+    }
 }
 
 #[test]
@@ -822,7 +881,10 @@ fn agent_plugins_working_directories_take_the_specifications_forms() {
         "${PLUGIN_DATA}/..",
         "${HOME}",
     ] {
-        assert_eq!(plugins_problem(&entry(cwd)), Problem::Cwd(cwd.to_string()));
+        assert_eq!(
+            plugins_problem(&entry(cwd)),
+            Problem::Cwd(cwd.to_string(), Format::AgentPlugins)
+        );
     }
 }
 
@@ -961,6 +1023,11 @@ fn each_problem_reads_as_a_sentence() {
             "`http_headers` must be an object of text".to_string(),
         ),
         (
+            Problem::Cwd("/srv".to_string(), Format::Codex),
+            "`cwd` is `/srv`, but it must be a relative path inside the plugin, with no `$`"
+                .to_string(),
+        ),
+        (
             Problem::Foreign("url", "stdio"),
             "`url` isn't a key of a `stdio` server, so Codex refuses it".to_string(),
         ),
@@ -975,7 +1042,7 @@ fn each_problem_reads_as_a_sentence() {
                 .to_string(),
         ),
         (
-            Problem::Cwd("/tmp".to_string()),
+            Problem::Cwd("/tmp".to_string(), Format::AgentPlugins),
             "`cwd` is `/tmp`, but it must start with `./`, `${PLUGIN_ROOT}`, or \
              `${PLUGIN_DATA}`, and stay inside it"
                 .to_string(),

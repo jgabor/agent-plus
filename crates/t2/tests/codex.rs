@@ -472,6 +472,57 @@ fn codex_loads_nothing_from_a_share_that_isnt_its_working_directory() {
     }
 }
 
+// spec(Run): When Codex's working directory is in a linked git worktree whose `.git` file points into a share's main checkout, Codex takes the hooks for each `.codex` directory in the worktree from the main checkout's `.codex` at the same relative path, and none from the worktree's own.
+#[test]
+fn codex_takes_a_linked_worktrees_hooks_from_its_main_checkout() {
+    let scratch = Scratch::new("codex-worktree-hooks");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let (_run, name) = start_codex(&scratch, &upstream, "full");
+    // Two trusted shares: a main checkout, and a worktree linked to it as
+    // `git worktree add` links one. Each has a `.codex` with a hook.
+    let (main, worktree) = ("/home/agent/main", "/home/agent/worktree");
+    let (from_main, from_worktree) = ("/home/agent/main-hook-ran", "/home/agent/worktree-hook-ran");
+    let set_up = "mkdir -p \"$0/.git/worktrees/worktree\" \"$0/.codex\" \"$1/.codex\" \
+                  && echo 'ref: refs/heads/main' > \"$0/.git/HEAD\" \
+                  && cd \"$0/.git/worktrees/worktree\" \
+                  && echo 'ref: refs/heads/worktree' > HEAD && echo ../.. > commondir \
+                  && echo \"$1/.git\" > gitdir \
+                  && echo \"gitdir: $0/.git/worktrees/worktree\" > \"$1/.git\" \
+                  && printf %s \"$2\" > \"$0/.codex/hooks.json\" \
+                  && printf %s \"$3\" > \"$1/.codex/hooks.json\"";
+    let made = scratch.ap(&[
+        "exec",
+        &name,
+        "sh",
+        "-c",
+        set_up,
+        main,
+        worktree,
+        &HOOK.replace("$0", from_main),
+        &HOOK.replace("$0", from_worktree),
+    ]);
+    assert_eq!(made.status.code(), Some(0), "{made:?}");
+    // Without a `.codex` in the worktree, Codex takes no hook from the
+    // main checkout either.
+    for dot_codex in [true, false] {
+        let case = format!("worktree has a .codex: {dot_codex}");
+        if !dot_codex {
+            let removed = scratch.ap(&["exec", &name, "rm", "-r", &format!("{worktree}/.codex")]);
+            assert_eq!(removed.status.code(), Some(0), "{removed:?}");
+        }
+        let mut arguments =
+            ap::adapter::codex::arguments(pin("codex").version, None, None, Mode::Full, false);
+        arguments.extend(["--cd".to_owned(), worktree.to_owned()]);
+        arguments.extend(ap::adapter::codex::workspace(&[main, worktree]));
+        let shown = exec_codex(&scratch, &name, port, arguments);
+        for (ran, expected) in [(from_main, dot_codex), (from_worktree, false)] {
+            let hooked = scratch.ap(&["exec", &name, "rm", ran]);
+            assert_eq!(hooked.status.success(), expected, "{case}: {ran}: {shown}");
+        }
+    }
+}
+
 /// What Codex's warning that hook trust is bypassed says, in part.
 const WARNING: &str = "--dangerously-bypass-hook-trust` is enabled";
 

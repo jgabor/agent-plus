@@ -767,10 +767,10 @@ fn blob(repository: &Repository, id: &Id) -> io::Result<Vec<u8>> {
 
 /// Adds the `SKILL.md` of each directory in the tree `id`, which is `rel`
 /// below the top, to `files` by its path, with its mode, its blob, and the
-/// directory's tree, where it is a file or a symlink. Below a directory that has one, it reads no
-/// further, as no skill is found there. A path that isn't UTF-8 can't be a
-/// skill's, and is left out. `read` takes the length of each entry's path
-/// before any directory is followed.
+/// directory's tree, where it is a file or a symlink. Below a directory
+/// that has one, it reads no further, as no skill is found there. A path
+/// that isn't UTF-8 can't be a skill's, and is left out. `read` takes the
+/// length of each entry's path before any directory is followed.
 fn list(
     repository: &Repository,
     id: &Id,

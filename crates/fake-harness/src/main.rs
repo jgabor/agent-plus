@@ -24,6 +24,9 @@
 //!   for it to exit 0. The server's output follows the report.
 //! - `session <id> <text>` appends `<text>` and a newline to the session
 //!   `<id>`, in place, where the real harness keeps it, as [`steps`] says.
+//! - `lock <path>` takes an exclusive `flock` on the file at `<path>`,
+//!   making it and the directories above it, and holds the lock until the
+//!   harness exits. It fails at once if another process holds one.
 //!
 //! Each path is relative to the working directory. Other lines are left
 //! alone, and the first step that fails stops it with status 1.

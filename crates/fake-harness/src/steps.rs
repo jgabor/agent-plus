@@ -1,5 +1,5 @@
-//! The steps a prompt asks for: `put`, `delete`, `commit`, `mcp`, and
-//! `session`.
+//! The steps a prompt asks for: `put`, `delete`, `commit`, `mcp`,
+//! `session`, and `lock`.
 
 use extensions::json::{self, Value};
 use git::{Id, Kind, Object, Repository, Target, TreeEntry};
@@ -72,9 +72,26 @@ pub fn take(prompt: &str, arguments: &[String]) -> Result<(), String> {
                     .ok_or_else(|| format!("`{line}` needs a session ID and some text"))?;
                 append_session(id, text)?;
             }
+            "lock" => lock(rest)?,
             _ => {}
         }
     }
+    Ok(())
+}
+
+/// Takes an exclusive `flock` on the file at `path` without waiting, making
+/// the file and the directories above it if they are absent, and holds the
+/// lock until the harness exits.
+fn lock(path: &str) -> Result<(), String> {
+    let failed = |e: &dyn std::fmt::Display| format!("couldn't lock {path}: {e}");
+    if let Some(parent) = Path::new(path).parent() {
+        fs::create_dir_all(parent).map_err(|e| failed(&e))?;
+    }
+    let file =
+        (fs::OpenOptions::new().create(true).append(true).open(path)).map_err(|e| failed(&e))?;
+    file.try_lock().map_err(|e| failed(&e))?;
+    // The lock ends when its file closes, so keep it open.
+    std::mem::forget(file);
     Ok(())
 }
 

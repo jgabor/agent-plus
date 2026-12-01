@@ -4256,6 +4256,7 @@ fn a_remote_skill_source_with_a_subdirectory_installs_only_its_files() {
 
 /// A remote whose root is a skill named `tools`, as [`skill`] writes it,
 /// with `README` beside it, which [`common::repo::commit_wide`] names.
+#[cfg(target_os = "linux")]
 fn skill_at_root(scratch: &Scratch) -> Remote {
     Remote::serve_at(scratch, "skillful/tools", Access::Public, |work| {
         skill(work);

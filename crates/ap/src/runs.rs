@@ -74,6 +74,7 @@ use std::net::Shutdown;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -994,11 +995,42 @@ pub fn pauses_with(pid: u32) {
     paused.push(pid);
 }
 
-/// Takes `pid` off the list of the run's other processes, before `ap run`
-/// reaps it.
-pub fn reaping(pid: u32) {
+/// Waits for `child`, one of the run's other processes, to exit, and reaps
+/// it. It stays listed until it has exited, so a stop that reaches `ap run`
+/// while job control holds `child` still resumes it.
+pub fn reap(child: &mut Child) -> io::Result<ExitStatus> {
+    // If this fails, `wait` still reaps `child`.
+    let _ = wait_without_reaping(child.id(), libc::WEXITED);
     let mut paused = PAUSED_WITH.lock().unwrap_or_else(PoisonError::into_inner);
-    paused.retain(|listed| *listed != pid);
+    paused.retain(|listed| *listed != child.id());
+    drop(paused);
+    child.wait()
+}
+
+/// Waits for the child `pid` to change as `flags` asks, and leaves it
+/// unreaped, so its id stays its own.
+#[cfg(target_os = "linux")]
+fn wait_without_reaping(pid: u32, flags: libc::c_int) -> io::Result<()> {
+    loop {
+        // SAFETY: all zeroes is a valid `siginfo_t`.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` outlives the call, and `waitid` writes nothing
+        // else.
+        let waited = unsafe { libc::waitid(libc::P_PID, pid, &mut info, flags | libc::WNOWAIT) };
+        let error = io::Error::last_os_error();
+        match waited {
+            0 => return Ok(()),
+            _ if error.kind() == io::ErrorKind::Interrupted => {}
+            _ => return Err(error),
+        }
+    }
+}
+
+/// Darwin's `waitid` returns for a stopped child too, even with `WEXITED`,
+/// and macOS has no stand-in for it yet, so this returns at once (#1335).
+#[cfg(target_os = "macos")]
+fn wait_without_reaping(_pid: u32, _flags: libc::c_int) -> io::Result<()> {
+    Ok(())
 }
 
 /// Stops the run, as `ap stop` asked: the harness gets `SIGTERM`, and if the
@@ -1256,5 +1288,63 @@ mod tests {
         ] {
             assert!(read_from_run(&mut &bad[..]).is_err(), "{bad:?}");
         }
+    }
+
+    /// Whether thread `tid` of this process waits in the kernel for a child
+    /// to exit.
+    #[cfg(target_os = "linux")]
+    fn waits_for_a_child(tid: libc::pid_t) -> bool {
+        let syscall = std::fs::read_to_string(format!("/proc/self/task/{tid}/syscall"));
+        let number = syscall.ok().and_then(|line| {
+            let first = line.split(' ').next()?.trim().to_owned();
+            first.parse::<libc::c_long>().ok()
+        });
+        matches!(number, Some(libc::SYS_waitid | libc::SYS_wait4))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stop_resumes_a_run_process_that_ap_run_waits_for() {
+        // The run process has reported its end, and job control stopped it
+        // before it exited.
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "kill -STOP $$; exit 3"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        pauses_with(pid);
+        let fail = |message: &str| -> ! {
+            // SAFETY: nothing has reaped the child, so its id is its own.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+            panic!("{message}");
+        };
+        if let Err(error) = wait_without_reaping(pid, libc::WSTOPPED) {
+            fail(&error.to_string());
+        }
+        let (tids, tid) = mpsc::channel();
+        let (ends, ended) = mpsc::channel();
+        thread::spawn(move || {
+            // SAFETY: `gettid` takes nothing, and returns an integer.
+            tids.send(unsafe { libc::gettid() }).unwrap();
+            ends.send(reap(&mut child).unwrap()).unwrap();
+        });
+        // `ap run` waits for the run process when the stop reaches it.
+        let tid = tid.recv().unwrap();
+        let limit = Instant::now() + Duration::from_secs(60);
+        while !waits_for_a_child(tid) {
+            if Instant::now() > limit {
+                fail("the thread never waited");
+            }
+            thread::yield_now();
+        }
+
+        // This leaves `STOPPING` set and job control's signals ignored in
+        // this test binary, which nothing in the library reads or needs.
+        ignore_job_control();
+
+        let Ok(status) = ended.recv_timeout(Duration::from_secs(60)) else {
+            fail("the stop left the run process stopped");
+        };
+        assert_eq!(status.code(), Some(3));
     }
 }

@@ -22,13 +22,19 @@ const TIMEOUT: u64 = 45;
 /// A wait that outlasts the timeout.
 const PAST_THE_TIMEOUT: Duration = Duration::from_secs(TIMEOUT + 2);
 
-/// A merge of the PR with `TIMEOUT`, whose proof stands in for cargo's work,
-/// as `STAND_IN_PROOF` in the tools says.
-fn timed_merge(repo: &Repo) -> Command {
+/// `xtask`, whose proof stands in for cargo's work, as `STAND_IN_PROOF` in
+/// the tools says.
+pub(super) fn standing_in(repo: &Repo) -> Command {
     let mut command = repo.command(env!("CARGO_BIN_EXE_xtask"));
+    command.env("STAND_IN_PROOF", "1");
+    command
+}
+
+/// A merge of the PR with `TIMEOUT`, whose proof stands in for cargo's work.
+fn timed_merge(repo: &Repo) -> Command {
+    let mut command = standing_in(repo);
     command
         .args(["merge", "9"])
-        .env("STAND_IN_PROOF", "1")
         .env("XTASK_MERGE_TIMEOUT_SECONDS", TIMEOUT.to_string());
     command
 }

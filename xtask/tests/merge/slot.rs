@@ -1,4 +1,5 @@
 use super::prepare::{last_post, posts};
+use super::timeout::standing_in;
 use super::waits::changing;
 use super::*;
 
@@ -420,13 +421,8 @@ fn a_killed_waiter_holds_no_one_up() {
     let held = repo.hold("merge.lock");
     let deadline = Instant::now() + Duration::from_secs(120);
     // What cargo does is no part of this, so the proofs stand in for it.
-    let merge = || {
-        let mut command = repo.command(env!("CARGO_BIN_EXE_xtask"));
-        command.env("STAND_IN_PROOF", "1");
-        command
-    };
-    let mut killed = Waiter::start_as(&mut merge(), &["merge", "9"], deadline);
-    let second = Waiter::start_as(&mut merge(), &["merge", "10"], deadline);
+    let mut killed = Waiter::start_as(&mut standing_in(&repo), &["merge", "9"], deadline);
+    let second = Waiter::start_as(&mut standing_in(&repo), &["merge", "10"], deadline);
     let done = bounded(vec![second.child.id()]);
     // The pid of a child this test started. Its supervisor goes first, and its
     // watcher then kills the rest, which leaves the first number behind.

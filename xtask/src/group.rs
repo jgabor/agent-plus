@@ -6,21 +6,25 @@ use std::io::{self, PipeWriter};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 
-/// Stops the group when `xtask` dies, as on Ctrl-C, which reaches only the
-/// group of `xtask`. Only `xtask` holds the other end of its input, so the
-/// input ends when `xtask` does. It runs the same `kill` as [`stop`], because
-/// dash's builtin refuses `--`.
+/// The shell and script that stop the group when `xtask` dies, as on Ctrl-C,
+/// which reaches only the group of `xtask`. Only `xtask` holds the other end
+/// of the watcher's input, so the input ends when `xtask` does. It runs the
+/// same `kill` as [`stop`], because dash's builtin refuses `--`.
 #[cfg(not(target_os = "macos"))]
-const WATCHER: &str = "read _; env kill -KILL -- \"-$$\"";
+const WATCHER: [&str; 2] = ["sh", "read _; env kill -KILL -- \"-$$\""];
 
 /// On macOS, a signal from inside the group ends with the sender, as [`stop`]
 /// says, so the watcher signals as [`stop`] does from a job in a group of its
-/// own, which `set -m` gives it in macOS's `sh`, bash. If `xtask` dies while
-/// [`stop`] holds the group still, macOS wakes the group with `SIGHUP` and
-/// `SIGCONT`, so the watcher ignores `SIGHUP` to stop the group then.
+/// own. `set -m` gives it one in bash, which macOS always has, whatever its
+/// `sh` is. If `xtask` dies while [`stop`] holds the group still, macOS wakes
+/// the group with `SIGHUP` and `SIGCONT`, so the watcher ignores `SIGHUP` to
+/// stop the group then.
 #[cfg(target_os = "macos")]
-const WATCHER: &str = "trap '' HUP; read _; set -m; \
-    { kill -STOP \"-$$\"; while kill -KILL \"-$$\"; do :; done; } & wait";
+const WATCHER: [&str; 2] = [
+    "/bin/bash",
+    "trap '' HUP; read _; set -m; \
+     { kill -STOP \"-$$\"; while kill -KILL \"-$$\"; do :; done; } & wait",
+];
 
 /// Stops the group if `xtask` dies, until [`Watcher::stop`].
 pub struct Watcher {
@@ -47,8 +51,9 @@ impl Watcher {
 /// unwatched.
 pub fn start(command: &mut Command) -> io::Result<(Child, Watcher)> {
     let (watched, alive) = io::pipe()?;
-    let process = Command::new("sh")
-        .args(["-c", WATCHER])
+    let [shell, script] = WATCHER;
+    let process = Command::new(shell)
+        .args(["-c", script])
         .stdin(watched)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -77,8 +82,8 @@ pub fn start(command: &mut Command) -> io::Result<(Child, Watcher)> {
 /// found one at a time, newest first, and stops at the sender. So a shell can
 /// see its child killed, and run its next line before its own kill. `stop`
 /// holds the group still with `-STOP` first, then sends kills until one finds
-/// no member alive, because macOS signals no zombie. Each kill reaches what a
-/// fork started too late for the one before.
+/// no member alive. Each kill reaches what a fork started too late for the one
+/// before, and macOS signals no zombie, so a kill fails once all have died.
 pub fn stop(group: u32) {
     if cfg!(target_os = "macos") {
         signal(group, "-STOP");

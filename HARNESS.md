@@ -172,12 +172,13 @@ any other step. The nightly report counts those it couldn't run. A step that
 names a `floor` fails while that floor's check doesn't exist.
 
 A proof walks the journey only when something that it reads differs between
-the commit that holds the base's record and the rebased head. It reads its
-definition, its steps and the files that they name, `journey.rs`, which runs
-them, and what `ap` and the fakes are built from. `READS` in `journey.rs`
-lists these. Otherwise no step runs, the proof says why on stderr, and its
-record keeps that record's counts, and says `walked = false`. A change that
-merged after that record, with no record of its own, is in the difference.
+the commit that holds the base's record and the rebased head, or when there
+is no such record. It reads its definition, its steps and the files that they
+name, `journey.rs`, which runs them, the floors' checks, and what `ap` and the
+fakes are built from. `READS` in `journey.rs` lists these. Otherwise no step
+runs, the proof says why on stderr, and its record keeps that record's
+counts, and says `walked = false`. A change that merged after that record,
+with no record of its own, is in the difference.
 
 `cargo xtask journey` prints each step as `pass`, `fail`, or `skip`, then the
 count out of all steps. It exits 0 whenever it could run, because what fails a

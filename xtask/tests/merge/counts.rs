@@ -326,6 +326,8 @@ fn a_change_the_journey_does_not_read_walks_no_step() {
         record.contains("journey = { passing = 0, steps = 1, walked = false }"),
         "{record}"
     );
+    // What a bench would have fetched is still counted.
+    assert!(record.contains("\n[downloads]\n"), "{record}");
     assert_eq!(last_post(&repo), "success spec 0 of 2, journey 0 of 1");
 }
 

@@ -277,7 +277,7 @@ pub fn effort(version_text: &str, effort: Effort) -> (&'static str, Option<Strin
 }
 
 /// The arguments after `codex` for this version: `exec` for a headless run,
-/// which skips the git repository check, the bypass of hook trust, then the
+/// which skips the git repository check, then the bypass of hook trust, the
 /// mode, the model, and the effort. `model` is passed unchanged.
 /// Without a model or an effort, Codex uses its own default. The effort is
 /// set for plan mode too, and for the subagents it starts where the version

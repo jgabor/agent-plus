@@ -24,7 +24,7 @@ pub const SO_RCVTIMEO: c_int = 20;
 pub const SO_SNDTIMEO: c_int = 21;
 #[cfg(all(test, target_os = "linux"))]
 pub const SO_SNDBUF: c_int = 7;
-/// So that the relay tests, which need only a socket, run on macOS too.
+/// So that the device tests that need only a socket run on macOS too.
 #[cfg(target_os = "macos")]
 const SOL_SOCKET: c_int = 0xffff;
 #[cfg(target_os = "macos")]

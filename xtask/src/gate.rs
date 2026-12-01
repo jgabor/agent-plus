@@ -137,11 +137,14 @@ fn test(
     if let Some(merging) = merging {
         (merging.starting)("tests");
     }
-    let kept = Kept::find(root)?;
+    let kept = Kept::guest(root)?;
     for kept in &kept {
         kept.copy(Side::Tree);
     }
     let mut results = testrun::run_except(root, hold, Some(T2_PACKAGE))?;
+    for kept in &kept {
+        kept.copy(Side::Store);
+    }
     record("tests", results.all_passed(), failed);
     let has_t2 = workspace::packages(root)?
         .iter()
@@ -150,14 +153,18 @@ fn test(
         if let Some(merging) = merging {
             (merging.starting)(T2_PACKAGE);
         }
+        let kept = Kept::harnesses(root)?;
+        for kept in &kept {
+            kept.copy(Side::Tree);
+        }
         let passed = testrun::run_package(root, T2_PACKAGE, hold, &mut results)?;
+        for kept in &kept {
+            kept.copy(Side::Store);
+        }
         record("t2", passed, failed);
     } else if has_t2 {
         println!("skip t2");
         eprintln!("t2: no change touches an adapter path, so T2 didn't run. HARNESS.md lists them");
-    }
-    for kept in &kept {
-        kept.copy(Side::Store);
     }
     let score = score::compute(root, &results)?;
     score::report_findings(&score);
@@ -246,9 +253,9 @@ struct Kept {
 }
 
 impl Kept {
-    /// What the workspace pins. A pin that t1 can't read fails its tests, so
-    /// the gate needn't say so.
-    fn find(root: &Path) -> Result<Vec<Kept>, Problem> {
+    /// The guest files that the workspace pins. A pin that t1 can't read
+    /// fails its tests, so the gate needn't say so.
+    fn guest(root: &Path) -> Result<Vec<Kept>, Problem> {
         let store = lock::directory(root)?;
         let mut kept = Vec::new();
         if let Some(digest) = pinned(root, "guest/kernel/pin.toml") {
@@ -273,19 +280,25 @@ impl Kept {
                 digest,
             });
         }
-        // T2 keeps its downloads in `CARGO_TARGET_TMPDIR`, and `ap` names
-        // each by its digest.
+        Ok(kept)
+    }
+
+    /// The harness files that the T2 pins lock. T2 keeps its downloads in
+    /// `CARGO_TARGET_TMPDIR`, and `ap` names each by its digest.
+    fn harnesses(root: &Path) -> Result<Vec<Kept>, Problem> {
+        let store = lock::directory(root)?.join("harnesses");
+        let cache = lock::target(root).join("tmp/t2-cache/ap");
         let pins = fs::read_to_string(root.join(nightly::PINS)).unwrap_or_default();
-        for digest in harness_digests(&pins) {
-            kept.push(Kept {
+        Ok(harness_digests(&pins)
+            .into_iter()
+            .map(|digest| Kept {
                 name: "harness",
-                tree: root.join("target/tmp/t2-cache/ap").join(digest),
-                store: store.join("harnesses").join(digest),
+                tree: cache.join(digest),
+                store: store.join(digest),
                 files: Vec::new(),
                 digest: digest.to_string(),
-            });
-        }
-        Ok(kept)
+            })
+            .collect())
     }
 
     /// Copies it from the store to the tree, or from the tree to the store,
@@ -309,7 +322,7 @@ impl Kept {
         if let Err(e) = self.copy_files(from, &partial) {
             eprintln!("{name}: couldn't copy {}: {e}", from.display());
         } else if !self.whole(&partial) {
-            eprintln!("{name}: {} doesn't match pin.toml", from.display());
+            eprintln!("{name}: {} doesn't match its pin", from.display());
         } else {
             if to.is_dir() {
                 remove(to);
@@ -440,4 +453,19 @@ pub fn cargo_passes(root: &Path, args: &[&str]) -> Result<bool, Problem> {
         .status()
         .map_err(no_cargo)?;
     Ok(status.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_digest_on_each_harness_line_is_kept() {
+        let [a, b, c] = ["a", "b", "c"].map(|letter| letter.repeat(64));
+        let pins = format!(
+            "# HARNESS claude 1.0.0 {a}\n\nHARNESS claude 1.0.0 {a}\nHARNESS codex 0.1.0 {b} - {c}\nHARNESS codex 0.2.0 {}\n",
+            "A".repeat(64)
+        );
+        assert_eq!(harness_digests(&pins), [&a, &b, &c]);
+    }
 }

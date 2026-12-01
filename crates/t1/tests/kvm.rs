@@ -2,12 +2,14 @@
 
 #![cfg(target_os = "linux")]
 
+use std::io::Read;
 use std::path::Path;
 use std::process::{self, Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 use t1::started::{Started, stopped};
-use vmm::{GuestMemory, Stop, Vcpu, Vm};
+use vmm::deadline::Deadline;
+use vmm::{GuestMemory, Ports, Stop, Vcpu, Vm, Waker};
 
 const PAGE: usize = 4096;
 const ENTRY: u64 = 0x1000;
@@ -201,10 +203,10 @@ const LIMIT: Duration = Duration::from_secs(2);
 /// How long the test keeps that process stopped, longer than its limit.
 const HOLD: Duration = Duration::from_secs(4);
 
-// spec(Run): Time while job control suspends `ap run` doesn't count toward them.
-// spec(ap boot): Time while job control suspends `ap boot` doesn't count toward its timeout.
+// spec(Run): A suspension of more than two seconds doesn't count toward them.
+// spec(ap boot): A suspension of `ap boot` by job control for more than two seconds doesn't count toward its timeout.
 #[test]
-fn time_a_vcpu_spends_stopped_doesn_t_count_toward_its_timeout() {
+fn a_stop_doesn_t_count_toward_a_vcpu_s_deadline() {
     let report =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("kvm-stopped-guest-{}", process::id()));
     let _ = fs::remove_file(&report);
@@ -213,14 +215,19 @@ fn time_a_vcpu_spends_stopped_doesn_t_count_toward_its_timeout() {
             .args(["stopped_guest_process", "--exact", "--test-threads=1"])
             .env(REPORT_VARIABLE, &report)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
     );
-    // The process stops itself once its guest runs, as `SIGSTOP` from job
-    // control would.
     let guard = Instant::now() + Duration::from_secs(60);
-    while !stopped(child.0.id()) {
+    let ended = |child: &mut Started| child.0.try_wait().unwrap();
+    // The process stops itself once its deadline has begun, as `SIGSTOP`
+    // from job control would.
+    loop {
+        assert!(ended(&mut child).is_none(), "the guest's process ended");
+        if stopped(child.0.id()) {
+            break;
+        }
         assert!(Instant::now() < guard, "the guest's process didn't stop");
         thread::sleep(Duration::from_millis(10));
     }
@@ -230,13 +237,15 @@ fn time_a_vcpu_spends_stopped_doesn_t_count_toward_its_timeout() {
     // unreaped, so its id is still its own.
     assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGCONT) }, 0);
     let status = loop {
-        if let Some(status) = child.0.try_wait().unwrap() {
+        if let Some(status) = ended(&mut child) {
             break status;
         }
         assert!(Instant::now() < guard, "the guest's process didn't end");
         thread::sleep(Duration::from_millis(10));
     };
-    assert!(status.success(), "{status:?}");
+    let mut stderr = String::new();
+    let _ = child.0.stderr.take().unwrap().read_to_string(&mut stderr);
+    assert!(status.success(), "{status:?}: {stderr}");
     let ran = fs::read_to_string(&report).unwrap();
     fs::remove_file(&report).unwrap();
     let ran = Duration::from_millis(ran.parse().unwrap());
@@ -251,16 +260,26 @@ fn stopped_guest_process() {
     let Some(report) = env::var_os(REPORT_VARIABLE) else {
         return;
     };
-    // out dx, al, then jmp $, so the guest spins until its timeout.
-    let (_vm, mut vcpu) = guest(&[0xee, 0xeb, 0xfe]);
+    // jmp $, so the guest spins until its deadline.
+    let (_vm, mut vcpu) = guest(&[0xeb, 0xfe]);
     let start = Instant::now();
+    let deadline = Deadline::after(LIMIT);
+    // SAFETY: `raise` takes and returns a plain integer.
+    assert_eq!(unsafe { libc::raise(libc::SIGSTOP) }, 0);
     let stop = vcpu
-        .run(LIMIT, |_, _| {
-            // SAFETY: `raise` takes and returns a plain integer. It stops
-            // every thread of this process, the watchdog's too.
-            assert_eq!(unsafe { libc::raise(libc::SIGSTOP) }, 0);
-        })
+        .run_waking(&deadline, &mut NoPorts, &Waker::default())
         .unwrap();
     assert_eq!(stop, Stop::TimedOut);
     fs::write(report, start.elapsed().as_millis().to_string()).unwrap();
+}
+
+/// Ports with nothing behind them.
+struct NoPorts;
+
+impl Ports for NoPorts {
+    fn write(&mut self, _port: u16, _data: &[u8]) {}
+
+    fn read(&mut self, _port: u16, _data: &mut [u8]) -> bool {
+        false
+    }
 }

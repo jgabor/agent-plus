@@ -1,12 +1,14 @@
-//! A time limit that counts only the time this process runs.
+//! A time limit that counts no long stop of this process.
 //!
 //! Job control can stop the process that holds a VM, and every thread of it
 //! stops, the vCPU's too. No clock leaves out the time a process spends
 //! stopped, so a [`Deadline`] counts the time between one look at it and the
-//! next. Whatever waits on a deadline looks at it again at least every
-//! [`STEP`], so a gap longer than [`LONGEST`] is one in which the process
-//! was stopped, and it counts nothing. A stop then costs the limit nothing,
-//! and makes it run at most a step longer.
+//! next. While the VM runs, its watchdog looks at least every [`STEP`], so a
+//! gap longer than [`LONGEST`] is one in which the process was stopped, and
+//! it counts nothing. Such a stop costs the limit nothing, and makes it run
+//! at most a step longer. A shorter stop counts as running time. Whatever
+//! waits on a deadline when nothing else looks must look every [`STEP`]
+//! too.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};

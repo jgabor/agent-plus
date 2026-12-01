@@ -61,7 +61,9 @@ pub struct Relay {
 
 impl Relay {
     /// A relay over `socket`, a stream to the share server, which waits for
-    /// no answer past `deadline`. Call it before the process is confined.
+    /// no answer past `deadline`. It looks at `deadline` only while it waits,
+    /// so the vCPU's watchdog must look at it in between. Call it before the
+    /// process is confined.
     pub fn new(socket: OwnedFd, deadline: Deadline) -> io::Result<Self> {
         for option in [SO_RCVTIMEO, SO_SNDTIMEO] {
             sys::set_timeout(socket.as_fd(), option, POLL)?;

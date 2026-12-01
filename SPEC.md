@@ -439,8 +439,8 @@ directory) and writes an image into the local store.
 - **Suspended.** While job control suspends `ap run`, the whole run is
   paused: the harness and its VM, its shares, and its network. When
   `ap run` resumes, the run goes on from where it was.
-- **Time limit.** A run ends once it has run for 24 hours. Time while job
-  control suspends `ap run` doesn't count toward them.
+- **Time limit.** A run ends once it has run for 24 hours. A suspension of
+  more than two seconds doesn't count toward them.
 - **Flags.** `ap run` takes `-p`/`--prompt`, `-i`, `-t`, `--share`,
   `--network`, `--resume`, `--gui`, and `--approve=<file>`. Of these, only
   `-p`, `--share`, and `--network` change what the Agentfile says, and only
@@ -802,7 +802,8 @@ says how a pulled image is approved.
 `ap boot [--timeout N] [-- COMMAND...]` boots a bare machine with no agent.
 Without a command, it prints the machine's kernel release and powers off.
 With a command, it runs the command in the machine and exits with its status.
-Time while job control suspends `ap boot` doesn't count toward its timeout.
+A suspension of `ap boot` by job control for more than two seconds doesn't
+count toward its timeout.
 
 ### ap --version
 

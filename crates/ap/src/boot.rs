@@ -1246,6 +1246,7 @@ mod tests {
     use std::os::unix::net::{UnixDatagram, UnixStream};
     use std::rc::Rc;
     use std::time::Instant;
+    use vmm::deadline::STEP;
 
     fn layer(digest: &str) -> Layer {
         Layer {
@@ -1440,7 +1441,8 @@ mod tests {
     fn a_reader_that_stops_reading_holds_the_relay_only_until_its_timeout() {
         let (release, released) = mpsc::channel::<()>();
         let (seen, written) = mpsc::channel();
-        let timeout = Duration::from_millis(300);
+        // Longer than a step, so the wait takes more than one.
+        let timeout = STEP + STEP / 2;
         let start = Instant::now();
         let mut relay = Relay::start(Deadline::after(timeout), move |report| {
             if let Report::Stdout(bytes) = report {

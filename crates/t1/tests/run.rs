@@ -1658,13 +1658,7 @@ fn ap_stop_leaves_the_shells_modes_when_it_stops_a_run_from_the_background() {
 /// Field `index` of `/proc/<pid>/stat`, after its command, where 0 is its
 /// state and 2 its process group, while the process `pid` exists.
 fn stat(pid: u32, index: usize) -> Option<String> {
-    stat_of(Path::new(&format!("/proc/{pid}/stat")), index)
-}
-
-/// Field `index` of `path`, a `stat` file of a process or a thread, as
-/// [`stat`] reads it.
-fn stat_of(path: &Path, index: usize) -> Option<String> {
-    let stat = fs::read_to_string(path).ok()?;
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let after = stat.rsplit_once(") ")?.1;
     Some(after.split(' ').nth(index)?.to_owned())
 }

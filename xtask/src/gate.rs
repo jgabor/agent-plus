@@ -2,7 +2,9 @@
 
 use crate::lock::Hold;
 use crate::workspace::{self, no_cargo};
-use crate::{Problem, Verdict, base, bench, floors, ledger, lock, nightly, score, testrun};
+use crate::{
+    Problem, Verdict, accepts, base, bench, floors, ledger, lock, nightly, score, testrun,
+};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::{env, fs, io};
@@ -71,6 +73,9 @@ pub struct Merging<'a> {
     pub prepare: bool,
     /// Hears the name of a slow check as it starts.
     pub starting: &'a dyn Fn(&str),
+    /// The base's record, when nothing that a test reads changed since it, so
+    /// that no test runs and its spec counts stand.
+    pub untested: Option<&'a ledger::Record>,
 }
 
 /// The checks that failed, in the order they ran.
@@ -113,7 +118,23 @@ pub fn check(
     // No test result can change these findings, so the tests don't start.
     let early = score::before_tests(root)?;
     let score = if early.findings.is_empty() {
-        Some(test(root, hold, merging, &mut failed)?)
+        let score = match merging.and_then(|merging| merging.untested) {
+            Some(base) => {
+                println!("skip tests");
+                eprintln!(
+                    "tests: nothing a test reads changed since the base's record, so no test ran, and the record keeps that record's spec counts. HARNESS.md says what no test reads"
+                );
+                score::Score {
+                    proven: base.proven,
+                    ..early
+                }
+            }
+            None => test(root, hold, merging, &mut failed)?,
+        };
+        score::report_findings(&score);
+        record("spec", score.findings.is_empty(), &mut failed);
+        compare_with_base(root, &score, merging, &mut failed)?;
+        Some(score)
     } else {
         score::report_findings(&early);
         record("spec", false, &mut failed);
@@ -127,7 +148,7 @@ pub fn check(
     Ok((failed, score))
 }
 
-/// Runs the tests, and the checks that need their results.
+/// Runs the tests, and returns the score they earn.
 fn test(
     root: &Path,
     hold: &mut Hold,
@@ -166,11 +187,7 @@ fn test(
         println!("skip t2");
         eprintln!("t2: no change touches an adapter path, so T2 didn't run. HARNESS.md lists them");
     }
-    let score = score::compute(root, &results)?;
-    score::report_findings(&score);
-    record("spec", score.findings.is_empty(), failed);
-    compare_with_base(root, &score, merging, failed)?;
-    Ok(score)
+    score::compute(root, &results)
 }
 
 /// Whether the tree, with its untracked files, differs from its base on an
@@ -192,12 +209,7 @@ fn needs_t2(root: &Path) -> Result<bool, Problem> {
         .filter(|path| !path.is_empty() && !path.starts_with(&format!("{}/", ledger::DIRECTORY)))
         .peekable();
     let unchanged = paths.peek().is_none();
-    Ok(unchanged
-        || paths.any(|path| {
-            ADAPTER_PATHS
-                .iter()
-                .any(|entry| path == *entry || (entry.ends_with('/') && path.starts_with(entry)))
-        }))
+    Ok(unchanged || paths.any(|path| accepts::covers(&ADAPTER_PATHS, path)))
 }
 
 fn compare_with_base(

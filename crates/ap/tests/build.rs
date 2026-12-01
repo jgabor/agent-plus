@@ -811,7 +811,8 @@ fn instructions_that_are_not_built_yet_fail() {
         assert!(line.contains("not built yet"), "{line}");
     }
     assert!(lines[0].contains("`./local`"), "{message}");
-    // `MCP` with a remote source names it.
+    // `PLUGIN` and `MCP` with a remote source name it.
+    assert!(lines[1].contains("claude-plugins-official"), "{message}");
     assert!(lines[2].contains("claude-plugins-official"), "{message}");
     assert!(scratch.agents().list().unwrap().is_empty());
 }
@@ -5545,4 +5546,402 @@ fn append(path: &Path, text: &str) {
         .open(path)
         .unwrap();
     file.write_all(text.as_bytes()).unwrap();
+}
+
+const CLAUDE_PLUGINS: &str = "/etc/ap/plugins";
+const CODEX_PLUGINS: &str = "/home/agent/.codex/plugins/cache/ap";
+
+/// Writes a Claude Code plugin at `dir`: its manifest, named `name`, unless
+/// `name` is `None`, the skill `lint`, the command `hello`, and the MCP
+/// server `notes` in `.mcp.json`, whose command is the script beside it.
+fn claude_plugin(dir: &Path, name: Option<&str>) {
+    fs::create_dir_all(dir.join("skills/lint")).unwrap();
+    fs::create_dir_all(dir.join("commands")).unwrap();
+    if let Some(name) = name {
+        fs::create_dir_all(dir.join(".claude-plugin")).unwrap();
+        fs::write(
+            dir.join(".claude-plugin/plugin.json"),
+            format!("{{\"name\": \"{name}\"}}\n"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        dir.join("skills/lint/SKILL.md"),
+        "---\nname: lint\ndescription: Lints the code.\n---\n\nRun the linter.\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("commands/hello.md"),
+        "---\ndescription: Says hello.\n---\n\nSay hello.\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join(".mcp.json"),
+        "{\"mcpServers\": {\"notes\": {\"command\": \"${CLAUDE_PLUGIN_ROOT}/server.sh\"}}}\n",
+    )
+    .unwrap();
+    plugin_script(dir);
+}
+
+/// Writes an Agent Plugins 1.0 plugin named `name` at `dir`: its root
+/// `plugin.json`, the skill `lint`, and the MCP server `notes` in
+/// `mcp.json`, whose command is the script beside it.
+fn agent_plugin(dir: &Path, name: &str) {
+    fs::create_dir_all(dir.join("skills/lint")).unwrap();
+    fs::write(
+        dir.join("plugin.json"),
+        format!(
+            "{{\"$schema\": \"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json\", \
+             \"name\": \"{name}\"}}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("skills/lint/SKILL.md"),
+        "---\nname: lint\ndescription: Lints the code.\n---\n\nRun the linter.\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("mcp.json"),
+        "{\"$schema\": \"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json\", \
+         \"mcpServers\": {\"notes\": {\"type\": \"stdio\", \"command\": \"./server.sh\"}}}\n",
+    )
+    .unwrap();
+    plugin_script(dir);
+}
+
+/// Writes the script a plugin's server runs, executable, and gives the
+/// plugin's files modes that don't depend on the umask.
+fn plugin_script(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(dir.join("server.sh"), "#!/bin/sh\nexec cat\n").unwrap();
+    fs::set_permissions(dir.join("server.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(dir.join("skills/lint/SKILL.md"), fs::Permissions::from_mode(0o644))
+        .unwrap();
+}
+
+/// The files a `PLUGIN` layer puts in the plugin directory `dir`, each with
+/// what it holds.
+fn plugin_files(
+    scratch: &Scratch,
+    name: &str,
+    label: &str,
+    dir: &str,
+) -> BTreeMap<String, common::erofs::Entry> {
+    let image = layer_image(scratch, name, label);
+    (under(&image, &format!("{dir}/")).into_iter())
+        .filter(|(_, entry)| !matches!(entry, common::erofs::Entry::Dir(_)))
+        .collect()
+}
+
+// spec(PLUGIN): `PLUGIN` installs a harness plugin.
+// spec(PLUGIN): Without names, `<source>` must be a plugin.
+// spec(PLUGIN): That model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
+// spec(PLUGIN): Claude Code gets `.claude-plugin/plugin.json`, and Codex gets a root `plugin.json` in the Agent Plugins 1.0 format.
+#[test]
+fn a_local_plugin_in_the_harness_s_own_format_is_installed_as_it_is() {
+    let scratch = Scratch::new("plugin-own");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nPLUGIN ./tools\n");
+    claude_plugin(&dir.join("tools"), Some("tools"));
+    let out = scratch.build(&dir, &[]);
+    assert!(
+        layer_lines(&out).contains(&("built".to_string(), "PLUGIN ./tools".to_string())),
+        "{out}"
+    );
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &format!("{CLAUDE_PLUGINS}/1"));
+    let paths: Vec<&str> = found.keys().map(String::as_str).collect();
+    assert_eq!(
+        paths,
+        [
+            ".claude-plugin/plugin.json",
+            ".mcp.json",
+            "commands/hello.md",
+            "server.sh",
+            "skills/lint/SKILL.md"
+        ]
+    );
+    assert_eq!(
+        found[".claude-plugin/plugin.json"],
+        common::erofs::Entry::File(0o644, b"{\"name\": \"tools\"}\n".to_vec())
+    );
+    assert_eq!(
+        found["server.sh"],
+        common::erofs::Entry::File(0o755, b"#!/bin/sh\nexec cat\n".to_vec())
+    );
+    // Claude Code is pointed at it on its command line, so its
+    // configuration names no plugin.
+    assert_eq!(configured(&scratch, "notes", CLAUDE_MCP), None);
+
+    let scratch = Scratch::new("plugin-own-codex");
+    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
+    agent_plugin(&dir.join("tools"), "tools");
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let at = format!("{CODEX_PLUGINS}/tools/local");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    let paths: Vec<&str> = found.keys().map(String::as_str).collect();
+    assert_eq!(paths, ["mcp.json", "plugin.json", "server.sh", "skills/lint/SKILL.md"]);
+    let file = configured(&scratch, "notes", CODEX_MCP).expect("no configuration");
+    assert_eq!(file, "[plugins.\"tools@ap\"]\nenabled = true\n");
+}
+
+// spec(PLUGIN): Without names, a source with no plugin manifest and no marketplace manifest is read as a Claude Code plugin, from Claude Code's default locations, and is named after its directory.
+// spec(PLUGIN): Claude Code gets `.claude-plugin/plugin.json`, and Codex gets a root `plugin.json` in the Agent Plugins 1.0 format.
+#[test]
+fn a_claude_code_plugin_without_a_manifest_gets_one_named_after_its_directory() {
+    let scratch = Scratch::new("plugin-no-manifest");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nPLUGIN ./tidy\n");
+    claude_plugin(&dir.join("tidy"), None);
+    scratch.build(&dir, &[]);
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tidy", &format!("{CLAUDE_PLUGINS}/1"));
+    assert_eq!(
+        found[".claude-plugin/plugin.json"],
+        common::erofs::Entry::File(0o644, b"{\n  \"name\": \"tidy\"\n}\n".to_vec())
+    );
+}
+
+/// Writes a marketplace at `dir` in `format`, `claude` or `codex`, that
+/// lists `tools` and `tidy`, each a plugin in that harness's own format in
+/// `plugins/`, and `remote`, from GitHub.
+fn marketplace(dir: &Path, format: &str) {
+    let file = match format {
+        "claude" => ".claude-plugin/marketplace.json",
+        _ => ".agents/plugins/marketplace.json",
+    };
+    let path = |name: &str| match format {
+        "claude" => format!("\"./plugins/{name}\""),
+        _ => format!("{{\"source\": \"local\", \"path\": \"./plugins/{name}\"}}"),
+    };
+    let entries: Vec<String> = ["tools", "tidy"]
+        .iter()
+        .map(|name| format!("{{\"name\": \"{name}\", \"source\": {}}}", path(name)))
+        .chain([
+            "{\"name\": \"remote\", \"source\": {\"source\": \"github\", \"repo\": \"me/remote\"}}"
+                .to_string(),
+        ])
+        .collect();
+    let manifest = format!(
+        "{{\"name\": \"mine\", \"owner\": {{\"name\": \"Me\"}}, \"plugins\": [{}]}}\n",
+        entries.join(", ")
+    );
+    fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+    fs::write(dir.join(file), manifest).unwrap();
+    for name in ["tools", "tidy"] {
+        match format {
+            "claude" => claude_plugin(&dir.join("plugins").join(name), Some(name)),
+            _ => agent_plugin(&dir.join("plugins").join(name), name),
+        }
+    }
+    rename_components(&dir.join("plugins/tidy"));
+}
+
+/// Gives the components of the plugin at `dir`, which [`claude_plugin`] or
+/// [`agent_plugin`] wrote, names of their own: the skill `sweep`, the
+/// command `bye`, if it has one, and the MCP server `brush`.
+fn rename_components(dir: &Path) {
+    fs::rename(dir.join("skills/lint"), dir.join("skills/sweep")).unwrap();
+    fs::write(
+        dir.join("skills/sweep/SKILL.md"),
+        "---\nname: sweep\ndescription: Sweeps the code.\n---\n",
+    )
+    .unwrap();
+    if dir.join("commands/hello.md").exists() {
+        fs::rename(dir.join("commands/hello.md"), dir.join("commands/bye.md")).unwrap();
+    }
+    for file in [".mcp.json", "mcp.json"] {
+        if let Ok(text) = fs::read_to_string(dir.join(file)) {
+            fs::write(dir.join(file), text.replace("\"notes\"", "\"brush\"")).unwrap();
+        }
+    }
+}
+
+// spec(PLUGIN): With `<name>` arguments, `<source>` must be a marketplace, and the names select the plugins to install.
+#[test]
+fn names_select_plugins_from_a_marketplace_in_the_harness_s_own_format() {
+    let scratch = Scratch::new("plugin-marketplace");
+    let lines = "PLUGIN ./market tidy tools\n";
+    let dir = scratch.project("notes", &format!("AGENT claude\nOS minimal\n{lines}"));
+    marketplace(&dir.join("market"), "claude");
+    scratch.build(&dir, &[]);
+    let label = "PLUGIN ./market tidy tools";
+    for (index, name) in [(1, "tidy"), (2, "tools")] {
+        let found = plugin_files(&scratch, "notes", label, &format!("{CLAUDE_PLUGINS}/{index}"));
+        let manifest = format!("{{\"name\": \"{name}\"}}\n");
+        assert_eq!(
+            found[".claude-plugin/plugin.json"],
+            common::erofs::Entry::File(0o644, manifest.into_bytes())
+        );
+    }
+    let image = layer_image(&scratch, "notes", label);
+    assert!(under(&image, &format!("{CLAUDE_PLUGINS}/3")).is_empty());
+
+    let scratch = Scratch::new("plugin-marketplace-codex");
+    let dir = scratch.project("notes", &format!("AGENT codex:0.171.0\nOS minimal\n{lines}"));
+    marketplace(&dir.join("market"), "codex");
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    for name in ["tidy", "tools"] {
+        let at = format!("{CODEX_PLUGINS}/{name}/local");
+        let found = plugin_files(&scratch, "notes", label, &at);
+        assert!(found.contains_key("plugin.json"), "{found:?}");
+    }
+    let file = configured(&scratch, "notes", CODEX_MCP).expect("no configuration");
+    assert_eq!(
+        file,
+        "[plugins.\"tidy@ap\"]\nenabled = true\n\n[plugins.\"tools@ap\"]\nenabled = true\n"
+    );
+}
+
+// spec(PLUGIN): With `<name>` arguments, `<source>` must be a marketplace, and the names select the plugins to install.
+// spec(PLUGIN): A source that is only a marketplace is an error that lists its plugins.
+#[test]
+fn a_marketplace_without_names_or_names_without_one_fail() {
+    let scratch = Scratch::new("plugin-marketplace-bad");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\n\
+         PLUGIN ./market\n\
+         PLUGIN ./tools lint\n\
+         PLUGIN ./market nope\n\
+         PLUGIN ./market remote\n",
+    );
+    marketplace(&dir.join("market"), "claude");
+    claude_plugin(&dir.join("tools"), Some("tools"));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines.len(), 4, "{message}");
+    for (line, number) in lines.iter().zip(3..) {
+        assert!(line.starts_with(&format!("Agentfile:{number}: ")), "{message}");
+    }
+    assert!(lines[0].contains("marketplace"), "{message}");
+    assert!(lines[0].contains("`tools`, `tidy`, `remote`"), "{message}");
+    assert!(lines[1].contains("isn't a marketplace"), "{message}");
+    assert!(lines[2].contains("`nope`"), "{message}");
+    assert!(lines[2].contains("`tools`, `tidy`, `remote`"), "{message}");
+    assert!(lines[3].contains("`remote`"), "{message}");
+    assert!(lines[3].contains("`github`"), "{message}");
+    assert!(scratch.agents().list().unwrap().is_empty());
+}
+
+// spec(Build): Layers are independent, so changing one instruction rebuilds only that layer.
+#[test]
+fn a_plugin_layer_is_a_hit_until_a_file_in_it_changes() {
+    let scratch = Scratch::new("plugin-hit");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nPLUGIN ./tools\nPLUGIN ./tidy\n",
+    );
+    claude_plugin(&dir.join("tools"), Some("tools"));
+    claude_plugin(&dir.join("tidy"), Some("tidy"));
+    rename_components(&dir.join("tidy"));
+    scratch.build(&dir, &[]);
+    let before = snapshot(&scratch.store());
+
+    let second = layer_lines(&scratch.build(&dir, &[]));
+    assert!(second.iter().all(|(status, _)| status == "hit"), "{second:?}");
+    assert_eq!(snapshot(&scratch.store()), before);
+
+    fs::write(dir.join("tidy/server.sh"), "#!/bin/sh\nexec tee\n").unwrap();
+    let third = layer_lines(&scratch.build(&dir, &[]));
+    let statuses: Vec<(&str, &str)> = (third.iter())
+        .map(|(status, label)| (status.as_str(), label.as_str()))
+        .collect();
+    assert_eq!(
+        statuses[2..],
+        [
+            ("hit", "PLUGIN ./tools"),
+            ("built", "PLUGIN ./tidy"),
+            ("hit", "harness configuration")
+        ],
+        "{third:?}"
+    );
+}
+
+// spec(PLUGIN): A plugin with a broken component, such as a skill that breaks the Agent Skills specification, a hooks file that isn't one, or an MCP server that breaks its file's format, is an error that names the component's file.
+#[test]
+fn a_plugin_the_reader_rejects_fails_and_names_its_line_and_file() {
+    let scratch = Scratch::new("plugin-rejected");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nPLUGIN ./tools\nPLUGIN ./broken\n",
+    );
+    claude_plugin(&dir.join("tools"), Some("tools"));
+    claude_plugin(&dir.join("broken"), Some("broken"));
+    let skill = dir.join("broken/skills/lint/SKILL.md");
+    fs::write(&skill, "---\nname: Lint\ndescription: x\n---\n").unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(message.starts_with("Agentfile:4: "), "{message}");
+    assert!(message.contains(&skill.display().to_string()), "{message}");
+
+    let manifest = dir.join("broken/.claude-plugin/plugin.json");
+    fs::write(&manifest, "{\"name\": 3}\n").unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:4: "), "{message}");
+    assert!(message.contains(&manifest.display().to_string()), "{message}");
+    assert!(scratch.agents().list().unwrap().is_empty());
+}
+
+#[test]
+fn a_plugin_in_another_harness_s_format_is_not_built_yet() {
+    let scratch = Scratch::new("plugin-other-format");
+    let dir = scratch.project(
+        "notes",
+        "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\nPLUGIN ./market tools\n",
+    );
+    claude_plugin(&dir.join("tools"), Some("tools"));
+    marketplace(&dir.join("market"), "claude");
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines.len(), 2, "{message}");
+    assert!(lines[0].starts_with("Agentfile:3: "), "{message}");
+    assert!(lines[0].contains(&dir.join("tools").display().to_string()), "{message}");
+    assert!(lines[0].contains("Claude Code"), "{message}");
+    assert!(lines[1].starts_with("Agentfile:4: "), "{message}");
+    assert!(lines[1].contains(&dir.join("market").display().to_string()), "{message}");
+
+    // The same goes for Claude Code, with a plugin written for Codex.
+    let scratch = Scratch::new("plugin-other-format-claude");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nPLUGIN ./tools\n");
+    agent_plugin(&dir.join("tools"), "tools");
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    assert!(message.contains("Agent Plugins 1.0"), "{message}");
+}
+
+// spec(PLUGIN): Two components with the same name, from any combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
+#[test]
+fn a_plugin_s_skill_or_server_and_another_line_s_with_one_name_fail() {
+    let scratch = Scratch::new("plugin-twice");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\n\
+         SKILL ./lint\n\
+         PLUGIN ./tools\n\
+         MCP ./servers\n",
+    );
+    skill(&dir.join("lint"));
+    claude_plugin(&dir.join("tools"), Some("tools"));
+    mcp_source(&dir.join("servers"), ".mcp.json", NOTES_MCP);
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines.len(), 2, "{message}");
+    assert!(lines[0].starts_with("Agentfile:4: "), "{message}");
+    assert!(lines[0].contains("`lint`"), "{message}");
+    assert!(lines[0].contains("line 3"), "{message}");
+    assert!(lines[1].starts_with("Agentfile:5: "), "{message}");
+    assert!(lines[1].contains("`notes`"), "{message}");
+    assert!(lines[1].contains("line 4"), "{message}");
+    assert!(scratch.agents().list().unwrap().is_empty());
 }

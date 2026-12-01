@@ -321,11 +321,15 @@ pub fn unexpanded(transport: &Transport) -> bool {
     let named = |text: &str| text.contains("${");
     match transport {
         Transport::Stdio {
-            command, args, env, ..
+            command,
+            args,
+            env,
+            cwd,
         } => {
             named(command)
                 || args.iter().any(|arg| named(arg))
                 || self::env(env).1.iter().any(|(_, value)| named(value))
+                || cwd.as_deref().is_some_and(named)
         }
         Transport::Http { url, headers }
         | Transport::Sse { url, headers }

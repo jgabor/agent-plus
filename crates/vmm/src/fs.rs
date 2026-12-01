@@ -14,13 +14,13 @@
 //! Every byte of a request comes from the guest, and every byte of an
 //! answer reaches only the guest's buffers, so neither is trusted here.
 
-use std::ffi::{c_int, c_void};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use crate::memory::GuestMemory;
+use crate::sys::{self, SO_RCVTIMEO, SO_SNDTIMEO};
 use crate::virtio::{Chain, Transport};
 
 const DEVICE_ID: u32 = 26;
@@ -40,13 +40,6 @@ const EIO: i32 = 5;
 /// How long one read or write of the socket waits before the device looks
 /// at the clock again.
 const POLL: Duration = Duration::from_millis(50);
-const SOL_SOCKET: c_int = 1;
-const SO_RCVTIMEO: c_int = 20;
-const SO_SNDTIMEO: c_int = 21;
-
-unsafe extern "C" {
-    fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, len: u32) -> c_int;
-}
 
 /// Where requests go: the share server, or a stand-in for one.
 pub trait Server {
@@ -69,22 +62,8 @@ impl Relay {
     /// A relay over `socket`, a stream to the share server, which waits for
     /// no answer past `deadline`. Call it before the process is confined.
     pub fn new(socket: OwnedFd, deadline: Instant) -> io::Result<Self> {
-        let timeout = [POLL.as_secs() as i64, i64::from(POLL.subsec_micros())];
         for option in [SO_RCVTIMEO, SO_SNDTIMEO] {
-            // SAFETY: `timeout` is a `struct timeval`, which outlives the
-            // call.
-            let set = unsafe {
-                setsockopt(
-                    socket.as_raw_fd(),
-                    SOL_SOCKET,
-                    option,
-                    timeout.as_ptr().cast(),
-                    size_of_val(&timeout) as u32,
-                )
-            };
-            if set != 0 {
-                return Err(io::Error::last_os_error());
-            }
+            sys::set_timeout(socket.as_fd(), option, POLL)?;
         }
         Ok(Self {
             socket: File::from(socket),
@@ -308,7 +287,6 @@ fn write_at(memory: &GuestMemory, chain: &Chain, mut bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(target_os = "linux")]
     use std::{os::unix::net::UnixStream, thread};
 
     const SIZE: u16 = 8;
@@ -330,8 +308,6 @@ mod tests {
     const USED: u64 = 0x3000;
     const REQUEST_AT: u64 = 0x4000;
     const ANSWER_AT: u64 = 0x8000;
-    #[cfg(target_os = "linux")]
-    const SO_SNDBUF: c_int = 7;
 
     /// Answers each request with its own bytes reversed, and records what
     /// it was sent.
@@ -556,7 +532,6 @@ mod tests {
         assert_eq!(u32::from_le_bytes(len), 0);
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn the_relay_frames_a_request_and_reads_the_answer() {
         let (mine, theirs) = UnixStream::pair().unwrap();
@@ -580,7 +555,6 @@ mod tests {
         assert_eq!(server.join().unwrap(), (7, b"hello".to_vec()));
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn the_relay_gives_up_at_the_deadline_and_at_a_hang_up() {
         let (mine, theirs) = UnixStream::pair().unwrap();
@@ -600,24 +574,13 @@ mod tests {
         assert!(relay.call(0, b"x").is_err());
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_server_that_stops_reading_can_t_hold_a_request_past_the_deadline() {
         let (mine, theirs) = UnixStream::pair().unwrap();
         // A small buffer, so the request can't fit in it, and a server that
         // never reads leaves the write waiting.
-        let small: c_int = 4096;
-        // SAFETY: `small` is an `int`, which outlives the call.
-        let set = unsafe {
-            setsockopt(
-                mine.as_raw_fd(),
-                SOL_SOCKET,
-                SO_SNDBUF,
-                (&raw const small).cast(),
-                size_of::<c_int>() as u32,
-            )
-        };
-        assert_eq!(set, 0);
+        let small: std::ffi::c_int = 4096;
+        sys::set_option(mine.as_fd(), sys::SO_SNDBUF, &small).unwrap();
         let deadline = Instant::now() + POLL * 2;
         let mut relay = Relay::new(OwnedFd::from(mine), deadline).unwrap();
         let error = relay.call(0, &vec![0; MAX_FRAME]).unwrap_err();
@@ -626,7 +589,6 @@ mod tests {
         drop(theirs);
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn after_a_failure_the_relay_fails_every_request() {
         let (mine, mut theirs) = UnixStream::pair().unwrap();

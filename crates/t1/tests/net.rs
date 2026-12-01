@@ -20,6 +20,7 @@ use ap::boot::{self, Guest, Report};
 use guest::net;
 use guest::protocol::ToGuest;
 use t1::{guest_binary, kernel};
+use vmm::deadline::Deadline;
 use vmm::initramfs::Entry;
 
 const CHILD_TEST: &str = "booted_process";
@@ -223,7 +224,7 @@ fn boot_probe(machine: Machine) -> String {
         request: Some(ToGuest::Run {
             argv: vec![b"/net-probe".to_vec()],
         }),
-        timeout: TIMEOUT,
+        deadline: Deadline::after(TIMEOUT),
         confine: machine.confine,
         input: None,
     };

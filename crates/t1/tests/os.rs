@@ -15,6 +15,7 @@ use ap::fetch;
 use guest::protocol::ToGuest;
 use store::{Agents, Layers};
 use t1::{guest_binary, kernel, os};
+use vmm::deadline::Deadline;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const AGENTFILE: &str = "AGENT claude\nOS minimal\nNETWORK -\nPOLICY -\n";
@@ -143,7 +144,7 @@ fn an_os_minimal_agent_boots_with_a_shell_git_and_coreutils() {
         request: Some(ToGuest::Run {
             argv: COMMAND.iter().map(|arg| arg.as_bytes().to_vec()).collect(),
         }),
-        timeout: TIMEOUT,
+        deadline: Deadline::after(TIMEOUT),
         confine: false,
         input: None,
     };

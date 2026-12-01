@@ -17,8 +17,9 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use crate::deadline::Deadline;
 use crate::memory::GuestMemory;
 use crate::sys::{self, SO_RCVTIMEO, SO_SNDTIMEO};
 use crate::virtio::{Chain, Transport};
@@ -54,14 +55,14 @@ pub trait Server {
 /// because a late answer would be taken for the next one.
 pub struct Relay {
     socket: File,
-    deadline: Instant,
+    deadline: Deadline,
     broken: bool,
 }
 
 impl Relay {
     /// A relay over `socket`, a stream to the share server, which waits for
     /// no answer past `deadline`. Call it before the process is confined.
-    pub fn new(socket: OwnedFd, deadline: Instant) -> io::Result<Self> {
+    pub fn new(socket: OwnedFd, deadline: Deadline) -> io::Result<Self> {
         for option in [SO_RCVTIMEO, SO_SNDTIMEO] {
             sys::set_timeout(socket.as_fd(), option, POLL)?;
         }
@@ -80,9 +81,7 @@ impl Relay {
     /// Waits again after a read or write that timed out, until the deadline.
     fn retry(&self, error: io::Error) -> io::Result<()> {
         match error.kind() {
-            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                if Instant::now() < self.deadline =>
-            {
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted if !self.deadline.passed() => {
                 Ok(())
             }
             io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => {
@@ -287,6 +286,7 @@ fn write_at(memory: &GuestMemory, chain: &Chain, mut bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
     use std::{os::unix::net::UnixStream, thread};
 
     const SIZE: u16 = 8;
@@ -535,7 +535,7 @@ mod tests {
     #[test]
     fn the_relay_frames_a_request_and_reads_the_answer() {
         let (mine, theirs) = UnixStream::pair().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Deadline::after(Duration::from_secs(30));
         let mut relay = Relay::new(OwnedFd::from(mine), deadline).unwrap();
         let server = thread::spawn(move || {
             let mut theirs = theirs;
@@ -558,7 +558,7 @@ mod tests {
     #[test]
     fn the_relay_gives_up_at_the_deadline_and_at_a_hang_up() {
         let (mine, theirs) = UnixStream::pair().unwrap();
-        let deadline = Instant::now() + POLL;
+        let deadline = Deadline::after(POLL);
         let mut relay = Relay::new(OwnedFd::from(mine), deadline).unwrap();
         let error = relay.call(0, b"x").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
@@ -566,7 +566,7 @@ mod tests {
         assert!(relay.call(0, b"x").is_err());
 
         let (mine, mut theirs) = UnixStream::pair().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Deadline::after(Duration::from_secs(30));
         let mut relay = Relay::new(OwnedFd::from(mine), deadline).unwrap();
         theirs
             .write_all(&(MAX_FRAME as u32 + 1).to_le_bytes())
@@ -581,23 +581,24 @@ mod tests {
         // never reads leaves the write waiting.
         let small: std::ffi::c_int = 4096;
         sys::set_option(mine.as_fd(), sys::SO_SNDBUF, &small).unwrap();
-        let deadline = Instant::now() + POLL * 2;
+        let start = Instant::now();
+        let deadline = Deadline::after(POLL * 2);
         let mut relay = Relay::new(OwnedFd::from(mine), deadline).unwrap();
         let error = relay.call(0, &vec![0; MAX_FRAME]).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert!(Instant::now() < deadline + Duration::from_secs(5));
+        assert!(start.elapsed() < POLL * 2 + Duration::from_secs(5));
         drop(theirs);
     }
 
     #[test]
     fn after_a_failure_the_relay_fails_every_request() {
         let (mine, mut theirs) = UnixStream::pair().unwrap();
-        let deadline = Instant::now() + POLL;
+        let deadline = Deadline::after(POLL);
         let mut relay = Relay::new(OwnedFd::from(mine), deadline).unwrap();
         assert!(relay.call(0, b"x").is_err());
         // An answer that comes late is never taken for a later request's.
         theirs.write_all(&[2, 0, 0, 0, b'o', b'k']).unwrap();
-        relay.deadline = Instant::now() + Duration::from_secs(30);
+        relay.deadline = Deadline::after(Duration::from_secs(30));
         assert!(relay.call(0, b"y").is_err());
     }
 }

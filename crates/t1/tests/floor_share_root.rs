@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::time::Duration;
 use t1::{guest_binary, kernel};
+use vmm::deadline::Deadline;
 use vmm::initramfs::Entry;
 
 const OWNER_TEST: &str = "share_owner_process";
@@ -92,7 +93,7 @@ fn share_owner_process() {
         request: Some(ToGuest::Run {
             argv: vec![b"/share-probe".to_vec()],
         }),
-        timeout: TIMEOUT,
+        deadline: Deadline::after(TIMEOUT),
         confine: true,
         input: None,
     };

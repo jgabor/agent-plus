@@ -29,6 +29,7 @@ use std::process::{Child, Command, ExitStatus};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use t1::{guest_binary, kernel};
+use vmm::deadline::Deadline;
 use vmm::initramfs::Entry;
 
 const OWNER_DIRECTORY: &str = "AP_FLOOR_OWNER_DIRECTORY";
@@ -1107,11 +1108,11 @@ fn vm_owner_process() {
         request: wants_command.then(|| ToGuest::Run {
             argv: vec![b"anything".to_vec()],
         }),
-        timeout: if directory.join("short-timeout").exists() {
+        deadline: Deadline::after(if directory.join("short-timeout").exists() {
             SHORT_TIMEOUT
         } else {
             TIMEOUT
-        },
+        }),
         // The product's own filter stays off, so that it isn't its own evidence.
         // `floor_vmm_confined` checks it.
         confine: false,

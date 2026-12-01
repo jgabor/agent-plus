@@ -512,14 +512,10 @@ pub(crate) fn secret(instruction: &str, arguments: &[String]) -> Result<Secret, 
                 "`{instruction}` takes `@<host>` after its name, and then an optional `visible`, but found `{argument}`"
             ));
         };
-        // Labels of letters, digits, and `-`, with an optional final dot.
-        let is_host = (host.strip_suffix('.').unwrap_or(host).split('.'))
-            .all(|label| !label.is_empty())
-            && host
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
-        if !is_host {
-            return Err(format!("`{argument}` isn't `@` and a host name"));
+        if !crate::network::names_bound_host(host) {
+            return Err(format!(
+                "`{argument}` isn't `@` and a host name or an IPv4 address"
+            ));
         }
         hosts.push(host.to_string());
     }

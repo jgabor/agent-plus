@@ -26,7 +26,11 @@
 //! [`Skills::read`] finds the skills that a `SKILL` with a remote source
 //! installs, in the commit's tree below its subdirectory, by SPEC.md's
 //! `### SKILL`, and [`Skills::image`] writes them, and nothing else from the
-//! commit, into the harness's skills directory.
+//! commit, into the harness's skills directory. What the remote sends is
+//! bounded the same way: neither reads an object larger than
+//! [`MAX_OBJECT`], finding the skills reads at most [`MAX_BLOCKS`] of the
+//! tree, at most [`MAX_SKILLS`] are read, and their layer takes at most
+//! [`MAX_BLOCKS`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
@@ -50,7 +54,7 @@ pub const DEFAULT: &str = "HEAD";
 /// How deep a tree may nest, as git's default `core.maxTreeDepth`.
 const MAX_DEPTH: usize = 2048;
 
-/// The largest object a `REPO` reads, 512 MiB.
+/// The largest object a `REPO` or a `SKILL` reads, 512 MiB.
 const MAX_OBJECT: usize = 512 << 20;
 
 /// A block of a layer, where each file, directory, and symlink takes whole
@@ -61,6 +65,13 @@ const BLOCK: u64 = 4096;
 /// took 2.1 GiB in November 2026, and `ap build` peaked at 3.7 GiB of
 /// memory for it.
 const MAX_BLOCKS: u64 = (4 << 30) / BLOCK;
+
+/// The most skills a `SKILL` installs. A skill's front matter holds at
+/// most 64 KiB, which takes up to 1.2 MB once it is read.
+const MAX_SKILLS: usize = 256;
+
+/// The file whose directory is a skill.
+const SKILL_MD: &str = "SKILL.md";
 
 /// Which credentials `git` may use, by SPEC.md's Sources section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -456,7 +467,7 @@ impl Repo {
             .commit()
             .map_err(read_failed)?
             .tree;
-        let mut layer = Layer::new(MAX_BLOCKS);
+        let mut layer = Layer::new(MAX_BLOCKS, "the clone would take");
         let mut root = worktree(&repository, &tree, 0, 0, &mut layer)?;
         layer.take(0)?;
         root.entries.insert(
@@ -570,6 +581,9 @@ fn image_at(guest: &str, content: erofs::Dir) -> io::Result<Vec<u8>> {
 /// One `SKILL` line with a remote source, read from its fetch, which
 /// [`Skills::image`] turns into a layer.
 pub struct Skills {
+    /// The source's repository, which an error from [`Skills::image`]
+    /// names.
+    repository: String,
     /// The skills it installs, in the order of their directories.
     pub found: Vec<extensions::skill::Skill>,
     /// The tree of each skill's directory, in the same order.
@@ -591,7 +605,9 @@ impl Skills {
     /// Only the tree below the source's subdirectory is read, and a
     /// subdirectory the commit doesn't have is an error that names it. The
     /// skills are found as SPEC.md's `SKILL` says, and two with one name are
-    /// an error.
+    /// an error. It reads no object larger than [`MAX_OBJECT`], and fails
+    /// when finding the skills would read more than [`MAX_BLOCKS`] of the
+    /// tree, or before it reads more than [`MAX_SKILLS`] of them.
     pub fn read(
         remote: &agentfile::Remote,
         commit: &Id,
@@ -600,7 +616,7 @@ impl Skills {
         fetched: &Path,
         skills: &str,
     ) -> io::Result<Skills> {
-        let repository = Repository::at(fetched);
+        let repository = Repository::at(fetched).with_limit(MAX_OBJECT);
         let mut tree = (repository.object(commit).map_err(read_failed)?)
             .ok_or_else(|| missing(commit))?
             .commit()
@@ -614,12 +630,36 @@ impl Skills {
             )
         })?;
         let mut files = BTreeMap::new();
-        list(&repository, &tree, &mut String::new(), 0, &mut files)?;
+        let mut read = Layer::new(MAX_BLOCKS, "finding the skills would read");
+        list(
+            &repository,
+            &tree,
+            &mut String::new(),
+            0,
+            &mut read,
+            &mut files,
+        )?;
         let root = match subdirectory.rsplit_once('/') {
             Some((_, last)) => last,
             None if subdirectory.is_empty() => remote.name(),
             None => subdirectory,
         };
+        // Each `SKILL.md` is a skill's, as none is listed below another. One
+        // that isn't asked for is kept, so that a name no skill has is the
+        // error.
+        let mut other = false;
+        files.retain(|path, _| {
+            let name = path.rsplit('/').nth(1).unwrap_or(root);
+            names.is_empty()
+                || names.iter().any(|asked| asked == name)
+                || !std::mem::replace(&mut other, true)
+        });
+        if files.len() - usize::from(other) > MAX_SKILLS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("it would install more than {MAX_SKILLS} skills"),
+            ));
+        }
         let asked: Vec<&str> = names.iter().map(String::as_str).collect();
         let at = |path: &str| match subdirectory {
             "" => path.to_string(),
@@ -628,17 +668,18 @@ impl Skills {
         let found =
             extensions::skill::find(root, files.keys().map(String::as_str), &asked, |path| {
                 match files.get(path) {
-                    Some((0o120000, _)) => Err(io::Error::other("it is a symlink")),
-                    Some((_, id)) => blob(&repository, id),
+                    Some((0o120000, ..)) => Err(io::Error::other("it is a symlink")),
+                    Some((_, id, _)) => blob(&repository, id),
                     None => Err(io::ErrorKind::NotFound.into()),
                 }
             });
         let found = crate::add::found_skills(found, &format!("{commit}"), at)?;
-        let mut trees = Vec::new();
-        for one in &found {
-            let id = subtree(&repository, &tree, &one.directory)?;
-            trees.push(id.ok_or_else(|| missing(&tree))?);
-        }
+        let trees = (found.iter())
+            .map(|one| match one.directory.as_str() {
+                "" => files[SKILL_MD].2,
+                directory => files[&format!("{directory}/{SKILL_MD}")].2,
+            })
+            .collect();
         let credentials = [u8::from(credentials)];
         let count = (names.len() as u64).to_le_bytes();
         let fields: [&[u8]; 7] = [
@@ -652,6 +693,7 @@ impl Skills {
         ];
         let fields = fields.into_iter().chain(names.iter().map(String::as_bytes));
         Ok(Skills {
+            repository: remote.repository.clone(),
             found,
             trees,
             fetched: fetched.to_path_buf(),
@@ -667,17 +709,23 @@ impl Skills {
 
     /// The layer as an uncompressed EROFS image: each skill's directory, as
     /// `git checkout` writes it, under its name in the skills directory, all
-    /// owned by `agent`.
+    /// owned by `agent`. It reads no object larger than [`MAX_OBJECT`], and
+    /// fails when the layer would take more than [`MAX_BLOCKS`], with an
+    /// error that names the source's repository.
     pub fn image(&self) -> io::Result<Vec<u8>> {
-        let repository = Repository::at(&self.fetched);
+        let repository = Repository::at(&self.fetched).with_limit(MAX_OBJECT);
         let mut placed = BTreeMap::new();
-        // A `SKILL`'s layer has no bound.
-        let mut layer = Layer::new(u64::MAX);
-        for (one, tree) in self.found.iter().zip(&self.trees) {
-            let node = erofs::Node::Dir(worktree(&repository, tree, 0, 0, &mut layer)?);
-            placed.insert(one.name.as_bytes().to_vec(), node);
-        }
-        image_at(&self.skills, dir(placed))
+        let mut layer = Layer::new(MAX_BLOCKS, "the skills would take");
+        let place = || {
+            for (one, tree) in self.found.iter().zip(&self.trees) {
+                layer.take(0)?;
+                let node = erofs::Node::Dir(worktree(&repository, tree, 0, 0, &mut layer)?);
+                placed.insert(one.name.as_bytes().to_vec(), node);
+            }
+            image_at(&self.skills, dir(placed))
+        };
+        place()
+            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", self.repository)))
     }
 }
 
@@ -717,36 +765,54 @@ fn blob(repository: &Repository, id: &Id) -> io::Result<Vec<u8>> {
     Ok(object.data)
 }
 
-/// Adds each file and symlink in the tree `id`, which is `rel` below the
-/// top, to `files` by its path, with its mode and blob. A path that isn't
-/// UTF-8 can't be a skill's, and is left out, as is a submodule.
+/// Adds the `SKILL.md` of each directory in the tree `id`, which is `rel`
+/// below the top, to `files` by its path, with its mode, its blob, and the
+/// directory's tree, where it is a file or a symlink. Below a directory
+/// that has one, it reads no further, as no skill is found there. A path
+/// that isn't UTF-8 can't be a skill's, and is left out. `read` takes the
+/// length of each entry's path before any directory is followed.
 fn list(
     repository: &Repository,
     id: &Id,
     rel: &mut String,
     depth: usize,
-    files: &mut BTreeMap<String, (u32, Id)>,
+    read: &mut Layer,
+    files: &mut BTreeMap<String, (u32, Id, Id)>,
 ) -> io::Result<()> {
     if depth > MAX_DEPTH {
         return Err(too_deep());
     }
-    for entry in entries(repository, id)? {
+    let entries = entries(repository, id)?;
+    let prefix = rel.len() + usize::from(!rel.is_empty());
+    for entry in &entries {
+        read.take((prefix + entry.name.len()) as u64)?;
+    }
+    let skill = (entries.iter()).find(|entry| {
+        entry.name == SKILL_MD.as_bytes() && !matches!(entry.mode, 0o40000 | 0o160000)
+    });
+    let at = rel.len();
+    if let Some(entry) = skill {
+        if !rel.is_empty() {
+            rel.push('/');
+        }
+        rel.push_str(SKILL_MD);
+        files.insert(rel.clone(), (entry.mode, entry.id, *id));
+        rel.truncate(at);
+        return Ok(());
+    }
+    for entry in entries {
         let Ok(name) = std::str::from_utf8(&entry.name) else {
             continue;
         };
-        let len = rel.len();
+        if entry.mode != 0o40000 {
+            continue;
+        }
         if !rel.is_empty() {
             rel.push('/');
         }
         rel.push_str(name);
-        match entry.mode {
-            0o40000 => list(repository, &entry.id, rel, depth + 1, files)?,
-            0o160000 => {}
-            mode => {
-                files.insert(rel.clone(), (mode, entry.id));
-            }
-        }
-        rel.truncate(len);
+        list(repository, &entry.id, rel, depth + 1, read, files)?;
+        rel.truncate(at);
     }
     Ok(())
 }
@@ -817,6 +883,9 @@ fn read(path: &Path, take: impl FnOnce(u64) -> io::Result<()>) -> io::Result<Vec
 /// A layer as it is read: the blocks it may still take, and its blobs.
 struct Layer {
     left: u64,
+    /// What would take more blocks than are left, such as "the clone would
+    /// take", which the error says before how many.
+    exceeded: &'static str,
     /// The most bytes git's index of the trees read so far can take. Each
     /// file, symlink, and submodule has an entry of 62 bytes, its path, and
     /// 1 to 8 NULs. Each tree has a line in the cache-tree extension: its
@@ -830,10 +899,11 @@ struct Layer {
 }
 
 impl Layer {
-    /// A layer that may take `blocks`.
-    fn new(blocks: u64) -> Layer {
+    /// A layer that may take `blocks`, and fails with `exceeded` past them.
+    fn new(blocks: u64, exceeded: &'static str) -> Layer {
         Layer {
             left: blocks,
+            exceeded,
             // The root tree's line too.
             index: 40 + 63,
             blobs: HashMap::new(),
@@ -848,13 +918,11 @@ impl Layer {
 
     /// Takes `blocks`, or fails when fewer are left.
     fn take_blocks(&mut self, blocks: u64) -> io::Result<()> {
+        let exceeded = self.exceeded;
         self.left = self.left.checked_sub(blocks).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!(
-                    "the clone would take more than {} GiB",
-                    (MAX_BLOCKS * BLOCK) >> 30
-                ),
+                format!("{exceeded} more than {} GiB", (MAX_BLOCKS * BLOCK) >> 30),
             )
         })?;
         Ok(())
@@ -1046,7 +1114,13 @@ mod tests {
         }
         let top = repository.write(&Object::tree(entries)).unwrap();
 
-        let Err(error) = worktree(&repository, &top, 0, 0, &mut Layer::new(4)) else {
+        let Err(error) = worktree(
+            &repository,
+            &top,
+            0,
+            0,
+            &mut Layer::new(4, "the clone would take"),
+        ) else {
             panic!("the tree was read");
         };
         fs::remove_dir_all(&dir).unwrap();
@@ -1067,7 +1141,13 @@ mod tests {
         let read = |len: usize| {
             let tree = Object::tree(vec![entry(0o100644, &vec![b'a'; len], empty)]);
             let tree = repository.write(&tree).unwrap();
-            let read = worktree(&repository, &tree, 0, 0, &mut Layer::new(MAX_BLOCKS));
+            let read = worktree(
+                &repository,
+                &tree,
+                0,
+                0,
+                &mut Layer::new(MAX_BLOCKS, "the clone would take"),
+            );
             read.map(|_| ()).map_err(|error| error.to_string())
         };
         let (fits, longer) = (read(255), read(256));
@@ -1107,7 +1187,7 @@ mod tests {
         let commit = Object::new_commit(tree, &[], "A <a@example.com>", 0, "m\n");
         let commit = repository.write(&commit).unwrap();
 
-        let mut layer = Layer::new(MAX_BLOCKS);
+        let mut layer = Layer::new(MAX_BLOCKS, "the clone would take");
         worktree(&repository, &tree, 0, 0, &mut layer).unwrap();
         let written = index(&dir, &commit, &dir, layer.index).map(|index| index.len());
         fs::remove_dir_all(&dir).unwrap();

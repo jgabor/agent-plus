@@ -843,9 +843,9 @@ fn port_of(digits: &str) -> Result<u16, String> {
         .ok_or_else(|| format!("a port is a number from 1 to 65535, but found `{digits}`"))
 }
 
-/// Whether a host rule can name `host`, a `SECRET` or `SEAL` bound host, by
-/// the rule under SECRET in SPEC.md: a name that [`host_name`] reads, or an
-/// IPv4 address, with an optional final dot.
+/// Whether `host` can be a `SECRET` or `SEAL` bound host, by the rule under
+/// SECRET in SPEC.md: a name that a host rule takes, as [`host_name`] reads
+/// one, or an IPv4 address, with an optional final dot.
 pub(crate) fn names_bound_host(host: &str) -> bool {
     let host = host.strip_suffix('.').unwrap_or(host);
     matches!(host.parse(), Ok(IpAddr::V4(_))) || host_name(host).is_ok()

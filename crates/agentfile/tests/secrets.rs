@@ -515,10 +515,15 @@ fn a_bound_host_is_a_name_a_host_rule_takes_or_an_ipv4_address() {
         "10.0.0.1",
         "10.0.0.1.",
     ] {
-        // The rule `ap` suggests for a bound host that `NETWORK` denies.
-        let rule = host.strip_suffix('.').unwrap_or(host);
-        assert_allowed(&format!("SECRET KEY @{host}\nNETWORK +{rule}\n"));
-        assert_denied(&format!("SECRET KEY @{host}\nNETWORK -\n"), "KEY", &[host]);
+        let closed = format!("SECRET KEY @{host}\nNETWORK -\n");
+        assert_denied(&closed, "KEY", &[host]);
+        // The rule `ap` suggests for it parses, and allows it.
+        let message = &errors_after_agent(&closed)[0].message;
+        let rule = (message.split_once("`NETWORK +"))
+            .and_then(|(_, after)| after.split_once('`'))
+            .map(|(rule, _)| rule)
+            .unwrap_or_else(|| panic!("no rule in {message}"));
+        assert_allowed(&format!("{closed}NETWORK +{rule}\n"));
     }
 }
 
@@ -548,6 +553,11 @@ fn a_bound_host_no_host_rule_takes_is_an_error() {
         assert!(error.message.contains(&format!("`@{host}`")), "{error:?}");
         // Nor can `NETWORK` name it.
         assert_eq!(errors_after_agent(&format!("NETWORK +{host}\n")).len(), 1);
+    }
+    // An IP rule can name an IPv6 address, but a bound host can't be one.
+    for host in ["2001:db8::1", "[2001:db8::1]"] {
+        let error = error_of(&format!("SECRET KEY @{host}\n"));
+        assert!(error.message.contains(&format!("`@{host}`")), "{error:?}");
     }
 }
 

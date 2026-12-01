@@ -114,6 +114,10 @@ fn a_narrower_rule_is_under_the_plus_rule_by_name_path_or_port() {
     assert!(narrowed(lines, "github.com"));
     let rules = network(lines);
     assert!(!net::narrowed(&rules, HARNESS, "github.com", 22));
+    // A URL rule for the `+` rule's own name is narrower by its path, when
+    // the `+` rule names a port too.
+    let url = "NETWORK -\nNETWORK +github.com:443\nNETWORK -https://github.com/x\n";
+    assert!(narrowed(url, "api.github.com"));
 }
 
 #[test]

@@ -28,10 +28,14 @@
 //! same repository is fetched again with them, and the layers are planned
 //! again. Each `MCP` with a local source is a layer that captures its
 //! directory, as `ap::add` says, and the harness configuration holds the
-//! servers of every `MCP` line, in the file the adapter manages. Two servers
-//! with one name fail. The other tiers, a `REPO` with a local source, an
-//! `MCP` with a remote one, and the instructions that need any other fetch,
-//! fail.
+//! servers of every `MCP` line, in the file the adapter manages. Each
+//! `PLUGIN` with a local source is a layer that puts its plugins, each in
+//! the harness's own format, where the adapter keeps them, as `ap::add`
+//! says, and the harness configuration turns them on for a harness that
+//! reads that from a file. Two components with one name, from any `PLUGIN`,
+//! `SKILL`, or `MCP` lines, fail. The other tiers, a `REPO` with a local
+//! source, an `MCP` or `PLUGIN` with a remote one, and the instructions
+//! that need any other fetch, fail.
 //!
 //! `ap update` builds the same way, once `ap::lock::Lock::forget` has
 //! forgotten what it resolves again, with the OS image `ap` pins.
@@ -61,7 +65,7 @@ use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 
 /// The instructions that need a fetch or a harness, which `ap build` can't
 /// build yet.
-const NOT_BUILT: [&str; 2] = ["PLUGIN", "SEAL"];
+const NOT_BUILT: [&str; 1] = ["SEAL"];
 
 /// Where the `n`th `MCP` line with a local source is captured, as
 /// `<MCP_SOURCES>/<n>`. It is outside the agent's home, so a rebuild's files
@@ -907,8 +911,9 @@ fn plan(
             content: Content::Repo(repo, cache.to_path_buf()),
         });
     }
-    // Each skill's name, and the line it comes from.
-    let mut named: Vec<(String, usize)> = Vec::new();
+    // Each name that two components may not share, with the line it comes
+    // from, which is checked once every line is read.
+    let mut names: Vec<(Space, String, usize, &str)> = Vec::new();
     let skills = ap::adapter::skills(settings.agent.harness);
     let nested = ap::adapter::nested_skills(settings.agent.harness);
     let mut left_out = None;
@@ -972,9 +977,7 @@ fn plan(
             if let Some(warning) = ap::adapter::unloaded(settings.agent.harness, &one.name) {
                 warnings.push(fail(skill.line, warning));
             }
-            if let Err(error) = name_once(&mut named, "a skill", one.name, skill.line) {
-                errors.push(error);
-            }
+            names.push((Space::Skill, one.name, skill.line, "a skill"));
         }
         placed.push(Planned {
             line: skill.line,
@@ -984,9 +987,7 @@ fn plan(
             content,
         });
     }
-    // Each MCP server's name, and the line it comes from, and the servers
-    // the harness registers.
-    let mut servers: Vec<(String, usize)> = Vec::new();
+    // The servers the harness registers.
     let mut registered = Vec::new();
     let harness = settings.agent.harness;
     let mut captured = 0;
@@ -1056,11 +1057,7 @@ fn plan(
             }
         };
         for server in found {
-            let name = server.name.clone();
-            if let Err(error) = name_once(&mut servers, "an MCP server", name, line) {
-                errors.push(error);
-                continue;
-            }
+            names.push((Space::Server, server.name.clone(), line, "an MCP server"));
             match ap::adapter::unregistered(harness, &server) {
                 Some(warning) => warnings.push(fail(line, warning)),
                 None => {
@@ -1081,6 +1078,71 @@ fn plan(
             }
         }
     }
+    // Each plugin's name, in order.
+    let mut plugins = Vec::new();
+    for plugin in &sources.plugin {
+        let line = plugin.line;
+        let path = match &plugin.source {
+            Source::Local(path) => path,
+            Source::Remote(remote) => {
+                errors.push(fail(
+                    line,
+                    format!(
+                        "`PLUGIN` with a remote source, `{}`, is not built yet",
+                        remote.repository
+                    ),
+                ));
+                continue;
+            }
+        };
+        let first = plugins.len() + 1;
+        let layer = (resolved.get(path))
+            .and_then(|host| add::Layer::plugins(path, &plugin.names, &host, harness, first));
+        let (layer, found) = match layer {
+            Ok(read) => read,
+            Err(error) => {
+                errors.push(fail(line, error.to_string()));
+                continue;
+            }
+        };
+        warnings.extend(layer.warnings.iter().map(|w| fail(line, w.clone())));
+        for one in found {
+            let skills = (one.skills.iter()).map(|skill| (Space::Skill, &skill.name, "a skill"));
+            let commands = (one.commands.iter())
+                .map(|command| (Space::Skill, &command.name, "a command"));
+            let agents = (one.agents.iter()).map(|agent| (Space::Agent, &agent.name, "a subagent"));
+            let servers = (one.servers.iter())
+                .map(|server| (Space::Server, &server.name, "an MCP server"));
+            for (space, name, what) in skills.chain(commands).chain(agents).chain(servers) {
+                names.push((space, name.clone(), line, what));
+            }
+            names.push((Space::Plugin, one.name.clone(), line, "a plugin"));
+            plugins.push(one.name);
+        }
+        placed.push(Planned {
+            line,
+            label: label(instructions, line),
+            key: layer.key.clone(),
+            level,
+            content: Content::Add(layer),
+        });
+    }
+    // The first of two components with one name is the one on the earlier
+    // line.
+    names.sort_by_key(|(_, _, line, _)| *line);
+    let mut named: Vec<(Space, Vec<(String, usize)>)> = Vec::new();
+    for (space, name, line, what) in names {
+        let index = match named.iter().position(|(other, _)| *other == space) {
+            Some(index) => index,
+            None => {
+                named.push((space, Vec::new()));
+                named.len() - 1
+            }
+        };
+        if let Err(error) = name_once(&mut named[index].1, what, name, line) {
+            errors.push(error);
+        }
+    }
     placed.sort_by_key(|layer| layer.line);
     planned.extend(placed);
     for share in &files.share {
@@ -1094,7 +1156,7 @@ fn plan(
     }
     let line = text_line.unwrap_or(1);
     let mcp = (!sources.mcp.is_empty()).then_some(registered.as_slice());
-    let image = configuration(&settings, &system, prompt.as_deref(), mcp)
+    let image = configuration(&settings, &system, prompt.as_deref(), mcp, &plugins)
         .map_err(|error| vec![fail(line, error.to_string())])?;
     planned.push(Planned {
         line,
@@ -1129,6 +1191,17 @@ fn name_once(
     }
     named.push((name, line));
     Ok(())
+}
+
+/// The names that two components may not share, as SPEC.md's `PLUGIN`
+/// says. A skill and a command share them, because Claude Code runs both as
+/// `/<plugin>:<name>`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Space {
+    Skill,
+    Agent,
+    Server,
+    Plugin,
 }
 
 /// What [`plan`] returns.
@@ -1383,14 +1456,16 @@ fn in_source(
 
 /// The harness configuration layer, as an uncompressed EROFS image: the
 /// files the harness's adapter renders, the MCP servers in the file the
-/// adapter manages when the Agentfile has an `MCP` line, and the prompt at
-/// [`PROMPT`]. What it puts in the agent's home is the agent's, so the
+/// adapter manages when the Agentfile has an `MCP` line, what turns on the
+/// `plugins`, by name, for a harness that is told in a file, and the prompt
+/// at [`PROMPT`]. What it puts in the agent's home is the agent's, so the
 /// harness can change it.
 fn configuration(
     settings: &Settings,
     system: &[Vec<u8>],
     prompt: Option<&[u8]>,
     mcp: Option<&[Server]>,
+    plugins: &[String],
 ) -> io::Result<Vec<u8>> {
     let mut root = erofs::Dir {
         mode: 0o755,
@@ -1403,8 +1478,7 @@ fn configuration(
     for (path, content) in files {
         insert(&mut root, path, text_file(content));
     }
-    if let Some(servers) = mcp {
-        let (path, content) = ap::adapter::mcp_file(settings.agent.harness, servers);
+    for (path, content) in ap::adapter::extension_files(settings.agent.harness, mcp, plugins) {
         insert(&mut root, path, text_file(content));
     }
     if let Some(prompt) = prompt {

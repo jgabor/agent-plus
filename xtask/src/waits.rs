@@ -6,8 +6,8 @@
 //! an action. Everything else merges under `auto:merge`. A count that fell is
 //! compared in `accepts.rs`.
 
+use crate::accepts::{self, Budget};
 use crate::forge::OpenIssue;
-use crate::toml::{self, Table, Value};
 use crate::{Problem, base, spec};
 use std::collections::HashSet;
 use std::path::Path;
@@ -23,8 +23,7 @@ const WORKFLOWS: &str = ".github/";
 /// The code that decides what a merge accepts. A file decides when it says
 /// what waits for the owner, what a count or a floor is and whether one fell,
 /// which checks a proof runs, what makes a check pass, or what the owner's
-/// approval covers. This file reads the budgets itself, so that a change to
-/// how they are measured doesn't wait.
+/// approval covers.
 const DECIDES: [&str; 12] = [
     "xtask/src/accepts.rs",
     "xtask/src/base.rs",
@@ -98,8 +97,8 @@ pub fn reasons(
         }
     }
     if touched(BUDGETS) {
-        let before = budgets_at(root, commit)?;
-        let after = budgets_at(root, head)?;
+        let before = budgets_at(root, commit, "base")?;
+        let after = budgets_at(root, head, "head")?;
         reasons.extend(loosened(&before, &after));
     }
     if touched(BUILD_SCRIPTS) {
@@ -243,36 +242,13 @@ fn added_entries(
         .collect())
 }
 
-/// What a budget holds a value to. A value is better lower, so raising a
-/// target or a band loosens it. A budget with no band can't fail.
-struct Budget {
-    key: String,
-    target: Option<f64>,
-    /// The percentage and the absolute amount, either of which may be missing.
-    band: Option<(f64, f64)>,
-}
-
-/// The budgets as a commit has them, as `bench.rs` reads them.
-fn budgets_at(root: &Path, commit: &str) -> Result<Vec<Budget>, Problem> {
+/// The budgets as a commit has them, read with `accepts::budgets_in`, the
+/// reader the bench uses. `side` names the side of the PR the commit is on,
+/// for the error.
+fn budgets_at(root: &Path, commit: &str, side: &str) -> Result<Vec<Budget>, Problem> {
     let text = file_at(root, commit, BUDGETS)?.unwrap_or_default();
-    let bad = |e: String| Problem(format!("{BUDGETS} at {commit}: {e}"));
-    let number = |table: &Table, field: &str| table.get(field).and_then(Value::number);
-    toml::array_of_tables(&text, "budget")
-        .map_err(bad)?
-        .iter()
-        .map(|table| {
-            let key = table
-                .str("key")
-                .ok_or_else(|| bad("a budget has no `key`".to_string()))?;
-            let (pct, abs) = (number(table, "band_pct"), number(table, "band_abs"));
-            Ok(Budget {
-                key: key.to_string(),
-                target: number(table, "target"),
-                band: (pct.is_some() || abs.is_some())
-                    .then(|| (pct.unwrap_or(0.0), abs.unwrap_or(0.0))),
-            })
-        })
-        .collect()
+    accepts::budgets_in(&text)
+        .map_err(|e| Problem(format!("{BUDGETS} at the {side}, {commit}: {e}")))
 }
 
 /// Each budget that the head removes, or whose target it raises or band it
@@ -294,9 +270,10 @@ fn loosened(before: &[Budget], after: &[Budget]) -> Vec<String> {
         }
         match (old.band, new.band) {
             (Some(_), None) => reasons.push(format!("it removes the band of `{key}`")),
-            (Some((pct, abs)), Some((to_pct, to_abs))) if to_pct > pct || to_abs > abs => {
+            (Some(from), Some(to)) if to.pct > from.pct || to.abs > from.abs => {
                 reasons.push(format!(
-                    "it widens the band of `{key}` from {pct}% and {abs} to {to_pct}% and {to_abs}"
+                    "it widens the band of `{key}` from {}% and {} to {}% and {}",
+                    from.pct, from.abs, to.pct, to.abs
                 ));
             }
             _ => {}

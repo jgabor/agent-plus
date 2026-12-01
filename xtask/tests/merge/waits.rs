@@ -95,6 +95,33 @@ fn a_pr_that_removes_a_budget_waits() {
     assert_waits(&repo, "it removes the budget `version_ms`");
 }
 
+/// The owner rule reads the budgets as the bench does, so a file the bench
+/// can't read stops a merge before its proof, at the base or at the head. At
+/// the head, a misspelled field can't widen a band unseen.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_budget_file_the_bench_cant_read_stops_a_merge_before_its_proof() {
+    let misspelled = BUDGETS.replace("band_pct", "band");
+    for (side, on_main, on_branch) in [
+        ("head", BUDGETS, misspelled.as_str()),
+        ("base", misspelled.as_str(), BUDGETS),
+    ] {
+        let repo = changing(
+            &format!("budgets-{side}"),
+            &[("harness/budgets.toml", on_main)],
+            &[("harness/budgets.toml", on_branch)],
+        );
+        let output = repo.merge();
+        assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+        let error = format!("error: harness/budgets.toml at the {side}, ");
+        assert!(stderr(&output).contains(&error), "{}", stderr(&output));
+        let field = "a budget has an unknown field `band`";
+        assert!(stderr(&output).contains(field), "{}", stderr(&output));
+        assert!(!stdout(&output).contains("gate:"), "{}", stdout(&output));
+        assert!(!repo.calls().contains("gh pr merge"), "{}", repo.calls());
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_pr_that_audits_a_build_script_waits() {

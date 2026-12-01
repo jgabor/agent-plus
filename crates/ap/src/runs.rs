@@ -1149,7 +1149,7 @@ mod tests {
     use super::*;
     use vmm::deadline::{Deadline, MOST, STEP};
 
-    // spec(Run): A run ends once it has run for 24 hours.
+    // spec(Run): **Time limit.** A run ends once it has run for 24 hours.
     // spec(Run): Time while job control suspends `ap run` doesn't count toward them.
     #[test]
     fn a_run_ends_once_it_has_run_for_24_hours_not_counting_a_suspension() {

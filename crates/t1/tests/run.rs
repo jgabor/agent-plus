@@ -22,7 +22,7 @@ use ap::fetch;
 use ap::store::Store;
 use guest::linux::{open_terminal, program_has_ended, resize, take_terminal};
 use guest::protocol::Size;
-use t1::report::{array, seen, sessions};
+use t1::report::{array, seen, sessions, string};
 use t1::started::{Started, stopped};
 use t1::{guest_binary, kernel, os};
 
@@ -593,18 +593,15 @@ fn a_headless_run_starts_the_harness_as_agent_and_exits_with_its_status() {
         ["-p", "--permission-mode", "default", "--", PROMPT],
         "{first}"
     );
-    for seen in [
-        "\"user\":\"agent\"",
-        "\"directory\":\"/home/agent\"",
-        "\"HOME\":\"/home/agent\"",
-        "\"USER\":\"agent\"",
-        "\"FAKE_HARNESS_WRITE\":\"ran\"",
-        "\"GREETING\":\"hello, the host\"",
+    assert_eq!(string(&first, &["user"]), "agent", "{first}");
+    assert_eq!(string(&first, &["directory"]), "/home/agent", "{first}");
+    for (name, value) in [
+        ("HOME", "/home/agent"),
+        ("USER", "agent"),
+        ("FAKE_HARNESS_WRITE", "ran"),
+        ("GREETING", "hello, the host"),
     ] {
-        assert!(
-            first.contains(seen),
-            "the harness didn't see {seen}: {first}"
-        );
+        assert_eq!(seen(&first, name), value, "{first}");
     }
     // Every run has a network, whose only resolver is `ap`.
     assert_eq!(
@@ -661,10 +658,7 @@ fn claude_code_starts_with_its_adapters_configuration() {
         ],
         "{report}"
     );
-    assert!(
-        report.contains("\"CLAUDE_CODE_SANDBOXED\":\"1\""),
-        "{report}"
-    );
+    assert_eq!(seen(&report, "CLAUDE_CODE_SANDBOXED"), "1", "{report}");
     let files = array(&report, &["files"]);
     for file in [".claude.json", ".claude/CLAUDE.md", ".claude/settings.json"] {
         assert!(
@@ -686,10 +680,7 @@ fn claude_code_starts_with_its_adapters_configuration() {
         ["-p", "--permission-mode", "default", "--", PROMPT,],
         "{report}"
     );
-    assert!(
-        report.contains("\"CLAUDE_CODE_EFFORT_LEVEL\":\"max\""),
-        "{report}"
-    );
+    assert_eq!(seen(&report, "CLAUDE_CODE_EFFORT_LEVEL"), "max", "{report}");
 }
 
 // The adapter's directories in the home are in a layer, which root owns. The
@@ -741,8 +732,9 @@ fn the_harness_changes_what_add_and_its_adapter_put_in_the_home() {
     );
     // The run exits with the harness's status only if every write worked.
     let report = scratch.run(&["edits", "-p", PROMPT]);
-    assert!(
-        report.contains("\"directory\":\"/home/agent/src\""),
+    assert_eq!(
+        string(&report, &["directory"]),
+        "/home/agent/src",
         "{report}"
     );
     assert_eq!(
@@ -790,7 +782,7 @@ fn the_harness_starts_in_the_workdir_which_must_be_a_directory() {
     scratch.build("tmp", &fake("WORKDIR /tmp\n"));
     // A prompt that looks like a flag is still the prompt.
     let report = scratch.run(&["tmp", "--prompt", "--help"]);
-    assert!(report.contains("\"directory\":\"/tmp\""), "{report}");
+    assert_eq!(string(&report, &["directory"]), "/tmp", "{report}");
     assert_eq!(
         array(&report, &["arguments"]),
         ["-p", "--permission-mode", "default", "--", "--help"],
@@ -886,15 +878,28 @@ impl Interactive {
 
     /// Waits until the terminal has shown `text`, and returns all it showed.
     fn wait_for(&self, text: &str) -> String {
+        self.wait_until(text, |screen| screen.contains(text))
+    }
+
+    /// Waits until the terminal has shown the harness's whole report, a
+    /// line that starts with `{"arguments":`, and returns all it showed.
+    fn wait_for_report(&self) -> String {
+        self.wait_until("the report", |screen| {
+            (screen.split_once("{\"arguments\":")).is_some_and(|(_, rest)| rest.contains('\n'))
+        })
+    }
+
+    /// Waits until what the terminal has shown is `done`, and returns it.
+    fn wait_until(&self, what: &str, done: impl Fn(&str) -> bool) -> String {
         let deadline = Instant::now() + SHOWN_WITHIN;
         loop {
             let screen = self.screen();
-            if screen.contains(text) {
+            if done(&screen) {
                 return screen;
             }
             assert!(
                 Instant::now() < deadline,
-                "the terminal never showed {text:?}: {screen:?}"
+                "the terminal never showed {what:?}: {screen:?}"
             );
             thread::sleep(Duration::from_millis(10));
         }
@@ -933,9 +938,9 @@ fn a_run_without_a_prompt_opens_the_harness_in_a_terminal_that_follows_yours() {
     scratch.build("open", &fake(""));
     let mut run = Interactive::start(&scratch, &["open"], size(30, 100));
 
-    // The whole report, which ends with the user.
-    let screen = run.wait_for("\"user\":\"agent\"}");
-    assert!(screen.contains("\"terminal\":\"30x100\""), "{screen:?}");
+    let screen = run.wait_for_report();
+    assert_eq!(string(&screen, &["user"]), "agent", "{screen:?}");
+    assert_eq!(string(&screen, &["terminal"]), "30x100", "{screen:?}");
     // Interactive, with nothing to submit.
     assert_eq!(
         array(&screen, &["arguments"]),
@@ -968,7 +973,7 @@ fn a_signal_that_ends_an_interactive_run_puts_the_terminal_back() {
     let scratch = Scratch::new("terminated");
     scratch.build("open", &fake(""));
     let mut run = Interactive::start(&scratch, &["open"], size(24, 80));
-    run.wait_for("\"user\":");
+    run.wait_for_report();
     signal("-TERM", run.run.0.id());
     let status = run.exit_status();
     assert_eq!(status.signal(), Some(15), "{status:?}");
@@ -987,8 +992,9 @@ fn ap_run_i_submits_the_prompt_as_the_first_message() {
         (&["-i", "prompted", "-p", PROMPT], PROMPT),
     ] {
         let mut run = Interactive::start(&scratch, args, size(24, 80));
-        let screen = run.wait_for("\"user\":\"agent\"}");
-        assert!(screen.contains("\"terminal\":\"24x80\""), "{screen:?}");
+        let screen = run.wait_for_report();
+        assert_eq!(string(&screen, &["user"]), "agent", "{screen:?}");
+        assert_eq!(string(&screen, &["terminal"]), "24x80", "{screen:?}");
         assert_eq!(
             array(&screen, &["arguments"]),
             ["--permission-mode", "default", "--", prompt],
@@ -1005,7 +1011,7 @@ fn closing_the_terminal_of_an_interactive_run_ends_it_and_leaves_nothing() {
     let scratch = Scratch::new("closed");
     scratch.build("open", &fake(""));
     let run = Interactive::start(&scratch, &["open"], size(24, 80));
-    run.wait_for("\"user\":");
+    run.wait_for_report();
     assert_eq!(scratch.ps().len(), 1);
     // The run process, the network process, and the cleanup process.
     let processes = descendants(run.run.0.id());
@@ -1278,7 +1284,7 @@ fn ap_stop_sends_the_harness_sigterm_and_returns_once_the_vm_has_stopped() {
     // A harness in a terminal.
     scratch.build("open", &fake(""));
     let mut open = Interactive::start(&scratch, &["open"], size(24, 80));
-    open.wait_for("\"user\":");
+    open.wait_for_report();
     let rows = scratch.ps();
     assert_eq!(rows.len(), 1, "{rows:?}");
     let name = rows[0].split_whitespace().next().unwrap().to_owned();
@@ -2104,7 +2110,7 @@ fn ap_exec_answers_while_an_interactive_harness_leaves_your_keys_unread() {
     let scratch = Scratch::new("unread-keys");
     scratch.build("deaf", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
     let mut run = Interactive::start(&scratch, &["deaf"], size(30, 100));
-    run.wait_for("\"user\":");
+    run.wait_for_report();
     // The harness reads nothing after `exit`, until it ends.
     run.type_line("exit");
     let rows = scratch.ps();
@@ -2122,7 +2128,7 @@ fn ap_stop_reaches_an_interactive_harness_that_leaves_your_keys_unread() {
     let scratch = Scratch::new("stop-unread");
     scratch.build("deaf", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
     let mut run = Interactive::start(&scratch, &["deaf"], size(30, 100));
-    run.wait_for("\"user\":");
+    run.wait_for_report();
     // The harness reads nothing after `exit`, until it ends.
     run.type_line("exit");
     let rows = scratch.ps();
@@ -2316,7 +2322,7 @@ fn an_interactive_run_s_log_holds_what_your_terminal_showed() {
     let scratch = Scratch::new("shown");
     scratch.build("open", &fake(""));
     let mut run = Interactive::start(&scratch, &["open"], size(24, 80));
-    run.wait_for("\"user\":");
+    run.wait_for_report();
     let rows = scratch.ps_all();
     assert_eq!(rows.len(), 1, "{rows:?}");
     let name = rows[0][0].clone();
@@ -2329,7 +2335,7 @@ fn an_interactive_run_s_log_holds_what_your_terminal_showed() {
     assert_eq!(logs.status.code(), Some(0), "{logs:?}");
     assert!(logs.stderr.is_empty(), "{logs:?}");
     let shown = String::from_utf8_lossy(&logs.stdout);
-    assert!(shown.contains("\"terminal\":\"24x80\""), "{shown:?}");
+    assert_eq!(string(&shown, &["terminal"]), "24x80", "{shown:?}");
     assert!(shown.contains("typed clipped"), "{shown:?}");
     assert!(!shown.contains("\x1b]52"), "{shown:?}");
     assert_eq!(
@@ -2352,11 +2358,7 @@ const BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 fn trusted(scratch: &Scratch, agent: &str) -> Vec<String> {
     let (run, name, report) = start_reporting(scratch, agent, &[]);
     for variable in BUNDLE_VARIABLES {
-        let seen = format!("\"{variable}\":\"{BUNDLE}\"");
-        assert!(
-            report.contains(&seen),
-            "the harness didn't see {seen}: {report}"
-        );
+        assert_eq!(seen(&report, variable), BUNDLE, "{report}");
     }
     let bundle = scratch.exec(&name, &["cat", BUNDLE], b"");
     assert_eq!(bundle.status.code(), Some(0), "{bundle:?}");
@@ -2886,7 +2888,7 @@ fn a_repo_is_clean_at_its_commit_in_every_run() {
     let first = scratch.run(&["repo", "-p", "put git/tools/scratch.txt written"]);
     // The repository joins the harness's workspace.
     assert!(
-        first.contains(&format!("\"--add-dir\",\"{repo}\"")),
+        (array(&first, &["arguments"]).windows(2)).any(|pair| pair == ["--add-dir", repo]),
         "{first}"
     );
     let second = scratch.run(&["repo", "-p", PROMPT]);
@@ -2948,7 +2950,8 @@ fn an_mcp_server_starts_in_the_guest_when_the_harness_asks() {
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines.len(), 2, "{output:?}");
     assert!(
-        lines[0].contains("\"--mcp-config\",\"/etc/ap/mcp.json\""),
+        (array(lines[0], &["arguments"]).windows(2))
+            .any(|pair| pair == ["--mcp-config", "/etc/ap/mcp.json"]),
         "{output:?}"
     );
     assert_eq!(lines[1], "notes ran as agent", "{output:?}");
@@ -3030,13 +3033,15 @@ fn persist_sessions_keeps_a_history_for_each_host_directory() {
     });
     let run = |dir: &str, prompt: &str| scratch.run(&["kept", "--share", dir, "-p", prompt]);
     let first = run(&a, "session s1 in a");
-    assert!(
-        first.contains("\"directory\":\"/home/agent/project\""),
+    assert_eq!(
+        string(&first, &["directory"]),
+        "/home/agent/project",
         "{first}"
     );
     let other = run(&b, "session s1 in b");
-    assert!(
-        other.contains("\"directory\":\"/home/agent/project\""),
+    assert_eq!(
+        string(&other, &["directory"]),
+        "/home/agent/project",
         "{other}"
     );
     assert_eq!(sessions(&other), [], "{other}");
@@ -3052,16 +3057,18 @@ fn persist_sessions_keeps_a_history_for_each_host_directory() {
     let shared = format!("PERSIST sessions\nSHARE {a} ~/project\n");
     scratch.build("kept", &fake(&shared));
     let only = scratch.run(&["kept", "-p", PROMPT]);
-    assert!(
-        only.contains("\"directory\":\"/home/agent/project\""),
+    assert_eq!(
+        string(&only, &["directory"]),
+        "/home/agent/project",
         "{only}"
     );
     assert_eq!(sessions(&only), session("in a"), "{only}");
     let workdir = format!("{shared}WORKDIR ~/project/gone/../sub\n");
     scratch.build("kept", &fake(&workdir));
     let beneath = scratch.run(&["kept", "-p", PROMPT]);
-    assert!(
-        beneath.contains("\"directory\":\"/home/agent/project/sub\""),
+    assert_eq!(
+        string(&beneath, &["directory"]),
+        "/home/agent/project/sub",
         "{beneath}"
     );
     assert_eq!(sessions(&beneath), session("in a"), "{beneath}");

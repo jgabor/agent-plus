@@ -11,6 +11,7 @@ use std::process::{self, Command, Output, Stdio};
 
 use ap::fetch;
 use ap::store::Store;
+use t1::report::{array, string};
 use t1::started::Started;
 use t1::{guest_binary, kernel, os};
 
@@ -206,7 +207,7 @@ fn a_run_mounts_its_ro_and_rw_shares_at_their_places() {
     let (run, report, name) = scratch.start("modes");
     let name = name.as_str();
     // With several shares, the harness starts in the agent's home.
-    assert!(report.contains("\"directory\":\"/home/agent\""), "{report}");
+    assert_eq!(string(&report, &["directory"]), "/home/agent", "{report}");
 
     // The guest reads both, the `rw` share by the mirror rule.
     printed(&scratch.sh(name, "cat /srv/notes/read.txt"), "from ro\n");
@@ -311,19 +312,21 @@ fn a_run_starts_in_its_workdir_or_its_only_directory_share() {
     }
     scratch.build("only", "SHARE ./project ro\n");
     let report = scratch.run("only");
-    assert!(
-        report.contains("\"directory\":\"/home/agent/project\""),
+    assert_eq!(
+        string(&report, &["directory"]),
+        "/home/agent/project",
         "{report}"
     );
-    assert!(report.contains("\"files\":[\"sub/inner.txt\"]"), "{report}");
+    assert_eq!(array(&report, &["files"]), ["sub/inner.txt"], "{report}");
 
     scratch.build("deeper", "SHARE ./project ro\nWORKDIR ~/project/sub\n");
     let report = scratch.run("deeper");
-    assert!(
-        report.contains("\"directory\":\"/home/agent/project/sub\""),
+    assert_eq!(
+        string(&report, &["directory"]),
+        "/home/agent/project/sub",
         "{report}"
     );
-    assert!(report.contains("\"files\":[\"inner.txt\"]"), "{report}");
+    assert_eq!(array(&report, &["files"]), ["inner.txt"], "{report}");
 }
 
 // spec(SHARE): `SHARE` gives the agent a live view of a host file or directory while it runs.
@@ -346,7 +349,7 @@ fn a_run_shows_a_shared_file_and_nothing_beside_it() {
     let (_run, report, name) = scratch.start("file");
     let name = name.as_str();
     // A file share is no directory to start in.
-    assert!(report.contains("\"directory\":\"/home/agent\""), "{report}");
+    assert_eq!(string(&report, &["directory"]), "/home/agent", "{report}");
 
     // The guest reads both, the `rw` share by the mirror rule, and nothing
     // beside either one.
@@ -405,8 +408,9 @@ fn a_copy_on_write_share_keeps_the_agent_s_changes_until_they_are_discarded() {
 
     let (run, report, first) = scratch.start("cow");
     let first = first.as_str();
-    assert!(
-        report.contains("\"directory\":\"/home/agent/project\""),
+    assert_eq!(
+        string(&report, &["directory"]),
+        "/home/agent/project",
         "{report}"
     );
     // The guest writes, changes, and deletes, and sees what it did.
@@ -483,15 +487,21 @@ fn a_run_with_share_starts_in_it_and_keeps_its_changes_pending() {
     BufReader::new(run.0.stdout.take().unwrap())
         .read_line(&mut report)
         .unwrap();
-    assert!(
-        report.contains("\"directory\":\"/home/agent/project\""),
+    assert_eq!(
+        string(&report, &["directory"]),
+        "/home/agent/project",
         "{report}"
     );
     // The working directory and the Agentfile's share are the workspace.
+    let workspace = [
+        "--add-dir",
+        "/home/agent/work",
+        "--add-dir",
+        "/home/agent/project",
+        "--",
+    ];
     assert!(
-        report.contains(
-            "\"--add-dir\",\"/home/agent/work\",\"--add-dir\",\"/home/agent/project\",\"--\""
-        ),
+        (array(&report, &["arguments"]).windows(5)).any(|run| run == workspace),
         "{report}"
     );
     let ps = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
@@ -520,8 +530,9 @@ fn a_run_with_share_starts_in_it_and_keeps_its_changes_pending() {
 
     // Without `--share`, the next run starts in its `WORKDIR` again.
     let (run, report, name) = scratch.start("plain");
-    assert!(
-        report.contains("\"directory\":\"/home/agent/work\""),
+    assert_eq!(
+        string(&report, &["directory"]),
+        "/home/agent/work",
         "{report}"
     );
     let stopped = scratch.ap(&["stop", &name]);

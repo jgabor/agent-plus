@@ -508,12 +508,17 @@ directory) and writes an image into the local store.
   changes only through the Agentfile and the lockfile.
 - **Sign-in.** When the guest asks to open a URL, `ap run` asks you first.
   It asks only for a URL that starts with `https://` and a host, and refuses
-  any other URL without asking. The question shows the URL escaped as
-  approval prompts are (see [Grants](#grants)), on one line at the bottom
-  of your terminal, and no is the default. One question is open at a time,
-  and a request that arrives while one is open is dropped. On yes, `ap`
-  starts your host's opener, `xdg-open` on Linux, with the URL as its one
-  argument and no shell. When `ap run` has no terminal, it opens nothing.
+  any other URL without asking. A URL is printable ASCII, so one with a
+  space, a control character, or any other byte is refused too. The
+  question shows the URL escaped as approval prompts are (see
+  [Grants](#grants)), on one line at the bottom of your terminal, and no is
+  the default. The first key you type answers it, and reaches nothing else.
+  While it is open, the harness's output waits, so that nothing draws over
+  the question. One question is open at a time, and a request that arrives
+  while one is open is dropped. On yes, `ap` starts your host's opener,
+  `xdg-open` on Linux, with the URL as its one argument and no shell. When
+  `ap run` has no terminal, it opens nothing. A headless run opens nothing
+  either, because it reads none of your keys.
   Sign-in pages often redirect to a local callback
   (`http://localhost:<port>` or `http://127.0.0.1:<port>`). When the URL
   names such a callback as its `redirect_uri`, as the harness's own sign-in

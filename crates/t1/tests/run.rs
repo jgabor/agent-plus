@@ -1045,6 +1045,7 @@ fn opened_once(opened: &Path, lines: usize) -> String {
 
 // spec(Run): **Sign-in.** When the guest asks to open a URL, `ap run` asks you first.
 // spec(Run): On yes, `ap` starts your host's opener, `xdg-open` on Linux, with the URL as its one argument and no shell.
+// spec(Run): The first key you type answers it, and reaches nothing else.
 #[test]
 fn ap_run_asks_you_before_it_opens_a_url_that_the_guest_asks_it_to() {
     let scratch = Scratch::new("open-url");
@@ -1098,6 +1099,7 @@ fn ap_run_asks_you_before_it_opens_a_url_that_the_guest_asks_it_to() {
 }
 
 // spec(Run): When `ap run` has no terminal, it opens nothing.
+// spec(Run): A headless run opens nothing either, because it reads none of your keys.
 #[test]
 fn a_headless_run_opens_nothing() {
     let scratch = Scratch::new("open-headless");

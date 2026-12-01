@@ -271,6 +271,7 @@ mod tests {
     use super::*;
 
     // spec(Run): It asks only for a URL that starts with `https://` and a host, and refuses any other URL without asking.
+    // spec(Run): A URL is printable ASCII, so one with a space, a control character, or any other byte is refused too.
     #[test]
     fn only_a_url_that_starts_with_https_and_a_host_is_asked_about() {
         for url in [

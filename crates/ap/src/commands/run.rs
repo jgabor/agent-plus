@@ -1716,6 +1716,7 @@ mod tests {
     }
 
     // spec(Run): The question shows the URL escaped as approval prompts are (see [Grants](#grants)), on one line at the bottom of your terminal, and no is the default.
+    // spec(Run): While it is open, the harness's output waits, so that nothing draws over the question.
     #[test]
     fn the_question_is_on_the_bottom_row_and_output_waits_for_the_answer() {
         let (stdout, stderr) = (Sent::default(), Sent::default());

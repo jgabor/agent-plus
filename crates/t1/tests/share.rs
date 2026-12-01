@@ -501,7 +501,7 @@ fn a_run_with_share_starts_in_it_and_keeps_its_changes_pending() {
         "--",
     ];
     assert!(
-        (array(&report, &["arguments"]).windows(5)).any(|run| run == workspace),
+        (array(&report, &["arguments"]).windows(workspace.len())).any(|part| part == workspace),
         "{report}"
     );
     let ps = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();

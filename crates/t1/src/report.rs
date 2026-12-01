@@ -3,11 +3,22 @@
 
 use extensions::json::{self, Value};
 
+/// The report's line in `output`, from its start to the end of `output`.
+fn start(output: &str) -> Option<&str> {
+    (output.find("{\"arguments\":")).map(|at| &output[at..])
+}
+
+/// Whether `output` holds the whole report, up to the end of its line, as a
+/// terminal shows it once the harness has reported.
+pub fn shown(output: &str) -> bool {
+    start(output).is_some_and(|line| line.contains('\n'))
+}
+
 /// The report in `output`, which may hold more than the report, as a
 /// terminal's does.
 fn read(output: &str) -> Value {
-    let at = (output.find("{\"arguments\":")).unwrap_or_else(|| panic!("no report: {output:?}"));
-    let line = output[at..].lines().next().unwrap();
+    let line = start(output).unwrap_or_else(|| panic!("no report: {output:?}"));
+    let line = line.lines().next().unwrap();
     json::parse(line).unwrap_or_else(|| panic!("the report isn't JSON: {output:?}"))
 }
 

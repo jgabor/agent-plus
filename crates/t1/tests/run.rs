@@ -22,7 +22,7 @@ use ap::fetch;
 use ap::store::Store;
 use guest::linux::{open_terminal, program_has_ended, resize, take_terminal};
 use guest::protocol::Size;
-use t1::report::{array, seen, sessions, string};
+use t1::report::{array, seen, sessions, shown, string};
 use t1::started::{Started, stopped};
 use t1::{guest_binary, kernel, os};
 
@@ -884,9 +884,7 @@ impl Interactive {
     /// Waits until the terminal has shown the harness's whole report, a
     /// line that starts with `{"arguments":`, and returns all it showed.
     fn wait_for_report(&self) -> String {
-        self.wait_until("the report", |screen| {
-            (screen.split_once("{\"arguments\":")).is_some_and(|(_, rest)| rest.contains('\n'))
-        })
+        self.wait_until("the report", shown)
     }
 
     /// Waits until what the terminal has shown is `done`, and returns it.
@@ -1730,8 +1728,8 @@ fn an_interactive_run_that_ignores_job_control_goes_on_in_the_background() {
     // are ignored after it.
     let ignoring = "sh -c 'trap \"\" TTOU TTIN; exec \"$@\"' sh";
     let _shell = as_job(&scratch, &terminal, ignoring, "");
-    let shown = Arc::new(Mutex::new(Vec::new()));
-    let screen = Arc::clone(&shown);
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let screen = Arc::clone(&held);
     let (stopped, stop_reading) = io::pipe().unwrap();
     let mut side = controller;
     let reader = thread::spawn(move || {
@@ -1744,11 +1742,11 @@ fn an_interactive_run_that_ignores_job_control_goes_on_in_the_background() {
         }
     });
     let deadline = Instant::now() + SHOWN_WITHIN;
-    while !String::from_utf8_lossy(&shown.lock().unwrap()).contains("\"user\":") {
+    while !shown(&String::from_utf8_lossy(&held.lock().unwrap())) {
         assert!(
             Instant::now() < deadline,
             "the harness never showed: {:?}",
-            String::from_utf8_lossy(&shown.lock().unwrap())
+            String::from_utf8_lossy(&held.lock().unwrap())
         );
         thread::sleep(Duration::from_millis(10));
     }

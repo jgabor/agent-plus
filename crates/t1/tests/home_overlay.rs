@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::time::Duration;
 use t1::{guest_binary, kernel, os};
+use vmm::deadline::Deadline;
 
 /// How long one machine may run before the VMM stops it.
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -174,7 +175,7 @@ impl Scratch {
             request: Some(ToGuest::Run {
                 argv: argv.iter().map(|arg| arg.as_bytes().to_vec()).collect(),
             }),
-            timeout: TIMEOUT,
+            deadline: Deadline::after(TIMEOUT),
             confine: false,
             input: None,
         };

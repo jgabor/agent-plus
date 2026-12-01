@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitStatus, Stdio};
 use std::time::Duration;
 use t1::{guest_binary, kernel};
+use vmm::deadline::Deadline;
 
 const OWNER_TEST: &str = "confined_owner_process";
 const ATTEMPT_VARIABLE: &str = "AP_FLOOR_ATTEMPT";
@@ -196,7 +197,7 @@ fn confined_owner_process() {
         files: &[],
         layers: Vec::new(),
         request: None,
-        timeout: TIMEOUT,
+        deadline: Deadline::after(TIMEOUT),
         confine: env::var(CONFINE_VARIABLE).unwrap() == "on",
         input: None,
     };

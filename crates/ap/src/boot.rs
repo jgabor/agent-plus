@@ -8,10 +8,10 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::{OwnedFd, RawFd};
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use guest::protocol::{EXEC_PORT, KEYS_PORT, MAX_BODY, PORT, Start, ToGuest, ToHost};
 #[cfg(target_os = "linux")]
@@ -21,6 +21,7 @@ use guest::{
 };
 use guest::{net, root, share};
 use vmm::block::{Block, Disk};
+use vmm::deadline::Deadline;
 use vmm::fs::{Fs, Relay as ShareRelay};
 use vmm::initramfs::{self, Entry};
 use vmm::net::Net;
@@ -99,8 +100,9 @@ pub struct Guest<'a> {
     /// What to ask of the init once it is ready. Without a request, the
     /// machine powers off as soon as the init reports.
     pub request: Option<ToGuest>,
-    /// How long the guest may run, from entry to power-off.
-    pub timeout: Duration,
+    /// When the guest must have powered off. It counts no time that this
+    /// process spends stopped.
+    pub deadline: Deadline,
     /// Whether this process confines itself before the guest's first
     /// instruction. It stays confined for the rest of its life, so only a
     /// process that has done all its host work may ask.
@@ -437,17 +439,18 @@ fn relayed(
         path: "usr/bin/ap",
         target: INIT_PATH,
     }];
+    let deadline = Deadline::after(timeout);
     let guest = Guest {
         kernel: kernel.into(),
         init: init.into(),
         files: &files,
         layers: devices.layers,
         request,
-        timeout,
+        deadline: deadline.clone(),
         confine: true,
         input,
     };
-    let mut relay = Relay::start(timeout, output);
+    let mut relay = Relay::start(deadline, output);
     let result = boot_linked(guest, devices.shares, devices.link, |report| match report {
         Report::Ready(release) => relay.send(Piece::Release(release.to_owned())),
         Report::Stdout(bytes) => relay.send(Piece::Stdout(bytes.to_vec())),
@@ -468,18 +471,18 @@ enum Piece {
 }
 
 /// Hands output to a thread of its own, so that a reader that doesn't read
-/// can't hold the VM past its timeout. Each piece is acknowledged once
+/// can't hold the VM past its deadline. Each piece is acknowledged once
 /// written, and no wait goes past the deadline.
 struct Relay {
     pieces: Sender<Piece>,
     written: Receiver<()>,
     unwritten: usize,
-    deadline: Instant,
+    deadline: Deadline,
 }
 
 impl Relay {
-    /// A relay whose waits end `timeout` from now.
-    fn start(timeout: Duration, output: impl FnMut(Report) + Send + 'static) -> Self {
+    /// A relay whose waits end at `deadline`.
+    fn start(deadline: Deadline, output: impl FnMut(Report) + Send + 'static) -> Self {
         let (pieces, received) = mpsc::channel();
         let (acknowledge, written) = mpsc::channel();
         thread::spawn(move || forward(&received, &acknowledge, output));
@@ -487,7 +490,7 @@ impl Relay {
             pieces,
             written,
             unwritten: 0,
-            deadline: Instant::now() + timeout,
+            deadline,
         }
     }
 
@@ -509,12 +512,20 @@ impl Relay {
     }
 
     fn wait(&mut self) -> bool {
-        let left = self.deadline.saturating_duration_since(Instant::now());
-        let written = self.written.recv_timeout(left).is_ok();
-        if written {
-            self.unwritten -= 1;
+        loop {
+            let wait = self.deadline.wait();
+            if wait.is_zero() {
+                return false;
+            }
+            match self.written.recv_timeout(wait) {
+                Ok(()) => {
+                    self.unwritten -= 1;
+                    return true;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return false,
+            }
         }
-        written
     }
 }
 
@@ -609,7 +620,7 @@ pub fn boot_linked(
         .transpose()
         .map_err(|error| failed("can't attach the network", error))?;
     let relays = (sockets.into_iter())
-        .map(|socket| ShareRelay::new(socket, Instant::now() + guest.timeout))
+        .map(|socket| ShareRelay::new(socket, guest.deadline.clone()))
         .collect::<io::Result<_>>()
         .map_err(|error| failed("can't reach the share server", error))?;
     let parts = Parts {
@@ -644,7 +655,7 @@ pub fn boot_linked(
         confine(&readable).map_err(|error| failed("can't confine ap", error))?;
     }
     let stop = vcpu
-        .run_waking(guest.timeout, &mut machine, &waker)
+        .run_waking(&guest.deadline, &mut machine, &waker)
         .map_err(vm_failed)?;
     machine.outcome(stop, wants_status)
 }
@@ -1234,6 +1245,8 @@ mod tests {
     use std::cell::RefCell;
     use std::os::unix::net::{UnixDatagram, UnixStream};
     use std::rc::Rc;
+    use std::time::Instant;
+    use vmm::deadline::STEP;
 
     fn layer(digest: &str) -> Layer {
         Layer {
@@ -1345,7 +1358,7 @@ mod tests {
             files: &[],
             layers: (0..=MAX_DEVICES).map(|_| layer("ab")).collect(),
             request: None,
-            timeout: Duration::from_secs(1),
+            deadline: Deadline::after(Duration::from_secs(1)),
             confine: false,
             input: None,
         };
@@ -1405,7 +1418,7 @@ mod tests {
     fn a_relay_writes_every_piece_in_order_and_finishes_once_they_are_written() {
         let (seen, written) = mpsc::channel();
         let start = Instant::now();
-        let mut relay = Relay::start(Duration::from_secs(10), move |report| {
+        let mut relay = Relay::start(Deadline::after(Duration::from_secs(10)), move |report| {
             if let Report::Stdout(bytes) = report {
                 thread::sleep(Duration::from_millis(1));
                 seen.send(bytes.to_vec()).unwrap();
@@ -1428,9 +1441,10 @@ mod tests {
     fn a_reader_that_stops_reading_holds_the_relay_only_until_its_timeout() {
         let (release, released) = mpsc::channel::<()>();
         let (seen, written) = mpsc::channel();
-        let timeout = Duration::from_millis(300);
+        // Longer than a step, so the wait takes more than one.
+        let timeout = STEP + STEP / 2;
         let start = Instant::now();
-        let mut relay = Relay::start(timeout, move |report| {
+        let mut relay = Relay::start(Deadline::after(timeout), move |report| {
             if let Report::Stdout(bytes) = report {
                 if bytes == [0] {
                     let _ = released.recv();
@@ -2178,7 +2192,9 @@ mod tests {
             shares: vec![0, 1, 0],
             net: Some(Net::new(link.into(), net::MAC).unwrap()),
             relays: [share_server, other_server]
-                .map(|server| ShareRelay::new(server.into(), Instant::now()).unwrap())
+                .map(|server| {
+                    ShareRelay::new(server.into(), Deadline::after(Duration::ZERO)).unwrap()
+                })
                 .into(),
         };
         let mut driver = Driver::new(&memory, parts, None, None);

@@ -2,8 +2,14 @@
 
 #![cfg(target_os = "linux")]
 
+use std::io::Read;
+use std::path::Path;
+use std::process::{self, Command, Stdio};
 use std::time::{Duration, Instant};
-use vmm::{GuestMemory, Stop, Vcpu, Vm};
+use std::{env, fs, thread};
+use t1::started::{Started, stopped};
+use vmm::deadline::Deadline;
+use vmm::{GuestMemory, Ports, Stop, Vcpu, Vm, Waker};
 
 const PAGE: usize = 4096;
 const ENTRY: u64 = 0x1000;
@@ -187,4 +193,93 @@ fn a_panic_in_the_port_callback_unwinds_at_once_and_restores_the_signal_mask() {
         sender.send(current[0] & (1 << 39) != 0).unwrap();
     });
     assert!(receiver.recv_timeout(TIMEOUT).unwrap());
+}
+
+/// Where the stopped process writes how long its guest ran, in
+/// milliseconds. The variable makes it the stopped process.
+const REPORT_VARIABLE: &str = "T1_STOPPED_GUEST_REPORT";
+/// How long the stopped process's guest may run.
+const LIMIT: Duration = Duration::from_secs(2);
+/// How long the test keeps that process stopped, longer than its limit.
+const HOLD: Duration = Duration::from_secs(4);
+
+// spec(Run): A suspension of more than two seconds doesn't count toward them.
+// spec(ap boot): A suspension of `ap boot` by job control for more than two seconds doesn't count toward its timeout.
+#[test]
+fn a_stop_doesn_t_count_toward_a_vcpu_s_deadline() {
+    let report =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("kvm-stopped-guest-{}", process::id()));
+    let _ = fs::remove_file(&report);
+    let mut child = Started(
+        Command::new(env::current_exe().unwrap())
+            .args(["stopped_guest_process", "--exact", "--test-threads=1"])
+            .env(REPORT_VARIABLE, &report)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let guard = Instant::now() + Duration::from_secs(60);
+    let ended = |child: &mut Started| child.0.try_wait().unwrap();
+    // The process stops itself once its deadline has begun, as `SIGSTOP`
+    // from job control would.
+    loop {
+        assert!(ended(&mut child).is_none(), "the guest's process ended");
+        if stopped(child.0.id()) {
+            break;
+        }
+        assert!(Instant::now() < guard, "the guest's process didn't stop");
+        thread::sleep(Duration::from_millis(10));
+    }
+    // A stop longer than the limit, which is what this test is about.
+    thread::sleep(HOLD);
+    // SAFETY: `kill` takes and returns plain integers. The child is
+    // unreaped, so its id is still its own.
+    assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGCONT) }, 0);
+    let status = loop {
+        if let Some(status) = ended(&mut child) {
+            break status;
+        }
+        assert!(Instant::now() < guard, "the guest's process didn't end");
+        thread::sleep(Duration::from_millis(10));
+    };
+    let mut stderr = String::new();
+    let _ = child.0.stderr.take().unwrap().read_to_string(&mut stderr);
+    assert!(status.success(), "{status:?}: {stderr}");
+    let ran = fs::read_to_string(&report).unwrap();
+    fs::remove_file(&report).unwrap();
+    let ran = Duration::from_millis(ran.parse().unwrap());
+    // The guest ran for its whole limit besides the stop.
+    assert!(ran >= HOLD + LIMIT, "{ran:?}");
+}
+
+/// The process that the test above stops. It does nothing in a normal test
+/// run.
+#[test]
+fn stopped_guest_process() {
+    let Some(report) = env::var_os(REPORT_VARIABLE) else {
+        return;
+    };
+    // jmp $, so the guest spins until its deadline.
+    let (_vm, mut vcpu) = guest(&[0xeb, 0xfe]);
+    let start = Instant::now();
+    let deadline = Deadline::after(LIMIT);
+    // SAFETY: `raise` takes and returns a plain integer.
+    assert_eq!(unsafe { libc::raise(libc::SIGSTOP) }, 0);
+    let stop = vcpu
+        .run_waking(&deadline, &mut NoPorts, &Waker::default())
+        .unwrap();
+    assert_eq!(stop, Stop::TimedOut);
+    fs::write(report, start.elapsed().as_millis().to_string()).unwrap();
+}
+
+/// Ports with nothing behind them.
+struct NoPorts;
+
+impl Ports for NoPorts {
+    fn write(&mut self, _port: u16, _data: &[u8]) {}
+
+    fn read(&mut self, _port: u16, _data: &mut [u8]) -> bool {
+        false
+    }
 }

@@ -4,6 +4,7 @@
 //! below, and each ioctl number encodes the size of the struct it takes.
 
 use crate::GuestMemory;
+use crate::deadline::Deadline;
 use crate::sys::{self, Mapping};
 use std::ffi::{c_int, c_ulong, c_void};
 use std::fs::{File, OpenOptions};
@@ -16,7 +17,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread::{self, Thread};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const KVM_API_VERSION: c_int = 12;
 
@@ -579,14 +580,15 @@ impl Vcpu {
     /// Runs the guest as [`Vcpu::run`] does, with `ports` answering port
     /// reads as well as taking port writes.
     pub fn run_ports(&mut self, timeout: Duration, ports: &mut impl Ports) -> io::Result<Stop> {
-        self.run_waking(timeout, ports, &Waker::default())
+        self.run_waking(&Deadline::after(timeout), ports, &Waker::default())
     }
 
-    /// Runs the guest as [`Vcpu::run_ports`] does, and calls
-    /// [`Ports::woken`] on this thread whenever `waker` wakes it.
+    /// Runs the guest as [`Vcpu::run_ports`] does, until `deadline` in
+    /// place of a timeout, and calls [`Ports::woken`] on this thread
+    /// whenever `waker` wakes it.
     pub fn run_waking(
         &mut self,
-        timeout: Duration,
+        deadline: &Deadline,
         ports: &mut impl Ports,
         waker: &Waker,
     ) -> io::Result<Stop> {
@@ -605,7 +607,7 @@ impl Vcpu {
         let _running = Running::start(waker, vcpu_thread, kick);
 
         thread::scope(|scope| {
-            let watchdog = scope.spawn(|| watch(timeout, &done, &timed_out, kick, vcpu_thread));
+            let watchdog = scope.spawn(|| watch(deadline, &done, &timed_out, kick, vcpu_thread));
             let _cancel = CancelWatchdog {
                 done: &done,
                 watchdog: watchdog.thread(),
@@ -786,28 +788,27 @@ fn unblock_kick_signal() -> io::Result<RestoreSignalMask> {
     })
 }
 
-/// Waits for `timeout`, and then stops the vCPU unless it is `done`.
+/// Waits for `deadline`, and then stops the vCPU unless it is `done`.
 ///
 /// `immediate_exit` covers a vCPU that isn't in the guest yet, and the signal
 /// covers one that is. `immediate_exit` is set first, so whichever side of
 /// KVM's checks the signal lands on, the vCPU can't re-enter the guest.
 fn watch(
-    timeout: Duration,
+    deadline: &Deadline,
     done: &AtomicBool,
     timed_out: &AtomicBool,
     kick: &AtomicU8,
     vcpu_thread: usize,
 ) {
-    let start = Instant::now();
     loop {
         if done.load(Ordering::SeqCst) {
             return;
         }
-        let left = timeout.saturating_sub(start.elapsed());
-        if left.is_zero() {
+        let wait = deadline.wait();
+        if wait.is_zero() {
             break;
         }
-        thread::park_timeout(left);
+        thread::park_timeout(wait);
     }
     timed_out.store(true, Ordering::SeqCst);
     kick.store(1, Ordering::SeqCst);
@@ -847,6 +848,7 @@ impl Vcpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     const RUN_SIZE: usize = 4096;
     const DATA_OFFSET: u64 = 512;
@@ -1164,7 +1166,7 @@ mod tests {
         // SAFETY: this call has no preconditions.
         let this_thread = unsafe { sys::pthread_self() };
         watch(
-            Duration::from_millis(1),
+            &Deadline::after(Duration::from_millis(1)),
             &done,
             &timed_out,
             &kick,

@@ -9,6 +9,7 @@ use std::fs;
 use std::sync::OnceLock;
 use std::time::Duration;
 use t1::{guest_binary, kernel};
+use vmm::deadline::Deadline;
 
 /// Loaded once, because the helper's partial file is named per process and
 /// these tests share one.
@@ -26,7 +27,7 @@ fn boot_silent_init(timeout: Duration) -> (Result<Option<u8>, Error>, u32) {
         files: &[],
         layers: Vec::new(),
         request: None,
-        timeout,
+        deadline: Deadline::after(timeout),
         confine: false,
         input: None,
     };
@@ -66,7 +67,7 @@ fn a_commands_streams_arrive_whole_and_separate_with_its_status() {
         request: Some(ToGuest::Run {
             argv: vec![b"anything".to_vec()],
         }),
-        timeout: Duration::from_secs(30),
+        deadline: Deadline::after(Duration::from_secs(30)),
         confine: false,
         input: None,
     };

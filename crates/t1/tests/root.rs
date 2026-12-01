@@ -13,6 +13,7 @@ use std::process;
 use std::time::Duration;
 use store::Layers;
 use t1::{guest_binary, kernel};
+use vmm::deadline::Deadline;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const LEVEL: i8 = 3;
@@ -92,7 +93,7 @@ fn boot_with(init: &[u8], kernel: &[u8], layers: Vec<Layer>) -> BTreeMap<String,
         request: Some(ToGuest::Run {
             argv: PROBE.iter().map(|arg| arg.to_vec()).collect(),
         }),
-        timeout: TIMEOUT,
+        deadline: Deadline::after(TIMEOUT),
         confine: false,
         input: None,
     };

@@ -89,8 +89,9 @@ pub const RUN_PROCESS: &str = "ap-run-process";
 /// The `argv[0]` that starts `ap` as a run's cleanup process.
 pub const CLEANUP: &str = "ap-run-cleanup";
 
-/// How long a run may last. A headless run ends with its harness, so this
-/// only stops one that never does.
+/// How long a run may run. A headless run ends with its harness, so this
+/// only stops one that never does. Time that job control keeps the run
+/// suspended doesn't count, as [`vmm::deadline`] says.
 const TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The largest body either side reads.
@@ -1146,6 +1147,33 @@ fn bad_message() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vmm::deadline::{Deadline, STEP};
+
+    // spec(Run): **Time limit.** A run ends once it has run for 24 hours.
+    #[test]
+    fn a_run_ends_once_it_has_run_for_24_hours_not_counting_a_suspension() {
+        let start = Instant::now();
+        let deadline = Deadline::starting(TIMEOUT, start);
+        // While the run runs, its watchdog looks at the deadline every step.
+        let run = |from: Instant, time: Duration| {
+            let mut now = from;
+            while now < from + time {
+                now += STEP;
+                deadline.left_at(now);
+            }
+            now
+        };
+        let half = TIMEOUT / 2;
+        let suspended = run(start, half);
+        assert_eq!(deadline.left_at(suspended), half);
+        // Suspended for three days, nothing in the run looks.
+        let resumed = suspended + Duration::from_secs(3 * 24 * 60 * 60);
+        assert_eq!(deadline.left_at(resumed), half);
+        let now = run(resumed, half - STEP);
+        assert_eq!(deadline.left_at(now), STEP);
+        assert_eq!(deadline.left_at(now + STEP), Duration::ZERO);
+        assert_eq!(TIMEOUT, Duration::from_secs(24 * 60 * 60));
+    }
 
     #[test]
     fn the_runtime_directory_is_xdg_s_or_the_store_s() {

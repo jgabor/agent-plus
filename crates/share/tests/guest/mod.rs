@@ -15,7 +15,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use vmm::deadline::Deadline;
 use vmm::fs::{Relay, Server as _};
 
 pub const CANARY: &[u8] = b"a host file outside the share";
@@ -246,7 +247,7 @@ impl Guest {
     /// A guest of the server at the other end of `socket`, which runs on
     /// its own.
     pub fn over(socket: OwnedFd) -> Self {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Deadline::after(Duration::from_secs(60));
         let mut guest = Guest {
             relay: Relay::new(socket, deadline).unwrap(),
             unique: 0,
@@ -367,7 +368,7 @@ impl Drop for Guest {
     fn drop(&mut self) {
         // Closing the relay ends the server's loop.
         let (mine, _) = UnixStream::pair().unwrap();
-        self.relay = Relay::new(OwnedFd::from(mine), Instant::now()).unwrap();
+        self.relay = Relay::new(OwnedFd::from(mine), Deadline::after(Duration::ZERO)).unwrap();
         if let Some(server) = self.server.take() {
             server.join().unwrap();
         }

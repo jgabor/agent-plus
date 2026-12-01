@@ -389,13 +389,16 @@ directory) and writes an image into the local store.
   is downloaded once, however many agents use it. When the connection ends
   before a download is complete, `ap` starts the download over from its
   first byte, at most 3 more times. If the last try ends early too, it fails
-  with that try's error. `ap rm` and rebuilds free a layer only when no
-  agent or active run still needs it, and no repository an agent kept still
-  depends on it (see [REPO](#repo)). A run reads each layer from an
-  uncompressed copy in the store, which the first run that needs the layer
-  makes, after checking the layer against its digest. Later runs read the
-  copy as it is, without checking it again. A layer's copy is freed with the
-  layer.
+  with that try's error. When a server answers a download with status 618,
+  which GitHub sends for a download link that has expired, `ap` asks for it
+  again from its first URL, at most 3 more times. If the last try gets
+  status 618 too, the error says that the download link expired. `ap rm`
+  and rebuilds free a layer only when no agent or active run still needs it,
+  and no repository an agent kept still depends on it (see [REPO](#repo)). A
+  run reads each layer from an uncompressed copy in the store, which the
+  first run that needs the layer makes, after checking the layer against its
+  digest. Later runs read the copy as it is, without checking it again. A
+  layer's copy is freed with the layer.
 - **Lockfile.** `ap build` writes `Agentfile.lock` next to the Agentfile. It
   records the resolved harness version and digest, the OS image digest, the
   commit for every source, and the digest of every file `ap` downloads. A

@@ -20,9 +20,13 @@ const MAX_HEAD_BYTES: u64 = 64 * 1024;
 /// Far above any file `ap` pins, and low enough that a bad server can't fill
 /// the disk before the digest check.
 const MAX_BODY_BYTES: u64 = 1 << 30;
-/// How many times a download that ends early starts over, as many as cargo's
-/// `net.retry` allows by default.
+/// How many times a download that ends early, or whose link expired, starts
+/// over, as many as cargo's `net.retry` allows by default.
 const TRIES_AGAIN: u32 = 3;
+/// The status GitHub's release asset host answers, as `618 jwt:expired`,
+/// for a signed download link that has expired. Asking GitHub for the
+/// download again gets a new link.
+const EXPIRED: u16 = 618;
 
 /// A file to download, and the digest it must have.
 pub struct Pin<'a> {
@@ -171,18 +175,20 @@ fn download(client: &Client, url: &str) -> io::Result<Body> {
 }
 
 /// What `attempt` returns, after starting it over up to [`TRIES_AGAIN`]
-/// times while the connection ends before the download is complete. A read
-/// that ends early, and a TLS connection closed without `close_notify`, both
-/// fail with `UnexpectedEof`, and a reset fails with `ConnectionReset`.
+/// times while the connection ends before the download is complete, or the
+/// download link expired. A read that ends early, and a TLS connection
+/// closed without `close_notify`, both fail with `UnexpectedEof`, a reset
+/// fails with `ConnectionReset`, and an expired link with [`Expired`].
 fn again<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut left = TRIES_AGAIN;
     loop {
         match attempt() {
             Err(error)
-                if matches!(
+                if (matches!(
                     error.kind(),
                     io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
-                ) && left > 0 =>
+                ) || error.get_ref().is_some_and(|inner| inner.is::<Expired>()))
+                    && left > 0 =>
             {
                 left -= 1
             }
@@ -190,6 +196,21 @@ fn again<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
         }
     }
 }
+
+/// A response with the status [`EXPIRED`].
+#[derive(Debug)]
+struct Expired;
+
+impl std::fmt::Display for Expired {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "the server sent status {EXPIRED}, for a download link that expired"
+        )
+    }
+}
+
+impl std::error::Error for Expired {}
 
 pub(crate) fn wrong_digest(actual: &str, pinned: &str) -> io::Error {
     io::Error::new(
@@ -250,6 +271,9 @@ impl Response {
     /// The body, which errors if the connection ends before its full length
     /// or, when it is chunked, before its last chunk.
     fn body(self) -> io::Result<Body> {
+        if self.status == EXPIRED {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, Expired));
+        }
         if self.status != 200 {
             return Err(bad_response(&format!("status {}", self.status)));
         }

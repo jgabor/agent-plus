@@ -605,6 +605,19 @@ pub fn prove(
         (failed, Some(score)) if failed.is_empty() => score,
         (failed, _) => return Ok(Err(failed)),
     };
+    // The base of a revert may be what doesn't build, and a revert puts back a
+    // tree that was already measured.
+    let revert = prepare && base::is_exact_revert(tree, &commit)?;
+    let benched = !revert && scoring.kept.is_none() && budget_can_change(tree, &commit)?;
+    // A bench asks for the activity lock as the journey starts, so that most
+    // of its wait for other runs is over by the time its builds are done.
+    let bench = if benched {
+        let mut bench = lock::bench(tree)?;
+        bench.ask()?;
+        Some(bench)
+    } else {
+        None
+    };
     let (passing, steps, walked) = match unwalked(tree, &commit)? {
         Some(base) => {
             eprintln!(
@@ -619,12 +632,7 @@ pub fn prove(
         }
     };
     let mut place = Some(hold.keep_place());
-
-    // The base of a revert may be what doesn't build, and a revert puts back a
-    // tree that was already measured.
-    let revert = prepare && base::is_exact_revert(tree, &commit)?;
-    let benched = !revert && scoring.kept.is_none() && budget_can_change(tree, &commit)?;
-    if benched {
+    if let Some(bench) = bench {
         // The bench holds the lock alone, and other runs can use the place
         // until then.
         place = None;
@@ -632,7 +640,7 @@ pub fn prove(
         // Having the lock started the timeout again, for this proof. The
         // bench's wait only stops it, so that the proof gets it once.
         let waiting = |waiting| telling(if waiting { WAITING } else { GOING });
-        if bench::compare(tree, Some(&pr.body), &waiting)? == Verdict::Fail {
+        if bench::compare_with(tree, Some(&pr.body), bench, &waiting)? == Verdict::Fail {
             return Ok(Err(vec!["bench"]));
         }
     }

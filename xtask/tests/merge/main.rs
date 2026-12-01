@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 #[path = "../common/mod.rs"]
 mod common;
 
+mod asking;
 mod basics;
 mod counts;
 mod floor;
@@ -310,8 +311,8 @@ fn lying() -> &'static Path {
         variant(
             "lying",
             "bench.rs",
-            "    waiting(true)?;\n    let measuring = lock::exclusive(root);\n    waiting(false)?;\n",
-            "    let measuring = lock::exclusive(root);\n    waiting(true)?;\n    let _ = std::fs::write(std::env::var_os(\"LIED\").unwrap_or_default(), \"\");\n    std::thread::sleep(std::time::Duration::from_secs(120));\n",
+            "    waiting(true)?;\n    let measuring = bench.measuring();\n    waiting(false)?;\n",
+            "    let measuring = bench.measuring();\n    waiting(true)?;\n    let _ = std::fs::write(std::env::var_os(\"LIED\").unwrap_or_default(), \"\");\n    std::thread::sleep(std::time::Duration::from_secs(120));\n",
         )
     })
 }

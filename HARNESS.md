@@ -455,10 +455,9 @@ frees, because every merge waits for it. Before each package, a run of the
 tests with a place of its own lets waiting work go first. It gives its place
 to a proof under the slot that waits for one, gives up the last place while a
 merge reserves it, or lets go of the activity lock while a bench waits for
-it. Then it takes back
-what it let go: the place first, then the lock through the turnstile. While
-packages run and work waits, the run starts no more until they have ended,
-so it lets nothing go while a package runs. The nightly job does the same
+it. Then it takes back what it let go: the place first, then the lock through
+the turnstile. While packages run and work waits, the run starts no more
+until they have ended, so it lets nothing go while a package runs. The nightly job does the same
 between its checks. A proof under the slot keeps both, and so does a run
 whose parent passed its place down.
 

@@ -360,18 +360,7 @@ pub fn exclusive(root: &Path) -> Result<Hold, Problem> {
 /// that holds the lock, or waits behind another bench, doesn't count. Each
 /// try lets go once this returns. `directory` is the lock directory.
 pub fn bench_waits(directory: &Path) -> Result<bool, Problem> {
-    let free = |file: &File, shared: bool| {
-        let tried = if shared {
-            file.try_lock_shared()
-        } else {
-            file.try_lock()
-        };
-        match tried {
-            Ok(()) => Ok(true),
-            Err(TryLockError::WouldBlock) => Ok(false),
-            Err(TryLockError::Error(e)) => Err(failed(e)),
-        }
-    };
+    let free = |file: &File, shared: bool| free(file, shared).map_err(failed);
     let turnstile = Turnstile::open(directory)?;
     if free(&turnstile.0, false)? {
         return Ok(false);
@@ -529,11 +518,9 @@ fn reserve(directory: &Path) -> Result<File, Problem> {
 /// Whether a merge reserves the last place. To tell, this takes the lock alone
 /// for a moment, and a merge that reserves the place in that moment waits.
 fn reserved(directory: &Path) -> Result<bool, Problem> {
-    match open(directory, RESERVED)?.try_lock() {
-        Ok(()) => Ok(false),
-        Err(TryLockError::WouldBlock) => Ok(true),
-        Err(TryLockError::Error(e)) => Err(couldnt_take(RESERVED, e)),
-    }
+    free(&open(directory, RESERVED)?, false)
+        .map(|free| !free)
+        .map_err(|e| couldnt_take(RESERVED, e))
 }
 
 /// Whether this merge runs in a turn that its parent keeps.
@@ -811,10 +798,23 @@ fn kept(directory: &Path, name: &str) -> Result<bool, Problem> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(Problem(format!("couldn't open {name}: {e}"))),
     };
-    match file.try_lock_shared() {
-        Ok(()) => Ok(false),
-        Err(TryLockError::WouldBlock) => Ok(true),
-        Err(TryLockError::Error(e)) => Err(Problem(format!("couldn't read {name}: {e}"))),
+    free(&file, true)
+        .map(|free| !free)
+        .map_err(|e| Problem(format!("couldn't read {name}: {e}")))
+}
+
+/// Whether the lock on `file` is free, to share or to hold alone. A lock this
+/// takes lasts until `file` closes.
+fn free(file: &File, shared: bool) -> io::Result<bool> {
+    let tried = if shared {
+        file.try_lock_shared()
+    } else {
+        file.try_lock()
+    };
+    match tried {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(e)) => Err(e),
     }
 }
 
@@ -859,11 +859,9 @@ pub fn directory(root: &Path) -> Result<PathBuf, Problem> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(target_os = "linux")]
-    use super::take_place;
     use super::{
-        Ticket, Turnstile, bench_waits, merge_slot, merge_turn, open, place, reserved,
-        take_exclusive, take_shared,
+        Held, Hold, Ticket, Turnstile, bench_waits, merge_slot, merge_turn, open, reserved,
+        take_exclusive, take_place, take_shared,
     };
     use std::fs::{self, TryLockError};
     #[cfg(target_os = "linux")]
@@ -1073,7 +1071,7 @@ mod tests {
 
     /// A merge reserves the last place as it waits for the merge slot, and
     /// while it holds the slot or keeps its turn. The slot's holder tries the
-    /// last place first.
+    /// last place first. A run in another place keeps it between packages.
     #[test]
     fn a_merge_reserves_the_last_place_for_the_proof_under_the_slot() {
         let root = directory("reserve");
@@ -1084,7 +1082,7 @@ mod tests {
         other.lock().unwrap();
         let (told, heard) = channel();
         let r = root.clone();
-        let merge = holder(move || {
+        let merge = thread::spawn(move || {
             merge_slot(&r, false, move || told.send(()).unwrap())
                 .map_err(|e| e.0)
                 .unwrap()
@@ -1092,21 +1090,26 @@ mod tests {
         heard.recv().unwrap();
         assert!(reserved(), "a merge waits for the slot");
         drop(other);
-        let release = merge.recv().unwrap();
+        let slot = merge.join().unwrap();
         assert!(reserved(), "a merge holds the slot");
         let turn = merge_turn(&root).map_err(|e| e.0).unwrap();
-        release.send(()).unwrap();
-        let proof = place(&root, Some(&turn)).map_err(|e| e.0).unwrap();
-        let free = |name: &str| {
-            open(&path, name)
-                .map_err(|e| e.0)
-                .unwrap()
-                .try_lock()
-                .is_ok()
-        };
-        assert!(!free("place-1.lock"), "the proof took another place");
-        assert!(free("place-0.lock"), "the proof took two places");
+        drop(slot);
+        assert!(reserved(), "a merge keeps its turn");
+
+        let (proof, last) = take_place(&path, 2, true).map_err(|e| e.0).unwrap();
+        assert!(last, "the proof took another place");
+        let (place, last) = take_place(&path, 2, false).map_err(|e| e.0).unwrap();
+        assert!(!last, "a run took the last place");
+        let mut run = Hold::new(&path);
+        run.place = Held::Own(place);
+        assert!(
+            !run.waits().map_err(|e| e.0).unwrap(),
+            "a run let its place go"
+        );
+
         drop((proof, turn));
+        assert!(!reserved(), "the merge ended");
+        drop(run);
         fs::remove_dir_all(&root).unwrap();
     }
 

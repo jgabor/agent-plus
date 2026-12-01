@@ -207,11 +207,44 @@ fn data_on_a_closed_stream_is_a_connection_error_5_1() {
         connection.receive(data(1, 1, false)),
         connection_error(Error::StreamClosed)
     );
-    // Closed by the client's RST_STREAM.
+}
+
+#[test]
+fn a_frame_after_the_clients_reset_is_a_stream_error_5_1() {
     let mut connection = after(&[headers(1, false), reset(1)]);
     assert_eq!(
+        connection.receive(data(1, 1000, false)),
+        stream_error(1, Error::StreamClosed)
+    );
+    assert_eq!(
+        connection.receive(headers(1, true)),
+        stream_error(1, Error::StreamClosed)
+    );
+    assert_eq!(
+        connection.receive(window_update(1, 10)),
+        stream_error(1, Error::StreamClosed)
+    );
+    assert_eq!(connection.receive(priority(1)), Ok(None));
+    // Nothing answers a RST_STREAM with another, by section 5.4.2.
+    assert_eq!(connection.receive(reset(1)), Ok(None));
+    // Its DATA still counts toward the connection's window, by section
+    // 6.9, and the connection gives that back itself.
+    assert_eq!(
+        connection.receive(data(1, WINDOW - 1000, false)),
+        stream_error(1, Error::StreamClosed)
+    );
+    assert_eq!(connection.updates(), vec![window_update(0, WINDOW as u32)]);
+    // The connection goes on.
+    assert!(connection.receive(headers(3, false)).is_ok());
+    // A watching connection refuses it too.
+    let mut connection = watched(&[headers(1, false), reset(1)]);
+    assert_eq!(
+        connection.receive(window_update(1, 10)),
+        stream_error(1, Error::StreamClosed)
+    );
+    assert_eq!(
         connection.receive(data(1, 1, false)),
-        connection_error(Error::StreamClosed)
+        stream_error(1, Error::StreamClosed)
     );
 }
 

@@ -389,7 +389,7 @@ pub fn compare(
 pub fn compare_with(
     root: &Path,
     pr_body: Option<&str>,
-    bench: lock::Bench,
+    mut bench: lock::Bench,
     waiting: &dyn Fn(bool) -> Result<(), Problem>,
 ) -> Result<Verdict, Problem> {
     let budgets = read_budgets(root)?;

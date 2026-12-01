@@ -440,17 +440,22 @@ A proof whose bench will run asks for the lock as its journey starts. From
 then it keeps the turnstile, as a pending bench does, so other runs let the
 lock go and new ones wait, while its journey and its bench's builds go on
 under holds of its own. So most of the bench's wait is over by the time its
-builds are done. While another bench keeps the turnstile, that one has asked
-already, and the proof asks nothing. A proof that runs no bench asks for
-nothing, and one that stops before its bench lets the turnstile go at once.
+builds are done. A journey and the builds take about 2 minutes. If the
+builds haven't started 4 minutes after the ask, the proof lets the turnstile
+go, so a journey that runs long holds up other runs no longer than that, and
+its bench waits for the lock as one that didn't ask. While another bench
+keeps the turnstile, that one has asked already, and the proof asks nothing.
+A proof that runs no bench asks for nothing, and one that stops before its
+bench lets the turnstile go at once.
 
 **Giving way.** A bench waits at most 5 minutes for a command under `cargo
 xtask run`, or for the nightly job. A proof's bench waits from when it asks.
 Once a bench has waited that long, the run or the job holds every process it
 started still, lets go of the lock until the bench ends, and then lets them
-go on. It says so on stderr as it pauses and as it goes on. A process whose parent had already ended goes on,
-as a daemon does. A pause lasts as long as the bench, about a minute, and a
-time limit inside the command keeps counting through it. A command that
+go on. It says so on stderr as it pauses and as it goes on. A process whose
+parent had already ended goes on, as a daemon does. A pause lasts as long as
+the bench, about a minute, and a time limit inside the command keeps
+counting through it. A command that
 stopped instead would rarely finish, because a merge comes about every 15
 minutes.
 

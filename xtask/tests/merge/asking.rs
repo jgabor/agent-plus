@@ -70,8 +70,12 @@ fn turnstile_at(repo: &Repo, command: &mut Command, at: &str, then: &str) -> (bo
     let kept = common::locked(&repo.root.join(".git/xtask/turnstile.lock"));
     let running = child.try_wait().unwrap().is_none();
     fs::write(repo.temp.join(then), "").unwrap();
-    assert!(running, "it ended before the turnstile was read");
-    (kept, ended(&mut child))
+    let output = ended(&mut child);
+    assert!(
+        running,
+        "it ended before the turnstile was read: {output:?}"
+    );
+    (kept, output)
 }
 
 /// The ask doesn't hold up the proof's own journey, or its bench's builds.
@@ -99,8 +103,9 @@ fn a_proof_that_runs_no_bench_asks_for_nothing() {
     assert!(!stdout(&output).contains("bench:"), "{output:?}");
 }
 
-/// The merge goes on to post its failure, which waits here until the
-/// turnstile has been read.
+/// The journey stops after the proof asked, as the first test shows. The
+/// merge goes on to post its failure, which waits here until the turnstile
+/// has been read.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_proof_that_stops_before_its_bench_lets_the_other_runs_go_on_at_once() {

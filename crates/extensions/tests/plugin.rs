@@ -1094,9 +1094,14 @@ fn each_part_the_model_has_no_place_for_is_named_with_where_it_is() {
         ]
     );
 
-    // Codex's, under its object in a root `plugin.json`.
+    // Codex's, under its object in a root `plugin.json`, which an overlay
+    // doesn't add to.
     let openai = Source::new(&[
         (ROOT, include_str!("plugin/codex-openai.json")),
+        (
+            CODEX,
+            r#"{"apps": "./.app.json", "extensions": {"com.openai": {"onboardingSkill": "./x"}}}"#,
+        ),
         ("skills/setup/SKILL.md", &skill("setup")),
         ("hooks/hooks.json", &hooks_file("SessionStart")),
         (".app.json", r#"{"apps": {}}"#),
@@ -1140,14 +1145,16 @@ fn each_part_the_model_has_no_place_for_is_named_with_where_it_is() {
         );
     }
 
-    // With no `apps`, Codex reads `.app.json`.
-    let default = Source::new(&[(CODEX, "{}"), (".app.json", r#"{"apps": {}}"#)]);
-    let portable = Source(default.0.clone()).with(ROOT, &root("p"));
-    for source in [default, portable] {
+    // With no `apps`, or a null one, Codex's compatibility manifest reads
+    // `.app.json`. A root `plugin.json` never does.
+    for manifest in ["{}", r#"{"apps": null}"#] {
+        let default = Source::new(&[(CODEX, manifest), (".app.json", r#"{"apps": {}}"#)]);
         assert_eq!(
-            left_out(&source.plugin(Harness::Codex)),
+            left_out(&default.plugin(Harness::Codex)),
             [(Part::Apps, ".app.json", None)]
         );
+        let portable = default.with(ROOT, &root("p"));
+        assert_eq!(left_out(&portable.plugin(Harness::Codex)), []);
     }
 }
 
@@ -1165,7 +1172,7 @@ fn a_plugin_with_none_of_those_parts_has_none_left_out() {
         Source::new(&[(ROOT, &root("p")), (".lsp.json", "{}"), ("bin/tool", "")]),
         Source::new(&[(CODEX, "{}"), ("themes/dark.json", "{}")]),
         // A key with nothing in it declares nothing, and still replaces
-        // its folder.
+        // its folder. A file isn't a folder.
         Source::new(&[
             (
                 CLAUDE_CODE,
@@ -1174,7 +1181,12 @@ fn a_plugin_with_none_of_those_parts_has_none_left_out() {
             ),
             ("output-styles/terse.md", ""),
             ("themes/dark.json", "{}"),
+            ("bin", ""),
         ]),
+        Source::new(&[(
+            CODEX,
+            r#"{"apps": "", "extensions": {"com.openai": {"onboardingSkill": null}}}"#,
+        )]),
     ];
     for source in sources {
         for target in BOTH {

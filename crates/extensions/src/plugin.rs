@@ -134,7 +134,7 @@ pub struct Plugin {
 /// A part of a plugin that the neutral model has no place for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
-    /// Claude Code's.
+    // Claude Code's.
     LspServers,
     OutputStyles,
     Workflows,
@@ -144,7 +144,7 @@ pub enum Part {
     Executables,
     UserConfig,
     Channels,
-    /// Codex's.
+    // Codex's.
     Apps,
     OnboardingSkill,
 }
@@ -512,7 +512,10 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
                 .collect();
             if let Some(default) = default
                 && (set.is_empty() || part == Part::LspServers)
-                && (self.files.contains(default) || self.is_dir(default))
+                && match default.ends_with(".json") {
+                    true => self.files.contains(default),
+                    false => self.is_dir(default),
+                }
             {
                 self.leave_out(part, default, None);
             }
@@ -601,16 +604,17 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             Some(extensions @ Value::Object(_)) => extensions.get("com.openai"),
             _ => None,
         };
-        // Its apps and onboarding skill come from the same place.
+        // Its apps and onboarding skill come from the same place. Codex
+        // reads no `.app.json` for it.
         let overlay;
-        let (extension, file, apps, onboarding) = match openai {
+        let (extension, file, apps_key, onboarding) = match openai {
             Some(openai) => {
                 once(openai).map_err(|problem| match problem {
                     Problem::Repeated(key) => at(Problem::Repeated(format!("com.openai.{key}"))),
                     problem => at(problem),
                 })?;
-                let apps = "extensions.com.openai.apps";
-                (Some(openai), ROOT, apps, openai.get("onboardingSkill"))
+                let apps_key = "extensions.com.openai.apps";
+                (Some(openai), ROOT, apps_key, openai.get("onboardingSkill"))
             }
             None if self.files.contains(CODEX) => {
                 overlay = self.json(CODEX)?;
@@ -622,8 +626,8 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         self.codex_hooks(extension.and_then(|value| value.get("hooks")), file)?;
         let apps = extension
             .and_then(|value| value.get("apps"))
-            .map(|value| (value, apps));
-        self.codex_left_out(file, apps, onboarding);
+            .map(|value| (value, apps_key));
+        self.codex_left_out(file, apps, onboarding, false);
         Ok(name.to_string())
     }
 
@@ -665,23 +669,24 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         }
         self.codex_hooks(manifest.get("hooks"), CODEX)?;
         let apps = manifest.get("apps").map(|value| (value, "apps"));
-        self.codex_left_out(CODEX, apps, onboarding(manifest));
+        self.codex_left_out(CODEX, apps, onboarding(manifest), true);
         Ok(name)
     }
 
     /// Codex's apps, which `apps` declares in `file` under its key, or else
-    /// are in `.app.json`, and its onboarding skill, which `onboarding`
-    /// declares in `file`.
+    /// are in `.app.json` when `fallback` says Codex reads it, and its
+    /// onboarding skill, which `onboarding` declares in `file`.
     fn codex_left_out(
         &mut self,
         file: &str,
         apps: Option<(&Value, &'static str)>,
         onboarding: Option<&Value>,
+        fallback: bool,
     ) {
-        match apps {
+        match apps.filter(|(value, _)| !matches!(value, Value::Null)) {
             Some((value, key)) if declares(value) => self.leave_out(Part::Apps, file, Some(key)),
             Some(_) => {}
-            None if self.files.contains(APPS) => self.leave_out(Part::Apps, APPS, None),
+            None if fallback && self.files.contains(APPS) => self.leave_out(Part::Apps, APPS, None),
             None => {}
         }
         if onboarding.is_some_and(declares) {
@@ -1124,10 +1129,12 @@ impl Parts {
     }
 }
 
-/// Whether a key's value declares something: it isn't an empty list or an
-/// empty object.
+/// Whether a key's value declares something: it isn't null, empty text, an
+/// empty list, or an empty object.
 fn declares(value: &Value) -> bool {
     match value {
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
         Value::Array(values) => !values.is_empty(),
         Value::Object(members) => !members.is_empty(),
         _ => true,

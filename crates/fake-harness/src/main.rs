@@ -27,6 +27,10 @@
 //! - `lock <path>` takes an exclusive `flock` on the file at `<path>`,
 //!   making it and the directories above it, and holds the lock until the
 //!   harness exits. It fails at once if another process holds one.
+//! - `sign-in <text>` signs in with `<text>`, as the real harness does when
+//!   its login flow ends, where it keeps its sign-in, as [`steps`] says.
+//! - `signed-in` prints `signed in as` and what it signed in with, or fails
+//!   as a real harness does when it isn't signed in.
 //!
 //! Each path is relative to the working directory. Other lines are left
 //! alone, and the first step that fails stops it with status 1.

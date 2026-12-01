@@ -1130,18 +1130,27 @@ fn pass_to_exec(input: &Input, id: u32, tag: u8, body: &[u8]) -> Result<(), Erro
 }
 
 /// The cleanup process: `ap` started as [`CLEANUP`] with the run's socket as
-/// its one argument, and a pipe as its standard input. Once nothing can
-/// write to the pipe, it removes the socket.
+/// its first argument, then the directories that last as long as the run,
+/// and a pipe as its standard input. Once nothing can write to the pipe, it
+/// removes the socket and the directories, so a run whose `ap run` was
+/// killed leaves none of them.
 pub fn cleanup(args: &[OsString]) -> u8 {
-    let [socket] = args else {
+    let [socket, directories @ ..] = args else {
         return 2;
     };
     // What arrives doesn't matter, only that nothing more can.
     let _ = io::copy(&mut io::stdin(), &mut io::sink());
-    match std::fs::remove_file(socket) {
-        Ok(()) => 0,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
-        Err(_) => 1,
+    let gone = |removed: io::Result<()>| match removed {
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+        Ok(()) => true,
+    };
+    let mut all = gone(std::fs::remove_file(socket));
+    for directory in directories {
+        all &= gone(std::fs::remove_dir_all(directory));
+    }
+    match all {
+        true => 0,
+        false => 1,
     }
 }
 

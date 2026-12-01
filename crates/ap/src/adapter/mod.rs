@@ -73,24 +73,82 @@ pub fn unloaded(harness: Harness, name: &str) -> Option<String> {
     }
 }
 
-/// Where `harness` keeps its conversation history, by guest path, from
-/// SPEC.md's `PERSIST` table. A run with `PERSIST sessions` mounts the
-/// history it keeps there.
-pub fn sessions(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Claude => claude::SESSIONS,
-        Harness::Codex => codex::SESSIONS,
-    }
+/// What a share of the agent's persisted state keeps, from SPEC.md's
+/// `AUTH` and `PERSIST` sections.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keeps {
+    /// The sign-in from `AUTH login`: only these names at the share's root,
+    /// each with everything beneath it. What the guest writes at any other
+    /// name there is the run's alone.
+    SignIn(&'static [&'static str]),
+    /// The conversation history from `PERSIST sessions`: all of it.
+    Sessions,
 }
 
-/// The variables the adapter for `harness` sets for a run with `PERSIST
-/// sessions` and no `PERSIST home`, from SPEC.md's `PERSIST` section: for
-/// Codex, a `CODEX_SQLITE_HOME` of the run's own, which ends with it.
-pub fn sessions_environment(harness: Harness) -> &'static [(&'static str, &'static str)] {
-    match harness {
-        Harness::Claude => &[],
-        Harness::Codex => &[(codex::SQLITE_HOME, codex::RUN_SQLITE_HOME)],
+/// A share of the agent's persisted state that a run mounts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub keeps: Keeps,
+    /// Where the guest mounts it.
+    pub path: &'static str,
+    /// The names at its root that show the image's own files, which the
+    /// adapter manages, so they come from the image on every run.
+    pub from_image: Vec<&'static str>,
+}
+
+/// What a run of `harness` mounts of the agent's persisted state, in the
+/// order the guest mounts it, and the variables the adapter sets for it,
+/// from SPEC.md's `AUTH` and `PERSIST` sections. With `login`, the
+/// harness's configuration directory keeps its sign-in, and Claude Code is
+/// pointed at it with `CLAUDE_CONFIG_DIR`, so its first-launch state is kept
+/// there too. With `sessions`, the directory where the harness keeps its
+/// history, which is inside that one, keeps it, and Codex gets a
+/// `CODEX_SQLITE_HOME` of the run's own, which ends with it.
+pub fn persisted(
+    harness: Harness,
+    login: bool,
+    sessions: bool,
+) -> (Vec<Kept>, Vec<(&'static str, &'static str)>) {
+    let (directory, signed_in, managed, history): (_, _, &[&str], _) = match harness {
+        Harness::Claude => (
+            claude::CONFIG_DIR,
+            claude::SIGNED_IN,
+            &[claude::INSTRUCTIONS, claude::SETTINGS, claude::SKILLS],
+            claude::SESSIONS,
+        ),
+        Harness::Codex => (
+            codex::HOME_DIRECTORY,
+            codex::SIGNED_IN,
+            &[codex::INSTRUCTIONS, codex::CONFIGURATION],
+            codex::SESSIONS,
+        ),
+    };
+    let mut kept = Vec::new();
+    let mut environment = Vec::new();
+    if login {
+        let from_image = (managed.iter())
+            .filter_map(|path| path.strip_prefix(directory)?.strip_prefix('/'))
+            .collect();
+        kept.push(Kept {
+            keeps: Keeps::SignIn(signed_in),
+            path: directory,
+            from_image,
+        });
+        if harness == Harness::Claude {
+            environment.push((claude::CONFIG_DIR_VARIABLE, claude::CONFIG_DIR));
+        }
     }
+    if sessions {
+        kept.push(Kept {
+            keeps: Keeps::Sessions,
+            path: history,
+            from_image: Vec::new(),
+        });
+        if harness == Harness::Codex {
+            environment.push((codex::SQLITE_HOME, codex::RUN_SQLITE_HOME));
+        }
+    }
+    (kept, environment)
 }
 
 /// The format of MCP configuration native to `harness`, which a source with
@@ -178,8 +236,9 @@ pub struct SignIn {
     pub hosts: &'static [&'static str],
 }
 
-/// How `auth` signs `harness` in, or `None` for `AUTH login`, which isn't
-/// built yet, and for a method the harness doesn't have.
+/// How `auth` signs `harness` in, or `None` for `AUTH login`, which signs
+/// in through the harness's own flow, and for a method the harness doesn't
+/// have.
 pub fn sign_in(harness: Harness, auth: Auth) -> Option<SignIn> {
     match (harness, auth) {
         (_, Auth::Login) | (Harness::Codex, Auth::Token) => None,
@@ -198,28 +257,51 @@ pub fn sign_in(harness: Harness, auth: Auth) -> Option<SignIn> {
     }
 }
 
-/// The files a run writes in the guest for `harness`, by guest path, when
-/// it starts in `directory`, and `AUTH key` gives it `placeholder`, if it
-/// does: Claude Code's [`claude::STATE`], which trusts `directory` and
-/// approves the placeholder. The placeholder is hex, so it needs no escape.
+/// The files a run writes in the guest, each by guest path, with what it
+/// holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunFiles {
+    /// Written in the run's root, in place of what the image has there.
+    pub written: Vec<(&'static str, Vec<u8>)>,
+    /// Written once the shares are mounted, and only where nothing is.
+    pub absent: Vec<(&'static str, Vec<u8>)>,
+}
+
+/// The files a run writes in the guest for `harness` when it starts in
+/// `directory`, and `AUTH key` gives it `placeholder`, if it does: Claude
+/// Code's first-launch state, which trusts `directory` and approves the
+/// placeholder. That is [`claude::STATE`], or with `login`,
+/// [`claude::LOGIN_STATE`] in the agent's sign-in, written only when it is
+/// absent, as SPEC.md's `PERSIST` says. The placeholder is hex, so it needs
+/// no escape.
 pub fn run_files(
     harness: Harness,
     directory: &str,
     placeholder: Option<&[u8]>,
-) -> Vec<(&'static str, Vec<u8>)> {
-    match harness {
-        Harness::Claude => vec![(claude::STATE, claude::state(directory, placeholder))],
-        Harness::Codex => Vec::new(),
+    login: bool,
+) -> RunFiles {
+    match (harness, login) {
+        (Harness::Claude, false) => RunFiles {
+            written: vec![(claude::STATE, claude::state(directory, placeholder))],
+            absent: Vec::new(),
+        },
+        (Harness::Claude, true) => RunFiles {
+            written: Vec::new(),
+            absent: vec![(claude::LOGIN_STATE, claude::state(directory, placeholder))],
+        },
+        (Harness::Codex, _) => RunFiles::default(),
     }
 }
 
 /// What a file from [`run_files`], at the guest path `path`, holds when the
 /// run's working directory resolves to `directory` in the guest, or `None`
-/// when it holds the same: Claude Code's [`claude::STATE`] trusts
+/// when it holds the same: Claude Code's first-launch state trusts
 /// `directory` too, from [`claude::trust`].
 pub fn resolved_file(path: &[u8], contents: &[u8], directory: &[u8]) -> Option<Vec<u8>> {
     let directory = std::str::from_utf8(directory).ok()?;
-    (path == claude::STATE.as_bytes())
+    [claude::STATE, claude::LOGIN_STATE]
+        .iter()
+        .any(|state| path == state.as_bytes())
         .then(|| claude::trust(contents, directory))
         .flatten()
 }

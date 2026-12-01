@@ -891,7 +891,7 @@ Triage also runs `to11y rate_limit_status` for each harness the worker brief
 names. Under the owner's actions, the comment names each harness whose check
 exits 1, or whose result is stale, because nothing skips that harness while it
 is blocked until the owner fixes the check, which is usually its sign-in. It
-also names each harness whose check exits 2, because `to11y` rejects the
+also names each harness whose check exits 2, which means `to11y` rejects the
 command line, such as a harness name it no longer knows. It names no usage
 figure, plan, or reset time.
 

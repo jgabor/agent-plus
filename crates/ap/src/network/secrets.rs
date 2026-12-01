@@ -253,6 +253,7 @@ mod tests {
         assert_eq!(Injection::decode(&bytes[..bytes.len() - 1]), None);
     }
 
+    // spec(SECRET): A bound host matches in any case, with or without a final dot.
     #[test]
     fn a_bound_host_matches_in_any_case_with_or_without_a_final_dot() {
         for host in ["github.com", "GitHub.com", "github.com.", "GITHUB.COM."] {

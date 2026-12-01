@@ -2233,6 +2233,7 @@ fn env_cannot_set_what_the_adapter_sets_or_a_sign_in_name() {
 }
 
 // spec(SECRET): A bound host that is one of the harness's own hosts is an error, and so is a `SECRET` that uses a name the harness reads for sign-in.
+// spec(SECRET): A bound host matches in any case, with or without a final dot.
 #[test]
 fn a_secret_cannot_bind_a_harness_host_or_use_a_sign_in_name() {
     let scratch = Scratch::new("secret-reserved");
@@ -2246,6 +2247,11 @@ fn a_secret_cannot_bind_a_harness_host_or_use_a_sign_in_name() {
             "claude",
             "SECRET MINE @API.Anthropic.com.",
             "API.Anthropic.com.",
+        ),
+        (
+            "claude",
+            "SECRET MINE @Api.Anthropic.Com",
+            "Api.Anthropic.Com",
         ),
         (
             "claude",

@@ -1587,8 +1587,8 @@ A placeholder is 32 random hexadecimal characters, new on each run.
 Bound hosts:
 
 - Bound hosts come from the `@<host>` list. A bound host matches that exact
-  host only, not its subdomains. An `@<host>` list replaces the adapter's
-  defaults.
+  host only, not its subdomains. A bound host matches in any case, with or
+  without a final dot. An `@<host>` list replaces the adapter's defaults.
 - Well-known names have adapter defaults, so `@<host>` is optional for them.
 
   | Name | Default bound hosts |

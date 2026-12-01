@@ -192,10 +192,8 @@ fn reads_the_codex_examples() {
     ]);
     let plugin = openai.plugin(Harness::Codex);
     assert_eq!(plugin.name, "my-plugin");
-    assert_eq!(
-        names(&plugin),
-        listed(&[("skills", &["setup"]), ("hooks", &["SessionStart"])])
-    );
+    // Codex loads no hooks from a root `plugin.json`.
+    assert_eq!(names(&plugin), listed(&[("skills", &["setup"])]));
 
     // The same notes plugin in both of Codex's formats.
     let skills = ("skills/get-started/SKILL.md", skill("get-started"));
@@ -477,6 +475,8 @@ fn a_root_plugin_json_reads_skills_and_mcp_servers_as_agent_plugins_says() {
     assert_eq!(names(&hidden.plugin(Harness::Codex))["skills"], ["a"]);
 }
 
+// spec(PLUGIN): It has no hooks, because Codex loads none from it.
+// spec(PLUGIN): `ap` reads no hooks from that key or from `hooks/hooks.json`.
 #[test]
 fn a_root_plugin_json_reads_hooks_as_codex_does() {
     let openai = |hooks: &str| {
@@ -496,63 +496,82 @@ fn a_root_plugin_json_reads_hooks_as_codex_does() {
         }
         source
     };
-    let events = |source: Source| -> Vec<String> {
+    // The hooks the reader left out, as (file, key). It reads none.
+    let unread = |source: Source| -> Vec<(String, Option<&str>)> {
         let plugin = source.plugin(Harness::Claude);
         assert_eq!(plugin, source.plugin(Harness::Codex));
-        plugin.hooks.into_iter().map(|hook| hook.event).collect()
+        assert_eq!(plugin.hooks, [], "{:?}", source.0.keys());
+        (plugin.left_out.into_iter())
+            .filter(|left_out| left_out.part == Part::Hooks)
+            .map(|LeftOut { file, key, .. }| (file, key))
+            .collect()
     };
+    let key = |file: &str, key| vec![(file.to_string(), Some(key))];
+    let default = vec![("hooks/hooks.json".to_string(), None)];
 
-    // The `hooks` key replaces `hooks/hooks.json`, in each of its forms.
-    let cases = [
-        (r#""hooks": "./hooks/a.json""#, vec!["A"]),
-        (
-            r#""hooks": ["./hooks/a.json", "./hooks/b.json"]"#,
-            vec!["A", "B"],
-        ),
-        (
-            r#""hooks": {"hooks": {"Inline": [{"hooks": []}]}}"#,
-            vec!["Inline"],
-        ),
-        (
-            r#""hooks": [{"hooks": {"One": []}}, {"description": "d", "hooks": {"Two": [{}]}}]"#,
-            vec!["Two"],
-        ),
-        ("", vec!["Default"]),
+    // The `hooks` key of `com.openai`, in each of its forms, and in forms
+    // Codex would refuse, which `ap` doesn't read either.
+    let named = [
+        r#""hooks": "./hooks/a.json""#,
+        r#""hooks": ["./hooks/a.json", "./hooks/b.json"]"#,
+        r#""hooks": {"hooks": {"Inline": [{"hooks": []}]}}"#,
+        r#""hooks": [{"hooks": {"One": []}}, {"description": "d", "hooks": {"Two": [{}]}}]"#,
+        r#""hooks": {"Stop": []}"#,
+        r#""hooks": ["./hooks/a.json", {"hooks": {}}]"#,
+        r#""hooks": "./nothing""#,
+        r#""hooks": "./../x""#,
+        r#""hooks": 1"#,
     ];
-    for (hooks, expected) in cases {
-        assert_eq!(events(source(&openai(hooks))), expected, "{hooks}");
+    for hooks in named {
+        let expected = key(ROOT, "extensions.com.openai.hooks");
+        assert_eq!(unread(source(&openai(hooks))), expected, "{hooks}");
+    }
+    // A key that is absent, `null`, or empty names none.
+    for hooks in [
+        "",
+        r#""hooks": null"#,
+        r#""hooks": """#,
+        r#""hooks": []"#,
+        r#""hooks": {}"#,
+    ] {
+        assert_eq!(unread(source(&openai(hooks))), default, "{hooks}");
     }
 
     // With no `com.openai` object, `.codex-plugin/plugin.json` has them.
     let overlay = r#"{"name": "o", "hooks": "./hooks/b.json"}"#;
-    assert_eq!(events(source(&root("p")).with(CODEX, overlay)), ["B"]);
+    assert_eq!(
+        unread(source(&root("p")).with(CODEX, overlay)),
+        key(CODEX, "hooks")
+    );
+    let refused = r#"{"name": "o", "hooks": [1, "./nothing"]}"#;
+    assert_eq!(
+        unread(source(&root("p")).with(CODEX, refused)),
+        key(CODEX, "hooks")
+    );
+    let none = r#"{"name": "o", "hooks": null}"#;
+    assert_eq!(unread(source(&root("p")).with(CODEX, none)), default);
     // An object that is there replaces it, even without `hooks`.
     let other = openai(r#""interface": {}"#);
-    assert_eq!(events(source(&other).with(CODEX, overlay)), ["Default"]);
+    assert_eq!(unread(source(&other).with(CODEX, overlay)), default);
     // An `extensions` that isn't an object is ignored, as §8.1 says.
     let ignored = format!(r#"{{"$schema": "{SCHEMA}", "name": "p", "extensions": []}}"#);
-    assert_eq!(events(source(&ignored).with(CODEX, overlay)), ["B"]);
-    assert_eq!(events(source(&root("p"))), ["Default"]);
-
-    // An inline object is a hooks file, with its `hooks` key.
-    // Codex reads one with no `hooks` as having none, and refuses one with
-    // a key it doesn't define.
     assert_eq!(
-        source(&openai(r#""hooks": {"Stop": []}"#)).problem(ROOT),
-        Problem::Unknown("Stop".into())
+        unread(source(&ignored).with(CODEX, overlay)),
+        key(CODEX, "hooks")
     );
-    assert!(events(source(&openai(r#""hooks": {"description": "d"}"#))).is_empty());
+
+    // `hooks/hooks.json` is left out unread, even when it isn't a hooks
+    // file, and a plugin without it leaves out none.
+    assert_eq!(unread(source(&root("p"))), default);
+    let broken = source(&root("p")).with("hooks/hooks.json", r#"{"Stop": [1]}"#);
+    assert_eq!(unread(broken), default);
+    assert_eq!(unread(Source::new(&[(ROOT, &root("p"))])), []);
+
+    // The manifest is still one, with no key twice in an object.
     let twice = openai(r#""hooks": "./hooks/a.json", "hooks": "./hooks/b.json""#);
     assert_eq!(
         source(&twice).problem(ROOT),
         Problem::Repeated("extensions.com.openai.hooks".into())
-    );
-    assert_eq!(
-        source(&openai(r#""hooks": ["./hooks/a.json", {"hooks": {}}]"#)).problem(ROOT),
-        Problem::Kind(
-            "hooks",
-            "a path, a list of paths, a hooks object, or a list of hooks objects"
-        )
     );
 }
 
@@ -1217,6 +1236,7 @@ fn each_part_the_model_has_no_place_for_is_named_with_where_it_is() {
         assert_eq!(
             left_out(&openai.plugin(target)),
             [
+                (Part::Hooks, ROOT, Some("extensions.com.openai.hooks")),
                 (Part::Apps, ROOT, Some("extensions.com.openai.apps")),
                 (
                     Part::OnboardingSkill,
@@ -1446,13 +1466,6 @@ fn a_component_key_that_is_null_or_the_wrong_kind_is_an_error_that_names_it() {
         }
         let manifest = format!(r#"{{"$schema": "{SCHEMA}", "name": {value}}}"#);
         assert_eq!(kind(Source::new(&[(ROOT, &manifest)]), ROOT), "name");
-        let manifest = format!(
-            r#"{{"$schema": "{SCHEMA}", "name": "p", "extensions": {{"com.openai": {{"hooks": {value}}}}}}}"#
-        );
-        assert_eq!(kind(Source::new(&[(ROOT, &manifest)]), ROOT), "hooks");
-        let overlay = format!(r#"{{"hooks": {value}}}"#);
-        let source = Source::new(&[(ROOT, &root("p")), (CODEX, &overlay)]);
-        assert_eq!(kind(source, CODEX), "hooks");
     }
 }
 
@@ -1478,20 +1491,13 @@ fn a_manifest_path_starts_with_dot_slash_and_names_something_in_the_plugin() {
         (CLAUDE_CODE, manifest)
     };
     let codex = |key: &str, raw: &str| (CODEX, format!(r#"{{"name": "p", "{key}": "{raw}"}}"#));
-    let openai = |_: &str, raw: &str| {
-        let manifest = format!(
-            r#"{{"$schema": "{SCHEMA}", "name": "p", "extensions": {{"com.openai": {{"hooks": "{raw}"}}}}}}"#
-        );
-        (ROOT, manifest)
-    };
     type Manifest = fn(&str, &str) -> (&'static str, String);
-    let keys: [(Manifest, &[&str]); 3] = [
+    let keys: [(Manifest, &[&str]); 2] = [
         (
             claude,
             &["skills", "commands", "agents", "hooks", "mcpServers"],
         ),
         (codex, &["skills", "hooks", "mcpServers"]),
-        (openai, &["hooks"]),
     ];
     for (manifest, keys) in keys {
         for key in keys {
@@ -1532,22 +1538,9 @@ fn a_hooks_list_that_codex_reads_doesnt_mix_paths_and_objects() {
     let mixed = r#"["./hooks/a.json", {"hooks": {"Stop": []}}]"#;
     let what = "a path, a list of paths, a hooks object, or a list of hooks objects";
     let a = hooks_file("A");
-    let openai = format!(
-        r#"{{"$schema": "{SCHEMA}", "name": "p", "extensions": {{"com.openai": {{"hooks": {mixed}}}}}}}"#
-    );
     let compatibility = format!(r#"{{"name": "p", "hooks": {mixed}}}"#);
-    let cases = [
-        (Source::new(&[(ROOT, &openai)]), ROOT),
-        (Source::new(&[(CODEX, &compatibility)]), CODEX),
-        (
-            Source::new(&[(ROOT, &root("p")), (CODEX, &compatibility)]),
-            CODEX,
-        ),
-    ];
-    for (source, path) in cases {
-        let source = source.with("hooks/a.json", &a);
-        assert_eq!(source.problem(path), Problem::Kind("hooks", what), "{path}");
-    }
+    let source = Source::new(&[(CODEX, &compatibility), ("hooks/a.json", &a)]);
+    assert_eq!(source.problem(CODEX), Problem::Kind("hooks", what));
     // Claude Code's `hooks` takes one.
     let claude = r#"{"name": "p", "hooks": ["./hooks/a.json", {"B": [{}]}]}"#;
     let source = Source::new(&[(CLAUDE_CODE, claude), ("hooks/a.json", &a)]);

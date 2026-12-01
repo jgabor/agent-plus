@@ -591,9 +591,8 @@ fn two_packages(name: &str) -> PathBuf {
 }
 
 /// macOS can lose the end of a FIFO whose writer comes and goes while its
-/// reader opens it, so a meeting mustn't wait for that end. Another process
-/// that keeps the FIFO open for writing holds it back the same way, every
-/// time.
+/// reader opens it, so a meeting mustn't wait for that end. Another open copy
+/// of the FIFO that can write holds it back the same way, every time.
 #[test]
 fn a_meeting_at_a_fifo_does_not_wait_for_its_end() {
     let root = workspace("meet-without-end");

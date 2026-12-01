@@ -290,6 +290,8 @@ impl<'a> Agent<'a> {
     /// where its `HEAD` holds `tree`, that would replace a directory with a
     /// git-ignored file in it, and each directory in the share that would
     /// replace a git-ignored file. Git can't hold both, and that file stays.
+    /// It also puts there each git-ignored file of that `HEAD` the agent
+    /// deleted, which stays too.
     fn replacing(
         &self,
         ignore: &Gitignore,
@@ -303,17 +305,22 @@ impl<'a> Agent<'a> {
                 // A submodule is as that `HEAD` holds it already, whatever
                 // the agent made in its place. A directory is there, as
                 // `left_at` reads it, where the agent made one, or wrote in
-                // one of yours.
+                // one of yours, and a file the agent deleted is gone.
                 if entry.mode == GITLINK {
                     continue;
                 }
-                let dir = match self.records.view(&inner) {
-                    View::Agent(Entry::Dir { .. }) => true,
-                    View::Yours => self.recorded_beneath(&inner).next().is_some(),
-                    _ => false,
+                let stays = match self.records.view(&inner) {
+                    View::Agent(Entry::Dir { .. }) => Some(&mut found.dirs),
+                    View::Yours if self.recorded_beneath(&inner).next().is_some() => {
+                        Some(&mut found.dirs)
+                    }
+                    View::Absent => Some(&mut found.deleted),
+                    _ => None,
                 };
-                if dir && ignore.is_ignored(bytes_path(&inner), false) {
-                    found.dirs.insert(inner);
+                if let Some(stays) = stays
+                    && ignore.is_ignored(bytes_path(&inner), false)
+                {
+                    stays.insert(inner);
                 }
                 continue;
             }
@@ -322,6 +329,11 @@ impl<'a> Agent<'a> {
                     if self.holds_ignored(ignore, &inner, entry.id, true)? {
                         found.files.insert(inner);
                     }
+                }
+                // A directory the agent deleted, or deleted and made again,
+                // hides what that `HEAD` holds in it, recorded or not.
+                View::Absent | View::Agent(Entry::Dir { .. }) => {
+                    self.replacing(ignore, &inner, entry.id, found)?;
                 }
                 _ if self.recorded_beneath(&inner).next().is_some() => {
                     self.replacing(ignore, &inner, entry.id, found)?;
@@ -827,11 +839,13 @@ impl Share<'_> {
         // and where that hides your files, as `changed` reads them. A
         // directory it made or deleted is no file, unless it made it in
         // place of a git-ignored file its `HEAD` holds, which stays. One of
-        // yours there was never the agent's to count.
+        // yours there was never the agent's to count. A git-ignored file of
+        // that `HEAD` it deleted stays too, as `ap diff` counts it.
         let mut paths = changed(&records, &host)?;
         paths.extend(
             (agent.replacing.dirs.iter())
                 .filter(|path| records.entries.contains_key(*path))
+                .chain(&agent.replacing.deleted)
                 .cloned(),
         );
         for path in paths {

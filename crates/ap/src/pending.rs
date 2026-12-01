@@ -953,7 +953,13 @@ impl Share<'_> {
                 Landing::Files(&bare)
             }
         };
-        for path in changed(&records, &host)? {
+        // A git-ignored file the agent deleted stays where its `HEAD` holds
+        // it, so it is counted, though you don't have it.
+        let mut paths = changed(&records, &host)?;
+        if let Some(replacing) = &replacing {
+            paths.extend(replacing.deleted.iter().cloned());
+        }
+        for path in paths {
             match verdict(&records, &landed, &host, &ignore, landing, self.dir, &path)? {
                 Verdict::History | Verdict::Landed => continue,
                 Verdict::Ignored => {
@@ -1223,6 +1229,9 @@ struct Replacing {
     /// Each directory in the share, made by the agent or yours with what it
     /// wrote in it, that would replace a git-ignored file its `HEAD` holds.
     dirs: BTreeSet<Vec<u8>>,
+    /// Each git-ignored file its `HEAD` holds that the agent deleted, by
+    /// itself or with a directory above it.
+    deleted: BTreeSet<Vec<u8>>,
 }
 
 impl Replacing {

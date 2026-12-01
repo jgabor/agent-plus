@@ -1637,3 +1637,48 @@ fn a_change_to_the_share_s_own_directory_gets_no_line() {
         stdout(&output)
     );
 }
+
+/// From #1232: a git-ignored file the agent committed and then deleted, by
+/// itself or with the directory it was in, made again or not, stays as its
+/// `HEAD` holds it, so it is counted, though you don't have it, as
+/// `ap apply` counts it.
+// spec(SHARE): `ap diff` and `ap apply` report how many files they skipped, and why.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_ignored_file_the_agent_committed_and_deleted_is_counted() {
+    let scratch = Scratch::new("committed-ignored");
+    let share = &scratch.share;
+    repo::run(share, &["init", "-q"]);
+    repo::commit(share, "README", "hello\n", "start");
+    fs::write(share.join(".gitignore"), "*.log\n").unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    repo::capture(share, &pending);
+    let guest = scratch.root.join("guest");
+    repo::guest(share, &guest);
+    for file in ["build.log", "logs/debug.log", "cache/old.log"] {
+        fs::create_dir_all(guest.join(file).parent().unwrap()).unwrap();
+        fs::write(guest.join(file), "noise\n").unwrap();
+        repo::run(&guest, &["add", "-f", file]);
+    }
+    repo::run(&guest, &["commit", "-q", "-m", "logs"]);
+    repo::land(&guest, share, &pending);
+    for path in [
+        "build.log",
+        "logs/debug.log",
+        "logs",
+        "cache/old.log",
+        "cache",
+    ] {
+        record(&pending, &format!("DELETE \"{path}\""));
+    }
+    fs::create_dir(pending.join("tree/cache")).unwrap();
+    record(&pending, "DIR \"cache\" 755 opaque");
+
+    let output = scratch.ap(&["diff", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        format!("branch ap/notes/{run} would carry 1 commit\nskipped 3 git-ignored files\n")
+    );
+}

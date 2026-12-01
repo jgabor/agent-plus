@@ -2486,6 +2486,52 @@ fn a_deleted_directory_of_ignored_files_lands_as_committed() {
     );
 }
 
+/// From #1232: a git-ignored file the agent committed and then deleted, by
+/// itself or with the directory it was in, made again or not, stays as its
+/// `HEAD` holds it, so it is counted, though you don't have it.
+// spec(SHARE): `ap diff` and `ap apply` report how many files they skipped, and why.
+#[test]
+fn an_ignored_file_the_agent_committed_and_deleted_is_counted() {
+    let repository = Repository::new("committed-ignored", true, &[]);
+    fs::write(repository.share().join(".gitignore"), "*.log\n").unwrap();
+    let guest = &repository.guest;
+    let pending = &repository.pending;
+    for (path, file) in [("logs", "logs/debug.log"), ("cache", "cache/old.log")] {
+        fs::create_dir(guest.join(path)).unwrap();
+        dir(pending, path, 0o755);
+        write(pending, file, 0o644, b"noise\n");
+    }
+    for file in ["build.log", "logs/debug.log", "cache/old.log"] {
+        fs::write(guest.join(file), "noise\n").unwrap();
+        repo::run(guest, &["add", "-f", file]);
+    }
+    write(pending, "build.log", 0o644, b"noise\n");
+    repo::run(guest, &["commit", "-q", "-m", "logs"]);
+    repository.land();
+    for path in [
+        "build.log",
+        "logs/debug.log",
+        "logs",
+        "cache/old.log",
+        "cache",
+    ] {
+        record(pending, &format!("DELETE \"{path}\""));
+    }
+    fs::remove_file(pending.join("tree/build.log")).unwrap();
+    fs::remove_dir_all(pending.join("tree/logs")).unwrap();
+    fs::remove_file(pending.join("tree/cache/old.log")).unwrap();
+    record(pending, "DIR \"cache\" 755 opaque");
+
+    let output = repository.apply();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "skipped 3 git-ignored files\n");
+    assert_eq!(
+        repo::history(repository.share(), &repository.branch()),
+        repo::history(guest, "HEAD")
+    );
+}
+
 /// A file and a symlink the agent wrote, each in place of a directory its
 /// `HEAD` holds with a git-ignored file in it, are skipped, because git
 /// can't hold a file and a directory at one path. Each directory is in the

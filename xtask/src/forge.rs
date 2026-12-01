@@ -1,6 +1,7 @@
 //! What the harness reads from GitHub and writes to it.
 
 use crate::Problem;
+use crate::accepts::{self, Armed};
 use crate::json::{self, Json};
 use crate::lock::Hold;
 use crate::work;
@@ -25,17 +26,6 @@ const DESCRIPTION_LIMIT: usize = 140;
 pub struct Comment {
     pub id: u64,
     pub author: String,
-    pub body: String,
-}
-
-/// A comment that begins as `accepts::acceptance` does.
-pub struct Posted {
-    /// Empty for a deleted account.
-    pub author: String,
-    /// When GitHub took it, in seconds.
-    pub posted: i64,
-    /// When it last changed, in seconds, which is `posted` if it never did.
-    pub edited: i64,
     pub body: String,
 }
 
@@ -96,14 +86,6 @@ pub struct OpenPr {
     pub closing_issues: Vec<u64>,
     /// Whether the owner armed auto-merge, which approves a waiting PR.
     pub auto_merge: bool,
-}
-
-/// What a merge by `refresh` checks just before the squash.
-pub struct Armed {
-    pub state: String,
-    pub head: String,
-    /// When auto-merge was armed, in seconds, if it is.
-    pub auto_merge: Option<i64>,
 }
 
 pub trait Forge {
@@ -385,34 +367,14 @@ impl Gh {
 
     /// The bodies of every comment on an issue or a PR, one after another.
     pub fn comment_bodies(&self, number: u64) -> Result<String, Problem> {
-        let path = format!("{ISSUES}/{number}/comments");
-        self.text(&["api", &path, "--paginate", "--jq", ".[].body"], None)
+        self.comments_through(number, ".[].body")
     }
 
-    /// The comments on a PR that begin as `accepts::acceptance` does, oldest
-    /// first.
-    pub fn acceptances(&self, number: u64) -> Result<Vec<Posted>, Problem> {
+    /// What the `jq` filter `filter` prints of the comments on an issue or a
+    /// PR, oldest first.
+    pub fn comments_through(&self, number: u64, filter: &str) -> Result<String, Problem> {
         let path = format!("{ISSUES}/{number}/comments");
-        let filter = format!(
-            ".[] | select(.body | startswith({})) | [.user.login // \"\", .created_at, .updated_at, .body] | @json",
-            json::quoted(crate::accepts::ACCEPTS)
-        );
-        let text = self.text(&["api", &path, "--paginate", "--jq", &filter], None)?;
-        let read = |line: &str| {
-            let value = json::parse(line).ok()?;
-            let [author, posted, edited, body] = value.as_arr()? else {
-                return None;
-            };
-            Some(Posted {
-                author: author.as_str()?.to_string(),
-                posted: work::seconds(posted.as_str()?)?,
-                edited: work::seconds(edited.as_str()?)?,
-                body: body.as_str()?.to_string(),
-            })
-        };
-        text.lines()
-            .map(|line| read(line).ok_or_else(|| unexpected("gh api comments")))
-            .collect()
+        self.text(&["api", &path, "--paginate", "--jq", filter], None)
     }
 
     /// Turns auto-merge off, which `gh` does before it reads any branch.
@@ -473,25 +435,11 @@ impl Gh {
             .ok_or_else(|| unexpected("gh pr create"))
     }
 
+    /// What `accepts::read_armed` reads of PR `number`.
     pub fn armed(&self, number: u64) -> Result<Armed, Problem> {
-        let value = self.json(&[
-            "pr",
-            "view",
-            &number.to_string(),
-            "--json",
-            "state,headRefOid,autoMergeRequest",
-        ])?;
-        let read = || {
-            Some(Armed {
-                state: value.get("state")?.as_str()?.to_string(),
-                head: value.get("headRefOid")?.as_str()?.to_string(),
-                auto_merge: match value.get("autoMergeRequest")? {
-                    Json::Null => None,
-                    request => Some(work::seconds(request.get("enabledAt")?.as_str()?)?),
-                },
-            })
-        };
-        read().ok_or_else(|| unexpected("gh pr view"))
+        let number = number.to_string();
+        let value = self.json(&["pr", "view", &number, "--json", accepts::ARMED_FIELDS])?;
+        accepts::read_armed(&value).ok_or_else(|| unexpected("gh pr view"))
     }
 
     /// Whether this status is a success on this commit.
@@ -652,7 +600,7 @@ impl Forge for Gh {
     }
 }
 
-fn unexpected(command: &str) -> Problem {
+pub fn unexpected(command: &str) -> Problem {
     Problem(format!("`{command}` printed an unexpected shape"))
 }
 

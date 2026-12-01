@@ -1,14 +1,16 @@
 //! What a merge accepts: whether a PR may merge, which checks its proof runs,
 //! each budget's target and band, what the budgets count is and whether the
 //! bench passes, which counts fell, and what the owner's approval covers, in a
-//! merge and in a refresh.
+//! merge and in a refresh, with the fields of GitHub it is read from.
 //! `merge.rs` runs the sequence around it: the timeout, the slot, the trees,
-//! and the statuses. `bench.rs` measures the budgets, and `refresh.rs` runs
-//! the refresh. A change to this file waits for the owner, as `waits.rs` says.
+//! and the statuses. `bench.rs` measures the budgets, `refresh.rs` runs the
+//! refresh, and `forge.rs` runs `gh`. A change to this file waits for the
+//! owner, as `waits.rs` says.
 
 use crate::bench::Row;
-use crate::forge::{Armed, Forge, Gh, OpenPr, Posted, PullRequest};
+use crate::forge::{self, Forge, Gh, OpenPr, PullRequest};
 use crate::gate::{self, Failed, Merging};
+use crate::json::{self, Json};
 use crate::ledger::{self, Record, Scores};
 use crate::lock::Hold;
 use crate::merge::{GOING, SLOT, WAITING};
@@ -111,7 +113,7 @@ impl Mode {
 }
 
 /// How the comment that lists what merging accepts begins.
-pub const ACCEPTS: &str = "Merging this PR at `";
+const ACCEPTS: &str = "Merging this PR at `";
 /// What marks a reason that only `main`'s xtask accepted.
 const BY_MAINS: &str = "by `main`'s xtask, ";
 
@@ -131,9 +133,41 @@ pub struct Listed {
     pub reasons: Vec<String>,
 }
 
+/// A comment that begins as `acceptance` does.
+struct Posted {
+    /// Empty for a deleted account.
+    author: String,
+    /// When GitHub took it, in seconds.
+    posted: i64,
+    /// When it last changed, in seconds, which is `posted` if it never did.
+    edited: i64,
+    body: String,
+}
+
 /// Each list on PR `number` that `acceptance` wrote, oldest first.
 pub fn posted_lists(gh: &Gh, number: u64) -> Result<Vec<Listed>, Problem> {
-    Ok(acceptances(&gh.acceptances(number)?, &gh.owner()?))
+    let filter = format!(
+        ".[] | select(.body | startswith({})) | [.user.login // \"\", .created_at, .updated_at, .body] | @json",
+        json::quoted(ACCEPTS)
+    );
+    let read = |line: &str| {
+        let value = json::parse(line).ok()?;
+        let [author, posted, edited, body] = value.as_arr()? else {
+            return None;
+        };
+        Some(Posted {
+            author: author.as_str()?.to_string(),
+            posted: work::seconds(posted.as_str()?)?,
+            edited: work::seconds(edited.as_str()?)?,
+            body: body.as_str()?.to_string(),
+        })
+    };
+    let comments = gh
+        .comments_through(number, &filter)?
+        .lines()
+        .map(|line| read(line).ok_or_else(|| forge::unexpected("gh api comments")))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(acceptances(&comments, &gh.owner()?))
 }
 
 /// Each list that `acceptance` wrote, oldest first, from the comments that
@@ -302,6 +336,29 @@ pub fn approval_lapsed(
         return Ok(Some("the issue it closes changed".to_string()));
     }
     Ok(None)
+}
+
+/// What a merge by `refresh` checks just before the squash.
+pub struct Armed {
+    pub state: String,
+    pub head: String,
+    /// When auto-merge was armed, in seconds, if it is.
+    pub auto_merge: Option<i64>,
+}
+
+/// The fields of a PR that `read_armed` reads.
+pub const ARMED_FIELDS: &str = "state,headRefOid,autoMergeRequest";
+
+/// What GitHub says of a PR's auto-merge, from its `ARMED_FIELDS`.
+pub fn read_armed(value: &Json) -> Option<Armed> {
+    Some(Armed {
+        state: value.get("state")?.as_str()?.to_string(),
+        head: value.get("headRefOid")?.as_str()?.to_string(),
+        auto_merge: match value.get("autoMergeRequest")? {
+            Json::Null => None,
+            request => Some(work::seconds(request.get("enabledAt")?.as_str()?)?),
+        },
+    })
 }
 
 /// When the owner armed the PR, in seconds, by what GitHub says of it `now`,
@@ -849,10 +906,9 @@ pub fn proves_with_its_own(tree: &Path, main: &str, mode: Mode) -> Result<bool, 
 #[cfg(test)]
 mod tests {
     use super::{
-        BENCHED, Band, Listed, NOT_BENCHED, acceptance, acceptances, affects_a_budget, approved,
-        over_band, unapproved,
+        BENCHED, Band, Listed, NOT_BENCHED, Posted, acceptance, acceptances, affects_a_budget,
+        approved, over_band, unapproved,
     };
-    use crate::forge::Posted;
 
     const OWNER: &str = "o";
 

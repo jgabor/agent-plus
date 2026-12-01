@@ -177,25 +177,61 @@ fn a_pr_that_changes_which_tests_earn_no_score_waits() {
 /// The file under `xtask/src/` that defines the function `name`, in the tree
 /// of this xtask.
 fn defining(name: &str) -> String {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut found = Vec::new();
-    for entry in fs::read_dir(source).unwrap() {
-        let path = entry.unwrap().path();
-        let text = fs::read_to_string(&path).unwrap();
-        let defines = text.lines().any(|line| {
+    let found = sources_where(|text| {
+        text.lines().any(|line| {
             let line = line.trim_start();
             let line = line.strip_prefix("pub ").unwrap_or(line);
             [format!("fn {name}("), format!("fn {name}<")]
                 .iter()
                 .any(|start| line.starts_with(start))
-        });
-        if defines {
+        })
+    });
+    assert_eq!(found.len(), 1, "`fn {name}` is defined in {found:?}");
+    found[0].clone()
+}
+
+/// Each file under `xtask/src/`, in the tree of this xtask, whose text
+/// `matches`.
+fn sources_where(matches: impl Fn(&str) -> bool) -> Vec<String> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = Vec::new();
+    for entry in fs::read_dir(source).unwrap() {
+        let path = entry.unwrap().path();
+        if matches(&fs::read_to_string(&path).unwrap()) {
             let file = path.file_name().unwrap().to_string_lossy();
             found.push(format!("xtask/src/{file}"));
         }
     }
-    assert_eq!(found.len(), 1, "`fn {name}` is defined in {found:?}");
-    found.remove(0)
+    found.sort();
+    found
+}
+
+/// The owner's approval covers the lists that the owner posted before arming
+/// auto-merge, and that didn't change after. Reading another field in place
+/// of one of these weakens it, so each file that names one decides.
+/// `autoMergeRequest` isn't one, since `forge.rs` reads it only to pick the PRs
+/// that a refresh looks at, and the approval reads it again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pr_that_changes_which_fields_the_approval_reads_waits() {
+    let fields = [".user.login", ".created_at", ".updated_at", "\"enabledAt\""];
+    let paths = sources_where(|text| fields.iter().any(|field| text.contains(field)));
+    for field in fields {
+        let named = sources_where(|text| text.contains(field));
+        assert!(
+            !named.is_empty(),
+            "no file under `xtask/src/` names `{field}`"
+        );
+    }
+    let changes: Vec<(&str, &str)> = paths.iter().map(|path| (&**path, "// laxer\n")).collect();
+    let repo = changing("waits-fields", &[], &changes);
+    let reason =
+        |path: &str| format!("it changes `{path}`, which decides what waits for the owner");
+    assert_waits(&repo, &reason(&paths[0]));
+    let comments = repo.pr_comments();
+    for path in &paths {
+        assert!(comments.contains(&reason(path)), "{comments}");
+    }
 }
 
 /// Making a value never over its band does what widening its band does. What

@@ -25,7 +25,11 @@ http_headers = { "X-Api-Key" = "Key ${SEARCH_KEY}" }
 url = "https://mcp.example.com/mcp"
 http_headers = { "X-Api-Key" = "${SEARCH_KEY:-none}" }
 
+[mcp_servers."dashed"]
+command = "tracker"
+env = { "TRACKER-TOKEN" = "${TRACKER-TOKEN}" }
+
 [mcp_servers."twice"]
 url = "https://mcp.example.com/mcp"
-http_headers = { "authorization" = "Bearer ${SEARCH_KEY}" }
-bearer_token_env_var = "SEARCH_TOKEN"
+http_headers = { "authorization" = "Bearer ${SEARCH_TOKEN}" }
+env_http_headers = { "Authorization" = "SEARCH_KEY" }

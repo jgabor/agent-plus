@@ -222,17 +222,14 @@ pub fn mcp(servers: &[Server]) -> Vec<u8> {
                 } => {
                     table.push_str(&format!("command = {}\n", toml_string(command)));
                     if !args.is_empty() {
-                        let args: Vec<String> = args.iter().map(|arg| toml_string(arg)).collect();
-                        table.push_str(&format!("args = [{}]\n", args.join(", ")));
+                        table.push_str(&format!("args = {}\n", toml_array(args)));
                     }
                     let (named, env) = self::env(env);
                     if !env.is_empty() {
                         table.push_str(&format!("env = {}\n", toml_table(&env)));
                     }
                     if !named.is_empty() {
-                        let named: Vec<String> =
-                            named.iter().map(|name| toml_string(name)).collect();
-                        table.push_str(&format!("env_vars = [{}]\n", named.join(", ")));
+                        table.push_str(&format!("env_vars = {}\n", toml_array(&named)));
                     }
                 }
                 Transport::Http { url, headers } => {
@@ -305,20 +302,21 @@ fn env(env: &BTreeMap<String, String>) -> (Vec<&str>, Pairs<'_>) {
     (named, rest)
 }
 
-/// An HTTP server's headers, as Codex takes them: the variable of the first
+/// An HTTP server's headers, as Codex takes them: the variable of the
 /// `Authorization` header that is `Bearer ${VAR}`, for
-/// `bearer_token_env_var`, each other header that is only a variable, with
-/// its name, for `env_http_headers`, and the other headers.
+/// `bearer_token_env_var`, when no other header has that name in any case,
+/// each other header that is only a variable, with its name, for
+/// `env_http_headers`, and the other headers.
 fn headers(headers: &BTreeMap<String, String>) -> (Option<&str>, Pairs<'_>, Pairs<'_>) {
+    let authorization = |key: &str| key.eq_ignore_ascii_case("Authorization");
+    let alone = headers.keys().filter(|key| authorization(key)).count() == 1;
     let mut bearer = None;
     let mut named = Vec::new();
     let mut rest = Vec::new();
     for (key, value) in headers {
-        let token = (value.strip_prefix("Bearer "))
-            .and_then(variable)
-            .filter(|_| key.eq_ignore_ascii_case("Authorization"));
+        let token = (value.strip_prefix("Bearer ")).and_then(variable);
         match (token, variable(value)) {
-            (Some(token), _) if bearer.is_none() => bearer = Some(token),
+            (Some(token), _) if alone && authorization(key) => bearer = Some(token),
             (_, Some(name)) => named.push((key.as_str(), name)),
             _ => rest.push((key.as_str(), value.as_str())),
         }
@@ -334,6 +332,15 @@ fn variable(text: &str) -> Option<&str> {
     let first = characters.next()?;
     let word = |character: char| character == '_' || character.is_ascii_alphanumeric();
     (word(first) && !first.is_ascii_digit() && characters.all(word)).then_some(name)
+}
+
+/// `items` as a TOML array.
+fn toml_array(items: &[impl AsRef<str>]) -> String {
+    let items: Vec<String> = items
+        .iter()
+        .map(|item| toml_string(item.as_ref()))
+        .collect();
+    format!("[{}]", items.join(", "))
 }
 
 /// `pairs` as an inline TOML table.

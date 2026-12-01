@@ -1438,9 +1438,11 @@ Rules:
   produces a build warning that names it, and isn't registered. `ap build
   --strict` makes that an error.
 - On Codex, which expands no `${VAR}` in its configuration, the adapter
-  names the variable where Codex reads one from the guest environment: a
-  stdio server's `env` entry `X` whose value is `${X}`, a header whose value
-  is `${VAR}`, and an `Authorization` header whose value is `Bearer ${VAR}`.
+  gives Codex the variable's name where Codex reads one from the guest
+  environment: a stdio server's `env` entry `X` whose value is `${X}`, a
+  header whose value is `${VAR}`, and a server's one `Authorization` header
+  when its value is `Bearer ${VAR}`, where the name is a letter or `_`, then
+  letters, digits, and `_`.
   A server with any other `${VAR}` produces a build warning that names it,
   and gets the text as it is. `ap build --strict` makes that an error.
 

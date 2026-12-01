@@ -23,6 +23,9 @@ pub struct Record {
     pub promises: usize,
     pub passing: usize,
     pub steps: usize,
+    /// Whether the proof walked the journey. When it didn't, the journey
+    /// counts are its base record's.
+    pub walked: bool,
     pub reason: String,
     pub budgets: BTreeMap<String, f64>,
     /// Where the proof's time went. Older records have none.
@@ -179,8 +182,9 @@ impl Record {
         let base = self.base.as_deref().map_or(String::new(), |base| {
             format!("base = {}\n", toml::quoted(base))
         });
+        let walked = if self.walked { "" } else { ", walked = false" };
         let mut text = format!(
-            "issue = {}\npr = {}\ncommit = {}\n{base}date = {}\nhost = {}\nspec = {{ proven = {}, promises = {} }}\njourney = {{ passing = {}, steps = {} }}\nreason = {}\n\n[budgets]\n",
+            "issue = {}\npr = {}\ncommit = {}\n{base}date = {}\nhost = {}\nspec = {{ proven = {}, promises = {} }}\njourney = {{ passing = {}, steps = {}{walked} }}\nreason = {}\n\n[budgets]\n",
             self.issue,
             self.pr,
             toml::quoted(&self.commit),
@@ -223,6 +227,11 @@ impl Record {
             promises: count(spec, "promises")?,
             passing: count(journey, "passing")?,
             steps: count(journey, "steps")?,
+            walked: match journey.get("walked") {
+                None => true,
+                Some(Value::Bool(walked)) => *walked,
+                Some(_) => return Err("`walked` isn't true or false".to_string()),
+            },
             reason: string(&table, "reason")?,
             budgets: read_values(&table, "budgets")?,
             seconds: optional(&table, "seconds", Seconds::parse)?,
@@ -393,6 +402,7 @@ pub fn record(issue: &str, pr: &str) -> Result<Verdict, Problem> {
         promises: score.promises.len(),
         passing,
         steps,
+        walked: true,
     };
     let measured_on = base::find(&root)?;
     let record = compose(
@@ -413,6 +423,7 @@ pub struct Scores {
     pub promises: usize,
     pub passing: usize,
     pub steps: usize,
+    pub walked: bool,
 }
 
 /// The record for `commit`. Budgets that weren't measured keep their last
@@ -445,6 +456,7 @@ pub fn compose(
         promises: scores.promises,
         passing: scores.passing,
         steps: scores.steps,
+        walked: scores.walked,
         reason,
         budgets,
         seconds: None,
@@ -511,6 +523,12 @@ pub fn at_head(root: &Path) -> Result<Option<Record>, Problem> {
 
 /// The newest record in the history of a commit that the commit still holds.
 pub fn newest(root: &Path, commit: &str) -> Result<Option<Record>, Problem> {
+    Ok(newest_held(root, commit)?.map(|(record, _)| record))
+}
+
+/// The newest record in the history of a commit that the commit still holds,
+/// and the commit that wrote it.
+pub fn newest_held(root: &Path, commit: &str) -> Result<Option<(Record, String)>, Problem> {
     let pattern = format!(":(glob){DIRECTORY}/*.toml");
     let listing = base::git_text(
         root,
@@ -536,7 +554,7 @@ pub fn newest(root: &Path, commit: &str) -> Result<Option<Record>, Problem> {
         let args = ["log", "-1", "--format=%H", commit, "--", path];
         let written = base::git_text(root, &args)?;
         if !merged_after_main_moved(root, written.trim(), &record)? {
-            return Ok(Some(record));
+            return Ok(Some((record, written.trim().to_string())));
         }
     }
     Ok(None)
@@ -608,6 +626,7 @@ mod tests {
             promises: 812,
             passing: 7,
             steps: 19,
+            walked: true,
             reason: reason.to_string(),
             budgets: BTreeMap::from([
                 ("binary_bytes".to_string(), 9312000.0),
@@ -717,6 +736,28 @@ mod tests {
         assert_eq!((record.seconds, record.downloads), (None, None));
     }
 
+    /// A record says only that a journey didn't run, so every record from
+    /// before reads as one that ran.
+    #[test]
+    fn a_journey_that_did_not_run_is_said_and_round_trips() {
+        let walked = sample("");
+        assert!(
+            walked
+                .render()
+                .contains("journey = { passing = 7, steps = 19 }\n")
+        );
+        let carried = Record {
+            walked: false,
+            ..sample("")
+        };
+        let text = carried.render();
+        assert!(
+            text.contains("journey = { passing = 7, steps = 19, walked = false }\n"),
+            "{text}"
+        );
+        assert_eq!(Record::parse(&text).unwrap(), carried);
+    }
+
     #[test]
     fn a_missing_or_mistyped_field_is_an_error() {
         let good = sample("").render();
@@ -726,6 +767,7 @@ mod tests {
             ("commit = \"abc1234\"\n", "commit = 5\n"),
             ("proven = 417", "proven = -1"),
             ("steps = 19", "steps = \"19\""),
+            ("steps = 19 }", "steps = 19, walked = \"no\" }"),
             ("[budgets]\n", ""),
             ("boot_ms = 141.2\n", "boot_ms = \"fast\"\n"),
         ] {

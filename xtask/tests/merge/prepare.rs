@@ -333,7 +333,7 @@ fn a_failed_proof_posts_failure_on_the_current_head() {
 #[test]
 fn a_branch_that_does_not_rebase_posts_failure() {
     let repo = Repo::new("prepare-conflict");
-    repo.advance_main("docs.txt", "from main\n");
+    repo.advance_main(JOURNEY_READS, "from main\n");
     let head = repo.head();
     assert_failure_posted(&repo, &repo.prepare(), &head, NO_REBASE);
 }

@@ -107,7 +107,7 @@ fn land_merges_nothing_when_the_gate_fails() {
 #[test]
 fn land_merges_nothing_when_the_branch_does_not_rebase() {
     let repo = Repo::new("land-conflict");
-    repo.advance_main("docs.txt", "from main\n");
+    repo.advance_main(JOURNEY_READS, "from main\n");
     let repo = repo.on_main();
     let head = repo.head();
     assert_failure_posted(&repo, &repo.land(), &head, NO_REBASE);

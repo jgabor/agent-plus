@@ -138,7 +138,7 @@ fn a_merge_rebases_onto_the_newest_main() {
 #[test]
 fn a_conflict_stops_the_merge_and_leaves_the_branch() {
     let repo = Repo::new("conflict");
-    repo.advance_main("docs.txt", "from main\n");
+    repo.advance_main(JOURNEY_READS, "from main\n");
     let before = repo.head();
     let output = repo.merge();
     assert_refused(&repo, &output, "rebase");

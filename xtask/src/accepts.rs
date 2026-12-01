@@ -605,8 +605,19 @@ pub fn prove(
         (failed, Some(score)) if failed.is_empty() => score,
         (failed, _) => return Ok(Err(failed)),
     };
-    starting("journey");
-    let (passing, steps) = journey::count(tree)?;
+    let (passing, steps, walked) = match unwalked(tree, &commit)? {
+        Some(base) => {
+            eprintln!(
+                "journey: nothing it reads changed since the base's record, so no step ran, and the record keeps that record's counts. HARNESS.md says what it reads"
+            );
+            (base.passing, base.steps, false)
+        }
+        None => {
+            starting("journey");
+            let (passing, steps) = journey::count(tree)?;
+            (passing, steps, true)
+        }
+    };
     let mut place = Some(hold.keep_place());
 
     // The base of a revert may be what doesn't build, and a revert puts back a
@@ -630,6 +641,7 @@ pub fn prove(
         promises: score.promises.len(),
         passing,
         steps,
+        walked,
     };
     let mut record = ledger::compose(
         tree,
@@ -802,11 +814,29 @@ const NO_COUNT: [&str; 5] = [
     "xtask/tests/",
 ];
 
+/// The paths that differ between two commits, each ended by a NUL.
+fn changed(root: &Path, from: &str, to: &str) -> Result<String, Problem> {
+    base::git_text(
+        root,
+        &["diff", "--name-only", "--no-renames", "-z", from, to],
+    )
+}
+
+/// The base's record, when nothing that the journey reads differs between the
+/// commit that wrote it and the rebased head, so that its journey counts are
+/// this tree's. The newest record that can be a floor is the one read, and
+/// anything that merged after it without one is in the difference.
+fn unwalked(tree: &Path, commit: &str) -> Result<Option<Record>, Problem> {
+    let Some((record, written)) = ledger::newest_held(tree, commit)? else {
+        return Ok(None);
+    };
+    let changed = changed(tree, &written, "HEAD")?;
+    Ok((!changed.split('\0').any(journey::reads)).then_some(record))
+}
+
 /// Whether `head` changes a path that a count can come from.
 fn can_raise_a_count(root: &Path, commit: &str, head: &str) -> Result<bool, Problem> {
-    let args = ["diff", "--name-only", "--no-renames", "-z", commit, head];
-    let changed = base::git_text(root, &args)?;
-    Ok(changed
+    Ok(changed(root, commit, head)?
         .split('\0')
         .filter(|path| !path.is_empty())
         .any(|path| {
@@ -820,9 +850,9 @@ fn can_raise_a_count(root: &Path, commit: &str, head: &str) -> Result<bool, Prob
 /// from, how it is built, what it boots, how a budget is measured, or how
 /// what was measured is judged.
 fn budget_can_change(tree: &Path, commit: &str) -> Result<bool, Problem> {
-    let args = ["diff", "--name-only", "--no-renames", "-z", commit, "HEAD"];
-    let changed = base::git_text(tree, &args)?;
-    Ok(changed.split('\0').any(affects_a_budget))
+    Ok(changed(tree, commit, "HEAD")?
+        .split('\0')
+        .any(affects_a_budget))
 }
 
 /// The packages under `crates/` that `ap` and `fake-harness` are built from,

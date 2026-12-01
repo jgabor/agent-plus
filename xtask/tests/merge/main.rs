@@ -48,6 +48,8 @@ const BUDGETS_EDITED: &str =
     "# edited\n[[budget]]\nkey = \"version_ms\"\nname = \"v\"\nband_pct = 20.0\nband_abs = 25.0\n";
 const BUDGETS: &str =
     "[[budget]]\nkey = \"version_ms\"\nname = \"v\"\nband_pct = 20.0\nband_abs = 25.0\n";
+/// A file that the journey reads, and nothing else.
+const JOURNEY_READS: &str = "harness/journey/notes.txt";
 const BRANCH: &str = "7-x";
 const HILL_NONE: &str = "Closes #7.\n\nHill: none, tooling.\n";
 /// What a merge says when another run holds the slot.
@@ -335,13 +337,14 @@ struct Repo {
 
 impl Repo {
     /// `main` holds a base record with no proven promises and one passing
-    /// step. Branch `7-x` adds `docs.txt`, and is pushed and checked out.
+    /// step. Branch `7-x` adds a file that the journey reads, so its proof
+    /// walks the journey, and is pushed and checked out.
     fn new(name: &str) -> Repo {
         let base = record(0, 1, "");
         Repo::with(
             name,
             &[("harness/ledger/3.toml", base.as_str())],
-            &[("docs.txt", "x\n")],
+            &[(JOURNEY_READS, "x\n")],
         )
     }
 

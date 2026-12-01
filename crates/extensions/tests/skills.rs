@@ -20,7 +20,7 @@ fn find(
     names: &[&str],
 ) -> Result<Vec<Skill>, Error> {
     skill::find(root, files.keys().map(String::as_str), names, |path| {
-        Ok(files[path].clone())
+        Ok(&files[path][..])
     })
 }
 
@@ -149,7 +149,7 @@ fn a_tree_with_no_skill_is_an_error() {
 #[test]
 fn a_read_error_names_the_file() {
     let error = skill::find("skills", ["skills/pdf/SKILL.md"], &[], |_| {
-        Err(io::Error::other("gone"))
+        Err::<&[u8], _>(io::Error::other("gone"))
     })
     .unwrap_err();
     assert!(matches!(&error, Error::Read { path, .. } if path == "skills/pdf/SKILL.md"));
@@ -642,7 +642,7 @@ fn a_key_that_readers_resolve_differently_is_refused() {
 }
 
 #[test]
-fn a_read_that_stops_past_the_bound_is_enough() {
+fn a_line_cut_by_the_bound_is_not_the_closing_fence() {
     // The first `MAX_FRONT_MATTER` bytes end in `---`, but the line goes on.
     let head = "---\nname: pdf\ndescription: d\n";
     let filler = "#".repeat(MAX_FRONT_MATTER - head.len() - "\n---".len());
@@ -651,19 +651,23 @@ fn a_read_that_stops_past_the_bound_is_enough() {
         &text.as_bytes()[MAX_FRONT_MATTER - 4..MAX_FRONT_MATTER],
         b"\n---"
     );
-    for limit in [MAX_FRONT_MATTER + 1, text.len()] {
-        let read = skill::find("pdf", ["SKILL.md"], &[], |_| {
-            Ok(text.as_bytes()[..limit].to_vec())
-        });
-        assert!(
-            matches!(
-                read,
-                Err(Error::Invalid {
-                    problem: Problem::TooLong,
-                    ..
-                })
-            ),
-            "{limit}: {read:?}"
-        );
-    }
+    assert_eq!(problem("pdf", &text), Problem::TooLong);
+}
+
+#[test]
+fn an_endless_file_is_too_long() {
+    let mut file = io::Read::take(io::Read::chain(&b"---\n"[..], io::repeat(b'#')), u64::MAX);
+    let mut opened = Some(&mut file);
+    let read = skill::find("pdf", ["SKILL.md"], &[], |_| Ok(opened.take().unwrap()));
+    assert!(
+        matches!(
+            read,
+            Err(Error::Invalid {
+                problem: Problem::TooLong,
+                ..
+            })
+        ),
+        "{read:?}"
+    );
+    assert_eq!(u64::MAX - file.limit(), MAX_FRONT_MATTER as u64 + 1);
 }

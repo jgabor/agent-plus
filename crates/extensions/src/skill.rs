@@ -152,14 +152,14 @@ impl fmt::Display for Problem {
 ///
 /// With `names`, only the skills with those names are read, and a name that
 /// no skill has is an error. Each skill's name is its directory's, so a
-/// skill that isn't asked for is never read. `read` returns a file's bytes.
-/// It may stop after `MAX_FRONT_MATTER + 1` of them, but no sooner, so a cut
-/// line is never taken for the closing `---`.
-pub fn find<'a>(
+/// skill that isn't asked for is never read. `open` opens a file, and no
+/// more than `MAX_FRONT_MATTER + 1` bytes of it are read, so a cut line is
+/// never taken for the closing `---`.
+pub fn find<'a, R: io::Read>(
     root: &str,
     paths: impl IntoIterator<Item = &'a str>,
     names: &[&str],
-    mut read: impl FnMut(&str) -> io::Result<Vec<u8>>,
+    mut open: impl FnMut(&str) -> io::Result<R>,
 ) -> Result<Vec<Skill>, Error> {
     let directories: BTreeSet<&str> = paths
         .into_iter()
@@ -200,7 +200,7 @@ pub fn find<'a>(
                 "" => SKILL_MD.to_string(),
                 directory => format!("{directory}/{SKILL_MD}"),
             };
-            let bytes = match read(&path) {
+            let bytes = match open(&path).and_then(|file| crate::bounded(file, MAX_FRONT_MATTER)) {
                 Ok(bytes) => bytes,
                 Err(error) => return Err(Error::Read { path, error }),
             };

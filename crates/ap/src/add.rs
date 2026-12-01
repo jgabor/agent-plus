@@ -279,9 +279,9 @@ fn source_dir(host: &HostPath) -> io::Result<(Walk<'_>, u16, BTreeMap<Vec<u8>, E
 
 /// The bytes of the file at `path` in `files`, which [`list_files`] made,
 /// for a reader in `extensions`.
-fn read_listed(files: &BTreeMap<String, Option<&[u8]>>, path: &str) -> io::Result<Vec<u8>> {
+fn read_listed<'a>(files: &BTreeMap<String, Option<&'a [u8]>>, path: &str) -> io::Result<&'a [u8]> {
     match files.get(path) {
-        Some(Some(data)) => Ok(data.to_vec()),
+        Some(Some(data)) => Ok(data),
         Some(None) => Err(io::Error::other("it is a symlink")),
         None => Err(io::ErrorKind::NotFound.into()),
     }

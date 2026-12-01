@@ -13,7 +13,7 @@ const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
 fn servers(format: Format, text: &str) -> Result<Vec<Server>, Error> {
     let (read, servers) = mcp::find([format.file()], format, |path| {
         assert_eq!(path, format.file());
-        Ok(text.as_bytes().to_vec())
+        Ok(text.as_bytes())
     })?;
     assert_eq!(read, format);
     Ok(servers)
@@ -455,10 +455,10 @@ fn a_source_with_both_files_is_read_from_the_one_the_caller_prefers() {
         let mut asked = Vec::new();
         let read = mcp::find(both, prefer, |path| {
             asked.push(path.to_string());
-            Ok(match path {
+            Ok(io::Cursor::new(match path {
                 ".mcp.json" => br#"{"mcpServers": {"claude": {"command": "c"}}}"#.to_vec(),
                 _ => format!(r#"{{"$schema": "{SCHEMA}", "mcpServers": {{}}}}"#).into_bytes(),
-            })
+            }))
         });
         assert_eq!(asked, [file]);
         let (format, servers) = read.unwrap();
@@ -492,7 +492,7 @@ fn a_source_with_one_file_is_read_from_it_for_either_target() {
         ] {
             let read = mcp::find([file, "README.md"], prefer, |path| {
                 assert_eq!(path, file);
-                Ok(text.as_bytes().to_vec())
+                Ok(text.as_bytes())
             });
             assert_eq!(
                 read.unwrap(),
@@ -507,7 +507,7 @@ fn a_source_with_neither_file_is_an_error() {
     let read = mcp::find(
         ["sub/.mcp.json", "sub/mcp.json", "x.mcp.json"],
         Format::ClaudeCode,
-        |_| panic!("nothing should be read"),
+        |_| -> io::Result<&[u8]> { panic!("nothing should be read") },
     );
     assert!(matches!(read, Err(Error::NoFile)), "{read:?}");
     assert_eq!(
@@ -519,7 +519,7 @@ fn a_source_with_neither_file_is_an_error() {
 #[test]
 fn a_file_that_cant_be_read_is_an_error_that_names_it() {
     let read = mcp::find(["mcp.json"], Format::ClaudeCode, |_| {
-        Err(io::Error::other("gone"))
+        Err::<&[u8], _>(io::Error::other("gone"))
     });
     match read {
         Err(error @ Error::Read { .. }) => {
@@ -546,7 +546,7 @@ fn a_file_that_isnt_json_is_an_error_that_names_it() {
                 "{format:?} {text:?}"
             );
         }
-        let read = mcp::find([format.file()], format, |_| Ok(vec![b'"', 0xff, b'"']));
+        let read = mcp::find([format.file()], format, |_| Ok(&b"\"\xff\""[..]));
         assert!(
             matches!(
                 read,
@@ -590,10 +590,9 @@ fn a_file_longer_than_the_bound_is_refused() {
     assert_eq!(servers(Format::ClaudeCode, &fits).unwrap(), []);
     let long = format!(" {fits}");
     assert_eq!(problem(Format::ClaudeCode, &long), (None, Problem::TooLong));
-    // `read` may stop one byte past the bound.
-    let read = mcp::find([".mcp.json"], Format::ClaudeCode, |_| {
-        Ok(vec![b' '; MAX_FILE + 1])
-    });
+    // An endless file is read only one byte past the bound.
+    let mut file = io::Read::take(io::repeat(b' '), u64::MAX);
+    let read = mcp::find([".mcp.json"], Format::ClaudeCode, |_| Ok(&mut file));
     assert!(
         matches!(
             read,
@@ -604,6 +603,7 @@ fn a_file_longer_than_the_bound_is_refused() {
         ),
         "{read:?}"
     );
+    assert_eq!(u64::MAX - file.limit(), MAX_FILE as u64 + 1);
 }
 
 #[test]

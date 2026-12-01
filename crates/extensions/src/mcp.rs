@@ -278,12 +278,12 @@ impl fmt::Display for Problem {
 /// files is read from the one in `prefer`, the format the caller prefers.
 /// Servers come in the file's order.
 ///
-/// `read` returns a file's bytes. It may stop after `MAX_FILE + 1` of them,
-/// but no sooner, so a file that is too long is never read as JSON.
-pub fn find<'a>(
+/// `open` opens a file, and no more than `MAX_FILE + 1` bytes of it are
+/// read, so a file that is too long is never read as JSON.
+pub fn find<'a, R: io::Read>(
     paths: impl IntoIterator<Item = &'a str>,
     prefer: Format,
-    read: impl FnOnce(&str) -> io::Result<Vec<u8>>,
+    open: impl FnOnce(&str) -> io::Result<R>,
 ) -> Result<(Format, Vec<Server>), Error> {
     let (mut claude, mut plugins) = (false, false);
     for path in paths {
@@ -299,7 +299,7 @@ pub fn find<'a>(
         .find(has)
         .ok_or(Error::NoFile)?;
     let path = format.file();
-    let bytes = match read(path) {
+    let bytes = match open(path).and_then(|file| crate::bounded(file, MAX_FILE)) {
         Ok(bytes) => bytes,
         Err(error) => {
             let path = path.to_string();

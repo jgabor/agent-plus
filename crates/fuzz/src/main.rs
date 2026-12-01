@@ -1280,9 +1280,8 @@ const HELLO: &str = "\x16\x03\x01\x00\x57\x01\x00\x00\x53\x03\x03\x00\x01\x02\x0
 /// matter. Returns whether the reader took that YAML, and so whether it was
 /// compared with yaml-rust2's loader.
 fn skill_input(input: &str) -> bool {
-    let read = |text: &str| {
-        extensions::skill::find("fuzz", ["SKILL.md"], &[], |_| Ok(text.as_bytes().to_vec()))
-    };
+    let read =
+        |text: &str| extensions::skill::find("fuzz", ["SKILL.md"], &[], |_| Ok(text.as_bytes()));
     let _ = read(input);
     if input.lines().any(|line| line.trim_end().starts_with("---")) {
         return false;
@@ -1348,8 +1347,7 @@ fn same_skill(skill: &extensions::skill::Skill, yaml: &str) {
 /// Codex's did, and so which readers were compared with Claude Code's.
 fn mcp_input(input: &str) -> (bool, bool) {
     use extensions::mcp::{self, Format};
-    let read =
-        |format: Format| mcp::find([format.file()], format, |_| Ok(input.as_bytes().to_vec()));
+    let read = |format: Format| mcp::find([format.file()], format, |_| Ok(input.as_bytes()));
     let claude = read(Format::ClaudeCode);
     let plugins = read(Format::AgentPlugins).map(|(_, plugins)| {
         same_servers(claude.map(|(_, servers)| servers), plugins);
@@ -1397,7 +1395,7 @@ fn as_claude_code(input: &str, codex: Vec<extensions::mcp::Server>) {
         file = Value::Object(vec![("mcpServers".to_string(), file)]);
     }
     let text = json_text(&file);
-    let claude = mcp::find([".mcp.json"], Format::ClaudeCode, |_| Ok(text.into_bytes()));
+    let claude = mcp::find([".mcp.json"], Format::ClaudeCode, |_| Ok(text.as_bytes()));
     same_servers(claude.map(|(_, servers)| servers), codex);
 }
 
@@ -4164,7 +4162,7 @@ mod tests {
     #[should_panic(expected = "`metadata.version`")]
     fn a_skill_yaml_rust2_reads_differently_is_found() {
         let skill = extensions::skill::find("fuzz", ["SKILL.md"], &[], |_| {
-            Ok(b"---\nname: fuzz\ndescription: d\nmetadata: {version: '1'}\n---\n".to_vec())
+            Ok(&b"---\nname: fuzz\ndescription: d\nmetadata: {version: '1'}\n---\n"[..])
         })
         .unwrap();
         same_skill(

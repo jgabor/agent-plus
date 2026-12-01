@@ -1130,17 +1130,14 @@ fn plan(
     // The first of two components with one name is the one on the earlier
     // line.
     names.sort_by_key(|(_, _, line, _)| *line);
-    let mut named: Vec<(Space, Vec<(String, usize)>)> = Vec::new();
+    let mut named: Vec<(Space, String, usize)> = Vec::new();
     for (space, name, line, what) in names {
-        let index = match named.iter().position(|(other, _)| *other == space) {
-            Some(index) => index,
-            None => {
-                named.push((space, Vec::new()));
-                named.len() - 1
-            }
-        };
-        if let Err(error) = name_once(&mut named[index].1, what, name, line) {
-            errors.push(error);
+        match (named.iter()).find(|(other, earlier, _)| *other == space && *earlier == name) {
+            Some((_, _, first)) => errors.push(fail(
+                line,
+                format!("{what} named `{name}` comes from line {first} too"),
+            )),
+            None => named.push((space, name, line)),
         }
     }
     placed.sort_by_key(|layer| layer.line);
@@ -1172,25 +1169,6 @@ fn plan(
         prompted: prompt.is_some(),
         left_out,
     })
-}
-
-/// Adds `name`, from `line`, to `named`, the names of one kind of
-/// component and the lines they come from, or fails on `line` when one
-/// came before. `what` is the kind, as "a skill".
-fn name_once(
-    named: &mut Vec<(String, usize)>,
-    what: &str,
-    name: String,
-    line: usize,
-) -> Result<(), Error> {
-    if let Some((_, first)) = named.iter().find(|(other, _)| *other == name) {
-        return Err(Error {
-            line,
-            message: format!("{what} named `{name}` comes from line {first} too"),
-        });
-    }
-    named.push((name, line));
-    Ok(())
 }
 
 /// The names that two components may not share, as SPEC.md's `PLUGIN`

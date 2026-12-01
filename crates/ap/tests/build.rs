@@ -5988,4 +5988,23 @@ fn a_plugin_s_skill_or_server_and_another_line_s_with_one_name_fail() {
     assert!(lines[1].contains("`notes`"), "{message}");
     assert!(lines[1].contains("line 4"), "{message}");
     assert!(scratch.agents().list().unwrap().is_empty());
+
+    // Two plugins with one name, whatever their components, fail too.
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./one\nPLUGIN ./two\n",
+    )
+    .unwrap();
+    agent_plugin(&dir.join("one"), "tools");
+    agent_plugin(&dir.join("two"), "tools");
+    rename_components(&dir.join("two"));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(
+        message.starts_with("Agentfile:4: a plugin named `tools`"),
+        "{message}"
+    );
+    assert!(message.contains("line 3"), "{message}");
 }

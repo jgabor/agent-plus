@@ -266,8 +266,10 @@ fn together(instructions: &[Instruction], items: &[(usize, Item)]) -> Vec<Error>
                 let name = item.instruction();
                 for host in hosts {
                     if network.as_ref().is_some_and(|network| network.denies(host)) {
+                        // A rule can't end with a dot.
+                        let rule = crate::network::normal(host);
                         fail(format!(
-                            "`NETWORK` denies `{host}`, a bound host of `{key}`. Allow it, such as with `NETWORK +{host}`"
+                            "`NETWORK` denies `{host}`, a bound host of `{key}`. Allow it, such as with `NETWORK +{rule}`"
                         ));
                     }
                 }
@@ -510,7 +512,9 @@ pub(crate) fn secret(instruction: &str, arguments: &[String]) -> Result<Secret, 
                 "`{instruction}` takes `@<host>` after its name, and then an optional `visible`, but found `{argument}`"
             ));
         };
-        let is_host = !host.is_empty()
+        // Labels of letters, digits, and `-`, with an optional final dot.
+        let is_host = (host.strip_suffix('.').unwrap_or(host).split('.'))
+            .all(|label| !label.is_empty())
             && host
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');

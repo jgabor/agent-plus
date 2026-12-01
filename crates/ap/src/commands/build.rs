@@ -1108,11 +1108,11 @@ fn plan(
         warnings.extend(layer.warnings.iter().map(|w| fail(line, w.clone())));
         for one in found {
             let skills = (one.skills.iter()).map(|skill| (Space::Skill, &skill.name, "a skill"));
-            let commands = (one.commands.iter())
-                .map(|command| (Space::Skill, &command.name, "a command"));
+            let commands =
+                (one.commands.iter()).map(|command| (Space::Skill, &command.name, "a command"));
             let agents = (one.agents.iter()).map(|agent| (Space::Agent, &agent.name, "a subagent"));
-            let servers = (one.servers.iter())
-                .map(|server| (Space::Server, &server.name, "an MCP server"));
+            let servers =
+                (one.servers.iter()).map(|server| (Space::Server, &server.name, "an MCP server"));
             for (space, name, what) in skills.chain(commands).chain(agents).chain(servers) {
                 names.push((space, name.clone(), line, what));
             }

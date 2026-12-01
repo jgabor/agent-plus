@@ -239,7 +239,9 @@ impl Layer {
         let read = |path: &str| read_listed(&files, path).map(<[u8]>::to_vec);
         let at = |path: &str| host.path().join(path).display().to_string();
         let marketplaces = [marketplace::Format::ClaudeCode, marketplace::Format::Codex];
-        let found = marketplaces.into_iter().find(|format| files.contains_key(format.file()));
+        let found = marketplaces
+            .into_iter()
+            .find(|format| files.contains_key(format.file()));
         let read_marketplace = |format: marketplace::Format| {
             marketplace::read(format, read).map_err(|error| match error {
                 marketplace::Error::Read { path, error } => {

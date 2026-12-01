@@ -206,7 +206,11 @@ pub fn plugin_dir(harness: Harness, index: usize, name: &str) -> String {
 /// format named `name`, relative to the plugin's directory, with its
 /// content, if the plugin needs one: a Claude Code plugin with none of its
 /// own, from [`claude::manifest`].
-pub fn plugin_manifest(harness: Harness, name: &str, has_one: bool) -> Option<(&'static str, Vec<u8>)> {
+pub fn plugin_manifest(
+    harness: Harness,
+    name: &str,
+    has_one: bool,
+) -> Option<(&'static str, Vec<u8>)> {
     match harness {
         Harness::Claude => (!has_one).then(|| claude::manifest(name)),
         Harness::Codex => None,

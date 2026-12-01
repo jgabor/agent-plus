@@ -1,0 +1,36 @@
+d 755 0:0 /
+d 755 0:0 /etc
+d 755 0:0 /etc/ap
+d 755 1000:1000 /etc/ap/plugins
+d 755 1000:1000 /etc/ap/plugins/1
+d 755 1000:1000 /etc/ap/plugins/1/.claude-plugin
+f 644 1000:1000 /etc/ap/plugins/1/.claude-plugin/plugin.json
+f 644 1000:1000 /etc/ap/plugins/1/.mcp.json
+d 755 1000:1000 /etc/ap/plugins/1/commands
+f 644 1000:1000 /etc/ap/plugins/1/commands/hello.md
+f 755 1000:1000 /etc/ap/plugins/1/server.sh
+d 755 1000:1000 /etc/ap/plugins/1/skills
+d 755 1000:1000 /etc/ap/plugins/1/skills/lint
+f 644 1000:1000 /etc/ap/plugins/1/skills/lint/SKILL.md
+=== /etc/ap/plugins/1/.claude-plugin/plugin.json
+{"name": "tools"}
+=== /etc/ap/plugins/1/.mcp.json
+{"mcpServers": {"notes": {"command": "${CLAUDE_PLUGIN_ROOT}/server.sh"}}}
+=== /etc/ap/plugins/1/commands/hello.md
+---
+description: Says hello.
+---
+
+Say hello.
+=== /etc/ap/plugins/1/server.sh
+#!/bin/sh
+exec cat
+=== /etc/ap/plugins/1/skills/lint/SKILL.md
+---
+name: lint
+description: Lints the code.
+---
+
+Run the linter.
+=== arguments
+--plugin-dir /etc/ap/plugins/1

@@ -252,7 +252,10 @@ impl fmt::Display for Problem {
             Problem::Repeated(key) => write!(f, "`{key}` appears twice"),
             Problem::Plugins => write!(f, "`plugins` must be a list of objects"),
             Problem::Unnamed(place) => {
-                write!(f, "the entry at {place} in `plugins` has no `name` that is text")
+                write!(
+                    f,
+                    "the entry at {place} in `plugins` has no `name` that is text"
+                )
             }
             Problem::Entry(name, problem) => write!(f, "the entry `{name}` {problem}"),
         }

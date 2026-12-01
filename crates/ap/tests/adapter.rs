@@ -1331,6 +1331,116 @@ fn each_adapter_puts_a_skill_in_its_skills_directory() {
     );
 }
 
+/// What a `PLUGIN ./tools` layer holds for `harness`, as [`skill_layer`]
+/// shows a `SKILL` layer, then what points the harness at it: Claude Code's
+/// arguments, or Codex's configuration. The plugin is in the harness's own
+/// format, with the skill `lint` and the MCP server `notes`, and for Claude
+/// Code the command `hello`.
+fn plugin_layer(harness: agentfile::Harness) -> Vec<u8> {
+    use common::erofs::Entry;
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("adapter-plugin-{harness:?}"));
+    let _ = fs::remove_dir_all(&root);
+    let tools = root.join("tools");
+    fs::create_dir_all(tools.join("skills/lint")).unwrap();
+    let skill = "---\nname: lint\ndescription: Lints the code.\n---\n\nRun the linter.\n";
+    fs::write(tools.join("skills/lint/SKILL.md"), skill).unwrap();
+    let mut files = vec![("", 0o755), ("skills", 0o755), ("skills/lint", 0o755)];
+    files.extend([("skills/lint/SKILL.md", 0o644), ("server.sh", 0o755)]);
+    fs::write(tools.join("server.sh"), "#!/bin/sh\nexec cat\n").unwrap();
+    match harness {
+        agentfile::Harness::Claude => {
+            fs::create_dir_all(tools.join(".claude-plugin")).unwrap();
+            fs::create_dir_all(tools.join("commands")).unwrap();
+            fs::write(
+                tools.join(".claude-plugin/plugin.json"),
+                "{\"name\": \"tools\"}\n",
+            )
+            .unwrap();
+            fs::write(
+                tools.join("commands/hello.md"),
+                "---\ndescription: Says hello.\n---\n\nSay hello.\n",
+            )
+            .unwrap();
+            fs::write(
+                tools.join(".mcp.json"),
+                "{\"mcpServers\": {\"notes\": {\"command\": \"${CLAUDE_PLUGIN_ROOT}/server.sh\"}}}\n",
+            )
+            .unwrap();
+            files.extend([
+                (".claude-plugin", 0o755),
+                (".claude-plugin/plugin.json", 0o644),
+                ("commands", 0o755),
+                ("commands/hello.md", 0o644),
+                (".mcp.json", 0o644),
+            ]);
+        }
+        agentfile::Harness::Codex => {
+            fs::write(
+                tools.join("plugin.json"),
+                "{\"$schema\": \"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json\", \
+                 \"name\": \"tools\"}\n",
+            )
+            .unwrap();
+            fs::write(
+                tools.join("mcp.json"),
+                "{\"$schema\": \"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json\", \
+                 \"mcpServers\": {\"notes\": {\"type\": \"stdio\", \"command\": \"./server.sh\"}}}\n",
+            )
+            .unwrap();
+            files.extend([("plugin.json", 0o644), ("mcp.json", 0o644)]);
+        }
+    }
+    // The modes come from the host, so they don't depend on the umask.
+    use std::os::unix::fs::PermissionsExt;
+    for (path, mode) in files {
+        fs::set_permissions(tools.join(path), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let host = ap::paths::HostPath::resolve("./tools", &root, &root).unwrap();
+    let (layer, found) = ap::add::Layer::plugins("./tools", &[], &host, harness, 1).unwrap();
+    let names: Vec<String> = found.into_iter().map(|plugin| plugin.name).collect();
+    let (found, owners) = common::erofs::read_image(&layer.image().unwrap());
+    let mut listing = String::new();
+    let mut contents = String::new();
+    for (path, entry) in &found {
+        let (uid, gid) = owners[path];
+        let (kind, mode) = match entry {
+            Entry::Dir(mode) => ("d", *mode),
+            Entry::File(mode, data) => {
+                contents.push_str(&format!("=== {path}\n{}", String::from_utf8_lossy(data)));
+                ("f", *mode)
+            }
+            Entry::Symlink(_) => ("l", 0o777),
+        };
+        listing.push_str(&format!("{kind} {mode:o} {uid}:{gid} {path}\n"));
+    }
+    listing.push_str(&contents);
+    match harness {
+        agentfile::Harness::Claude => {
+            let arguments = claude::plugin_arguments(names.len()).join(" ");
+            listing.push_str(&format!("=== arguments\n{arguments}\n"));
+        }
+        agentfile::Harness::Codex => {
+            for (path, content) in ap::adapter::extension_files(harness, None, &names) {
+                let content = String::from_utf8(content).unwrap();
+                listing.push_str(&format!("=== {path}\n{content}"));
+            }
+        }
+    }
+    listing.into_bytes()
+}
+
+// spec(PLUGIN): That model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
+// spec(PLUGIN): Claude Code gets `.claude-plugin/plugin.json`, and Codex gets a root `plugin.json` in the Agent Plugins 1.0 format.
+#[test]
+fn each_adapter_puts_a_plugin_where_its_harness_loads_it() {
+    golden("plugin.txt", &plugin_layer(agentfile::Harness::Claude));
+    golden_in(
+        "codex",
+        "plugin.txt",
+        &plugin_layer(agentfile::Harness::Codex),
+    );
+}
+
 /// A server of each form, as `ap build` hands them to an adapter: `notes`
 /// from `MCP ./servers`, whose command is the script beside its
 /// `.mcp.json`, and `docs` from `MCP docs <url>`. `events` has a transport

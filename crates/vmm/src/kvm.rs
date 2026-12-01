@@ -764,8 +764,8 @@ impl Drop for RestoreSignalMask {
 /// would kill the process.
 fn ignore_kick_signal() -> io::Result<()> {
     extern "C" fn ignore(_: c_int) {}
-    // SAFETY: `ignore` does nothing, so it is safe in a signal handler.
     let handler = ignore as extern "C" fn(c_int) as usize;
+    // SAFETY: `ignore` does nothing, so it is safe in a signal handler.
     if unsafe { sys::signal(KICK_SIGNAL, handler) } == sys::SIGNAL_FAILED {
         return Err(io::Error::last_os_error());
     }

@@ -6,23 +6,16 @@
 use ap::boot::{self, Error, Guest, Report};
 use guest::protocol::ToGuest;
 use std::fs;
-use std::sync::OnceLock;
 use std::time::Duration;
 use t1::{guest_binary, kernel};
 use vmm::deadline::Deadline;
 
-/// Loaded once, because the helper's partial file is named per process and
-/// these tests share one.
-fn kernel_image() -> &'static [u8] {
-    static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
-    IMAGE.get_or_init(|| fs::read(kernel::vmlinux()).unwrap())
-}
-
 /// Boots an init that powers off without saying anything to the host.
 fn boot_silent_init(timeout: Duration) -> (Result<Option<u8>, Error>, u32) {
+    let image = fs::read(kernel::vmlinux()).unwrap();
     let init = fs::read(guest_binary::build("test-init")).unwrap();
     let guest = Guest {
-        kernel: kernel_image().into(),
+        kernel: (&image).into(),
         init: (&init).into(),
         files: &[],
         layers: Vec::new(),
@@ -58,9 +51,10 @@ fn a_guest_past_its_timeout_is_stopped_and_reported() {
 
 #[test]
 fn a_commands_streams_arrive_whole_and_separate_with_its_status() {
+    let image = fs::read(kernel::vmlinux()).unwrap();
     let init = fs::read(guest_binary::build("output-init")).unwrap();
     let guest = Guest {
-        kernel: kernel_image().into(),
+        kernel: (&image).into(),
         init: (&init).into(),
         files: &[],
         layers: Vec::new(),

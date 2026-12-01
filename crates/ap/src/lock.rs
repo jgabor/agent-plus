@@ -338,12 +338,12 @@ impl Lock {
         self.os.clone().unwrap_or_else(Image::pinned)
     }
 
-    /// Forgets what `ap update` resolves again: every source, the OS image,
-    /// and the harness when `agent` names a channel. An exact version keeps
-    /// the digest its lock records.
+    /// Forgets what `ap update` resolves again: every source, and the
+    /// harness when `agent` names a channel. An exact version keeps the
+    /// digest its lock records. The OS image stays until the build replaces
+    /// it.
     pub fn forget(&mut self, agent: &Agent) {
         self.sources.clear();
-        self.os = None;
         if !is_exact(&agent.version) {
             self.harness = None;
         }

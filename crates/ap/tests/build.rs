@@ -2878,22 +2878,33 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     assert_eq!(os_layer(), older);
     assert_eq!(fs::read_to_string(&path).unwrap(), locked);
 
-    // An update that fails before it stores the image `ap` pins leaves the
-    // lockfile as it was.
+    // An update that fails before it stores the image `ap` pins keeps the
+    // image the lockfile records, though it writes a source it resolved
+    // again.
+    let mut remote = Remote::new(&scratch, "tools");
+    let repo = format!("REPO {}\n", remote.url);
     let agentfile = dir.join("Agentfile");
-    fs::write(&agentfile, "AGENT claude:2.1.3\nOS minimal\nEFFORT xhigh\n").unwrap();
+    fs::write(&agentfile, with_repo(&repo)).unwrap();
+    scratch.build(&dir, &[]);
+    let moved = remote.advance("three\n");
+    fs::write(&agentfile, with_repo(&format!("EFFORT xhigh\n{repo}"))).unwrap();
     let output = scratch.ap(&dir, &["update", "--strict"]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-    assert_eq!(fs::read_to_string(&path).unwrap(), locked);
+    let source = format!("SOURCE {} HEAD refs/heads/main {moved}", remote.url);
+    assert_eq!(source_lines(&dir), [source.clone()]);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{locked}{source}\n")
+    );
     assert_eq!(os_layer(), older);
-    fs::write(&agentfile, "AGENT claude:2.1.3\nOS minimal\n").unwrap();
+    fs::write(&agentfile, with_repo(&repo)).unwrap();
 
     // `ap update` takes the image `ap` pins.
     let output = scratch.ap(&dir, &["update"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        format!("{harness}\n{}", common::os_line())
+        format!("{harness}\n{}{source}\n", common::os_line())
     );
     assert_eq!(os_layer(), ap::fetch::os().sha256);
 }

@@ -259,6 +259,13 @@ fn build(args: &Args) -> Result<(), String> {
     {
         lock.forget(&settings.agent);
     }
+    // The OS image the layers are built with: the one the lock records, or
+    // for `ap update` the one `ap` pins. The lock keeps the image it records
+    // until the store has this one.
+    let image = match args.update {
+        true => lock::Image::pinned(),
+        false => lock.image(),
+    };
     let cache = lock::cache(
         std::env::var_os("XDG_CACHE_HOME").as_deref(),
         Some(home.as_os_str()),
@@ -270,6 +277,7 @@ fn build(args: &Args) -> Result<(), String> {
     };
     let cached = Cached {
         lock: &lock,
+        image: &image,
         cache: cache.as_deref(),
     };
     let first = plan(&instructions, &mut resolved, &cached, dir_name).map_err(report)?;
@@ -391,6 +399,7 @@ fn build(args: &Args) -> Result<(), String> {
             None => {
                 let cached = Cached {
                     lock: &lock,
+                    image: &image,
                     cache: Some(&cache),
                 };
                 let again =
@@ -476,11 +485,9 @@ fn build(args: &Args) -> Result<(), String> {
             Err(error) => return Err(format!("ap: {error}")),
         }
     };
-    // The lock records the OS image the layers were built with only now that
-    // the store has it.
-    let image = Some(lock.image());
-    let os_changed = lock.os != image;
-    lock.os = image;
+    // The store has the OS image now, so the lock records it.
+    let os_changed = lock.os.as_ref() != Some(&image);
+    lock.os = Some(image);
     if marked || os_changed {
         lock.write(&lock_path)
             .map_err(|error| format!("ap: {error}"))?;
@@ -691,6 +698,8 @@ impl Resolved {
 /// What the lockfile pins, and the download cache that holds it.
 struct Cached<'a> {
     lock: &'a Lock,
+    /// The OS image to build with.
+    image: &'a lock::Image,
     /// `None` when there is no place for the cache.
     cache: Option<&'a Path>,
 }
@@ -813,7 +822,7 @@ fn plan(
         return Err(errors);
     };
     let level = settings.compression.level();
-    let image = cached.lock.image();
+    let image = cached.image.clone();
     planned.push(Planned {
         line: os_line.unwrap_or(1),
         label: "OS minimal".to_string(),

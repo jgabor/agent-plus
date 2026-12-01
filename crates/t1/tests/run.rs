@@ -4,7 +4,7 @@
 
 #![cfg(target_os = "linux")]
 
-use std::ffi::{c_int, c_void};
+use std::ffi::{OsStr, OsString, c_int, c_void};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, PipeWriter, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
@@ -835,6 +835,17 @@ struct Interactive {
 
 impl Interactive {
     fn start(scratch: &Scratch, args: &[&str], size: Size) -> Interactive {
+        Interactive::start_with(scratch, args, size, &[])
+    }
+
+    /// Starts `ap run` as [`Interactive::start`] does, with the variables
+    /// in `env` too.
+    fn start_with(
+        scratch: &Scratch,
+        args: &[&str],
+        size: Size,
+        env: &[(&str, &OsStr)],
+    ) -> Interactive {
         let (controller, terminal) = open_terminal(size).unwrap();
         let mut command = Command::new(guest_binary::ap());
         command
@@ -843,6 +854,7 @@ impl Interactive {
             .env_clear()
             .env("HOME", &scratch.home)
             .env("XDG_RUNTIME_DIR", &scratch.runtime)
+            .envs(env.iter().copied())
             .stdin(terminal.try_clone().unwrap())
             .stdout(terminal.try_clone().unwrap())
             .stderr(terminal.try_clone().unwrap());
@@ -994,6 +1006,112 @@ fn a_signal_that_ends_an_interactive_run_puts_the_terminal_back() {
     // Raw mode echoes nothing. Put back, the terminal echoes what is typed.
     run.type_line("echoed");
     run.wait_for("echoed");
+}
+
+/// A directory with a stand-in for your host's `xdg-open`, which adds the
+/// number of its arguments and each argument, a line each, to `opened`, and
+/// the `PATH` that finds it first.
+fn fake_opener(scratch: &Scratch) -> (PathBuf, OsString) {
+    let bin = scratch.root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let opened = scratch.root.join("opened");
+    let script = bin.join("xdg-open");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$@\" >> '{}'\n",
+            opened.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut path = bin.into_os_string();
+    path.push(":/usr/bin:/bin");
+    (opened, path)
+}
+
+/// What the stand-in from [`fake_opener`] was given, once it holds `lines`.
+fn opened_once(opened: &Path, lines: usize) -> String {
+    let deadline = Instant::now() + SHOWN_WITHIN;
+    loop {
+        let text = fs::read_to_string(opened).unwrap_or_default();
+        if text.lines().count() >= lines {
+            return text;
+        }
+        assert!(Instant::now() < deadline, "only {text:?} was opened");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// spec(Run): **Sign-in.** When the guest asks to open a URL, `ap run` asks you first.
+// spec(Run): On yes, `ap` starts your host's opener, `xdg-open` on Linux, with the URL as its one argument and no shell.
+#[test]
+fn ap_run_asks_you_before_it_opens_a_url_that_the_guest_asks_it_to() {
+    let scratch = Scratch::new("open-url");
+    scratch.build("open", &fake(""));
+    let (opened, path) = fake_opener(&scratch);
+    let mut run = Interactive::start_with(&scratch, &["open"], size(24, 80), &[("PATH", &path)]);
+    run.wait_for_report();
+    let rows = scratch.ps();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let name = rows[0].split_whitespace().next().unwrap().to_owned();
+
+    // The harness runs `xdg-open` by its name, which waits until `ap run`
+    // has the request. A URL a shell would expand stays as it is.
+    let url = "https://example.com/sign-in?a=1&b=$(touch${IFS}x);c";
+    printed(&scratch.exec(&name, &["xdg-open", url], b""), "");
+    // On one line, which stops before the last column.
+    let question = format!("ap: open in your browser? [y/N] {url}");
+    let shown = &question[..79];
+    let screen = run.wait_for(shown);
+    let line = format!("\x1b7\x1b[24;1H\x1b[2K{shown}\x1b8");
+    assert!(screen.contains(&line), "{screen:?}");
+    assert!(!opened.exists());
+    run.controller.write_all(b"y").unwrap();
+    assert_eq!(opened_once(&opened, 2), format!("1\n{url}\n"));
+
+    // A URL that isn't `https://` and a host asks nothing. Through
+    // `BROWSER`, a no opens nothing, and the key that said it reaches only
+    // the question.
+    let refused = "http://example.com/plain";
+    printed(&scratch.exec(&name, &["xdg-open", refused], b""), "");
+    let declined = "https://example.com/declined";
+    let browser = ["sh", "-c", "exec \"$BROWSER\" \"$0\"", declined];
+    printed(&scratch.exec(&name, &browser, b""), "");
+    run.wait_for(declined);
+    run.type_line("n");
+    let last = "https://example.com/last";
+    printed(&scratch.exec(&name, &["xdg-open", last], b""), "");
+    run.wait_for(last);
+    run.controller.write_all(b"Y").unwrap();
+    assert_eq!(opened_once(&opened, 4), format!("1\n{url}\n1\n{last}\n"));
+    let screen = run.screen();
+    assert!(!screen.contains(refused), "{screen:?}");
+    // The harness echoes each line it reads: the `n` above went nowhere,
+    // and the line after it did.
+    run.type_line("after");
+    let screen = run.wait_for("typed after");
+    assert!(!screen.contains("typed n"), "{screen:?}");
+
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+}
+
+// spec(Run): When `ap run` has no terminal, it opens nothing.
+#[test]
+fn a_headless_run_opens_nothing() {
+    let scratch = Scratch::new("open-headless");
+    scratch.build("sleepy", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
+    let (opened, path) = fake_opener(&scratch);
+    let path = path.into_string().unwrap();
+    let (mut run, name, _) = start_reporting(&scratch, "sleepy", &[("PATH", &path)]);
+    printed(&scratch.exec(&name, &["xdg-open", "https://example.com"], b""), "");
+    // `ap run` reads the request before the end of the run, which comes after
+    // it on the same stream.
+    printed(&scratch.ap(&["stop", &name]), "");
+    let status = wait_within(&mut run, Duration::from_secs(10));
+    assert_eq!(status.code(), Some(128 + 15), "{status:?}");
+    assert!(!opened.exists());
 }
 
 // spec(Run): `ap run -i` forces interactive and submits the prompt as the first message.

@@ -318,13 +318,13 @@ mod tests {
             format!("ap: open in your browser? [y/N] {}", print_argument(url))
         );
         assert!(question.ends_with(r#" "https://example.com/a\\\\b\"c""#));
-        for key in [b'\r', b'\n', b'n', b'N', b'\x1b', b' ', b'\0', b'q'] {
+        for key in *b"\r\nnN\x1b \0q" {
             let mut opening = Opening::default();
             opening.ask(b"https://example.com").unwrap();
             assert_eq!(opening.answer(key), None, "{key}");
             assert!(!opening.is_open());
         }
-        for key in [b'y', b'Y'] {
+        for key in *b"yY" {
             let mut opening = Opening::default();
             opening.ask(b"https://example.com").unwrap();
             assert_eq!(opening.answer(key).as_deref(), Some("https://example.com"));

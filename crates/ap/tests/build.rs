@@ -4549,7 +4549,7 @@ const NOTES_PLUGINS_MCP: &str = r#"{
 // spec(MCP): The first form registers the servers declared in the source's `.mcp.json` or `mcp.json`.
 // spec(MCP): `ap build` captures the source's directory.
 // spec(MCP): A stdio server's `command` with a `/` that starts with neither `/` nor `$` names a file in it, and a bare name is looked up on `PATH`, as the harness does.
-// spec(MCP): The other values are written as they are, so a relative path in `args` names a file in the harness's working directory.
+// spec(MCP): Every other value is written as it is, so `.` in `args` names the harness's working directory.
 // spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages and points the harness at it (`--mcp-config` for Claude Code), so a rebuild's changes reach a persisted home.
 #[test]
 fn a_local_mcp_source_registers_its_servers_for_claude_code() {
@@ -4581,7 +4581,8 @@ fn a_local_mcp_source_registers_its_servers_for_claude_code() {
         "{file}"
     );
 
-    // A bare name and an argument are written as they are.
+    // A bare name, and an argument that names no file in the source, are
+    // written as they are.
     let manifest = r#"{"mcpServers": {"node": {"command": "node", "args": ["./index.js"]}}}"#;
     fs::write(dir.join("servers/.mcp.json"), manifest).unwrap();
     scratch.build(&dir, &[]);
@@ -4596,7 +4597,7 @@ fn a_local_mcp_source_registers_its_servers_for_claude_code() {
 // spec(MCP): The first form registers the servers declared in the source's `.mcp.json` or `mcp.json`.
 // spec(MCP): `ap build` captures the source's directory.
 // spec(MCP): A stdio server's `command` with a `/` that starts with neither `/` nor `$` names a file in it, and a bare name is looked up on `PATH`, as the harness does.
-// spec(MCP): The other values are written as they are, so a relative path in `args` names a file in the harness's working directory.
+// spec(MCP): Every other value is written as it is, so `.` in `args` names the harness's working directory.
 // spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages and points the harness at it (`--mcp-config` for Claude Code), so a rebuild's changes reach a persisted home.
 #[test]
 fn a_local_mcp_source_registers_its_servers_for_codex() {
@@ -4845,6 +4846,99 @@ fn a_flat_mcp_json_registers_its_servers_and_unknown_keys_are_dropped() {
     assert!(file.contains("\"docs\""), "{file}");
     assert!(!file.contains("headersHelper"), "{file}");
     assert!(!file.contains("oauth"), "{file}");
+}
+
+/// A `.mcp.json` whose servers name files in their source by relative
+/// arguments and by `${CLAUDE_PLUGIN_ROOT}`, beside arguments that name no
+/// file in it.
+const FILES_MCP: &str = r#"{"mcpServers": {
+  "node": {"command": "node", "args": ["./dist/index.js", "--again", "dist/index.js",
+    "-y", "@scope/server", "./missing.js", ".", "dist", "../servers/server.sh",
+    "config.json", "./link.js", "dist/index.js/"]},
+  "plugin": {"command": "${CLAUDE_PLUGIN_ROOT}/server.sh",
+    "args": ["--config", "${CLAUDE_PLUGIN_ROOT}/config.json"],
+    "env": {"DATA": "${CLAUDE_PLUGIN_ROOT}/data"}}
+}}"#;
+
+// spec(MCP): `${CLAUDE_PLUGIN_ROOT}` in a stdio server's `command`, `args`, or `env` names the source's directory on both harnesses, as it names a plugin's directory in Claude Code.
+// spec(MCP): An argument that is a relative path to a file in the source's directory names that file, as in `"args": ["./dist/index.js"]`.
+// spec(MCP): Every other value is written as it is, so `.` in `args` names the harness's working directory.
+#[test]
+fn an_mcp_server_finds_a_file_in_its_source_by_an_argument_or_the_plugin_root() {
+    for (harness, path) in [("claude", CLAUDE_MCP), ("codex:0.171.0", CODEX_MCP)] {
+        let scratch = Scratch::new(&format!("mcp-files-{}", &harness[..5]));
+        let dir = scratch.project(
+            "notes",
+            &format!("AGENT {harness}\nOS minimal\nMCP ./servers\n"),
+        );
+        let source = dir.join("servers");
+        mcp_source(&source, ".mcp.json", FILES_MCP);
+        fs::create_dir_all(source.join("dist")).unwrap();
+        fs::write(source.join("dist/index.js"), "").unwrap();
+        fs::write(source.join("config.json"), "{}").unwrap();
+        std::os::unix::fs::symlink("dist/index.js", source.join("link.js")).unwrap();
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        // Codex gets no `${VAR}` to warn about.
+        assert_eq!(stderr(&output), "", "{harness}");
+
+        let file = configured(&scratch, "notes", path).expect("no MCP file");
+        let at = |rest: &str| format!("\"{}/{rest}\"", mcp_dir(1));
+        assert_eq!(file.matches(&at("dist/index.js")).count(), 2, "{file}");
+        assert_eq!(file.matches(&at("config.json")).count(), 2, "{file}");
+        for value in ["server.sh", "data", "link.js"] {
+            assert!(file.contains(&at(value)), "{harness}: {value}: {file}");
+        }
+        assert!(!file.contains("CLAUDE_PLUGIN_ROOT"), "{file}");
+        // What names no file in the source is written as it is.
+        for value in [
+            "@scope/server",
+            "./missing.js",
+            ".",
+            "dist",
+            "../servers/server.sh",
+            "dist/index.js/",
+        ] {
+            assert!(
+                file.contains(&format!("\"{value}\"")),
+                "{harness}: {value}: {file}"
+            );
+        }
+    }
+}
+
+// spec(MCP): A relative `command` that leaves the directory, such as `../tools/server`, fails the build, and the error names the server.
+#[test]
+fn a_relative_command_that_leaves_the_source_fails() {
+    let scratch = Scratch::new("mcp-leaves");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nMCP ./servers\n");
+    mcp_source(
+        &dir.join("servers"),
+        ".mcp.json",
+        r#"{"mcpServers": {
+          "up": {"command": "../tools/server"},
+          "around": {"command": "./bin/../../tools/server"},
+          "doubled": {"command": ".//../tools/server"},
+          "inside": {"command": "./bin/../server.sh"}
+        }}"#,
+    );
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines.len(), 3, "{message}");
+    for (server, command) in [
+        ("up", "../tools/server"),
+        ("around", "./bin/../../tools/server"),
+        ("doubled", ".//../tools/server"),
+    ] {
+        let line = (lines.iter())
+            .find(|line| line.contains(&format!("`{server}`")))
+            .unwrap_or_else(|| panic!("{message}"));
+        assert!(line.starts_with("Agentfile:3: "), "{message}");
+        assert!(line.contains(&format!("`{command}`")), "{message}");
+    }
+    assert!(scratch.agents().list().unwrap().is_empty());
 }
 
 #[test]

@@ -1398,9 +1398,15 @@ Rules:
   connectors under a claude.ai sign-in. `NETWORK` applies to all of them.
 - `ap build` captures the source's directory. A stdio server's `command`
   with a `/` that starts with neither `/` nor `$` names a file in it, and a
-  bare name is looked up on `PATH`, as the harness does. The other values
-  are written as they are, so a relative path in `args` names a file in the
-  harness's working directory.
+  bare name is looked up on `PATH`, as the harness does. A relative
+  `command` that leaves the directory, such as `../tools/server`, fails the
+  build, and the error names the server.
+- `${CLAUDE_PLUGIN_ROOT}` in a stdio server's `command`, `args`, or `env`
+  names the source's directory on both harnesses, as it names a plugin's
+  directory in Claude Code.
+- An argument that is a relative path to a file in the source's directory
+  names that file, as in `"args": ["./dist/index.js"]`. Every other value is
+  written as it is, so `.` in `args` names the harness's working directory.
 - A source with both files is read from the one native to the target
   harness: `.mcp.json` for `claude`, and `mcp.json` for `codex`.
 - A `.mcp.json` with no `mcpServers` key is read as the servers themselves,

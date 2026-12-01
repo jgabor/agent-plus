@@ -193,6 +193,22 @@ impl Layer {
         Ok((layer, servers))
     }
 
+    /// Whether the content has a file or a symlink at `path`, which is
+    /// relative to it. A `.` or `..` in `path` names nothing.
+    pub fn has_file(&self, path: &str) -> bool {
+        let content = self.content.split(|&byte| byte == b'/');
+        let mut names = content.chain(path.as_bytes().split(|&byte| byte == b'/'));
+        let mut entries = &self.root;
+        while let Some(name) = names.next() {
+            match entries.get(name) {
+                Some(Entry::Dir(_, inner)) => entries = inner,
+                Some(Entry::File(..) | Entry::Symlink(_)) => return names.next().is_none(),
+                None => return false,
+            }
+        }
+        false
+    }
+
     /// The layer that puts `content` at `guest`, which isn't `/`, from what
     /// `walk` read. Its key starts with what `head` adds.
     fn new(

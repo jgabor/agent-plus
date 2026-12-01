@@ -219,7 +219,7 @@ fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 
 /// Whether `path` is beneath `dir`.
-fn beneath(path: &[u8], dir: &[u8]) -> bool {
+pub(crate) fn beneath(path: &[u8], dir: &[u8]) -> bool {
     path.len() > dir.len() && path.starts_with(dir) && path[dir.len()] == b'/'
 }
 

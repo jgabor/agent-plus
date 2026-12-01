@@ -14,4 +14,10 @@ exclude_re = [
     'crates/ap/src/boot\.rs:\d+:\d+: replace init -> io::Result<\(\)> with Ok\(\(\)\)$',
     'crates/ap/src/boot\.rs:\d+:\d+: replace <impl Line for Interrupt<.?_>>::pulse with \(\)$',
     'crates/ap/src/boot\.rs:\d+:\d+: replace \+ with - in boot_linked$',
+    # Only macOS compiles this, and mutation testing runs on Linux.
+    'replace not_on_macos -> io::Error with Default::default\(\)$',
+    # Only a FIFO or a terminal swapped in between the stat and the open
+    # meets these flags, and no test can time that swap. `^` gives the same
+    # flags as `|`.
+    'crates/ap/src/add\.rs:\d+:\d+: replace \| with [&^] in open_file$',
 ]

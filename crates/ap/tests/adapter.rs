@@ -1227,3 +1227,70 @@ fn each_adapter_writes_mcp_servers_to_its_file() {
     // With no servers, Claude Code's file still names none.
     assert_eq!(claude::mcp(&[]), b"{\n  \"mcpServers\": {}\n}\n".to_vec());
 }
+
+/// What `git credential fill` prints for `https://<host>` with `config` as
+/// git's system configuration and only `env` set, or `None` when it fails.
+fn filled(config: &[u8], host: &str, env: &[(&str, &str)]) -> Option<String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("git-config-{host}"));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("gitconfig");
+    fs::write(&path, config).unwrap();
+    let mut git = Command::new("git")
+        .args(["credential", "fill"])
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", &dir)
+        .env("GIT_CONFIG_SYSTEM", &path)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let request = format!("protocol=https\nhost={host}\n\n");
+    git.stdin
+        .take()
+        .unwrap()
+        .write_all(request.as_bytes())
+        .unwrap();
+    let output = git.wait_with_output().unwrap();
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8(output.stdout).unwrap())
+}
+
+/// The configuration that `t1`'s `git_uses_a_github_token_bound_to_github_com_and_no_other`
+/// checks in a guest, run by git on the host.
+#[test]
+fn git_signs_in_to_github_with_the_token_and_to_no_other_host() {
+    let answer = |password: &str| {
+        format!("protocol=https\nhost=github.com\nusername=x-access-token\npassword={password}\n")
+    };
+    let placeholder = "0123456789abcdef0123456789abcdef";
+    let hidden = ap::adapter::git_config("GH_TOKEN", Some(placeholder.as_bytes()));
+    // The placeholder is written, so a command without the variable gets it.
+    assert_eq!(
+        filled(&hidden, "github.com", &[]),
+        Some(answer(placeholder))
+    );
+    assert_eq!(filled(&hidden, "example.com", &[]), None);
+
+    let visible = ap::adapter::git_config("GITHUB_TOKEN", None);
+    let value = [("GITHUB_TOKEN", "the-value")];
+    assert_eq!(
+        filled(&visible, "github.com", &value),
+        Some(answer("the-value"))
+    );
+    assert_eq!(filled(&visible, "github.com", &[]), None);
+    assert_eq!(
+        filled(&visible, "github.com", &[("GITHUB_TOKEN", "")]),
+        None
+    );
+    assert_eq!(filled(&visible, "example.com", &value), None);
+}

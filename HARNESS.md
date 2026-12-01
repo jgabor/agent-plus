@@ -171,6 +171,14 @@ each one once, as a [paid check](#check-tiers), and the roadmap counts it like
 any other step. The nightly report counts those it couldn't run. A step that
 names a `floor` fails while that floor's check doesn't exist.
 
+A proof walks the journey only when something that it reads differs between
+the commit that holds the base's record and the rebased head. It reads its
+definition, its steps and the files that they name, `journey.rs`, which runs
+them, and what `ap` and the fakes are built from. `READS` in `journey.rs`
+lists these. Otherwise no step runs, the proof says why on stderr, and its
+record keeps that record's counts, and says `walked = false`. A change that
+merged after that record, with no record of its own, is in the difference.
+
 `cargo xtask journey` prints each step as `pass`, `fail`, or `skip`, then the
 count out of all steps. It exits 0 whenever it could run, because what fails a
 merge is a count lower than the base's. Each step gets a new `HOME` and working
@@ -660,7 +668,7 @@ files = 2
 | Field | Meaning |
 |---|---|
 | `commit` | The rebased head that was gated. The merge is that tree plus this record |
-| `spec`, `journey` | Scores at that commit |
+| `spec`, `journey` | Scores at that commit. `journey` adds `walked = false` when the proof walked no step, and its counts are then its base record's |
 | `reason` | Required when a budget is outside its band, otherwise empty |
 | `budgets` | Every budget's latest value. One this change didn't measure carries over from the previous record. The pinned sizes are read for every record |
 | `seconds` | Where the proof's time went: the waits for the merge slot, a place, and the activity lock, then each phase that ran, in the order it began: `lint`, `tests`, `t2`, `journey`, `bench`, and `own_xtask`. `steps` holds each journey step that ran, by its id, and `programs` the ten test programs that took longest, by package and cargo's name for each |
@@ -1026,7 +1034,8 @@ to be staged: teach the reader first, and change the file in a later PR.
 3. Fetch `main`, rebase the branch onto it, and drop any ledger record an
    earlier attempt left at the tip.
 4. Post `pending` on the branch's current head. Run the gate on the rebased
-   head, the journey without `spend` steps, and the bench if a budget can be
+   head, the journey without `spend` steps if
+   [something it reads changed](#journey), and the bench if a budget can be
    affected. If the PR changes `xtask/` outside `xtask/tests/`, its own xtask
    then runs them too. A lowered count fails `merge`, and passes `prepare`. So
    does a PR that [waits for the owner](#what-waits-for-the-owner), and `merge`

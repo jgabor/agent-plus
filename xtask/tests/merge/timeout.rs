@@ -243,10 +243,11 @@ fn the_proofs_wait_for_the_activity_lock_does_not_count_against_the_timeout() {
 }
 
 /// The proof of a PR's own xtask builds it under a shared hold of the activity
-/// lock, and that wait doesn't count against the timeout either. The journey
-/// step of `main`'s proof waits at a FIFO, so the test knows that proof holds
-/// the lock. The test keeps the turnstile, as a bench does, lets the step end,
-/// and takes the lock once `main`'s proof lets it go.
+/// lock, and that wait doesn't count against the timeout either. The PR
+/// changes what the journey reads, and the journey step of `main`'s proof
+/// waits at a FIFO, so the test knows that proof holds the lock. The test
+/// keeps the turnstile, as a bench does, lets the step end, and takes the
+/// lock once `main`'s proof lets it go.
 #[test]
 fn the_build_of_its_own_xtask_waits_for_the_activity_lock_off_the_timeout() {
     let name = "own-build-wait";
@@ -261,7 +262,10 @@ fn the_build_of_its_own_xtask_waits_for_the_activity_lock_off_the_timeout() {
     let repo = changing(
         name,
         &[("harness/journey/one.sh", &step)],
-        &[("xtask/src/limit.rs", "// a tighter limit\n")],
+        &[
+            ("xtask/src/limit.rs", "// a tighter limit\n"),
+            (JOURNEY_READS, "x\n"),
+        ],
     );
     common::fifo(&ready);
     common::fifo(&go);

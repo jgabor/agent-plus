@@ -763,9 +763,9 @@ fn every_share_joins_the_codex_workspace_and_is_trusted() {
 // spec(MODE): With `read` and `ask`, Codex's `read-only` sandbox lets it read every file, so the Codex adapter adds no directory with `--add-dir`, which an interactive Codex refuses with that sandbox.
 #[test]
 fn the_codex_adapter_adds_no_directory_to_a_read_only_sandbox() {
-    // Real Codex starts and reads another share in T2. This checks the
-    // adapter's part: `--add-dir` goes with every mode but those two, whose
-    // sandbox is `read-only`, and each share is still trusted.
+    // Real Codex starts in T2. This checks the adapter's part: `--add-dir`
+    // goes with every mode but those two, whose sandbox is `read-only`, and
+    // each share is still trusted.
     let (_, directories) = shares("codex");
     let directories: Vec<&str> = directories.iter().map(String::as_str).collect();
     for version in CODEX_VERSIONS {

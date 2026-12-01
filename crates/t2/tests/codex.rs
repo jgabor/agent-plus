@@ -256,7 +256,9 @@ fn codex_works_in_a_share_in_each_sandboxed_mode() {
     // the model gets its tool's output. Whether the tool ran isn't checked,
     // because an interactive Codex 0.171.0 doesn't always give code mode
     // `exec_command` (#1371). This shares the run above, so that the T2
-    // checks don't start one more VM at once.
+    // checks don't start one more VM at once. The command writes nothing,
+    // so that `ask` never waits for an approval.
+    fs::write(upstream.join("command"), "true").unwrap();
     for mode in [Mode::Read, Mode::Ask] {
         let [project, other] = [false, true].map(|rule| format!("/home/agent/{mode:?}-{rule}"));
         let mut arguments =

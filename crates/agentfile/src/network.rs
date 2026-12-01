@@ -326,7 +326,7 @@ impl Network {
 
 /// The most specific URL or host rule of `rules` that matches a connection
 /// to `host` on `port`, by the evaluation under NETWORK in SPEC.md. `host`
-/// is [`normal`]. A URL rule needs the request's scheme and its path, with
+/// is [`crate::normal_host`]. A URL rule needs the request's scheme and its path, with
 /// unreserved characters unescaped, and matches nothing without them.
 pub fn name_rule<'a>(
     rules: &'a [NetworkRule],
@@ -346,17 +346,16 @@ pub fn name_rule<'a>(
                 path: prefix,
             } => {
                 let (scheme, path) = request?;
+                if host != name || *only != scheme || only_port.unwrap_or(scheme.port()) != port {
+                    return None;
+                }
                 // Only escapes, so a rule's dots never move it elsewhere.
                 let prefix = unescape_unreserved(prefix).unwrap_or_else(|| prefix.clone());
                 let below = path == prefix
                     || path
                         .strip_prefix(prefix.as_str())
                         .is_some_and(|rest| prefix.ends_with('/') || rest.starts_with('/'));
-                (host == name
-                    && *only == scheme
-                    && only_port.unwrap_or(scheme.port()) == port
-                    && below)
-                    .then(|| (true, prefix.len(), only_port.is_some()))
+                below.then(|| (true, prefix.len(), only_port.is_some()))
             }
             Destination::Address { .. } => None,
         };
@@ -364,7 +363,8 @@ pub fn name_rule<'a>(
     }))
 }
 
-/// Whether the name `host` is a subdomain of `name`. Both are [`normal`].
+/// Whether the name `host` is a subdomain of `name`. Both are
+/// [`crate::normal_host`].
 pub fn under(host: &str, name: &str) -> bool {
     host.strip_suffix(name)
         .is_some_and(|start| start.ends_with('.'))

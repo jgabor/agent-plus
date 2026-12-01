@@ -244,11 +244,12 @@ pub(super) struct Cow {
     /// The node of each path the guest holds.
     paths: BTreeMap<Vec<u8>, u64>,
     handles: BTreeMap<u64, Handle>,
-    /// Each guest lock owner's POSIX locks, by node and owner.
-    locks: BTreeMap<(u64, u64), Locks>,
+    /// Each guest lock owner's POSIX locks on each file.
+    locks: BTreeMap<LockKey, Locks>,
     /// Lock files on your file, for nodes that have the agent's copy now,
-    /// kept so their locks hold until the guest lets them go.
-    held: Vec<((u64, u64), OwnedFd)>,
+    /// by the key of the locks that moved to it, kept so their locks hold
+    /// until the guest lets them go.
+    held: Vec<(LockKey, OwnedFd)>,
     /// `/proc/self/fd`, opened with `O_PATH` before the process is confined,
     /// so a lock on your file can open the file a handle reads again. The
     /// root already leads there, by `..`, so it reaches nothing more.
@@ -257,14 +258,18 @@ pub(super) struct Cow {
     next_handle: u64,
 }
 
+/// The node, the guest lock owner, and the device and inode of the file
+/// that a guest handle has open, so that an owner's locks on two files that
+/// one node led to stay apart, as Linux keeps one record per file.
+type LockKey = (u64, u64, u64, u64);
+
 /// The files a copy opened on the agent's copy, with their locks taken,
-/// for each lock owner, by node and owner, and each reader, by handle, that
-/// it moves there, and the lock owners that stay on a file you replaced.
+/// for each lock owner, by its key before and after the move, and each
+/// reader, by handle, that it moves there.
 #[derive(Default)]
 struct Moves {
-    locks: Vec<((u64, u64), OwnedFd)>,
+    locks: Vec<(LockKey, LockKey, OwnedFd)>,
     readers: Vec<(u64, OwnedFd)>,
-    stays: Vec<(u64, u64)>,
 }
 
 /// One guest lock owner's POSIX locks on one file.
@@ -637,8 +642,13 @@ fn names(fd: BorrowedFd) -> Result<Vec<(Vec<u8>, u8, u64)>, i32> {
 
 /// Whether `fd` is open on the file that `stat` describes.
 fn is_file(fd: BorrowedFd, stat: &libc::stat) -> Result<bool, i32> {
+    Ok(file_id(fd)? == (stat.st_dev, stat.st_ino))
+}
+
+/// The device and inode of the file `fd` has open.
+fn file_id(fd: BorrowedFd) -> Result<(u64, u64), i32> {
     let found = sys::fstat(fd).map_err(errno)?;
-    Ok((found.st_dev, found.st_ino) == (stat.st_dev, stat.st_ino))
+    Ok((found.st_dev, found.st_ino))
 }
 
 /// The access and modification times that `stat` describes, as
@@ -1394,16 +1404,10 @@ impl Cow {
         // What the guest has open of your file reads the copy from now on,
         // and its locks are taken there, as well as the ones it holds. The
         // locks it holds on your file hold until it lets them go.
-        for (key, fd) in moves.locks {
-            if let Some(locks) = self.locks.get_mut(&key) {
-                self.held.push((key, std::mem::replace(&mut locks.fd, fd)));
-            }
-        }
-        // An owner's locks on a file you replaced hold there too, and its
-        // next lock is taken on the file its handle has open.
-        for key in moves.stays {
-            if let Some(locks) = self.locks.remove(&key) {
-                self.held.push((key, locks.fd));
+        for (from, to, fd) in moves.locks {
+            if let Some(mut locks) = self.locks.remove(&from) {
+                self.held.push((to, std::mem::replace(&mut locks.fd, fd)));
+                self.locks.insert(to, locks);
             }
         }
         for (id, fd) in moves.readers {
@@ -1431,14 +1435,15 @@ impl Cow {
         let Some(node) = self.paths.get(path).copied() else {
             return Ok(moves);
         };
-        for (&key, locks) in self.locks.range((node, 0)..=(node, u64::MAX)) {
-            if !is_file(locks.fd.as_fd(), stat)? {
-                moves.stays.push(key);
+        let all = (node, 0, 0, 0)..=(node, u64::MAX, u64::MAX, u64::MAX);
+        for (&key, locks) in self.locks.range(all) {
+            if (key.2, key.3) != (stat.st_dev, stat.st_ino) {
                 continue;
             }
             let fd = self.open_moved(path, LOCK_FLAGS)?;
             locks.take(fd.as_fd())?;
-            moves.locks.push((key, fd));
+            let (dev, ino) = file_id(fd.as_fd())?;
+            moves.locks.push((key, (key.0, key.1, dev, ino), fd));
         }
         for (&id, handle) in &self.handles {
             if let Handle::File {
@@ -1535,8 +1540,8 @@ impl Cow {
                 self.paths.remove(path);
             }
             self.nodes.remove(&node);
-            self.locks.retain(|(locked, _), _| *locked != node);
-            self.held.retain(|((locked, _), _)| *locked != node);
+            self.locks.retain(|key, _| key.0 != node);
+            self.held.retain(|(key, _)| key.0 != node);
         }
     }
 
@@ -2334,7 +2339,7 @@ impl Cow {
         Ok(Vec::new())
     }
 
-    /// The file that holds `owner`'s POSIX locks on the node of the handle
+    /// The file that holds `owner`'s POSIX locks on the file of the handle
     /// in `body`, opened the first time the owner locks it: the agent's
     /// copy, open for writing, or the file of yours that the handle reads,
     /// open for reading, which may no longer be at its path.
@@ -2345,7 +2350,9 @@ impl Cow {
             self.handles.get(&handle),
             Some(Handle::File { lower: true, .. })
         );
-        if !self.locks.contains_key(&(node, owner)) {
+        let (dev, ino) = file_id(fd.as_fd())?;
+        let key = (node, owner, dev, ino);
+        if !self.locks.contains_key(&key) {
             let path = self.path(node)?;
             let view = self.view(&path)?;
             if !is(view.stat()?.st_mode, libc::S_IFREG) {
@@ -2358,9 +2365,9 @@ impl Cow {
                 }
                 false => self.open_upper(&path, LOCK_FLAGS)?,
             };
-            self.locks.insert((node, owner), Locks::new(fd));
+            self.locks.insert(key, Locks::new(fd));
         }
-        self.locks.get_mut(&(node, owner)).ok_or(libc::EIO)
+        self.locks.get_mut(&key).ok_or(libc::EIO)
     }
 
     /// `struct fuse_lk_in`: the handle, the owner, the lock, and its flags.
@@ -2414,8 +2421,8 @@ impl Cow {
     fn flush(&mut self, body: &[u8]) -> Answer {
         let (_, node) = self.file(body)?;
         let owner = u64_at(body, 16).ok_or(libc::EINVAL)?;
-        self.locks.remove(&(node, owner));
-        self.held.retain(|(key, _)| *key != (node, owner));
+        self.locks.retain(|key, _| (key.0, key.1) != (node, owner));
+        self.held.retain(|(key, _)| (key.0, key.1) != (node, owner));
         Ok(Vec::new())
     }
 

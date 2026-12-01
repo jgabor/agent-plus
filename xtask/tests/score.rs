@@ -75,6 +75,16 @@ fn with_packages(name: &str, packages: &[(&str, &str)]) -> PathBuf {
     root
 }
 
+/// A workspace cargo can't lock fails the test with what cargo said.
+#[test]
+fn a_workspace_cargo_cannot_lock_shows_cargo_error() {
+    let root = workspace("unlockable", Some(SPEC));
+    let failure = std::panic::catch_unwind(|| common::crates(&root, &[("not a name", "")]))
+        .expect_err("cargo locked a package named `not a name`");
+    let message = failure.downcast_ref::<String>().expect("a formatted panic");
+    assert!(message.contains("invalid character ` `"), "{message}");
+}
+
 fn xtask_in(root: &Path, command: &str) -> (Option<i32>, String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .arg(command)

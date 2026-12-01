@@ -1273,12 +1273,13 @@ breaks its file's format, is an error that names the component's file.
 
 - A manifest, a hooks file, or an MCP file with a key twice in any one
   object is an error that names the key.
-- A manifest's `name`, or a key that the format reads components from, such
-  as `skills` or `hooks`, is an error that names it when its value is `null`
-  or of a kind the format doesn't take.
-- A path in a manifest is an error that names it when it doesn't start with
-  `./`, has `..` in it, or names nothing in the plugin. The plugin's root,
-  `./` or `.`, is a path only in a Claude Code manifest's `skills`.
+- A manifest's `name`, or a key that `ap` reads skills, commands, subagents,
+  hooks, or MCP servers from, is an error that names it when its value is
+  `null` or of a kind the format doesn't take.
+- A path that a manifest gives for skills, commands, subagents, hooks, or MCP
+  servers is an error that names it when it doesn't start with `./`, has a
+  `..` part, or names nothing in the plugin. The plugin's root, `./` or `.`,
+  is a path only in a Claude Code manifest's `skills`.
 - A list in a `hooks` key that Codex reads is an error when it mixes paths
   and hooks objects.
 

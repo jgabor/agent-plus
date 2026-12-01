@@ -735,6 +735,21 @@ fn a_file_is_read_as_one_component_at_most() {
         ])
     );
 
+    // A file two kinds of component reach is the first one's.
+    let both = Source::new(&[
+        (
+            CLAUDE_CODE,
+            r#"{"name": "p", "commands": "./x.md", "agents": "./x.md",
+            "hooks": "./x.json", "mcpServers": "./x.json"}"#,
+        ),
+        ("x.md", ""),
+        ("x.json", &hooks_file("Stop")),
+    ]);
+    assert_eq!(
+        names(&both.plugin(Harness::Claude)),
+        listed(&[("commands", &["x"]), ("hooks", &["Stop"])])
+    );
+
     // A skill inside one read before was read with it, so the order of
     // `skills` matters.
     let nested = |skills: &str| {
@@ -1348,7 +1363,7 @@ fn a_key_twice_in_any_object_is_an_error_that_names_it() {
     }
 }
 
-// spec(PLUGIN): A manifest's `name`, or a key that the format reads components from, such as `skills` or `hooks`, is an error that names it when its value is `null` or of a kind the format doesn't take.
+// spec(PLUGIN): A manifest's `name`, or a key that `ap` reads skills, commands, subagents, hooks, or MCP servers from, is an error that names it when its value is `null` or of a kind the format doesn't take.
 #[test]
 fn a_component_key_that_is_null_or_the_wrong_kind_is_an_error_that_names_it() {
     let kind = |source: Source, path: &str| match source.problem(path) {
@@ -1387,7 +1402,7 @@ fn a_component_key_that_is_null_or_the_wrong_kind_is_an_error_that_names_it() {
     }
 }
 
-// spec(PLUGIN): A path in a manifest is an error that names it when it doesn't start with `./`, has `..` in it, or names nothing in the plugin.
+// spec(PLUGIN): A path that a manifest gives for skills, commands, subagents, hooks, or MCP servers is an error that names it when it doesn't start with `./`, has a `..` part, or names nothing in the plugin.
 // spec(PLUGIN): The plugin's root, `./` or `.`, is a path only in a Claude Code manifest's `skills`.
 #[test]
 fn a_manifest_path_starts_with_dot_slash_and_names_something_in_the_plugin() {
@@ -1449,6 +1464,12 @@ fn a_manifest_path_starts_with_dot_slash_and_names_something_in_the_plugin() {
             }
         }
     }
+    // Only a whole part is `..`.
+    let dots = Source::new(&[
+        (CLAUDE_CODE, r#"{"name": "p", "commands": "./a..b.md"}"#),
+        ("a..b.md", ""),
+    ]);
+    assert_eq!(names(&dots.plugin(Harness::Claude))["commands"], ["a..b"]);
 }
 
 // spec(PLUGIN): A list in a `hooks` key that Codex reads is an error when it mixes paths and hooks objects.

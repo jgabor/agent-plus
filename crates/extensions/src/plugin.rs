@@ -1154,8 +1154,9 @@ fn once(value: &Value) -> Result<(), Problem> {
     }
 }
 
-/// The first key that appears twice in one object in `value`, after the
-/// keys of the objects it is in. `json` bounds how deep this goes.
+/// A key that appears twice in one object in `value`, after the keys of
+/// the objects it is in. An object's own comes before any in the objects
+/// inside it. `json` bounds how deep this goes.
 fn repeated(value: &Value) -> Option<String> {
     match value {
         Value::Object(members) => match json::repeated(members) {

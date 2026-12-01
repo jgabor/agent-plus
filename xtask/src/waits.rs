@@ -242,8 +242,9 @@ fn added_entries(
         .collect())
 }
 
-/// The budgets as a commit has them, read as the bench reads them. `side`
-/// says which side of the PR the commit is in an error.
+/// The budgets as a commit has them, read with `accepts::budgets_in`, the
+/// reader the bench uses. `side` names the side of the PR the commit is on,
+/// for the error.
 fn budgets_at(root: &Path, commit: &str, side: &str) -> Result<Vec<Budget>, Problem> {
     let text = file_at(root, commit, BUDGETS)?.unwrap_or_default();
     accepts::budgets_in(&text)

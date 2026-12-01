@@ -95,9 +95,9 @@ fn a_pr_that_removes_a_budget_waits() {
     assert_waits(&repo, "it removes the budget `version_ms`");
 }
 
-/// The owner rule reads the budgets as the bench does, so a field that the
-/// bench refuses can't widen a band unseen, at the base or at the head, and
-/// the merge stops before its proof.
+/// The owner rule reads the budgets as the bench does, so a file the bench
+/// can't read stops a merge before its proof, at the base or at the head. At
+/// the head, a misspelled field can't widen a band unseen.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_budget_file_the_bench_cant_read_stops_a_merge_before_its_proof() {

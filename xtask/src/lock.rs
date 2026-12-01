@@ -12,10 +12,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::sync_channel;
-use std::sync::{Arc, OnceLock};
-use std::thread;
-use std::time::Instant;
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel, sync_channel};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 /// Set to the lock directory on a command that runs under a hold, so a nested
 /// `xtask` doesn't wait behind a pending bench for a lock its parent has.
@@ -47,6 +47,12 @@ const QUEUE: &str = "merge-queue";
 /// Set to the lock directory on a merge that runs during a turn its parent
 /// keeps, so that it takes the slot ahead, as the xtask of `main` does.
 const TURN_INHERITED: &str = "XTASK_TURN_HELD";
+/// How long a bench waits for a command that `give_way` watches, before the
+/// command pauses for it. A bench phase takes about a minute, and merges come
+/// about every 15 minutes, so a long command that stopped would rarely finish.
+const GIVE_WAY_SECONDS: u64 = 300;
+/// Replaces `GIVE_WAY_SECONDS`, so that a test needn't wait.
+const GIVE_WAY_OVERRIDE: &str = "XTASK_GIVE_WAY_SECONDS";
 
 /// What a take waits for, when it can't have its lock at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,8 +143,13 @@ pub struct Hold {
     /// The place of this process's own is the last, which a merge reserves.
     last: bool,
     /// The activity lock, shared for a build or a run of the tests, and held
-    /// alone by a bench.
+    /// alone by a bench. A file of this process's own stays the same while
+    /// the lock is let go and taken back, so that a child given the file as
+    /// its input, and `give_way`, keep the same lock.
     activity: Held,
+    /// Kept while this process lets go of the activity lock and takes it
+    /// back, so that `between` and `give_way` don't both do it at once.
+    letting_go: Arc<Mutex<()>>,
     /// A bench's turnstile.
     turnstile: Option<Unlocking>,
     /// A merge's reservation of the last place, as `RESERVED` says.
@@ -157,6 +168,7 @@ impl Hold {
             place: Held::No,
             last: false,
             activity: Held::No,
+            letting_go: Arc::default(),
             turnstile: None,
             reservation: None,
             files: Vec::new(),
@@ -203,27 +215,84 @@ impl Hold {
     /// lets it go. When a bench waits for the activity lock, it gets that.
     /// Then this takes back what it let go, in the usual order. Only a place
     /// of this process's own lets anything go, so the merge slot's holder,
-    /// and a run whose parent passed its place down, go on.
+    /// and a run whose parent passed its place down, go on. While `give_way`
+    /// pauses for a bench, this waits for the pause to end.
     pub fn between(&mut self) -> Result<(), Problem> {
+        let letting_go = Arc::clone(&self.letting_go);
+        let _letting_go = letting_go.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(waiting) = self.waiting()? else {
             return Ok(());
         };
-        let shared = self.activity.any();
-        self.activity = Held::No;
+        if let Held::Own(activity) = &self.activity {
+            activity.unlock().map_err(failed)?;
+        }
         if waiting == Wait::Place {
             self.place = Held::No;
             let (place, last) = take_place(&self.directory, places()?, false)?;
             (self.place, self.last) = (Held::Own(place), last);
         }
-        if shared {
-            self.activity = Held::Own(take_shared(&self.directory)?);
+        if let Held::Own(activity) = &self.activity {
+            share(&self.directory, activity)?;
         }
         Ok(())
     }
 
-    /// Whether `between` would let something go now.
+    /// Watches for a bench that waits for the activity lock, until what this
+    /// returns drops. Once one has waited `GIVE_WAY_SECONDS`, this holds every
+    /// process that this one started still, lets go of the lock until the
+    /// bench ends, and then lets them go on, and says each on stderr. Only a
+    /// hold of this process's own gives way, and only on Linux, where a bench
+    /// runs.
+    pub fn give_way(&self) -> Result<GivingWay, Problem> {
+        let seconds = limit::seconds(GIVE_WAY_OVERRIDE, GIVE_WAY_SECONDS)?;
+        let (stop, stopped) = channel();
+        let activity = match &self.activity {
+            Held::Own(file) if cfg!(target_os = "linux") => file
+                .try_clone()
+                .map_err(|e| Problem(format!("couldn't share the lock: {e}")))?,
+            _ => return Ok(GivingWay { stop, thread: None }),
+        };
+        let directory = self.directory.clone();
+        let letting_go = Arc::clone(&self.letting_go);
+        let thread = thread::spawn(move || {
+            let mut since = None;
+            while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(Duration::from_secs(1))
+            {
+                let Ok(_letting_go) = letting_go.try_lock() else {
+                    since = None;
+                    continue;
+                };
+                let waited = match bench_waits(&directory) {
+                    Ok(true) => since.get_or_insert_with(Instant::now).elapsed(),
+                    Ok(false) => {
+                        since = None;
+                        continue;
+                    }
+                    Err(Problem(message)) => {
+                        eprintln!("note: stops giving way to a bench: {message}");
+                        return;
+                    }
+                };
+                if waited < Duration::from_secs(seconds) {
+                    continue;
+                }
+                since = None;
+                if let Err(Problem(message)) = pause_for_the_bench(&directory, &activity, waited) {
+                    eprintln!("note: stops giving way to a bench: {message}");
+                    return;
+                }
+            }
+        });
+        Ok(GivingWay {
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    /// Whether `between` would let something go now, or wait for a pause
+    /// that `give_way` keeps.
     pub fn waits(&self) -> Result<bool, Problem> {
-        Ok(self.waiting()?.is_some())
+        Ok(self.letting_go.try_lock().is_err() || self.waiting()?.is_some())
     }
 
     /// What waiting work wants of this hold: the place, for the merge slot's
@@ -266,6 +335,70 @@ pub fn shared(root: &Path) -> Result<Hold, Problem> {
     let mut hold = Hold::new(&directory);
     hold.activity = shared_activity(&directory)?;
     Ok(hold)
+}
+
+/// Watches for a bench for `Hold::give_way` until it drops.
+pub struct GivingWay {
+    stop: Sender<()>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for GivingWay {
+    /// Waits for a pause to end first.
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Holds this process's children still, and lets go of `activity`, until the
+/// bench that has `waited` ends. A child can end during the pause, as one that
+/// is killed does, and this process can start another, so the pause holds
+/// still what starts until the lock is back.
+#[cfg(target_os = "linux")]
+fn pause_for_the_bench(directory: &Path, activity: &File, waited: Duration) -> Result<(), Problem> {
+    let mut paused = limit::Paused::start()?;
+    eprintln!(
+        "note: pauses the command, because a bench has waited {} for the activity lock. It goes on once the bench ends",
+        refresh::took(waited)
+    );
+    let started = Instant::now();
+    let (directory, retaking) = (
+        directory.to_path_buf(),
+        activity.try_clone().map_err(failed)?,
+    );
+    activity.unlock().map_err(failed)?;
+    let (taken, retaken) = channel();
+    thread::spawn(move || {
+        let _ = taken.send(share(&directory, &retaking));
+    });
+    // A pause that can't hold still what starts still lasts until the lock is
+    // back, so that nothing it held goes on while the bench measures.
+    let mut holding = Ok(());
+    let shared = loop {
+        match retaken.recv_timeout(Duration::from_millis(100)) {
+            Ok(shared) => break shared,
+            Err(RecvTimeoutError::Timeout) if holding.is_ok() => holding = paused.hold_new(),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                break Err(Problem("couldn't take the activity lock back".to_string()));
+            }
+        }
+    };
+    drop(paused);
+    shared.and(holding)?;
+    eprintln!(
+        "note: the command goes on, after a pause of {}. A time limit inside it may have run out during the pause",
+        refresh::took(started.elapsed())
+    );
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pause_for_the_bench(_: &Path, _: &File, _: Duration) -> Result<(), Problem> {
+    Ok(())
 }
 
 fn shared_activity(directory: &Path) -> Result<Held, Problem> {
@@ -598,6 +731,7 @@ pub fn run(command: &[&str]) -> Result<Verdict, Problem> {
     let hold = testing_heard(&workspace::root()?)?;
     let mut child = limit::scope(program, arguments, None)?;
     hold.pass_to(&mut child);
+    let _giving_way = hold.give_way()?;
     let status = child
         .status()
         .map_err(|e| limit::couldnt_start(&child, e))?;
@@ -615,7 +749,13 @@ fn testing_heard(root: &Path) -> Result<Hold, Problem> {
     let started = Instant::now();
     let waited = Arc::new(AtomicBool::new(false));
     let heard = Arc::clone(&waited);
+    // A pause for a bench says why it waits itself.
+    let has_hold = Arc::new(AtomicBool::new(false));
+    let held = Arc::clone(&has_hold);
     watch(Box::new(move |wait| {
+        if held.load(Ordering::Relaxed) {
+            return;
+        }
         let what = match wait {
             Some(Wait::Target) => "the target directory, because another run of the tests uses it",
             Some(Wait::Place) => "a place, because other runs hold every one",
@@ -626,6 +766,7 @@ fn testing_heard(root: &Path) -> Result<Hold, Problem> {
         eprintln!("note: waiting for {what}");
     }));
     let hold = testing(root)?;
+    has_hold.store(true, Ordering::Relaxed);
     if waited.load(Ordering::Relaxed) {
         eprintln!(
             "note: waited {}, and starts the command",
@@ -677,12 +818,17 @@ fn is_executable(path: &Path) -> bool {
 /// Every holder passes through the turnstile, which a pending bench keeps, so
 /// a bench isn't starved by a stream of new holders.
 fn take_shared(directory: &Path) -> Result<File, Problem> {
+    let activity = open(directory, "activity.lock")?;
+    share(directory, &activity)?;
+    Ok(activity)
+}
+
+/// Shares the activity lock through `activity`, its file.
+fn share(directory: &Path, activity: &File) -> Result<(), Problem> {
     let mut waiting = None;
     let turnstile = Unlocking(open(directory, TURNSTILE)?);
     take(&turnstile.0, false, Wait::Activity, &mut waiting).map_err(failed)?;
-    let activity = open(directory, "activity.lock")?;
-    take(&activity, true, Wait::Activity, &mut waiting).map_err(failed)?;
-    Ok(activity)
+    take(activity, true, Wait::Activity, &mut waiting).map_err(failed)
 }
 
 fn take_exclusive(directory: &Path) -> Result<Hold, Problem> {

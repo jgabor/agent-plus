@@ -27,6 +27,12 @@ can't continue alone, park the issue as AGENTS.md says.
    passes, so fix the change until it does. A step that spends money, or
    needs one that does, is skipped and exits 1, and the merge sequence skips
    it too, so go on.
+
+   A command under `cargo xtask run` that a bench has waited 5 minutes for
+   pauses until the bench ends, which takes about a minute. It prints `note:
+   pauses the command` on stderr, then `note: the command goes on`, and ends
+   as it would have. A pause isn't a failure, but a time limit inside the
+   command counts it.
 4. For each status update, pipe the whole comment to `cargo xtask status
    <issue> --thread <id>`. Keep its format. It sets `Thread` and `Lease until`
    itself. If it exits 1, this thread no longer holds the issue, so stop and

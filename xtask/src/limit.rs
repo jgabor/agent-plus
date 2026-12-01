@@ -227,6 +227,146 @@ fn memory() -> Result<String, Problem> {
         .ok_or_else(|| Problem(format!("{MEMORY_OVERRIDE} must be a size, such as 64M")))
 }
 
+/// Every process that this one started, and theirs, held still with
+/// `SIGSTOP` until this drops. A process whose parent ended before it was
+/// found has left the tree, as a daemon does, and goes on. A watcher learns of
+/// each process before its stop, and lets each go on as this drops, or if
+/// `xtask` dies first, so that none stays stopped.
+#[cfg(target_os = "linux")]
+pub struct Paused {
+    held: Vec<u32>,
+    watcher: std::process::Child,
+    tell: Option<io::PipeWriter>,
+}
+
+#[cfg(target_os = "linux")]
+impl Paused {
+    /// Starts the watcher, then holds still what runs.
+    pub fn start() -> Result<Paused, Problem> {
+        use std::os::unix::process::CommandExt as _;
+        let couldnt = |e: io::Error| Problem(format!("couldn't pause: {e}"));
+        let (watched, tell) = io::pipe().map_err(couldnt)?;
+        // Only this process holds the other end of the watcher's input, so
+        // the input ends when it does, or when the pause drops. The watcher
+        // has a group of its own, so a signal to the group of `xtask` misses
+        // it.
+        let watcher = Command::new("sh")
+            .args([
+                "-c",
+                "trap '' HUP INT TERM; while read -r line; do held=\"$held $line\"; done; kill -CONT $held",
+            ])
+            .stdin(watched)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map_err(couldnt)?;
+        let mut paused = Paused {
+            held: Vec::new(),
+            watcher,
+            tell: Some(tell),
+        };
+        paused.hold_new()?;
+        Ok(paused)
+    }
+
+    /// Holds still each process that this one started since it last looked,
+    /// and waits until each has stopped. A process can start another before
+    /// its own stop, so this looks again until it finds none it hasn't held.
+    pub fn hold_new(&mut self) -> Result<(), Problem> {
+        use std::io::Write as _;
+        loop {
+            let found: Vec<u32> = descendants(std::process::id())
+                .into_iter()
+                .filter(|pid| *pid != self.watcher.id() && !self.held.contains(pid))
+                .collect();
+            if found.is_empty() {
+                return Ok(());
+            }
+            let line: Vec<String> = found.iter().map(u32::to_string).collect();
+            let tell = self.tell.as_mut().expect("the pause hasn't dropped");
+            writeln!(tell, "{}", line.join(" "))
+                .map_err(|e| Problem(format!("couldn't pause: {e}")))?;
+            self.held.extend(&found);
+            signal("-STOP", &found);
+            for pid in found {
+                stopped(pid);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Paused {
+    /// A watcher that died lets nothing go on, so this does it itself.
+    fn drop(&mut self) {
+        drop(self.tell.take());
+        if !self.watcher.wait().is_ok_and(|status| status.success()) {
+            signal("-CONT", &self.held);
+        }
+    }
+}
+
+/// Sends the signal `name`, such as `-STOP`, to each process in `pids`. A
+/// process that has ended is skipped.
+#[cfg(target_os = "linux")]
+fn signal(name: &str, pids: &[u32]) {
+    let _ = Command::new("kill")
+        .arg(name)
+        .args(pids.iter().map(u32::to_string))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Waits until `pid` has stopped, because a signal takes effect only once the
+/// process runs. One in uninterruptible sleep, `D`, stops as it wakes, so it
+/// counts. The limit is only a guard against a process that never stops.
+#[cfg(target_os = "linux")]
+fn stopped(pid: u32) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while matches!(state(pid), Some('R' | 'S')) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Every process under the process `pid`, as `/proc` lists them now.
+pub fn descendants(pid: u32) -> Vec<u32> {
+    let mut found = Vec::new();
+    let mut next = vec![pid];
+    while let Some(pid) = next.pop() {
+        let tasks = fs::read_dir(format!("/proc/{pid}/task"))
+            .into_iter()
+            .flatten();
+        for task in tasks.flatten() {
+            let children = fs::read_to_string(task.path().join("children")).unwrap_or_default();
+            for child in children.split_whitespace().filter_map(|c| c.parse().ok()) {
+                found.push(child);
+                next.push(child);
+            }
+        }
+    }
+    found
+}
+
+/// The state of the process `pid`, such as `Z` for a zombie, or `None` if it
+/// is gone.
+pub fn state(pid: u32) -> Option<char> {
+    state_in(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// The state in a line of `/proc/<pid>/stat`, which reads `pid (name) state
+/// ...`. A name can hold spaces and parentheses, so the state is the first
+/// field after its last `)`.
+fn state_in(stat: &str) -> Option<char> {
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .next()?
+        .chars()
+        .next()
+}
+
 /// Runs `program` in `root`, sending its output to stderr. If `xtask` dies, the
 /// job's limits still hold, and so does the activity lock until the job ends.
 pub fn run(
@@ -293,6 +433,15 @@ mod tests {
         let none: [&str; 0] = [];
         assert!(super::scope("true", &none, Some(1)).is_err());
         assert!(super::scope("true", &none, None).is_ok());
+    }
+
+    /// A name can hold spaces and parentheses, as a test's thread names do.
+    #[test]
+    fn the_state_is_read_past_any_name() {
+        let state = super::state_in;
+        assert_eq!(state("12 (sh) T 7 12 12 0 -1"), Some('T'));
+        assert_eq!(state("12 (a b) (c) Z 9 12 12 0 -1"), Some('Z'));
+        assert_eq!(state("12 (sh)"), None);
     }
 
     #[test]

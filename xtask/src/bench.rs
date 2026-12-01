@@ -5,7 +5,7 @@
 use crate::accepts::Budget;
 use crate::ledger::{self, Measured};
 use crate::toml::{self, Value};
-use crate::{Problem, Verdict, accepts, base, journey, lock, workspace};
+use crate::{Problem, Verdict, accepts, base, journey, limit, lock, workspace};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -1089,7 +1089,7 @@ fn idle_once(binary: &Path, name: &str, home: &Path) -> Result<Option<f64>, Prob
     let read = stdout.read_line(&mut report);
     let reported = matches!(read, Ok(count) if count > 0);
     let measured = if reported {
-        let processes = descendants(child.id());
+        let processes = limit::descendants(child.id());
         let held = held_mib(&processes);
         // `timeout` passes the signal on to `ap run`, and the run's other
         // processes end with it.
@@ -1120,25 +1120,6 @@ fn idle_once(binary: &Path, name: &str, home: &Path) -> Result<Option<f64>, Prob
         )));
     }
     Err(Problem(format!("`{shown} run` printed nothing")))
-}
-
-/// Every process under the process `pid`.
-fn descendants(pid: u32) -> Vec<u32> {
-    let mut found = Vec::new();
-    let mut next = vec![pid];
-    while let Some(pid) = next.pop() {
-        let tasks = fs::read_dir(format!("/proc/{pid}/task"))
-            .into_iter()
-            .flatten();
-        for task in tasks.flatten() {
-            let children = fs::read_to_string(task.path().join("children")).unwrap_or_default();
-            for child in children.split_whitespace().filter_map(|c| c.parse().ok()) {
-                found.push(child);
-                next.push(child);
-            }
-        }
-    }
-    found
 }
 
 /// The sum of the proportional set sizes of `processes`, in MiB.
@@ -1183,10 +1164,7 @@ fn stopped(processes: &[u32], binary: &Path) -> Result<(), Problem> {
 
 /// Whether the process `pid` exists and isn't a zombie waiting to be reaped.
 fn running(pid: u32) -> bool {
-    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        stat.rsplit_once(") ")
-            .is_some_and(|(_, rest)| !rest.starts_with('Z'))
-    })
+    limit::state(pid).is_some_and(|state| state != 'Z')
 }
 
 /// The SHA-256 digest of the file at `path`, in hex. macOS has `shasum`, and

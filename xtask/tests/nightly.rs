@@ -2412,6 +2412,67 @@ fn fuzzing_runs_for_an_hour_within_the_memory_limit() {
     assert!(lines[1].ends_with("/release/fuzz 3300"), "{calls}");
 }
 
+/// With the limit at 0 seconds, a bench that waits while the fuzzer runs gets
+/// the activity lock, and the fuzzer is held still until the bench ends. Then
+/// the fuzzer goes on, and the night passes. The night says why it paused,
+/// and that it went on.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bench_that_waits_past_the_limit_pauses_the_fuzzer() {
+    let repo = with_fuzz(
+        "fuzz-gives-way",
+        "fn main() {\n    let pid = std::process::id().to_string();\n    std::fs::write(\"target/fuzz-pid\", pid).unwrap();\n    std::fs::read(\"target/fuzz-go\").unwrap();\n}\n",
+    );
+    let target = repo.root.join("target");
+    fs::create_dir_all(&target).unwrap();
+    common::fifo(&target.join("fuzz-go"));
+    // A file, which a pipe that nobody reads yet can't fill.
+    let said = repo.root.parent().unwrap().join("stderr");
+    let mut night = common::Ends(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .arg("nightly")
+            .env("XTASK_GIVE_WAY_SECONDS", "0")
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(&said).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let mut fuzzer = String::new();
+    common::wait_until("the fuzzer never started", || {
+        fuzzer = fs::read_to_string(target.join("fuzz-pid")).unwrap_or_default();
+        !fuzzer.is_empty()
+    });
+
+    let pending = common::hold(&repo.root, "turnstile.lock");
+    let bench = fs::File::create(repo.root.join(".git/xtask/activity.lock")).unwrap();
+    common::wait_until("the bench never got the lock", || bench.try_lock().is_ok());
+    // A process can be in uninterruptible sleep for a moment, and stop as it
+    // wakes.
+    common::wait_until("the fuzzer ran during the bench", || {
+        common::state(&fuzzer) == "T"
+    });
+    drop((bench, pending));
+    common::meet(&target.join("fuzz-go"), true);
+
+    let status = night.0.wait().unwrap();
+    let said = fs::read_to_string(said).unwrap();
+    assert_eq!(status.code(), Some(0), "{said}");
+    assert!(
+        said.contains("note: pauses the command, because a bench has waited"),
+        "{said}"
+    );
+    assert!(
+        said.contains("note: the command goes on, after a pause of"),
+        "{said}"
+    );
+    assert_eq!(
+        check_state(&repo.comment(), "fuzz"),
+        "pass",
+        "{}",
+        repo.comment()
+    );
+}
+
 /// The seconds a job was given, from its line in `systemd-calls`.
 fn runtime(line: &str) -> u64 {
     let value = line

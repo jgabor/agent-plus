@@ -927,3 +927,78 @@ fn a_run_that_does_not_wait_says_nothing_of_waits() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!stderr.contains("wait"), "{stderr}");
 }
+
+/// Reads `lines` up to one that holds `text`, and returns it. The limit only
+/// ends a test that already failed.
+#[cfg(target_os = "linux")]
+fn hear(lines: &Receiver<String>, text: &str) -> String {
+    let mut heard = Vec::new();
+    loop {
+        let Ok(line) = lines.recv_timeout(common::LIMIT) else {
+            panic!("it never said {text:?}: {heard:?}");
+        };
+        if line.contains(text) {
+            return line;
+        }
+        heard.push(line);
+    }
+}
+
+/// With the limit at 0 seconds, a bench that waits for a run's command gets
+/// the activity lock while the command still runs. The command is held still
+/// while the bench holds the lock, and so is a process it started in a
+/// session of its own, as `cargo mutants` starts its tests. The command goes
+/// on to finish once the bench ends. The run says why it paused, and that it
+/// went on.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_pauses_its_command_for_a_bench_that_waited_past_the_limit() {
+    let root = workspace("give-way");
+    let script = "echo $$; setsid sh -c 'echo $$; exec sleep 1000' & read line; echo went on";
+    let mut run = common::Ends(
+        xtask(&root, &["run", "sh", "-c", script])
+            .env("XTASK_GIVE_WAY_SECONDS", "0")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdin = run.0.stdin.take().unwrap();
+    let mut stdout = BufReader::new(run.0.stdout.take().unwrap());
+    let lines = stderr_lines(&mut run.0);
+    let mut line = || {
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        line
+    };
+    let command = line().trim().to_string();
+    // Said once it has a session of its own.
+    let apart = common::Killed(line().trim().to_string());
+
+    let pending = turnstile(&root);
+    pending.lock().unwrap();
+    let bench = activity(&root);
+    assert!(
+        takes_within(&bench, common::LIMIT),
+        "the bench never got the lock"
+    );
+    let paused = hear(&lines, "pauses the command");
+    assert!(paused.contains("because a bench has waited"), "{paused}");
+    // A process can be in uninterruptible sleep for a moment, and stop as it
+    // wakes.
+    common::wait_until("the command ran during the bench", || {
+        common::state(&command) == "T"
+    });
+    common::wait_until("its session ran during the bench", || {
+        common::state(&apart.0) == "T"
+    });
+
+    drop((bench, pending));
+    let went_on = hear(&lines, "goes on");
+    assert!(went_on.contains("after a pause of"), "{went_on}");
+    writeln!(stdin).unwrap();
+    assert_eq!(line(), "went on\n");
+    assert!(run.0.wait().unwrap().success());
+    assert_ne!(common::state(&apart.0), "T", "its session stayed still");
+}

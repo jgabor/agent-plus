@@ -43,7 +43,7 @@ pub fn vmlinux_in(directory: &Path) -> PathBuf {
     // one left.
     let partial = directory.join("vmlinux.part");
     assert!(
-        crate::download(&mut Command::new("curl"), pinned("url"), &partial),
+        crate::download(curl(), pinned("url"), &partial),
         "curl couldn't fetch the kernel"
     );
     assert!(
@@ -52,4 +52,10 @@ pub fn vmlinux_in(directory: &Path) -> PathBuf {
     );
     fs::rename(&partial, &path).expect("the kernel should move into place");
     path
+}
+
+/// The `curl` command the kernel downloads with, which `t1::download`
+/// gives the rest.
+pub fn curl() -> Command {
+    Command::new("curl")
 }

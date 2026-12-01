@@ -1030,6 +1030,20 @@ fn plan(
                     }
                 };
                 warnings.extend(layer.warnings.iter().map(|w| fail(line, w.clone())));
+                let mut kept = Vec::new();
+                for server in found {
+                    let name = server.name.clone();
+                    match in_source(server, &dir, |file| layer.has_file(file)) {
+                        Ok(server) => kept.push(server),
+                        Err(problem) => errors.push(fail(
+                            line,
+                            format!(
+                                "the MCP server `{name}` in `{}` {problem}",
+                                agentfile::print_argument(path)
+                            ),
+                        )),
+                    }
+                }
                 placed.push(Planned {
                     line,
                     label: label(instructions, line),
@@ -1037,20 +1051,6 @@ fn plan(
                     level,
                     content: Content::Add(layer),
                 });
-                let mut kept = Vec::new();
-                for server in found {
-                    match in_source(server, &dir) {
-                        Ok(server) => kept.push(server),
-                        Err(name) => errors.push(fail(
-                            line,
-                            format!(
-                                "the MCP server `{name}` in `{}` sets `cwd`, which is not built \
-                                 yet",
-                                agentfile::print_argument(path)
-                            ),
-                        )),
-                    }
-                }
                 (line, kept)
             }
         };
@@ -1317,20 +1317,64 @@ fn read_text(host: &HostPath) -> io::Result<Vec<u8>> {
     Ok(value)
 }
 
-/// `server`, from an `MCP` source captured at `dir`, with a stdio
-/// `command` that is a relative path made absolute in `dir`, as SPEC.md's
-/// MCP section says. A relative path has a `/`, and starts with neither `/`
-/// nor a variable. A server that sets a working directory is its name.
-fn in_source(mut server: Server, dir: &str) -> Result<Server, String> {
-    if let Transport::Stdio { command, cwd, .. } = &mut server.transport {
+/// `server`, from an `MCP` source captured at `dir`, with the paths in it
+/// that name the source made absolute in `dir`, as SPEC.md's MCP section
+/// says: `${CLAUDE_PLUGIN_ROOT}` in its stdio `command`, `args`, and `env`,
+/// a relative `command`, and an argument that `has_file` says is a file in
+/// the source. A relative `command` has a `/`, and starts with neither `/`
+/// nor a variable. The error is what is wrong with the server.
+fn in_source(
+    mut server: Server,
+    dir: &str,
+    has_file: impl Fn(&str) -> bool,
+) -> Result<Server, String> {
+    if let Transport::Stdio {
+        command,
+        args,
+        env,
+        cwd,
+    } = &mut server.transport
+    {
         if cwd.is_some() {
-            return Err(server.name);
+            return Err("sets `cwd`, which is not built yet".to_string());
+        }
+        let values = std::iter::once(&mut *command)
+            .chain(args.iter_mut())
+            .chain(env.values_mut());
+        for value in values {
+            *value = value.replace("${CLAUDE_PLUGIN_ROOT}", dir);
         }
         if command.contains('/') && !command.starts_with(['/', '$']) {
+            if leaves(command) {
+                return Err(format!("runs `{command}`, which is outside the source"));
+            }
             *command = format!("{dir}/{}", command.trim_start_matches("./"));
+        }
+        for arg in args {
+            let file = arg.trim_start_matches("./");
+            if has_file(file) {
+                *arg = format!("{dir}/{file}");
+            }
         }
     }
     Ok(server)
+}
+
+/// Whether the relative `path` leaves the directory it is relative to, as
+/// `..` does.
+fn leaves(path: &str) -> bool {
+    let mut depth = 0usize;
+    for name in path.split('/') {
+        match name {
+            "" | "." => {}
+            ".." => match depth.checked_sub(1) {
+                Some(up) => depth = up,
+                None => return true,
+            },
+            _ => depth += 1,
+        }
+    }
+    false
 }
 
 /// The harness configuration layer, as an uncompressed EROFS image: the

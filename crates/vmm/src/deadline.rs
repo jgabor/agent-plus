@@ -3,10 +3,10 @@
 //! Job control can stop the process that holds a VM, and every thread of it
 //! stops, the vCPU's too. No clock leaves out the time a process spends
 //! stopped, so a [`Deadline`] counts the time between one look at it and the
-//! next, and counts at most [`MOST`] of any one gap. Whatever waits on a
-//! deadline looks at it again at least every [`STEP`], so a longer gap is
-//! one in which the process didn't run. A stop then costs the limit at most
-//! [`MOST`].
+//! next. Whatever waits on a deadline looks at it again at least every
+//! [`STEP`], so a gap longer than [`LONGEST`] is one in which the process
+//! was stopped, and it counts nothing. A stop then costs the limit nothing,
+//! and makes it run at most a step longer.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 /// The longest that a wait on a deadline lasts before it looks again.
 pub const STEP: Duration = Duration::from_secs(1);
 
-/// The most that one gap between two looks counts. A thread that a busy
-/// machine wakes late loses only what it slept past this.
-pub const MOST: Duration = Duration::from_secs(2);
+/// The longest gap between two looks that counts. A thread that a busy
+/// machine wakes later than this makes the limit run longer, never shorter.
+pub const LONGEST: Duration = Duration::from_secs(2);
 
 /// A time limit that its clones share, so that the threads of one machine
 /// agree on it.
@@ -43,12 +43,14 @@ impl Deadline {
         })))
     }
 
-    /// What is left at `now`, a time no earlier than the last look. It
-    /// counts the time since that look, up to [`MOST`].
+    /// What is left at `now`. It counts the time since the last look,
+    /// unless that is longer than [`LONGEST`].
     pub fn left_at(&self, now: Instant) -> Duration {
         let mut counted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let gap = now.saturating_duration_since(counted.seen).min(MOST);
-        counted.left = counted.left.saturating_sub(gap);
+        let gap = now.saturating_duration_since(counted.seen);
+        if gap <= LONGEST {
+            counted.left = counted.left.saturating_sub(gap);
+        }
         counted.seen = counted.seen.max(now);
         counted.left
     }
@@ -80,17 +82,15 @@ mod tests {
     }
 
     #[test]
-    fn a_gap_longer_than_a_step_counts_only_the_most() {
+    fn a_gap_longer_than_the_longest_counts_nothing() {
         let start = Instant::now();
-        let deadline = Deadline::starting(Duration::from_secs(60), start);
-        let stopped = start + Duration::from_secs(3600);
-        assert_eq!(deadline.left_at(stopped), Duration::from_secs(60) - MOST);
+        let limit = LONGEST * 2;
+        let deadline = Deadline::starting(limit, start);
+        assert_eq!(deadline.left_at(start + LONGEST), limit - LONGEST);
+        let stopped = start + LONGEST + Duration::from_secs(3600);
+        assert_eq!(deadline.left_at(stopped), limit - LONGEST);
         // The look after the gap counts from the gap's end.
-        let next = stopped + STEP;
-        assert_eq!(
-            deadline.left_at(next),
-            Duration::from_secs(60) - MOST - STEP
-        );
+        assert_eq!(deadline.left_at(stopped + STEP), limit - LONGEST - STEP);
     }
 
     #[test]

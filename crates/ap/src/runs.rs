@@ -1147,10 +1147,9 @@ fn bad_message() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vmm::deadline::{Deadline, MOST, STEP};
+    use vmm::deadline::{Deadline, STEP};
 
     // spec(Run): **Time limit.** A run ends once it has run for 24 hours.
-    // spec(Run): Time while job control suspends `ap run` doesn't count toward them.
     #[test]
     fn a_run_ends_once_it_has_run_for_24_hours_not_counting_a_suspension() {
         let start = Instant::now();
@@ -1169,8 +1168,8 @@ mod tests {
         assert_eq!(deadline.left_at(suspended), half);
         // Suspended for three days, nothing in the run looks.
         let resumed = suspended + Duration::from_secs(3 * 24 * 60 * 60);
-        assert_eq!(deadline.left_at(resumed), half - MOST);
-        let now = run(resumed, half - MOST - STEP);
+        assert_eq!(deadline.left_at(resumed), half);
+        let now = run(resumed, half - STEP);
         assert_eq!(deadline.left_at(now), STEP);
         assert_eq!(deadline.left_at(now + STEP), Duration::ZERO);
         assert_eq!(TIMEOUT, Duration::from_secs(24 * 60 * 60));

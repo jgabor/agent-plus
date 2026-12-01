@@ -2,7 +2,11 @@
 
 #![cfg(target_os = "linux")]
 
+use std::path::Path;
+use std::process::{self, Command, Stdio};
 use std::time::{Duration, Instant};
+use std::{env, fs, thread};
+use t1::started::{Started, stopped};
 use vmm::{GuestMemory, Stop, Vcpu, Vm};
 
 const PAGE: usize = 4096;
@@ -187,4 +191,76 @@ fn a_panic_in_the_port_callback_unwinds_at_once_and_restores_the_signal_mask() {
         sender.send(current[0] & (1 << 39) != 0).unwrap();
     });
     assert!(receiver.recv_timeout(TIMEOUT).unwrap());
+}
+
+/// Where the stopped process writes how long its guest ran, in
+/// milliseconds. The variable makes it the stopped process.
+const REPORT_VARIABLE: &str = "T1_STOPPED_GUEST_REPORT";
+/// How long the stopped process's guest may run.
+const LIMIT: Duration = Duration::from_secs(2);
+/// How long the test keeps that process stopped, longer than its limit.
+const HOLD: Duration = Duration::from_secs(4);
+
+// spec(Run): Time while job control suspends `ap run` doesn't count toward them.
+// spec(ap boot): Time while job control suspends `ap boot` doesn't count toward its timeout.
+#[test]
+fn time_a_vcpu_spends_stopped_doesn_t_count_toward_its_timeout() {
+    let report =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("kvm-stopped-guest-{}", process::id()));
+    let _ = fs::remove_file(&report);
+    let mut child = Started(
+        Command::new(env::current_exe().unwrap())
+            .args(["stopped_guest_process", "--exact", "--test-threads=1"])
+            .env(REPORT_VARIABLE, &report)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    // The process stops itself once its guest runs, as `SIGSTOP` from job
+    // control would.
+    let guard = Instant::now() + Duration::from_secs(60);
+    while !stopped(child.0.id()) {
+        assert!(Instant::now() < guard, "the guest's process didn't stop");
+        thread::sleep(Duration::from_millis(10));
+    }
+    // A stop longer than the limit, which is what this test is about.
+    thread::sleep(HOLD);
+    // SAFETY: `kill` takes and returns plain integers. The child is
+    // unreaped, so its id is still its own.
+    assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGCONT) }, 0);
+    let status = loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < guard, "the guest's process didn't end");
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(status.success(), "{status:?}");
+    let ran = fs::read_to_string(&report).unwrap();
+    fs::remove_file(&report).unwrap();
+    let ran = Duration::from_millis(ran.parse().unwrap());
+    // The guest ran for its whole limit besides the stop.
+    assert!(ran >= HOLD + LIMIT, "{ran:?}");
+}
+
+/// The process that the test above stops. It does nothing in a normal test
+/// run.
+#[test]
+fn stopped_guest_process() {
+    let Some(report) = env::var_os(REPORT_VARIABLE) else {
+        return;
+    };
+    // out dx, al, then jmp $, so the guest spins until its timeout.
+    let (_vm, mut vcpu) = guest(&[0xee, 0xeb, 0xfe]);
+    let start = Instant::now();
+    let stop = vcpu
+        .run(LIMIT, |_, _| {
+            // SAFETY: `raise` takes and returns a plain integer. It stops
+            // every thread of this process, the watchdog's too.
+            assert_eq!(unsafe { libc::raise(libc::SIGSTOP) }, 0);
+        })
+        .unwrap();
+    assert_eq!(stop, Stop::TimedOut);
+    fs::write(report, start.elapsed().as_millis().to_string()).unwrap();
 }

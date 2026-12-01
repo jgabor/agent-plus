@@ -4,15 +4,11 @@
 #![cfg(target_os = "linux")]
 
 use std::fs::{self, File};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use ap::fetch;
 use ap::store::Store;
-use t1::started::Started;
 use t1::{guest_binary, kernel};
 
 /// The status `ap` exits with when its guest outlives the timeout.
@@ -118,86 +114,4 @@ fn ap_boot_with_a_command_runs_it_in_the_machine_and_exits_with_its_status() {
         text(&nested.stderr).contains("can't open /dev/kvm"),
         "{nested:?}"
     );
-}
-
-// spec(ap boot): Time while job control suspends `ap boot` doesn't count toward its timeout.
-#[test]
-fn time_ap_boot_spends_suspended_doesn_t_count_toward_its_timeout() {
-    let mut booted = Started(
-        Command::new(guest_binary::ap())
-            .args(["boot", "--timeout", "10"])
-            .env_clear()
-            .env("HOME", home("suspended"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let pid = booted.0.id();
-    // `ap boot` confines itself just before the guest's first instruction,
-    // so its timeout has begun by then.
-    soon(|| (field(pid, "Seccomp").as_deref() == Some("2")).then_some(()));
-    signal(pid, libc::SIGSTOP);
-    soon(|| stopped(pid).then_some(()));
-    // Longer than the timeout, which is what this test is about.
-    thread::sleep(Duration::from_secs(12));
-    signal(pid, libc::SIGCONT);
-
-    let status = soon(|| booted.0.try_wait().unwrap());
-    let (mut stdout, mut stderr) = (String::new(), String::new());
-    let child = &mut booted.0;
-    child
-        .stdout
-        .take()
-        .unwrap()
-        .read_to_string(&mut stdout)
-        .unwrap();
-    child
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut stderr)
-        .unwrap();
-    fs::remove_dir_all(scratch("suspended")).unwrap();
-    assert_eq!(status.code(), Some(0), "{stderr}");
-    assert_eq!(stdout, format!("{}\n", kernel::release()), "{stderr}");
-}
-
-/// What `found` finds, once it finds something. A guard against a hang
-/// fails the test after a minute.
-#[track_caller]
-fn soon<T>(mut found: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        if let Some(value) = found() {
-            return value;
-        }
-        assert!(Instant::now() < deadline, "still waiting");
-        thread::sleep(Duration::from_millis(1));
-    }
-}
-
-/// The value of `name` in the status of process `pid`.
-fn field(pid: u32, name: &str) -> Option<String> {
-    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    status.lines().find_map(|line| {
-        let value = line.strip_prefix(name)?.strip_prefix(':')?;
-        Some(value.trim().to_owned())
-    })
-}
-
-/// Whether every thread of process `pid` is stopped.
-fn stopped(pid: u32) -> bool {
-    let tasks = fs::read_dir(format!("/proc/{pid}/task")).unwrap();
-    tasks.flatten().all(|task| {
-        let status = fs::read_to_string(task.path().join("status")).unwrap_or_default();
-        status.lines().any(|line| line.starts_with("State:\tT"))
-    })
-}
-
-fn signal(pid: u32, signal: i32) {
-    // SAFETY: `kill` takes and returns plain integers. The child is unreaped,
-    // so its id is still its own.
-    assert_eq!(unsafe { libc::kill(pid as i32, signal) }, 0);
 }

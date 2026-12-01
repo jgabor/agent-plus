@@ -1,6 +1,7 @@
 //! A guard for a process a test starts, so a failed test leaves no `ap run`
 //! or VM behind.
 
+use std::fs;
 use std::process::{Child, Command};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -40,6 +41,19 @@ impl Drop for Started {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+/// Whether every thread of process `pid` is stopped, as `SIGSTOP` or Ctrl-Z
+/// stops it. One that has ended, or that waits to be reaped, has stopped too.
+pub fn stopped(pid: u32) -> bool {
+    let tasks = fs::read_dir(format!("/proc/{pid}/task"))
+        .into_iter()
+        .flatten();
+    tasks.flatten().all(|task| {
+        let stat = fs::read_to_string(task.path().join("stat")).unwrap_or_default();
+        let state = stat.rsplit_once(") ").and_then(|(_, after)| after.get(..1));
+        matches!(state, None | Some("T" | "Z"))
+    })
 }
 
 #[cfg(test)]

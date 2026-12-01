@@ -23,7 +23,7 @@ use ap::store::Store;
 use guest::linux::{open_terminal, program_has_ended, resize, take_terminal};
 use guest::protocol::Size;
 use t1::report::{array, seen};
-use t1::started::Started;
+use t1::started::{Started, stopped};
 use t1::{guest_binary, kernel, os};
 
 /// The status `ap run` exits with when it fails before the harness starts.
@@ -1513,16 +1513,7 @@ fn the_run(ap_run: u32) -> Vec<u32> {
 /// Whether each of `processes` is paused: every thread of each is stopped.
 /// One that has ended, or that waits to be reaped, has stopped too.
 fn paused(processes: &[u32]) -> bool {
-    processes.iter().all(|pid| {
-        fs::read_dir(format!("/proc/{pid}/task"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .all(|task| {
-                let state = stat_of(&task.path().join("stat"), 0);
-                matches!(state.as_deref(), None | Some("T" | "Z"))
-            })
-    })
+    processes.iter().all(|pid| stopped(*pid))
 }
 
 /// Fails unless each of `processes` is [`paused`] within `limit`.

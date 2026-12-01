@@ -300,6 +300,8 @@ fn sequence(
             changed.trim_end()
         )));
     }
+    // A squash takes this tree, and a bench whose base it is takes the `ap`.
+    bench::keep_candidate(&tree.path, &gated, &fetched.main, &recorded);
     // The comment comes first, so that a green PR always has it.
     if !accepted.is_empty() {
         let body = acceptance(&recorded, &accepted);
@@ -1566,13 +1568,31 @@ impl Tree {
         Tree::at(root, long(&bench::temp_outside(root)?, &name), commit)
     }
 
-    /// Starts from nothing, because an earlier attempt may have died at any
-    /// point in this worktree.
+    /// Starts from a new worktree, because an earlier attempt may have died
+    /// at any point in this one. Its `target/` is what the last tree kept.
+    /// It checks its files out after it takes that, so each is newer than
+    /// whatever Cargo built there, and Cargo builds each of the workspace's
+    /// crates again. Cargo trusts only a crate from a registry or git by what
+    /// it is, and not by the time of its files.
     fn at(root: &Path, path: PathBuf, commit: &str) -> Result<Tree, Problem> {
         let held = hold(&path, true)?.expect("a blocking lock is always taken");
         Tree::clear(root, &path);
         let name = path.to_string_lossy();
-        base::git_text(root, &["worktree", "add", "-q", "--detach", &name, commit])?;
+        let add = [
+            "worktree",
+            "add",
+            "-q",
+            "--no-checkout",
+            "--detach",
+            &name,
+            commit,
+        ];
+        base::git_text(root, &add)?;
+        if let Ok(kept) = kept_target(root) {
+            // Nothing kept, or another tree took it first.
+            let _ = fs::rename(kept, path.join("target"));
+        }
+        base::git_text(&path, &["reset", "-q", "--hard"])?;
         Ok(Tree {
             root: root.to_path_buf(),
             path,
@@ -1619,14 +1639,82 @@ impl Tree {
 
     /// Does what it can, and the next attempt clears the rest. `--force` twice
     /// is what removes a locked worktree, which a killed `git worktree add`
-    /// leaves.
+    /// leaves. First it keeps what Cargo built, for the next tree.
     fn clear(root: &Path, path: &Path) {
+        if let Ok(kept) = kept_target(root) {
+            keep_target(&path.join("target"), &kept, KEPT_TARGET_BYTES);
+        }
         let name = path.to_string_lossy();
         let args = ["worktree", "remove", "--force", "--force", &name];
         let _ = base::git(root, &args);
         let _ = fs::remove_dir_all(path);
         let _ = base::git(root, &["worktree", "prune"]);
     }
+}
+
+/// The most that a kept `target/` may hold. One proof's Cargo output, from
+/// nothing, is about 6 GB. Cargo never deletes what it built before, so a
+/// kept one grows with each proof, until it is over this and starts again.
+const KEPT_TARGET_BYTES: u64 = 12_000_000_000;
+
+/// Where a tree's `target/` waits for the next tree, beside the trees.
+fn kept_target(root: &Path) -> Result<PathBuf, Problem> {
+    let name = format!("xtask-target-{}", repository(root)?);
+    Ok(bench::temp_outside(root)?.join(name))
+}
+
+/// Moves `target` to `kept`, unless it holds over `bound` bytes, or another
+/// tree's is kept already. It keeps only Cargo's build directories, which
+/// Cargo marks with its lock file, at most two levels down, as `debug/`,
+/// `aarch64-apple-darwin/debug/`, and a target directory of a test's own
+/// are. What a check or a test writes elsewhere in `target/` goes with the
+/// tree. Cargo builds a crate again unless its fingerprint says it is fresh,
+/// and it writes the fingerprint once the build is done, so what a killed
+/// build left is built again.
+fn keep_target(target: &Path, kept: &Path, bound: u64) {
+    let Ok(entries) = fs::read_dir(target) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let _ = fs::remove_file(&path);
+        } else if !builds_in(&path, 2) {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+    if bytes(target) <= bound {
+        // Fails when another tree's is kept already.
+        let _ = fs::rename(target, kept);
+    }
+}
+
+/// Whether Cargo builds in `directory`, or in a directory up to `depth`
+/// levels below it.
+fn builds_in(directory: &Path, depth: usize) -> bool {
+    if directory.join(".cargo-lock").is_file() {
+        return true;
+    }
+    depth > 0
+        && fs::read_dir(directory).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry.file_type().is_ok_and(|kind| kind.is_dir())
+                    && builds_in(&entry.path(), depth - 1)
+            })
+        })
+}
+
+/// The bytes that the files under `path` hold, by their length.
+fn bytes(path: &Path) -> u64 {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !metadata.is_dir() {
+        return metadata.len();
+    }
+    fs::read_dir(path).map_or(0, |entries| {
+        entries.flatten().map(|entry| bytes(&entry.path())).sum()
+    })
 }
 
 /// How long a tree's path is, at least. A worker's worktree is longer than a
@@ -1642,7 +1730,7 @@ fn long(temp: &Path, name: &str) -> PathBuf {
 }
 
 /// Names the repository, whichever of its worktrees this is.
-fn repository(root: &Path) -> Result<String, Problem> {
+pub fn repository(root: &Path) -> Result<String, Problem> {
     let mut hasher = DefaultHasher::new();
     lock::directory(root)?.hash(&mut hasher);
     Ok(format!("{:016x}", hasher.finish()))
@@ -2057,8 +2145,9 @@ pub fn prove_here(pr: &str, mode: &str, keep: Option<&str>) -> Result<Verdict, P
 
 #[cfg(test)]
 mod tests {
-    use super::{Clock, GOING, SLOT, TREE_PATH, WAITING, left_after, long, spent_on};
-    use std::path::Path;
+    use super::{Clock, GOING, SLOT, TREE_PATH, WAITING, keep_target, left_after, long, spent_on};
+    use std::fs;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     #[test]
@@ -2166,12 +2255,81 @@ mod tests {
         );
     }
 
+    /// A target directory with what a proof leaves in it: Cargo's build
+    /// directories, and what checks and tests write.
+    fn proof_target(name: &str) -> (PathBuf, PathBuf) {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target/unit/kept-target")
+            .join(name);
+        let _ = fs::remove_dir_all(&directory);
+        let target = directory.join("target");
+        for (path, content) in [
+            ("debug/.cargo-lock", ""),
+            ("debug/build/dep/0a/out/libdep.rlib", "built"),
+            ("aarch64-apple-darwin/debug/.cargo-lock", ""),
+            ("t1-guest/x86_64-unknown-linux-musl/debug/.cargo-lock", ""),
+            ("bench/candidate/ap", "a candidate"),
+            ("bench/base/0b/target/release/.cargo-lock", ""),
+            ("xtask-own/result", "pass lint"),
+            ("tmp/scratch", "a test's"),
+            (".rustc_info.json", "{}"),
+        ] {
+            let path = target.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        (target, directory.join("kept"))
+    }
+
+    fn entries(directory: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_tree_keeps_only_what_cargo_builds_in() {
+        let (target, kept) = proof_target("only-cargo");
+        keep_target(&target, &kept, u64::MAX);
+        assert!(!target.exists());
+        assert_eq!(
+            entries(&kept),
+            ["aarch64-apple-darwin", "debug", "t1-guest"]
+        );
+        let built = kept.join("debug/build/dep/0a/out/libdep.rlib");
+        assert_eq!(fs::read_to_string(built).unwrap(), "built");
+    }
+
+    #[test]
+    fn a_tree_keeps_no_target_over_the_bound() {
+        let (target, kept) = proof_target("over");
+        // What is left once the rest is removed: the five bytes of the rlib.
+        keep_target(&target, &kept, 4);
+        assert!(!kept.exists());
+        let (target, kept) = proof_target("at");
+        keep_target(&target, &kept, 5);
+        assert!(kept.join("debug/.cargo-lock").is_file());
+    }
+
+    #[test]
+    fn a_tree_leaves_the_target_that_another_tree_kept() {
+        let (target, kept) = proof_target("taken");
+        fs::create_dir_all(kept.join("debug")).unwrap();
+        fs::write(kept.join("debug/.cargo-lock"), "").unwrap();
+        keep_target(&target, &kept, u64::MAX);
+        assert_eq!(entries(&kept), ["debug"]);
+        assert!(!kept.join("debug/build").exists());
+        assert!(target.join("debug/build").exists());
+    }
+
     /// A copy stays while a process runs it, and goes once none does.
     #[test]
     #[cfg(target_os = "linux")]
     fn a_kept_xtask_stays_while_it_runs() {
         use super::Checks;
-        use std::fs;
         use std::process::{Command, Stdio};
 
         let directory = std::env::temp_dir().join(format!("xtask-kept-{}", std::process::id()));

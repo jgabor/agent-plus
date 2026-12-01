@@ -5,7 +5,7 @@
 use crate::accepts::Budget;
 use crate::ledger::{self, Measured};
 use crate::toml::{self, Value};
-use crate::{Problem, Verdict, accepts, base, journey, limit, lock, workspace};
+use crate::{Problem, Verdict, accepts, base, journey, limit, lock, merge, workspace};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -507,6 +507,13 @@ fn build_candidate(root: &Path, directory: &Path) -> Result<PathBuf, Problem> {
 /// its commit, and a base committed before an earlier build looks unchanged.
 fn build_base(root: &Path, directory: &Path, commit: &str) -> Result<PathBuf, Problem> {
     let directory = directory.join("base").join(commit);
+    let proven = kept_aps(root).and_then(|kept| Ok(kept.join(tree_of(root, commit)?)));
+    if let Ok(proven) = proven
+        && let Ok(built) = keep(&proven, &directory)
+    {
+        eprintln!("bench: a proof built the base's `ap` from its tree, so it isn't built again");
+        return Ok(built);
+    }
     let mut hasher = DefaultHasher::new();
     root.hash(&mut hasher);
     let tree = temp_outside(root)?.join(format!("xtask-base-{:016x}-{commit}", hasher.finish()));
@@ -516,6 +523,58 @@ fn build_base(root: &Path, directory: &Path, commit: &str) -> Result<PathBuf, Pr
     let built = built.map_err(|Problem(e)| Problem(format!("the base build: {e}")))?;
     removed.map_err(|e| Problem(format!("couldn't remove {}: {e}", tree.display())))?;
     keep(&built, &directory)
+}
+
+/// How many `ap`s that proofs built are kept, the newest. A bench needs the
+/// one of `main`, which can be a few proofs old when the owner merges it.
+const KEPT_APS: usize = 8;
+
+/// Where the `ap`s that proofs built are kept, each named by the tree it was
+/// built from.
+fn kept_aps(root: &Path) -> Result<PathBuf, Problem> {
+    let name = format!("xtask-ap-{}", merge::repository(root)?);
+    Ok(temp_outside(root)?.join(name))
+}
+
+fn tree_of(root: &Path, commit: &str) -> Result<String, Problem> {
+    let tree = base::git_text(root, &["rev-parse", &format!("{commit}^{{tree}}")])?;
+    Ok(tree.trim().to_string())
+}
+
+/// Keeps the candidate that the bench in `tree` built of `gated`, on `base`,
+/// as the `ap` of `recorded`, which adds only a ledger record. No package
+/// holds `harness/`, so the record builds the same `ap`. A bench that didn't
+/// pass, or that measured another commit, keeps none.
+pub fn keep_candidate(tree: &Path, gated: &str, base: &str, recorded: &str) {
+    let kept = || -> Result<(), Problem> {
+        if ledger::measured_base(tree, gated, base)?.is_none() {
+            return Ok(());
+        }
+        let kept = kept_aps(tree)?;
+        let name = tree_of(tree, recorded)?;
+        let problem = |e: io::Error| Problem(format!("couldn't keep the candidate: {e}"));
+        fs::create_dir_all(&kept).map_err(problem)?;
+        // A copy that is killed stays in the tree, which goes.
+        let copy = tree.join("target/bench/kept-ap");
+        fs::copy(tree.join("target/bench/candidate/ap"), &copy).map_err(problem)?;
+        fs::rename(&copy, kept.join(name)).map_err(problem)?;
+        let mut aps: Vec<_> = fs::read_dir(&kept)
+            .map_err(problem)?
+            .flatten()
+            .map(|entry| {
+                let modified = entry.metadata().and_then(|m| m.modified()).ok();
+                (modified, entry.path())
+            })
+            .collect();
+        aps.sort();
+        for (_, old) in aps.iter().rev().skip(KEPT_APS) {
+            let _ = fs::remove_file(old);
+        }
+        Ok(())
+    };
+    if let Err(Problem(message)) = kept() {
+        eprintln!("bench: {message}, so the next bench builds its base");
+    }
 }
 
 /// Where the merge, checks, and base trees are built: the system's temp

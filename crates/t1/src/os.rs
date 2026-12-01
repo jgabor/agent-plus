@@ -56,25 +56,10 @@ fn seed() -> &'static Path {
         let _ = fs::remove_dir_all(&partial);
         fs::create_dir_all(&partial).unwrap();
         let download = partial.join("download");
-        let status = Command::new("curl")
-            .args(["--fail", "--silent", "--show-error", "--location"])
-            .args([
-                "--proto",
-                "=https",
-                "--retry",
-                "3",
-                "--connect-timeout",
-                "30",
-            ])
-            // A download that stalls for 30 seconds, or takes 5 minutes, fails
-            // and is retried, and the retries end after 15 minutes.
-            .args(["--speed-limit", "1", "--speed-time", "30"])
-            .args(["--max-time", "300", "--retry-max-time", "900", "--output"])
-            .arg(&download)
-            .arg(crate::pinned(PIN, "url"))
-            .status()
-            .expect("curl should run");
-        assert!(status.success(), "curl couldn't fetch the OS layer");
+        assert!(
+            crate::download(curl(), crate::pinned(PIN, "url"), &download),
+            "curl couldn't fetch the OS layer"
+        );
         assert!(
             crate::digest_matches(&download, digest),
             "the downloaded OS layer doesn't match pin.toml"
@@ -87,6 +72,17 @@ fn seed() -> &'static Path {
         fs::rename(&partial, &seed).unwrap();
         seed
     })
+}
+
+/// The `curl` command the OS layer downloads with, which `t1::download`
+/// gives the rest. A download that stalls for 30 seconds, or takes 5
+/// minutes, fails and is retried, and the retries end after 15 minutes.
+pub fn curl() -> Command {
+    let mut curl = Command::new("curl");
+    curl.args(["--retry", "3", "--connect-timeout", "30"])
+        .args(["--speed-limit", "1", "--speed-time", "30"])
+        .args(["--max-time", "300", "--retry-max-time", "900"]);
+    curl
 }
 
 /// Whether `seed` holds the layer with this digest, at the level `ap build`

@@ -42,18 +42,20 @@ pub fn vmlinux_in(directory: &Path) -> PathBuf {
     // Only the lock's holder writes this, and curl replaces what a killed
     // one left.
     let partial = directory.join("vmlinux.part");
-    let status = Command::new("curl")
-        .args(["--fail", "--silent", "--show-error", "--location"])
-        .args(["--proto", "=https", "--output"])
-        .arg(&partial)
-        .arg(pinned("url"))
-        .status()
-        .expect("curl should run");
-    assert!(status.success(), "curl couldn't fetch the kernel");
+    assert!(
+        crate::download(curl(), pinned("url"), &partial),
+        "curl couldn't fetch the kernel"
+    );
     assert!(
         digest_matches(&partial),
         "the downloaded kernel doesn't match pin.toml"
     );
     fs::rename(&partial, &path).expect("the kernel should move into place");
     path
+}
+
+/// The `curl` command the kernel downloads with, which `t1::download`
+/// gives the rest.
+pub fn curl() -> Command {
+    Command::new("curl")
 }

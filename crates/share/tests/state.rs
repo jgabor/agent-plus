@@ -16,7 +16,7 @@ use std::io::Write;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::thread;
 
 const SETXATTR: u32 = 21;
@@ -31,31 +31,6 @@ const ENOSPC: i32 = 28;
 /// The agent's uid and gid in the guest, which own everything in the share.
 const AGENT: u32 = 1000;
 const OPAQUE: &[u8] = b"trusted.overlay.opaque";
-
-/// An empty directory for a share of kept state, removed when it drops.
-struct State(PathBuf);
-
-impl std::ops::Deref for State {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for State {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn state(label: &str) -> State {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("share-state-{label}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    State(dir)
-}
 
 fn serve(dir: &Path) -> Guest {
     Guest::with(dir, Mode::State)
@@ -397,4 +372,19 @@ fn a_server_that_starts_while_another_changes_the_tree_keeps_the_change() {
     flock(&records, libc::LOCK_UN);
     let mut guest = starting.join().unwrap();
     assert_eq!(guest.mode("made"), Ok(S_IFREG | 0o644));
+}
+
+#[test]
+fn a_file_the_other_server_replaces_is_a_new_node() {
+    let dir = state("replaced");
+    let mut one = serve(&dir);
+    let mut two = serve(&dir);
+    let (first, handle) = one.create(1, b"x", 0).unwrap();
+    one.release(handle);
+    assert_eq!(two.remove(UNLINK, 1, b"x"), 0);
+    let (_, handle) = two.create(1, b"x", 0).unwrap();
+    two.release(handle);
+    let (again, _) = one.lookup(1, b"x").unwrap();
+    assert_ne!(again, first);
+    assert_eq!(one.call(GETATTR, first, &[0; 16]).0, ENOENT);
 }

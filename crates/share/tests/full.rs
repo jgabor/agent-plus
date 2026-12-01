@@ -9,7 +9,6 @@ mod guest;
 use guest::*;
 use share::Mode;
 use std::fs;
-use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Held by each test, so that no other runs while one sets a limit.
@@ -73,10 +72,7 @@ fn a_record_is_a_whole_line_or_none() {
 #[test]
 fn a_record_that_fails_leaves_another_server_s_records() {
     let _alone = alone();
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("share-state-full-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+    let dir = state("full");
     let mut one = Guest::with(&dir, Mode::State);
     let mut two = Guest::with(&dir, Mode::State);
     one.mkdir(1, b"one").unwrap();
@@ -90,6 +86,4 @@ fn a_record_that_fails_leaves_another_server_s_records() {
     let mut next = Guest::with(&dir, Mode::State);
     let expected = [".", "..", "one", "two"].map(String::from);
     assert_eq!(next.list(1), expected.into());
-    drop(next);
-    fs::remove_dir_all(&dir).unwrap();
 }

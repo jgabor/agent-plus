@@ -51,7 +51,8 @@
 //! path, and reads first what the other recorded since, so it changes the
 //! tree and records the change while the other waits. A server that starts
 //! takes it too. A last line with no newline is one a server stopped
-//! writing, so it goes, and so does whatever the tree holds with no record.
+//! writing, so it goes, and so does whatever the tree holds with no record,
+//! when the next server starts.
 //! It takes what overlayfs needs of its upper layer, which a share of your
 //! files refuses: a chown to the owner a file has, `RENAME_WHITEOUT`, which
 //! leaves a whiteout, a `CHAR` numbered 0 0, `RENAME_EXCHANGE`, and
@@ -434,9 +435,14 @@ struct Kept {
 
 impl Kept {
     /// Reads what `records` holds past what has been read, in order, with
-    /// its `flock` held. A last line with no newline is then one that a
-    /// server stopped writing, so it goes.
-    fn read(&mut self, records: BorrowedFd) -> io::Result<()> {
+    /// its `flock` held, and returns each path a `DELETE` removed. A last
+    /// line with no newline is then one that a server stopped writing, so it
+    /// goes.
+    fn read(&mut self, records: BorrowedFd) -> io::Result<Vec<Vec<u8>>> {
+        let mut deleted = Vec::new();
+        if sys::fstat(records)?.st_size as u64 == self.len {
+            return Ok(deleted);
+        }
         let mut text = Vec::new();
         let mut chunk = vec![0; MAX_READ];
         loop {
@@ -454,16 +460,18 @@ impl Kept {
         }
         for line in text[..len].split_inclusive(|&byte| byte == b'\n') {
             let line = &line[..line.len() - 1];
-            self.read_line(line).ok_or_else(|| {
+            let path = self.read_line(line).ok_or_else(|| {
                 let line = String::from_utf8_lossy(line);
                 io::Error::new(io::ErrorKind::InvalidData, format!("bad record {line:?}"))
             })?;
+            deleted.extend(path);
             self.len += line.len() as u64 + 1;
         }
-        Ok(())
+        Ok(deleted)
     }
 
-    fn read_line(&mut self, line: &[u8]) -> Option<()> {
+    /// Reads one record, and returns its path if it is a `DELETE`.
+    fn read_line(&mut self, line: &[u8]) -> Option<Option<Vec<u8>>> {
         let mut words = Words::new(line);
         let word = words.bare()?;
         let path = words.quoted()?;
@@ -526,13 +534,14 @@ impl Kept {
                 if held.is_empty() {
                     self.xattrs.remove(&path);
                 }
-                return Some(());
+                return Some(None);
             }
             _ => return None,
         };
         words.end()?;
+        let deleted = (entry == Entry::Deleted).then(|| path.clone());
         self.entries.insert(path, entry);
-        Some(())
+        Some(deleted)
     }
 }
 
@@ -1007,7 +1016,7 @@ impl Cow {
         let mut kept = Kept::default();
         let read = kept
             .read(records.as_fd())
-            .and_then(|()| prune(tree.as_fd(), b"", &kept.entries));
+            .and_then(|_| prune(tree.as_fd(), b"", &kept.entries));
         sys::flock(records.as_fd(), libc::LOCK_UN)?;
         read?;
         Self::serving(None, directory, owner, None, tree, records, kept)
@@ -1064,7 +1073,8 @@ impl Cow {
     }
 
     /// Takes the `flock` on the records of a share of kept state, and reads
-    /// what another server recorded since.
+    /// what another server recorded since. A node at a path it removed, or
+    /// moved, names nothing from now on, as when this server does that.
     fn hold(&mut self) -> Result<(), i32> {
         sys::flock(self.records.as_fd(), libc::LOCK_EX).map_err(errno)?;
         let mut kept = Kept {
@@ -1075,10 +1085,18 @@ impl Cow {
         let read = kept.read(self.records.as_fd());
         (self.entries, self.xattrs) = (kept.entries, kept.xattrs);
         self.recorded.set(kept.len);
-        read.map_err(|error| {
-            self.let_go();
-            errno(error)
-        })
+        match read {
+            Ok(deleted) => {
+                for path in deleted {
+                    self.move_nodes(&path, None);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                self.let_go();
+                Err(errno(error))
+            }
+        }
     }
 
     /// Lets the `flock` on the records go.

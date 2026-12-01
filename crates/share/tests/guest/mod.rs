@@ -654,3 +654,28 @@ pub fn records(pending: &Path) -> Vec<String> {
         .map(String::from)
         .collect()
 }
+
+/// An empty directory for a share of kept state, removed when it drops.
+pub struct State(PathBuf);
+
+impl std::ops::Deref for State {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn state(label: &str) -> State {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("share-state-{label}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    State(dir)
+}

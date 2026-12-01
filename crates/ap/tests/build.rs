@@ -2891,7 +2891,7 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     let output = scratch.ap(&dir, &["update", "--strict"]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let source = format!("SOURCE {} HEAD refs/heads/main {moved}", remote.url);
-    assert_eq!(source_lines(&dir), [source.clone()]);
+    assert_eq!(source_lines(&dir), std::slice::from_ref(&source));
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
         format!("{locked}{source}\n")

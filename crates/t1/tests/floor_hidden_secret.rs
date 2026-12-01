@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use ap::fetch;
 use ap::store::Store;
+use t1::report::seen;
 use t1::started::Started;
 use t1::{guest_binary, kernel, os};
 
@@ -389,14 +390,6 @@ fn no_process_holds_the_value(scratch: &Scratch, run: &Started) {
     }
 }
 
-/// The value the fake harness saw for the variable `name`, in its report.
-fn reported<'a>(report: &'a str, name: &str) -> &'a str {
-    let start = format!("\"{name}\":\"");
-    let at = (report.find(&start)).unwrap_or_else(|| panic!("no {name}: {report}"));
-    let rest = &report[at + start.len()..];
-    &rest[..rest.find('"').unwrap()]
-}
-
 // spec(AUTH): The agent sees only a placeholder, and the adapter signs the harness in with it.
 // spec(AUTH): | `key` | With the harness's API key from your host | A placeholder only |
 #[test]
@@ -430,7 +423,7 @@ fn floor_auth_key() {
     assert!(!report.contains(VALUE), "{report}");
     // The harness starts with the placeholder, in the variable Claude Code
     // signs in with.
-    let placeholder = reported(&report, "ANTHROPIC_API_KEY").to_owned();
+    let placeholder = seen(&report, "ANTHROPIC_API_KEY");
     assert_eq!(placeholder.len(), 32, "{report}");
     assert_ne!(placeholder, VALUE);
     let listed = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();

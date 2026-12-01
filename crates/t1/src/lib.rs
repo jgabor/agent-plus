@@ -9,6 +9,7 @@ use std::process::Command;
 pub mod guest_binary;
 pub mod kernel;
 pub mod os;
+pub mod report;
 pub mod started;
 
 /// Whether this process has one thread. A filter that a process installs

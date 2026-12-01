@@ -2233,6 +2233,7 @@ fn env_cannot_set_what_the_adapter_sets_or_a_sign_in_name() {
 }
 
 // spec(SECRET): A bound host that is one of the harness's own hosts is an error, and so is a `SECRET` that uses a name the harness reads for sign-in.
+// spec(SECRET): A bound host matches in any case, with or without a final dot.
 #[test]
 fn a_secret_cannot_bind_a_harness_host_or_use_a_sign_in_name() {
     let scratch = Scratch::new("secret-reserved");
@@ -2246,6 +2247,11 @@ fn a_secret_cannot_bind_a_harness_host_or_use_a_sign_in_name() {
             "claude",
             "SECRET MINE @API.Anthropic.com.",
             "API.Anthropic.com.",
+        ),
+        (
+            "claude",
+            "SECRET MINE @Api.Anthropic.Com",
+            "Api.Anthropic.Com",
         ),
         (
             "claude",
@@ -2282,14 +2288,13 @@ fn a_secret_cannot_bind_a_harness_host_or_use_a_sign_in_name() {
 }
 
 // spec(NETWORK): Names match in any case, with or without a final dot.
-// spec(SECRET): A bound host matches in any case, with or without a final dot.
 #[test]
-fn a_rule_allows_a_bound_host_in_any_case_with_or_without_a_final_dot() {
+fn a_rule_allows_a_bound_host_with_a_final_dot() {
     let scratch = Scratch::new("final-dot");
     let dir = scratch.project(
         "notes",
         "AGENT claude\nOS minimal\nNETWORK -\nNETWORK +github.com\n\
-         SECRET GH_TOKEN @github.com. @API.GitHub.com. @Gist.GitHub.com\n",
+         SECRET GH_TOKEN @github.com. @API.GitHub.com.\n",
     );
     scratch.build(&dir, &[]);
     assert_eq!(scratch.agents().list().unwrap().len(), 1);

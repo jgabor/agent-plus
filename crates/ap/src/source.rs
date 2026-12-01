@@ -11,11 +11,11 @@
 //! off, `git` has no configuration but its defaults, no credential helper, no
 //! `.netrc`, no ssh key or agent, and no prompt, and a remote that asks for
 //! credentials fails it with an error that [`needs_credentials`] tells
-//! apart. With yours, it also has your home and your global configuration,
-//! so its credential helpers find what they keep, and your ssh-agent. Either
-//! way `git` may use only the `https` and `ssh` transports, checks every
-//! object it receives, checks nothing out, runs no hook, and holds no
-//! object larger than [`MAX_OBJECT`] in memory.
+//! apart. With yours, it also has your home and your system and global
+//! configuration, so their credential helpers find what they keep, and your
+//! ssh-agent. Either way `git` may use only the `https` and `ssh`
+//! transports, checks every object it receives, checks nothing out, runs no
+//! hook, and holds no object larger than [`MAX_OBJECT`] in memory.
 //!
 //! [`Repo::image`] reads the fetched objects with `crates/git`, and writes
 //! the clone: the commit's tree, and a `.git` that holds the fetched packs,
@@ -78,8 +78,8 @@ const SKILL_MD: &str = "SKILL.md";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Credentials {
     Off,
-    /// Your ssh-agent, and your global git configuration, with its
-    /// credential helpers, and your `.netrc`.
+    /// Your ssh-agent, and your system and global git configuration, with
+    /// their credential helpers, and your `.netrc`.
     Yours,
 }
 
@@ -315,8 +315,8 @@ impl Work {
         }
         command.env_remove("SSH_ASKPASS");
         let config = [
-            // Your global configuration can't allow another transport, or
-            // stop the checks.
+            // Your system and global configuration can't allow another
+            // transport, or stop the checks.
             "protocol.allow=never",
             "protocol.ext.allow=never",
             "protocol.file.allow=never",
@@ -347,6 +347,7 @@ impl Work {
                     .args(["-c", "credential.helper="])
                     .env_remove("SSH_AUTH_SOCK")
                     .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
                     .env(
                         "GIT_SSH_COMMAND",
                         format!("{ssh} -o IdentityAgent=none -o PubkeyAuthentication=no"),
@@ -359,7 +360,6 @@ impl Work {
             }
         }
         command
-            .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_SSH_VARIANT", "ssh")
             .env("LC_ALL", "C")

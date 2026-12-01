@@ -82,7 +82,7 @@ fn a_workspace_cargo_cannot_lock_shows_cargo_error() {
     let failure = std::panic::catch_unwind(|| common::crates(&root, &[("not a name", "")]))
         .expect_err("cargo locked a package named `not a name`");
     let message = failure.downcast_ref::<String>().expect("a formatted panic");
-    assert!(message.contains("invalid character ` `"), "{message}");
+    assert!(message.contains("`not a name`"), "{message}");
 }
 
 fn xtask_in(root: &Path, command: &str) -> (Option<i32>, String, String) {

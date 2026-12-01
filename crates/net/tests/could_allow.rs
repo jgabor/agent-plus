@@ -94,6 +94,8 @@ fn names_resolve_in_any_case_and_with_a_final_dot() {
             ("KaGi.CoM.", true),
             ("API.kagi.com", true),
             ("Example.COM.", false),
+            // One final dot is dropped, as a connection's name drops it.
+            ("kagi.com..", false),
         ],
     );
     resolves("NETWORK -\n", &[("API.Anthropic.com.", true)]);

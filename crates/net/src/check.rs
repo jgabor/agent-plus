@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 
+use agentfile::normal_host;
 use rustls::server::Acceptor;
 
 use crate::h2::{self, Event, Frame};
@@ -81,7 +82,7 @@ impl NameCheck {
     /// A check for a connection attributed to `name`.
     pub fn new(name: &str) -> NameCheck {
         NameCheck {
-            name: normal(name.as_bytes()),
+            name: normal_host(name),
             held: Vec::new(),
             state: State::First,
             any_host: false,
@@ -335,7 +336,7 @@ fn hello(
         Err(_) => return Err(Refused),
     };
     match accepted.client_hello().server_name() {
-        Some(server) if normal(server.as_bytes()) != name => Err(Refused),
+        Some(server) if normal_host(server) != name => Err(Refused),
         _ => Ok(true),
     }
 }
@@ -809,16 +810,10 @@ pub(crate) fn host_name(value: &[u8]) -> Option<String> {
         && name
             .iter()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'));
-    (port_ok && name_ok).then(|| normal(name))
+    (port_ok && name_ok).then(|| normal_host(&String::from_utf8_lossy(name)))
 }
 
 /// Whether `byte` may be in a method, as RFC 9110 says.
 fn token(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
-}
-
-/// `name` in lowercase, without a final dot.
-fn normal(name: &[u8]) -> String {
-    let name = name.strip_suffix(b".").unwrap_or(name);
-    String::from_utf8_lossy(name).to_ascii_lowercase()
 }

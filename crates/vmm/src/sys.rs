@@ -42,6 +42,9 @@ pub const SIG_SETMASK: c_int = 2;
 
 /// The value of `SIG_ERR`.
 pub const SIGNAL_FAILED: usize = usize::MAX;
+/// The value of `SIG_IGN`.
+pub const SIG_IGN: usize = 1;
+pub const SIGPIPE: c_int = 13;
 
 unsafe extern "C" {
     fn mmap(
@@ -54,10 +57,12 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn munmap(addr: *mut c_void, length: usize) -> c_int;
     pub fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
-    pub fn signal(signum: c_int, handler: extern "C" fn(c_int)) -> usize;
+    /// Takes a handler's address, or `SIG_IGN`.
+    pub fn signal(signum: c_int, handler: usize) -> usize;
     pub fn pthread_sigmask(how: c_int, set: *const SignalSet, old: *mut SignalSet) -> c_int;
     pub fn pthread_self() -> usize;
     pub fn pthread_kill(thread: usize, signum: c_int) -> c_int;
+    pub fn _exit(status: c_int) -> !;
     fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, len: u32) -> c_int;
 }
 

@@ -25,6 +25,7 @@ use std::io;
 use std::os::fd::RawFd;
 
 use crate::kvm::{KVM_IRQ_LINE, KVM_RUN};
+use crate::sys::{_exit, SIG_IGN, SIGPIPE, signal};
 
 // From <linux/prctl.h>, <linux/seccomp.h>, <linux/filter.h>, and
 // <linux/audit.h>.
@@ -695,6 +696,29 @@ pub fn shell_status(status: std::process::ExitStatus) -> i32 {
     (status.code()).unwrap_or_else(|| 128 + status.signal().unwrap())
 }
 
+/// Runs `body` as the whole of a process that a test started by running
+/// its own program again, and ends the process with the status `body`
+/// returns. A function the test puts in `.init_array` calls this, so the
+/// process ends before the test harness starts a thread.
+#[doc(hidden)]
+pub fn own_process(body: impl FnOnce() -> i32) -> ! {
+    // As the Rust runtime does before `main`, which hasn't run.
+    // SAFETY: ignoring a signal changes no memory.
+    unsafe { signal(SIGPIPE, SIG_IGN) };
+    let status = body();
+    // SAFETY: `_exit` ends the process at once.
+    unsafe { _exit(status) }
+}
+
+/// Whether this process's program runs under the name `program`, as `ap`
+/// names each process it starts. It reads `/proc`, because Rust may not
+/// have read the arguments yet in a function in `.init_array`.
+#[doc(hidden)]
+pub fn started_as(program: &str) -> bool {
+    let cmdline = std::fs::read("/proc/self/cmdline").unwrap();
+    cmdline.starts_with(format!("{program}\0").as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1275,10 +1299,6 @@ mod tests {
     /// What the confined process's panic says.
     const PANIC: &str = "a confined network process panicked";
 
-    unsafe extern "C" {
-        fn _exit(status: c_int) -> !;
-    }
-
     /// The process that [`a_confined_network_process_reports_its_panic`]
     /// starts. It runs before the test harness, so that it is the process's
     /// only thread, as the network process is in `ap`.
@@ -1306,6 +1326,16 @@ mod tests {
     #[test]
     fn a_confined_network_process_reports_its_panic() {
         check_panic(PANIC, false);
+    }
+
+    /// A test's program runs under the name it was started with, and
+    /// under no other, such as a name that only starts that one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_is_started_as_its_first_argument() {
+        let first = std::env::args().next().unwrap();
+        assert!(started_as(&first));
+        assert!(!started_as(&first[..first.len() - 1]));
     }
 
     /// A call that waits for a time, such as `poll` with a timeout, goes on

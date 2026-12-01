@@ -72,13 +72,10 @@ pub fn server_process(var: &str, serve: impl FnOnce(String) -> u8) {
     let Some(value) = env::var_os(var) else {
         return;
     };
-    // As the Rust runtime does before `main`, which hasn't run.
-    // SAFETY: ignoring a signal changes no memory.
-    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
-    assert!(alone(), "the server's process has threads it doesn't own");
-    let status = serve(value.into_string().unwrap());
-    // SAFETY: `_exit` ends the process at once.
-    unsafe { libc::_exit(i32::from(status)) };
+    vmm::confine::own_process(|| {
+        assert!(alone(), "the server's process has threads it doesn't own");
+        i32::from(serve(value.into_string().unwrap()))
+    });
 }
 
 /// A call that moves this process into a new user namespace, and into the

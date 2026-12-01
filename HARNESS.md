@@ -1253,9 +1253,9 @@ is a PR of its own.
 
 ### Mac check
 
-The gate on Linux decides every merge, and it can't run a test on macOS. It
-lints the workspace for macOS, and nothing more. So a test that fails only on
-macOS would wait until someone looked.
+The gate on Linux decides every merge, and it can't run a test on macOS, as
+[Check tiers](#check-tiers) says. So a test that fails only on macOS would
+wait until someone looked.
 
 So a scheduled task on the Mac follows `harness/tasks/macos.md` at the Mac
 check time. It moves its checkout to `origin/main`, and runs `cargo test

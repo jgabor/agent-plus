@@ -910,12 +910,13 @@ fn plan(
     // Each skill's name, and the line it comes from.
     let mut named: Vec<(String, usize)> = Vec::new();
     let skills = ap::adapter::skills(settings.agent.harness);
+    let nested = ap::adapter::nested_skills(settings.agent.harness);
     let mut left_out = None;
     for skill in &sources.skill {
         let (content, found, key) = match &skill.source {
             Source::Local(path) => {
                 let layer = (resolved.get(path))
-                    .and_then(|host| add::Layer::skills(path, &skill.names, &host, skills));
+                    .and_then(|host| add::Layer::skills(path, &skill.names, &host, skills, nested));
                 match layer {
                     Ok((layer, found)) => {
                         let warned = layer.warnings.iter();

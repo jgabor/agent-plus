@@ -4173,6 +4173,82 @@ fn two_skills_with_one_name_fail_and_the_error_names_both_lines() {
     assert!(message.contains("`b/pdf`"), "{message}");
 }
 
+// spec(SKILL): Under `AGENT codex`, each `SKILL.md` inside a skill, no more than 6 folders below the skills directory and in no hidden folder, is checked as a skill of its own, because Codex lists it as one: an invalid one fails the build, and its name joins the check for two skills with one name.
+#[test]
+fn a_codex_skill_inside_a_skill_is_checked_as_one() {
+    let scratch = Scratch::new("skill-nested");
+    let codex = |lines: &str| format!("AGENT codex:0.171.0\nOS minimal\n{lines}");
+    let dir = scratch.project("notes", &codex("SKILL ./review\nSKILL ./inner\n"));
+    // Each Agentfile is pinned, so no build downloads a harness.
+    let write = |agentfile: String| {
+        fs::write(dir.join("Agentfile"), agentfile).unwrap();
+        common::pin_harness(&scratch.home, &dir);
+    };
+    skill(&dir.join("review"));
+    skill(&dir.join("review/inner"));
+    skill(&dir.join("inner"));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(message.starts_with("Agentfile:4: "), "{message}");
+    assert!(message.contains("`inner`"), "{message}");
+    assert!(message.contains("line 3"), "{message}");
+    assert!(scratch.agents().list().unwrap().is_empty());
+
+    // Claude Code reads no skill inside another, so it is part of `review`.
+    write("AGENT claude\nOS minimal\nSKILL ./review\nSKILL ./inner\n".to_string());
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+    // Two in one source name its line, and both directories, where the
+    // source's own skill is `.`.
+    write(codex("SKILL ./both\n"));
+    skill(&dir.join("both/review"));
+    skill(&dir.join("both/review/x/inner"));
+    skill(&dir.join("both/inner"));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    assert!(message.contains("`inner`"), "{message}");
+    assert!(message.contains("`review/x/inner`"), "{message}");
+    write(codex("SKILL ./both/review\n"));
+    skill(&dir.join("both/review/y/review"));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.contains("in `.` and `y/review`"), "{message}");
+
+    // An invalid one fails, and the error names its file, down to the sixth
+    // folder below the skills directory. Below that, in a hidden folder, or
+    // behind a symlink, Codex doesn't look.
+    let broken = |at: &str| {
+        let dir = dir.join(at);
+        fs::create_dir_all(&dir).unwrap();
+        let text = "---\nname: Broken\ndescription: x\n---\n";
+        fs::write(dir.join("SKILL.md"), text).unwrap();
+    };
+    skill(&dir.join("deep"));
+    broken("deep/a/b/c/d/e/f");
+    broken("deep/.hidden/broken");
+    broken("deep/a/.b/broken");
+    fs::create_dir_all(dir.join("deep/linked")).unwrap();
+    symlink("../a/b/c/d/e/f/SKILL.md", dir.join("deep/linked/SKILL.md")).unwrap();
+    write(codex("SKILL ./deep\n"));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    broken("deep/a/b/c/d/e");
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    let file = dir.join("deep/a/b/c/d/e/SKILL.md");
+    assert!(message.contains(&file.display().to_string()), "{message}");
+    assert!(message.contains("`Broken`"), "{message}");
+}
+
 // spec(Build): Anything it cannot translate is a build warning.
 // spec(SKILL): Under `AGENT claude`, a skill named `synced` produces a build warning that names it, because Claude Code skips it, and is still installed.
 #[test]

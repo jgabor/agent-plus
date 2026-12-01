@@ -59,6 +59,16 @@ pub fn skills(harness: Harness) -> &'static str {
     }
 }
 
+/// How many folders below its skills directory `harness` lists a skill
+/// inside another, from SPEC.md's SKILL section, or `None` when such a
+/// skill belongs to the one that holds it.
+pub fn nested_skills(harness: Harness) -> Option<usize> {
+    match harness {
+        Harness::Claude => None,
+        Harness::Codex => Some(codex::SKILL_DEPTH),
+    }
+}
+
 /// The warning for a skill named `name` when `harness` won't load it:
 /// Claude Code skips one named `synced`.
 pub fn unloaded(harness: Harness, name: &str) -> Option<String> {

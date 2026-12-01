@@ -4033,6 +4033,23 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "the readers differ")]
+    fn a_type_codex_takes_wrongly_is_found() {
+        use extensions::mcp::{Server, Transport};
+        let server = Server {
+            name: "s".to_string(),
+            transport: Transport::Http {
+                url: "https://a".to_string(),
+                headers: Default::default(),
+            },
+        };
+        as_claude_code(
+            r#"{"s": {"type": "sse", "url": "https://a"}}"#,
+            vec![server],
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the readers differ")]
     fn a_server_codex_drops_is_found() {
         as_claude_code(r#"{"s": {"command": "a"}}"#, Vec::new());
     }

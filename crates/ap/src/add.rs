@@ -109,12 +109,17 @@ impl Layer {
     /// as written, and puts each one in `skills`, the harness's skills
     /// directory, under its name. The directory is captured as
     /// [`Layer::read`] captures one for `ADD`, and its skills are found as
-    /// SPEC.md's `SKILL` says. Two skills in it with one name are an error.
+    /// SPEC.md's `SKILL` says. With `nested`, which
+    /// [`crate::adapter::nested_skills`] gives, each `SKILL.md` inside one,
+    /// no more than `nested` folders below `skills` and in no hidden folder,
+    /// is read as a skill too, after the ones it installs. Two skills in it
+    /// with one name are an error.
     pub fn skills(
         source: &str,
         names: &[String],
         host: &HostPath,
         skills: &str,
+        nested: Option<usize>,
     ) -> io::Result<(Layer, Vec<extensions::skill::Skill>)> {
         let shown = host.path().display().to_string();
         let (walk, mode, mut entries) = source_dir(host)?;
@@ -127,11 +132,22 @@ impl Layer {
             extensions::skill::find(&root, files.keys().map(String::as_str), &asked, |path| {
                 read_listed(&files, path)
             });
-        let found = found_skills(found, &shown, |path| {
-            host.path().join(path).display().to_string()
-        })?;
+        let at = |path: &str| host.path().join(path).display().to_string();
+        let mut found = read_skills(found, &shown, at)?;
+        let installed = found.len();
+        if let Some(depth) = nested {
+            let inside: Vec<&str> = (found.iter())
+                .flat_map(|one| inside(&one.directory, files.keys(), depth))
+                .collect();
+            for path in inside {
+                let one =
+                    extensions::skill::find(&root, [path], &[], |path| read_listed(&files, path));
+                found.extend(read_skills(one, &shown, at)?);
+            }
+        }
+        one_name_each(&found, &shown)?;
         let mut placed = BTreeMap::new();
-        for one in &found {
+        for one in &found[..installed] {
             let entry = match one.directory.as_str() {
                 "" => Entry::Dir(mode, std::mem::take(&mut entries)),
                 directory => take(&mut entries, directory.as_bytes())
@@ -295,23 +311,67 @@ pub fn found_skills(
     shown: &str,
     at: impl Fn(&str) -> String,
 ) -> io::Result<Vec<extensions::skill::Skill>> {
+    let found = read_skills(found, shown, at)?;
+    one_name_each(&found, shown)?;
+    Ok(found)
+}
+
+/// The skills that [`extensions::skill::find`] found in the tree shown as
+/// `shown`, or its error, with each path in the tree as `at` shows it.
+fn read_skills(
+    found: Result<Vec<extensions::skill::Skill>, extensions::skill::Error>,
+    shown: &str,
+    at: impl Fn(&str) -> String,
+) -> io::Result<Vec<extensions::skill::Skill>> {
     use extensions::skill::Error;
-    let found = found.map_err(|error| {
+    found.map_err(|error| {
         io::Error::other(match error {
             Error::Read { path, error } => format!("couldn't read {}: {error}", at(&path)),
             Error::Invalid { path, problem } => format!("{}: {problem}", at(&path)),
             error => format!("{shown}: {error}"),
         })
-    })?;
+    })
+}
+
+/// An error when two of the skills `found` in the tree shown as `shown`
+/// have one name.
+fn one_name_each(found: &[extensions::skill::Skill], shown: &str) -> io::Result<()> {
+    let directory = |one: &extensions::skill::Skill| match one.directory.as_str() {
+        "" => ".".to_string(),
+        directory => directory.to_string(),
+    };
     for (index, one) in found.iter().enumerate() {
         if let Some(other) = found[..index].iter().find(|other| other.name == one.name) {
             return Err(io::Error::other(format!(
                 "{shown}: two skills are named `{}`, in `{}` and `{}`",
-                one.name, other.directory, one.directory
+                one.name,
+                directory(other),
+                directory(one)
             )));
         }
     }
-    Ok(found)
+    Ok(())
+}
+
+/// Each of `paths` that is a `SKILL.md` inside the skill in `directory`,
+/// in no hidden folder, and no more than `depth` folders below the skills
+/// directory, where the skill's own directory is the first.
+fn inside<'a>(
+    directory: &str,
+    paths: impl IntoIterator<Item = &'a String>,
+    depth: usize,
+) -> impl Iterator<Item = &'a str> {
+    paths.into_iter().map(String::as_str).filter(move |path| {
+        let within = match directory {
+            "" => Some(*path),
+            directory => (path.strip_prefix(directory)).and_then(|rest| rest.strip_prefix('/')),
+        };
+        let Some(folders) = within.and_then(|rest| rest.strip_suffix("/SKILL.md")) else {
+            return false;
+        };
+        let mut folders = folders.split('/');
+        folders.clone().count() < depth && !folders.any(|folder| folder.starts_with('.'))
+    })
 }
 
 fn dir(mode: u16, entries: BTreeMap<Vec<u8>, Entry>) -> erofs::Dir {

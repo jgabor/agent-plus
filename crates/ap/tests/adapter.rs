@@ -1299,7 +1299,8 @@ fn skill_layer(harness: agentfile::Harness) -> Vec<u8> {
     }
     let host = ap::paths::HostPath::resolve("./review", &root, &root).unwrap();
     let skills = ap::adapter::skills(harness);
-    let (layer, _) = ap::add::Layer::skills("./review", &[], &host, skills).unwrap();
+    let nested = ap::adapter::nested_skills(harness);
+    let (layer, _) = ap::add::Layer::skills("./review", &[], &host, skills, nested).unwrap();
     let (found, owners) = common::erofs::read_image(&layer.image().unwrap());
     let mut listing = String::new();
     let mut contents = String::new();

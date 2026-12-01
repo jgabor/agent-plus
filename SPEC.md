@@ -1378,6 +1378,10 @@ SKILL ./skills/my-skill
 - The adapter writes skills to the harness's skills directory.
 - Under `AGENT claude`, a skill named `synced` produces a build warning
   that names it, because Claude Code skips it, and is still installed.
+- Under `AGENT codex`, each `SKILL.md` inside a skill, no more than 6
+  folders below the skills directory and in no hidden folder, is checked as
+  a skill of its own, because Codex lists it as one: an invalid one fails
+  the build, and its name joins the check for two skills with one name.
 
 ### MCP
 

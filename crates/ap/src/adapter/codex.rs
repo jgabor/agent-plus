@@ -92,6 +92,12 @@ pub const INSTRUCTIONS: &str = "/home/agent/.codex/AGENTS.md";
 /// 0.171.0 read it in `$HOME/.agents/skills`, and the deprecated
 /// `$CODEX_HOME/skills` too.
 pub const SKILLS: &str = "/home/agent/.agents/skills";
+/// How many folders below [`SKILLS`] Codex looks for a `SKILL.md`, which it
+/// lists as a skill even inside another. Codex 0.171.0 walks each user
+/// skills root that deep, past hidden folders, as `MAX_SCAN_DEPTH` and
+/// `discover_skills` in `codex-rs/ext/skills/src/loader/` say at
+/// `rust-v0.171.0`.
+pub const SKILL_DEPTH: usize = 6;
 /// The user configuration.
 pub const CONFIGURATION: &str = "/home/agent/.codex/config.toml";
 /// The file the adapter writes the MCP servers in: Codex's system

@@ -46,12 +46,16 @@
 //! A share of kept state is one of these with no root, so it shows only
 //! what the guest wrote, and its directory is its pending directory. It
 //! writes no `BASE`, and its next server reads its records back, so the
-//! next run sees the same files. A last line with no newline is one a
-//! server stopped writing, so it goes, and so does whatever the tree holds
-//! with no record. It takes what overlayfs needs of its
-//! upper layer, which a share of your files refuses: a chown to the owner a
-//! file has, `RENAME_WHITEOUT`, which leaves a whiteout, a `CHAR` numbered
-//! 0 0, `RENAME_EXCHANGE`, and extended attributes, each one a record:
+//! next run sees the same files. Two servers can serve it at once, as two
+//! runs do. Each takes a `flock` on `records` for each request that names a
+//! path, and reads first what the other recorded since, so it changes the
+//! tree and records the change while the other waits. A server that starts
+//! takes it too. A last line with no newline is one a server stopped
+//! writing, so it goes, and so does whatever the tree holds with no record.
+//! It takes what overlayfs needs of its upper layer, which a share of your
+//! files refuses: a chown to the owner a file has, `RENAME_WHITEOUT`, which
+//! leaves a whiteout, a `CHAR` numbered 0 0, `RENAME_EXCHANGE`, and
+//! extended attributes, each one a record:
 //!
 //! ```text
 //! XATTR "upper/build" "trusted.overlay.opaque" "y"
@@ -224,7 +228,9 @@ pub(super) struct Cow {
     /// The process that sets the times of the copies in `tree`.
     times: Times,
     records: OwnedFd,
-    /// How long `records` is, so a record that fails half-written goes.
+    /// How far `records` has been read and written, so a record that fails
+    /// half-written goes. In a share of kept state, another server can
+    /// append to it, so this is its length only while the share holds it.
     recorded: std::cell::Cell<u64>,
     /// What the agent made of each path it changed.
     entries: BTreeMap<Vec<u8>, Entry>,
@@ -417,8 +423,8 @@ fn sized(value: Vec<u8>, size: u32) -> Answer {
     }
 }
 
-/// What a share of kept state holds when its server starts, read from its
-/// records, and how long they are.
+/// What the records of a share of kept state hold, read from them, and how
+/// far they have been read.
 #[derive(Default)]
 struct Kept {
     entries: BTreeMap<Vec<u8>, Entry>,
@@ -427,13 +433,14 @@ struct Kept {
 }
 
 impl Kept {
-    /// Reads `records` in order. A last line with no newline is one that a
+    /// Reads what `records` holds past what has been read, in order, with
+    /// its `flock` held. A last line with no newline is then one that a
     /// server stopped writing, so it goes.
-    fn read(records: BorrowedFd) -> io::Result<Self> {
+    fn read(&mut self, records: BorrowedFd) -> io::Result<()> {
         let mut text = Vec::new();
         let mut chunk = vec![0; MAX_READ];
         loop {
-            match sys::pread(records, &mut chunk, text.len() as u64)? {
+            match sys::pread(records, &mut chunk, self.len + text.len() as u64)? {
                 0 => break,
                 len => text.extend_from_slice(&chunk[..len]),
             }
@@ -443,20 +450,17 @@ impl Kept {
             .rposition(|&byte| byte == b'\n')
             .map_or(0, |end| end + 1);
         if len < text.len() {
-            sys::ftruncate(records, len as u64)?;
+            sys::ftruncate(records, self.len + len as u64)?;
         }
-        let mut kept = Kept {
-            len: len as u64,
-            ..Kept::default()
-        };
         for line in text[..len].split_inclusive(|&byte| byte == b'\n') {
             let line = &line[..line.len() - 1];
-            kept.read_line(line).ok_or_else(|| {
+            self.read_line(line).ok_or_else(|| {
                 let line = String::from_utf8_lossy(line);
                 io::Error::new(io::ErrorKind::InvalidData, format!("bad record {line:?}"))
             })?;
+            self.len += line.len() as u64 + 1;
         }
-        Ok(kept)
+        Ok(())
     }
 
     fn read_line(&mut self, line: &[u8]) -> Option<()> {
@@ -997,8 +1001,15 @@ impl Cow {
         let tree = sys::open_beneath(directory.as_fd(), TREE, libc::O_PATH | libc::O_DIRECTORY)?;
         let flags = libc::O_RDWR | libc::O_APPEND;
         let records = sys::create_beneath(directory.as_fd(), RECORDS, flags, FILE_MODE)?;
-        let kept = Kept::read(records.as_fd())?;
-        prune(tree.as_fd(), b"", &kept.entries)?;
+        // Another server may be changing the tree, and holds the records
+        // until it has recorded that.
+        sys::flock(records.as_fd(), libc::LOCK_EX)?;
+        let mut kept = Kept::default();
+        let read = kept
+            .read(records.as_fd())
+            .and_then(|()| prune(tree.as_fd(), b"", &kept.entries));
+        sys::flock(records.as_fd(), libc::LOCK_UN)?;
+        read?;
         Self::serving(None, directory, owner, None, tree, records, kept)
     }
 
@@ -1050,6 +1061,29 @@ impl Cow {
     /// files.
     fn kept(&self) -> bool {
         self.root.is_none()
+    }
+
+    /// Takes the `flock` on the records of a share of kept state, and reads
+    /// what another server recorded since.
+    fn hold(&mut self) -> Result<(), i32> {
+        sys::flock(self.records.as_fd(), libc::LOCK_EX).map_err(errno)?;
+        let mut kept = Kept {
+            entries: std::mem::take(&mut self.entries),
+            xattrs: std::mem::take(&mut self.xattrs),
+            len: self.recorded.get(),
+        };
+        let read = kept.read(self.records.as_fd());
+        (self.entries, self.xattrs) = (kept.entries, kept.xattrs);
+        self.recorded.set(kept.len);
+        read.map_err(|error| {
+            self.let_go();
+            errno(error)
+        })
+    }
+
+    /// Lets the `flock` on the records go.
+    fn let_go(&self) {
+        let _ = sys::flock(self.records.as_fd(), libc::LOCK_UN);
     }
 
     /// The socket of the process that sets the times of the copies.
@@ -2371,8 +2405,39 @@ impl Cow {
     }
 }
 
-/// The answer to a request, or `None` for one that gets no answer.
+/// The answer to a request, or `None` for one that gets no answer. A share
+/// of kept state holds its records for each request but one that names
+/// only a handle, or nothing.
 pub(super) fn dispatch(share: &mut Cow, request: &Request) -> Option<Answer> {
+    let holds = share.kept()
+        && !matches!(
+            request.opcode,
+            INIT | DESTROY
+                | FORGET
+                | BATCH_FORGET
+                | INTERRUPT
+                | READ
+                | WRITE
+                | FALLOCATE
+                | FSYNC
+                | FSYNCDIR
+                | FLUSH
+                | RELEASE
+                | RELEASEDIR
+                | READDIR
+                | STATFS
+        );
+    if holds && let Err(error) = share.hold() {
+        return Some(Err(error));
+    }
+    let answer = answer(share, request);
+    if holds {
+        share.let_go();
+    }
+    answer
+}
+
+fn answer(share: &mut Cow, request: &Request) -> Option<Answer> {
     let Request { node, body, .. } = *request;
     Some(match request.opcode {
         INIT => init(body),

@@ -52,15 +52,26 @@ fn start(prompt: Option<&[u8]>) -> ToGuest {
             Share {
                 path: b"/srv/notes".to_vec(),
                 file: None,
+                from_image: Vec::new(),
             },
             Share {
                 path: b"/home/agent/notes.txt".to_vec(),
                 file: Some(b"notes.txt".to_vec()),
+                from_image: Vec::new(),
+            },
+            Share {
+                path: b"/home/agent/.claude".to_vec(),
+                file: None,
+                from_image: vec![b"settings.json".to_vec(), b"skills".to_vec()],
             },
         ],
         files: vec![
-            guest_file(b"/home/agent/.claude.json", b"{}\n"),
+            guest_file(b"/home/agent/.claude/settings.json", b"{}\n"),
             guest_file(b"/etc/empty", b""),
+        ],
+        absent_files: vec![
+            guest_file(b"/home/agent/.claude/.claude.json", b"{}\n"),
+            guest_file(b"/home/agent/.claude/empty", b""),
         ],
         authority: b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n".to_vec(),
         prompt: prompt.map(<[u8]>::to_vec),
@@ -88,6 +99,16 @@ fn without_files(message: ToGuest) -> ToGuest {
     })
 }
 
+fn without_absent_files(message: ToGuest) -> ToGuest {
+    let ToGuest::Start(start) = message else {
+        panic!("not a start");
+    };
+    ToGuest::Start(Start {
+        absent_files: Vec::new(),
+        ..start
+    })
+}
+
 fn guest_file(path: &[u8], contents: &[u8]) -> GuestFile {
     GuestFile {
         path: path.to_vec(),
@@ -99,6 +120,7 @@ fn directory_share(path: &[u8]) -> Share {
     Share {
         path: path.to_vec(),
         file: None,
+        from_image: Vec::new(),
     }
 }
 
@@ -106,6 +128,15 @@ fn file_share(path: &[u8], file: &[u8]) -> Share {
     Share {
         path: path.to_vec(),
         file: Some(file.to_vec()),
+        from_image: Vec::new(),
+    }
+}
+
+fn share_from_image(path: &[u8], names: &[&[u8]]) -> Share {
+    Share {
+        path: path.to_vec(),
+        file: None,
+        from_image: names.iter().map(|name| name.to_vec()).collect(),
     }
 }
 
@@ -130,6 +161,7 @@ fn every_message_survives_the_wire() {
         start(Some(b"")),
         without_authority(start(Some(b"Hi"))),
         without_files(start(Some(b"Hi"))),
+        without_absent_files(start(Some(b"Hi"))),
         in_terminal(start(None), 24, 80),
         in_terminal(start(Some(b"Hi")), u16::MAX, 0),
         ToGuest::Input(b"\x03q\r".to_vec()),
@@ -240,8 +272,13 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
         argv: vec![b"h".to_vec()],
         env: vec![(b"K".to_vec(), b"v".to_vec())],
         directory: b"/d".to_vec(),
-        shares: vec![directory_share(b"/s"), file_share(b"/f", b"n")],
+        shares: vec![
+            directory_share(b"/s"),
+            file_share(b"/f", b"n"),
+            share_from_image(b"/i", &[b"x", b"y"]),
+        ],
         files: vec![guest_file(b"/w", b"c")],
+        absent_files: vec![guest_file(b"/v", b"e")],
         authority: b"a".to_vec(),
         prompt: Some(b"p".to_vec()),
         terminal: None,
@@ -249,13 +286,16 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
     .write(&mut wire)
     .unwrap();
     // Each share's guest path, then its file's name, empty for a directory,
-    // each file's path and contents, and the authority after the directory.
+    // then its names from the image, joined by a slash, each file's path and
+    // contents, each file's written only when absent, and the authority
+    // after the directory.
     let payload = [
         &1u32.to_le_bytes()[..],
         &1u32.to_le_bytes(),
-        &2u32.to_le_bytes(),
+        &3u32.to_le_bytes(),
         &1u32.to_le_bytes(),
-        b"h\0K=v\0/s\0\0/f\0n\0/w\0c\0/d\0a\0p\0",
+        &1u32.to_le_bytes(),
+        b"h\0K=v\0/s\0\0\0/f\0n\0\0/i\0\0x/y\0/w\0c\0/v\0e\0/d\0a\0p\0",
     ]
     .concat();
     assert_eq!(wire, frame(&[&[START][..], &payload].concat()));
@@ -267,8 +307,13 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
             argv: vec![b"h".to_vec()],
             env: vec![(b"K".to_vec(), b"v".to_vec())],
             directory: b"/d".to_vec(),
-            shares: vec![directory_share(b"/s"), file_share(b"/f", b"n")],
+            shares: vec![
+                directory_share(b"/s"),
+                file_share(b"/f", b"n"),
+                share_from_image(b"/i", &[b"x", b"y"]),
+            ],
             files: vec![guest_file(b"/w", b"c")],
+            absent_files: vec![guest_file(b"/v", b"e")],
             authority: b"a".to_vec(),
             prompt: Some(b"p".to_vec()),
             terminal: None,
@@ -301,6 +346,7 @@ fn a_start_that_execve_or_chdir_would_refuse_is_never_written() {
         directory: b"/".to_vec(),
         shares: Vec::new(),
         files: Vec::new(),
+        absent_files: Vec::new(),
         authority: Vec::new(),
         prompt: None,
         terminal: None,
@@ -355,6 +401,35 @@ fn a_start_that_execve_or_chdir_would_refuse_is_never_written() {
             shares: vec![file_share(b"/f", b"n\0")],
             ..base.clone()
         },
+        // A name from the image is one name in the share's root, and only
+        // a directory share has any.
+        Start {
+            shares: vec![share_from_image(b"/i", &[b""])],
+            ..base.clone()
+        },
+        Start {
+            shares: vec![share_from_image(b"/i", &[b"a/b"])],
+            ..base.clone()
+        },
+        Start {
+            shares: vec![share_from_image(b"/i", &[b"."])],
+            ..base.clone()
+        },
+        Start {
+            shares: vec![share_from_image(b"/i", &[b"x", b".."])],
+            ..base.clone()
+        },
+        Start {
+            shares: vec![share_from_image(b"/i", &[b"n\0"])],
+            ..base.clone()
+        },
+        Start {
+            shares: vec![Share {
+                from_image: vec![b"x".to_vec()],
+                ..file_share(b"/f", b"n")
+            }],
+            ..base.clone()
+        },
         // A file's path is absolute, and neither it nor the contents hold a
         // NUL.
         Start {
@@ -367,6 +442,14 @@ fn a_start_that_execve_or_chdir_would_refuse_is_never_written() {
         },
         Start {
             files: vec![guest_file(b"/w", b"c\0")],
+            ..base.clone()
+        },
+        Start {
+            absent_files: vec![guest_file(b"v", b"e")],
+            ..base.clone()
+        },
+        Start {
+            absent_files: vec![guest_file(b"/v", b"e\0")],
             ..base.clone()
         },
         Start {
@@ -426,6 +509,7 @@ fn a_start_whose_counts_dont_match_its_strings_is_refused() {
         &0u32.to_le_bytes(),
         &0u32.to_le_bytes(),
         &1u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
         b"h\0w\0c\0/d\0\0",
     ]
     .concat();
@@ -440,6 +524,7 @@ fn a_start_whose_counts_dont_match_its_strings_is_refused() {
         &0u32.to_le_bytes(),
         &0u32.to_le_bytes(),
         &1u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
         b"h\0/w\0",
     ]
     .concat();
@@ -447,6 +532,47 @@ fn a_start_whose_counts_dont_match_its_strings_is_refused() {
         to_guest(frame(&cut)),
         Err(ProtocolError::Malformed)
     ));
+    // A file written only when absent whose path isn't absolute.
+    let relative = [
+        &[START][..],
+        &1u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
+        &1u32.to_le_bytes(),
+        b"h\0v\0e\0/d\0\0",
+    ]
+    .concat();
+    assert!(matches!(
+        to_guest(frame(&relative)),
+        Err(ProtocolError::Malformed)
+    ));
+    // Names from the image that aren't each one name, and a file share
+    // with any.
+    for share in [
+        &b"/i\0\0x//y\0"[..],
+        b"/i\0\0/x\0",
+        b"/i\0\0x/..\0",
+        b"/i\0\0.\0",
+        b"/f\0n\0x\0",
+    ] {
+        let body = [
+            &[START][..],
+            &1u32.to_le_bytes(),
+            &0u32.to_le_bytes(),
+            &1u32.to_le_bytes(),
+            &0u32.to_le_bytes(),
+            &0u32.to_le_bytes(),
+            b"h\0",
+            share,
+            b"/d\0\0",
+        ]
+        .concat();
+        assert!(
+            matches!(to_guest(frame(&body)), Err(ProtocolError::Malformed)),
+            "{share:?}"
+        );
+    }
     // A size that is cut short.
     for body in [
         &[START_IN_TERMINAL, 1, 0, 0][..],

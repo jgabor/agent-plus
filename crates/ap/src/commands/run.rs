@@ -1146,6 +1146,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             .map(|(path, opened)| GuestShare {
                 path: path.into_bytes(),
                 file: (opened.file.as_ref()).map(|name| name.as_bytes().to_vec()),
+                from_image: Vec::new(),
             })
             .collect(),
         files: (written.into_iter())
@@ -1154,6 +1155,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                 contents,
             })
             .collect(),
+        absent_files: Vec::new(),
         // The network process makes the run's authority, once it starts.
         authority: Vec::new(),
         prompt: args.prompt.clone(),

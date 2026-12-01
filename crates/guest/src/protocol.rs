@@ -121,6 +121,9 @@ pub struct Start {
     /// The files the guest writes in the run's root before it mounts any
     /// share, as [`crate::agent`] says.
     pub files: Vec<GuestFile>,
+    /// The files the guest writes once the shares are mounted, each only
+    /// where nothing is at its path, as [`crate::agent`] says.
+    pub absent_files: Vec<GuestFile>,
     /// The run's certificate authority, in PEM, which the guest trusts as
     /// [`crate::agent`] says. Empty when there is none.
     pub authority: Vec<u8>,
@@ -140,20 +143,27 @@ pub struct Share {
     /// For a file share, the file's name in the share's root. The guest
     /// mounts that one file at `path`.
     pub file: Option<Vec<u8>>,
+    /// For a directory share, the names in its root that show what the
+    /// run's root has at them, not the share's, as [`crate::agent`] says.
+    pub from_image: Vec<Vec<u8>>,
 }
 
 impl Share {
     /// Whether every value can reach `mount`: an absolute path, and a file
-    /// that is one name.
+    /// or names from the image that are each one name. A file share has no
+    /// names from the image.
     fn is_valid(&self) -> bool {
         let one_name = |name: &Vec<u8>| {
             !name.is_empty() && !name.contains(&b'/') && name != b"." && name != b".."
         };
-        self.path.starts_with(b"/") && self.file.as_ref().is_none_or(one_name)
+        self.path.starts_with(b"/")
+            && self.file.as_ref().is_none_or(one_name)
+            && self.from_image.iter().all(one_name)
+            && (self.file.is_none() || self.from_image.is_empty())
     }
 }
 
-/// A file the guest writes in the run's root.
+/// A file the guest writes, where and when [`Start`] says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuestFile {
     /// The guest path, which is absolute.
@@ -263,19 +273,21 @@ fn read_argv(payload: &[u8]) -> Result<Vec<Vec<u8>>, ProtocolError> {
     Ok(args.split(|byte| *byte == 0).map(<[u8]>::to_vec).collect())
 }
 
-/// A start's payload: the number of arguments, of variables, of shares, and
-/// of files, each a little-endian `u32`, then the arguments, the variables
-/// as `key=value`, each share's guest path and its file's name, which is
-/// empty for a directory, each file's guest path and contents, the
-/// directory, the run's certificate authority, and the prompt if there is
-/// one. Every string ends with a NUL. A start in a terminal has its own tag,
+/// A start's payload: the number of arguments, of variables, of shares, of
+/// files, and of files written only when absent, each a little-endian
+/// `u32`, then the arguments, the variables as `key=value`, each share's
+/// guest path, its file's name, which is empty for a directory, and its
+/// names from the image, joined by `/`, each file's guest path and contents,
+/// each file's written only when absent likewise, the directory, the run's
+/// certificate authority, and the prompt if there is one. Every string ends
+/// with a NUL. A start in a terminal has its own tag,
 /// and the terminal's rows and columns, each a little-endian `u16`, before
 /// the payload.
 fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
     if start.argv.is_empty()
         || start.env.iter().any(|(key, _)| !is_key(key))
         || !start.shares.iter().all(Share::is_valid)
-        || !start.files.iter().all(|file| file.path.starts_with(b"/"))
+        || !(start.files.iter().chain(&start.absent_files)).all(|file| file.path.starts_with(b"/"))
     {
         return Err(ProtocolError::Malformed);
     }
@@ -285,19 +297,24 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
     payload.extend_from_slice(&count(start.env.len())?.to_le_bytes());
     payload.extend_from_slice(&count(start.shares.len())?.to_le_bytes());
     payload.extend_from_slice(&count(start.files.len())?.to_le_bytes());
+    payload.extend_from_slice(&count(start.absent_files.len())?.to_le_bytes());
     let variables = start
         .env
         .iter()
         .map(|(key, value)| [key.as_slice(), b"=", value].concat());
     let strings = (start.argv.iter().cloned())
         .chain(variables)
+        .chain(start.shares.iter().flat_map(|share| {
+            [
+                share.path.clone(),
+                share.file.clone().unwrap_or_default(),
+                share.from_image.join(&b'/'),
+            ]
+        }))
         .chain(
-            start
-                .shares
-                .iter()
-                .flat_map(|share| [share.path.clone(), share.file.clone().unwrap_or_default()]),
+            (start.files.iter().chain(&start.absent_files))
+                .flat_map(|file| [file.path.clone(), file.contents.clone()]),
         )
-        .chain((start.files.iter()).flat_map(|file| [file.path.clone(), file.contents.clone()]))
         .chain([start.directory.clone(), start.authority.clone()])
         .chain(start.prompt.clone());
     for text in strings {
@@ -324,8 +341,12 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
     let (filec, rest) = rest
         .split_first_chunk::<4>()
         .ok_or(ProtocolError::Malformed)?;
+    let (absentc, rest) = rest
+        .split_first_chunk::<4>()
+        .ok_or(ProtocolError::Malformed)?;
     let sharec = u32::from_le_bytes(*sharec);
     let filec = u32::from_le_bytes(*filec);
+    let absentc = u32::from_le_bytes(*absentc);
     let strings = rest.strip_suffix(&[0]).ok_or(ProtocolError::Malformed)?;
     let mut strings = strings.split(|byte| *byte == 0).map(<[u8]>::to_vec);
     // The counts come from the other side, so nothing is reserved for them.
@@ -338,22 +359,27 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
     }
     let mut shares = Vec::new();
     for _ in 0..sharec {
-        let (Some(path), Some(file)) = (strings.next(), strings.next()) else {
+        let (Some(path), Some(file), Some(names)) =
+            (strings.next(), strings.next(), strings.next())
+        else {
             return Err(ProtocolError::Malformed);
         };
         let file = (!file.is_empty()).then_some(file);
-        shares.push(Share { path, file });
-    }
-    let mut files = Vec::new();
-    for _ in 0..filec {
-        let (Some(path), Some(contents)) = (strings.next(), strings.next()) else {
-            return Err(ProtocolError::Malformed);
+        let from_image = match names.is_empty() {
+            true => Vec::new(),
+            false => names
+                .split(|byte| *byte == b'/')
+                .map(<[u8]>::to_vec)
+                .collect(),
         };
-        if !path.starts_with(b"/") {
-            return Err(ProtocolError::Malformed);
-        }
-        files.push(GuestFile { path, contents });
+        shares.push(Share {
+            path,
+            file,
+            from_image,
+        });
     }
+    let files = read_files(&mut strings, filec)?;
+    let absent_files = read_files(&mut strings, absentc)?;
     let directory = strings.next().ok_or(ProtocolError::Malformed)?;
     let authority = strings.next().ok_or(ProtocolError::Malformed)?;
     let prompt = strings.next();
@@ -372,10 +398,29 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
         directory,
         shares,
         files,
+        absent_files,
         authority,
         prompt,
         terminal,
     })
+}
+
+/// `count` files, each a guest path, which is absolute, and its contents.
+fn read_files(
+    strings: &mut impl Iterator<Item = Vec<u8>>,
+    count: u32,
+) -> Result<Vec<GuestFile>, ProtocolError> {
+    let mut files = Vec::new();
+    for _ in 0..count {
+        let (Some(path), Some(contents)) = (strings.next(), strings.next()) else {
+            return Err(ProtocolError::Malformed);
+        };
+        if !path.starts_with(b"/") {
+            return Err(ProtocolError::Malformed);
+        }
+        files.push(GuestFile { path, contents });
+    }
+    Ok(files)
 }
 
 fn is_key(key: &[u8]) -> bool {

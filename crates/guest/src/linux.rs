@@ -3,7 +3,7 @@
 use crate::protocol::Size;
 use crate::{MOUNTS, Mount, System, net, root};
 use std::collections::BTreeMap;
-use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_short, c_ulong, c_void};
+use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_long, c_short, c_uint, c_ulong, c_void};
 use std::fs::{File, OpenOptions};
 use std::mem::size_of;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -40,6 +40,8 @@ const MNT_DETACH: c_int = 2;
 const O_RDWR: c_int = 2;
 const O_NOCTTY: c_int = 0o400;
 const O_CLOEXEC: c_int = 0o2000000;
+/// Linux's `O_NOFOLLOW` on x86_64.
+pub const O_NOFOLLOW: c_int = 0o400000;
 const TIOCSCTTY: c_ulong = 0x540E;
 const TIOCSWINSZ: c_ulong = 0x5414;
 // _IOW('T', 0x31, int)
@@ -170,6 +172,8 @@ unsafe extern "C" {
     fn reboot(command: c_int) -> c_int;
     fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
     fn connect(fd: c_int, address: *const VsockAddress, len: u32) -> c_int;
+    fn syscall(number: c_long, ...) -> c_long;
+    fn open(path: *const c_char, flags: c_int, ...) -> c_int;
 }
 
 /// The running Linux kernel.
@@ -519,6 +523,54 @@ pub fn mount_file_share(tag: &str, name: &OsStr, target: &Path) -> io::Result<()
     checked(unsafe { umount2(staged.as_ptr(), MNT_DETACH) })?;
     fs::remove_dir(&stage)?;
     bound
+}
+
+/// Binds what `source` is over what `target` is, where it then shows as
+/// well. Either may be a handle opened with `O_PATH`, and the source can be
+/// hidden by a mount since it was opened.
+pub fn bind(source: &File, target: &File) -> io::Result<()> {
+    let handle = |file: &File| format!("/proc/self/fd/{}", file.as_raw_fd());
+    mount_with(&handle(source), &handle(target), "", MS_BIND, "")
+}
+
+/// Opens what is at `path` with `O_PATH`, which only names it, following a
+/// final symlink if `follow`. std can't, because on musl it masks `O_PATH`
+/// out of the flags it is given.
+pub fn open_path(path: &Path, follow: bool) -> io::Result<File> {
+    // Linux's on x86_64.
+    const O_PATH: c_int = 0o10000000;
+    let path = CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
+    let flags = O_PATH | O_CLOEXEC | if follow { 0 } else { O_NOFOLLOW };
+    // SAFETY: the path is a `CString` that outlives the call.
+    let fd = checked(unsafe { open(path.as_ptr(), flags) })?;
+    // SAFETY: `open` returned a new descriptor that nothing else owns.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// Renames `from` to `to`, unless something is at `to`, which fails as
+/// `AlreadyExists`.
+pub fn rename_unless_there(from: &Path, to: &Path) -> io::Result<()> {
+    // `renameat2`'s number on x86_64.
+    const RENAMEAT2: c_long = 316;
+    const AT_FDCWD: c_int = -100;
+    const RENAME_NOREPLACE: c_uint = 1;
+    let text = |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other);
+    let (from, to) = (text(from)?, text(to)?);
+    // SAFETY: both paths are `CString`s that outlive the call.
+    let renamed = unsafe {
+        syscall(
+            RENAMEAT2,
+            AT_FDCWD,
+            from.as_ptr(),
+            AT_FDCWD,
+            to.as_ptr(),
+            RENAME_NOREPLACE,
+        )
+    };
+    match renamed {
+        -1 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
 }
 
 pub fn connect_to_host(port: u32) -> io::Result<File> {

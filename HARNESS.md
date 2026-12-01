@@ -1268,6 +1268,10 @@ check time. It moves its checkout to `origin/main`, and runs `cargo test
 runs the tests that [Tests on macOS](#check-tiers) names. It finds a fault
 by the morning after the commit that brought it, and it blocks no PR.
 
+- Claude Code's command sandbox refuses the tests' sockets and fails `gh`,
+  so the task's checkout turns it off in `.claude/settings.local.json`. The
+  task stops before the tests when `gh` can't reach GitHub. It starts the
+  tests once, and takes its result from that run.
 - The run has the Mac check limit. A run that reaches it fails.
 - When the run fails, the task files one open issue titled `` The tests fail
   on macOS at `main` ``, with the commit, each failing test or target, and

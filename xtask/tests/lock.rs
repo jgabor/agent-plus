@@ -655,6 +655,54 @@ fn a_test_run_gives_its_place_to_the_merge_slots_holder_between_packages() {
     assert!(root.join("second").exists());
 }
 
+/// A merge keeps `reserved.lock` shared while it waits for the merge slot or
+/// holds it, as the test does here. A run that holds the last place gives it
+/// up before its next package, and waits for the first, which another run
+/// holds.
+#[test]
+fn a_test_run_gives_the_last_place_up_between_packages_while_a_merge_waits() {
+    let root = two_packages("reserved-between");
+    let other = lock_file(&root, "place-0.lock");
+    other.lock().unwrap();
+    let run = score(&root, 2);
+    common::meet(&root.join("ready"), false);
+    let merge = lock_file(&root, "reserved.lock");
+    merge.lock_shared().unwrap();
+    common::meet(&root.join("go"), true);
+    let Some(place) = take(lock_file(&root, "place-1.lock")) else {
+        kept(run, "the run kept the last place for its next package");
+    };
+    assert!(
+        !root.join("second").exists(),
+        "the next package ran in the last place while a merge waited"
+    );
+    drop((place, merge));
+    let mut run = run;
+    assert!(run.wait().unwrap().success());
+    assert!(root.join("second").exists());
+    drop(other);
+}
+
+/// While a merge waits for the merge slot or holds it, which it shows by
+/// keeping `reserved.lock` shared, a run that finds the first place held waits
+/// for it, and leaves the last place free. So the proof under the slot has a
+/// place as soon as it asks, as the test does once that run says it waits.
+#[test]
+fn a_run_leaves_the_last_place_free_while_a_merge_waits() {
+    let root = workspace("reserved");
+    let merge = lock_file(&root, "reserved.lock");
+    merge.lock_shared().unwrap();
+    let first = start_holder_in(&root, 2, "a");
+    let (second, stderr) = waiter_heard(&root, 2, "b");
+    let proof = lock_file(&root, "place-1.lock");
+    let heard = heard_waiting(second, stderr, || {
+        assert!(proof.try_lock().is_ok(), "a run took the last place");
+        drop((proof, merge));
+    });
+    assert_eq!(count(&heard, "waiting for a place"), 1, "{heard:?}");
+    first.finish();
+}
+
 /// Says at the FIFO `ready-<package>` that its tests run, waits at
 /// `go-<package>`, and writes `done-<package>` as it ends.
 fn waits_to_end(package: &str) -> String {

@@ -3046,7 +3046,7 @@ fn a_locked_commit_missing_from_the_cache_is_fetched_by_its_commit() {
 fn a_source_that_needs_credentials_fails_without_them_and_names_the_source() {
     let scratch = Scratch::new("repo-private");
     let remote = Remote::serve(&scratch, "secret", Access::Private);
-    let marker = scratch.root.join("helper-ran");
+    let marker = helper_ran(&scratch);
     let helper = format!(
         "[credential]\n\thelper = \"!f() {{ touch {}; echo username=u; echo password=p; }}; f\"\n",
         marker.display()
@@ -3102,7 +3102,8 @@ fn credential_helper(scratch: &Scratch) -> PathBuf {
     marker
 }
 
-/// The file that [`credential_helper`] leaves when it gives credentials.
+/// The file a test's credential helper, such as [`credential_helper`],
+/// leaves when it runs.
 fn helper_ran(scratch: &Scratch) -> PathBuf {
     scratch.root.join("helper-ran")
 }

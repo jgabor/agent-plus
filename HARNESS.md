@@ -1247,9 +1247,9 @@ PR's proof and its squash. The refresh lets both go before it proves `main`.
    PRs are proven before it: `Queued, next`, `Queued, 1 PR ahead`, or
    `Queued, 2 PRs ahead`.
 3. Run `cargo xtask prepare <pr> --keep-budgets` for each as its own process.
-   It runs no bench. The new record reads the sizes of the pinned layer and
-   kernel from the rebased tree, as every record does, so it follows a pin
-   that `main` changed. It keeps the reason and the other budget values of the
+   It runs no bench. The new record has the sizes of the pinned layer and
+   kernel that the rebased tree pins, so it follows a pin that `main`
+   changed. It keeps the reason and the other budget values of the
    record at the tip of the branch, and `prepare` fails if the tip has none.
 4. Once a PR's head has `success`, `refresh` squashes it, if its auto-merge is
    still armed, its head is the one that was proven, it still closes the issue

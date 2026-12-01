@@ -761,10 +761,12 @@ fn every_share_joins_the_codex_workspace_and_is_trusted() {
 }
 
 // spec(Run): When Codex's working directory isn't in a linked git worktree, Codex loads none of them from a trusted share that doesn't hold that directory.
+// spec(Run): When Codex's working directory is in a linked git worktree whose `.git` file points into a share's main checkout, Codex takes the hooks for each `.codex` directory it loads from the worktree from the main checkout's `.codex` at the same relative path, and none from the worktree's own.
 #[test]
 fn the_codex_adapter_points_at_no_shares_codex_directory() {
-    // Real Codex loads nothing from such a share in T2. This checks the
-    // adapter's part: no argument names a share's `.codex`, or a file in it.
+    // Real Codex decides which share's `.codex` it loads in T2. This checks
+    // the adapter's part: no argument names a share's `.codex`, or a file
+    // in it, and no override sets hooks.
     let (_, directories) = shares("codex");
     let directories: Vec<&str> = directories.iter().map(String::as_str).collect();
     for version in CODEX_VERSIONS {
@@ -774,6 +776,9 @@ fn the_codex_adapter_points_at_no_shares_codex_directory() {
                 arguments.extend(codex::workspace(&directories));
                 let run = format!("{version} {mode:?} {interactive}");
                 assert!(!arguments.iter().any(|a| a.contains(".codex")), "{run}");
+                let hooks = (arguments.windows(2))
+                    .any(|pair| pair[0] == "-c" && pair[1].starts_with("hooks"));
+                assert!(!hooks, "{run}");
             }
         }
     }

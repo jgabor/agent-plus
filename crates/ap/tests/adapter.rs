@@ -616,14 +616,28 @@ fn each_adapter_keeps_the_variables_the_guest_names_the_bundle_with() {
     }
 }
 
+// spec(ENV): So is a key the adapter sets, such as `CLAUDE_CONFIG_DIR` or the certificate variables under [SECRET](#secret), and a name the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
+#[test]
+fn an_agentfile_cannot_move_codex_home() {
+    for line in ["ENV CODEX_HOME /home/agent/c", "SECRET CODEX_HOME"] {
+        let source = format!("AGENT codex\nOS minimal\n{line}\n");
+        let errors = agentfile::parse_for(&source, ap::adapter::reserved).unwrap_err();
+        assert_eq!(errors.len(), 1, "{source:?}: {errors:?}");
+        assert_eq!(errors[0].line, 3, "{source:?}: {errors:?}");
+        let message = &errors[0].message;
+        assert!(message.contains("`CODEX_HOME`"), "{message}");
+    }
+}
+
 #[test]
 fn one_harness_may_use_what_the_other_keeps() {
-    let claude = "ENV CODEX_API_KEY x\nSECRET OPENAI_API_KEY\nSECRET MINE @chatgpt.com\n";
+    let claude =
+        "ENV CODEX_API_KEY x\nENV CODEX_HOME x\nSECRET OPENAI_API_KEY\nSECRET MINE @chatgpt.com\n";
     assert!(reserved_errors("claude", claude).is_empty());
     let codex = "ENV CLAUDE_CONFIG_DIR x\nSECRET ANTHROPIC_API_KEY\nSECRET MINE @claude.ai\n";
     assert!(reserved_errors("codex", codex).is_empty());
     assert_eq!(reserved_errors("claude", codex).len(), 3);
-    assert_eq!(reserved_errors("codex", claude).len(), 3);
+    assert_eq!(reserved_errors("codex", claude).len(), 4);
 }
 
 // spec(ENV): With [`AUTH key`](#auth), a value that reads the host variable the key comes from is an error too, as in `ENV LEAK $ANTHROPIC_API_KEY` with `AGENT claude`, because it would hand the agent the key that `AUTH key` hides.

@@ -592,7 +592,6 @@ fn permissions(stat: &libc::stat) -> u16 {
     mode & PERMISSIONS
 }
 
-/// Opens `name` in `dir` for reading, refusing a symlink.
 /// Opens the file at `name`, which a stat found to be a regular file. If a
 /// FIFO is swapped in for it, the open doesn't wait for a writer, and a
 /// terminal doesn't become the controlling one, so [`same`] can refuse it.
@@ -600,6 +599,7 @@ fn open_file(dir: &File, name: &CStr) -> io::Result<File> {
     open_at(dir, name, libc::O_NONBLOCK | libc::O_NOCTTY)
 }
 
+/// Opens `name` in `dir` for reading, refusing a symlink.
 fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
     let flags = flags | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: the descriptor is open, and the name is a C string.
@@ -756,6 +756,17 @@ mod tests {
     use std::fs::File;
     use std::os::fd::AsRawFd;
     use std::process::Command;
+
+    /// A FIFO swapped in for a file doesn't hold the open until a writer
+    /// comes. A test can't time that swap, but it can see the flag.
+    #[test]
+    fn a_file_is_opened_without_blocking() {
+        let dir = File::open(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let file = super::open_file(&dir, c"Cargo.toml").unwrap();
+        // SAFETY: the descriptor is open.
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        assert_ne!(flags & libc::O_NONBLOCK, 0);
+    }
 
     /// A program that starts while `list` holds its copy of the directory,
     /// as one that another thread starts would, doesn't inherit it.

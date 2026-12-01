@@ -1245,6 +1245,9 @@ fn filled(config: &[u8], host: &str, env: &[(&str, &str)]) -> Option<String> {
         .env("HOME", &dir)
         .env("GIT_CONFIG_SYSTEM", &path)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        // Outside any repository, so no repository's configuration counts.
+        .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap())
+        .current_dir(&dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .envs(env.iter().copied())
         .stdin(Stdio::piped())

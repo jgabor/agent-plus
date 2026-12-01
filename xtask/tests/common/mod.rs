@@ -2,8 +2,8 @@
 
 use std::env;
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions, TryLockError};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -98,17 +98,20 @@ pub fn fifo(path: &Path) {
 }
 
 /// Opens a FIFO, which waits for the other side to open it too, so neither
-/// side needs a sleep. A reader reads until the writer closes it. Fails the
-/// test if the other side never comes.
+/// side needs a sleep. A writer writes a newline, which a shell's `read`
+/// also takes, and a reader reads that one byte. It doesn't wait for the
+/// writer to close, because macOS can lose that end when the writer comes and
+/// goes while the reader opens. Fails the test if the other side never comes.
 #[allow(dead_code, reason = "each test binary uses only some of this module")]
 pub fn meet(path: &Path, write: bool) {
     let path = path.to_path_buf();
     let (met, done) = mpsc::channel();
     thread::spawn(move || {
         if write {
-            fs::write(&path, "").unwrap();
+            fs::write(&path, "\n").unwrap();
         } else {
-            fs::read(&path).unwrap();
+            let mut byte = [0];
+            File::open(&path).unwrap().read_exact(&mut byte).unwrap();
         }
         let _ = met.send(());
     });
@@ -240,9 +243,12 @@ fn meet(name: &str, write: bool) {
     let (met, done) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         if write {
-            std::fs::write(&path, "").unwrap();
+            std::fs::write(&path, "\n").unwrap();
         } else {
-            std::fs::read(&path).unwrap();
+            use std::io::Read;
+            let mut byte = [0];
+            let mut file = std::fs::File::open(&path).unwrap();
+            file.read_exact(&mut byte).unwrap();
         }
         let _ = met.send(());
     });

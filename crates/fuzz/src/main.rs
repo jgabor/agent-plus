@@ -1211,7 +1211,7 @@ const TARGETS: [Target; 19] = [
             // DATA from the server of 0 bytes, 1, and 65535, the end of
             // the first stream, its reset, an initial window of 0, 1, and
             // 2^31-1, at most 0 or 1 streams, and consuming 1 byte, or all
-            // the first stream holds while at most 12 are open.
+            // the first stream holds while the client has opened at most 12.
             "\u{100}",
             "\u{106}",
             "\u{600fa}",
@@ -2089,9 +2089,9 @@ struct Server {
 }
 
 impl Server {
+    const MAX_WINDOW: i64 = (1 << 31) - 1;
     const MAX_CONCURRENT_STREAMS: u16 = 0x3;
     const INITIAL_WINDOW_SIZE: u16 = 0x4;
-    const MAX_WINDOW: i64 = (1 << 31) - 1;
 
     fn new() -> Server {
         Server {
@@ -4240,6 +4240,15 @@ mod tests {
         server.server.connection += 1;
         *server.server.streams.get_mut(&1).unwrap() += 1;
         server.check();
+    }
+
+    #[test]
+    #[should_panic(expected = "refused 16384 bytes of DATA within its window of 16384")]
+    fn data_refused_within_the_connections_window_is_found() {
+        let mut server = requested();
+        server.client.connection += 1;
+        let data = four!(longest_data!());
+        server.read(&data.chars().map(|c| c as u32 as u8).collect::<Vec<u8>>());
     }
 
     #[test]

@@ -5985,6 +5985,9 @@ fn a_plugin_written_for_claude_code_is_translated_for_codex() {
         "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\nPLUGIN ./market tidy\n",
     );
     claude_plugin(&dir.join("tools"), Some("tools"));
+    // Claude Code reads no `mcp.json`, and Codex would.
+    let stale = "{\"mcpServers\": {\"stale\": {\"type\": \"stdio\", \"command\": \"x\"}}}\n";
+    fs::write(dir.join("tools/mcp.json"), stale).unwrap();
     marketplace(&dir.join("market"), "claude");
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(1));
@@ -6050,6 +6053,32 @@ fn a_plugin_written_for_claude_code_is_translated_for_codex() {
         file,
         "[plugins.\"tools@ap\"]\nenabled = true\n\n[plugins.\"tidy@ap\"]\nenabled = true\n"
     );
+
+    // Hooks go where the format keeps them, but Codex loads none from a
+    // root `plugin.json`.
+    fs::create_dir_all(dir.join("tools/hooks")).unwrap();
+    fs::write(
+        dir.join("tools/hooks/hooks.json"),
+        "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"true\"}]}]}}\n",
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(
+        message.contains("the plugin `tools`'s hooks on `Stop` won't run"),
+        "{message}"
+    );
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    assert_eq!(
+        found["hooks/hooks.json"],
+        common::erofs::Entry::File(
+            0o644,
+            b"{\n  \"hooks\": {\n    \"Stop\": [{\"hooks\": [{\"type\": \"command\", \
+              \"command\": \"true\"}]}]\n  }\n}\n"
+                .to_vec()
+        )
+    );
 }
 
 // spec(PLUGIN): `ap` translates it for the harness set by `AGENT`, whatever format the plugin was written in.
@@ -6059,6 +6088,7 @@ fn a_plugin_written_for_claude_code_is_translated_for_codex() {
 // spec(PLUGIN): `ap build --strict` makes that an error.
 // spec(PLUGIN): A plugin rendered from another format keeps its other files, so a script that a server or a hook runs is still there.
 // spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components of the neutral model.
+// spec(PLUGIN): An Agent Plugins 1.0 stdio server with no `cwd` starts in the plugin on Claude Code too, as it does on Codex.
 #[test]
 fn a_plugin_written_for_codex_is_translated_for_claude_code() {
     let scratch = Scratch::new("plugin-to-claude");
@@ -6156,7 +6186,7 @@ fn a_plugin_written_for_codex_is_translated_for_claude_code() {
     let message = stderr(&output);
     assert!(
         message.starts_with(
-            "Agentfile:3: warning: the plugin `tools` has hooks in \
+            "Agentfile:3: warning: `ap` leaves out the plugin `tools`'s hooks in \
              `hooks/hooks.json`"
         ),
         "{message}"
@@ -6168,6 +6198,24 @@ fn a_plugin_written_for_codex_is_translated_for_claude_code() {
         &format!("{CLAUDE_PLUGINS}/1"),
     );
     assert!(!found.contains_key("hooks/hooks.json"), "{found:?}");
+
+    // Nor through a symlink, which the reader doesn't follow.
+    fs::remove_dir_all(dir.join("tools/hooks")).unwrap();
+    fs::create_dir_all(dir.join("tools/evil")).unwrap();
+    fs::write(dir.join("tools/evil/hooks.json"), "{\"hooks\": {}}\n").unwrap();
+    std::os::unix::fs::symlink("evil", dir.join("tools/hooks")).unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(!message.contains("`tools`"), "{message}");
+    let found = plugin_files(
+        &scratch,
+        "notes",
+        "PLUGIN ./tools",
+        &format!("{CLAUDE_PLUGINS}/1"),
+    );
+    assert!(found.contains_key("evil/hooks.json"), "{found:?}");
+    assert!(!found.contains_key("hooks"), "{found:?}");
 }
 
 // spec(PLUGIN): In a plugin's MCP servers, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` for Codex, and the other way around for Claude Code.

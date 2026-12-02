@@ -309,6 +309,7 @@ fn claude_code_lists_what_a_plugin_written_for_codex_gives_it() {
         init.contains(r#"{"name":"plugin:tools:jot","status":"connected""#),
         "{init}"
     );
+    assert!(init.contains("jot__note"), "{init}");
 }
 
 #[test]

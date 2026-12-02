@@ -357,7 +357,7 @@ impl Layer {
                     })
                     .collect();
                 for path in rendering.removed {
-                    take(&mut tree, path.as_bytes());
+                    clear(&mut tree, path);
                 }
                 for (path, entry) in copied {
                     put(&mut tree, &path, entry);
@@ -674,6 +674,23 @@ fn mcp_error(error: extensions::mcp::Error, at: impl Fn(&str) -> String, shown: 
             problem,
         }
         .to_string(),
+    }
+}
+
+/// Takes the entry at `path`, relative to `entries`, out of the tree, or
+/// the first entry above it that isn't a directory, such as a symlink, so
+/// that nothing is left that a reader of `path` could reach.
+fn clear(entries: &mut BTreeMap<Vec<u8>, Entry>, path: &str) {
+    let (name, rest) = match path.split_once('/') {
+        Some((name, rest)) => (name.as_bytes(), Some(rest)),
+        None => (path.as_bytes(), None),
+    };
+    match (entries.get_mut(name), rest) {
+        (Some(Entry::Dir(_, inside)), Some(rest)) => clear(inside, rest),
+        (Some(_), _) => {
+            entries.remove(name);
+        }
+        (None, _) => {}
     }
 }
 

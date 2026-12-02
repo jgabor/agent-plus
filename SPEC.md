@@ -1359,7 +1359,9 @@ that format keeps it:
   `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` for
   Codex, and the other way around for Claude Code. A stdio server's command
   that names a file in the plugin starts with `${CLAUDE_PLUGIN_ROOT}/` for
-  Claude Code, and with `./` for Codex.
+  Claude Code, and with `./` for Codex. An Agent Plugins 1.0 stdio server
+  with no `cwd` starts in the plugin on Claude Code too, as it does on
+  Codex.
 - Codex starts a plugin's stdio server only by a bare command or a path in
   the plugin. A server rendered for Codex with another command produces a
   build warning that names it, and isn't installed. One with a `${VAR}`

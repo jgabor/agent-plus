@@ -36,8 +36,17 @@ const CLAUDE_LOCATIONS: [&str; 11] = [
 ];
 
 /// The places Codex reads a plugin's components from when its manifest is
-/// a root `plugin.json`, besides the manifest itself.
-const CODEX_LOCATIONS: [&str; 2] = ["skills", "mcp.json"];
+/// a root `plugin.json`, besides the manifest itself: its skills, its
+/// servers, and `.codex-plugin/plugin.json`, which Codex reads apps and an
+/// onboarding skill from when the manifest has no `extensions.com.openai`.
+/// And `hooks/hooks.json`, where the format keeps hooks, though Codex
+/// loads none from a plugin with a root `plugin.json`.
+const CODEX_LOCATIONS: [&str; 4] = [
+    "skills",
+    "mcp.json",
+    ".codex-plugin/plugin.json",
+    "hooks/hooks.json",
+];
 
 /// The events Claude Code fires a hook on, as
 /// <https://code.claude.com/docs/en/hooks.md> listed them on 2026-12-02.
@@ -191,7 +200,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 return Err(format!(
                     "the plugin `{name}` has a name that a root `plugin.json` can't have, which \
                      Codex needs: 1 to 64 of `a-z`, `0-9`, `-`, and `.`, starting and ending with \
-                     a letter or digit"
+                     a letter or digit, with no `--` or `..`"
                 ));
             }
             for command in &plugin.commands {
@@ -208,15 +217,18 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                     agent.name
                 ));
             }
-            let mut events: Vec<&str> = Vec::new();
+            let mut events: Vec<(&str, Vec<&Value>)> = Vec::new();
             for hook in &plugin.hooks {
-                if !events.contains(&hook.event.as_str()) {
-                    events.push(&hook.event);
-                    rendering.warnings.push(format!(
-                        "{shown} loads no hooks from a root `plugin.json`, so `ap` leaves out \
-                         the plugin `{name}`'s hooks on `{}`",
-                        hook.event
-                    ));
+                match events.iter_mut().find(|(event, _)| *event == hook.event) {
+                    Some((_, groups)) => groups.push(&hook.group),
+                    None => {
+                        rendering.warnings.push(format!(
+                            "{shown} loads no hooks from a root `plugin.json`, so the plugin \
+                             `{name}`'s hooks on `{}` won't run",
+                            hook.event
+                        ));
+                        events.push((&hook.event, vec![&hook.group]));
+                    }
                 }
             }
             rendering.removed = CODEX_LOCATIONS.to_vec();
@@ -232,6 +244,9 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 rendering
                     .written
                     .push(("mcp.json", agent_plugins_mcp(&servers)));
+            }
+            if !events.is_empty() {
+                rendering.written.push(("hooks/hooks.json", hooks(&events)));
             }
         }
     }
@@ -251,17 +266,17 @@ fn left_out_warning(harness: Harness, name: &str, left_out: &LeftOut) -> String 
         Part::Channels => "channels",
         Part::Hooks => "hooks",
         Part::Apps => "apps",
-        Part::OnboardingSkill => "an onboarding skill",
+        Part::OnboardingSkill => "onboarding skill",
     };
     let at = match left_out.key {
         Some(key) => format!("`{key}` in `{}`", left_out.file),
         None => format!("`{}`", left_out.file),
     };
     let why = match left_out.part {
-        Part::Hooks => "Codex loads none from a root `plugin.json`".to_string(),
-        _ => format!("{} has no equivalent", reserved(harness).harness),
+        Part::Hooks => "Codex loads no hooks from a root `plugin.json`".to_string(),
+        _ => format!("`ap` renders none for {}", reserved(harness).harness),
     };
-    format!("the plugin `{name}` has {what} in {at}, and {why}, so `ap` leaves them out")
+    format!("`ap` leaves out the plugin `{name}`'s {what} in {at}, because {why}")
 }
 
 /// `server`, read from a plugin in `format`, as a Claude Code plugin's
@@ -269,37 +284,24 @@ fn left_out_warning(harness: Harness, name: &str, left_out: &LeftOut) -> String 
 /// `${CLAUDE_PLUGIN_ROOT}`. An Agent Plugins server with no `cwd` starts in
 /// the plugin, as Codex starts it.
 fn for_claude(server: &Server, format: Format) -> Server {
-    let rename = |text: &str| rename(text, &AGENT_PLUGINS_VARIABLES, &CLAUDE_VARIABLES);
-    let transport = match &server.transport {
-        Transport::Stdio {
-            command,
-            args,
-            env,
-            cwd,
-        } => {
-            let command = match in_plugin(command) {
-                Some(path) => join(CLAUDE_VARIABLES[0], &path),
-                None => rename(command),
-            };
-            let cwd = match (cwd, format) {
-                (None, Format::AgentPlugins) => Some(CLAUDE_VARIABLES[0].to_string()),
-                (None, _) => None,
-                (Some(cwd), _) => Some(match cwd.strip_prefix("./") {
-                    Some(path) => join(CLAUDE_VARIABLES[0], path.trim_end_matches('/')),
-                    None => rename(cwd),
-                }),
-            };
-            Transport::Stdio {
-                command,
-                args: args.iter().map(|arg| rename(arg)).collect(),
-                env: (env.iter())
-                    .map(|(key, value)| (key.clone(), rename(value)))
-                    .collect(),
-                cwd,
-            }
+    let mut transport = renamed(
+        &server.transport,
+        &AGENT_PLUGINS_VARIABLES,
+        &CLAUDE_VARIABLES,
+    );
+    if let Transport::Stdio { command, cwd, .. } = &mut transport {
+        if let Some(path) = in_plugin(command) {
+            *command = join(CLAUDE_VARIABLES[0], &path);
         }
-        transport => transport.clone(),
-    };
+        *cwd = match (cwd.take(), format) {
+            (None, Format::AgentPlugins) => Some(CLAUDE_VARIABLES[0].to_string()),
+            (None, _) => None,
+            (Some(cwd), _) => Some(match cwd.strip_prefix("./") {
+                Some(path) => join(CLAUDE_VARIABLES[0], path.trim_end_matches('/')),
+                None => cwd,
+            }),
+        };
+    }
     Server {
         name: server.name.clone(),
         transport,
@@ -310,46 +312,30 @@ fn for_claude(server: &Server, format: Format) -> Server {
 /// `mcp.json` has it for Codex, or why Codex can't start it. Codex starts a
 /// stdio server's command only by a bare name or a `./` path in the plugin.
 fn for_codex(server: &Server) -> Result<Server, String> {
-    let rename = |text: &str| rename(text, &CLAUDE_VARIABLES, &AGENT_PLUGINS_VARIABLES);
-    let transport = match &server.transport {
-        Transport::Stdio {
-            command,
-            args,
-            env,
-            cwd,
-        } => {
-            let path = match command.strip_prefix(&format!("{}/", CLAUDE_VARIABLES[0])) {
-                Some(path) => Some(path.to_string()),
-                None => in_plugin(command),
-            };
-            let command = match path {
-                Some(path) if path.split('/').all(|part| part != "..") => format!("./{path}"),
-                None if !command.contains('/') && !command.contains('$') => command.clone(),
-                _ => {
-                    return Err(format!(
-                        "Codex starts a plugin's MCP server only by a bare command or a path in \
-                         the plugin, and not by `{command}`"
-                    ));
-                }
-            };
-            Transport::Stdio {
-                command,
-                args: args.iter().map(|arg| rename(arg)).collect(),
-                env: (env.iter())
-                    .map(|(key, value)| (key.clone(), rename(value)))
-                    .collect(),
-                cwd: cwd.clone(),
-            }
+    if let Some(missing) = super::codex::missing_transport(&server.transport) {
+        return Err(format!("Codex has no `{missing}` transport"));
+    }
+    let mut transport = renamed(
+        &server.transport,
+        &CLAUDE_VARIABLES,
+        &AGENT_PLUGINS_VARIABLES,
+    );
+    if let Transport::Stdio { command, .. } = &mut transport {
+        let root = format!("{}/", AGENT_PLUGINS_VARIABLES[0]);
+        let path = match command.strip_prefix(&root) {
+            Some(path) => Some(path.to_string()),
+            None => in_plugin(command),
+        };
+        if let Some(path) = path {
+            *command = format!("./{path}");
         }
-        Transport::Http { url, headers } => Transport::Http {
-            url: url.clone(),
-            headers: headers.clone(),
-        },
-        Transport::Sse { .. } | Transport::WebSocket { .. } => {
-            let missing = super::codex::missing_transport(&server.transport).unwrap_or("this");
-            return Err(format!("Codex has no `{missing}` transport"));
+        if !extensions::mcp::bare_or_inside(command) {
+            return Err(format!(
+                "Codex starts a plugin's MCP server only by a bare command or a path in the \
+                 plugin, and not by `{command}`"
+            ));
         }
-    };
+    }
     Ok(Server {
         name: server.name.clone(),
         transport,
@@ -358,10 +344,12 @@ fn for_codex(server: &Server) -> Result<Server, String> {
 
 /// The path in the plugin that a stdio server's `command` names, without
 /// its `./`: a command with a `/` that starts with neither `/` nor `$`, as
-/// SPEC.md's `MCP` says.
+/// SPEC.md's `MCP` says, and that stays in the plugin.
 fn in_plugin(command: &str) -> Option<String> {
     let relative = command.contains('/') && !command.starts_with(['/', '$']);
-    relative.then(|| command.strip_prefix("./").unwrap_or(command).to_string())
+    let path = command.strip_prefix("./").unwrap_or(command);
+    let inside = extensions::mcp::inside(path).is_some_and(|depth| depth > 0);
+    (relative && inside).then(|| path.to_string())
 }
 
 fn join(root: &str, path: &str) -> String {
@@ -371,9 +359,42 @@ fn join(root: &str, path: &str) -> String {
     }
 }
 
-/// `text`, with each variable in `from` as the one at its place in `to`.
-fn rename(text: &str, from: &[&str; 2], to: &[&str; 2]) -> String {
-    (from.iter().zip(to)).fold(text.to_string(), |text, (from, to)| text.replace(from, to))
+/// `transport`, with each variable in `from` as the one at its place in `to`,
+/// in every value it has.
+fn renamed(transport: &Transport, from: &[&str; 2], to: &[&str; 2]) -> Transport {
+    let rename = |text: &String| {
+        (from.iter().zip(to)).fold(text.clone(), |text, (from, to)| text.replace(from, to))
+    };
+    let table = |table: &std::collections::BTreeMap<String, String>| {
+        (table.iter())
+            .map(|(key, value)| (key.clone(), rename(value)))
+            .collect()
+    };
+    match transport {
+        Transport::Stdio {
+            command,
+            args,
+            env,
+            cwd,
+        } => Transport::Stdio {
+            command: rename(command),
+            args: args.iter().map(rename).collect(),
+            env: table(env),
+            cwd: cwd.as_ref().map(rename),
+        },
+        Transport::Http { url, headers } => Transport::Http {
+            url: rename(url),
+            headers: table(headers),
+        },
+        Transport::Sse { url, headers } => Transport::Sse {
+            url: rename(url),
+            headers: table(headers),
+        },
+        Transport::WebSocket { url, headers } => Transport::WebSocket {
+            url: rename(url),
+            headers: table(headers),
+        },
+    }
 }
 
 /// The first `${...}` in a server's values that Codex leaves as it is: any
@@ -386,18 +407,25 @@ fn unexpanded(transport: &Transport) -> Option<String> {
             .chain(args.iter().map(String::as_str))
             .chain(env.values().map(String::as_str))
             .collect(),
-        Transport::Http { headers, .. }
-        | Transport::Sse { headers, .. }
-        | Transport::WebSocket { headers, .. } => headers.values().map(String::as_str).collect(),
+        Transport::Http { url, headers }
+        | Transport::Sse { url, headers }
+        | Transport::WebSocket { url, headers } => (std::iter::once(url.as_str()))
+            .chain(headers.values().map(String::as_str))
+            .collect(),
     };
     values.into_iter().find_map(|value| {
-        let rest = (AGENT_PLUGINS_VARIABLES.iter())
-            .fold(value.to_string(), |rest, set| rest.replace(set, ""));
-        let start = rest.find("${")?;
-        let end = rest[start..]
-            .find('}')
-            .map_or(rest.len(), |end| start + end + 1);
-        Some(rest[start..end].to_string())
+        let mut rest = value;
+        while let Some(start) = rest.find("${") {
+            let end = rest[start..]
+                .find('}')
+                .map_or(rest.len(), |end| start + end + 1);
+            let variable = &rest[start..end];
+            if !AGENT_PLUGINS_VARIABLES.contains(&variable) {
+                return Some(variable.to_string());
+            }
+            rest = &rest[end..];
+        }
+        None
     })
 }
 

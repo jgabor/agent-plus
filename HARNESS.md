@@ -500,11 +500,12 @@ tests in a `cargo test --package --no-run` of its own, one package after
 another, so no package is built with another's features. Then it runs up to
 six parts of the tests at once, each in a `cargo test --package` that
 selects it, and each a job with its own memory limit. A part is one
-integration test program, the unit tests of a package's library and
-binaries, or its doc tests. So no package's programs run one after another,
-and the run is bound by the CPUs, not by its longest package. A part that
-fails fails the run, and the others finish. A package that doesn't build runs
-no part. Each line of a part's output reaches the run's stderr whole.
+integration test program, the unit tests of a package's library, binaries,
+examples, and benches, or its doc tests. So no package's integration tests
+wait for each other, and the run is bound by the CPUs, not by its longest
+package. A part that fails fails the run, and the others finish. A package
+that doesn't build runs no part. Each line of a part's output reaches the
+run's stderr whole.
 
 **Fuzzing.** The nightly job fuzzes the Agentfile parser, network rule
 matching, and device input from the guest. A target for code with an oracle

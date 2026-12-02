@@ -27,7 +27,7 @@ const AT_ONCE: usize = 6;
 /// Replaces `AT_ONCE`, so that a test can run fewer.
 const AT_ONCE_OVERRIDE: &str = "XTASK_PACKAGES_AT_ONCE";
 /// How many tests libtest runs at once in a test program. A run sets it for
-/// each package's tests, so that it knows when each test starts.
+/// each job, so that it knows when each test starts.
 const THREADS: &str = "RUST_TEST_THREADS";
 /// What a job selects to build a package's tests and run none.
 const BUILD: &str = "--no-run";
@@ -139,7 +139,7 @@ impl Results {
     }
 }
 
-/// What one package's `cargo test` reported: each test's function name and
+/// What one job's `cargo test` reported: each test's function name and
 /// whether it passed, each test program's seconds and what its tests took,
 /// and whether the whole run passed.
 struct Ended {
@@ -172,7 +172,7 @@ impl Timing {
     }
 }
 
-/// Times each test from the lines of libtest on a package's stdout. Each run
+/// Times each test from the lines of libtest on a job's stdout. Each run
 /// of libtest is a block, from its `running 3 tests` line to its `test
 /// result:` line. It starts its tests in the order of their names, `threads`
 /// at a time, and starts the next as it prints a test's line. So in name
@@ -294,7 +294,7 @@ impl Block {
     }
 }
 
-/// Gives each of a package's programs what its tests took. Each program but
+/// Gives each of a job's programs what its tests took. Each program but
 /// the doc tests prints one block. Cargo runs the doc tests last, and they
 /// print one block or more. When the blocks don't fit that, no program gets
 /// any.
@@ -363,6 +363,9 @@ pub fn run_package(
         .into_iter()
         .filter(|each| each.name == package)
         .collect();
+    if packages.is_empty() {
+        return Err(Problem(format!("no package is called {package}")));
+    }
     run_packages(root, &packages, hold, results)
 }
 
@@ -522,9 +525,9 @@ fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<
         .map_err(|e| limit::couldnt_start(&command, e))
 }
 
-/// Reads a package's results from its stdout as its tests run. Both of its
+/// Reads a job's results from its stdout as its tests run. Both of its
 /// streams go to our stderr a whole line at a time, so that stdout carries
-/// only the result, and a line from one package is never broken by another's.
+/// only the result, and a line from one job is never broken by another's.
 fn watch(mut child: Child, threads: Option<usize>) -> Result<Ended, Problem> {
     let stderr = child.stderr.take().expect("stderr was piped");
     let errors = thread::spawn(move || {
@@ -564,7 +567,7 @@ fn watch(mut child: Child, threads: Option<usize>) -> Result<Ended, Problem> {
 
 /// Copies `stream` to our stderr a line at a time, and hands each line to
 /// `each`, with when it came. A last line without a newline gets one, so that
-/// the next line on stderr, which can be another package's, starts a line of
+/// the next line on stderr, which can be another job's, starts a line of
 /// its own.
 fn forward(stream: impl Read, mut each: impl FnMut(&str, Instant)) -> Result<(), Problem> {
     let mut reader = BufReader::new(stream);

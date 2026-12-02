@@ -154,7 +154,39 @@ fn packages_run_side_by_side_and_keep_their_lines_whole() {
     assert!(lines.contains(&"a whole line"), "{err}");
 }
 
+/// Two test programs of one package run side by side, so each meets the
+/// other. One after another, the first would wait for the second until its
+/// meeting timed out.
+#[test]
+fn one_packages_test_programs_run_side_by_side() {
+    let root = packages("programs-side-by-side", &[("a", "pub fn f() {}\n")]);
+    for (program, test) in [("starts", STARTS), ("between", BETWEEN)] {
+        let source = format!("{}{test}", common::MEET);
+        common::write(&root, &format!("a/tests/{program}.rs"), &source);
+    }
+    for fifo in ["half", "whole"] {
+        common::fifo(&root.join(fifo));
+    }
+    let output = xtask(&root, &["gate"]);
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    let lines: Vec<&str> = err.lines().collect();
+    assert!(lines.contains(&"first half, second half"), "{err}");
+    assert!(lines.contains(&"a whole line"), "{err}");
+}
+
 const FAILS: &str = "#[test]\nfn fails() {\n    panic!(\"planted\");\n}\n";
+
+/// A package whose tests don't build fails the run, and the others' tests
+/// still run.
+#[test]
+fn a_package_that_does_not_build_fails_the_run_and_the_others_run() {
+    let root = packages("one-breaks", &[("a", "fn broken("), ("b", FINISHES)]);
+    let output = xtask(&root, &["gate"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(stdout(&output).contains("fail tests"));
+    assert!(root.join("finished").exists(), "{}", stderr(&output));
+}
 
 const FINISHES: &str = r#"#[test]
 fn finishes() {

@@ -42,8 +42,9 @@ pub struct Package {
     pub built_from: Vec<String>,
     /// What `cargo test` runs of it, in parts that each run alone: each part
     /// as the options of `cargo test` that select it. The unit tests of its
-    /// library and binaries are one part, each of its integration tests is
-    /// one, and its doc tests are the last.
+    /// library, binaries, examples, and benches that `cargo test` tests are
+    /// one part, each of its integration tests is one, and its doc tests are
+    /// the last.
     pub programs: Vec<Vec<String>>,
 }
 
@@ -124,38 +125,40 @@ pub fn packages(root: &Path) -> Result<Vec<Package>, Problem> {
 /// The parts of a package's tests, from its targets in `cargo metadata`, as
 /// `Package::programs` says.
 fn programs(package: &Json) -> Option<Vec<Vec<String>>> {
-    let mut units: Vec<&str> = Vec::new();
+    let mut units: Vec<String> = Vec::new();
     let mut tests = Vec::new();
     let mut doc = false;
     for target in package.get("targets")?.as_arr()? {
         let name = target.get("name")?.as_str()?;
         let kinds = target.get("kind")?.as_arr()?;
         let is = |kind: &str| kinds.iter().any(|k| k.as_str() == Some(kind));
-        let unit = if is("bin") {
-            "--bins"
-        } else if is("test") {
-            "--test"
-        } else if ["example", "bench", "custom-build"]
-            .iter()
-            .any(|kind| is(kind))
-        {
+        let select = if is("custom-build") {
             continue;
+        } else if let Some(kind) = ["bin", "example", "bench", "test"]
+            .into_iter()
+            .find(|k| is(k))
+        {
+            kind
         } else {
             doc = target.get("doctest")?.as_bool()?;
-            "--lib"
+            "lib"
         };
         if !target.get("test")?.as_bool()? {
             continue;
         }
-        if unit == "--test" {
-            tests.push(vec![unit.to_string(), name.to_string()]);
-        } else if !units.contains(&unit) {
-            units.push(unit);
+        let selects = match select {
+            "lib" => vec!["--lib".to_string()],
+            kind => vec![format!("--{kind}"), name.to_string()],
+        };
+        if select == "test" {
+            tests.push(selects);
+        } else {
+            units.extend(selects);
         }
     }
     let mut programs = Vec::new();
     if !units.is_empty() {
-        programs.push(units.into_iter().map(String::from).collect());
+        programs.push(units);
     }
     programs.extend(tests);
     if doc {
@@ -215,7 +218,7 @@ mod tests {
         assert_eq!(
             found,
             [
-                vec!["--lib", "--bins"],
+                vec!["--lib", "--bin", "ap", "--bin", "probe"],
                 vec!["--test", "build"],
                 vec!["--test", "run"],
                 vec!["--doc"],
@@ -227,12 +230,22 @@ mod tests {
     fn what_cargo_test_does_not_run_is_no_part() {
         let found = parts(&[
             target("bin", "xtask", true, false),
+            target("bin", "tool", false, false),
             target("lib", "quiet", false, false),
             target("test", "off", false, false),
             target("example", "demo", false, false),
             target("bench", "speed", false, false),
             target("custom-build", "build-script-build", false, false),
         ]);
-        assert_eq!(found, [vec!["--bins"]]);
+        assert_eq!(found, [vec!["--bin", "xtask"]]);
+    }
+
+    #[test]
+    fn an_example_or_bench_that_cargo_test_tests_is_a_unit_test() {
+        let found = parts(&[
+            target("example", "demo", true, false),
+            target("bench", "speed", true, false),
+        ]);
+        assert_eq!(found, [vec!["--example", "demo", "--bench", "speed"]]);
     }
 }

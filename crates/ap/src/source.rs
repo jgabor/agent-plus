@@ -304,7 +304,8 @@ impl Work {
     /// `git`, with `credentials`, as this module says. Of the environment
     /// that names git, only `GIT_SSL_CAINFO`, the certificates you trust,
     /// stays. It speaks English, so that [`ASKED`] reads what it says, and
-    /// allocates no more at once than an object of [`MAX_OBJECT`] takes.
+    /// holds no more than an object of [`MAX_OBJECT`], its base, and its
+    /// delta at once, beside a cache of 96 MiB.
     fn git(&self, credentials: Credentials) -> Command {
         let mut command = Command::new("git");
         for (name, _) in std::env::vars_os() {
@@ -332,6 +333,11 @@ impl Work {
             "maintenance.auto=false",
             "fetch.writeCommitGraph=false",
             "init.defaultBranch=main",
+            // It resolves one delta at a time, and keeps the bases of
+            // others in no more than git's default cache, whatever your
+            // configuration says.
+            "pack.threads=1",
+            "core.deltaBaseCacheLimit=96m",
         ];
         for setting in config {
             command.args(["-c", setting]);

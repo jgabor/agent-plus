@@ -275,7 +275,10 @@ to try it in a sandbox.
 with the `git` on your host. It allows `git` only the `https` and `ssh`
 transports, and `git` checks nothing out and runs no hook.
 As `git` fetches, it holds no object larger than 512 MiB in memory. A fetch
-that would hold one fails with an error that names the source.
+that would hold one fails with an error that names the source. `git`
+resolves the objects it fetches one at a time, whatever your `git`
+configuration says. Beside the one it resolves and its base, it keeps no
+more than 96 MiB of them in memory.
 
 `ap build` fetches each source without credentials first. A private source
 then uses your own git credentials: your ssh-agent and the credential

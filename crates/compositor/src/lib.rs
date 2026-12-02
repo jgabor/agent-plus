@@ -50,7 +50,7 @@ use smithay::{
 use std::fs::File;
 use std::io;
 use std::os::fd::AsFd;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -100,15 +100,21 @@ impl Socket {
     /// Serves clients headless, and answers `requests` until every sender
     /// of `requests` is gone.
     pub fn serve(self, requests: Channel<Request>) -> io::Result<()> {
-        self.run(Some(requests), None)
+        self.run(Some(requests), None, None)
     }
 
-    /// Serves clients on `devices`, for as long as the process lives.
-    pub fn serve_on(self, devices: Devices) -> io::Result<()> {
-        self.run(None, Some(devices))
+    /// Serves clients on `devices`, for as long as the process lives, the
+    /// client on `first` first, when something else accepted it.
+    pub fn serve_on(self, devices: Devices, first: Option<UnixStream>) -> io::Result<()> {
+        self.run(None, Some(devices), first)
     }
 
-    fn run(self, requests: Option<Channel<Request>>, devices: Option<Devices>) -> io::Result<()> {
+    fn run(
+        self,
+        requests: Option<Channel<Request>>,
+        devices: Option<Devices>,
+        first: Option<UnixStream>,
+    ) -> io::Result<()> {
         let mut event_loop: EventLoop<Running> = EventLoop::try_new().map_err(io::Error::other)?;
         let mut display: Display<State> = Display::new().map_err(io::Error::other)?;
         let (screen, inputs) = match devices {
@@ -116,6 +122,11 @@ impl Socket {
             None => (None, Vec::new()),
         };
         let state = State::new(&display, event_loop.get_signal(), screen)?;
+        if let Some(first) = first {
+            display
+                .handle()
+                .insert_client(first, Arc::new(ClientState::default()))?;
+        }
         let handle = event_loop.handle();
         let clients = display.backend().poll_fd().try_clone_to_owned()?;
         handle

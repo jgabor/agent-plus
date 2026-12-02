@@ -65,15 +65,14 @@
 //! compositor of, the init makes the desktop's Wayland socket before the
 //! harness starts, at [`DISPLAY`] in [`RUNTIME_DIRECTORY`], and names it in
 //! the harness's environment, so every command beside the harness has it
-//! too. It starts no compositor yet. When a program first connects, it adds
-//! the rest of the guest's memory, and starts the compositor as `agent`,
-//! with the socket as its standard input and the connection still waiting
-//! there, and starts nothing else. `agent` owns the display and input
+//! too. It starts no compositor yet. When a program first connects, it
+//! accepts the connection, adds the rest of the guest's memory, and starts
+//! the compositor as `agent`, with the socket as its standard input and the
+//! connection as its standard output, and starts nothing else. `agent` owns the display and input
 //! devices, so the compositor can draw on and read them, and so can any
 //! other program of the agent's, which can keep the compositor from the
 //! display. When the compositor ends, the next connection starts it again.
-//! When it fails, each connection waiting then is refused, so that a
-//! compositor that can't start doesn't start again and again.
+//! A compositor that fails takes the connection that started it along.
 //!
 //! The init doesn't change user itself. std spawns a program that changes
 //! user through a Unix socket, and the guest kernel has none. So the init
@@ -641,19 +640,26 @@ pub fn name_display(env: &mut Vec<(Vec<u8>, Vec<u8>)>) {
     }
 }
 
-/// Waits for a connection to `socket`, then adds the guest's memory, and
-/// runs `compositor` as `agent` with the socket, until it ends. Then waits
-/// again. A compositor that fails, with a status, can leave a connection
-/// waiting, which would start it again at once, so each connection waiting
-/// then is refused. One that a signal ends, as a `kill` from the agent does,
-/// refuses nothing. When it can't be started at all, the init closes the
-/// socket, so no program waits for it.
+/// Accepts a connection to `socket`, then adds the guest's memory, and runs
+/// `compositor` as `agent`, with the socket and that connection, until it
+/// ends. Then accepts the next. Each start takes one connection, which goes
+/// with a compositor that fails, so a compositor that can't start never
+/// starts again for nothing. When it can't be run at all, the init closes
+/// the socket, so no program waits for it.
 fn start_on_connection(socket: &UnixListener, compositor: &Path) {
     loop {
-        if let Err(error) = linux::readable_within(socket.as_fd(), linux::FOREVER) {
-            eprintln!("ap: can't wait for the desktop's first program: {error}");
-            return;
-        }
+        // The compositor makes the socket non-blocking, so a connection is
+        // waited for here.
+        let first =
+            linux::readable_within(socket.as_fd(), linux::FOREVER).and_then(|_| socket.accept());
+        let first = match first {
+            Ok((first, _)) => first,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(error) => {
+                eprintln!("ap: can't wait for the desktop's first program: {error}");
+                return;
+            }
+        };
         if let Err(error) = linux::grow_memory() {
             eprintln!("ap: can't add the desktop's memory: {error}");
         }
@@ -664,32 +670,15 @@ fn start_on_connection(socket: &UnixListener, compositor: &Path) {
                 .arg(compositor)
                 .env_clear()
                 .stdin(OwnedFd::from(socket))
-                .stdout(Stdio::null());
+                .stdout(OwnedFd::from(first));
             linux::spawn(&mut command)
         });
         match started {
-            Ok((_, ended)) => {
-                let failed = ended.recv().ok().and_then(Result::ok);
-                if failed
-                    .and_then(|status| status.code())
-                    .is_some_and(|code| code != 0)
-                {
-                    refuse_waiting(socket);
-                }
-            }
+            Ok((_, ended)) => drop(ended.recv()),
             Err(error) => {
                 eprintln!("ap: can't start the compositor: {error}");
                 return;
             }
-        }
-    }
-}
-
-/// Accepts and closes each connection waiting on `socket`.
-fn refuse_waiting(socket: &UnixListener) {
-    while linux::readable_within(socket.as_fd(), 0).unwrap_or(false) {
-        if socket.accept().is_err() {
-            return;
         }
     }
 }

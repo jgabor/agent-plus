@@ -1010,7 +1010,7 @@ type Prepared = (
 );
 
 /// What a run holds while it is active: the lock that marks it active in
-/// its history, from [`hold_history`], and the agent's home, from
+/// its history, from [`hold_state`], and the agent's home, from
 /// [`KeptHome::hold`].
 struct Active {
     history: Option<File>,
@@ -1028,37 +1028,27 @@ struct KeptHome {
 
 impl KeptHome {
     /// Takes the `flock` on the file beside `host` that marks a run of
-    /// `agent` active in its home, alone and without waiting, and fails with
-    /// the name of the run that holds it. Then forgets what the run leaves
+    /// `agent` active in its home, from [`hold_state`], and fails with the
+    /// name of the run that holds it. Then forgets what the run leaves
     /// out, in case an earlier run ended before it could. `ap run` forgets
     /// it again once the run has ended.
     fn hold(root: &Path, agent: &str, host: &Path, left_out: Vec<String>) -> Result<Self, Error> {
         let failed =
             |error: io::Error| Error::Failed(format!("can't keep the agent's home: {error}"));
-        let lock = File::options()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(ap::store::state_lock(host))
-            .map_err(failed)?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => {
-                let runs = ::store::Runs::new(root);
-                let list = runs.list().unwrap_or_default();
-                let active = (list.into_iter())
-                    .filter(|run| run.agent == agent)
-                    .find(|run| runs.active(&run.name).unwrap_or(false));
-                let other = match active {
-                    Some(run) => format!("run {} of agent {agent}", run.name),
-                    None => format!("another run of agent {agent}"),
-                };
-                return Err(Error::Failed(format!(
-                    "{other} is active, and only one run of an agent with `PERSIST home` can be active at a time"
-                )));
-            }
-            Err(std::fs::TryLockError::Error(error)) => return Err(failed(error)),
-        }
+        let Some(lock) = hold_state(host, true).map_err(failed)? else {
+            let runs = ::store::Runs::new(root);
+            let list = runs.list().unwrap_or_default();
+            let active = (list.into_iter())
+                .filter(|run| run.agent == agent)
+                .find(|run| runs.active(&run.name).unwrap_or(false));
+            let other = match active {
+                Some(run) => format!("run {} of agent {agent}", run.name),
+                None => format!("another run of agent {agent}"),
+            };
+            return Err(Error::Failed(format!(
+                "{other} is active, and only one run of an agent with `PERSIST home` can be active at a time"
+            )));
+        };
         let home = KeptHome {
             host: host.to_owned(),
             _lock: lock,
@@ -1529,7 +1519,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     }
     let held = |error: io::Error| fail(format!("can't hold the agent's sessions: {error}"));
     let active = (history.as_deref())
-        .map(|history| hold_history(history, args.resume))
+        .map(|history| hold_state(history, args.resume))
         .transpose()
         .map_err(held)?;
     // SPEC.md's PERSIST: `--resume` resumes the latest session in the
@@ -1615,20 +1605,20 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     Ok((root, layers, roots, start, network, injection, active))
 }
 
-/// Opens the file whose `flock` marks the runs active in `history`, from
-/// [`ap::store::state_lock`], and takes that lock: shared, so runs in one
-/// directory can be active together, or with `resume`, alone and without
+/// Opens the file whose `flock` marks the runs active in `state`, a history
+/// or a home, from [`ap::store::state_lock`], and takes that lock: shared,
+/// so runs in one directory can be active together, or `alone` and without
 /// waiting, which gives `None` while another run holds it. A run that
-/// resumes shares it once it has read the history. The lock lasts as long
-/// as the file is open, and a process that `ap run` starts doesn't inherit
-/// it.
-fn hold_history(history: &Path, resume: bool) -> io::Result<Option<File>> {
+/// resumes holds its history's alone, and shares it once it has read the
+/// history. A run holds its home's alone. The lock lasts as long as the
+/// file is open, and a process that `ap run` starts doesn't inherit it.
+fn hold_state(state: &Path, alone: bool) -> io::Result<Option<File>> {
     let file = File::options()
         .create(true)
         .append(true)
         .mode(0o600)
-        .open(ap::store::state_lock(history))?;
-    if !resume {
+        .open(ap::store::state_lock(state))?;
+    if !alone {
         file.lock_shared()?;
         return Ok(Some(file));
     }

@@ -50,10 +50,13 @@ pub const CONFIG_DIR_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
 /// [`CONFIG_DIR_VARIABLE`] names [`CONFIG_DIR`], as a run with `AUTH login`
 /// has it.
 pub const LOGIN_STATE: &str = "/home/agent/.claude/.claude.json";
+/// The names in [`CONFIG_DIR`] that hold the sign-in, from SPEC.md's
+/// `PERSIST` table, which only `AUTH login` keeps.
+pub const CREDENTIALS: &[&str] = &[".credentials.json"];
 /// The names in [`CONFIG_DIR`] that `AUTH login` keeps, from SPEC.md's
 /// `PERSIST` table: the sign-in, and the first-launch state. Claude Code
 /// replaces each by rename.
-pub const SIGNED_IN: &[&str] = &[".credentials.json", ".claude.json"];
+pub const SIGNED_IN: &[&str] = &[CREDENTIALS[0], ".claude.json"];
 /// The skill name Claude Code keeps for the skills it downloads from
 /// claude.ai, so it skips a skill you author with it, as
 /// <https://code.claude.com/docs/en/skills> says.

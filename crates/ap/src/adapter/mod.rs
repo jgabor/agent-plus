@@ -140,15 +140,18 @@ pub fn persisted(
     sessions: bool,
     home: bool,
 ) -> (Vec<Kept>, Vec<(&'static str, &'static str)>) {
-    let (directory, signed_in, managed, history): (_, _, &[&str], _) = match harness {
+    let (directory, signed_in, credentials, managed, history): (_, _, _, &[&str], _) = match harness
+    {
         Harness::Claude => (
             claude::CONFIG_DIR,
             claude::SIGNED_IN,
+            claude::CREDENTIALS,
             &[claude::INSTRUCTIONS, claude::SETTINGS, claude::SKILLS],
             claude::SESSIONS,
         ),
         Harness::Codex => (
             codex::HOME_DIRECTORY,
+            codex::SIGNED_IN,
             codex::SIGNED_IN,
             &[
                 codex::INSTRUCTIONS,
@@ -172,7 +175,7 @@ pub fn persisted(
             .unwrap_or(directory);
         let left_out = match login {
             true => Vec::new(),
-            false => (signed_in.iter())
+            false => (credentials.iter())
                 .map(|name| format!("{relative}/{name}"))
                 .collect(),
         };

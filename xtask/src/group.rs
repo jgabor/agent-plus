@@ -9,17 +9,19 @@ use std::process::{Child, Command, Stdio};
 /// The shell and script that stop the group when `xtask` dies, as on Ctrl-C,
 /// which reaches only the group of `xtask`. Only `xtask` holds the other end
 /// of the watcher's input, so the input ends when `xtask` does. If `xtask`
-/// dies while the group is held still, as [`stop`] and a step's late stop hold
-/// it, the system wakes the group with `SIGHUP` and `SIGCONT`, so the watcher
-/// ignores `SIGHUP` to stop the group then. It runs the same `kill` as
-/// [`stop`], because dash's builtin refuses `--`.
+/// dies while a step's late stop holds the group still, Linux wakes the group
+/// with `SIGHUP` and `SIGCONT`, so the watcher ignores `SIGHUP` to stop the
+/// group then. It runs the same `kill` as [`stop`], because dash's builtin
+/// refuses `--`.
 #[cfg(not(target_os = "macos"))]
 const WATCHER: [&str; 2] = ["sh", "trap '' HUP; read _; env kill -KILL -- \"-$$\""];
 
 /// On macOS, a signal from inside the group ends with the sender, as [`stop`]
 /// says, so the watcher signals as [`stop`] does from a job in a group of its
 /// own. `set -m` gives it one in bash, which macOS always has, whatever its
-/// `sh` is.
+/// `sh` is. If `xtask` dies while [`stop`] or a step's late stop holds the
+/// group still, macOS wakes the group with `SIGHUP` and `SIGCONT`, so the
+/// watcher ignores `SIGHUP` to stop the group then.
 #[cfg(target_os = "macos")]
 const WATCHER: [&str; 2] = [
     "/bin/bash",
@@ -210,8 +212,10 @@ mod tests {
             }
             eprintln!("{}", watcher.group());
             signal(watcher.group(), "-STOP");
-            limit::stopped(watcher.group());
-            limit::stopped(member.id());
+            for pid in [watcher.group(), member.id()] {
+                limit::stopped(pid);
+                assert_eq!(limit::state(pid), Some('T'), "the group didn't stop");
+            }
             process::exit(0);
         }
         // In a session of its own, the group is orphaned when this `xtask`

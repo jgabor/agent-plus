@@ -8,6 +8,12 @@
 //!   the probe draws into a DRM dumb buffer on the display's one scanout, and
 //!   flushes. If it can't, it reports why on stderr, with the kernel's log,
 //!   and ends its command with status 1 in place of `/after`.
+//! - `/input`, if present, holds a count of reports in decimal, a newline,
+//!   and raw bytes to send once the probe has opened every input device.
+//!   The probe then reads events until the devices have made that many
+//!   reports, and sends each as a line of stdout: the device's name, and
+//!   the event's type, code, and value. If it can't, it fails as for
+//!   `/draw`.
 //! - `/open`, if present, holds frames that ask to open a URL. Each goes on
 //!   a connection of its own, which the probe holds until the host ends it,
 //!   so that the host has taken each before the next.
@@ -59,7 +65,11 @@ impl Channel for Probe {
             Ok(screen) => draw(&screen),
             Err(_) => Ok(()),
         };
-        let _ = match drawn {
+        let read = drawn.and_then(|()| match fs::read("/input") {
+            Ok(input) => read_input(&mut host, &input),
+            Err(_) => Ok(()),
+        });
+        let _ = match read {
             Ok(()) => host.write_all(&fs::read("/after").unwrap_or_default()),
             Err(reason) => {
                 let mut log = Vec::new();
@@ -385,6 +395,100 @@ fn draw(screen: &[u8]) -> Result<(), String> {
         ..DirtyFramebuffer::default()
     };
     request(&card, 0xb1, "flush", &mut dirty)
+}
+
+const INPUT: &str = "/dev/input";
+/// `struct input_event` on a 64-bit kernel: a time of two longs, then the
+/// type, the code, and the value.
+const INPUT_EVENT: usize = 24;
+const POLLIN: i16 = 1;
+
+/// `struct pollfd`
+#[repr(C)]
+struct PollFd {
+    fd: c_int,
+    events: i16,
+    revents: i16,
+}
+
+unsafe extern "C" {
+    fn poll(fds: *mut PollFd, count: c_ulong, timeout: c_int) -> c_int;
+}
+
+/// Opens every input device, sends what `/input` says to once they are
+/// all open, and reads events until they have made as many reports as it
+/// says. Then it sends each event as a line of stdout.
+fn read_input(host: &mut File, input: &[u8]) -> Result<(), String> {
+    let (count, opened) = input
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map(|at| (&input[..at], &input[at + 1..]))
+        .ok_or("/input has no newline")?;
+    let reports: usize = String::from_utf8_lossy(count)
+        .parse()
+        .map_err(|error| format!("/input's count: {error}"))?;
+    let mut devices = Vec::new();
+    for entry in entries(INPUT) {
+        let is_event = entry
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("event"));
+        if is_event {
+            let device = File::open(&entry).map_err(|error| format!("{entry:?}: {error}"))?;
+            devices.push((name_of(&device)?, device));
+        }
+    }
+    if devices.len() != 2 {
+        return Err(format!("{INPUT} has {} event devices", devices.len()));
+    }
+    host.write_all(opened)
+        .map_err(|error| format!("can't say the devices are open: {error}"))?;
+    let mut lines = String::new();
+    let mut seen = 0;
+    while seen < reports {
+        let mut polled: Vec<PollFd> = (devices.iter())
+            .map(|(_, device)| PollFd {
+                fd: device.as_raw_fd(),
+                events: POLLIN,
+                revents: 0,
+            })
+            .collect();
+        // SAFETY: `polled` holds `len` entries, which the kernel writes.
+        let ready = unsafe { poll(polled.as_mut_ptr(), polled.len() as c_ulong, -1) };
+        if ready < 0 {
+            return Err(format!("poll: {}", io::Error::last_os_error()));
+        }
+        for ((name, device), polled) in devices.iter().zip(&polled) {
+            if polled.revents & POLLIN == 0 {
+                continue;
+            }
+            let mut event = [0; INPUT_EVENT];
+            let mut device = device;
+            device
+                .read_exact(&mut event)
+                .map_err(|error| format!("{name}: {error}"))?;
+            let kind = u16::from_le_bytes([event[16], event[17]]);
+            let code = u16::from_le_bytes([event[18], event[19]]);
+            let value = i32::from_le_bytes([event[20], event[21], event[22], event[23]]);
+            let _ = writeln!(lines, "{name} {kind} {code} {value}");
+            seen += usize::from(kind == 0 && code == 0);
+        }
+    }
+    ToHost::Stdout(lines.into_bytes())
+        .write(host)
+        .map_err(|error| format!("can't send the events: {error:?}"))
+}
+
+/// The name an input device gives itself.
+fn name_of(device: &File) -> Result<String, String> {
+    let mut name = [0_u8; 64];
+    // `EVIOCGNAME(64)`, which is `_IOC(_IOC_READ, 'E', 0x06, 64)`.
+    let request = 2 << 30 | (name.len() as c_ulong) << 16 | 0x45 << 8 | 0x06;
+    // SAFETY: the request writes at most the 64 bytes its number gives.
+    let len = unsafe { ioctl(device.as_raw_fd(), request, name.as_mut_ptr()) };
+    let len = usize::try_from(len).map_err(|_| io::Error::last_os_error().to_string())?;
+    let name = &name[..len.min(name.len())];
+    Ok(String::from_utf8_lossy(name.strip_suffix(&[0]).unwrap_or(name)).into_owned())
 }
 
 /// Waits for the host to hang up, so that nothing sent is lost to a power-off.

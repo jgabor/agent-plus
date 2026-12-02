@@ -1531,7 +1531,7 @@ fn vm_owner_process() {
     // Only the display's attacks need the device. The VMM's copy of the
     // screen is the device's own, and goes nowhere.
     let result = match directory.join("display").exists() {
-        true => boot::boot_displayed(guest, &mut None, on_report),
+        true => boot::boot_desktop(guest, &mut None, on_report),
         false => boot::boot(guest, on_report),
     };
     if open.is_some() {

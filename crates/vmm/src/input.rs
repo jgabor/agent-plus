@@ -10,8 +10,8 @@
 
 use std::collections::VecDeque;
 
-use crate::memory::GuestMemory;
 use crate::gpu::{HEIGHT, WIDTH};
+use crate::memory::GuestMemory;
 use crate::virtio::Transport;
 
 pub const EV_SYN: u16 = 0;
@@ -466,7 +466,10 @@ mod tests {
             [6, 0, 0, 0, 1, 0, 1, 0],
             "virtual bus, vendor, product, version"
         );
-        assert_eq!(codes(&driver.query(EV_BITS, EV_KEY as u8)), Vec::from_iter(1..=248));
+        assert_eq!(
+            codes(&driver.query(EV_BITS, EV_KEY as u8)),
+            Vec::from_iter(1..=248)
+        );
         for kind in [EV_SYN, EV_REL, EV_ABS, 0x04, 0x05, 0x11, 0x12, 0x14] {
             assert_eq!(driver.query(EV_BITS, kind as u8), [], "{kind}");
         }
@@ -483,8 +486,14 @@ mod tests {
         assert_eq!(bits(&mut driver, EV_REL), [REL_HWHEEL, REL_WHEEL]);
         assert_eq!(bits(&mut driver, EV_ABS), [ABS_X, ABS_Y]);
         assert_eq!(bits(&mut driver, 0x11), [], "no LEDs");
-        assert_eq!(driver.query(ABS_INFO, ABS_X as u8), le32(&[0, 1279, 0, 0, 0]));
-        assert_eq!(driver.query(ABS_INFO, ABS_Y as u8), le32(&[0, 799, 0, 0, 0]));
+        assert_eq!(
+            driver.query(ABS_INFO, ABS_X as u8),
+            le32(&[0, 1279, 0, 0, 0])
+        );
+        assert_eq!(
+            driver.query(ABS_INFO, ABS_Y as u8),
+            le32(&[0, 799, 0, 0, 0])
+        );
         assert_eq!(driver.query(ABS_INFO, 2), []);
     }
 
@@ -513,7 +522,11 @@ mod tests {
     #[test]
     fn a_write_past_the_subselect_changes_nothing_and_a_reset_forgets_the_query() {
         let mut driver = Driver::new(Kind::Keyboard);
-        assert!(!driver.device.write(&driver.memory, CONFIG, &le32(&[0xffff_0001])));
+        assert!(
+            !driver
+                .device
+                .write(&driver.memory, CONFIG, &le32(&[0xffff_0001]))
+        );
         assert_eq!(driver.query(ID_NAME, 0), b"Agent+ keyboard");
         for offset in [CONFIG + 2, CONFIG + 8, CONFIG + 200, u64::MAX] {
             driver.device.write(&driver.memory, offset, &[0xff; 8]);
@@ -534,7 +547,10 @@ mod tests {
         assert_eq!(driver.send(&moved), Ok(false), "no buffers yet");
         assert_eq!(driver.send(&[event(EV_REL, REL_WHEEL, -1)]), Ok(false));
         assert!(driver.offer(EVENTS as u16, 4, EVENT as u32));
-        assert_eq!(driver.events(0), [moved[0], moved[1], REPORT, event(EV_REL, REL_WHEEL, -1)]);
+        assert_eq!(
+            driver.events(0),
+            [moved[0], moved[1], REPORT, event(EV_REL, REL_WHEEL, -1)]
+        );
         // The last event waits for the next buffer, and is sent at once.
         assert!(driver.offer(EVENTS as u16, 2, EVENT as u32));
         assert_eq!(driver.events(4), [REPORT]);
@@ -569,7 +585,11 @@ mod tests {
         // The guest reads what waits, and there is room again.
         assert!(driver.offer(EVENTS as u16, SIZE, EVENT as u32));
         assert_eq!(driver.events(0), [key, REPORT].repeat(4));
-        assert_eq!(driver.send(&vec![key; 7]), Ok(false), "every buffer is used");
+        assert_eq!(
+            driver.send(&vec![key; 7]),
+            Ok(false),
+            "every buffer is used"
+        );
         assert_eq!(driver.send(&[key]), Err(Full));
     }
 
@@ -580,7 +600,10 @@ mod tests {
         assert!(driver.offer(STATUS_QUEUE as u16, SIZE, 0x1_0000));
         assert_eq!(driver.used_count(STATUS_QUEUE as u16), SIZE);
         for slot in 0..SIZE {
-            assert_eq!(driver.used_at(STATUS_QUEUE as u16, slot), (u32::from(slot), 0));
+            assert_eq!(
+                driver.used_at(STATUS_QUEUE as u16, slot),
+                (u32::from(slot), 0)
+            );
             let mut bytes = [0; EVENT];
             let address = BUFFERS + u64::from(slot) * 0x100;
             driver.memory.read(address, &mut bytes).unwrap();

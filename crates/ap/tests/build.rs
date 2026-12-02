@@ -6145,7 +6145,6 @@ fn plugin_hooks(dir: &Path, events: &[&str]) {
 }
 
 // spec(PLUGIN): A plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks from a root `plugin.json`.
-// spec(PLUGIN): Each component goes where that format keeps it:
 // spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components of the neutral model.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
 #[test]

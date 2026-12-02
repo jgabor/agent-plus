@@ -18,15 +18,17 @@
 //! Then `screenshot <length>`, and the PNG that the host took of the screen
 //! while the first window showed, of that length. The second client keeps
 //! its window until the machine powers off.
+//!
+//! With `alone` as its first argument, it only starts `/window-client`, and
+//! prints `client <status>` once the client has ended.
 
 #![cfg_attr(
     not(target_os = "linux"),
     expect(dead_code, unused_imports, reason = "only the Linux guest runs this")
 )]
 
-use guest::linux::connect_to_host;
+use guest::linux::{self, connect_to_host};
 use guest::protocol::{COMPUTER_PORT, Computer, ToGuest, ToHost};
-use guest::root;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -116,6 +118,7 @@ fn screenshot() -> Vec<u8> {
 }
 
 /// Kills the process `pid`, and waits until it has ended.
+#[cfg(target_os = "linux")]
 fn kill(pid: i32) {
     // SAFETY: these calls take no pointer.
     let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
@@ -145,6 +148,11 @@ fn main() {}
 
 #[cfg(target_os = "linux")]
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("alone") {
+        let status = Command::new("/window-client").status().unwrap();
+        say(&format!("client {}", status.code().unwrap_or(-1)));
+        return;
+    }
     make_fifo();
     if std::env::args().nth(1).as_deref() == Some("variables") {
         // Opening blocks until the harness opens the other end.
@@ -158,8 +166,8 @@ fn main() {
         .unwrap();
     say(&format!("exec {}", beside.trim_end()));
 
-    let line = fs::read_to_string("/proc/cmdline").unwrap();
-    let compositor = root::compositor(&line).expect("a desktop");
+    let compositor = linux::compositor().unwrap().expect("a desktop");
+    let compositor = compositor.to_str().unwrap();
     say(&format!("before {}", state(compositor)));
 
     let (mut first, _first_said, shown) = show(&[]);

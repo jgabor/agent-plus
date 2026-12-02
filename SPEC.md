@@ -965,6 +965,9 @@ the display, on the first computer-use call, or when a window opens with
 
 In the `desktop` tier, `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` name the
 display's socket, for the harness and for each command that `ap exec` runs.
+When the compositor ends, the next program that opens the display starts it
+again. A program that opens the display while the compositor fails to start
+is refused.
 
 **Compositor.** The desktop runs our own Wayland compositor, built on
 Smithay, with XWayland for X11 apps. X11-only tools, such as `xdotool`,

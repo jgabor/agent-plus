@@ -9,9 +9,9 @@ use ap::boot::{self, COMPOSITOR, Guest, Input, Report};
 use guest::protocol::ToGuest;
 use std::fs;
 use std::time::Duration;
-use t1::{desktop, guest_binary, kernel, pattern};
+use t1::{desktop, first_difference, guest_binary, kernel, screen_with_window};
 use vmm::deadline::Deadline;
-use vmm::gpu::{HEIGHT, WIDTH};
+use vmm::gpu::WIDTH;
 use vmm::initramfs::Entry;
 use vmm::input::{ABS_X, ABS_Y, BTN_LEFT, EV_ABS, EV_KEY, Event, Kind};
 
@@ -102,23 +102,8 @@ fn the_compositor_shows_a_window_on_the_guest_s_screen_and_gives_it_the_keyboard
 
     // The window, at the screen's top left corner, and black around it.
     let screen = screen.expect("the VMM's copy of the screen");
-    let mut expected = Vec::new();
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            let [blue, green, red, _] = match y < 300 {
-                true => pattern(x, y).to_le_bytes(),
-                false => [0; 4],
-            };
-            expected.extend([red, green, blue]);
-        }
-    }
-    assert_eq!(screen.len(), expected.len());
-    let first = screen
-        .iter()
-        .zip(&expected)
-        .position(|(seen, drawn)| seen != drawn);
     assert_eq!(
-        first.map(|at| (at / 3 % WIDTH as usize, at / 3 / WIDTH as usize)),
+        first_difference(&screen, &screen_with_window(WIDTH, 300)),
         None,
         "the first pixel that differs, as x and y"
     );

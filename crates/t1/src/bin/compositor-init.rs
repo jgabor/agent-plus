@@ -15,11 +15,10 @@
     expect(dead_code, unused_imports, reason = "only the Linux guest runs this")
 )]
 
-use guest::linux::{Linux, connect_to_host, terminate};
+use guest::linux::{self, Linux, connect_to_host, terminate};
 use guest::protocol::{MAX_OUTPUT, PORT, ToGuest, ToHost};
-use guest::root;
 use guest::{Channel, Event};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixListener;
@@ -66,8 +65,7 @@ impl Channel for Desktop {
 /// Runs the compositor and the client until the client is done, and returns
 /// 0 if the client stopped itself, or else the status it ended with.
 fn run(host: &Host) -> io::Result<u8> {
-    let line = fs::read_to_string("/proc/cmdline")?;
-    let path = root::compositor(&line).ok_or_else(|| io::Error::other("no compositor"))?;
+    let path = linux::compositor()?.ok_or_else(|| io::Error::other("no compositor"))?;
     let socket = UnixListener::bind(SOCKET)?;
     let mut compositor = Command::new(path)
         .stdin(OwnedFd::from(socket))

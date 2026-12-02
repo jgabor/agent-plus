@@ -8,7 +8,7 @@ use ap::boot::{self, Guest, Input, Report};
 use guest::protocol::{Button, Computer, Point, ToGuest, ToHost};
 use std::fs;
 use std::time::Duration;
-use t1::{guest_binary, kernel, pattern};
+use t1::{first_difference, guest_binary, kernel, pattern};
 use vmm::deadline::Deadline;
 use vmm::gpu::{HEIGHT, WIDTH};
 use vmm::initramfs::Entry;
@@ -84,13 +84,8 @@ fn a_screen_the_guest_draws_and_flushes_is_the_vmm_s_copy() {
     let stderr = String::from_utf8_lossy(&stderr);
     assert_eq!(status.unwrap(), Some(0), "the probe said: {stderr}");
     let screen = screen.expect("the VMM's copy of the screen");
-    assert_eq!(screen.len(), expected.len());
-    let first = screen
-        .iter()
-        .zip(&expected)
-        .position(|(seen, drawn)| seen != drawn);
     assert_eq!(
-        first.map(|at| (at / 3 % WIDTH as usize, at / 3 / WIDTH as usize)),
+        first_difference(&screen, &expected),
         None,
         "the first pixel that differs, as x and y"
     );
@@ -342,12 +337,8 @@ fn the_host_carries_out_each_pixel_level_tool_on_the_guest_s_devices() {
     let info = reader.next_frame(&mut pixels).unwrap();
     assert_eq!((info.width, info.height), (WIDTH, HEIGHT));
     assert_eq!(info.color_type, png::ColorType::Rgb);
-    let first = pixels
-        .iter()
-        .zip(&expected_screen)
-        .position(|(seen, drawn)| seen != drawn);
     assert_eq!(
-        first.map(|at| (at / 3 % WIDTH as usize, at / 3 / WIDTH as usize)),
+        first_difference(&pixels, &expected_screen),
         None,
         "the first pixel that differs, as x and y"
     );

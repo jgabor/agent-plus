@@ -1,15 +1,16 @@
 //! A desktop's lazy start, on a real guest. No tier has a desktop yet, so
-//! the machine comes from `boot::boot_desktop`, with `ap`'s own init, the
-//! compositor as `t1::desktop` gives it, and a test client in the initramfs.
-//! The harness is `desktop-probe`, which says what it does.
+//! the machine comes from `boot::boot_desktop`, with `ap`'s own init and a
+//! test client in the initramfs, and the compositor as `t1::desktop` gives
+//! it, unless a check leaves it out. The harness is `desktop-probe`, which
+//! says what it does.
 
 #![cfg(target_os = "linux")]
 
-use ap::boot::{self, COMPOSITOR, DESKTOP_MEMORY, Guest, Input, Report};
+use ap::boot::{self, COMPOSITOR, DESKTOP_MEMORY, Error, Guest, Input, Report};
 use guest::protocol::{Exec, Start, ToGuest};
 use std::fs;
 use std::time::Duration;
-use t1::{desktop, guest_binary, kernel, pattern};
+use t1::{desktop, first_difference, guest_binary, kernel, screen_with_window, value};
 use vmm::deadline::Deadline;
 use vmm::gpu::{HEIGHT, WIDTH};
 use vmm::initramfs::Entry;
@@ -19,38 +20,74 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 /// What SPEC.md's Run section gives every run's VM at boot.
 const BOOT_MEMORY: usize = 512 << 20;
 
-/// The value of `name` in a line of `name=value` words.
-fn value(line: &str, name: &str) -> usize {
-    line.split(' ')
-        .find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_else(|| panic!("no {name} in {line:?}"))
+/// What a desktop machine did, once it ended.
+struct Booted {
+    status: Result<Option<u8>, Error>,
+    stdout: Vec<u8>,
+    stderr: String,
+    screen: Option<Vec<u8>>,
 }
 
-/// The screen as red, green, and blue, with the pattern in a window of
-/// `width` by `height` at the top left corner, and black around it.
-fn screen_with_window(width: u32, height: u32) -> Vec<u8> {
-    let mut screen = Vec::new();
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            let [blue, green, red, _] = match x < width && y < height {
-                true => pattern(x, y).to_le_bytes(),
-                false => [0; 4],
-            };
-            screen.extend([red, green, blue]);
-        }
+/// Boots a desktop with the compositor, if `with_compositor`, and starts
+/// `desktop-probe` as the harness with `args`. `input` gets what the host
+/// sends the run.
+fn boot(with_compositor: bool, args: &[&str], input: &Input) -> Booted {
+    let image = fs::read(kernel::vmlinux()).unwrap();
+    let init = fs::read(guest_binary::ap()).unwrap();
+    let probe = fs::read(guest_binary::build("desktop-probe")).unwrap();
+    let client = fs::read(guest_binary::build("window-client")).unwrap();
+    let compositor = match with_compositor {
+        true => desktop::compositor(COMPOSITOR),
+        false => Vec::new(),
+    };
+    let mut files = vec![
+        Entry::File {
+            path: "desktop-probe",
+            mode: 0o755,
+            contents: &probe,
+        },
+        Entry::File {
+            path: "window-client",
+            mode: 0o755,
+            contents: &client,
+        },
+    ];
+    files.extend(compositor.iter().map(desktop::File::entry));
+    let mut argv = vec![b"/desktop-probe".to_vec()];
+    argv.extend(args.iter().map(|arg| arg.as_bytes().to_vec()));
+    let guest = Guest {
+        kernel: (&image).into(),
+        init: (&init).into(),
+        files: &files,
+        layers: Vec::new(),
+        request: Some(ToGuest::Start(Start {
+            argv,
+            env: Vec::new(),
+            directory: b"/".to_vec(),
+            shares: Vec::new(),
+            files: Vec::new(),
+            absent_files: Vec::new(),
+            authority: Vec::new(),
+            prompt: Some(b"go".to_vec()),
+            terminal: None,
+        })),
+        deadline: Deadline::after(TIMEOUT),
+        confine: false,
+        input: Some(input),
+    };
+    let (mut stdout, mut stderr, mut screen) = (Vec::new(), Vec::new(), None);
+    let status = boot::boot_desktop(guest, &mut screen, |report| match report {
+        Report::Stdout(bytes) => stdout.extend_from_slice(bytes),
+        Report::Stderr(bytes) => stderr.extend_from_slice(bytes),
+        _ => {}
+    });
+    let stderr = String::from_utf8_lossy(&stderr).into_owned();
+    Booted {
+        status,
+        stdout,
+        stderr,
+        screen,
     }
-    screen
-}
-
-/// Where `seen` first differs from `expected`, as x and y.
-fn first_difference(seen: &[u8], expected: &[u8]) -> Option<(usize, usize)> {
-    assert_eq!(seen.len(), expected.len());
-    let at = seen
-        .iter()
-        .zip(expected)
-        .position(|(seen, drawn)| seen != drawn)?;
-    Some((at / 3 % WIDTH as usize, at / 3 / WIDTH as usize))
 }
 
 /// The pixels of `png`, as red, green, and blue.
@@ -68,65 +105,26 @@ fn decoded(png: &[u8]) -> Vec<u8> {
 
 // spec(OS): In the `desktop` tier, `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` name the display's socket, for the harness and for each command that `ap exec` runs.
 // spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
+// spec(OS): When the compositor ends, the next program that opens the display starts it again.
 #[test]
 fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
-    let image = fs::read(kernel::vmlinux()).unwrap();
-    let init = fs::read(guest_binary::ap()).unwrap();
-    let probe = fs::read(guest_binary::build("desktop-probe")).unwrap();
-    let client = fs::read(guest_binary::build("window-client")).unwrap();
-    let compositor = desktop::compositor(COMPOSITOR);
-    let mut files = vec![
-        Entry::File {
-            path: "desktop-probe",
-            mode: 0o755,
-            contents: &probe,
-        },
-        Entry::File {
-            path: "window-client",
-            mode: 0o755,
-            contents: &client,
-        },
-    ];
-    files.extend(compositor.iter().map(desktop::File::entry));
     let input = Input::new([-1, -1]);
     // A command beside the harness, as `ap exec` runs one, which the guest
     // runs once the harness has started.
-    let exec = Exec {
+    let beside = Exec {
         argv: vec![b"/desktop-probe".to_vec(), b"variables".to_vec()],
         terminal: None,
     };
-    input.send_exec(1, &ToGuest::Exec(exec)).unwrap();
-    let guest = Guest {
-        kernel: (&image).into(),
-        init: (&init).into(),
-        files: &files,
-        layers: Vec::new(),
-        request: Some(ToGuest::Start(Start {
-            argv: vec![b"/desktop-probe".to_vec()],
-            env: Vec::new(),
-            directory: b"/".to_vec(),
-            shares: Vec::new(),
-            files: Vec::new(),
-            absent_files: Vec::new(),
-            authority: Vec::new(),
-            prompt: Some(b"go".to_vec()),
-            terminal: None,
-        })),
-        deadline: Deadline::after(TIMEOUT),
-        confine: false,
-        input: Some(&input),
-    };
-    let (mut stdout, mut stderr, mut screen) = (Vec::new(), Vec::new(), None);
-    let status = boot::boot_desktop(guest, &mut screen, |report| match report {
-        Report::Stdout(bytes) => stdout.extend_from_slice(bytes),
-        Report::Stderr(bytes) => stderr.extend_from_slice(bytes),
-        _ => {}
-    });
-    let stderr = String::from_utf8_lossy(&stderr);
+    input.send_exec(1, &ToGuest::Exec(beside)).unwrap();
+    let booted = boot(true, &[], &input);
+    let (status, stderr, stdout) = (booted.status, booted.stderr, booted.stdout);
     let marker = b"\nscreenshot ";
     let end = (stdout.windows(marker.len()))
         .position(|window| window == marker)
-        .unwrap_or_else(|| panic!("{status:?}\n{}\n{stderr}", String::from_utf8_lossy(&stdout)));
+        .unwrap_or_else(|| {
+            let stdout = String::from_utf8_lossy(&stdout);
+            panic!("{status:?}\n{stdout}\n{stderr}")
+        });
     let (said, png) = stdout.split_at(end + 1);
     let said = String::from_utf8(said.to_vec()).unwrap();
     assert!(
@@ -171,10 +169,24 @@ fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
     // Once the compositor has ended, the next program to open the display
     // starts it again, and the screen shows that program's window alone.
     assert_eq!(lines[3], "second shown 640 200", "{said}\n{stderr}");
-    let screen = screen.expect("the VMM's copy of the screen");
+    let screen = booted.screen.expect("the VMM's copy of the screen");
     assert_eq!(
         first_difference(&screen, &screen_with_window(640, 200)),
         None,
         "the first pixel of the last screen that differs, as x and y"
     );
+}
+
+// spec(OS): A program that opens the display while the compositor fails to start is refused.
+#[test]
+fn a_program_that_opens_the_display_is_refused_when_the_compositor_fails_to_start() {
+    let booted = boot(false, &["alone"], &Input::new([-1, -1]));
+    let said = String::from_utf8_lossy(&booted.stdout);
+    let (status, stderr) = (booted.status, booted.stderr);
+    assert!(
+        matches!(status, Ok(Some(0))),
+        "{status:?}\n{said}\n{stderr}"
+    );
+    // The client panics when the compositor's socket hangs up on it.
+    assert_eq!(said, "client 101\n", "{stderr}");
 }

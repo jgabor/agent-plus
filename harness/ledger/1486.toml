@@ -1,0 +1,35 @@
+issue = 1486
+pr = 1496
+commit = "72ef579016ea66028f037dd3513ac0389cc0325e"
+base = "78e6660b21839f71fecad8f30d124dbd31e8bc48"
+date = "2026-12-02"
+host = "linux-x86_64"
+spec = { proven = 898, promises = 1187 }
+journey = { passing = 12, steps = 19 }
+reason = ""
+
+[budgets]
+binary_bytes = 9384912
+boot_ms = 110.81
+idle_mib = 49.81
+kernel_bytes = 15363160
+noop_build_ms = 1.36
+os_bytes = 183574528
+run_ms = 133.33
+version_ms = 0.24
+
+[seconds]
+slot = 0.0
+place = 0.0
+activity_lock = 0.0
+start = 3.3
+lint = 10.6
+tests = 193.8
+journey = 94.5
+bench = 28.0
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.4, 5 = 17.8, 6 = 0.0, 7 = 0.4, 8 = 38.2, 9 = 0.7, 10 = 4.9, 11 = 6.8, 14 = 14.7, 15 = 0.0, 16 = 0.0, 17 = 0.0 }
+programs = [{ package = "xtask", name = "tests/merge/main.rs", seconds = 104.9, tests = 227, longest = { name = "timeout::a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout", seconds = 51.5 }, sum = 1490.4 }, { package = "ap", name = "tests/build.rs", seconds = 55.9, tests = 163, longest = { name = "a_plugin_with_several_manifests_is_read_from_the_harness_s_own_first", seconds = 55.5 }, sum = 211.7 }, { package = "ap", name = "tests/decrypt.rs", seconds = 30.1, tests = 35, longest = { name = "a_client_hello_that_never_ends_is_reset", seconds = 30.1 }, sum = 63.4 }, { package = "ap", name = "tests/apply.rs", seconds = 20.9, tests = 69, longest = { name = "a_deep_tree_within_the_limits_lands_within_a_fixed_time", seconds = 20.9 }, sum = 82.1 }, { package = "t1", name = "tests/floor_guest_host.rs", seconds = 19.1, tests = 8, longest = { name = "floor_guest_host", seconds = 19.1 }, sum = 23.0 }, { package = "t1", name = "tests/floor_hidden_secret.rs", seconds = 17.7, tests = 2, longest = { name = "floor_hidden_secret", seconds = 17.7 }, sum = 28.0 }, { package = "t1", name = "tests/floor_closed_network.rs", seconds = 13.5, tests = 4, longest = { name = "floor_closed_network", seconds = 13.5 }, sum = 13.5 }, { package = "t1", name = "tests/run.rs", seconds = 12.9, tests = 60, longest = { name = "ap_stop_resumes_a_suspended_ap_run_and_stops_the_run", seconds = 10.6 }, sum = 117.8 }, { package = "xtask", name = "tests/nightly.rs", seconds = 11.8, tests = 98, longest = { name = "a_hung_fuzz_target_is_killed_and_fails", seconds = 4.3 }, sum = 174.8 }, { package = "xtask", name = "tests/journey.rs", seconds = 10.9, tests = 50, longest = { name = "a_step_that_runs_past_its_limit_fails_and_the_journey_goes_on", seconds = 10.4 }, sum = 23.5 }]
+
+[downloads]
+layers = 1
+files = 4

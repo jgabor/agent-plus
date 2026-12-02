@@ -1178,37 +1178,41 @@ fn free_port() -> u16 {
 /// while the socket holds it. A socket that isn't shared binds no port that
 /// another socket holds, and no other socket can bind its port.
 fn reserve(port: u16, shared: bool) -> io::Result<(OwnedFd, u16)> {
-    // SAFETY: each call gets only the socket and plain values it names.
-    unsafe {
-        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
-        assert!(fd >= 0, "{}", io::Error::last_os_error());
-        let socket = OwnedFd::from_raw_fd(fd);
-        let on = c_int::from(shared);
-        let size = size_of::<c_int>() as libc::socklen_t;
-        let set = libc::setsockopt(
+    // SAFETY: a plain call, whose result is checked.
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    assert!(fd >= 0, "{}", io::Error::last_os_error());
+    // SAFETY: `fd` is new, and nothing else owns it.
+    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    let on = c_int::from(shared);
+    let size = size_of::<c_int>() as libc::socklen_t;
+    // SAFETY: `on` holds `size` bytes.
+    let set = unsafe {
+        libc::setsockopt(
             fd,
             libc::SOL_SOCKET,
             libc::SO_REUSEADDR,
             (&raw const on).cast(),
             size,
-        );
-        assert_eq!(set, 0, "{}", io::Error::last_os_error());
-        let mut address = libc::sockaddr_in {
-            sin_family: libc::AF_INET as libc::sa_family_t,
-            sin_port: port.to_be(),
-            sin_addr: libc::in_addr {
-                s_addr: u32::from(Ipv4Addr::LOCALHOST).to_be(),
-            },
-            sin_zero: [0; 8],
-        };
-        let mut size = size_of::<libc::sockaddr_in>() as libc::socklen_t;
-        if libc::bind(fd, (&raw const address).cast(), size) != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let named = libc::getsockname(fd, (&raw mut address).cast(), &raw mut size);
-        assert_eq!(named, 0, "{}", io::Error::last_os_error());
-        Ok((socket, u16::from_be(address.sin_port)))
+        )
+    };
+    assert_eq!(set, 0, "{}", io::Error::last_os_error());
+    let mut address = libc::sockaddr_in {
+        sin_family: libc::AF_INET as libc::sa_family_t,
+        sin_port: port.to_be(),
+        sin_addr: libc::in_addr {
+            s_addr: u32::from(Ipv4Addr::LOCALHOST).to_be(),
+        },
+        sin_zero: [0; 8],
+    };
+    let mut size = size_of::<libc::sockaddr_in>() as libc::socklen_t;
+    // SAFETY: `address` holds `size` bytes of a socket address.
+    if unsafe { libc::bind(fd, (&raw const address).cast(), size) } != 0 {
+        return Err(io::Error::last_os_error());
     }
+    // SAFETY: `address` has room for the `size` bytes of an IPv4 address.
+    let named = unsafe { libc::getsockname(fd, (&raw mut address).cast(), &raw mut size) };
+    assert_eq!(named, 0, "{}", io::Error::last_os_error());
+    Ok((socket, u16::from_be(address.sin_port)))
 }
 
 /// The local address of each TCP socket on `port` that the process `pid`
@@ -1440,9 +1444,10 @@ fn echoed(port: u16, line: &str) -> String {
 #[test]
 fn port_forwards_a_server_on_the_guest_s_loopback_for_the_whole_run() {
     let scratch = Scratch::new("port");
-    // A port held for `ap`, and the port below it, which is taken, so `ap`
-    // moves from it to the held one. No other socket held either, so another
-    // run of this test never moves to this one.
+    // A port held for `ap`, and the port below it, which is taken: `held`
+    // doesn't share it, so `ap` can't bind it, and moves to the held one.
+    // Neither port was held when this test took it, so neither is another
+    // run's.
     let (moved, next, held) = (0..100)
         .find_map(|_| {
             let (moved, next) = reserve(0, true).unwrap();
@@ -1452,7 +1457,8 @@ fn port_forwards_a_server_on_the_guest_s_loopback_for_the_whole_run() {
         .expect("a free port below a held one");
     let taken = next - 1;
     // Each is a port of its own, held until the run ends, so that nothing
-    // takes it before `ap` binds it.
+    // takes it before `ap` binds it. `ap` binds no host port for `guest`,
+    // which is held only to keep it apart from the others.
     let reserved = [0, 1, 2].map(|_| reserve(0, true).unwrap());
     let [same, guest, host] = reserved.each_ref().map(|(_, port)| *port);
     let ports = format!("PORT {same}\nPORT {taken}\nPORT {guest} {host}\n");

@@ -1340,10 +1340,11 @@ from a root `plugin.json`. Each component goes where that format keeps it:
 | Hooks | `hooks/hooks.json` | `hooks/hooks.json` |
 | MCP servers | `.mcp.json` | `mcp.json`, or `.mcp.json` with `.codex-plugin/plugin.json` |
 
-- With `.codex-plugin/plugin.json`, each `SKILL.md` inside a skill, no more
-  than 6 folders below `skills/` and in no hidden folder, is checked as a
-  skill of its own, because Codex lists it as one: an invalid one fails the
-  build, and its name joins the check for two components with one name.
+- In a plugin rendered with `.codex-plugin/plugin.json`, each `SKILL.md`
+  inside a skill, no more than 6 folders below `skills/` and in no hidden
+  folder, is checked as a skill of its own, because Codex lists it as one:
+  an invalid one fails the build, and its name joins the check for two
+  components with one name.
 - A component with no equivalent in that harness, such as a command or a
   subagent for Codex, or a hook on an event the harness never fires,
   produces a build warning that names it. `ap build --strict` makes that an

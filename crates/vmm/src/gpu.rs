@@ -625,6 +625,13 @@ mod tests {
                 device: Gpu::new(),
                 published: [0; 2],
             };
+            driver.start();
+            driver
+        }
+
+        /// Sets up both queues, and says the driver is ready.
+        fn start(&mut self) {
+            let driver = self;
             for queue in 0..QUEUES as u16 {
                 driver.set(QUEUE_SELECT, u32::from(queue));
                 driver.set(QUEUE_NUM, u32::from(SIZE));
@@ -634,7 +641,6 @@ mod tests {
                 driver.set(QUEUE_READY, 1);
             }
             driver.set(STATUS, DRIVER_OK);
-            driver
         }
 
         fn set(&mut self, offset: u64, value: u32) -> bool {
@@ -1232,19 +1238,8 @@ mod tests {
         driver.transfer(1, SCREEN, 0);
         driver.flush(1, SCREEN);
         driver.set(STATUS, 0);
-        let mut driver = Driver {
-            device: driver.device,
-            ..Driver::new()
-        };
-        for queue in 0..QUEUES as u16 {
-            driver.set(QUEUE_SELECT, u32::from(queue));
-            driver.set(QUEUE_NUM, u32::from(SIZE));
-            driver.set(QUEUE_DESC, table(queue) as u32);
-            driver.set(QUEUE_DRIVER, available(queue) as u32);
-            driver.set(QUEUE_DEVICE, used(queue) as u32);
-            driver.set(QUEUE_READY, 1);
-        }
-        driver.set(STATUS, DRIVER_OK);
+        driver.published = [0; 2];
+        driver.start();
         assert_eq!(driver.device.screen(), Some(&screen_of(pattern)[..]));
         assert_eq!(driver.flush(1, [0, 0, 1, 1]), ERR_INVALID_RESOURCE_ID);
         for id in 1..=MAX_RESOURCES as u32 {

@@ -1277,12 +1277,11 @@ impl<F: FnMut(Report), I: Line> Ports for Machine<'_, F, I> {
                     .0
                     .read(offset, data);
             }
-            Some((slot, offset)) if slot == 1 + self.disks.len() + self.shares.len() => {
-                match (&self.net, &self.display) {
-                    (Some((device, _)), _) => device.read(offset, data),
-                    (None, Some((device, _))) => device.read(offset, data),
-                    (None, None) => data.fill(0xff),
-                }
+            Some((slot, offset))
+                if slot == 1 + self.disks.len() + self.shares.len()
+                    && let Some((device, _)) = &self.net =>
+            {
+                device.read(offset, data);
             }
             Some((slot, offset)) if slot == self.display_slot() => match &self.display {
                 Some((device, _)) => device.read(offset, data),

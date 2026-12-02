@@ -1420,12 +1420,12 @@ const TARGETS: [Target; 24] = [
         },
         corpus: &[
             "",
-            // Asks the pointer's name, and the range of its X axis.
+            // Asks the device's name, and the range of its X axis.
             concat!(
                 "set 0x100 0x1 1\nget 0x102 1\nget 0x108 8\n",
                 "set 0x100 0x12 1\nset 0x101 0 1\nget 0x102 1\nget 0x10c 4\n",
             ),
-            // Sends a chain of status, which the pointer takes and ignores.
+            // Sends a chain of status, which the device takes and ignores.
             concat!(
                 "mem 0x1000 0x4000\nmem 0x1008 0x8\nmem 0x2000 0x10000\n",
                 "set 0x30 1 4\nset 0x38 16 4\nset 0x80 0x1000 4\nset 0x90 0x2000 4\n",
@@ -2128,12 +2128,20 @@ fn display_input(input: &str) -> bool {
     screen.is_some()
 }
 
-/// Plays a guest against the pointer, which takes its status each time the
-/// guest notifies it. `run` has the host send it a move, a click, and a
-/// wheel step. Returns whether the guest got any of them.
+/// Plays a guest against the keyboard, then against the pointer, each of
+/// which takes its status each time the guest notifies it. `run` has the
+/// host send it a move, a click, and a wheel step. Returns whether the
+/// guest got any of them.
 fn input_input(input: &str) -> bool {
+    let mut delivered = false;
+    for kind in [Kind::Keyboard, Kind::Pointer] {
+        delivered |= play_input(input, Input::new(kind));
+    }
+    delivered
+}
+
+fn play_input(input: &str, mut device: Input) -> bool {
     let memory = GuestMemory::new(DEVICE_MEMORY).expect("guest memory");
-    let mut device = Input::new(Kind::Pointer);
     let mut delivered = false;
     let events = [
         Event {

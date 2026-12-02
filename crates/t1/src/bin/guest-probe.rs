@@ -126,6 +126,7 @@ const CONNECTED: u32 = 1;
 
 unsafe extern "C" {
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+    fn poll(fds: *mut PollFd, count: c_ulong, timeout: c_int) -> c_int;
     fn mmap(
         address: *mut c_void,
         length: usize,
@@ -409,10 +410,6 @@ struct PollFd {
     fd: c_int,
     events: i16,
     revents: i16,
-}
-
-unsafe extern "C" {
-    fn poll(fds: *mut PollFd, count: c_ulong, timeout: c_int) -> c_int;
 }
 
 /// Opens every input device, sends what `/input` says to once they are

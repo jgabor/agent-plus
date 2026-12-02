@@ -48,9 +48,8 @@ const LINE: u32 = 5;
 /// The vsock device has the first slot, each layer's disk one after it, each
 /// share's device after those, then the network device and the desktop's
 /// display, keyboard, and pointer, if there are any, each with the next
-/// interrupt line. The
-/// guest has no MP table, so its interrupts are the legacy PIC's, which end
-/// at 15.
+/// interrupt line. The guest has no MP table, so its interrupts are the
+/// legacy PIC's, which end at 15.
 const LAST_LINE: u32 = 15;
 const MAX_DEVICES: usize = (LAST_LINE - LINE) as usize;
 const COMMAND_LINE: &str = "console=ttyS0 reboot=t virtio_mmio.device=4K@0xd0000000:5";

@@ -148,7 +148,9 @@ impl Input {
             return false;
         }
         let notified = self.transport.write(offset, data);
-        if offset == STATUS && self.status() == 0 {
+        // A reset forgets the query, but not the events, which wait for the
+        // next driver's buffers. Linux resets a device before it drives it.
+        if offset == STATUS && data == [0; 4] {
             self.select = 0;
             self.subselect = 0;
         }
@@ -159,17 +161,16 @@ impl Input {
         }
     }
 
-    fn status(&self) -> u32 {
-        let mut status = [0; 4];
-        self.transport.read(STATUS, &mut status);
-        u32::from_le_bytes(status)
-    }
-
     /// Puts queued events in the buffers the guest offered, one an event.
     /// A buffer too small for one goes back empty, and the event waits.
     fn deliver(&mut self, memory: &GuestMemory) -> bool {
         let mut used = false;
-        while let Some(event) = self.queued.front() {
+        // As in the block device, a guest whose ring writes publish more
+        // buffers waits for its next notification.
+        for _ in 0..QUEUE_SIZE {
+            let Some(event) = self.queued.front() else {
+                break;
+            };
             let Some(queue) = self.transport.queue(EVENTS) else {
                 break;
             };
@@ -324,6 +325,15 @@ mod tests {
                 device: Input::new(kind),
                 published: [0; 2],
             };
+            driver.start();
+            driver
+        }
+
+        /// Sets up both queues from their start, and says the driver is
+        /// ready.
+        fn start(&mut self) {
+            let driver = self;
+            driver.published = [0; 2];
             for queue in 0..QUEUES as u16 {
                 driver.set(QUEUE_SELECT, u32::from(queue));
                 driver.set(QUEUE_NUM, u32::from(SIZE));
@@ -333,7 +343,6 @@ mod tests {
                 driver.set(QUEUE_READY, 1);
             }
             driver.set(STATUS, DRIVER_OK);
-            driver
         }
 
         fn set(&mut self, offset: u64, value: u32) -> bool {
@@ -585,11 +594,7 @@ mod tests {
         // The guest reads what waits, and there is room again.
         assert!(driver.offer(EVENTS as u16, SIZE, EVENT as u32));
         assert_eq!(driver.events(0), [key, REPORT].repeat(4));
-        assert_eq!(
-            driver.send(&[key; 7]),
-            Ok(false),
-            "every buffer is used"
-        );
+        assert_eq!(driver.send(&[key; 7]), Ok(false), "every buffer is used");
         assert_eq!(driver.send(&[key]), Err(Full));
     }
 
@@ -615,11 +620,14 @@ mod tests {
     }
 
     #[test]
-    fn nothing_reaches_a_driver_that_is_not_ready() {
+    fn events_wait_through_a_reset_for_the_next_driver() {
         let mut driver = Driver::new(Kind::Pointer);
         driver.set(STATUS, 0);
-        assert_eq!(driver.send(&[event(EV_KEY, BTN_LEFT, 1)]), Ok(false));
-        assert!(!driver.set(QUEUE_NOTIFY, EVENTS as u32));
-        assert_eq!(driver.device.queued.len(), 2);
+        let click = event(EV_KEY, BTN_LEFT, 1);
+        assert_eq!(driver.send(&[click]), Ok(false));
+        assert!(!driver.set(QUEUE_NOTIFY, EVENTS as u32), "no driver");
+        driver.start();
+        assert!(driver.offer(EVENTS as u16, 2, EVENT as u32));
+        assert_eq!(driver.events(0), [click, REPORT]);
     }
 }

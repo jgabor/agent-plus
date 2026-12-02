@@ -1,0 +1,1274 @@
+//! The virtio-gpu device, in its 2D mode: one scanout of 1280 by 800 pixels,
+//! which the guest's kernel drives as a DRM device. It offers no 3D, no EDID,
+//! and no blobs, and needs no GPU on the host.
+//!
+//! The guest draws into resources, which are images the device holds. Each
+//! is copied from the guest memory that the guest attached as its backing,
+//! when the guest transfers it. A flush of the resource on the scanout copies
+//! it into the device's own copy of the screen, which is what screenshots
+//! read. Nothing else writes that copy.
+//!
+//! Every command comes from the guest, so nothing in it is trusted. A command
+//! the device can't serve gets an error, and the resources it holds are
+//! bounded in count and in bytes.
+
+use std::collections::BTreeMap;
+
+use crate::memory::GuestMemory;
+use crate::virtio::{Chain, Transport};
+
+/// The width of the screen, in pixels.
+pub const WIDTH: u32 = 1280;
+/// The height of the screen, in pixels.
+pub const HEIGHT: u32 = 800;
+
+const DEVICE_ID: u32 = 16;
+const QUEUE_SIZE: u16 = 256;
+const CONTROL: usize = 0;
+/// The driver moves its cursor on a queue of its own. The device draws no
+/// cursor, so it hands those chains back untouched.
+const QUEUES: usize = 2;
+const STATUS: u64 = 0x070;
+
+/// The most resources the guest may hold at once.
+const MAX_RESOURCES: usize = 64;
+/// The most bytes all resources may hold at once: sixteen screens.
+const MAX_BYTES: u64 = 64 << 20;
+/// The most pieces of guest memory all backings may have at once. A screen
+/// whose every page lies apart needs 1000.
+const MAX_PIECES: usize = 1 << 16;
+const BYTES_PER_PIXEL: u32 = 4;
+
+const HEADER: usize = 24;
+const FLAG_FENCE: u32 = 1;
+const PIECE: usize = 16;
+const MODES: usize = 16;
+const MODE: usize = 24;
+
+const GET_DISPLAY_INFO: u32 = 0x0100;
+const RESOURCE_CREATE_2D: u32 = 0x0101;
+const RESOURCE_UNREF: u32 = 0x0102;
+const SET_SCANOUT: u32 = 0x0103;
+const RESOURCE_FLUSH: u32 = 0x0104;
+const TRANSFER_TO_HOST_2D: u32 = 0x0105;
+const RESOURCE_ATTACH_BACKING: u32 = 0x0106;
+const RESOURCE_DETACH_BACKING: u32 = 0x0107;
+
+const OK_NODATA: u32 = 0x1100;
+const OK_DISPLAY_INFO: u32 = 0x1101;
+const ERR_UNSPEC: u32 = 0x1200;
+const ERR_OUT_OF_MEMORY: u32 = 0x1201;
+const ERR_INVALID_SCANOUT_ID: u32 = 0x1202;
+const ERR_INVALID_RESOURCE_ID: u32 = 0x1203;
+const ERR_INVALID_PARAMETER: u32 = 0x1205;
+
+/// A virtio-gpu device with one scanout, and the VMM's copy of its screen.
+pub struct Gpu {
+    transport: Transport,
+    resources: BTreeMap<u32, Resource>,
+    /// The bytes that all resources hold.
+    bytes: u64,
+    /// The pieces that all backings have.
+    pieces: usize,
+    scanout: Option<Scanout>,
+    screen: Option<Box<[u8]>>,
+}
+
+struct Resource {
+    width: u32,
+    height: u32,
+    format: Format,
+    pixels: Box<[u8]>,
+    backing: Option<Backing>,
+}
+
+/// Guest memory, proven to lie inside it, that the guest attached to a
+/// resource.
+struct Backing {
+    pieces: Vec<Piece>,
+    len: u64,
+}
+
+struct Piece {
+    /// Where the piece starts in the backing.
+    start: u64,
+    address: u64,
+    len: u64,
+}
+
+/// Which resource the scanout shows, and which part of it.
+struct Scanout {
+    resource: u32,
+    rect: Rect,
+}
+
+#[derive(Clone, Copy)]
+struct Rect {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+/// Where red, green, and blue lie in a pixel's four bytes.
+#[derive(Clone, Copy)]
+struct Format([usize; 3]);
+
+enum Answer {
+    Ok,
+    DisplayInfo,
+    Error(u32),
+}
+
+impl Default for Gpu {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Gpu {
+    pub fn new() -> Self {
+        let mut config = Vec::new();
+        // `events_read`, `events_clear`, `num_scanouts`, and `num_capsets`.
+        for field in [0_u32, 0, 1, 0] {
+            config.extend(field.to_le_bytes());
+        }
+        Self {
+            transport: Transport::new(DEVICE_ID, 0, config, QUEUES, QUEUE_SIZE),
+            resources: BTreeMap::new(),
+            bytes: 0,
+            pieces: 0,
+            scanout: None,
+            screen: None,
+        }
+    }
+
+    /// The VMM's copy of the screen, as the guest last flushed it: `WIDTH` by
+    /// `HEIGHT` pixels, row by row from the top left, each one byte of red,
+    /// green, and blue. `None` until the guest's first flush of the scanout.
+    pub fn screen(&self) -> Option<&[u8]> {
+        self.screen.as_deref()
+    }
+
+    /// Handles a guest read of the device's registers.
+    pub fn read(&self, offset: u64, data: &mut [u8]) {
+        self.transport.read(offset, data);
+    }
+
+    /// Handles a guest write to the device's registers, and serves every
+    /// command on the queue it notifies. Returns true if the guest should get
+    /// an interrupt.
+    pub fn write(&mut self, memory: &GuestMemory, offset: u64, data: &[u8]) -> bool {
+        let notified = self.transport.write(offset, data);
+        if offset == STATUS && self.status() == 0 {
+            // A reset forgets what the driver made, but not what it showed.
+            self.resources.clear();
+            self.bytes = 0;
+            self.pieces = 0;
+            self.scanout = None;
+        }
+        let Some(index) = notified.map(usize::from) else {
+            return false;
+        };
+        let mut used = false;
+        // As in the block device, a guest whose answers publish more
+        // commands waits for its next notification.
+        for _ in 0..QUEUE_SIZE {
+            let Some(queue) = self.transport.queue(index) else {
+                break;
+            };
+            let Ok(Some(chain)) = queue.pop(memory) else {
+                break;
+            };
+            let len = match index {
+                CONTROL => self.serve(memory, &chain),
+                _ => 0,
+            };
+            let Some(queue) = self.transport.queue(index) else {
+                break;
+            };
+            if queue.add_used(memory, chain.head, len).is_err() {
+                break;
+            }
+            used = true;
+        }
+        if used {
+            self.transport.signal_used();
+        }
+        used
+    }
+
+    fn status(&self) -> u32 {
+        let mut status = [0; 4];
+        self.transport.read(STATUS, &mut status);
+        u32::from_le_bytes(status)
+    }
+
+    /// Carries out one command, and answers it. Returns how many bytes of
+    /// answer it wrote. An answer that doesn't fit becomes an error, and a
+    /// chain with no room for a header gets none.
+    fn serve(&mut self, memory: &GuestMemory, chain: &Chain) -> u32 {
+        let mut header = [0; HEADER];
+        let answer = match read(memory, chain, 0, &mut header) {
+            true => self.command(memory, chain, &header),
+            false => Answer::Error(ERR_UNSPEC),
+        };
+        let mut bytes = answered(&header, answer);
+        let room = writable_len(chain);
+        if bytes.len() > room {
+            bytes = answered(&header, Answer::Error(ERR_UNSPEC));
+        }
+        match room >= HEADER && write(memory, chain, &bytes) {
+            true => bytes.len() as u32,
+            false => 0,
+        }
+    }
+
+    fn command(&mut self, memory: &GuestMemory, chain: &Chain, header: &[u8; HEADER]) -> Answer {
+        let kind = u32_at(header, 0);
+        let body = |len: usize| {
+            let mut body = vec![0; len];
+            read(memory, chain, HEADER, &mut body).then_some(body)
+        };
+        let len = match kind {
+            GET_DISPLAY_INFO => 0,
+            RESOURCE_CREATE_2D => 16,
+            RESOURCE_UNREF | RESOURCE_ATTACH_BACKING | RESOURCE_DETACH_BACKING => 8,
+            SET_SCANOUT | RESOURCE_FLUSH => 24,
+            TRANSFER_TO_HOST_2D => 32,
+            _ => return Answer::Error(ERR_UNSPEC),
+        };
+        let Some(body) = body(len) else {
+            return Answer::Error(ERR_UNSPEC);
+        };
+        let result = match kind {
+            GET_DISPLAY_INFO => return Answer::DisplayInfo,
+            RESOURCE_CREATE_2D => self.create(
+                u32_at(&body, 0),
+                u32_at(&body, 4),
+                u32_at(&body, 8),
+                u32_at(&body, 12),
+            ),
+            RESOURCE_UNREF => self.unref(u32_at(&body, 0)),
+            SET_SCANOUT => self.set_scanout(rect_at(&body), u32_at(&body, 16), u32_at(&body, 20)),
+            RESOURCE_FLUSH => self.flush(rect_at(&body), u32_at(&body, 16)),
+            TRANSFER_TO_HOST_2D => {
+                let offset = u64::from(u32_at(&body, 16)) | u64::from(u32_at(&body, 20)) << 32;
+                self.transfer(memory, rect_at(&body), offset, u32_at(&body, 24))
+            }
+            RESOURCE_ATTACH_BACKING => {
+                self.attach(memory, chain, u32_at(&body, 0), u32_at(&body, 4))
+            }
+            _ => self.detach(u32_at(&body, 0)),
+        };
+        match result {
+            Ok(()) => Answer::Ok,
+            Err(error) => Answer::Error(error),
+        }
+    }
+
+    fn create(&mut self, id: u32, format: u32, width: u32, height: u32) -> Result<(), u32> {
+        if id == 0 || self.resources.contains_key(&id) {
+            return Err(ERR_INVALID_RESOURCE_ID);
+        }
+        let format = Format::of(format).ok_or(ERR_INVALID_PARAMETER)?;
+        if width == 0 || height == 0 {
+            return Err(ERR_INVALID_PARAMETER);
+        }
+        let bytes = (u64::from(width) * u64::from(height))
+            .checked_mul(u64::from(BYTES_PER_PIXEL))
+            .filter(|bytes| *bytes <= MAX_BYTES - self.bytes);
+        let Some(bytes) = bytes.filter(|_| self.resources.len() < MAX_RESOURCES) else {
+            return Err(ERR_OUT_OF_MEMORY);
+        };
+        self.bytes += bytes;
+        let resource = Resource {
+            width,
+            height,
+            format,
+            pixels: vec![0; bytes as usize].into_boxed_slice(),
+            backing: None,
+        };
+        self.resources.insert(id, resource);
+        Ok(())
+    }
+
+    fn unref(&mut self, id: u32) -> Result<(), u32> {
+        let resource = self.resources.remove(&id).ok_or(ERR_INVALID_RESOURCE_ID)?;
+        self.bytes -= resource.pixels.len() as u64;
+        self.pieces -= resource.backing.map_or(0, |backing| backing.pieces.len());
+        if self
+            .scanout
+            .as_ref()
+            .is_some_and(|shown| shown.resource == id)
+        {
+            self.scanout = None;
+        }
+        Ok(())
+    }
+
+    fn set_scanout(&mut self, rect: Rect, scanout: u32, id: u32) -> Result<(), u32> {
+        if scanout != 0 {
+            return Err(ERR_INVALID_SCANOUT_ID);
+        }
+        if id == 0 {
+            self.scanout = None;
+            return Ok(());
+        }
+        let resource = self.resources.get(&id).ok_or(ERR_INVALID_RESOURCE_ID)?;
+        if !resource.holds(rect) {
+            return Err(ERR_INVALID_PARAMETER);
+        }
+        self.scanout = Some(Scanout { resource: id, rect });
+        Ok(())
+    }
+
+    /// Copies the part of `rect` that the scanout shows into the screen.
+    fn flush(&mut self, rect: Rect, id: u32) -> Result<(), u32> {
+        let resource = self.resources.get(&id).ok_or(ERR_INVALID_RESOURCE_ID)?;
+        if !resource.holds(rect) {
+            return Err(ERR_INVALID_PARAMETER);
+        }
+        let Some(shown) = self.scanout.as_ref().filter(|shown| shown.resource == id) else {
+            return Ok(());
+        };
+        let screen = self
+            .screen
+            .get_or_insert_with(|| vec![0; (WIDTH * HEIGHT * 3) as usize].into_boxed_slice());
+        // The scanout's part of the resource starts at the screen's corner.
+        let left = rect.x.max(shown.rect.x);
+        let top = rect.y.max(shown.rect.y);
+        let right = (rect.x + rect.width)
+            .min(shown.rect.x + shown.rect.width)
+            .min(shown.rect.x + WIDTH);
+        let bottom = (rect.y + rect.height)
+            .min(shown.rect.y + shown.rect.height)
+            .min(shown.rect.y + HEIGHT);
+        let [red, green, blue] = resource.format.0;
+        for y in top..bottom {
+            let row = (y * resource.width) as usize;
+            let screen_row = ((y - shown.rect.y) * WIDTH) as usize;
+            for x in left..right {
+                let from = (row + x as usize) * BYTES_PER_PIXEL as usize;
+                let pixel = &resource.pixels[from..from + BYTES_PER_PIXEL as usize];
+                let to = (screen_row + (x - shown.rect.x) as usize) * 3;
+                screen[to..to + 3].copy_from_slice(&[pixel[red], pixel[green], pixel[blue]]);
+            }
+        }
+        Ok(())
+    }
+
+    /// Copies `rect` from the backing into the resource. Each row starts a
+    /// whole resource row after the one before, from `offset` on.
+    fn transfer(
+        &mut self,
+        memory: &GuestMemory,
+        rect: Rect,
+        offset: u64,
+        id: u32,
+    ) -> Result<(), u32> {
+        let resource = self.resources.get_mut(&id).ok_or(ERR_INVALID_RESOURCE_ID)?;
+        let backing = resource.backing.as_ref().ok_or(ERR_UNSPEC)?;
+        if !resource.holds(rect) {
+            return Err(ERR_INVALID_PARAMETER);
+        }
+        let stride = u64::from(resource.width) * u64::from(BYTES_PER_PIXEL);
+        let len = u64::from(rect.width) * u64::from(BYTES_PER_PIXEL);
+        // Rows only move forward, so the last row ends furthest in.
+        let end = u64::from(rect.height.saturating_sub(1))
+            .checked_mul(stride)
+            .and_then(|last| last.checked_add(offset)?.checked_add(len));
+        if end.is_none_or(|end| end > backing.len) {
+            return Err(ERR_INVALID_PARAMETER);
+        }
+        for row in 0..u64::from(rect.height) {
+            let to = ((u64::from(rect.y) + row) * stride
+                + u64::from(rect.x) * u64::from(BYTES_PER_PIXEL)) as usize;
+            let pixels = &mut resource.pixels[to..to + len as usize];
+            if !backing.read(memory, offset + row * stride, pixels) {
+                return Err(ERR_UNSPEC);
+            }
+        }
+        Ok(())
+    }
+
+    fn attach(
+        &mut self,
+        memory: &GuestMemory,
+        chain: &Chain,
+        id: u32,
+        count: u32,
+    ) -> Result<(), u32> {
+        let resource = self.resources.get_mut(&id).ok_or(ERR_INVALID_RESOURCE_ID)?;
+        if resource.backing.is_some() || count as usize > MAX_PIECES - self.pieces {
+            return Err(ERR_UNSPEC);
+        }
+        let mut entries = vec![0; count as usize * PIECE];
+        if !read(memory, chain, HEADER + 8, &mut entries) {
+            return Err(ERR_UNSPEC);
+        }
+        let mut pieces = Vec::with_capacity(count as usize);
+        let mut start = 0;
+        for entry in entries.as_chunks::<PIECE>().0 {
+            let address = u64::from(u32_at(entry, 0)) | u64::from(u32_at(entry, 4)) << 32;
+            let len = u32_at(entry, 8);
+            if memory.check(address, len as usize).is_err() {
+                return Err(ERR_UNSPEC);
+            }
+            pieces.push(Piece {
+                start,
+                address,
+                len: u64::from(len),
+            });
+            start += u64::from(len);
+        }
+        self.pieces += pieces.len();
+        resource.backing = Some(Backing { pieces, len: start });
+        Ok(())
+    }
+
+    fn detach(&mut self, id: u32) -> Result<(), u32> {
+        let resource = self.resources.get_mut(&id).ok_or(ERR_INVALID_RESOURCE_ID)?;
+        let backing = resource.backing.take().ok_or(ERR_UNSPEC)?;
+        self.pieces -= backing.pieces.len();
+        Ok(())
+    }
+}
+
+impl Resource {
+    /// Whether `rect` is a part of the resource with at least one pixel.
+    fn holds(&self, rect: Rect) -> bool {
+        let fits = |start: u32, len: u32, size: u32| {
+            len > 0 && start.checked_add(len).is_some_and(|end| end <= size)
+        };
+        fits(rect.x, rect.width, self.width) && fits(rect.y, rect.height, self.height)
+    }
+}
+
+impl Backing {
+    /// Fills `bytes` from `offset` on in the backing, which holds them all.
+    fn read(&self, memory: &GuestMemory, mut offset: u64, mut bytes: &mut [u8]) -> bool {
+        let mut at = self.pieces.partition_point(|piece| piece.start <= offset);
+        while !bytes.is_empty() {
+            let Some(piece) = at.checked_sub(1).and_then(|at| self.pieces.get(at)) else {
+                return false;
+            };
+            let skip = offset - piece.start;
+            let take = (piece.len - skip).min(bytes.len() as u64) as usize;
+            let (now, later) = bytes.split_at_mut(take);
+            if memory.read(piece.address + skip, now).is_err() {
+                return false;
+            }
+            bytes = later;
+            offset += take as u64;
+            at += 1;
+        }
+        true
+    }
+}
+
+impl Format {
+    /// The formats that the driver may give a 2D resource, all of four
+    /// bytes a pixel, with or without alpha, which the scanout ignores.
+    fn of(code: u32) -> Option<Self> {
+        let places = match code {
+            // B8G8R8A8 and B8G8R8X8, which Linux uses for XRGB8888.
+            1 | 2 => [2, 1, 0],
+            // A8R8G8B8 and X8R8G8B8.
+            3 | 4 => [1, 2, 3],
+            // R8G8B8A8 and R8G8B8X8.
+            67 | 134 => [0, 1, 2],
+            // X8B8G8R8 and A8B8G8R8.
+            68 | 121 => [3, 2, 1],
+            _ => return None,
+        };
+        Some(Self(places))
+    }
+}
+
+/// The bytes that answer a command with `header`: its fence, if it asked
+/// for one, then what the answer holds.
+fn answered(header: &[u8; HEADER], answer: Answer) -> Vec<u8> {
+    let kind = match answer {
+        Answer::Ok => OK_NODATA,
+        Answer::DisplayInfo => OK_DISPLAY_INFO,
+        Answer::Error(error) => error,
+    };
+    let mut bytes = header.to_vec();
+    bytes[..4].copy_from_slice(&kind.to_le_bytes());
+    bytes[4..8].copy_from_slice(&(u32_at(header, 4) & FLAG_FENCE).to_le_bytes());
+    if let Answer::DisplayInfo = answer {
+        let mut modes = [0; MODES * MODE];
+        // The one scanout: its rectangle, and that it is enabled.
+        for (at, field) in [(8, WIDTH), (12, HEIGHT), (16, 1)] {
+            modes[at..at + 4].copy_from_slice(&field.to_le_bytes());
+        }
+        bytes.extend(modes);
+    }
+    bytes
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+fn rect_at(body: &[u8]) -> Rect {
+    Rect {
+        x: u32_at(body, 0),
+        y: u32_at(body, 4),
+        width: u32_at(body, 8),
+        height: u32_at(body, 12),
+    }
+}
+
+/// Fills `bytes` from the chain's readable buffers, starting `skip` bytes
+/// in. Returns false if they hold too few.
+fn read(memory: &GuestMemory, chain: &Chain, mut skip: usize, mut bytes: &mut [u8]) -> bool {
+    for buffer in chain.buffers.iter().filter(|buffer| !buffer.writable) {
+        if bytes.is_empty() {
+            break;
+        }
+        let len = buffer.len as usize;
+        if skip >= len {
+            skip -= len;
+            continue;
+        }
+        let take = (len - skip).min(bytes.len());
+        let (now, later) = bytes.split_at_mut(take);
+        if memory.read(buffer.address + skip as u64, now).is_err() {
+            return false;
+        }
+        bytes = later;
+        skip = 0;
+    }
+    bytes.is_empty()
+}
+
+fn writable_len(chain: &Chain) -> usize {
+    chain
+        .buffers
+        .iter()
+        .filter(|buffer| buffer.writable)
+        .map(|buffer| buffer.len as usize)
+        .sum()
+}
+
+/// Writes `bytes` across the chain's writable buffers. Returns false if a
+/// buffer couldn't be written.
+fn write(memory: &GuestMemory, chain: &Chain, mut bytes: &[u8]) -> bool {
+    for buffer in chain.buffers.iter().filter(|buffer| buffer.writable) {
+        if bytes.is_empty() {
+            break;
+        }
+        let take = (buffer.len as usize).min(bytes.len());
+        let (now, later) = bytes.split_at(take);
+        if memory.write(buffer.address, now).is_err() {
+            return false;
+        }
+        bytes = later;
+    }
+    bytes.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: u16 = 64;
+    const QUEUE_SELECT: u64 = 0x030;
+    const QUEUE_NUM: u64 = 0x038;
+    const QUEUE_READY: u64 = 0x044;
+    const QUEUE_NOTIFY: u64 = 0x050;
+    const QUEUE_DESC: u64 = 0x080;
+    const QUEUE_DRIVER: u64 = 0x090;
+    const QUEUE_DEVICE: u64 = 0x0a0;
+    const DEVICE_ID_REGISTER: u64 = 0x008;
+    const DEVICE_FEATURES: u64 = 0x010;
+    const DEVICE_FEATURES_SELECT: u64 = 0x014;
+    const CONFIG: u64 = 0x100;
+    const DRIVER_OK: u32 = 4;
+    const NEXT: u16 = 1;
+    const WRITE: u16 = 2;
+    /// Each queue's tables, a page apart.
+    const TABLES: u64 = 0x1_0000;
+    const COMMAND: u64 = 0x2_0000;
+    /// Below the command, which can run on for a megabyte.
+    const ANSWER: u64 = 0x1_8000;
+    /// Where the tests' backings start.
+    const BACKING: u64 = 0x40_0000;
+    const MEMORY: usize = 16 << 20;
+    const B8G8R8X8: u32 = 2;
+
+    fn table(queue: u16) -> u64 {
+        TABLES + u64::from(queue) * 0x3000
+    }
+
+    fn available(queue: u16) -> u64 {
+        table(queue) + 0x1000
+    }
+
+    fn used(queue: u16) -> u64 {
+        table(queue) + 0x2000
+    }
+
+    /// A fake guest driver, which writes the rings as Linux would.
+    struct Driver {
+        memory: GuestMemory,
+        device: Gpu,
+        published: [u16; 2],
+    }
+
+    impl Driver {
+        fn new() -> Self {
+            let mut driver = Self {
+                memory: GuestMemory::new(MEMORY).unwrap(),
+                device: Gpu::new(),
+                published: [0; 2],
+            };
+            driver.start();
+            driver
+        }
+
+        /// Sets up both queues, and says the driver is ready.
+        fn start(&mut self) {
+            let driver = self;
+            for queue in 0..QUEUES as u16 {
+                driver.set(QUEUE_SELECT, u32::from(queue));
+                driver.set(QUEUE_NUM, u32::from(SIZE));
+                driver.set(QUEUE_DESC, table(queue) as u32);
+                driver.set(QUEUE_DRIVER, available(queue) as u32);
+                driver.set(QUEUE_DEVICE, used(queue) as u32);
+                driver.set(QUEUE_READY, 1);
+            }
+            driver.set(STATUS, DRIVER_OK);
+        }
+
+        fn set(&mut self, offset: u64, value: u32) -> bool {
+            self.device
+                .write(&self.memory, offset, &value.to_le_bytes())
+        }
+
+        fn get(&mut self, offset: u64) -> u32 {
+            let mut data = [0; 4];
+            self.device.read(offset, &mut data);
+            u32::from_le_bytes(data)
+        }
+
+        /// Sends a chain of `buffers`, each an address, a length, and
+        /// whether the device writes it, on `queue`, and returns the used
+        /// length.
+        fn chain(&mut self, queue: u16, buffers: &[(u64, u32, bool)]) -> u32 {
+            for (index, (address, len, writable)) in buffers.iter().enumerate() {
+                let at = table(queue) + index as u64 * 16;
+                let mut flags = if *writable { WRITE } else { 0 };
+                if index + 1 < buffers.len() {
+                    flags |= NEXT;
+                }
+                self.memory.write(at, &address.to_le_bytes()).unwrap();
+                self.memory.write(at + 8, &len.to_le_bytes()).unwrap();
+                self.memory.write(at + 12, &flags.to_le_bytes()).unwrap();
+                let next = index as u16 + 1;
+                self.memory.write(at + 14, &next.to_le_bytes()).unwrap();
+            }
+            let published = &mut self.published[usize::from(queue)];
+            let slot = u64::from(*published % SIZE);
+            self.memory
+                .write(available(queue) + 4 + slot * 2, &0_u16.to_le_bytes())
+                .unwrap();
+            *published += 1;
+            let index = *published;
+            self.memory
+                .write(available(queue) + 2, &index.to_le_bytes())
+                .unwrap();
+            assert!(
+                self.set(QUEUE_NOTIFY, u32::from(queue)),
+                "the chain got no interrupt"
+            );
+            let mut len = [0; 4];
+            self.memory
+                .read(used(queue) + 4 + slot * 8 + 4, &mut len)
+                .unwrap();
+            u32::from_le_bytes(len)
+        }
+
+        /// Sends a command of `kind` with `body`, and returns the answer's
+        /// type.
+        fn send(&mut self, kind: u32, body: &[u8]) -> u32 {
+            self.answer(&command(kind, 0, body), HEADER as u32)[..4]
+                .try_into()
+                .map(u32::from_le_bytes)
+                .unwrap()
+        }
+
+        /// Sends `request`, with room for `room` bytes of answer, and returns
+        /// the answer.
+        fn answer(&mut self, request: &[u8], room: u32) -> Vec<u8> {
+            self.memory.write(COMMAND, request).unwrap();
+            self.memory.write(ANSWER, &[0xff; 512]).unwrap();
+            let len = self.chain(
+                0,
+                &[(COMMAND, request.len() as u32, false), (ANSWER, room, true)],
+            );
+            let mut answer = vec![0; len as usize];
+            self.memory.read(ANSWER, &mut answer).unwrap();
+            answer
+        }
+
+        fn create(&mut self, id: u32, width: u32, height: u32) -> u32 {
+            self.send(RESOURCE_CREATE_2D, &words(&[id, B8G8R8X8, width, height]))
+        }
+
+        /// Attaches pieces of guest memory, each an address and a length.
+        fn attach(&mut self, id: u32, pieces: &[(u64, u32)]) -> u32 {
+            let mut body = words(&[id, pieces.len() as u32]);
+            for (address, len) in pieces {
+                body.extend(address.to_le_bytes());
+                body.extend(words(&[*len, 0]));
+            }
+            self.send(RESOURCE_ATTACH_BACKING, &body)
+        }
+
+        fn set_scanout(&mut self, scanout: u32, id: u32, rect: [u32; 4]) -> u32 {
+            let mut body = words(&rect);
+            body.extend(words(&[scanout, id]));
+            self.send(SET_SCANOUT, &body)
+        }
+
+        fn transfer(&mut self, id: u32, rect: [u32; 4], offset: u64) -> u32 {
+            let mut body = words(&rect);
+            body.extend(offset.to_le_bytes());
+            body.extend(words(&[id, 0]));
+            self.send(TRANSFER_TO_HOST_2D, &body)
+        }
+
+        fn flush(&mut self, id: u32, rect: [u32; 4]) -> u32 {
+            let mut body = words(&rect);
+            body.extend(words(&[id, 0]));
+            self.send(RESOURCE_FLUSH, &body)
+        }
+
+        /// A screen-sized resource `id`, backed at `BACKING` in pieces of a
+        /// page, on the scanout.
+        fn shown(&mut self, id: u32) {
+            assert_eq!(self.create(id, WIDTH, HEIGHT), OK_NODATA);
+            let size = WIDTH * HEIGHT * BYTES_PER_PIXEL;
+            let pages: Vec<(u64, u32)> = (0..size.div_ceil(4096))
+                .map(|page| (BACKING + u64::from(page) * 4096, 4096))
+                .collect();
+            assert_eq!(self.attach(id, &pages), OK_NODATA);
+            assert_eq!(self.set_scanout(0, id, SCREEN), OK_NODATA);
+        }
+
+        /// Draws `pixel`'s value at each place into the backing, as
+        /// B8G8R8X8, which is XRGB8888 on a little-endian machine.
+        fn draw(&self, pixel: impl Fn(u32, u32) -> u32) {
+            let mut bytes = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
+            for y in 0..HEIGHT {
+                for x in 0..WIDTH {
+                    bytes.extend(pixel(x, y).to_le_bytes());
+                }
+            }
+            self.memory.write(BACKING, &bytes).unwrap();
+        }
+    }
+
+    const SCREEN: [u32; 4] = [0, 0, WIDTH, HEIGHT];
+
+    fn words(words: &[u32]) -> Vec<u8> {
+        words.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    fn command(kind: u32, flags: u32, body: &[u8]) -> Vec<u8> {
+        let mut bytes = words(&[kind, flags]);
+        bytes.extend(0x1234_5678_9abc_def0_u64.to_le_bytes());
+        bytes.extend(words(&[7, 0]));
+        bytes.extend(body);
+        bytes
+    }
+
+    fn pattern(x: u32, y: u32) -> u32 {
+        (x & 0xff) << 16 | (y & 0xff) << 8 | (x >> 8 | (y >> 8) << 4)
+    }
+
+    /// The screen as `pixel` draws it, as red, green, and blue bytes.
+    fn screen_of(pixel: impl Fn(u32, u32) -> u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let [blue, green, red, _] = pixel(x, y).to_le_bytes();
+                bytes.extend([red, green, blue]);
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn the_device_has_one_scanout_and_offers_no_3d_edid_or_blobs() {
+        let mut driver = Driver::new();
+        assert_eq!(driver.get(DEVICE_ID_REGISTER), 16);
+        assert_eq!(driver.get(DEVICE_FEATURES), 0);
+        driver.set(DEVICE_FEATURES_SELECT, 1);
+        // Only VIRTIO_F_VERSION_1.
+        assert_eq!(driver.get(DEVICE_FEATURES), 1);
+        assert_eq!(driver.get(CONFIG + 8), 1, "scanouts");
+        assert_eq!(driver.get(CONFIG + 12), 0, "capability sets");
+    }
+
+    #[test]
+    fn display_info_reports_one_enabled_scanout_of_1280_by_800() {
+        let mut driver = Driver::new();
+        let answer = driver.answer(&command(GET_DISPLAY_INFO, 0, &[]), 512);
+        assert_eq!(answer.len(), HEADER + MODES * MODE);
+        assert_eq!(u32_at(&answer, 0), OK_DISPLAY_INFO);
+        let first = &answer[HEADER..HEADER + MODE];
+        assert_eq!(first, words(&[0, 0, 1280, 800, 1, 0]));
+        assert!(answer[HEADER + MODE..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn a_fence_and_its_context_come_back_with_the_answer() {
+        let mut driver = Driver::new();
+        let answer = driver.answer(&command(GET_DISPLAY_INFO, FLAG_FENCE | 2, &[]), 512);
+        assert_eq!(u32_at(&answer, 4), FLAG_FENCE);
+        assert_eq!(answer[8..24], command(0, 0, &[])[8..24]);
+        let answer = driver.answer(&command(RESOURCE_UNREF, 0, &words(&[9, 0])), 24);
+        assert_eq!(u32_at(&answer, 4), 0);
+    }
+
+    #[test]
+    fn a_drawn_screen_reaches_the_copy_once_flushed() {
+        let mut driver = Driver::new();
+        driver.shown(1);
+        driver.draw(pattern);
+        assert_eq!(driver.transfer(1, SCREEN, 0), OK_NODATA);
+        assert_eq!(driver.device.screen(), None, "nothing before the flush");
+        assert_eq!(driver.flush(1, SCREEN), OK_NODATA);
+        assert_eq!(driver.device.screen(), Some(&screen_of(pattern)[..]));
+    }
+
+    #[test]
+    fn the_screen_changes_only_on_a_flush() {
+        let mut driver = Driver::new();
+        driver.shown(1);
+        driver.draw(pattern);
+        driver.transfer(1, SCREEN, 0);
+        driver.flush(1, SCREEN);
+        driver.draw(|x, y| !pattern(x, y));
+        assert_eq!(driver.transfer(1, SCREEN, 0), OK_NODATA);
+        assert_eq!(driver.device.screen(), Some(&screen_of(pattern)[..]));
+        assert_eq!(driver.flush(1, SCREEN), OK_NODATA);
+        assert_eq!(
+            driver.device.screen(),
+            Some(&screen_of(|x, y| !pattern(x, y))[..])
+        );
+    }
+
+    #[test]
+    fn a_flush_shows_what_was_transferred_and_not_the_backing_since() {
+        let mut driver = Driver::new();
+        driver.shown(1);
+        driver.draw(pattern);
+        driver.transfer(1, SCREEN, 0);
+        driver.draw(|_, _| 0x00ff_ffff);
+        assert_eq!(driver.flush(1, SCREEN), OK_NODATA);
+        assert_eq!(driver.device.screen(), Some(&screen_of(pattern)[..]));
+    }
+
+    #[test]
+    fn a_part_transferred_and_flushed_lands_in_its_place() {
+        let mut driver = Driver::new();
+        driver.shown(1);
+        driver.draw(pattern);
+        let part = [100, 50, 30, 20];
+        let offset = u64::from(50 * WIDTH + 100) * 4;
+        assert_eq!(driver.transfer(1, part, offset), OK_NODATA);
+        assert_eq!(driver.flush(1, part), OK_NODATA);
+        let inside = |x: u32, y: u32| (100..130).contains(&x) && (50..70).contains(&y);
+        let expected = |x, y| if inside(x, y) { pattern(x, y) } else { 0 };
+        assert_eq!(driver.device.screen(), Some(&screen_of(expected)[..]));
+    }
+
+    #[test]
+    fn the_scanout_shows_its_part_of_a_larger_resource_from_the_corner() {
+        let mut driver = Driver::new();
+        assert_eq!(driver.create(1, WIDTH + 10, HEIGHT + 4), OK_NODATA);
+        let stride = (WIDTH + 10) * 4;
+        assert_eq!(
+            driver.attach(1, &[(BACKING, stride * (HEIGHT + 4))]),
+            OK_NODATA
+        );
+        let mut bytes = Vec::new();
+        for y in 0..HEIGHT + 4 {
+            for x in 0..WIDTH + 10 {
+                bytes.extend(pattern(x, y).to_le_bytes());
+            }
+        }
+        driver.memory.write(BACKING, &bytes).unwrap();
+        let whole = [0, 0, WIDTH + 10, HEIGHT + 4];
+        assert_eq!(driver.transfer(1, whole, 0), OK_NODATA);
+        assert_eq!(driver.set_scanout(0, 1, [10, 4, WIDTH, HEIGHT]), OK_NODATA);
+        assert_eq!(driver.flush(1, whole), OK_NODATA);
+        let expected = screen_of(|x, y| pattern(x + 10, y + 4));
+        assert_eq!(driver.device.screen(), Some(&expected[..]));
+    }
+
+    #[test]
+    fn each_format_reaches_the_screen_as_red_green_and_blue() {
+        // A pixel's bytes in memory, and the red, green, and blue they hold.
+        let bytes = [0x11, 0x22, 0x33, 0x44];
+        let cases = [
+            (1, [0x33, 0x22, 0x11]),
+            (2, [0x33, 0x22, 0x11]),
+            (3, [0x22, 0x33, 0x44]),
+            (4, [0x22, 0x33, 0x44]),
+            (67, [0x11, 0x22, 0x33]),
+            (134, [0x11, 0x22, 0x33]),
+            (68, [0x44, 0x33, 0x22]),
+            (121, [0x44, 0x33, 0x22]),
+        ];
+        for (format, rgb) in cases {
+            let mut driver = Driver::new();
+            let body = words(&[1, format, 1, 1]);
+            assert_eq!(driver.send(RESOURCE_CREATE_2D, &body), OK_NODATA);
+            driver.memory.write(BACKING, &bytes).unwrap();
+            assert_eq!(driver.attach(1, &[(BACKING, 4)]), OK_NODATA);
+            assert_eq!(driver.transfer(1, [0, 0, 1, 1], 0), OK_NODATA);
+            assert_eq!(driver.set_scanout(0, 1, [0, 0, 1, 1]), OK_NODATA);
+            assert_eq!(driver.flush(1, [0, 0, 1, 1]), OK_NODATA);
+            assert_eq!(driver.device.screen().unwrap()[..3], rgb, "format {format}");
+        }
+    }
+
+    #[test]
+    fn a_format_of_another_size_is_refused() {
+        let mut driver = Driver::new();
+        for format in [0, 5, 100, u32::MAX] {
+            let body = words(&[1, format, 16, 16]);
+            assert_eq!(
+                driver.send(RESOURCE_CREATE_2D, &body),
+                ERR_INVALID_PARAMETER
+            );
+        }
+    }
+
+    #[test]
+    fn a_flush_of_a_resource_off_the_scanout_writes_nothing() {
+        let mut driver = Driver::new();
+        driver.shown(1);
+        driver.create(2, 16, 16);
+        assert_eq!(driver.flush(2, [0, 0, 16, 16]), OK_NODATA);
+        assert_eq!(driver.set_scanout(0, 0, [0; 4]), OK_NODATA);
+        assert_eq!(driver.flush(1, SCREEN), OK_NODATA);
+        assert_eq!(driver.device.screen(), None);
+    }
+
+    #[test]
+    fn a_freed_resource_leaves_the_scanout_and_keeps_the_screen() {
+        let mut driver = Driver::new();
+        driver.shown(1);
+        driver.draw(pattern);
+        driver.transfer(1, SCREEN, 0);
+        driver.flush(1, SCREEN);
+        assert_eq!(driver.send(RESOURCE_UNREF, &words(&[1, 0])), OK_NODATA);
+        driver.shown(1);
+        assert_eq!(driver.flush(1, [0, 0, 1, 1]), OK_NODATA);
+        let expected = screen_of(|x, y| if x + y == 0 { 0 } else { pattern(x, y) });
+        assert_eq!(driver.device.screen(), Some(&expected[..]));
+    }
+
+    #[test]
+    fn commands_beyond_2d_are_errors() {
+        let mut driver = Driver::new();
+        // Capability sets, EDID, a UUID, a blob, a blob scanout, a 3D
+        // context, and the cursor's commands, which belong on its own queue.
+        for kind in [
+            0x0108,
+            0x0109,
+            0x010a,
+            0x010b,
+            0x010c,
+            0x010d,
+            0x0200,
+            0x0300,
+            0x0301,
+            0,
+            u32::MAX,
+        ] {
+            assert_eq!(driver.send(kind, &[0; 64]), ERR_UNSPEC, "{kind:#x}");
+        }
+    }
+
+    #[test]
+    fn a_short_command_is_an_error_and_changes_nothing() {
+        let mut driver = Driver::new();
+        assert_eq!(
+            driver.send(RESOURCE_CREATE_2D, &words(&[1, B8G8R8X8, 16])),
+            ERR_UNSPEC
+        );
+        assert_eq!(driver.create(1, 16, 16), OK_NODATA);
+        let answer = driver.answer(&[1, 1, 0, 0], 24);
+        assert_eq!(answer, [&words(&[ERR_UNSPEC])[..], &[0; 20]].concat());
+    }
+
+    #[test]
+    fn an_answer_too_big_for_its_room_is_an_error() {
+        let mut driver = Driver::new();
+        let answer = driver.answer(&command(GET_DISPLAY_INFO, 0, &[]), 100);
+        assert_eq!(answer.len(), HEADER);
+        assert_eq!(u32_at(&answer, 0), ERR_UNSPEC);
+        assert!(
+            driver
+                .answer(&command(GET_DISPLAY_INFO, 0, &[]), 23)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_command_split_across_buffers_is_read_whole() {
+        let mut driver = Driver::new();
+        let request = command(RESOURCE_CREATE_2D, 0, &words(&[1, B8G8R8X8, 4, 4]));
+        driver.memory.write(COMMAND, &request).unwrap();
+        driver.memory.write(ANSWER, &[0xff; 24]).unwrap();
+        let len = driver.chain(
+            0,
+            &[
+                (COMMAND, 10, false),
+                (COMMAND + 10, 20, false),
+                (COMMAND + 30, 10, false),
+                (ANSWER, 4, true),
+                (ANSWER + 4, 20, true),
+            ],
+        );
+        assert_eq!(len, 24);
+        let mut kind = [0; 4];
+        driver.memory.read(ANSWER, &mut kind).unwrap();
+        assert_eq!(u32::from_le_bytes(kind), OK_NODATA);
+        assert_eq!(driver.create(1, 4, 4), ERR_INVALID_RESOURCE_ID);
+    }
+
+    #[test]
+    fn resource_ids_must_be_new_and_nonzero() {
+        let mut driver = Driver::new();
+        assert_eq!(driver.create(0, 16, 16), ERR_INVALID_RESOURCE_ID);
+        assert_eq!(driver.create(1, 16, 16), OK_NODATA);
+        assert_eq!(driver.create(1, 16, 16), ERR_INVALID_RESOURCE_ID);
+        assert_eq!(driver.create(2, 0, 16), ERR_INVALID_PARAMETER);
+        assert_eq!(driver.create(2, 16, 0), ERR_INVALID_PARAMETER);
+    }
+
+    #[test]
+    fn each_command_on_a_missing_resource_is_an_error() {
+        let mut driver = Driver::new();
+        let rect = [0, 0, 1, 1];
+        assert_eq!(
+            driver.send(RESOURCE_UNREF, &words(&[1, 0])),
+            ERR_INVALID_RESOURCE_ID
+        );
+        assert_eq!(driver.attach(1, &[(BACKING, 4)]), ERR_INVALID_RESOURCE_ID);
+        assert_eq!(
+            driver.send(RESOURCE_DETACH_BACKING, &words(&[1, 0])),
+            ERR_INVALID_RESOURCE_ID
+        );
+        assert_eq!(driver.set_scanout(0, 1, rect), ERR_INVALID_RESOURCE_ID);
+        assert_eq!(driver.transfer(1, rect, 0), ERR_INVALID_RESOURCE_ID);
+        assert_eq!(driver.flush(1, rect), ERR_INVALID_RESOURCE_ID);
+    }
+
+    #[test]
+    fn there_is_one_scanout() {
+        let mut driver = Driver::new();
+        driver.create(1, 16, 16);
+        assert_eq!(
+            driver.set_scanout(1, 1, [0, 0, 16, 16]),
+            ERR_INVALID_SCANOUT_ID
+        );
+        assert_eq!(
+            driver.set_scanout(u32::MAX, 0, [0; 4]),
+            ERR_INVALID_SCANOUT_ID
+        );
+    }
+
+    #[test]
+    fn a_rectangle_must_lie_inside_its_resource() {
+        let mut driver = Driver::new();
+        driver.create(1, 16, 16);
+        driver.attach(1, &[(BACKING, 16 * 16 * 4)]);
+        for rect in [
+            [0, 0, 17, 16],
+            [0, 1, 16, 16],
+            [16, 0, 1, 1],
+            [0, 0, 0, 16],
+            [0, 0, 16, 0],
+            [u32::MAX, 0, 2, 1],
+            [0, u32::MAX, 1, 2],
+        ] {
+            assert_eq!(
+                driver.set_scanout(0, 1, rect),
+                ERR_INVALID_PARAMETER,
+                "{rect:?}"
+            );
+            assert_eq!(
+                driver.transfer(1, rect, 0),
+                ERR_INVALID_PARAMETER,
+                "{rect:?}"
+            );
+            assert_eq!(driver.flush(1, rect), ERR_INVALID_PARAMETER, "{rect:?}");
+        }
+    }
+
+    #[test]
+    fn a_transfer_needs_a_backing_that_holds_every_row() {
+        let mut driver = Driver::new();
+        driver.create(1, 16, 16);
+        let whole = [0, 0, 16, 16];
+        assert_eq!(driver.transfer(1, whole, 0), ERR_UNSPEC);
+        assert_eq!(driver.attach(1, &[(BACKING, 16 * 16 * 4 - 1)]), OK_NODATA);
+        assert_eq!(driver.transfer(1, whole, 0), ERR_INVALID_PARAMETER);
+        assert_eq!(driver.transfer(1, [0, 0, 16, 15], 63), OK_NODATA);
+        assert_eq!(
+            driver.transfer(1, [0, 0, 16, 15], 64),
+            ERR_INVALID_PARAMETER
+        );
+        assert_eq!(
+            driver.transfer(1, [0, 0, 1, 1], u64::MAX),
+            ERR_INVALID_PARAMETER
+        );
+        assert_eq!(
+            driver.transfer(1, [0, 0, 16, 2], u64::MAX - 64),
+            ERR_INVALID_PARAMETER
+        );
+    }
+
+    #[test]
+    fn a_backing_outside_guest_memory_is_an_error() {
+        let mut driver = Driver::new();
+        driver.create(1, 16, 16);
+        let end = MEMORY as u64;
+        for piece in [(end, 1), (end - 4, 8), (1 << 40, 4096), (u64::MAX - 7, 16)] {
+            assert_eq!(
+                driver.attach(1, &[(BACKING, 64), piece]),
+                ERR_UNSPEC,
+                "{piece:?}"
+            );
+        }
+        assert_eq!(
+            driver.transfer(1, [0, 0, 16, 1], 0),
+            ERR_UNSPEC,
+            "no backing"
+        );
+        assert_eq!(driver.attach(1, &[(end - 1024, 1024)]), OK_NODATA);
+    }
+
+    #[test]
+    fn a_resource_has_one_backing_at_a_time() {
+        let mut driver = Driver::new();
+        driver.create(1, 16, 16);
+        assert_eq!(driver.attach(1, &[(BACKING, 1024)]), OK_NODATA);
+        assert_eq!(driver.attach(1, &[(BACKING, 1024)]), ERR_UNSPEC);
+        let detach = words(&[1, 0]);
+        assert_eq!(driver.send(RESOURCE_DETACH_BACKING, &detach), OK_NODATA);
+        assert_eq!(driver.send(RESOURCE_DETACH_BACKING, &detach), ERR_UNSPEC);
+        assert_eq!(driver.transfer(1, [0, 0, 16, 16], 0), ERR_UNSPEC);
+        assert_eq!(driver.attach(1, &[(BACKING, 1024)]), OK_NODATA);
+    }
+
+    #[test]
+    fn backings_hold_a_bounded_number_of_pieces() {
+        let mut driver = Driver::new();
+        driver.create(1, 16, 16);
+        driver.create(2, 16, 16);
+        let pieces = vec![(BACKING, 0); MAX_PIECES];
+        assert_eq!(driver.attach(1, &pieces[..MAX_PIECES - 1]), OK_NODATA);
+        assert_eq!(driver.attach(2, &pieces[..2]), ERR_UNSPEC);
+        assert_eq!(driver.attach(2, &pieces[..1]), OK_NODATA);
+        assert_eq!(driver.send(RESOURCE_UNREF, &words(&[2, 0])), OK_NODATA);
+        assert_eq!(
+            driver.send(RESOURCE_DETACH_BACKING, &words(&[1, 0])),
+            OK_NODATA
+        );
+        assert_eq!(driver.attach(1, &pieces), OK_NODATA);
+        // A count far past the pieces sent is refused before any is read.
+        driver.create(3, 16, 16);
+        let body = words(&[3, u32::MAX]);
+        assert_eq!(driver.send(RESOURCE_ATTACH_BACKING, &body), ERR_UNSPEC);
+    }
+
+    #[test]
+    fn a_backing_with_fewer_pieces_than_it_says_is_an_error() {
+        let mut driver = Driver::new();
+        driver.create(1, 16, 16);
+        let mut body = words(&[1, 2]);
+        body.extend(BACKING.to_le_bytes());
+        body.extend(words(&[64, 0]));
+        assert_eq!(driver.send(RESOURCE_ATTACH_BACKING, &body), ERR_UNSPEC);
+        assert_eq!(driver.transfer(1, [0, 0, 16, 1], 0), ERR_UNSPEC);
+    }
+
+    #[test]
+    fn resources_are_bounded_in_count() {
+        let mut driver = Driver::new();
+        for id in 1..=MAX_RESOURCES as u32 {
+            assert_eq!(driver.create(id, 1, 1), OK_NODATA);
+        }
+        assert_eq!(driver.create(1000, 1, 1), ERR_OUT_OF_MEMORY);
+        assert_eq!(driver.send(RESOURCE_UNREF, &words(&[1, 0])), OK_NODATA);
+        assert_eq!(driver.create(1000, 1, 1), OK_NODATA);
+    }
+
+    #[test]
+    fn resources_are_bounded_in_bytes() {
+        let mut driver = Driver::new();
+        // Each holds a quarter of the bound.
+        let side = 2048;
+        for id in 1..=4 {
+            assert_eq!(driver.create(id, side, side), OK_NODATA);
+        }
+        assert_eq!(driver.create(5, 1, 1), ERR_OUT_OF_MEMORY);
+        assert_eq!(driver.create(5, u32::MAX, u32::MAX), ERR_OUT_OF_MEMORY);
+        assert_eq!(driver.send(RESOURCE_UNREF, &words(&[4, 0])), OK_NODATA);
+        assert_eq!(driver.create(5, side, side + 1), ERR_OUT_OF_MEMORY);
+        assert_eq!(driver.create(5, side, side), OK_NODATA);
+    }
+
+    #[test]
+    fn a_reset_forgets_every_resource_and_keeps_the_screen() {
+        let mut driver = Driver::new();
+        driver.shown(1);
+        driver.draw(pattern);
+        driver.transfer(1, SCREEN, 0);
+        driver.flush(1, SCREEN);
+        driver.set(STATUS, 0);
+        driver.published = [0; 2];
+        driver.start();
+        assert_eq!(driver.device.screen(), Some(&screen_of(pattern)[..]));
+        assert_eq!(driver.flush(1, [0, 0, 1, 1]), ERR_INVALID_RESOURCE_ID);
+        for id in 1..=MAX_RESOURCES as u32 {
+            assert_eq!(driver.create(id, 1, 1), OK_NODATA);
+        }
+    }
+
+    #[test]
+    fn the_cursor_s_queue_is_handed_back_unanswered() {
+        let mut driver = Driver::new();
+        let request = command(0x0300, 0, &[0; 32]);
+        driver.memory.write(COMMAND, &request).unwrap();
+        let len = driver.chain(1, &[(COMMAND, request.len() as u32, false)]);
+        assert_eq!(len, 0);
+        assert_eq!(driver.device.screen(), None);
+    }
+
+    #[test]
+    fn nothing_is_served_before_the_driver_is_ready() {
+        let mut driver = Driver::new();
+        driver.set(STATUS, 0);
+        driver
+            .memory
+            .write(COMMAND, &command(GET_DISPLAY_INFO, 0, &[]))
+            .unwrap();
+        driver
+            .memory
+            .write(available(0) + 2, &1_u16.to_le_bytes())
+            .unwrap();
+        assert!(!driver.set(QUEUE_NOTIFY, 0));
+    }
+}

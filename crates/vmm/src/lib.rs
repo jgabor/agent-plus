@@ -6,6 +6,7 @@ pub mod boot;
 pub mod confine;
 pub mod deadline;
 pub mod fs;
+pub mod gpu;
 pub mod initramfs;
 pub mod net;
 pub mod serial;

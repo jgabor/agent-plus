@@ -21,7 +21,8 @@
 //! Linux in the guest has no `/dev/mem`, `iopl`, modules, or kexec, so root
 //! there can't reach a port or a queue directly. Those attacks are a small
 //! kernel of their own, which is what a guest whose kernel has been taken over
-//! could run.
+//! could run. So are the commands such a kernel sends a display device, which
+//! only a machine booted with one has.
 
 #![cfg(target_os = "linux")]
 
@@ -74,8 +75,12 @@ enum Attack {
         urls: Vec<Vec<u8>>,
         answer: bool,
     },
-    /// A kernel of its own, with no Linux under it.
-    Kernel(Vec<u8>),
+    /// A kernel of its own, with no Linux under it, on a machine with a
+    /// display device or without one.
+    Kernel {
+        image: Vec<u8>,
+        display: bool,
+    },
 }
 
 /// How a case must end.
@@ -548,6 +553,11 @@ fn output_case() -> Case {
 
 const DEVICE: u32 = 0xd000_0000;
 const DEVICE_END: u32 = 0xd000_1000;
+/// A machine whose only device beside the vsock device's is a display has it
+/// in the next slot.
+const DISPLAY: u32 = DEVICE_END;
+/// The end of a run's memory, which SPEC.md's Run section gives as 512 MiB.
+const RAM_END: u64 = 512 << 20;
 const PAST_RAM: u32 = 0x1000_0000;
 const HIGH_HOLE: u32 = 0xf000_0000;
 const KERNEL_ADDRESS: u64 = 0x20_0000;
@@ -558,7 +568,23 @@ const AVAILABLE: u32 = 0x30_1000;
 const USED: u32 = 0x30_2000;
 const QUEUE_SIZE: u32 = 8;
 const NEXT: u16 = 1;
+const WRITE: u16 = 2;
 const INDIRECT: u16 = 4;
+/// Where a display case's commands, their answers, and its backing lie.
+const COMMANDS: u32 = 0x34_0000;
+const ANSWERS: u32 = 0x35_0000;
+const BACKING: u64 = 0x36_0000;
+
+const GET_DISPLAY_INFO: u32 = 0x0100;
+const RESOURCE_CREATE_2D: u32 = 0x0101;
+const RESOURCE_FLUSH: u32 = 0x0104;
+const TRANSFER_TO_HOST_2D: u32 = 0x0105;
+const RESOURCE_ATTACH_BACKING: u32 = 0x0106;
+const OK_NODATA: u32 = 0x1100;
+const OK_DISPLAY_INFO: u32 = 0x1101;
+const ERR_UNSPEC: u32 = 0x1200;
+const ERR_OUT_OF_MEMORY: u32 = 0x1201;
+const ERR_INVALID_PARAMETER: u32 = 0x1205;
 
 /// Hand-assembled 32-bit x86, as the PVH entry finds the CPU: paging off,
 /// flat segments, and interrupts masked.
@@ -580,6 +606,16 @@ impl Code {
 
     fn register(&mut self, offset: u32, value: u32) -> &mut Self {
         self.store(DEVICE + offset, value)
+    }
+
+    /// Spins until the timeout, which fails the case, unless the dword at
+    /// `address` holds `value`.
+    /// `cmp dword [address], value; je +2; jmp $`
+    fn spin_unless(&mut self, address: u32, value: u32) -> &mut Self {
+        self.bytes(&[0x81, 0x3d]);
+        self.bytes(&address.to_le_bytes());
+        self.bytes(&value.to_le_bytes());
+        self.bytes(&[0x74, 0x02, 0xeb, 0xfe])
     }
 
     /// `mov eax, [address]`
@@ -631,11 +667,7 @@ impl Code {
     /// until the timeout, which fails the case. A chain the device refuses
     /// never reaches the ring, however many were offered.
     fn stop_unless_refused_all(&mut self) -> Vec<u8> {
-        self.bytes(&[0x81, 0x3d]);
-        self.bytes(&USED.to_le_bytes());
-        self.bytes(&0_u32.to_le_bytes());
-        self.bytes(&[0x74, 0x02, 0xeb, 0xfe]);
-        self.stop()
+        self.spin_unless(USED, 0).stop()
     }
 
     /// Spins forever, so that only the timeout ends the guest.
@@ -647,21 +679,57 @@ impl Code {
     /// Takes the device through feature negotiation, with transmit queue
     /// tables at `descriptors`.
     fn start_device(&mut self, descriptors: u64) -> &mut Self {
-        self.register(0x070, 1)
-            .register(0x070, 3)
-            .register(0x024, 1)
-            .register(0x020, 1)
-            .register(0x070, 11)
-            .register(0x030, 1)
-            .register(0x038, QUEUE_SIZE)
-            .register(0x080, descriptors as u32)
-            .register(0x084, (descriptors >> 32) as u32)
-            .register(0x090, AVAILABLE)
-            .register(0x094, 0)
-            .register(0x0a0, USED)
-            .register(0x0a4, 0)
-            .register(0x044, 1)
-            .register(0x070, 15)
+        self.start_queue(DEVICE, 1, descriptors)
+    }
+
+    /// Takes the device at `base` through feature negotiation, with `queue`'s
+    /// tables at `descriptors`.
+    fn start_queue(&mut self, base: u32, queue: u32, descriptors: u64) -> &mut Self {
+        for (offset, value) in [
+            (0x070, 1),
+            (0x070, 3),
+            (0x024, 1),
+            (0x020, 1),
+            (0x070, 11),
+            (0x030, queue),
+            (0x038, QUEUE_SIZE),
+            (0x080, descriptors as u32),
+            (0x084, (descriptors >> 32) as u32),
+            (0x090, AVAILABLE),
+            (0x094, 0),
+            (0x0a0, USED),
+            (0x0a4, 0),
+            (0x044, 1),
+            (0x070, 15),
+        ] {
+            self.store(base + offset, value);
+        }
+        self
+    }
+
+    /// Puts `command` in memory as the display's chain `slot`, with `room`
+    /// bytes for its answer. Its head is descriptor `2 * slot`.
+    fn command(&mut self, slot: u32, command: &[u32], room: u32) -> &mut Self {
+        let at = COMMANDS + slot * 0x100;
+        for (index, word) in command.iter().enumerate() {
+            self.store(at + 4 * index as u32, *word);
+        }
+        let answer = u64::from(answer(slot));
+        let len = 4 * command.len() as u32;
+        self.descriptor(2 * slot, u64::from(at), len, NEXT, 2 * slot as u16 + 1)
+            .descriptor(2 * slot + 1, answer, room, WRITE, 0)
+    }
+
+    /// Makes the first `count` of the display's chains available, and rings
+    /// its bell.
+    fn publish_commands(&mut self, count: u32) -> &mut Self {
+        for pair in 0..count.div_ceil(2) {
+            let head = 4 * pair;
+            self.store(AVAILABLE + 4 + 4 * pair, head | (head + 2) << 16);
+        }
+        self.store(AVAILABLE, count << 16)
+            .store(DISPLAY + 0x050, 0)
+            .load(DISPLAY + 0x070)
     }
 
     fn descriptor(
@@ -687,6 +755,18 @@ impl Code {
             // The read proves the VMM came back from handling the bell.
             .load(DEVICE + 0x070)
     }
+}
+
+/// Where the display writes its answer to chain `slot`.
+fn answer(slot: u32) -> u32 {
+    ANSWERS + slot * 0x200
+}
+
+/// A display command: its header, with no fence, then `body`.
+fn display_command(kind: u32, body: &[u32]) -> Vec<u32> {
+    let mut words = vec![kind, 0, 0, 0, 0, 0];
+    words.extend_from_slice(body);
+    words
 }
 
 /// An uncompressed `vmlinux` that runs `code` from its PVH entry.
@@ -728,7 +808,10 @@ fn kernel_with(code: &[u8]) -> Vec<u8> {
 fn kernel_case(name: &str, code: Vec<u8>, reason: &'static str) -> Case {
     Case {
         name: format!("kernel/{name}"),
-        attack: Attack::Kernel(kernel_with(&code)),
+        attack: Attack::Kernel {
+            image: kernel_with(&code),
+            display: false,
+        },
         command: false,
         expect: Expect::Refused(reason),
         marker: None,
@@ -857,6 +940,131 @@ fn device_cases() -> Vec<Case> {
     cases
 }
 
+/// What a kernel of its own sends a display device. Each case stops only
+/// once the device has answered every command as it should, so a device
+/// that never ran, or took what it should refuse, fails it.
+fn display_cases() -> Vec<Case> {
+    const STOPPED: &str = "before its init reported ready";
+    let case = |name: &str, code: Vec<u8>| {
+        let mut case = kernel_case(&format!("display/{name}"), code, STOPPED);
+        case.attack = match case.attack {
+            Attack::Kernel { image, .. } => Attack::Kernel {
+                image,
+                display: true,
+            },
+            attack => attack,
+        };
+        case
+    };
+    // Each command, with room for its answer, and the answer each must get.
+    let answered = |name: &str, commands: &[(Vec<u32>, u32)], answers: &[u32]| {
+        let mut code = Code::default();
+        code.start_queue(DISPLAY, 0, u64::from(DESCRIPTORS));
+        for (slot, (command, room)) in commands.iter().enumerate() {
+            code.command(slot as u32, command, *room);
+        }
+        code.publish_commands(commands.len() as u32);
+        for (slot, kind) in answers.iter().enumerate() {
+            code.spin_unless(answer(slot as u32), *kind);
+        }
+        case(name, code.stop())
+    };
+    let create = || (display_command(RESOURCE_CREATE_2D, &[1, 2, 16, 16]), 24);
+    let attach = |address: u64, len: u32| {
+        let piece = [1, 1, address as u32, (address >> 32) as u32, len, 0];
+        (display_command(RESOURCE_ATTACH_BACKING, &piece), 24)
+    };
+    let transfer = |width: u32| {
+        let body = [0, 0, width, 16, 0, 0, 1, 0];
+        (display_command(TRANSFER_TO_HOST_2D, &body), 24)
+    };
+    let outside = [OK_NODATA, ERR_UNSPEC, ERR_UNSPEC];
+
+    // The device answers a command it serves, so the errors below are its.
+    let mut code = Code::default();
+    code.start_queue(DISPLAY, 0, u64::from(DESCRIPTORS))
+        .command(0, &display_command(GET_DISPLAY_INFO, &[]), 408)
+        .publish_commands(1)
+        .spin_unless(answer(0), OK_DISPLAY_INFO)
+        .spin_unless(answer(0) + 32, 1280)
+        .spin_unless(answer(0) + 36, 800);
+    let mut cases = vec![case("control-display-info", code.stop())];
+    cases.extend([
+        answered(
+            "unknown-command",
+            &[(display_command(0x0200, &[0; 8]), 24)],
+            &[ERR_UNSPEC],
+        ),
+        answered(
+            "short-command",
+            &[(display_command(RESOURCE_CREATE_2D, &[]), 24)],
+            &[ERR_UNSPEC],
+        ),
+        answered(
+            "oversized-resource",
+            &[(
+                display_command(RESOURCE_CREATE_2D, &[1, 2, 0x1_0000, 0x1_0000]),
+                24,
+            )],
+            &[ERR_OUT_OF_MEMORY],
+        ),
+        answered(
+            "too-many-pieces",
+            &[
+                create(),
+                (display_command(RESOURCE_ATTACH_BACKING, &[1, u32::MAX]), 24),
+            ],
+            &[OK_NODATA, ERR_UNSPEC],
+        ),
+        answered(
+            "backing-outside-ram",
+            &[create(), attach(1 << 40, 4096), transfer(16)],
+            &outside,
+        ),
+        answered(
+            "backing-past-the-end",
+            &[create(), attach(RAM_END - 0x800, 0x1000), transfer(16)],
+            &outside,
+        ),
+        answered(
+            "backing-that-wraps",
+            &[create(), attach(u64::MAX - 7, 16), transfer(16)],
+            &outside,
+        ),
+        answered(
+            "transfer-outside-the-resource",
+            &[
+                create(),
+                attach(BACKING, 1024),
+                transfer(17),
+                (display_command(RESOURCE_FLUSH, &[16, 0, 1, 1, 1, 0]), 24),
+            ],
+            &[
+                OK_NODATA,
+                OK_NODATA,
+                ERR_INVALID_PARAMETER,
+                ERR_INVALID_PARAMETER,
+            ],
+        ),
+    ]);
+
+    const WRITE_ECX: [u8; 2] = [0x89, 0x01];
+    const READ_ECX: [u8; 2] = [0x8b, 0x01];
+    let mut code = Code::default();
+    code.every_dword(READ_ECX, DISPLAY, DISPLAY + 0x1000)
+        .every_dword(WRITE_ECX, DISPLAY, DISPLAY + 0x1000);
+    cases.push(case("every-register", code.stop()));
+    // The same, ending in a spin. A fault would end this guest early.
+    let mut code = Code::default();
+    code.every_dword(READ_ECX, DISPLAY, DISPLAY + 0x1000)
+        .every_dword(WRITE_ECX, DISPLAY, DISPLAY + 0x1000);
+    let mut control = case("control", code.spin());
+    control.expect = Expect::Refused("didn't finish");
+    control.short_timeout = true;
+    cases.push(control);
+    cases
+}
+
 fn cases(tripwire: &Path) -> Vec<Case> {
     let mut cases = channel_cases(tripwire);
     cases.push(output_case());
@@ -871,12 +1079,13 @@ fn cases(tripwire: &Path) -> Vec<Case> {
         short_timeout: false,
     });
     cases.extend(device_cases());
+    cases.extend(display_cases());
     cases
 }
 
 /// Every attack the floor promises, written apart from the code that builds
 /// them, so that dropping one fails the check.
-const REQUIRED_CASES: [&str; 48] = [
+const REQUIRED_CASES: [&str; 59] = [
     "before-ready/ready-with-a-command",
     "before-ready/stdout",
     "before-ready/stderr",
@@ -925,6 +1134,17 @@ const REQUIRED_CASES: [&str; 48] = [
     "kernel/hypercall",
     "kernel/unknown-exit",
     "kernel/control",
+    "kernel/display/control-display-info",
+    "kernel/display/unknown-command",
+    "kernel/display/short-command",
+    "kernel/display/oversized-resource",
+    "kernel/display/too-many-pieces",
+    "kernel/display/backing-outside-ram",
+    "kernel/display/backing-past-the-end",
+    "kernel/display/backing-that-wraps",
+    "kernel/display/transfer-outside-the-resource",
+    "kernel/display/every-register",
+    "kernel/display/control",
 ];
 
 /// The first required attack that `names` doesn't hold.
@@ -975,7 +1195,12 @@ fn write_case_files(directory: &Path, case: &Case) {
                 fs::write(directory.join("answer"), "").unwrap();
             }
         }
-        Attack::Kernel(image) => fs::write(directory.join("kernel"), image).unwrap(),
+        Attack::Kernel { image, display } => {
+            fs::write(directory.join("kernel"), image).unwrap();
+            if *display {
+                fs::write(directory.join("display"), "").unwrap();
+            }
+        }
     }
 }
 
@@ -1282,7 +1507,7 @@ fn vm_owner_process() {
     let (mut requests, mut questions) = (0, 0);
     // What a yes bound stays bound, as `ap run` holds it.
     let mut callbacks = Vec::new();
-    let result = boot::boot(guest, |report| match report {
+    let on_report = |report: Report| match report {
         Report::Ready(_) | Report::Exec(..) | Report::ExecTook(_) => {}
         Report::Stdout(bytes) => {
             plant(vmm, bytes);
@@ -1302,7 +1527,13 @@ fn vm_owner_process() {
                 }
             }
         }
-    });
+    };
+    // Only the display's attacks need the device. The VMM's copy of the
+    // screen is the device's own, and goes nowhere.
+    let result = match directory.join("display").exists() {
+        true => boot::boot_displayed(guest, &mut None, on_report),
+        false => boot::boot(guest, on_report),
+    };
     if open.is_some() {
         out.extend(opened_listening(requests, questions, listening_sockets()));
     }

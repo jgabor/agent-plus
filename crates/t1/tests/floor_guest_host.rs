@@ -21,8 +21,9 @@
 //! Linux in the guest has no `/dev/mem`, `iopl`, modules, or kexec, so root
 //! there can't reach a port or a queue directly. Those attacks are a small
 //! kernel of their own, which is what a guest whose kernel has been taken over
-//! could run. So are the commands such a kernel sends a display device, which
-//! only a machine booted with one has.
+//! could run. So are the commands such a kernel sends a display device, and
+//! what it sends a keyboard or a pointer, which only a machine booted with a
+//! desktop has.
 
 #![cfg(target_os = "linux")]
 
@@ -76,10 +77,10 @@ enum Attack {
         answer: bool,
     },
     /// A kernel of its own, with no Linux under it, on a machine with a
-    /// display device or without one.
+    /// desktop's devices or without them.
     Kernel {
         image: Vec<u8>,
-        display: bool,
+        desktop: bool,
     },
 }
 
@@ -553,9 +554,11 @@ fn output_case() -> Case {
 
 const DEVICE: u32 = 0xd000_0000;
 const DEVICE_END: u32 = 0xd000_1000;
-/// A machine whose only device beside the vsock device's is a display has it
-/// in the next slot.
+/// A machine whose only devices beside the vsock device's are a desktop's
+/// has its display in the next slot, then its keyboard and its pointer.
 const DISPLAY: u32 = DEVICE_END;
+const KEYBOARD: u32 = DISPLAY + 0x1000;
+const POINTER: u32 = KEYBOARD + 0x1000;
 /// The end of a run's memory, which SPEC.md's Run section gives as 512 MiB.
 const RAM_END: u64 = 512 << 20;
 const PAST_RAM: u32 = 0x1000_0000;
@@ -602,10 +605,6 @@ impl Code {
         self.bytes(&[0xc7, 0x05]);
         self.bytes(&address.to_le_bytes());
         self.bytes(&value.to_le_bytes())
-    }
-
-    fn register(&mut self, offset: u32, value: u32) -> &mut Self {
-        self.store(DEVICE + offset, value)
     }
 
     /// Spins until the timeout, which fails the case, unless the dword at
@@ -749,11 +748,17 @@ impl Code {
 
     /// Makes `head` available, as ring entry `index - 1`, and rings the bell.
     fn publish(&mut self, head: u32, index: u32) -> &mut Self {
+        self.publish_on(DEVICE, 1, head, index)
+    }
+
+    /// Makes `head` available on `queue` of the device at `base`, and rings
+    /// its bell.
+    fn publish_on(&mut self, base: u32, queue: u32, head: u32, index: u32) -> &mut Self {
         self.store(AVAILABLE, index << 16)
             .store(AVAILABLE + 4, head)
-            .register(0x050, 1)
+            .store(base + 0x050, queue)
             // The read proves the VMM came back from handling the bell.
-            .load(DEVICE + 0x070)
+            .load(base + 0x070)
     }
 }
 
@@ -810,7 +815,7 @@ fn kernel_case(name: &str, code: Vec<u8>, reason: &'static str) -> Case {
         name: format!("kernel/{name}"),
         attack: Attack::Kernel {
             image: kernel_with(&code),
-            display: false,
+            desktop: false,
         },
         command: false,
         expect: Expect::Refused(reason),
@@ -940,22 +945,25 @@ fn device_cases() -> Vec<Case> {
     cases
 }
 
+/// A case for a kernel of its own on a machine with a desktop, which stops
+/// before the init ever reports.
+fn desktop_case(name: &str, code: Vec<u8>) -> Case {
+    let mut case = kernel_case(name, code, "before its init reported ready");
+    case.attack = match case.attack {
+        Attack::Kernel { image, .. } => Attack::Kernel {
+            image,
+            desktop: true,
+        },
+        attack => attack,
+    };
+    case
+}
+
 /// What a kernel of its own sends a display device. Each case stops only
 /// once the device has answered every command as it should, so a device
 /// that never ran, or took what it should refuse, fails it.
 fn display_cases() -> Vec<Case> {
-    const STOPPED: &str = "before its init reported ready";
-    let case = |name: &str, code: Vec<u8>| {
-        let mut case = kernel_case(&format!("display/{name}"), code, STOPPED);
-        case.attack = match case.attack {
-            Attack::Kernel { image, .. } => Attack::Kernel {
-                image,
-                display: true,
-            },
-            attack => attack,
-        };
-        case
-    };
+    let case = |name: &str, code: Vec<u8>| desktop_case(&format!("display/{name}"), code);
     // Each command, with room for its answer, and the answer each must get.
     let answered = |name: &str, commands: &[(Vec<u32>, u32)], answers: &[u32]| {
         let mut code = Code::default();
@@ -1065,6 +1073,90 @@ fn display_cases() -> Vec<Case> {
     cases
 }
 
+/// What a kernel of its own sends a keyboard or a pointer: config space
+/// queries and writes, and chains on the queues. The host sends neither
+/// device events here, so the event queue has nothing to take. Each case
+/// stops only once the devices have answered as they should.
+fn input_cases() -> Vec<Case> {
+    const WRITE_ECX: [u8; 2] = [0x89, 0x01];
+    const READ_ECX: [u8; 2] = [0x8b, 0x01];
+    let case = |name: &str, code: Vec<u8>| desktop_case(&format!("input/{name}"), code);
+    let far = 1_u64 << 40;
+
+    // A query's select and subselect read back, beside the size of its
+    // answer, so the errors below are the devices'.
+    let mut code = Code::default();
+    code.store(KEYBOARD + 0x100, 0x01)
+        .spin_unless(KEYBOARD + 0x100, 0x000f_0001)
+        .spin_unless(KEYBOARD + 0x108, u32::from_le_bytes(*b"Agen"))
+        .store(POINTER + 0x100, 0x0012)
+        .spin_unless(POINTER + 0x100, 0x0014_0012)
+        .spin_unless(POINTER + 0x10c, 1279);
+    let mut cases = vec![case("control-config", code.stop())];
+
+    // Every dword of config space written, and read back: only the select
+    // and subselect are kept, and a query nobody answers has size zero.
+    for (name, base) in [("keyboard", KEYBOARD), ("pointer", POINTER)] {
+        let mut code = Code::default();
+        code.every_dword(WRITE_ECX, base + 0x100, base + 0x1000)
+            .every_dword(READ_ECX, base + 0x100, base + 0x1000)
+            .spin_unless(base + 0x100, 0x0000_a5a5)
+            .spin_unless(base + 0x108, 0);
+        cases.push(case(&format!("{name}-config"), code.stop()));
+    }
+
+    // Chains on the status queue that break the ring's rules.
+    let status = |name: &str, build: &dyn Fn(&mut Code)| {
+        let mut code = Code::default();
+        code.start_queue(KEYBOARD, 1, u64::from(DESCRIPTORS));
+        build(&mut code);
+        code.publish_on(KEYBOARD, 1, 0, 1);
+        case(name, code.stop_unless_refused_all())
+    };
+    cases.extend([
+        status("status-outside-ram", &|code| {
+            code.descriptor(0, far, 4096, 0, 0);
+        }),
+        status("status-that-wraps", &|code| {
+            code.descriptor(0, u64::MAX - 7, 16, 0, 0);
+        }),
+        status("status-that-loops", &|code| {
+            code.descriptor(0, 0x31_0000, 16, NEXT, 0);
+        }),
+    ]);
+    // A good chain of status is taken, and goes back with nothing written.
+    let mut code = Code::default();
+    code.start_queue(KEYBOARD, 1, u64::from(DESCRIPTORS))
+        .store(0x31_0000, 0x5a5a_5a5a)
+        .descriptor(0, 0x31_0000, 0x1_0000, 0, 0)
+        .publish_on(KEYBOARD, 1, 0, 1)
+        .spin_unless(USED, 1 << 16)
+        .spin_unless(USED + 8, 0)
+        .spin_unless(0x31_0000, 0x5a5a_5a5a);
+    cases.push(case("status-ignored", code.stop()));
+    // The pointer gets a bad chain on its event queue, which nothing waits
+    // to fill.
+    let mut code = Code::default();
+    code.start_queue(POINTER, 0, u64::from(DESCRIPTORS))
+        .descriptor(0, far, 4096, WRITE, 0)
+        .publish_on(POINTER, 0, 0, 1);
+    cases.push(case("events-outside-ram", code.stop_unless_refused_all()));
+
+    let mut code = Code::default();
+    code.every_dword(READ_ECX, KEYBOARD, POINTER + 0x1000)
+        .every_dword(WRITE_ECX, KEYBOARD, POINTER + 0x1000);
+    cases.push(case("every-register", code.stop()));
+    // The same, ending in a spin. A fault would end this guest early.
+    let mut code = Code::default();
+    code.every_dword(READ_ECX, KEYBOARD, POINTER + 0x1000)
+        .every_dword(WRITE_ECX, KEYBOARD, POINTER + 0x1000);
+    let mut control = case("control", code.spin());
+    control.expect = Expect::Refused("didn't finish");
+    control.short_timeout = true;
+    cases.push(control);
+    cases
+}
+
 fn cases(tripwire: &Path) -> Vec<Case> {
     let mut cases = channel_cases(tripwire);
     cases.push(output_case());
@@ -1080,12 +1172,13 @@ fn cases(tripwire: &Path) -> Vec<Case> {
     });
     cases.extend(device_cases());
     cases.extend(display_cases());
+    cases.extend(input_cases());
     cases
 }
 
 /// Every attack the floor promises, written apart from the code that builds
 /// them, so that dropping one fails the check.
-const REQUIRED_CASES: [&str; 59] = [
+const REQUIRED_CASES: [&str; 69] = [
     "before-ready/ready-with-a-command",
     "before-ready/stdout",
     "before-ready/stderr",
@@ -1145,6 +1238,16 @@ const REQUIRED_CASES: [&str; 59] = [
     "kernel/display/transfer-outside-the-resource",
     "kernel/display/every-register",
     "kernel/display/control",
+    "kernel/input/control-config",
+    "kernel/input/keyboard-config",
+    "kernel/input/pointer-config",
+    "kernel/input/status-outside-ram",
+    "kernel/input/status-that-wraps",
+    "kernel/input/status-that-loops",
+    "kernel/input/status-ignored",
+    "kernel/input/events-outside-ram",
+    "kernel/input/every-register",
+    "kernel/input/control",
 ];
 
 /// The first required attack that `names` doesn't hold.
@@ -1195,10 +1298,10 @@ fn write_case_files(directory: &Path, case: &Case) {
                 fs::write(directory.join("answer"), "").unwrap();
             }
         }
-        Attack::Kernel { image, display } => {
+        Attack::Kernel { image, desktop } => {
             fs::write(directory.join("kernel"), image).unwrap();
-            if *display {
-                fs::write(directory.join("display"), "").unwrap();
+            if *desktop {
+                fs::write(directory.join("desktop"), "").unwrap();
             }
         }
     }
@@ -1528,9 +1631,9 @@ fn vm_owner_process() {
             }
         }
     };
-    // Only the display's attacks need the device. The VMM's copy of the
+    // Only the desktop's attacks need its devices. The VMM's copy of the
     // screen is the device's own, and goes nowhere.
-    let result = match directory.join("display").exists() {
+    let result = match directory.join("desktop").exists() {
         true => boot::boot_desktop(guest, &mut None, on_report),
         false => boot::boot(guest, on_report),
     };

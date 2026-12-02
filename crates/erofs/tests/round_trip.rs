@@ -1016,13 +1016,21 @@ fn var(name: &str) -> std::ffi::OsString {
     std::env::var_os(name).unwrap_or_else(|| panic!("{name:?} is set"))
 }
 
-/// The OS layer that `AP_OS_IMAGE` names, above the one that `AP_OS_LOWER`
-/// names if it names one, as the guest sees them, and each inode's owner.
+/// The OS layer that `AP_OS_IMAGE` names, above the ones that `AP_OS_LOWER`
+/// names, lowest first and split by `:`, as the guest sees them, and each
+/// inode's owner in the layer.
 fn os_layers() -> (Tree, BTreeMap<Vec<u8>, (u16, u16)>) {
-    let read = |path| Reader::read_all(&fs::read(path).expect("read an image"));
-    let (tree, _, owners) = read(var("AP_OS_IMAGE"));
-    match std::env::var_os("AP_OS_LOWER").filter(|lower| !lower.is_empty()) {
-        Some(lower) => (overlay(read(lower).0, tree), owners),
+    let read = |path: &OsStr| Reader::read_all(&fs::read(path).expect("read an image"));
+    let (tree, _, owners) = read(&var("AP_OS_IMAGE"));
+    let lower = std::env::var_os("AP_OS_LOWER").unwrap_or_default();
+    let lower = lower
+        .as_bytes()
+        .split(|b| *b == b':')
+        .filter(|path| !path.is_empty())
+        .map(|path| read(OsStr::from_bytes(path)).0)
+        .reduce(overlay);
+    match lower {
+        Some(lower) => (overlay(lower, tree), owners),
         None => (tree, owners),
     }
 }
@@ -1152,6 +1160,116 @@ fn the_standard_layer_gives_agent_its_home() {
         let want = if home { (1000, 1000) } else { (0, 0) };
         assert_eq!(owner, want, "{}", String::from_utf8_lossy(&path));
     }
+}
+
+/// `guest/os/build.sh` runs this on the desktop layer above standard and
+/// minimal. Each program runs, and each script has a font with its glyphs.
+#[test]
+#[ignore = "needs AP_OS_IMAGE and AP_OS_LOWER, which guest/os/build.sh sets"]
+fn the_desktop_layer_holds_chromium_xwayland_keymaps_and_fonts() {
+    let (root, _) = os_layers();
+    let programs = [
+        "usr/bin/chromium",
+        "usr/lib/chromium/chromium",
+        "usr/bin/Xwayland",
+    ];
+    let missing: Vec<_> = programs.iter().filter(|path| !runs(&root, path)).collect();
+    assert!(missing.is_empty(), "these don't run: {missing:?}");
+    let xkb = "usr/share/X11/xkb";
+    for path in [
+        "usr/lib/x86_64-linux-gnu/libxkbcommon.so.0".to_string(),
+        format!("{xkb}/rules/evdev"),
+        format!("{xkb}/keycodes/evdev"),
+        format!("{xkb}/symbols/us"),
+        format!("{xkb}/symbols/de"),
+    ] {
+        assert!(
+            matches!(resolve(&root, &path), Some(Tree::File(..))),
+            "{path} is a file"
+        );
+    }
+    // A letter of each script, and the font that must draw it.
+    let fonts = [
+        ("Latin", 'Å', "truetype/liberation/LiberationSans-Regular.ttf"),
+        ("Greek", 'Ω', "truetype/liberation/LiberationSans-Regular.ttf"),
+        ("Cyrillic", 'Ж', "truetype/liberation/LiberationSans-Regular.ttf"),
+        ("Han", '漢', "opentype/noto/NotoSansCJK-Regular.ttc"),
+        ("Hiragana", 'あ', "opentype/noto/NotoSansCJK-Regular.ttc"),
+        ("Hangul", '한', "opentype/noto/NotoSansCJK-Regular.ttc"),
+        ("emoji", '😀', "truetype/noto/NotoColorEmoji.ttf"),
+    ];
+    for (script, letter, font) in fonts {
+        let path = format!("usr/share/fonts/{font}");
+        let Some(Tree::File(_, data)) = resolve(&root, &path) else {
+            panic!("{path} is a file, for {script}");
+        };
+        assert!(has_glyph(data, letter), "{path} draws {script} {letter}");
+    }
+    // The reader can say no, too.
+    let path = "usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf";
+    let Some(Tree::File(_, latin)) = resolve(&root, path) else {
+        panic!("{path} is a file");
+    };
+    assert!(!has_glyph(latin, '漢'), "{path} draws no Han");
+}
+
+/// Whether the font, or the first font of a collection, maps `letter` to a
+/// glyph, read from its `cmap` table's format 4 or 12 subtable for Unicode.
+/// The layout is in the OpenType specification's `cmap` chapter.
+fn has_glyph(font: &[u8], letter: char) -> bool {
+    let be16 = |at: usize| u16::from_be_bytes([font[at], font[at + 1]]);
+    let be32 = |at: usize| u32::from_be_bytes(font[at..at + 4].try_into().unwrap());
+    let start = if &font[..4] == b"ttcf" { be32(12) as usize } else { 0 };
+    let tables = (0..usize::from(be16(start + 4))).map(|i| start + 12 + 16 * i);
+    let Some(cmap) = tables
+        .into_iter()
+        .find(|at| &font[*at..*at + 4] == b"cmap")
+        .map(|at| be32(at + 8) as usize)
+    else {
+        return false;
+    };
+    let code = u32::from(letter);
+    (0..usize::from(be16(cmap + 2))).any(|i| {
+        let record = cmap + 4 + 8 * i;
+        let (platform, encoding) = (be16(record), be16(record + 2));
+        let unicode = platform == 0 || (platform == 3 && (encoding == 1 || encoding == 10));
+        let at = cmap + be32(record + 4) as usize;
+        unicode
+            && match be16(at) {
+                4 if code <= 0xFFFF => {
+                    let segments = usize::from(be16(at + 6)) / 2;
+                    let ends = at + 14;
+                    let starts = ends + 2 * segments + 2;
+                    let deltas = starts + 2 * segments;
+                    let offsets = deltas + 2 * segments;
+                    (0..segments).any(|s| {
+                        let (first, last) = (be16(starts + 2 * s), be16(ends + 2 * s));
+                        if !(u32::from(first)..=u32::from(last)).contains(&code) {
+                            return false;
+                        }
+                        let offset = usize::from(be16(offsets + 2 * s));
+                        let glyph = if offset == 0 {
+                            code as u16
+                        } else {
+                            let at = offsets + 2 * s + offset + 2 * (code as usize - usize::from(first));
+                            be16(at)
+                        };
+                        let glyph = if offset == 0 || glyph != 0 {
+                            glyph.wrapping_add(be16(deltas + 2 * s))
+                        } else {
+                            0
+                        };
+                        glyph != 0
+                    })
+                }
+                12 => (0..be32(at + 12) as usize).any(|g| {
+                    let group = at + 16 + 12 * g;
+                    (be32(group)..=be32(group + 4)).contains(&code)
+                        && be32(group + 8) + (code - be32(group)) != 0
+                }),
+                _ => false,
+            }
+    })
 }
 
 /// The first path where two trees differ, so that a large tree's failure

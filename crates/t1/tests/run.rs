@@ -4069,3 +4069,22 @@ fn persist_home_runs_one_at_a_time_and_shows_a_share_over_the_home() {
     printed(&scratch.ap(&["stop", &name]), "");
     wait_within(&mut run, Duration::from_secs(60));
 }
+
+// spec(PERSIST): `PERSIST home` then keeps the rest of that directory too.
+#[test]
+fn persist_home_with_auth_login_keeps_the_rest_of_the_sign_in_s_directory() {
+    let scratch = Scratch::new("persist-home-login");
+    scratch.build("both", &fake("AUTH login\nPERSIST home\n"));
+    let first = ["put .claude/history.jsonl typed", "sign-in token"];
+    scratch.run(&["both", "-p", &first.join("\n")]);
+    let (status, report, said) = run_signed(&scratch, "both", "signed-in");
+    assert_eq!(status, Some(STATUS), "{said}");
+    assert_eq!(said, "signed in as token\n");
+    let files = array(&report, &["files"]);
+    assert!(
+        files.iter().any(|file| file == ".claude/history.jsonl"),
+        "{report}"
+    );
+    let kept = sign_in(&scratch, "both", "claude").join("history.jsonl");
+    assert_eq!(fs::read_to_string(kept).unwrap(), "typed\n");
+}

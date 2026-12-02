@@ -45,7 +45,9 @@ apt-get -qq -y --no-install-recommends install mmdebstrap > /dev/null
 # and fonts to the standard tier. Liberation draws Latin, Greek, and Cyrillic
 # with the widths of the fonts that pages ask for most, Noto CJK draws
 # Chinese, Japanese, and Korean, and Noto Color Emoji draws emoji. Chromium's
-# sandbox runs on user namespaces, so its setuid helper is left out.
+# sandbox runs on user namespaces, so its setuid helper is left out. dconf,
+# which keeps GTK's settings, needs a session bus, and dbus-x11 gives it one
+# without the systemd that apt would bring otherwise.
 include=git,ca-certificates
 set --
 if [ "$tier" = standard ] || [ "$tier" = desktop ]; then
@@ -57,6 +59,7 @@ fi
 if [ "$tier" = desktop ]; then
   include=$include,chromium,xwayland,libxkbcommon0,xkb-data
   include=$include,fonts-liberation,fonts-noto-cjk,fonts-noto-color-emoji
+  include=$include,dbus-x11
 fi
 
 # The essential packages hold a shell and coreutils. ca-certificates gives

@@ -1190,9 +1190,21 @@ fn the_desktop_layer_holds_chromium_xwayland_keymaps_and_fonts() {
     }
     // A letter of each script, and the font that must draw it.
     let fonts = [
-        ("Latin", 'Å', "truetype/liberation/LiberationSans-Regular.ttf"),
-        ("Greek", 'Ω', "truetype/liberation/LiberationSans-Regular.ttf"),
-        ("Cyrillic", 'Ж', "truetype/liberation/LiberationSans-Regular.ttf"),
+        (
+            "Latin",
+            'Å',
+            "truetype/liberation/LiberationSans-Regular.ttf",
+        ),
+        (
+            "Greek",
+            'Ω',
+            "truetype/liberation/LiberationSans-Regular.ttf",
+        ),
+        (
+            "Cyrillic",
+            'Ж',
+            "truetype/liberation/LiberationSans-Regular.ttf",
+        ),
         ("Han", '漢', "opentype/noto/NotoSansCJK-Regular.ttc"),
         ("Hiragana", 'あ', "opentype/noto/NotoSansCJK-Regular.ttc"),
         ("Hangul", '한', "opentype/noto/NotoSansCJK-Regular.ttc"),
@@ -1219,7 +1231,11 @@ fn the_desktop_layer_holds_chromium_xwayland_keymaps_and_fonts() {
 fn has_glyph(font: &[u8], letter: char) -> bool {
     let be16 = |at: usize| u16::from_be_bytes([font[at], font[at + 1]]);
     let be32 = |at: usize| u32::from_be_bytes(font[at..at + 4].try_into().unwrap());
-    let start = if &font[..4] == b"ttcf" { be32(12) as usize } else { 0 };
+    let start = if &font[..4] == b"ttcf" {
+        be32(12) as usize
+    } else {
+        0
+    };
     let tables = (0..usize::from(be16(start + 4))).map(|i| start + 12 + 16 * i);
     let Some(cmap) = tables
         .into_iter()
@@ -1251,7 +1267,8 @@ fn has_glyph(font: &[u8], letter: char) -> bool {
                         let glyph = if offset == 0 {
                             code as u16
                         } else {
-                            let at = offsets + 2 * s + offset + 2 * (code as usize - usize::from(first));
+                            let at =
+                                offsets + 2 * s + offset + 2 * (code as usize - usize::from(first));
                             be16(at)
                         };
                         let glyph = if offset == 0 || glyph != 0 {

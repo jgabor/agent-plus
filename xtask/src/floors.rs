@@ -44,12 +44,14 @@ const COMPOSITOR_ONLY: [&str; 5] = [
     "pkg-config",
 ];
 
-/// The packages of `COMPOSITOR_ONLY` whose C files the floor allows.
-const COMPOSITOR_C_FILES: [&str; 3] = ["smithay", "wayland-backend", "cc"];
-
-/// The extensions of the C files that `COMPOSITOR_C_FILES` may hold. Their
-/// assembly and prebuilt libraries are still findings.
-const C_FILES: [&str; 2] = ["c", "h"];
+/// The packages of `COMPOSITOR_ONLY` whose C files the floor allows, and the
+/// extensions of those files. `cc` also holds a C++ source, which it compiles
+/// only for a build that asks for C++.
+const COMPOSITOR_C_FILES: [(&str, &[&str]); 3] = [
+    ("smithay", &["c"]),
+    ("wayland-backend", &["c"]),
+    ("cc", &["c", "cpp"]),
+];
 
 /// The packages that make a program link C, which `ap`, a static binary,
 /// can't.
@@ -487,24 +489,21 @@ fn inspect_package(
 
     let manifest = Path::new(text(package, "manifest_path")?);
     let directory = manifest.parent().ok_or("a manifest has no parent")?;
-    let allowed: &[&str] = if excepted && COMPOSITOR_C_FILES.contains(&name) {
-        &C_FILES
-    } else {
-        &[]
-    };
+    let allowed = COMPOSITOR_C_FILES
+        .iter()
+        .find(|(package, _)| excepted && *package == name)
+        .map_or(&[][..], |(_, extensions)| extensions);
     let mut visited = HashSet::new();
     find_foreign_files(directory, true, &label, allowed, findings, &mut visited)
         .map_err(|e| e.to_string())
 }
 
 /// Whether a file is C, assembly, or a prebuilt library, unless its extension
-/// is `allowed`.
+/// is `allowed`. A shared library's versioned name is never allowed.
 fn is_foreign(name: &str, allowed: &[&str]) -> bool {
     let extension = name.rsplit_once('.').map(|(_, extension)| extension);
-    if extension.is_some_and(|e| allowed.contains(&e)) {
-        return false;
-    }
-    extension.is_some_and(|e| FOREIGN_EXTENSIONS.contains(&e)) || name.contains(".so.")
+    let foreign = extension.is_some_and(|e| FOREIGN_EXTENSIONS.contains(&e));
+    name.contains(".so.") || foreign && !extension.is_some_and(|e| allowed.contains(&e))
 }
 
 /// Follows symbolic links, so a linked file or directory can't hide native
@@ -667,8 +666,15 @@ mod tests {
     fn the_compositor_may_reach_the_c_that_harness_md_names() {
         let mut tree = COMPOSITOR_TREE.to_vec();
         tree.push(("wayland-sys", "pkg-config", "build"));
-        let files = ["smithay/probe.c", "wayland-backend/shim.c", "cc/detect.c"];
-        assert_eq!(findings_for("compositor", &tree, &files), [""; 0]);
+        // The foreign files that the pinned crates hold.
+        let files = [
+            "smithay/test_gbm_bo_get_fd_for_plane.c",
+            "wayland-backend/log_shim.c",
+            "cc/detect_compiler_family.c",
+            "cc/detect_cpp_stdlib.cpp",
+        ];
+        let findings = findings_for("compositor", &tree, &files);
+        assert!(findings.is_empty(), "{findings:?}");
     }
 
     #[test]
@@ -701,11 +707,13 @@ mod tests {
     }
 
     #[test]
-    fn the_compositor_may_reach_no_assembly_or_prebuilt_library() {
+    fn the_compositor_may_reach_no_other_foreign_file() {
         let files = [
             "smithay/probe.S",
+            "smithay/probe.cpp",
             "wayland-backend/libshim.a",
             "cc/detect.h",
+            "cc/libx.so.c",
         ];
         let findings = findings_for("not-c", &COMPOSITOR_TREE, &files);
         let found: Vec<&str> = findings
@@ -714,7 +722,13 @@ mod tests {
             .collect();
         assert_eq!(
             found,
-            ["smithay 1.0.0", "wayland-backend 1.0.0"],
+            [
+                "cc 1.0.0",
+                "cc 1.0.0",
+                "smithay 1.0.0",
+                "smithay 1.0.0",
+                "wayland-backend 1.0.0"
+            ],
             "{findings:?}"
         );
     }
@@ -751,17 +765,25 @@ mod tests {
         for name in COMPOSITOR_ONLY {
             let mut tree = COMPOSITOR_TREE.to_vec();
             tree.push(("vmm", name, "normal"));
-            let findings = findings_for(
-                &format!("vmm-{name}"),
-                &tree,
-                &["smithay/probe.c", "cc/detect.c"],
-            );
+            let file = format!("{name}/probe.c");
+            let findings = findings_for(&format!("vmm-{name}"), &tree, &[&file]);
             assert!(
                 findings
                     .iter()
                     .any(|f| f.starts_with(&format!("{name} 1.0.0: only crates/{COMPOSITOR}"))),
                 "{name}: {findings:?}"
             );
+            // The C files it may hold through the compositor are findings too.
+            if COMPOSITOR_C_FILES
+                .iter()
+                .any(|(package, _)| *package == name)
+            {
+                let prefix = format!("{name} 1.0.0: contains");
+                assert!(
+                    findings.iter().any(|f| f.starts_with(&prefix)),
+                    "{name}: {findings:?}"
+                );
+            }
         }
     }
 }

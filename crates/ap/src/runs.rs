@@ -1039,7 +1039,7 @@ fn serve(
                 let body = [&[FAILED_STATUS], &boot::shown(reason).into_bytes()[..]].concat();
                 push_exec_frame(&mut message, id, FAILED, &body);
             }
-            Report::Exec(_, ToHost::Ready(_) | ToHost::Open(_)) => return,
+            Report::Exec(_, ToHost::Ready(_) | ToHost::Open(_) | ToHost::Computer(_)) => return,
             Report::ExecTook(id) => push_exec_frame(&mut message, id, TOOK, &[]),
             // Passed on as it came. `ap run` checks it.
             Report::Open(url) => push_frame(&mut message, OPEN, url),

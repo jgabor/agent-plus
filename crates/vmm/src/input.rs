@@ -26,6 +26,10 @@ pub const REL_HWHEEL: u16 = 6;
 pub const REL_WHEEL: u16 = 8;
 pub const ABS_X: u16 = 0;
 pub const ABS_Y: u16 = 1;
+pub const KEY_LEFTCTRL: u16 = 29;
+pub const KEY_LEFTSHIFT: u16 = 42;
+pub const KEY_LEFTALT: u16 = 56;
+pub const KEY_LEFTMETA: u16 = 125;
 
 /// The most events the device holds for the guest, which is eight
 /// kilobytes of them. A sequence that would take more is refused whole.
@@ -267,6 +271,201 @@ impl Input {
     }
 }
 
+/// The keys of a US keyboard's four rows of characters: the first key's
+/// code, what its keys type, and what they type with Shift. The guest's
+/// layout is US English.
+const ROWS: [(u16, &str, &str); 4] = [
+    (2, "1234567890-=", "!@#$%^&*()_+"),
+    (16, "qwertyuiop[]", "QWERTYUIOP{}"),
+    (30, "asdfghjkl;'`", "ASDFGHJKL:\"~"),
+    (44, "zxcvbnm,./", "ZXCVBNM<>?"),
+];
+/// The keys outside those rows that type a character.
+const OTHER_CHARACTERS: [(char, u16, bool); 5] = [
+    ('\\', 43, false),
+    ('|', 43, true),
+    (' ', 57, false),
+    ('\n', 28, false),
+    ('\t', 15, false),
+];
+/// The XKB keysym names of the characters that aren't letters or digits.
+const CHARACTER_NAMES: [(&str, char); 33] = [
+    ("space", ' '),
+    ("exclam", '!'),
+    ("quotedbl", '"'),
+    ("numbersign", '#'),
+    ("dollar", '$'),
+    ("percent", '%'),
+    ("ampersand", '&'),
+    ("apostrophe", '\''),
+    ("parenleft", '('),
+    ("parenright", ')'),
+    ("asterisk", '*'),
+    ("plus", '+'),
+    ("comma", ','),
+    ("minus", '-'),
+    ("period", '.'),
+    ("slash", '/'),
+    ("colon", ':'),
+    ("semicolon", ';'),
+    ("less", '<'),
+    ("equal", '='),
+    ("greater", '>'),
+    ("question", '?'),
+    ("at", '@'),
+    ("bracketleft", '['),
+    ("backslash", '\\'),
+    ("bracketright", ']'),
+    ("asciicircum", '^'),
+    ("underscore", '_'),
+    ("grave", '`'),
+    ("braceleft", '{'),
+    ("bar", '|'),
+    ("braceright", '}'),
+    ("asciitilde", '~'),
+];
+/// The modifiers' names, then the XKB keysym names of keys that type no
+/// character, and their codes.
+const KEY_NAMES: [(&str, u16); 47] = [
+    ("ctrl", KEY_LEFTCTRL),
+    ("alt", KEY_LEFTALT),
+    ("shift", KEY_LEFTSHIFT),
+    ("super", KEY_LEFTMETA),
+    ("Return", 28),
+    ("Tab", 15),
+    ("Escape", 1),
+    ("BackSpace", 14),
+    ("Delete", 111),
+    ("Insert", 110),
+    ("Home", 102),
+    ("End", 107),
+    ("Prior", 104),
+    ("Page_Up", 104),
+    ("Next", 109),
+    ("Page_Down", 109),
+    ("Left", 105),
+    ("Up", 103),
+    ("Right", 106),
+    ("Down", 108),
+    ("F1", 59),
+    ("F2", 60),
+    ("F3", 61),
+    ("F4", 62),
+    ("F5", 63),
+    ("F6", 64),
+    ("F7", 65),
+    ("F8", 66),
+    ("F9", 67),
+    ("F10", 68),
+    ("F11", 87),
+    ("F12", 88),
+    ("Caps_Lock", 58),
+    ("Num_Lock", 69),
+    ("Scroll_Lock", 70),
+    ("Print", 99),
+    ("Pause", 119),
+    ("Menu", 127),
+    ("KP_Enter", 96),
+    ("Shift_L", KEY_LEFTSHIFT),
+    ("Shift_R", 54),
+    ("Control_L", KEY_LEFTCTRL),
+    ("Control_R", 97),
+    ("Alt_L", KEY_LEFTALT),
+    ("Alt_R", 100),
+    ("Super_L", KEY_LEFTMETA),
+    ("Super_R", 126),
+];
+
+/// The key that types `character` on the guest's layout, and whether it
+/// takes Shift. Only printable ASCII, a newline, and a tab have one.
+fn key_for(character: char) -> Option<(u16, bool)> {
+    let in_row = ROWS.iter().find_map(|(first, plain, shifted)| {
+        let at = |keys: &str| keys.chars().position(|key| key == character);
+        let (at, shift) = match (at(plain), at(shifted)) {
+            (Some(at), _) => (at, false),
+            (None, Some(at)) => (at, true),
+            (None, None) => return None,
+        };
+        Some((first + at as u16, shift))
+    });
+    let other = || {
+        (OTHER_CHARACTERS.iter())
+            .find(|(other, ..)| *other == character)
+            .map(|(_, code, shift)| (*code, *shift))
+    };
+    in_row.or_else(other)
+}
+
+/// The keys that `name` presses, in order: Shift first for a keysym that
+/// takes it.
+fn keys_named(name: &str) -> Option<Vec<u16>> {
+    if let Some((_, code)) = KEY_NAMES.iter().find(|(known, _)| *known == name) {
+        return Some(vec![*code]);
+    }
+    let mut characters = name.chars();
+    let character = match (characters.next(), characters.next()) {
+        (Some(character), None) if character.is_ascii_alphanumeric() => character,
+        _ => CHARACTER_NAMES.iter().find(|(known, _)| *known == name)?.1,
+    };
+    let (code, shift) = key_for(character)?;
+    Some(match shift {
+        true => vec![KEY_LEFTSHIFT, code],
+        false => vec![code],
+    })
+}
+
+fn key(code: u16, value: i32) -> Event {
+    Event {
+        kind: EV_KEY,
+        code,
+        value,
+    }
+}
+
+/// The events that press the keys `keys` names, joined by `+`, in order,
+/// and release them in reverse order, each event a report of its own. A
+/// name is one of the modifiers `ctrl`, `alt`, `shift`, and `super`, or an
+/// XKB keysym name on the guest's layout. A key that two names press is
+/// pressed once. Fails with the reason, and no events, for a name with no
+/// key.
+pub fn key_events(keys: &str) -> Result<Vec<Event>, String> {
+    let mut codes: Vec<u16> = Vec::new();
+    for name in keys.split('+') {
+        let named = keys_named(name).ok_or_else(|| format!("no key is named {name:?}"))?;
+        for code in named {
+            if !codes.contains(&code) {
+                codes.push(code);
+            }
+        }
+    }
+    let pressed = codes.iter().map(|code| key(*code, 1));
+    let released = codes.iter().rev().map(|code| key(*code, 0));
+    Ok(pressed.chain(released).collect())
+}
+
+/// The events that type `text` on the guest's layout, each a report of its
+/// own: each character's key pressed and released, inside Shift if it
+/// takes it. Fails with the reason, and no events, for a character with no
+/// key.
+pub fn type_events(text: &str) -> Result<Vec<Event>, String> {
+    let mut events = Vec::new();
+    for character in text.chars() {
+        let (code, shift) = key_for(character)
+            .ok_or_else(|| format!("the guest's keyboard has no key that types {character:?}"))?;
+        let typed = [key(code, 1), key(code, 0)];
+        match shift {
+            true => events.extend([
+                key(KEY_LEFTSHIFT, 1),
+                typed[0],
+                typed[1],
+                key(KEY_LEFTSHIFT, 0),
+            ]),
+            false => events.extend(typed),
+        }
+    }
+    Ok(events)
+}
+
 /// The bitmap with each of `codes` set, as long as its last set byte.
 fn bitmap(codes: Vec<u16>) -> Vec<u8> {
     let mut bitmap = Vec::new();
@@ -455,6 +654,157 @@ mod tests {
         (0..bitmap.len() as u16 * 8)
             .filter(|code| bitmap[usize::from(code / 8)] & 1 << (code % 8) != 0)
             .collect()
+    }
+
+    fn pressed(code: u16) -> Event {
+        key(code, 1)
+    }
+
+    fn released(code: u16) -> Event {
+        key(code, 0)
+    }
+
+    #[test]
+    fn every_printable_ascii_character_has_its_own_key_on_the_us_layout() {
+        let mut seen = Vec::new();
+        for character in (' '..='~').chain(['\n', '\t']) {
+            let found = key_for(character);
+            let (code, shift) = found.unwrap_or_else(|| panic!("{character:?} has no key"));
+            assert!(KEYS.contains(&code), "{character:?}");
+            assert!(!seen.contains(&(code, shift)), "{character:?} shares a key");
+            seen.push((code, shift));
+        }
+        // As Linux's input-event-codes.h numbers them.
+        let some = [
+            ('a', (30, false)),
+            ('Z', (44, true)),
+            ('0', (11, false)),
+            ('!', (2, true)),
+            ('~', (41, true)),
+            ('|', (43, true)),
+            ('?', (53, true)),
+            (' ', (57, false)),
+            ('\n', (28, false)),
+        ];
+        for (character, key) in some {
+            assert_eq!(key_for(character), Some(key), "{character:?}");
+        }
+        for character in ['é', '\r', '\0', '\u{7f}', '🦀'] {
+            assert_eq!(key_for(character), None, "{character:?}");
+        }
+    }
+
+    #[test]
+    fn each_character_s_keysym_name_presses_its_key() {
+        for (name, character) in CHARACTER_NAMES {
+            let (code, shift) = key_for(character).unwrap();
+            let expected = match shift {
+                true => vec![KEY_LEFTSHIFT, code],
+                false => vec![code],
+            };
+            assert_eq!(keys_named(name), Some(expected), "{name}");
+        }
+        assert_eq!(keys_named("a"), Some(vec![30]));
+        assert_eq!(keys_named("A"), Some(vec![KEY_LEFTSHIFT, 30]));
+        assert_eq!(keys_named("7"), Some(vec![8]));
+        // Characters go by their names, as in XKB.
+        for name in ["!", "+", " ", "aa", "", "return", "RETURN", "F13", "é"] {
+            assert_eq!(keys_named(name), None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn keys_are_pressed_in_order_and_released_in_reverse() {
+        assert_eq!(
+            key_events("ctrl+alt+Delete").unwrap(),
+            [
+                pressed(KEY_LEFTCTRL),
+                pressed(KEY_LEFTALT),
+                pressed(111),
+                released(111),
+                released(KEY_LEFTALT),
+                released(KEY_LEFTCTRL),
+            ]
+        );
+        assert_eq!(
+            key_events("ctrl+L").unwrap(),
+            [
+                pressed(KEY_LEFTCTRL),
+                pressed(KEY_LEFTSHIFT),
+                pressed(38),
+                released(38),
+                released(KEY_LEFTSHIFT),
+                released(KEY_LEFTCTRL),
+            ]
+        );
+        assert_eq!(key_events("Return").unwrap(), [pressed(28), released(28)]);
+        assert_eq!(key_events("super").unwrap(), [pressed(125), released(125)]);
+    }
+
+    #[test]
+    fn a_key_that_two_names_press_is_pressed_once() {
+        assert_eq!(
+            key_events("shift+A").unwrap(),
+            [
+                pressed(KEY_LEFTSHIFT),
+                pressed(30),
+                released(30),
+                released(KEY_LEFTSHIFT),
+            ]
+        );
+        assert_eq!(
+            key_events("Prior+Page_Up").unwrap(),
+            [pressed(104), released(104)]
+        );
+    }
+
+    #[test]
+    fn a_name_with_no_key_is_refused_whole() {
+        for (keys, name) in [
+            ("ctrl+nosuchkey", "nosuchkey"),
+            ("Ctrl+l", "Ctrl"),
+            ("ctrl+", ""),
+            ("", ""),
+            ("ctrl++", ""),
+            ("ctrl+é", "é"),
+        ] {
+            assert_eq!(
+                key_events(keys),
+                Err(format!("no key is named {name:?}")),
+                "{keys:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_is_typed_a_key_at_a_time_with_shift_where_it_takes_it() {
+        assert_eq!(
+            type_events("Hi!\n").unwrap(),
+            [
+                pressed(KEY_LEFTSHIFT),
+                pressed(35),
+                released(35),
+                released(KEY_LEFTSHIFT),
+                pressed(23),
+                released(23),
+                pressed(KEY_LEFTSHIFT),
+                pressed(2),
+                released(2),
+                released(KEY_LEFTSHIFT),
+                pressed(28),
+                released(28),
+            ]
+        );
+        assert_eq!(type_events("").unwrap(), []);
+    }
+
+    #[test]
+    fn text_with_a_character_no_key_types_is_refused_whole() {
+        assert_eq!(
+            type_events("café"),
+            Err("the guest's keyboard has no key that types 'é'".to_owned())
+        );
+        assert!(type_events("a\rb").is_err());
     }
 
     #[test]

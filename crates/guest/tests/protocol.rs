@@ -1,7 +1,8 @@
 //! The frames, and what the guest and the host refuse to read.
 
 use guest::protocol::{
-    Exec, GuestFile, MAX_BODY, MAX_OUTPUT, ProtocolError, Share, Size, Start, ToGuest, ToHost,
+    Button, Computer, Exec, GuestFile, MAX_BODY, MAX_OUTPUT, MAX_TEXT, Point, ProtocolError, Share,
+    Size, Start, ToGuest, ToHost,
 };
 use std::io::{self, Cursor, Read};
 
@@ -20,6 +21,10 @@ const END_OF_INPUT: u8 = 13;
 const TERMINATE: u8 = 14;
 const OPEN: u8 = 15;
 const CONNECT: u8 = 16;
+const COMPUTER: u8 = 17;
+const PNG: u8 = 18;
+const DONE: u8 = 19;
+const REFUSED: u8 = 20;
 
 fn frame(body: &[u8]) -> Vec<u8> {
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
@@ -164,6 +169,52 @@ fn overlay_share(path: &[u8], names: &[&[u8]]) -> Share {
     }
 }
 
+fn at(x: u16, y: u16) -> Point {
+    Point { x, y }
+}
+
+/// Each tool, with its arguments at their edges.
+fn computer_requests() -> Vec<Computer> {
+    vec![
+        Computer::Screenshot,
+        Computer::PointerMove(at(0, 0)),
+        Computer::PointerMove(at(u16::MAX, u16::MAX)),
+        Computer::Click {
+            at: at(1279, 799),
+            button: Button::Left,
+            count: 1,
+        },
+        Computer::Click {
+            at: at(1, 2),
+            button: Button::Middle,
+            count: 0,
+        },
+        Computer::Click {
+            at: at(1, 2),
+            button: Button::Right,
+            count: u8::MAX,
+        },
+        Computer::Drag {
+            from: at(10, 20),
+            to: at(30, 40),
+        },
+        Computer::Scroll {
+            at: at(5, 6),
+            dx: i16::MIN,
+            dy: i16::MAX,
+        },
+        Computer::Scroll {
+            at: at(5, 6),
+            dx: -1,
+            dy: 0,
+        },
+        Computer::Key("ctrl+l".to_owned()),
+        Computer::Key(String::new()),
+        Computer::Type("héllo, 🦀\n".to_owned()),
+        Computer::Type("x".repeat(MAX_TEXT)),
+    ]
+}
+
 fn in_terminal(message: ToGuest, rows: u16, columns: u16) -> ToGuest {
     let ToGuest::Start(start) = message else {
         panic!("not a start");
@@ -209,6 +260,10 @@ fn every_message_survives_the_wire() {
         ToGuest::Terminate,
         ToGuest::Connect(0),
         ToGuest::Connect(54545),
+        ToGuest::Png(b"\x89PNG".to_vec()),
+        ToGuest::Png(Vec::new()),
+        ToGuest::Done,
+        ToGuest::Refused(b"no desktop".to_vec()),
     ] {
         let mut wire = Vec::new();
         message.write(&mut wire).unwrap();
@@ -223,7 +278,10 @@ fn every_message_survives_the_wire() {
         ToHost::Failed(b"no prompt".to_vec()),
         ToHost::Open(b"https://example.com/sign-in".to_vec()),
         ToHost::Open(vec![0, 255, b'\n']),
-    ] {
+    ]
+    .into_iter()
+    .chain(computer_requests().into_iter().map(ToHost::Computer))
+    {
         let mut wire = Vec::new();
         message.write(&mut wire).unwrap();
         assert_eq!(to_host(wire).unwrap(), Some(message));
@@ -671,9 +729,19 @@ fn no_message_to_the_host_can_ask_it_to_run_anything() {
 
 #[test]
 fn the_guest_refuses_what_only_the_host_reads() {
-    for tag in [STDOUT, OPEN] {
+    for tag in [STDOUT, OPEN, COMPUTER] {
         assert!(matches!(
             to_guest(frame(&[tag, b'x'])),
+            Err(ProtocolError::UnknownTag(found)) if found == tag
+        ));
+    }
+}
+
+#[test]
+fn the_host_refuses_what_only_the_guest_reads() {
+    for tag in [PNG, DONE, REFUSED] {
+        assert!(matches!(
+            to_host(frame(&[tag])),
             Err(ProtocolError::UnknownTag(found)) if found == tag
         ));
     }
@@ -686,6 +754,90 @@ fn a_request_to_open_a_url_carries_its_bytes_as_they_are() {
     ToHost::Open(url.clone()).write(&mut wire).unwrap();
     assert_eq!(wire[4], OPEN);
     assert_eq!(to_host(wire).unwrap(), Some(ToHost::Open(url)));
+}
+
+#[test]
+fn a_computer_use_request_is_its_tool_then_its_arguments() {
+    let wire = |request: Computer| {
+        let mut wire = Vec::new();
+        ToHost::Computer(request).write(&mut wire).unwrap();
+        wire
+    };
+    assert_eq!(wire(Computer::Screenshot), frame(&[COMPUTER, 1]));
+    assert_eq!(
+        wire(Computer::PointerMove(at(0x0102, 0x0304))),
+        frame(&[COMPUTER, 2, 2, 1, 4, 3])
+    );
+    let click = Computer::Click {
+        at: at(1, 2),
+        button: Button::Right,
+        count: 2,
+    };
+    assert_eq!(wire(click), frame(&[COMPUTER, 3, 1, 0, 2, 0, 2, 2]));
+    let drag = Computer::Drag {
+        from: at(1, 2),
+        to: at(3, 4),
+    };
+    assert_eq!(wire(drag), frame(&[COMPUTER, 4, 1, 0, 2, 0, 3, 0, 4, 0]));
+    let scroll = Computer::Scroll {
+        at: at(1, 2),
+        dx: -1,
+        dy: 3,
+    };
+    assert_eq!(
+        wire(scroll),
+        frame(&[COMPUTER, 5, 1, 0, 2, 0, 0xff, 0xff, 3, 0])
+    );
+    assert_eq!(
+        wire(Computer::Key("ctrl+l".to_owned())),
+        frame(b"\x11\x06ctrl+l")
+    );
+    assert_eq!(wire(Computer::Type("hi".to_owned())), frame(b"\x11\x07hi"));
+}
+
+#[test]
+fn a_computer_use_request_the_writer_wouldn_t_write_is_refused() {
+    let mut text = vec![COMPUTER, 7];
+    text.extend(b"x".repeat(MAX_TEXT + 1));
+    let mut keys = text.clone();
+    keys[1] = 6;
+    let bodies: [&[u8]; 17] = [
+        &[COMPUTER],
+        &[COMPUTER, 0],
+        &[COMPUTER, 8],
+        &[COMPUTER, 255],
+        &[COMPUTER, 1, 0],
+        &[COMPUTER, 2, 1, 0, 2],
+        &[COMPUTER, 2, 1, 0, 2, 0, 0],
+        &[COMPUTER, 3, 1, 0, 2, 0, 0],
+        &[COMPUTER, 3, 1, 0, 2, 0, 3, 1],
+        &[COMPUTER, 3, 1, 0, 2, 0, 255, 1],
+        &[COMPUTER, 4, 1, 0, 2, 0, 3, 0],
+        &[COMPUTER, 5, 1, 0, 2, 0, 3, 0, 4],
+        &[COMPUTER, 6, 0xff],
+        &[COMPUTER, 7, 0xc3],
+        &text,
+        &keys,
+        &[DONE, 0],
+    ];
+    for body in bodies {
+        let refused = match body[0] {
+            DONE => matches!(to_guest(frame(body)), Err(ProtocolError::Malformed)),
+            _ => matches!(to_host(frame(body)), Err(ProtocolError::Malformed)),
+        };
+        assert!(refused, "{:?}", &body[..body.len().min(8)]);
+    }
+    let mut wire = Vec::new();
+    for request in [
+        Computer::Key("x".repeat(MAX_TEXT + 1)),
+        Computer::Type("x".repeat(MAX_TEXT + 1)),
+    ] {
+        assert!(matches!(
+            ToHost::Computer(request).write(&mut wire),
+            Err(ProtocolError::TooLarge(_))
+        ));
+    }
+    assert!(wire.is_empty());
 }
 
 #[test]
@@ -717,6 +869,9 @@ fn every_unknown_tag_is_refused() {
             END_OF_INPUT,
             TERMINATE,
             CONNECT,
+            PNG,
+            DONE,
+            REFUSED,
         ]
         .contains(&tag)
         {
@@ -725,7 +880,7 @@ fn every_unknown_tag_is_refused() {
                 Err(ProtocolError::UnknownTag(found)) if found == tag
             ));
         }
-        if !(STDOUT..=READY).contains(&tag) && ![FAILED, OPEN].contains(&tag) {
+        if !(STDOUT..=READY).contains(&tag) && ![FAILED, OPEN, COMPUTER].contains(&tag) {
             assert!(matches!(
                 to_host(frame(&[tag, 0])),
                 Err(ProtocolError::UnknownTag(found)) if found == tag

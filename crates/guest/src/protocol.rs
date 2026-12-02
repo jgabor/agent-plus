@@ -3,8 +3,13 @@
 //! A frame is a body length as a little-endian `u32`, then the body: one tag
 //! byte and a payload. Each direction has its own type and its own tags, so a
 //! request can only travel to the guest. [`ToHost`] reports what happened, and
-//! asks the host for one thing only: to open a URL, which [`ToHost::Open`]
-//! carries on a connection of its own to [`OPEN_PORT`].
+//! asks the host for two things only: to open a URL, which [`ToHost::Open`]
+//! carries on a connection of its own to [`OPEN_PORT`], and to carry out a
+//! pixel-level computer-use tool on the guest's screen, keyboard, and
+//! pointer, which [`ToHost::Computer`] carries on a connection of its own to
+//! [`COMPUTER_PORT`]. The host answers that one on the same connection, with
+//! [`ToGuest::Png`] for each part of a screenshot, then [`ToGuest::Done`],
+//! or with [`ToGuest::Refused`].
 
 use std::io::{self, Read, Write};
 
@@ -23,6 +28,12 @@ pub const KEYS_PORT: u32 = 1026;
 /// The vsock port that a program in the guest connects to on the host, once
 /// for each URL it asks the host to open.
 pub const OPEN_PORT: u32 = 1027;
+/// The vsock port that a program in the guest connects to on the host, once
+/// for each computer-use tool it asks the host to carry out.
+pub const COMPUTER_PORT: u32 = 1028;
+/// The most bytes of key names or of text that one computer-use request
+/// carries.
+pub const MAX_TEXT: usize = 4096;
 
 const RUN: u8 = 1;
 const STDOUT: u8 = 2;
@@ -40,6 +51,18 @@ const END_OF_INPUT: u8 = 13;
 const TERMINATE: u8 = 14;
 const OPEN: u8 = 15;
 const CONNECT: u8 = 16;
+const COMPUTER: u8 = 17;
+const PNG: u8 = 18;
+const DONE: u8 = 19;
+const REFUSED: u8 = 20;
+
+const SCREENSHOT: u8 = 1;
+const POINTER_MOVE: u8 = 2;
+const CLICK: u8 = 3;
+const DRAG: u8 = 4;
+const SCROLL: u8 = 5;
+const KEY: u8 = 6;
+const TYPE: u8 = 7;
 
 /// Why a frame was refused. The stream can't be trusted after any of these.
 #[derive(Debug)]
@@ -81,6 +104,15 @@ pub enum ToGuest {
     /// connection, [`ToGuest::EndOfInput`] ends what is sent there, and what
     /// it sends back comes as [`ToHost::Stdout`], as [`crate::agent`] says.
     Connect(u16),
+    /// A part of the PNG that a [`Computer::Screenshot`] asked for, in
+    /// order, on the request's connection.
+    Png(Vec<u8>),
+    /// The computer-use request on this connection was carried out. For a
+    /// screenshot, the parts before this are the whole PNG.
+    Done,
+    /// The computer-use request on this connection wasn't carried out, for
+    /// this reason.
+    Refused(Vec<u8>),
 }
 
 /// A command to run beside the harness. Arguments can't contain a NUL.
@@ -207,6 +239,147 @@ pub enum ToHost {
     Failed(Vec<u8>),
     /// Asks the host to open this URL. The guest chose every byte.
     Open(Vec<u8>),
+    /// Asks the host to carry out a pixel-level computer-use tool. The guest
+    /// chose every byte, so the host checks each value before it acts.
+    Computer(Computer),
+}
+
+/// A pixel-level computer-use tool, as SPEC.md's `OS` names it, and its
+/// arguments. Coordinates are screen pixels, counted from the top left
+/// corner, and the reader doesn't know the screen's size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Computer {
+    Screenshot,
+    PointerMove(Point),
+    /// Clicks `count` times.
+    Click {
+        at: Point,
+        button: Button,
+        count: u8,
+    },
+    /// Presses the left button at one point, and releases it at the other.
+    Drag {
+        from: Point,
+        to: Point,
+    },
+    /// Turns the wheel `dx` steps right and `dy` steps down, where a negative
+    /// count turns it left or up.
+    Scroll {
+        at: Point,
+        dx: i16,
+        dy: i16,
+    },
+    /// Key names joined by `+`, such as `ctrl+l`. At most [`MAX_TEXT`]
+    /// bytes.
+    Key(String),
+    /// Text to type. At most [`MAX_TEXT`] bytes.
+    Type(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Point {
+    pub x: u16,
+    pub y: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Middle,
+    Right,
+}
+
+impl Button {
+    const ALL: [Button; 3] = [Button::Left, Button::Middle, Button::Right];
+}
+
+impl Computer {
+    /// The tool, then its arguments: each coordinate and count of steps a
+    /// little-endian 16-bit number, the button and the click's count a
+    /// byte each, and key names and text as UTF-8.
+    fn payload(&self) -> Result<Vec<u8>, ProtocolError> {
+        let point = |point: &Point| [point.x.to_le_bytes(), point.y.to_le_bytes()].concat();
+        let text = |tool: u8, text: &String| match text.len() <= MAX_TEXT {
+            true => Ok([&[tool], text.as_bytes()].concat()),
+            false => Err(ProtocolError::TooLarge(text.len())),
+        };
+        Ok(match self {
+            Computer::Screenshot => vec![SCREENSHOT],
+            Computer::PointerMove(at) => [&[POINTER_MOVE], &point(at)[..]].concat(),
+            Computer::Click { at, button, count } => {
+                let button = Button::ALL.iter().position(|each| each == button);
+                let button = button.unwrap_or_default() as u8;
+                [&[CLICK], &point(at)[..], &[button, *count]].concat()
+            }
+            Computer::Drag { from, to } => [&[DRAG], &point(from)[..], &point(to)].concat(),
+            Computer::Scroll { at, dx, dy } => {
+                let steps = [dx.to_le_bytes(), dy.to_le_bytes()].concat();
+                [&[SCROLL], &point(at)[..], &steps].concat()
+            }
+            Computer::Key(keys) => text(KEY, keys)?,
+            Computer::Type(typed) => text(TYPE, typed)?,
+        })
+    }
+
+    /// Reads what [`Computer::payload`] writes, and nothing else.
+    fn read(payload: &[u8]) -> Result<Computer, ProtocolError> {
+        let (tool, rest) = payload.split_first().ok_or(ProtocolError::Malformed)?;
+        let numbers = |count: usize| -> Result<Vec<u16>, ProtocolError> {
+            match rest.len() == 2 * count {
+                true => Ok(rest
+                    .as_chunks()
+                    .0
+                    .iter()
+                    .map(|pair| u16::from_le_bytes(*pair))
+                    .collect()),
+                false => Err(ProtocolError::Malformed),
+            }
+        };
+        let text = || match rest.len() <= MAX_TEXT {
+            true => String::from_utf8(rest.to_vec()).map_err(|_| ProtocolError::Malformed),
+            false => Err(ProtocolError::Malformed),
+        };
+        let point = |x, y| Point { x, y };
+        Ok(match *tool {
+            SCREENSHOT if rest.is_empty() => Computer::Screenshot,
+            POINTER_MOVE => match numbers(2)?[..] {
+                [x, y] => Computer::PointerMove(point(x, y)),
+                _ => return Err(ProtocolError::Malformed),
+            },
+            CLICK => {
+                let [x0, x1, y0, y1, button, count] = rest else {
+                    return Err(ProtocolError::Malformed);
+                };
+                let button = Button::ALL.get(usize::from(*button));
+                Computer::Click {
+                    at: point(
+                        u16::from_le_bytes([*x0, *x1]),
+                        u16::from_le_bytes([*y0, *y1]),
+                    ),
+                    button: *button.ok_or(ProtocolError::Malformed)?,
+                    count: *count,
+                }
+            }
+            DRAG => match numbers(4)?[..] {
+                [x, y, to_x, to_y] => Computer::Drag {
+                    from: point(x, y),
+                    to: point(to_x, to_y),
+                },
+                _ => return Err(ProtocolError::Malformed),
+            },
+            SCROLL => match numbers(4)?[..] {
+                [x, y, dx, dy] => Computer::Scroll {
+                    at: point(x, y),
+                    dx: dx as i16,
+                    dy: dy as i16,
+                },
+                _ => return Err(ProtocolError::Malformed),
+            },
+            KEY => Computer::Key(text()?),
+            TYPE => Computer::Type(text()?),
+            _ => return Err(ProtocolError::Malformed),
+        })
+    }
 }
 
 impl ToGuest {
@@ -250,6 +423,10 @@ impl ToGuest {
                 Ok(Some(ToGuest::Start(start)))
             }
             INPUT => Ok(Some(ToGuest::Input(payload.to_vec()))),
+            PNG => Ok(Some(ToGuest::Png(payload.to_vec()))),
+            DONE if payload.is_empty() => Ok(Some(ToGuest::Done)),
+            DONE => Err(ProtocolError::Malformed),
+            REFUSED => Ok(Some(ToGuest::Refused(payload.to_vec()))),
             RESIZE => match payload.try_into() {
                 Ok(size) => Ok(Some(ToGuest::Resize(Size::from_bytes(size)))),
                 Err(_) => Err(ProtocolError::Malformed),
@@ -280,6 +457,9 @@ impl ToGuest {
             ToGuest::Resize(size) => write_frame(writer, RESIZE, &size.to_bytes()),
             ToGuest::Terminate => write_frame(writer, TERMINATE, &[]),
             ToGuest::Connect(port) => write_frame(writer, CONNECT, &port.to_le_bytes()),
+            ToGuest::Png(part) => write_frame(writer, PNG, part),
+            ToGuest::Done => write_frame(writer, DONE, &[]),
+            ToGuest::Refused(reason) => write_frame(writer, REFUSED, reason),
         }
     }
 }
@@ -486,6 +666,7 @@ impl ToHost {
             (READY, release) => Ok(Some(ToHost::Ready(release.to_vec()))),
             (FAILED, reason) => Ok(Some(ToHost::Failed(reason.to_vec()))),
             (OPEN, url) => Ok(Some(ToHost::Open(url.to_vec()))),
+            (COMPUTER, request) => Ok(Some(ToHost::Computer(Computer::read(request)?))),
             (tag, _) => Err(ProtocolError::UnknownTag(tag)),
         }
     }
@@ -498,6 +679,7 @@ impl ToHost {
             ToHost::Ready(release) => write_frame(writer, READY, release),
             ToHost::Failed(reason) => write_frame(writer, FAILED, reason),
             ToHost::Open(url) => write_frame(writer, OPEN, url),
+            ToHost::Computer(request) => write_frame(writer, COMPUTER, &request.payload()?),
         }
     }
 }

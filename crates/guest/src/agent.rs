@@ -232,13 +232,17 @@ pub fn serve(
                 }
             }
             // A command beside the harness comes on its own connection, and
-            // only a program that runs takes the rest.
+            // only a program that runs takes the rest. A computer-use
+            // request's answer comes on the request's own connection.
             ToGuest::Exec(_)
             | ToGuest::Connect(_)
             | ToGuest::Input(_)
             | ToGuest::EndOfInput
             | ToGuest::Resize(_)
-            | ToGuest::Terminate => {
+            | ToGuest::Terminate
+            | ToGuest::Png(_)
+            | ToGuest::Done
+            | ToGuest::Refused(_) => {
                 return Err(ProtocolError::Malformed);
             }
         }

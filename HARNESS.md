@@ -1078,7 +1078,20 @@ to be staged: teach the reader first, and change the file in a later PR.
    branch into it makes, and fail a PR that step 4 would fail before its gate,
    with the words step 4 uses, and post `failure` on the branch's head. The
    xtask that starts a command can be any, so this only saves a wait. `main`'s
-   xtask checks again in step 4, and decides.
+   xtask checks again in step 4, and decides. If that comparison finds that the
+   PR [waits for the owner](#what-waits-for-the-owner), and the tip of its
+   branch isn't a record, `prepare` with `--thread`, as a worker runs it, stops
+   here, and exits 0. It comments on the PR with each reason under "Merging this
+   PR at `<head>` accepts:", unless the newest such list says that already, and
+   says there that the PR isn't proven yet. If the owner armed the PR before
+   that list, as one the refresh handed back, and the list says more than they
+   approved, it turns auto-merge off, so that arming it again approves the list.
+   It takes no slot, runs no proof, and posts no status. A green would be gone
+   by the time the owner arms the PR, because `main` moves, so the
+   [refresh](#refresh) proves it then, once. A tip that is a record was proven,
+   and may be green, so a shorter list would leave that green for the owner to
+   arm, and `prepare` proves it again. Without `--thread`, as the refresh, the
+   nightly job, and the owner run it, `prepare` proves a PR that waits.
 2. Take the merge slot, and read the PR again. If another run holds the slot,
    or waits for it first, the command first says that it waits for it, and
    posts that on the PR, so a queue doesn't look like a hang. If it waited,
@@ -1205,7 +1218,8 @@ record.
 
 A PR that waits for the owner is approved when the owner arms auto-merge on
 it, or clicks Merge on it while it is behind `main`, which arms auto-merge.
-Nothing proves a waiting PR before that, so until then it shows as behind.
+Nothing proves a waiting PR before that, so until then it shows as behind,
+or, when a worker's `prepare` found that it waits, with no green.
 The approval covers the reasons of the newest "Merging this PR at `<head>`
 accepts:" comment that GitHub took before the owner armed auto-merge, since
 that is the one they could read, and nothing if there was none. So a comment
@@ -1247,10 +1261,12 @@ PR's proof and its squash. The refresh lets both go before it proves `main`.
    PRs are proven before it: `Queued, next`, `Queued, 1 PR ahead`, or
    `Queued, 2 PRs ahead`.
 3. Run `cargo xtask prepare <pr> --keep-budgets` for each as its own process.
-   It runs no bench. The new record has the sizes of the pinned layer and
-   kernel that the rebased tree pins, so it follows a pin that `main`
-   changed. It keeps the reason and the other budget values of the
-   record at the tip of the branch, and `prepare` fails if the tip has none.
+   When the tip of the branch is its record, as a proof leaves it, it runs no
+   bench. The new record has the sizes of the pinned layer and kernel that the
+   rebased tree pins, so it follows a pin that `main` changed. It keeps the
+   reason and the other budget values of the record at the tip. A tip with no
+   record, as of a PR that a worker's `prepare` didn't prove because it waits
+   for the owner, has nothing to keep, so the bench runs.
 4. Once a PR's head has `success`, `refresh` squashes it, if its auto-merge is
    still armed, its head is the one that was proven, it still closes the issue
    this run found it with, and no review requests changes. Any other PR stays
@@ -1278,8 +1294,8 @@ PR's proof and its squash. The refresh lets both go before it proves `main`.
    status for it. A head that someone else pushed during the proof moved too,
    and nothing proved it. A PR whose head or status `refresh` can't read after
    the proof keeps `land-needed` too. A failure that `prepare` gave in words
-   came from the PR and git: the tip has no record, the branch doesn't rebase,
-   or what the PR says changed during the proof. `refresh` takes each of those
+   came from the PR and git: the branch doesn't rebase, or what the PR says
+   changed during the proof. `refresh` takes each of those
    as the change's, and proves nothing on `main` for it. After the first
    failure of any other kind, which is a failed check, `Stopped by an error`,
    `Stopped at the timeout`, or `Not proven`, `refresh` runs its own gate on
@@ -1297,7 +1313,8 @@ PR's proof and its squash. The refresh lets both go before it proves `main`.
    and says the issue's label is gone only if it is. It comments once for each
    head, so a later run that fails the same head again posts nothing. Either way
    auto-merge stays armed, so the PR merges once a refresh proves it, without
-   another approval.
+   another approval, unless the worker's new list says more than the owner
+   approved, which turns it off.
 
 Before each proof, `refresh` prints `refresh: proving PR 5 (1 of 2)`. A
 proven PR that stays open says why in a line of its own. The owner reads a
@@ -1563,16 +1580,18 @@ start to fail on timing, lower the worker slots on Linux, first back to 5.
 - Add `auto:*` labels to top-level issues. The triage comment on `Roadmap
   details` says which unlabeled issues are ready, which need an answer, and
   which parents are ready to close.
-- Merge each PR that [waits for the owner](#what-waits-for-the-owner) with any
-  merge button once `xtask/gate` is green. A PR comment says why it waits.
+- Merge each PR that [waits for the owner](#what-waits-for-the-owner) by
+  arming its auto-merge, or by clicking Merge, which arms it. A PR comment
+  says why it waits. A worker doesn't prove it, so the [refresh](#refresh)
+  proves it, and merges it.
 - Merge `auto:pr` PRs, revert PRs, and any PR that lowers a hill, the same way.
   A PR comment says what merging a lowered count or a revert accepts.
 - If the PR is behind `main`, arm auto-merge on it, or click Merge, which
   arms it. That is the approval. The [refresh](#refresh) then proves the PR
   on the newest `main` and merges it. Nothing proves a waiting PR before it.
 - Don't use Update branch. It adds a commit with no ledger record at the tip
-  and no `xtask/gate` status, so the ruleset blocks the PR, and the next
-  refresh turns it red.
+  and no `xtask/gate` status, so the ruleset blocks the PR until a refresh
+  proves it again, with its bench.
 - Or run `cargo xtask land <pr>`, which proves the PR and squashes it. It is
   the right tool when no refresh will prove the PR, because its issue isn't
   `land-needed` or its refresh failed, or when a budget needs a new bench. It

@@ -1,7 +1,7 @@
 use super::mains_xtask::builds;
 use super::prepare::{last_post, posts};
 use super::timeout::standing_in;
-use super::waits::changing;
+use super::waits::{assert_unproven, changing};
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -846,11 +846,11 @@ fn wait_for_the_early_check(repo: &Repo) {
 /// Runs `command` while another run holds the merge slot, and fails if it
 /// waits for the slot.
 #[track_caller]
-fn run_while_the_slot_is_held(repo: &Repo, command: &str) -> Output {
+fn run_while_the_slot_is_held(repo: &Repo, args: &[&str]) -> Output {
     let held = repo.hold("merge.lock");
     let mut child = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
-        .args([command, "9"])
+        .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -869,7 +869,7 @@ fn run_while_the_slot_is_held(repo: &Repo, command: &str) -> Output {
     let output = repo.ended(child);
     assert!(
         ended,
-        "{command} waited for the slot\nstdout: {}\nstderr: {}",
+        "{args:?} waited for the slot\nstdout: {}\nstderr: {}",
         stdout(&output),
         stderr(&output)
     );
@@ -886,7 +886,7 @@ fn a_pr_that_waits_fails_before_the_slot() {
         &[],
         &[(".github/workflows/x.yml", "name: x\n")],
     );
-    let output = run_while_the_slot_is_held(&repo, "merge");
+    let output = run_while_the_slot_is_held(&repo, &["merge", "9"]);
     assert_refused(&repo, &output, "it changes `.github/workflows/x.yml`");
     assert!(
         stdout(&output).contains("fail owner"),
@@ -895,8 +895,11 @@ fn a_pr_that_waits_fails_before_the_slot() {
     );
     assert!(!repo.calls().contains("git rebase"), "{}", repo.calls());
     assert_eq!(last_post(&repo), "failure Failed: owner");
-    // `prepare` takes it, so only the slot tells it apart.
-    assert_prepared(&repo, &repo.prepare());
+    // A worker's `prepare` lists what merging it accepts, and proves nothing.
+    repo.set_held_issue(&[], HOLDER, LIVE);
+    repo.forget_calls();
+    let output = run_while_the_slot_is_held(&repo, &["prepare", "9", "--thread", HOLDER]);
+    assert_unproven(&repo, &output, "it changes `.github/workflows/x.yml`");
 }
 
 /// A change that `main` already has, as from a squashed PR that the branch
@@ -941,7 +944,7 @@ fn a_hill_line_the_proof_would_refuse_fails_before_the_slot() {
                 body,
                 ..Pr::default()
             });
-            let output = run_while_the_slot_is_held(&repo, command);
+            let output = run_while_the_slot_is_held(&repo, &[command, "9"]);
             assert_refused(&repo, &output, "Hill: none, <reason>");
             assert!(
                 stdout(&output).contains("fail hill-line"),

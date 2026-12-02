@@ -53,6 +53,9 @@ const BUDGETS: &str =
 /// A file that the journey reads, and nothing else.
 const JOURNEY_READS: &str = "harness/journey/notes.txt";
 const BRANCH: &str = "7-x";
+/// The thread that holds issue 7 in `prepare_held`, and a lease that lasts.
+const HOLDER: &str = "worker";
+const LIVE: &str = "2999-01-01T00:00Z";
 const HILL_NONE: &str = "Closes #7.\n\nHill: none, tooling.\n";
 /// What a merge says when another run holds the slot.
 const SLOT_WAIT: &str = "merge: PR 9 waits for the merge slot, which another run holds";
@@ -591,6 +594,12 @@ impl Repo {
 
     fn prepare(&self) -> Output {
         self.xtask(&["prepare", "9"])
+    }
+
+    /// `prepare` as a worker runs it, with the thread that holds the issue.
+    fn prepare_held(&self) -> Output {
+        self.set_held_issue(&[], HOLDER, LIVE);
+        self.xtask(&["prepare", "9", "--thread", HOLDER])
     }
 
     fn land(&self) -> Output {

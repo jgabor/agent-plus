@@ -5,7 +5,8 @@
 //! earlier attempt pushed is dropped and written again.
 
 use crate::accepts::{
-    self, Decision, Mode, Proof, Scoring, acceptance, decide, fails_early, hold_back, prove,
+    self, Decision, Mode, Proof, Scoring, acceptance, decide, fails_early, hold_back,
+    leaves_unproven, prove,
 };
 use crate::forge::{Gh, PullRequest};
 use crate::lock::{self, Hold};
@@ -95,8 +96,10 @@ pub fn run(pr: &str, thread: Option<&str>) -> Result<Verdict, Problem> {
 }
 
 /// The sequence up to the squash, which is the owner's. It also takes what
-/// only the owner can accept, and says so on the PR. With `keep_budgets` it
-/// runs no bench, and the new record keeps what the branch's record measured.
+/// only the owner can accept, and says so on the PR. With a `thread`, as a
+/// worker runs it, a PR that waits for the owner before the slot isn't
+/// proven. With `keep_budgets`, a branch whose tip is its record runs no
+/// bench, and the new record keeps what that record measured.
 pub fn prepare(pr: &str, keep_budgets: bool, thread: Option<&str>) -> Result<Verdict, Problem> {
     sequence(pr, Mode::Prepare, keep_budgets, thread)
 }
@@ -137,10 +140,16 @@ fn sequence(
             Decision::Refused(why) => return refuse(&why),
             Decision::Ready { pr, issue, actions } => {
                 early = Early::fetch(&root, number, &pr.head_ref)?;
-                if let Some(fetched) = &early
-                    && fails_before_the_slot(&root, &gh, fetched, &pr, issue, &actions, mode)?
-                {
-                    return Ok(Verdict::Fail);
+                if let Some(fetched) = &early {
+                    match before_the_slot(&root, &gh, fetched, &pr, issue, &actions, mode)? {
+                        Before::Fails => return Ok(Verdict::Fail),
+                        Before::Goes { waiting, recorded } => {
+                            let head = &fetched.branch;
+                            if leaves_unproven(&gh, number, thread, head, &waiting, recorded)? {
+                                return Ok(Verdict::Pass);
+                            }
+                        }
+                    }
                 }
             }
             Decision::Merged => {}
@@ -200,12 +209,9 @@ fn sequence(
         status.failed(why);
         refuse(why)
     };
-    let kept = if keep_budgets {
-        if !record_at(&tree.path, "HEAD", issue)? {
-            return unproven(&format!(
-                "the tip of PR {number} has no ledger record, so there are no budgets to keep. Run `cargo xtask prepare {number}`"
-            ));
-        }
+    // A tip that isn't a record, as of a PR that waits for the owner, has
+    // nothing to keep, so the bench measures it.
+    let kept = if keep_budgets && record_at(&tree.path, "HEAD", issue)? {
         Some(ledger::read(&tree.path, issue as usize)?)
     } else {
         None
@@ -1847,13 +1853,27 @@ fn rebase(tree: &Path, main: &str) -> Result<bool, Problem> {
     Ok(output.status.success())
 }
 
-/// Whether the proof would fail the PR before its gate, so that the merge
-/// needn't wait for the slot. It compares `main` with the tree that merging
-/// the branch into it makes, which is what the rebase under the slot makes
+/// What the check before the slot found.
+enum Before {
+    /// The proof would fail the PR, and the failure is posted.
+    Fails,
+    /// The proof can go on. Under `prepare`, the PR can wait for the owner,
+    /// for the reasons in `waiting`. `recorded` says whether the tip of its
+    /// branch is a record.
+    Goes {
+        waiting: Vec<String>,
+        recorded: bool,
+    },
+}
+
+/// What the PR's diff and body decide, so that the merge needn't wait for the
+/// slot: whether the proof would fail the PR before its gate, and whether it
+/// waits for the owner. It compares `main` with the tree that merging the
+/// branch into it makes, which is what the rebase under the slot makes
 /// unless they conflict. The xtask that starts a merge can be any, so
 /// `main`'s checks again under the slot, and decides. A failure is posted on
 /// the branch's head.
-fn fails_before_the_slot(
+fn before_the_slot(
     root: &Path,
     gh: &Gh,
     fetched: &Early,
@@ -1861,10 +1881,11 @@ fn fails_before_the_slot(
     issue: u64,
     actions: &[String],
     mode: Mode,
-) -> Result<bool, Problem> {
+) -> Result<Before, Problem> {
     let number = fetched.number;
     let Early { main, branch, .. } = fetched;
-    let head = if record_at(root, branch, issue)? {
+    let recorded = record_at(root, branch, issue)?;
+    let head = if recorded {
         format!("{branch}~1")
     } else {
         branch.clone()
@@ -1872,22 +1893,21 @@ fn fails_before_the_slot(
     // A conflict is for the rebase under the slot to report.
     let merged = base::git(root, &["merge-tree", "--write-tree", main, &head])?;
     if !merged.status.success() {
-        return Ok(false);
+        return Ok(Before::Goes {
+            waiting: Vec::new(),
+            recorded,
+        });
     }
     let merged = String::from_utf8_lossy(&merged.stdout);
     let tree = merged.lines().next().unwrap_or_default();
-    let waiting = if mode == Mode::Merge {
-        waits::reasons(root, main, tree, actions)?
-    } else {
-        Vec::new()
-    };
+    let waiting = waits::reasons(root, main, tree, actions)?;
     let body = &pr.body;
     let Some(failed) = fails_early(root, main, tree, &waiting, number, body, mode)? else {
-        return Ok(false);
+        return Ok(Before::Goes { waiting, recorded });
     };
     let said = format!("Failed: {}", failed.join(", "));
     post_gate(gh, branch, "failure", &said);
-    Ok(true)
+    Ok(Before::Fails)
 }
 
 /// `main` and the branch, fetched before the slot into refs of this run's

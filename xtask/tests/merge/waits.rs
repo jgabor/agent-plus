@@ -10,8 +10,8 @@ pub(super) fn changing(name: &str, on_main: &[(&str, &str)], on_branch: &[(&str,
     Repo::with(name, &main, on_branch)
 }
 
-/// `merge` refuses the PR and names why, and `prepare` takes it and says
-/// that merging accepts it.
+/// `merge` refuses the PR and names why. A worker's `prepare` says that
+/// merging accepts it, and proves nothing.
 #[track_caller]
 fn assert_waits(repo: &Repo, reason: &str) {
     let output = repo.merge();
@@ -30,12 +30,47 @@ fn assert_waits(repo: &Repo, reason: &str) {
     assert!(stderr(&output).contains(reason), "{}", stderr(&output));
     assert!(!repo.calls().contains("gh pr merge"), "{}", repo.calls());
     assert_eq!(last_post(repo), "failure Failed: owner");
+    repo.forget_calls();
+    assert_unproven(repo, &repo.prepare_held(), reason);
+    // Without a thread, as the refresh runs it, `prepare` proves the PR, and
+    // the proof lists the reason too.
+    repo.set_issue(&[]);
     assert_prepared(repo, &repo.prepare());
     let comments = repo.pr_comments();
     let heading = format!("Merging this PR at `{}` accepts:", repo.head());
-    assert!(comments.contains(&heading), "{comments}");
-    assert!(comments.contains(reason), "{comments}");
+    let proven = comments.find(&heading).map(|at| &comments[at..]);
+    let proven = proven.unwrap_or_else(|| panic!("{comments}"));
+    assert!(proven.contains(&format!("\n- {reason}\n")), "{comments}");
 }
+
+/// `prepare` listed `reason` among what merging the PR accepts, said that
+/// the PR isn't proven yet, and proved nothing: it built no xtask, ran no
+/// check, posted no status, and pushed nothing.
+#[track_caller]
+pub(super) fn assert_unproven(repo: &Repo, output: &Output, reason: &str) {
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(output),
+        stderr(output)
+    );
+    let out = stdout(output);
+    assert!(out.contains(UNPROVEN), "{out}");
+    let calls = repo.calls();
+    for call in ["--package xtask", "cargo fmt", "git push", "statuses/"] {
+        assert!(!calls.contains(call), "{call}:\n{calls}");
+    }
+    let comments = repo.pr_comments();
+    let heading = format!("Merging this PR at `{}` accepts:", repo.head());
+    assert!(comments.contains(&heading), "{comments}");
+    assert!(comments.contains(&format!("\n- {reason}\n")), "{comments}");
+    assert!(comments.contains(UNPROVEN), "{comments}");
+}
+
+/// What `prepare` says of a PR that waits for the owner, and what its
+/// comment says.
+pub(super) const UNPROVEN: &str = "isn't proven yet";
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -501,6 +536,67 @@ fn an_approval_covers_an_owner_action_only_if_it_listed_it() {
             !merges,
             "{}",
             stdout(&output)
+        );
+    }
+}
+
+/// Running `prepare` again at the same head posts the same list no second
+/// time.
+#[cfg(target_os = "linux")]
+#[test]
+fn prepare_lists_what_a_pr_that_waits_accepts_once_for_each_head() {
+    let repo = changing(
+        "waits-listed-once",
+        &[],
+        &[(".github/workflows/x.yml", "name: x\n")],
+    );
+    let reason = "it changes `.github/workflows/x.yml`";
+    assert_unproven(&repo, &repo.prepare_held(), reason);
+    repo.forget_calls();
+    assert_unproven(&repo, &repo.prepare_held(), reason);
+    assert!(!repo.calls().contains("gh pr comment"), "{}", repo.calls());
+    let comments = repo.pr_comments();
+    assert_eq!(comments.matches(reason).count(), 1, "{comments}");
+}
+
+/// A tip that is a record was proven, and may be green. A list of fewer
+/// reasons would leave that green standing for the owner to arm, so a
+/// worker's `prepare` proves the PR again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worker_proves_again_a_pr_that_waits_at_a_proven_tip() {
+    let repo = changing(
+        "waits-proven-tip",
+        &[],
+        &[(".github/workflows/x.yml", "name: x\n")],
+    );
+    assert_prepared(&repo, &repo.prepare());
+    repo.forget_calls();
+    let output = repo.prepare_held();
+    assert_prepared(&repo, &output);
+    assert!(!stdout(&output).contains(UNPROVEN), "{}", stdout(&output));
+}
+
+/// A PR that the refresh handed back stays armed. When the worker's list says
+/// more than the owner approved, its `prepare` turns auto-merge off, so that
+/// arming it again approves the list, and no proof finds what is known now.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worker_turns_auto_merge_off_when_its_list_says_more_than_was_approved() {
+    let reason = "it changes `.github/workflows/x.yml`";
+    for (name, approved, off) in [
+        ("waits-armed-new", &[][..], true),
+        ("waits-armed-approved", &[reason][..], false),
+    ] {
+        let repo = changing(name, &[], &[(".github/workflows/x.yml", "name: x\n")]);
+        repo.approved(approved);
+        fs::write(repo.bin.join("armed-9"), "").unwrap();
+        assert_unproven(&repo, &repo.prepare_held(), reason);
+        let calls = repo.calls();
+        assert_eq!(
+            calls.contains("gh pr merge 9 --disable-auto"),
+            off,
+            "{calls}"
         );
     }
 }

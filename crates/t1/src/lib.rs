@@ -6,6 +6,7 @@ use std::net::{TcpListener, UdpSocket};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+pub mod desktop;
 pub mod guest_binary;
 pub mod kernel;
 pub mod os;
@@ -93,6 +94,29 @@ fn one_port_after(
 /// step, or channels in the wrong order all show.
 pub fn pattern(x: u32, y: u32) -> u32 {
     (x.wrapping_mul(0x9e37_79b9) ^ y.wrapping_mul(0x85eb_ca6b)) & 0x00ff_ffff
+}
+
+/// `online=<bytes> total=<bytes>`: the memory in the guest's blocks that
+/// are online, and the kernel's `MemTotal`. A probe in the guest reads it.
+pub fn memory() -> io::Result<String> {
+    let size = guest::linux::memory_block_size()?;
+    let mut online = 0;
+    for entry in std::fs::read_dir("/sys/devices/system/memory")? {
+        let path = entry?.path();
+        let is_block = (path.file_name().and_then(|name| name.to_str()))
+            .is_some_and(|name| name.starts_with("memory"));
+        if is_block && std::fs::read_to_string(path.join("online"))?.trim() == "1" {
+            online += size;
+        }
+    }
+    let meminfo = std::fs::read_to_string("/proc/meminfo")?;
+    let total = meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))
+        .and_then(|rest| rest.trim().strip_suffix(" kB"))
+        .and_then(|kib| kib.trim().parse::<u64>().ok())
+        .ok_or_else(|| io::Error::other("no MemTotal"))?;
+    Ok(format!("online={online} total={}", total * 1024))
 }
 
 /// The value of `key` in a `pin.toml`.

@@ -1,5 +1,6 @@
-//! A Wayland client for `t1`'s compositor check, run in the guest. It opens
-//! one window, asking for 1600 by 300 pixels, and fills it with
+//! A Wayland client for `t1`'s compositor checks, run in the guest. It opens
+//! one window, asking for 1600 by 300 pixels, or for the width and the
+//! height its two arguments give, and fills it with
 //! `t1::pattern`, at whatever size the compositor configures. It speaks
 //! Wayland through `wayrs-client`, as `ap`'s window does, which is Rust all
 //! the way down. It prints:
@@ -39,8 +40,21 @@ mod client {
     use wayrs_protocols::xdg_shell::xdg_toplevel;
     use wayrs_protocols::xdg_shell::xdg_wm_base::{self, XdgWmBase};
 
-    /// The size the window asks for, wider than the screen.
+    /// The size the window asks for without arguments, wider than the
+    /// screen.
     const ASKED: (i32, i32) = (1600, 300);
+
+    /// The size the window asks for.
+    fn asked() -> (i32, i32) {
+        let args: Vec<i32> = (std::env::args().skip(1))
+            .map(|arg| arg.parse().expect("a width and a height"))
+            .collect();
+        match args[..] {
+            [] => ASKED,
+            [width, height] => (width, height),
+            _ => panic!("usage: window-client [width height]"),
+        }
+    }
 
     #[derive(Default)]
     struct Client {
@@ -98,6 +112,7 @@ mod client {
         toplevel.set_title(&mut connection, c"pattern".into());
         surface.commit(&mut connection);
 
+        let asked = asked();
         let mut client = Client::default();
         let (mut drawn, mut said_shown) = ((0, 0), false);
         while !(client.key_released && client.button_released) {
@@ -109,12 +124,12 @@ mod client {
                 let width = if client.size.0 > 0 {
                     client.size.0
                 } else {
-                    ASKED.0
+                    asked.0
                 };
                 let height = if client.size.1 > 0 {
                     client.size.1
                 } else {
-                    ASKED.1
+                    asked.1
                 };
                 let buffer = draw(&mut connection, shm, width, height);
                 surface.attach(&mut connection, Some(buffer), 0, 0);

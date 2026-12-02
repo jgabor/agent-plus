@@ -187,8 +187,10 @@ fn a_new_bound_host_widens() {
             host: "api.github.com".to_string(),
         }]
     );
-    // Host names ignore case.
+    // A bound host matches in any case, with or without a final dot.
     assert_eq!(widened("SECRET T @a.com\n", "SECRET T @A.COM\n"), []);
+    assert_eq!(widened("SECRET T @a.com\n", "SECRET T @a.com.\n"), []);
+    assert_eq!(widened("SECRET T @A.com.\n", "SECRET T @a.COM\n"), []);
 }
 
 // spec(Grants): a new secret, a new bound host, or a secret that becomes `visible` or moves from `SECRET` to `SEAL`

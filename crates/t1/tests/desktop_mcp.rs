@@ -132,7 +132,7 @@ fn text<'a>(value: &'a Value, path: &[&str]) -> &'a str {
     }
 }
 
-// spec(OS): In the `desktop` tier, the guest's built-in MCP server (see [Agents calling agents](#agents-calling-agents)) gives every harness computer-use tools for the agent's own desktop.
+// spec(OS): **Computer use.** In the `desktop` tier, the guest's built-in MCP server (see [Agents calling agents](#agents-calling-agents)) gives every harness computer-use tools for the agent's own desktop.
 // spec(Agents calling agents): The server is named `ap`, and serves MCP's streamable HTTP transport at `http://127.0.0.1:999/mcp` in the guest.
 #[test]
 fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_server() {

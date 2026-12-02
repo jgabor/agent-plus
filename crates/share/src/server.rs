@@ -421,6 +421,32 @@ impl Owner {
     }
 }
 
+/// The nodes a `BATCH_FORGET` forgets, each with how many lookups it
+/// forgets.
+fn forgets(body: &[u8]) -> impl Iterator<Item = (u64, u64)> + '_ {
+    let count = u32_at(body, 0).unwrap_or(0) as usize;
+    let forgets = body.get(8..).unwrap_or(&[]).as_chunks::<16>().0;
+    (forgets.iter().take(count)).map_while(|one| Some((u64_at(one, 0)?, u64_at(one, 8)?)))
+}
+
+/// A path beneath a share's root, then `name` beneath it. The root's path
+/// is empty.
+fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
+    match dir.is_empty() {
+        true => name.to_vec(),
+        false => [dir, b"/", name].concat(),
+    }
+}
+
+/// Whether `path` is beneath `dir`, where both are paths beneath a share's
+/// root.
+fn beneath(path: &[u8], dir: &[u8]) -> bool {
+    match dir.is_empty() {
+        true => !path.is_empty(),
+        false => path.len() > dir.len() && path.starts_with(dir) && path[dir.len()] == b'/',
+    }
+}
+
 /// `struct fuse_attr`.
 fn attr(stat: &libc::stat, owner: Owner) -> Vec<u8> {
     let mut out = Vec::with_capacity(88);
@@ -1577,9 +1603,16 @@ impl Server {
         let rules = self.rules.get_mut(share).and_then(Option::as_mut);
         let result = match (self.shares.get_mut(share), rules) {
             (Some(found), rules) => {
-                let refused = rules
-                    .as_ref()
-                    .map_or(Ok(()), |rules| rules.refuse(&request));
+                // A write to an `ro` share fails with a read-only error, as
+                // SPEC.md's SHARE says, whatever a rule says.
+                let read_only = matches!(found, Served::Direct(found) if found.read_only)
+                    && (WRITES.contains(&request.opcode)
+                        || request.opcode == OPEN
+                            && u32_at(request.body, 0).is_some_and(|flags| writes(flags as i32)));
+                let refused = match rules.as_ref() {
+                    Some(rules) if !read_only => rules.refuse(&request),
+                    _ => Ok(()),
+                };
                 let result = match (refused, found) {
                     (Err(error), _) => Some(Err(error)),
                     (Ok(()), Served::Direct(found)) => dispatch(found, &request),
@@ -1709,12 +1742,7 @@ fn dispatch(share: &mut Share, request: &Request) -> Option<Answer> {
             return None;
         }
         BATCH_FORGET => {
-            let count = u32_at(body, 0).unwrap_or(0) as usize;
-            let forgets = body.get(8..).unwrap_or(&[]).as_chunks::<16>().0;
-            for one in forgets.iter().take(count) {
-                let (Some(node), Some(lookups)) = (u64_at(one, 0), u64_at(one, 8)) else {
-                    break;
-                };
+            for (node, lookups) in forgets(body) {
                 share.forget(node, lookups);
             }
             return None;

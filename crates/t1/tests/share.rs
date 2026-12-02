@@ -394,7 +394,6 @@ fn a_run_shows_a_shared_file_and_nothing_beside_it() {
 // spec(PERMISSIONS): `<path>` is a guest path.
 // spec(PERMISSIONS): A relative path resolves against the working directory (see [Run](#run)), so `.env` follows the project the agent is working in.
 // spec(PERMISSIONS): A denied access fails with a permission error.
-// spec(PERMISSIONS): Rules apply to a file's real path, so a symlink can't get around them.
 #[test]
 fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
     let scratch = Scratch::new("permissions");

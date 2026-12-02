@@ -386,13 +386,6 @@ impl Locks {
     }
 }
 
-fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
-    match dir.is_empty() {
-        true => name.to_vec(),
-        false => [dir, b"/", name].concat(),
-    }
-}
-
 /// A path to open from a descriptor: `.` for the root.
 fn c(path: &[u8]) -> CString {
     match path.is_empty() {
@@ -425,14 +418,6 @@ fn parents(path: &[u8]) -> impl Iterator<Item = &[u8]> {
 fn listed(names: &BTreeSet<Vec<u8>>, path: &[u8]) -> bool {
     let first = path.split(|&byte| byte == b'/').next().unwrap_or_default();
     names.contains(first)
-}
-
-/// Whether `path` is beneath `dir`.
-fn beneath(path: &[u8], dir: &[u8]) -> bool {
-    match dir.is_empty() {
-        true => !path.is_empty(),
-        false => path.len() > dir.len() && path.starts_with(dir) && path[dir.len()] == b'/',
-    }
 }
 
 /// A device as the guest's kernel encodes it, from the host's `dev_t`.
@@ -2659,12 +2644,7 @@ fn answer(share: &mut Cow, request: &Request) -> Option<Answer> {
             return None;
         }
         BATCH_FORGET => {
-            let count = u32_at(body, 0).unwrap_or(0) as usize;
-            let forgets = body.get(8..).unwrap_or(&[]).as_chunks::<16>().0;
-            for one in forgets.iter().take(count) {
-                let (Some(node), Some(lookups)) = (u64_at(one, 0), u64_at(one, 8)) else {
-                    break;
-                };
+            for (node, lookups) in forgets(body) {
                 share.forget(node, lookups);
             }
             return None;

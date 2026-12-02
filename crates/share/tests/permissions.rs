@@ -86,7 +86,9 @@ fn a_read_rule_denies_reading_and_listing_its_path_and_everything_beneath() {
             assert_eq!(guest.read_file(path), Err(EACCES), "{path}");
         }
         let env = guest.walk(".env").unwrap();
-        assert_eq!(guest.open(env, O_RDWR), Err(EACCES));
+        // An `ro` share refuses to open it for writing first.
+        let refused = guest.open(env, O_RDWR);
+        assert!(matches!(refused, Err(EACCES | EROFS)), "{refused:?}");
         assert_eq!(opendir(&mut guest, "secrets"), EACCES);
         assert_eq!(opendir(&mut guest, "secrets/inner"), EACCES);
         assert_eq!(readlink(&mut guest, "secrets/alias"), EACCES);
@@ -226,4 +228,19 @@ fn a_file_keeps_the_rule_of_the_path_a_rename_gives_it() {
         0
     );
     assert_eq!(guest.open(other, 0), Err(EACCES));
+}
+
+/// A write to an `ro` share fails with SHARE's read-only error, even where a
+/// rule denies it too.
+#[test]
+fn a_write_to_an_ro_share_fails_read_only_under_a_write_rule() {
+    let tree = project("permissions-ro");
+    let rules = [("-write:3", ""), ("-read:3", ".env")];
+    let mut guest = ruled(direct(&tree.root, Mode::ReadOnly), &rules);
+    assert_eq!(guest.create(1, b"new", 0), Err(EROFS));
+    assert_eq!(guest.overwrite("other.txt", b"changed"), Err(EROFS));
+    assert_eq!(guest.mkdir(1, b"dir"), Err(EROFS));
+    let env = guest.walk(".env").unwrap();
+    assert_eq!(guest.open(env, O_RDWR), Err(EROFS));
+    assert_eq!(guest.open(env, 0), Err(EACCES));
 }

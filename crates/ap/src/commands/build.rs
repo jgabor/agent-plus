@@ -50,6 +50,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use super::run::Mount;
 use agentfile::{
     Auth, Error, Files, Grants, GuestPath, Harness, Instruction, Mcp, Network, Os, Policy, Secrets,
     Settings, Source, Sources, State, Text,
@@ -58,8 +59,6 @@ use ap::add;
 use ap::fetch::{self, Client, Pin};
 use ap::lock::{self, Companion, Lock, Locked};
 use ap::paths::HostPath;
-
-use super::run::Mount;
 use ap::source::{self, Credentials};
 use extensions::mcp::{Server, Transport};
 use graviola::hashing::sha2::Sha256Context;

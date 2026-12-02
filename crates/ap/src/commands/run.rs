@@ -74,9 +74,9 @@
 //!
 //! The guest's network follows the agent's rules in `NETWORK`, merged with
 //! the ones from `--network`. A host with URL rules has each request to it
-//! decided, as [`ap::network`] says. An instruction in [`NOT_BUILT`], or a
-//! flag in [`FLAGS_NOT_BUILT`], fails with 125 and says so, before any VM
-//! starts.
+//! decided, as [`ap::network`] says. A flag in [`FLAGS_NOT_BUILT`] fails
+//! with 125 and says so, before any VM starts. `ap build` refuses each
+//! instruction that isn't built yet, so no agent in the store has one.
 //!
 //! Each `SECRET`'s value comes from the variable of its name in this
 //! process's environment, or else from the command that `ap secret set`
@@ -147,10 +147,6 @@ const HELD: usize = 1 << 20;
 
 /// The flags SPEC.md gives `ap run` that aren't built yet.
 const FLAGS_NOT_BUILT: [&str; 3] = ["-t", "--gui", "--approve"];
-
-/// The instructions a run can't honor yet. `ap build` refuses `SEAL`, so an
-/// agent that has it can't be built either.
-const NOT_BUILT: [&str; 1] = ["SEAL"];
 
 /// The arguments of `ap run`.
 pub struct Args {
@@ -1186,11 +1182,6 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         let messages: Vec<String> = errors.into_iter().map(|error| error.message).collect();
         fail(format!("agent {name} can't run: {}", messages.join("; ")))
     };
-    if let Some(instruction) =
-        (instructions.iter()).find(|instruction| NOT_BUILT.contains(&instruction.name.as_str()))
-    {
-        return Err(fail(format!("`{}` is not built yet", instruction.name)));
-    }
     // SPEC.md's SECRET: each value comes from the host environment variable
     // of the secret's name, or else from its command, once for each name,
     // and a run without one fails before it asks anything else.
@@ -1447,7 +1438,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let started_in = typed_host.or_else(|| {
         (shares.iter().zip(&checked))
             .filter(|(_, (_, directory))| *directory)
-            .find(|(path, _)| within(&directory, path))
+            .find(|(path, _)| beneath(&directory, path).is_some())
             .map(|(_, (host, _))| host.path().to_owned())
     });
     let RunFiles {
@@ -1927,11 +1918,6 @@ fn expand(value: &[Part]) -> Result<Vec<u8>, String> {
         }
     }
     Ok(expanded)
-}
-
-/// Whether the guest path `path` is `directory` or beneath it.
-fn within(path: &str, directory: &str) -> bool {
-    (path.strip_prefix(directory)).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// The guest's working directory, by SPEC.md's Run section: the share from

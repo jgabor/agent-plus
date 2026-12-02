@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use super::{
     Answer, BATCH_FORGET, CREATE, FORGET, LINK, LOOKUP, MKDIR, MKNOD, OPEN, OPENDIR, READLINK,
     REMOVEXATTR, RENAME, RENAME2, RMDIR, ROOT, Request, SETATTR, SETXATTR, SYMLINK, UNLINK,
-    entry_name, two_names, u32_at, u64_at, writes,
+    beneath, entry_name, forgets, join, two_names, u32_at, u64_at, writes,
 };
 use crate::Rule;
 
@@ -41,25 +41,9 @@ fn named_at(opcode: u32) -> Option<usize> {
     }
 }
 
-/// `path`, then `rest` beneath it. Either one may be empty.
-fn join(path: &[u8], rest: &[u8]) -> Vec<u8> {
-    match (path, rest) {
-        ([], rest) => rest.to_vec(),
-        (path, []) => path.to_vec(),
-        (path, rest) => [path, b"/", rest].concat(),
-    }
-}
-
-/// What remains of `path` beneath `above`, if it is `above` or beneath it.
-fn beneath<'a>(path: &'a [u8], above: &[u8]) -> Option<&'a [u8]> {
-    if above.is_empty() {
-        return Some(path);
-    }
-    match path.strip_prefix(above)? {
-        [] => Some(&[]),
-        [b'/', rest @ ..] => Some(rest),
-        _ => None,
-    }
+/// Whether `path` is `dir` or beneath it.
+fn covers(dir: &[u8], path: &[u8]) -> bool {
+    path == dir || beneath(path, dir)
 }
 
 impl Rules {
@@ -78,7 +62,7 @@ impl Rules {
     fn allow(&self, path: &[u8], write: bool) -> bool {
         let mut winner: Option<(usize, bool)> = None;
         let covering = (self.rules.iter())
-            .filter(|rule| rule.write == write && beneath(path, rule.path.to_bytes()).is_some());
+            .filter(|rule| rule.write == write && covers(rule.path.to_bytes(), path));
         for rule in covering {
             winner = match winner {
                 Some((rank, allow)) if rank > rule.rank => Some((rank, allow)),
@@ -160,12 +144,7 @@ impl Rules {
         match (opcode, answer) {
             (FORGET, _) => self.forget(node, u64_at(body, 0).unwrap_or(0)),
             (BATCH_FORGET, _) => {
-                let count = u32_at(body, 0).unwrap_or(0) as usize;
-                let forgets = body.get(8..).unwrap_or(&[]).as_chunks::<16>().0;
-                for one in forgets.iter().take(count) {
-                    let (Some(node), Some(lookups)) = (u64_at(one, 0), u64_at(one, 8)) else {
-                        break;
-                    };
+                for (node, lookups) in forgets(body) {
                     self.forget(node, lookups);
                 }
             }
@@ -175,11 +154,12 @@ impl Rules {
                 };
                 let exchange = opcode == RENAME2
                     && u32_at(body, 8).is_some_and(|flags| flags & libc::RENAME_EXCHANGE != 0);
+                // A rename never moves the root, whose path is empty.
                 for (path, _) in self.paths.values_mut() {
-                    if let Some(rest) = beneath(path, &old) {
-                        *path = join(&new, rest);
-                    } else if let Some(rest) = beneath(path, &new).filter(|_| exchange) {
-                        *path = join(&old, rest);
+                    if covers(&old, path) {
+                        *path = [&new, &path[old.len()..]].concat();
+                    } else if exchange && covers(&new, path) {
+                        *path = [&old, &path[new.len()..]].concat();
                     }
                 }
             }

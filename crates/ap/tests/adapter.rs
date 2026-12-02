@@ -1373,10 +1373,16 @@ fn each_adapter_puts_a_skill_in_its_skills_directory() {
 /// arguments, or Codex's configuration, then the layer's warnings. The
 /// plugin is written for `written_for`, in its own format, with the skill
 /// `lint` and the MCP server `notes`, and for Claude Code the command
-/// `hello`.
-fn plugin_layer(written_for: agentfile::Harness, harness: agentfile::Harness) -> Vec<u8> {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("adapter-plugin-{written_for:?}-{harness:?}"));
+/// `hello`. With `hooked`, a Claude Code plugin has a hook on `Stop`, which
+/// both harnesses fire, and one on `Notification`, which Codex never fires.
+fn plugin_layer(
+    written_for: agentfile::Harness,
+    harness: agentfile::Harness,
+    hooked: bool,
+) -> Vec<u8> {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "adapter-plugin-{written_for:?}-{harness:?}-{hooked}"
+    ));
     let _ = fs::remove_dir_all(&root);
     let tools = root.join("tools");
     fs::create_dir_all(tools.join("skills/lint")).unwrap();
@@ -1411,6 +1417,17 @@ fn plugin_layer(written_for: agentfile::Harness, harness: agentfile::Harness) ->
                 ("commands/hello.md", 0o644),
                 (".mcp.json", 0o644),
             ]);
+            if hooked {
+                fs::create_dir_all(tools.join("hooks")).unwrap();
+                fs::write(
+                    tools.join("hooks/hooks.json"),
+                    "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \
+                     \"${CLAUDE_PLUGIN_ROOT}/stop.sh\"}]}], \"Notification\": [{\"hooks\": \
+                     [{\"type\": \"command\", \"command\": \"true\"}]}]}}\n",
+                )
+                .unwrap();
+                files.extend([("hooks", 0o755), ("hooks/hooks.json", 0o644)]);
+            }
         }
         agentfile::Harness::Codex => {
             fs::write(
@@ -1462,8 +1479,8 @@ fn plugin_layer(written_for: agentfile::Harness, harness: agentfile::Harness) ->
 #[test]
 fn each_adapter_puts_a_plugin_where_its_harness_loads_it() {
     use agentfile::Harness::{Claude, Codex};
-    golden("plugin.txt", &plugin_layer(Claude, Claude));
-    golden_in("codex", "plugin.txt", &plugin_layer(Codex, Codex));
+    golden("plugin.txt", &plugin_layer(Claude, Claude, false));
+    golden_in("codex", "plugin.txt", &plugin_layer(Codex, Codex, false));
 }
 
 // spec(PLUGIN): `ap` translates it for the harness set by `AGENT`, whatever format the plugin was written in.
@@ -1472,8 +1489,19 @@ fn each_adapter_puts_a_plugin_where_its_harness_loads_it() {
 #[test]
 fn each_adapter_translates_a_plugin_written_for_the_other_harness() {
     use agentfile::Harness::{Claude, Codex};
-    golden("translated.txt", &plugin_layer(Codex, Claude));
-    golden_in("codex", "translated.txt", &plugin_layer(Claude, Codex));
+    golden("translated.txt", &plugin_layer(Codex, Claude, false));
+    golden_in(
+        "codex",
+        "translated.txt",
+        &plugin_layer(Claude, Codex, false),
+    );
+}
+
+// spec(PLUGIN): A plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks from a root `plugin.json`.
+#[test]
+fn the_codex_adapter_renders_a_plugin_with_a_hook_codex_fires() {
+    use agentfile::Harness::{Claude, Codex};
+    golden_in("codex", "hooked.txt", &plugin_layer(Claude, Codex, true));
 }
 
 /// A server of each form, as `ap build` hands them to an adapter: `notes`

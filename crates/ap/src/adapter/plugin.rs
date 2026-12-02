@@ -1,7 +1,11 @@
 //! Renders a plugin that was written for another harness as a plugin in the
 //! harness's own format, from SPEC.md's `PLUGIN` section: Claude Code's
 //! `.claude-plugin/plugin.json`, or Codex's root `plugin.json` in the Agent
-//! Plugins 1.0 format. The plugin's files stay where they are, so a script
+//! Plugins 1.0 format, or Codex's `.codex-plugin/plugin.json` for a plugin
+//! with a hook Codex fires, because Codex loads hooks only from that one.
+//! Codex 0.171.0 does so, as `load_plugin_hooks` and its caller in
+//! `codex-rs/core-plugins/src/loader.rs` say at tag `rust-v0.171.0`. The
+//! plugin's files stay where they are, so a script
 //! that a server or a hook runs is still there, and the adapter takes out
 //! each place the harness would read a component from that the neutral
 //! model didn't read, and puts the model's components there instead.
@@ -46,6 +50,44 @@ const CODEX_LOCATIONS: [&str; 4] = [
     "mcp.json",
     ".codex-plugin/plugin.json",
     "hooks/hooks.json",
+];
+
+/// The places Codex reads a plugin's components from when its manifest is
+/// `.codex-plugin/plugin.json`: its skills, including the commands Codex
+/// migrated to skills, its servers, hooks, and apps, and a root
+/// `plugin.json`, which Codex reads in its place when it has an Agent
+/// Plugins `$schema`. That follows `plugin_skill_roots` and the defaults in
+/// `codex-rs/core-plugins/src/loader.rs`, and `find_plugin_manifest_path` in
+/// `codex-rs/utils/plugins/src/plugin_namespace.rs`, at tag
+/// `rust-v0.171.0`.
+const CODEX_PLUGIN_LOCATIONS: [&str; 7] = [
+    "skills",
+    ".codex-plugin/migrated-command-skills",
+    ".mcp.json",
+    ".codex-plugin/plugin.json",
+    "hooks/hooks.json",
+    ".app.json",
+    "plugin.json",
+];
+
+/// The events Codex fires a hook on, as `HookEventsToml` in
+/// `codex-rs/protocol/src/hooks.rs` lists them at tags `rust-v0.171.0` and
+/// `rust-v0.172.0`.
+const CODEX_EVENTS: [&str; 14] = [
+    "PreModelRequest",
+    "PostModelRequest",
+    "PreToolUse",
+    "PermissionRequest",
+    "PostToolUse",
+    "PreCompact",
+    "PostCompact",
+    "SessionStart",
+    "SessionEnd",
+    "UserPromptSubmit",
+    "SubagentStart",
+    "SubagentStop",
+    "Stop",
+    "Interrupt",
 ];
 
 /// The events Claude Code fires a hook on, as
@@ -127,6 +169,10 @@ pub struct Rendering {
     /// Each component the harness has no equivalent for, and each value the
     /// harness won't expand.
     pub warnings: Vec<String>,
+    /// How many folders below `skills/` the harness lists a `SKILL.md`
+    /// inside a copied skill as a skill of its own, when it does: in a
+    /// plugin rendered with `.codex-plugin/plugin.json`.
+    pub nested: Option<usize>,
 }
 
 /// Renders `plugin`, read in another harness's format, for `harness`, or
@@ -138,7 +184,39 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     for left_out in &plugin.left_out {
         (rendering.warnings).push(left_out_warning(harness, name, left_out));
     }
+    // The hooks on each event the harness fires, and a warning for each
+    // other event.
+    let fired: &[&str] = match harness {
+        Harness::Claude => &CLAUDE_EVENTS,
+        Harness::Codex => &CODEX_EVENTS,
+    };
+    let mut never = Vec::new();
+    let mut events: Vec<(&str, Vec<&Value>)> = Vec::new();
+    for hook in &plugin.hooks {
+        if !fired.contains(&hook.event.as_str()) {
+            let warning = format!(
+                "{shown} never fires `{}`, so `ap` leaves out the plugin `{name}`'s hooks on it",
+                hook.event
+            );
+            if !never.contains(&warning) {
+                never.push(warning);
+            }
+            continue;
+        }
+        match events.iter_mut().find(|(event, _)| *event == hook.event) {
+            Some((_, groups)) => groups.push(&hook.group),
+            None => events.push((&hook.event, vec![&hook.group])),
+        }
+    }
+    // Codex loads hooks only from `.codex-plugin/plugin.json`, which lists
+    // each `SKILL.md` below `skills/` as a skill, so a skill inside another
+    // comes with it.
+    let codex_plugin = harness == Harness::Codex && !events.is_empty();
     rendering.copied = (plugin.skills.iter())
+        .filter(|skill| {
+            !codex_plugin
+                || !(plugin.skills.iter()).any(|other| within(&skill.directory, &other.directory))
+        })
         .map(|skill| (skill.directory.clone(), format!("skills/{}", skill.name)))
         .collect();
     let mut servers = Vec::new();
@@ -151,9 +229,9 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
         };
         match harness {
             Harness::Claude => servers.push(for_claude(server, plugin.format)),
-            Harness::Codex => match for_codex(server) {
+            Harness::Codex => match for_codex(server, codex_plugin) {
                 Ok(server) => {
-                    if let Some(variable) = unexpanded(&server.transport) {
+                    if let Some(variable) = unexpanded(&server.transport, codex_plugin) {
                         rendering.warnings.push(format!(
                             "Codex expands no `{variable}` in a plugin's MCP server, so the \
                              plugin `{name}`'s MCP server `{}` gets it as it is",
@@ -172,27 +250,6 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             rendering.written.push(claude::manifest(name));
             if !servers.is_empty() {
                 rendering.written.push((".mcp.json", claude::mcp(&servers)));
-            }
-            let mut events: Vec<(&str, Vec<&Value>)> = Vec::new();
-            for hook in &plugin.hooks {
-                if !CLAUDE_EVENTS.contains(&hook.event.as_str()) {
-                    let warning = format!(
-                        "{shown} never fires `{}`, so `ap` leaves out the plugin `{name}`'s \
-                         hooks on it",
-                        hook.event
-                    );
-                    if !rendering.warnings.contains(&warning) {
-                        rendering.warnings.push(warning);
-                    }
-                    continue;
-                }
-                match events.iter_mut().find(|(event, _)| *event == hook.event) {
-                    Some((_, groups)) => groups.push(&hook.group),
-                    None => events.push((&hook.event, vec![&hook.group])),
-                }
-            }
-            if !events.is_empty() {
-                rendering.written.push(("hooks/hooks.json", hooks(&events)));
             }
         }
         Harness::Codex => {
@@ -217,40 +274,44 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                     agent.name
                 ));
             }
-            let mut events: Vec<(&str, Vec<&Value>)> = Vec::new();
-            for hook in &plugin.hooks {
-                match events.iter_mut().find(|(event, _)| *event == hook.event) {
-                    Some((_, groups)) => groups.push(&hook.group),
-                    None => {
-                        rendering.warnings.push(format!(
-                            "{shown} loads no hooks from a root `plugin.json`, so the plugin \
-                             `{name}`'s hooks on `{}` won't run",
-                            hook.event
-                        ));
-                        events.push((&hook.event, vec![&hook.group]));
-                    }
+            if codex_plugin {
+                rendering.removed = CODEX_PLUGIN_LOCATIONS.to_vec();
+                rendering.nested = Some(super::codex::SKILL_DEPTH);
+                let manifest = format!("{{\n  \"name\": {}\n}}\n", json(name));
+                (rendering.written).push((plugin::CODEX, manifest.into_bytes()));
+                if !servers.is_empty() {
+                    (rendering.written).push((".mcp.json", codex_mcp(&servers, true)));
                 }
-            }
-            rendering.removed = CODEX_LOCATIONS.to_vec();
-            let manifest = format!(
-                "{{\n  \"$schema\": {},\n  \"name\": {}\n}}\n",
-                json(plugin::SCHEMA),
-                json(name)
-            );
-            rendering
-                .written
-                .push(("plugin.json", manifest.into_bytes()));
-            if !servers.is_empty() {
-                rendering
-                    .written
-                    .push(("mcp.json", agent_plugins_mcp(&servers)));
-            }
-            if !events.is_empty() {
-                rendering.written.push(("hooks/hooks.json", hooks(&events)));
+            } else {
+                rendering.removed = CODEX_LOCATIONS.to_vec();
+                let manifest = format!(
+                    "{{\n  \"$schema\": {},\n  \"name\": {}\n}}\n",
+                    json(plugin::SCHEMA),
+                    json(name)
+                );
+                (rendering.written).push(("plugin.json", manifest.into_bytes()));
+                if !servers.is_empty() {
+                    (rendering.written).push(("mcp.json", codex_mcp(&servers, false)));
+                }
             }
         }
     }
+    if !events.is_empty() {
+        rendering.written.push(("hooks/hooks.json", hooks(&events)));
+    }
+    rendering.warnings.extend(never);
     Ok(rendering)
+}
+
+/// Whether the directory `inner` is inside the directory `outer`, both
+/// relative to the plugin, where the plugin's own is empty.
+fn within(inner: &str, outer: &str) -> bool {
+    match outer {
+        "" => !inner.is_empty(),
+        outer => inner
+            .strip_prefix(outer)
+            .is_some_and(|rest| rest.starts_with('/')),
+    }
 }
 
 /// The warning for a part of plugin `name` that the neutral model left out.
@@ -309,9 +370,14 @@ fn for_claude(server: &Server, format: Format) -> Server {
 }
 
 /// `server`, read from a Claude Code or Codex plugin, as an Agent Plugins
-/// `mcp.json` has it for Codex, or why Codex can't start it. Codex starts a
-/// stdio server's command only by a bare name or a `./` path in the plugin.
-fn for_codex(server: &Server) -> Result<Server, String> {
+/// `mcp.json` has it for Codex, or, with `codex_plugin`, as the `.mcp.json`
+/// of a plugin with `.codex-plugin/plugin.json` has it, or why Codex can't
+/// start it. Codex starts a stdio server's command only by a bare name or a
+/// `./` path in the plugin. It starts a server in the plugin's `.mcp.json`
+/// where its `cwd` says, from the plugin, or else where Codex runs, so one
+/// with none gets `.`, which starts it in the plugin, as Codex starts one in
+/// `mcp.json`.
+fn for_codex(server: &Server, codex_plugin: bool) -> Result<Server, String> {
     if let Some(missing) = super::codex::missing_transport(&server.transport) {
         return Err(format!("Codex has no `{missing}` transport"));
     }
@@ -337,6 +403,13 @@ fn for_codex(server: &Server) -> Result<Server, String> {
             ));
         }
         *command = started;
+    }
+    if let Transport::Stdio {
+        cwd: cwd @ None, ..
+    } = &mut transport
+        && codex_plugin
+    {
+        *cwd = Some(".".to_string());
     }
     Ok(Server {
         name: server.name.clone(),
@@ -400,8 +473,11 @@ fn renamed(transport: &Transport, from: &[&str; 2], to: &[&str; 2]) -> Transport
 }
 
 /// The first `${...}` in a server's values that Codex leaves as it is: any
-/// but the two it sets.
-fn unexpanded(transport: &Transport) -> Option<String> {
+/// but the two it sets in `mcp.json`, and any at all in the `.mcp.json` of
+/// a plugin with `.codex-plugin/plugin.json`, as `parse_plugin_mcp_config`
+/// in `codex-rs/codex-mcp/src/plugin_config.rs` reads it at tag
+/// `rust-v0.171.0`.
+fn unexpanded(transport: &Transport, codex_plugin: bool) -> Option<String> {
     let values: Vec<&str> = match transport {
         Transport::Stdio {
             command, args, env, ..
@@ -422,7 +498,7 @@ fn unexpanded(transport: &Transport) -> Option<String> {
                 .find('}')
                 .map_or(rest.len(), |end| start + end + 1);
             let variable = &rest[start..end];
-            if !AGENT_PLUGINS_VARIABLES.contains(&variable) {
+            if codex_plugin || !AGENT_PLUGINS_VARIABLES.contains(&variable) {
                 return Some(variable.to_string());
             }
             rest = &rest[end..];
@@ -432,8 +508,10 @@ fn unexpanded(transport: &Transport) -> Option<String> {
 }
 
 /// `servers` as an Agent Plugins 1.0 `mcp.json`, which Codex reads for a
-/// plugin with a root `plugin.json`.
-fn agent_plugins_mcp(servers: &[Server]) -> Vec<u8> {
+/// plugin with a root `plugin.json`, or, with `codex_plugin`, as the
+/// `.mcp.json` Codex reads for one with `.codex-plugin/plugin.json`, whose
+/// servers have no `type` and whose headers are `http_headers`.
+fn codex_mcp(servers: &[Server], codex_plugin: bool) -> Vec<u8> {
     let entries: Vec<String> = (servers.iter())
         .filter_map(|server| {
             let mut fields = Vec::new();
@@ -450,7 +528,9 @@ fn agent_plugins_mcp(servers: &[Server]) -> Vec<u8> {
                     env,
                     cwd,
                 } => {
-                    fields.push("\"type\": \"stdio\"".to_string());
+                    if !codex_plugin {
+                        fields.push("\"type\": \"stdio\"".to_string());
+                    }
                     fields.push(format!("\"command\": {}", json(command)));
                     if !args.is_empty() {
                         let args: Vec<String> = args.iter().map(|arg| json(arg)).collect();
@@ -464,10 +544,16 @@ fn agent_plugins_mcp(servers: &[Server]) -> Vec<u8> {
                     }
                 }
                 Transport::Http { url, headers } => {
-                    fields.push("\"type\": \"streamable-http\"".to_string());
+                    if !codex_plugin {
+                        fields.push("\"type\": \"streamable-http\"".to_string());
+                    }
                     fields.push(format!("\"url\": {}", json(url)));
                     if !headers.is_empty() {
-                        fields.push(format!("\"headers\": {}", table(headers)));
+                        let key = match codex_plugin {
+                            true => "http_headers",
+                            false => "headers",
+                        };
+                        fields.push(format!("\"{key}\": {}", table(headers)));
                     }
                 }
                 // [`for_codex`] leaves these out.
@@ -480,9 +566,12 @@ fn agent_plugins_mcp(servers: &[Server]) -> Vec<u8> {
             ))
         })
         .collect();
+    let schema = match codex_plugin {
+        true => String::new(),
+        false => format!("\n  \"$schema\": {},", json(extensions::mcp::SCHEMA)),
+    };
     format!(
-        "{{\n  \"$schema\": {},\n  \"mcpServers\": {{\n{}\n  }}\n}}\n",
-        json(extensions::mcp::SCHEMA),
+        "{{{schema}\n  \"mcpServers\": {{\n{}\n  }}\n}}\n",
         entries.join(",\n")
     )
     .into_bytes()

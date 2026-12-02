@@ -1,0 +1,66 @@
+d 755 0:0 /
+d 755 0:0 /home
+d 755 1000:1000 /home/agent
+d 755 1000:1000 /home/agent/.codex
+d 755 1000:1000 /home/agent/.codex/plugins
+d 755 1000:1000 /home/agent/.codex/plugins/cache
+d 755 1000:1000 /home/agent/.codex/plugins/cache/ap
+d 755 1000:1000 /home/agent/.codex/plugins/cache/ap/tools
+d 755 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local
+d 755 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/.claude-plugin
+f 644 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/.claude-plugin/plugin.json
+d 755 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/.codex-plugin
+f 644 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/.codex-plugin/plugin.json
+f 644 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/.mcp.json
+d 755 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/commands
+f 644 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/commands/hello.md
+d 755 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/hooks
+f 644 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/hooks/hooks.json
+f 755 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/server.sh
+d 755 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/skills
+d 755 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/skills/lint
+f 644 1000:1000 /home/agent/.codex/plugins/cache/ap/tools/local/skills/lint/SKILL.md
+=== /home/agent/.codex/plugins/cache/ap/tools/local/.claude-plugin/plugin.json
+{"name": "tools"}
+=== /home/agent/.codex/plugins/cache/ap/tools/local/.codex-plugin/plugin.json
+{
+  "name": "tools"
+}
+=== /home/agent/.codex/plugins/cache/ap/tools/local/.mcp.json
+{
+  "mcpServers": {
+    "notes": {
+      "command": "./server.sh",
+      "cwd": "."
+    }
+  }
+}
+=== /home/agent/.codex/plugins/cache/ap/tools/local/commands/hello.md
+---
+description: Says hello.
+---
+
+Say hello.
+=== /home/agent/.codex/plugins/cache/ap/tools/local/hooks/hooks.json
+{
+  "hooks": {
+    "Stop": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/stop.sh"}]}]
+  }
+}
+=== /home/agent/.codex/plugins/cache/ap/tools/local/server.sh
+#!/bin/sh
+exec cat
+=== /home/agent/.codex/plugins/cache/ap/tools/local/skills/lint/SKILL.md
+---
+name: lint
+description: Lints the code.
+---
+
+Run the linter.
+=== /etc/codex/config.toml
+[plugins."tools@ap"]
+enabled = true
+=== warning
+Codex has no commands, so `ap` leaves out the plugin `tools`'s command `hello`
+=== warning
+Codex never fires `Notification`, so `ap` leaves out the plugin `tools`'s hooks on it

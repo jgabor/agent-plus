@@ -291,22 +291,25 @@ impl<'a> Agent<'a> {
     /// git-ignored file in it, and each directory in the share that would
     /// replace a git-ignored file. Git can't hold both, and that file stays.
     /// It also puts there each git-ignored file of that `HEAD` the agent
-    /// deleted, which stays too.
+    /// deleted, which stays too. The agent deleted `path`, or a directory
+    /// above it, if `removed`.
     fn replacing(
         &self,
         ignore: &Gitignore,
         path: &[u8],
         tree: Id,
+        removed: bool,
         found: &mut Replacing,
     ) -> Result<(), git::Error> {
         for entry in self.entries(path, &tree)?.iter() {
             let inner = beneath(path, &entry.name);
+            let removed = removed || self.records.deleted.contains(&inner);
             if entry.mode != TREE {
                 // A submodule is as that `HEAD` holds it already, whatever
                 // the agent made in its place. A directory is there, as
                 // `left_at` reads it, where the agent made one, or wrote in
                 // one of yours, and gone from the share where the agent
-                // deleted it.
+                // deleted it, even where it made a directory there again.
                 if entry.mode == GITLINK {
                     continue;
                 }
@@ -316,6 +319,7 @@ impl<'a> Agent<'a> {
                         Some(&mut found.dirs)
                     }
                     View::Absent => Some(&mut found.deleted),
+                    View::Yours if removed => Some(&mut found.deleted),
                     _ => None,
                 };
                 if let Some(stays) = stays
@@ -334,10 +338,10 @@ impl<'a> Agent<'a> {
                 // A directory the agent deleted, or made, may hide what that
                 // `HEAD` holds in it, with nothing recorded beneath it.
                 View::Absent | View::Agent(Entry::Dir { .. }) => {
-                    self.replacing(ignore, &inner, entry.id, found)?;
+                    self.replacing(ignore, &inner, entry.id, removed, found)?;
                 }
-                _ if self.recorded_beneath(&inner).next().is_some() => {
-                    self.replacing(ignore, &inner, entry.id, found)?;
+                View::Yours if removed || self.recorded_beneath(&inner).next().is_some() => {
+                    self.replacing(ignore, &inner, entry.id, removed, found)?;
                 }
                 _ => {}
             }
@@ -376,7 +380,7 @@ impl<'a> Agent<'a> {
     fn replacing_in(&self, ignore: &Gitignore, tree: Option<Id>) -> Result<Replacing, git::Error> {
         let mut found = Replacing::default();
         if let Some(tree) = tree {
-            self.replacing(ignore, b"", tree, &mut found)?;
+            self.replacing(ignore, b"", tree, false, &mut found)?;
         }
         Ok(found)
     }

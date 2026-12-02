@@ -720,9 +720,9 @@ fn first_line(
 /// one below twice, so that it holds 2^40 files, `wide`, which holds about
 /// 7 million files of 12 bytes, a file 1024 bytes long beneath `deep`, or
 /// one a byte longer beneath `deep1`. Beneath a directory the agent
-/// replaced with a file, `ap diff` reads at most 64 MiB of paths, at most
-/// a million, and none longer than 1024 bytes, then says why on the first
-/// line, within a fixed time.
+/// replaced with a file, or only deleted, `ap diff` reads at most 64 MiB of
+/// paths, at most a million, and none longer than 1024 bytes, then says why
+/// on the first line, within a fixed time.
 // spec(SHARE): `ap diff` reads the tree of the agent's `HEAD` in each directory that holds a path the agent changed, and beneath each directory the agent deleted or replaced with a file or symlink.
 // spec(SHARE): Each time, it reads at most a million paths, and at most 64 MiB of paths in all, and none longer than 1024 bytes.
 // spec(SHARE): Past any of these limits, or at such an entry, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
@@ -733,31 +733,41 @@ fn a_head_with_too_many_paths_beneath_what_the_agent_replaced_is_said_first() {
         (
             "big",
             vec![true; 40],
+            true,
+            "more than the 64 MiB of paths that `ap` reads",
+        ),
+        // From #1232.
+        (
+            "big",
+            vec![true; 40],
+            false,
             "more than the 64 MiB of paths that `ap` reads",
         ),
         (
             "wide",
             Vec::new(),
+            true,
             "more than the million paths that `ap` reads",
         ),
-        ("deep", vec![false; 509], ""),
+        ("deep", vec![false; 509], true, ""),
         (
             "deep1",
             vec![false; 509],
+            true,
             "a path longer than the 1024 bytes that `ap` reads",
         ),
     ];
-    for (name, twice, why) in cases {
+    for (name, twice, replaced, why) in cases {
         let commit = |guest: &Path| match name {
             "wide" => repo::commit_wide(guest, name, &[60, 60, 60, 32]),
             _ => repo::commit_stacked(guest, name, twice.iter().copied()),
         };
         let first = first_line(
-            &format!("too-many-{name}"),
+            &format!("too-many-{name}-{replaced}"),
             commit,
             |_| (),
             name,
-            Some(name),
+            replaced.then_some(name),
         );
         let expected = match why {
             "" => "branch ap/notes/<run> would carry 1 commit".to_owned(),
@@ -765,7 +775,7 @@ fn a_head_with_too_many_paths_beneath_what_the_agent_replaced_is_said_first() {
                 "branch ap/notes/<run>: its commits can't be counted: the agent's HEAD holds {why}"
             ),
         };
-        assert_eq!(first, expected, "{name}");
+        assert_eq!(first, expected, "{name}, replaced {replaced}");
     }
 }
 
@@ -1672,7 +1682,7 @@ fn the_diff_counts_an_ignored_file_the_agent_committed_and_deleted() {
         record(&pending, &format!("DELETE \"{path}\""));
     }
     fs::create_dir(pending.join("tree/cache")).unwrap();
-    record(&pending, "DIR \"cache\" 755 opaque");
+    record(&pending, "DIR \"cache\" 755");
 
     let output = scratch.ap(&["diff", &run]);
 

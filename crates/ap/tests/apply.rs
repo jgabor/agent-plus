@@ -2520,7 +2520,7 @@ fn an_import_counts_an_ignored_file_the_agent_committed_and_deleted() {
     fs::remove_file(pending.join("tree/build.log")).unwrap();
     fs::remove_dir_all(pending.join("tree/logs")).unwrap();
     fs::remove_file(pending.join("tree/cache/old.log")).unwrap();
-    record(pending, "DIR \"cache\" 755 opaque");
+    record(pending, "DIR \"cache\" 755");
 
     let output = repository.apply();
 

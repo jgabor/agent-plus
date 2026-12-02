@@ -290,72 +290,78 @@ impl<'a> Agent<'a> {
     /// where its `HEAD` holds `tree`, that would replace a directory with a
     /// git-ignored file in it, and each directory in the share that would
     /// replace a git-ignored file. Git can't hold both, and that file stays.
+    /// It also puts there each git-ignored file of that `HEAD` the agent
+    /// deleted, which stays too. The agent deleted `path`, or a directory
+    /// above it, if `removed`, and git ignores one of them if `ignored`.
+    /// Says whether `tree` holds a git-ignored file, or submodule.
     fn replacing(
         &self,
         ignore: &Gitignore,
         path: &[u8],
         tree: Id,
+        removed: bool,
+        ignored: bool,
         found: &mut Replacing,
-    ) -> Result<(), git::Error> {
+    ) -> Result<bool, git::Error> {
+        let mut holds = false;
         for entry in self.entries(path, &tree)?.iter() {
             let inner = beneath(path, &entry.name);
+            let removed = removed || self.records.deleted.contains(&inner);
+            // As `left_at` does, this walks down from the root, so a path
+            // costs time in its length, not its depth squared. As `verdict`
+            // and `left_at` read it, a submodule is a file.
+            let ignored = ignored || ignore.is_ignored_below(&inner, entry.mode == TREE);
             if entry.mode != TREE {
+                holds |= ignored;
                 // A submodule is as that `HEAD` holds it already, whatever
                 // the agent made in its place. A directory is there, as
                 // `left_at` reads it, where the agent made one, or wrote in
-                // one of yours.
+                // one of yours, and gone from the share where the agent
+                // deleted it, even where it made a directory there again.
                 if entry.mode == GITLINK {
                     continue;
                 }
-                let dir = match self.records.view(&inner) {
-                    View::Agent(Entry::Dir { .. }) => true,
-                    View::Yours => self.recorded_beneath(&inner).next().is_some(),
-                    _ => false,
+                let stays = match self.records.view(&inner) {
+                    View::Agent(Entry::Dir { .. }) => Some(&mut found.dirs),
+                    View::Yours if self.recorded_beneath(&inner).next().is_some() => {
+                        Some(&mut found.dirs)
+                    }
+                    View::Absent => Some(&mut found.deleted),
+                    View::Yours if removed => Some(&mut found.deleted),
+                    _ => None,
                 };
-                if dir && ignore.is_ignored(bytes_path(&inner), false) {
-                    found.dirs.insert(inner);
+                if let Some(stays) = stays
+                    && ignored
+                {
+                    stays.insert(inner);
                 }
                 continue;
             }
-            match self.records.view(&inner) {
+            holds |= match self.records.view(&inner) {
+                // What that `HEAD` holds beneath the agent's file is gone
+                // from the share.
                 View::Agent(Entry::File { .. } | Entry::Symlink { .. }) => {
-                    if self.holds_ignored(ignore, &inner, entry.id, true)? {
+                    let holds = self.replacing(ignore, &inner, entry.id, true, ignored, found)?;
+                    if holds {
                         found.files.insert(inner);
                     }
+                    holds
                 }
-                _ if self.recorded_beneath(&inner).next().is_some() => {
-                    self.replacing(ignore, &inner, entry.id, found)?;
+                // A directory the agent deleted, or made in place of yours,
+                // hides what that `HEAD` holds in it, with nothing recorded
+                // beneath it.
+                View::Absent | View::Agent(Entry::Dir { opaque: true, .. }) => {
+                    self.replacing(ignore, &inner, entry.id, removed, ignored, found)?
                 }
-                _ => {}
-            }
+                View::Yours | View::Agent(Entry::Dir { opaque: false, .. })
+                    if removed || self.recorded_beneath(&inner).next().is_some() =>
+                {
+                    self.replacing(ignore, &inner, entry.id, removed, ignored, found)?
+                }
+                _ => false,
+            };
         }
-        Ok(())
-    }
-
-    /// Whether the tree `tree` at `path` holds a git-ignored file. Unless
-    /// `top` is set, git ignores none of the directories above it.
-    fn holds_ignored(
-        &self,
-        ignore: &Gitignore,
-        path: &[u8],
-        tree: Id,
-        top: bool,
-    ) -> Result<bool, git::Error> {
-        let entries = self.entries(path, &tree)?;
-        if top && !entries.is_empty() && ignore.is_ignored(bytes_path(path), true) {
-            return Ok(true);
-        }
-        for entry in entries.iter() {
-            let inner = beneath(path, &entry.name);
-            // As `verdict` and `left_at` read it, a submodule is a file.
-            if ignore.is_ignored_below(&inner, entry.mode == TREE) {
-                return Ok(true);
-            }
-            if entry.mode == TREE && self.holds_ignored(ignore, &inner, entry.id, false)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        Ok(holds)
     }
 
     /// What the last commit leaves out where `tree`, the tree of its
@@ -363,7 +369,7 @@ impl<'a> Agent<'a> {
     fn replacing_in(&self, ignore: &Gitignore, tree: Option<Id>) -> Result<Replacing, git::Error> {
         let mut found = Replacing::default();
         if let Some(tree) = tree {
-            self.replacing(ignore, b"", tree, &mut found)?;
+            self.replacing(ignore, b"", tree, false, false, &mut found)?;
         }
         Ok(found)
     }
@@ -825,15 +831,10 @@ impl Share<'_> {
         let landed = BTreeMap::new();
         // What the agent left differs from its `HEAD` only where it wrote,
         // and where that hides your files, as `changed` reads them. A
-        // directory it made or deleted is no file, unless it made it in
-        // place of a git-ignored file its `HEAD` holds, which stays. One of
-        // yours there was never the agent's to count.
+        // directory it made or deleted is no file, unless a git-ignored
+        // file its `HEAD` holds stays there, as `ap diff` counts it.
         let mut paths = changed(&records, &host)?;
-        paths.extend(
-            (agent.replacing.dirs.iter())
-                .filter(|path| records.entries.contains_key(*path))
-                .cloned(),
-        );
+        paths.extend(agent.replacing.stays(&records));
         for path in paths {
             match verdict(
                 &records,

@@ -28,17 +28,23 @@
 //! kernel of their own, which is what a guest whose kernel has been taken over
 //! could run. So are the commands such a kernel sends a display device, and
 //! what it sends a keyboard or a pointer, which only a machine booted with a
-//! desktop has.
+//! desktop has. That machine shares its screen, as `ap run --gui` does, and
+//! the host reads what the VMM said changed as the window does, once the
+//! machine has ended, so a change off the screen is refused there.
 
 #![cfg(target_os = "linux")]
 
 use ap::approval::{self, Opening};
 use ap::boot::{self, Guest, Input, Report};
 use ap::filter::Filter;
+use ap::window::Damage;
 use guest::protocol::{Button, Computer, MAX_BODY, MAX_OUTPUT, MAX_TEXT, Point, ToGuest, ToHost};
 use std::env;
 use std::ffi::{c_int, c_ulong};
 use std::fs::{self, File};
+use std::io::Read;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
@@ -46,6 +52,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use t1::{guest_binary, kernel};
 use vmm::deadline::Deadline;
+use vmm::gpu::{SHARED_BYTES, Shared};
 use vmm::initramfs::Entry;
 
 const OWNER_DIRECTORY: &str = "AP_FLOOR_OWNER_DIRECTORY";
@@ -742,6 +749,10 @@ const BACKING: u64 = 0x36_0000;
 
 const GET_DISPLAY_INFO: u32 = 0x0100;
 const RESOURCE_CREATE_2D: u32 = 0x0101;
+const SET_SCANOUT: u32 = 0x0103;
+/// How many times the flood case flushes, far more than the host's end of
+/// the damage stream holds once the owner shrinks its buffer.
+const FLOOD: u32 = 256;
 const RESOURCE_FLUSH: u32 = 0x0104;
 const TRANSFER_TO_HOST_2D: u32 = 0x0105;
 const RESOURCE_ATTACH_BACKING: u32 = 0x0106;
@@ -1222,6 +1233,54 @@ fn display_cases() -> Vec<Case> {
         ),
     ]);
 
+    // A resource wider and taller than the screen, on the scanout. What it
+    // flushes past the screen's edge changes nothing the host shows, and
+    // the change it tells is the part on the screen.
+    let scanout = || (display_command(SET_SCANOUT, &[0, 0, 1280, 800, 0, 1]), 24);
+    let flush = |x, y, width, height| {
+        let body = [x, y, width, height, 1, 0];
+        (display_command(RESOURCE_FLUSH, &body), 24)
+    };
+    let mut outside = answered(
+        "damage-outside-the-screen",
+        &[
+            (display_command(RESOURCE_CREATE_2D, &[1, 2, 1300, 810]), 24),
+            scanout(),
+            flush(1270, 790, 30, 20),
+            flush(1280, 800, 20, 10),
+        ],
+        &[OK_NODATA; 4],
+    );
+    outside.marker = Some(b"damage 1270 790 10 10\n".to_vec());
+    cases.push(outside);
+    // More flushes than the host's end of the stream holds, which nobody
+    // reads while the machine runs. The device takes each one all the same.
+    let mut code = Code::default();
+    code.start_queue(DISPLAY, 0, u64::from(DESCRIPTORS))
+        .command(
+            0,
+            &display_command(RESOURCE_CREATE_2D, &[1, 2, 1280, 800]),
+            24,
+        )
+        .command(1, &scanout().0, 24)
+        .command(2, &flush(0, 0, 16, 16).0, 24)
+        .publish_commands(2)
+        .spin_unless(answer(0), OK_NODATA)
+        .spin_unless(answer(1), OK_NODATA);
+    for index in 2..2 + FLOOD {
+        // The ring's entries are half a dword, so this writes the flush's
+        // head into the pair that holds `index`.
+        let pair = AVAILABLE + 4 + 4 * (index % QUEUE_SIZE / 2);
+        code.store(pair, 4 | 4 << 16)
+            .store(AVAILABLE, (index + 1) << 16)
+            .store(DISPLAY + 0x050, 0)
+            .load(DISPLAY + 0x070);
+    }
+    code.spin_unless(answer(2), OK_NODATA);
+    let mut flood = case("damage-flood", code.stop());
+    flood.marker = Some(b"damage 0 0 16 16\n".to_vec());
+    cases.push(flood);
+
     const WRITE_ECX: [u8; 2] = [0x89, 0x01];
     const READ_ECX: [u8; 2] = [0x8b, 0x01];
     let mut code = Code::default();
@@ -1345,7 +1404,7 @@ fn cases(tripwire: &Path) -> Vec<Case> {
 
 /// Every attack the floor promises, written apart from the code that builds
 /// them, so that dropping one fails the check.
-const REQUIRED_CASES: [&str; 73] = [
+const REQUIRED_CASES: [&str; 75] = [
     "before-ready/ready-with-a-command",
     "before-ready/stdout",
     "before-ready/stderr",
@@ -1407,6 +1466,8 @@ const REQUIRED_CASES: [&str; 73] = [
     "kernel/display/backing-past-the-end",
     "kernel/display/backing-that-wraps",
     "kernel/display/transfer-outside-the-resource",
+    "kernel/display/damage-outside-the-screen",
+    "kernel/display/damage-flood",
     "kernel/display/every-register",
     "kernel/display/control",
     "kernel/input/control-config",
@@ -1725,6 +1786,52 @@ fn plant(vmm: Vmm, bytes: &[u8]) {
     }
 }
 
+/// A screen for the VMM to share, and the host's end of the stream that
+/// says what changed. The VMM's end holds as little as the kernel allows,
+/// so a flood fills it.
+fn shared_screen() -> (Shared, UnixStream) {
+    // SAFETY: the name is a C string, and the call takes nothing else.
+    let fd = unsafe { libc::memfd_create(c"floor-screen".as_ptr(), libc::MFD_CLOEXEC) };
+    assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: the descriptor is new, and nothing else owns it.
+    let file = unsafe { File::from_raw_fd(fd) };
+    file.set_len(SHARED_BYTES as u64).unwrap();
+    let (theirs, ours) = UnixStream::pair().unwrap();
+    let least: c_int = 0;
+    // SAFETY: the value is a `c_int` that outlives the call, of the size
+    // given. The kernel raises it to its least.
+    let set = unsafe {
+        libc::setsockopt(
+            theirs.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&raw const least).cast(),
+            size_of::<c_int>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+    (Shared::new(&file, theirs).unwrap(), ours)
+}
+
+/// What the VMM said changed on the screen, read as the window reads it:
+/// `damage <x> <y> <width> <height>` for the rectangle that holds it all,
+/// `damage none`, or `damage refused` and why.
+fn damage_read(stream: &mut UnixStream) -> String {
+    let mut bytes = Vec::new();
+    stream.read_to_end(&mut bytes).unwrap();
+    let changed = match Damage::default().read(&bytes) {
+        Ok(changed) => changed,
+        Err(reason) => return format!("damage refused: {reason}\n"),
+    };
+    match changed {
+        Some(rect) => format!(
+            "damage {} {} {} {}\n",
+            rect.x, rect.y, rect.width, rect.height
+        ),
+        None => "damage none\n".to_owned(),
+    }
+}
+
 /// The process that owns the VM. It does nothing in a normal test run.
 #[test]
 fn vm_owner_process() {
@@ -1790,6 +1897,15 @@ fn vm_owner_process() {
         input: (open.is_some() || computer.is_some()).then_some(&input),
     };
 
+    // A desktop shares its screen, as `ap run --gui` has it.
+    let (shared, mut damage) = match directory.join("desktop").exists() {
+        true => {
+            let (shared, damage) = shared_screen();
+            (Some(shared), Some(damage))
+        }
+        false => (None, None),
+    };
+
     forbid_new_processes();
 
     let (mut stdout_filter, mut stderr_filter) = (Filter::default(), Filter::default());
@@ -1821,10 +1937,13 @@ fn vm_owner_process() {
     };
     // Only the desktop's attacks need its devices. The VMM's copy of the
     // screen is the device's own, and goes nowhere.
-    let result = match directory.join("desktop").exists() {
-        true => boot::boot_desktop(guest, None, &mut None, on_report),
-        false => boot::boot(guest, on_report),
+    let result = match shared {
+        Some(shared) => boot::boot_desktop(guest, Some(shared), &mut None, on_report),
+        None => boot::boot(guest, on_report),
     };
+    if let Some(stream) = &mut damage {
+        out.extend(damage_read(stream).into_bytes());
+    }
     if open.is_some() {
         out.extend(opened_listening(requests, questions, listening_sockets()));
     }

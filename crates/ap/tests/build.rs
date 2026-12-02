@@ -5970,41 +5970,255 @@ fn a_plugin_the_reader_rejects_fails_and_names_its_line_and_file() {
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
+// spec(PLUGIN): `ap` translates it for the harness set by `AGENT`, whatever format the plugin was written in.
+// spec(Build): **Translation.** The harness adapter renders `SYSTEM`, `PLUGIN`, `SKILL`, and `MCP` into the harness's own files.
+// spec(Build): Anything it cannot translate is a build warning.
+// spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
+// spec(PLUGIN): `ap build --strict` makes that an error.
 #[test]
-fn a_plugin_in_another_harness_s_format_is_not_built_yet() {
-    let scratch = Scratch::new("plugin-other-format");
+fn a_plugin_written_for_claude_code_is_translated_for_codex() {
+    let scratch = Scratch::new("plugin-to-codex");
     let dir = scratch.project(
         "notes",
-        "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\nPLUGIN ./market tools\n",
+        "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\nPLUGIN ./market tidy\n",
     );
     claude_plugin(&dir.join("tools"), Some("tools"));
     marketplace(&dir.join("market"), "claude");
-    let output = scratch.ap(&dir, &["build"]);
+    let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(1));
     let message = stderr(&output);
     let lines: Vec<&str> = message.lines().collect();
     assert_eq!(lines.len(), 2, "{message}");
     assert!(lines[0].starts_with("Agentfile:3: "), "{message}");
-    assert!(
-        lines[0].contains(&dir.join("tools").display().to_string()),
-        "{message}"
-    );
-    assert!(lines[0].contains("Claude Code"), "{message}");
+    assert!(lines[0].contains("command `hello`"), "{message}");
     assert!(lines[1].starts_with("Agentfile:4: "), "{message}");
-    assert!(
-        lines[1].contains(&dir.join("market").display().to_string()),
-        "{message}"
-    );
+    assert!(lines[1].contains("command `bye`"), "{message}");
+    assert!(scratch.agents().list().unwrap().is_empty());
 
-    // The same goes for Claude Code, with a plugin written for Codex.
-    let scratch = Scratch::new("plugin-other-format-claude");
-    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nPLUGIN ./tools\n");
-    agent_plugin(&dir.join("tools"), "tools");
     let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        "Agentfile:3: warning: Codex has no commands, so `ap` leaves out the plugin `tools`'s \
+         command `hello`\n\
+         Agentfile:4: warning: Codex has no commands, so `ap` leaves out the plugin `tidy`'s \
+         command `bye`\n"
+    );
+    let at = format!("{CODEX_PLUGINS}/tools/local");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    let paths: Vec<&str> = found.keys().map(String::as_str).collect();
+    // The files Codex doesn't read stay, so a script any of them names is
+    // there.
+    assert_eq!(
+        paths,
+        [
+            ".claude-plugin/plugin.json",
+            ".mcp.json",
+            "commands/hello.md",
+            "mcp.json",
+            "plugin.json",
+            "server.sh",
+            "skills/lint/SKILL.md"
+        ]
+    );
+    let file = |path: &str| match &found[path] {
+        common::erofs::Entry::File(_, bytes) => String::from_utf8(bytes.clone()).unwrap(),
+        entry => panic!("{path} is {entry:?}"),
+    };
+    assert_eq!(
+        file("plugin.json"),
+        "{\n  \"$schema\": \"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json\",\n  \
+         \"name\": \"tools\"\n}\n"
+    );
+    assert_eq!(
+        file("mcp.json"),
+        "{\n  \"$schema\": \"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json\",\n  \
+         \"mcpServers\": {\n    \"notes\": {\n      \"type\": \"stdio\",\n      \
+         \"command\": \"./server.sh\"\n    }\n  }\n}\n"
+    );
+    let found = plugin_files(
+        &scratch,
+        "notes",
+        "PLUGIN ./market tidy",
+        &format!("{CODEX_PLUGINS}/tidy/local"),
+    );
+    assert!(found.contains_key("skills/sweep/SKILL.md"), "{found:?}");
+    let file = configured(&scratch, "notes", CODEX_MCP).expect("no configuration");
+    assert_eq!(
+        file,
+        "[plugins.\"tools@ap\"]\nenabled = true\n\n[plugins.\"tidy@ap\"]\nenabled = true\n"
+    );
+}
+
+// spec(PLUGIN): `ap` translates it for the harness set by `AGENT`, whatever format the plugin was written in.
+// spec(Build): **Translation.** The harness adapter renders `SYSTEM`, `PLUGIN`, `SKILL`, and `MCP` into the harness's own files.
+// spec(Build): Anything it cannot translate is a build warning.
+// spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
+// spec(PLUGIN): `ap build --strict` makes that an error.
+#[test]
+fn a_plugin_written_for_codex_is_translated_for_claude_code() {
+    let scratch = Scratch::new("plugin-to-claude");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nPLUGIN ./tools\nPLUGIN ./hooked\n",
+    );
+    agent_plugin(&dir.join("tools"), "tools");
+    // A plugin Codex reads from its compatibility manifest, with a hook on
+    // an event Claude Code fires, and one on an event it never fires.
+    let hooked = dir.join("hooked");
+    fs::create_dir_all(hooked.join(".codex-plugin")).unwrap();
+    fs::create_dir_all(hooked.join("hooks")).unwrap();
+    fs::write(
+        hooked.join(".codex-plugin/plugin.json"),
+        "{\"name\": \"hooked\"}\n",
+    )
+    .unwrap();
+    fs::write(
+        hooked.join("hooks/hooks.json"),
+        "{\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": [{\"type\": \
+         \"command\", \"command\": \"./check.sh\", \"timeout\": 30}]}], \"Interrupt\": \
+         [{\"hooks\": [{\"type\": \"command\", \"command\": \"./stop.sh\"}]}]}}\n",
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(1));
     let message = stderr(&output);
-    assert!(message.starts_with("Agentfile:3: "), "{message}");
-    assert!(message.contains("Agent Plugins 1.0"), "{message}");
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(message.starts_with("Agentfile:4: "), "{message}");
+    assert!(message.contains("`Interrupt`"), "{message}");
+    assert!(scratch.agents().list().unwrap().is_empty());
+
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        "Agentfile:4: warning: Claude Code never fires `Interrupt`, so `ap` leaves out the \
+         plugin `hooked`'s hooks on it\n"
+    );
+    let found = plugin_files(
+        &scratch,
+        "notes",
+        "PLUGIN ./tools",
+        &format!("{CLAUDE_PLUGINS}/1"),
+    );
+    let paths: Vec<&str> = found.keys().map(String::as_str).collect();
+    assert_eq!(
+        paths,
+        [
+            ".claude-plugin/plugin.json",
+            ".mcp.json",
+            "mcp.json",
+            "plugin.json",
+            "server.sh",
+            "skills/lint/SKILL.md"
+        ]
+    );
+    let file = |found: &BTreeMap<String, common::erofs::Entry>, path: &str| match &found[path] {
+        common::erofs::Entry::File(_, bytes) => String::from_utf8(bytes.clone()).unwrap(),
+        entry => panic!("{path} is {entry:?}"),
+    };
+    assert_eq!(
+        file(&found, ".claude-plugin/plugin.json"),
+        "{\n  \"name\": \"tools\"\n}\n"
+    );
+    // Codex starts an Agent Plugins server in the plugin, and Claude Code
+    // ignores a `cwd`, so the server starts through a shell that changes to
+    // the plugin first.
+    assert_eq!(
+        file(&found, ".mcp.json"),
+        "{\n  \"mcpServers\": {\n    \"notes\": {\n      \"type\": \"stdio\",\n      \
+         \"command\": \"/bin/sh\",\n      \"args\": [\"-c\", \"cd \\\"$1\\\" && shift && exec \
+         \\\"$@\\\"\", \"sh\", \"${CLAUDE_PLUGIN_ROOT}\", \"${CLAUDE_PLUGIN_ROOT}/server.sh\"]\n    \
+         }\n  }\n}\n"
+    );
+    let found = plugin_files(
+        &scratch,
+        "notes",
+        "PLUGIN ./hooked",
+        &format!("{CLAUDE_PLUGINS}/2"),
+    );
+    assert_eq!(
+        file(&found, "hooks/hooks.json"),
+        "{\n  \"hooks\": {\n    \"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": \
+         [{\"type\": \"command\", \"command\": \"./check.sh\", \"timeout\": 30}]}]\n  }\n}\n"
+    );
+
+    // An Agent Plugins plugin's hooks are left out, because Codex loads
+    // none, and Claude Code doesn't get them either.
+    fs::create_dir_all(dir.join("tools/hooks")).unwrap();
+    fs::write(dir.join("tools/hooks/hooks.json"), "{\"hooks\": {}}\n").unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(
+        message.starts_with(
+            "Agentfile:3: warning: the plugin `tools` has hooks in \
+             `hooks/hooks.json`"
+        ),
+        "{message}"
+    );
+    let found = plugin_files(
+        &scratch,
+        "notes",
+        "PLUGIN ./tools",
+        &format!("{CLAUDE_PLUGINS}/1"),
+    );
+    assert!(!found.contains_key("hooks/hooks.json"), "{found:?}");
+}
+
+// spec(PLUGIN): A plugin that ships several manifests is read from the one native to the target harness, then from Agent Plugins 1.0, then from the others in table order.
+#[test]
+fn a_plugin_with_several_manifests_is_read_from_the_harness_s_own_first() {
+    let scratch = Scratch::new("plugin-manifests");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nPLUGIN ./tools\n");
+    let tools = dir.join("tools");
+    agent_plugin(&tools, "agent");
+    fs::create_dir_all(tools.join(".claude-plugin")).unwrap();
+    fs::write(
+        tools.join(".claude-plugin/plugin.json"),
+        "{\"name\": \"claude\"}\n",
+    )
+    .unwrap();
+    fs::create_dir_all(tools.join(".codex-plugin")).unwrap();
+    fs::write(
+        tools.join(".codex-plugin/plugin.json"),
+        "{\"name\": \"codex\"}\n",
+    )
+    .unwrap();
+    let manifest = |agentfile: &str, at: &str, path: &str| {
+        fs::write(dir.join("Agentfile"), agentfile).unwrap();
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", at);
+        match &found[path] {
+            common::erofs::Entry::File(_, bytes) => String::from_utf8(bytes.clone()).unwrap(),
+            entry => panic!("{path} is {entry:?}"),
+        }
+    };
+    let claude = "AGENT claude\nOS minimal\nPLUGIN ./tools\n";
+    let claude_at = format!("{CLAUDE_PLUGINS}/1");
+    let claude_manifest = ".claude-plugin/plugin.json";
+    // Claude Code's own.
+    assert_eq!(
+        manifest(claude, &claude_at, claude_manifest),
+        "{\"name\": \"claude\"}\n"
+    );
+    // Codex's own, which is Agent Plugins 1.0.
+    let codex = "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n";
+    let codex_at = format!("{CODEX_PLUGINS}/agent/local");
+    assert!(manifest(codex, &codex_at, "plugin.json").contains("\"agent\""));
+    // Without Claude Code's, Claude Code gets Agent Plugins 1.0's.
+    fs::remove_dir_all(tools.join(".claude-plugin")).unwrap();
+    assert_eq!(
+        manifest(claude, &claude_at, claude_manifest),
+        "{\n  \"name\": \"agent\"\n}\n"
+    );
+    // Without that either, Codex's compatibility manifest is next.
+    fs::remove_file(tools.join("plugin.json")).unwrap();
+    assert_eq!(
+        manifest(claude, &claude_at, claude_manifest),
+        "{\n  \"name\": \"codex\"\n}\n"
+    );
 }
 
 // spec(PLUGIN): Two components with the same name, from any combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.

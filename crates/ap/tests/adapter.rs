@@ -1339,11 +1339,13 @@ fn each_adapter_puts_a_skill_in_its_skills_directory() {
 
 /// What a `PLUGIN ./tools` layer holds for `harness`, as [`skill_layer`]
 /// shows a `SKILL` layer, then what points the harness at it: Claude Code's
-/// arguments, or Codex's configuration. The plugin is in the harness's own
-/// format, with the skill `lint` and the MCP server `notes`, and for Claude
-/// Code the command `hello`.
-fn plugin_layer(harness: agentfile::Harness) -> Vec<u8> {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("adapter-plugin-{harness:?}"));
+/// arguments, or Codex's configuration, then the layer's warnings. The
+/// plugin is written for `written_for`, in its own format, with the skill
+/// `lint` and the MCP server `notes`, and for Claude Code the command
+/// `hello`.
+fn plugin_layer(written_for: agentfile::Harness, harness: agentfile::Harness) -> Vec<u8> {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("adapter-plugin-{written_for:?}-{harness:?}"));
     let _ = fs::remove_dir_all(&root);
     let tools = root.join("tools");
     fs::create_dir_all(tools.join("skills/lint")).unwrap();
@@ -1352,7 +1354,7 @@ fn plugin_layer(harness: agentfile::Harness) -> Vec<u8> {
     let mut files = vec![("", 0o755), ("skills", 0o755), ("skills/lint", 0o755)];
     files.extend([("skills/lint/SKILL.md", 0o644), ("server.sh", 0o755)]);
     fs::write(tools.join("server.sh"), "#!/bin/sh\nexec cat\n").unwrap();
-    match harness {
+    match written_for {
         agentfile::Harness::Claude => {
             fs::create_dir_all(tools.join(".claude-plugin")).unwrap();
             fs::create_dir_all(tools.join("commands")).unwrap();
@@ -1403,6 +1405,7 @@ fn plugin_layer(harness: agentfile::Harness) -> Vec<u8> {
     let host = ap::paths::HostPath::resolve("./tools", &root, &root).unwrap();
     let (layer, found) = ap::add::Layer::plugins("./tools", &[], &host, harness, 1).unwrap();
     let names: Vec<String> = found.into_iter().map(|plugin| plugin.name).collect();
+    let warnings = layer.warnings.clone();
     let mut listing = listed(&layer.image().unwrap());
     match harness {
         agentfile::Harness::Claude => {
@@ -1416,6 +1419,9 @@ fn plugin_layer(harness: agentfile::Harness) -> Vec<u8> {
             }
         }
     }
+    for warning in &warnings {
+        listing.push_str(&format!("=== warning\n{warning}\n"));
+    }
     listing.into_bytes()
 }
 
@@ -1423,12 +1429,19 @@ fn plugin_layer(harness: agentfile::Harness) -> Vec<u8> {
 // spec(PLUGIN): Claude Code gets `.claude-plugin/plugin.json`, and Codex gets a root `plugin.json` in the Agent Plugins 1.0 format.
 #[test]
 fn each_adapter_puts_a_plugin_where_its_harness_loads_it() {
-    golden("plugin.txt", &plugin_layer(agentfile::Harness::Claude));
-    golden_in(
-        "codex",
-        "plugin.txt",
-        &plugin_layer(agentfile::Harness::Codex),
-    );
+    use agentfile::Harness::{Claude, Codex};
+    golden("plugin.txt", &plugin_layer(Claude, Claude));
+    golden_in("codex", "plugin.txt", &plugin_layer(Codex, Codex));
+}
+
+// spec(PLUGIN): `ap` translates it for the harness set by `AGENT`, whatever format the plugin was written in.
+// spec(Build): **Translation.** The harness adapter renders `SYSTEM`, `PLUGIN`, `SKILL`, and `MCP` into the harness's own files.
+// spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
+#[test]
+fn each_adapter_translates_a_plugin_written_for_the_other_harness() {
+    use agentfile::Harness::{Claude, Codex};
+    golden("translated.txt", &plugin_layer(Codex, Claude));
+    golden_in("codex", "translated.txt", &plugin_layer(Claude, Codex));
 }
 
 /// A server of each form, as `ap build` hands them to an adapter: `notes`

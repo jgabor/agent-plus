@@ -386,7 +386,7 @@ fn trusted(directory: &str) -> Vec<String> {
 }
 
 /// `text` as a JSON string.
-fn json_string(text: &str) -> String {
+pub(super) fn json_string(text: &str) -> String {
     let mut quoted = String::from('"');
     for character in text.chars() {
         match character {

@@ -32,7 +32,7 @@ use crate::json::{self, Value};
 pub const MAX_FILE: usize = 256 * 1024;
 
 /// The value of an Agent Plugins 1.0.0 `mcp.json`'s `$schema`.
-const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
+pub const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
 
 /// The environment variables that Agent Plugins sets itself.
 const RESERVED: [&str; 2] = ["PLUGIN_ROOT", "PLUGIN_DATA"];

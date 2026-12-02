@@ -112,10 +112,9 @@ const HELD: usize = 1 << 20;
 const FLAGS_NOT_BUILT: [&str; 4] = ["-t", "--resume", "--gui", "--approve"];
 
 /// The instructions a run can't honor yet. `ap build` refuses `SEAL`, so an
-/// agent that has it can't be built either, and a run doesn't point the
-/// harness at a `PLUGIN`'s plugins yet. `PERSIST home` isn't built yet
+/// agent that has it can't be built either. `PERSIST home` isn't built yet
 /// either, though `PERSIST sessions` is.
-const NOT_BUILT: [&str; 4] = ["PORT", "PERMISSIONS", "PLUGIN", "SEAL"];
+const NOT_BUILT: [&str; 3] = ["PORT", "PERMISSIONS", "SEAL"];
 
 /// The arguments of `ap run`.
 pub struct Args {
@@ -1156,9 +1155,9 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                 .ok_or_else(|| fail(format!("line {} has no guest path", share.line)))
         })
         .collect::<Result<_, _>>()?;
+    let sources = Sources::read(&instructions).map_err(unreadable)?;
     // SPEC.md's MODE: every `REPO` joins the harness's workspace too.
-    let repos: Vec<String> = (Sources::read(&instructions).map_err(unreadable)?.repo)
-        .iter()
+    let repos: Vec<String> = (sources.repo.iter())
         .map(|repo| {
             (placed.iter())
                 .find(|placed| placed.line == repo.line)
@@ -1336,7 +1335,12 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         .chain(repos.iter().map(|repo| (repo.as_str(), true)));
     // A build records each `MCP` line, which the adapter wrote a file for.
     let mcp = (record.declared.iter()).any(|declared| declared.name == "MCP");
-    let argv = harness_argv(&settings, version, interactive, mcp, shared);
+    // A `PLUGIN` line installs one plugin, or one for each name it picks
+    // from a marketplace.
+    let plugins = (sources.plugin.iter())
+        .map(|plugin| plugin.names.len().max(1))
+        .sum();
+    let argv = harness_argv(&settings, version, interactive, (mcp, plugins), shared);
     // The sign-in and the history aren't part of the harness's workspace.
     let sessions = (files.persist.iter()).any(|persist| persist.state == State::Sessions);
     let (persisted, variables) = ap::adapter::persisted(harness, login, sessions);
@@ -1424,13 +1428,15 @@ fn guest_files(files: Vec<(&str, Vec<u8>)>) -> Vec<GuestFile> {
 /// locked and the guest paths of the run's shares and repositories, each
 /// with whether it is a directory. SPEC.md's MODE section: each of them
 /// joins the harness's workspace. SPEC.md's MCP section: when the agent has
-/// an `MCP` line, `mcp`, Claude Code is pointed at the file the adapter
-/// wrote its servers in. Codex reads its own on every start.
+/// an `MCP` line, the first of `extensions`, Claude Code is pointed at the
+/// file the adapter wrote its servers in. SPEC.md's PLUGIN section: Claude
+/// Code is pointed at each of the agent's plugins, which the second counts.
+/// Codex reads both from its own configuration on every start.
 fn harness_argv<'a>(
     settings: &Settings,
     version: &str,
     interactive: bool,
-    mcp: bool,
+    (mcp, plugins): (bool, usize),
     shares: impl IntoIterator<Item = (&'a str, bool)>,
 ) -> Vec<String> {
     let workspace = ap::adapter::workspace(shares);
@@ -1450,6 +1456,7 @@ fn harness_argv<'a>(
             if mcp {
                 argv.extend(ap::adapter::claude::mcp_arguments());
             }
+            argv.extend(ap::adapter::claude::plugin_arguments(plugins));
             argv.extend(ap::adapter::claude::workspace(&workspace));
         }
         Harness::Codex => {
@@ -1664,7 +1671,7 @@ mod tests {
             let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
             let settings = Settings::read(&instructions).unwrap();
             for interactive in [false, true] {
-                let argv = harness_argv(&settings, "0.0.0", interactive, false, shares);
+                let argv = harness_argv(&settings, "0.0.0", interactive, (false, 0), shares);
                 let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
                 let tail = [&workspace[..], &["--"]].concat();
                 assert!(argv.ends_with(&tail), "{agent} {interactive}: {argv:?}");
@@ -1680,11 +1687,32 @@ mod tests {
             let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
             let settings = Settings::read(&instructions).unwrap();
             for (mcp, interactive) in [(false, false), (true, false), (true, true)] {
-                let argv = harness_argv(&settings, "0.0.0", interactive, mcp, []);
+                let argv = harness_argv(&settings, "0.0.0", interactive, (mcp, 0), []);
                 let pointed = (argv.windows(2)).any(|pair| pair == pointer);
                 // Codex reads `/etc/codex/config.toml` on its own.
                 assert_eq!(pointed, mcp && agent == "claude", "{agent} {mcp}: {argv:?}");
             }
+        }
+    }
+
+    // SPEC.md's PLUGIN: Claude Code loads each plugin from the directory
+    // that `--plugin-dir` names.
+    #[test]
+    fn a_run_points_claude_code_at_each_plugin() {
+        for agent in ["claude", "codex"] {
+            let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
+            let settings = Settings::read(&instructions).unwrap();
+            let argv = harness_argv(&settings, "0.0.0", false, (false, 2), []);
+            let pointed: Vec<&str> = (argv.windows(2))
+                .filter(|pair| pair[0] == "--plugin-dir")
+                .map(|pair| pair[1].as_str())
+                .collect();
+            // Codex reads which plugins are on in `/etc/codex/config.toml`.
+            let expected: &[&str] = match agent {
+                "claude" => &["/etc/ap/plugins/1", "/etc/ap/plugins/2"],
+                _ => &[],
+            };
+            assert_eq!(pointed, expected, "{agent}: {argv:?}");
         }
     }
 

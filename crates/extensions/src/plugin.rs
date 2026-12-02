@@ -46,7 +46,7 @@ pub const ROOT: &str = "plugin.json";
 pub const CODEX: &str = ".codex-plugin/plugin.json";
 
 /// The value of an Agent Plugins 1.0.0 `plugin.json`'s `$schema`.
-const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
+pub const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
 
 /// The most characters a plugin's name may have, in Agent Plugins and in
 /// Codex.
@@ -1308,7 +1308,7 @@ fn codex_name(name: &str) -> bool {
 
 /// A name Agent Plugins takes: 1 to 64 of `a-z`, `0-9`, `-`, and `.`,
 /// starting and ending with a letter or digit, with no `--` or `..`.
-fn agent_plugins_name(name: &str) -> bool {
+pub fn agent_plugins_name(name: &str) -> bool {
     let edge =
         |byte: Option<&u8>| byte.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
     let bytes = name.as_bytes();

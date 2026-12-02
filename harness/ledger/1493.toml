@@ -1,0 +1,35 @@
+issue = 1493
+pr = 1499
+commit = "d713e42c6e2d3cc30146da7dca8bc67e133b5996"
+base = "01614f2ba2e4310431e5854785e9f1ba7c1b558f"
+date = "2026-12-02"
+host = "linux-x86_64"
+spec = { proven = 898, promises = 1187 }
+journey = { passing = 13, steps = 19 }
+reason = ""
+
+[budgets]
+binary_bytes = 9384912
+boot_ms = 113.24
+idle_mib = 49.8
+kernel_bytes = 15363160
+noop_build_ms = 1.41
+os_bytes = 183574528
+run_ms = 133.43
+version_ms = 0.28
+
+[seconds]
+slot = 0.0
+place = 0.0
+activity_lock = 0.0
+start = 3.3
+lint = 15.6
+tests = 313.5
+journey = 102.3
+bench = 16.0
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.4, 5 = 17.4, 6 = 0.1, 7 = 0.4, 8 = 41.6, 9 = 0.7, 10 = 5.0, 11 = 6.8, 14 = 15.5, 15 = 3.5, 16 = 0.0, 17 = 0.0 }
+programs = [{ package = "xtask", name = "tests/merge/main.rs", seconds = 134.3, tests = 227, longest = { name = "timeout::a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout", seconds = 53.2 }, sum = 1989.8 }, { package = "ap", name = "tests/build.rs", seconds = 84.7, tests = 163, longest = { name = "a_plugin_with_several_manifests_is_read_from_the_harness_s_own_first", seconds = 83.6 }, sum = 409.5 }, { package = "ap", name = "tests/apply.rs", seconds = 83.5, tests = 69, longest = { name = "a_deep_tree_within_the_limits_lands_within_a_fixed_time", seconds = 83.5 }, sum = 658.0 }, { package = "xtask", name = "tests/bench.rs", seconds = 41.8, tests = 67, longest = { name = "every_store_holds_the_tree_s_guest_files_before_its_first_command", seconds = 31.0 }, sum = 432.9 }, { package = "git", name = "tests/oracle.rs", seconds = 41.6, tests = 35, longest = { name = "every_object_in_a_pack_reads_as_git_reads_it", seconds = 38.8 }, sum = 243.7 }, { package = "ap", name = "tests/decrypt.rs", seconds = 30.1, tests = 35, longest = { name = "a_client_hello_that_never_ends_is_reset", seconds = 30.0 }, sum = 63.4 }, { package = "xtask", name = "tests/bisect.rs", seconds = 27.0, tests = 17, longest = { name = "the_break_is_found_wherever_it_is", seconds = 23.6 }, sum = 303.4 }, { package = "xtask", name = "tests/base.rs", seconds = 25.1, tests = 34, longest = { name = "a_level_spec_count_says_the_pr_needs_a_hill_line", seconds = 23.6 }, sum = 373.3 }, { package = "t1", name = "tests/floor_guest_host.rs", seconds = 22.0, tests = 8, longest = { name = "floor_guest_host", seconds = 22.0 }, sum = 28.3 }, { package = "t1", name = "tests/floor_hidden_secret.rs", seconds = 20.8, tests = 2, longest = { name = "floor_auth_key", seconds = 20.8 }, sum = 33.9 }]
+
+[downloads]
+layers = 1
+files = 4

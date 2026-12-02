@@ -1,12 +1,13 @@
 //! The steps a prompt asks for: `put`, `delete`, `commit`, `mcp`,
-//! `session`, `say`, `lock`, `sign-in`, and `signed-in`.
+//! `session`, `say`, `lock`, `sign-in`, `signed-in`, and `serve`.
 
 use extensions::json::{self, Value};
 use git::{Id, Kind, Object, Repository, Target, TreeEntry};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, TcpListener};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -81,6 +82,7 @@ pub fn take(prompt: &str, arguments: &[String]) -> Result<(), String> {
             "sign-in" if !rest.is_empty() => sign_in(rest)?,
             "sign-in" => return Err(format!("`{line}` needs some text")),
             "signed-in" => signed_in()?,
+            "serve" => serve(line, rest)?,
             _ => {}
         }
     }
@@ -234,6 +236,38 @@ fn signed_in() -> Result<(), String> {
         }
         Err(e) => Err(format!("couldn't read the sign-in: {e}")),
     }
+}
+
+/// Serves `<text>` from `rest`, a `<port> <text>`, as a web server the
+/// agent starts would: it listens on `<port>` of the loopback, or a free
+/// port for 0, prints `serving` and its URL, and answers one request with
+/// `<text>` and a newline. It reads the request up to its blank line first,
+/// so that closing the connection resets nothing. `line` is the whole step.
+fn serve(line: &str, rest: &str) -> Result<(), String> {
+    let (port, text) = rest
+        .split_once(' ')
+        .filter(|(_, text)| !text.is_empty())
+        .and_then(|(port, text)| Some((port.parse::<u16>().ok()?, text)))
+        .ok_or_else(|| format!("`{line}` needs a port and some text"))?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .map_err(|e| format!("couldn't serve on port {port}: {e}"))?;
+    let port = (listener.local_addr())
+        .map_err(|e| format!("couldn't serve on port {port}: {e}"))?
+        .port();
+    let failed = |e: io::Error| format!("couldn't serve on port {port}: {e}");
+    println!("serving http://127.0.0.1:{port}/");
+    let (mut connection, _) = listener.accept().map_err(failed)?;
+    let mut request = BufReader::new((&connection).take(64 * 1024));
+    let mut line = String::new();
+    while request.read_line(&mut line).map_err(failed)? > 0 && !line.trim_end().is_empty() {
+        line.clear();
+    }
+    let body = format!("{text}\n");
+    let answer = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    connection.write_all(answer.as_bytes()).map_err(failed)
 }
 
 /// Whether the harness runs as Codex.

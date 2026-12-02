@@ -77,14 +77,8 @@ once, and take the result from that run. Never run them again.
    Take out anything that looks like a secret. Write `~` in place of the
    home directory, the value of `$HOME`, wherever a kept line names it.
 
-7. File the issue, with no other label:
-
-   ```sh
-   gh issue create --title 'The tests fail on macOS at `main`' \
-     --label host:macos --body-file <file>
-   ```
-
-   The body is this, with the commit from `git rev-parse --short HEAD`:
+7. Write the issue's body to a file. It is this, with the commit from
+   `git rev-parse --short HEAD`:
 
    ````markdown
    ## Goal
@@ -124,11 +118,20 @@ once, and take the result from that run. Never run them again.
    that line. If the lines name no file, use the directory of each failing
    target's package, or `xtask/` if no test started.
 
-   GitHub refuses a body over 65,536 characters, so keep the body at 60,000
-   or fewer, as `wc -m` counts them. While it is longer, leave out the last
-   block of lines that is left. When no block is left and it is still
-   longer, leave out the last item in the same way. If you left anything
-   out, end the body with a line that says what, such as `Left out: the
-   lines of 391 items, and 20 items.`
+   GitHub refuses a body over 65,536 characters, so keep the file at
+   60,000 bytes or fewer, as `wc -c` counts them. While it is longer, leave
+   out the last block of lines that is left. When no block is left and it
+   is still longer, leave out the last item in the same way. `Touches` stays
+   as it is. If you left anything out, end the body with a line that says
+   what, and count that line too. Examples are
+   `Left out: the lines of 391 items.`, and
+   `Left out: the lines of 411 items, and 20 items.`
 
-8. Reply with `mac check: fail` and the issue's number. Then stop.
+8. File the issue, with no other label:
+
+   ```sh
+   gh issue create --title 'The tests fail on macOS at `main`' \
+     --label host:macos --body-file <file>
+   ```
+
+9. Reply with `mac check: fail` and the issue's number. Then stop.

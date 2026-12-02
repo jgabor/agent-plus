@@ -1412,9 +1412,9 @@ by the morning after the commit that brought it, and it blocks no PR.
   the lines that show how it failed. The issue has `host:macos` and no
   `auto:*` label, so the owner decides who works it. While that issue is
   open, a later failure adds nothing.
-- The body stays at 60,000 characters or fewer, under GitHub's limit of
-  65,536. When it would be longer, the task leaves out the last blocks of
-  lines, then the last items, and says what it left out. It writes `~` in
+- The body stays at 60,000 bytes or fewer, under GitHub's limit of 65,536
+  characters. When it would be longer, the task leaves out the last blocks
+  of lines, then the last items, and says what it left out. It writes `~` in
   place of the home directory, and takes out anything that looks like a
   secret.
 - The task merges nothing, reverts nothing, comments nothing, and adds no

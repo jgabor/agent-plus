@@ -2,7 +2,8 @@
 //! `Documentation/filesystems/erofs.rst` and `fs/erofs/erofs_fs.h`, and the
 //! checks in `fs/erofs/super.c`, `inode.c`, and `dir.c`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Cursor, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -673,12 +674,14 @@ fn content_of_the_wrong_length_is_an_error() {
     }
 }
 
+/// The permission bits of what `path` names, not following a symlink.
+fn mode(path: &Path) -> u16 {
+    let meta = fs::symlink_metadata(path).expect("metadata");
+    (meta.permissions().mode() & 0o7777) as u16
+}
+
 /// What `dir` holds on disk, read with `std::fs` alone.
 fn on_disk(dir: &Path) -> Tree {
-    let mode = |path: &Path| {
-        let meta = fs::symlink_metadata(path).expect("metadata");
-        (meta.permissions().mode() & 0o7777) as u16
-    };
     let mut entries = BTreeMap::new();
     for entry in fs::read_dir(dir).expect("read a directory") {
         let path = entry.expect("an entry").path();
@@ -708,10 +711,9 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-fn mkerofs(tree: &Path, image: &Path) -> std::process::Output {
+fn mkerofs(args: &[&OsStr]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_mkerofs"))
-        .arg(tree)
-        .arg(image)
+        .args(args)
         .output()
         .expect("run mkerofs")
 }
@@ -746,7 +748,7 @@ fn mkerofs_writes_a_directory_as_it_is_on_disk() {
     fs::set_permissions(tree.join("empty"), fs::Permissions::from_mode(0o700)).expect("chmod");
 
     let image = scratch.join("image");
-    let run = mkerofs(&tree, &image);
+    let run = mkerofs(&[tree.as_os_str(), image.as_os_str()]);
     assert!(
         run.status.success(),
         "{}",
@@ -780,7 +782,7 @@ fn mkerofs_refuses_a_fifo() {
         .status()
         .expect("run mkfifo");
     assert!(made.success(), "mkfifo");
-    let run = mkerofs(&tree, &scratch.join("image"));
+    let run = mkerofs(&[tree.as_os_str(), scratch.join("image").as_os_str()]);
     assert!(!run.status.success(), "a FIFO is refused");
     assert_eq!(
         String::from_utf8_lossy(&run.stderr),
@@ -788,15 +790,367 @@ fn mkerofs_refuses_a_fifo() {
     );
 }
 
+/// Writes `tree` at `path`, which must not exist yet.
+fn put_tree(path: &Path, tree: &Tree) {
+    match tree {
+        Tree::Dir(mode, entries) => {
+            fs::create_dir(path).expect("mkdir");
+            for (name, entry) in entries {
+                put_tree(&path.join(std::ffi::OsStr::from_bytes(name)), entry);
+            }
+            fs::set_permissions(path, fs::Permissions::from_mode(u32::from(*mode))).expect("chmod");
+        }
+        Tree::File(mode, data) => {
+            fs::write(path, data).expect("write a file");
+            fs::set_permissions(path, fs::Permissions::from_mode(u32::from(*mode))).expect("chmod");
+        }
+        Tree::Symlink(_, target) => {
+            std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(target), path).expect("symlink");
+        }
+    }
+}
+
+/// What overlayfs shows with `upper` above `lower`: a directory in both
+/// holds both, and anything else in `upper` hides what `lower` has there.
+fn overlay(lower: Tree, upper: Tree) -> Tree {
+    match (lower, upper) {
+        (Tree::Dir(_, mut below), Tree::Dir(mode, above)) => {
+            for (name, entry) in above {
+                let merged = match below.remove(&name) {
+                    Some(under) => overlay(under, entry),
+                    None => entry,
+                };
+                below.insert(name, merged);
+            }
+            Tree::Dir(mode, below)
+        }
+        (_, upper) => upper,
+    }
+}
+
+fn dir<const N: usize>(mode: u16, entries: [(&str, Tree); N]) -> Tree {
+    let entries = entries.map(|(name, tree)| (name.as_bytes().to_vec(), tree));
+    Tree::Dir(mode, BTreeMap::from(entries))
+}
+
+fn text(mode: u16, data: &str) -> Tree {
+    Tree::File(mode, data.as_bytes().to_vec())
+}
+
+fn link(target: &str) -> Tree {
+    Tree::Symlink(0o777, target.as_bytes().to_vec())
+}
+
+#[test]
+fn mkerofs_writes_only_what_differs_from_the_lower_tree() {
+    let scratch = scratch("mkerofs-lower");
+    let lower = dir(
+        0o755,
+        [
+            ("same", text(0o644, "same")),
+            ("content", text(0o644, "old")),
+            ("length", text(0o644, "short")),
+            ("mode", text(0o644, "mode")),
+            ("link", link("same")),
+            ("relink", link("same")),
+            ("kept", dir(0o755, [("inner", text(0o644, "inner"))])),
+            ("grown", dir(0o755, [("inner", text(0o644, "inner"))])),
+            ("moded", dir(0o755, [("inner", text(0o644, "inner"))])),
+            ("typed", text(0o644, "a file")),
+            ("untyped", dir(0o755, [])),
+        ],
+    );
+    let upper = dir(
+        0o755,
+        [
+            ("same", text(0o644, "same")),
+            ("content", text(0o644, "new")),
+            ("length", text(0o644, "longer")),
+            ("mode", text(0o600, "mode")),
+            ("link", link("same")),
+            ("relink", link("content")),
+            ("kept", dir(0o755, [("inner", text(0o644, "inner"))])),
+            (
+                "grown",
+                dir(
+                    0o755,
+                    [("inner", text(0o644, "inner")), ("new", text(0o644, "new"))],
+                ),
+            ),
+            ("moded", dir(0o700, [("inner", text(0o644, "inner"))])),
+            ("typed", dir(0o755, [("inner", text(0o644, "inner"))])),
+            ("untyped", text(0o644, "a file")),
+            ("fresh", dir(0o755, [])),
+        ],
+    );
+    let (below, above) = (scratch.join("lower"), scratch.join("upper"));
+    put_tree(&below, &lower);
+    put_tree(&above, &upper);
+
+    let image = scratch.join("image");
+    let run = mkerofs(&[
+        "--lower".as_ref(),
+        below.as_os_str(),
+        above.as_os_str(),
+        image.as_os_str(),
+    ]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let read = Reader::read(&fs::read(&image).expect("read the image"));
+    let want = dir(
+        0o755,
+        [
+            ("content", text(0o644, "new")),
+            ("length", text(0o644, "longer")),
+            ("mode", text(0o600, "mode")),
+            // macOS gives a symlink the mode that the umask leaves.
+            (
+                "relink",
+                Tree::Symlink(mode(&above.join("relink")), b"content".to_vec()),
+            ),
+            ("grown", dir(0o755, [("new", text(0o644, "new"))])),
+            ("moded", dir(0o700, [])),
+            ("typed", dir(0o755, [("inner", text(0o644, "inner"))])),
+            ("untyped", text(0o644, "a file")),
+            ("fresh", dir(0o755, [])),
+        ],
+    );
+    assert_eq!(read, want);
+    assert_eq!(overlay(on_disk(&below), read), on_disk(&above));
+}
+
+#[test]
+fn mkerofs_refuses_a_path_only_the_lower_tree_has() {
+    let scratch = scratch("mkerofs-removed");
+    let kept = || ("kept", text(0o644, "kept"));
+    let lower = dir(
+        0o755,
+        [("dir", dir(0o755, [kept(), ("gone", text(0o644, "x"))]))],
+    );
+    put_tree(&scratch.join("lower"), &lower);
+    put_tree(
+        &scratch.join("upper"),
+        &dir(0o755, [("dir", dir(0o755, [kept()]))]),
+    );
+    let run = mkerofs(&[
+        "--lower".as_ref(),
+        scratch.join("lower").as_os_str(),
+        scratch.join("upper").as_os_str(),
+        scratch.join("image").as_os_str(),
+    ]);
+    assert!(!run.status.success(), "a removed path is refused");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stderr),
+        "mkerofs: dir/gone: only the lower tree has it, and a layer can't remove it\n"
+    );
+}
+
+#[test]
+fn mkerofs_gives_a_path_and_what_is_under_it_to_its_owner() {
+    let scratch = scratch("mkerofs-owner");
+    let file = || text(0o644, "x");
+    let tree = dir(
+        0o755,
+        [
+            (
+                "home",
+                dir(
+                    0o755,
+                    [
+                        (
+                            "agent",
+                            dir(0o755, [("dir", dir(0o755, [("file", file())]))]),
+                        ),
+                        ("agents", file()),
+                    ],
+                ),
+            ),
+            ("etc", file()),
+        ],
+    );
+    let (root, image) = (scratch.join("tree"), scratch.join("image"));
+    let owned = |rule: &str| {
+        mkerofs(&[
+            "--owner".as_ref(),
+            rule.as_ref(),
+            root.as_os_str(),
+            image.as_os_str(),
+        ])
+    };
+    put_tree(&root, &tree);
+    let run = owned("/home/agent=1000:1001");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let (read, _, owners) = Reader::read_all(&fs::read(&image).expect("read"));
+    assert_eq!(read, tree);
+    let want = [
+        ("", (0, 0)),
+        ("etc", (0, 0)),
+        ("home", (0, 0)),
+        ("home/agent", (1000, 1001)),
+        ("home/agent/dir", (1000, 1001)),
+        ("home/agent/dir/file", (1000, 1001)),
+        ("home/agents", (0, 0)),
+    ];
+    let want = want.map(|(path, ids)| (path.as_bytes().to_vec(), ids));
+    assert_eq!(owners, BTreeMap::from(want));
+
+    for bad in [
+        "home/agent",
+        "home/agent=1000",
+        "home/agent=x:1",
+        "home/agent=65536:1",
+    ] {
+        let run = owned(bad);
+        assert_eq!(run.status.code(), Some(2), "{bad}");
+    }
+}
+
+fn var(name: &str) -> std::ffi::OsString {
+    std::env::var_os(name).unwrap_or_else(|| panic!("{name:?} is set"))
+}
+
+/// The OS layer that `AP_OS_IMAGE` names, above the one that `AP_OS_LOWER`
+/// names if it names one, as the guest sees them, and each inode's owner.
+fn os_layers() -> (Tree, BTreeMap<Vec<u8>, (u16, u16)>) {
+    let read = |path| Reader::read_all(&fs::read(path).expect("read an image"));
+    let (tree, _, owners) = read(var("AP_OS_IMAGE"));
+    match std::env::var_os("AP_OS_LOWER").filter(|lower| !lower.is_empty()) {
+        Some(lower) => (overlay(read(lower).0, tree), owners),
+        None => (tree, owners),
+    }
+}
+
 /// `guest/os/build.sh` runs this on the tree it made and the image of it.
 #[test]
 #[ignore = "needs AP_OS_TREE and AP_OS_IMAGE, which guest/os/build.sh sets"]
 fn the_os_layer_holds_its_tree() {
-    let var = |name| std::env::var_os(name).unwrap_or_else(|| panic!("{name:?} is set"));
     let tree = PathBuf::from(var("AP_OS_TREE"));
-    let image = fs::read(var("AP_OS_IMAGE")).expect("read the image");
-    if let Some(path) = difference(&Reader::read(&image), &on_disk(&tree)) {
+    if let Some(path) = difference(&os_layers().0, &on_disk(&tree)) {
         panic!("the image and the tree differ at {path}");
+    }
+}
+
+/// What `path` names in `root`, after any symlinks on the way, or `None`
+/// when nothing is there or the symlinks go round.
+fn resolve<'a>(root: &'a Tree, path: &str) -> Option<&'a Tree> {
+    let mut todo: VecDeque<Vec<u8>> = path.split('/').map(|n| n.as_bytes().to_vec()).collect();
+    // The directories walked through, and what the path names last.
+    let mut walked = vec![root];
+    let mut hops = 0;
+    while let Some(name) = todo.pop_front() {
+        match &name[..] {
+            b"" | b"." => continue,
+            b".." => {
+                if walked.len() > 1 {
+                    walked.pop();
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let Tree::Dir(_, entries) = walked.last()? else {
+            return None;
+        };
+        match entries.get(&name)? {
+            Tree::Symlink(_, target) => {
+                hops += 1;
+                if hops > 40 {
+                    return None;
+                }
+                if target.starts_with(b"/") {
+                    walked.truncate(1);
+                }
+                for name in target.split(|b| *b == b'/').rev() {
+                    todo.push_front(name.to_vec());
+                }
+            }
+            next => walked.push(next),
+        }
+    }
+    walked.last().copied()
+}
+
+/// Whether `path` in `root` is a program that runs.
+fn runs(root: &Tree, path: &str) -> bool {
+    matches!(resolve(root, path), Some(Tree::File(mode, _)) if mode & 0o111 != 0)
+}
+
+/// The quoted value that follows `key` in a configuration file at `path`.
+fn setting(root: &Tree, path: &str, key: &str) -> String {
+    let Some(Tree::File(_, data)) = resolve(root, path) else {
+        panic!("{path} is a file");
+    };
+    let text = String::from_utf8_lossy(data);
+    let (_, rest) = text
+        .split_once(key)
+        .unwrap_or_else(|| panic!("{path} sets {key}"));
+    let value = rest.trim_start_matches([' ', '=', ':', '"']);
+    value.split('"').next().unwrap_or_default().to_string()
+}
+
+/// `guest/os/build.sh` runs this on the standard layer above minimal. Each
+/// program is where the PATH that `guest/os/standard.sh` names finds it.
+#[test]
+#[ignore = "needs AP_OS_IMAGE and AP_OS_LOWER, which guest/os/build.sh sets"]
+fn the_standard_layer_holds_each_toolchain() {
+    let (root, _) = os_layers();
+    let home = "home/agent";
+    let rust = setting(
+        &root,
+        &format!("{home}/.rustup/settings.toml"),
+        "default_toolchain",
+    );
+    let node = setting(
+        &root,
+        &format!("{home}/.config/vite-plus/config.json"),
+        "\"defaultNodeVersion\"",
+    );
+    let vp = format!("{home}/.local/share/vite-plus");
+    let programs = [
+        "usr/bin/git".to_string(),
+        "usr/bin/bash".to_string(),
+        "usr/bin/ls".to_string(),
+        "usr/bin/curl".to_string(),
+        "usr/bin/rg".to_string(),
+        "usr/bin/gcc".to_string(),
+        "usr/bin/cc".to_string(),
+        "usr/bin/make".to_string(),
+        "usr/bin/pkg-config".to_string(),
+        format!("{home}/.cargo/bin/rustup"),
+        format!("{home}/.cargo/bin/cargo"),
+        format!("{home}/.cargo/bin/rustc"),
+        format!("{home}/.rustup/toolchains/{rust}/bin/cargo"),
+        format!("{home}/.rustup/toolchains/{rust}/bin/rustc"),
+        "usr/local/go/bin/go".to_string(),
+        format!("{home}/.local/bin/uv"),
+        format!("{home}/.local/bin/python"),
+        format!("{home}/.local/bin/python3"),
+        format!("{vp}/bin/vp"),
+        format!("{vp}/bin/node"),
+        format!("{vp}/bin/npm"),
+        format!("{vp}/js_runtime/node/{node}/bin/node"),
+    ];
+    let missing: Vec<_> = programs.iter().filter(|path| !runs(&root, path)).collect();
+    assert!(missing.is_empty(), "these don't run: {missing:?}");
+}
+
+/// `guest/os/build.sh` runs this on the standard layer, whose files in the
+/// home of `agent` are its own, as in the layers that `ap build` writes.
+#[test]
+#[ignore = "needs AP_OS_IMAGE, which guest/os/build.sh sets"]
+fn the_standard_layer_gives_agent_its_home() {
+    let (_, owners) = os_layers();
+    for (path, owner) in owners {
+        let home = path == b"home/agent" || path.starts_with(b"home/agent/");
+        let want = if home { (1000, 1000) } else { (0, 0) };
+        assert_eq!(owner, want, "{}", String::from_utf8_lossy(&path));
     }
 }
 

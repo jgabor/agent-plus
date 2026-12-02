@@ -1,7 +1,7 @@
 #!/bin/sh
-# Builds the minimal OS layer from Debian 13 at one snapshot.debian.org
-# timestamp, and prints the SHA-256 of the image. Run it through
-# `cargo xtask run`.
+# Builds the minimal and standard OS layers from Debian 13 at one
+# snapshot.debian.org timestamp, and prints the SHA-256 of each image. Run it
+# through `cargo xtask run`.
 #
 # Debian's tools run in a container, so nothing is installed on this machine,
 # and our EROFS writer makes the image, so no C tool does.
@@ -16,37 +16,65 @@ f2295bafcea87b568e471c54ae551232b84c37f0e6f2e300801e1703b1595ed8 debian trixie-u
 
 here=$(cd "$(dirname "$0")" && pwd -P)
 out=$here/../../target/guest-os
-tree=$out/tree
 mkdir -p "$out"
 
 # Every time in the root is clamped to the snapshot's.
 epoch=$(echo "$snapshot" | sed -E 's/(....)(..)(..)T(..)(..)(..)Z/\1-\2-\3 \4:\5:\6Z/')
 epoch=$(date -u -d "$epoch" +%s)
-# The tar comes back on stdout, so the container writes nothing here. The
-# image names several platforms, and this script builds the x86-64 root.
-docker run --rm -i --platform linux/amd64 --env SOURCE_DATE_EPOCH="$epoch" \
-  --env DEBIAN_FRONTEND=noninteractive "$image" \
-  sh -s "$snapshot" "$releases" < "$here/debian.sh" > "$out/root.tar.part"
-mv "$out/root.tar.part" "$out/root.tar"
 
-# Always a fresh tree, so that nothing from an earlier build reaches this one.
-# The guest mounts a devtmpfs on /dev, so its device nodes stay out.
-if [ -d "$tree" ]; then
-  chmod -R u+w "$tree"
-  rm -rf "$tree"
-fi
-mkdir "$tree"
-tar -xpf "$out/root.tar" -C "$tree" --exclude='./dev/*'
+# Builds the root of the tier $1 into $out/$1. The tar comes back on stdout,
+# so the container writes nothing here. The image names several platforms,
+# and this script builds the x86-64 root.
+root() {
+  docker run --rm -i --platform linux/amd64 --env SOURCE_DATE_EPOCH="$epoch" \
+    --env DEBIAN_FRONTEND=noninteractive --volume "$here:/os:ro" "$image" \
+    sh /os/debian.sh "$1" "$snapshot" "$releases" > "$out/$1.tar.part"
+  mv "$out/$1.tar.part" "$out/$1.tar"
+  # Always a fresh tree, so that nothing from an earlier build reaches this
+  # one. The guest mounts a devtmpfs on /dev, so its device nodes stay out.
+  if [ -d "$out/$1" ]; then
+    chmod -R u+w "$out/$1"
+    rm -rf "$out/$1"
+  fi
+  mkdir "$out/$1"
+  tar -xpf "$out/$1.tar" -C "$out/$1" --exclude='./dev/*'
+}
 
-rm -f "$out/minimal.erofs"
-cargo run --quiet --release -p erofs --bin mkerofs -- \
-  "$tree" "$out/minimal.erofs.part"
-AP_OS_TREE=$tree AP_OS_IMAGE=$out/minimal.erofs.part \
-  cargo test --quiet --release -p erofs --test round_trip -- \
-  --ignored --exact the_os_layer_holds_its_tree > /dev/null
-mv "$out/minimal.erofs.part" "$out/minimal.erofs"
+# Writes the image of the tier $1, which holds only what differs from the
+# tier $2, if one is named, and checks it with the tests $3. Any more arguments
+# go to mkerofs. Each test holds the whole layer in memory, so they take
+# turns.
+image() {
+  tier=$1 lower=$2 test=$3
+  shift 3
+  rm -f "$out/$tier.erofs"
+  cargo run --quiet --release -p erofs --bin mkerofs -- \
+    ${lower:+--lower "$out/$lower"} "$@" "$out/$tier" "$out/$tier.erofs.part"
+  AP_OS_TREE=$out/$tier AP_OS_IMAGE=$out/$tier.erofs.part \
+    AP_OS_LOWER=${lower:+$out/$lower.erofs} \
+    cargo test --quiet --release -p erofs --test round_trip -- \
+    --ignored --test-threads 1 --exact the_os_layer_holds_its_tree $test \
+    > /dev/null
+  mv "$out/$tier.erofs.part" "$out/$tier.erofs"
+}
 
-dpkg_status=$tree/var/lib/dpkg/status
-awk '/^Package:/ { name = $2 } /^Version:/ { print name, $2 }' "$dpkg_status" \
-  > "$out/packages.txt"
-sha256sum "$out/minimal.erofs"
+# Each package and its version.
+packages() {
+  awk '/^Package:/ { name = $2 } /^Version:/ { print name, $2 }' \
+    "$out/$1/var/lib/dpkg/status"
+}
+
+root minimal
+image minimal "" ""
+packages minimal > "$out/packages.txt"
+
+# The standard layer holds what differs from minimal. Everything in the home
+# of `agent` is its own, as in the layers that `ap build` writes.
+root standard
+image standard minimal \
+  "the_standard_layer_holds_each_toolchain the_standard_layer_gives_agent_its_home" \
+  --owner home/agent=1000:1000
+packages standard | grep -vxFf "$out/packages.txt" \
+  > "$out/standard-packages.txt"
+
+sha256sum "$out/minimal.erofs" "$out/standard.erofs"

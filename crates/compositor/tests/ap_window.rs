@@ -12,10 +12,10 @@ mod common;
 
 use ap::window::{Desktop, Screen, Window};
 use common::{Compositor, Directory, SOCKET};
-use compositor::WindowInfo;
 use compositor::input::{
     ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_REL, EV_SYN, Event, REL_WHEEL, SYN_REPORT,
 };
+use guest::protocol::Window as Listed;
 use std::io::{BufRead, BufReader, Lines, Write};
 use std::os::unix::fs::FileExt;
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -63,20 +63,29 @@ fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_ru
     // when this test asks.
     assert_eq!(window.next(), "open display");
     assert_eq!(window.next(), "open");
-    let shown = [WindowInfo {
-        title: Some(TITLE.into()),
-        size: (WIDTH as i32, HEIGHT as i32),
-    }];
-    assert_eq!(compositor.windows(), shown);
+    let shown = |id| {
+        [Listed {
+            id,
+            title: TITLE.into(),
+            app_id: String::new(),
+            x: 0,
+            y: 0,
+            width: WIDTH,
+            height: HEIGHT,
+            focused: true,
+        }]
+    };
+    assert_eq!(compositor.windows(), shown(1));
+    let pixels = |id| compositor.pixels(id).map(|shown| shown.pixels);
     let black = vec![0; (WIDTH * HEIGHT * 4) as usize];
-    assert_eq!(compositor.pixels(0), Some(black));
+    assert_eq!(pixels(1), Some(black));
     // The screen changes, and the window draws the change on its own
     // thread, so this waits for it.
     window.go_on();
     assert_eq!(window.next(), "changed");
     let placed = Some(placed());
     let guard = Instant::now() + HANG;
-    while compositor.pixels(0) != placed {
+    while pixels(1) != placed {
         assert!(Instant::now() < guard, "the window never drew the change");
     }
 
@@ -111,18 +120,19 @@ fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_ru
     // At a size of its own, the window shows the screen scaled, each pixel
     // the screen's pixel under its center, and the pointer lands on the
     // screen's pixel under it.
-    compositor.resize(0, 640, 400);
+    compositor.resize(1, 640, 400);
     let scaled: Vec<u8> = (0..400)
         .flat_map(|y| (0..640).map(move |x| (2 * x + 1) | (2 * y + 1) << 16))
         .flat_map(u32::to_le_bytes)
         .collect();
     let guard = Instant::now() + HANG;
-    while compositor.pixels(0).as_ref() != Some(&scaled) {
+    while pixels(1).as_ref() != Some(&scaled) {
         assert!(Instant::now() < guard, "the window never drew at its size");
     }
-    let resized = [WindowInfo {
-        size: (640, 400),
-        ..shown[0].clone()
+    let resized = [Listed {
+        width: 640,
+        height: 400,
+        ..shown(1)[0].clone()
     }];
     assert_eq!(compositor.windows(), resized);
     compositor.input(vec![
@@ -141,7 +151,7 @@ fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_ru
     ]);
     assert_eq!(window.next(), "Pointer 1 272 1");
     assert_eq!(window.next(), "Keyboard 1 30 1");
-    compositor.close(0);
+    compositor.close(1);
     assert_eq!(window.next(), "Pointer 1 272 0");
     assert_eq!(window.next(), "Keyboard 1 30 0");
     assert_eq!(window.next(), "closed");
@@ -151,8 +161,8 @@ fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_ru
     window.go_on();
     assert_eq!(window.next(), "open display");
     assert_eq!(window.next(), "open");
-    assert_eq!(compositor.windows(), shown);
-    assert_eq!(compositor.pixels(0), placed);
+    assert_eq!(compositor.windows(), shown(2));
+    assert_eq!(pixels(2), placed);
     window.go_on();
     assert_eq!(window.next(), "closed");
     assert_eq!(compositor.windows(), []);

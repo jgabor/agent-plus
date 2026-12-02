@@ -192,7 +192,9 @@ name = "compositor"
 version = "0.0.0"
 dependencies = [
  "ap",
+ "guest",
  "libc",
+ "png",
  "smithay",
  "tiny-skia",
  "vmm",

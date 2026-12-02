@@ -7,15 +7,17 @@ publish.workspace = true
 
 # Smithay builds only on Linux and the BSDs, and the guest is Linux.
 [target.'cfg(target_os = "linux")'.dependencies]
+guest = { path = "../guest" }
 libc = "0.2"
 smithay = { version = "0.7.0", default-features = false, features = ["wayland_frontend", "desktop", "xwayland"] }
+vmm = { path = "../vmm" }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 ap = { path = "../ap" }
+png = "0.18.1"
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client"] }
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std"] }
-vmm = { path = "../vmm" }
 
 [lints]
 workspace = true

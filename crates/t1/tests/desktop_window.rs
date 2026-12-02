@@ -149,7 +149,7 @@ fn check() {
         let expected = screen_with_window(1280, 300);
         let guard = Instant::now() + TIMEOUT;
         loop {
-            let pixels = compositor.pixels(0).expect("the window");
+            let pixels = compositor.pixels(1).expect("the window").pixels;
             let shown: Vec<u8> = (pixels.as_chunks::<4>().0.iter())
                 .flat_map(|[blue, green, red, _]| [*red, *green, *blue])
                 .collect();
@@ -208,7 +208,7 @@ fn check() {
 
         // Closing the window leaves the run running: a second window
         // shows the same screen, and its click still reaches the guest.
-        compositor.close(0);
+        compositor.close(1);
         window.wait().unwrap();
         assert_eq!(compositor.windows(), []);
         let second = Window::open(TITLE, &screen, Arc::clone(&input)).unwrap();

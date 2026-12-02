@@ -8,8 +8,8 @@
 
 #![forbid(unsafe_code)]
 
-use guest::mcp::Carried;
-use guest::protocol::{Computer, ProtocolError, ToGuest, ToHost};
+use guest::mcp::{Carried, Tool};
+use guest::protocol::{Computer, FromCompositor, ProtocolError, ToCompositor, ToGuest, ToHost};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
@@ -121,7 +121,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 29] = [
+const TARGETS: [Target; 30] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -1490,6 +1490,43 @@ const TARGETS: [Target; 29] = [
         ],
     },
     Target {
+        name: "compositor",
+        check: |input| {
+            compositor_input(input);
+        },
+        corpus: &[
+            "",
+            "\x17",
+            "\x18\x07\0\0\0",
+            "\x01\0\0\0\x13",
+            concat!(
+                "\x19\0\0\0\x19\x01\0\0\0\u{ff}\u{ff}\u{ff}\u{ff}\x02\0\0\0",
+                "\u{80}\x02\0\0\u{c8}\0\0\0\x01t\0a",
+                "\x19\0\0\0\x19\x02\0\0\0\0\0\0\0\0\0\0\0",
+                "\x01\0\0\0\x01\0\0\0\0\"\0\\",
+                "\x01\0\0\0\x13",
+            ),
+            "\x05\0\0\0\x12\u{89}PNG\x03\0\0\0\x12\r\n\x01\0\0\0\x13",
+            "\x0f\0\0\0\x14no window here",
+        ],
+        words: &[
+            "\0\0\0",
+            "\x01\0\0\0\x13",
+            "\x12",
+            "\x13",
+            "\x14",
+            "\x17",
+            "\x18",
+            "\x19",
+            "\u{ff}\u{ff}\u{ff}\u{ff}",
+            "\x01",
+            "\x02",
+            "\u{89}PNG",
+            "é",
+            "\"",
+        ],
+    },
+    Target {
         name: "mcp-server",
         check: |input| {
             server_input(input);
@@ -2320,6 +2357,87 @@ fn computer_input(input: &str) -> bool {
     }
 }
 
+/// Reads `input`, one byte for each character, as the body of what the init
+/// asks the compositor, which it takes only as the writer writes it, and as
+/// the frames the compositor answers each request with, which the built-in server
+/// takes only within its bounds. A list the server takes reaches the model
+/// as a JSON array of as many windows, each with the values it read.
+/// Returns whether the compositor reads a request, and whether the server
+/// takes a list and a capture.
+fn compositor_input(input: &str) -> (bool, bool, bool) {
+    let bytes: Vec<u8> = input.chars().map(|c| c as u32 as u8).collect();
+    let mut framed = u32::try_from(bytes.len()).unwrap().to_le_bytes().to_vec();
+    framed.extend(&bytes);
+    let request = match ToCompositor::read(&mut framed.as_slice()) {
+        Ok(Some(request)) => {
+            let mut again = Vec::new();
+            request.write(&mut again).unwrap();
+            assert_eq!(again, framed, "{request:?}");
+            true
+        }
+        Ok(None) => panic!("{input:?} read as nothing"),
+        Err(_) => false,
+    };
+    let listed = match guest::mcp::compositor_answer(&mut bytes.as_slice(), ToCompositor::Windows) {
+        Ok(Carried::Windows(windows)) => {
+            assert!(windows.len() <= guest::mcp::MAX_WINDOWS);
+            for window in &windows {
+                FromCompositor::Window(window.clone())
+                    .write(&mut Vec::new())
+                    .unwrap_or_else(|error| panic!("{window:?}: {error:?}"));
+            }
+            same_windows(&windows);
+            true
+        }
+        Ok(other) => panic!("{input:?} read as {other:?}"),
+        Err(_) => false,
+    };
+    let captured =
+        match guest::mcp::compositor_answer(&mut bytes.as_slice(), ToCompositor::Capture(1)) {
+            Ok(Carried::Png(png)) => {
+                assert!(!png.is_empty() && png.len() <= guest::mcp::MAX_PNG);
+                true
+            }
+            Ok(other) => panic!("{input:?} read as {other:?}"),
+            Err(_) => false,
+        };
+    (request, listed, captured)
+}
+
+/// Lists `windows` through the built-in server, and reads its answer with
+/// serde_json.
+fn same_windows(windows: &[guest::protocol::Window]) {
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"windows"}}"#;
+    let mut connection = McpConnection {
+        sent: std::io::Cursor::new(
+            format!(
+                "POST /mcp HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes(),
+        ),
+        answered: Vec::new(),
+    };
+    guest::mcp::serve(&mut connection, &|_| Ok(Carried::Windows(windows.to_vec())));
+    let answered = String::from_utf8(connection.answered).unwrap();
+    let (_, body) = answered.split_once("\r\n\r\n").unwrap();
+    let message: serde_json::Value = serde_json::from_str(body).unwrap();
+    let text = message["result"]["content"][0]["text"].as_str().unwrap();
+    let listed: serde_json::Value = serde_json::from_str(text).unwrap();
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), windows.len());
+    for (listed, window) in listed.iter().zip(windows) {
+        assert_eq!(listed["id"], window.id);
+        assert_eq!(listed["title"], window.title.as_str());
+        assert_eq!(listed["app_id"], window.app_id.as_str());
+        assert_eq!(listed["x"], window.x);
+        assert_eq!(listed["y"], window.y);
+        assert_eq!(listed["width"], window.width);
+        assert_eq!(listed["height"], window.height);
+        assert_eq!(listed["focused"], window.focused);
+    }
+}
+
 /// A connection to the built-in MCP server, whose client sends `sent`.
 struct McpConnection {
     sent: std::io::Cursor<Vec<u8>>,
@@ -2354,18 +2472,23 @@ fn server_input(input: &str) -> bool {
         answered: Vec::new(),
     };
     let asked = std::cell::RefCell::new(Vec::new());
-    guest::mcp::serve(&mut connection, &|request| {
-        asked.borrow_mut().push(request.clone());
-        match request {
-            Computer::Screenshot => Ok(Carried::Png(b"\x89PNG".to_vec())),
-            Computer::Type(_) => Ok(Carried::Unsettled),
-            _ => Ok(Carried::Settled),
+    guest::mcp::serve(&mut connection, &|tool| {
+        asked.borrow_mut().push(tool.clone());
+        match tool {
+            Tool::Host(Computer::Screenshot) | Tool::Compositor(ToCompositor::Capture(_)) => {
+                Ok(Carried::Png(b"\x89PNG".to_vec()))
+            }
+            Tool::Host(Computer::Type(_)) => Ok(Carried::Unsettled),
+            Tool::Host(_) => Ok(Carried::Settled),
+            Tool::Compositor(ToCompositor::Windows) => Ok(Carried::Windows(Vec::new())),
         }
     });
-    for request in asked.into_inner() {
-        ToHost::Computer(request.clone())
-            .write(&mut Vec::new())
-            .unwrap_or_else(|error| panic!("{request:?}: {error:?}"));
+    for tool in asked.into_inner() {
+        let written = match &tool {
+            Tool::Host(request) => ToHost::Computer(request.clone()).write(&mut Vec::new()),
+            Tool::Compositor(request) => request.write(&mut Vec::new()),
+        };
+        written.unwrap_or_else(|error| panic!("{tool:?}: {error:?}"));
     }
     let mut answered = &connection.answered[..];
     let mut results = false;
@@ -4871,6 +4994,25 @@ mod tests {
         let computer = TARGETS.iter().find(|t| t.name == "computer").unwrap();
         let done: Vec<bool> = computer.corpus.iter().map(|i| computer_input(i)).collect();
         assert_eq!(done, [false, true, true, true, true, true, true, true]);
+    }
+
+    #[test]
+    fn the_compositor_corpus_holds_each_request_a_list_and_a_capture() {
+        let target = TARGETS.iter().find(|t| t.name == "compositor").unwrap();
+        let read: Vec<(bool, bool, bool)> =
+            target.corpus.iter().map(|i| compositor_input(i)).collect();
+        assert_eq!(
+            read,
+            [
+                (false, false, false),
+                (true, false, false),
+                (true, false, false),
+                (false, true, false),
+                (false, true, false),
+                (false, false, true),
+                (false, false, false),
+            ]
+        );
     }
 
     #[test]

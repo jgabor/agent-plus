@@ -5,6 +5,14 @@
 //! It serves clients on a socket. Headless, it keeps their windows on a
 //! screen that nothing draws. On the guest's devices, it draws them on the
 //! virtio-gpu display, and takes the virtio-input keyboard and pointer.
+//!
+//! On the guest's devices, a connection to the socket from root is the
+//! init's, and not a client's, because the compositor runs as `agent`, and
+//! the init is the guest's one program that runs as root. The init asks
+//! for what only the compositor knows there, as `guest::protocol` says, and
+//! [`answer_init`] answers it from a thread of its own, so a slow reader
+//! holds back nothing else. Each window has an ID, which the compositor
+//! gives it when it opens, from 1 up, and never gives again while it runs.
 #![cfg(target_os = "linux")]
 
 pub mod blit;
@@ -12,6 +20,7 @@ pub mod input;
 pub mod screen;
 
 use blit::{Canvas, Format, Image, Rect};
+use guest::protocol::{FromCompositor, MAX_OUTPUT, MAX_TEXT, ToCompositor, Window as Listed};
 use input::{
     ABS_X, ABS_Y, BUTTONS, EV_ABS, EV_KEY, EV_REL, EV_SYN, REL_HWHEEL, REL_WHEEL, SYN_REPORT,
 };
@@ -49,7 +58,7 @@ use smithay::{
 };
 use std::fs::File;
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::{Arc, mpsc};
@@ -57,26 +66,34 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::{mem, slice};
 
-/// A window that a client has mapped: it has a role and a buffer.
+/// How long the compositor waits for the init to send its request, or to
+/// read the answer.
+const INIT_WAIT: Duration = Duration::from_secs(10);
+
+/// A window's ID, which its [`Window`]'s user data holds.
+struct Id(u32);
+
+/// What a window shows: `width` by `height` pixels of four bytes, blue,
+/// green, red, and one unused, row by row with no gap between rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WindowInfo {
-    pub title: Option<String>,
-    /// The width and height of its buffer, in pixels.
-    pub size: (i32, i32),
+pub struct Pixels {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
 }
 
 /// What a caller can ask of a running compositor.
 enum Request {
-    /// Answers with the mapped windows, oldest first.
-    Windows(mpsc::Sender<Vec<WindowInfo>>),
-    /// Answers with what the window at this place in that list shows.
-    Pixels(usize, mpsc::Sender<Option<Vec<u8>>>),
+    /// Answers with the mapped windows, as [`Headless::windows`] gives them.
+    Windows(mpsc::Sender<Vec<Listed>>),
+    /// Answers with what the window with this ID shows.
+    Pixels(u32, mpsc::Sender<Option<Pixels>>),
     /// Takes these events, as from the keyboard and the pointer.
     Input(Vec<input::Event>),
-    /// Asks the window at this place in that list to close.
-    Close(usize),
-    /// Asks the window at this place in that list to take this size.
-    Resize(usize, (i32, i32)),
+    /// Asks the window with this ID to close.
+    Close(u32),
+    /// Asks the window with this ID to take this size.
+    Resize(u32, (i32, i32)),
 }
 
 /// The compositor serving clients headless on a thread of its own, where
@@ -90,25 +107,32 @@ impl Headless {
     /// Serves clients on `socket`.
     pub fn serve(socket: Socket) -> Self {
         let (requests, channel) = channel::channel();
-        let server = thread::spawn(move || socket.run(Some(channel), None, None));
+        let server = thread::spawn(move || socket.run(channel, None, None, None));
         Self { requests, server }
     }
 
-    /// The mapped windows, oldest first, once it has handled everything it
-    /// already has.
-    pub fn windows(&self) -> Vec<WindowInfo> {
+    /// The mapped windows, each with a buffer, by their IDs, once it has
+    /// handled everything it already has.
+    pub fn windows(&self) -> Vec<Listed> {
         let (reply, answer) = mpsc::channel();
         self.ask(Request::Windows(reply));
         answer.recv().expect("the compositor ended")
     }
 
-    /// What the buffer of the window at `at` in [`Headless::windows`] shows:
-    /// its pixels of four bytes, row by row with no gap between rows, or
-    /// `None` for a window that isn't there.
-    pub fn pixels(&self, at: usize) -> Option<Vec<u8>> {
+    /// What the window with the ID `id` shows, as its own buffer has it,
+    /// whatever covers it on the screen, or `None` for a window that isn't
+    /// there.
+    pub fn pixels(&self, id: u32) -> Option<Pixels> {
         let (reply, answer) = mpsc::channel();
-        self.ask(Request::Pixels(at, reply));
+        self.ask(Request::Pixels(id, reply));
         answer.recv().expect("the compositor ended")
+    }
+
+    /// Answers the init's request on `stream`, as the compositor on the
+    /// guest's devices answers a connection from root.
+    pub fn answer_init(&self, stream: UnixStream) {
+        let requests = self.requests.clone();
+        thread::spawn(move || answer_init(stream, &requests));
     }
 
     /// Takes these events, as from the keyboard and the pointer.
@@ -116,16 +140,16 @@ impl Headless {
         self.ask(Request::Input(events));
     }
 
-    /// Asks the window at `at` in [`Headless::windows`] to close, as its
-    /// own close button would.
-    pub fn close(&self, at: usize) {
-        self.ask(Request::Close(at));
+    /// Asks the window with the ID `id` to close, as its own close button
+    /// would.
+    pub fn close(&self, id: u32) {
+        self.ask(Request::Close(id));
     }
 
-    /// Asks the window at `at` in [`Headless::windows`] to take the size
-    /// `width` by `height`, as a tiling compositor would.
-    pub fn resize(&self, at: usize, width: i32, height: i32) {
-        self.ask(Request::Resize(at, (width, height)));
+    /// Asks the window with the ID `id` to take the size `width` by
+    /// `height`, as a tiling compositor would.
+    pub fn resize(&self, id: u32, width: i32, height: i32) {
+        self.ask(Request::Resize(id, (width, height)));
     }
 
     fn ask(&self, request: Request) {
@@ -168,13 +192,18 @@ impl Socket {
 
     /// Serves clients on `devices`, for as long as the process lives, the
     /// client on `first` first, when something else accepted it.
+    /// A connection from root is the init's, as the module says.
     pub fn serve_on(self, devices: Devices, first: Option<UnixStream>) -> io::Result<()> {
-        self.run(None, Some(devices), first)
+        let (init, requests) = channel::channel();
+        self.run(requests, Some(init), Some(devices), first)
     }
 
+    /// Serves clients, and the requests on `requests`. With `init`, a
+    /// connection from root is the init's, which asks through `init`.
     fn run(
         self,
-        requests: Option<Channel<Request>>,
+        requests: Channel<Request>,
+        init: Option<channel::Sender<Request>>,
         devices: Option<Devices>,
         first: Option<UnixStream>,
     ) -> io::Result<()> {
@@ -186,9 +215,7 @@ impl Socket {
         };
         let state = State::new(&display, event_loop.get_signal(), screen)?;
         if let Some(first) = first {
-            display
-                .handle()
-                .insert_client(first, Arc::new(ClientState::default()))?;
+            take(&mut display, init.as_ref(), first)?;
         }
         let handle = event_loop.handle();
         let clients = display.backend().poll_fd().try_clone_to_owned()?;
@@ -204,10 +231,7 @@ impl Socket {
                 loop {
                     match socket.accept() {
                         Ok((stream, _)) => {
-                            running
-                                .display
-                                .handle()
-                                .insert_client(stream, Arc::new(ClientState::default()))?;
+                            take(&mut running.display, running.init.as_ref(), stream)?;
                         }
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                         Err(error) => return Err(error),
@@ -234,31 +258,33 @@ impl Socket {
                 })
                 .map_err(not_inserted)?;
         }
-        if let Some(requests) = requests {
-            handle
-                .insert_source(requests, |event, _, running| match event {
-                    // The caller may have stopped waiting for an answer, which
-                    // isn't ours to report.
-                    channel::Event::Msg(Request::Windows(reply)) => {
-                        let _ = reply.send(running.state.windows());
+        handle
+            .insert_source(requests, |event, _, running| match event {
+                // The caller may have stopped waiting for an answer, which
+                // isn't ours to report.
+                channel::Event::Msg(Request::Windows(reply)) => {
+                    let _ = reply.send(running.state.windows());
+                }
+                channel::Event::Msg(Request::Pixels(id, reply)) => {
+                    let _ = reply.send(running.state.pixels(id));
+                }
+                channel::Event::Msg(Request::Input(events)) => {
+                    for event in events {
+                        running.state.input(event);
                     }
-                    channel::Event::Msg(Request::Pixels(at, reply)) => {
-                        let _ = reply.send(running.state.pixels(at));
-                    }
-                    channel::Event::Msg(Request::Input(events)) => {
-                        for event in events {
-                            running.state.input(event);
-                        }
-                    }
-                    channel::Event::Msg(Request::Close(at)) => running.state.close(at),
-                    channel::Event::Msg(Request::Resize(at, size)) => {
-                        running.state.resize(at, size);
-                    }
-                    channel::Event::Closed => running.state.stop.stop(),
-                })
-                .map_err(not_inserted)?;
-        }
-        let mut running = Running { display, state };
+                }
+                channel::Event::Msg(Request::Close(id)) => running.state.close(id),
+                channel::Event::Msg(Request::Resize(id, size)) => {
+                    running.state.resize(id, size);
+                }
+                channel::Event::Closed => running.state.stop.stop(),
+            })
+            .map_err(not_inserted)?;
+        let mut running = Running {
+            display,
+            state,
+            init,
+        };
         event_loop.run(None, &mut running, |running| {
             running.state.draw();
             // Smithay's Rust backend drops a client it can't write to, and
@@ -285,10 +311,121 @@ fn not_inserted<T>(error: InsertError<T>) -> io::Error {
     io::Error::other(error.error)
 }
 
+/// Takes a connection to the socket: the init's, which asks through `init`,
+/// when it comes from root and `init` is given, or else a client's.
+fn take(
+    display: &mut Display<State>,
+    init: Option<&channel::Sender<Request>>,
+    stream: UnixStream,
+) -> io::Result<()> {
+    match init {
+        Some(init) if peer_uid(&stream)? == 0 => {
+            let init = init.clone();
+            thread::spawn(move || answer_init(stream, &init));
+        }
+        _ => {
+            display
+                .handle()
+                .insert_client(stream, Arc::new(ClientState::default()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The user that the process at the other end of `stream` ran as when it
+/// connected.
+fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    let mut credentials = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: the kernel writes at most `len` bytes to `credentials`, which
+    // is that large, and both outlive the call.
+    let got = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut credentials).cast(),
+            &raw mut len,
+        )
+    };
+    match got {
+        0 if len as usize == mem::size_of::<libc::ucred>() => Ok(credentials.uid),
+        0 => Err(io::Error::other("the kernel gave no peer credentials")),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Answers the init's one request on `stream`, which asks the event loop
+/// through `requests`, as `guest::protocol` says, and closes the
+/// connection. A window that `requests` captures becomes a PNG here, off
+/// the event loop. The init is trusted no more than it must be: a request
+/// that doesn't come within [`INIT_WAIT`], or that the protocol refuses,
+/// closes the connection with no answer.
+fn answer_init(mut stream: UnixStream, requests: &channel::Sender<Request>) {
+    let timed = (stream.set_read_timeout(Some(INIT_WAIT)))
+        .and_then(|()| stream.set_write_timeout(Some(INIT_WAIT)));
+    let (Ok(()), Ok(Some(request))) = (timed, ToCompositor::read(&mut stream)) else {
+        return;
+    };
+    let answers = match request {
+        ToCompositor::Windows => {
+            let (reply, answer) = mpsc::channel();
+            let Some(windows) = requests
+                .send(Request::Windows(reply))
+                .ok()
+                .and_then(|()| answer.recv().ok())
+            else {
+                return;
+            };
+            (windows.into_iter())
+                .map(FromCompositor::Window)
+                .chain([FromCompositor::Done])
+                .collect()
+        }
+        ToCompositor::Capture(id) => {
+            let (reply, answer) = mpsc::channel();
+            let Ok(pixels) = requests
+                .send(Request::Pixels(id, reply))
+                .map_err(drop)
+                .and_then(|()| answer.recv().map_err(drop))
+            else {
+                return;
+            };
+            match pixels {
+                None => vec![FromCompositor::Refused(
+                    format!("no window has the ID {id}").into_bytes(),
+                )],
+                Some(pixels) => {
+                    let rgb: Vec<u8> = (pixels.pixels.as_chunks::<4>().0.iter())
+                        .flat_map(|[blue, green, red, _]| [*red, *green, *blue])
+                        .collect();
+                    let png = vmm::gpu::png(&rgb, pixels.width, pixels.height);
+                    (png.chunks(MAX_OUTPUT))
+                        .map(|part| FromCompositor::Png(part.to_vec()))
+                        .chain([FromCompositor::Done])
+                        .collect::<Vec<_>>()
+                }
+            }
+        }
+    };
+    for answer in answers {
+        if answer.write(&mut stream).is_err() {
+            return;
+        }
+    }
+}
+
 /// What the event loop's callbacks reach.
 struct Running {
     display: Display<State>,
     state: State,
+    /// What a connection from the init asks through, when the compositor
+    /// takes one.
+    init: Option<channel::Sender<Request>>,
 }
 
 struct State {
@@ -314,6 +451,8 @@ struct State {
     moved: bool,
     /// Whether the pointer told clients something since its last frame.
     in_frame: bool,
+    /// The ID the next window gets.
+    next_id: u32,
 }
 
 impl State {
@@ -365,37 +504,67 @@ impl State {
             cursor: (0.0, 0.0).into(),
             moved: false,
             in_frame: false,
+            next_id: 1,
         })
     }
 
-    fn windows(&self) -> Vec<WindowInfo> {
-        self.surfaces()
-            .map(ToplevelSurface::wl_surface)
-            .filter_map(|surface| {
-                Some(WindowInfo {
-                    size: buffer_size(surface)?,
-                    title: compositor::with_states(surface, |states| {
-                        let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
-                        data.lock().ok()?.title.clone()
-                    }),
+    /// The mapped windows, each with a buffer, by their IDs: where each is,
+    /// its size, which its client's geometry gives, leaving out the shadows
+    /// a client draws around it, and whether it has the keyboard.
+    fn windows(&self) -> Vec<Listed> {
+        let focus = self.keyboard.current_focus();
+        let mut windows: Vec<Listed> = (self.mapped())
+            .filter_map(|(id, window)| {
+                let surface = window.toplevel()?.wl_surface();
+                let at = self.space.element_location(window)?;
+                let size = window.geometry().size;
+                let (title, app_id) = compositor::with_states(surface, |states| {
+                    let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
+                    let data = data.lock().ok()?;
+                    Some((data.title.clone(), data.app_id.clone()))
+                })
+                .unwrap_or_default();
+                Some(Listed {
+                    id,
+                    title: bounded(title),
+                    app_id: bounded(app_id),
+                    x: at.x,
+                    y: at.y,
+                    width: size.w.unsigned_abs(),
+                    height: size.h.unsigned_abs(),
+                    focused: focus.as_ref() == Some(surface),
                 })
             })
-            .collect()
+            .collect();
+        windows.sort_by_key(|window| window.id);
+        windows
     }
 
-    /// The mapped windows' surfaces, in the order [`State::windows`] gives
-    /// them.
-    fn surfaces(&self) -> impl Iterator<Item = &ToplevelSurface> {
-        (self.space.elements())
-            .filter_map(Window::toplevel)
-            .filter(|toplevel| buffer_size(toplevel.wl_surface()).is_some())
+    /// The mapped windows that have a buffer, with their IDs.
+    fn mapped(&self) -> impl Iterator<Item = (u32, &Window)> {
+        (self.space.elements()).filter_map(|window| {
+            buffer_size(window.toplevel()?.wl_surface())?;
+            Some((window.user_data().get::<Id>()?.0, window))
+        })
     }
 
-    /// What the buffer of the window at `at` shows, as [`Request::Pixels`]
-    /// says.
-    fn pixels(&self, at: usize) -> Option<Vec<u8>> {
-        let surface = self.surfaces().nth(at)?.wl_surface().clone();
-        let (width, height) = buffer_size(&surface)?;
+    /// The mapped window with the ID `id`.
+    fn window(&self, id: u32) -> Option<&Window> {
+        let mut mapped = self.mapped();
+        mapped.find_map(|(mine, window)| (mine == id).then_some(window))
+    }
+
+    /// What the window with the ID `id` shows, as [`Headless::pixels`]
+    /// says: its geometry, drawn from its own buffer over black, and no
+    /// larger than the screen.
+    fn pixels(&self, id: u32) -> Option<Pixels> {
+        let window = self.window(id)?;
+        let surface = window.toplevel()?.wl_surface();
+        let geometry = window.geometry();
+        let (width, height) = (geometry.size.w.min(SIZE.0), geometry.size.h.min(SIZE.1));
+        if width <= 0 || height <= 0 {
+            return None;
+        }
         let len = i64::from(width) * i64::from(height) * 4;
         let mut pixels = vec![0; usize::try_from(len).ok()?];
         let mut canvas = Canvas {
@@ -410,19 +579,27 @@ impl State {
             width,
             height,
         };
-        draw_surface(&mut canvas, &surface, (0, 0).into(), whole);
-        Some(pixels)
+        let origin = (
+            geometry.loc.x.saturating_neg(),
+            geometry.loc.y.saturating_neg(),
+        );
+        draw_surface(&mut canvas, surface, origin.into(), whole);
+        Some(Pixels {
+            width: width.unsigned_abs(),
+            height: height.unsigned_abs(),
+            pixels,
+        })
     }
 
-    /// Asks the window at `at` to close.
-    fn close(&self, at: usize) {
-        if let Some(toplevel) = self.surfaces().nth(at) {
+    /// Asks the window with the ID `id` to close.
+    fn close(&self, id: u32) {
+        if let Some(toplevel) = self.window(id).and_then(Window::toplevel) {
             toplevel.send_close();
         }
     }
 
-    fn resize(&self, at: usize, size: (i32, i32)) {
-        if let Some(toplevel) = self.surfaces().nth(at) {
+    fn resize(&self, id: u32, size: (i32, i32)) {
+        if let Some(toplevel) = self.window(id).and_then(Window::toplevel) {
             toplevel.with_pending_state(|state| state.size = Some(size.into()));
             toplevel.send_configure();
         }
@@ -643,6 +820,14 @@ fn rect<Kind>(rectangle: Rectangle<i32, Kind>) -> Rect {
     }
 }
 
+/// `text`, or nothing, cut to at most [`MAX_TEXT`] bytes, as the init
+/// takes it.
+fn bounded(text: Option<String>) -> String {
+    let mut text = text.unwrap_or_default();
+    text.truncate(text.floor_char_boundary(MAX_TEXT));
+    text
+}
+
 /// The size of the surface's buffer, or `None` while it has none.
 fn buffer_size(surface: &WlSurface) -> Option<(i32, i32)> {
     let size = with_renderer_surface_state(surface, |state| buffer_dimensions(state.buffer()?))??;
@@ -758,8 +943,10 @@ impl XdgShellHandler for State {
         // A new window opens at the screen's top left corner, and learns the
         // largest size it can have.
         surface.with_pending_state(|state| state.bounds = Some(SIZE.into()));
-        self.space
-            .map_element(Window::new_wayland_window(surface), (0, 0), false);
+        let window = Window::new_wayland_window(surface);
+        window.user_data().insert_if_missing(|| Id(self.next_id));
+        self.next_id = self.next_id.saturating_add(1);
+        self.space.map_element(window, (0, 0), false);
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {

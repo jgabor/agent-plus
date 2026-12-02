@@ -2433,7 +2433,7 @@ fn exec_in_terminal(scratch: &Scratch, name: &str, args: &[&str], size: Size) ->
 // spec(ap exec): Its standard input, output, and error are those of `ap exec`.
 // spec(ap exec): When both standard input and standard output of `ap exec` are terminals, the command gets a terminal too.
 // spec(ap exec): Its output isn't part of the run's log.
-// spec(Run): **Memory.** Every run's VM has 512 MiB of memory.
+// spec(Run): **Memory.** Every run's VM boots with 512 MiB of memory.
 #[test]
 fn a_run_has_512_mib_of_memory() {
     let scratch = Scratch::new("memory");

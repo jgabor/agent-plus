@@ -47,6 +47,8 @@ fn a_merge_records_pushes_verifies_and_squashes() {
 /// into the download cache.
 const FETCHES: &str = "#!/bin/sh\nmkdir -p \"$HOME/.local/share/ap/zstd-layers\" \"$XDG_CACHE_HOME/ap\"\necho os >\"$HOME/.local/share/ap/zstd-layers/0a0a\"\necho harness >\"$XDG_CACHE_HOME/ap/harness\"\n";
 const OS_PIN: &str = "url = \"https://example.com/os\"\nsha256 = \"0a0a\"\n";
+/// A library with one test, which no spec sentence names.
+const ONE_TEST: &str = "#[test]\nfn one() {}\n";
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -57,6 +59,7 @@ fn a_proof_records_and_prints_where_its_time_went_and_what_it_fetched() {
         &[
             ("harness/ledger/3.toml", base.as_str()),
             ("guest/os/pin.toml", OS_PIN),
+            ("crates/demo/src/lib.rs", ONE_TEST),
         ],
         &[("harness/journey/one.sh", FETCHES)],
     );
@@ -85,8 +88,25 @@ fn a_proof_records_and_prints_where_its_time_went_and_what_it_fetched() {
         "{record}"
     );
     assert!(spent.contains("\nsteps = { 1 = "), "{record}");
+    let program = |name: &str| {
+        let start = format!("{{ package = \"demo\", name = \"{name}\", seconds = ");
+        let (_, rest) = spent.split_once(&start).expect(&record);
+        let rest = rest.lines().next().unwrap_or_default();
+        let rest = rest.strip_suffix(" }]").unwrap_or(rest);
+        rest.split_once(" }, { ")
+            .map_or(rest, |(program, _)| program)
+    };
+    let lib = program("unittests src/lib.rs");
+    let (_, tests) = lib.split_once(", tests = ").expect(&record);
+    let (longest, sum) = tests
+        .strip_prefix("1, longest = { name = \"one\", seconds = ")
+        .and_then(|longest| longest.split_once(" }, sum = "))
+        .expect(&record);
+    for seconds in [longest, sum] {
+        assert!(seconds.parse::<f64>().is_ok(), "{record}");
+    }
     assert!(
-        spent.contains("{ package = \"demo\", name = \"unittests src/lib.rs\", seconds = "),
+        program("doc-tests").ends_with(", tests = 0, sum = 0.0"),
         "{record}"
     );
     assert!(

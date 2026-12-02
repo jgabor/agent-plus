@@ -1,7 +1,7 @@
 //! Runs each package's tests, a few packages at a time, and keeps the result
 //! of every test by name, and the seconds of each test program and its tests.
 
-use crate::ledger::Program;
+use crate::ledger::{Program, Tests};
 use crate::lock::{self, Hold};
 use crate::{Problem, limit, workspace};
 use std::collections::HashMap;
@@ -31,7 +31,7 @@ const DOC_TESTS: &str = "doc-tests";
 const MODES: [&str; 3] = [" - should panic", " - compile fail", " - compile"];
 
 /// Every test program that this process's runs ran, for the ledger.
-static PROGRAMS: Mutex<Vec<Timed>> = Mutex::new(Vec::new());
+static PROGRAMS: Mutex<Vec<Program>> = Mutex::new(Vec::new());
 
 /// The `count` test programs that took longest in this process's runs,
 /// longest first.
@@ -39,56 +39,33 @@ pub fn slowest(count: usize) -> Vec<Program> {
     let mut programs: Vec<Program> = PROGRAMS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .map(|timed| timed.program.clone())
-        .collect();
+        .clone();
     programs.sort_by(|a, b| b.seconds.total_cmp(&a.seconds));
     programs.truncate(count);
     programs
 }
 
-/// A test program, and what its tests took when that is known.
-#[derive(Clone, Debug, PartialEq)]
-struct Timed {
-    program: Program,
-    tests: Option<Tests>,
-}
-
-impl Timed {
-    /// Says what the program and its tests took, for stderr.
-    fn show(&self) -> String {
-        let Program {
-            package,
-            name,
+/// Says what the program and its tests took, for stderr.
+fn show(program: &Program) -> String {
+    let Program {
+        package,
+        name,
+        seconds,
+        tests,
+    } = program;
+    let tests = match tests {
+        None => String::new(),
+        Some(Tests { longest: None, .. }) => ": 0 tests".to_string(),
+        Some(Tests {
+            count,
+            longest: Some((longest, most)),
             seconds,
-        } = &self.program;
-        let tests = match &self.tests {
-            None => String::new(),
-            Some(Tests { longest: None, .. }) => ": 0 tests".to_string(),
-            Some(Tests {
-                count,
-                longest: Some((longest, most)),
-                seconds,
-            }) => format!(
-                ": {count} {}, the longest {most:.1} s ({longest}), {seconds:.1} s in all",
-                if *count == 1 { "test" } else { "tests" }
-            ),
-        };
-        format!("tests: {package} {name} took {seconds:.1} s{tests}")
-    }
-}
-
-/// What the tests of a test program took: how many ran, the name and the
-/// seconds of the one that took longest, and the sum of their seconds.
-///
-/// A test's seconds run from when libtest started it to when its line came.
-/// With several threads, they also count the time the test waited for a CPU
-/// while others ran, and the sum can be more than the program's seconds.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Tests {
-    count: usize,
-    longest: Option<(String, f64)>,
-    seconds: f64,
+        }) => format!(
+            ": {count} {}, the longest {most:.1} s ({longest}), {seconds:.1} s in all",
+            if *count == 1 { "test" } else { "tests" }
+        ),
+    };
+    format!("tests: {package} {name} took {seconds:.1} s{tests}")
 }
 
 impl Tests {
@@ -130,23 +107,21 @@ impl Results {
     }
 
     /// Keeps what the package's tests reported, and gives its programs.
-    fn record(&mut self, package: &str, ended: Ended) -> Vec<Timed> {
-        let timed: Vec<Timed> = ended
+    fn record(&mut self, package: &str, ended: Ended) -> Vec<Program> {
+        let programs: Vec<Program> = ended
             .programs
             .into_iter()
-            .map(|(name, seconds, tests)| Timed {
-                program: Program {
-                    package: package.to_string(),
-                    name,
-                    seconds,
-                },
+            .map(|(name, seconds, tests)| Program {
+                package: package.to_string(),
+                name,
+                seconds,
                 tests,
             })
             .collect();
         PROGRAMS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .extend(timed.iter().cloned());
+            .extend(programs.iter().cloned());
         for (function, passed) in ended.tests {
             self.by_test
                 .entry((package.to_string(), function))
@@ -154,7 +129,7 @@ impl Results {
                 .or_insert(passed);
         }
         self.all_passed &= ended.passed;
-        timed
+        programs
     }
 }
 
@@ -442,9 +417,9 @@ fn run_packages(
     }
     if let Some(slowest) = ran
         .iter()
-        .max_by(|a: &&Timed, b| a.program.seconds.total_cmp(&b.program.seconds))
+        .max_by(|a: &&Program, b| a.seconds.total_cmp(&b.seconds))
     {
-        eprintln!("{}", slowest.show());
+        eprintln!("{}", show(slowest));
     }
     match problem {
         Some(problem) => Err(problem),
@@ -625,7 +600,7 @@ fn program_of(line: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Clock, Outcome, Program, Tests, Timed, assign, function_of, parse_result, program_of,
+        Clock, Outcome, Program, Tests, assign, function_of, parse_result, program_of, show,
     };
     use std::time::{Duration, Instant};
 
@@ -775,30 +750,27 @@ mod tests {
 
     #[test]
     fn shows_a_program_and_its_tests() {
-        let timed = |tests| Timed {
-            program: Program {
+        let shown = |tests| {
+            show(&Program {
                 package: "xtask".to_string(),
                 name: "tests/merge/main.rs".to_string(),
                 seconds: 140.42,
-            },
-            tests,
+                tests,
+            })
         };
         assert_eq!(
-            timed(tests(204, "timeout::a", 46.2, 913.46)).show(),
+            shown(tests(204, "timeout::a", 46.2, 913.46)),
             "tests: xtask tests/merge/main.rs took 140.4 s: 204 tests, the longest 46.2 s (timeout::a), 913.5 s in all"
         );
         assert_eq!(
-            timed(tests(1, "a", 1.0, 1.0)).show(),
+            shown(tests(1, "a", 1.0, 1.0)),
             "tests: xtask tests/merge/main.rs took 140.4 s: 1 test, the longest 1.0 s (a), 1.0 s in all"
         );
         assert_eq!(
-            timed(Some(Tests::default())).show(),
+            shown(Some(Tests::default())),
             "tests: xtask tests/merge/main.rs took 140.4 s: 0 tests"
         );
-        assert_eq!(
-            timed(None).show(),
-            "tests: xtask tests/merge/main.rs took 140.4 s"
-        );
+        assert_eq!(shown(None), "tests: xtask tests/merge/main.rs took 140.4 s");
     }
 
     #[test]

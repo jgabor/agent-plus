@@ -686,7 +686,7 @@ tests = 190.3
 t2 = 61.0
 journey = 205.1
 steps = { 1 = 0.3, 5 = 31.8 }
-programs = [{ package = "xtask", name = "tests/nightly.rs", seconds = 41.2 }]
+programs = [{ package = "xtask", name = "tests/nightly.rs", seconds = 41.2, tests = 12, longest = { name = "a_run_stops", seconds = 30.4 }, sum = 61.7 }]
 
 [downloads]
 layers = 1
@@ -712,6 +712,16 @@ still valid. When the PR's own xtask proves it too, its proof counts only in
 `main`'s xtask. `downloads` counts files, not bytes, because systemd counts the
 bytes a unit receives with a BPF program, and the user manager that the proof
 runs under can't attach one.
+
+Each of the `programs` also gives `tests`, `longest`, and `sum`. `tests` is
+how many of its tests ran. `longest` is the name and the seconds of the test
+that took longest. `sum` is the seconds of all its tests added up. A program
+none of whose tests ran has no `longest`. A program whose tests the run
+couldn't time has none of the three, and neither does a program in a record
+from before. A test's seconds run from when libtest started
+it to when its line came. A program runs a test on each of several threads at
+once, so a test's seconds also count the time it waited for a CPU while the
+others ran, and `sum` can be more than the program's `seconds`.
 
 A change's base scores are those of the newest record in the history of its
 base, or zero if there is none.

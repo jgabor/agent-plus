@@ -271,6 +271,9 @@ fn build(args: &Args) -> Result<(), String> {
         true => lock::Image::pinned(),
         false => lock.image(),
     };
+    if let Some(error) = image.unsupported() {
+        return Err(format!("{}: {error}", path.with_extension("lock").display()));
+    }
     let cache = lock::cache(
         std::env::var_os("XDG_CACHE_HOME").as_deref(),
         Some(home.as_os_str()),

@@ -17,6 +17,8 @@ pub mod runs;
 pub mod source;
 pub mod store;
 pub mod unified;
+#[cfg(target_os = "linux")]
+pub mod window;
 
 /// `text` with each control character escaped, so that nothing an agent or
 /// a remote named, such as a file, can drive your terminal when it is

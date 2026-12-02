@@ -2,15 +2,13 @@
 //! display on the host.
 #![cfg(target_os = "linux")]
 
-use compositor::{Request, Socket, WindowInfo};
-use smithay::reexports::calloop::channel::{self, Sender};
-use std::fs::{self, File};
+mod common;
+
+use common::{Compositor, SOCKET};
+use compositor::WindowInfo;
+use std::fs::File;
 use std::os::fd::AsFd;
-use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::{process, thread};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_compositor::WlCompositor;
@@ -25,18 +23,8 @@ use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 
 #[test]
 fn a_client_maps_a_toplevel_with_a_shared_memory_buffer_and_the_compositor_lists_it() {
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("compositor-window");
-    let _ = fs::remove_dir_all(&directory);
-    fs::create_dir_all(&directory).unwrap();
-    // A socket address holds about 104 bytes, fewer than a deep checkout's
-    // target directory needs, so the socket is reached through a short link.
-    let link = PathBuf::from(format!("/tmp/compositor-window-{}", process::id()));
-    let _ = fs::remove_file(&link);
-    symlink(&directory, &link).unwrap();
-    let path = link.join("wayland-0");
-    let socket = Socket::bind(&path).unwrap();
-    let (requests, channel) = channel::channel();
-    let server = thread::spawn(move || socket.serve(channel));
+    let compositor = Compositor::start("compositor-window");
+    let path = compositor.directory.link.join(SOCKET);
 
     let connection = Connection::from_socket(UnixStream::connect(&path).unwrap()).unwrap();
     let (globals, mut queue) = registry_queue_init::<Client>(&connection).unwrap();
@@ -58,13 +46,13 @@ fn a_client_maps_a_toplevel_with_a_shared_memory_buffer_and_the_compositor_lists
     };
     // The compositor answered the first commit, so it has seen the toplevel,
     // which has no buffer yet.
-    assert_eq!(windows(&requests), []);
+    assert_eq!(compositor.windows(), []);
 
     xdg_surface.ack_configure(serial);
     let (width, height) = (4, 4);
     let stride = width * 4;
     let size = stride * height;
-    let pool_file = File::create_new(directory.join("pool")).unwrap();
+    let pool_file = File::create_new(compositor.directory.link.join("pool")).unwrap();
     pool_file.set_len(u64::try_from(size).unwrap()).unwrap();
     let pool = shm.create_pool(pool_file.as_fd(), size, &handle, ());
     let buffer = pool.create_buffer(
@@ -82,23 +70,14 @@ fn a_client_maps_a_toplevel_with_a_shared_memory_buffer_and_the_compositor_lists
     // the commit when it answers the round trip.
     queue.roundtrip(&mut client).unwrap();
     assert_eq!(
-        windows(&requests),
+        compositor.windows(),
         [WindowInfo {
-            title: Some("probe".into())
+            title: Some("probe".into()),
+            size: (width, height),
         }]
     );
 
-    drop(requests);
-    server.join().unwrap().unwrap();
-    fs::remove_file(&link).unwrap();
-    fs::remove_dir_all(&directory).unwrap();
-}
-
-/// Asks the compositor for its windows, after everything it already has.
-fn windows(requests: &Sender<Request>) -> Vec<WindowInfo> {
-    let (reply, answer) = mpsc::channel();
-    requests.send(Request::Windows(reply)).unwrap();
-    answer.recv().unwrap()
+    compositor.stop();
 }
 
 #[derive(Default)]

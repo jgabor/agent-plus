@@ -10,6 +10,7 @@ publish.workspace = true
 smithay = { version = "0.7.0", default-features = false, features = ["wayland_frontend", "desktop", "xwayland"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+ap = { path = "../ap" }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client"] }
 

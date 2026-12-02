@@ -6,6 +6,7 @@
 //! windows on a screen that nothing draws.
 #![cfg(target_os = "linux")]
 
+use smithay::backend::renderer::buffer_dimensions;
 use smithay::backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state};
 use smithay::desktop::{Space, Window};
 use smithay::input::{SeatHandler, SeatState};
@@ -36,6 +37,8 @@ use std::sync::{Arc, mpsc};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowInfo {
     pub title: Option<String>,
+    /// The width and height of its buffer, in pixels.
+    pub size: (i32, i32),
 }
 
 /// What a caller can ask of a running compositor.
@@ -140,19 +143,23 @@ impl State {
             .elements()
             .filter_map(Window::toplevel)
             .map(ToplevelSurface::wl_surface)
-            .filter(|surface| has_buffer(surface))
-            .map(|surface| WindowInfo {
-                title: compositor::with_states(surface, |states| {
-                    let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
-                    data.lock().ok()?.title.clone()
-                }),
+            .filter_map(|surface| {
+                Some(WindowInfo {
+                    size: buffer_size(surface)?,
+                    title: compositor::with_states(surface, |states| {
+                        let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
+                        data.lock().ok()?.title.clone()
+                    }),
+                })
             })
             .collect()
     }
 }
 
-fn has_buffer(surface: &WlSurface) -> bool {
-    with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
+/// The size of the surface's buffer, or `None` while it has none.
+fn buffer_size(surface: &WlSurface) -> Option<(i32, i32)> {
+    let size = with_renderer_surface_state(surface, |state| buffer_dimensions(state.buffer()?))??;
+    Some((size.w, size.h))
 }
 
 #[derive(Default)]

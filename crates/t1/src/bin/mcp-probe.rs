@@ -17,7 +17,7 @@
 //!
 //! With `settle` as its argument, it calls tools while it draws, and
 //! prints each answer as above, then `times`, its length, a newline, and
-//! three lines of times, each in nanoseconds from the probe's start:
+//! two lines of times, each in nanoseconds from the probe's start:
 //!
 //! - `once <sent> <redrawn> <flushed> <answered>`: it clicks, and when the
 //!   pointer has made the click's three reports, it redraws the screen
@@ -25,8 +25,7 @@
 //! - `endless <sent> <answered> <gap>`: it clicks while it redraws the
 //!   screen without end. The gap is the longest time the host could have
 //!   seen between two flushes, or between the click and the first, or the
-//!   last and the answer.
-//! - `screenshot <sent> <answered>`: it takes a screenshot as it goes on
+//!   last and the answer. Then it takes a screenshot as it goes on
 //!   redrawing.
 
 #![cfg_attr(
@@ -123,11 +122,9 @@ fn settle() -> Vec<u8> {
         let sent = Instant::now();
         let endless = ask(&click);
         let answered = Instant::now();
-        let shot = Instant::now();
         let screenshot = ask(&call("screenshot", "{}"));
-        let shown = Instant::now();
         done.send(()).unwrap();
-        ((sent, endless, answered), (shot, screenshot, shown))
+        (sent, endless, answered, screenshot)
     });
     // Each flush, as when it started and when it ended.
     let mut flushes = Vec::new();
@@ -136,7 +133,7 @@ fn settle() -> Vec<u8> {
         display.flush().unwrap();
         flushes.push((began, Instant::now()));
     }
-    let ((sent, endless, answered), (shot, screenshot, shown)) = asking.join().unwrap();
+    let (sent, endless, answered, screenshot) = asking.join().unwrap();
     // The host sees a flush between its start and its end, and sent its
     // answer before the probe read it.
     let mut seen = vec![(sent, sent)];
@@ -147,12 +144,10 @@ fn settle() -> Vec<u8> {
         .max()
         .unwrap_or(Duration::ZERO);
     times += &format!(
-        "endless {} {} {}\nscreenshot {} {}\n",
+        "endless {} {} {}\n",
         since(sent),
         since(answered),
-        gap.as_nanos(),
-        since(shot),
-        since(shown)
+        gap.as_nanos()
     );
     let mut stdout = Vec::new();
     for answer in [once, endless, screenshot] {

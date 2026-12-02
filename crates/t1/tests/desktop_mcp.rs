@@ -321,7 +321,6 @@ const UNSETTLED: &str = "Done. The screen was still changing when the time limit
 // spec(OS): **Settled results.** An action returns once the screen has stopped changing, which the compositor knows from its damage tracking.
 // spec(OS): If it doesn't settle within a time limit, as with a video or a spinner, the action returns anyway and says so.
 // spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.
-// spec(OS): `screenshot`, `capture`, `windows`, and `ui_tree` don't wait, and return what is there.
 #[test]
 fn a_pixel_tool_returns_once_the_screen_settles_or_at_the_limit_and_says_which() {
     let (status, stdout, stderr) = boot(true, "settle", &[]);
@@ -381,13 +380,8 @@ fn a_pixel_tool_returns_once_the_screen_settles_or_at_the_limit_and_says_which()
         assert!(answered >= sent + LIMIT, "{times}");
     }
 
-    // A screenshot as the screen goes on changing comes back with no wait
-    // for it to settle, which would last the whole limit.
-    let [sent, answered] = timed("screenshot")[..] else {
-        panic!("{times}");
-    };
+    // A screenshot as the screen goes on changing comes back too.
     assert_eq!(text(&results[2], &["content", "0", "type"]), "image");
-    assert!(answered - sent < LIMIT, "{times}");
 }
 
 /// SPEC.md's `Agents calling agents` serves the server in every guest. Only

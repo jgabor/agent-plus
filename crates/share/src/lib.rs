@@ -8,7 +8,8 @@
 //! that starts it, then confines itself: it reaches files only beneath
 //! those roots, follows no symlink, can't start a process, refuses every
 //! write to an `ro` share, and in an `rw` share refuses the writes
-//! [`server`] protects against. It writes a copy-on-write share's changes
+//! [`server`] protects against. In any share, it refuses what the share's
+//! [`Rule`]s deny. It writes a copy-on-write share's changes
 //! beneath that share's pending directory, and reads the share's root
 //! alone. A share of kept state is a pending directory with no root, which
 //! the next run's server shows again. One can keep only the names it lists

@@ -19,8 +19,9 @@
 //! prints each answer as above, then `times`, its length, a newline, and
 //! three lines of times, each in nanoseconds from the probe's start:
 //!
-//! - `once <sent> <redrawn> <answered>`: it clicks, and when the pointer
-//!   has made the click's three reports, it redraws the screen once.
+//! - `once <sent> <redrawn> <flushed> <answered>`: it clicks, and when the
+//!   pointer has made the click's three reports, it redraws the screen
+//!   once, from `redrawn` until `flushed`.
 //! - `endless <sent> <answered> <gap>`: it clicks while it redraws the
 //!   screen without end. The gap is the longest time the host could have
 //!   seen between two flushes, or between the click and the first, or the
@@ -107,11 +108,13 @@ fn settle() -> Vec<u8> {
     devices.read(3).unwrap();
     let redrawn = Instant::now();
     display.flush().unwrap();
+    let flushed = Instant::now();
     let (sent, once, answered) = asking.join().unwrap();
     let mut times = format!(
-        "once {} {} {}\n",
+        "once {} {} {} {}\n",
         since(sent),
         since(redrawn),
+        since(flushed),
         since(answered)
     );
 

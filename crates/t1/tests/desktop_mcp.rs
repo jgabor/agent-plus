@@ -260,13 +260,13 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
         None,
         "the first pixel that differs, as x and y"
     );
+    // Each tool that sends input waits, and the screen settles, because
+    // nothing draws.
     for answer in &answers[8..] {
         assert_eq!(answer.0, 200);
-        assert_eq!(
-            at(&answer.1, &["result"]).get("isError"),
-            None,
-            "{answer:?}"
-        );
+        let result = at(&answer.1, &["result"]);
+        assert_eq!(result.get("isError"), None, "{answer:?}");
+        assert_eq!(text(result, &["content", "0", "text"]), SETTLED);
     }
 
     // The probe read the events each tool names.
@@ -352,15 +352,15 @@ fn a_pixel_tool_returns_once_the_screen_settles_or_at_the_limit_and_says_which()
     };
 
     // The click that the probe answers with one redraw settles, a quiet
-    // time after its input at the soonest. A redraw that comes within a
-    // quiet time of the click comes before the host can answer, which
-    // then waits a quiet time after it too.
-    let [sent, redrawn, answered] = timed("once")[..] else {
+    // time after its input at the soonest. A redraw that the host has seen
+    // within a quiet time of the click comes before the host can answer,
+    // which then waits a quiet time after it too.
+    let [sent, redrawn, flushed, answered] = timed("once")[..] else {
         panic!("{times}");
     };
     assert_eq!(said(&results[0]), SETTLED);
     assert!(answered >= sent + QUIET, "{times}");
-    if redrawn < sent + QUIET {
+    if flushed < sent + QUIET {
         assert!(answered >= redrawn + QUIET, "{times}");
     }
 

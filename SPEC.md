@@ -987,7 +987,8 @@ top left corner.
 The VMM implements the pixel-level tools: screenshots, pointer, keyboard,
 and scrolling. Screenshots come from the guest's framebuffer, and input
 goes through virtual keyboard and pointer devices, so capture and input
-happen outside the guest.
+happen outside the guest. The pixel-level tools run one at a time, so a
+call that comes while another runs waits for it to return.
 
 | Tool | Arguments | What it does |
 |---|---|---|
@@ -1007,11 +1008,11 @@ usual loop of screenshot, guess, click, and sleep.
   has stopped changing once the compositor has drawn nothing new for a
   quiet time. The quiet time is 250 milliseconds. The time limit is 3
   seconds, counted from when the action sent its last input. If it doesn't
-  settle within a time limit, as with a video or
-  a spinner, the action returns anyway and says so. Every tool that sends
-  input or changes a window waits this way, the pixel-level tools too, and
-  each step of a batch waits before the next one starts. `screenshot`,
-  `capture`, `windows`, and `ui_tree` don't wait, and return what is there.
+  settle within a time limit, as with a video or a spinner, the action
+  returns anyway and says so. Every tool that sends input or changes a
+  window waits this way, the pixel-level tools too, and each step of a batch
+  waits before the next one starts. `screenshot`, `capture`, `windows`, and
+  `ui_tree` don't wait, and return what is there.
 - **Windows as objects.** List, launch, focus, move, and close windows by
   ID, and capture one window instead of the whole screen.
 - **A semantic UI tree.** The agent reads apps' accessibility data and can

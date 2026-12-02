@@ -108,7 +108,7 @@ pub struct Gpu {
 /// first. The caller says what time it is, each time.
 #[derive(Clone, Copy, Debug)]
 pub struct Settling {
-    /// When the action's last input was sent.
+    /// When the limit passes.
     limit: Instant,
     /// When the action's last input was sent, or the last flush since.
     last: Instant,

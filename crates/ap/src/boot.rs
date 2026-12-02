@@ -913,6 +913,9 @@ struct Machine<'vm, F, I> {
     /// The connection that asks for a computer-use tool, and how far the
     /// host has come with it. There is one at a time.
     computing: Option<(Connection, Computing)>,
+    /// The connections that asked for a computer-use tool while another was
+    /// carried out, the first first. The vsock device bounds them.
+    waiting: VecDeque<Connection>,
     /// What tells the time, and wakes the machine when a wait for the screen
     /// to settle has come to an end.
     clock: Box<dyn Clock + 'vm>,
@@ -920,7 +923,7 @@ struct Machine<'vm, F, I> {
 
 /// The time, and an alarm, for a wait for the screen to settle, which ends
 /// on time though the guest does nothing.
-pub trait Clock {
+trait Clock {
     fn now(&self) -> Instant;
     /// Has [`Ports::woken`] run at `at`, or soon after, in place of any
     /// time set before.
@@ -1104,6 +1107,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
             bound: BTreeMap::new(),
             opening: None,
             computing: None,
+            waiting: VecDeque::new(),
             clock,
         }
     }
@@ -1149,8 +1153,8 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
     /// Takes the connections the guest has opened: the first to [`PORT`] is
     /// the init's, the first to [`KEYS_PORT`] takes the harness's keys, each
     /// to [`EXEC_PORT`] waits for a command, one to [`OPEN_PORT`] asks to
-    /// open a URL, unless another still does, and one to [`COMPUTER_PORT`]
-    /// asks for a computer-use tool, unless another still does.
+    /// open a URL, unless another still does, and each to [`COMPUTER_PORT`]
+    /// asks for a computer-use tool, in its turn.
     fn accept(&mut self) {
         while let Some(connection) = self.vsock.accept() {
             match connection.port() {
@@ -1161,10 +1165,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                     self.opening = Some((connection, Vec::new()))
                 }
                 OPEN_PORT => self.vsock.reset(connection),
-                COMPUTER_PORT if self.computing.is_none() => {
-                    self.computing = Some((connection, Computing::Reading(Vec::new())))
-                }
-                COMPUTER_PORT => self.vsock.reset(connection),
+                COMPUTER_PORT => self.waiting.push_back(connection),
                 _ if self.connection.is_none() => self.connection = Some(connection),
                 _ => self.vsock.close(connection),
             }
@@ -1266,20 +1267,36 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
         }
     }
 
-    /// Carries out the computer-use request, as far as it can go now: reads
+    /// Carries out the computer-use requests, one at a time in the order
+    /// they came, as far as they can go now.
+    fn serve_computer(&mut self) {
+        loop {
+            if self.computing.is_none()
+                && let Some(next) = self.waiting.pop_front()
+            {
+                self.computing = Some((next, Computing::Reading(Vec::new())));
+            }
+            let Some((connection, computing)) = self.computing.take() else {
+                return;
+            };
+            if !self.serve_request(connection, computing) {
+                return;
+            }
+        }
+    }
+
+    /// Carries out one computer-use request, as far as it can go now: reads
     /// it once it has all come, hands its reports to the keyboard or the
     /// pointer as they have room, waits for the screen to settle, and sends
-    /// the answer, then closes the connection. One that ends before its answer is sent, or that comes
-    /// before the init's request is sent or after the machine is finished,
-    /// is reset. A guest that keeps its connection open both ways gets its
-    /// whole answer.
-    fn serve_computer(&mut self) {
-        let Some((connection, mut computing)) = self.computing.take() else {
-            return;
-        };
+    /// the answer, then closes the connection. One that ends before its
+    /// answer is sent, or that comes before the init's request is sent or
+    /// after the machine is finished, is reset. A guest that keeps its
+    /// connection open both ways gets its whole answer. Returns whether the
+    /// request is over, and otherwise keeps it in `computing`.
+    fn serve_request(&mut self, connection: Connection, mut computing: Computing) -> bool {
         if !self.ready || self.run_frame.is_some() || self.finished {
             self.vsock.reset(connection);
-            return;
+            return true;
         }
         loop {
             computing = match computing {
@@ -1292,11 +1309,11 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                         false if len > 0 => Computing::Reading(frame),
                         false if self.vsock.guest_finished(connection) => {
                             self.vsock.reset(connection);
-                            return;
+                            return true;
                         }
                         false => {
                             self.computing = Some((connection, Computing::Reading(frame)));
-                            return;
+                            return false;
                         }
                     }
                 }
@@ -1304,7 +1321,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                     self.press(&mut reports);
                     if !reports.is_empty() {
                         self.computing = Some((connection, Computing::Pressing(reports)));
-                        return;
+                        return false;
                     }
                     Computing::Settling(Settling::after(self.clock.now()))
                 }
@@ -1314,7 +1331,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                     Settle::Until(at) => {
                         self.clock.wake_at(at);
                         self.computing = Some((connection, Computing::Settling(settling)));
-                        return;
+                        return false;
                     }
                 },
                 Computing::Answering(frames, mut sent) => {
@@ -1322,14 +1339,14 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                     sent += taken;
                     if sent == frames.len() {
                         self.vsock.close(connection);
-                        return;
+                        return true;
                     }
                     if taken == 0 && self.vsock.guest_finished(connection) {
                         self.vsock.reset(connection);
-                        return;
+                        return true;
                     }
                     self.computing = Some((connection, Computing::Answering(frames, sent)));
-                    return;
+                    return false;
                 }
             };
         }
@@ -3218,6 +3235,7 @@ mod tests {
         assert!(!driver.shut_down(INIT));
     }
 
+    // spec(OS): `screenshot`, `capture`, `windows`, and `ui_tree` don't wait, and return what is there.
     #[test]
     fn a_screenshot_is_the_screen_s_png_in_parts_then_done() {
         let memory = memory();
@@ -3230,6 +3248,7 @@ mod tests {
         parts.push(ToGuest::Done);
         let answer = ask(&mut driver, COMPUTING, Computer::Screenshot);
         assert_eq!(answer, (frames(&parts), true));
+        assert_eq!(driver.alarm(), None);
     }
 
     #[test]
@@ -3268,8 +3287,9 @@ mod tests {
         let text = "a".repeat(MAX_QUEUED / 4 + 1);
         let answer = ask(&mut driver, COMPUTING, Computer::Type(text));
         assert_eq!(answer, (Vec::new(), false));
-        driver.connect(MORE_COMPUTING, COMPUTER_PORT);
-        assert!(driver.was_reset(MORE_COMPUTING));
+        let answer = ask(&mut driver, MORE_COMPUTING, Computer::Screenshot);
+        assert_eq!(answer, (Vec::new(), false));
+        assert!(!driver.was_reset(MORE_COMPUTING));
         // The keyboard's driver starts, with room for every event.
         let (table, available, used, buffers): (u32, u32, u32, u64) =
             (0x40_0000, 0x40_1000, 0x40_2000, 0x40_3000);
@@ -3298,15 +3318,25 @@ mod tests {
                 memory.write(slot, &index.to_le_bytes()).unwrap();
             }
             taken += 1;
+            // Each round comes a while after the last.
+            driver
+                .hands
+                .now
+                .set(driver.now() + Duration::from_millis(1));
             let published = (taken * size).to_le_bytes();
             memory.write(u64::from(available) + 2, &published).unwrap();
             driver.set_in(3, QUEUE_NOTIFY, 0);
             driver.collect();
         }
         assert_eq!(driver.received(COMPUTING), [], "after {taken} rounds");
+        // The quiet time starts once the last report is in its device.
+        assert_eq!(driver.alarm(), Some(driver.now() + QUIET));
         driver.ring();
         assert_eq!(driver.received(COMPUTING), frames(&[ToGuest::Done]));
         assert!(driver.shut_down(COMPUTING));
+        let screenshot = driver.received(MORE_COMPUTING);
+        assert!(screenshot.ends_with(&frames(&[ToGuest::Done])));
+        assert!(driver.shut_down(MORE_COMPUTING));
     }
 
     #[test]
@@ -3329,8 +3359,9 @@ mod tests {
         assert!(!driver.shut_down(INIT));
     }
 
+    // spec(OS): The pixel-level tools run one at a time, so a call that comes while another runs waits for it to return.
     #[test]
-    fn one_computer_use_request_is_read_at_a_time() {
+    fn a_computer_use_request_waits_for_the_one_before_it() {
         let memory = memory();
         let input = Input::new([-1, -1]);
         let mut driver = started_desktop(&memory, &input);
@@ -3340,8 +3371,10 @@ mod tests {
             .unwrap();
         driver.connect(COMPUTING, COMPUTER_PORT);
         driver.packet(COMPUTING, COMPUTER_PORT, OP_RW, 0, &frame[..3]);
-        driver.connect(MORE_COMPUTING, COMPUTER_PORT);
-        assert!(driver.was_reset(MORE_COMPUTING));
+        // The next one comes whole, and waits.
+        let answer = ask(&mut driver, MORE_COMPUTING, Computer::PointerMove(at(1, 1)));
+        assert_eq!(answer, (Vec::new(), false));
+        assert!(!driver.was_reset(MORE_COMPUTING));
         assert_eq!(driver.received(COMPUTING), []);
         driver.packet(COMPUTING, COMPUTER_PORT, OP_RW, 0, &frame[3..]);
         assert!(
@@ -3349,6 +3382,11 @@ mod tests {
                 .received(COMPUTING)
                 .ends_with(&frames(&[ToGuest::Done]))
         );
+        assert!(driver.shut_down(COMPUTING));
+        assert_eq!(driver.received(MORE_COMPUTING), []);
+        driver.ring();
+        assert_eq!(driver.received(MORE_COMPUTING), frames(&[ToGuest::Done]));
+        assert!(driver.shut_down(MORE_COMPUTING));
     }
 
     #[test]

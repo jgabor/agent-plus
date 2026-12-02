@@ -104,6 +104,9 @@ impl Transport {
             0x044 => queue.map_or(0, |queue| u32::from(queue.ready)),
             0x060 => self.interrupt_status,
             0x070 => self.status,
+            // No device has a shared memory region, which a driver reads as
+            // a length and a base of all ones.
+            0x0b0 | 0x0b4 | 0x0b8 | 0x0bc => u32::MAX,
             _ => 0,
         }
     }
@@ -268,6 +271,17 @@ mod tests {
         assert_eq!(get(&device, MAGIC), 0x7472_6976);
         assert_eq!(get(&device, VERSION), 2);
         assert_eq!(get(&device, DEVICE_ID), 19);
+    }
+
+    #[test]
+    fn the_device_has_no_shared_memory_region() {
+        let mut device = device();
+        for region in [0, 1, u32::MAX] {
+            set(&mut device, 0x0ac, region);
+            for register in [0x0b0, 0x0b4, 0x0b8, 0x0bc] {
+                assert_eq!(get(&device, register), u32::MAX, "{register:#x}");
+            }
+        }
     }
 
     #[test]

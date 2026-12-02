@@ -23,6 +23,7 @@ use guest::{net, root, share};
 use vmm::block::{Block, Disk};
 use vmm::deadline::Deadline;
 use vmm::fs::{Fs, Relay as ShareRelay};
+use vmm::gpu::Gpu;
 use vmm::initramfs::{self, Entry};
 use vmm::net::Net;
 use vmm::serial::Serial;
@@ -43,8 +44,8 @@ const DEVICE_ADDRESS: u64 = 0xd000_0000;
 const DEVICE_SIZE: u64 = 0x1000;
 const LINE: u32 = 5;
 /// The vsock device has the first slot, each layer's disk one after it, each
-/// share's device after those, and the network device last, if there is
-/// one, each with the next interrupt line. The
+/// share's device after those, then the network device and the display
+/// device, if there are any, each with the next interrupt line. The
 /// guest has no MP table, so its interrupts are the legacy PIC's, which end
 /// at 15.
 const LAST_LINE: u32 = 15;
@@ -582,13 +583,35 @@ pub fn boot_linked(
     link: Option<OwnedFd>,
     on_report: impl FnMut(Report),
 ) -> Result<Option<u8>, Error> {
+    boot_machine(guest, shares, link, None, on_report)
+}
+
+/// Boots `guest` as [`boot`] does, with a display device, which no run has
+/// yet. Once the machine ends, `screen` holds the VMM's copy of the guest's
+/// screen, as [`Gpu::screen`] gives it, or `None` if the guest never flushed
+/// it.
+pub fn boot_displayed(
+    guest: Guest,
+    screen: &mut Option<Vec<u8>>,
+    on_report: impl FnMut(Report),
+) -> Result<Option<u8>, Error> {
+    boot_machine(guest, None, None, Some(screen), on_report)
+}
+
+fn boot_machine(
+    guest: Guest,
+    shares: Option<Shares>,
+    link: Option<OwnedFd>,
+    screen: Option<&mut Option<Vec<u8>>>,
+    on_report: impl FnMut(Report),
+) -> Result<Option<u8>, Error> {
     let (sockets, serving) =
         shares.map_or_else(Default::default, |shares| (shares.sockets, shares.serving));
     if serving.iter().any(|server| *server >= sockets.len()) {
         return Err(Error::Failed("a share has no share server".to_owned()));
     }
     let share_count = serving.len();
-    let command_line = command_line(&guest.layers, share_count, link.is_some())?;
+    let command_line = command_line(&guest.layers, share_count, link.is_some(), screen.is_some())?;
     let run_frame = guest.request.as_ref().map(request_frame).transpose()?;
     let wants_status = run_frame.is_some();
     let mut entries = vec![Entry::File {
@@ -635,6 +658,7 @@ pub fn boot_linked(
         disks,
         shares: serving,
         net,
+        display: screen.is_some().then(Gpu::new),
         relays,
     };
     let lines = |line| vm.interrupt(line);
@@ -662,10 +686,11 @@ pub fn boot_linked(
             .collect();
         confine(&readable).map_err(|error| failed("can't confine ap", error))?;
     }
-    let stop = vcpu
-        .run_waking(&guest.deadline, &mut machine, &waker)
-        .map_err(vm_failed)?;
-    machine.outcome(stop, wants_status)
+    let stop = vcpu.run_waking(&guest.deadline, &mut machine, &waker);
+    if let (Some(screen), Some((display, _))) = (screen, &machine.display) {
+        *screen = display.screen().map(<[u8]>::to_vec);
+    }
+    machine.outcome(stop.map_err(vm_failed)?, wants_status)
 }
 
 /// Confines this process as [`vmm::confine::confine`] does. A panic after
@@ -682,18 +707,23 @@ fn confine(readable: &[RawFd]) -> io::Result<()> {
 }
 
 /// The kernel command line: a slot for each layer's disk after the vsock
-/// device's, then one for each of the other `devices`, and the order to stack
+/// device's, then one for each of the other devices, and the order to stack
 /// the layers in.
-fn command_line(layers: &[Layer], shares: usize, network: bool) -> Result<String, Error> {
-    // The network device takes a slot of its own.
-    let most = MAX_DEVICES - usize::from(network);
+fn command_line(
+    layers: &[Layer],
+    shares: usize,
+    network: bool,
+    display: bool,
+) -> Result<String, Error> {
+    // The network and display devices take a slot each.
+    let most = MAX_DEVICES - usize::from(network) - usize::from(display);
     if layers.len() + shares > most {
         return Err(Error::Failed(format!(
             "a run can have at most {most} layers and shares for now, and this one has {}",
             layers.len() + shares
         )));
     }
-    let devices = shares + usize::from(network);
+    let devices = shares + usize::from(network) + usize::from(display);
     let mut line = COMMAND_LINE.to_owned();
     let mut names = Vec::new();
     for layer in layers {
@@ -731,8 +761,8 @@ fn failed(context: &str, error: io::Error) -> Error {
 }
 
 /// The serial port, the vsock device, the layers' disks, the shares'
-/// devices, the network device, and the host's end of the channel. It all
-/// runs on the vCPU thread, during the guest's exits.
+/// devices, the network and display devices, and the host's end of the
+/// channel. It all runs on the vCPU thread, during the guest's exits.
 struct Machine<'vm, F, I> {
     serial: Serial,
     vsock: Vsock,
@@ -743,6 +773,8 @@ struct Machine<'vm, F, I> {
     shares: Vec<(Fs, I, usize)>,
     /// The network device and its interrupt, when the guest has a link.
     net: Option<(Net, I)>,
+    /// The display device and its interrupt, when the guest has a screen.
+    display: Option<(Gpu, I)>,
     /// Each share server's socket.
     relays: Vec<ShareRelay>,
     memory: &'vm GuestMemory,
@@ -784,6 +816,7 @@ struct Parts {
     /// For each share, the index in `relays` of the server that serves it.
     shares: Vec<usize>,
     net: Option<Net>,
+    display: Option<Gpu>,
     relays: Vec<ShareRelay>,
 }
 
@@ -802,8 +835,8 @@ impl Line for Interrupt<'_> {
 impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
     /// A machine whose devices take the lines that `line` gives, in the order
     /// of their slots: the vsock device's first, then each disk's, each
-    /// share's, and the network device's. It sends `run_frame` once the init
-    /// is ready.
+    /// share's, the network device's, and the display device's. It sends
+    /// `run_frame` once the init is ready.
     fn new(
         memory: &'vm GuestMemory,
         line: impl Fn(u32) -> I,
@@ -823,7 +856,9 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                 (device, line, *server)
             })
             .collect();
-        let net = parts.net.zip(lines.next());
+        // Only a device that is there takes a line.
+        let net = (parts.net).and_then(|net| Some((net, lines.next()?)));
+        let display = (parts.display).and_then(|display| Some((display, lines.next()?)));
         // Only a run has keys for its harness, commands beside it, and URLs
         // to open.
         let ports: &[u32] = match input {
@@ -836,6 +871,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
             disks,
             shares,
             net,
+            display,
             relays: parts.relays,
             memory,
             interrupt: line(LINE),
@@ -1194,6 +1230,14 @@ impl<F: FnMut(Report), I: Line> Ports for Machine<'_, F, I> {
             }
             return;
         }
+        if slot == self.display_slot()
+            && let Some((device, interrupt)) = self.display.as_mut()
+        {
+            if device.write(self.memory, offset, data) {
+                interrupt.pulse();
+            }
+            return;
+        }
         if slot != 0 {
             return;
         }
@@ -1234,13 +1278,25 @@ impl<F: FnMut(Report), I: Line> Ports for Machine<'_, F, I> {
                     .read(offset, data);
             }
             Some((slot, offset)) if slot == 1 + self.disks.len() + self.shares.len() => {
-                match &self.net {
-                    Some((device, _)) => device.read(offset, data),
-                    None => data.fill(0xff),
+                match (&self.net, &self.display) {
+                    (Some((device, _)), _) => device.read(offset, data),
+                    (None, Some((device, _))) => device.read(offset, data),
+                    (None, None) => data.fill(0xff),
                 }
             }
+            Some((slot, offset)) if slot == self.display_slot() => match &self.display {
+                Some((device, _)) => device.read(offset, data),
+                None => data.fill(0xff),
+            },
             _ => data.fill(0xff),
         }
+    }
+}
+
+impl<F, I> Machine<'_, F, I> {
+    /// The display device's slot, which comes after the network device's.
+    fn display_slot(&self) -> usize {
+        1 + self.disks.len() + self.shares.len() + usize::from(self.net.is_some())
     }
 }
 
@@ -1318,13 +1374,13 @@ mod tests {
 
     #[test]
     fn a_machine_without_layers_keeps_its_command_line() {
-        assert_eq!(command_line(&[], 0, false).unwrap(), COMMAND_LINE);
+        assert_eq!(command_line(&[], 0, false, false).unwrap(), COMMAND_LINE);
     }
 
     #[test]
     fn each_layer_gets_the_next_slot_and_line_and_keeps_its_place() {
         let top = "b".repeat(64);
-        let line = command_line(&[layer("a1"), layer(&top)], 0, false).unwrap();
+        let line = command_line(&[layer("a1"), layer(&top)], 0, false, false).unwrap();
         assert_eq!(
             line,
             format!(
@@ -1340,38 +1396,58 @@ mod tests {
     fn the_last_line_is_the_pic_s_last() {
         let most: Vec<Layer> = (0..MAX_DEVICES).map(|_| layer("ab")).collect();
         assert!(
-            command_line(&most, 0, false)
+            command_line(&most, 0, false, false)
                 .unwrap()
                 .ends_with(":15 ap.layers=ab,ab,ab,ab,ab,ab,ab,ab,ab,ab")
         );
         let too_many: Vec<Layer> = (0..=MAX_DEVICES).map(|_| layer("ab")).collect();
-        let error = command_line(&too_many, 0, false).unwrap_err().to_string();
+        let error = command_line(&too_many, 0, false, false)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("at most 10 layers and shares"), "{error}");
-        let error = command_line(&most, 1, false).unwrap_err().to_string();
+        let error = command_line(&most, 1, false, false)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("this one has 11"), "{error}");
         // The network device takes the last slot.
-        let error = command_line(&most, 0, true).unwrap_err().to_string();
+        let error = command_line(&most, 0, true, false).unwrap_err().to_string();
         assert!(
             error.contains("at most 9 layers and shares for now, and this one has 10"),
             "{error}"
         );
         assert!(
-            command_line(&most[1..], 0, true)
+            command_line(&most[1..], 0, true, false)
                 .unwrap()
                 .ends_with(":15 ap.layers=ab,ab,ab,ab,ab,ab,ab,ab,ab")
+        );
+        // So does the display device, after the network device.
+        let error = command_line(&most[1..], 0, true, true)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("at most 8 layers and shares"), "{error}");
+        assert!(command_line(&most[2..], 0, true, true).unwrap().ends_with(
+            ":14 virtio_mmio.device=4K@0xd000a000:15 ap.layers=ab,ab,ab,ab,ab,ab,ab,ab"
+        ));
+    }
+
+    #[test]
+    fn only_a_machine_with_a_display_has_its_slot() {
+        assert_eq!(
+            command_line(&[], 0, false, true).unwrap(),
+            format!("{COMMAND_LINE} virtio_mmio.device=4K@0xd0001000:6")
         );
     }
 
     #[test]
     fn each_share_gets_a_slot_and_line_after_the_layers() {
         assert_eq!(
-            command_line(&[], 2, false).unwrap(),
+            command_line(&[], 2, false, false).unwrap(),
             format!(
                 "{COMMAND_LINE} virtio_mmio.device=4K@0xd0001000:6 \
                  virtio_mmio.device=4K@0xd0002000:7"
             )
         );
-        let line = command_line(&[layer("a1")], 1, false).unwrap();
+        let line = command_line(&[layer("a1")], 1, false, false).unwrap();
         assert_eq!(
             line,
             format!(
@@ -1385,7 +1461,7 @@ mod tests {
     fn a_digest_that_could_break_the_command_line_is_refused() {
         for digest in ["", "a b", "a,b", "a=b"] {
             assert!(
-                command_line(&[layer(digest)], 0, false).is_err(),
+                command_line(&[layer(digest)], 0, false, false).is_err(),
                 "{digest:?}"
             );
         }
@@ -1681,6 +1757,7 @@ mod tests {
             disks: Vec::new(),
             shares: Vec::new(),
             net: None,
+            display: None,
             relays: Vec::new(),
         }
     }
@@ -2257,6 +2334,7 @@ mod tests {
             ],
             shares: vec![0, 1, 0],
             net: Some(Net::new(link.into(), net::MAC).unwrap()),
+            display: Some(Gpu::new()),
             relays: [share_server, other_server]
                 .map(|server| {
                     ShareRelay::new(server.into(), Deadline::after(Duration::ZERO)).unwrap()
@@ -2274,15 +2352,33 @@ mod tests {
         let shares: Vec<_> = shares.map(|(_, line, server)| (line.0, *server)).collect();
         assert_eq!(shares, [(8, 0), (9, 1), (10, 0)]);
         assert_eq!(machine.net.as_ref().map(|(_, line)| line.0), Some(11));
+        assert_eq!(machine.display.as_ref().map(|(_, line)| line.0), Some(12));
 
         // Each slot reads and writes its own device.
         let ids: Vec<u32> = (0..9).map(|slot| driver.get_in(slot, DEVICE_ID)).collect();
-        assert_eq!(ids, [19, 2, 2, 26, 26, 26, 1, u32::MAX, u32::MAX]);
-        for slot in 1..=6 {
+        assert_eq!(ids, [19, 2, 2, 26, 26, 26, 1, 16, u32::MAX]);
+        for slot in 1..=7 {
             driver.set_in(slot, STATUS, slot as u32);
         }
-        let statuses: Vec<u32> = (0..=6).map(|slot| driver.get_in(slot, STATUS)).collect();
-        assert_eq!(statuses, [DRIVER_OK, 1, 2, 3, 4, 5, 6]);
+        let statuses: Vec<u32> = (0..=7).map(|slot| driver.get_in(slot, STATUS)).collect();
+        assert_eq!(statuses, [DRIVER_OK, 1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn without_a_network_device_the_display_takes_its_slot_and_line() {
+        let memory = memory();
+        let parts = Parts {
+            disks: vec![Block::new(vec![0; 512], b"a").unwrap()],
+            display: Some(Gpu::new()),
+            ..no_parts()
+        };
+        let mut driver = Driver::new(&memory, parts, None, None);
+        let line = driver.machine.display.as_ref().map(|(_, line)| line.0);
+        assert_eq!(line, Some(7));
+        assert_eq!(driver.get_in(2, DEVICE_ID), 16);
+        driver.set_in(2, STATUS, 1);
+        assert_eq!(driver.get_in(2, STATUS), 1);
+        assert_eq!(driver.get_in(3, DEVICE_ID), u32::MAX);
     }
 
     #[test]

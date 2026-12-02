@@ -1349,6 +1349,24 @@ that format keeps it:
   error too.
 - Two plugins with the same name, from one `PLUGIN` instruction or several,
   are an error.
+- A plugin rendered from another format keeps its other files, so a script
+  that a server or a hook runs is still there. `ap` takes out each file and
+  folder that the harness would read a component from, and puts there the
+  components of the neutral model.
+- A plugin rendered for Codex whose name a root `plugin.json` can't have is
+  an error that names it.
+- In a plugin's MCP servers, `${CLAUDE_PLUGIN_ROOT}` and
+  `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` for
+  Codex, and the other way around for Claude Code. A stdio server's command
+  that names a file in the plugin starts with `${CLAUDE_PLUGIN_ROOT}/` for
+  Claude Code, and with `./` for Codex. An Agent Plugins 1.0 stdio server
+  with no `cwd` starts in the plugin on Claude Code too, as it does on
+  Codex.
+- Codex starts a plugin's stdio server only by a bare command or a path in
+  the plugin. A server rendered for Codex with another command produces a
+  build warning that names it, and isn't installed. One with a `${VAR}`
+  that Codex doesn't set, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`,
+  produces a build warning that names it, and gets the text as it is.
 - `ap` writes each component's fields as its plugin sets them, such as a
   command's `model` and allowed tools, a skill's or subagent's `model`, and
   an MCP server's `env`. `MODEL`, `EFFORT`, `MODE`, `ENV`, and `SECRET`

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod common;
-use common::{Interactive, MCP_SERVER, Scratch, extensions, listed, pin};
+use common::{Interactive, MCP_SERVER, Scratch, extensions, listed, pin, plugin};
 
 /// How long Claude Code may take to start in a guest. A start took 38 to 132
 /// seconds on a loaded machine in journey step 8.
@@ -279,6 +279,37 @@ fn claude_code_lists_the_skill_and_the_mcp_server_it_was_given() {
         "{init}"
     );
     assert!(init.contains(r#""mcp__notes__note""#), "{init}");
+}
+
+// spec(PLUGIN): `ap` translates it for the harness set by `AGENT`, whatever format the plugin was written in.
+// spec(Build): **Translation.** The harness adapter renders `SYSTEM`, `PLUGIN`, `SKILL`, and `MCP` into the harness's own files.
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_lists_what_a_plugin_written_for_codex_gives_it() {
+    let scratch = Scratch::new("plugin");
+    let pin = pin("claude");
+    let line = plugin(&scratch, "plugged", "codex");
+    scratch.build(
+        "plugged",
+        &format!(
+            "AGENT claude:{}\nOS minimal\nNETWORK -\nMODE auto\n{line}",
+            pin.version
+        ),
+        &pin.lock,
+    );
+    let mut run = Interactive::start(scratch.run("plugged"));
+    let name = listed(&scratch, &mut run);
+    let pointer = ap::adapter::claude::plugin_arguments(1);
+    let pointer: Vec<&str> = pointer.iter().map(String::as_str).collect();
+    let init = init_event(&scratch, &name, &pointer);
+    // The plugin's skill is a skill, and a command the user can run.
+    assert!(init.contains(r#""tools:tidy-plugin""#), "{init}");
+    // The server ran in the guest, in the plugin, and listed its tool.
+    assert!(
+        init.contains(r#"{"name":"plugin:tools:jot","status":"connected""#),
+        "{init}"
+    );
+    assert!(init.contains("jot__note"), "{init}");
 }
 
 #[test]

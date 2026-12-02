@@ -203,11 +203,13 @@ impl Layer {
     /// plugins directory, at the place the adapter gives the plugin that
     /// `first` counts from 1. The directory is captured as [`Layer::read`]
     /// captures one for `ADD`. Without names, the source is one plugin.
-    /// With names, it is a marketplace in the harness's own format, and the
-    /// names pick its entries, each a directory in it. Each plugin must be
-    /// in the harness's own format, as SPEC.md's `PLUGIN` says, and is put
-    /// there as it is, with the manifest the adapter gives one that needs
-    /// it.
+    /// With names, it is a marketplace, read from the harness's own manifest
+    /// first, and the names pick its entries, each a directory in it. A
+    /// plugin in the harness's own format is put there as it is, with the
+    /// manifest the adapter gives one that needs it, and one in another
+    /// format as [`crate::adapter::plugin::translate`] renders it, as
+    /// SPEC.md's `PLUGIN` says. The layer's warnings name each component
+    /// the harness has no equivalent for.
     pub fn plugins(
         source: &str,
         names: &[String],
@@ -282,14 +284,7 @@ impl Layer {
                 ));
             }
             (false, Some(found)) => {
-                if found != own {
-                    return Err(fail(format!(
-                        "this marketplace's manifest isn't {}'s own, and `ap` doesn't translate \
-                         one yet",
-                        crate::adapter::reserved(harness).harness
-                    )));
-                }
-                let entries = read_marketplace(own)?;
+                let entries = read_marketplace(found)?;
                 for name in names {
                     let Some(entry) = entries.iter().find(|entry| entry.name == *name) else {
                         return Err(fail(format!(
@@ -318,6 +313,7 @@ impl Layer {
         }
         let mut children = BTreeMap::new();
         let mut read_plugins = Vec::new();
+        let mut warnings = Vec::new();
         for (index, (dir, name)) in dirs.into_iter().enumerate() {
             let tree = match dir.as_str() {
                 "" => Some(Entry::Dir(mode, entries.clone())),
@@ -340,35 +336,43 @@ impl Layer {
             let plugin =
                 extensions::plugin::read(&name, paths, harness, |path| read(&inside(path)))
                     .map_err(|error| plugin_error(error, |path| at(&inside(path)), &shown))?;
-            let own = match harness {
-                Harness::Claude => extensions::plugin::Format::ClaudeCode,
-                Harness::Codex => extensions::plugin::Format::AgentPlugins,
-            };
-            if plugin.format != own {
-                let format = match plugin.format {
-                    extensions::plugin::Format::ClaudeCode => "Claude Code",
-                    extensions::plugin::Format::AgentPlugins => "Agent Plugins 1.0",
-                    extensions::plugin::Format::Codex => "Codex `.codex-plugin`",
-                };
-                return Err(fail(format!(
-                    "the plugin `{}` is in the {format} format, and `ap` doesn't translate it \
-                     for {} yet",
-                    plugin.name,
-                    crate::adapter::reserved(harness).harness
-                )));
-            }
-            let has_one = files.contains_key(&inside(extensions::plugin::CLAUDE_CODE));
-            if let Some((path, manifest)) =
-                crate::adapter::plugin_manifest(harness, &plugin.name, has_one)
-            {
-                put(&mut tree, path, Entry::File(0o644, manifest));
+            if crate::adapter::plugin::own(harness, plugin.format) {
+                let has_one = files.contains_key(&inside(extensions::plugin::CLAUDE_CODE));
+                if let Some((path, manifest)) =
+                    crate::adapter::plugin_manifest(harness, &plugin.name, has_one)
+                {
+                    put(&mut tree, path, Entry::File(0o644, manifest));
+                }
+                warnings.extend(crate::adapter::plugin::own_warnings(harness, &plugin));
+            } else {
+                let rendering =
+                    crate::adapter::plugin::translate(harness, &plugin).map_err(fail)?;
+                let copied: Vec<(String, Entry)> = (rendering.copied.into_iter())
+                    .filter_map(|(from, to)| {
+                        let entry = match from.as_str() {
+                            "" => Some(Entry::Dir(dir_mode, tree.clone())),
+                            from => find(&tree, from).cloned(),
+                        };
+                        Some((to, entry?))
+                    })
+                    .collect();
+                for path in rendering.removed {
+                    clear(&mut tree, path);
+                }
+                for (path, entry) in copied {
+                    put(&mut tree, &path, entry);
+                }
+                for (path, content) in rendering.written {
+                    put(&mut tree, path, Entry::File(0o644, content));
+                }
+                warnings.extend(rendering.warnings);
             }
             let place = crate::adapter::plugin_dir(harness, first + index, &plugin.name);
             put(&mut children, &place, Entry::Dir(dir_mode, tree));
             read_plugins.push(plugin);
         }
         let guest = crate::adapter::plugins(harness);
-        let layer = Layer::new(walk, guest, Some(Entry::Dir(PARENT, children)), |hash| {
+        let mut layer = Layer::new(walk, guest, Some(Entry::Dir(PARENT, children)), |hash| {
             field(hash, b"PLUGIN");
             field(hash, source.as_bytes());
             hash.update(&(names.len() as u64).to_le_bytes());
@@ -376,6 +380,7 @@ impl Layer {
                 field(hash, name.as_bytes());
             }
         });
+        layer.warnings.extend(warnings);
         Ok((layer, read_plugins))
     }
 
@@ -669,6 +674,23 @@ fn mcp_error(error: extensions::mcp::Error, at: impl Fn(&str) -> String, shown: 
             problem,
         }
         .to_string(),
+    }
+}
+
+/// Takes the entry at `path`, relative to `entries`, out of the tree, or
+/// the first symlink above it, so that nothing is left that a reader of
+/// `path` could reach.
+fn clear(entries: &mut BTreeMap<Vec<u8>, Entry>, path: &str) {
+    let (name, rest) = match path.split_once('/') {
+        Some((name, rest)) => (name.as_bytes(), Some(rest)),
+        None => (path.as_bytes(), None),
+    };
+    match (entries.get_mut(name), rest) {
+        (Some(Entry::Dir(_, inside)), Some(rest)) => clear(inside, rest),
+        (Some(Entry::Symlink(_)), Some(_)) | (Some(_), None) => {
+            entries.remove(name);
+        }
+        _ => {}
     }
 }
 

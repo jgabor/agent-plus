@@ -32,7 +32,7 @@ use crate::json::{self, Value};
 pub const MAX_FILE: usize = 256 * 1024;
 
 /// The value of an Agent Plugins 1.0.0 `mcp.json`'s `$schema`.
-const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
+pub const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
 
 /// The environment variables that Agent Plugins sets itself.
 const RESERVED: [&str; 2] = ["PLUGIN_ROOT", "PLUGIN_DATA"];
@@ -616,7 +616,7 @@ fn table(entry: &Value, key: &'static str) -> Result<BTreeMap<String, String>, P
 
 /// A name with no `/`, or a path that starts with `./` and names a file
 /// inside the plugin, as the specification's `command` must be.
-fn bare_or_inside(command: &str) -> bool {
+pub fn bare_or_inside(command: &str) -> bool {
     match command.strip_prefix("./") {
         Some(path) => inside(path).is_some_and(|depth| depth > 0),
         None => !matches!(command, "" | "." | "..") && !command.contains('/'),

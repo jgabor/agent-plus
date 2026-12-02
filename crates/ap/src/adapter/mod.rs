@@ -5,6 +5,7 @@
 
 pub mod claude;
 pub mod codex;
+pub mod plugin;
 
 use agentfile::{Auth, Harness, Reserved};
 use extensions::mcp::{Format, Server};

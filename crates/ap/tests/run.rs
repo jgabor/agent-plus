@@ -389,17 +389,9 @@ fn a_run_refuses_typed_rules_that_would_decrypt_a_harness_host() {
 fn an_agent_with_an_instruction_that_isnt_built_yet_fails_before_its_vm_starts() {
     let scratch = Scratch::new("instructions");
     fs::create_dir_all(scratch.root.join("kept/notes")).unwrap();
-    let skill = scratch.root.join("plugged/tools/skills/lint");
-    fs::create_dir_all(&skill).unwrap();
-    fs::write(
-        skill.join("SKILL.md"),
-        "---\nname: lint\ndescription: x\n---\n",
-    )
-    .unwrap();
     for (name, line, refusal) in [
         ("persisted", "PERSIST home", "PERSIST home"),
         ("ported", "PORT 5173", "PORT"),
-        ("plugged", "PLUGIN ./tools", "PLUGIN"),
         (
             "kept",
             "SHARE ./notes ~/notes\nPERMISSIONS -read:~/notes/.env",

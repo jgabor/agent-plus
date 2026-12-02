@@ -492,8 +492,8 @@ place while a merge reserves it, or lets go of the activity lock while a
 bench waits for it. Then it takes back what it let go: the place first, then
 the lock through the turnstile. While parts of the tests run and work waits,
 the run starts no more until they have ended, so it lets nothing go while one
-runs. The nightly job does the same between its checks. A proof under the slot keeps both, and so does a run
-whose parent passed its place down.
+runs. The nightly job does the same between its checks. A proof under the
+slot keeps both, and so does a run whose parent passed its place down.
 
 **Test programs side by side.** A run of the tests builds each package's
 tests in a `cargo test --package --no-run` of its own, one package after

@@ -373,8 +373,8 @@ read-only. In T3 Code, use `delegate_task` with a review role.
 All of these must be true on the latest commit:
 
 - Your proof, or a Mac's, covers every change in the diff.
-- `cargo xtask merge` or `cargo xtask prepare` passes, which is what turns the
-  `xtask/gate` status green. It is the only check, and no bot reviews this
+- `cargo xtask merge` or `cargo xtask prepare` passes. Only their proof turns
+  the `xtask/gate` status green. It is the only check, and no bot reviews this
   repository, so there is nothing to watch the PR for.
 - No hill went down unless the owner accepts it by merging, no floor broke, and
   any budget regression has a reason in the ledger.
@@ -388,10 +388,12 @@ All of these must be true on the latest commit:
 
 Merge with `cargo xtask merge <pr>`. Never use `--admin` or any other bypass. On
 any other PR, run `cargo xtask prepare <pr>` and park it as ready. It does
-everything but the squash, which is the owner's. While you hold the issue, pass
-`--thread <link>` to both, because they refuse any other thread. `cargo xtask
-land` is the owner's too, and agents never run it. After a merge, close the
-loop: make sure the issue closed, and remove `in-progress`.
+everything but the squash, which is the owner's. A PR that waits for the owner
+by its diff or its body isn't proven yet: `prepare` lists what merging it
+accepts, and the refresh proves it once, after the owner arms it. While you hold
+the issue, pass `--thread <link>` to both, because they refuse any other thread.
+`cargo xtask land` is the owner's too, and agents never run it. After a merge,
+close the loop: make sure the issue closed, and remove `in-progress`.
 
 Last, run `cargo xtask remove`, which removes your worktree and its local
 branch. Do this after a merge, and after you park with `land-needed` because

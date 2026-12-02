@@ -149,7 +149,7 @@ impl Seconds {
                         seconds.programs.push(Program {
                             package: string(program, "package")?,
                             name: string(program, "name")?,
-                            seconds: required(program, "seconds")?,
+                            seconds: number_at(program, "seconds")?,
                             tests: Tests::parse(program)?,
                         });
                     }
@@ -187,26 +187,20 @@ impl Seconds {
 impl Tests {
     /// What a program's tests took, if it says. Records from before don't.
     fn parse(program: &Table) -> Result<Option<Tests>, String> {
-        let Some(count) = program.get("tests") else {
+        if program.get("tests").is_none() {
             return Ok(None);
-        };
-        let count = match count {
-            Value::Int(count) => usize::try_from(*count).ok(),
-            _ => None,
         }
-        .ok_or_else(|| "`tests` isn't a count".to_string())?;
-        let longest = match program.get("longest") {
-            None if count == 0 => None,
-            None => return Err("a program with tests has no `longest`".to_string()),
-            Some(Value::Table(longest)) => {
-                Some((string(longest, "name")?, required(longest, "seconds")?))
-            }
-            Some(_) => return Err("`longest` isn't a table".to_string()),
-        };
+        let ran = count(program, "tests")?;
+        let longest = optional(program, "longest", |longest| {
+            Ok((string(longest, "name")?, number_at(longest, "seconds")?))
+        })?;
+        if ran > 0 && longest.is_none() {
+            return Err("a program with tests has no `longest`".to_string());
+        }
         Ok(Some(Tests {
-            count,
+            count: ran,
             longest,
-            seconds: required(program, "sum")?,
+            seconds: number_at(program, "sum")?,
         }))
     }
 }
@@ -237,11 +231,11 @@ fn number(value: &Value, name: &str) -> Result<f64, String> {
 }
 
 /// The number at `key` in the table, which must have one.
-fn required(table: &Table, key: &str) -> Result<f64, String> {
-    match table.get(key) {
-        Some(value) => number(value, key),
-        None => Err(format!("`{key}` is missing")),
-    }
+fn number_at(table: &Table, key: &str) -> Result<f64, String> {
+    table
+        .get(key)
+        .and_then(Value::number)
+        .ok_or_else(|| format!("`{key}` isn't a number"))
 }
 
 impl Record {

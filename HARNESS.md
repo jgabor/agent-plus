@@ -713,11 +713,12 @@ still valid. When the PR's own xtask proves it too, its proof counts only in
 bytes a unit receives with a BPF program, and the user manager that the proof
 runs under can't attach one.
 
-Each of the `programs` also gives `tests`, how many of its tests ran,
-`longest`, the name and the seconds of the test that took longest, and `sum`,
-the seconds of all its tests added up. A program none of whose tests ran has
-no `longest`, and one whose tests the run couldn't time, or a record from
-before, has none of the three. A test's seconds run from when libtest started
+Each of the `programs` also gives `tests`, `longest`, and `sum`. `tests` is
+how many of its tests ran. `longest` is the name and the seconds of the test
+that took longest. `sum` is the seconds of all its tests added up. A program
+none of whose tests ran has no `longest`. A program whose tests the run
+couldn't time has none of the three, and neither does a program in a record
+from before. A test's seconds run from when libtest started
 it to when its line came. A program runs a test on each of several threads at
 once, so a test's seconds also count the time it waited for a CPU while the
 others ran, and `sum` can be more than the program's `seconds`.

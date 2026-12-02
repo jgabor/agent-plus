@@ -98,11 +98,13 @@ fn a_proof_records_and_prints_where_its_time_went_and_what_it_fetched() {
     };
     let lib = program("unittests src/lib.rs");
     let (_, tests) = lib.split_once(", tests = ").expect(&record);
-    let (_, sum) = tests
+    let (longest, sum) = tests
         .strip_prefix("1, longest = { name = \"one\", seconds = ")
         .and_then(|longest| longest.split_once(" }, sum = "))
         .expect(&record);
-    assert!(sum.parse::<f64>().is_ok(), "{record}");
+    for seconds in [longest, sum] {
+        assert!(seconds.parse::<f64>().is_ok(), "{record}");
+    }
     assert!(
         program("doc-tests").ends_with(", tests = 0, sum = 0.0"),
         "{record}"

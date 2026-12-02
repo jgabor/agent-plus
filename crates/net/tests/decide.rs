@@ -203,6 +203,38 @@ fn an_ipv4_mapped_address_meets_the_ipv4_rules_and_its_own() {
     decides(rules, connection(None, "::ffff:10.1.0.1", 443), DENY, by);
 }
 
+/// `Network::denies` on an address agrees with what the proxy decides for a
+/// connection to it, with IPv4-mapped addresses and rules on both sides.
+#[test]
+fn denies_agrees_with_the_proxy_on_an_ipv4_mapped_address() {
+    for (lines, address) in [
+        ("NETWORK +\nNETWORK -10.0.0.0/8\n", "::ffff:10.0.0.1"),
+        ("NETWORK -\nNETWORK +10.0.0.0/8\n", "::ffff:10.0.0.1"),
+        ("NETWORK -\nNETWORK +[::ffff:10.0.0.0]/104\n", "10.9.0.1"),
+        (
+            "NETWORK -\nNETWORK -[::]/0\nNETWORK +10.0.0.0/8\n",
+            "::ffff:10.0.0.1",
+        ),
+        ("NETWORK +\nNETWORK -[::]/0\n", "1.1.1.1"),
+        (
+            "NETWORK +\nNETWORK +10.0.0.0/8\nNETWORK -[::ffff:10.1.0.0]/112\n",
+            "10.1.0.1",
+        ),
+    ] {
+        let network = network(lines);
+        let proxy = decide(
+            &network.rules,
+            network.default,
+            &connection(None, address, 443),
+        );
+        assert_eq!(
+            network.denies(address),
+            proxy.sign == DENY,
+            "{address} under {lines:?}"
+        );
+    }
+}
+
 // spec(NETWORK): | URL prefix | `+https://github.com/jgabor/agent-plus` | That scheme and exact host, and paths under that prefix |
 #[test]
 fn a_url_rule_matches_its_scheme_host_and_paths() {

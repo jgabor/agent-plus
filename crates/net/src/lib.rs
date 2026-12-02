@@ -17,7 +17,7 @@ pub use inject::{LONGEST, Swap, inject};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use agentfile::{
-    Destination, Instruction, Network, NetworkRule, Scheme, Sign, most_specific, name_rule,
+    Destination, Instruction, Network, NetworkRule, Scheme, Sign, address_rule, name_rule,
     name_under, normal_host, unescape_unreserved,
 };
 
@@ -137,7 +137,7 @@ fn decision<'a>(rules: &'a [NetworkRule], default: Sign, connection: &Asked) -> 
         name_rule(rules, &name, connection.port, request)
     });
     let by_address =
-        (connection.address).and_then(|address| address_decision(rules, address, connection.port));
+        (connection.address).and_then(|address| address_rule(rules, address, connection.port));
     let rule = match (by_name, by_address) {
         (Some(name), Some(address)) if name.sign != address.sign => {
             if name.sign == Sign::Deny {
@@ -383,7 +383,7 @@ pub fn refusing<'a>(network: &'a Network, name: &str) -> By<'a> {
         })
         .flat_map(|port| loopback.map(|address| (address, port)))
         .find_map(|(address, port)| {
-            address_decision(&network.rules, address, port).filter(|rule| rule.sign == Sign::Deny)
+            address_rule(&network.rules, address, port).filter(|rule| rule.sign == Sign::Deny)
         })
         .map_or(By::Default, By::Rule)
 }
@@ -506,62 +506,6 @@ fn suggest(
         added.rules.splice(..0, network.rules.iter().cloned());
         allows(&added)
     })
-}
-
-/// The IP rule with the longest prefix that matches a connection to
-/// `address` on `port`. An IPv4-mapped IPv6 address meets the IPv4 rules for
-/// the address it maps, and the IPv6 rules for itself. Prefixes compare in
-/// IPv6 bits, so an IPv4 `/8` is a `/104`.
-fn address_decision(rules: &[NetworkRule], address: IpAddr, port: u16) -> Option<&NetworkRule> {
-    let v4 = match address.to_canonical() {
-        IpAddr::V4(v4) => Some(v4),
-        IpAddr::V6(_) => None,
-    };
-    most_specific(rules.iter().filter_map(|rule| {
-        let Destination::Address {
-            network,
-            prefix,
-            port: only,
-        } = rule.destination
-        else {
-            return None;
-        };
-        let matches = match (network, address) {
-            (IpAddr::V4(network), _) => {
-                v4.is_some_and(|v4| masked(v4.into(), prefix) == Some(network.into()))
-            }
-            (IpAddr::V6(_), IpAddr::V6(_)) => masked(address, prefix) == Some(network),
-            // A plain IPv4 address meets an IPv6 rule only inside the
-            // IPv4-mapped block.
-            (IpAddr::V6(v6), IpAddr::V4(v4)) => {
-                prefix >= 96
-                    && v6.to_ipv4_mapped().is_some_and(|network| {
-                        masked(v4.into(), prefix - 96) == Some(network.into())
-                    })
-            }
-        };
-        let bits = match network {
-            IpAddr::V4(_) => prefix + 96,
-            IpAddr::V6(_) => prefix,
-        };
-        (matches && only.is_none_or(|only| only == port)).then_some(((bits, only.is_some()), rule))
-    }))
-}
-
-/// `address` with the bits past `prefix` cleared, or `None` when the prefix
-/// is longer than the address, or the families differ.
-fn masked(address: IpAddr, prefix: u8) -> Option<IpAddr> {
-    match address {
-        IpAddr::V4(address) if prefix <= 32 => {
-            let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
-            Some(IpAddr::V4((u32::from(address) & mask).into()))
-        }
-        IpAddr::V6(address) if prefix <= 128 => {
-            let mask = u128::MAX.checked_shl(128 - u32::from(prefix)).unwrap_or(0);
-            Some(IpAddr::V6((u128::from(address) & mask).into()))
-        }
-        _ => None,
-    }
 }
 
 /// The normalized path of a request target, which [`decide`] matches URL

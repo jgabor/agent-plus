@@ -308,20 +308,49 @@ impl Network {
     /// The sign of the IP rule with the longest prefix that matches a
     /// connection to `address`, if any matches.
     fn address_decision(&self, address: IpAddr, port: u16) -> Option<Sign> {
-        most_specific(self.rules.iter().filter_map(|rule| match rule.destination {
-            Destination::Address {
-                network,
-                prefix,
-                port: only,
-            } if masked(address, prefix) == Some(network)
-                && only.is_none_or(|only| only == port) =>
-            {
-                Some(((prefix, only.is_some()), rule))
-            }
-            _ => None,
-        }))
-        .map(|rule| rule.sign)
+        address_rule(&self.rules, address, port).map(|rule| rule.sign)
     }
+}
+
+/// The IP rule of `rules` with the longest prefix that matches a connection
+/// to `address` on `port`, by the evaluation under NETWORK in SPEC.md. An
+/// IPv4-mapped IPv6 address meets the IPv4 rules for the address it maps,
+/// and the IPv6 rules for itself. Prefixes compare in IPv6 bits, so an IPv4
+/// `/8` is a `/104`.
+pub fn address_rule(rules: &[NetworkRule], address: IpAddr, port: u16) -> Option<&NetworkRule> {
+    let v4 = match address.to_canonical() {
+        IpAddr::V4(v4) => Some(v4),
+        IpAddr::V6(_) => None,
+    };
+    most_specific(rules.iter().filter_map(|rule| {
+        let Destination::Address {
+            network,
+            prefix,
+            port: only,
+        } = rule.destination
+        else {
+            return None;
+        };
+        let matches = match (network, address) {
+            (IpAddr::V4(network), _) => {
+                v4.is_some_and(|v4| masked(v4.into(), prefix) == Some(network.into()))
+            }
+            (IpAddr::V6(_), IpAddr::V6(_)) => masked(address, prefix) == Some(network),
+            // A plain IPv4 address meets an IPv6 rule only inside the
+            // IPv4-mapped block.
+            (IpAddr::V6(v6), IpAddr::V4(v4)) => {
+                prefix >= 96
+                    && v6.to_ipv4_mapped().is_some_and(|network| {
+                        masked(v4.into(), prefix - 96) == Some(network.into())
+                    })
+            }
+        };
+        let bits = match network {
+            IpAddr::V4(_) => prefix + 96,
+            IpAddr::V6(_) => prefix,
+        };
+        (matches && only.is_none_or(|only| only == port)).then_some(((bits, only.is_some()), rule))
+    }))
 }
 
 /// The most specific URL or host rule of `rules` that matches a connection
@@ -486,7 +515,7 @@ fn refused(address: IpAddr) -> bool {
 
 /// The match with the highest key. Among equally specific matches with
 /// opposite signs, a `-` rule.
-pub fn most_specific<'a, K: Ord>(
+fn most_specific<'a, K: Ord>(
     matches: impl Iterator<Item = (K, &'a NetworkRule)>,
 ) -> Option<&'a NetworkRule> {
     let mut best: Option<(K, &NetworkRule)> = None;

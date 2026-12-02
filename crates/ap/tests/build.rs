@@ -6278,7 +6278,11 @@ fn a_plugin_whose_name_codex_can_t_take_fails_for_codex() {
     assert!(message.contains("root `plugin.json`"), "{message}");
     assert!(scratch.agents().list().unwrap().is_empty());
     // Claude Code takes the name.
-    fs::write(dir.join("Agentfile"), "AGENT claude\nOS minimal\nPLUGIN ./tools\n").unwrap();
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT claude\nOS minimal\nPLUGIN ./tools\n",
+    )
+    .unwrap();
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }

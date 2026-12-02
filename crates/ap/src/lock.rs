@@ -145,6 +145,28 @@ impl Image {
     pub fn url(&self) -> String {
         format!("{GUEST}/os-minimal-{}/minimal.erofs", self.version)
     }
+
+    /// Why a build can't use this image: it is older than [`OLDEST_OS`]. A
+    /// version that isn't `<Debian release>-ap.<n>` counts as older.
+    pub fn unsupported(&self) -> Option<String> {
+        (release(&self.version) < release(OLDEST_OS)).then(|| {
+            format!(
+                "OS minimal {} is older than {OLDEST_OS}, the oldest image `ap` builds with. \
+                 Run `ap update` to lock the image `ap` pins",
+                self.version
+            )
+        })
+    }
+}
+
+/// The oldest `OS minimal` image this `ap` builds with. 13-ap.2 added the CA
+/// certificates that SPEC.md's OS section promises.
+pub const OLDEST_OS: &str = "13-ap.2";
+
+/// An image's version, `<Debian release>-ap.<n>`, as numbers to compare.
+fn release(version: &str) -> Option<(u64, u64)> {
+    let (debian, build) = version.split_once("-ap.")?;
+    Some((debian.parse().ok()?, build.parse().ok()?))
 }
 
 /// A remote source a lockfile pins.

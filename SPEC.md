@@ -408,6 +408,8 @@ directory) and writes an image into the local store.
   records the resolved harness version and digest, the OS image digest, the
   commit for every source, and the digest of every file `ap` downloads. A
   lockfile from before `ap` recorded the OS image gets the one `ap` pins.
+  A build refuses a lockfile that records an OS image older than the oldest
+  one `ap` builds with, and says to run `ap update`.
   Builds reuse locked resolutions; `ap update` resolves them again and
   rebuilds the agent. An `AGENT` that names an exact version keeps the
   digest the lockfile records for it. Commit the lockfile for reproducible

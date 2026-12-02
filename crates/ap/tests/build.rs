@@ -4740,9 +4740,9 @@ fn a_remote_skill_with_an_object_larger_than_512_mib_fails_before_it_reads_it() 
 
 /// From #1425: a build fetches the remote, whose root is a skill, and its
 /// pack indexes then grow past the limit, alone or in all, as
-/// `oversize_pack_indexes` makes them. Naming the skill misses the layer,
-/// so the next build reads the cached fetch, and fails before it reads an
-/// index, within a fixed memory.
+/// `oversize_pack_indexes` makes them. Every build reads the skills from
+/// the cached fetch, so the next one fails before it reads an index,
+/// within a fixed memory.
 // spec(SKILL): `ap build` reads none of a remote `SKILL`'s objects or pack indexes larger than 512 MiB.
 // spec(SKILL): At a larger one, it fails with an error that names the source.
 // spec(SKILL): It fails the same way when a remote `SKILL`'s pack indexes are larger than 512 MiB in all, before it reads one.
@@ -4757,11 +4757,6 @@ fn a_remote_skill_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it
         scratch.build(&dir, &[]);
 
         let why = oversize_pack_indexes(&scratch, &remote, case == "indexes");
-        fs::write(
-            dir.join("Agentfile"),
-            with_repo(&format!("SKILL {} tools\n", remote.url)),
-        )
-        .unwrap();
 
         let mut command = scratch.command(&dir, &["build"], &[], "");
         common::repo::limit_memory(&mut command, 1 << 30);

@@ -17,6 +17,14 @@
 //! - `/open`, if present, holds frames that ask to open a URL. Each goes on
 //!   a connection of its own, which the probe holds until the host ends it,
 //!   so that the host has taken each before the next.
+//! - `/computer`, if present, holds frames that ask the host to carry out a
+//!   computer-use tool. Each goes on a connection of its own, and the probe
+//!   reads the answer before it sends the next. With `/input`, that starts
+//!   once every input device is open, beside the reading of events. The
+//!   probe sends each answer as stdout, after any events: `Agent+ done `,
+//!   the length of the PNG in decimal, a newline, and the PNG, or `Agent+
+//!   refused `, the reason, and a newline, or `Agent+ ended` and a newline
+//!   for a connection that ended with no answer.
 //! - `/after` holds raw bytes to send next.
 //! - `/scan`, if present, sends everything the guest can see of its world, so
 //!   that the host can search it. The guest never learns what is searched for.
@@ -29,7 +37,7 @@
 )]
 
 use guest::linux::{Linux, connect_to_host};
-use guest::protocol::{MAX_OUTPUT, OPEN_PORT, PORT, ToGuest, ToHost};
+use guest::protocol::{COMPUTER_PORT, MAX_OUTPUT, OPEN_PORT, PORT, ToGuest, ToHost};
 use guest::{Channel, Event};
 use std::env;
 use std::ffi::{c_int, c_ulong, c_void};
@@ -65,9 +73,11 @@ impl Channel for Probe {
             Ok(screen) => draw(&screen),
             Err(_) => Ok(()),
         };
-        let read = drawn.and_then(|()| match fs::read("/input") {
-            Ok(input) => read_input(&mut host, &input),
-            Err(_) => Ok(()),
+        let computer = fs::read("/computer").ok();
+        let read = drawn.and_then(|()| match (fs::read("/input"), computer) {
+            (Ok(input), computer) => read_input(&mut host, &input, computer),
+            (Err(_), Some(requests)) => send_stdout(&mut host, &ask_computer(&requests)),
+            (Err(_), None) => Ok(()),
         });
         let _ = match read {
             Ok(()) => host.write_all(&fs::read("/after").unwrap_or_default()),
@@ -105,6 +115,53 @@ fn ask_to_open(mut frames: &[u8]) {
             drain(&mut host);
         }
     }
+}
+
+/// Sends each frame in `frames` on a connection of its own to
+/// [`COMPUTER_PORT`], and reads its answer before the next. Returns the
+/// answers, as the module says.
+fn ask_computer(mut frames: &[u8]) -> Vec<u8> {
+    let mut answers = Vec::new();
+    while let Some((header, _)) = frames.split_first_chunk::<4>() {
+        let end = (4 + u32::from_le_bytes(*header) as usize).min(frames.len());
+        let (frame, rest) = frames.split_at(end);
+        frames = rest;
+        let mut png = Vec::new();
+        let mut answer = |host: &mut File| loop {
+            match ToGuest::read(host) {
+                Ok(Some(ToGuest::Png(part))) => png.extend(part),
+                Ok(Some(ToGuest::Done)) => {
+                    let mut done = format!("Agent+ done {}\n", png.len()).into_bytes();
+                    done.append(&mut png);
+                    return done;
+                }
+                Ok(Some(ToGuest::Refused(reason))) => {
+                    let reason = String::from_utf8_lossy(&reason);
+                    return format!("Agent+ refused {reason}\n").into_bytes();
+                }
+                _ => return b"Agent+ ended\n".to_vec(),
+            }
+        };
+        match connect_to_host(COMPUTER_PORT) {
+            Ok(mut host) => {
+                let _ = host.write_all(frame);
+                answers.extend(answer(&mut host));
+                drain(&mut host);
+            }
+            Err(_) => answers.extend(b"Agent+ ended\n"),
+        }
+    }
+    answers
+}
+
+/// Sends `bytes` as stdout, in frames as large as they can be.
+fn send_stdout(host: &mut File, bytes: &[u8]) -> Result<(), String> {
+    for chunk in bytes.chunks(MAX_OUTPUT) {
+        ToHost::Stdout(chunk.to_vec())
+            .write(host)
+            .map_err(|error| format!("can't send stdout: {error:?}"))?;
+    }
+    Ok(())
 }
 
 /// Reports why the command failed, and ends it with status 1.
@@ -414,8 +471,10 @@ struct PollFd {
 
 /// Opens every input device, sends what `/input` says to once they are
 /// all open, and reads events until they have made as many reports as it
-/// says. Then it sends each event as a line of stdout.
-fn read_input(host: &mut File, input: &[u8]) -> Result<(), String> {
+/// says. Meanwhile, it asks the host for what `computer` holds, if
+/// anything. Then it sends each event as a line of stdout, and the
+/// answers.
+fn read_input(host: &mut File, input: &[u8], computer: Option<Vec<u8>>) -> Result<(), String> {
     let (count, opened) = input
         .iter()
         .position(|byte| *byte == b'\n')
@@ -440,6 +499,7 @@ fn read_input(host: &mut File, input: &[u8]) -> Result<(), String> {
     }
     host.write_all(opened)
         .map_err(|error| format!("can't say the devices are open: {error}"))?;
+    let asking = computer.map(|requests| thread::spawn(move || ask_computer(&requests)));
     let mut lines = String::new();
     let mut seen = 0;
     while seen < reports {
@@ -471,9 +531,11 @@ fn read_input(host: &mut File, input: &[u8]) -> Result<(), String> {
             seen += usize::from(kind == 0 && code == 0);
         }
     }
-    ToHost::Stdout(lines.into_bytes())
-        .write(host)
-        .map_err(|error| format!("can't send the events: {error:?}"))
+    let mut stdout = lines.into_bytes();
+    if let Some(asking) = asking {
+        stdout.extend(asking.join().map_err(|_| "asking the host panicked")?);
+    }
+    send_stdout(host, &stdout)
 }
 
 /// The name an input device gives itself.

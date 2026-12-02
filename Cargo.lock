@@ -1237,6 +1237,7 @@ dependencies = [
  "extensions",
  "guest",
  "libc",
+ "png",
  "rustls",
  "rustls-graviola",
  "share",

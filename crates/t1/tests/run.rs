@@ -1296,8 +1296,9 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
     let unblocked = "SigBlk:\t0000000000000000\n";
     let pid = run.run.0.id();
 
-    // Each callback port is held until the run ends, so that nothing takes
-    // it before `ap` binds it, which the hold lets it do.
+    // Each callback port is held until the run ends, so that nothing else
+    // takes it. `ap` can still bind a held port, so a bind it shouldn't
+    // make, on the declined one, would show.
     let reserved = [0, 1, 2].map(|_| reserve(0, true).unwrap());
     let [first, second, declined] = reserved.each_ref().map(|(_, port)| *port);
 

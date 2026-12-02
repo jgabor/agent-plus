@@ -8,7 +8,8 @@
 //! that starts it, then confines itself: it reaches files only beneath
 //! those roots, follows no symlink, can't start a process, refuses every
 //! write to an `ro` share, and in an `rw` share refuses the writes
-//! [`server`] protects against. It writes a copy-on-write share's changes
+//! [`server`] protects against. In any share, it refuses what the share's
+//! [`Rule`]s deny. It writes a copy-on-write share's changes
 //! beneath that share's pending directory, and reads the share's root
 //! alone. A share of kept state is a pending directory with no root, which
 //! the next run's server shows again. One can keep only the names it lists
@@ -58,7 +59,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 pub use namespace::spawn as spawn_read_write;
-pub use root::{Mode, Names, Root};
+pub use root::{Mode, Names, Root, Rule};
 pub use server::Server;
 #[doc(hidden)]
 pub use server::{when_a_copy_moves, when_a_write_opens, when_git_is_listed};
@@ -72,6 +73,9 @@ const STATE: &str = "state";
 const NAMES: &str = "names";
 /// Before a share's mode, names the one file a file share shows.
 const FILE: &str = "file";
+/// Before a share's mode, and before `file`, gives one of its `PERMISSIONS`
+/// rules, as two arguments.
+const RULE: &str = "rule";
 /// Before the shares, names a descriptor the server holds until it exits.
 const KEEP: &str = "keep";
 const STDIN: i32 = 0;
@@ -166,6 +170,10 @@ fn start_one(
         command.arg(KEEP).arg(numbers.next().unwrap_or_default());
     }
     for root in roots {
+        for rule in &root.rules {
+            command.arg(RULE).arg(rule.argument());
+            command.arg(OsStr::from_bytes(rule.path.as_bytes()));
+        }
         if let Some(name) = &root.file {
             command.arg(FILE).arg(OsStr::from_bytes(name.as_bytes()));
         }
@@ -257,8 +265,10 @@ pub fn inheritable(command: &mut Command, fd: BorrowedFd) -> io::Result<OwnedFd>
 /// `rw`, or none of them are. Before them, `keep` and the number of
 /// another inherited descriptor name one it holds until it exits, so that a
 /// lock on that file outlives its last answer. A server of `rw` shares
-/// refuses it. It serves requests from its standard input, a socket, until
-/// the VMM hangs up, and returns the status to exit with.
+/// refuses it. Before a share's mode, and before `file`, each `rule`, a
+/// [`Rule::argument`], and a path beneath the share's root give one of its
+/// `PERMISSIONS` rules. It serves requests from its standard input, a
+/// socket, until the VMM hangs up, and returns the status to exit with.
 pub fn main(args: &[OsString]) -> u8 {
     match run(args) {
         Ok(()) => 0,
@@ -320,7 +330,7 @@ fn open_kept(arg: &OsString) -> io::Result<RawFd> {
 fn open_roots(args: &[OsString], kept: Option<RawFd>) -> io::Result<Vec<Root>> {
     let usage = || {
         io::Error::other(
-            "usage: ap-share-server [keep descriptor] ([file name] (ro | rw) descriptor | cow descriptor descriptor | state descriptor | names descriptor descriptor names)...",
+            "usage: ap-share-server [keep descriptor] ((rule rule path)... [file name] (ro | rw) descriptor | cow descriptor descriptor | state descriptor | names descriptor descriptor names)...",
         )
     };
     let mut taken: Vec<i32> = kept.into_iter().collect();
@@ -352,6 +362,14 @@ fn open_roots(args: &[OsString], kept: Option<RawFd>) -> io::Result<Vec<Root>> {
     let mut roots = Vec::new();
     let mut args = args.iter();
     while let Some(mut mode) = args.next() {
+        let mut rules = Vec::new();
+        while mode == RULE {
+            let argument = args.next().and_then(|arg| arg.to_str()).ok_or_else(usage)?;
+            let path = CString::new(args.next().ok_or_else(usage)?.as_bytes());
+            let rule = path.ok().and_then(|path| Rule::read(argument, path));
+            rules.push(rule.ok_or_else(usage)?);
+            mode = args.next().ok_or_else(usage)?;
+        }
         let mut file = None;
         if mode == FILE {
             let name = args.next().ok_or_else(usage)?;
@@ -382,6 +400,7 @@ fn open_roots(args: &[OsString], kept: Option<RawFd>) -> io::Result<Vec<Root>> {
             directory,
             file,
             mode,
+            rules,
         });
     }
     if roots.is_empty() {

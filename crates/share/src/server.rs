@@ -37,6 +37,7 @@ use crate::sys;
 use crate::{Mode, Root};
 
 mod cow;
+mod rules;
 
 #[doc(hidden)]
 pub use cow::{when_a_copy_moves, when_a_write_opens, when_git_is_listed};
@@ -354,6 +355,8 @@ struct Share {
 /// Answers every share's requests.
 pub struct Server {
     shares: Vec<Served>,
+    /// Each share's `PERMISSIONS` rules, if it has any, in share order.
+    rules: Vec<Option<rules::Rules>>,
 }
 
 /// A share, as the server serves it.
@@ -415,6 +418,32 @@ impl Owner {
     fn guest(self, stat: &libc::stat) -> (u32, u32) {
         let one = |host: u32, mine: u32| if host == mine { AGENT } else { NOBODY };
         (one(stat.st_uid, self.uid), one(stat.st_gid, self.gid))
+    }
+}
+
+/// The nodes a `BATCH_FORGET` forgets, each with how many lookups it
+/// forgets.
+fn forgets(body: &[u8]) -> impl Iterator<Item = (u64, u64)> + '_ {
+    let count = u32_at(body, 0).unwrap_or(0) as usize;
+    let forgets = body.get(8..).unwrap_or(&[]).as_chunks::<16>().0;
+    (forgets.iter().take(count)).map_while(|one| Some((u64_at(one, 0)?, u64_at(one, 8)?)))
+}
+
+/// A path beneath a share's root, then `name` beneath it. The root's path
+/// is empty.
+fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
+    match dir.is_empty() {
+        true => name.to_vec(),
+        false => [dir, b"/", name].concat(),
+    }
+}
+
+/// Whether `path` is beneath `dir`, where both are paths beneath a share's
+/// root.
+fn beneath(path: &[u8], dir: &[u8]) -> bool {
+    match dir.is_empty() {
+        true => !path.is_empty(),
+        false => path.len() > dir.len() && path.starts_with(dir) && path[dir.len()] == b'/',
     }
 }
 
@@ -623,6 +652,14 @@ impl Share {
             next_node: ROOT + 1,
             next_handle: 1,
         })
+    }
+
+    /// Whether this is an `ro` share and `request` would change it, which
+    /// fails with `EROFS` before anything else.
+    fn refuses_as_read_only(&self, request: &Request) -> bool {
+        let opened = |flags: u32| request.opcode == OPEN && writes(flags as i32);
+        self.read_only
+            && (WRITES.contains(&request.opcode) || u32_at(request.body, 0).is_some_and(opened))
     }
 
     fn node(&self, node: u64) -> Result<&Node, i32> {
@@ -872,9 +909,6 @@ impl Share {
 
     fn open(&mut self, node: u64, body: &[u8]) -> Answer {
         let flags = u32_at(body, 0).ok_or(libc::EINVAL)? as i32;
-        if writes(flags) && self.read_only {
-            return Err(libc::EROFS);
-        }
         let found = self.node(node)?;
         if !is(found.mode, libc::S_IFREG) {
             return Err(libc::EINVAL);
@@ -1471,6 +1505,7 @@ impl Server {
     /// root is.
     pub fn new(roots: Vec<Root>) -> io::Result<Self> {
         let owner = Owner::of_server();
+        let mut rules = Vec::new();
         let shares = roots
             .into_iter()
             .map(
@@ -1478,30 +1513,36 @@ impl Server {
                      directory,
                      file,
                      mode,
-                 }| match mode {
-                    Mode::CopyOnWrite(_) if file.is_some() => Err(io::Error::other(
-                        "a copy-on-write file share is not built yet",
-                    )),
-                    Mode::State | Mode::Names(_) if file.is_some() => {
-                        Err(io::Error::other("a share of kept state is a directory"))
-                    }
-                    Mode::CopyOnWrite(pending) => {
-                        cow::Cow::new(directory, pending, owner).map(Served::CopyOnWrite)
-                    }
-                    Mode::State => cow::Cow::state(directory, None, owner).map(Served::CopyOnWrite),
-                    Mode::Names(names) => {
-                        let names = Some(names.into_parts());
-                        cow::Cow::state(directory, names, owner).map(Served::CopyOnWrite)
-                    }
-                    mode => {
-                        let place = root_place(&directory);
-                        let read_only = matches!(mode, Mode::ReadOnly);
-                        Share::new(directory, file, read_only, place, owner).map(Served::Direct)
+                     rules: share,
+                 }| {
+                    rules.push(rules::Rules::new(share));
+                    match mode {
+                        Mode::CopyOnWrite(_) if file.is_some() => Err(io::Error::other(
+                            "a copy-on-write file share is not built yet",
+                        )),
+                        Mode::State | Mode::Names(_) if file.is_some() => {
+                            Err(io::Error::other("a share of kept state is a directory"))
+                        }
+                        Mode::CopyOnWrite(pending) => {
+                            cow::Cow::new(directory, pending, owner).map(Served::CopyOnWrite)
+                        }
+                        Mode::State => {
+                            cow::Cow::state(directory, None, owner).map(Served::CopyOnWrite)
+                        }
+                        Mode::Names(names) => {
+                            let names = Some(names.into_parts());
+                            cow::Cow::state(directory, names, owner).map(Served::CopyOnWrite)
+                        }
+                        mode => {
+                            let place = root_place(&directory);
+                            let read_only = matches!(mode, Mode::ReadOnly);
+                            Share::new(directory, file, read_only, place, owner).map(Served::Direct)
+                        }
                     }
                 },
             )
             .collect::<io::Result<_>>()?;
-        Ok(Self { shares })
+        Ok(Self { shares, rules })
     }
 
     /// The directories the server reaches files beneath, and what it does
@@ -1563,15 +1604,32 @@ impl Server {
         let Some(request) = parse(request) else {
             return Vec::new();
         };
-        let result = match self.shares.get_mut(share as usize) {
-            Some(found) => match match found {
-                Served::Direct(found) => dispatch(found, &request),
-                Served::CopyOnWrite(found) => cow::dispatch(found, &request),
-            } {
-                Some(result) => result,
-                None => return Vec::new(),
-            },
-            None => Err(libc::ENODEV),
+        let share = share as usize;
+        let rules = self.rules.get_mut(share).and_then(Option::as_mut);
+        let result = match (self.shares.get_mut(share), rules) {
+            (Some(found), rules) => {
+                // A write to an `ro` share fails with a read-only error, as
+                // SPEC.md's SHARE says, whatever a rule says.
+                let read_only =
+                    matches!(found, Served::Direct(found) if found.refuses_as_read_only(&request));
+                let refused = match rules.as_ref() {
+                    Some(rules) if !read_only => rules.refuse(&request),
+                    _ => Ok(()),
+                };
+                let result = match (refused, found) {
+                    (Err(error), _) => Some(Err(error)),
+                    (Ok(()), Served::Direct(found)) => dispatch(found, &request),
+                    (Ok(()), Served::CopyOnWrite(found)) => cow::dispatch(found, &request),
+                };
+                if let Some(rules) = rules {
+                    rules.learn(&request, result.as_ref());
+                }
+                match result {
+                    Some(result) => result,
+                    None => return Vec::new(),
+                }
+            }
+            (None, _) => Err(libc::ENODEV),
         };
         let (error, payload) = match result {
             Ok(payload) => (0, payload),
@@ -1640,7 +1698,7 @@ fn file_share_allows(request: &Request) -> bool {
 /// The answer to a request, or `None` for one that gets no answer.
 fn dispatch(share: &mut Share, request: &Request) -> Option<Answer> {
     let Request { node, body, .. } = *request;
-    if WRITES.contains(&request.opcode) && share.read_only {
+    if share.refuses_as_read_only(request) {
         return Some(Err(libc::EROFS));
     }
     if share.only.is_some() && !file_share_allows(request) {
@@ -1687,12 +1745,7 @@ fn dispatch(share: &mut Share, request: &Request) -> Option<Answer> {
             return None;
         }
         BATCH_FORGET => {
-            let count = u32_at(body, 0).unwrap_or(0) as usize;
-            let forgets = body.get(8..).unwrap_or(&[]).as_chunks::<16>().0;
-            for one in forgets.iter().take(count) {
-                let (Some(node), Some(lookups)) = (u64_at(one, 0), u64_at(one, 8)) else {
-                    break;
-                };
+            for (node, lookups) in forgets(body) {
                 share.forget(node, lookups);
             }
             return None;

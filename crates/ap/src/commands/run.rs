@@ -66,11 +66,17 @@
 //! [`ap::runs`] says, for as long as the run lasts, and `ap run` prints its
 //! URL on standard error.
 //!
+//! Each `PERMISSIONS` rule goes to the share server of each share it
+//! covers, as [`place_rules`] says, and that server refuses what the rules
+//! deny. A rule that covers no share, one that covers persisted state, and
+//! a relative one in a run with `--share` fail with 125, before any VM
+//! starts.
+//!
 //! The guest's network follows the agent's rules in `NETWORK`, merged with
 //! the ones from `--network`. A host with URL rules has each request to it
-//! decided, as [`ap::network`] says. An instruction in [`NOT_BUILT`], or a
-//! flag in [`FLAGS_NOT_BUILT`], fails with 125 and says so, before any VM
-//! starts.
+//! decided, as [`ap::network`] says. A flag in [`FLAGS_NOT_BUILT`] fails
+//! with 125 and says so, before any VM starts. `ap build` refuses each
+//! instruction that isn't built yet, so no agent in the store has one.
 //!
 //! Each `SECRET`'s value comes from the variable of its name in this
 //! process's environment, or else from the command that `ap secret set`
@@ -108,8 +114,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ::store::Forward;
 use agentfile::{
-    Auth, Files, GuestPath, Harness, Instruction, Network, Os, Part, Port, Secrets, Settings,
-    Share, ShareMode, Sources, State,
+    Auth, Files, GuestPath, Harness, Instruction, Network, Os, Part, Port, Rule, Secrets, Settings,
+    Share, ShareMode, Sources, State, Workdir,
 };
 use ap::adapter::{Keeps, RunFiles};
 use ap::approval::{self, Opening};
@@ -141,10 +147,6 @@ const HELD: usize = 1 << 20;
 
 /// The flags SPEC.md gives `ap run` that aren't built yet.
 const FLAGS_NOT_BUILT: [&str; 3] = ["-t", "--gui", "--approve"];
-
-/// The instructions a run can't honor yet. `ap build` refuses `SEAL`, so an
-/// agent that has it can't be built either.
-const NOT_BUILT: [&str; 2] = ["PERMISSIONS", "SEAL"];
 
 /// The arguments of `ap run`.
 pub struct Args {
@@ -963,6 +965,8 @@ struct Opened {
     from_image: Vec<Vec<u8>>,
     /// Whether the guest mounts it as the upper layer of an overlay.
     overlay: bool,
+    /// The `PERMISSIONS` rules that cover it.
+    rules: Vec<share::Rule>,
 }
 
 /// The directories of a run in the agent's state, which last only as long
@@ -1020,6 +1024,7 @@ fn keep_pending(
             directory: opened.directory,
             file: opened.file,
             mode,
+            rules: opened.rules,
         });
     }
     Ok((roots, run_states))
@@ -1177,11 +1182,6 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         let messages: Vec<String> = errors.into_iter().map(|error| error.message).collect();
         fail(format!("agent {name} can't run: {}", messages.join("; ")))
     };
-    if let Some(instruction) =
-        (instructions.iter()).find(|instruction| NOT_BUILT.contains(&instruction.name.as_str()))
-    {
-        return Err(fail(format!("`{}` is not built yet", instruction.name)));
-    }
     // SPEC.md's SECRET: each value comes from the host environment variable
     // of the secret's name, or else from its command, once for each name,
     // and a run without one fails before it asks anything else.
@@ -1288,6 +1288,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             host: host.path().to_owned(),
             from_image: Vec::new(),
             overlay: false,
+            rules: Vec::new(),
         });
     }
     let context_name = Path::new(&record.directory)
@@ -1339,6 +1340,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                 host: host.path().to_owned(),
                 from_image: Vec::new(),
                 overlay: false,
+                rules: Vec::new(),
             });
             typed_host = Some(host.path().to_owned());
             Some(path)
@@ -1429,19 +1431,14 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         .filter(|(_, (_, directory))| *directory)
         .map(|(path, _)| path)
         .collect();
-    let directory = match (&typed, files.workdir, &directory_shares[..]) {
-        (Some(typed), _, _) => typed.clone(),
-        (None, Some(workdir), _) => GuestPath::absolute(&workdir.path),
-        (None, None, [only]) => (*only).clone(),
-        (None, None, _) => HOME.to_owned(),
-    };
+    let directory = working_directory(typed.as_deref(), files.workdir.as_ref(), &directory_shares);
     // SPEC.md's PERSIST: one history for each host directory, which is the
     // directory share the harness starts in, or one it starts beneath, or
     // else one for the agent.
     let started_in = typed_host.or_else(|| {
         (shares.iter().zip(&checked))
             .filter(|(_, (_, directory))| *directory)
-            .find(|(path, _)| within(&directory, path))
+            .find(|(path, _)| beneath(&directory, path).is_some())
             .map(|(_, (host, _))| host.path().to_owned())
     });
     let RunFiles {
@@ -1464,6 +1461,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             ap::adapter::git_config(token, placeholder),
         ));
     }
+    let typed_share = typed.is_some();
     shares.extend(typed);
     // The harness layer is named for the version the build locked.
     let version = (record.layers.iter())
@@ -1534,11 +1532,30 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                 .map(|path| path.as_bytes().to_vec())
                 .collect(),
             overlay,
+            rules: Vec::new(),
         });
         shares.push(kept.path.to_owned());
     }
     for (key, value) in variables {
         env.insert(key.as_bytes().to_vec(), value.as_bytes().to_vec());
+    }
+    // SPEC.md's PERMISSIONS: each share's server enforces the rules that
+    // cover it.
+    let mounts: Vec<Mount> = (shares.iter().zip(&roots))
+        .map(|(path, opened)| Mount {
+            path,
+            directory: opened.file.is_none(),
+            kept: matches!(opened.mode, share::Mode::State | share::Mode::Names(_)),
+        })
+        .collect();
+    let placed =
+        place_rules(&files.permissions, &directory, typed_share, &mounts).map_err(unreadable)?;
+    for (opened, mut rules) in roots.iter_mut().zip(placed) {
+        // A file share's server sees the file by its name in its root.
+        if let Some(name) = &opened.file {
+            rules.iter_mut().for_each(|rule| rule.path = name.clone());
+        }
+        opened.rules = rules;
     }
     let held = |error: io::Error| fail(format!("can't hold the agent's sessions: {error}"));
     let active = (history.as_deref())
@@ -1903,9 +1920,134 @@ fn expand(value: &[Part]) -> Result<Vec<u8>, String> {
     Ok(expanded)
 }
 
-/// Whether the guest path `path` is `directory` or beneath it.
-fn within(path: &str, directory: &str) -> bool {
-    (path.strip_prefix(directory)).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+/// The guest's working directory, by SPEC.md's Run section: the share from
+/// `ap run --share`, then `WORKDIR`, then the Agentfile's only directory
+/// share, then the agent's home.
+pub(super) fn working_directory(
+    typed: Option<&str>,
+    workdir: Option<&Workdir>,
+    directory_shares: &[&String],
+) -> String {
+    match (typed, workdir, directory_shares) {
+        (Some(typed), _, _) => typed.to_owned(),
+        (None, Some(workdir), _) => GuestPath::absolute(&workdir.path),
+        (None, None, [only]) => (*only).clone(),
+        (None, None, _) => HOME.to_owned(),
+    }
+}
+
+/// A place in the guest that a `PERMISSIONS` rule can cover: a share's
+/// guest path, whether it is a directory, and whether it is persisted
+/// state.
+pub(super) struct Mount<'a> {
+    pub path: &'a str,
+    pub directory: bool,
+    pub kept: bool,
+}
+
+/// What remains of the guest path `path` beneath `above`, if it is `above`
+/// or beneath it: empty for `above` itself, and otherwise its names joined
+/// by `/`.
+fn beneath<'a>(path: &'a str, above: &str) -> Option<&'a str> {
+    match path.strip_prefix(above.trim_end_matches('/'))? {
+        "" => Some(""),
+        rest => rest.strip_prefix('/'),
+    }
+}
+
+/// Gives each mount the `PERMISSIONS` rules that cover any of it, in mount
+/// order, by SPEC.md's PERMISSIONS. A rule's guest path resolves against
+/// `directory`, the working directory, unless it starts with `/` or `~`.
+/// The mount that serves that path takes the rule for the path beneath it,
+/// and each mount beneath that path takes it for its whole root, so that a
+/// rule covers its path and everything under it. A file share serves only
+/// its own path. Each rule ranks by how many names its guest path has.
+///
+/// A rule that covers no mount is an error that names its path. Until the
+/// share server's rules can hold there, so is one that covers persisted
+/// state, and a relative one when `typed`, because `ap run --share` moved
+/// the working directory. Every error is returned, in rule order.
+pub(super) fn place_rules(
+    rules: &[Rule],
+    directory: &str,
+    typed: bool,
+    mounts: &[Mount],
+) -> Result<Vec<Vec<share::Rule>>, Vec<agentfile::Error>> {
+    let mut placed = vec![Vec::new(); mounts.len()];
+    let mut errors = Vec::new();
+    for rule in rules {
+        if let Err(error) = place_rule(rule, directory, typed, mounts, &mut placed) {
+            errors.push(error);
+        }
+    }
+    match errors.is_empty() {
+        true => Ok(placed),
+        false => Err(errors),
+    }
+}
+
+/// Gives each mount that `rule` covers the rule, as [`place_rules`] says.
+fn place_rule(
+    rule: &Rule,
+    directory: &str,
+    typed: bool,
+    mounts: &[Mount],
+    placed: &mut [Vec<share::Rule>],
+) -> Result<(), agentfile::Error> {
+    let sign = if rule.allow { '+' } else { '-' };
+    let access = match rule.access {
+        agentfile::Access::Read => "read",
+        agentfile::Access::Write => "write",
+    };
+    let written = format!("{sign}{access}:{}", rule.path);
+    let shown = format!("`PERMISSIONS {}`", agentfile::print_argument(&written));
+    let error = |message: String| agentfile::Error {
+        line: rule.line,
+        message: format!("{shown}: {message}"),
+    };
+    let path = &rule.path;
+    let relative = !(path.starts_with('/') || path == "~" || path.starts_with("~/"));
+    if relative && typed {
+        return Err(error(
+            "a relative rule in a run with `ap run --share` is not built yet. Start it with `/` or `~/`".to_owned(),
+        ));
+    }
+    let path = match relative {
+        true => GuestPath::absolute(&format!("{directory}/{path}")),
+        false => GuestPath::absolute(path),
+    };
+    let serving = (mounts.iter().enumerate())
+        .filter(|(_, mount)| mount.directory || mount.path == path)
+        .filter_map(|(index, mount)| Some((index, beneath(&path, mount.path)?)))
+        .max_by_key(|(index, _)| mounts[*index].path.len());
+    let under = (mounts.iter().enumerate())
+        .filter(|(_, mount)| mount.path != path && beneath(mount.path, &path).is_some())
+        .map(|(index, _)| (index, ""));
+    let covered: Vec<(usize, &str)> = serving.into_iter().chain(under).collect();
+    if covered.is_empty() {
+        return Err(error(format!(
+            "`{path}` is outside every share and persisted state"
+        )));
+    }
+    if covered.iter().any(|(index, _)| mounts[*index].kept) {
+        return Err(error(format!(
+            "a rule for `{path}`, in persisted state, is not built yet"
+        )));
+    }
+    let rank = path.split('/').filter(|name| !name.is_empty()).count();
+    let nul = |_| error("its path holds a NUL".to_owned());
+    let covered = (covered.into_iter())
+        .map(|(index, rest)| Ok((index, CString::new(rest).map_err(nul)?)))
+        .collect::<Result<Vec<_>, _>>()?;
+    for (index, rest) in covered {
+        placed[index].push(share::Rule {
+            allow: rule.allow,
+            write: rule.access == agentfile::Access::Write,
+            rank,
+            path: rest,
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2290,5 +2432,109 @@ mod tests {
         assert!(asking.answer(b"n"));
         assert_eq!(stdout.take(), on_the_bottom_row("") + &"o".repeat(1001));
         assert_eq!(stderr.take(), "e");
+    }
+
+    /// The rules that `rules` give each mount, as `(argument, path)`
+    /// pairs, or the errors.
+    fn placed(
+        rules: &[&str],
+        directory: &str,
+        typed: bool,
+        mounts: &[Mount],
+    ) -> Result<Vec<Vec<(String, String)>>, Vec<String>> {
+        let text: String = rules
+            .iter()
+            .map(|rule| format!("PERMISSIONS {rule}\n"))
+            .collect();
+        let instructions = agentfile::parse(&format!("AGENT claude\n{text}")).unwrap();
+        let files = Files::read(&instructions).unwrap();
+        let shown = |rules: Vec<share::Rule>| {
+            (rules.iter())
+                .map(|rule| (rule.argument(), rule.path.to_str().unwrap().to_owned()))
+                .collect()
+        };
+        match place_rules(&files.permissions, directory, typed, mounts) {
+            Ok(placed) => Ok(placed.into_iter().map(shown).collect()),
+            Err(errors) => Err(errors.into_iter().map(|error| error.message).collect()),
+        }
+    }
+
+    fn mount(path: &str, directory: bool, kept: bool) -> Mount<'_> {
+        Mount {
+            path,
+            directory,
+            kept,
+        }
+    }
+
+    fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        (pairs.iter())
+            .map(|(argument, path)| (argument.to_string(), path.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_rule_goes_to_the_share_that_serves_its_path_and_each_one_beneath_it() {
+        let mounts = [
+            mount("/home/agent/work", true, false),
+            mount("/srv/todo.md", false, false),
+            mount("/home/agent/work2", true, false),
+        ];
+        let rules = [
+            "-read:.env",
+            "+write:./src/../docs",
+            "-write:~",
+            "-read:/srv/todo.md",
+            "-write:/",
+            "+read:/home/agent/work/",
+        ];
+        let placed = placed(&rules, "/home/agent/work", false, &mounts).unwrap();
+        let work = [
+            ("-read:4", ".env"),
+            ("+write:4", "docs"),
+            ("-write:2", ""),
+            ("-write:0", ""),
+            ("+read:3", ""),
+        ];
+        let todo = [("-read:2", ""), ("-write:0", "")];
+        let work2 = [("-write:2", ""), ("-write:0", "")];
+        assert_eq!(placed, [pairs(&work), pairs(&todo), pairs(&work2)]);
+    }
+
+    // spec(PERMISSIONS): A rule for a guest path outside every share and persisted state is an error that names the path, at build time and at run time.
+    #[test]
+    fn a_run_refuses_a_rule_that_no_share_could_enforce() {
+        let mounts = [
+            mount("/home/agent/work", true, false),
+            mount("/srv/todo.md", false, false),
+            mount("/home/agent/.claude/projects", true, true),
+        ];
+        let rules = [
+            "-read:/etc/hosts",
+            "-read:/srv/todo.md/x",
+            "-read:~/.claude/projects/a",
+            "-write:~",
+            "-read:.env",
+        ];
+        let errors = placed(&rules, "/home/agent/work", false, &mounts).unwrap_err();
+        assert_eq!(
+            errors,
+            [
+                "`PERMISSIONS -read:/etc/hosts`: `/etc/hosts` is outside every share and persisted state",
+                "`PERMISSIONS -read:/srv/todo.md/x`: `/srv/todo.md/x` is outside every share and persisted state",
+                "`PERMISSIONS -read:~/.claude/projects/a`: a rule for `/home/agent/.claude/projects/a`, in persisted state, is not built yet",
+                "`PERMISSIONS -write:~`: a rule for `/home/agent`, in persisted state, is not built yet",
+            ]
+        );
+        // With `ap run --share`, a relative rule would apply in two places.
+        let errors = placed(&rules[4..], "/home/agent/work", true, &mounts).unwrap_err();
+        assert_eq!(
+            errors,
+            [
+                "`PERMISSIONS -read:.env`: a relative rule in a run with `ap run --share` is not built yet. Start it with `/` or `~/`"
+            ]
+        );
+        let absolute = placed(&["-read:~/work/.env"], "/home/agent/work", true, &mounts);
+        assert_eq!(absolute.unwrap()[0], pairs(&[("-read:4", ".env")]));
     }
 }

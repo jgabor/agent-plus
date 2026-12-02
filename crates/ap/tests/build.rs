@@ -731,6 +731,79 @@ fn a_missing_share_source_is_an_error() {
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
+// spec(PERMISSIONS): A rule for a guest path outside every share and persisted state is an error that names the path, at build time and at run time.
+#[test]
+fn a_permissions_rule_outside_every_share_fails_the_build() {
+    let scratch = Scratch::new("permissions-outside");
+    let shares = "AGENT claude\nOS minimal\nSHARE ./work\nSHARE ./todo.md /srv/todo.md ro\n";
+    let rules = [
+        "-read:.env",
+        "-write:./src/../.husky",
+        "-read:/home/agent/work/secrets",
+        "-write:~",
+        "-write:/srv/todo.md",
+    ];
+    let rules: String = rules.map(|rule| format!("PERMISSIONS {rule}\n")).concat();
+    let dir = scratch.project("rules", &format!("{shares}{rules}"));
+    fs::create_dir(dir.join("work")).unwrap();
+    fs::write(dir.join("todo.md"), "").unwrap();
+    scratch.build(&dir, &[]);
+
+    let outside = [
+        "-read:/etc/hosts",
+        "-read:~/notes",
+        "-write:/srv/todo.md/x",
+        "-read:../work2",
+    ];
+    let rules: String = outside.map(|rule| format!("PERMISSIONS {rule}\n")).concat();
+    fs::write(dir.join("Agentfile"), format!("{shares}{rules}")).unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let paths = [
+        "/etc/hosts",
+        "/home/agent/notes",
+        "/srv/todo.md/x",
+        "/home/agent/work2",
+    ];
+    let expected: String = (outside.iter().zip(paths).enumerate())
+        .map(|(index, (rule, path))| {
+            format!(
+                "Agentfile:{}: `PERMISSIONS {rule}`: `{path}` is outside every share and persisted state\n",
+                index + 5
+            )
+        })
+        .collect();
+    assert_eq!(stderr(&output), expected);
+}
+
+/// A rule in persisted state can't hold until the share server's rules do
+/// there, so a build refuses it.
+#[test]
+fn a_permissions_rule_in_persisted_state_is_not_built_yet() {
+    let scratch = Scratch::new("permissions-persisted");
+    for (persist, rule, path) in [
+        (
+            "PERSIST sessions",
+            "-read:~/.claude/projects",
+            "/home/agent/.claude/projects",
+        ),
+        ("PERSIST home", "-write:~/.bashrc", "/home/agent/.bashrc"),
+        ("PERSIST home", "-write:/", "/"),
+        ("AUTH login", "-read:~/.claude", "/home/agent/.claude"),
+    ] {
+        let agentfile = format!("AGENT claude\nOS minimal\n{persist}\nPERMISSIONS {rule}\n");
+        let dir = scratch.project("rules", &agentfile);
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(1), "{agentfile}");
+        assert_eq!(
+            stderr(&output),
+            format!(
+                "Agentfile:4: `PERMISSIONS {rule}`: a rule for `{path}`, in persisted state, is not built yet\n"
+            ),
+        );
+    }
+}
+
 // spec(SHARE): The image stores the share as a request, never your files.
 #[test]
 fn an_image_stores_a_share_as_a_request() {

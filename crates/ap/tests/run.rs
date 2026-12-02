@@ -385,16 +385,25 @@ fn a_run_refuses_typed_rules_that_would_decrypt_a_harness_host() {
     ));
 }
 
+/// A relative rule follows the working directory, which `--share` moves, so
+/// until a rule can hold in both places, such a run fails before its VM
+/// starts. An absolute rule, and a run without `--share`, go on.
+#[cfg(target_os = "linux")]
 #[test]
-fn an_agent_with_an_instruction_that_isnt_built_yet_fails_before_its_vm_starts() {
-    let scratch = Scratch::new("instructions");
+fn a_run_with_share_and_a_relative_permissions_rule_fails_before_its_vm_starts() {
+    let scratch = Scratch::new("permissions-share");
     fs::create_dir_all(scratch.root.join("kept/notes")).unwrap();
-    let line = "SHARE ./notes ~/notes\nPERMISSIONS -read:~/notes/.env";
-    scratch.build("kept", &format!("{RUNNABLE}{line}\n"));
+    fs::create_dir_all(scratch.root.join("project")).unwrap();
+    let lines = "SHARE ./notes ~/notes\nPERMISSIONS -read:.env\n";
+    scratch.build("kept", &format!("{RUNNABLE}{lines}"));
+    past_checks(&scratch.ap(&["run", "kept", "-p", "hi"], &[]));
     refused(
-        &scratch.ap(&["run", "kept", "-p", "hi"], &[]),
-        "`PERMISSIONS` is not built yet",
+        &scratch.ap(&["run", "kept", "--share", "project", "-p", "hi"], &[]),
+        "`PERMISSIONS -read:.env`: a relative rule in a run with `ap run --share` is not built yet",
     );
+    let lines = "SHARE ./notes ~/notes\nPERMISSIONS -read:~/notes/.env\n";
+    scratch.build("kept", &format!("{RUNNABLE}{lines}"));
+    past_checks(&scratch.ap(&["run", "kept", "--share", "project", "-p", "hi"], &[]));
 }
 
 // spec(PERSIST): Persisted state lives in the store, under the agent's name, together with the sign-in from `AUTH login`.

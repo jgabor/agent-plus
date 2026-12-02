@@ -221,6 +221,9 @@ fn a_file_keeps_the_rule_of_the_path_a_rename_gives_it() {
     // An exchange swaps the two paths.
     let other = guest.walk("other.txt").unwrap();
     fs::write(tree.root.join("kept"), "kept").unwrap();
-    assert_eq!(guest.rename(1, b"other.txt", 1, b"kept", RENAME_EXCHANGE), 0);
+    assert_eq!(
+        guest.rename(1, b"other.txt", 1, b"kept", RENAME_EXCHANGE),
+        0
+    );
     assert_eq!(guest.open(other, 0), Err(EACCES));
 }

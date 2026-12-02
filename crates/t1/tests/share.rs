@@ -390,6 +390,71 @@ fn a_run_shows_a_shared_file_and_nothing_beside_it() {
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
 }
 
+// spec(PERMISSIONS): `PERMISSIONS` decides which files in shares and in persisted state the agent can read and write.
+// spec(PERMISSIONS): `<path>` is a guest path.
+// spec(PERMISSIONS): A relative path resolves against the working directory (see [Run](#run)), so `.env` follows the project the agent is working in.
+// spec(PERMISSIONS): A denied access fails with a permission error.
+// spec(PERMISSIONS): Rules apply to a file's real path, so a symlink can't get around them.
+#[test]
+fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
+    let scratch = Scratch::new("permissions");
+    let dir = scratch.dir("permissions");
+    for path in ["project/.husky", "project/src", "notes/locked"] {
+        fs::create_dir_all(dir.join(path)).unwrap();
+    }
+    for (path, text) in [
+        ("project/.env", "project secret\n"),
+        ("project/.husky/pre-commit", "hook\n"),
+        ("project/src/main.rs", "main\n"),
+        ("notes/.env", "notes env\n"),
+        ("todo.md", "todo\n"),
+    ] {
+        fs::write(dir.join(path), text).unwrap();
+    }
+    std::os::unix::fs::symlink(".env", dir.join("project/alias")).unwrap();
+    scratch.build(
+        "permissions",
+        "ENV FAKE_HARNESS_SLEEP 300\nSHARE ./project rw\nSHARE ./notes /srv/notes\nSHARE ./todo.md /srv/todo.md rw\nWORKDIR ~/project\nPERMISSIONS -read:.env\nPERMISSIONS -write:.husky\nPERMISSIONS -write:/srv/notes/locked\nPERMISSIONS -write:/srv/todo.md\n",
+    );
+    let (run, report, name) = scratch.start("permissions");
+    let name = name.as_str();
+    assert_eq!(
+        string(&report, &["directory"]),
+        "/home/agent/project",
+        "{report}"
+    );
+
+    // A read and a write the rules deny fail, from any process.
+    for script in [
+        "cat .env",
+        "cat ~/project/alias",
+        "echo agent > .husky/pre-commit",
+        "touch .husky/new",
+        "touch /srv/notes/locked/new",
+        "echo agent > /srv/todo.md",
+    ] {
+        failed(&scratch.sh(name, script), "Permission denied");
+    }
+    // A relative rule covers the working directory alone.
+    printed(&scratch.sh(name, "cat /srv/notes/.env"), "notes env\n");
+    // Everything else is allowed.
+    printed(&scratch.sh(name, "cat .husky/pre-commit"), "hook\n");
+    printed(&scratch.sh(name, "cat /srv/todo.md"), "todo\n");
+    printed(&scratch.sh(name, "echo agent > src/main.rs"), "");
+    printed(&scratch.sh(name, "touch /srv/notes/free"), "");
+    let stopped = scratch.ap(&["stop", name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    drop(run);
+    for (path, text) in [
+        ("project/.husky/pre-commit", "hook\n"),
+        ("project/src/main.rs", "agent\n"),
+        ("todo.md", "todo\n"),
+    ] {
+        assert_eq!(fs::read_to_string(dir.join(path)).unwrap(), text, "{path}");
+    }
+    assert!(!dir.join("project/.husky/new").exists());
+}
+
 // spec(SHARE): | copy-on-write (default) | Allowed; kept on your host as the run's pending changes | Unchanged until `ap apply` |
 // spec(SHARE): **Bringing changes back.** Unapplied copy-on-write changes are kept per run, and they survive the end of the run until you apply or discard them.
 // spec(SHARE): The next run starts from your current files, not from earlier unapplied changes.

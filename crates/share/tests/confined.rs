@@ -646,6 +646,39 @@ fn a_confined_server_keeps_only_the_names_it_lists() {
     assert!(!run.join("tree/auth.json").exists());
 }
 
+/// Each server that `share::start` starts takes the rules of its shares.
+#[test]
+fn a_confined_server_refuses_what_its_share_s_rules_deny() {
+    let tree = Tree::new("confined-rules");
+    let directory = File::open(&tree.root).unwrap();
+    let rule = |argument: &str, path: &CStr| share::Rule::read(argument, path.to_owned()).unwrap();
+    let mut roots = Vec::new();
+    for mode in [share::Mode::ReadWrite, share::Mode::ReadOnly] {
+        let mut root = share::Root::new(directory.as_fd(), mode);
+        root.rules = vec![
+            rule("-read:3", c"hello.txt"),
+            rule("-read:4", c"dir/nested.txt"),
+        ];
+        roots.push(root);
+    }
+    let program = env::current_exe().unwrap();
+    let servers = share::start(&program, &roots, &[], None).unwrap();
+    for share::Started {
+        mut process,
+        socket,
+    } in servers.started
+    {
+        let mut guest = Guest::over(socket);
+        for path in ["hello.txt", "dir/nested.txt"] {
+            assert_eq!(guest.read_file(path), Err(EACCES), "{path}");
+        }
+        let node = guest.walk("link").unwrap();
+        assert_eq!(guest.call(READLINK, node, &[]).0, 0);
+        drop(guest);
+        assert!(process.wait().unwrap().success());
+    }
+}
+
 // spec(PERSIST): While job control suspends one run of an agent, the agent's other runs still reach the persisted state.
 #[test]
 fn a_server_that_job_control_stops_while_it_holds_the_records_lets_them_go_first() {

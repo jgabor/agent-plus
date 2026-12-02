@@ -51,13 +51,15 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use agentfile::{
-    Error, Files, Grants, GuestPath, Harness, Instruction, Mcp, Network, Os, Policy, Secrets,
-    Settings, Source, Sources, Text,
+    Auth, Error, Files, Grants, GuestPath, Harness, Instruction, Mcp, Network, Os, Policy, Secrets,
+    Settings, Source, Sources, State, Text,
 };
 use ap::add;
 use ap::fetch::{self, Client, Pin};
 use ap::lock::{self, Companion, Lock, Locked};
 use ap::paths::HostPath;
+
+use super::run::Mount;
 use ap::source::{self, Credentials};
 use extensions::mcp::{Server, Transport};
 use graviola::hashing::sha2::Sha256Context;
@@ -699,6 +701,46 @@ impl Resolved {
     }
 }
 
+/// Checks each `PERMISSIONS` rule against the guest paths of `shares`,
+/// each with whether it is a directory, and of the persisted state, as a
+/// run places it, by SPEC.md's PERMISSIONS. A build can't know a run's
+/// `--share`, so a relative rule resolves against the working directory
+/// the Agentfile gives.
+fn check_rules(
+    instructions: &[Instruction],
+    settings: &Settings,
+    files: &Files,
+    shares: &[(String, bool)],
+) -> Vec<Error> {
+    if files.permissions.is_empty() {
+        return Vec::new();
+    }
+    let kept = |state: State| (files.persist.iter()).any(|persist| persist.state == state);
+    let login = Secrets::read(instructions).is_ok_and(|secrets| secrets.auth == Some(Auth::Login));
+    let harness = settings.agent.harness;
+    let (persisted, _) =
+        ap::adapter::persisted(harness, login, kept(State::Sessions), kept(State::Home));
+    let directory_shares: Vec<&String> = (shares.iter())
+        .filter(|(_, directory)| *directory)
+        .map(|(path, _)| path)
+        .collect();
+    let directory = super::run::working_directory(None, files.workdir.as_ref(), &directory_shares);
+    let shares = shares.iter().map(|(path, directory)| Mount {
+        path,
+        directory: *directory,
+        kept: false,
+    });
+    let persisted = persisted.iter().map(|kept| Mount {
+        path: kept.path,
+        directory: true,
+        kept: true,
+    });
+    let mounts: Vec<Mount> = shares.chain(persisted).collect();
+    super::run::place_rules(&files.permissions, &directory, false, &mounts)
+        .err()
+        .unwrap_or_default()
+}
+
 /// What the lockfile pins, and the download cache that holds it.
 struct Cached<'a> {
     lock: &'a Lock,
@@ -1149,11 +1191,22 @@ fn plan(
     }
     placed.sort_by_key(|layer| layer.line);
     planned.extend(placed);
+    // Each share's guest path, and whether it is a directory.
+    let mut shares = Vec::new();
     for share in &files.share {
-        if let Err(error) = resolved.get(&share.source) {
-            errors.push(fail(share.line, error.to_string()));
+        let directory = resolved.get(&share.source).and_then(|host| host.is_dir());
+        let directory = match directory {
+            Ok(directory) => directory,
+            Err(error) => {
+                errors.push(fail(share.line, error.to_string()));
+                continue;
+            }
+        };
+        if let Some(guest) = guest.iter().find(|path| path.line == share.line) {
+            shares.push((guest.path.clone(), directory));
         }
     }
+    errors.extend(check_rules(instructions, &settings, &files, &shares));
     if !errors.is_empty() {
         errors.sort_by_key(|error| error.line);
         return Err(errors);

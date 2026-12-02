@@ -49,11 +49,25 @@ pub struct Seconds {
 }
 
 /// One test program that a package's `cargo test` ran, named as cargo names
-/// it, such as `tests/ledger.rs`.
+/// it, such as `tests/ledger.rs`, and what its tests took when that is known.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
     pub package: String,
     pub name: String,
+    pub seconds: f64,
+    pub tests: Option<Tests>,
+}
+
+/// What the tests of a test program took: how many ran, the name and the
+/// seconds of the one that took longest, and the sum of their seconds.
+///
+/// A test's seconds run from when libtest started it to when its line came.
+/// With several threads, they also count the time the test waited for a CPU
+/// while others ran, and the sum can be more than the program's seconds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tests {
+    pub count: usize,
+    pub longest: Option<(String, f64)>,
     pub seconds: f64,
 }
 
@@ -82,8 +96,25 @@ impl Seconds {
             .programs
             .iter()
             .map(|program| {
+                let tests = match &program.tests {
+                    None => String::new(),
+                    Some(Tests {
+                        count,
+                        longest,
+                        seconds,
+                    }) => {
+                        let longest = longest.as_ref().map_or(String::new(), |(name, most)| {
+                            format!(
+                                ", longest = {{ name = {}, seconds = {} }}",
+                                toml::quoted(name),
+                                tenths(*most)
+                            )
+                        });
+                        format!(", tests = {count}{longest}, sum = {}", tenths(*seconds))
+                    }
+                };
                 format!(
-                    "{{ package = {}, name = {}, seconds = {} }}",
+                    "{{ package = {}, name = {}, seconds = {}{tests} }}",
                     toml::quoted(&program.package),
                     toml::quoted(&program.name),
                     tenths(program.seconds)
@@ -118,10 +149,8 @@ impl Seconds {
                         seconds.programs.push(Program {
                             package: string(program, "package")?,
                             name: string(program, "name")?,
-                            seconds: match program.get("seconds") {
-                                Some(value) => number(value, "seconds")?,
-                                None => return Err("a program has no `seconds`".to_string()),
-                            },
+                            seconds: required(program, "seconds")?,
+                            tests: Tests::parse(program)?,
                         });
                     }
                 }
@@ -155,6 +184,33 @@ impl Seconds {
     }
 }
 
+impl Tests {
+    /// What a program's tests took, if it says. Records from before don't.
+    fn parse(program: &Table) -> Result<Option<Tests>, String> {
+        let Some(count) = program.get("tests") else {
+            return Ok(None);
+        };
+        let count = match count {
+            Value::Int(count) => usize::try_from(*count).ok(),
+            _ => None,
+        }
+        .ok_or_else(|| "`tests` isn't a count".to_string())?;
+        let longest = match program.get("longest") {
+            None if count == 0 => None,
+            None => return Err("a program with tests has no `longest`".to_string()),
+            Some(Value::Table(longest)) => {
+                Some((string(longest, "name")?, required(longest, "seconds")?))
+            }
+            Some(_) => return Err("`longest` isn't a table".to_string()),
+        };
+        Ok(Some(Tests {
+            count,
+            longest,
+            seconds: required(program, "sum")?,
+        }))
+    }
+}
+
 impl Downloads {
     pub fn show(&self) -> String {
         let plural = |count: usize, word: &str| match count {
@@ -178,6 +234,14 @@ fn number(value: &Value, name: &str) -> Result<f64, String> {
     value
         .number()
         .ok_or_else(|| format!("`{name}` isn't a number"))
+}
+
+/// The number at `key` in the table, which must have one.
+fn required(table: &Table, key: &str) -> Result<f64, String> {
+    match table.get(key) {
+        Some(value) => number(value, key),
+        None => Err(format!("`{key}` is missing")),
+    }
 }
 
 impl Record {
@@ -629,7 +693,7 @@ fn read_at(root: &Path, commit: &str, path: &str) -> Result<Record, Problem> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Downloads, Measured, Program, Record, Seconds};
+    use super::{Downloads, Measured, Program, Record, Seconds, Tests};
     use std::collections::BTreeMap;
 
     fn sample(reason: &str) -> Record {
@@ -714,11 +778,30 @@ mod tests {
                 ("lint".to_string(), 41.24),
             ],
             steps: vec![(1, 0.3), (5, 30.0)],
-            programs: vec![Program {
-                package: "xtask".to_string(),
-                name: "tests/nightly.rs".to_string(),
-                seconds: 41.2,
-            }],
+            programs: vec![
+                Program {
+                    package: "xtask".to_string(),
+                    name: "tests/nightly.rs".to_string(),
+                    seconds: 41.2,
+                    tests: Some(Tests {
+                        count: 3,
+                        longest: Some(("a::b".to_string(), 30.1)),
+                        seconds: 52.0,
+                    }),
+                },
+                Program {
+                    package: "ap".to_string(),
+                    name: "doc-tests".to_string(),
+                    seconds: 0.4,
+                    tests: Some(Tests::default()),
+                },
+                Program {
+                    package: "ap".to_string(),
+                    name: "tests/build.rs".to_string(),
+                    seconds: 0.2,
+                    tests: None,
+                },
+            ],
         };
         (
             seconds,
@@ -738,7 +821,7 @@ mod tests {
         let text = record.render();
         assert!(
             text.ends_with(
-                "run_ms = 930\n\n[seconds]\nslot = 12.3\nplace = 0.0\nlint = 41.2\nsteps = { 1 = 0.3, 5 = 30.0 }\nprograms = [{ package = \"xtask\", name = \"tests/nightly.rs\", seconds = 41.2 }]\n\n[downloads]\nlayers = 1\nfiles = 3\n"
+                "run_ms = 930\n\n[seconds]\nslot = 12.3\nplace = 0.0\nlint = 41.2\nsteps = { 1 = 0.3, 5 = 30.0 }\nprograms = [{ package = \"xtask\", name = \"tests/nightly.rs\", seconds = 41.2, tests = 3, longest = { name = \"a::b\", seconds = 30.1 }, sum = 52.0 }, { package = \"ap\", name = \"doc-tests\", seconds = 0.4, tests = 0, sum = 0.0 }, { package = \"ap\", name = \"tests/build.rs\", seconds = 0.2 }]\n\n[downloads]\nlayers = 1\nfiles = 3\n"
             ),
             "{text}"
         );
@@ -816,7 +899,18 @@ mod tests {
             ("steps = { 1 = 0.3, 5 = 30.0 }", "steps = 1"),
             ("steps = { 1 = 0.3,", "steps = { one = 0.3,"),
             ("programs = [", "programs = 2.5\nignored = ["),
-            (", seconds = 41.2 }]", " }]"),
+            (", seconds = 41.2, tests", ", tests"),
+            ("tests = 3,", "tests = -3,"),
+            ("tests = 3,", "tests = 3.5,"),
+            (", longest = { name = \"a::b\", seconds = 30.1 }", ""),
+            ("longest = { name = \"a::b\",", "longest = {"),
+            (", seconds = 30.1 }", " }"),
+            (
+                "longest = { name = \"a::b\", seconds = 30.1 }",
+                "longest = 30.1",
+            ),
+            (", sum = 52.0 }", " }"),
+            ("sum = 0.0 }", "sum = \"none\" }"),
             ("lint = 41.2", "lint = \"slow\""),
             ("layers = 1", "layers = \"one\""),
             ("files = 3\n", ""),

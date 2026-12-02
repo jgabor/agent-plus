@@ -6127,32 +6127,206 @@ fn a_plugin_written_for_claude_code_is_translated_for_codex() {
         file,
         "[plugins.\"tools@ap\"]\nenabled = true\n\n[plugins.\"tidy@ap\"]\nenabled = true\n"
     );
+}
 
-    // Hooks go where the format keeps them, but Codex loads none from a
-    // root `plugin.json`.
-    fs::create_dir_all(dir.join("tools/hooks")).unwrap();
-    fs::write(
-        dir.join("tools/hooks/hooks.json"),
-        "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"true\"}]}]}}\n",
+/// Writes `hooks/hooks.json` in the plugin at `dir`, with a hook that runs
+/// `true` on each of `events`.
+fn plugin_hooks(dir: &Path, events: &[&str]) {
+    let events: Vec<String> = (events.iter())
+        .map(|event| {
+            format!(
+                "\"{event}\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"true\"}}]}}]"
+            )
+        })
+        .collect();
+    fs::create_dir_all(dir.join("hooks")).unwrap();
+    let hooks = format!("{{\"hooks\": {{{}}}}}\n", events.join(", "));
+    fs::write(dir.join("hooks/hooks.json"), hooks).unwrap();
+}
+
+// spec(PLUGIN): A plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks from a root `plugin.json`.
+// spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components of the neutral model.
+// spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
+#[test]
+fn a_plugin_with_a_hook_codex_fires_gets_codex_s_compatibility_manifest() {
+    let scratch = Scratch::new("plugin-codex-hook");
+    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
+    let tools = dir.join("tools");
+    claude_plugin(&tools, Some("tools"));
+    // `Notification` is Claude Code's, and Codex never fires it.
+    plugin_hooks(&tools, &["Stop", "Notification"]);
+    // Codex would read each of these in place of what `ap` writes. It reads
+    // a root `plugin.json` with any Agent Plugins `$schema`.
+    let schema = "{\"$schema\": \"https://agent-plugins.org/schemas/2.0.0/plugin.schema.json\", \
+                  \"name\": \"tools\"}\n";
+    fs::write(tools.join("plugin.json"), schema).unwrap();
+    fs::write(tools.join(".app.json"), "{\"apps\": {}}\n").unwrap();
+    skill(&tools.join(".codex-plugin/migrated-command-skills/hello"));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        "Agentfile:3: warning: Codex has no commands, so `ap` leaves out the plugin `tools`'s \
+         command `hello`\n\
+         Agentfile:3: warning: Codex never fires `Notification`, so `ap` leaves out the plugin \
+         `tools`'s hooks on it\n"
+    );
+    let at = format!("{CODEX_PLUGINS}/tools/local");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    let paths: Vec<&str> = found.keys().map(String::as_str).collect();
+    assert_eq!(
+        paths,
+        [
+            ".claude-plugin/plugin.json",
+            ".codex-plugin/plugin.json",
+            ".mcp.json",
+            "commands/hello.md",
+            "hooks/hooks.json",
+            "server.sh",
+            "skills/lint/SKILL.md"
+        ]
+    );
+    let file = |path: &str| match &found[path] {
+        common::erofs::Entry::File(_, bytes) => String::from_utf8(bytes.clone()).unwrap(),
+        entry => panic!("{path} is {entry:?}"),
+    };
+    assert_eq!(
+        file(".codex-plugin/plugin.json"),
+        "{\n  \"name\": \"tools\"\n}\n"
+    );
+    // Codex's own form, which starts the server where its `cwd` says, from
+    // the plugin.
+    assert_eq!(
+        file(".mcp.json"),
+        "{\n  \"mcpServers\": {\n    \"notes\": {\n      \"command\": \"./server.sh\",\n      \
+         \"cwd\": \".\"\n    }\n  }\n}\n"
+    );
+    assert_eq!(
+        file("hooks/hooks.json"),
+        "{\n  \"hooks\": {\n    \"Stop\": [{\"hooks\": [{\"type\": \"command\", \
+         \"command\": \"true\"}]}]\n  }\n}\n"
+    );
+    let file = configured(&scratch, "notes", CODEX_MCP).expect("no configuration");
+    assert_eq!(file, "[plugins.\"tools@ap\"]\nenabled = true\n");
+}
+
+// spec(PLUGIN): Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
+// spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
+// spec(Build): Anything it cannot translate is a build warning.
+#[test]
+fn a_plugin_with_only_hooks_codex_never_fires_keeps_a_root_plugin_json() {
+    let scratch = Scratch::new("plugin-codex-unfired");
+    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
+    let tools = dir.join("tools");
+    claude_plugin(&tools, Some("tools"));
+    fs::remove_dir_all(tools.join("commands")).unwrap();
+    plugin_hooks(&tools, &["Notification"]);
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(scratch.agents().list().unwrap().is_empty());
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        "Agentfile:3: warning: Codex never fires `Notification`, so `ap` leaves out the plugin \
+         `tools`'s hooks on it\n"
+    );
+    let at = format!("{CODEX_PLUGINS}/tools/local");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    let paths: Vec<&str> = found.keys().map(String::as_str).collect();
+    assert_eq!(
+        paths,
+        [
+            ".claude-plugin/plugin.json",
+            ".mcp.json",
+            "mcp.json",
+            "plugin.json",
+            "server.sh",
+            "skills/lint/SKILL.md"
+        ]
+    );
+}
+
+// spec(PLUGIN): In a plugin rendered with `.codex-plugin/plugin.json`, each `SKILL.md` inside a skill, no more than 6 folders below `skills/` and in no hidden folder, is checked as a skill of its own, because Codex lists it as one: an invalid one fails the build, and its name joins the check for two components with one name.
+#[test]
+fn a_skill_inside_a_skill_of_a_codex_plugin_is_checked_as_one() {
+    let scratch = Scratch::new("plugin-codex-nested");
+    let codex = |lines: &str| format!("AGENT codex:0.171.0\nOS minimal\n{lines}");
+    let dir = scratch.project("notes", &codex("PLUGIN ./tools\nSKILL ./inner\n"));
+    let write = |agentfile: String| {
+        fs::write(dir.join("Agentfile"), agentfile).unwrap();
+        common::pin_harness(&scratch.home, &dir);
+    };
+    let tools = dir.join("tools");
+    claude_plugin(&tools, Some("tools"));
+    fs::remove_dir_all(tools.join("commands")).unwrap();
+    skill(&tools.join("skills/lint/x/inner"));
+    skill(&dir.join("inner"));
+    // Without a hook, the plugin has a root `plugin.json`, and Codex reads
+    // no skill inside another.
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+    plugin_hooks(&tools, &["Stop"]);
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(message.starts_with("Agentfile:4: "), "{message}");
+    assert!(message.contains("`inner`"), "{message}");
+    assert!(message.contains("line 3"), "{message}");
+
+    // An invalid one fails, and the error names its file, down to the sixth
+    // folder below `skills/`. Below that, in a hidden folder, or behind a
+    // symlink, Codex doesn't look.
+    write(codex("PLUGIN ./tools\n"));
+    let broken = |at: &str| {
+        let dir = tools.join(at);
+        fs::create_dir_all(&dir).unwrap();
+        let text = "---\nname: Broken\ndescription: x\n---\n";
+        fs::write(dir.join("SKILL.md"), text).unwrap();
+    };
+    broken("skills/lint/a/b/c/d/e/f");
+    broken("skills/lint/.hidden/broken");
+    broken("skills/lint/a/.b/broken");
+    fs::create_dir_all(tools.join("skills/lint/linked")).unwrap();
+    symlink(
+        "../a/b/c/d/e/f/SKILL.md",
+        tools.join("skills/lint/linked/SKILL.md"),
     )
     .unwrap();
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let message = stderr(&output);
-    assert!(
-        message.contains("the plugin `tools`'s hooks on `Stop` won't run"),
-        "{message}"
-    );
+    let at = format!("{CODEX_PLUGINS}/tools/local");
     let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
-    assert_eq!(
-        found["hooks/hooks.json"],
-        common::erofs::Entry::File(
-            0o644,
-            b"{\n  \"hooks\": {\n    \"Stop\": [{\"hooks\": [{\"type\": \"command\", \
-              \"command\": \"true\"}]}]\n  }\n}\n"
-                .to_vec()
-        )
+    assert!(
+        found.contains_key("skills/lint/x/inner/SKILL.md"),
+        "{found:?}"
     );
+
+    // A skill inside another where Codex doesn't look is still one of its
+    // own.
+    skill(&tools.join("extra/a/.private/sub"));
+    skill(&tools.join("extra/a"));
+    fs::write(
+        tools.join(".claude-plugin/plugin.json"),
+        "{\"name\": \"tools\", \"skills\": [\"./extra/a/.private/sub\", \"./extra/a\"]}\n",
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    assert!(found.contains_key("skills/a/SKILL.md"), "{found:?}");
+    assert!(found.contains_key("skills/sub/SKILL.md"), "{found:?}");
+    broken("skills/lint/a/b/c/d/e");
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    let file = tools.join("skills/lint/a/b/c/d/e/SKILL.md");
+    assert!(message.contains(&file.display().to_string()), "{message}");
+    assert!(message.contains("`Broken`"), "{message}");
 }
 
 // spec(PLUGIN): `ap` translates it for the harness set by `AGENT`, whatever format the plugin was written in.

@@ -138,15 +138,9 @@ impl Layer {
         let mut found = read_skills(found, &shown, at)?;
         let installed = found.len();
         if let Some(depth) = nested {
-            // A symlink is no `SKILL.md` to the harness.
-            let regular = || (files.iter()).filter_map(|(path, data)| data.map(|_| path));
-            let inside: Vec<&str> = (found.iter())
-                .flat_map(|one| inside(&one.directory, regular(), depth))
-                .collect();
-            for path in inside {
-                let one =
-                    extensions::skill::find(&root, [path], &[], |path| read_listed(&files, path));
-                found.extend(read_skills(one, &shown, at)?);
+            for index in 0..installed {
+                let directory = found[index].directory.clone();
+                found.extend(nested_skills(&root, &files, &directory, depth, &shown, at)?);
             }
         }
         one_name_each(&found, &shown)?;
@@ -333,7 +327,7 @@ impl Layer {
                 dir => format!("{dir}/"),
             };
             let paths = (files.keys()).filter_map(|path| path.strip_prefix(prefix.as_str()));
-            let plugin =
+            let mut plugin =
                 extensions::plugin::read(&name, paths, harness, |path| read(&inside(path)))
                     .map_err(|error| plugin_error(error, |path| at(&inside(path)), &shown))?;
             if crate::adapter::plugin::own(harness, plugin.format) {
@@ -347,6 +341,7 @@ impl Layer {
             } else {
                 let rendering =
                     crate::adapter::plugin::translate(harness, &plugin).map_err(fail)?;
+                let skills = rendering.copied.clone();
                 let copied: Vec<(String, Entry)> = (rendering.copied.into_iter())
                     .filter_map(|(from, to)| {
                         let entry = match from.as_str() {
@@ -366,6 +361,26 @@ impl Layer {
                     put(&mut tree, path, Entry::File(0o644, content));
                 }
                 warnings.extend(rendering.warnings);
+                if let Some(depth) = rendering.nested {
+                    // The harness lists each `SKILL.md` inside a copied
+                    // skill as a skill, found where it is in the plugin as
+                    // written.
+                    let mut rendered = BTreeMap::new();
+                    list_files(&tree, &mut Vec::new(), &mut rendered);
+                    plugin
+                        .skills
+                        .retain(|one| skills.iter().any(|(from, _)| *from == one.directory));
+                    for (from, to) in &skills {
+                        let written = |path: &str| match path.strip_prefix(to.as_str()) {
+                            Some(rest) if from.is_empty() => at(&inside(&rest[1..])),
+                            Some(rest) => at(&inside(&format!("{from}{rest}"))),
+                            None => at(&inside(path)),
+                        };
+                        let nested =
+                            nested_skills(&plugin.name, &rendered, to, depth, &shown, written)?;
+                        plugin.skills.extend(nested);
+                    }
+                }
             }
             let place = crate::adapter::plugin_dir(harness, first + index, &plugin.name);
             put(&mut children, &place, Entry::Dir(dir_mode, tree));
@@ -528,25 +543,31 @@ fn one_name_each(found: &[extensions::skill::Skill], shown: &str) -> io::Result<
     Ok(())
 }
 
-/// Each of `paths` that is a `SKILL.md` inside the skill in `directory`,
-/// in no hidden folder, and no more than `depth` folders below the skills
-/// directory, where the skill's own directory is the first.
-fn inside<'a>(
+/// The skills in the tree whose files are `files` that a harness lists
+/// inside the skill in `directory`, no more than `depth` folders below its
+/// skills directory, as [`crate::adapter::listed_inside`] says, each read
+/// as [`extensions::skill::find`] reads one, with each path as `at` shows
+/// it. A symlink is no `SKILL.md` to the harness.
+fn nested_skills(
+    root: &str,
+    files: &BTreeMap<String, Option<&[u8]>>,
     directory: &str,
-    paths: impl IntoIterator<Item = &'a String>,
     depth: usize,
-) -> impl Iterator<Item = &'a str> {
-    paths.into_iter().map(String::as_str).filter(move |path| {
-        let within = match directory {
-            "" => Some(*path),
-            directory => (path.strip_prefix(directory)).and_then(|rest| rest.strip_prefix('/')),
-        };
-        let Some(folders) = within.and_then(|rest| rest.strip_suffix("/SKILL.md")) else {
-            return false;
-        };
-        let mut folders = folders.split('/');
-        folders.clone().count() < depth && !folders.any(|folder| folder.starts_with('.'))
-    })
+    shown: &str,
+    at: impl Fn(&str) -> String,
+) -> io::Result<Vec<extensions::skill::Skill>> {
+    let mut found = Vec::new();
+    for (path, data) in files {
+        let listed = (path.strip_suffix("/SKILL.md"))
+            .is_some_and(|inner| crate::adapter::listed_inside(inner, directory, depth));
+        if data.is_none() || !listed {
+            continue;
+        }
+        let one =
+            extensions::skill::find(root, [path.as_str()], &[], |path| read_listed(files, path));
+        found.extend(read_skills(one, shown, &at)?);
+    }
+    Ok(found)
 }
 
 fn dir(mode: u16, entries: BTreeMap<Vec<u8>, Entry>) -> erofs::Dir {

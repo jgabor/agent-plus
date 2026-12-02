@@ -740,3 +740,44 @@ fn codex_lists_what_a_plugin_written_for_claude_code_gives_it() {
     // The server ran in the guest, in the plugin, and listed its tool.
     assert!(answers[1].contains(r#""note""#), "{answers:?}");
 }
+
+// spec(PLUGIN): A plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks from a root `plugin.json`.
+#[test]
+fn codex_lists_the_hook_of_a_plugin_written_for_claude_code() {
+    let scratch = Scratch::new("codex-plugin-hook");
+    let pin = pin("codex");
+    let line = plugin(&scratch, "hooked", "claude");
+    let hooks = scratch.root.join("hooked/plugin/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(
+        hooks.join("hooks.json"),
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo stopped-by-plugin"}]}]}}"#,
+    )
+    .unwrap();
+    scratch.build(
+        "hooked",
+        &format!(
+            "AGENT codex:{}\nOS minimal\nNETWORK -\nMODE auto\n{line}",
+            pin.version
+        ),
+        &pin.lock,
+    );
+    let mut run = Interactive::start(scratch.run("hooked"));
+    let name = listed(&scratch, &mut run);
+    let answers = app_server(
+        &scratch,
+        &name,
+        Mode::Auto,
+        &[
+            ("hooks/list", "{}"),
+            ("skills/list", "{}"),
+            ("mcpServerStatus/list", "{}"),
+        ],
+    );
+    assert!(answers[0].contains("stopped-by-plugin"), "{answers:?}");
+    assert!(answers[0].contains(r#""source":"plugin""#), "{answers:?}");
+    assert!(answers[1].contains("tidy-plugin"), "{answers:?}");
+    // The server ran in the guest, in the plugin, and listed its tool.
+    assert!(answers[2].contains("jot"), "{answers:?}");
+    assert!(answers[2].contains(r#""note""#), "{answers:?}");
+}

@@ -205,7 +205,8 @@ pub fn commit_deltas(dir: &Path, chains: &[&[&str]], size: u64) {
     }
     let trailer = sha1_smol::Sha1::from(&pack).digest().bytes();
     pack.extend_from_slice(&trailer);
-    run_with(dir, &["index-pack", "--stdin"], &pack);
+    // In one thread, so that it holds one blob at a time.
+    run_with(dir, &["index-pack", "--threads=1", "--stdin"], &pack);
 
     let listing = run(
         dir,

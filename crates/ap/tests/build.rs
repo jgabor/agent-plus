@@ -3964,13 +3964,13 @@ fn a_remote_source_with_a_delta_of_512_mib_fetches() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }
 
-/// From #1409: as above, but beside four blobs of 480 MiB, each a delta
-/// against a base of its own, which come to more than the limit together,
-/// in a private source whose fetch reads your global configuration, which
+/// From #1409: the remote's commit holds four blobs of 480 MiB, each a
+/// delta against a base of its own, which come to more than the limit
+/// together, in a private source whose fetch reads your global configuration, which
 /// asks git to resolve deltas in 16 threads. The `git` that fetches them
 /// holds one at a time, and the build passes.
 // spec(Sources): As `git` fetches, it holds no object larger than 512 MiB in memory.
-// spec(Sources): It resolves the objects it fetches one at a time, whatever your `git` configuration says.
+// spec(Sources): `git` resolves the objects it fetches one at a time, whatever your `git` configuration says.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_source_with_deltas_of_480_mib_on_several_bases_fetches() {
@@ -3986,7 +3986,8 @@ fn a_remote_source_with_deltas_of_480_mib_on_several_bases_fetches() {
 /// From #1409: as above, but five blobs of about 240 MiB, each a delta
 /// against the one before, which git would otherwise keep, as the bases of
 /// the next, in the cache your global configuration makes 4 GiB.
-// spec(Sources): It resolves the objects it fetches one at a time, whatever your `git` configuration says.
+// spec(Sources): `git` resolves the objects it fetches one at a time, whatever your `git` configuration says.
+// spec(Sources): Beside the one it resolves and its base, it keeps no more than 96 MiB of them in memory.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_remote_source_with_a_chain_of_deltas_of_240_mib_fetches() {

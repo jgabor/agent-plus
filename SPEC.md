@@ -1461,9 +1461,11 @@ SKILL ./skills/my-skill
   limits the set.
 - A subdirectory that the source's commit doesn't have is an error that
   names it.
-- `ap build` reads none of a remote `SKILL`'s objects larger than 512 MiB.
-  At a larger one, it fails with an error that names the source. It fails
-  the same way when it would install more than 256 skills. It fails the
+- `ap build` reads none of a remote `SKILL`'s objects or pack indexes
+  larger than 512 MiB. At a larger one, it fails with an error that names
+  the source. It fails the same way when a remote `SKILL`'s pack indexes
+  are larger than 512 MiB in all, before it reads one. It fails the same
+  way when it would install more than 256 skills. It fails the
   same way when the skills would take more than 4 GiB in their layer,
   where each file, directory, and symlink takes its size in whole blocks
   of 4 KiB, and at least one. It fails the same way when finding the

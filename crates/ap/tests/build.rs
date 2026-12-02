@@ -3849,11 +3849,11 @@ fn a_repo_with_an_object_larger_than_512_mib_fails_before_it_reads_it() {
 }
 
 /// From #1240: a build fetches the remote into one pack in the download
-/// cache, whose index is then a byte more than 512 MiB long, which costs
-/// almost nothing as a sparse file. Or a second pack holds the commit, and
-/// each index is 512 MiB long, which the limit allows alone but not in all.
-/// A new destination misses the layer, so the next build reads the cached
-/// fetch, and fails before it reads an index, within a fixed memory.
+/// cache, whose index is then a byte more than 512 MiB long, as
+/// `oversize_pack_indexes` makes it. Or each of two indexes is 512 MiB
+/// long, which the limit allows alone but not in all. A new destination
+/// misses the layer, so the next build reads the cached fetch, and fails
+/// before it reads an index, within a fixed memory.
 // spec(REPO): `ap build` reads none of a `REPO`'s objects or pack indexes larger than 512 MiB.
 // spec(REPO): At a larger one, it fails with an error that names the source.
 // spec(REPO): It fails the same way when the `REPO`'s pack indexes are larger than 512 MiB in all, before it reads one.
@@ -3867,31 +3867,7 @@ fn a_repo_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it() {
         let dir = scratch.project("notes", &with_repo(&line));
         scratch.build(&dir, &[]);
 
-        let cache = scratch.home.join(".cache/ap/git");
-        let fetched = cache.join(remote.head());
-        if case == "indexes" {
-            let head = format!("{}\n", remote.head());
-            let args = ["pack-objects", "-q", "objects/pack/pack"];
-            common::repo::run_with(&fetched, &args, head.as_bytes());
-        }
-        let pack = fetched.join("objects/pack");
-        let indexes = fs::read_dir(&pack)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().is_some_and(|it| it == "idx"))
-            .collect::<Vec<_>>();
-        assert_eq!(indexes.len(), if case == "index" { 1 } else { 2 });
-        let each = if case == "index" {
-            (512 << 20) + 1
-        } else {
-            512 << 20
-        };
-        for idx in &indexes {
-            let writable = std::os::unix::fs::PermissionsExt::from_mode(0o644);
-            fs::set_permissions(idx, writable).unwrap();
-            let idx = fs::OpenOptions::new().write(true).open(idx);
-            idx.unwrap().set_len(each).unwrap();
-        }
+        let why = oversize_pack_indexes(&scratch, &remote, case == "indexes");
         fs::write(
             dir.join("Agentfile"),
             with_repo(&format!("REPO {} ~/tools\n", remote.url)),
@@ -3902,16 +3878,45 @@ fn a_repo_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it() {
         common::repo::limit_memory(&mut command, 1 << 30);
         let output = command.output().unwrap();
 
-        let why = match case {
-            "index" => format!("{} is larger than the limit", indexes[0].display()),
-            _ => format!(
-                "the pack indexes in {} are larger than the limit in all",
-                pack.display()
-            ),
-        };
         let message = stderr(&output);
         assert_eq!(output.status.code(), Some(1), "{message}");
         assert_eq!(message, format!("Agentfile:3: {}: {why}\n", remote.url));
+    }
+}
+
+/// Grows the pack indexes of `remote`'s fetch in the download cache past
+/// the limit, which costs almost nothing as sparse files: its one index to
+/// a byte more than 512 MiB, or, when `in_all`, each of two to 512 MiB,
+/// after a second pack holds the commit. Returns why `ap build` refuses
+/// them.
+#[cfg(target_os = "linux")]
+fn oversize_pack_indexes(scratch: &Scratch, remote: &Remote, in_all: bool) -> String {
+    let fetched = scratch.home.join(".cache/ap/git").join(remote.head());
+    if in_all {
+        let head = format!("{}\n", remote.head());
+        let args = ["pack-objects", "-q", "objects/pack/pack"];
+        common::repo::run_with(&fetched, &args, head.as_bytes());
+    }
+    let pack = fetched.join("objects/pack");
+    let indexes = fs::read_dir(&pack)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|it| it == "idx"))
+        .collect::<Vec<_>>();
+    assert_eq!(indexes.len(), if in_all { 2 } else { 1 });
+    let each = if in_all { 512 << 20 } else { (512 << 20) + 1 };
+    for idx in &indexes {
+        let writable = std::os::unix::fs::PermissionsExt::from_mode(0o644);
+        fs::set_permissions(idx, writable).unwrap();
+        let idx = fs::OpenOptions::new().write(true).open(idx);
+        idx.unwrap().set_len(each).unwrap();
+    }
+    match in_all {
+        false => format!("{} is larger than the limit", indexes[0].display()),
+        true => format!(
+            "the pack indexes in {} are larger than the limit in all",
+            pack.display()
+        ),
     }
 }
 
@@ -4709,7 +4714,7 @@ fn a_remote_skill_that_names_one_tree_many_times_fails_within_a_bound() {
 /// From #1225: the remote's root is a skill that holds `big`, a byte more
 /// than 512 MiB of zeros, which git compresses to about half a MiB. `ap
 /// build` fails before it inflates it, within a fixed memory.
-// spec(SKILL): `ap build` reads none of a remote `SKILL`'s objects larger than 512 MiB.
+// spec(SKILL): `ap build` reads none of a remote `SKILL`'s objects or pack indexes larger than 512 MiB.
 // spec(SKILL): At a larger one, it fails with an error that names the source.
 #[cfg(target_os = "linux")]
 #[test]
@@ -4731,6 +4736,36 @@ fn a_remote_skill_with_an_object_larger_than_512_mib_fails_before_it_reads_it() 
         "{message}"
     );
     assert!(message.contains("larger than the limit"), "{message}");
+}
+
+/// From #1425: a build fetches the remote, whose root is a skill, and its
+/// pack indexes then grow past the limit, alone or in all, as
+/// `oversize_pack_indexes` makes them. Every build reads the skills from
+/// the cached fetch, so the next one fails before it reads an index,
+/// within a fixed memory.
+// spec(SKILL): `ap build` reads none of a remote `SKILL`'s objects or pack indexes larger than 512 MiB.
+// spec(SKILL): At a larger one, it fails with an error that names the source.
+// spec(SKILL): It fails the same way when a remote `SKILL`'s pack indexes are larger than 512 MiB in all, before it reads one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_remote_skill_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it() {
+    for case in ["index", "indexes"] {
+        let scratch = Scratch::new(&format!("skill-large-{case}"));
+        let remote = skill_at_root(&scratch);
+        let line = format!("SKILL {}\n", remote.url);
+        let dir = scratch.project("notes", &with_repo(&line));
+        scratch.build(&dir, &[]);
+
+        let why = oversize_pack_indexes(&scratch, &remote, case == "indexes");
+
+        let mut command = scratch.command(&dir, &["build"], &[], "");
+        common::repo::limit_memory(&mut command, 1 << 30);
+        let output = command.output().unwrap();
+
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{message}");
+        assert_eq!(message, format!("Agentfile:3: {}: {why}\n", remote.url));
+    }
 }
 
 /// From #1225: the remote holds 257 skills. Without names, `ap build`

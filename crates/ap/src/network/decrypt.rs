@@ -207,18 +207,17 @@ impl Decrypted {
         to: SocketAddr,
         reads: Reads,
     ) -> Decrypted {
-        let name = name.to_ascii_lowercase();
         Decrypted {
             id,
             upstream,
             check: match reads {
-                Reads::Requests | Reads::Hosts => NameCheck::requests(&name),
-                Reads::Injects { .. } => NameCheck::injecting(&name),
+                Reads::Requests | Reads::Hosts => NameCheck::requests(name),
+                Reads::Injects { .. } => NameCheck::injecting(name),
             },
             reads,
             since: Instant::now(),
             injects: false,
-            name: name.trim_end_matches('.').to_owned(),
+            name: agentfile::normal_host(name),
             address: to.ip(),
             port: to.port(),
             stage: Stage::First,
@@ -518,12 +517,8 @@ impl Decrypted {
                     Err(_) => return Err(not_http("a client hello it can't read")),
                 };
                 let server = accepted.client_hello().server_name().map(str::to_owned);
-                let agrees = server.as_deref().map(|server| {
-                    server
-                        .trim_end_matches('.')
-                        .eq_ignore_ascii_case(&self.name)
-                });
-                match (self.reads, agrees) {
+                let agreed = server.as_deref().map(|server| agrees(server, &self.name));
+                match (self.reads, agreed) {
                     (_, Some(true)) => self.injects = injection.binds(&self.name),
                     _ if required => return Err(refused("a request without its key")),
                     (Reads::Requests | Reads::Hosts, None) => {}
@@ -789,9 +784,28 @@ fn not_http(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, NotHttp(why))
 }
 
+/// Whether a client hello's `server` names `name`, a connection's name in
+/// the form [`agentfile::normal_host`] gives.
+fn agrees(server: &str, name: &str) -> bool {
+    agentfile::normal_host(server) == name
+}
+
 fn waited(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::agrees;
+
+    #[test]
+    fn a_server_name_agrees_only_as_the_one_host_name_function_reads_it() {
+        assert!(agrees("host.ap.internal", "host.ap.internal"));
+        assert!(agrees("Host.AP.internal.", "host.ap.internal"));
+        assert!(!agrees("host.ap.internal..", "host.ap.internal"));
+        assert!(agrees("host.ap.internal..", "host.ap.internal."));
+    }
 }

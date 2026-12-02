@@ -2016,6 +2016,16 @@ fn ap_stop_resumes_a_suspended_ap_run_and_stops_the_run() {
         assert!(Instant::now() < deadline, "the stop didn't reach ap run");
         thread::sleep(Duration::from_millis(10));
     }
+    // Then `ap run` resumes the run's other processes.
+    let others = &processes[1..];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while others.iter().any(|pid| stopped(*pid)) {
+        assert!(Instant::now() < deadline, "ap run didn't resume the run");
+        thread::sleep(Duration::from_millis(10));
+    }
+    // Job control suspends them again, as a thread of `ap run` that found
+    // `SIGTTOU` not yet ignored, and so set out to stop its job, can.
+    job.signal("-TTOU");
     let output = exec_within(
         &scratch,
         &name,

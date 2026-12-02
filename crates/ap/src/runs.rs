@@ -62,7 +62,10 @@
 //! process, so `ap stop` reads its end once the VM has stopped. From the
 //! stop on, the terminal's job control no longer suspends `ap run`, so it
 //! gets that far even from the background of its terminal. `ap stop`
-//! resumes `ap run` alone, so `ap run` resumes the run's other processes.
+//! resumes `ap run` alone, so `ap run` resumes the run's other processes,
+//! every [`RESUME_EVERY`] while it holds the connection: a thread of `ap
+//! run` that found job control not yet ignored can still suspend its whole
+//! job after the first time.
 //!
 //! `ap run` writes what it shows of the run's output to the run's log, in the
 //! same messages the run process sends it, and `ap logs` reads them back.
@@ -137,6 +140,11 @@ pub const CALLBACK_WAIT: Duration = Duration::from_secs(5 * 60);
 /// for a reason that isn't the connection's own, such as a full table of
 /// files, before it tries again, so that the failure doesn't spin it.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+
+/// How often a stop resumes what job control can suspend again while it
+/// waits: `ap stop` resumes the run's `ap run`, and `ap run` the run's other
+/// processes.
+pub const RESUME_EVERY: Duration = Duration::from_millis(10);
 
 /// How long a harness has to exit after `SIGTERM`, before `ap stop` powers
 /// the VM off.
@@ -524,7 +532,7 @@ impl Execs {
                 ignore_job_control();
                 if self.send_whole(STOP, &[]).is_ok() {
                     // Held until `ap stop` hangs up, or this process exits.
-                    let _ = io::copy(&mut reader, &mut io::sink());
+                    let _ = hold_resuming(&stream, resume_paused);
                 }
                 return;
             }
@@ -1147,6 +1155,11 @@ fn ignore_job_control() {
         // either signal.
         unsafe { libc::signal(signal, libc::SIG_IGN) };
     }
+    resume_paused();
+}
+
+/// Resumes the run's other processes, in case job control suspended them.
+fn resume_paused() {
     // Held while it signals, so none of them is reaped meanwhile.
     let paused = PAUSED_WITH.lock().unwrap_or_else(PoisonError::into_inner);
     for pid in paused.iter() {
@@ -1156,10 +1169,32 @@ fn ignore_job_control() {
     }
 }
 
+/// Reads `stream` until its other end hangs up, and calls `resume` first
+/// and every [`RESUME_EVERY`] meanwhile, so that job control can't hold
+/// back for long what the other end waits for.
+pub fn hold_resuming(stream: &UnixStream, mut resume: impl FnMut()) -> io::Result<()> {
+    stream.set_read_timeout(Some(RESUME_EVERY))?;
+    loop {
+        resume();
+        match (&*stream).read(&mut [0; 64]) {
+            Ok(0) => return Ok(()),
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 /// The run's other processes, which job control pauses with `ap run`: the
 /// run process, the share servers, and the network process. `ap stop`
-/// resumes `ap run` alone, so `ap run` resumes these once the stop reaches
-/// it, and nothing else in its job. Each is a child of `ap run` that it
+/// resumes `ap run` alone, so `ap run` resumes these while it holds the
+/// stop, and nothing else in its job. Each is a child of `ap run` that it
 /// hasn't reaped while it is listed, so its id is still its own.
 static PAUSED_WITH: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 

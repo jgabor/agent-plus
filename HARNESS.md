@@ -239,7 +239,7 @@ are that record's.
 
 The bench runs 15 interleaved pairs of base and candidate runs. The
 candidate's value is its median, and the base's is that less the median
-difference within a pair. Both runs of a pair see the same machine, so a
+difference within a pair. The two runs of a pair are moments apart, so a
 machine that speeds up or slows down partway through the bench changes one
 pair's difference, and not the comparison. A change that worsens a budget by
 more than its band fails, unless its ledger record has a reason, taken from

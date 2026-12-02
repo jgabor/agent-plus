@@ -748,11 +748,11 @@ fn measure<'a>(
 /// The base's value and the candidate's median, in milliseconds. Each pair
 /// swaps which build goes first, so that neither build always runs on a
 /// machine the other just warmed. The base's value is the candidate's median
-/// less the median difference within a pair. Both runs of a pair see the same
-/// machine, so a machine that speeds up or slows down partway through moves no
-/// difference but the one pair's it changed in. Compared median to median, it
-/// could leave one more run of a build on each side of the change, and put
-/// the two medians either side of it.
+/// less the median difference within a pair. The two runs of a pair are
+/// moments apart, so a machine that speeds up or slows down partway through
+/// moves no difference but the one pair's it changed in. Compared median to
+/// median, it could leave one more run of a build on each side of the change,
+/// and put the two medians either side of it.
 fn interleaved(
     base: &Path,
     candidate: &Path,
@@ -795,9 +795,9 @@ fn run_once(binary: &Path) -> Result<f64, Problem> {
     Ok(elapsed)
 }
 
-/// The boot medians of both builds, or of the candidate alone when the base
-/// has no `ap boot`. One warm-up run each comes first, and every run shares
-/// `home`, so no download is timed.
+/// The boot times of both builds, as `interleaved` compares them, or the
+/// candidate's median alone when the base has no `ap boot`. One warm-up run
+/// each comes first, and every run shares `home`, so no download is timed.
 fn boots(
     base: &Path,
     candidate: &Path,
@@ -847,8 +847,9 @@ fn no_boot(binary: &Path) -> Problem {
     Problem(format!("`{} boot` isn't a command", binary.display()))
 }
 
-/// The medians of rebuilding the fixed directory with nothing changed, for
-/// both builds, or for the candidate alone when the base has no `ap build`.
+/// The times of rebuilding the fixed directory with nothing changed, for both
+/// builds as `interleaved` compares them, or the candidate's median alone when
+/// the base has no `ap build`.
 /// Each build has a `HOME` of its own, so neither reads the other's store,
 /// and its download cache holds the harness the lockfile pins. Each builds
 /// its own copy of the directory, so neither reads a lockfile the other
@@ -1009,8 +1010,9 @@ fn build_once(
     Ok(Some(elapsed))
 }
 
-/// The medians of `once` running the agent `agentfile` headless, for both
-/// builds, or for the candidate alone when the base has no `ap run`. Each
+/// What `once` measures of running the agent `agentfile` headless, for both
+/// builds as `interleaved` compares them, or the candidate's median alone when
+/// the base has no `ap run`. Each
 /// build of `ap` builds an agent of its own, named for it, so each runs what
 /// it built. All of them share one `HOME`, so they share one store, and the
 /// download cache holds the fake harness that the lockfiles pin. Each builds

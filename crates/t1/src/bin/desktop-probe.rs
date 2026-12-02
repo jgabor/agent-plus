@@ -1,6 +1,10 @@
 //! The harness for `t1`'s check of the desktop's start, run in the guest by
 //! `ap`'s init, as `agent`. It prints, a line each:
 //!
+//! - `harness <variables>`, with `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` as
+//!   `name=value` words.
+//! - `exec <variables>`, as a command beside the harness has them, once
+//!   `desktop-probe variables` runs there, which writes them to [`FIFO`].
 //! - `before compositors=<count> online=<bytes> total=<bytes>`, before any
 //!   program connects to the desktop, with how many processes run the
 //!   compositor that the kernel command line names, and the memory as
@@ -26,6 +30,29 @@ use guest::root;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
+
+/// Where a command beside the harness writes its variables, and the
+/// harness reads them.
+const FIFO: &str = "/tmp/variables";
+
+/// The desktop's variables, as `name=value` words.
+fn variables() -> String {
+    let value = |name| std::env::var(name).unwrap_or_default();
+    let names = ["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"];
+    names
+        .map(|name| format!("{name}={}", value(name)))
+        .join(" ")
+}
+
+/// Makes [`FIFO`], unless the other side made it first.
+fn make_fifo() {
+    let path = std::ffi::CString::new(FIFO).unwrap();
+    // SAFETY: the path is a C string that outlives the call.
+    if unsafe { libc::mkfifo(path.as_ptr(), 0o600) } != 0 {
+        let error = io::Error::last_os_error();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
+    }
+}
 
 fn say(line: &str) {
     // The host reads whole lines, so each goes out in one write.
@@ -96,9 +123,8 @@ fn kill(pid: i32) {
     let pidfd = pidfd as libc::c_int;
     let signal = std::ptr::null::<libc::siginfo_t>();
     // SAFETY: a null `siginfo_t` asks for what `kill` would send.
-    let sent = unsafe {
-        libc::syscall(libc::SYS_pidfd_send_signal, pidfd, libc::SIGKILL, signal, 0)
-    };
+    let sent =
+        unsafe { libc::syscall(libc::SYS_pidfd_send_signal, pidfd, libc::SIGKILL, signal, 0) };
     assert_eq!(sent, 0, "{}", io::Error::last_os_error());
     // A pidfd reads as ready once its process has ended.
     let mut ended = libc::pollfd {
@@ -119,6 +145,19 @@ fn main() {}
 
 #[cfg(target_os = "linux")]
 fn main() {
+    make_fifo();
+    if std::env::args().nth(1).as_deref() == Some("variables") {
+        // Opening blocks until the harness opens the other end.
+        fs::write(FIFO, format!("{}\n", variables())).unwrap();
+        return;
+    }
+    say(&format!("harness {}", variables()));
+    let mut beside = String::new();
+    BufReader::new(fs::File::open(FIFO).unwrap())
+        .read_line(&mut beside)
+        .unwrap();
+    say(&format!("exec {}", beside.trim_end()));
+
     let line = fs::read_to_string("/proc/cmdline").unwrap();
     let compositor = root::compositor(&line).expect("a desktop");
     say(&format!("before {}", state(compositor)));

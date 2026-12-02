@@ -89,9 +89,7 @@ use std::io::{self, IsTerminal, PipeReader, PipeWriter, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{
-    DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt, chown, fchown,
-};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt, chown, fchown};
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -604,10 +602,7 @@ fn desktop(env: &mut Vec<(Vec<u8>, Vec<u8>)>) -> Result<(), String> {
 /// display device, and the input devices to `agent`.
 fn display_socket() -> io::Result<UnixListener> {
     let directory = Path::new(RUNTIME_DIRECTORY);
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)?;
+    fs::create_dir_all(directory)?;
     // A symlink here would hand its target to the agent.
     if !fs::symlink_metadata(directory)?.is_dir() {
         return Err(io::Error::other(format!(

@@ -963,6 +963,9 @@ The `desktop` tier starts lazily: when a program in the guest first opens
 the display, on the first computer-use call, or when a window opens with
 `--gui`. Until then it costs disk space, not memory.
 
+In the `desktop` tier, `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` name the
+display's socket, for the harness and for each command that `ap exec` runs.
+
 **Compositor.** The desktop runs our own Wayland compositor, built on
 Smithay, with XWayland for X11 apps. X11-only tools, such as `xdotool`,
 can't see native Wayland windows, so agents use the tools below.

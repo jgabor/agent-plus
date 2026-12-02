@@ -6,7 +6,7 @@
 #![cfg(target_os = "linux")]
 
 use ap::boot::{self, COMPOSITOR, DESKTOP_MEMORY, Guest, Input, Report};
-use guest::protocol::{Start, ToGuest};
+use guest::protocol::{Exec, Start, ToGuest};
 use std::fs;
 use std::time::Duration;
 use t1::{desktop, guest_binary, kernel, pattern};
@@ -46,7 +46,10 @@ fn screen_with_window(width: u32, height: u32) -> Vec<u8> {
 /// Where `seen` first differs from `expected`, as x and y.
 fn first_difference(seen: &[u8], expected: &[u8]) -> Option<(usize, usize)> {
     assert_eq!(seen.len(), expected.len());
-    let at = seen.iter().zip(expected).position(|(seen, drawn)| seen != drawn)?;
+    let at = seen
+        .iter()
+        .zip(expected)
+        .position(|(seen, drawn)| seen != drawn)?;
     Some((at / 3 % WIDTH as usize, at / 3 / WIDTH as usize))
 }
 
@@ -63,6 +66,7 @@ fn decoded(png: &[u8]) -> Vec<u8> {
     pixels
 }
 
+// spec(OS): In the `desktop` tier, `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` name the display's socket, for the harness and for each command that `ap exec` runs.
 // spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
 #[test]
 fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
@@ -85,6 +89,13 @@ fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
     ];
     files.extend(compositor.iter().map(desktop::File::entry));
     let input = Input::new([-1, -1]);
+    // A command beside the harness, as `ap exec` runs one, which the guest
+    // runs once the harness has started.
+    let exec = Exec {
+        argv: vec![b"/desktop-probe".to_vec(), b"variables".to_vec()],
+        terminal: None,
+    };
+    input.send_exec(1, &ToGuest::Exec(exec)).unwrap();
     let guest = Guest {
         kernel: (&image).into(),
         init: (&init).into(),
@@ -118,22 +129,35 @@ fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
         .unwrap_or_else(|| panic!("{status:?}\n{}\n{stderr}", String::from_utf8_lossy(&stdout)));
     let (said, png) = stdout.split_at(end + 1);
     let said = String::from_utf8(said.to_vec()).unwrap();
-    assert!(matches!(status, Ok(Some(0))), "{status:?}\n{said}\n{stderr}");
+    assert!(
+        matches!(status, Ok(Some(0))),
+        "{status:?}\n{said}\n{stderr}"
+    );
     let lines: Vec<&str> = said.lines().collect();
+
+    // The harness, and a command beside it, find the desktop's socket.
+    let variables = "WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000";
+    assert_eq!(lines[0], format!("harness {variables}"), "{said}\n{stderr}");
+    assert_eq!(lines[1], format!("exec {variables}"), "{said}\n{stderr}");
+    let lines = &lines[2..];
 
     // Before any program opens the display, nothing runs it, and the
     // memory is what the guest booted with.
-    let before = lines[0].strip_prefix("before ").expect(&said);
-    assert_eq!(value(before, "compositors"), 0, "{said}");
-    assert_eq!(value(before, "online"), BOOT_MEMORY, "{said}");
+    let before = lines[0]
+        .strip_prefix("before ")
+        .unwrap_or_else(|| panic!("{said}\n{stderr}"));
+    assert_eq!(value(before, "compositors"), 0, "{said}\n{stderr}");
+    assert_eq!(value(before, "online"), BOOT_MEMORY, "{said}\n{stderr}");
 
     // The first program to open it gets its window, on the screen the host
     // reads, from the one compositor its connection started, with the
     // memory grown.
-    assert_eq!(lines[1], "first shown 1280 300", "{said}");
-    let after = lines[2].strip_prefix("after ").expect(&said);
-    assert_eq!(value(after, "compositors"), 1, "{said}");
-    assert_eq!(value(after, "online"), DESKTOP_MEMORY, "{said}");
+    assert_eq!(lines[1], "first shown 1280 300", "{said}\n{stderr}");
+    let after = lines[2]
+        .strip_prefix("after ")
+        .unwrap_or_else(|| panic!("{said}\n{stderr}"));
+    assert_eq!(value(after, "compositors"), 1, "{said}\n{stderr}");
+    assert_eq!(value(after, "online"), DESKTOP_MEMORY, "{said}\n{stderr}");
     let (header, png) = png.split_at(png.iter().position(|byte| *byte == b'\n').unwrap() + 1);
     let header = String::from_utf8_lossy(header);
     let length = header.trim().strip_prefix("screenshot ").map(str::parse);
@@ -146,7 +170,7 @@ fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
 
     // Once the compositor has ended, the next program to open the display
     // starts it again, and the screen shows that program's window alone.
-    assert_eq!(lines[3], "second shown 640 200", "{said}");
+    assert_eq!(lines[3], "second shown 640 200", "{said}\n{stderr}");
     let screen = screen.expect("the VMM's copy of the screen");
     assert_eq!(
         first_difference(&screen, &screen_with_window(640, 200)),

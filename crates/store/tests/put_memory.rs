@@ -1,6 +1,6 @@
 //! Putting a layer holds no second copy of it. A build puts a harness layer
 //! of hundreds of megabytes, and a proof builds several agents side by side
-//! under one memory limit. Each test counts what its thread allocates.
+//! under one memory limit. The test counts what its thread allocates.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

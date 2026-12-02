@@ -270,11 +270,51 @@ fn a_run_without_a_prompt_or_with_i_is_interactive_and_needs_a_terminal() {
 fn a_flag_that_isnt_built_yet_is_named() {
     let scratch = Scratch::new("flags");
     scratch.build("runnable", RUNNABLE);
-    for flag in ["-t", "--gui", "--approve=grants"] {
+    for flag in ["-t", "--approve=grants"] {
         let output = scratch.ap(&["run", "runnable", flag, "-p", "hi"], &[]);
         let name = flag.split('=').next().unwrap();
         refused(&output, &format!("`ap run {name}` is not built yet"));
     }
+}
+
+// spec(Run): On a session with no Wayland socket, `--gui` fails with status 125 before the run starts, and says that it needs one.
+// spec(Run): With any tier but `desktop`, `--gui` fails with status 125 before the run starts, and names the agent's tier.
+#[cfg(target_os = "linux")]
+#[test]
+fn gui_needs_a_wayland_socket_and_the_desktop_tier() {
+    let scratch = Scratch::new("gui");
+    scratch.build("runnable", RUNNABLE);
+    let args = ["run", "runnable", "--gui", "-p", "hi"];
+    let needs = "`ap run --gui` needs a Wayland socket, and this session has none";
+    // No variable names a socket.
+    refused(&scratch.ap(&args, &[]), needs);
+    // The variables name one that is missing.
+    let runtime = scratch.root.join("runtime");
+    fs::create_dir_all(&runtime).unwrap();
+    let session = [
+        ("XDG_RUNTIME_DIR", runtime.to_str().unwrap()),
+        ("WAYLAND_DISPLAY", "wayland-0"),
+    ];
+    refused(&scratch.ap(&args, &session), needs);
+    // With a socket that takes connections, the tier is what fails. It is
+    // bound through a short link, because a socket's address holds about
+    // 104 bytes, fewer than a deep checkout's target directory needs.
+    let socket = runtime.join("wayland-0");
+    let short = Path::new("/tmp").join(format!("ap-run-gui-{}", std::process::id()));
+    let _ = fs::remove_file(&short);
+    std::os::unix::fs::symlink(&runtime, &short).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(short.join("wayland-0")).unwrap();
+    assert!(socket.exists());
+    let session = [
+        ("XDG_RUNTIME_DIR", short.to_str().unwrap()),
+        ("WAYLAND_DISPLAY", "wayland-0"),
+    ];
+    refused(
+        &scratch.ap(&args, &session),
+        "`ap run --gui` needs `OS desktop`, and agent runnable has `OS minimal`",
+    );
+    drop(listener);
+    fs::remove_file(&short).unwrap();
 }
 
 #[cfg(target_os = "linux")]

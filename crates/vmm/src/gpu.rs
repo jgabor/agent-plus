@@ -11,16 +11,34 @@
 //! Every command comes from the guest, so nothing in it is trusted. A command
 //! the device can't serve gets an error, and the resources it holds are
 //! bounded in count and in bytes.
+//!
+//! A window in another process can show the screen, through [`Shared`]: a
+//! memory file that each flush writes too, and a stream on which the device
+//! says which part of the screen the flush changed, one [`DAMAGE`] message a
+//! rectangle.
 
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
 
 use crate::memory::GuestMemory;
+use crate::sys::Mapping;
 use crate::virtio::{Chain, Transport};
 
 /// The width of the screen, in pixels.
 pub const WIDTH: u32 = 1280;
 /// The height of the screen, in pixels.
 pub const HEIGHT: u32 = 800;
+
+/// The bytes of the screen in a [`Shared`] file: `WIDTH` by `HEIGHT`
+/// pixels, row by row from the top left, each four bytes of blue, green,
+/// red, and zero, which Wayland calls `xrgb8888`.
+pub const SHARED_BYTES: usize = (WIDTH * HEIGHT * 4) as usize;
+/// The bytes of a message that says which part of the screen changed: the
+/// rectangle's left, top, width, and height, each a little-endian `u32`.
+pub const DAMAGE: usize = 16;
 
 const DEVICE_ID: u32 = 16;
 const QUEUE_SIZE: u16 = 256;
@@ -72,6 +90,93 @@ pub struct Gpu {
     pieces: usize,
     scanout: Option<Scanout>,
     screen: Option<Box<[u8]>>,
+    shared: Option<Shared>,
+}
+
+/// The screen, shared with a window in another process: a memory file that
+/// holds it, as [`SHARED_BYTES`] says, and a stream that says which parts
+/// changed. The stream never holds the device back. What it can't take now
+/// waits, merged into one rectangle, for the next flush.
+pub struct Shared {
+    pixels: Mapping,
+    damage: UnixStream,
+    /// What changed that the stream hasn't taken yet.
+    waiting: Option<Rect>,
+    /// The end of a message that the stream took only part of.
+    unsent: Vec<u8>,
+    /// The window's end is gone, so nothing more is said.
+    gone: bool,
+}
+
+impl Shared {
+    /// Shares the screen through `file`, which holds at least
+    /// [`SHARED_BYTES`] and can't shrink, and `damage`. It maps the file, so
+    /// a process that will confine itself makes this first.
+    pub fn new(file: &File, damage: UnixStream) -> io::Result<Self> {
+        if file.metadata()?.len() < SHARED_BYTES as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the shared screen's file is too small",
+            ));
+        }
+        damage.set_nonblocking(true)?;
+        Ok(Self {
+            pixels: Mapping::shared(file.as_fd(), SHARED_BYTES)?,
+            damage,
+            waiting: None,
+            unsent: Vec::new(),
+            gone: false,
+        })
+    }
+
+    /// The file's bytes.
+    fn pixels(&mut self) -> &mut [u8] {
+        // SAFETY: the mapping holds `len` bytes, readable and writable, for
+        // as long as `self` lives, and this borrows `self` mutably. Another
+        // process can write them meanwhile, which changes only the pixels.
+        unsafe { std::slice::from_raw_parts_mut(self.pixels.start(), self.pixels.len()) }
+    }
+
+    /// Says that `rect` of the screen changed, with what waited before it.
+    fn changed(&mut self, rect: Rect) {
+        self.waiting = Some(self.waiting.map_or(rect, |waiting| waiting.union(rect)));
+        if self.gone {
+            return;
+        }
+        if self.unsent.is_empty()
+            && let Some(rect) = self.waiting.take()
+        {
+            self.unsent = damage_message(rect).to_vec();
+        }
+        while !self.unsent.is_empty() {
+            match self.damage.write(&self.unsent) {
+                Ok(written) => drop(self.unsent.drain(..written)),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => {
+                    self.gone = true;
+                    return;
+                }
+            }
+            if self.unsent.is_empty()
+                && let Some(rect) = self.waiting.take()
+            {
+                self.unsent = damage_message(rect).to_vec();
+            }
+        }
+    }
+}
+
+/// The message that says `rect` of the screen changed.
+fn damage_message(rect: Rect) -> [u8; DAMAGE] {
+    let mut message = [0; DAMAGE];
+    for (at, field) in [rect.x, rect.y, rect.width, rect.height]
+        .into_iter()
+        .enumerate()
+    {
+        message[at * 4..at * 4 + 4].copy_from_slice(&field.to_le_bytes());
+    }
+    message
 }
 
 struct Resource {
@@ -140,6 +245,15 @@ impl Gpu {
             pieces: 0,
             scanout: None,
             screen: None,
+            shared: None,
+        }
+    }
+
+    /// The device, with its screen shared through `shared` too.
+    pub fn sharing(shared: Shared) -> Self {
+        Self {
+            shared: Some(shared),
+            ..Self::new()
         }
     }
 
@@ -351,15 +465,35 @@ impl Gpu {
             .min(shown.rect.y + shown.rect.height)
             .min(shown.rect.y + HEIGHT);
         let [red, green, blue] = resource.format.0;
+        let mut shared = self.shared.as_mut().map(Shared::pixels);
         for y in top..bottom {
             let row = (y * resource.width) as usize;
             let screen_row = ((y - shown.rect.y) * WIDTH) as usize;
             for x in left..right {
                 let from = (row + x as usize) * BYTES_PER_PIXEL as usize;
                 let pixel = &resource.pixels[from..from + BYTES_PER_PIXEL as usize];
-                let to = (screen_row + (x - shown.rect.x) as usize) * 3;
-                screen[to..to + 3].copy_from_slice(&[pixel[red], pixel[green], pixel[blue]]);
+                let at = screen_row + (x - shown.rect.x) as usize;
+                screen[at * 3..at * 3 + 3].copy_from_slice(&[
+                    pixel[red],
+                    pixel[green],
+                    pixel[blue],
+                ]);
+                if let Some(shared) = &mut shared {
+                    let to = at * BYTES_PER_PIXEL as usize;
+                    shared[to..to + 4].copy_from_slice(&[pixel[blue], pixel[green], pixel[red], 0]);
+                }
             }
+        }
+        if let Some(shared) = &mut self.shared
+            && left < right
+            && top < bottom
+        {
+            shared.changed(Rect {
+                x: left - shown.rect.x,
+                y: top - shown.rect.y,
+                width: right - left,
+                height: bottom - top,
+            });
         }
         Ok(())
     }
@@ -438,6 +572,22 @@ impl Gpu {
         let backing = resource.backing.take().ok_or(ERR_UNSPEC)?;
         self.pieces -= backing.pieces.len();
         Ok(())
+    }
+}
+
+impl Rect {
+    /// The smallest rectangle that holds both.
+    fn union(self, other: Rect) -> Rect {
+        let left = self.x.min(other.x);
+        let top = self.y.min(other.y);
+        let right = (self.x + self.width).max(other.x + other.width);
+        let bottom = (self.y + self.height).max(other.y + other.height);
+        Rect {
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
+        }
     }
 }
 
@@ -692,9 +842,13 @@ mod tests {
 
     impl Driver {
         fn new() -> Self {
+            Self::with(Gpu::new())
+        }
+
+        fn with(device: Gpu) -> Self {
             let mut driver = Self {
                 memory: GuestMemory::new(MEMORY).unwrap(),
-                device: Gpu::new(),
+                device,
                 published: [0; 2],
             };
             driver.start();
@@ -1398,5 +1552,116 @@ mod tests {
             .write(available(0) + 2, &1_u16.to_le_bytes())
             .unwrap();
         assert!(!driver.set(QUEUE_NOTIFY, 0));
+    }
+
+    /// A file that holds a shared screen, its device, and the window's end
+    /// of the stream.
+    fn shared(name: &str) -> (File, Driver, UnixStream) {
+        let path = std::env::temp_dir().join(format!("ap-gpu-{name}-{}", std::process::id()));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        file.set_len(SHARED_BYTES as u64).unwrap();
+        let (vmm, window) = UnixStream::pair().unwrap();
+        let driver = Driver::with(Gpu::sharing(Shared::new(&file, vmm).unwrap()));
+        (file, driver, window)
+    }
+
+    /// The rectangles the window's end has been told of, as left, top,
+    /// width, and height, without waiting for more.
+    fn told(window: &mut UnixStream) -> Vec<[u32; 4]> {
+        window.set_nonblocking(true).unwrap();
+        let mut bytes = Vec::new();
+        let mut buffer = [0; 4096];
+        loop {
+            match std::io::Read::read(window, &mut buffer) {
+                Ok(0) => break,
+                Ok(read) => bytes.extend_from_slice(&buffer[..read]),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("{error}"),
+            }
+        }
+        assert_eq!(bytes.len() % DAMAGE, 0);
+        (bytes.as_chunks::<DAMAGE>().0.iter())
+            .map(|message| std::array::from_fn(|at| u32_at(message, at * 4)))
+            .collect()
+    }
+
+    fn file_bytes(file: &File) -> Vec<u8> {
+        let mut bytes = vec![0; SHARED_BYTES];
+        std::os::unix::fs::FileExt::read_exact_at(file, &mut bytes, 0).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_shared_screen_gets_each_flush_and_hears_which_part_changed() {
+        let (file, mut driver, mut window) = shared("flush");
+        driver.shown(1);
+        driver.draw(pattern);
+        assert_eq!(driver.transfer(1, SCREEN, 0), OK_NODATA);
+        assert!(told(&mut window).is_empty(), "nothing before the flush");
+        assert_eq!(driver.flush(1, SCREEN), OK_NODATA);
+        let xrgb: Vec<u8> = (0..HEIGHT)
+            .flat_map(|y| (0..WIDTH).map(move |x| pattern(x, y)))
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        assert_eq!(file_bytes(&file), xrgb);
+        assert_eq!(told(&mut window), [SCREEN]);
+        assert_eq!(driver.flush(1, [10, 20, 30, 40]), OK_NODATA);
+        assert_eq!(told(&mut window), [[10, 20, 30, 40]]);
+
+        // The scanout shows the resource from (100, 50) on, so a flush is
+        // told in the screen's places, and only where the screen shows it.
+        let shown = [100, 50, WIDTH - 100, HEIGHT - 50];
+        assert_eq!(driver.set_scanout(0, 1, shown), OK_NODATA);
+        assert_eq!(driver.flush(1, [0, 0, 50, 50]), OK_NODATA);
+        assert_eq!(driver.flush(1, [90, 40, 20, 20]), OK_NODATA);
+        assert_eq!(driver.flush(1, [1200, 700, 80, 100]), OK_NODATA);
+        assert_eq!(told(&mut window), [[0, 0, 10, 10], [1100, 650, 80, 100]]);
+    }
+
+    #[test]
+    fn what_the_stream_can_t_take_waits_merged_for_the_next_flush() {
+        let (_file, mut driver, mut window) = shared("full");
+        driver.shown(1);
+        // The window reads nothing, until the stream is full.
+        let full = driver.device.shared.as_mut().unwrap();
+        let mut filled = 0;
+        while full.damage.write(&[0]).is_ok() {
+            filled += 1;
+        }
+        assert_eq!(driver.flush(1, [1, 1, 1, 1]), OK_NODATA);
+        assert_eq!(driver.flush(1, [10, 10, 10, 10]), OK_NODATA);
+        let mut junk = vec![0; filled];
+        std::io::Read::read_exact(&mut window, &mut junk).unwrap();
+        assert_eq!(driver.flush(1, [30, 5, 10, 10]), OK_NODATA);
+        assert_eq!(told(&mut window), [[1, 1, 1, 1], [10, 5, 30, 15]]);
+    }
+
+    #[test]
+    fn a_window_that_is_gone_changes_nothing_for_the_guest() {
+        let (file, mut driver, window) = shared("gone");
+        drop(window);
+        driver.shown(1);
+        driver.draw(pattern);
+        driver.transfer(1, SCREEN, 0);
+        assert_eq!(driver.flush(1, SCREEN), OK_NODATA);
+        assert_eq!(driver.flush(1, SCREEN), OK_NODATA);
+        assert_eq!(driver.device.screen(), Some(&screen_of(pattern)[..]));
+        assert_eq!(file_bytes(&file)[4..8], pattern(1, 0).to_le_bytes());
+    }
+
+    #[test]
+    fn a_file_too_small_for_the_screen_is_refused() {
+        let (file, _, _) = shared("small");
+        file.set_len(SHARED_BYTES as u64 - 1).unwrap();
+        let (vmm, _window) = UnixStream::pair().unwrap();
+        let error = Shared::new(&file, vmm).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 }

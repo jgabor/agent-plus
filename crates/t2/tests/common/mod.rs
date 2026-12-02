@@ -290,6 +290,46 @@ pub fn extensions(scratch: &Scratch, name: &str) -> &'static str {
     "SKILL ./skills/tidy-notes\nMCP ./mcp\n"
 }
 
+/// Puts beside the Agentfile of the agent `name` a plugin, `tools`, at
+/// `./plugin`, written for `written_for`, `claude` or `codex`, in that
+/// harness's own format: the skill `tidy-plugin`, the MCP server `jot`, a
+/// copy of [`MCP_SERVER`] in the plugin, and for Claude Code the command
+/// `hello`. Returns the line that installs it.
+pub fn plugin(scratch: &Scratch, name: &str, written_for: &str) -> &'static str {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch.root.join(name).join("plugin");
+    let skill = dir.join("skills/tidy-plugin");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: tidy-plugin\ndescription: Tidies plugins.\n---\nTidy the plugins.\n",
+    )
+    .unwrap();
+    fs::write(dir.join("server.sh"), MCP_SERVER).unwrap();
+    fs::set_permissions(dir.join("server.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    match written_for {
+        "claude" => {
+            fs::create_dir_all(dir.join(".claude-plugin")).unwrap();
+            fs::create_dir_all(dir.join("commands")).unwrap();
+            fs::write(
+                dir.join(".claude-plugin/plugin.json"),
+                r#"{"name":"tools"}"#,
+            )
+            .unwrap();
+            fs::write(dir.join("commands/hello.md"), "Say hello.\n").unwrap();
+            let servers = r#"{"mcpServers":{"jot":{"command":"${CLAUDE_PLUGIN_ROOT}/server.sh"}}}"#;
+            fs::write(dir.join(".mcp.json"), servers).unwrap();
+        }
+        _ => {
+            let manifest = r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"tools"}"#;
+            fs::write(dir.join("plugin.json"), manifest).unwrap();
+            let servers = r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"jot":{"type":"stdio","command":"./server.sh"}}}"#;
+            fs::write(dir.join("mcp.json"), servers).unwrap();
+        }
+    }
+    "PLUGIN ./plugin\n"
+}
+
 /// Waits until `ap ps` lists the run that `run` started, and returns its
 /// name. Fails if `ap run` exits first, or the run never starts.
 pub fn listed(scratch: &Scratch, run: &mut Interactive) -> String {

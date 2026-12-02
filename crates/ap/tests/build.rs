@@ -5975,6 +5975,8 @@ fn a_plugin_the_reader_rejects_fails_and_names_its_line_and_file() {
 // spec(Build): Anything it cannot translate is a build warning.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
 // spec(PLUGIN): `ap build --strict` makes that an error.
+// spec(PLUGIN): A plugin rendered from another format keeps its other files, so a script that a server or a hook runs is still there.
+// spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components of the neutral model.
 #[test]
 fn a_plugin_written_for_claude_code_is_translated_for_codex() {
     let scratch = Scratch::new("plugin-to-codex");
@@ -6055,6 +6057,8 @@ fn a_plugin_written_for_claude_code_is_translated_for_codex() {
 // spec(Build): Anything it cannot translate is a build warning.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
 // spec(PLUGIN): `ap build --strict` makes that an error.
+// spec(PLUGIN): A plugin rendered from another format keeps its other files, so a script that a server or a hook runs is still there.
+// spec(PLUGIN): `ap` takes out each file and folder that the harness would read a component from, and puts there the components of the neutral model.
 #[test]
 fn a_plugin_written_for_codex_is_translated_for_claude_code() {
     let scratch = Scratch::new("plugin-to-claude");
@@ -6164,6 +6168,153 @@ fn a_plugin_written_for_codex_is_translated_for_claude_code() {
         &format!("{CLAUDE_PLUGINS}/1"),
     );
     assert!(!found.contains_key("hooks/hooks.json"), "{found:?}");
+}
+
+// spec(PLUGIN): In a plugin's MCP servers, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` for Codex, and the other way around for Claude Code.
+// spec(PLUGIN): A stdio server's command that names a file in the plugin starts with `${CLAUDE_PLUGIN_ROOT}/` for Claude Code, and with `./` for Codex.
+// spec(PLUGIN): Codex starts a plugin's stdio server only by a bare command or a path in the plugin.
+// spec(PLUGIN): A server rendered for Codex with another command produces a build warning that names it, and isn't installed.
+// spec(PLUGIN): One with a `${VAR}` that Codex doesn't set, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`, produces a build warning that names it, and gets the text as it is.
+#[test]
+fn a_plugin_s_servers_get_the_variables_and_commands_of_the_harness() {
+    let scratch = Scratch::new("plugin-servers");
+    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
+    let tools = dir.join("tools");
+    claude_plugin(&tools, Some("tools"));
+    fs::write(
+        tools.join(".mcp.json"),
+        r#"{"mcpServers": {
+            "notes": {"command": "bin/serve", "args": ["${CLAUDE_PLUGIN_ROOT}/a", "${CLAUDE_PLUGIN_DATA}"], "env": {"KEY": "${KEY}"}},
+            "bare": {"command": "node"},
+            "fixed": {"command": "/usr/bin/serve"}
+        }}"#,
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let message = stderr(&output);
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines.len(), 3, "{message}");
+    assert!(
+        lines
+            .iter()
+            .all(|line| line.starts_with("Agentfile:3: warning: "))
+    );
+    let warned = |what: &[&str]| {
+        lines
+            .iter()
+            .any(|line| what.iter().all(|w| line.contains(w)))
+    };
+    assert!(warned(&["command `hello`"]), "{message}");
+    assert!(warned(&["server `fixed`", "`/usr/bin/serve`"]), "{message}");
+    assert!(warned(&["server `notes`", "`${KEY}`"]), "{message}");
+    let found = plugin_files(
+        &scratch,
+        "notes",
+        "PLUGIN ./tools",
+        &format!("{CODEX_PLUGINS}/tools/local"),
+    );
+    let common::erofs::Entry::File(_, mcp) = &found["mcp.json"] else {
+        panic!("{found:?}");
+    };
+    // In the file's order.
+    let expected = "{\n  \"$schema\": \"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json\",\n  \
+         \"mcpServers\": {\n    \"notes\": {\n      \"type\": \"stdio\",\n      \
+         \"command\": \"./bin/serve\",\n      \"args\": [\"${PLUGIN_ROOT}/a\", \
+         \"${PLUGIN_DATA}\"],\n      \"env\": {\"KEY\": \"${KEY}\"}\n    },\n    \"bare\": {\n      \
+         \"type\": \"stdio\",\n      \"command\": \"node\"\n    }\n  }\n}\n";
+    assert_eq!(String::from_utf8_lossy(mcp), expected);
+
+    // And the other way around, for Claude Code.
+    fs::write(
+        dir.join("Agentfile"),
+        "AGENT claude\nOS minimal\nPLUGIN ./other\n",
+    )
+    .unwrap();
+    let other = dir.join("other");
+    agent_plugin(&other, "other");
+    fs::write(
+        other.join("mcp.json"),
+        r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {
+            "notes": {"type": "stdio", "command": "./bin/serve", "args": ["${PLUGIN_ROOT}/a", "${PLUGIN_DATA}"], "cwd": "./work"}
+        }}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(other.join("work")).unwrap();
+    fs::write(other.join("work/keep"), "").unwrap();
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let found = plugin_files(
+        &scratch,
+        "notes",
+        "PLUGIN ./other",
+        &format!("{CLAUDE_PLUGINS}/1"),
+    );
+    let common::erofs::Entry::File(_, mcp) = &found[".mcp.json"] else {
+        panic!("{found:?}");
+    };
+    let mcp = String::from_utf8_lossy(mcp);
+    assert!(
+        mcp.contains(
+            "\"sh\", \"${CLAUDE_PLUGIN_ROOT}/work\", \"${CLAUDE_PLUGIN_ROOT}/bin/serve\", \
+             \"${CLAUDE_PLUGIN_ROOT}/a\", \"${CLAUDE_PLUGIN_DATA}\"]"
+        ),
+        "{mcp}"
+    );
+}
+
+// spec(PLUGIN): A plugin rendered for Codex whose name a root `plugin.json` can't have is an error that names it.
+#[test]
+fn a_plugin_whose_name_codex_can_t_take_fails_for_codex() {
+    let scratch = Scratch::new("plugin-codex-name");
+    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
+    claude_plugin(&dir.join("tools"), Some("My_Tools"));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    assert!(message.contains("`My_Tools`"), "{message}");
+    assert!(scratch.agents().list().unwrap().is_empty());
+}
+
+// spec(PLUGIN): When the `hooks` key of its `extensions.com.openai` object or, when that object is absent, of `.codex-plugin/plugin.json` names any, a build warning names that key.
+// spec(PLUGIN): Otherwise, a `hooks/hooks.json` gets the warning.
+// spec(PLUGIN): A `hooks` key that is `null` or empty names none.
+#[test]
+fn an_agent_plugins_plugin_s_hooks_are_a_warning_for_codex() {
+    let scratch = Scratch::new("plugin-codex-hooks");
+    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
+    let tools = dir.join("tools");
+    agent_plugin(&tools, "tools");
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    fs::create_dir_all(tools.join("hooks")).unwrap();
+    fs::write(tools.join("hooks/hooks.json"), "{\"hooks\": {}}\n").unwrap();
+    let warned = |manifest: &str| {
+        fs::write(tools.join("plugin.json"), manifest).unwrap();
+        let output = scratch.ap(&dir, &["build", "--strict"]);
+        assert_eq!(output.status.code(), Some(1));
+        stderr(&output)
+    };
+    let schema = "\"$schema\": \"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json\"";
+    let message = warned(&format!("{{{schema}, \"name\": \"tools\"}}"));
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    assert!(message.contains("`hooks/hooks.json`"), "{message}");
+    let message = warned(&format!(
+        "{{{schema}, \"name\": \"tools\", \"extensions\": {{\"com.openai\": {{\"hooks\": \
+         \"./hooks/hooks.json\"}}}}}}"
+    ));
+    assert!(
+        message.contains("`extensions.com.openai.hooks` in `plugin.json`"),
+        "{message}"
+    );
+    // A key that names none leaves `hooks/hooks.json` to the warning.
+    let message = warned(&format!(
+        "{{{schema}, \"name\": \"tools\", \"extensions\": {{\"com.openai\": {{\"hooks\": \
+         []}}}}}}"
+    ));
+    assert!(message.contains("`hooks/hooks.json`"), "{message}");
 }
 
 // spec(PLUGIN): A plugin that ships several manifests is read from the one native to the target harness, then from Agent Plugins 1.0, then from the others in table order.

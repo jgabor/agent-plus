@@ -867,24 +867,8 @@ fn one_owner_s_locks_through_readers_of_two_files_at_one_path_land_on_each_file(
     assert_eq!(guest.lock(SETLK, second, 7, F_RDLCK, 0).0, 0);
     assert!(host_locked(&opened, libc::F_WRLCK as i16));
     assert!(host_locked(&path, libc::F_WRLCK as i16));
-}
-
-#[test]
-fn closing_a_reader_lets_go_only_its_owner_s_locks_on_the_file_it_opened() {
-    let tree = Tree::new("cow-close-one-file");
-    let path = tree.root.join("hello.txt");
-    let mut guest = Guest::cow(&tree.root, &pending(&tree));
-    let hello = guest.walk("hello.txt").unwrap();
-    let first = guest.open(hello, 0).unwrap();
-    // You keep the file it opened under another name, and replace it.
-    let opened = tree.root.join("hello.txt~");
-    fs::rename(&path, &opened).unwrap();
-    fs::write(&path, b"yours, again").unwrap();
-    assert_eq!(guest.walk("hello.txt"), Ok(hello));
-    let second = guest.open(hello, 0).unwrap();
-    assert_eq!(guest.lock(SETLK, first, 7, F_RDLCK, 0).0, 0);
-    assert_eq!(guest.lock(SETLK, second, 7, F_RDLCK, 0).0, 0);
-    // The guest closes the reader of the file that replaced it.
+    // Closing the reader of the file that replaced it lets go only the
+    // owner's lock on that file.
     let mut flush = second.to_le_bytes().to_vec();
     flush.extend([0; 8]);
     flush.extend(7u64.to_le_bytes());

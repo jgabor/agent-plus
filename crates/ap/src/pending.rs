@@ -1236,9 +1236,8 @@ struct Replacing {
 
 impl Replacing {
     /// Each path the agent changed where a git-ignored file its `HEAD`
-    /// holds stays: a directory the agent made, or wrote in, in its place,
-    /// and one it deleted. One of yours there was never the agent's to
-    /// count.
+    /// holds stays: a directory the agent made in its place, and one it
+    /// deleted. One of yours there was never the agent's to count.
     fn stays<'a>(&'a self, records: &'a Records) -> impl Iterator<Item = Vec<u8>> + 'a {
         (self.dirs.iter())
             .filter(|path| records.entries.contains_key(*path))

@@ -1457,7 +1457,8 @@ fn plugin_layer(written_for: agentfile::Harness, harness: agentfile::Harness) ->
 }
 
 // spec(PLUGIN): That model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
-// spec(PLUGIN): Claude Code gets `.claude-plugin/plugin.json`, and Codex gets a root `plugin.json` in the Agent Plugins 1.0 format.
+// spec(PLUGIN): Claude Code gets `.claude-plugin/plugin.json`.
+// spec(PLUGIN): Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
 #[test]
 fn each_adapter_puts_a_plugin_where_its_harness_loads_it() {
     use agentfile::Harness::{Claude, Codex};

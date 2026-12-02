@@ -40,12 +40,12 @@ EOF
 }
 
 # Puts in the directory of the agent `$1` the skill `tidy-notes` at
-# `./skill`, the server `notes` at `./mcp`, and the plugin `tools` at
-# `./plugin`, written for the harness `$2`. The plugin has the skill
-# `tidy-plugin` and the server `jot`, and when written for Claude Code, the
-# command `hello`.
+# `./skills/tidy-notes`, the server `notes` at `./mcp`, and the plugin
+# `tools` at `./plugin`, written for the harness `$2`. The plugin has the
+# skill `tidy-plugin` and the server `jot`, and when written for Claude
+# Code, the command `hello`.
 sources() {
-  skill "$1/skill" tidy-notes
+  skill "$1/skills/tidy-notes" tidy-notes
   mkdir -p "$1/mcp"
   printf '{"mcpServers":{"notes":{"command":"./server.sh"}}}\n' \
     >"$1/mcp/.mcp.json"
@@ -85,7 +85,7 @@ build() {
   fi
   sources "$1" "$2"
   printf 'AGENT %s\nNETWORK -\nPOLICY +\n' "$1" >"$1.grants"
-  printf 'AGENT %s:%s\nOS minimal\nNETWORK -\nPLUGIN ./plugin\nSKILL ./skill\nMCP ./mcp\n' \
+  printf 'AGENT %s:%s\nOS minimal\nNETWORK -\nPLUGIN ./plugin\nSKILL ./skills/tidy-notes\nMCP ./mcp\n' \
     "$1" "$version" >"$1/Agentfile"
   if [ $# -gt 2 ]; then
     if ap build --strict --approve="$1.grants" "$1" </dev/null >/dev/null \

@@ -1,0 +1,4 @@
+share /home/agent keeps everything but .claude/.credentials.json .codex/auth.json .codex/auth.lock .codex/auth.json.lock, over the image's
+share /home/agent shows the image's .claude/CLAUDE.md .claude/settings.json .claude/skills
+share /home/agent/.claude/projects keeps everything
+file /home/agent/.claude.json

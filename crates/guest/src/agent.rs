@@ -15,12 +15,20 @@
 //! Each file the host gives is written in the root then too, once `agent`
 //! has its home, in place of what was there, and belongs to `agent`.
 //!
-//! A directory share can list names that show the image's own files, not
-//! the share's. Before it mounts that share, the guest keeps what the root
-//! has at each of those names, and skips a name the root doesn't have. Once
-//! the share is mounted, it binds each one back over its name, and makes an
-//! empty file or directory in the share for it to cover where the share has
-//! none. What the agent writes there stays in the run's root.
+//! A share can instead hold the upper layer of an overlay on its path, with
+//! what the root has there below it, as [`linux::mount_overlay_share`]
+//! mounts it. Those are mounted before every other share, so each other
+//! share shows over them. A share or a path from the image beneath an
+//! overlay fails when the overlay has a symlink on the way to it, or a file
+//! above it.
+//!
+//! A directory share can list paths beneath it that show the image's own
+//! files, not the share's. Before it mounts any share, the guest keeps
+//! what the root has at each of those paths, and skips a path the root
+//! doesn't have. Once the share is mounted, it binds each one back over its
+//! path, and makes an empty file or directory in the share for it to cover
+//! where the share has none, with the directories above it. What the agent
+//! writes there stays in the run's root.
 //!
 //! Once the shares are mounted, the working directory is resolved, and when
 //! it resolves to another path, each file is written again, through the
@@ -451,11 +459,11 @@ fn place_if_absent(path: &Path, contents: &[u8]) -> io::Result<()> {
     }
 }
 
-/// What the root has at each of `names` in `directory`, with the path it
-/// is shown at again. A name it doesn't have is skipped.
-fn keep_from_image(directory: &Path, names: &[Vec<u8>]) -> Result<Vec<(PathBuf, File)>, String> {
+/// What the root has at each of `paths` beneath `directory`, with the path
+/// it is shown at again. A path it doesn't have is skipped.
+fn keep_from_image(directory: &Path, paths: &[Vec<u8>]) -> Result<Vec<(PathBuf, File)>, String> {
     let mut kept = Vec::new();
-    for name in names {
+    for name in paths {
         let path = directory.join(OsStr::from_bytes(name));
         match linux::open_path(&path, true) {
             Ok(image) => kept.push((path, image)),
@@ -471,13 +479,53 @@ fn keep_from_image(directory: &Path, names: &[Vec<u8>]) -> Result<Vec<(PathBuf, 
     Ok(kept)
 }
 
-/// Binds `image` over `target`, which it makes, empty, if nothing is there.
-/// A symlink there is refused, because a bind would follow it.
+/// Fails unless each name from an overlay in `overlays` down to `path`, as
+/// far as there is one, is neither a symlink nor, above `path`, a file. An
+/// overlay keeps what an earlier run left in it, and the guest mounts and
+/// binds as root, so a symlink there would take a mount anywhere. No
+/// process of the agent's runs yet, so nothing changes between the check
+/// and the mount.
+fn plain_beneath(path: &Path, overlays: &[&Path]) -> io::Result<()> {
+    for overlay in overlays {
+        let Ok(beneath) = path.strip_prefix(overlay) else {
+            continue;
+        };
+        let mut at = overlay.to_path_buf();
+        let mut names = beneath.components().peekable();
+        while let Some(name) = names.next() {
+            at.push(name);
+            let kind = match fs::symlink_metadata(&at) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                kind => kind?.file_type(),
+            };
+            if kind.is_symlink() || (names.peek().is_some() && !kind.is_dir()) {
+                let what = if kind.is_symlink() {
+                    "a symlink"
+                } else {
+                    "a file"
+                };
+                return Err(io::Error::other(format!(
+                    "the agent's {} has {what} at {}",
+                    overlay.display(),
+                    at.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Binds `image` over `target`, which it makes, empty, if nothing is there,
+/// with the directories above it. A symlink there is refused, because a
+/// bind would follow it.
 fn show_from_image(image: &File, target: &Path) -> io::Result<()> {
     // The handle holds what is checked, so nothing can swap a symlink in.
     let open = || linux::open_path(target, false);
     let handle = match open() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
             let made = match image.metadata()?.is_dir() {
                 true => fs::create_dir(target),
                 false => File::create_new(target).map(drop),
@@ -523,17 +571,34 @@ fn harness(start: &Start, resolved: Resolved) -> Result<Command, String> {
         written.push(handle);
     }
     // After the account, which would try to give the agent a share's root.
-    for (index, share) in start.shares.iter().enumerate() {
+    // The overlays first, so every other share shows over them.
+    let shares = start.shares.iter().enumerate();
+    let (overlays, others): (Vec<_>, Vec<_>) = shares.partition(|(_, share)| share.overlay);
+    let mounted: Vec<&Path> = (overlays.iter())
+        .map(|(_, share)| Path::new(OsStr::from_bytes(&share.path)))
+        .collect();
+    let shares: Vec<_> = overlays.into_iter().chain(others).collect();
+    // Before any mount, so each is what the root has, and none is what a
+    // share or a kept home has.
+    let images = (shares.iter())
+        .map(|(_, share)| {
+            keep_from_image(Path::new(OsStr::from_bytes(&share.path)), &share.from_image)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for ((index, share), kept) in shares.into_iter().zip(images) {
         let path = Path::new(OsStr::from_bytes(&share.path));
-        let kept = keep_from_image(path, &share.from_image)?;
         let tag = crate::share::tag(index);
-        match &share.file {
-            None => linux::mount_share(&tag, path),
-            Some(name) => linux::mount_file_share(&tag, OsStr::from_bytes(name), path),
-        }
-        .map_err(|error| format!("can't mount the share at {}: {error}", path.display()))?;
+        let overlays = if share.overlay { &[][..] } else { &mounted[..] };
+        plain_beneath(path, overlays)
+            .and_then(|()| match &share.file {
+                None if share.overlay => linux::mount_overlay_share(&tag, path),
+                None => linux::mount_share(&tag, path),
+                Some(name) => linux::mount_file_share(&tag, OsStr::from_bytes(name), path),
+            })
+            .map_err(|error| format!("can't mount the share at {}: {error}", path.display()))?;
         for (target, image) in kept {
-            show_from_image(&image, &target)
+            plain_beneath(&target, &mounted)
+                .and_then(|()| show_from_image(&image, &target))
                 .map_err(|error| format!("can't show the image's {}: {error}", target.display()))?;
         }
     }
@@ -1013,6 +1078,35 @@ fn status_of_exit(status: ExitStatus) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_beneath_an_overlay_goes_through_no_symlink_and_no_file() {
+        let home = std::env::temp_dir().join(format!("ap-plain-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join("dir/inner")).unwrap();
+        fs::write(home.join("file"), "").unwrap();
+        std::os::unix::fs::symlink("/etc", home.join("link")).unwrap();
+        let overlays = [home.as_path()];
+        let plain = |path: &str| plain_beneath(&home.join(path), &overlays);
+        // What is missing can be made, and only what overlays hold is checked.
+        for fine in ["dir/inner", "dir/new/deeper", "missing/deeper", "file"] {
+            assert!(plain(fine).is_ok(), "{fine}");
+        }
+        assert!(plain_beneath(Path::new("/etc/passwd"), &overlays).is_ok());
+        for refused in ["link", "link/deeper", "file/deeper"] {
+            let error = plain(refused).unwrap_err().to_string();
+            assert!(
+                error.contains(
+                    &home
+                        .join(refused.split('/').next().unwrap())
+                        .display()
+                        .to_string()
+                ),
+                "{refused}: {error}"
+            );
+        }
+        fs::remove_dir_all(&home).unwrap();
+    }
     #[cfg(target_os = "linux")]
     use std::{
         ffi::c_int,

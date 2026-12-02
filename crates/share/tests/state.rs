@@ -569,3 +569,51 @@ fn a_rename_between_two_filesystems_fails_and_changes_nothing() {
     assert_eq!(guest.mode("skills").map(kind), Ok(S_IFDIR));
     assert_eq!(guest.mode("made").map(kind), Ok(S_IFDIR));
 }
+
+#[test]
+fn a_path_forgotten_while_no_server_serves_is_gone_for_the_next_one() {
+    let dir = state("forgotten");
+    let mut guest = serve(&dir);
+    let upper = guest.mkdir(1, b"upper").unwrap();
+    let held = guest.mkdir(upper, b"held").unwrap();
+    write_new(&mut guest, held, b"secret", b"token");
+    write_new(&mut guest, held, b"kept", b"kept");
+    assert_eq!(guest.mknod(held, b"gone", S_IFCHR, 0).map(drop), Ok(()));
+    let inside = guest.mkdir(held, b"dir").unwrap();
+    write_new(&mut guest, inside, b"deep", b"deep");
+    drop(guest);
+    // A server that stopped writing a record left half of one.
+    let records = dir.join("records");
+    let whole = fs::read(&records).unwrap();
+    let mut file = OpenOptions::new().append(true).open(&records).unwrap();
+    file.write_all(b"FILE \"upper/half").unwrap();
+    drop(file);
+
+    let forgotten: [&[u8]; 4] = [
+        b"upper/held/secret",
+        b"upper/held/gone",
+        b"upper/held/dir",
+        b"upper/never",
+    ];
+    share::records::forget(&dir, &forgotten).unwrap();
+    let text = fs::read(&records).unwrap();
+    assert!(
+        text.starts_with(&whole),
+        "{}",
+        String::from_utf8_lossy(&text)
+    );
+    for gone in ["secret", "gone", "dir"] {
+        assert!(!dir.join("tree/upper/held").join(gone).exists(), "{gone}");
+    }
+    let mut guest = serve(&dir);
+    let held = guest.walk("upper/held").unwrap();
+    for gone in [&b"secret"[..], b"gone", b"dir"] {
+        assert_eq!(guest.lookup(held, gone), Err(ENOENT));
+    }
+    assert_eq!(guest.read_file("upper/held/kept").unwrap(), b"kept");
+    drop(guest);
+    // Nothing is left to forget, so the records stay as they are.
+    let text = fs::read(&records).unwrap();
+    share::records::forget(&dir, &forgotten).unwrap();
+    assert_eq!(fs::read(&records).unwrap(), text);
+}

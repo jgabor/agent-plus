@@ -1,7 +1,7 @@
 //! The real system calls.
 
 use crate::protocol::Size;
-use crate::{MOUNTS, Mount, System, net, root};
+use crate::{MOUNTS, Mount, System, net, root, share};
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_long, c_short, c_uint, c_ulong, c_void};
 use std::fs::{File, OpenOptions};
@@ -486,16 +486,13 @@ fn poll_retrying(fds: &mut [PollFd]) -> io::Result<()> {
 /// file, and runs no program as its owner.
 pub fn mount_share(tag: &str, target: &Path) -> io::Result<()> {
     fs::create_dir_all(target)?;
-    let target = target
-        .to_str()
-        .ok_or_else(|| io::Error::other("a share's guest path isn't text"))?;
-    mount_with(tag, target, "virtiofs", MS_NOSUID | MS_NODEV, "")
+    mount_with(tag, &text(target)?, "virtiofs", MS_NOSUID | MS_NODEV, "")
 }
 
 /// Mounts the one file `name` of the share whose device has `tag` at
 /// `target`, which it creates if it is missing, as [`mount_share`] mounts a
-/// directory. The share's root is mounted only on the way, so nothing in
-/// the guest can reach it.
+/// directory. The share's root is mounted only on the way, as [`staged`]
+/// says, so nothing in the guest can reach it.
 pub fn mount_file_share(tag: &str, name: &OsStr, target: &Path) -> io::Result<()> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
@@ -503,26 +500,64 @@ pub fn mount_file_share(tag: &str, name: &OsStr, target: &Path) -> io::Result<()
     if !target.exists() {
         File::create(target)?;
     }
-    let text = |path: &Path| {
-        (path.to_str().map(str::to_owned))
-            .ok_or_else(|| io::Error::other("a share's guest path isn't text"))
-    };
-    // SPEC.md reserves `/run`, so no share is mounted there.
-    let stage = format!("/run/{tag}");
-    let file = text(&Path::new(&stage).join(name))?;
     let target = text(target)?;
-    fs::create_dir_all(&stage)?;
-    mount_with(tag, &stage, "virtiofs", MS_NOSUID | MS_NODEV, "")?;
-    let bound = mount_with(&file, &target, "", MS_BIND, "").and_then(|()| {
+    staged(tag, |stage| {
+        let file = text(&stage.join(name))?;
+        mount_with(&file, &target, "", MS_BIND, "")?;
         // A bind keeps none of the flags of the mount it comes from.
         let flags = MS_REMOUNT | MS_BIND | MS_NOSUID | MS_NODEV;
         mount_with("", &target, "", flags, "")
-    });
+    })
+}
+
+/// Mounts an overlay on `target`, with what `target` holds below, and above
+/// it the [`share::UPPER`] directory of the share whose device has `tag`,
+/// which it makes with `target`'s mode if it is missing. Overlayfs works in
+/// the share's [`share::WORK`] directory, which it makes too. The share's
+/// root is mounted only on the way, as [`staged`] says, because the overlay
+/// keeps a mount of its own.
+pub fn mount_overlay_share(tag: &str, target: &Path) -> io::Result<()> {
+    let target = text(target)?;
+    staged(tag, |stage| {
+        let (upper, work) = (stage.join(share::UPPER), stage.join(share::WORK));
+        let mode = fs::metadata(&target)?.permissions().mode() & 0o7777;
+        match unix_fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), mode).create(&upper) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            made => made?,
+        }
+        fs::create_dir_all(&work)?;
+        let lower = std::slice::from_ref(&target);
+        let options = root::overlay_options(lower, &text(&upper)?, &text(&work)?);
+        mount_with(
+            "overlay",
+            &target,
+            "overlay",
+            MS_NOSUID | MS_NODEV,
+            &options,
+        )
+    })
+}
+
+/// Mounts the share whose device has `tag` in a directory of its own in
+/// `/run`, calls `mount` with that directory, then detaches the share there,
+/// and removes the directory. SPEC.md reserves `/run`, so no share is
+/// mounted there.
+fn staged(tag: &str, mount: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    let stage = format!("/run/{tag}");
+    fs::create_dir_all(&stage)?;
+    mount_with(tag, &stage, "virtiofs", MS_NOSUID | MS_NODEV, "")?;
+    let mounted = mount(Path::new(&stage));
     let staged = CString::new(stage.as_str()).map_err(io::Error::other)?;
     // SAFETY: the path is a `CString` that outlives the call.
-    checked(unsafe { umount2(staged.as_ptr(), MNT_DETACH) })?;
-    fs::remove_dir(&stage)?;
-    bound
+    let detached = checked(unsafe { umount2(staged.as_ptr(), MNT_DETACH) });
+    // The mount's own error says more than what fails after it.
+    mounted.and(detached).and_then(|_| fs::remove_dir(&stage))
+}
+
+/// `path` as text, which `mount` takes.
+fn text(path: &Path) -> io::Result<String> {
+    (path.to_str().map(str::to_owned))
+        .ok_or_else(|| io::Error::other("a share's guest path isn't text"))
 }
 
 /// Binds what `source` is over what `target` is, where it then shows as

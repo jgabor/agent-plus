@@ -95,7 +95,7 @@ pub fn unloaded(harness: Harness, name: &str) -> Option<String> {
 
 /// What a share of the agent's persisted state keeps, from SPEC.md's
 /// `AUTH` and `PERSIST` sections.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Keeps {
     /// The sign-in from `AUTH login`: only these names at the share's root,
     /// each with everything beneath it. What the guest writes at any other
@@ -103,6 +103,11 @@ pub enum Keeps {
     SignIn(&'static [&'static str]),
     /// The conversation history from `PERSIST sessions`: all of it.
     Sessions,
+    /// The home from `PERSIST home`, as the upper layer of an overlay over
+    /// the image's: all of it, with the sign-in from `AUTH login`, but these
+    /// paths beneath it, which the run leaves out, every harness's login
+    /// files without `AUTH login`.
+    Home(Vec<String>),
 }
 
 /// A share of the agent's persisted state that a run mounts.
@@ -111,23 +116,36 @@ pub struct Kept {
     pub keeps: Keeps,
     /// Where the guest mounts it.
     pub path: &'static str,
-    /// The names at its root that show the image's own files, which the
+    /// The paths beneath it that show the image's own files, which the
     /// adapter manages, so they come from the image on every run.
     pub from_image: Vec<&'static str>,
 }
 
+/// Each harness's configuration directory, and the names in it that hold
+/// its sign-in, from SPEC.md's `PERSIST` table, which only `AUTH login`
+/// keeps. Claude Code's first-launch state isn't one of them.
+const LOGIN_FILES: [(&str, &[&str]); 2] = [
+    (claude::CONFIG_DIR, claude::CREDENTIALS),
+    (codex::HOME_DIRECTORY, codex::SIGNED_IN),
+];
+
 /// What a run of `harness` mounts of the agent's persisted state, in the
-/// order the guest mounts it, and the variables the adapter sets for it,
-/// from SPEC.md's `AUTH` and `PERSIST` sections. With `login`, the
-/// harness's configuration directory keeps its sign-in, and Claude Code is
-/// pointed at it with `CLAUDE_CONFIG_DIR`, so its first-launch state is kept
-/// there too. With `sessions`, the directory where the harness keeps its
-/// history, which is inside that one, keeps it, and Codex gets a
-/// `CODEX_SQLITE_HOME` of the run's own, which ends with it.
+/// order the host lists it, and the variables the adapter sets for it,
+/// from SPEC.md's `AUTH` and `PERSIST` sections. With `home`, the home is
+/// kept, with the sign-in in it with `login`, or without `login`, all but
+/// every harness's login files. With `login` alone, the harness's
+/// configuration directory keeps its sign-in. With `login`, Claude Code is
+/// pointed at that directory with `CLAUDE_CONFIG_DIR`, so its first-launch
+/// state is kept there too. With `sessions` or `home`, the
+/// directory where the harness keeps its history, which is inside that
+/// one, keeps it. With `sessions` alone, Codex gets a `CODEX_SQLITE_HOME`
+/// of the run's own, which ends with it. The guest mounts the home first,
+/// so every other share shows over it.
 pub fn persisted(
     harness: Harness,
     login: bool,
     sessions: bool,
+    home: bool,
 ) -> (Vec<Kept>, Vec<(&'static str, &'static str)>) {
     let (directory, signed_in, managed, history): (_, _, &[&str], _) = match harness {
         Harness::Claude => (
@@ -143,32 +161,55 @@ pub fn persisted(
                 codex::INSTRUCTIONS,
                 codex::CONFIGURATION,
                 codex::PLUGIN_STATE,
+                codex::SKILLS,
             ],
             codex::SESSIONS,
         ),
     };
+    let beneath = |root: &str| -> Vec<&'static str> {
+        (managed.iter())
+            .filter_map(|path| path.strip_prefix(root)?.strip_prefix('/'))
+            .collect()
+    };
     let mut kept = Vec::new();
     let mut environment = Vec::new();
-    if login {
-        let from_image = (managed.iter())
-            .filter_map(|path| path.strip_prefix(directory)?.strip_prefix('/'))
-            .collect();
+    if home {
+        // Without `login`, every harness's, so a sign-in kept before a
+        // change of `AGENT` leaves the home too.
+        let left_out = match login {
+            true => Vec::new(),
+            false => (LOGIN_FILES.iter())
+                .flat_map(|(configuration, names)| {
+                    let relative = (configuration.strip_prefix(HOME))
+                        .and_then(|path| path.strip_prefix('/'))
+                        .expect("each harness keeps its configuration in the home");
+                    names.iter().map(move |name| format!("{relative}/{name}"))
+                })
+                .collect(),
+        };
+        kept.push(Kept {
+            keeps: Keeps::Home(left_out),
+            path: HOME,
+            from_image: beneath(HOME),
+        });
+    }
+    if login && !home {
         kept.push(Kept {
             keeps: Keeps::SignIn(signed_in),
             path: directory,
-            from_image,
+            from_image: beneath(directory),
         });
-        if harness == Harness::Claude {
-            environment.push((claude::CONFIG_DIR_VARIABLE, claude::CONFIG_DIR));
-        }
     }
-    if sessions {
+    if login && harness == Harness::Claude {
+        environment.push((claude::CONFIG_DIR_VARIABLE, claude::CONFIG_DIR));
+    }
+    if sessions || home {
         kept.push(Kept {
             keeps: Keeps::Sessions,
             path: history,
             from_image: Vec::new(),
         });
-        if harness == Harness::Codex {
+        if harness == Harness::Codex && !home {
             environment.push((codex::SQLITE_HOME, codex::RUN_SQLITE_HOME));
         }
     }
@@ -653,7 +694,8 @@ fn effort_name(effort: agentfile::Effort) -> &'static str {
     }
 }
 
-/// The guest home directory, which a file share never adds to the workspace.
+/// The agent's home directory in the guest, which a file share never adds
+/// to the workspace, and `PERSIST home` keeps.
 const HOME: &str = "/home/agent";
 
 /// The directories that shares add to the harness's workspace, from SPEC.md's

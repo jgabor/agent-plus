@@ -390,7 +390,6 @@ fn an_agent_with_an_instruction_that_isnt_built_yet_fails_before_its_vm_starts()
     let scratch = Scratch::new("instructions");
     fs::create_dir_all(scratch.root.join("kept/notes")).unwrap();
     for (name, line, refusal) in [
-        ("persisted", "PERSIST home", "PERSIST home"),
         ("ported", "PORT 5173", "PORT"),
         (
             "kept",
@@ -418,11 +417,15 @@ fn a_run_with_persist_sessions_keeps_them_in_the_store_under_the_agent_s_name() 
         &format!("{RUNNABLE}AUTH login\nPERSIST sessions\n"),
     );
     past_checks(&scratch.ap(&["run", "signed", "-p", "hi"], &[]));
+    scratch.build("home", &format!("{RUNNABLE}PERSIST home\n"));
+    past_checks(&scratch.ap(&["run", "home", "-p", "hi"], &[]));
     let state = scratch.home.join(".local/share/ap/state");
     for kept in [
         "kept/sessions/claude/agent",
         "signed/sessions/claude/agent",
         "signed/login/claude",
+        "home/home",
+        "home/sessions/claude/agent",
     ] {
         let kept = state.join(kept);
         assert!(kept.is_dir(), "{kept:?}");
@@ -437,6 +440,34 @@ fn a_run_with_persist_sessions_keeps_them_in_the_store_under_the_agent_s_name() 
     // The run's own directory beside the sign-in went with the run.
     let runs = fs::read_dir(state.join("signed/runs")).unwrap();
     assert_eq!(runs.count(), 0);
+}
+
+// spec(PERSIST): `ap run` removes them when the run ends, and the next run removes what a killed run left.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_with_persist_home_removes_the_login_files_a_killed_run_left() {
+    let scratch = Scratch::new("home-left");
+    scratch.build("home", &format!("{RUNNABLE}PERSIST home\n"));
+    past_checks(&scratch.ap(&["run", "home", "-p", "hi"], &[]));
+    let home = scratch.home.join(".local/share/ap/state/home/home");
+    // What a killed run's server left: the file, and the record of it.
+    let left = home.join("tree/upper/.claude/.credentials.json");
+    fs::create_dir_all(left.parent().unwrap()).unwrap();
+    fs::write(&left, "token\n").unwrap();
+    let record = "FILE \"upper/.claude/.credentials.json\"\n";
+    fs::write(home.join("records"), record).unwrap();
+    // `--resume` fails after the run holds the home, and before it starts,
+    // so `ap run` has no run to clean up after.
+    refused(
+        &scratch.ap(&["run", "--resume", "home", "-p", "hi"], &[]),
+        "agent home has no session in /home/agent to resume",
+    );
+    assert!(!left.exists(), "{left:?}");
+    let records = fs::read_to_string(home.join("records")).unwrap();
+    assert!(
+        records.ends_with("DELETE \"upper/.claude/.credentials.json\"\n"),
+        "{records}"
+    );
 }
 
 /// A session's ID, as Claude Code names one.
@@ -464,11 +495,17 @@ fn ap_run_resume_needs_persisted_sessions_and_a_session_in_the_directory() {
         &scratch.ap(&["run", "--resume", "forgets", "-p", "hi"], &[]),
         "`ap run --resume` needs `PERSIST sessions` or `PERSIST home`",
     );
+    // A home keeps the history where `PERSIST sessions` does.
     scratch.build("home", &format!("{RUNNABLE}PERSIST home\n"));
     refused(
         &scratch.ap(&["run", "home", "--resume", "-p", "hi"], &[]),
-        "`PERSIST home` is not built yet",
+        "agent home has no session in /home/agent to resume",
     );
+    let history = scratch
+        .home
+        .join(".local/share/ap/state/home/sessions/claude/agent/tree");
+    claude_session(&history.join("-home-agent"), "/home/agent");
+    past_checks(&scratch.ap(&["run", "--resume", "home", "-p", "hi"], &[]));
 
     scratch.build("kept", &format!("{RUNNABLE}PERSIST sessions\n"));
     let none = "agent kept has no session in /home/agent to resume";
@@ -534,6 +571,27 @@ fn cached_repo(root: &Path, home: &Path, url: &str) -> String {
         ],
     );
     format!("SOURCE {url} HEAD refs/heads/main {commit}\n")
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_agent_with_repo_and_persist_home_fails_before_its_vm_starts() {
+    let scratch = Scratch::new("repo-home");
+    let dir = scratch.root.join("kept");
+    fs::create_dir_all(&dir).unwrap();
+    let url = "https://localhost:1/tools.git";
+    let source = cached_repo(&scratch.root, &scratch.home, url);
+    let agentfile = format!("{RUNNABLE}REPO {url}\nPERSIST home\n");
+    fs::write(dir.join("Agentfile"), &agentfile).unwrap();
+    common::pin_harness(&scratch.home, &dir);
+    let mut lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
+    lock.push_str(&source);
+    fs::write(dir.join("Agentfile.lock"), lock).unwrap();
+    scratch.build_locked(&dir, &agentfile);
+    refused(
+        &scratch.ap(&["run", "kept", "-p", "hi"], &[]),
+        "`REPO` with `PERSIST home` is not built yet",
+    );
 }
 
 #[cfg(target_os = "linux")]

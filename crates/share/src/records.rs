@@ -2,6 +2,13 @@
 //! server writes and `ap` reads back. The `cow` module of the server says
 //! what each record means.
 
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::FileExt;
+use std::path::Path;
+
 /// Adds a space, then `bytes` quoted, with `\"`, `\\`, and `\xNN` for a
 /// control character or a byte that isn't UTF-8.
 pub fn quote(out: &mut Vec<u8>, bytes: &[u8]) {
@@ -99,4 +106,47 @@ pub fn valid_path(path: &[u8]) -> bool {
         && path
             .split(|&byte| byte == b'/')
             .all(|name| !matches!(name, b"" | b"." | b".."))
+}
+
+/// Removes each of `paths` that is there, with everything beneath it, from
+/// the share of kept state in the directory `state`, for every server that
+/// starts after this: from its tree, after a `DELETE` record for it. It
+/// holds the records' `flock` meanwhile, as a server does, and drops a last
+/// record that a server stopped writing first, as the next server would.
+pub fn forget(state: &Path, paths: &[&[u8]]) -> io::Result<()> {
+    let tree = state.join("tree");
+    let at = |path: &[u8]| tree.join(OsStr::from_bytes(path));
+    let there: Vec<&[u8]> = (paths.iter().copied())
+        .filter(|path| valid_path(path) && fs::symlink_metadata(at(path)).is_ok())
+        .collect();
+    if there.is_empty() {
+        return Ok(());
+    }
+    let records = File::options()
+        .read(true)
+        .write(true)
+        .open(state.join("records"))?;
+    records.lock()?;
+    let text = fs::read(state.join("records"))?;
+    let whole = text
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .map_or(0, |end| end + 1);
+    records.set_len(whole as u64)?;
+    let mut lines = Vec::new();
+    for path in &there {
+        lines.extend(b"DELETE");
+        quote(&mut lines, path);
+        lines.push(b'\n');
+    }
+    records.write_all_at(&lines, whole as u64)?;
+    records.sync_data()?;
+    for path in there {
+        let path = at(path);
+        match fs::symlink_metadata(&path)?.is_dir() {
+            true => fs::remove_dir_all(&path)?,
+            false => fs::remove_file(&path)?,
+        }
+    }
+    Ok(())
 }

@@ -23,19 +23,31 @@
 //! Paths section gives it. The share from `--share` needs no approval. It
 //! is copy-on-write, and the guest mounts it at `~/<directory name>`.
 //!
-//! With `AUTH login`, the harness's configuration directory is one more
-//! root, a share of kept state in the store, as [`ap::store::login`] says,
-//! which keeps only the names of the harness's sign-in that the adapter
-//! lists. What the guest writes at any other name there goes to a directory
-//! of the run's, beside the agent's state, which is removed when the run
-//! ends, by `ap run` or else by the cleanup process. The guest shows the
-//! image's files at the names the adapter manages, and writes Claude Code's
-//! first-launch state there only when it is absent. With `PERSIST
-//! sessions`, the harness's conversation history for the host directory it
-//! starts in is one more root after that, a share of kept state in the
-//! store, as [`ap::store::sessions`] says. The guest mounts each where the
-//! adapter says the harness keeps it, so a run with no `SHARE` starts a
-//! share server too. `PERSIST home` fails with 125, as not built yet.
+//! With `AUTH login` and no `PERSIST home`, the harness's configuration
+//! directory is one more root, a share of kept state in the store, as
+//! [`ap::store::login`] says, which keeps only the names of the harness's
+//! sign-in that the adapter lists. What the guest writes at any other name
+//! there goes to a directory of the run's, beside the agent's state, which
+//! is removed when the run ends, by `ap run` or else by the cleanup
+//! process. The guest shows the image's files at the names the adapter
+//! manages, and writes Claude Code's first-launch state there only when it
+//! is absent. With `PERSIST sessions`, the harness's conversation history
+//! for the host directory it starts in is one more root after that, a share
+//! of kept state in the store, as [`ap::store::sessions`] says. The guest
+//! mounts each where the adapter says the harness keeps it, so a run with
+//! no `SHARE` starts a share server too.
+//!
+//! With `PERSIST home`, the agent's home is one more root, before the
+//! others, a share of kept state in the store, as [`ap::store::home`] says,
+//! which the guest mounts as the upper layer of an overlay on the image's
+//! home, and shows the image's files at the paths the adapter manages. The
+//! history is mounted too, with or without `PERSIST sessions`. With `AUTH
+//! login`, the home keeps the sign-in, and no other share keeps it.
+//! Without it, every harness's login files are forgotten from the home
+//! before the run starts and once it ends. Each run takes a
+//! `flock` on a file beside the home, alone and without waiting, for as
+//! long as it lasts, so a second run fails, and names the active one. An
+//! agent with `REPO` too fails with 125, as not built yet.
 //!
 //! Each run with `PERSIST sessions` holds a shared `flock` on a file beside
 //! the history it mounts, for as long as it lasts. `--resume` takes that
@@ -123,8 +135,7 @@ const HELD: usize = 1 << 20;
 const FLAGS_NOT_BUILT: [&str; 3] = ["-t", "--gui", "--approve"];
 
 /// The instructions a run can't honor yet. `ap build` refuses `SEAL`, so an
-/// agent that has it can't be built either. `PERSIST home` isn't built yet
-/// either, though `PERSIST sessions` is.
+/// agent that has it can't be built either.
 const NOT_BUILT: [&str; 3] = ["PORT", "PERMISSIONS", "SEAL"];
 
 /// The arguments of `ap run`.
@@ -206,7 +217,12 @@ pub fn run(args: &Args) -> u8 {
     let started = start(args).and_then(|prepared| {
         let (root, layers, shares, start, network, injection, active) = prepared;
         let ran = run_agent(&root, args, &layers, shares, start, &network, injection);
-        // The run is active in its history until it has ended.
+        // The run is active in its history and its home until it has ended.
+        if let Some(home) = &active.home
+            && let Err(error) = home.forget()
+        {
+            eprintln!("ap: can't leave the sign-in out of the agent's home: {error}");
+        }
         drop(active);
         ran
     });
@@ -916,6 +932,8 @@ struct Opened {
     mode: share::Mode<()>,
     host: PathBuf,
     from_image: Vec<Vec<u8>>,
+    /// Whether the guest mounts it as the upper layer of an overlay.
+    overlay: bool,
 }
 
 /// The directories of a run in the agent's state, which last only as long
@@ -980,8 +998,7 @@ fn keep_pending(
 
 /// The store's root, the agent's layers, its shares' roots, how to start
 /// its harness, the network process's arguments, what it puts in requests,
-/// and the lock that marks the run active in its history, from
-/// [`hold_history`].
+/// and what the run holds while it is active.
 type Prepared = (
     PathBuf,
     Vec<LayerName>,
@@ -989,8 +1006,65 @@ type Prepared = (
     Start,
     Vec<OsString>,
     Injection,
-    Option<File>,
+    Active,
 );
+
+/// What a run holds while it is active: the lock that marks it active in
+/// its history, from [`hold_state`], and the agent's home, from
+/// [`KeptHome::hold`].
+struct Active {
+    history: Option<File>,
+    home: Option<KeptHome>,
+}
+
+/// The agent's home from `PERSIST home`, held for one run: the directory in
+/// the store that keeps it, the `flock` that makes the run the agent's only
+/// active one, and the paths beneath the home that the run leaves out.
+struct KeptHome {
+    host: PathBuf,
+    _lock: File,
+    left_out: Vec<String>,
+}
+
+impl KeptHome {
+    /// Takes the `flock` on the file beside `host` that marks a run of
+    /// `agent` active in its home, from [`hold_state`], and fails with the
+    /// name of the run that holds it. Then forgets what the run leaves
+    /// out, in case an earlier run ended before it could. `ap run` forgets
+    /// it again once the run has ended.
+    fn hold(root: &Path, agent: &str, host: &Path, left_out: Vec<String>) -> Result<Self, Error> {
+        let failed =
+            |error: io::Error| Error::Failed(format!("can't keep the agent's home: {error}"));
+        let Some(lock) = hold_state(host, true).map_err(failed)? else {
+            let runs = ::store::Runs::new(root);
+            let active = super::rm::runs_where(&runs, agent, |run| runs.active(run));
+            let other = match active.ok().and_then(|active| active.into_iter().next()) {
+                Some(run) => format!("run {run} of agent {agent}"),
+                None => format!("another run of agent {agent}"),
+            };
+            return Err(Error::Failed(format!(
+                "{other} is active, and only one run of an agent with `PERSIST home` can be active at a time"
+            )));
+        };
+        let home = KeptHome {
+            host: host.to_owned(),
+            _lock: lock,
+            left_out,
+        };
+        home.forget().map_err(failed)?;
+        Ok(home)
+    }
+
+    /// Forgets what the run leaves out of the home's upper layer, as SPEC.md's
+    /// `PERSIST` says: every harness's login files, without `AUTH login`.
+    fn forget(&self) -> io::Result<()> {
+        let paths: Vec<Vec<u8>> = (self.left_out.iter())
+            .map(|path| format!("{}/{path}", guest::share::UPPER).into_bytes())
+            .collect();
+        let paths: Vec<&[u8]> = paths.iter().map(Vec::as_slice).collect();
+        share::records::forget(&self.host, &paths)
+    }
+}
 
 /// How many random bytes a placeholder has. It holds them in hex.
 #[cfg(target_os = "linux")]
@@ -1139,11 +1213,14 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         }
     }
     let files = Files::read(&instructions).map_err(unreadable)?;
-    if (files.persist.iter()).any(|persist| persist.state == State::Home) {
-        return Err(fail("`PERSIST home` is not built yet".to_owned()));
+    let kept = |state: State| (files.persist.iter()).any(|persist| persist.state == state);
+    let (sessions, keeps_home) = (kept(State::Sessions), kept(State::Home));
+    if keeps_home && (instructions.iter()).any(|instruction| instruction.name == "REPO") {
+        return Err(fail(
+            "`REPO` with `PERSIST home` is not built yet".to_owned(),
+        ));
     }
-    let sessions = (files.persist.iter()).any(|persist| persist.state == State::Sessions);
-    if args.resume && !sessions {
+    if args.resume && !sessions && !keeps_home {
         return Err(fail(format!(
             "agent {name} keeps no sessions to resume. `ap run --resume` needs `PERSIST sessions` or `PERSIST home`"
         )));
@@ -1180,6 +1257,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             mode,
             host: host.path().to_owned(),
             from_image: Vec::new(),
+            overlay: false,
         });
     }
     let context_name = Path::new(&record.directory)
@@ -1230,6 +1308,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                 mode: share::Mode::CopyOnWrite(()),
                 host: host.path().to_owned(),
                 from_image: Vec::new(),
+                overlay: false,
             });
             typed_host = Some(host.path().to_owned());
             Some(path)
@@ -1384,11 +1463,14 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let plugins = (sources.plugin.iter())
         .map(|plugin| plugin.names.len().max(1))
         .sum();
-    // The sign-in and the history aren't part of the harness's workspace.
-    let (persisted, variables) = ap::adapter::persisted(harness, login, sessions);
+    // The sign-in, the history, and the home aren't part of the harness's
+    // workspace.
+    let (persisted, variables) = ap::adapter::persisted(harness, login, sessions, keeps_home);
     let mut history = None;
+    let mut kept_home = None;
     for kept in persisted {
         let harness = ap::lock::name(harness);
+        let overlay = matches!(kept.keeps, Keeps::Home(_));
         let (what, host, mode) = match kept.keeps {
             Keeps::SignIn(names) => {
                 let names =
@@ -1400,22 +1482,28 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             }
             Keeps::Sessions => {
                 let host = ap::store::sessions(&root, &name, harness, started_in.as_deref());
+                let host = host.inspect(|host| history = Some(host.clone()));
                 ("sessions", host, Ok(share::Mode::State))
+            }
+            Keeps::Home(left_out) => {
+                let host = ap::store::home(&root, &name);
+                if let Ok(host) = &host {
+                    kept_home = Some(KeptHome::hold(&root, &name, host, left_out)?);
+                }
+                ("home", host, Ok(share::Mode::State))
             }
         };
         let failed = |error: io::Error| fail(format!("can't keep the agent's {what}: {error}"));
         let host = host.map_err(failed)?;
-        if kept.keeps == Keeps::Sessions {
-            history = Some(host.clone());
-        }
         roots.push(Opened {
             directory: File::open(&host).map_err(failed)?,
             file: None,
             mode: mode.map_err(failed)?,
             host,
             from_image: (kept.from_image.iter())
-                .map(|name| name.as_bytes().to_vec())
+                .map(|path| path.as_bytes().to_vec())
                 .collect(),
+            overlay,
         });
         shares.push(kept.path.to_owned());
     }
@@ -1424,7 +1512,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     }
     let held = |error: io::Error| fail(format!("can't hold the agent's sessions: {error}"));
     let active = (history.as_deref())
-        .map(|history| hold_history(history, args.resume))
+        .map(|history| hold_state(history, args.resume))
         .transpose()
         .map_err(held)?;
     // SPEC.md's PERSIST: `--resume` resumes the latest session in the
@@ -1449,10 +1537,13 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         }
         (true, _, _) => unreachable!("a run that resumes keeps sessions"),
     };
-    let active = active.flatten();
-    if let Some(active) = &active {
+    let active = Active {
+        history: active.flatten(),
+        home: kept_home,
+    };
+    if let Some(history) = &active.history {
         // Other runs in the directory can start from here.
-        active.lock_shared().map_err(held)?;
+        history.lock_shared().map_err(held)?;
     }
     let argv = harness_argv(
         &settings,
@@ -1482,6 +1573,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                 path: path.into_bytes(),
                 file: (opened.file.as_ref()).map(|name| name.as_bytes().to_vec()),
                 from_image: opened.from_image.clone(),
+                overlay: opened.overlay,
             })
             .collect(),
         files: guest_files(written),
@@ -1506,20 +1598,20 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     Ok((root, layers, roots, start, network, injection, active))
 }
 
-/// Opens the file whose `flock` marks the runs active in `history`, from
-/// [`ap::store::sessions_lock`], and takes that lock: shared, so runs in one
-/// directory can be active together, or with `resume`, alone and without
+/// Opens the file whose `flock` marks the runs active in `state`, a history
+/// or a home, from [`ap::store::state_lock`], and takes that lock: shared,
+/// so runs in one directory can be active together, or `alone` and without
 /// waiting, which gives `None` while another run holds it. A run that
-/// resumes shares it once it has read the history. The lock lasts as long
-/// as the file is open, and a process that `ap run` starts doesn't inherit
-/// it.
-fn hold_history(history: &Path, resume: bool) -> io::Result<Option<File>> {
+/// resumes holds its history's alone, and shares it once it has read the
+/// history. A run holds its home's alone. The lock lasts as long as the
+/// file is open, and a process that `ap run` starts doesn't inherit it.
+fn hold_state(state: &Path, alone: bool) -> io::Result<Option<File>> {
     let file = File::options()
         .create(true)
         .append(true)
         .mode(0o600)
-        .open(ap::store::sessions_lock(history))?;
-    if !resume {
+        .open(ap::store::state_lock(state))?;
+    if !alone {
         file.lock_shared()?;
         return Ok(Some(file));
     }

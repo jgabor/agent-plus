@@ -170,6 +170,7 @@ impl Scratch {
                 ]
                 .map(bytes)
                 .to_vec(),
+                overlay: false,
             }],
             files: Vec::new(),
             absent_files: vec![

@@ -154,23 +154,34 @@ pub struct Share {
     /// For a file share, the file's name in the share's root. The guest
     /// mounts that one file at `path`.
     pub file: Option<Vec<u8>>,
-    /// For a directory share, the names in its root that show what the
+    /// For a directory share, the paths beneath `path` that show what the
     /// run's root has at them, not the share's, as [`crate::agent`] says.
+    /// Each is relative.
     pub from_image: Vec<Vec<u8>>,
+    /// Whether the share holds the upper layer of an overlay on `path`,
+    /// with what the run's root has there below it, in place of being
+    /// mounted there itself, as [`crate::agent`] says.
+    pub overlay: bool,
 }
 
+/// What a [`Share`]'s third string holds when the share holds an overlay's
+/// upper layer.
+const OVERLAY: &[u8] = b"overlay";
+
 impl Share {
-    /// Whether every value can reach `mount`: an absolute path, and a file
-    /// or names from the image that are each one name. A file share has no
-    /// names from the image.
+    /// Whether every value can reach `mount`: an absolute path, a file that
+    /// is one name, and paths from the image that are each a relative path
+    /// of one or more names. A file share has no paths from the image, and
+    /// holds no overlay.
     fn is_valid(&self) -> bool {
-        let one_name = |name: &Vec<u8>| {
+        let one_name = |name: &[u8]| {
             !name.is_empty() && !name.contains(&b'/') && name != b"." && name != b".."
         };
+        let relative = |path: &Vec<u8>| path.split(|byte| *byte == b'/').all(one_name);
         self.path.starts_with(b"/")
-            && self.file.as_ref().is_none_or(one_name)
-            && self.from_image.iter().all(one_name)
-            && (self.file.is_none() || self.from_image.is_empty())
+            && self.file.as_deref().is_none_or(one_name)
+            && self.from_image.iter().all(relative)
+            && (self.file.is_none() || (self.from_image.is_empty() && !self.overlay))
     }
 }
 
@@ -294,9 +305,11 @@ fn read_argv(payload: &[u8]) -> Result<Vec<Vec<u8>>, ProtocolError> {
 /// A start's payload: the number of arguments, of variables, of shares, of
 /// files, and of files written only when absent, each a little-endian
 /// `u32`, then the arguments, the variables as `key=value`, each share's
-/// guest path, its file's name, which is empty for a directory, and its
-/// names from the image, joined by `/`, each file's guest path and contents,
-/// each file's written only when absent likewise, the directory, the run's
+/// guest path, its file's name, which is empty for a directory, `overlay`
+/// for an overlay's share and nothing for any other, and each of its paths
+/// from the image, then an empty string, each file's guest path and
+/// contents, each file's written only when absent likewise, the directory,
+/// the run's
 /// certificate authority, and the prompt if there is one. Every string ends
 /// with a NUL. A start in a terminal has its own tag,
 /// and the terminal's rows and columns, each a little-endian `u16`, before
@@ -323,11 +336,15 @@ fn start_payload(start: &Start) -> Result<Vec<u8>, ProtocolError> {
     let strings = (start.argv.iter().cloned())
         .chain(variables)
         .chain(start.shares.iter().flat_map(|share| {
+            let overlay = if share.overlay { OVERLAY } else { b"" };
             [
                 share.path.clone(),
                 share.file.clone().unwrap_or_default(),
-                share.from_image.join(&b'/'),
+                overlay.to_vec(),
             ]
+            .into_iter()
+            .chain(share.from_image.iter().cloned())
+            .chain([Vec::new()])
         }))
         .chain(
             (start.files.iter().chain(&start.absent_files))
@@ -377,23 +394,32 @@ fn read_start(payload: &[u8], terminal: Option<Size>) -> Result<Start, ProtocolE
     }
     let mut shares = Vec::new();
     for _ in 0..sharec {
-        let (Some(path), Some(file), Some(names)) =
+        let (Some(path), Some(file), Some(overlay)) =
             (strings.next(), strings.next(), strings.next())
         else {
             return Err(ProtocolError::Malformed);
         };
         let file = (!file.is_empty()).then_some(file);
-        let from_image = match names.is_empty() {
-            true => Vec::new(),
-            false => names
-                .split(|byte| *byte == b'/')
-                .map(<[u8]>::to_vec)
-                .collect(),
+        let overlay = match &overlay[..] {
+            b"" => false,
+            OVERLAY => true,
+            _ => return Err(ProtocolError::Malformed),
         };
+        // The paths from the image end with an empty string, which no path
+        // is.
+        let mut from_image = Vec::new();
+        loop {
+            match strings.next() {
+                None => return Err(ProtocolError::Malformed),
+                Some(path) if path.is_empty() => break,
+                Some(path) => from_image.push(path),
+            }
+        }
         shares.push(Share {
             path,
             file,
             from_image,
+            overlay,
         });
     }
     let files = read_files(&mut strings, filec)?;

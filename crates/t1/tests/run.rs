@@ -3774,6 +3774,15 @@ fn run_signed(scratch: &Scratch, agent: &str, prompt: &str) -> (Option<i32>, Str
     )
 }
 
+/// The report of a run of `agent` that asks whether it is signed in, after
+/// checking that it isn't, and ends as the harness does.
+fn not_signed_in(scratch: &Scratch, agent: &str) -> String {
+    let (status, report, said) = run_signed(scratch, agent, "signed-in");
+    assert_eq!(status, Some(1), "{said}");
+    assert!(said.contains("fake-harness: not signed in"), "{said}");
+    report
+}
+
 // spec(AUTH): | `login` | Through its own login flow, inside the agent. The sign-in is kept between runs | The harness's credential file |
 // spec(AUTH): `ap` never reads, parses, or sends the credentials that flow creates.
 // spec(AUTH): The harness's own credential file stays in the agent's persisted state (see [PERSIST](#persist)), much as a dev container keeps credentials in a volume.
@@ -3789,9 +3798,7 @@ fn auth_login_keeps_claude_code_s_sign_in_between_runs() {
     scratch.build("signed", &fake("AUTH login\nSYSTEM Be careful.\n"));
 
     // A run that isn't signed in ends as the harness does.
-    let (status, first, said) = run_signed(&scratch, "signed", "signed-in");
-    assert_eq!(status, Some(1), "{said}");
-    assert!(said.contains("fake-harness: not signed in"), "{said}");
+    let first = not_signed_in(&scratch, "signed");
     // Claude Code's state is in its configuration directory, beside the
     // image's files, and the adapter prepared it there.
     assert_eq!(seen(&first, "CLAUDE_CONFIG_DIR"), "/home/agent/.claude");
@@ -3924,4 +3931,213 @@ fn auth_login_keeps_the_sign_in_beside_the_sessions_and_only_those() {
     assert_eq!(status, Some(STATUS), "{said}");
     assert_eq!(said, "signed in as again\n");
     assert_eq!(sessions(&report), [kept("-home-agent/s1.jsonl", "both\n")]);
+}
+
+/// Puts `seed` in the build context of the agent `name`, with `changed.txt`
+/// and `kept.txt`, each saying it is from `from`.
+fn seed(scratch: &Scratch, name: &str, from: &str) {
+    let seed = scratch.root.join(name).join("seed");
+    fs::create_dir_all(&seed).unwrap();
+    for file in ["changed.txt", "kept.txt"] {
+        fs::write(seed.join(file), format!("{file} from {from}\n")).unwrap();
+    }
+}
+
+/// Every path beneath `dir` that ends with `name`, without following a
+/// symlink.
+fn found(dir: &Path, name: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if fs::symlink_metadata(&path).unwrap().is_dir() {
+            paths.extend(found(&path, name));
+        }
+        if path.ends_with(name) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+// spec(PERSIST): | `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` |
+// spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run |
+// spec(PERSIST): Only `PERSIST home` keeps the rest of what a harness writes, such as the prompts you typed (`~/.claude/history.jsonl` and `~/.codex/history.jsonl`) and Claude Code's file snapshots for rewinding.
+// spec(PERSIST): Without it, `PERSIST home` leaves out the harness's login files.
+// spec(PERSIST): Files the adapter manages (the harness binary and its generated configuration) are regenerated from the image on every run.
+// spec(PERSIST): For other files that both the agent and a rebuild changed, the agent's version wins.
+// spec(PERSIST): A persisted home keeps whatever a run leaves in it, and later runs execute with the same grants.
+// spec(PERSIST): It needs `PERSIST sessions` or `PERSIST home`.
+// spec(PERSIST): Without `AUTH login`, the login files are in the store while a run with `PERSIST home` lasts.
+// spec(PERSIST): `ap run` removes them when the run ends, and the next run removes what a killed run left.
+#[test]
+fn persist_home_keeps_the_agent_s_home_between_runs() {
+    let scratch = Scratch::new("persist-home");
+    seed(&scratch, "home", "the image");
+    let agentfile = fake("PERSIST home\nADD ./seed /home/agent/seed\n");
+    scratch.build("home", &agentfile);
+    let settings = "/home/agent/.claude/settings.json";
+    let first = [
+        "put notes.txt kept",
+        "put .claude/history.jsonl typed",
+        "put .local/bin/tool left behind",
+        "put seed/changed.txt changed by the agent",
+        "put .claude/settings.json changed by the agent",
+        "sign-in token",
+        "say first",
+    ];
+    scratch.run(&["home", "-p", &first.join("\n")]);
+
+    // The next run finds what the first left in the home, and its session,
+    // but not its sign-in.
+    let report = not_signed_in(&scratch, "home");
+    let files = array(&report, &["files"]);
+    for file in ["notes.txt", ".claude/history.jsonl", ".local/bin/tool"] {
+        assert!(files.iter().any(|kept| kept == file), "{file}: {report}");
+    }
+    // `--resume` finds the session in the home's history.
+    let held = session_holding(&report, "first");
+    let resumed = scratch.run(&["--resume", "home", "-p", PROMPT]);
+    assert!(
+        (array(&resumed, &["arguments"]).windows(2)).any(|pair| pair == ["--resume", &held]),
+        "{resumed}"
+    );
+    // The store holds no sign-in, and the home is in it, yours alone.
+    let home = state(&scratch, "home").join("home");
+    let mode = fs::metadata(&home).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+    let notes = home.join("tree/upper/notes.txt");
+    assert_eq!(fs::read_to_string(notes).unwrap(), "kept\n");
+    assert_eq!(found(&home, ".credentials.json"), Vec::<PathBuf>::new());
+
+    // A rebuild reaches the image's files the agent left alone, and the
+    // agent's version wins where both changed one. The adapter's own files
+    // are the image's.
+    seed(&scratch, "home", "the rebuild");
+    let sleeping = format!("{agentfile}ENV FAKE_HARNESS_SLEEP 300\n");
+    scratch.build("home", &sleeping);
+    let (mut run, name, _) = start_reporting(&scratch, "home", &[]);
+    let cat = |path: &str| scratch.exec(&name, &["cat", path], b"");
+    printed(&cat("/home/agent/notes.txt"), "kept\n");
+    printed(
+        &cat("/home/agent/seed/changed.txt"),
+        "changed by the agent\n",
+    );
+    printed(
+        &cat("/home/agent/seed/kept.txt"),
+        "kept.txt from the rebuild\n",
+    );
+    let shown = cat(settings);
+    assert_eq!(shown.status.code(), Some(0), "{shown:?}");
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    assert!(
+        shown.starts_with('{') && !shown.contains("agent"),
+        "{shown}"
+    );
+    printed(
+        &scratch.exec(&name, &["test", "-O", "/home/agent"], b""),
+        "",
+    );
+    // A sign-in is in the store while the run lasts, and gone once it ends.
+    let sign_in = "printf token > /home/agent/.claude/.credentials.json";
+    printed(&scratch.exec(&name, &["sh", "-c", sign_in], b""), "");
+    assert_eq!(found(&home, ".credentials.json").len(), 1);
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
+    assert_eq!(found(&home, ".credentials.json"), Vec::<PathBuf>::new());
+}
+
+// spec(PERSIST): With `PERSIST home`, only one run of the agent can be active at a time.
+// spec(PERSIST): A second run fails, and the error names the active one.
+// spec(PERSIST): A share isn't part of a persisted home: its destination always shows the share, and its changes follow [SHARE](#share).
+// spec(PERSIST): With `PERSIST home`, a run fails, and names the path, when the home has a symlink on the way to a share's destination or to a file the adapter manages, or a file above one.
+#[test]
+fn persist_home_runs_one_at_a_time_and_shows_a_share_over_the_home() {
+    let scratch = Scratch::new("persist-home-share");
+    scratch.build("home", &fake("PERSIST home\n"));
+    let project = scratch.root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("mine.txt"), "mine\n").unwrap();
+    let project = project.to_str().unwrap();
+    scratch.run(&["home", "-p", "put project/old.txt in the home"]);
+
+    // The share shows over what the home has at its destination, and what
+    // the agent changes there is the share's.
+    let shared = scratch.run(&["home", "--share", project, "-p", "put new.txt in the share"]);
+    let files = array(&shared, &["files"]);
+    assert!(files.iter().any(|file| file == "mine.txt"), "{shared}");
+    assert!(!files.iter().any(|file| file == "old.txt"), "{shared}");
+    let home = scratch.run(&["home", "-p", PROMPT]);
+    let files = array(&home, &["files"]);
+    assert!(files.iter().any(|file| file == "project/old.txt"), "{home}");
+    for file in ["project/new.txt", "project/mine.txt"] {
+        assert!(!files.iter().any(|held| held == file), "{file}: {home}");
+    }
+
+    // A second run fails while one is active, and names it.
+    scratch.build("home", &fake("PERSIST home\nENV FAKE_HARNESS_SLEEP 300\n"));
+    let (mut run, name, _) = start_reporting(&scratch, "home", &[]);
+    let second = scratch.ap(&["run", "home", "-p", PROMPT]);
+    assert_eq!(second.status.code(), Some(FAILED), "{second:?}");
+    let said = String::from_utf8_lossy(&second.stderr);
+    let names = format!(
+        "run {name} of agent home is active, and only one run of an agent with `PERSIST home` can be active at a time"
+    );
+    assert!(said.contains(&names), "{said}");
+
+    // A symlink the agent leaves where a share goes takes no mount there.
+    let planted = "rm -r /home/agent/project && ln -s /etc /home/agent/project";
+    printed(&scratch.exec(&name, &["sh", "-c", planted], b""), "");
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
+    let refused = scratch.ap(&["run", "home", "--share", project, "-p", PROMPT]);
+    assert_eq!(refused.status.code(), Some(FAILED), "{refused:?}");
+    let said = String::from_utf8_lossy(&refused.stderr);
+    let symlink = "the agent's /home/agent has a symlink at /home/agent/project";
+    assert!(said.contains(symlink), "{said}");
+}
+
+// spec(PERSIST): `PERSIST home` then keeps the rest of that directory too.
+// spec(PERSIST): With `PERSIST home`, the home keeps the sign-in from `AUTH login`, so you sign in again after you add `PERSIST home`, and a run after you remove `PERSIST home` has the sign-in from before.
+// spec(PERSIST): Removing `AUTH login` deletes the sign-in from the home, and the rest of the home stays.
+#[test]
+fn persist_home_keeps_the_sign_in_from_auth_login_and_the_rest_of_its_directory() {
+    let scratch = Scratch::new("persist-home-login");
+    scratch.build("both", &fake("AUTH login\n"));
+    scratch.run(&["both", "-p", "sign-in before the home"]);
+
+    // The home keeps a sign-in of its own, and the rest of its directory.
+    scratch.build("both", &fake("AUTH login\nPERSIST home\n"));
+    not_signed_in(&scratch, "both");
+    let first = ["put .claude/history.jsonl typed", "sign-in token"];
+    scratch.run(&["both", "-p", &first.join("\n")]);
+    let (status, report, said) = run_signed(&scratch, "both", "signed-in");
+    assert_eq!(status, Some(STATUS), "{said}");
+    assert_eq!(said, "signed in as token\n");
+    let history = ".claude/history.jsonl";
+    assert!(
+        array(&report, &["files"])
+            .iter()
+            .any(|file| file == history)
+    );
+    let upper = state(&scratch, "both").join("home/tree/upper");
+    assert_eq!(fs::read_to_string(upper.join(history)).unwrap(), "typed\n");
+    let credentials = upper.join(".claude/.credentials.json");
+    assert!(credentials.is_file(), "{credentials:?}");
+
+    // Without `AUTH login`, only the sign-in is gone, and it isn't kept.
+    scratch.build("both", &fake("PERSIST home\n"));
+    let report = not_signed_in(&scratch, "both");
+    assert!(
+        array(&report, &["files"])
+            .iter()
+            .any(|file| file == history)
+    );
+    assert_eq!(fs::read_to_string(upper.join(history)).unwrap(), "typed\n");
+    assert!(!credentials.exists(), "{credentials:?}");
+
+    // Without `PERSIST home`, the sign-in from before it is back.
+    scratch.build("both", &fake("AUTH login\n"));
+    let (status, _, said) = run_signed(&scratch, "both", "signed-in");
+    assert_eq!(status, Some(STATUS), "{said}");
+    assert_eq!(said, "signed in as before the home\n");
 }

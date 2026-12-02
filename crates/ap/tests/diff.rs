@@ -722,9 +722,8 @@ fn first_line(
 /// one a byte longer beneath `deep1`. Beneath a directory the agent
 /// replaced with a file, `ap diff` reads at most 64 MiB of paths, at most
 /// a million, and none longer than 1024 bytes, then says why on the first
-/// line, within a fixed time. Beneath one it only deleted, it reads
-/// nothing.
-// spec(SHARE): `ap diff` reads the tree of the agent's `HEAD` in each directory that holds a path the agent changed, and beneath each directory the agent replaced with a file or symlink.
+/// line, within a fixed time.
+// spec(SHARE): `ap diff` reads the tree of the agent's `HEAD` in each directory that holds a path the agent changed, and beneath each directory the agent deleted or replaced with a file or symlink.
 // spec(SHARE): Each time, it reads at most a million paths, and at most 64 MiB of paths in all, and none longer than 1024 bytes.
 // spec(SHARE): Past any of these limits, or at such an entry, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[cfg(target_os = "linux")]
@@ -734,36 +733,31 @@ fn a_head_with_too_many_paths_beneath_what_the_agent_replaced_is_said_first() {
         (
             "big",
             vec![true; 40],
-            true,
             "more than the 64 MiB of paths that `ap` reads",
         ),
-        ("big", vec![true; 40], false, ""),
         (
             "wide",
             Vec::new(),
-            true,
             "more than the million paths that `ap` reads",
         ),
-        ("deep", vec![false; 509], true, ""),
+        ("deep", vec![false; 509], ""),
         (
             "deep1",
             vec![false; 509],
-            true,
             "a path longer than the 1024 bytes that `ap` reads",
         ),
     ];
-    for (name, twice, replaced, why) in cases {
+    for (name, twice, why) in cases {
         let commit = |guest: &Path| match name {
             "wide" => repo::commit_wide(guest, name, &[60, 60, 60, 32]),
             _ => repo::commit_stacked(guest, name, twice.iter().copied()),
         };
-        let written = replaced.then_some(name);
         let first = first_line(
-            &format!("too-many-{name}-{replaced}"),
+            &format!("too-many-{name}"),
             commit,
             |_| (),
             name,
-            written,
+            Some(name),
         );
         let expected = match why {
             "" => "branch ap/notes/<run> would carry 1 commit".to_owned(),
@@ -771,14 +765,14 @@ fn a_head_with_too_many_paths_beneath_what_the_agent_replaced_is_said_first() {
                 "branch ap/notes/<run>: its commits can't be counted: the agent's HEAD holds {why}"
             ),
         };
-        assert_eq!(first, expected, "{name}, replaced {replaced}");
+        assert_eq!(first, expected, "{name}");
     }
 }
 
 /// From #714: the root of the agent's `HEAD` holds a tree entry with no
 /// name, which `git fsck --strict` refuses, and `ap diff` says why on the
 /// first line.
-// spec(SHARE): `ap diff` reads the tree of the agent's `HEAD` in each directory that holds a path the agent changed, and beneath each directory the agent replaced with a file or symlink.
+// spec(SHARE): `ap diff` reads the tree of the agent's `HEAD` in each directory that holds a path the agent changed, and beneath each directory the agent deleted or replaced with a file or symlink.
 // spec(SHARE): It reads no tree entry whose name is empty, `.`, or `..`, or holds a `/`, which `git fsck --strict` refuses.
 // spec(SHARE): Past any of these limits, or at such an entry, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 #[cfg(target_os = "linux")]

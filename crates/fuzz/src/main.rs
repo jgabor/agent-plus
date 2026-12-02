@@ -1,10 +1,10 @@
 //! Feeds generated text to the code that reads untrusted input, and stops at
 //! the first panic. It needs no fuzzing engine, so it builds on stable. Where
 //! httparse, hyper, h2, iri-string, smoltcp, yaml-rust2's loader,
-//! serde_json, png, `git`, or `sha1sum` does the same job, a target compares
-//! the two. miniz_oxide compresses the loose objects that `crates/git` and `git`
-//! both read. Those crates are pure Rust, so the fuzzer adds no C to the
-//! tree. A run is reproduced by passing its seed again.
+//! serde_json, png, tiny-skia, `git`, or `sha1sum` does the same job, a
+//! target compares the two. miniz_oxide compresses the loose objects that
+//! `crates/git` and `git` both read. Those crates are pure Rust, so the
+//! fuzzer adds no C to the tree. A run is reproduced by passing its seed again.
 
 #![forbid(unsafe_code)]
 
@@ -32,6 +32,10 @@ use vmm::input::{
     REL_HWHEEL, REL_WHEEL,
 };
 use vmm::virtio::Transport;
+
+#[cfg(target_os = "linux")]
+#[path = "../../compositor/tests/oracle/mod.rs"]
+mod oracle;
 
 const USAGE: &str = "usage: fuzz <seconds> [seed]";
 /// Inputs between looks at the clock.
@@ -116,7 +120,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 26] = [
+const TARGETS: [Target; 27] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -1492,6 +1496,39 @@ const TARGETS: [Target; 26] = [
         corpus: &["", "\0\0abc", "\x02\x01abcdefghijklmnopqr", "\u{ff}\u{ff}"],
         words: &["\0", "\u{ff}", "\x01", "\x10", "abc", "\u{80}\u{80}\u{80}"],
     },
+    Target {
+        name: "blit",
+        check: |input| {
+            blit_input(input);
+        },
+        corpus: &[
+            "",
+            // An opaque buffer of 4 by 4, at (2, 3), with the clip the whole
+            // canvas.
+            concat!("4 4 16 1 2 3 0 0 40 30\n", four!(four!("abcd")),),
+            // A premultiplied buffer of 2 by 3, with a stride of 3 pixels,
+            // half off the canvas's top left corner, clipped to its middle.
+            concat!(
+                "2 3 12 0 -1 -1 0 0 20 15\n",
+                four!("\x10\x20\x30\x7f\0\0\0\0\x01\x02\x03\x04"),
+            ),
+        ],
+        words: &[
+            " 0",
+            " 1",
+            " -1",
+            " 4",
+            " 16",
+            " 40",
+            " 30",
+            " 2147483647",
+            " -2147483648",
+            "\n",
+            "\0",
+            "\x7f",
+            "\u{ff}",
+        ],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -2253,6 +2290,68 @@ fn display_input(input: &str) -> bool {
         assert_eq!(screen.len(), (WIDTH * HEIGHT * 3) as usize);
     }
     screen.is_some()
+}
+
+/// Draws a buffer on a canvas, both as the compositor's blitter does and as
+/// tiny-skia does. The first line gives the buffer's width, height, stride,
+/// and format, where 0 is ARGB8888, then where it goes, then the clip's
+/// position and size. The rest of the input is the buffer's pixels. Returns
+/// whether tiny-skia could judge the buffer.
+#[cfg(target_os = "linux")]
+fn blit_input(input: &str) -> bool {
+    use compositor::blit::{self, Canvas, Format, Image, Rect};
+    /// The canvas: its width, its height, and the bytes of each row, a pixel
+    /// more than the width needs.
+    const CANVAS: (i32, i32, i32) = (40, 30, 41 * 4);
+    let (header, pixels) = input.split_once('\n').unwrap_or((input, ""));
+    let mut words = header
+        .split_whitespace()
+        .map(|word| word.parse().unwrap_or(0));
+    let mut next = || words.next().unwrap_or(0);
+    let (width, height, stride) = (next(), next(), next());
+    let format = match next() {
+        0 => Format::Argb8888,
+        _ => Format::Xrgb8888,
+    };
+    let at = (next(), next());
+    let clip = Rect {
+        x: next(),
+        y: next(),
+        width: next(),
+        height: next(),
+    };
+    let image = Image {
+        pixels: pixels.as_bytes(),
+        width,
+        height,
+        stride,
+        format,
+    };
+    let (canvas_width, canvas_height, canvas_stride) = CANVAS;
+    let mut screen: Vec<u8> = (0..canvas_stride * canvas_height)
+        .map(|at| at.to_le_bytes()[0].wrapping_mul(7))
+        .collect();
+    let mut canvas = Canvas {
+        pixels: &mut screen,
+        width: canvas_width,
+        height: canvas_height,
+        stride: canvas_stride,
+    };
+    let expected = oracle::blit(&canvas, &image, at, clip);
+    blit::blit(&mut canvas, &image, at, clip);
+    if let Some(expected) = &expected {
+        assert!(
+            oracle::pixels(&canvas) == *expected,
+            "the blitter and tiny-skia differ"
+        );
+    }
+    expected.is_some()
+}
+
+/// The compositor builds only on Linux, where the fuzzer runs.
+#[cfg(not(target_os = "linux"))]
+fn blit_input(_: &str) -> bool {
+    false
 }
 
 /// Plays a guest against the keyboard, then against the pointer, each of
@@ -4495,6 +4594,14 @@ mod tests {
             .map(|corpus| input_input(corpus))
             .collect();
         assert_eq!(delivered, [false, false, false, true]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tiny_skia_judges_each_blit_in_the_corpus_but_the_empty_one() {
+        let blit = TARGETS.iter().find(|target| target.name == "blit").unwrap();
+        let judged: Vec<bool> = blit.corpus.iter().map(|input| blit_input(input)).collect();
+        assert_eq!(judged, [false, true, true]);
     }
 
     #[test]

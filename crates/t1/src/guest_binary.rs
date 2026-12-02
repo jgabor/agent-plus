@@ -1,6 +1,7 @@
-//! Builds programs that run inside a guest, which are static musl binaries.
-//! The gate's `cargo test` builds for the GNU target, so tests ask for them.
-//! Each program builds once in a process, which every test of it shares.
+//! Builds programs that run inside a guest, which are static musl binaries,
+//! but for the compositor. The gate's `cargo test` builds for the GNU target,
+//! so tests ask for them. Each program builds once in a process, which every
+//! test of it shares.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -9,6 +10,8 @@ use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 
 const TARGET: &str = "x86_64-unknown-linux-musl";
+/// The compositor links libxkbcommon, which a static binary can't.
+const DYNAMIC: &str = "x86_64-unknown-linux-gnu";
 
 /// Builds the binary `name` of this package, and returns its path.
 pub fn build(name: &str) -> PathBuf {
@@ -25,8 +28,16 @@ pub fn fake_harness() -> PathBuf {
     build_in("fake-harness", "fake-harness")
 }
 
+/// Builds the compositor, which runs with the host's dynamic loader and the
+/// libraries it finds.
+pub fn compositor() -> PathBuf {
+    once("compositor", "compositor", || {
+        cargo_build("compositor", "compositor", DYNAMIC)
+    })
+}
+
 fn build_in(package: &str, name: &str) -> PathBuf {
-    once(package, name, || cargo_build(package, name))
+    once(package, name, || cargo_build(package, name, TARGET))
 }
 
 /// The path that `build` returned the first time this process asked for
@@ -39,18 +50,18 @@ fn once(package: &str, name: &str, build: impl FnOnce() -> PathBuf) -> PathBuf {
     built.entry(key).or_insert_with(build).clone()
 }
 
-fn cargo_build(package: &str, name: &str) -> PathBuf {
+fn cargo_build(package: &str, name: &str, target: &str) -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let target_directory = root.join("target/t1-guest");
     let status = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
         .current_dir(&root)
         .args(["build", "--quiet", "--package", package, "--bin", name])
-        .args(["--target", TARGET, "--target-dir"])
+        .args(["--target", target, "--target-dir"])
         .arg(&target_directory)
         .status()
         .expect("cargo should run");
-    assert!(status.success(), "cargo couldn't build {name} for {TARGET}");
-    target_directory.join(TARGET).join("debug").join(name)
+    assert!(status.success(), "cargo couldn't build {name} for {target}");
+    target_directory.join(target).join("debug").join(name)
 }
 
 #[cfg(test)]

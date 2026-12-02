@@ -39,8 +39,9 @@
 use guest::linux::{Linux, connect_to_host};
 use guest::protocol::{COMPUTER_PORT, MAX_OUTPUT, OPEN_PORT, PORT, ToGuest, ToHost};
 use guest::{Channel, Event};
+use screen::{Rect, SIZE, Screen};
 use std::env;
-use std::ffi::{c_int, c_ulong, c_void};
+use std::ffi::{c_int, c_ulong};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -49,13 +50,21 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
-use std::{mem, ptr, slice};
 
 const O_NONBLOCK: i32 = 0o4000;
 const FLUSH: Duration = Duration::from_secs(1);
 /// What the walk of the root skips, because `/proc` is read on purpose and
 /// the rest is the kernel's own.
 const NOT_WALKED: [&str; 3] = ["/proc", "/sys", "/dev"];
+
+/// The compositor's screen, which needs only `libc`.
+#[path = "../../../compositor/src/screen.rs"]
+mod screen;
+
+/// The compositor's input events, which the probe only parses.
+#[path = "../../../compositor/src/input.rs"]
+#[expect(dead_code, reason = "the probe reads events, and doesn't handle them")]
+mod input;
 
 struct Probe;
 
@@ -179,292 +188,35 @@ fn fail(host: &mut File, reason: &str) -> io::Result<()> {
 }
 
 const CARD: &str = "/dev/dri/card0";
-const WIDTH: u32 = 1280;
-const HEIGHT: u32 = 800;
-const PROT_READ: c_int = 1;
-const PROT_WRITE: c_int = 2;
-const MAP_SHARED: c_int = 1;
-const MODE_TYPE_PREFERRED: u32 = 1 << 3;
-const CONNECTED: u32 = 1;
 
 unsafe extern "C" {
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
     fn poll(fds: *mut PollFd, count: c_ulong, timeout: c_int) -> c_int;
-    fn mmap(
-        address: *mut c_void,
-        length: usize,
-        protection: c_int,
-        flags: c_int,
-        fd: c_int,
-        offset: i64,
-    ) -> *mut c_void;
 }
 
-/// `struct drm_mode_card_res`
-#[repr(C)]
-#[derive(Default)]
-struct CardResources {
-    framebuffers: u64,
-    crtcs: u64,
-    connectors: u64,
-    encoders: u64,
-    count_framebuffers: u32,
-    count_crtcs: u32,
-    count_connectors: u32,
-    count_encoders: u32,
-    limits: [u32; 4],
-}
-
-/// `struct drm_mode_modeinfo`
-#[repr(C)]
-#[derive(Default, Clone, Copy)]
-struct ModeInfo {
-    clock: u32,
-    horizontal: [u16; 5],
-    vertical: [u16; 5],
-    refresh: u32,
-    flags: u32,
-    kind: u32,
-    name: [u8; 32],
-}
-
-/// `struct drm_mode_get_connector`
-#[repr(C)]
-#[derive(Default)]
-struct Connector {
-    encoders: u64,
-    modes: u64,
-    properties: u64,
-    values: u64,
-    count_modes: u32,
-    count_properties: u32,
-    count_encoders: u32,
-    encoder: u32,
-    id: u32,
-    kind: u32,
-    kind_id: u32,
-    connection: u32,
-    size: [u32; 2],
-    subpixel: u32,
-    pad: u32,
-}
-
-/// `struct drm_mode_create_dumb`
-#[repr(C)]
-#[derive(Default)]
-struct CreateDumb {
-    height: u32,
-    width: u32,
-    bpp: u32,
-    flags: u32,
-    handle: u32,
-    pitch: u32,
-    size: u64,
-}
-
-/// `struct drm_mode_fb_cmd`
-#[repr(C)]
-#[derive(Default)]
-struct Framebuffer {
-    id: u32,
-    width: u32,
-    height: u32,
-    pitch: u32,
-    bpp: u32,
-    depth: u32,
-    handle: u32,
-}
-
-/// `struct drm_mode_map_dumb`
-#[repr(C)]
-#[derive(Default)]
-struct MapDumb {
-    handle: u32,
-    pad: u32,
-    offset: u64,
-}
-
-/// `struct drm_mode_crtc`
-#[repr(C)]
-#[derive(Default)]
-struct Crtc {
-    connectors: u64,
-    count_connectors: u32,
-    id: u32,
-    framebuffer: u32,
-    x: u32,
-    y: u32,
-    gamma_size: u32,
-    mode_valid: u32,
-    mode: ModeInfo,
-}
-
-/// `struct drm_mode_fb_dirty_cmd`
-#[repr(C)]
-#[derive(Default)]
-struct DirtyFramebuffer {
-    framebuffer: u32,
-    flags: u32,
-    color: u32,
-    count_clips: u32,
-    clips: u64,
-}
-
-/// DRM's `_IOWR('d', number, T)`.
-const fn read_write<T>(number: u32) -> c_ulong {
-    3 << 30 | (mem::size_of::<T>() as c_ulong) << 16 | 0x64 << 8 | number as c_ulong
-}
-
-/// Runs a DRM request that reads and writes `argument`.
-fn request<T>(card: &File, number: u32, name: &str, argument: &mut T) -> Result<(), String> {
-    // SAFETY: each request's number names `T`'s layout, and its size is in
-    // the number, so the kernel touches only `argument`, and the arrays its
-    // pointers name, which the caller sized from the counts.
-    let result = unsafe {
-        ioctl(
-            card.as_raw_fd(),
-            read_write::<T>(number),
-            ptr::from_mut(argument),
-        )
-    };
-    match result {
-        0 => Ok(()),
-        _ => Err(format!("{name}: {}", io::Error::last_os_error())),
-    }
-}
-
-/// Shows `screen` on the display's scanout, through a dumb buffer, as a
-/// program with no libdrm would: the connector's preferred mode, which
-/// must be the screen's, then the buffer, then the pixels, then a flush.
+/// Shows `screen` on the display's scanout, through the compositor's own
+/// dumb buffer, and flushes all of it.
 fn draw(screen: &[u8]) -> Result<(), String> {
-    if screen.len() != (WIDTH * HEIGHT * 4) as usize {
+    let (width, height) = (
+        SIZE.0.unsigned_abs() as usize,
+        SIZE.1.unsigned_abs() as usize,
+    );
+    let row = width * 4;
+    if screen.len() != row * height {
         return Err(format!("/draw holds {} bytes", screen.len()));
     }
-    let card = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(CARD)
-        .map_err(|error| format!("{CARD}: {error}"))?;
-
-    let mut resources = CardResources::default();
-    request(&card, 0xa0, "resources", &mut resources)?;
-    let mut crtcs = vec![0_u32; resources.count_crtcs as usize];
-    let mut connectors = vec![0_u32; resources.count_connectors as usize];
-    let mut resources = CardResources {
-        crtcs: crtcs.as_mut_ptr() as u64,
-        connectors: connectors.as_mut_ptr() as u64,
-        count_crtcs: crtcs.len() as u32,
-        count_connectors: connectors.len() as u32,
-        ..CardResources::default()
-    };
-    request(&card, 0xa0, "resources", &mut resources)?;
-    let (Some(&crtc), Some(&connector)) = (crtcs.first(), connectors.first()) else {
-        return Err("the card has no CRTC or no connector".to_owned());
-    };
-
-    // Asking with no room for modes makes the kernel probe them.
-    let mut probed = Connector {
-        id: connector,
-        ..Connector::default()
-    };
-    request(&card, 0xa7, "connector", &mut probed)?;
-    let mut modes = vec![ModeInfo::default(); probed.count_modes as usize];
-    let mut probed = Connector {
-        id: connector,
-        modes: modes.as_mut_ptr() as u64,
-        count_modes: modes.len() as u32,
-        ..Connector::default()
-    };
-    request(&card, 0xa7, "connector", &mut probed)?;
-    if probed.connection != CONNECTED {
-        return Err(format!("the connector's state is {}", probed.connection));
-    }
-    let Some(&mode) = modes
-        .iter()
-        .find(|mode| mode.kind & MODE_TYPE_PREFERRED != 0)
-    else {
-        return Err("the connector prefers no mode".to_owned());
-    };
-    let preferred = (mode.horizontal[0], mode.vertical[0]);
-    if preferred != (WIDTH as u16, HEIGHT as u16) {
-        return Err(format!("the preferred mode is {preferred:?}"));
-    }
-
-    let mut dumb = CreateDumb {
-        width: WIDTH,
-        height: HEIGHT,
-        bpp: 32,
-        ..CreateDumb::default()
-    };
-    request(&card, 0xb2, "dumb buffer", &mut dumb)?;
-    let mut framebuffer = Framebuffer {
-        width: WIDTH,
-        height: HEIGHT,
-        pitch: dumb.pitch,
-        bpp: 32,
-        depth: 24,
-        handle: dumb.handle,
-        ..Framebuffer::default()
-    };
-    request(&card, 0xae, "framebuffer", &mut framebuffer)?;
-    let mut map = MapDumb {
-        handle: dumb.handle,
-        ..MapDumb::default()
-    };
-    request(&card, 0xb3, "map", &mut map)?;
-    let size = dumb.size as usize;
-    let row = (WIDTH * 4) as usize;
-    if (dumb.pitch as usize) < row || size < dumb.pitch as usize * HEIGHT as usize {
-        return Err(format!(
-            "the buffer's pitch is {}, and its size {size}",
-            dumb.pitch
-        ));
-    }
-    // SAFETY: a new shared mapping of the buffer, which replaces nothing.
-    let pixels = unsafe {
-        mmap(
-            ptr::null_mut(),
-            size,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            card.as_raw_fd(),
-            map.offset as i64,
-        )
-    };
-    if pixels as isize == -1 {
-        return Err(format!("mmap: {}", io::Error::last_os_error()));
-    }
-    // SAFETY: the mapping is `size` bytes, readable and writable, and lives
-    // until the probe powers off.
-    let pixels = unsafe { slice::from_raw_parts_mut(pixels.cast::<u8>(), size) };
-
-    // The buffer is on the scanout before it holds anything, so only the
-    // flush below can show the screen.
-    let mut set = Crtc {
-        connectors: ptr::from_ref(&connector) as u64,
-        count_connectors: 1,
-        id: crtc,
-        framebuffer: framebuffer.id,
-        mode_valid: 1,
-        mode,
-        ..Crtc::default()
-    };
-    request(&card, 0xa2, "mode", &mut set)?;
+    let mut shown = Screen::open(Path::new(CARD)).map_err(|error| format!("{CARD}: {error}"))?;
+    let stride = shown.stride().unsigned_abs() as usize;
+    let pixels = shown.pixels();
     for (y, line) in screen.chunks_exact(row).enumerate() {
-        let at = y * dumb.pitch as usize;
-        pixels[at..at + row].copy_from_slice(line);
+        pixels[y * stride..y * stride + row].copy_from_slice(line);
     }
-    let mut dirty = DirtyFramebuffer {
-        framebuffer: framebuffer.id,
-        ..DirtyFramebuffer::default()
-    };
-    request(&card, 0xb1, "flush", &mut dirty)
+    shown
+        .flush(&[Rect::SCREEN])
+        .map_err(|error| format!("flush: {error}"))
 }
 
 const INPUT: &str = "/dev/input";
-/// `struct input_event` on a 64-bit kernel: a time of two longs, then the
-/// type, the code, and the value.
-const INPUT_EVENT: usize = 24;
 const POLLIN: i16 = 1;
 
 /// `struct pollfd`
@@ -525,16 +277,18 @@ fn read_input(host: &mut File, input: &[u8], computer: Option<Vec<u8>>) -> Resul
             if polled.revents & POLLIN == 0 {
                 continue;
             }
-            let mut event = [0; INPUT_EVENT];
+            let mut event = [0; input::EVENT];
             let mut device = device;
             device
                 .read_exact(&mut event)
                 .map_err(|error| format!("{name}: {error}"))?;
-            let kind = u16::from_le_bytes([event[16], event[17]]);
-            let code = u16::from_le_bytes([event[18], event[19]]);
-            let value = i32::from_le_bytes([event[20], event[21], event[22], event[23]]);
-            let _ = writeln!(lines, "{name} {kind} {code} {value}");
-            seen += usize::from(kind == 0 && code == 0);
+            for input::Event {
+                kind, code, value, ..
+            } in input::Event::parse(&event)
+            {
+                let _ = writeln!(lines, "{name} {kind} {code} {value}");
+                seen += usize::from(kind == input::EV_SYN && code == input::SYN_REPORT);
+            }
         }
     }
     let mut stdout = lines.into_bytes();

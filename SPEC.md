@@ -974,8 +974,9 @@ computer-use tools for the agent's own desktop.
 **Screen.** The desktop is one screen of 1280 by 800 pixels, at scale 1.
 The compositor draws no panel, no wallpaper, and no window decorations of
 its own. A new window opens inside the screen, at the size it asks for,
-with each side no longer than the screen's. The tools' coordinates are screen
-pixels, counted from the top left corner.
+with each side no longer than the screen's. New windows open at the screen's
+top left corner. The tools' coordinates are screen pixels, counted from the
+top left corner.
 
 The VMM implements the pixel-level tools: screenshots, pointer, keyboard,
 and scrolling. Screenshots come from the guest's framebuffer, and input

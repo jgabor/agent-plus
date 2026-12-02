@@ -22,13 +22,14 @@ use plant::{delta_header, entry_header, plant_pack, ref_delta, whole};
 fn scratch(name: &str) -> PathBuf {
     static NAMES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     let new = NAMES.lock().unwrap().insert(name.to_string());
-    assert!(new, "two tests use the scratch directory {name}");
+    assert!(new, "the scratch directory {name} is used twice");
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("git")
         .join(name);
-    match fs::remove_dir_all(&dir) {
-        Err(e) if e.kind() != ErrorKind::NotFound => panic!("{}: {e}", dir.display()),
-        _ => {}
+    if let Err(e) = fs::remove_dir_all(&dir)
+        && e.kind() != ErrorKind::NotFound
+    {
+        panic!("{}: {e}", dir.display());
     }
     fs::create_dir_all(&dir).unwrap();
     dir

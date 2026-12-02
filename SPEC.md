@@ -2162,6 +2162,9 @@ moving it over the old one, and writes others in place.
   `REPO` counts as one file here (see [REPO](#repo)). A share isn't part of
   a persisted home: its destination always shows the share, and its changes
   follow [SHARE](#share).
+- With `PERSIST home`, a run fails, and names the path, when the home has a
+  symlink on the way to a share's destination or to a file the adapter
+  manages, or a file above one.
 - A persisted home keeps whatever a run leaves in it, and later runs execute
   with the same grants. That includes shell startup files such as
   `.bashrc`, programs in `~/.local/bin`, harness settings the adapter

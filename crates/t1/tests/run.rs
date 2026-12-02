@@ -4033,6 +4033,7 @@ fn persist_home_keeps_the_agent_s_home_between_runs() {
 // spec(PERSIST): With `PERSIST home`, only one run of the agent can be active at a time.
 // spec(PERSIST): A second run fails, and the error names the active one.
 // spec(PERSIST): A share isn't part of a persisted home: its destination always shows the share, and its changes follow [SHARE](#share).
+// spec(PERSIST): With `PERSIST home`, a run fails, and names the path, when the home has a symlink on the way to a share's destination or to a file the adapter manages, or a file above one.
 #[test]
 fn persist_home_runs_one_at_a_time_and_shows_a_share_over_the_home() {
     let scratch = Scratch::new("persist-home-share");

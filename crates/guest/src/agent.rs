@@ -23,7 +23,7 @@
 //! above it.
 //!
 //! A directory share can list paths beneath it that show the image's own
-//! files, not the share's. Before it mounts that share, the guest keeps
+//! files, not the share's. Before it mounts any share, the guest keeps
 //! what the root has at each of those paths, and skips a path the root
 //! doesn't have. Once the share is mounted, it binds each one back over its
 //! path, and makes an empty file or directory in the share for it to cover
@@ -577,9 +577,16 @@ fn harness(start: &Start, resolved: Resolved) -> Result<Command, String> {
     let mounted: Vec<&Path> = (overlays.iter())
         .map(|(_, share)| Path::new(OsStr::from_bytes(&share.path)))
         .collect();
-    for (index, share) in overlays.into_iter().chain(others) {
+    let shares: Vec<_> = overlays.into_iter().chain(others).collect();
+    // Before any mount, so each is what the root has, and none is what a
+    // share or a kept home has.
+    let images = (shares.iter())
+        .map(|(_, share)| {
+            keep_from_image(Path::new(OsStr::from_bytes(&share.path)), &share.from_image)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for ((index, share), kept) in shares.into_iter().zip(images) {
         let path = Path::new(OsStr::from_bytes(&share.path));
-        let kept = keep_from_image(path, &share.from_image)?;
         let tag = crate::share::tag(index);
         let overlays = if share.overlay { &[][..] } else { &mounted[..] };
         plain_beneath(path, overlays)

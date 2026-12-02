@@ -349,7 +349,10 @@ impl Grants {
                     secret
                         .hosts
                         .iter()
-                        .filter(|host| !old.hosts.iter().any(|old| old.eq_ignore_ascii_case(host)))
+                        .filter(|host| {
+                            let host = network::normal(host);
+                            !(old.hosts.iter()).any(|old| network::normal(old) == host)
+                        })
                         .map(|host| Widening::Host {
                             secret: secret.name.clone(),
                             host: host.clone(),

@@ -2172,11 +2172,13 @@ fn assert_stopped(directory: &Path) {
 fn mutation_stops_at_its_limit_and_keeps_what_it_found() {
     let repo = Repo::new("mutation-limit");
     fs::write(repo.bin.join("missed.txt"), MISSED).unwrap();
-    // The limit stops the job only once it has found a survivor.
+    // The limit stops the job only once it has found a survivor. The job opens
+    // the FIFO in the background, because an open blocks until the limit reads
+    // it, so that a job no limit stops still reaches the end of its hang.
     let waits = repo.bin.join("limit-waits");
     common::fifo(&waits);
     repo.set_mutants(&format!(
-        "cat \"$d/missed.txt\" > target/mutants/mutants.out/missed.txt\n: > \"$d/limit-waits\"\n{}",
+        "cat \"$d/missed.txt\" > target/mutants/mutants.out/missed.txt\n(: > \"$d/limit-waits\") </dev/null >/dev/null 2>&1 &\n{}",
         hang()
     ));
     repo.touch(&["ap"]);

@@ -8,7 +8,7 @@ use ap::boot::{self, Guest, Input, Report};
 use guest::protocol::{Button, Computer, Point, ToGuest, ToHost};
 use std::fs;
 use std::time::Duration;
-use t1::{guest_binary, kernel};
+use t1::{guest_binary, kernel, pattern};
 use vmm::deadline::Deadline;
 use vmm::gpu::{HEIGHT, WIDTH};
 use vmm::initramfs::Entry;
@@ -21,13 +21,6 @@ fn encoded(message: &ToHost) -> Vec<u8> {
     let mut bytes = Vec::new();
     message.write(&mut bytes).unwrap();
     bytes
-}
-
-/// A pixel that differs from its neighbours in every channel, so that a
-/// pixel out of place, a row out of step, or channels in the wrong order
-/// all show.
-fn pattern(x: u32, y: u32) -> u32 {
-    (x.wrapping_mul(0x9e37_79b9) ^ y.wrapping_mul(0x85eb_ca6b)) & 0x00ff_ffff
 }
 
 // spec(OS): Screenshots come from the guest's framebuffer, and input goes through virtual keyboard and pointer devices, so capture and input happen outside the guest.

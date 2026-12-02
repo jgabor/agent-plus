@@ -1,0 +1,346 @@
+//! The guest's screen: one dumb buffer on the display's one scanout, set up
+//! and flushed with DRM's requests, as a program with no libdrm makes them.
+
+use crate::blit::{Canvas, Rect};
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::fd::AsRawFd;
+use std::path::Path;
+use std::{mem, ptr, slice};
+
+/// The screen's width and height, in pixels.
+pub const SIZE: (i32, i32) = (1280, 800);
+
+/// A dumb buffer that the display shows, mapped into this process.
+pub struct Screen {
+    card: File,
+    framebuffer: u32,
+    pixels: *mut u8,
+    len: usize,
+    stride: i32,
+}
+
+impl Screen {
+    /// Opens the DRM device at `card`, and shows a black buffer of [`SIZE`]
+    /// on its first connector, in that connector's mode of that size.
+    pub fn open(card: &Path) -> io::Result<Self> {
+        let card = OpenOptions::new().read(true).write(true).open(card)?;
+        let mut resources = CardResources::default();
+        request(&card, 0xa0, &mut resources)?;
+        let mut crtcs = vec![0_u32; resources.count_crtcs as usize];
+        let mut connectors = vec![0_u32; resources.count_connectors as usize];
+        let mut resources = CardResources {
+            crtcs: crtcs.as_mut_ptr() as u64,
+            connectors: connectors.as_mut_ptr() as u64,
+            count_crtcs: count(&crtcs),
+            count_connectors: count(&connectors),
+            ..CardResources::default()
+        };
+        request(&card, 0xa0, &mut resources)?;
+        let (Some(&crtc), Some(&connector)) = (crtcs.first(), connectors.first()) else {
+            return Err(io::Error::other("the display has no CRTC or no connector"));
+        };
+
+        // Asking with no room for modes makes the kernel probe them.
+        let mut probed = Connector {
+            id: connector,
+            ..Connector::default()
+        };
+        request(&card, 0xa7, &mut probed)?;
+        let mut modes = vec![ModeInfo::default(); probed.count_modes as usize];
+        let mut probed = Connector {
+            id: connector,
+            modes: modes.as_mut_ptr() as u64,
+            count_modes: count(&modes),
+            ..Connector::default()
+        };
+        request(&card, 0xa7, &mut probed)?;
+        let wanted = (u16::try_from(SIZE.0), u16::try_from(SIZE.1));
+        let Some(&mode) = modes
+            .iter()
+            .find(|mode| (Ok(mode.horizontal[0]), Ok(mode.vertical[0])) == wanted)
+        else {
+            return Err(io::Error::other("the display has no mode of 1280 by 800"));
+        };
+
+        let (width, height) = (SIZE.0.unsigned_abs(), SIZE.1.unsigned_abs());
+        let mut dumb = CreateDumb {
+            width,
+            height,
+            bpp: 32,
+            ..CreateDumb::default()
+        };
+        request(&card, 0xb2, &mut dumb)?;
+        let mut framebuffer = Framebuffer {
+            width,
+            height,
+            pitch: dumb.pitch,
+            bpp: 32,
+            depth: 24,
+            handle: dumb.handle,
+            ..Framebuffer::default()
+        };
+        request(&card, 0xae, &mut framebuffer)?;
+        let mut map = MapDumb {
+            handle: dumb.handle,
+            ..MapDumb::default()
+        };
+        request(&card, 0xb3, &mut map)?;
+        let len = usize::try_from(dumb.size).map_err(io::Error::other)?;
+        let stride = i32::try_from(dumb.pitch).map_err(io::Error::other)?;
+        if stride < SIZE.0 * 4 || len < dumb.pitch as usize * height as usize {
+            return Err(io::Error::other(format!(
+                "the buffer's pitch is {stride}, and its size {len}"
+            )));
+        }
+        let offset = libc::off_t::try_from(map.offset).map_err(io::Error::other)?;
+        // SAFETY: a new shared mapping of the buffer, which replaces nothing.
+        let pixels = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                card.as_raw_fd(),
+                offset,
+            )
+        };
+        if pixels == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let mut screen = Self {
+            card,
+            framebuffer: framebuffer.id,
+            pixels: pixels.cast(),
+            len,
+            stride,
+        };
+        // The buffer starts zeroed, which is black.
+        let mut set = Crtc {
+            connectors: ptr::from_ref(&connector) as u64,
+            count_connectors: 1,
+            id: crtc,
+            framebuffer: screen.framebuffer,
+            mode_valid: 1,
+            mode,
+            ..Crtc::default()
+        };
+        request(&screen.card, 0xa2, &mut set)?;
+        screen.canvas().pixels.fill(0);
+        Ok(screen)
+    }
+
+    /// The buffer's pixels, to draw into.
+    pub fn canvas(&mut self) -> Canvas<'_> {
+        Canvas {
+            // SAFETY: the mapping is `len` bytes, readable and writable, and
+            // lives as long as `self`, which this borrows mutably.
+            pixels: unsafe { slice::from_raw_parts_mut(self.pixels, self.len) },
+            width: SIZE.0,
+            height: SIZE.1,
+            stride: self.stride,
+        }
+    }
+
+    /// Shows what was drawn inside `rects`, and nothing else.
+    pub fn flush(&self, rects: &[Rect]) -> io::Result<()> {
+        let mut clips: Vec<ClipRect> = rects.iter().filter_map(|rect| clip(*rect)).collect();
+        if clips.is_empty() {
+            return Ok(());
+        }
+        let mut dirty = DirtyFramebuffer {
+            framebuffer: self.framebuffer,
+            count_clips: count(&clips),
+            clips: clips.as_mut_ptr() as u64,
+            ..DirtyFramebuffer::default()
+        };
+        request(&self.card, 0xb1, &mut dirty)
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        // SAFETY: `pixels` is the mapping `open` made, `len` bytes long, and
+        // nothing borrows it once `self` goes.
+        unsafe { libc::munmap(self.pixels.cast(), self.len) };
+    }
+}
+
+/// `rect`'s part of the screen, as DRM takes it, or `None` if it has none.
+fn clip(rect: Rect) -> Option<ClipRect> {
+    let edge = |start: i32, length: i32, end: i32| {
+        let from = start.clamp(0, end);
+        let to = start.saturating_add(length).clamp(from, end);
+        Some((u16::try_from(from).ok()?, u16::try_from(to).ok()?)).filter(|(from, to)| from < to)
+    };
+    let (x1, x2) = edge(rect.x, rect.width, SIZE.0)?;
+    let (y1, y2) = edge(rect.y, rect.height, SIZE.1)?;
+    Some(ClipRect { x1, y1, x2, y2 })
+}
+
+fn count<T>(items: &[T]) -> u32 {
+    u32::try_from(items.len()).unwrap_or(u32::MAX)
+}
+
+/// DRM's `_IOWR('d', number, T)`.
+const fn read_write<T>(number: u64) -> u64 {
+    3 << 30 | (mem::size_of::<T>() as u64) << 16 | 0x64 << 8 | number
+}
+
+/// Runs a DRM request that reads and writes `argument`.
+fn request<T>(card: &File, number: u64, argument: &mut T) -> io::Result<()> {
+    // SAFETY: each request's number names `T`'s layout, and its size is in
+    // the number, so the kernel touches only `argument`, and the arrays its
+    // pointers name, which the caller sized from the counts.
+    let result = unsafe {
+        libc::ioctl(
+            card.as_raw_fd(),
+            read_write::<T>(number),
+            ptr::from_mut(argument),
+        )
+    };
+    match result {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// `struct drm_mode_card_res`
+#[repr(C)]
+#[derive(Default)]
+struct CardResources {
+    framebuffers: u64,
+    crtcs: u64,
+    connectors: u64,
+    encoders: u64,
+    count_framebuffers: u32,
+    count_crtcs: u32,
+    count_connectors: u32,
+    count_encoders: u32,
+    limits: [u32; 4],
+}
+
+/// `struct drm_mode_modeinfo`
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct ModeInfo {
+    clock: u32,
+    horizontal: [u16; 5],
+    vertical: [u16; 5],
+    refresh: u32,
+    flags: u32,
+    kind: u32,
+    name: [u8; 32],
+}
+
+/// `struct drm_mode_get_connector`
+#[repr(C)]
+#[derive(Default)]
+struct Connector {
+    encoders: u64,
+    modes: u64,
+    properties: u64,
+    values: u64,
+    count_modes: u32,
+    count_properties: u32,
+    count_encoders: u32,
+    encoder: u32,
+    id: u32,
+    kind: u32,
+    kind_id: u32,
+    connection: u32,
+    size: [u32; 2],
+    subpixel: u32,
+    pad: u32,
+}
+
+/// `struct drm_mode_create_dumb`
+#[repr(C)]
+#[derive(Default)]
+struct CreateDumb {
+    height: u32,
+    width: u32,
+    bpp: u32,
+    flags: u32,
+    handle: u32,
+    pitch: u32,
+    size: u64,
+}
+
+/// `struct drm_mode_fb_cmd`
+#[repr(C)]
+#[derive(Default)]
+struct Framebuffer {
+    id: u32,
+    width: u32,
+    height: u32,
+    pitch: u32,
+    bpp: u32,
+    depth: u32,
+    handle: u32,
+}
+
+/// `struct drm_mode_map_dumb`
+#[repr(C)]
+#[derive(Default)]
+struct MapDumb {
+    handle: u32,
+    pad: u32,
+    offset: u64,
+}
+
+/// `struct drm_mode_crtc`
+#[repr(C)]
+#[derive(Default)]
+struct Crtc {
+    connectors: u64,
+    count_connectors: u32,
+    id: u32,
+    framebuffer: u32,
+    x: u32,
+    y: u32,
+    gamma_size: u32,
+    mode_valid: u32,
+    mode: ModeInfo,
+}
+
+/// `struct drm_mode_fb_dirty_cmd`
+#[repr(C)]
+#[derive(Default)]
+struct DirtyFramebuffer {
+    framebuffer: u32,
+    flags: u32,
+    color: u32,
+    count_clips: u32,
+    clips: u64,
+}
+
+/// `struct drm_clip_rect`
+#[repr(C)]
+struct ClipRect {
+    x1: u16,
+    y1: u16,
+    x2: u16,
+    y2: u16,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flush_clips_each_rect_to_the_screen_and_drops_the_empty_ones() {
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let edges = |rect| clip(rect).map(|c: ClipRect| [c.x1, c.y1, c.x2, c.y2]);
+        assert_eq!(edges(rect(-5, 10, 20, 30)), Some([0, 10, 15, 40]));
+        assert_eq!(edges(rect(1270, 790, 50, 50)), Some([1270, 790, 1280, 800]));
+        assert_eq!(edges(rect(i32::MAX, 0, i32::MAX, 1)), None);
+        assert_eq!(edges(rect(0, 0, 0, 10)), None);
+        assert_eq!(edges(rect(10, 10, -5, 5)), None);
+    }
+}

@@ -11,6 +11,11 @@ guest = { path = "../guest" }
 store = { path = "../store" }
 vmm = { path = "../vmm" }
 
+# The compositor check's test client, which runs in the guest.
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client"] }
+
 [dev-dependencies]
 agentfile = { path = "../agentfile" }
 ap = { path = "../ap" }

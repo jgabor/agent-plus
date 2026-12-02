@@ -26,5 +26,10 @@ tokio = { version = "1", default-features = false }
 vmm = { path = "../vmm" }
 yaml-rust2 = { version = "0.13.0", default-features = false }
 
+# The compositor builds only on Linux, where the fuzzer runs.
+[target.'cfg(target_os = "linux")'.dependencies]
+compositor = { path = "../compositor" }
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std"] }
+
 [lints]
 workspace = true

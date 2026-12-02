@@ -88,6 +88,13 @@ fn one_port_after(
     panic!("another socket held each of {} ports", skipped.len());
 }
 
+/// A pixel, as red, green, and blue in the low 24 bits, that differs from its
+/// neighbours in every channel, so that a pixel out of place, a row out of
+/// step, or channels in the wrong order all show.
+pub fn pattern(x: u32, y: u32) -> u32 {
+    (x.wrapping_mul(0x9e37_79b9) ^ y.wrapping_mul(0x85eb_ca6b)) & 0x00ff_ffff
+}
+
 /// The value of `key` in a `pin.toml`.
 fn pinned(pin: &'static str, key: &str) -> &'static str {
     pin.lines()

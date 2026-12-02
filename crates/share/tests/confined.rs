@@ -381,10 +381,7 @@ fn a_confined_server_changes_an_rw_share_and_nothing_else() {
     assert_eq!(guest.lock(SETLK, handle, 7, F_WRLCK, 0).0, 0);
     assert_eq!(guest.lock(GETLK, handle, 8, F_WRLCK, 0).0, 0);
     assert_eq!(guest.lock(SETLK, handle, 7, F_WRLCK, LK_FLOCK).0, 0);
-    let mut flush = handle.to_le_bytes().to_vec();
-    flush.extend([0; 8]);
-    flush.extend(7u64.to_le_bytes());
-    assert_eq!(guest.call(FLUSH, file, &flush).0, 0);
+    assert_eq!(guest.flush(file, handle, 7), 0);
     guest.release(handle);
     // Access mode 3 asks for neither reading nor writing, and opens.
     let neither = guest.open(file, 3).unwrap();

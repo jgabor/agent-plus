@@ -685,10 +685,7 @@ fn a_lock_held_on_your_file_holds_after_the_agent_writes_it() {
     };
     assert_eq!(taken, -1);
     // Closing the file lets them go.
-    let mut flush = reader.to_le_bytes().to_vec();
-    flush.extend([0; 8]);
-    flush.extend(7u64.to_le_bytes());
-    assert_eq!(guest.call(FLUSH, hello, &flush).0, 0);
+    assert_eq!(guest.flush(hello, reader, 7), 0);
     guest.release(reader);
     assert!(!host_locked(&path, libc::F_WRLCK as i16));
 }
@@ -712,10 +709,7 @@ fn a_lock_held_across_the_agent_s_first_write_stands_against_its_copy() {
     assert_eq!(guest.lock(SETLK, writer, 8, F_UNLCK, 0).0, 0);
     assert_eq!(guest.lock(SETLK, writer, 8, F_UNLCK, LK_FLOCK).0, 0);
     // Closing the file lets them go there too.
-    let mut flush = reader.to_le_bytes().to_vec();
-    flush.extend([0; 8]);
-    flush.extend(7u64.to_le_bytes());
-    assert_eq!(guest.call(FLUSH, hello, &flush).0, 0);
+    assert_eq!(guest.flush(hello, reader, 7), 0);
     guest.release(reader);
     assert_eq!(guest.lock(SETLK, writer, 8, F_WRLCK, 0).0, 0);
     assert_eq!(guest.lock(SETLK, writer, 8, F_WRLCK, LK_FLOCK).0, 0);
@@ -869,10 +863,7 @@ fn one_owner_s_locks_through_readers_of_two_files_at_one_path_land_on_each_file(
     assert!(host_locked(&path, libc::F_WRLCK as i16));
     // Closing the reader of the file that replaced it lets go only the
     // owner's lock on that file.
-    let mut flush = second.to_le_bytes().to_vec();
-    flush.extend([0; 8]);
-    flush.extend(7u64.to_le_bytes());
-    assert_eq!(guest.call(FLUSH, hello, &flush).0, 0);
+    assert_eq!(guest.flush(hello, second, 7), 0);
     assert!(host_locked(&opened, libc::F_WRLCK as i16));
     assert!(!host_locked(&path, libc::F_WRLCK as i16));
 }

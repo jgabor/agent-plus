@@ -2146,19 +2146,16 @@ fn a_long_list_of_survivors_is_cut_short() {
     );
 }
 
-/// How long a job hangs once it has done what its test needs. Its limit is a
-/// second, and on the most loaded machine seen a whole test took 28, so a job
-/// that reaches the end of its hang ran past its limit.
-const HANG_SECONDS: u64 = 120;
-
-/// A shell job's hang, after which it leaves `ran-on` in `$d`.
+/// A shell job's hang, once it has done what its test needs, after which it
+/// leaves `ran-on` in `$d`. Its limit is a second, so a job that reaches the
+/// end of a hang as long as `common::LIMIT` ran past its limit.
 fn hang() -> String {
-    format!("sleep {HANG_SECONDS}\n: > \"$d/ran-on\"\n")
+    format!("sleep {}\n: > \"$d/ran-on\"\n", common::LIMIT.as_secs())
 }
 
 /// A job that outlives its limit leaves `ran-on` in `directory` when its hang
-/// ends, and `xtask` waits for the job. So a job the limit stopped never left
-/// it, however long the machine took to get there.
+/// ends, and `xtask` waits for the job. So when `xtask` returns, `ran-on` is
+/// missing only if the limit stopped the job.
 #[track_caller]
 fn assert_stopped(directory: &Path) {
     assert!(
@@ -2583,7 +2580,8 @@ fn a_hung_fuzz_target_is_killed_and_fails() {
     let repo = with_fuzz(
         "fuzz-hangs",
         &format!(
-            "fn main() {{\n    std::thread::sleep(std::time::Duration::from_secs({HANG_SECONDS}));\n    std::fs::write(\"ran-on\", \"\").unwrap();\n}}\n"
+            "fn main() {{\n    std::thread::sleep(std::time::Duration::from_secs({}));\n    std::fs::write(\"ran-on\", \"\").unwrap();\n}}\n",
+            common::LIMIT.as_secs()
         ),
     );
     let output = repo

@@ -1,0 +1,34 @@
+issue = 1403
+pr = 1507
+commit = "f70b6455d15b59e4c32c29d4ff5c3c0caccc6d35"
+base = "385c4fe7bd50f66e5e9452de211be484ee961779"
+date = "2026-12-02"
+host = "linux-x86_64"
+spec = { proven = 898, promises = 1187 }
+journey = { passing = 13, steps = 19, walked = false }
+reason = ""
+
+[budgets]
+binary_bytes = 9384912
+boot_ms = 113.24
+idle_mib = 49.8
+kernel_bytes = 15363160
+noop_build_ms = 1.41
+os_bytes = 183574528
+run_ms = 133.43
+version_ms = 0.28
+
+[seconds]
+slot = 0.0
+place = 170.0
+activity_lock = 0.0
+start = 6.6
+lint = 20.7
+tests = 291.1
+own_xtask = 172.4
+steps = {  }
+programs = [{ package = "ap", name = "tests/build.rs", seconds = 87.7, tests = 163, longest = { name = "a_plugin_with_several_manifests_is_read_from_the_harness_s_own_first", seconds = 87.0 }, sum = 349.0 }, { package = "ap", name = "tests/apply.rs", seconds = 59.2, tests = 69, longest = { name = "a_deep_tree_within_the_limits_lands_within_a_fixed_time", seconds = 59.2 }, sum = 393.0 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 53.6, tests = 22, longest = { name = "timeout::a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout", seconds = 52.5 }, sum = 625.1 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 50.8, tests = 37, longest = { name = "mains_xtask::a_checkout_behind_main_proves_a_pr_with_the_xtask_of_main", seconds = 43.9 }, sum = 565.3 }, { package = "t1", name = "tests/floor_closed_network.rs", seconds = 36.2, tests = 4, longest = { name = "floor_closed_network", seconds = 35.9 }, sum = 36.2 }, { package = "ap", name = "tests/decrypt.rs", seconds = 30.1, tests = 35, longest = { name = "a_client_hello_that_never_ends_is_reset", seconds = 30.1 }, sum = 63.1 }, { package = "xtask", name = "tests/merge_refresh.rs", seconds = 24.3, tests = 77, longest = { name = "refresh::a_refresh_proves_a_change_to_xtask_with_its_own_xtask_too", seconds = 13.5 }, sum = 354.5 }, { package = "guest", name = "tests/linux.rs", seconds = 23.6, tests = 7, longest = { name = "a_refused_power_off_is_an_error", seconds = 23.6 }, sum = 24.0 }, { package = "xtask", name = "tests/bench.rs", seconds = 22.1, tests = 67, longest = { name = "a_tree_with_no_copies_benches_with_empty_stores", seconds = 13.7 }, sum = 267.4 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 20.9, tests = 57, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 12.6 }, sum = 287.4 }]
+
+[downloads]
+layers = 0
+files = 0

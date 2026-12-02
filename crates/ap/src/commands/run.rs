@@ -778,7 +778,13 @@ impl<O: Write, E: Write> Asking<O, E> {
         match asked.opening.is_open() {
             true => {
                 asked.held_bytes += bytes.len();
-                asked.held.push((stderr, bytes.to_vec()));
+                // Each stream's run is one piece, so pieces are bounded as
+                // bytes are.
+                match asked.held.last_mut() {
+                    Some((last, held)) if *last == stderr => held.extend_from_slice(bytes),
+                    _ if bytes.is_empty() => {}
+                    _ => asked.held.push((stderr, bytes.to_vec())),
+                }
             }
             false => asked.write(stderr, bytes),
         }
@@ -1845,5 +1851,24 @@ mod tests {
         asking.show(false, b"shown");
         assert_eq!(stdout.take(), "shown");
         assert!(!asking.answer(b"y"));
+    }
+
+    #[test]
+    fn output_held_back_takes_a_piece_for_each_change_of_stream() {
+        let (stdout, stderr) = (Sent::default(), Sent::default());
+        let asking = Asking::new(stdout.clone(), stderr.clone());
+        asking.ask(b"https://example.com", SIZE);
+        for _ in 0..1000 {
+            asking.show(false, b"");
+            asking.show(false, b"o");
+        }
+        asking.show(true, b"e");
+        asking.show(true, b"");
+        asking.show(false, b"o");
+        assert_eq!(asking.lock().held.len(), 3);
+        stdout.take();
+        assert!(asking.answer(b"n"));
+        assert_eq!(stdout.take(), on_the_bottom_row("") + &"o".repeat(1001));
+        assert_eq!(stderr.take(), "e");
     }
 }

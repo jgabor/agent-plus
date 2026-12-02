@@ -255,14 +255,17 @@ fn openable(url: &[u8]) -> Option<&str> {
 /// Starts your host's opener with `url` as its one argument, and no shell.
 /// It gets none of your terminal, so it can't draw over the harness, and a
 /// thread waits for it, so that it leaves nothing behind. It blocks none of
-/// the signals that `ap run` blocks for itself.
+/// the signals that `ap run` blocks for itself, and is a job of its own.
 pub fn open(url: &str) -> io::Result<()> {
     let mut command = Command::new(OPENER);
     command
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        // Out of `ap run`'s job, so that closing your terminal leaves the
+        // browser it may start.
+        .process_group(0);
     // SAFETY: both calls are async-signal-safe, and take only a set that
     // `sigemptyset` initialized.
     unsafe {

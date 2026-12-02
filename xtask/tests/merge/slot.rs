@@ -1,7 +1,7 @@
 use super::mains_xtask::builds;
 use super::prepare::{last_post, posts};
 use super::timeout::standing_in;
-use super::waits::changing;
+use super::waits::{assert_unproven, changing};
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -895,8 +895,10 @@ fn a_pr_that_waits_fails_before_the_slot() {
     );
     assert!(!repo.calls().contains("git rebase"), "{}", repo.calls());
     assert_eq!(last_post(&repo), "failure Failed: owner");
-    // `prepare` takes it, so only the slot tells it apart.
-    assert_prepared(&repo, &repo.prepare());
+    // `prepare` lists what merging it accepts, and proves nothing.
+    repo.forget_calls();
+    let output = run_while_the_slot_is_held(&repo, "prepare");
+    assert_unproven(&repo, &output, "it changes `.github/workflows/x.yml`");
 }
 
 /// A change that `main` already has, as from a squashed PR that the branch

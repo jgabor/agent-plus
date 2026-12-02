@@ -1926,7 +1926,10 @@ fn wait_for_the_owner(
         .last()
         .is_some_and(|list| list.head == head && list.reasons == reasons)
     {
-        gh.comment_on_pr(number, &format!("{}\n{UNPROVEN}\n", acceptance(head, reasons)))?;
+        gh.comment_on_pr(
+            number,
+            &format!("{}\n{UNPROVEN}\n", acceptance(head, reasons)),
+        )?;
     }
     println!("prepare: PR {number} waits for the owner, because merging it accepts:");
     for reason in reasons {

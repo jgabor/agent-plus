@@ -1,4 +1,5 @@
 use super::counts::with_base;
+use super::waits::assert_unproven;
 use super::*;
 
 /// Each status that was posted, in order: its commit, and then its state and
@@ -234,6 +235,10 @@ fn prepare_needs_no_auto_merge_and_takes_a_pr_that_waits() {
     let repo = Repo::new("prepare-waits");
     repo.set_issue(&[]);
     repo.change_branch(".github/workflows/x.yml", "name: x\n");
+    let reason = "it changes `.github/workflows/x.yml`";
+    assert_unproven(&repo, &repo.prepare(), reason);
+    // Once the owner has armed it, `prepare` proves it.
+    repo.arm_again(9);
     assert_prepared(&repo, &repo.prepare());
 }
 

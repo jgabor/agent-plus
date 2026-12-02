@@ -531,29 +531,20 @@ fn an_approval_covers_an_owner_action_only_if_it_listed_it() {
     }
 }
 
-/// A PR that waits for the owner takes no place in the queue for the merge
-/// slot, so `prepare` ends while another run holds it. Running it again at
-/// the same head posts the same list no second time.
+/// Running `prepare` again at the same head posts the same list no second
+/// time.
 #[cfg(target_os = "linux")]
 #[test]
-fn prepare_takes_no_slot_for_a_pr_that_waits() {
+fn prepare_lists_what_a_pr_that_waits_accepts_once_for_each_head() {
     let repo = changing(
-        "waits-no-slot",
+        "waits-listed-once",
         &[],
         &[(".github/workflows/x.yml", "name: x\n")],
     );
     let reason = "it changes `.github/workflows/x.yml`";
-    let slot = repo.hold("merge.lock");
-    let output = repo.prepare();
-    assert_unproven(&repo, &output, reason);
-    assert!(
-        !stderr(&output).contains("waits for the merge slot"),
-        "{}",
-        stderr(&output)
-    );
+    assert_unproven(&repo, &repo.prepare(), reason);
     repo.forget_calls();
     assert_unproven(&repo, &repo.prepare(), reason);
-    drop(slot);
     assert!(!repo.calls().contains("gh pr comment"), "{}", repo.calls());
     let comments = repo.pr_comments();
     assert_eq!(comments.matches(reason).count(), 1, "{comments}");

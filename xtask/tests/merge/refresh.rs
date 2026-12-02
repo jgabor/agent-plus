@@ -1630,7 +1630,7 @@ fn a_refresh_reads_auto_merge_again_before_it_turns_it_off_again() {
 
 impl Repo {
     /// The owner arms auto-merge on the PR again, after every comment so far.
-    fn arm_again(&self, number: u64) {
+    pub(super) fn arm_again(&self, number: u64) {
         let armed = self.bin.join(format!("armed-{number}"));
         fs::write(armed, self.tick()).unwrap();
         let _ = fs::remove_file(self.bin.join(format!("disarmed-{number}")));

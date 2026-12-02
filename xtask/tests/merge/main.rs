@@ -685,7 +685,9 @@ fn assert_left_prepared(repo: &Repo) {
         )),
         "{calls}"
     );
-    assert!(!calls.contains("gh pr merge"), "{calls}");
+    // Turning auto-merge off, as a proof that accepts more than the owner
+    // approved does, squashes nothing.
+    assert!(!calls.contains("--squash"), "{calls}");
     assert!(!repo.bin.join("merged").exists());
 }
 

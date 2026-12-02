@@ -20,7 +20,7 @@ pub const BUTTONS: std::ops::Range<u16> = 0x100..0x160;
 
 /// `struct input_event` on a 64-bit kernel: a time of two longs, then the
 /// type, the code, and the value.
-const EVENT: usize = 24;
+pub const EVENT: usize = 24;
 
 /// One event that a device reported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

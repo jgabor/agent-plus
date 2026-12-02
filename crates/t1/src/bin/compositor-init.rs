@@ -10,10 +10,11 @@
 //! - `/desktop/xkb/`, the keymaps that libxkbcommon reads.
 //!
 //! The client's stdout, and both programs' stderr, go to the host as they
-//! come. The command ends when the client closes its stdout, which it does
-//! once it's done, keeping its window. Its status is 0 if the client still
-//! runs then, and the client's own if it ended. If the compositor ends
-//! first, the init says so on stderr, and ends the client.
+//! come. The command ends when the client has closed its stdout and either
+//! stopped itself, which it does once it's done, keeping its window, or
+//! ended. Its status is 0 if the client stopped, and the client's own if it
+//! ended. If the compositor ends first, the init says so on stderr, and ends
+//! the client.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -68,7 +69,7 @@ impl Channel for Desktop {
 }
 
 /// Runs the compositor and the client until the client is done, and returns
-/// 0 if the client still runs then, or else the status it ended with.
+/// 0 if the client stopped itself, or else the status it ended with.
 fn run(host: &Host) -> io::Result<u8> {
     let socket = UnixListener::bind(SOCKET)?;
     let mut compositor = Command::new("/desktop/ld.so")
@@ -94,16 +95,32 @@ fn run(host: &Host) -> io::Result<u8> {
         send(&watcher, &ToHost::Stderr(line.into_bytes()));
         let _ = terminate(client_pid);
     });
-    // The client closes its stdout once it's done, and keeps its window, so
-    // that the screen still shows it when the host reads it.
+    // Every line the client wrote is sent before the status.
     let _ = said.join();
-    Ok(match client.try_wait()? {
-        None => 0,
-        Some(status) => status
-            .code()
-            .and_then(|code| u8::try_from(code).ok())
-            .unwrap_or(1),
+    let status = stopped_or_ended(client.id())?;
+    Ok(if libc::WIFSTOPPED(status) {
+        0
+    } else if libc::WIFEXITED(status) {
+        u8::try_from(libc::WEXITSTATUS(status)).unwrap_or(1)
+    } else {
+        1
     })
+}
+
+/// Waits until the process `pid` stops or ends, and returns its wait status.
+fn stopped_or_ended(pid: u32) -> io::Result<libc::c_int> {
+    let pid = libc::pid_t::try_from(pid).map_err(io::Error::other)?;
+    let mut status = 0;
+    loop {
+        // SAFETY: `status` is a live `c_int` that `waitpid` writes.
+        if unsafe { libc::waitpid(pid, &raw mut status, libc::WUNTRACED) } == pid {
+            return Ok(status);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
 }
 
 /// Sends what `pipe` gives to the host, as `frame`s, until it ends.

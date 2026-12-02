@@ -11,7 +11,8 @@
 //!   last saw the pointer, in the window's own pixels.
 //!
 //! Once it has seen a key and a button released, it closes its stdout, and
-//! keeps its window until the machine powers off.
+//! stops itself with `SIGSTOP`, which keeps its window until the machine
+//! powers off.
 
 /// This runs only in the Linux guest.
 #[cfg(not(target_os = "linux"))]
@@ -129,14 +130,14 @@ mod client {
                 say(&format!("shown {} {}", drawn.0, drawn.1));
             }
         }
-        // Closing stdout tells the init that the client is done. The window
-        // stays until the machine powers off, so that the screen the host
-        // reads at the end still shows it.
+        // The init reads stdout to its end, and then waits for the client to
+        // stop, which tells it the client is done. Stopped, the client keeps
+        // its window until the machine powers off, so that the screen the
+        // host reads at the end still shows it.
         // SAFETY: descriptor 1 is stdout, which nothing writes to after this.
         drop(unsafe { OwnedFd::from_raw_fd(1) });
-        loop {
-            std::thread::park();
-        }
+        // SAFETY: `raise` takes no pointer.
+        unsafe { libc::raise(libc::SIGSTOP) };
     }
 
     /// A buffer of `width` by `height` that holds the pattern. It stays the

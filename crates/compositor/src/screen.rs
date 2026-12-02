@@ -14,6 +14,9 @@ pub const SIZE: (i32, i32) = (1280, 800);
 /// `DRM_MODE_FB_DIRTY_MAX_CLIPS`.
 pub const MAX_CLIPS: usize = 256;
 
+const CONNECTED: u32 = 1;
+const MODE_TYPE_PREFERRED: u32 = 1 << 3;
+
 /// A rectangle of the screen, from its top left corner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
@@ -44,11 +47,12 @@ pub struct Screen {
 
 impl Screen {
     /// Opens the DRM device at `card`, and shows a black buffer of [`SIZE`]
-    /// on its first connector, in that connector's mode of that size.
+    /// on its first connector, which must be connected, and prefer that
+    /// size.
     pub fn open(card: &Path) -> io::Result<Self> {
         let card = OpenOptions::new().read(true).write(true).open(card)?;
         let mut resources = CardResources::default();
-        request(&card, 0xa0, &mut resources)?;
+        request(&card, 0xa0, "resources", &mut resources)?;
         let mut crtcs = vec![0_u32; resources.count_crtcs as usize];
         let mut connectors = vec![0_u32; resources.count_connectors as usize];
         let mut resources = CardResources {
@@ -58,7 +62,7 @@ impl Screen {
             count_connectors: count(&connectors),
             ..CardResources::default()
         };
-        request(&card, 0xa0, &mut resources)?;
+        request(&card, 0xa0, "resources", &mut resources)?;
         let (Some(&crtc), Some(&connector)) = (crtcs.first(), connectors.first()) else {
             return Err(io::Error::other("the display has no CRTC or no connector"));
         };
@@ -68,7 +72,7 @@ impl Screen {
             id: connector,
             ..Connector::default()
         };
-        request(&card, 0xa7, &mut probed)?;
+        request(&card, 0xa7, "connector", &mut probed)?;
         let mut modes = vec![ModeInfo::default(); probed.count_modes as usize];
         let mut probed = Connector {
             id: connector,
@@ -76,14 +80,26 @@ impl Screen {
             count_modes: count(&modes),
             ..Connector::default()
         };
-        request(&card, 0xa7, &mut probed)?;
-        let wanted = (u16::try_from(SIZE.0), u16::try_from(SIZE.1));
+        request(&card, 0xa7, "connector", &mut probed)?;
+        if probed.connection != CONNECTED {
+            return Err(io::Error::other(format!(
+                "the connector's state is {}",
+                probed.connection
+            )));
+        }
         let Some(&mode) = modes
             .iter()
-            .find(|mode| (Ok(mode.horizontal[0]), Ok(mode.vertical[0])) == wanted)
+            .find(|mode| mode.kind & MODE_TYPE_PREFERRED != 0)
         else {
-            return Err(io::Error::other("the display has no mode of 1280 by 800"));
+            return Err(io::Error::other("the connector prefers no mode"));
         };
+        let preferred = (i32::from(mode.horizontal[0]), i32::from(mode.vertical[0]));
+        if preferred != SIZE {
+            return Err(io::Error::other(format!(
+                "the connector prefers {} by {}, not 1280 by 800",
+                preferred.0, preferred.1
+            )));
+        }
 
         let (width, height) = (SIZE.0.unsigned_abs(), SIZE.1.unsigned_abs());
         let mut dumb = CreateDumb {
@@ -92,7 +108,7 @@ impl Screen {
             bpp: 32,
             ..CreateDumb::default()
         };
-        request(&card, 0xb2, &mut dumb)?;
+        request(&card, 0xb2, "create dumb", &mut dumb)?;
         let mut framebuffer = Framebuffer {
             width,
             height,
@@ -102,12 +118,12 @@ impl Screen {
             handle: dumb.handle,
             ..Framebuffer::default()
         };
-        request(&card, 0xae, &mut framebuffer)?;
+        request(&card, 0xae, "add framebuffer", &mut framebuffer)?;
         let mut map = MapDumb {
             handle: dumb.handle,
             ..MapDumb::default()
         };
-        request(&card, 0xb3, &mut map)?;
+        request(&card, 0xb3, "map dumb", &mut map)?;
         let len = usize::try_from(dumb.size).map_err(io::Error::other)?;
         let stride = i32::try_from(dumb.pitch).map_err(io::Error::other)?;
         if stride < SIZE.0 * 4 || len < dumb.pitch as usize * height as usize {
@@ -137,7 +153,6 @@ impl Screen {
             len,
             stride,
         };
-        // The buffer starts zeroed, which is black.
         let mut set = Crtc {
             connectors: ptr::from_ref(&connector) as u64,
             count_connectors: 1,
@@ -147,7 +162,8 @@ impl Screen {
             mode,
             ..Crtc::default()
         };
-        request(&screen.card, 0xa2, &mut set)?;
+        request(&screen.card, 0xa2, "set CRTC", &mut set)?;
+        // Zero is black.
         screen.pixels().fill(0);
         Ok(screen)
     }
@@ -177,7 +193,7 @@ impl Screen {
             clips: clips.as_mut_ptr() as u64,
             ..DirtyFramebuffer::default()
         };
-        request(&self.card, 0xb1, &mut dirty)
+        request(&self.card, 0xb1, "dirty framebuffer", &mut dirty)
     }
 }
 
@@ -220,7 +236,7 @@ const fn read_write<T>(number: u64) -> u64 {
 }
 
 /// Runs a DRM request that reads and writes `argument`.
-fn request<T>(card: &File, number: u64, argument: &mut T) -> io::Result<()> {
+fn request<T>(card: &File, number: u64, name: &str, argument: &mut T) -> io::Result<()> {
     // SAFETY: each request's number names `T`'s layout, and its size is in
     // the number, so the kernel touches only `argument`, and the arrays its
     // pointers name, which the caller sized from the counts.
@@ -235,7 +251,10 @@ fn request<T>(card: &File, number: u64, argument: &mut T) -> io::Result<()> {
     };
     match result {
         0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
+        _ => {
+            let error = io::Error::last_os_error();
+            Err(io::Error::new(error.kind(), format!("{name}: {error}")))
+        }
     }
 }
 

@@ -61,6 +61,11 @@ const NOT_WALKED: [&str; 3] = ["/proc", "/sys", "/dev"];
 #[path = "../../../compositor/src/screen.rs"]
 mod screen;
 
+/// The compositor's input events, which the probe only parses.
+#[path = "../../../compositor/src/input.rs"]
+#[expect(dead_code, reason = "the probe reads events, and doesn't handle them")]
+mod input;
+
 struct Probe;
 
 impl Channel for Probe {
@@ -212,9 +217,6 @@ fn draw(screen: &[u8]) -> Result<(), String> {
 }
 
 const INPUT: &str = "/dev/input";
-/// `struct input_event` on a 64-bit kernel: a time of two longs, then the
-/// type, the code, and the value.
-const INPUT_EVENT: usize = 24;
 const POLLIN: i16 = 1;
 
 /// `struct pollfd`
@@ -275,16 +277,18 @@ fn read_input(host: &mut File, input: &[u8], computer: Option<Vec<u8>>) -> Resul
             if polled.revents & POLLIN == 0 {
                 continue;
             }
-            let mut event = [0; INPUT_EVENT];
+            let mut event = [0; input::EVENT];
             let mut device = device;
             device
                 .read_exact(&mut event)
                 .map_err(|error| format!("{name}: {error}"))?;
-            let kind = u16::from_le_bytes([event[16], event[17]]);
-            let code = u16::from_le_bytes([event[18], event[19]]);
-            let value = i32::from_le_bytes([event[20], event[21], event[22], event[23]]);
-            let _ = writeln!(lines, "{name} {kind} {code} {value}");
-            seen += usize::from(kind == 0 && code == 0);
+            for input::Event {
+                kind, code, value, ..
+            } in input::Event::parse(&event)
+            {
+                let _ = writeln!(lines, "{name} {kind} {code} {value}");
+                seen += usize::from(kind == input::EV_SYN && code == input::SYN_REPORT);
+            }
         }
     }
     let mut stdout = lines.into_bytes();

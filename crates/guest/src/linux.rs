@@ -74,6 +74,8 @@ const IFF_UP: c_short = 1;
 const RTF_UP: u16 = 1;
 const RTF_GATEWAY: u16 = 2;
 const RESOLVER: &str = "/etc/resolv.conf";
+/// The guest's loopback interface.
+const LOOPBACK: &str = "lo";
 /// How long the link may take to come up, and how often the init looks.
 const LINK_WAIT: Duration = Duration::from_secs(5);
 const LINK_POLL: Duration = Duration::from_millis(1);
@@ -266,6 +268,10 @@ impl System for Linux {
     }
 
     fn set_up_link(&mut self) -> io::Result<()> {
+        let ipv4 = datagram_socket(AF_INET)?;
+        // The loopback, which a program in the guest can listen on, and the
+        // host can relay a connection to, as `agent::relay` says.
+        bring_up(&ipv4, LOOPBACK)?;
         if !Path::new("/sys/class/net").join(net::INTERFACE).exists() {
             return Ok(());
         }
@@ -273,15 +279,9 @@ impl System for Linux {
         // IPv6 needn't wait to find out.
         let dad = format!("/proc/sys/net/ipv6/conf/{}/accept_dad", net::INTERFACE);
         fs::write(dad, "0")?;
-        let ipv4 = datagram_socket(AF_INET)?;
-        let mut request = interface_request();
-        ioctl_on(&ipv4, SIOCGIFFLAGS, &mut request)?;
-        let mut flags = [request.data[0], request.data[1]];
-        flags = (c_short::from_ne_bytes(flags) | IFF_UP).to_ne_bytes();
-        request.data[..2].copy_from_slice(&flags);
-        ioctl_on(&ipv4, SIOCSIFFLAGS, &mut request)?;
+        bring_up(&ipv4, net::INTERFACE)?;
 
-        let mut request = interface_request();
+        let mut request = interface_request(net::INTERFACE);
         request.data[..16].copy_from_slice(&ipv4_address(net::IPV4));
         ioctl_on(&ipv4, SIOCSIFADDR, &mut request)?;
         request.data[..16].copy_from_slice(&ipv4_address(net::ipv4_netmask()));
@@ -305,7 +305,7 @@ impl System for Linux {
         ioctl_on(&ipv4, SIOCADDRT, &mut route)?;
 
         let ipv6 = datagram_socket(AF_INET6)?;
-        let mut request = interface_request();
+        let mut request = interface_request(net::INTERFACE);
         ioctl_on(&ipv6, SIOCGIFINDEX, &mut request)?;
         let index = c_int::from_ne_bytes(request.data[..4].try_into().unwrap_or_default());
         let mut address = Ipv6Request {
@@ -703,14 +703,25 @@ fn datagram_socket(family: c_int) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-/// A `struct ifreq` that names the link's interface.
-fn interface_request() -> InterfaceRequest {
+/// A `struct ifreq` that names the interface `name`, which is shorter than
+/// 16 bytes.
+fn interface_request(name: &str) -> InterfaceRequest {
     let mut request = InterfaceRequest {
         name: [0; 16],
         data: [0; 24],
     };
-    request.name[..net::INTERFACE.len()].copy_from_slice(net::INTERFACE.as_bytes());
+    request.name[..name.len()].copy_from_slice(name.as_bytes());
     request
+}
+
+/// Brings the interface `name` up, through `socket`.
+fn bring_up(socket: &File, name: &str) -> io::Result<()> {
+    let mut request = interface_request(name);
+    ioctl_on(socket, SIOCGIFFLAGS, &mut request)?;
+    let mut flags = [request.data[0], request.data[1]];
+    flags = (c_short::from_ne_bytes(flags) | IFF_UP).to_ne_bytes();
+    request.data[..2].copy_from_slice(&flags);
+    ioctl_on(socket, SIOCSIFFLAGS, &mut request)
 }
 
 /// A `struct sockaddr_in` for `address`, with no port.

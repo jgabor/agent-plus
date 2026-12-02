@@ -70,7 +70,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::net::Shutdown;
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -123,6 +123,10 @@ const STOP: u8 = 15;
 const DECISION: u8 = 16;
 /// A program in the guest asks to open a URL.
 const OPEN: u8 = 17;
+
+/// How long `ap run` waits for the one connection to a sign-in's callback,
+/// by **Sign-in** under SPEC.md's Run section.
+pub const CALLBACK_WAIT: Duration = Duration::from_secs(5 * 60);
 
 /// How long a harness has to exit after `SIGTERM`, before `ap stop` powers
 /// the VM off.
@@ -516,33 +520,17 @@ impl Execs {
             }
             _ => return,
         };
-        let Ok(writer) = stream.try_clone() else {
+        let Ok(mut writer) = stream.try_clone() else {
             return;
         };
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let window = Arc::new(Window::default());
-        let (output, written) = mpsc::channel();
-        self.clients().insert(
-            id,
-            Client {
-                output,
-                window: Arc::clone(&window),
-            },
-        );
-        let mut request = Vec::new();
-        let sent = ToGuest::Exec(exec)
-            .write(&mut request)
-            .map_err(|_| bad_message())
-            .and_then(|()| {
-                window.take();
-                self.send(id, EXEC, &request)
-            });
-        if sent.is_err() {
-            self.clients().remove(&id);
+        let Some((id, window, written)) = self.start(&ToGuest::Exec(exec)) else {
             return;
-        }
+        };
         let execs = Arc::clone(&self);
-        thread::spawn(move || execs.write_to(id, writer, &written));
+        thread::spawn(move || {
+            execs.write_to(id, &written, |message| send_to_exec(&mut writer, message));
+            let _ = writer.shutdown(Shutdown::Both);
+        });
         // While the window is full, nothing reads the stream, so another
         // thread watches it for `ap exec` hanging up.
         if let Ok(watched) = stream.try_clone() {
@@ -573,11 +561,45 @@ impl Execs {
         let _ = self.send(id, HUNG_UP, &[]);
     }
 
-    /// Writes what the command does to its `ap exec`, and tells the run
-    /// process as each message is written, until the command ends.
-    fn write_to(&self, id: u32, mut stream: UnixStream, written: &Receiver<FromRun>) {
+    /// Gives a new command an id and a window, and sends the run process
+    /// `request`, which starts it. Returns the id, the window, and what the
+    /// run process sends for the command, or `None` if it couldn't be sent.
+    fn start(&self, request: &ToGuest) -> Option<(u32, Arc<Window>, Receiver<FromRun>)> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let window = Arc::new(Window::default());
+        let (output, written) = mpsc::channel();
+        self.clients().insert(
+            id,
+            Client {
+                output,
+                window: Arc::clone(&window),
+            },
+        );
+        let mut body = Vec::new();
+        let sent = request
+            .write(&mut body)
+            .map_err(|_| bad_message())
+            .and_then(|()| {
+                window.take();
+                self.send(id, EXEC, &body)
+            });
+        if sent.is_err() {
+            self.clients().remove(&id);
+            return None;
+        }
+        Some((id, window, written))
+    }
+
+    /// Passes what the command does to `write`, and tells the run process as
+    /// each message is written, until the command ends.
+    fn write_to(
+        &self,
+        id: u32,
+        written: &Receiver<FromRun>,
+        mut write: impl FnMut(&FromRun) -> io::Result<()>,
+    ) {
         for message in written {
-            if send_to_exec(&mut stream, &message).is_err() {
+            if write(&message).is_err() {
                 break;
             }
             match message {
@@ -589,7 +611,84 @@ impl Execs {
                 }
             }
         }
-        let _ = stream.shutdown(Shutdown::Both);
+    }
+
+    /// Forwards the first connection to `listener`, a sign-in's callback
+    /// that `ap run` bound on your host, to `port` on the guest's loopback,
+    /// on a thread of its own. It closes `listener` once it has the
+    /// connection, or once `wait` has passed with none, so any other
+    /// connection is refused.
+    pub fn forward_one(self: &Arc<Self>, listener: TcpListener, port: u16, wait: Duration) {
+        let execs = Arc::clone(self);
+        thread::spawn(move || {
+            let connection = accept_within(&listener, wait);
+            drop(listener);
+            if let Some(connection) = connection {
+                execs.forward(connection, port);
+            }
+        });
+    }
+
+    /// Relays `connection` to `port` on the guest's loopback, as a command
+    /// is relayed to its `ap exec`, and reads none of what passes. Once
+    /// `connection` ends what it sends, the guest's end does too, and the
+    /// relay lasts until the guest's connection ends. If `connection` fails,
+    /// the guest's connection is reset.
+    fn forward(self: Arc<Execs>, connection: TcpStream, port: u16) {
+        let Ok(mut writer) = connection.try_clone() else {
+            return;
+        };
+        let Some((id, window, written)) = self.start(&ToGuest::Connect(port)) else {
+            return;
+        };
+        let execs = Arc::clone(&self);
+        let writing = thread::spawn(move || {
+            execs.write_to(id, &written, |message| match message {
+                FromRun::Stdout(bytes) => writer.write_all(bytes),
+                _ => Ok(()),
+            });
+            let _ = writer.shutdown(Shutdown::Both);
+        });
+        let mut reader = &connection;
+        let mut buffer = vec![0; MAX_OUTPUT];
+        let ended = loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break true,
+                Ok(count) => {
+                    if !window.take() || self.send(id, INPUT, &buffer[..count]).is_err() {
+                        break false;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break false,
+            }
+        };
+        if ended && window.take() && self.send(id, END_OF_INPUT, &[]).is_ok() {
+            let _ = writing.join();
+        }
+        self.clients().remove(&id);
+        let _ = self.send(id, HUNG_UP, &[]);
+    }
+}
+
+/// The first connection to `listener` within `wait`, or `None`.
+fn accept_within(listener: &TcpListener, wait: Duration) -> Option<TcpStream> {
+    let deadline = Instant::now() + wait;
+    let mut waiting = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let timeout = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
+        // SAFETY: `waiting` is one valid `pollfd`, which outlives the call.
+        match unsafe { libc::poll(&mut waiting, 1, timeout) } {
+            0 => return None,
+            ready if ready > 0 => return listener.accept().ok().map(|(connection, _)| connection),
+            _ if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+            _ => return None,
+        }
     }
 }
 
@@ -1114,7 +1213,7 @@ fn pass_keys(mut keys: File, input: Arc<Input>) {
 fn pass_to_exec(input: &Input, id: u32, tag: u8, body: &[u8]) -> Result<(), Error> {
     let message = match (tag, body) {
         (EXEC, _) => match ToGuest::read(&mut &body[..]) {
-            Ok(Some(exec @ ToGuest::Exec(_))) => exec,
+            Ok(Some(start @ (ToGuest::Exec(_) | ToGuest::Connect(_)))) => start,
             _ => return Err(Error::Failed(bad_message().to_string())),
         },
         (INPUT, _) => ToGuest::Input(body.to_vec()),
@@ -1306,6 +1405,135 @@ mod tests {
         ] {
             assert!(read_from_run(&mut &bad[..]).is_err(), "{bad:?}");
         }
+    }
+
+    /// `Execs` with no `ap exec`, and the run process's end of its stream.
+    fn execs() -> (Arc<Execs>, UnixStream) {
+        let (to_run, run) = UnixStream::pair().unwrap();
+        let execs = Arc::new(Execs {
+            to_run: Arc::new(Mutex::new(to_run)),
+            clients: Mutex::new(BTreeMap::new()),
+            next: AtomicU32::new(1),
+        });
+        (execs, run)
+    }
+
+    /// The next message the run process reads for a command: its id, tag,
+    /// and body.
+    fn for_exec(run: &mut UnixStream) -> (u32, u8, Vec<u8>) {
+        let (tag, body) = read_frame(run).unwrap().unwrap();
+        assert_eq!(tag, FOR_EXEC);
+        let (id, rest) = body.split_first_chunk::<4>().unwrap();
+        let (tag, body) = rest.split_first().unwrap();
+        (u32::from_le_bytes(*id), *tag, body.to_vec())
+    }
+
+    fn callback() -> (TcpListener, u16) {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        (listener, port)
+    }
+
+    // spec(Run): When the URL names such a callback as its `redirect_uri`, as the harness's own sign-in page and an MCP server's OAuth page do, `ap` binds that callback port on the host's `127.0.0.1` and forwards one connection into the guest, or gives up after five minutes.
+    // spec(Run): It relays that connection without parsing it, so the guest sees whatever the browser sends, which can include cookies your browser holds for other apps on `localhost`.
+    #[test]
+    fn a_callback_forwards_one_connection_as_it_is_and_refuses_the_next() {
+        let (execs, mut run) = execs();
+        let (listener, port) = callback();
+        execs.forward_one(listener, port, CALLBACK_WAIT);
+        let mut browser = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
+
+        // The guest is asked to connect to the same port on its loopback,
+        // and the port on the host is closed by then.
+        let (id, tag, body) = for_exec(&mut run);
+        assert_eq!(tag, EXEC);
+        let request = ToGuest::read(&mut body.as_slice()).unwrap();
+        assert_eq!(request, Some(ToGuest::Connect(port)));
+        let second = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port));
+        let refused = second.map(drop).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
+
+        // Bytes pass both ways as they are, whatever they hold.
+        let sent = b"GET /callback?code=1 HTTP/1.1\r\nCookie: a=b\r\n\r\n\0\xff\x1b[2J";
+        browser.write_all(sent).unwrap();
+        let mut passed = Vec::new();
+        while passed.len() < sent.len() {
+            let (from, tag, body) = for_exec(&mut run);
+            assert_eq!((from, tag), (id, INPUT));
+            passed.extend(body);
+        }
+        assert_eq!(passed, sent);
+        let answer = b"HTTP/1.1 200 OK\r\n\r\nsigned in\0\xfe";
+        execs.deliver(id, STDOUT, answer.to_vec());
+        let mut received = vec![0; answer.len()];
+        browser.read_exact(&mut received).unwrap();
+        assert_eq!(received, answer);
+        assert_eq!(for_exec(&mut run), (id, TAKEN, Vec::new()));
+
+        // The browser's end of what it sends reaches the guest, which ends
+        // the connection.
+        browser.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(for_exec(&mut run), (id, END_OF_INPUT, Vec::new()));
+        execs.deliver(id, EXITED, vec![0]);
+        assert_eq!(browser.read(&mut [0; 1]).unwrap(), 0);
+        assert_eq!(for_exec(&mut run), (id, HUNG_UP, Vec::new()));
+    }
+
+    // spec(Run): When the URL names such a callback as its `redirect_uri`, as the harness's own sign-in page and an MCP server's OAuth page do, `ap` binds that callback port on the host's `127.0.0.1` and forwards one connection into the guest, or gives up after five minutes.
+    #[test]
+    fn a_callback_that_gets_no_connection_in_time_is_closed() {
+        assert_eq!(CALLBACK_WAIT, Duration::from_secs(5 * 60));
+        let (execs, mut run) = execs();
+        let (listener, port) = callback();
+        execs.forward_one(listener, port, Duration::from_millis(100));
+        // Binding the port takes no connection, and works once it is free.
+        let guard = Instant::now() + Duration::from_secs(60);
+        let freed = loop {
+            match TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)) {
+                Ok(freed) => break freed,
+                Err(_) => assert!(Instant::now() < guard, "the callback stayed bound"),
+            }
+            thread::yield_now();
+        };
+        drop(freed);
+        let late = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port));
+        assert_eq!(
+            late.map(drop).unwrap_err().kind(),
+            io::ErrorKind::ConnectionRefused
+        );
+        // Nothing reached the run, whose stream ends once nothing holds it.
+        drop(execs);
+        let mut sent = Vec::new();
+        run.read_to_end(&mut sent).unwrap();
+        assert_eq!(sent, b"");
+    }
+
+    #[test]
+    fn a_callback_whose_browser_fails_resets_the_guest_s_connection() {
+        let (execs, mut run) = execs();
+        let (listener, port) = callback();
+        execs.forward_one(listener, port, CALLBACK_WAIT);
+        let browser = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
+        let (id, tag, _) = for_exec(&mut run);
+        assert_eq!(tag, EXEC);
+        // A close that lingers for no time is a reset.
+        let linger = libc::linger {
+            l_onoff: 1,
+            l_linger: 0,
+        };
+        // SAFETY: `linger` is the option's own type, and outlives the call.
+        let set = unsafe {
+            libc::setsockopt(
+                browser.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_LINGER,
+                (&raw const linger).cast(),
+                size_of::<libc::linger>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(set, 0);
+        drop(browser);
+        assert_eq!(for_exec(&mut run), (id, HUNG_UP, Vec::new()));
     }
 
     /// Whether thread `tid` of this process waits in the kernel for a child

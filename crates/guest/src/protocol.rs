@@ -39,6 +39,7 @@ const EXEC_IN_TERMINAL: u8 = 12;
 const END_OF_INPUT: u8 = 13;
 const TERMINATE: u8 = 14;
 const OPEN: u8 = 15;
+const CONNECT: u8 = 16;
 
 /// Why a frame was refused. The stream can't be trusted after any of these.
 #[derive(Debug)]
@@ -75,6 +76,11 @@ pub enum ToGuest {
     Resize(Size),
     /// Sends the harness `SIGTERM`.
     Terminate,
+    /// Connects to this port on the guest's loopback, in place of a command
+    /// beside the harness. What [`ToGuest::Input`] carries goes to the
+    /// connection, [`ToGuest::EndOfInput`] ends what is sent there, and what
+    /// it sends back comes as [`ToHost::Stdout`], as [`crate::agent`] says.
+    Connect(u16),
 }
 
 /// A command to run beside the harness. Arguments can't contain a NUL.
@@ -220,6 +226,10 @@ impl ToGuest {
             END_OF_INPUT => Err(ProtocolError::Malformed),
             TERMINATE if payload.is_empty() => Ok(Some(ToGuest::Terminate)),
             TERMINATE => Err(ProtocolError::Malformed),
+            CONNECT => match payload.try_into() {
+                Ok(port) => Ok(Some(ToGuest::Connect(u16::from_le_bytes(port)))),
+                Err(_) => Err(ProtocolError::Malformed),
+            },
             START => Ok(Some(ToGuest::Start(read_start(payload, None)?))),
             START_IN_TERMINAL => {
                 let (size, rest) = payload
@@ -258,6 +268,7 @@ impl ToGuest {
             ToGuest::Input(bytes) => write_frame(writer, INPUT, bytes),
             ToGuest::Resize(size) => write_frame(writer, RESIZE, &size.to_bytes()),
             ToGuest::Terminate => write_frame(writer, TERMINATE, &[]),
+            ToGuest::Connect(port) => write_frame(writer, CONNECT, &port.to_le_bytes()),
         }
     }
 }

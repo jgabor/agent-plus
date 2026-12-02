@@ -44,7 +44,9 @@
 //! one arrives, it opens the next connection, and runs the command on this
 //! one, beside the harness, as `agent` with the harness's environment and
 //! directory. Each command has its own connection, so one that doesn't read
-//! its input, or whose output isn't read, holds back only itself.
+//! its input, or whose output isn't read, holds back only itself. A
+//! [`ToGuest::Connect`] there takes the connection in place of a command, as
+//! [`relay`] says.
 //!
 //! Before the harness starts, the init binds its own program at [`OPENER`],
 //! in place of what the root had there. A harness that opens a URL runs it,
@@ -65,6 +67,7 @@ use crate::protocol::{
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, PipeReader, PipeWriter, Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, chown, fchown};
@@ -223,6 +226,7 @@ pub fn serve(
             // A command beside the harness comes on its own connection, and
             // only a program that runs takes the rest.
             ToGuest::Exec(_)
+            | ToGuest::Connect(_)
             | ToGuest::Input(_)
             | ToGuest::EndOfInput
             | ToGuest::Resize(_)
@@ -241,7 +245,7 @@ struct Context {
 }
 
 /// Opens a connection to the host, and runs the first command it asks for
-/// there, after opening the next connection. The host refuses a connection
+/// there, or relays the connection it asks for, after opening the next one. The host refuses a connection
 /// only while it holds as many as it can, so a refused one is tried again
 /// [`REFUSED_RETRY`] later. One that can't open for another reason, or that
 /// ends first, takes no command, and offers no more.
@@ -256,13 +260,74 @@ fn offer_exec(context: Arc<Context>, connect: Connect) {
                 Err(_) => return,
             }
         };
-        let Ok(Some(ToGuest::Exec(exec))) = ToGuest::read(&mut channel) else {
+        let request = ToGuest::read(&mut channel);
+        if !matches!(request, Ok(Some(ToGuest::Exec(_) | ToGuest::Connect(_)))) {
             return;
-        };
+        }
         offer_exec(Arc::clone(&context), connect);
         // A host that hung up has nobody left to tell.
-        let _ = run_exec(&exec, &context, &mut channel);
+        let _ = match request {
+            Ok(Some(ToGuest::Exec(exec))) => run_exec(&exec, &context, &mut channel),
+            Ok(Some(ToGuest::Connect(port))) => relay(port, &mut channel),
+            _ => Ok(()),
+        };
     });
+}
+
+/// Connects to `port` on the guest's loopback, over IPv4 and then IPv6, and
+/// relays bytes between that connection and the host's on `channel`,
+/// without reading them. [`ToGuest::Input`] goes to the connection, and
+/// [`ToGuest::EndOfInput`] ends what is sent there. What the connection
+/// sends goes to the host as [`ToHost::Stdout`], and its end as
+/// [`ToHost::Exited`] with 0. When the host hangs up, the connection ends
+/// both ways. A connection that can't be made is [`ToHost::Failed`].
+fn relay(port: u16, channel: &mut impl Split) -> Result<(), ProtocolError> {
+    let loopback = [
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+    ];
+    let mut connection = match TcpStream::connect(&loopback[..]) {
+        Ok(connection) => connection,
+        Err(error) => {
+            let reason = format!("can't connect to port {port}: {error}");
+            return ToHost::Failed(reason.into_bytes()).write(channel);
+        }
+    };
+    let mut from_host = channel.split_reader()?;
+    let mut to_guest = Some(connection.try_clone()?);
+    let ending = connection.try_clone()?;
+    thread::spawn(move || {
+        while let Ok(Some(message)) = ToGuest::read(&mut from_host) {
+            match message {
+                // A connection that no longer reads drops the rest, so the
+                // host is never held back.
+                ToGuest::Input(bytes) => {
+                    if let Some(open) = &mut to_guest
+                        && open.write_all(&bytes).is_err()
+                    {
+                        to_guest = None;
+                    }
+                }
+                ToGuest::EndOfInput => {
+                    if let Some(open) = to_guest.take() {
+                        let _ = open.shutdown(Shutdown::Write);
+                    }
+                }
+                _ => break,
+            }
+        }
+        let _ = ending.shutdown(Shutdown::Both);
+    });
+    let mut buffer = vec![0; MAX_OUTPUT];
+    loop {
+        match connection.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => ToHost::Stdout(buffer[..count].to_vec()).write(channel)?,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    ToHost::Exited(0).write(channel)
 }
 
 /// Runs `exec` as `agent`, with `context`'s environment and directory, and
@@ -1007,6 +1072,87 @@ mod tests {
             }
         }
         assert_eq!(status, Some(SIGNALED + 15));
+    }
+
+    /// The guest's end of a connection whose other end the test holds.
+    struct Connected(std::os::unix::net::UnixStream);
+
+    impl Read for Connected {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.0.read(buffer)
+        }
+    }
+
+    impl Write for Connected {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Split for Connected {
+        fn split_reader(&mut self) -> io::Result<Box<dyn Read + Send>> {
+            Ok(Box::new(self.0.try_clone()?))
+        }
+    }
+
+    #[test]
+    fn a_relay_passes_bytes_as_they_are_both_ways_until_the_connection_ends() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let request = b"GET /callback?code=1 HTTP/1.1\r\n\0\xff\x1b[2J".to_vec();
+        let answer = b"HTTP/1.1 200 OK\r\n\r\nsigned in\0\xfe".to_vec();
+        let serving = answer.clone();
+        let server = thread::spawn(move || {
+            let (mut connection, _) = listener.accept().unwrap();
+            let mut read = Vec::new();
+            // The host's end of input ends what the server reads.
+            connection.read_to_end(&mut read).unwrap();
+            connection.write_all(&serving).unwrap();
+            read
+        });
+        let (guest, mut host) = std::os::unix::net::UnixStream::pair().unwrap();
+        let relaying = thread::spawn(move || relay(port, &mut Connected(guest)).unwrap());
+        let half = request.len() / 2;
+        for message in [
+            ToGuest::Input(request[..half].to_vec()),
+            ToGuest::Input(request[half..].to_vec()),
+            ToGuest::EndOfInput,
+        ] {
+            message.write(&mut host).unwrap();
+        }
+        let mut received = Vec::new();
+        let end = loop {
+            match ToHost::read(&mut host).unwrap().unwrap() {
+                ToHost::Stdout(bytes) => received.extend(bytes),
+                other => break other,
+            }
+        };
+        assert_eq!(server.join().unwrap(), request);
+        assert_eq!(received, answer);
+        assert_eq!(end, ToHost::Exited(0));
+        relaying.join().unwrap();
+    }
+
+    #[test]
+    fn a_relay_to_a_port_nothing_listens_on_fails() {
+        // Free once its listener is gone, so a connection to it is refused.
+        let unused = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = unused.local_addr().unwrap().port();
+        drop(unused);
+        let (guest, mut host) = std::os::unix::net::UnixStream::pair().unwrap();
+        relay(port, &mut Connected(guest)).unwrap();
+        let Some(ToHost::Failed(reason)) = ToHost::read(&mut host).unwrap() else {
+            panic!("not a failure");
+        };
+        let reason = String::from_utf8(reason).unwrap();
+        assert!(
+            reason.starts_with(&format!("can't connect to port {port}: ")),
+            "{reason}"
+        );
     }
 
     struct Host {

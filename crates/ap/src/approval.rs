@@ -8,11 +8,12 @@
 //!
 //! A run also asks you before it opens a URL that the guest asks it to, by
 //! **Sign-in** under SPEC.md's Run section. [`Opening`] decides what to ask,
-//! and [`open`] opens what you said yes to.
+//! and [`open`] opens what you said yes to, and binds the callback it names.
 
 use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::mem::MaybeUninit;
+use std::net::{Ipv4Addr, TcpListener};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -252,11 +253,82 @@ fn openable(url: &[u8]) -> Option<&str> {
     (!host.is_empty()).then_some(url)
 }
 
+/// The port of the local callback that `url` names as its `redirect_uri`,
+/// by **Sign-in** under SPEC.md's Run section: `http://localhost:<port>` or
+/// `http://127.0.0.1:<port>`, with any path, query, or fragment after it.
+/// The name and the value are read with their escapes decoded, once, and
+/// the first `redirect_uri` in the query counts. The scheme and the name are
+/// read in any case, as a browser reads them.
+pub fn callback(url: &str) -> Option<u16> {
+    let before_fragment = url.split('#').next().unwrap_or_default();
+    let (_, query) = before_fragment.split_once('?')?;
+    let value = query.split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        (decoded(name) == b"redirect_uri").then_some(value)
+    })?;
+    let redirect = decoded(value);
+    let (scheme, rest) = redirect.split_at_checked(7)?;
+    if !scheme.eq_ignore_ascii_case(b"http://") {
+        return None;
+    }
+    let authority = rest.split(|byte| b"/?#".contains(byte)).next()?;
+    let at = authority.iter().rposition(|byte| *byte == b':')?;
+    let (host, port) = (&authority[..at], &authority[at + 1..]);
+    if !(host.eq_ignore_ascii_case(b"localhost") || host == b"127.0.0.1")
+        || port.is_empty()
+        || !port.iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let port: u16 = std::str::from_utf8(port).ok()?.parse().ok()?;
+    (port != 0).then_some(port)
+}
+
+/// `text` with each `%` and two hex digits after it decoded to the byte they
+/// name. A `%` without them stays as it is.
+fn decoded(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let [first, after @ ..] = rest {
+        let hex = after
+            .get(..2)
+            .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit));
+        let escaped = hex
+            .filter(|_| *first == b'%')
+            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+        match escaped {
+            Some(byte) => {
+                bytes.push(byte);
+                rest = &after[2..];
+            }
+            None => {
+                bytes.push(*first);
+                rest = after;
+            }
+        }
+    }
+    bytes
+}
+
+/// Opens `url`, which you said yes to. When it names a local callback, as
+/// [`callback`] reads it, that port is bound on your host's `127.0.0.1`
+/// first, so that your browser finds it, and is returned with the port, for
+/// `ap run` to forward. A port that can't be bound is left alone, and the
+/// URL opens all the same.
+pub fn open(url: &str) -> io::Result<Option<(TcpListener, u16)>> {
+    let bound = callback(url).and_then(|port| {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()?;
+        Some((listener, port))
+    });
+    start_opener(url)?;
+    Ok(bound)
+}
+
 /// Starts your host's opener with `url` as its one argument, and no shell.
 /// It gets none of your terminal, so it can't draw over the harness, and a
 /// thread waits for it, so that it leaves nothing behind. It blocks none of
 /// the signals that `ap run` blocks for itself, and is a job of its own.
-pub fn open(url: &str) -> io::Result<()> {
+fn start_opener(url: &str) -> io::Result<()> {
     let mut command = Command::new(OPENER);
     command
         .arg(url)
@@ -365,6 +437,76 @@ mod tests {
         }
         // With no question open, a key answers nothing.
         assert_eq!(Opening::default().answer(b'y'), None);
+    }
+
+    #[test]
+    fn a_callback_is_a_local_port_named_as_the_redirect_uri() {
+        for (url, port) in [
+            (
+                "https://a.example/?redirect_uri=http://localhost:54545/callback",
+                54545,
+            ),
+            ("https://a.example/?redirect_uri=http://127.0.0.1:1/", 1),
+            (
+                "https://a.example/?redirect_uri=http://localhost:65535",
+                65535,
+            ),
+            // Encoded, as a sign-in page's own URL has it.
+            (
+                "https://a.example/oauth/authorize?client_id=x&response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=s",
+                54545,
+            ),
+            (
+                "https://a.example/?redirect_uri=http%3a%2f%2f127.0.0.1%3a8080",
+                8080,
+            ),
+            ("https://a.example/?redirect%5Furi=http://localhost:2/", 2),
+            // A browser reads the scheme and the name in any case.
+            ("https://a.example/?redirect_uri=HTTP://LocalHost:3/", 3),
+            (
+                "https://a.example/?redirect_uri=http://localhost:4?code#x",
+                4,
+            ),
+            // The first one counts.
+            (
+                "https://a.example/?redirect_uri=http://localhost:5/&redirect_uri=http://localhost:6/",
+                5,
+            ),
+            (
+                "https://a.example/?a=b&&redirect_uri=http://localhost:7/#f",
+                7,
+            ),
+        ] {
+            assert_eq!(callback(url), Some(port), "{url}");
+        }
+        for url in [
+            "https://a.example/",
+            "https://a.example/?",
+            "https://a.example/redirect_uri=http://localhost:1/",
+            "https://a.example/#?redirect_uri=http://localhost:1/",
+            "https://a.example/?x=1#redirect_uri=http://localhost:1/",
+            "https://a.example/?next=http://localhost:1/",
+            "https://a.example/?xredirect_uri=http://localhost:1/",
+            "https://a.example/?redirect_uri",
+            "https://a.example/?redirect_uri=",
+            "https://a.example/?redirect_uri=https://localhost:1/",
+            "https://a.example/?redirect_uri=http://localhost/",
+            "https://a.example/?redirect_uri=http://localhost:/",
+            "https://a.example/?redirect_uri=http://localhost:0/",
+            "https://a.example/?redirect_uri=http://localhost:65536/",
+            "https://a.example/?redirect_uri=http://localhost:+1/",
+            "https://a.example/?redirect_uri=http://localhost:1x/",
+            "https://a.example/?redirect_uri=http://127.0.0.2:1/",
+            "https://a.example/?redirect_uri=http://[::1]:1/",
+            "https://a.example/?redirect_uri=http://localhost.example:1/",
+            "https://a.example/?redirect_uri=http://evil@localhost:1/",
+            "https://a.example/?redirect_uri=http://localhost:1@evil.example/",
+            "https://a.example/?redirect_uri=http%3A%2F%2Fevil.example%2F%3Flocalhost%3A1",
+            "https://a.example/?redirect_uri=http%253A%252F%252Flocalhost%253A1",
+            "https://a.example/?redirect_uri=%ff",
+        ] {
+            assert_eq!(callback(url), None, "{url}");
+        }
     }
 
     // spec(Run): One question is open at a time, and a request that arrives while one is open is dropped.

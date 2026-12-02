@@ -169,8 +169,9 @@ impl Input {
     }
 
     /// Queues `message` for the command beside the harness that has this id.
-    /// An [`ToGuest::Exec`] starts that command, and nothing else reaches one
-    /// that hasn't started or has ended.
+    /// An [`ToGuest::Exec`] starts that command, or a [`ToGuest::Connect`] a
+    /// connection in its place, and nothing else reaches one that hasn't
+    /// started or has ended.
     pub fn send_exec(&self, id: u32, message: &ToGuest) -> Result<(), Error> {
         let mut frame = Vec::new();
         message
@@ -178,12 +179,12 @@ impl Input {
             .map_err(|error| Error::Failed(format!("can't send to the command: {error:?}")))?;
         let mut execs = self.execs();
         match (message, execs.get_mut(&id)) {
-            (ToGuest::Exec(_), None) => {
+            (ToGuest::Exec(_) | ToGuest::Connect(_), None) => {
                 let mut exec = Exec::default();
                 exec.frames.push_back(frame);
                 execs.insert(id, exec);
             }
-            (ToGuest::Exec(_), Some(_)) | (_, None) => return Ok(()),
+            (ToGuest::Exec(_) | ToGuest::Connect(_), Some(_)) | (_, None) => return Ok(()),
             (_, Some(exec)) => exec.frames.push_back(frame),
         }
         drop(execs);

@@ -7,6 +7,7 @@
 use std::ffi::{OsStr, OsString, c_int, c_void};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, PipeWriter, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
@@ -1107,6 +1108,220 @@ fn ap_run_asks_you_before_it_opens_a_url_that_the_guest_asks_it_to() {
     run.type_line("after");
     let screen = run.wait_for("typed after");
     assert!(!screen.contains("typed n"), "{screen:?}");
+
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+}
+
+/// A program for the guest that listens on its loopback, at the address and
+/// port its arguments name, and prints `listening`. Then it answers one HTTP
+/// request with `signed in`, as a harness's sign-in callback does, and prints
+/// the request it read.
+const CALLBACK_SERVER: &str = r#"
+use IO::Socket::IP;
+my $server = IO::Socket::IP->new(
+    LocalHost => $ARGV[0], LocalPort => $ARGV[1], Listen => 1, ReuseAddr => 1
+) or die "can't listen: $@";
+$| = 1;
+print "listening\n";
+my $client = $server->accept or die "can't accept: $!";
+my $request = "";
+while (defined(my $line = <$client>)) {
+    $request .= $line;
+    last if $line eq "\r\n";
+}
+print $client "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nsigned in";
+close $client;
+print $request;
+"#;
+
+/// Starts [`CALLBACK_SERVER`] in the run `name`, on `address` and `port` of
+/// the guest's loopback, and waits until it listens. Its output is the
+/// request it read.
+fn serve_callback(scratch: &Scratch, name: &str, address: &str, port: u16) -> process::Child {
+    let port = port.to_string();
+    let mut server = scratch
+        .exec_command(name, &["perl", "-e", CALLBACK_SERVER, address, &port])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut listening = [0; 10];
+    server
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut listening)
+        .unwrap();
+    assert_eq!(&listening, b"listening\n");
+    server
+}
+
+/// What the server from [`serve_callback`] read, once it has answered.
+fn callback_request(server: process::Child) -> String {
+    let output = server.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// A port nothing on the host's loopback holds.
+fn free_port() -> u16 {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+/// Whether nothing on the host's loopback holds `port`.
+fn is_free(port: u16) -> bool {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+}
+
+/// A sign-in page on the host's loopback, which answers one request as a
+/// sign-in page does once you have signed in: it redirects to the
+/// `redirect_uri` in its query, with a code. Returns its port.
+fn sign_in_page() -> u16 {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let (connection, _) = listener.accept().unwrap();
+        let mut request = BufReader::new(&connection);
+        let mut line = String::new();
+        request.read_line(&mut line).unwrap();
+        let target = line.split(' ').nth(1).unwrap().to_owned();
+        while line != "\r\n" {
+            line.clear();
+            request.read_line(&mut line).unwrap();
+        }
+        let redirect = target
+            .split(['?', '&'])
+            .find_map(|pair| pair.strip_prefix("redirect_uri="))
+            .unwrap()
+            .replace("%3A", ":")
+            .replace("%2F", "/");
+        let answer = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {redirect}?code=fake-code\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        (&connection).write_all(answer.as_bytes()).unwrap();
+    });
+    port
+}
+
+/// What your browser gets for `target` from `port` on the host's loopback,
+/// where it keeps a cookie for another app.
+fn browse(port: u16, target: &str) -> String {
+    let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    connection.set_read_timeout(Some(SHOWN_WITHIN)).unwrap();
+    let request = format!(
+        "GET {target} HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: other-app=kept\r\nConnection: close\r\n\r\n"
+    );
+    connection.write_all(request.as_bytes()).unwrap();
+    let mut answer = String::new();
+    connection.read_to_string(&mut answer).unwrap();
+    answer
+}
+
+/// Has the harness ask to open `url`, waits for the question, which is the
+/// `asked`th, and answers it with `key`, then waits until the answer has
+/// cleared it.
+fn ask(scratch: &Scratch, run: &mut Interactive, name: &str, url: &str, asked: usize, key: u8) {
+    printed(&scratch.exec(name, &["xdg-open", url], b""), "");
+    let question = "ap: open in your browser? [y/N] ";
+    run.wait_until("the question", |screen| {
+        screen.matches(question).count() == asked
+    });
+    run.controller.write_all(&[key]).unwrap();
+    let cleared = "\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[24;1H\x1b[2K\x1b8";
+    run.wait_until("the answer", |screen| {
+        screen.matches(cleared).count() == asked
+    });
+}
+
+// spec(Run): Sign-in pages often redirect to a local callback (`http://localhost:<port>` or `http://127.0.0.1:<port>`).
+// spec(Run): When the URL names such a callback as its `redirect_uri`, as the harness's own sign-in page and an MCP server's OAuth page do, `ap` binds that callback port on the host's `127.0.0.1` and forwards one connection into the guest, or gives up after five minutes.
+// spec(Run): It relays that connection without parsing it, so the guest sees whatever the browser sends, which can include cookies your browser holds for other apps on `localhost`.
+// spec(Run): The guest chooses the port, through the URL.
+// spec(Run): This needs no grant, because it happens only for a page you confirmed, and only once.
+#[test]
+fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
+    let scratch = Scratch::new("callback");
+    scratch.build("callback", &fake(""));
+    let (opened, path) = fake_opener(&scratch);
+    let mut run =
+        Interactive::start_with(&scratch, &["callback"], size(24, 80), &[("PATH", &path)]);
+    run.wait_for_report();
+    let rows = scratch.ps();
+    let name = rows[0].split_whitespace().next().unwrap().to_owned();
+    let unblocked = "SigBlk:\t0000000000000000\n";
+
+    // A harness signs in through a page whose URL names its callback on
+    // `localhost`, encoded, and listens on IPv6, as Node does for that name.
+    let port = free_port();
+    let server = serve_callback(&scratch, &name, "::1", port);
+    let page = sign_in_page();
+    let target = format!(
+        "/oauth/authorize?client_id=ap&redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fcallback"
+    );
+    let url = format!("https://sign-in.example{target}");
+    ask(&scratch, &mut run, &name, &url, 1, b'y');
+    assert_eq!(opened_once(&opened, 3), format!("1\n{url}\n{unblocked}"));
+    // Your browser loads the page, which this test serves, and follows its
+    // redirect to the callback, which reaches the guest.
+    let redirected = browse(page, &target);
+    let location = format!("Location: http://localhost:{port}/callback?code=fake-code\r\n");
+    assert!(redirected.contains(&location), "{redirected:?}");
+    let answer = browse(port, "/callback?code=fake-code");
+    assert!(answer.ends_with("\r\n\r\nsigned in"), "{answer:?}");
+    let request = callback_request(server);
+    assert!(
+        request.starts_with("GET /callback?code=fake-code HTTP/1.1\r\n"),
+        "{request:?}"
+    );
+    assert!(
+        request.contains("\r\nCookie: other-app=kept\r\n"),
+        "{request:?}"
+    );
+    // Only once.
+    let again = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).map(drop);
+    assert_eq!(again.unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+
+    // A callback on `127.0.0.1`, as written, reaches IPv4.
+    let port = free_port();
+    let server = serve_callback(&scratch, &name, "127.0.0.1", port);
+    let url = format!("https://sign-in.example/?redirect_uri=http://127.0.0.1:{port}/cb");
+    ask(&scratch, &mut run, &name, &url, 2, b'y');
+    let answer = browse(port, "/cb?code=2");
+    assert!(answer.ends_with("signed in"), "{answer:?}");
+    let request = callback_request(server);
+    assert!(
+        request.starts_with("GET /cb?code=2 HTTP/1.1\r\n"),
+        "{request:?}"
+    );
+
+    // A no binds nothing, and nor does a URL that names no callback.
+    let port = free_port();
+    let url = format!("https://sign-in.example/?redirect_uri=http://localhost:{port}/");
+    ask(&scratch, &mut run, &name, &url, 3, b'n');
+    assert!(is_free(port));
+    let url = format!("https://sign-in.example/?next=http://localhost:{port}/");
+    ask(&scratch, &mut run, &name, &url, 4, b'y');
+    let lines = opened_once(&opened, 9);
+    assert!(
+        lines.ends_with(&format!("1\n{url}\n{unblocked}")),
+        "{lines:?}"
+    );
+    assert!(is_free(port));
+
+    // A callback port that another program on your host holds forwards
+    // nothing, and the page opens all the same.
+    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = held.local_addr().unwrap().port();
+    let url = format!("https://sign-in.example/?redirect_uri=http://localhost:{port}/");
+    ask(&scratch, &mut run, &name, &url, 5, b'y');
+    let lines = opened_once(&opened, 12);
+    assert!(
+        lines.ends_with(&format!("1\n{url}\n{unblocked}")),
+        "{lines:?}"
+    );
 
     run.type_line("exit");
     assert_eq!(run.exit_status().code(), Some(STATUS));

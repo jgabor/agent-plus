@@ -976,11 +976,16 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
 
     /// Reads the request to open a URL, once it has all come, and reports it.
     /// The connection is closed then, so the guest knows it was taken, and
-    /// one that sends anything else, or ends first, is reset.
+    /// one that sends anything else, or ends first, or comes while the
+    /// harness isn't running, is reset.
     fn serve_open(&mut self) {
         let Some((connection, mut frame)) = self.opening.take() else {
             return;
         };
+        if !self.ready || self.run_frame.is_some() || self.finished {
+            self.vsock.reset(connection);
+            return;
+        }
         let mut buffer = [0; 4096];
         while !frame_is_complete(&frame) {
             let len = self.vsock.recv(connection, &mut buffer);
@@ -2403,6 +2408,31 @@ mod tests {
         assert_eq!(driver.seen(), []);
         let error = driver.machine.outcome(Stop::Shutdown, true).unwrap_err();
         assert_eq!(error.to_string(), "the guest's init didn't report ready");
+    }
+
+    #[test]
+    fn a_request_to_open_a_url_before_the_harness_runs_or_after_is_reset() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = Driver::new(&memory, no_parts(), Some(&run()), Some(&input));
+        driver.connect(INIT, PORT);
+        driver.connect(OPENING, OPEN_PORT);
+        driver.say(
+            OPENING,
+            OPEN_PORT,
+            &[ToHost::Open(b"https://a.example".to_vec())],
+        );
+        assert!(driver.was_reset(OPENING));
+        driver.say(INIT, PORT, &[ready()]);
+        driver.say(INIT, PORT, &[ToHost::Exited(0)]);
+        driver.connect(MORE_OPENING, OPEN_PORT);
+        driver.say(
+            MORE_OPENING,
+            OPEN_PORT,
+            &[ToHost::Open(b"https://a.example".to_vec())],
+        );
+        assert!(driver.was_reset(MORE_OPENING));
+        assert_eq!(driver.seen(), [Seen::Ready("6.1.0".to_owned())]);
     }
 
     #[test]

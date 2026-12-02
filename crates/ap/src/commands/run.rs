@@ -72,7 +72,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -105,7 +105,7 @@ const DEFAULT_SIZE: Size = Size {
 const KEYS: usize = 4096;
 
 /// The most of the guest's output that is held back while `ap run` asks you
-/// about a URL. Past it, the run waits for your answer.
+/// about a URL. Past it, the question closes as a no.
 const HELD: usize = 1 << 20;
 
 /// The flags SPEC.md gives `ap run` that aren't built yet.
@@ -379,7 +379,7 @@ fn run_agent(
     let end = relay(&mut stream, &execs, &mut log, asking.as_deref()).map_err(fail("lost the run"));
     // A question still open goes with the run, and what it held back shows.
     if let Some(asking) = &asking {
-        asking.answer(&[]);
+        asking.end();
     }
     drop(raw);
     // The run process exits once it has reported, so this doesn't wait long.
@@ -595,7 +595,7 @@ pub(super) fn pass_keys(writer: Arc<Mutex<UnixStream>>, end: bool, asking: Optio
         }
         // Nothing answers a question from here on.
         if let Some(asking) = asking {
-            asking.answer(&[]);
+            asking.end();
         }
     });
 }
@@ -731,13 +731,11 @@ fn relay(
 
 /// The question about a URL that the guest asked to open, as [`Opening`]
 /// decides it, on the bottom line of your terminal. While it is open, the
-/// guest's output is held back, so that nothing draws over it, up to
-/// [`HELD`] bytes, and what you type next answers it and reaches nothing
-/// else. Write errors are ignored, as [`relay`] says.
-pub(super) struct Asking<O = io::Stdout, E = io::Stderr> {
-    asked: Mutex<Asked<O, E>>,
-    answered: Condvar,
-}
+/// guest's output is held back, so that nothing draws over it, and what you
+/// type next answers it and reaches nothing else. Output past [`HELD`]
+/// bytes closes it as a no, so that the run never waits for you, and so
+/// does the end of your keys. Write errors are ignored, as [`relay`] says.
+pub(super) struct Asking<O = io::Stdout, E = io::Stderr>(Mutex<Asked<O, E>>);
 
 struct Asked<O, E> {
     opening: Opening,
@@ -749,33 +747,33 @@ struct Asked<O, E> {
     /// standard error.
     held: Vec<(bool, Vec<u8>)>,
     held_bytes: usize,
+    /// Nothing reads your keys any more, so nothing is asked.
+    ended: bool,
 }
 
 impl<O: Write, E: Write> Asking<O, E> {
     fn new(stdout: O, stderr: E) -> Self {
-        Asking {
-            asked: Mutex::new(Asked {
-                opening: Opening::default(),
-                stdout,
-                stderr,
-                row: 0,
-                held: Vec::new(),
-                held_bytes: 0,
-            }),
-            answered: Condvar::new(),
-        }
+        Asking(Mutex::new(Asked {
+            opening: Opening::default(),
+            stdout,
+            stderr,
+            row: 0,
+            held: Vec::new(),
+            held_bytes: 0,
+            ended: false,
+        }))
     }
 
     fn lock(&self) -> MutexGuard<'_, Asked<O, E>> {
-        self.asked.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Shows output, filtered, on standard error if `stderr`, or holds it
     /// back while a question is open.
     fn show(&self, stderr: bool, bytes: &[u8]) {
         let mut asked = self.lock();
-        while asked.opening.is_open() && asked.held_bytes >= HELD {
-            asked = (self.answered.wait(asked)).unwrap_or_else(PoisonError::into_inner);
+        if asked.opening.is_open() && asked.held_bytes + bytes.len() > HELD {
+            asked.close(0);
         }
         match asked.opening.is_open() {
             true => {
@@ -787,9 +785,12 @@ impl<O: Write, E: Write> Asking<O, E> {
     }
 
     /// Asks you about `url` on the bottom row of a terminal of `size`, unless
-    /// [`Opening`] refuses it or drops it.
+    /// [`Opening`] refuses it or drops it, or nothing reads your keys.
     fn ask(&self, url: &[u8], size: Size) {
         let mut asked = self.lock();
+        if asked.ended {
+            return;
+        }
         if let Some(question) = asked.opening.ask(url) {
             asked.row = size.rows;
             let line = bottom_line(size.rows, &question, size.columns);
@@ -798,23 +799,13 @@ impl<O: Write, E: Write> Asking<O, E> {
     }
 
     /// Takes `keys`, what you typed, as the answer to the open question, if
-    /// there is one, and returns whether there was. The question goes, what
-    /// it held back shows, and on yes the URL opens.
+    /// there is one, and returns whether there was. On yes, the URL opens.
     fn answer(&self, keys: &[u8]) -> bool {
         let mut asked = self.lock();
         if !asked.opening.is_open() {
             return false;
         }
-        let url = asked
-            .opening
-            .answer(keys.first().copied().unwrap_or_default());
-        let line = bottom_line(asked.row, "", 0);
-        asked.write(false, line.as_bytes());
-        for (stderr, bytes) in std::mem::take(&mut asked.held) {
-            asked.write(stderr, &bytes);
-        }
-        asked.held_bytes = 0;
-        self.answered.notify_all();
+        let url = asked.close(keys.first().copied().unwrap_or_default());
         drop(asked);
         if let Some(url) = url {
             // Nothing is shown if your opener can't start, because the
@@ -823,9 +814,32 @@ impl<O: Write, E: Write> Asking<O, E> {
         }
         true
     }
+
+    /// Closes any open question as a no, and asks nothing from now on,
+    /// because nothing reads your keys.
+    fn end(&self) {
+        let mut asked = self.lock();
+        asked.ended = true;
+        if asked.opening.is_open() {
+            asked.close(0);
+        }
+    }
 }
 
 impl<O: Write, E: Write> Asked<O, E> {
+    /// Closes the open question with `key` as the answer: clears its line,
+    /// and shows what it held back. Returns the URL to open on yes.
+    fn close(&mut self, key: u8) -> Option<String> {
+        let url = self.opening.answer(key);
+        let line = bottom_line(self.row, "", 0);
+        self.write(false, line.as_bytes());
+        for (stderr, bytes) in std::mem::take(&mut self.held) {
+            self.write(stderr, &bytes);
+        }
+        self.held_bytes = 0;
+        url
+    }
+
     fn write(&mut self, stderr: bool, bytes: &[u8]) {
         let _ = match stderr {
             true => (self.stderr.write_all(bytes)).and_then(|()| self.stderr.flush()),
@@ -836,13 +850,15 @@ impl<O: Write, E: Write> Asked<O, E> {
 
 /// The row `row` of a terminal, cleared, with as much of `text` as fits
 /// before column `columns`, the last, so that it never wraps or scrolls.
-/// The cursor is saved first, and put back after.
+/// The cursor and how text is drawn are saved first, and put back after.
+/// In between, the cursor's position counts from the top of the screen, and
+/// text is drawn plainly, in ASCII, whatever the guest set.
 fn bottom_line(row: u16, text: &str, columns: u16) -> String {
     let shown: String = text
         .chars()
         .take(columns.saturating_sub(1).into())
         .collect();
-    format!("\x1b7\x1b[{row};1H\x1b[2K{shown}\x1b8")
+    format!("\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K{shown}\x1b8")
 }
 
 /// Writes output to the run's log, then shows it on `terminal`, so that
@@ -1718,9 +1734,14 @@ mod tests {
         columns: 80,
     };
 
+    /// Row `row`, cleared, with `text` drawn plainly on it.
+    fn on_row(row: u16, text: &str) -> String {
+        format!("\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K{text}\x1b8")
+    }
+
     /// The bottom row of [`SIZE`], cleared, with `text` on it.
     fn on_the_bottom_row(text: &str) -> String {
-        format!("\x1b7\x1b[24;1H\x1b[2K{text}\x1b8")
+        on_row(24, text)
     }
 
     // spec(Run): The question shows the URL escaped as approval prompts are (see [Grants](#grants)), on one line at the bottom of your terminal, and no is the default.
@@ -1736,9 +1757,12 @@ mod tests {
         assert_eq!(stdout.take(), "before");
         assert_eq!(stderr.take(), "warned");
 
-        let url = r#"https://example.com/a"b"#;
+        let url = "https://example.com/a'b";
         asking.ask(url.as_bytes(), SIZE);
-        let question = format!("ap: open in your browser? [y/N] {}", print(url));
+        let question = format!(
+            "ap: open in your browser? [y/N] {}",
+            agentfile::print_argument(url)
+        );
         assert_eq!(stdout.take(), on_the_bottom_row(&question));
         asking.show(false, b"held ");
         asking.show(true, b"also held");
@@ -1758,10 +1782,6 @@ mod tests {
         assert_eq!(stdout.take(), "after");
     }
 
-    fn print(url: &str) -> String {
-        agentfile::print_argument(url)
-    }
-
     #[test]
     fn a_question_wider_than_the_terminal_stops_before_its_last_column() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
@@ -1775,13 +1795,10 @@ mod tests {
             },
         );
         let question = format!("ap: open in your browser? [y/N] {url}");
-        assert_eq!(
-            stdout.take(),
-            format!("\x1b7\x1b[5;1H\x1b[2K{}\x1b8", &question[..39])
-        );
+        assert_eq!(stdout.take(), on_row(5, &question[..39]));
         // The answer clears the row it was asked on.
         assert!(asking.answer(b"n"));
-        assert_eq!(stdout.take(), "\x1b7\x1b[5;1H\x1b[2K\x1b8");
+        assert_eq!(stdout.take(), on_row(5, ""));
     }
 
     #[test]
@@ -1790,6 +1807,41 @@ mod tests {
         let asking = Asking::new(stdout.clone(), stderr);
         asking.ask(b"http://example.com", SIZE);
         asking.ask(b"-https://example.com", SIZE);
+        asking.show(false, b"shown");
+        assert_eq!(stdout.take(), "shown");
+        assert!(!asking.answer(b"y"));
+    }
+
+    // spec(Run): Past 1 MiB of it, the question closes as a no.
+    #[test]
+    fn output_past_what_is_held_closes_the_question_as_a_no() {
+        let (stdout, stderr) = (Sent::default(), Sent::default());
+        let asking = Asking::new(stdout.clone(), stderr.clone());
+        asking.ask(b"https://example.com", SIZE);
+        stdout.take();
+        let half = vec![b'a'; HELD / 2];
+        asking.show(false, &half);
+        asking.show(true, &half);
+        assert_eq!(stdout.take(), "");
+        // One more byte is past it: the question goes, what it held shows,
+        // and then the byte.
+        asking.show(false, b"b");
+        let held = String::from_utf8(half).unwrap();
+        assert_eq!(stdout.take(), on_the_bottom_row("") + &held + "b");
+        assert_eq!(stderr.take(), held);
+        assert!(!asking.answer(b"y"));
+    }
+
+    #[test]
+    fn once_your_keys_end_a_question_closes_and_nothing_more_is_asked() {
+        let (stdout, stderr) = (Sent::default(), Sent::default());
+        let asking = Asking::new(stdout.clone(), stderr);
+        asking.ask(b"https://example.com", SIZE);
+        asking.show(false, b"held");
+        stdout.take();
+        asking.end();
+        assert_eq!(stdout.take(), on_the_bottom_row("") + "held");
+        asking.ask(b"https://example.com", SIZE);
         asking.show(false, b"shown");
         assert_eq!(stdout.take(), "shown");
         assert!(!asking.answer(b"y"));

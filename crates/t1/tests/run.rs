@@ -1009,8 +1009,8 @@ fn a_signal_that_ends_an_interactive_run_puts_the_terminal_back() {
 }
 
 /// A directory with a stand-in for your host's `xdg-open`, which adds the
-/// number of its arguments and each argument, a line each, to `opened`, and
-/// the `PATH` that finds it first.
+/// number of its arguments, each argument, and the signals it has blocked,
+/// a line each, to `opened`, and the `PATH` that finds it first.
 fn fake_opener(scratch: &Scratch) -> (PathBuf, OsString) {
     let bin = scratch.root.join("bin");
     fs::create_dir_all(&bin).unwrap();
@@ -1019,7 +1019,7 @@ fn fake_opener(scratch: &Scratch) -> (PathBuf, OsString) {
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$@\" >> '{}'\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$@\" >> '{0}'\nexec grep SigBlk /proc/self/status >> '{0}'\n",
             opened.display()
         ),
     )
@@ -1030,12 +1030,13 @@ fn fake_opener(scratch: &Scratch) -> (PathBuf, OsString) {
     (opened, path)
 }
 
-/// What the stand-in from [`fake_opener`] was given, once it holds `lines`.
+/// What the stand-in from [`fake_opener`] was given, once it holds `lines`
+/// whole lines.
 fn opened_once(opened: &Path, lines: usize) -> String {
     let deadline = Instant::now() + SHOWN_WITHIN;
     loop {
         let text = fs::read_to_string(opened).unwrap_or_default();
-        if text.lines().count() >= lines {
+        if text.bytes().filter(|byte| *byte == b'\n').count() >= lines {
             return text;
         }
         assert!(Instant::now() < deadline, "only {text:?} was opened");
@@ -1044,6 +1045,7 @@ fn opened_once(opened: &Path, lines: usize) -> String {
 }
 
 // spec(Run): **Sign-in.** When the guest asks to open a URL, `ap run` asks you first.
+// spec(Run): The harness asks through `xdg-open`, which `ap` puts first on its `PATH` and names in `BROWSER`.
 // spec(Run): On yes, `ap` starts your host's opener, `xdg-open` on Linux, with the URL as its one argument and no shell.
 // spec(Run): The first key you type answers it, and reaches nothing else.
 #[test]
@@ -1059,17 +1061,20 @@ fn ap_run_asks_you_before_it_opens_a_url_that_the_guest_asks_it_to() {
 
     // The harness runs `xdg-open` by its name, which waits until `ap run`
     // has the request. A URL a shell would expand stays as it is.
-    let url = "https://example.com/sign-in?a=1&b=$(touch${IFS}x);c";
+    let url = "https://example.com/sign-in?a=1&b=$(touch$IFS'x');c";
     printed(&scratch.exec(&name, &["xdg-open", url], b""), "");
     // On one line, which stops before the last column.
     let question = format!("ap: open in your browser? [y/N] {url}");
     let shown = &question[..79];
     let screen = run.wait_for(shown);
-    let line = format!("\x1b7\x1b[24;1H\x1b[2K{shown}\x1b8");
+    let bottom = "\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[24;1H\x1b[2K";
+    let line = format!("{bottom}{shown}\x1b8");
     assert!(screen.contains(&line), "{screen:?}");
     assert!(!opened.exists());
     run.controller.write_all(b"y").unwrap();
-    assert_eq!(opened_once(&opened, 2), format!("1\n{url}\n"));
+    // The opener blocks no signal, though `ap run` blocks some of its own.
+    let unblocked = "SigBlk:\t0000000000000000\n";
+    assert_eq!(opened_once(&opened, 3), format!("1\n{url}\n{unblocked}"));
 
     // A URL that isn't `https://` and a host asks nothing. Through
     // `BROWSER`, a no opens nothing, and the key that said it reaches only
@@ -1080,12 +1085,21 @@ fn ap_run_asks_you_before_it_opens_a_url_that_the_guest_asks_it_to() {
     let browser = ["sh", "-c", "exec \"$BROWSER\" \"$0\"", declined];
     printed(&scratch.exec(&name, &browser, b""), "");
     run.wait_for(declined);
-    run.type_line("n");
+    run.controller.write_all(b"n").unwrap();
+    // The next request comes once the answer has cleared the line, or it
+    // would be dropped.
+    let cleared = format!("{bottom}\x1b8");
+    run.wait_until("the second answer", |screen| {
+        screen.matches(&cleared).count() == 2
+    });
     let last = "https://example.com/last";
     printed(&scratch.exec(&name, &["xdg-open", last], b""), "");
     run.wait_for(last);
     run.controller.write_all(b"Y").unwrap();
-    assert_eq!(opened_once(&opened, 4), format!("1\n{url}\n1\n{last}\n"));
+    assert_eq!(
+        opened_once(&opened, 6),
+        format!("1\n{url}\n{unblocked}1\n{last}\n{unblocked}")
+    );
     let screen = run.screen();
     assert!(!screen.contains(refused), "{screen:?}");
     // The harness echoes each line it reads: the `n` above went nowhere,

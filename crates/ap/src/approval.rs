@@ -12,9 +12,11 @@
 
 use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
+use std::mem::MaybeUninit;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::thread;
+use std::{ptr, thread};
 
 use agentfile::{Error, Grants, Instruction, Location, PathGrant, print_argument};
 use store::Approvals;
@@ -227,35 +229,53 @@ impl Opening {
     }
 }
 
-/// `url`, if it starts with `https://` and a host, and is printable ASCII,
-/// as a URL is.
+/// `url`, if it has only the characters RFC 3986 allows, and starts with
+/// `https://` and a host, with no user before it. The rest of RFC 3986's
+/// syntax isn't checked, because a browser reads a URL by other rules, and
+/// one it can't read opens nothing.
 fn openable(url: &[u8]) -> Option<&str> {
-    if !url.iter().all(|byte| (b'!'..=b'~').contains(byte)) {
+    let allowed =
+        |byte: &u8| byte.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(byte);
+    if !url.iter().all(allowed) {
         return None;
     }
     let url = std::str::from_utf8(url).ok()?;
     let rest = url.strip_prefix("https://")?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    let host = match host.strip_prefix('[') {
+    if authority.contains('@') {
+        return None;
+    }
+    let host = match authority.strip_prefix('[') {
         Some(literal) => literal.split_once(']')?.0,
-        None => host.split(':').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
     };
     (!host.is_empty()).then_some(url)
 }
 
 /// Starts your host's opener with `url` as its one argument, and no shell.
 /// It gets none of your terminal, so it can't draw over the harness, and a
-/// thread waits for it, so that it leaves nothing behind.
+/// thread waits for it, so that it leaves nothing behind. It blocks none of
+/// the signals that `ap run` blocks for itself.
 pub fn open(url: &str) -> io::Result<()> {
-    let mut opener = Command::new(OPENER)
+    let mut command = Command::new(OPENER);
+    command
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+    // SAFETY: both calls are async-signal-safe, and take only a set that
+    // `sigemptyset` initialized.
+    unsafe {
+        command.pre_exec(|| {
+            let mut none = MaybeUninit::uninit();
+            libc::sigemptyset(none.as_mut_ptr());
+            match libc::pthread_sigmask(libc::SIG_SETMASK, none.as_ptr(), ptr::null_mut()) {
+                0 => Ok(()),
+                error => Err(io::Error::from_raw_os_error(error)),
+            }
+        })
+    };
+    let mut opener = command.spawn()?;
     thread::spawn(move || opener.wait());
     Ok(())
 }
@@ -273,13 +293,13 @@ mod tests {
     use super::*;
 
     // spec(Run): It asks only for a URL that starts with `https://` and a host, and refuses any other URL without asking.
-    // spec(Run): A URL is printable ASCII, so one with a space, a control character, or any other byte is refused too.
+    // spec(Run): A URL with a character that RFC 3986 doesn't allow, such as a space, a control character, or a backslash, is refused too, and so is one that names a user before its host.
     #[test]
     fn only_a_url_that_starts_with_https_and_a_host_is_asked_about() {
         for url in [
             "https://example.com",
             "https://example.com/sign-in?code=1#done",
-            "https://user@example.com:8443/",
+            "https://example.com:8443/a;b=c&d='e'(f)*+,!$~",
             "https://[::1]:8443/",
             "https://example.com?x",
         ] {
@@ -295,6 +315,13 @@ mod tests {
             b"https://",
             b"https:///path",
             b"https://user@/",
+            b"https://user@example.com/",
+            b"https://accounts.example.com@evil.example/",
+            br"https://evil.example\@accounts.example.com/",
+            br"https://example.com/\",
+            b"https://example.com/\"",
+            b"https://example.com/<a>",
+            b"https://example.com/{a}|^`",
             b"https://:443/",
             b"https://[]/",
             b"https://example.com/\x1b[2J",
@@ -314,13 +341,13 @@ mod tests {
     // spec(Run): The question shows the URL escaped as approval prompts are (see [Grants](#grants)), on one line at the bottom of your terminal, and no is the default.
     #[test]
     fn the_question_shows_the_url_escaped_and_no_is_the_default() {
-        let url = r#"https://example.com/a\b"c"#;
+        let url = "https://example.com/a'b;c";
         let question = Opening::default().ask(url.as_bytes()).unwrap();
         assert_eq!(
             question,
             format!("ap: open in your browser? [y/N] {}", print_argument(url))
         );
-        assert!(question.ends_with(r#" "https://example.com/a\\\\b\"c""#));
+        assert!(question.ends_with(&format!(" {url}")));
         for key in *b"\r\nnN\x1b \0q" {
             let mut opening = Opening::default();
             opening.ask(b"https://example.com").unwrap();

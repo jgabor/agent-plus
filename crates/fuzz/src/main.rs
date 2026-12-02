@@ -1498,12 +1498,8 @@ fn plugin_input(input: &str) -> usize {
 /// in `crates/extensions/src/json.rs` says.
 const JSON_DEPTH: usize = 64;
 
-/// Reads `input` with our JSON reader and with serde_json. Returns whether
-/// ours took it.
 /// Sends `input` as a request to open a URL, and asks about it as `ap run`
-/// does. Returns whether it was asked about. A URL is asked about only if
-/// it starts with `https://` and is printable ASCII, and where iri-string
-/// reads such a URL, only if it has a host.
+/// does. Returns whether it was asked about.
 fn open_input(input: &str) -> bool {
     let mut wire = Vec::new();
     let sent = ToHost::Open(input.as_bytes().to_vec());
@@ -1515,28 +1511,43 @@ fn open_input(input: &str) -> bool {
 }
 
 /// Whether `asked`, the question `ap run` asks about `input`, or none, is
-/// the one it should ask, as [`open_input`] says.
+/// the one it should ask. Whatever iri-string reads, `ap` asks about only a
+/// URL of RFC 3986's characters that starts with `https://` and a host, and
+/// names no user. Where iri-string reads the URL, `ap` asks exactly when
+/// iri-string finds those. A URL iri-string refuses, with a port that isn't
+/// a number for example, may still be asked about, because a browser reads
+/// it by other rules anyway.
 fn same_open(input: &str, asked: Option<&str>) {
-    let printable = input.bytes().all(|byte| (b'!'..=b'~').contains(&byte));
+    let allowed =
+        |byte: u8| byte.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&byte);
+    let characters = input.bytes().all(allowed);
+    let authority = input
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split(['/', '?', '#']).next());
     if let Some(question) = asked {
+        let host = authority.filter(|authority| !authority.contains('@'));
         assert!(
-            printable && input.starts_with("https://"),
+            characters && host.is_some_and(|host| !host.is_empty()),
             "ap asked {input:?}"
         );
         let shown = agentfile::print_argument(input);
         assert!(question.ends_with(&shown), "ap asked {question:?}");
     }
     let theirs = iri_string::types::UriStr::new(input).ok();
-    if let Some(uri) = theirs.filter(|_| printable && input.starts_with("https://")) {
-        let host = uri.authority_components().map(|parts| parts.host());
+    if let Some(uri) = theirs.filter(|_| characters && input.starts_with("https://")) {
+        let parts = uri.authority_components();
+        let host = parts.as_ref().map(|parts| parts.host());
+        let user = parts.as_ref().and_then(|parts| parts.userinfo());
         assert_eq!(
             asked.is_some(),
-            host.is_some_and(|host| !host.is_empty()),
-            "{input:?}: ap {asked:?}, iri-string's host {host:?}"
+            host.is_some_and(|host| !host.is_empty()) && user.is_none(),
+            "{input:?}: ap {asked:?}, iri-string's host {host:?} and user {user:?}"
         );
     }
 }
 
+/// Reads `input` with our JSON reader and with serde_json. Returns whether
+/// ours took it.
 fn json_input(input: &str) -> bool {
     let ours = extensions::json::parse(input);
     same_json(ours.as_ref(), input);
@@ -3849,11 +3860,26 @@ mod tests {
     fn the_open_corpus_is_asked_about_only_for_https_and_a_host() {
         let open = TARGETS.iter().find(|target| target.name == "open").unwrap();
         let asked: Vec<bool> = open.corpus.iter().map(|input| open_input(input)).collect();
-        assert_eq!(asked, [false, true, true, true, false, false, false]);
+        assert_eq!(asked, [false, true, false, true, false, false, false]);
     }
 
     #[test]
-    #[should_panic(expected = "iri-string's host")]
+    #[should_panic(expected = "ap asked")]
+    fn a_url_with_a_user_asked_about_is_found() {
+        same_open(
+            "https://a@b.example/",
+            Some("ap: open in your browser? [y/N] https://a@b.example/"),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "ap asked")]
+    fn a_url_with_a_backslash_asked_about_is_found() {
+        same_open(r"https://evil.example\@b.example/", Some("q"));
+    }
+
+    #[test]
+    #[should_panic(expected = "ap asked")]
     fn a_url_with_no_host_asked_about_is_found() {
         same_open(
             "https:///path",

@@ -287,6 +287,50 @@ pub fn hold_back(gh: &Gh, number: u64, command: &str, accepted: &[String]) -> Re
     Ok(())
 }
 
+/// What a PR that a worker hands to the owner says until they arm it.
+const UNPROVEN: &str = "This PR isn't proven yet. Arming its auto-merge approves this list, and the refresh then proves the PR on the newest `main`. If the proof finds more that merging accepts, such as a count that fell, it lists that here, and turns auto-merge off.";
+
+/// Whether `prepare`, run with the `thread` that holds the issue, leaves PR
+/// `number` unproven, because it waits for the owner for the reasons in
+/// `waiting`. A green would be gone by the time the owner arms the PR,
+/// because `main` moves, so the refresh proves it then, once. A tip that is a
+/// record, as `recorded` says, was proven, and may be green, so a shorter list
+/// would leave that green for the owner to arm, and only a proof may list what
+/// merging it accepts. It lists `waiting` at `head`, unless the newest list
+/// says that already. A PR that the owner armed before that list, as one the
+/// refresh handed back, has its auto-merge turned off if the list says more
+/// than they approved, so that arming it again approves the list.
+pub fn leaves_unproven(
+    gh: &Gh,
+    number: u64,
+    thread: Option<&str>,
+    head: &str,
+    waiting: &[String],
+    recorded: bool,
+) -> Result<bool, Problem> {
+    if thread.is_none() || waiting.is_empty() || recorded {
+        return Ok(false);
+    }
+    let said = posted_lists(gh, number)?
+        .last()
+        .is_some_and(|list| list.head == head && list.reasons == waiting);
+    if !said {
+        gh.comment_on_pr(
+            number,
+            &format!("{}\n{UNPROVEN}\n", acceptance(head, waiting)),
+        )?;
+    }
+    hold_back(gh, number, "prepare", waiting)?;
+    println!("prepare: PR {number} waits for the owner, because merging it accepts:");
+    for reason in waiting {
+        println!("- {reason}");
+    }
+    println!(
+        "prepare: PR {number} isn't proven yet. The refresh proves it once the owner arms its auto-merge"
+    );
+    Ok(true)
+}
+
 /// Why the owner's approval, given by arming the PR at `armed`, doesn't cover
 /// what a refresh's proof of `head` accepted, if it doesn't. A head that the
 /// refresh found green, and so didn't prove, had its comment when the owner

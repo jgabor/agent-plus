@@ -32,6 +32,15 @@ fn assert_waits(repo: &Repo, reason: &str) {
     assert_eq!(last_post(repo), "failure Failed: owner");
     repo.forget_calls();
     assert_unproven(repo, &repo.prepare_held(), reason);
+    // Without a thread, as the refresh runs it, `prepare` proves the PR, and
+    // the proof lists the reason too.
+    repo.set_issue(&[]);
+    assert_prepared(repo, &repo.prepare());
+    let comments = repo.pr_comments();
+    let heading = format!("Merging this PR at `{}` accepts:", repo.head());
+    let proven = comments.find(&heading).map(|at| &comments[at..]);
+    let proven = proven.unwrap_or_else(|| panic!("{comments}"));
+    assert!(proven.contains(&format!("\n- {reason}\n")), "{comments}");
 }
 
 /// `prepare` listed `reason` among what merging the PR accepts, said that
@@ -566,4 +575,28 @@ fn a_worker_proves_again_a_pr_that_waits_at_a_proven_tip() {
     let output = repo.prepare_held();
     assert_prepared(&repo, &output);
     assert!(!stdout(&output).contains(UNPROVEN), "{}", stdout(&output));
+}
+
+/// A PR that the refresh handed back stays armed. When the worker's list says
+/// more than the owner approved, its `prepare` turns auto-merge off, so that
+/// arming it again approves the list, and no proof finds what is known now.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worker_turns_auto_merge_off_when_its_list_says_more_than_was_approved() {
+    let reason = "it changes `.github/workflows/x.yml`";
+    for (name, approved, off) in [
+        ("waits-armed-new", &[][..], true),
+        ("waits-armed-approved", &[reason][..], false),
+    ] {
+        let repo = changing(name, &[], &[(".github/workflows/x.yml", "name: x\n")]);
+        repo.approved(approved);
+        fs::write(repo.bin.join("armed-9"), "").unwrap();
+        assert_unproven(&repo, &repo.prepare_held(), reason);
+        let calls = repo.calls();
+        assert_eq!(
+            calls.contains("gh pr merge 9 --disable-auto"),
+            off,
+            "{calls}"
+        );
+    }
 }

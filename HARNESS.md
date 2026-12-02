@@ -1083,13 +1083,15 @@ to be staged: teach the reader first, and change the file in a later PR.
    branch isn't a record, `prepare` with `--thread`, as a worker runs it, stops
    here, and exits 0. It comments on the PR with each reason under "Merging this
    PR at `<head>` accepts:", unless the newest such list says that already, and
-   says there that the PR isn't proven yet. It takes no slot, runs no proof, and
-   posts no status. A green would be gone by the time the owner arms the PR,
-   because `main` moves, so the [refresh](#refresh) proves it then, once. A tip
-   that is a record was proven, and may be green, so a shorter list would leave
-   that green for the owner to arm, and `prepare` proves it again. Without
-   `--thread`, as the refresh, the nightly job, and the owner run it, `prepare`
-   proves a PR that waits.
+   says there that the PR isn't proven yet. If the owner armed the PR before
+   that list, as one the refresh handed back, and the list says more than they
+   approved, it turns auto-merge off, so that arming it again approves the list.
+   It takes no slot, runs no proof, and posts no status. A green would be gone
+   by the time the owner arms the PR, because `main` moves, so the
+   [refresh](#refresh) proves it then, once. A tip that is a record was proven,
+   and may be green, so a shorter list would leave that green for the owner to
+   arm, and `prepare` proves it again. Without `--thread`, as the refresh, the
+   nightly job, and the owner run it, `prepare` proves a PR that waits.
 2. Take the merge slot, and read the PR again. If another run holds the slot,
    or waits for it first, the command first says that it waits for it, and
    posts that on the PR, so a queue doesn't look like a hang. If it waited,
@@ -1217,7 +1219,7 @@ record.
 A PR that waits for the owner is approved when the owner arms auto-merge on
 it, or clicks Merge on it while it is behind `main`, which arms auto-merge.
 Nothing proves a waiting PR before that, so until then it shows as behind,
-or, when a worker's `prepare` found that it waits, as not proven.
+or, when a worker's `prepare` found that it waits, with no green.
 The approval covers the reasons of the newest "Merging this PR at `<head>`
 accepts:" comment that GitHub took before the owner armed auto-merge, since
 that is the one they could read, and nothing if there was none. So a comment

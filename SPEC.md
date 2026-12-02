@@ -2136,8 +2136,8 @@ moving it over the old one, and writes others in place.
   `PERSIST home` lasts. `ap run` removes them when the run ends, and the
   next run removes what a killed run left.
 - With `PERSIST home`, the home keeps the sign-in from `AUTH login`, so you
-  sign in again after you add `PERSIST home`, and a run after you remove it
-  has the sign-in from before. Removing `AUTH login` deletes the sign-in
+  sign in again after you add `PERSIST home`, and a run after you remove
+  `PERSIST home` has the sign-in from before. Removing `AUTH login` deletes the sign-in
   from the home, and the rest of the home stays.
 - Both names keep one history per host directory. Two directories with the
   same name both appear as `~/<name>` in the guest, and `ap` puts the right

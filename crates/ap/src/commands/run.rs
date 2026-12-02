@@ -42,9 +42,9 @@
 //! which the guest mounts as the upper layer of an overlay on the image's
 //! home, and shows the image's files at the paths the adapter manages. The
 //! history is mounted too, with or without `PERSIST sessions`. With `AUTH
-//! login`, the home keeps the sign-in, and no other share keeps it. The
-//! login files of each harness whose sign-in isn't kept are forgotten from
-//! the home before the run starts and once it ends. Each run takes a
+//! login`, the home keeps the sign-in, and no other share keeps it.
+//! Without it, every harness's login files are forgotten from the home
+//! before the run starts and once it ends. Each run takes a
 //! `flock` on a file beside the home, alone and without waiting, for as
 //! long as it lasts, so a second run fails, and names the active one. An
 //! agent with `REPO` too fails with 125, as not built yet.
@@ -1056,8 +1056,7 @@ impl KeptHome {
     }
 
     /// Forgets what the run leaves out of the home's upper layer, as SPEC.md's
-    /// `PERSIST` says: each harness's login files, but the sign-in that
-    /// `AUTH login` keeps.
+    /// `PERSIST` says: every harness's login files, without `AUTH login`.
     fn forget(&self) -> io::Result<()> {
         let paths: Vec<Vec<u8>> = (self.left_out.iter())
             .map(|path| format!("{}/{path}", guest::share::UPPER).into_bytes())

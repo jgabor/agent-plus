@@ -1,3 +1,3 @@
-share /home/agent keeps everything but .claude/.credentials.json, over the image's
+share /home/agent keeps everything, over the image's
 share /home/agent shows the image's .codex/AGENTS.md .codex/config.toml .codex/plugins .agents/skills
 share /home/agent/.codex/sessions keeps everything

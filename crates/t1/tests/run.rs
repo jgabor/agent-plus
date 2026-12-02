@@ -4097,7 +4097,7 @@ fn persist_home_runs_one_at_a_time_and_shows_a_share_over_the_home() {
 }
 
 // spec(PERSIST): `PERSIST home` then keeps the rest of that directory too.
-// spec(PERSIST): With `PERSIST home`, the home keeps the sign-in from `AUTH login`, so you sign in again after you add `PERSIST home`, and a run after you remove it has the sign-in from before.
+// spec(PERSIST): With `PERSIST home`, the home keeps the sign-in from `AUTH login`, so you sign in again after you add `PERSIST home`, and a run after you remove `PERSIST home` has the sign-in from before.
 // spec(PERSIST): Removing `AUTH login` deletes the sign-in from the home, and the rest of the home stays.
 #[test]
 fn persist_home_keeps_the_sign_in_from_auth_login_and_the_rest_of_its_directory() {

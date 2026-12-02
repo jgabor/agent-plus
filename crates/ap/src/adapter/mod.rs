@@ -105,8 +105,8 @@ pub enum Keeps {
     Sessions,
     /// The home from `PERSIST home`, as the upper layer of an overlay over
     /// the image's: all of it, with the sign-in from `AUTH login`, but these
-    /// paths beneath it, which the run leaves out, the login files of each
-    /// harness whose sign-in isn't kept.
+    /// paths beneath it, which the run leaves out, every harness's login
+    /// files without `AUTH login`.
     Home(Vec<String>),
 }
 
@@ -132,8 +132,8 @@ const LOGIN_FILES: [(&str, &[&str]); 2] = [
 /// What a run of `harness` mounts of the agent's persisted state, in the
 /// order the host lists it, and the variables the adapter sets for it,
 /// from SPEC.md's `AUTH` and `PERSIST` sections. With `home`, the home is
-/// kept, but for every harness's login files, and with `login` the
-/// sign-in of `harness` is kept in it. With `login` alone, the harness's
+/// kept, with the sign-in in it with `login`, or without `login`, all but
+/// every harness's login files. With `login` alone, the harness's
 /// configuration directory keeps its sign-in. With `login`, Claude Code is
 /// pointed at that directory with `CLAUDE_CONFIG_DIR`, so its first-launch
 /// state is kept there too. With `sessions` or `home`, the
@@ -174,17 +174,19 @@ pub fn persisted(
     let mut kept = Vec::new();
     let mut environment = Vec::new();
     if home {
-        // Every harness's, so a sign-in kept before a change of `AGENT`
-        // leaves the home too.
-        let left_out = (LOGIN_FILES.iter())
-            .filter(|(other, _)| !login || *other != directory)
-            .flat_map(|(other, names)| {
-                let relative = (other.strip_prefix(HOME))
-                    .and_then(|path| path.strip_prefix('/'))
-                    .expect("each harness keeps its configuration in the home");
-                names.iter().map(move |name| format!("{relative}/{name}"))
-            })
-            .collect();
+        // Without `login`, every harness's, so a sign-in kept before a
+        // change of `AGENT` leaves the home too.
+        let left_out = match login {
+            true => Vec::new(),
+            false => (LOGIN_FILES.iter())
+                .flat_map(|(configuration, names)| {
+                    let relative = (configuration.strip_prefix(HOME))
+                        .and_then(|path| path.strip_prefix('/'))
+                        .expect("each harness keeps its configuration in the home");
+                    names.iter().map(move |name| format!("{relative}/{name}"))
+                })
+                .collect(),
+        };
         kept.push(Kept {
             keeps: Keeps::Home(left_out),
             path: HOME,

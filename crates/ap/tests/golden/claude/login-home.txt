@@ -1,4 +1,4 @@
-share /home/agent keeps everything but .codex/auth.json .codex/auth.lock .codex/auth.json.lock, over the image's
+share /home/agent keeps everything, over the image's
 share /home/agent shows the image's .claude/CLAUDE.md .claude/settings.json .claude/skills
 share /home/agent/.claude/projects keeps everything
 env CLAUDE_CONFIG_DIR=/home/agent/.claude

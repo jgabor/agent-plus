@@ -447,14 +447,11 @@ fn headers(headers: &BTreeMap<String, String>) -> (Option<&str>, Pairs<'_>, Pair
     (bearer, named, rest)
 }
 
-/// The variable `text` is, if it is only `${VAR}`, with a name a shell
-/// would take: a letter or `_`, then letters, digits, and `_`.
+/// The name in `text`, if `text` is only `${NAME}`, and `NAME` is an
+/// [`agentfile::is_variable_name`].
 fn variable(text: &str) -> Option<&str> {
     let name = text.strip_prefix("${")?.strip_suffix('}')?;
-    let mut characters = name.chars();
-    let first = characters.next()?;
-    let word = |character: char| character == '_' || character.is_ascii_alphanumeric();
-    (word(first) && !first.is_ascii_digit() && characters.all(word)).then_some(name)
+    agentfile::is_variable_name(name).then_some(name)
 }
 
 /// `items` as a TOML array.

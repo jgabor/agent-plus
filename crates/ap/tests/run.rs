@@ -270,7 +270,12 @@ fn a_run_without_a_prompt_or_with_i_is_interactive_and_needs_a_terminal() {
 fn a_flag_that_isnt_built_yet_is_named() {
     let scratch = Scratch::new("flags");
     scratch.build("runnable", RUNNABLE);
-    for flag in ["-t", "--approve=grants"] {
+    let mut flags = vec!["-t", "--approve=grants"];
+    // No window opens on macOS yet.
+    if cfg!(not(target_os = "linux")) {
+        flags.push("--gui");
+    }
+    for flag in flags {
         let output = scratch.ap(&["run", "runnable", flag, "-p", "hi"], &[]);
         let name = flag.split('=').next().unwrap();
         refused(&output, &format!("`ap run {name}` is not built yet"));

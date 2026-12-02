@@ -16,19 +16,19 @@
 //! up, because the machine ended.
 
 use std::collections::BTreeSet;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::thread::{self, JoinHandle};
-use std::{env, ptr, slice};
+use std::{env, mem, ptr, slice};
 
-use vmm::gpu::{DAMAGE, HEIGHT, SHARED_BYTES, WIDTH};
+use vmm::gpu::{DAMAGE, HEIGHT, Rect, SHARED_BYTES, WIDTH};
 use vmm::input::{
     ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, EV_ABS, EV_KEY, EV_REL, Event as InputEvent,
-    Kind, REL_HWHEEL, REL_WHEEL,
+    KEYS, Kind, REL_HWHEEL, REL_WHEEL,
 };
 use wayrs_client::protocol::wl_buffer::WlBuffer;
 use wayrs_client::protocol::wl_compositor::WlCompositor;
@@ -46,9 +46,8 @@ use wayrs_protocols::xdg_shell::xdg_wm_base::{self, XdgWmBase};
 /// The most bytes of damage messages the window reads at once. More waits
 /// for the next read, so a flood holds no more of the window's memory.
 const DAMAGE_READ: usize = 64 * DAMAGE;
-/// The keys the desktop's keyboard has codes for, as its device says.
-const KEYS: std::ops::RangeInclusive<u32> = 1..=248;
-/// How far a wheel turns in one step, in Wayland's units.
+/// How far a scroll that comes without steps, such as a touchpad's, goes
+/// for one step of the wheel, in Wayland's units.
 const WHEEL_STEP: f64 = 15.0;
 
 /// Finds the session's Wayland socket, as a window looks for it, and says
@@ -101,20 +100,7 @@ pub struct Sharing {
 impl Screen {
     /// A black screen, and what the VMM gets of it.
     pub fn new() -> io::Result<(Screen, Sharing)> {
-        // SAFETY: the name is a C string that outlives the call, and the
-        // call takes only it and plain integers.
-        let fd = unsafe {
-            libc::memfd_create(
-                c"ap-screen".as_ptr(),
-                libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: the descriptor is new, and nothing else owns it.
-        let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-        file.set_len(SHARED_BYTES as u64)?;
+        let file = memory_file(c"ap-screen", libc::MFD_ALLOW_SEALING, SHARED_BYTES)?;
         // A file that shrank would fault the window that reads past its end.
         let seals = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
         // SAFETY: the call takes plain integers.
@@ -139,35 +125,18 @@ pub trait Desktop: Send + 'static {
     fn send(&self, device: Kind, events: &[InputEvent]);
 }
 
-/// A rectangle of the screen, with at least one pixel, inside it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rect {
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
-}
-
-impl Rect {
-    const SCREEN: Rect = Rect {
-        x: 0,
-        y: 0,
-        width: WIDTH,
-        height: HEIGHT,
-    };
-
-    /// The smallest rectangle that holds both.
-    fn union(self, other: Rect) -> Rect {
-        let right = (self.x + self.width).max(other.x + other.width);
-        let bottom = (self.y + self.height).max(other.y + other.height);
-        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
-        Rect {
-            x,
-            y,
-            width: right - x,
-            height: bottom - y,
-        }
+/// A new file of `len` zero bytes, in memory, which no program runs.
+fn memory_file(name: &CStr, flags: libc::c_uint, len: usize) -> io::Result<File> {
+    // SAFETY: the name is a C string that outlives the call, and the call
+    // takes only it and plain integers.
+    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
     }
+    // SAFETY: the descriptor is new, and nothing else owns it.
+    let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    file.set_len(len as u64)?;
+    Ok(file)
 }
 
 /// Reads the stream of damage messages, as [`vmm::gpu::DAMAGE`] says they
@@ -230,6 +199,9 @@ impl Window {
     /// which the window takes and closes, as libwayland does, or else the
     /// file that `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY` name. With no
     /// socket, the error's kind is `NotFound`.
+    ///
+    /// A screen shows in one window at a time, which reads what changed
+    /// on it, so a second opens once the first has closed.
     pub fn open(title: &str, screen: &Screen, desktop: impl Desktop) -> io::Result<Self> {
         let title = CString::new(title)
             .map_err(|_| invalid("a window's title can't hold a NUL character"))?;
@@ -297,15 +269,50 @@ struct State {
     /// The size of the buffer the window shows, which the pointer is
     /// scaled from.
     size: (u32, u32),
-    /// How far each wheel has turned past its last whole step, vertical
+    /// How far each scroll has gone past its last whole step, vertical
     /// first.
     wheel: [f64; 2],
-    /// The keys the desktop has heard pressed and not released.
+    /// Whether each axis's steps came on their own, so the scroll that
+    /// comes with them is already passed on.
+    stepped: [bool; 2],
+    /// The keys and the buttons the desktop has heard pressed and not
+    /// released.
     pressed: BTreeSet<u32>,
+    buttons: BTreeSet<u16>,
     /// What the pointer and the keys did, for the desktop.
     events: Vec<(Kind, Vec<InputEvent>)>,
     /// Whether the seat's pointer and keyboard are bound.
     seated: bool,
+}
+
+impl State {
+    /// Lets go of each key and button the desktop has heard held, so none
+    /// stays down there.
+    fn let_go(&mut self) {
+        for button in mem::take(&mut self.buttons) {
+            let event = InputEvent {
+                kind: EV_KEY,
+                code: button,
+                value: 0,
+            };
+            self.events.push((Kind::Pointer, vec![event]));
+        }
+        for key in mem::take(&mut self.pressed) {
+            let event = InputEvent {
+                kind: EV_KEY,
+                code: key as u16,
+                value: 0,
+            };
+            self.events.push((Kind::Keyboard, vec![event]));
+        }
+    }
+
+    /// Sends `desktop` what the pointer and the keys did.
+    fn pass_on(&mut self, desktop: &dyn Desktop) {
+        for (device, events) in self.events.drain(..) {
+            desktop.send(device, &events);
+        }
+    }
 }
 
 impl Shown {
@@ -431,6 +438,10 @@ impl Shown {
                 }
             }
         };
+        // A key held as the window closes, such as the one that closed it,
+        // isn't released in the window.
+        self.state.let_go();
+        self.state.pass_on(desktop);
         let closed = self.close();
         result.and(closed)
     }
@@ -444,9 +455,7 @@ impl Shown {
             Err(error) => return Err(error),
         }
         self.connection.dispatch_events(&mut self.state);
-        for (device, events) in self.state.events.drain(..) {
-            desktop.send(device, &events);
-        }
+        self.state.pass_on(desktop);
         if self.state.close {
             return Ok(false);
         }
@@ -550,6 +559,16 @@ fn on_screen(x: f64, y: f64, size: (u32, u32)) -> (i32, i32) {
     (scaled(x, size.0, WIDTH), scaled(y, size.1, HEIGHT))
 }
 
+/// Which of `State::wheel` an axis is, and the code and the sign of its
+/// steps for the desktop. Wayland scrolls down for a positive value, and
+/// the wheel turns up for a positive step.
+fn wheel(axis: wl_pointer::Axis) -> (usize, u16, i32) {
+    match axis {
+        wl_pointer::Axis::VerticalScroll => (0, REL_WHEEL, -1),
+        _ => (1, REL_HWHEEL, 1),
+    }
+}
+
 fn pointer(ctx: EventCtx<State, WlPointer>) {
     let event = |kind, code, value| InputEvent { kind, code, value };
     let state = ctx.state;
@@ -576,16 +595,29 @@ fn pointer(ctx: EventCtx<State, WlPointer>) {
                 _ => return,
             };
             let pressed = button.state == wl_pointer::ButtonState::Pressed;
+            match pressed {
+                true => state.buttons.insert(code),
+                false => state.buttons.remove(&code),
+            };
             vec![event(EV_KEY, code, i32::from(pressed))]
         }
-        wl_pointer::Event::Axis(axis) => {
-            // Wayland scrolls down for a positive value, and the wheel turns
-            // up for a positive step.
-            let (turned, code, sign) = match axis.axis {
-                wl_pointer::Axis::VerticalScroll => (&mut state.wheel[0], REL_WHEEL, -1),
-                _ => (&mut state.wheel[1], REL_HWHEEL, 1),
-            };
-            *turned += axis.value.as_f64();
+        // A wheel's steps, which each compositor scrolls by as far as it
+        // likes.
+        wl_pointer::Event::AxisDiscrete(discrete) => {
+            let (axis, code, sign) = wheel(discrete.axis);
+            state.stepped[axis] = true;
+            if discrete.discrete == 0 {
+                return;
+            }
+            vec![event(EV_REL, code, sign * discrete.discrete)]
+        }
+        wl_pointer::Event::Axis(scroll) => {
+            let (axis, code, sign) = wheel(scroll.axis);
+            if mem::take(&mut state.stepped[axis]) {
+                return;
+            }
+            let turned = &mut state.wheel[axis];
+            *turned += scroll.value.as_f64();
             let steps = (*turned / WHEEL_STEP).trunc();
             *turned -= steps * WHEEL_STEP;
             if steps == 0.0 {
@@ -601,7 +633,9 @@ fn pointer(ctx: EventCtx<State, WlPointer>) {
 fn keyboard(ctx: EventCtx<State, WlKeyboard>) {
     let state = ctx.state;
     match ctx.event {
-        wl_keyboard::Event::Key(key) if KEYS.contains(&key.key) => {
+        wl_keyboard::Event::Key(key)
+            if u16::try_from(key.key).is_ok_and(|key| KEYS.contains(&key)) =>
+        {
             let pressed = key.state == wl_keyboard::KeyState::Pressed;
             match pressed {
                 true => state.pressed.insert(key.key),
@@ -614,18 +648,8 @@ fn keyboard(ctx: EventCtx<State, WlKeyboard>) {
             };
             state.events.push((Kind::Keyboard, vec![event]));
         }
-        // Keys held as the window loses the keyboard are let go of, so none
-        // stays down in the desktop.
-        wl_keyboard::Event::Leave(_) => {
-            for key in std::mem::take(&mut state.pressed) {
-                let event = InputEvent {
-                    kind: EV_KEY,
-                    code: key as u16,
-                    value: 0,
-                };
-                state.events.push((Kind::Keyboard, vec![event]));
-            }
-        }
+        // What is held as the window loses the keyboard is let go of.
+        wl_keyboard::Event::Leave(_) => state.let_go(),
         _ => {}
     }
 }
@@ -679,15 +703,7 @@ impl Buffer {
         let height = i32::try_from(size.1).map_err(|_| too_large())?;
         let stride = width.checked_mul(4).ok_or_else(too_large)?;
         let bytes = stride.checked_mul(height).ok_or_else(too_large)?;
-        // SAFETY: the name is a C string that outlives the call, and the
-        // call takes only it and plain integers.
-        let fd = unsafe { libc::memfd_create(c"ap-window".as_ptr(), libc::MFD_CLOEXEC) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: the descriptor is new, and nothing else owns it.
-        let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-        file.set_len(bytes as u64)?;
+        let file = memory_file(c"ap-window", 0, bytes as usize)?;
         let pixels = Pixels::map(&file, bytes as usize, libc::PROT_READ | libc::PROT_WRITE)?;
         let pool = shm.create_pool(connection, file.into(), bytes);
         let buffer = pool.create_buffer(

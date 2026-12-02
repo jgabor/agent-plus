@@ -53,7 +53,7 @@ const CONFIG_HEADER: usize = 8;
 const BUS_VIRTUAL: u16 = 0x06;
 /// The first and last key a keyboard has a code for, from Escape to the
 /// microphone's mute.
-const KEYS: std::ops::RangeInclusive<u16> = 1..=248;
+pub const KEYS: std::ops::RangeInclusive<u16> = 1..=248;
 
 /// Which device: they differ only in what they report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

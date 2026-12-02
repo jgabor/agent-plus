@@ -75,9 +75,9 @@
 //! The guest's network follows the agent's rules in `NETWORK`, merged with
 //! the ones from `--network`. A host with URL rules has each request to it
 //! decided, as [`ap::network`] says. A flag in [`FLAGS_NOT_BUILT`] fails
-//! with 125 and says so, before any VM starts. So does `--gui` on a session
-//! with no Wayland socket, as [`ap::window::find_socket`] looks for one, and
-//! with an agent whose tier isn't `desktop`. `ap build` refuses each
+//! with 125 and says so, before any VM starts. So does `--gui` on a Linux
+//! session with no Wayland socket, as [`ap::window::find_socket`] looks for
+//! one, and with an agent whose tier isn't `desktop`. `ap build` refuses each
 //! instruction that isn't built yet, so no agent in the store has one.
 //!
 //! Each `SECRET`'s value comes from the variable of its name in this
@@ -148,7 +148,13 @@ const KEYS: usize = 4096;
 const HELD: usize = 1 << 20;
 
 /// The flags SPEC.md gives `ap run` that aren't built yet.
-const FLAGS_NOT_BUILT: [&str; 2] = ["-t", "--approve"];
+#[cfg(target_os = "linux")]
+const FLAGS_NOT_BUILT: &[&str] = &["-t", "--approve"];
+
+/// The flags SPEC.md gives `ap run` that aren't built yet. No window opens
+/// on macOS yet.
+#[cfg(not(target_os = "linux"))]
+const FLAGS_NOT_BUILT: &[&str] = &["-t", "--approve", "--gui"];
 
 /// The arguments of `ap run`.
 pub struct Args {
@@ -167,18 +173,6 @@ pub struct Args {
     network: Vec<OsString>,
     /// The first flag that isn't built yet.
     not_built: Option<&'static str>,
-}
-
-/// Whether the session has a Wayland socket that a window can open on.
-#[cfg(target_os = "linux")]
-fn wayland_socket() -> bool {
-    ap::window::find_socket().is_ok()
-}
-
-/// No window opens on macOS yet.
-#[cfg(not(target_os = "linux"))]
-fn wayland_socket() -> bool {
-    false
 }
 
 /// Reads `ap run`'s arguments: the agent, `-i`, `--resume`, and `--gui`
@@ -1160,8 +1154,10 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     if let Some(flag) = args.not_built {
         return Err(fail(format!("`ap run {flag}` is not built yet")));
     }
-    // SPEC.md's Run, under **Desktop**: the window needs a Wayland socket.
-    if args.gui && !wayland_socket() {
+    // SPEC.md's Run, under **Desktop**: on Linux, the window needs a
+    // Wayland socket.
+    #[cfg(target_os = "linux")]
+    if args.gui && ap::window::find_socket().is_err() {
         return Err(fail(
             "`ap run --gui` needs a Wayland socket, and this session has none".to_owned(),
         ));

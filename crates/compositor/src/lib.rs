@@ -75,6 +75,8 @@ enum Request {
     Input(Vec<input::Event>),
     /// Asks the window at this place in that list to close.
     Close(usize),
+    /// Asks the window at this place in that list to take this size.
+    Resize(usize, (i32, i32)),
 }
 
 /// The compositor serving clients headless on a thread of its own, where
@@ -118,6 +120,12 @@ impl Headless {
     /// own close button would.
     pub fn close(&self, at: usize) {
         self.ask(Request::Close(at));
+    }
+
+    /// Asks the window at `at` in [`Headless::windows`] to take the size
+    /// `width` by `height`, as a tiling compositor would.
+    pub fn resize(&self, at: usize, width: i32, height: i32) {
+        self.ask(Request::Resize(at, (width, height)));
     }
 
     fn ask(&self, request: Request) {
@@ -243,6 +251,9 @@ impl Socket {
                         }
                     }
                     channel::Event::Msg(Request::Close(at)) => running.state.close(at),
+                    channel::Event::Msg(Request::Resize(at, size)) => {
+                        running.state.resize(at, size);
+                    }
                     channel::Event::Closed => running.state.stop.stop(),
                 })
                 .map_err(not_inserted)?;
@@ -407,6 +418,13 @@ impl State {
     fn close(&self, at: usize) {
         if let Some(toplevel) = self.surfaces().nth(at) {
             toplevel.send_close();
+        }
+    }
+
+    fn resize(&self, at: usize, size: (i32, i32)) {
+        if let Some(toplevel) = self.surfaces().nth(at) {
+            toplevel.with_pending_state(|state| state.size = Some(size.into()));
+            toplevel.send_configure();
         }
     }
 

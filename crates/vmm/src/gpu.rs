@@ -207,12 +207,13 @@ struct Scanout {
     rect: Rect,
 }
 
-#[derive(Clone, Copy)]
-struct Rect {
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
+/// A rectangle of pixels: its top left corner, and its size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// Where red, green, and blue lie in a pixel's four bytes.
@@ -576,8 +577,16 @@ impl Gpu {
 }
 
 impl Rect {
+    /// The whole screen.
+    pub const SCREEN: Rect = Rect {
+        x: 0,
+        y: 0,
+        width: WIDTH,
+        height: HEIGHT,
+    };
+
     /// The smallest rectangle that holds both.
-    fn union(self, other: Rect) -> Rect {
+    pub fn union(self, other: Rect) -> Rect {
         let left = self.x.min(other.x);
         let top = self.y.min(other.y);
         let right = (self.x + self.width).max(other.x + other.width);

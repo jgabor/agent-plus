@@ -1031,7 +1031,9 @@ fn feed(mut from_host: Box<dyn Read + Send>, mut stdin: Option<ChildStdin>, pid:
                     let _ = linux::terminate(pid);
                 }
                 // A boot with no desktop has no socket, and nothing to start.
-                ToGuest::OpenDisplay => drop(open_display()),
+                // A connection the compositor never takes holds up nothing
+                // that follows.
+                ToGuest::OpenDisplay => drop(thread::spawn(open_display)),
                 _ => return,
             }
         }

@@ -13,7 +13,9 @@ mod common;
 use ap::window::{Desktop, Screen, Window};
 use common::{Compositor, Directory, SOCKET};
 use compositor::WindowInfo;
-use compositor::input::{ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_SYN, Event, SYN_REPORT};
+use compositor::input::{
+    ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_REL, EV_SYN, Event, REL_WHEEL, SYN_REPORT,
+};
 use std::io::{BufRead, BufReader, Lines, Write};
 use std::os::unix::fs::FileExt;
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -102,9 +104,46 @@ fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_ru
     assert_eq!(window.next(), "Pointer 1 272 0");
     assert_eq!(window.next(), "Keyboard 1 30 1");
     assert_eq!(window.next(), "Keyboard 1 30 0");
+    // A wheel turns by its steps.
+    compositor.input(vec![event(EV_REL, REL_WHEEL, 2), report]);
+    assert_eq!(window.next(), "Pointer 2 8 2");
 
-    // Closed as you would close it.
+    // At a size of its own, the window shows the screen scaled, each pixel
+    // the screen's pixel under its center, and the pointer lands on the
+    // screen's pixel under it.
+    compositor.resize(0, 640, 400);
+    let scaled: Vec<u8> = (0..400)
+        .flat_map(|y| (0..640).map(move |x| (2 * x + 1) | (2 * y + 1) << 16))
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let guard = Instant::now() + HANG;
+    while compositor.pixels(0).as_ref() != Some(&scaled) {
+        assert!(Instant::now() < guard, "the window never drew at its size");
+    }
+    let resized = [WindowInfo {
+        size: (640, 400),
+        ..shown[0].clone()
+    }];
+    assert_eq!(compositor.windows(), resized);
+    compositor.input(vec![
+        event(EV_ABS, ABS_X, 100),
+        event(EV_ABS, ABS_Y, 50),
+        report,
+    ]);
+    assert_eq!(window.next(), "Pointer 3 0 200, 3 1 100");
+
+    // Closed as you would close it, with a key and a button held, which
+    // the desktop hears let go of.
+    compositor.input(vec![
+        event(EV_KEY, BTN_LEFT, 1),
+        report,
+        event(EV_KEY, KEY_A, 1),
+    ]);
+    assert_eq!(window.next(), "Pointer 1 272 1");
+    assert_eq!(window.next(), "Keyboard 1 30 1");
     compositor.close(0);
+    assert_eq!(window.next(), "Pointer 1 272 0");
+    assert_eq!(window.next(), "Keyboard 1 30 0");
     assert_eq!(window.next(), "closed");
     assert_eq!(compositor.windows(), []);
     // A second window shows the same screen, and closes once the run's end

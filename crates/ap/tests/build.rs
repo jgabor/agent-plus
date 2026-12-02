@@ -3018,7 +3018,10 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     // A build reuses the image the lockfile records, not the one `ap` pins.
     let older = common::digest(b"an older OS image");
     common::seed_layer(&scratch.store(), &older);
-    let locked = format!("{harness}\nOS minimal 13-ap.3 {older}\n");
+    let locked = format!(
+        "{harness}\nOS minimal {} {older}\n",
+        ap::fetch::os_version()
+    );
     fs::write(&path, &locked).unwrap();
     let out = scratch.build(&dir, &[]);
     assert!(
@@ -3080,8 +3083,9 @@ fn a_locked_os_image_older_than_ap_builds_with_fails() {
         assert_eq!(
             stderr(&output),
             format!(
-                "Agentfile.lock: OS minimal {version} is older than 13-ap.2, the oldest image \
-                 `ap` builds with. Run `ap update` to lock the image `ap` pins\n"
+                "Agentfile.lock: OS minimal {version} is older than {}, the oldest image \
+                 `ap` builds with. Run `ap update` to lock the image `ap` pins\n",
+                ap::lock::OLDEST_OS
             )
         );
         assert!(scratch.agents().get("notes").unwrap().is_none());

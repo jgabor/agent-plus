@@ -61,6 +61,37 @@ pub const SYNCED: &str = "synced";
 /// Where Claude Code keeps each session's files, in a directory for the
 /// working directory, appended in place, from SPEC.md's `PERSIST` table.
 pub const SESSIONS: &str = "/home/agent/.claude/projects";
+/// The directory below [`SESSIONS`] where Claude Code keeps the sessions
+/// it starts in `directory`: its path, with each character that isn't an
+/// ASCII letter or digit as `-`.
+pub fn session_directory(directory: &str) -> String {
+    (directory.chars())
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+/// The ID of the session in the file named `name` in
+/// [`session_directory`], whose first bytes are `head`, if Claude Code can
+/// resume it in `directory`. The file is `<id>.jsonl`, a JSON object on
+/// each line. Its first message from you, a line whose `type` is `user`,
+/// names the session in `sessionId` and the directory in `cwd`. A line
+/// before it must be an object with a `type`, and a line that `head` cuts
+/// off doesn't count.
+pub fn session(name: &[u8], head: &[u8], directory: &str) -> Option<String> {
+    let id = name.strip_suffix(b".jsonl").filter(|id| super::uuid(id))?;
+    let id = std::str::from_utf8(id).ok()?;
+    let complete = &head[..=head.iter().rposition(|byte| *byte == b'\n')?];
+    for line in complete.split_inclusive(|byte| *byte == b'\n') {
+        let line = super::session_line(line, None)?;
+        if line.get("type")?.as_str()? != "user" {
+            continue;
+        }
+        let named = line.get("sessionId")?.as_str()? == id;
+        return (named && line.get("cwd")?.as_str()? == directory).then(|| id.to_owned());
+    }
+    None
+}
+
 /// The state Claude Code keeps for itself, which says whether its onboarding
 /// is done, and which directories it trusts.
 pub const STATE: &str = "/home/agent/.claude.json";

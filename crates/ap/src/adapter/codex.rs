@@ -133,6 +133,34 @@ pub const BWRAP: &str = "/usr/local/bin/codex-resources/bwrap";
 /// Where Codex keeps a file for each session, in a directory for the day it
 /// started, and appends to it in place, from SPEC.md's `PERSIST` table.
 pub const SESSIONS: &str = "/home/agent/.codex/sessions";
+/// How many directories below [`SESSIONS`] Codex keeps a session's file:
+/// `<year>/<month>/<day>`.
+pub const SESSION_DEPTH: usize = 3;
+
+/// The ID of the session in the file named `name`, whose first bytes are
+/// `head`, if Codex can resume it in `directory`. The file is
+/// `rollout-<time>-<id>.jsonl`, a JSON object on each line. Its first line,
+/// whose `type` is `session_meta`, names the session in its payload's `id`
+/// and the directory in `cwd`, and what started it in `source`: a word for
+/// you, such as `cli` or `exec`, and an object for a subagent, which isn't
+/// resumed. Codex 0.172.0 writes that line whole before any other.
+pub fn session(name: &[u8], head: &[u8], directory: &str) -> Option<String> {
+    let stem = name.strip_prefix(b"rollout-")?.strip_suffix(b".jsonl")?;
+    let (time, id) = stem.split_at(stem.len().checked_sub(36)?);
+    if !time.ends_with(b"-") || !super::uuid(id) {
+        return None;
+    }
+    let id = std::str::from_utf8(id).ok()?;
+    let first = &head[..=head.iter().position(|byte| *byte == b'\n')?];
+    let first = super::session_line(first, Some("payload"))?;
+    let payload = first.get("payload")?;
+    let resumed = first.get("type")?.as_str()? == "session_meta"
+        && payload.get("id")?.as_str()? == id
+        && payload.get("cwd")?.as_str()? == directory
+        && payload.get("source")?.as_str().is_some();
+    resumed.then(|| id.to_owned())
+}
+
 /// The variable that names the directory of Codex's SQLite database, which
 /// holds its goals, memory state, and conversation index.
 pub const SQLITE_HOME: &str = "CODEX_SQLITE_HOME";

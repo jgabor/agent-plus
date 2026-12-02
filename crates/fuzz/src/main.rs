@@ -111,7 +111,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 21] = [
+const TARGETS: [Target; 22] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -1298,6 +1298,55 @@ const TARGETS: [Target; 21] = [
             "\u{f3b25}",
         ],
     },
+    Target {
+        name: "session",
+        check: |input| {
+            session_input(input);
+        },
+        corpus: &[
+            "",
+            concat!(
+                r#"{"type":"file-history-snapshot","messageId":"x","snapshot":{},"isSnapshotUpdate":false}"#,
+                "\n",
+                r#"{"parentUuid":null,"isSidechain":false,"type":"user","message":{"role":"user","content":"hi"},"uuid":"9a8b7c6d-0000-4000-8000-000000000001","timestamp":"2026-12-01T10:00:00.000Z","cwd":"/home/agent/project","sessionId":"0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13","version":"2.1.323"}"#,
+                "\n",
+                r#"{"parentUuid":"9a8b7c6d-0000-4000-8000-000000000001","type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]},"cwd":"/home/agent/project","sessionId":"0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13"}"#,
+                "\n",
+            ),
+            concat!(
+                r#"{"timestamp":"2026-12-01T10:00:00.000Z","type":"session_meta","payload":{"id":"0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13","timestamp":"2026-12-01T10:00:00.000Z","cwd":"/home/agent/project","originator":"codex_exec","cli_version":"0.172.0","source":"exec","model_provider":"openai","base_instructions":{"text":"You are Codex."}}}"#,
+                "\n",
+                r#"{"timestamp":"2026-12-01T10:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}"#,
+                "\n",
+            ),
+        ],
+        words: &[
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            ":",
+            "\"",
+            "\n",
+            "\\u0000",
+            "null",
+            "\"type\"",
+            "\"user\"",
+            "\"assistant\"",
+            "\"session_meta\"",
+            "\"sessionId\"",
+            "\"cwd\"",
+            "\"payload\"",
+            "\"id\"",
+            "\"source\"",
+            "\"cli\"",
+            "{\"subagent\":{}}",
+            "\"0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13\"",
+            "\"/home/agent/project\"",
+            "\"/home/agent\"",
+        ],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -1687,6 +1736,86 @@ fn same_callback(input: &str, ours: Option<u16>) {
         ours, theirs,
         "ap read {ours:?} in {input:?}: the redirect {redirect}"
     );
+}
+
+/// The session in the corpus of the `session` target, and the directory
+/// it is in.
+const SESSION_ID: &str = "0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13";
+const SESSION_IN: &str = "/home/agent/project";
+
+/// Reads `input` as the start of a session's file, as `ap run --resume`
+/// does, as Claude Code's and as Codex's, each named for [`SESSION_ID`].
+/// Returns whether each took it as that session in [`SESSION_IN`].
+fn session_input(input: &str) -> (bool, bool) {
+    use agentfile::Harness::{Claude, Codex};
+    let read = |harness, name: String| {
+        let id = ap::adapter::session(harness, name.as_bytes(), input.as_bytes(), SESSION_IN);
+        assert!(id.as_ref().is_none_or(|id| id == SESSION_ID), "{id:?}");
+        id.is_some()
+    };
+    let claude = read(Claude, format!("{SESSION_ID}.jsonl"));
+    let codex = read(
+        Codex,
+        format!("rollout-2026-12-01T10-00-00-{SESSION_ID}.jsonl"),
+    );
+    same_session(input, claude, codex);
+    (claude, codex)
+}
+
+/// Whether serde_json, reading the lines of `input` by each harness's
+/// format, finds the session the reader found, `claude` and `codex`. Where
+/// serde_json takes a line that the JSON reader refuses, such as one nested
+/// past its depth, or one that names a member twice, which serde_json reads
+/// as the last, the session reader refuses it, so only a session it found
+/// is checked.
+fn same_session(input: &str, claude: bool, codex: bool) {
+    use serde_json::Value;
+    let complete = &input[..input.rfind('\n').map_or(0, |at| at + 1)];
+    let lines: Vec<Option<Value>> = (complete.split_inclusive('\n'))
+        .map(|line| serde_json::from_str(line).ok().filter(Value::is_object))
+        .collect();
+    let text =
+        |value: &Value, name: &str| value.get(name).and_then(Value::as_str).map(str::to_owned);
+    let theirs_claude = (|| {
+        for line in &lines {
+            let line = line.as_ref()?;
+            if text(line, "type")? != "user" {
+                continue;
+            }
+            return Some(
+                text(line, "sessionId")? == SESSION_ID && text(line, "cwd")? == SESSION_IN,
+            );
+        }
+        None
+    })()
+    .unwrap_or(false);
+    let theirs_codex = (|| {
+        let first = lines.first()?.as_ref()?;
+        let payload = first.get("payload")?;
+        Some(
+            text(first, "type")? == "session_meta"
+                && text(payload, "id")? == SESSION_ID
+                && text(payload, "cwd")? == SESSION_IN
+                && payload.get("source")?.is_string(),
+        )
+    })()
+    .unwrap_or(false);
+    let refused = complete.split_inclusive('\n').any(|line| {
+        let twice = |value: &extensions::json::Value| {
+            (value.as_object()).is_some_and(|members| extensions::json::repeated(members).is_some())
+        };
+        extensions::json::parse(line)
+            .is_none_or(|value| twice(&value) || value.get("payload").is_some_and(twice))
+    });
+    for (harness, ours, theirs) in [
+        ("Claude Code", claude, theirs_claude),
+        ("Codex", codex, theirs_codex),
+    ] {
+        assert!(
+            ours == theirs || (theirs && refused),
+            "the session readers differ for {harness}: ours {ours}, serde_json's {theirs}"
+        );
+    }
 }
 
 /// Reads `input` with our JSON reader and with serde_json. Returns whether
@@ -4361,6 +4490,21 @@ mod tests {
         for input in &corpus[1..] {
             assert!(plugin_input(input) > 0, "{input:?}");
         }
+    }
+
+    #[test]
+    fn the_session_corpus_is_a_session_of_each_harness() {
+        let corpus = TARGETS[21].corpus;
+        assert_eq!(TARGETS[21].name, "session");
+        assert_eq!(session_input(corpus[0]), (false, false));
+        assert_eq!(session_input(corpus[1]), (true, false));
+        assert_eq!(session_input(corpus[2]), (false, true));
+    }
+
+    #[test]
+    #[should_panic(expected = "the session readers differ")]
+    fn a_session_serde_json_reads_differently_is_found() {
+        same_session("{\"type\":\"user\"}\n", true, false);
     }
 
     #[test]

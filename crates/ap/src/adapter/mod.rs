@@ -7,7 +7,14 @@ pub mod claude;
 pub mod codex;
 pub mod plugin;
 
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
 use agentfile::{Auth, Harness, Reserved};
+use extensions::json::{self, Value};
 use extensions::mcp::{Format, Server};
 use guest::agent::BUNDLE_VARIABLES;
 
@@ -164,6 +171,165 @@ pub fn persisted(
         }
     }
     (kept, environment)
+}
+
+/// How much of a kept session's file the session reader reads: the start
+/// of the file, where each harness says which session it is. Codex's first
+/// line holds its instructions, which take tens of kilobytes.
+pub const SESSION_HEAD: usize = 1 << 20;
+
+/// The most files and directories the session reader lists in a history.
+/// A history with more fails to resume.
+const SESSION_ENTRIES: usize = 100_000;
+
+/// How many of a history's latest files the session reader reads, newest
+/// first, for a session to resume.
+const SESSION_TRIES: usize = 64;
+
+/// The ID of `harness`'s latest session in the guest directory `directory`,
+/// or `None` if it has none, from SPEC.md's `PERSIST`: `history` is the
+/// host directory that holds what the guest sees at the path that
+/// [`persisted`] gives the sessions. The latest is the one whose file
+/// changed last, as the harness appends to a session in place.
+///
+/// The agent wrote those files, so the reader is strict and bounded. It
+/// lists at most [`SESSION_ENTRIES`] entries, follows no symlink, and reads
+/// at most [`SESSION_HEAD`] bytes of each of the [`SESSION_TRIES`] files
+/// that changed last. A file that isn't a session in `directory`, as
+/// [`session`] reads it, is passed over.
+pub fn latest_session(
+    harness: Harness,
+    history: &Path,
+    directory: &str,
+) -> io::Result<Option<String>> {
+    let mut files = Vec::new();
+    let mut listed = 0;
+    match harness {
+        Harness::Claude => {
+            let dir = history.join(claude::session_directory(directory));
+            list_sessions(&dir, 0, &mut listed, &mut files)?;
+        }
+        Harness::Codex => list_sessions(history, codex::SESSION_DEPTH, &mut listed, &mut files)?,
+    }
+    // The latest first, and of two that changed at once, the one named last.
+    files.sort_by(|a, b| b.cmp(a));
+    let mut head = Vec::new();
+    for (_, name, path) in files.into_iter().take(SESSION_TRIES) {
+        head.clear();
+        if !read_head(&path, &mut head)? {
+            continue;
+        }
+        if let Some(id) = session(harness, name.as_encoded_bytes(), &head, directory) {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
+/// Lists the regular files in `dir`, or in its directories `depth` levels
+/// down, each with when it changed, its name, and its path. A directory
+/// below `dir` must be named with digits, as Codex names a day's. A
+/// missing `dir` has none. `listed` counts every entry, up to
+/// [`SESSION_ENTRIES`].
+fn list_sessions(
+    dir: &Path,
+    depth: usize,
+    listed: &mut usize,
+    files: &mut Vec<(SystemTime, std::ffi::OsString, PathBuf)>,
+) -> io::Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        *listed += 1;
+        if *listed > SESSION_ENTRIES {
+            return Err(io::Error::other(format!(
+                "the history has more than {SESSION_ENTRIES} files and directories"
+            )));
+        }
+        // The file type of an entry is its own, so no symlink is followed.
+        let kind = entry.file_type()?;
+        let name = entry.file_name();
+        if depth > 0 && kind.is_dir() && name.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
+            list_sessions(&entry.path(), depth - 1, listed, files)?;
+        } else if depth == 0 && kind.is_file() {
+            let changed = entry.metadata()?.modified()?;
+            files.push((changed, name, entry.path()));
+        }
+    }
+    Ok(())
+}
+
+/// Reads at most [`SESSION_HEAD`] bytes of the file at `path` into `head`,
+/// and returns whether it was a regular file to read. It follows no
+/// symlink, and waits for no writer.
+fn read_head(path: &Path, head: &mut Vec<u8>) -> io::Result<bool> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path);
+    let file = match file {
+        Ok(file) => file,
+        // Gone since it was listed, or made a symlink.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !file.metadata()?.is_file() {
+        return Ok(false);
+    }
+    file.take(SESSION_HEAD as u64).read_to_end(head)?;
+    Ok(true)
+}
+
+/// The ID of the session in the file named `name`, whose first bytes are
+/// `head`, if it is a session of `harness` in the guest directory
+/// `directory` that the harness resumes, from [`claude::session`] and
+/// [`codex::session`]. The ID is a UUID.
+pub fn session(harness: Harness, name: &[u8], head: &[u8], directory: &str) -> Option<String> {
+    match harness {
+        Harness::Claude => claude::session(name, head, directory),
+        Harness::Codex => codex::session(name, head, directory),
+    }
+}
+
+/// The arguments that resume the session `id`, from [`latest_session`],
+/// after the harness's other options and before its prompt: Claude Code's
+/// `--resume`, and Codex's `resume` subcommand. `codex exec resume` takes
+/// fewer options than `codex exec`, and refuses `--add-dir`, so they all
+/// come before it. Codex 0.172.0 resumes a session by its ID, whatever
+/// started it, where `--last` passes over a headless one.
+pub fn resume(harness: Harness, id: &str) -> Vec<String> {
+    let flag = match harness {
+        Harness::Claude => "--resume",
+        Harness::Codex => "resume",
+    };
+    vec![flag.to_owned(), id.to_owned()]
+}
+
+/// Whether `text` is a UUID, in hex digits and hyphens, as both harnesses
+/// write a session's ID. Nothing else in a session's file reaches the
+/// harness's command line.
+fn uuid(text: &[u8]) -> bool {
+    text.len() == 36
+        && (text.iter().enumerate()).all(|(at, byte)| match at {
+            8 | 13 | 18 | 23 => *byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
+/// `line` as one JSON object of a session's file, which names no member
+/// twice, at its top or in the object `inner` names, if it has one.
+fn session_line(line: &[u8], inner: Option<&str>) -> Option<Value> {
+    let value = json::object(line, SESSION_HEAD).ok()?;
+    let once = |value: &Value| {
+        (value.as_object()).is_some_and(|members| json::repeated(members).is_none())
+    };
+    let inner = inner.and_then(|inner| value.get(inner));
+    (once(&value) && inner.is_none_or(once)).then_some(value)
 }
 
 /// The format of MCP configuration native to `harness`, which a source with

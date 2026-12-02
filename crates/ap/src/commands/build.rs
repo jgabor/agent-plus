@@ -1100,6 +1100,16 @@ fn plan(
             }
         };
         for server in found {
+            if server.name == guest::mcp::NAME {
+                errors.push(fail(
+                    line,
+                    format!(
+                        "the MCP server `{}` has the name of `ap`'s own MCP server",
+                        server.name
+                    ),
+                ));
+                continue;
+            }
             names.push((Space::Server, server.name.clone(), line, "an MCP server"));
             match ap::adapter::unregistered(harness, &server) {
                 Some(warning) => warnings.push(fail(line, warning)),
@@ -1494,9 +1504,9 @@ fn in_source(
 
 /// The harness configuration layer, as an uncompressed EROFS image: the
 /// files the harness's adapter renders, the MCP servers in the file the
-/// adapter manages when the Agentfile has an `MCP` line, what turns on the
-/// `plugins`, by name, for a harness that is told in a file, and the prompt
-/// at [`PROMPT`]. What it puts in the agent's home is the agent's, so the
+/// adapter manages when the Agentfile has an `MCP` line or its tier has
+/// `ap`'s own server, what turns on the `plugins`, by name, for a harness
+/// that is told in a file, and the prompt at [`PROMPT`]. What it puts in the agent's home is the agent's, so the
 /// harness can change it.
 fn configuration(
     settings: &Settings,
@@ -1516,7 +1526,9 @@ fn configuration(
     for (path, content) in files {
         insert(&mut root, path, text_file(content));
     }
-    for (path, content) in ap::adapter::extension_files(settings.agent.harness, mcp, plugins) {
+    for (path, content) in
+        ap::adapter::extension_files(settings.agent.harness, settings.os, mcp, plugins)
+    {
         insert(&mut root, path, text_file(content));
     }
     if let Some(prompt) = prompt {

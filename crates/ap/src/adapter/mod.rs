@@ -8,16 +8,16 @@ pub mod codex;
 pub mod plugin;
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use agentfile::{Auth, Harness, Reserved};
+use agentfile::{Auth, Harness, Os, Reserved};
 use extensions::json::{self, Value};
-use extensions::mcp::{Format, Server};
+use extensions::mcp::{Format, Server, Transport};
 use guest::agent::BUNDLE_VARIABLES;
 
 /// The variables `ap` sets for every run, after `ENV`, from SPEC.md's ENV
@@ -477,16 +477,40 @@ pub fn plugin_manifest(
     }
 }
 
+/// `ap`'s own MCP server, from SPEC.md's `Agents calling agents`, which the
+/// guest serves on its loopback over streamable HTTP.
+fn own_server() -> Server {
+    let url = format!("http://127.0.0.1:{}{}", guest::mcp::PORT, guest::mcp::PATH);
+    Server {
+        name: guest::mcp::NAME.to_owned(),
+        transport: Transport::Http {
+            url,
+            headers: BTreeMap::new(),
+        },
+    }
+}
+
 /// The files the adapter for `harness` writes for MCP servers and plugins,
 /// each by guest path, with its content: the file that holds `servers`,
 /// when the Agentfile has an `MCP` line, from [`mcp_file`], and for Codex,
-/// the tables in that file that turn on each plugin named in `plugins`.
-/// Claude Code gets its plugins on its command line.
+/// the tables in that file that turn on each plugin named in `plugins`. In
+/// the `desktop` tier, the file also holds [`own_server`] after `servers`,
+/// and holds it alone when the Agentfile has no `MCP` line. Claude Code
+/// gets its plugins on its command line.
 pub fn extension_files(
     harness: Harness,
+    os: Os,
     servers: Option<&[Server]>,
     plugins: &[String],
 ) -> Vec<(&'static str, Vec<u8>)> {
+    let with_own;
+    let servers = match os {
+        Os::Desktop => {
+            with_own = [servers.unwrap_or_default(), &[own_server()]].concat();
+            Some(with_own.as_slice())
+        }
+        Os::Minimal | Os::Standard => servers,
+    };
     let mcp = servers.map(|servers| mcp_file(harness, servers));
     match harness {
         Harness::Codex if !plugins.is_empty() => {

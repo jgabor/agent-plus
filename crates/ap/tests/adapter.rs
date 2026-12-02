@@ -1463,7 +1463,9 @@ fn plugin_layer(
             listing.push_str(&format!("=== arguments\n{arguments}\n"));
         }
         agentfile::Harness::Codex => {
-            for (path, content) in ap::adapter::extension_files(harness, None, &names) {
+            for (path, content) in
+                ap::adapter::extension_files(harness, agentfile::Os::Minimal, None, &names)
+            {
                 let content = String::from_utf8(content).unwrap();
                 listing.push_str(&format!("=== {path}\n{content}"));
             }
@@ -1569,6 +1571,45 @@ fn each_adapter_writes_mcp_servers_to_its_file() {
     );
     // With no servers, Claude Code's file still names none.
     assert_eq!(claude::mcp(&[]), b"{\n  \"mcpServers\": {}\n}\n".to_vec());
+}
+
+// spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages and points the harness at it (`--mcp-config` for Claude Code), so a rebuild's changes reach a persisted home.
+// spec(Agents calling agents): The server is named `ap`, and serves MCP's streamable HTTP transport at `http://127.0.0.1:999/mcp` in the guest.
+#[test]
+fn each_adapter_writes_aps_own_server_in_the_desktop_tier() {
+    use agentfile::Harness::{Claude, Codex};
+    use agentfile::Os;
+    use extensions::mcp::{Server, Transport};
+    let docs = [Server {
+        name: "docs".to_owned(),
+        transport: Transport::Http {
+            url: "https://mcp.example.com/mcp".to_owned(),
+            headers: Default::default(),
+        },
+    }];
+    for (harness, dir, extension) in [(Claude, "claude", "json"), (Codex, "codex", "toml")] {
+        let (path, _) = ap::adapter::mcp_file(harness, &[]);
+        let alone = ap::adapter::extension_files(harness, Os::Desktop, None, &[]);
+        assert_eq!(alone.len(), 1, "{dir}");
+        assert_eq!(alone[0].0, path);
+        golden_in(dir, &format!("desktop-mcp.{extension}"), &alone[0].1);
+        let beside = ap::adapter::extension_files(harness, Os::Desktop, Some(&docs), &[]);
+        assert_eq!(beside.len(), 1, "{dir}");
+        assert_eq!(beside[0].0, path);
+        golden_in(dir, &format!("desktop-mcp-docs.{extension}"), &beside[0].1);
+        // No other tier gets it yet, because the guest serves `ap`'s own
+        // server only in a boot with a desktop.
+        for os in [Os::Minimal, Os::Standard] {
+            let none = ap::adapter::extension_files(harness, os, None, &[]);
+            assert!(none.is_empty(), "{dir} {os:?}");
+            let only = ap::adapter::extension_files(harness, os, Some(&docs), &[]);
+            assert_eq!(
+                only,
+                [ap::adapter::mcp_file(harness, &docs)],
+                "{dir} {os:?}"
+            );
+        }
+    }
 }
 
 /// What `git credential fill` prints for `https://<host>` with `config` as

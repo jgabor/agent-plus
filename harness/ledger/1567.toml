@@ -1,0 +1,36 @@
+issue = 1567
+pr = 1570
+commit = "e5e23704411947854ad160b95c8e8f7af6746a6c"
+base = "ddcd0d89b8ef5824582805dbdc2d1e9ea81c1eab"
+date = "2026-12-02"
+host = "linux-x86_64"
+spec = { proven = 935, promises = 1235 }
+journey = { passing = 13, steps = 19 }
+reason = ""
+
+[budgets]
+binary_bytes = 9602000
+boot_ms = 112.23
+idle_mib = 48.75
+kernel_bytes = 15654944
+noop_build_ms = 1.38
+os_bytes = 183574528
+run_ms = 142.01
+version_ms = 0.26
+
+[seconds]
+slot = 0.0
+place = 0.0
+activity_lock = 0.0
+start = 3.4
+lint = 18.5
+tests = 248.9
+t2 = 61.8
+journey = 106.1
+bench = 16.8
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.3, 4 = 0.7, 5 = 18.3, 6 = 0.1, 7 = 0.6, 8 = 37.5, 9 = 0.8, 10 = 5.0, 11 = 6.8, 14 = 14.8, 15 = 2.9, 16 = 0.0, 17 = 0.0 }
+programs = [{ package = "xtask", name = "tests/merge_refresh.rs", seconds = 115.1, tests = 77, longest = { name = "refresh::a_refresh_merges_nothing_listed_after_the_owner_armed_it_until_they_arm_it_again", seconds = 45.7 }, sum = 1576.4 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 105.9, tests = 57, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 71.7 }, sum = 1326.7 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 97.5, tests = 37, longest = { name = "mains_xtask::a_checkout_behind_main_proves_a_pr_with_the_xtask_of_main", seconds = 79.1 }, sum = 914.7 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 89.1, tests = 22, longest = { name = "timeout::a_benchs_wait_for_the_activity_lock_in_its_own_xtask_does_not_count_either", seconds = 82.4 }, sum = 1032.0 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 87.6, tests = 35, longest = { name = "slot::a_label_the_checks_do_not_read_can_change_during_the_proof", seconds = 79.9 }, sum = 919.5 }, { package = "ap", name = "tests/build.rs", seconds = 80.0, tests = 173, longest = { name = "a_plugin_with_several_manifests_is_read_from_the_harness_s_own_first", seconds = 75.1 }, sum = 606.2 }, { package = "xtask", name = "tests/nightly.rs", seconds = 62.4, tests = 98, longest = { name = "nightly_skips_a_spend_step_without_its_own_key", seconds = 19.8 }, sum = 889.9 }, { package = "ap", name = "tests/apply.rs", seconds = 60.6, tests = 69, longest = { name = "a_deep_tree_within_the_limits_lands_within_a_fixed_time", seconds = 60.6 }, sum = 416.5 }, { package = "t2", name = "tests/codex.rs", seconds = 56.4, tests = 11, longest = { name = "codex_works_in_a_share_in_each_sandboxed_mode", seconds = 56.4 }, sum = 572.5 }, { package = "guest", name = "tests/linux.rs", seconds = 48.5, tests = 7, longest = { name = "a_refused_power_off_is_an_error", seconds = 48.5 }, sum = 48.7 }]
+
+[downloads]
+layers = 1
+files = 4

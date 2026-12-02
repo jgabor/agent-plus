@@ -74,7 +74,8 @@ once, and take the result from that run. Never run them again.
      and the lines after each that explain it. If none start with `error`,
      keep the last 40 lines.
 
-   Take out anything that looks like a secret.
+   Take out anything that looks like a secret. Write `~` in place of the
+   home directory, the value of `$HOME`, wherever a kept line names it.
 
 7. File the issue, with no other label:
 
@@ -122,5 +123,12 @@ once, and take the result from that run. Never run them again.
    one whose `Cargo.toml` names the package after `target/debug/build/` in
    that line. If the lines name no file, use the directory of each failing
    target's package, or `xtask/` if no test started.
+
+   GitHub refuses a body over 65,536 characters, so keep the body at 60,000
+   or fewer, as `wc -m` counts them. While it is longer, leave out the last
+   block of lines that is left. When no block is left and it is still
+   longer, leave out the last item in the same way. If you left anything
+   out, end the body with a line that says what, such as `Left out: the
+   lines of 391 items, and 20 items.`
 
 8. Reply with `mac check: fail` and the issue's number. Then stop.

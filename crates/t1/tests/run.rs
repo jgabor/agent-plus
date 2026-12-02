@@ -4066,8 +4066,17 @@ fn persist_home_runs_one_at_a_time_and_shows_a_share_over_the_home() {
         "run {name} of agent home is active, and only one run of an agent with `PERSIST home` can be active at a time"
     );
     assert!(said.contains(&names), "{said}");
+
+    // A symlink the agent leaves where a share goes takes no mount there.
+    let planted = "rm -r /home/agent/project && ln -s /etc /home/agent/project";
+    printed(&scratch.exec(&name, &["sh", "-c", planted], b""), "");
     printed(&scratch.ap(&["stop", &name]), "");
     wait_within(&mut run, Duration::from_secs(60));
+    let refused = scratch.ap(&["run", "home", "--share", project, "-p", PROMPT]);
+    assert_eq!(refused.status.code(), Some(FAILED), "{refused:?}");
+    let said = String::from_utf8_lossy(&refused.stderr);
+    let symlink = "the agent's /home/agent has a symlink at /home/agent/project";
+    assert!(said.contains(symlink), "{said}");
 }
 
 // spec(PERSIST): `PERSIST home` then keeps the rest of that directory too.

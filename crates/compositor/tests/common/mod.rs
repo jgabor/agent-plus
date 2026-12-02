@@ -72,6 +72,25 @@ impl Compositor {
         answer.recv().unwrap()
     }
 
+    /// Asks the compositor what the buffer of its window at `at` shows,
+    /// after everything it already has.
+    pub fn pixels(&self, at: usize) -> Option<Vec<u8>> {
+        let (reply, answer) = mpsc::channel();
+        self.requests.send(Request::Pixels(at, reply)).unwrap();
+        answer.recv().unwrap()
+    }
+
+    /// Hands the compositor these events, as from the keyboard and the
+    /// pointer.
+    pub fn input(&self, events: Vec<compositor::input::Event>) {
+        self.requests.send(Request::Input(events)).unwrap();
+    }
+
+    /// Asks the compositor's window at `at` to close.
+    pub fn close(&self, at: usize) {
+        self.requests.send(Request::Close(at)).unwrap();
+    }
+
     /// Stops the compositor, and checks that it stopped without an error.
     pub fn stop(self) {
         drop(self.requests);

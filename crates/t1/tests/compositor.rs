@@ -54,7 +54,7 @@ fn the_compositor_shows_a_window_on_the_guest_s_screen_and_gives_it_the_keyboard
     };
     let (mut stdout, mut stderr, mut screen) = (Vec::new(), Vec::new(), None);
     let mut sent = false;
-    let status = boot::boot_desktop(guest, &mut screen, |report| match report {
+    let status = boot::boot_desktop(guest, None, &mut screen, |report| match report {
         Report::Stdout(bytes) => {
             stdout.extend_from_slice(bytes);
             // The window has the keyboard once the client says it's shown,

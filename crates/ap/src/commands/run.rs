@@ -169,6 +169,18 @@ pub struct Args {
     not_built: Option<&'static str>,
 }
 
+/// Whether the session has a Wayland socket that a window can open on.
+#[cfg(target_os = "linux")]
+fn wayland_socket() -> bool {
+    ap::window::find_socket().is_ok()
+}
+
+/// No window opens on macOS yet.
+#[cfg(not(target_os = "linux"))]
+fn wayland_socket() -> bool {
+    false
+}
+
 /// Reads `ap run`'s arguments: the agent, `-i`, `--resume`, and `--gui`
 /// each at most once, `-p <prompt>` or `--prompt <prompt>` at most once, `--share
 /// <path>`, and `--network=<rule>`, in any order. A second `--share` fails the run, not the reading. A flag
@@ -1149,7 +1161,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         return Err(fail(format!("`ap run {flag}` is not built yet")));
     }
     // SPEC.md's Run, under **Desktop**: the window needs a Wayland socket.
-    if args.gui && ap::window::find_socket().is_err() {
+    if args.gui && !wayland_socket() {
         return Err(fail(
             "`ap run --gui` needs a Wayland socket, and this session has none".to_owned(),
         ));

@@ -68,6 +68,16 @@ pub struct WindowInfo {
 pub enum Request {
     /// Answers with the mapped windows, oldest first.
     Windows(mpsc::Sender<Vec<WindowInfo>>),
+    /// Answers with what the buffer of the window at this place in
+    /// [`Request::Windows`]'s list shows: its pixels of four bytes, row by
+    /// row with no gap between rows, or `None` for a window that isn't
+    /// there.
+    Pixels(usize, mpsc::Sender<Option<Vec<u8>>>),
+    /// Takes these events, as from the keyboard and the pointer.
+    Input(Vec<input::Event>),
+    /// Asks the window at this place in [`Request::Windows`]'s list to
+    /// close, as its own close button would.
+    Close(usize),
 }
 
 /// The guest's display, and its keyboard and pointer.
@@ -174,11 +184,20 @@ impl Socket {
         if let Some(requests) = requests {
             handle
                 .insert_source(requests, |event, _, running| match event {
+                    // The caller may have stopped waiting for an answer, which
+                    // isn't ours to report.
                     channel::Event::Msg(Request::Windows(reply)) => {
-                        // The caller may have stopped waiting, which isn't ours
-                        // to report.
                         let _ = reply.send(running.state.windows());
                     }
+                    channel::Event::Msg(Request::Pixels(at, reply)) => {
+                        let _ = reply.send(running.state.pixels(at));
+                    }
+                    channel::Event::Msg(Request::Input(events)) => {
+                        for event in events {
+                            running.state.input(event);
+                        }
+                    }
+                    channel::Event::Msg(Request::Close(at)) => running.state.close(at),
                     channel::Event::Closed => running.state.stop.stop(),
                 })
                 .map_err(not_inserted)?;
@@ -294,9 +313,7 @@ impl State {
     }
 
     fn windows(&self) -> Vec<WindowInfo> {
-        self.space
-            .elements()
-            .filter_map(Window::toplevel)
+        self.surfaces()
             .map(ToplevelSurface::wl_surface)
             .filter_map(|surface| {
                 Some(WindowInfo {
@@ -308,6 +325,44 @@ impl State {
                 })
             })
             .collect()
+    }
+
+    /// The mapped windows' surfaces, in the order [`State::windows`] gives
+    /// them.
+    fn surfaces(&self) -> impl Iterator<Item = &ToplevelSurface> {
+        (self.space.elements())
+            .filter_map(Window::toplevel)
+            .filter(|toplevel| buffer_size(toplevel.wl_surface()).is_some())
+    }
+
+    /// What the buffer of the window at `at` shows, as [`Request::Pixels`]
+    /// says.
+    fn pixels(&self, at: usize) -> Option<Vec<u8>> {
+        let surface = self.surfaces().nth(at)?.wl_surface().clone();
+        let (width, height) = buffer_size(&surface)?;
+        let len = i64::from(width) * i64::from(height) * 4;
+        let mut pixels = vec![0; usize::try_from(len).ok()?];
+        let mut canvas = Canvas {
+            pixels: &mut pixels,
+            width,
+            height,
+            stride: width * 4,
+        };
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        draw_surface(&mut canvas, &surface, (0, 0).into(), whole);
+        Some(pixels)
+    }
+
+    /// Asks the window at `at` to close.
+    fn close(&self, at: usize) {
+        if let Some(toplevel) = self.surfaces().nth(at) {
+            toplevel.send_close();
+        }
     }
 
     /// Where `window`'s surface has its top left corner on the screen.

@@ -27,7 +27,7 @@ use guest::{net, root, share};
 use vmm::block::{Block, Disk};
 use vmm::deadline::Deadline;
 use vmm::fs::{Fs, Relay as ShareRelay};
-use vmm::gpu::{Gpu, HEIGHT, WIDTH};
+use vmm::gpu::{Gpu, HEIGHT, Shared, WIDTH};
 use vmm::initramfs::{self, Entry};
 use vmm::input::{
     self as input_device, ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, EV_ABS, EV_KEY, EV_REL,
@@ -276,13 +276,38 @@ impl Input {
     /// Queues a request to send the harness `SIGTERM`. It waits for no
     /// key, so it reaches a harness that has stopped reading them.
     pub fn terminate(&self) -> Result<(), Error> {
+        self.stop(&ToGuest::Terminate)
+    }
+
+    /// Queues a request to open the desktop's display, which starts the
+    /// desktop if it isn't running. It goes where a stop does, and waits
+    /// for nothing.
+    pub fn open_display(&self) -> Result<(), Error> {
+        self.stop(&ToGuest::OpenDisplay)
+    }
+
+    fn stop(&self, message: &ToGuest) -> Result<(), Error> {
         let mut stops = lock(&self.stops);
-        ToGuest::Terminate
+        message
             .write(&mut *stops)
             .map_err(|error| Error::Failed(format!("can't send the stop: {error:?}")))?;
         drop(stops);
         self.waker.wake();
         Ok(())
+    }
+}
+
+/// A window shows a desktop whose input this is.
+#[cfg(target_os = "linux")]
+impl crate::window::Desktop for Arc<Input> {
+    fn open_display(&self) {
+        // A message that can't be written is one the protocol has no frame
+        // for, and the window shows the screen all the same.
+        let _ = Input::open_display(self);
+    }
+
+    fn send(&self, device: Kind, events: &[InputEvent]) {
+        self.send_events(device, events);
     }
 }
 
@@ -627,24 +652,31 @@ pub fn boot_linked(
 /// display device, a keyboard, a pointer, memory past what it boots with
 /// that the init can add, and the init is told that its compositor is at
 /// [`COMPOSITOR`]. [`Input::send_events`] reaches
-/// the keyboard and the pointer. Once the machine ends, `screen` holds the
-/// VMM's copy of the guest's screen, as [`Gpu::screen`] gives it, or `None`
-/// if the guest never flushed it.
+/// the keyboard and the pointer. The display shares its screen through
+/// `shared`, if there is one, which a window shows. Once the machine ends,
+/// `screen` holds the VMM's copy of the guest's screen, as [`Gpu::screen`]
+/// gives it, or `None` if the guest never flushed it, and `shared` is
+/// closed, which closes the window.
 pub fn boot_desktop(
     guest: Guest,
+    shared: Option<Shared>,
     screen: &mut Option<Vec<u8>>,
     on_report: impl FnMut(Report),
 ) -> Result<Option<u8>, Error> {
-    boot_machine(guest, None, None, Some(screen), on_report)
+    boot_machine(guest, None, None, Some((screen, shared)), on_report)
 }
 
 fn boot_machine(
     guest: Guest,
     shares: Option<Shares>,
     link: Option<OwnedFd>,
-    screen: Option<&mut Option<Vec<u8>>>,
+    desktop: Option<(&mut Option<Vec<u8>>, Option<Shared>)>,
     on_report: impl FnMut(Report),
 ) -> Result<Option<u8>, Error> {
+    let (screen, shared) = match desktop {
+        Some((screen, shared)) => (Some(screen), shared),
+        None => (None, None),
+    };
     let (sockets, serving) =
         shares.map_or_else(Default::default, |shares| (shares.sockets, shares.serving));
     if serving.iter().any(|server| *server >= sockets.len()) {
@@ -699,7 +731,9 @@ fn boot_machine(
         disks,
         shares: serving,
         net,
-        display: screen.is_some().then(Gpu::new),
+        display: screen
+            .is_some()
+            .then(|| shared.map_or_else(Gpu::new, Gpu::sharing)),
         inputs: match screen.is_some() {
             true => vec![
                 InputDevice::new(Kind::Keyboard),
@@ -1847,7 +1881,7 @@ mod tests {
         assert!(failed(boot(guest(), |_| {})));
         assert!(failed(boot_sharing(guest(), None, |_| {})));
         assert!(failed(boot_linked(guest(), None, None, |_| {})));
-        assert!(failed(boot_desktop(guest(), &mut None, |_| {})));
+        assert!(failed(boot_desktop(guest(), None, &mut None, |_| {})));
     }
 
     #[test]
@@ -2000,6 +2034,10 @@ mod tests {
             *lock(&input.stops),
             request_frame(&ToGuest::Terminate).unwrap()
         );
+        // A window's request to open the display goes the same way.
+        input.open_display().unwrap();
+        let stops = [ToGuest::Terminate, ToGuest::OpenDisplay];
+        assert_eq!(*lock(&input.stops), frames(&stops));
 
         let exec = ToGuest::Exec(ExecRequest {
             argv: vec![b"ls".to_vec()],

@@ -55,6 +55,7 @@ const COMPUTER: u8 = 17;
 const PNG: u8 = 18;
 const DONE: u8 = 19;
 const REFUSED: u8 = 20;
+const OPEN_DISPLAY: u8 = 21;
 
 const SCREENSHOT: u8 = 1;
 const POINTER_MOVE: u8 = 2;
@@ -113,6 +114,10 @@ pub enum ToGuest {
     /// The computer-use request on this connection wasn't carried out, for
     /// this reason.
     Refused(Vec<u8>),
+    /// Opens the desktop's display, as a program in the guest would, which
+    /// starts the desktop if it isn't running. A window on the host sends it
+    /// when it opens.
+    OpenDisplay,
 }
 
 /// A command to run beside the harness. Arguments can't contain a NUL.
@@ -414,6 +419,8 @@ impl ToGuest {
             END_OF_INPUT => Err(ProtocolError::Malformed),
             TERMINATE if payload.is_empty() => Ok(Some(ToGuest::Terminate)),
             TERMINATE => Err(ProtocolError::Malformed),
+            OPEN_DISPLAY if payload.is_empty() => Ok(Some(ToGuest::OpenDisplay)),
+            OPEN_DISPLAY => Err(ProtocolError::Malformed),
             CONNECT => match payload.try_into() {
                 Ok(port) => Ok(Some(ToGuest::Connect(u16::from_le_bytes(port)))),
                 Err(_) => Err(ProtocolError::Malformed),
@@ -460,6 +467,7 @@ impl ToGuest {
             ToGuest::Input(bytes) => write_frame(writer, INPUT, bytes),
             ToGuest::Resize(size) => write_frame(writer, RESIZE, &size.to_bytes()),
             ToGuest::Terminate => write_frame(writer, TERMINATE, &[]),
+            ToGuest::OpenDisplay => write_frame(writer, OPEN_DISPLAY, &[]),
             ToGuest::Connect(port) => write_frame(writer, CONNECT, &port.to_le_bytes()),
             ToGuest::Png(part) => write_frame(writer, PNG, part),
             ToGuest::Done => write_frame(writer, DONE, &[]),

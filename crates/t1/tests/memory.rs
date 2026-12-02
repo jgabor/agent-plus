@@ -112,7 +112,7 @@ fn a_desktop_s_memory_grows_when_the_init_grows_it_and_not_before() {
     };
     let (mut before, mut stdout, mut stderr) = (None, Vec::new(), Vec::new());
     let (mut untouched, mut touched) = (None, None);
-    let status = boot::boot_desktop(guest, &mut None, |report| match report {
+    let status = boot::boot_desktop(guest, None, &mut None, |report| match report {
         // The guest waits for its request until this returns.
         Report::Ready(memory) => {
             before = Some(memory.to_owned());

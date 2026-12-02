@@ -195,6 +195,7 @@ dependencies = [
  "libc",
  "smithay",
  "tiny-skia",
+ "vmm",
  "wayland-client",
  "wayland-protocols",
 ]

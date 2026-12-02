@@ -45,7 +45,10 @@
 //! them holds back only them. A harness with pipes has an empty input.
 //! Either way, another thread is then the channel's only reader, and waits
 //! for a [`ToGuest::Terminate`], which it takes as a request to send the
-//! harness `SIGTERM`. Once the harness ends, nothing more is served.
+//! harness `SIGTERM`, or a [`ToGuest::OpenDisplay`], which it takes as a
+//! request to connect to the desktop's Wayland socket, as a program would,
+//! and close the connection, which starts a desktop that isn't running.
+//! Once the harness ends, nothing more is served.
 //!
 //! Once the harness has started, the agent keeps one connection of its own
 //! open to the host's [`EXEC_PORT`](crate::protocol::EXEC_PORT), and waits there for an [`Exec`]. When
@@ -95,7 +98,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt, chown, fchown};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, ExitStatus, Stdio};
@@ -270,6 +273,7 @@ pub fn serve(
             | ToGuest::EndOfInput
             | ToGuest::Resize(_)
             | ToGuest::Terminate
+            | ToGuest::OpenDisplay
             | ToGuest::Png(_)
             | ToGuest::Done
             | ToGuest::Refused(_) => {
@@ -636,6 +640,13 @@ fn display_socket() -> io::Result<UnixListener> {
         chown(device?.path(), Some(ID), Some(ID))?;
     }
     Ok(socket)
+}
+
+/// Connects to the desktop's Wayland socket, and closes the connection. The
+/// first connection starts the compositor, as [`start_on_connection`] says,
+/// and a running compositor takes it as a client that left.
+fn open_display() -> io::Result<()> {
+    UnixStream::connect(Path::new(RUNTIME_DIRECTORY).join(DISPLAY)).map(drop)
 }
 
 /// Sets `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` in `env` to name the
@@ -1019,6 +1030,8 @@ fn feed(mut from_host: Box<dyn Read + Send>, mut stdin: Option<ChildStdin>, pid:
                     // A program that has ended has nothing to stop.
                     let _ = linux::terminate(pid);
                 }
+                // A boot with no desktop has no socket, and nothing to start.
+                ToGuest::OpenDisplay => drop(open_display()),
                 _ => return,
             }
         }

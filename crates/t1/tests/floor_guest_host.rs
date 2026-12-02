@@ -1822,7 +1822,7 @@ fn vm_owner_process() {
     // Only the desktop's attacks need its devices. The VMM's copy of the
     // screen is the device's own, and goes nowhere.
     let result = match directory.join("desktop").exists() {
-        true => boot::boot_desktop(guest, &mut None, on_report),
+        true => boot::boot_desktop(guest, None, &mut None, on_report),
         false => boot::boot(guest, on_report),
     };
     if open.is_some() {

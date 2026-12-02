@@ -38,12 +38,14 @@ struct State {
 }
 
 impl Window {
-    /// Opens a window titled `title` on the session's Wayland socket, which
-    /// `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY` name, and shows a `width` by
-    /// `height` buffer in it. It returns once the compositor has handled the
-    /// buffer.
+    /// Opens a window titled `title` on the session's Wayland socket, and
+    /// shows a `width` by `height` buffer in it. It returns once the
+    /// compositor has handled the buffer.
     ///
-    /// With no socket, the error's kind is `NotFound`.
+    /// The socket is the connected descriptor that `WAYLAND_SOCKET` numbers,
+    /// which the window takes and closes, as libwayland does, or else the
+    /// file that `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY` name. With no
+    /// socket, the error's kind is `NotFound`.
     pub fn open(title: &str, width: u32, height: u32) -> io::Result<Self> {
         let title = CString::new(title)
             .map_err(|_| invalid("a window's title can't hold a NUL character"))?;
@@ -167,7 +169,8 @@ impl Size {
     }
 }
 
-/// Binds the compositor's one global of type `P`, at `version` or later.
+/// Binds the compositor's one global of type `P`, at `version`, which the
+/// compositor must offer.
 fn bind<P: wayrs_client::object::Proxy>(
     connection: &mut Connection<State>,
     version: u32,
@@ -198,4 +201,31 @@ fn needs_socket(e: ConnectError) -> io::Error {
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_buffer_needs_a_width_and_a_height_that_fit_wayland_s_integers() {
+        let kind = |width, height| Size::new(width, height).err().map(|e| e.kind());
+        assert_eq!(kind(1, 1), None);
+        assert_eq!(kind(0, 1), Some(io::ErrorKind::InvalidInput));
+        assert_eq!(kind(1, 0), Some(io::ErrorKind::InvalidInput));
+        // The largest buffer whose bytes fit an `int32`.
+        assert_eq!(kind(i32::MAX as u32 / 4, 1), None);
+        assert_eq!(
+            kind(i32::MAX as u32 / 4 + 1, 1),
+            Some(io::ErrorKind::InvalidInput)
+        );
+        assert_eq!(kind(1 << 15, 1 << 14), Some(io::ErrorKind::InvalidInput));
+        assert_eq!(kind(u32::MAX, 1), Some(io::ErrorKind::InvalidInput));
+    }
+
+    #[test]
+    fn a_title_with_a_nul_character_is_refused_before_any_connection() {
+        let error = Window::open("a\0b", 1, 1).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
 }

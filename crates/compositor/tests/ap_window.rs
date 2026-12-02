@@ -7,16 +7,14 @@
 //! needs, and the module runs there.
 #![cfg(target_os = "linux")]
 
+mod common;
+
 use ap::window::Window;
-use compositor::{Request, Socket, WindowInfo};
-use smithay::reexports::calloop::channel::{self, Sender};
-use std::fs;
+use common::{Compositor, Directory, SOCKET};
+use compositor::WindowInfo;
 use std::io::{BufRead, BufReader, Lines, Write};
-use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
-use std::process::{self, Child, ChildStdout, Command, Stdio};
-use std::sync::mpsc;
-use std::{env, io, thread};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::{env, io};
 
 /// Set for the program this test starts again, to what it does there.
 const ROLE: &str = "AP_WINDOW_TEST_ROLE";
@@ -32,25 +30,22 @@ fn ap_opens_a_window_that_the_compositor_maps_with_its_title_and_size_and_closes
     if let Some(role) = role() {
         return play(&role);
     }
-    let directory = Directory::new("ap-window-open");
-    let socket = Socket::bind(&directory.link.join("wayland-0")).unwrap();
-    let (requests, channel) = channel::channel();
-    let server = thread::spawn(move || socket.serve(channel));
+    let compositor = Compositor::start("ap-window-open");
 
     let mut window = Started::new(
         "ap_opens_a_window_that_the_compositor_maps_with_its_title_and_size_and_closes_it",
         "open",
         |command| {
             command
-                .env("XDG_RUNTIME_DIR", &directory.link)
-                .env("WAYLAND_DISPLAY", "wayland-0");
+                .env("XDG_RUNTIME_DIR", &compositor.directory.link)
+                .env("WAYLAND_DISPLAY", SOCKET);
         },
     );
     // Each step answers only once the compositor has handled it, so it has
     // when this test asks.
     assert_eq!(window.next(), "open");
     assert_eq!(
-        windows(&requests),
+        compositor.windows(),
         [WindowInfo {
             title: Some(TITLE.into()),
             size: (WIDTH as i32, HEIGHT as i32),
@@ -58,12 +53,10 @@ fn ap_opens_a_window_that_the_compositor_maps_with_its_title_and_size_and_closes
     );
     window.go_on();
     assert_eq!(window.next(), "closed");
-    assert_eq!(windows(&requests), []);
+    assert_eq!(compositor.windows(), []);
     window.go_on();
     window.finish();
-
-    drop(requests);
-    server.join().unwrap().unwrap();
+    compositor.stop();
 }
 
 #[test]
@@ -76,8 +69,10 @@ fn ap_says_a_window_needs_a_wayland_socket_when_there_is_none() {
     let missing = Started::new(name, "fail", |command| {
         command
             .env("XDG_RUNTIME_DIR", &directory.link)
-            .env("WAYLAND_DISPLAY", "wayland-0");
+            .env("WAYLAND_DISPLAY", SOCKET);
     });
+    // With no `WAYLAND_DISPLAY`, the client tries no socket, so it can't
+    // reach this machine's own session through `XDG_RUNTIME_DIR`.
     let unset = Started::new(name, "fail", |command| {
         command.env_remove("WAYLAND_DISPLAY");
     });
@@ -152,38 +147,4 @@ impl Started {
     fn finish(mut self) {
         assert!(self.child.wait().unwrap().success());
     }
-}
-
-/// An empty directory, reached through a short link, because a socket
-/// address holds about 104 bytes, fewer than a deep checkout's target
-/// directory needs.
-struct Directory {
-    path: PathBuf,
-    link: PathBuf,
-}
-
-impl Directory {
-    fn new(name: &str) -> Self {
-        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).unwrap();
-        let link = PathBuf::from(format!("/tmp/{name}-{}", process::id()));
-        let _ = fs::remove_file(&link);
-        symlink(&path, &link).unwrap();
-        Self { path, link }
-    }
-}
-
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.link);
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-/// Asks the compositor for its windows, after everything it already has.
-fn windows(requests: &Sender<Request>) -> Vec<WindowInfo> {
-    let (reply, answer) = mpsc::channel();
-    requests.send(Request::Windows(reply)).unwrap();
-    answer.recv().unwrap()
 }

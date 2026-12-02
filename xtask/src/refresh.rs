@@ -531,7 +531,9 @@ fn gate_main(root: &Path) -> Result<Option<String>, Problem> {
 }
 
 /// Its own process, so that one PR's timeout or crash ends only that PR. It
-/// runs in the refresh's `turn`.
+/// runs in the refresh's `turn`. It keeps the budgets of a record at the tip
+/// of the branch, and a PR that waits for the owner has none, because
+/// `prepare` didn't prove it before the owner armed it, so its bench runs.
 fn prepare(root: &Path, number: u64, turn: &Hold) -> Result<bool, Problem> {
     let program =
         env::current_exe().map_err(|e| Problem(format!("couldn't find this program: {e}")))?;
@@ -570,7 +572,6 @@ mod tests {
             assert!(machine_could_cause(why), "{why}");
         }
         for why in [
-            "the tip of PR 9 has no ledger record, so there are no budgets to keep",
             "the branch doesn't rebase onto `main`. Rebase it by hand, and push it",
             "PR 9 changed during the merge, and the checks read what it said before",
             "Failed",

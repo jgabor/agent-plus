@@ -95,8 +95,10 @@ pub fn run(pr: &str, thread: Option<&str>) -> Result<Verdict, Problem> {
 }
 
 /// The sequence up to the squash, which is the owner's. It also takes what
-/// only the owner can accept, and says so on the PR. With `keep_budgets` it
-/// runs no bench, and the new record keeps what the branch's record measured.
+/// only the owner can accept, and says so on the PR. A PR that waits for the
+/// owner by its diff is proven only once its auto-merge is armed. With
+/// `keep_budgets`, a branch whose tip is its record runs no bench, and the
+/// new record keeps what that record measured.
 pub fn prepare(pr: &str, keep_budgets: bool, thread: Option<&str>) -> Result<Verdict, Problem> {
     sequence(pr, Mode::Prepare, keep_budgets, thread)
 }
@@ -137,10 +139,18 @@ fn sequence(
             Decision::Refused(why) => return refuse(&why),
             Decision::Ready { pr, issue, actions } => {
                 early = Early::fetch(&root, number, &pr.head_ref)?;
-                if let Some(fetched) = &early
-                    && fails_before_the_slot(&root, &gh, fetched, &pr, issue, &actions, mode)?
-                {
-                    return Ok(Verdict::Fail);
+                if let Some(fetched) = &early {
+                    match before_the_slot(&root, &gh, fetched, &pr, issue, &actions, mode)? {
+                        Before::Fails => return Ok(Verdict::Fail),
+                        // Arming it approves the list, and the refresh's
+                        // `prepare` then proves it.
+                        Before::Waits(reasons)
+                            if accepts::approval(&gh.armed(number)?).is_err() =>
+                        {
+                            return wait_for_the_owner(&gh, number, &fetched.branch, &reasons);
+                        }
+                        Before::Waits(_) | Before::Goes => {}
+                    }
                 }
             }
             Decision::Merged => {}
@@ -200,12 +210,9 @@ fn sequence(
         status.failed(why);
         refuse(why)
     };
-    let kept = if keep_budgets {
-        if !record_at(&tree.path, "HEAD", issue)? {
-            return unproven(&format!(
-                "the tip of PR {number} has no ledger record, so there are no budgets to keep. Run `cargo xtask prepare {number}`"
-            ));
-        }
+    // A tip that isn't a record, as of a PR that waits for the owner, has
+    // nothing to keep, so the bench measures it.
+    let kept = if keep_budgets && record_at(&tree.path, "HEAD", issue)? {
         Some(ledger::read(&tree.path, issue as usize)?)
     } else {
         None
@@ -1847,13 +1854,24 @@ fn rebase(tree: &Path, main: &str) -> Result<bool, Problem> {
     Ok(output.status.success())
 }
 
-/// Whether the proof would fail the PR before its gate, so that the merge
-/// needn't wait for the slot. It compares `main` with the tree that merging
-/// the branch into it makes, which is what the rebase under the slot makes
+/// What the check before the slot found.
+enum Before {
+    /// The proof would fail the PR, and the failure is posted.
+    Fails,
+    /// Under `prepare`, the PR waits for the owner, for these reasons.
+    Waits(Vec<String>),
+    /// Nothing that the PR's diff and body decide.
+    Goes,
+}
+
+/// What the PR's diff and body decide, so that the merge needn't wait for the
+/// slot: whether the proof would fail the PR before its gate, and whether it
+/// waits for the owner. It compares `main` with the tree that merging the
+/// branch into it makes, which is what the rebase under the slot makes
 /// unless they conflict. The xtask that starts a merge can be any, so
 /// `main`'s checks again under the slot, and decides. A failure is posted on
 /// the branch's head.
-fn fails_before_the_slot(
+fn before_the_slot(
     root: &Path,
     gh: &Gh,
     fetched: &Early,
@@ -1861,7 +1879,7 @@ fn fails_before_the_slot(
     issue: u64,
     actions: &[String],
     mode: Mode,
-) -> Result<bool, Problem> {
+) -> Result<Before, Problem> {
     let number = fetched.number;
     let Early { main, branch, .. } = fetched;
     let head = if record_at(root, branch, issue)? {
@@ -1872,22 +1890,52 @@ fn fails_before_the_slot(
     // A conflict is for the rebase under the slot to report.
     let merged = base::git(root, &["merge-tree", "--write-tree", main, &head])?;
     if !merged.status.success() {
-        return Ok(false);
+        return Ok(Before::Goes);
     }
     let merged = String::from_utf8_lossy(&merged.stdout);
     let tree = merged.lines().next().unwrap_or_default();
-    let waiting = if mode == Mode::Merge {
-        waits::reasons(root, main, tree, actions)?
-    } else {
-        Vec::new()
-    };
+    let waiting = waits::reasons(root, main, tree, actions)?;
     let body = &pr.body;
     let Some(failed) = fails_early(root, main, tree, &waiting, number, body, mode)? else {
-        return Ok(false);
+        return Ok(if waiting.is_empty() {
+            Before::Goes
+        } else {
+            Before::Waits(waiting)
+        });
     };
     let said = format!("Failed: {}", failed.join(", "));
     post_gate(gh, branch, "failure", &said);
-    Ok(true)
+    Ok(Before::Fails)
+}
+
+/// What a PR that waits for the owner says until they arm it.
+const UNPROVEN: &str = "This PR isn't proven yet. Arming its auto-merge approves this list, and the refresh then proves the PR on the newest `main`. If the proof finds more that merging accepts, such as a count that fell, it lists that here, and turns auto-merge off.";
+
+/// Lists what merging the PR at `head` accepts by its diff and body alone,
+/// unless the newest list says that already, and proves nothing. A green
+/// would be gone by the time the owner arms the PR, because `main` moves, so
+/// the refresh proves it then, once.
+fn wait_for_the_owner(
+    gh: &Gh,
+    number: u64,
+    head: &str,
+    reasons: &[String],
+) -> Result<Verdict, Problem> {
+    let posted = accepts::posted_lists(gh, number)?;
+    if !posted
+        .last()
+        .is_some_and(|list| list.head == head && list.reasons == reasons)
+    {
+        gh.comment_on_pr(number, &format!("{}\n{UNPROVEN}\n", acceptance(head, reasons)))?;
+    }
+    println!("prepare: PR {number} waits for the owner, because merging it accepts:");
+    for reason in reasons {
+        println!("- {reason}");
+    }
+    println!(
+        "prepare: PR {number} isn't proven yet. The refresh proves it once the owner arms its auto-merge"
+    );
+    Ok(Verdict::Pass)
 }
 
 /// `main` and the branch, fetched before the slot into refs of this run's

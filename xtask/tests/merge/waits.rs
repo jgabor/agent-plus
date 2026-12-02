@@ -10,8 +10,8 @@ pub(super) fn changing(name: &str, on_main: &[(&str, &str)], on_branch: &[(&str,
     Repo::with(name, &main, on_branch)
 }
 
-/// `merge` refuses the PR and names why, and `prepare` takes it and says
-/// that merging accepts it.
+/// `merge` refuses the PR and names why. `prepare` says that merging accepts
+/// it, and proves nothing until the owner arms the PR.
 #[track_caller]
 fn assert_waits(repo: &Repo, reason: &str) {
     let output = repo.merge();
@@ -30,12 +30,38 @@ fn assert_waits(repo: &Repo, reason: &str) {
     assert!(stderr(&output).contains(reason), "{}", stderr(&output));
     assert!(!repo.calls().contains("gh pr merge"), "{}", repo.calls());
     assert_eq!(last_post(repo), "failure Failed: owner");
-    assert_prepared(repo, &repo.prepare());
+    repo.forget_calls();
+    assert_unproven(repo, &repo.prepare(), reason);
+}
+
+/// `prepare` listed `reason` among what merging the PR accepts, said that
+/// the PR isn't proven yet, and proved nothing: it built no xtask, ran no
+/// check, posted no status, and pushed nothing.
+#[track_caller]
+pub(super) fn assert_unproven(repo: &Repo, output: &Output, reason: &str) {
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(output),
+        stderr(output)
+    );
+    let out = stdout(output);
+    assert!(out.contains(UNPROVEN), "{out}");
+    let calls = repo.calls();
+    for call in ["--package xtask", "cargo fmt", "git push", "statuses/"] {
+        assert!(!calls.contains(call), "{call}:\n{calls}");
+    }
     let comments = repo.pr_comments();
     let heading = format!("Merging this PR at `{}` accepts:", repo.head());
     assert!(comments.contains(&heading), "{comments}");
-    assert!(comments.contains(reason), "{comments}");
+    assert!(comments.contains(&format!("\n- {reason}\n")), "{comments}");
+    assert!(comments.contains(UNPROVEN), "{comments}");
 }
+
+/// What `prepare` says of a PR that waits for the owner, and what its
+/// comment says.
+pub(super) const UNPROVEN: &str = "isn't proven yet";
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -503,4 +529,32 @@ fn an_approval_covers_an_owner_action_only_if_it_listed_it() {
             stdout(&output)
         );
     }
+}
+
+/// A PR that waits for the owner takes no place in the queue for the merge
+/// slot, so `prepare` ends while another run holds it. Running it again at
+/// the same head posts the same list no second time.
+#[cfg(target_os = "linux")]
+#[test]
+fn prepare_takes_no_slot_for_a_pr_that_waits() {
+    let repo = changing(
+        "waits-no-slot",
+        &[],
+        &[(".github/workflows/x.yml", "name: x\n")],
+    );
+    let reason = "it changes `.github/workflows/x.yml`";
+    let slot = repo.hold("merge.lock");
+    let output = repo.prepare();
+    assert_unproven(&repo, &output, reason);
+    assert!(
+        !stderr(&output).contains("waits for the merge slot"),
+        "{}",
+        stderr(&output)
+    );
+    repo.forget_calls();
+    assert_unproven(&repo, &repo.prepare(), reason);
+    drop(slot);
+    assert!(!repo.calls().contains("gh pr comment"), "{}", repo.calls());
+    let comments = repo.pr_comments();
+    assert_eq!(comments.matches(reason).count(), 1, "{comments}");
 }

@@ -1,7 +1,8 @@
 use super::counts::with_base;
 use super::prepare::{last_post, posts};
 use super::slot::{MAIN_UNDER_THE_SLOT, assert_merged_after, merge_ten_during};
-use super::timeout::{assert_stray_stopped, stray};
+use super::timeout::{assert_stray_stopped, standing_in, stray};
+use super::waits::assert_unproven;
 use super::*;
 
 /// One row of `gh pr list`.
@@ -674,46 +675,31 @@ fn a_kept_record_has_the_sizes_that_the_rebased_tree_pins() {
     assert!(record.contains(&budgets), "{record}");
 }
 
-/// Commits after the record mean that it doesn't describe this branch.
+/// Commits after the record mean that it doesn't describe this branch, so
+/// the refresh keeps none of it, and proves the branch as `prepare` would.
 #[test]
-fn a_refresh_with_no_record_at_the_tip_fails_and_pushes_nothing() {
+fn a_refresh_keeps_no_record_that_is_not_at_the_tip() {
     let repo = Repo::new("refresh-no-record");
-    repo.prepared(BRANCH, 7, "");
+    repo.prepared(BRANCH, 7, "earlier");
     repo.change_branch("more.txt", "x\n");
     repo.advance_main("later.txt", "x\n");
-    let head = repo.head();
-    repo.set_open_prs(&[listed(9, BRANCH, &head, 7, false)]);
+    repo.set_open_prs(&[listed(9, BRANCH, &repo.head(), 7, false)]);
     repo.set_land_needed(&[7]);
 
     let output = repo.refresh();
     assert_eq!(
         output.status.code(),
-        Some(1),
+        Some(0),
         "{}{}",
         stdout(&output),
         stderr(&output)
     );
-    assert!(
-        stderr(&output).contains("no ledger record"),
-        "{}",
-        stderr(&output)
-    );
-    assert_eq!(repo.head(), head);
-    // `prepare` refused the PR in words, so `main` isn't proven for it.
-    let out = stdout(&output);
-    assert!(!out.contains("proving `main`"), "{out}");
-    // `prepare` said why, and `refresh` leaves that standing.
-    let failures: Vec<(String, String)> = posts(&repo)
-        .into_iter()
-        .filter(|(_, said)| said.starts_with("failure"))
-        .collect();
-    let why = "the tip of PR 9 has no ledger record, so there are no budgets to keep. Run `cargo xtask prepare 9`";
-    assert_eq!(failures, [(head, format!("failure {why}"))]);
-    assert!(repo.pr_comments().contains(why), "{}", repo.pr_comments());
+    let head = repo.head();
     let calls = repo.calls();
-    assert!(calls.contains(&unlabeled(7)), "{calls}");
-    assert!(calls.contains(&unlabeled(9)), "{calls}");
-    assert!(!calls.contains("gh pr merge"), "{calls}");
+    assert!(calls.contains(&merged(9, &head)), "{calls}");
+    let record = repo.origin(&["show", &format!("{head}:harness/ledger/7.toml")]);
+    assert!(!record.contains(KEPT.trim_end()), "{record}");
+    assert!(record.contains("reason = \"\"\n"), "{record}");
 }
 
 /// A `main` that can't be proven excuses only the PRs that a check or an
@@ -732,7 +718,8 @@ fn a_refresh_that_can_not_prove_main_still_hands_back_a_pr_refused_in_words() {
     );
     repo.prepared(BRANCH, 7, "");
     repo.prepared("8-y", 8, "");
-    repo.change_branch("more.txt", "x\n");
+    // It conflicts with `main`.
+    repo.change_branch("crates/demo/src/lib.rs", "pub fn g() {}\n");
     repo.advance_main("crates/demo/src/lib.rs", "pub fn f(  ) {}\n");
     let (nine, five) = (repo.head_of(BRANCH), repo.head_of("8-y"));
     repo.set_open_prs(&[
@@ -762,7 +749,7 @@ fn a_refresh_that_can_not_prove_main_still_hands_back_a_pr_refused_in_words() {
         assert!(calls.contains(&unlabeled(number)), "{calls}");
     }
     let comments = repo.pr_comments();
-    assert!(comments.contains("no ledger record"), "{comments}");
+    assert!(comments.contains(NO_REBASE), "{comments}");
     assert!(!comments.contains("Not proven"), "{comments}");
 }
 
@@ -1140,6 +1127,112 @@ pub(super) fn falling(name: &str) -> Repo {
     repo.set_land_needed(&[7]);
     repo.forget_calls();
     repo
+}
+
+/// A PR whose branch changes `.github/` and `ap`, so that it waits for the
+/// owner and its proof runs the bench, with `passing` steps on `main`'s
+/// record. `prepare` lists what merging it accepts and proves nothing. Then
+/// `main` moves, and the owner arms the PR.
+fn waiting_then_armed(name: &str, passing: u32) -> Repo {
+    let base = record(0, passing, "");
+    let repo = Repo::with(
+        name,
+        &[("harness/ledger/3.toml", base.as_str())],
+        &[
+            (".github/workflows/x.yml", "name: x\n"),
+            ("crates/ap/src/main.rs", "fn main() {\n    println!();\n}\n"),
+        ],
+    );
+    let output = repo.prepare();
+    assert_unproven(&repo, &output, "it changes `.github/workflows/x.yml`");
+    repo.advance_main("later.txt", "x\n");
+    repo.set_open_prs(&[listed(9, BRANCH, &repo.head(), 7, false)]);
+    repo.arm_again(9);
+    repo.set_land_needed(&[7]);
+    repo.forget_calls();
+    repo
+}
+
+impl Repo {
+    /// A refresh whose proofs stand in for cargo's work, and the table that
+    /// ends its output.
+    fn refresh_standing_in(&self) -> (Output, String) {
+        self.git(&["checkout", "-q", "main"]);
+        let output = self.output(standing_in(self).arg("refresh"));
+        let summary = summed_up(&stdout(&output)).to_string();
+        (output, summary)
+    }
+}
+
+/// `prepare` didn't prove a PR that waits for the owner, so its tip has no
+/// record whose budgets the refresh could keep, and its proof runs the bench.
+/// The list that the owner armed it after covers what it accepts.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refresh_proves_a_pr_that_waits_once_with_its_bench() {
+    let repo = waiting_then_armed("refresh-waits-once", 1);
+
+    let (output, summary) = repo.refresh_standing_in();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert!(
+        stdout(&output).contains("bench: pass"),
+        "{}",
+        stdout(&output)
+    );
+    let head = repo.head();
+    let calls = repo.calls();
+    assert!(!calls.contains("--disable-auto"), "{calls}");
+    assert!(calls.contains(&merged(9, &head)), "{calls}");
+    // The proof posted the only green, on the head it pushed.
+    let greens: Vec<String> = posts(&repo)
+        .into_iter()
+        .filter(|(_, said)| said.starts_with("success"))
+        .map(|(commit, _)| commit)
+        .collect();
+    assert_eq!(greens, [head.clone()]);
+    assert!(summary.contains("| #9 | merged | "), "{summary}");
+    let record = repo.origin(&["show", &format!("{head}:harness/ledger/7.toml")]);
+    assert!(record.contains("version_ms = "), "{record}");
+}
+
+/// What only a proof finds reaches the owner after they armed the PR, so the
+/// refresh lists it, turns auto-merge off before its green, and merges
+/// nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refresh_leaves_open_a_pr_that_waits_whose_proof_finds_more() {
+    let repo = waiting_then_armed("refresh-waits-more", 2);
+
+    let (output, summary) = repo.refresh_standing_in();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    let head = repo.head();
+    let calls = repo.calls();
+    let off = calls
+        .find("gh pr merge 9 --disable-auto")
+        .unwrap_or_else(|| panic!("auto-merge stayed on:\n{calls}"));
+    let green = calls.find(&status(&head, "success")).expect(&calls);
+    assert!(off < green, "{calls}");
+    assert!(!calls.contains(&merged(9, &head)), "{calls}");
+    let listed = format!(
+        "Merging this PR at `{head}` accepts:\n\n- it changes `.github/workflows/x.yml`\n- journey fell from 2 to 1\n"
+    );
+    let comments = repo.pr_comments();
+    assert!(comments.contains(&listed), "{comments}");
+    let why = "its proof accepts what the owner didn't approve: journey fell from 2 to 1.";
+    assert!(stdout(&output).contains(why), "{}", stdout(&output));
+    assert!(summary.contains("| #9 | proven | "), "{summary}");
 }
 
 /// The owner's approval covers only what the comment listed when they armed

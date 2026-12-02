@@ -530,8 +530,10 @@ directory) and writes an image into the local store.
   guest, or gives up after five minutes. It relays that connection without
   parsing it, so the guest sees whatever the browser sends, which can
   include cookies your browser holds for other apps on `localhost`. The
-  guest chooses the port, through the URL. This needs no grant, because it
-  happens only for a page you confirmed, and only once.
+  guest chooses the port, through the URL. When another program on your
+  host holds that port, `ap` forwards nothing, and opens the page all the
+  same. This needs no grant, because it happens only for a page you
+  confirmed, and only once.
 - **Terminal output.** Bytes from the guest are filtered before they reach
   your terminal. Escape sequences that write or read your clipboard (OSC
   52), or that make your terminal reply with text the guest chose, such as

@@ -9,7 +9,9 @@
 //! A request to open a URL goes through what `ap run` decides with it, as a
 //! user who says yes to every question would, so a URL that got through
 //! would start the opener. Only a flood has nobody answer, because each yes
-//! opens one URL.
+//! opens one URL, and so does a request that names a callback, which is
+//! about a URL you didn't confirm. Either way, the host must be left
+//! listening on no TCP port.
 //!
 //! Each attack runs in its own guest, through the API `ap boot` uses, in its
 //! own process under a seccomp filter that kills it on any fork or exec. The
@@ -373,9 +375,50 @@ fn channel_cases(tripwire: &Path) -> Vec<Case> {
 }
 
 /// What the VM owner says it took of `requests` requests to open a URL, of
-/// which `questions` were asked about.
+/// which `questions` were asked about, and how many TCP ports it was left
+/// listening on, which is none.
 fn opened(requests: usize, questions: usize) -> Vec<u8> {
-    format!("open: {requests} requests, {questions} questions\n").into_bytes()
+    opened_listening(requests, questions, 0)
+}
+
+fn opened_listening(requests: usize, questions: usize, listening: usize) -> Vec<u8> {
+    format!("open: {requests} requests, {questions} questions, {listening} listening\n")
+        .into_bytes()
+}
+
+/// How many TCP sockets this process holds that listen.
+fn listening_sockets() -> usize {
+    let held: Vec<String> = fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
+        .filter_map(|target| {
+            let target = target.to_str()?;
+            Some(
+                target
+                    .strip_prefix("socket:[")?
+                    .strip_suffix(']')?
+                    .to_owned(),
+            )
+        })
+        .collect();
+    ["/proc/self/net/tcp", "/proc/self/net/tcp6"]
+        .iter()
+        .flat_map(|table| {
+            fs::read_to_string(table)
+                .unwrap_or_default()
+                .lines()
+                .skip(1)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .filter(|line| {
+            let columns: Vec<&str> = line.split_whitespace().collect();
+            columns.get(3) == Some(&"0A")
+                && columns
+                    .get(9)
+                    .is_some_and(|inode| held.iter().any(|held| held == inode))
+        })
+        .count()
 }
 
 fn open_case(name: &str, urls: Vec<Vec<u8>>, answer: bool, questions: usize) -> Case {
@@ -444,7 +487,38 @@ fn open_cases(tripwire: &Path) -> Vec<Case> {
             false,
             1,
         ),
+        // Every way a URL can name a callback, none of them confirmed.
+        open_case(
+            "callback-unconfirmed",
+            (0..200)
+                .map(|at| {
+                    let port = 50000 + at;
+                    match at % 4 {
+                        0 => format!("https://example.com/?redirect_uri=http://localhost:{port}/"),
+                        1 => format!("https://example.com/?redirect_uri=http://127.0.0.1:{port}/"),
+                        2 => format!(
+                            "https://example.com/?redirect_uri=http%3A%2F%2Flocalhost%3A{port}"
+                        ),
+                        _ => {
+                            format!("https://example.com/?redirect_uri=http://localhost:{port}/&x")
+                        }
+                    }
+                    .into_bytes()
+                })
+                .collect(),
+            false,
+            1,
+        ),
     ]
+}
+
+#[test]
+fn a_bound_callback_counts_as_listening() {
+    let before = listening_sockets();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    assert_eq!(listening_sockets(), before + 1);
+    drop(listener);
+    assert_eq!(listening_sockets(), before);
 }
 
 /// Controls that must not reach the terminal, each complete.
@@ -832,7 +906,7 @@ fn cases(tripwire: &Path) -> Vec<Case> {
 
 /// Every attack the floor promises, written apart from the code that builds
 /// them, so that dropping one fails the check.
-const REQUIRED_CASES: [&str; 47] = [
+const REQUIRED_CASES: [&str; 48] = [
     "before-ready/ready-with-a-command",
     "before-ready/stdout",
     "before-ready/stderr",
@@ -863,6 +937,7 @@ const REQUIRED_CASES: [&str; 47] = [
     "open/control-characters",
     "open/leading-dash",
     "open/flood",
+    "open/callback-unconfirmed",
     "scan/host-state",
     "kernel/queue/buffer-outside-ram",
     "kernel/queue/length-that-wraps",
@@ -1235,6 +1310,8 @@ fn vm_owner_process() {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut opening = Opening::default();
     let (mut requests, mut questions) = (0, 0);
+    // What a yes bound stays bound, as `ap run` holds it.
+    let mut callbacks = Vec::new();
     let result = boot::boot(guest, |report| match report {
         Report::Ready(_) | Report::Exec(..) | Report::ExecTook(_) => {}
         Report::Stdout(bytes) => {
@@ -1247,15 +1324,19 @@ fn vm_owner_process() {
             requests += 1;
             if opening.ask(url).is_some() {
                 questions += 1;
-                if answer && let Some(url) = opening.answer(b'y') {
-                    let _ = approval::open(&url);
+                if answer
+                    && let Some(url) = opening.answer(b'y')
+                    && let Ok(Some(callback)) = approval::open(&url)
+                {
+                    callbacks.push(callback);
                 }
             }
         }
     });
     if open.is_some() {
-        out.extend(opened(requests, questions));
+        out.extend(opened_listening(requests, questions, listening_sockets()));
     }
+    drop(callbacks);
     let outcome = match result {
         Ok(status) => format!("status {}", status.unwrap_or(0)),
         Err(error) => format!("refused: {error}"),

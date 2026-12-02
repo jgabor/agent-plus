@@ -1240,6 +1240,7 @@ fn ask(scratch: &Scratch, run: &mut Interactive, name: &str, url: &str, asked: u
 // spec(Run): When the URL names such a callback as its `redirect_uri`, as the harness's own sign-in page and an MCP server's OAuth page do, `ap` binds that callback port on the host's `127.0.0.1` and forwards one connection into the guest, or gives up after five minutes.
 // spec(Run): It relays that connection without parsing it, so the guest sees whatever the browser sends, which can include cookies your browser holds for other apps on `localhost`.
 // spec(Run): The guest chooses the port, through the URL.
+// spec(Run): When another program on your host holds that port, `ap` forwards nothing, and opens the page all the same.
 // spec(Run): This needs no grant, because it happens only for a page you confirmed, and only once.
 #[test]
 fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {

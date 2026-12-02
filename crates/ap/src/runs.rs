@@ -47,6 +47,9 @@
 //! its own: [`Execs`] in `ap run` takes each one, and passes its messages on
 //! to the run process with the id it gave it. Each command has a window
 //! both ways, so one whose `ap exec` doesn't keep up holds back only itself.
+//! The callback of a sign-in that you said yes to takes the same way, with
+//! an id of its own: `ap run` binds it, and [`Execs::forward_one`] passes
+//! its one connection's bytes on, in place of a command's.
 //!
 //! `ap stop` connects to the run's socket too, and sends a stop. `ap run`
 //! passes it on to the run process, which asks the guest to send the harness

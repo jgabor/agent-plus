@@ -29,6 +29,34 @@ const FOREIGN_EXTENSIONS: &[&str] = &[
 
 const AUDIT_FILE: &str = "harness/build-scripts.txt";
 
+/// The crate that ships outside `ap`, and the one exception to the C floor.
+const COMPOSITOR: &str = "compositor";
+
+/// The packages that only the compositor may reach, as HARNESS.md's C floor
+/// names them. Reached only through it, `cc` and `pkg-config` may be built,
+/// and the packages in `COMPOSITOR_C_FILES` may hold C or C++ files, which
+/// the features it uses never compile or run. `xkbcommon` links libxkbcommon.
+const COMPOSITOR_ONLY: [&str; 5] = [
+    "smithay",
+    "xkbcommon",
+    "wayland-backend",
+    "cc",
+    "pkg-config",
+];
+
+/// The packages of `COMPOSITOR_ONLY` whose C files the floor allows, and the
+/// extensions of those files. `cc` also holds a C++ source, which it runs
+/// through the compiler only for a build that asks for C++.
+const COMPOSITOR_C_FILES: [(&str, &[&str]); 3] = [
+    ("smithay", &["c"]),
+    ("wayland-backend", &["c"]),
+    ("cc", &["c", "cpp"]),
+];
+
+/// The packages that make a program link C, which `ap`, a static binary,
+/// can't.
+const NOT_IN_AP: [&str; 2] = ["smithay", "xkbcommon"];
+
 /// Set when Cargo runs this program in place of rustc, to the host it stands
 /// in for.
 const HOST_VAR: &str = "XTASK_FLOOR_HOST";
@@ -340,16 +368,27 @@ fn inspect(
     }
 
     let mut seen = HashSet::new();
-    let mut stack: Vec<(&str, bool)> = members.iter().map(|id| (*id, false)).collect();
-    while let Some((id, on_host)) = stack.pop() {
-        if !seen.insert((id, on_host)) {
+    let mut reached: HashMap<&str, Reach> = HashMap::new();
+    let start = Walk {
+        on_host: false,
+        in_compositor: false,
+        in_ap: false,
+    };
+    let mut stack: Vec<(&str, Walk)> = members.iter().map(|id| (*id, start)).collect();
+    while let Some((id, mut walk)) = stack.pop() {
+        if !seen.insert((id, walk)) {
             continue;
         }
         let package = packages
             .get(id)
             .ok_or_else(|| format!("no package for `{id}`"))?;
-        let on_host = on_host || has_target_kind(package, "proc-macro")?;
-        let side = if on_host {
+        walk.on_host = walk.on_host || has_target_kind(package, "proc-macro")?;
+        if members.contains(id) {
+            let name = text(package, "name")?;
+            walk.in_compositor = walk.in_compositor || name == COMPOSITOR;
+            walk.in_ap = walk.in_ap || name == "ap";
+        }
+        let side = if walk.on_host {
             built.host_side
         } else {
             built.target_side
@@ -357,12 +396,40 @@ fn inspect(
         if !side.contains(&package_key(package)?) {
             continue;
         }
+        let reach = reached.entry(id).or_default();
+        reach.outside_compositor = reach.outside_compositor || !walk.in_compositor;
+        reach.in_ap = reach.in_ap || walk.in_ap;
         if let Some(deps) = edges.get(id) {
-            stack.extend(deps.iter().map(|(dep, build)| (*dep, on_host || *build)));
+            stack.extend(deps.iter().map(|(dep, build)| {
+                let on_host = walk.on_host || *build;
+                (*dep, Walk { on_host, ..walk })
+            }));
         }
-        inspect_package(package, members.contains(id), audited, findings)?;
+    }
+    for (id, reach) in reached {
+        let package = packages
+            .get(id)
+            .ok_or_else(|| format!("no package for `{id}`"))?;
+        inspect_package(package, members.contains(id), reach, audited, findings)?;
     }
     Ok(())
+}
+
+/// Where a walk from a workspace member has come through.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Walk {
+    on_host: bool,
+    in_compositor: bool,
+    in_ap: bool,
+}
+
+/// How the walks reached a package.
+#[derive(Clone, Copy, Default)]
+struct Reach {
+    /// Some path to it doesn't come through the compositor.
+    outside_compositor: bool,
+    /// Some path to it comes through `ap`.
+    in_ap: bool,
 }
 
 fn has_target_kind(package: &Json, wanted: &str) -> Result<bool, String> {
@@ -379,14 +446,26 @@ fn has_target_kind(package: &Json, wanted: &str) -> Result<bool, String> {
 fn inspect_package(
     package: &Json,
     is_ours: bool,
+    reach: Reach,
     audited: &HashSet<String>,
     findings: &mut BTreeSet<String>,
 ) -> Result<(), String> {
     let name = text(package, "name")?;
     let version = text(package, "version")?;
     let label = format!("{name} {version}");
+    let compositor_only = COMPOSITOR_ONLY.contains(&name);
+    let excepted = compositor_only && !reach.outside_compositor;
 
-    if C_BUILDERS.contains(&name) {
+    if reach.in_ap && NOT_IN_AP.contains(&name) {
+        findings.insert(format!(
+            "{label}: is in ap's tree, and links C, which a static binary can't. Only crates/{COMPOSITOR} may depend on it"
+        ));
+    } else if compositor_only && reach.outside_compositor {
+        findings.insert(format!(
+            "{label}: only crates/{COMPOSITOR} may depend on it. Remove what else does"
+        ));
+    }
+    if C_BUILDERS.contains(&name) && !excepted {
         findings.insert(format!(
             "{label}: builds C or binds to it. Remove what depends on it"
         ));
@@ -410,13 +489,21 @@ fn inspect_package(
 
     let manifest = Path::new(text(package, "manifest_path")?);
     let directory = manifest.parent().ok_or("a manifest has no parent")?;
+    let allowed = COMPOSITOR_C_FILES
+        .iter()
+        .find(|(package, _)| excepted && *package == name)
+        .map_or(&[][..], |(_, extensions)| extensions);
     let mut visited = HashSet::new();
-    find_foreign_files(directory, true, &label, findings, &mut visited).map_err(|e| e.to_string())
+    find_foreign_files(directory, true, &label, allowed, findings, &mut visited)
+        .map_err(|e| e.to_string())
 }
 
-fn is_foreign(name: &str) -> bool {
+/// Whether a file is C, assembly, or a prebuilt library, unless its extension
+/// is `allowed`. A shared library's versioned name is never allowed.
+fn is_foreign(name: &str, allowed: &[&str]) -> bool {
     let extension = name.rsplit_once('.').map(|(_, extension)| extension);
-    extension.is_some_and(|e| FOREIGN_EXTENSIONS.contains(&e)) || name.contains(".so.")
+    let foreign = extension.is_some_and(|e| FOREIGN_EXTENSIONS.contains(&e));
+    name.contains(".so.") || foreign && !extension.is_some_and(|e| allowed.contains(&e))
 }
 
 /// Follows symbolic links, so a linked file or directory can't hide native
@@ -425,6 +512,7 @@ fn find_foreign_files(
     directory: &Path,
     is_top: bool,
     label: &str,
+    allowed: &[&str],
     findings: &mut BTreeSet<String>,
     visited: &mut HashSet<PathBuf>,
 ) -> std::io::Result<()> {
@@ -440,9 +528,9 @@ fn find_foreign_files(
         };
         if kind.is_dir() {
             if !(is_top && (name == "target" || name == ".git")) {
-                find_foreign_files(&path, false, label, findings, visited)?;
+                find_foreign_files(&path, false, label, allowed, findings, visited)?;
             }
-        } else if kind.is_file() && name.to_str().is_some_and(is_foreign) {
+        } else if kind.is_file() && name.to_str().is_some_and(|n| is_foreign(n, allowed)) {
             findings.insert(format!(
                 "{label}: contains {}, which is C, assembly, or a prebuilt library",
                 path.display()
@@ -489,6 +577,213 @@ mod tests {
             ("cc v1.0.0 (/x)", "null"),
         ] {
             assert_eq!(tree_line_key(line).ok(), Some(key_of(source)), "{line}");
+        }
+    }
+
+    /// A made-up workspace of `ap` and the compositor, with `edges` as
+    /// `(from, to, kind)`, where kind is `normal` or `build`. Each package
+    /// has a directory of its own under the system's temporary directory, and
+    /// `files` are paths in those directories, such as `smithay/probe.c`.
+    fn findings_for(name: &str, edges: &[(&str, &str, &str)], files: &[&str]) -> Vec<String> {
+        let root = env::temp_dir().join(format!("xtask-floors-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut names: Vec<&str> = vec!["ap", COMPOSITOR, "vmm"];
+        for (from, to, _) in edges {
+            names.extend([*from, *to]);
+        }
+        names.sort_unstable();
+        names.dedup();
+        let members = ["ap", COMPOSITOR, "vmm"];
+        let mut packages = Vec::new();
+        let mut built = HashSet::new();
+        for name in &names {
+            let directory = root.join(name);
+            fs::create_dir_all(&directory).unwrap();
+            let source = if members.contains(name) {
+                "null"
+            } else {
+                r#""registry+https://github.com/rust-lang/crates.io-index""#
+            };
+            let package = format!(
+                r#"{{"id":"{name}","name":"{name}","version":"1.0.0","source":{source},"manifest_path":"{}","targets":[{{"kind":["lib"]}}]}}"#,
+                directory.join("Cargo.toml").display()
+            );
+            built.insert(package_key(&json::parse(&package).unwrap()).unwrap());
+            packages.push(package);
+        }
+        let nodes: Vec<String> = names
+            .iter()
+            .map(|name| {
+                let deps: Vec<String> = edges
+                    .iter()
+                    .filter(|(from, _, _)| from == name)
+                    .map(|(_, to, kind)| {
+                        let kind = if *kind == "build" {
+                            r#""build""#
+                        } else {
+                            "null"
+                        };
+                        format!(r#"{{"pkg":"{to}","dep_kinds":[{{"kind":{kind}}}]}}"#)
+                    })
+                    .collect();
+                format!(r#"{{"id":"{name}","deps":[{}]}}"#, deps.join(","))
+            })
+            .collect();
+        let metadata = format!(
+            r#"{{"packages":[{}],"workspace_members":["ap","{COMPOSITOR}","vmm"],"resolve":{{"nodes":[{}]}}}}"#,
+            packages.join(","),
+            nodes.join(",")
+        );
+        for file in files {
+            fs::write(root.join(file), "").unwrap();
+        }
+        let built = Built {
+            target_side: &built,
+            host_side: &built,
+        };
+        let mut findings = BTreeSet::new();
+        inspect(
+            &json::parse(&metadata).unwrap(),
+            &HashSet::new(),
+            built,
+            &mut findings,
+        )
+        .unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        findings.into_iter().collect()
+    }
+
+    /// Smithay's tree as the compositor builds it.
+    const COMPOSITOR_TREE: [(&str, &str, &str); 5] = [
+        (COMPOSITOR, "smithay", "normal"),
+        ("smithay", "xkbcommon", "normal"),
+        ("smithay", "wayland-backend", "normal"),
+        ("wayland-backend", "cc", "build"),
+        ("wayland-backend", "wayland-sys", "normal"),
+    ];
+
+    #[test]
+    fn the_compositor_may_reach_the_c_that_harness_md_names() {
+        let mut tree = COMPOSITOR_TREE.to_vec();
+        tree.push(("wayland-sys", "pkg-config", "build"));
+        // The foreign files that the pinned crates hold.
+        let files = [
+            "smithay/test_gbm_bo_get_fd_for_plane.c",
+            "wayland-backend/log_shim.c",
+            "cc/detect_compiler_family.c",
+            "cc/detect_cpp_stdlib.cpp",
+        ];
+        let findings = findings_for("compositor", &tree, &files);
+        assert!(findings.is_empty(), "{findings:?}");
+    }
+
+    #[test]
+    fn the_compositor_may_reach_no_other_c() {
+        let mut tree = COMPOSITOR_TREE.to_vec();
+        tree.push(("wayland-sys", "cmake", "build"));
+        let findings = findings_for(
+            "other-c",
+            &tree,
+            &["wayland-sys/probe.c", "xkbcommon/probe.c"],
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.starts_with("cmake 1.0.0: builds C")),
+            "{findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.starts_with("wayland-sys 1.0.0: contains")),
+            "{findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.starts_with("xkbcommon 1.0.0: contains")),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn the_compositor_may_reach_no_other_foreign_file() {
+        let files = [
+            "smithay/probe.S",
+            "smithay/probe.cpp",
+            "wayland-backend/libshim.a",
+            "cc/detect.h",
+            "cc/libx.so.c",
+        ];
+        let findings = findings_for("not-c", &COMPOSITOR_TREE, &files);
+        let found: Vec<&str> = findings
+            .iter()
+            .filter_map(|f| f.split_once(": contains").map(|(label, _)| label))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "cc 1.0.0",
+                "cc 1.0.0",
+                "smithay 1.0.0",
+                "smithay 1.0.0",
+                "wayland-backend 1.0.0"
+            ],
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn ap_holds_neither_smithay_nor_xkbcommon() {
+        // Smithay reaches xkbcommon, and the compositor reaches both.
+        for (reached, kind, held) in [
+            ("smithay", "normal", &NOT_IN_AP[..]),
+            ("smithay", "build", &NOT_IN_AP[..]),
+            ("xkbcommon", "normal", &["xkbcommon"][..]),
+            (COMPOSITOR, "normal", &NOT_IN_AP[..]),
+        ] {
+            let mut tree = COMPOSITOR_TREE.to_vec();
+            tree.push(("ap", reached, kind));
+            let findings = findings_for(&format!("ap-{reached}-{kind}"), &tree, &[]);
+            let in_ap: Vec<&String> = findings
+                .iter()
+                .filter(|f| f.contains(": is in ap's tree"))
+                .collect();
+            assert_eq!(in_ap.len(), held.len(), "{reached}: {findings:?}");
+            for name in held {
+                let prefix = format!("{name} 1.0.0: is in ap's tree");
+                assert!(
+                    in_ap.iter().any(|f| f.starts_with(&prefix)),
+                    "{reached}: {findings:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_compositor_may_reach_its_exceptions() {
+        for name in COMPOSITOR_ONLY {
+            let mut tree = COMPOSITOR_TREE.to_vec();
+            tree.push(("vmm", name, "normal"));
+            let file = format!("{name}/probe.c");
+            let findings = findings_for(&format!("vmm-{name}"), &tree, &[&file]);
+            assert!(
+                findings
+                    .iter()
+                    .any(|f| f.starts_with(&format!("{name} 1.0.0: only crates/{COMPOSITOR}"))),
+                "{name}: {findings:?}"
+            );
+            // The C files it may hold through the compositor are findings too.
+            if COMPOSITOR_C_FILES
+                .iter()
+                .any(|(package, _)| *package == name)
+            {
+                let prefix = format!("{name} 1.0.0: contains");
+                assert!(
+                    findings.iter().any(|f| f.starts_with(&prefix)),
+                    "{name}: {findings:?}"
+                );
+            }
         }
     }
 }

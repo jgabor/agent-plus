@@ -294,6 +294,18 @@ build script is allowed only in a dependency listed in
 `harness/build-scripts.txt`, and never in our own crates. T0 also builds with
 `CC` and `CXX` pointing at a program that fails.
 
+**The compositor's exception.** The workspace member named `compositor`
+ships outside `ap`, and its tree is the only one that may link C:
+`xkbcommon` links libxkbcommon. Its tree may also build `cc` and
+`pkg-config`. `smithay`, `wayland-backend`, and `cc` may hold `.c` files,
+and `cc` may also hold `.cpp` files, but any other C, C++, assembly, or
+prebuilt file in them is still a finding. The features the compositor uses
+must compile and probe nothing, as the audit of those packages' build
+scripts and the build with a failing `CC` show. These five packages are
+allowed only where every path to them comes through the compositor, so a
+crate that depends on it shares the exception. `ap`'s tree holds neither
+`smithay` nor `xkbcommon`.
+
 **Removed-check floor.** The base is the commit where the branch left
 `origin/main`. For each promise, the gate counts the checks that quote it in the
 base and in the working tree. A lower count fails, so a check can be renamed or

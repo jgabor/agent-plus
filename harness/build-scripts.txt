@@ -9,3 +9,19 @@ httparse 1.10.1 Runs only `rustc --version`, and sets SIMD cfgs from it and the 
 serde_core 1.0.229 Writes a module that re-exports its private items, runs only `rustc --version`, and sets cfgs from it. Compiles nothing.
 serde_json 1.0.154 Reads the target's arch and pointer width, and sets one cfg for the width of its arithmetic. Runs and compiles nothing.
 zmij 1.0.23 Runs only `rustc --version`, and sets cfgs from it and OPT_LEVEL. Compiles nothing.
+smithay 0.7.0 Writes GL bindings only with backend_egl or renderer_gl, and runs pkg-config and cc on its two C probes only with backend_gbm. crates/compositor enables none, so it runs and compiles nothing.
+wayland-backend 0.3.17 Sets two check-cfgs, and compiles its C log shims with cc only with the log feature, which nothing enables. Compiles nothing.
+wayland-sys 0.31.11 Runs pkg-config only with its client, cursor, egl, or server feature, which the Rust backend doesn't enable. Runs and compiles nothing.
+wayland-client 0.31.15 Prints two check-cfgs. Runs and compiles nothing.
+cgmath 0.18.0 Writes a macro of swizzle functions into OUT_DIR, empty without the swizzle feature. Runs and compiles nothing.
+drm-fourcc 2.2.0 Prints one rerun line. Runs clang and bindgen only with build_bindings, which nothing enables.
+encoding_rs 0.8.44 Sets one cfg from the rustc version, through rustversion. Runs and compiles nothing.
+generic-array 0.14.7 Sets one cfg from the rustc version, through version_check, which runs `rustc --version`. Compiles nothing.
+getrandom 0.3.4 Sets a cfg for memory sanitizer builds, and runs `rustc -vV` only on Windows. Compiles nothing.
+num-traits 0.2.19 Runs rustc through autocfg on one Rust expression, and sets one cfg. Compiles no C.
+proc-macro2 1.0.107 Runs rustc on its own Rust probes for proc_macro span features, and sets cfgs. Compiles no C.
+quote 1.0.47 Runs only `rustc --version`, and sets one cfg from it. Compiles nothing.
+rustix 1.1.6 Sets cfgs from the target, and runs rustc on Rust snippets to probe features. Compiles no C.
+rustversion 1.0.23 Runs only `rustc --version`, and writes the version into OUT_DIR. Compiles nothing.
+thiserror 2.0.21 Writes a module into OUT_DIR, and runs rustc on its own Rust probe for a nightly feature. Compiles no C.
+zerocopy 0.8.66 Reads its own Cargo.toml, runs only `rustc --version`, and sets cfgs from it. Compiles nothing.

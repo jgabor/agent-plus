@@ -11,7 +11,7 @@
     expect(dead_code, unused_imports, reason = "only the Linux guest runs this")
 )]
 
-use guest::linux::{Linux, connect_to_host, grow_memory};
+use guest::linux::{Linux, connect_to_host, grow_memory, memory_block_size};
 use guest::protocol::{PORT, ToGuest, ToHost};
 use guest::{Channel, Event};
 use std::fs::{self, File};
@@ -64,8 +64,7 @@ fn send(host: &mut File, message: ToHost) -> io::Result<()> {
 /// and the kernel's `MemTotal`.
 fn memory() -> io::Result<String> {
     let blocks = Path::new(BLOCKS);
-    let size = fs::read_to_string(blocks.join("block_size_bytes"))?;
-    let size = u64::from_str_radix(size.trim(), 16).map_err(failed)?;
+    let size = memory_block_size()?;
     let mut online = 0;
     for entry in fs::read_dir(blocks)? {
         let path = entry?.path();

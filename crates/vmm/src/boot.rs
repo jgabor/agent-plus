@@ -20,10 +20,12 @@ const XEN_ELFNOTE_PHYS32_ENTRY: u32 = 18;
 // Where the boot structures go. All of it is below the kernel, which a segment
 // can't reach because it has to start at `HIGH_MEMORY` or above.
 const GDT_ADDRESS: u64 = 0x500;
-const START_INFO_ADDRESS: u64 = 0x6000;
+/// Where the PVH start info goes.
+pub const START_INFO_ADDRESS: u64 = 0x6000;
 const MEMORY_MAP_ADDRESS: u64 = 0x7000;
 const MODULE_LIST_ADDRESS: u64 = 0x8000;
-const COMMAND_LINE_ADDRESS: u64 = 0x2_0000;
+/// Where the kernel's command line goes, on a page of its own.
+pub const COMMAND_LINE_ADDRESS: u64 = 0x2_0000;
 /// `COMMAND_LINE_SIZE` on x86, which counts the final NUL.
 const COMMAND_LINE_SIZE: usize = 2048;
 const PAGE_SIZE: u64 = 4096;
@@ -32,7 +34,8 @@ const PAGE_SIZE: u64 = 4096;
 const LOW_MEMORY_END: u64 = 0x9_fc00;
 const HIGH_MEMORY: u64 = 0x10_0000;
 
-const START_INFO_MAGIC: u32 = 0x336e_c578;
+/// What the PVH start info begins with.
+pub const START_INFO_MAGIC: u32 = 0x336e_c578;
 const START_INFO_VERSION: u32 = 1;
 const E820_RAM: u32 = 1;
 

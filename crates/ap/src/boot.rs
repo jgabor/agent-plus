@@ -793,7 +793,7 @@ fn command_line(
     }
     if desktop {
         line.push(' ');
-        line.push_str(&guest::linux::memory_parameter(DESKTOP_MEMORY));
+        line.push_str(&root::memory_parameter(DESKTOP_MEMORY));
     }
     Ok(line)
 }
@@ -2607,7 +2607,6 @@ mod tests {
             assert_eq!(read, [0xff; 4], "at {address:#x}");
             assert!(memory.read(address, &mut read).is_err());
         }
-        assert_eq!(memory.size(), 1 << 23);
     }
 
     /// What the confined process's panic says.

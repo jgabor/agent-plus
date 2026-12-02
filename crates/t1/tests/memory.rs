@@ -12,6 +12,7 @@ use std::ffi::c_void;
 use std::fs;
 use std::time::Duration;
 use t1::{guest_binary, kernel};
+use vmm::boot::{COMMAND_LINE_ADDRESS, START_INFO_ADDRESS, START_INFO_MAGIC};
 use vmm::deadline::Deadline;
 
 /// A guard against a hang, far past the few seconds a boot takes.
@@ -20,12 +21,8 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 const BOOT_MEMORY: usize = 512 << 20;
 const MIB: usize = 1 << 20;
 const PAGE: usize = 4096;
-
-/// Where the loader puts the PVH start info, and the command line, in guest
-/// memory.
-const START_INFO: usize = 0x6000;
-const START_INFO_MAGIC: [u8; 4] = 0x336e_c578_u32.to_le_bytes();
-const COMMAND_LINE: usize = 0x2_0000;
+const HUGE_PAGE: usize = 2 << 20;
+/// How the command line that `ap` gives the kernel starts.
 const COMMAND_LINE_START: &[u8] = b"console=ttyS0 ";
 
 /// Whether the page at `address` is in memory.
@@ -61,7 +58,10 @@ fn guest_memory(size: usize) -> usize {
         }
         let pages = in_memory(start, end - start);
         for base in (start..=end - size).step_by(PAGE) {
-            let (info, line) = (base + START_INFO, base + COMMAND_LINE);
+            let (info, line) = (
+                base + START_INFO_ADDRESS as usize,
+                base + COMMAND_LINE_ADDRESS as usize,
+            );
             if !resident(&pages, start, info) || !resident(&pages, start, line) {
                 continue;
             }
@@ -73,7 +73,7 @@ fn guest_memory(size: usize) -> usize {
                     std::slice::from_raw_parts(line as *const u8, COMMAND_LINE_START.len()),
                 )
             };
-            if magic == START_INFO_MAGIC && command == COMMAND_LINE_START {
+            if magic == START_INFO_MAGIC.to_le_bytes() && command == COMMAND_LINE_START {
                 found.push(base);
             }
         }
@@ -83,10 +83,13 @@ fn guest_memory(size: usize) -> usize {
 }
 
 /// The pages of the guest's memory of `size` bytes, past its first `boot`
-/// bytes, that are in memory.
+/// bytes, that are in memory. When the mapping doesn't start on a huge page,
+/// one can hold the end of the boot memory and the start of what follows,
+/// so the count starts at the next huge page.
 fn resident_past(size: usize, boot: usize) -> usize {
     let start = guest_memory(size);
-    let pages = in_memory(start + boot, size - boot);
+    let from = (start + boot).next_multiple_of(HUGE_PAGE);
+    let pages = in_memory(from, start + size - from);
     pages.iter().filter(|page| **page & 1 == 1).count()
 }
 

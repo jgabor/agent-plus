@@ -1,13 +1,18 @@
-//! How the host tells the init which disks hold an agent's layers, and in
-//! what order to stack them.
+//! How the host tells the init, on the kernel command line, which disks hold
+//! an agent's layers, in what order to stack them, and how much memory the
+//! guest can grow to.
 //!
 //! Each layer is a read-only virtio-blk disk whose serial names it. The
 //! kernel command line lists those names, bottom first, so the order comes
 //! from the host and never from the order the kernel found the disks in.
 
 /// The kernel command line parameter that lists the layers. A dotted name
-/// reads as a module's parameter, so the kernel passes it to no one.
+/// reads as a module's parameter, so the kernel passes it to no one, and so
+/// does the next one.
 const PARAMETER: &str = "ap.layers=";
+/// The kernel command line parameter that says how much memory the host
+/// mapped, when that is more than the guest boots with.
+const MEMORY_PARAMETER: &str = "ap.memory=";
 
 /// How much of a layer's digest names its disk: all a virtio-blk serial holds.
 pub const NAME_LEN: usize = 20;
@@ -25,12 +30,29 @@ pub fn parameter(names: &[&str]) -> String {
 /// The disk names the command line lists, bottom first. None when it lists
 /// none, and the guest's root stays the initramfs.
 pub fn order(command_line: &str) -> Vec<&str> {
-    command_line
-        .split_ascii_whitespace()
-        .filter_map(|word| word.strip_prefix(PARAMETER))
-        .next_back()
+    last_value(command_line, PARAMETER)
         .map(|list| list.split(',').filter(|name| !name.is_empty()).collect())
         .unwrap_or_default()
+}
+
+/// The command line parameter that says the host mapped `size` bytes of
+/// memory, which the init can grow the guest's memory to.
+pub fn memory_parameter(size: usize) -> String {
+    format!("{MEMORY_PARAMETER}{size}")
+}
+
+/// How much memory the host mapped, as the command line says, if it says.
+pub fn mapped_memory(command_line: &str) -> Option<u64> {
+    last_value(command_line, MEMORY_PARAMETER).and_then(|size| size.parse().ok())
+}
+
+/// The value of the last word of `command_line` that starts with
+/// `parameter`, as the kernel takes the last of a parameter given twice.
+fn last_value<'a>(command_line: &'a str, parameter: &str) -> Option<&'a str> {
+    command_line
+        .split_ascii_whitespace()
+        .filter_map(|word| word.strip_prefix(parameter))
+        .next_back()
 }
 
 /// For each name in `order`, the device that serves it, out of the devices
@@ -75,6 +97,24 @@ mod tests {
         assert!(order("console=ttyS0 reboot=t").is_empty());
         assert!(order("ap.layers=").is_empty());
         assert!(order("xap.layers=a").is_empty());
+    }
+
+    #[test]
+    fn the_command_line_gives_the_memory_the_host_mapped() {
+        let line = format!("console=ttyS0 {} reboot=t", memory_parameter(2 << 30));
+        assert_eq!(mapped_memory(&line), Some(2 << 30));
+    }
+
+    #[test]
+    fn a_command_line_with_no_memory_maps_nothing_more() {
+        assert_eq!(mapped_memory("console=ttyS0 ap.layers=a"), None);
+        assert_eq!(mapped_memory("xap.memory=1024"), None);
+        assert_eq!(mapped_memory("ap.memory=lots"), None);
+    }
+
+    #[test]
+    fn the_last_memory_parameter_wins() {
+        assert_eq!(mapped_memory("ap.memory=1024 ap.memory=2048"), Some(2048));
     }
 
     #[test]

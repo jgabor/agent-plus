@@ -298,7 +298,7 @@ build script is allowed only in a dependency listed in
 ships outside `ap`, and its tree is the only one that may link C:
 `xkbcommon` links libxkbcommon. Its tree may also build `cc` and
 `pkg-config`. `smithay`, `wayland-backend`, and `cc` may hold `.c` files,
-and `cc` may also hold a `.cpp` file, but any other C, C++, assembly, or
+and `cc` may also hold `.cpp` files, but any other C, C++, assembly, or
 prebuilt file in them is still a finding. The features the compositor uses
 must compile and probe nothing, as the audit of those packages' build
 scripts and the build with a failing `CC` show. These five packages are

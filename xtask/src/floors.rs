@@ -34,8 +34,8 @@ const COMPOSITOR: &str = "compositor";
 
 /// The packages that only the compositor may reach, as HARNESS.md's C floor
 /// names them. Reached only through it, `cc` and `pkg-config` may be built,
-/// and the packages in `COMPOSITOR_C_FILES` may hold C files, which the
-/// features it uses never compile or run. `xkbcommon` links libxkbcommon.
+/// and the packages in `COMPOSITOR_C_FILES` may hold C or C++ files, which
+/// the features it uses never compile or run. `xkbcommon` links libxkbcommon.
 const COMPOSITOR_ONLY: [&str; 5] = [
     "smithay",
     "xkbcommon",
@@ -45,8 +45,8 @@ const COMPOSITOR_ONLY: [&str; 5] = [
 ];
 
 /// The packages of `COMPOSITOR_ONLY` whose C files the floor allows, and the
-/// extensions of those files. `cc` also holds a C++ source, which it compiles
-/// only for a build that asks for C++.
+/// extensions of those files. `cc` also holds a C++ source, which it runs
+/// through the compiler only for a build that asks for C++.
 const COMPOSITOR_C_FILES: [(&str, &[&str]); 3] = [
     ("smithay", &["c"]),
     ("wayland-backend", &["c"]),

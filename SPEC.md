@@ -2640,7 +2640,10 @@ Inside every guest, a built-in MCP server lets the agent list, start, and
 message the agents that [`POLICY`](#policy) allows. An agent it may not call
 doesn't appear in the list. `ap` routes those calls through its control API.
 In the `desktop` tier, the same server provides the computer-use tools (see
-[OS](#os)).
+[OS](#os)). The server is named `ap`, and serves MCP's streamable HTTP
+transport at `http://127.0.0.1:999/mcp` in the guest. It refuses a request
+that carries an `Origin` header, as a web page's request does, so a page in
+the guest's browser can't use it.
 
 - A called agent runs from its stored image, with its own approved grants.
   A called run never rebuilds it. The caller can send prompts and read

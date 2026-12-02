@@ -1,7 +1,9 @@
 //! A JSON reader for what `ap` reads from a harness's publisher, such as a
-//! GitHub release, and for what an extension declares, such as its MCP
-//! servers. It reads RFC 8259 JSON into a [`Value`], and keeps a number as
-//! its text, because nothing `ap` reads needs its value.
+//! GitHub release, for what an extension declares, such as its MCP servers,
+//! and for what a program in the guest sends the built-in MCP server. It
+//! reads RFC 8259 JSON into a [`Value`], and keeps a number as its text,
+//! because nothing `ap` reads needs its value. [`string`] writes a JSON
+//! string.
 
 /// A JSON value. An object keeps each of its members in order, even one
 /// whose name came before, so that a reader can refuse it.
@@ -84,6 +86,23 @@ pub fn repeated(members: &[(String, Value)]) -> Option<&str> {
         .iter()
         .map(|(name, _)| name.as_str())
         .find(|name| !seen.insert(*name))
+}
+
+/// `text` as a JSON string.
+pub fn string(text: &str) -> String {
+    let mut quoted = String::from('"');
+    for character in text.chars() {
+        match character {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            character if character.is_control() => {
+                quoted.push_str(&format!("\\u{:04x}", u32::from(character)));
+            }
+            character => quoted.push(character),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 /// Reads `text` as one JSON value, or `None` if it isn't one.

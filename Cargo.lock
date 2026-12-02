@@ -538,6 +538,11 @@ dependencies = [
 [[package]]
 name = "guest"
 version = "0.0.0"
+dependencies = [
+ "base64",
+ "extensions",
+ "httparse",
+]
 
 [[package]]
 name = "h2"
@@ -1262,6 +1267,7 @@ version = "0.0.0"
 dependencies = [
  "agentfile",
  "ap",
+ "base64",
  "erofs",
  "extensions",
  "guest",

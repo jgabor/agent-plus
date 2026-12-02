@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 pub mod desktop;
+pub mod devices;
 pub mod guest_binary;
 pub mod kernel;
 pub mod os;

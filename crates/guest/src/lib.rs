@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod linux;
+pub mod mcp;
 pub mod net;
 pub mod protocol;
 pub mod root;

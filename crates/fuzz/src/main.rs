@@ -120,7 +120,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 27] = [
+const TARGETS: [Target; 28] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -1489,6 +1489,69 @@ const TARGETS: [Target; 27] = [
         ],
     },
     Target {
+        name: "mcp-server",
+        check: |input| {
+            server_input(input);
+        },
+        corpus: &[
+            "",
+            concat!(
+                "POST /mcp HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 40\r\n\r\n",
+                r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+            ),
+            concat!(
+                "POST /mcp HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 90\r\n\r\n",
+                r#"{"jsonrpc":"2.0","id":"i","method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+                "POST /mcp HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 54\r\n\r\n",
+                r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+                "POST /mcp HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 46\r\n\r\n",
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+            ),
+            concat!(
+                "POST /mcp HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 125\r\n\r\n",
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"click","arguments":{"x":1,"y":2,"button":"right","count":2}}}"#,
+                "POST /mcp HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 77\r\n\r\n",
+                r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"screenshot"}}"#,
+                "POST /mcp HTTP/1.1\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 105\r\n\r\n",
+                r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"type","arguments":{"text":"é\"\n🦀"}}}"#,
+            ),
+            "GET /mcp HTTP/1.1\r\nOrigin: null\r\n\r\n",
+        ],
+        words: &[
+            "POST",
+            " /mcp",
+            " HTTP/1.1\r\n",
+            "\r\n",
+            "Content-Length: ",
+            "Content-Type: application/json\r\n",
+            "Transfer-Encoding: chunked\r\n",
+            "Connection: close\r\n",
+            "Origin: ",
+            "\"jsonrpc\":\"2.0\"",
+            "\"id\":",
+            "\"method\":",
+            "\"params\":",
+            "\"tools/call\"",
+            "\"name\":",
+            "\"arguments\":",
+            "\"result\":",
+            "\"x\":",
+            "\"to_y\":",
+            "\"dy\":",
+            "\"count\":",
+            "\"button\":\"middle\"",
+            "\"keys\":\"ctrl+l\"",
+            "\"drag\"",
+            "\"scroll\"",
+            "\"key\"",
+            "-1",
+            "65536",
+            "1.5",
+            "null",
+            "[]",
+        ],
+    },
+    Target {
         name: "png",
         check: |input| {
             png_input(input);
@@ -2019,6 +2082,9 @@ fn same_session(input: &str, claude: bool, codex: bool) {
 fn json_input(input: &str) -> bool {
     let ours = extensions::json::parse(input);
     same_json(ours.as_ref(), input);
+    let written = extensions::json::string(input);
+    let read: String = serde_json::from_str(&written).unwrap();
+    assert_eq!(read, input, "{written}");
     ours.is_some()
 }
 
@@ -2206,6 +2272,82 @@ fn computer_input(input: &str) -> bool {
         Ok(other) => panic!("{input:?} read as {other:?}"),
         Err(_) => false,
     }
+}
+
+/// A connection to the built-in MCP server, whose client sends `sent`.
+struct McpConnection {
+    sent: std::io::Cursor<Vec<u8>>,
+    answered: Vec<u8>,
+}
+
+impl std::io::Read for McpConnection {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.sent.read(buffer)
+    }
+}
+
+impl Write for McpConnection {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.answered.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Serves `input` as what a program in the guest sends the built-in MCP
+/// server. httparse reads every answer whole, with the body its length
+/// gives, serde_json reads every JSON body as a JSON-RPC 2.0 message, and
+/// nothing follows an answer that closes the connection. Every request the
+/// server asks the host for, the protocol can carry. Returns whether a
+/// request got a result.
+fn server_input(input: &str) -> bool {
+    let mut connection = McpConnection {
+        sent: std::io::Cursor::new(input.as_bytes().to_vec()),
+        answered: Vec::new(),
+    };
+    let asked = std::cell::RefCell::new(Vec::new());
+    guest::mcp::serve(&mut connection, &|request| {
+        asked.borrow_mut().push(request.clone());
+        match request {
+            Computer::Screenshot => Ok(b"\x89PNG".to_vec()),
+            _ => Ok(Vec::new()),
+        }
+    });
+    for request in asked.into_inner() {
+        ToHost::Computer(request.clone())
+            .write(&mut Vec::new())
+            .unwrap_or_else(|error| panic!("{request:?}: {error:?}"));
+    }
+    let mut answered = &connection.answered[..];
+    let mut results = false;
+    while !answered.is_empty() {
+        let mut fields = [httparse::EMPTY_HEADER; 16];
+        let mut response = httparse::Response::new(&mut fields);
+        let taken = match response.parse(answered) {
+            Ok(httparse::Status::Complete(taken)) => taken,
+            other => panic!("{input:?} was answered {answered:?}: {other:?}"),
+        };
+        let field = |name: &str| {
+            (response.headers.iter())
+                .find(|field| field.name.eq_ignore_ascii_case(name))
+                .map(|field| String::from_utf8_lossy(field.value).into_owned())
+        };
+        let length: usize = field("content-length").unwrap().parse().unwrap();
+        let body = &answered[taken..taken + length];
+        answered = &answered[taken + length..];
+        if field("connection").as_deref() == Some("close") {
+            assert!(answered.is_empty(), "{input:?}: an answer after a close");
+        }
+        if field("content-type").as_deref() == Some("application/json") {
+            let message: serde_json::Value = serde_json::from_slice(body)
+                .unwrap_or_else(|error| panic!("{input:?}: {error}: {body:?}"));
+            assert_eq!(message["jsonrpc"], "2.0", "{message}");
+            results |= message.get("result").is_some();
+        }
+    }
+    results
 }
 
 /// Whether the host carries out `request`. Every report it would send fits
@@ -4609,6 +4751,13 @@ mod tests {
         let computer = TARGETS.iter().find(|t| t.name == "computer").unwrap();
         let done: Vec<bool> = computer.corpus.iter().map(|i| computer_input(i)).collect();
         assert_eq!(done, [false, true, true, true, true, true, true, true]);
+    }
+
+    #[test]
+    fn the_mcp_server_corpus_gets_a_result_but_for_the_empty_input_and_the_refused_one() {
+        let target = TARGETS.iter().find(|t| t.name == "mcp-server").unwrap();
+        let results: Vec<bool> = target.corpus.iter().map(|i| server_input(i)).collect();
+        assert_eq!(results, [false, true, true, true, false]);
     }
 
     #[test]

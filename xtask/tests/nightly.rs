@@ -2146,30 +2146,46 @@ fn a_long_list_of_survivors_is_cut_short() {
     );
 }
 
+/// A shell job's hang, once it has done what its test needs, after which it
+/// leaves `ran-on` in `$d`. Its limit is a second, so a job that reaches the
+/// end of a hang as long as `common::LIMIT` ran past its limit.
+fn hang() -> String {
+    format!("sleep {}\n: > \"$d/ran-on\"\n", common::LIMIT.as_secs())
+}
+
+/// A job that outlives its limit leaves `ran-on` in `directory` when its hang
+/// ends, and `xtask` waits for the job. So when `xtask` returns, `ran-on` is
+/// missing only if the limit stopped the job.
+#[track_caller]
+fn assert_stopped(directory: &Path) {
+    assert!(
+        !directory.join("ran-on").exists(),
+        "the job ran past its limit"
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn mutation_stops_at_its_limit_and_keeps_what_it_found() {
     let repo = Repo::new("mutation-limit");
     fs::write(repo.bin.join("missed.txt"), MISSED).unwrap();
-    // The limit stops the job only once it has found a survivor.
+    // The limit stops the job only once it has found a survivor. The job opens
+    // the FIFO in the background, because an open blocks until the limit reads
+    // it, so that a job no limit stops still reaches the end of its hang.
     let waits = repo.bin.join("limit-waits");
     common::fifo(&waits);
-    repo.set_mutants(
-        "cat \"$d/missed.txt\" > target/mutants/mutants.out/missed.txt\n: > \"$d/limit-waits\"\nsleep 30\n",
-    );
+    repo.set_mutants(&format!(
+        "cat \"$d/missed.txt\" > target/mutants/mutants.out/missed.txt\n(: > \"$d/limit-waits\") </dev/null >/dev/null 2>&1 &\n{}",
+        hang()
+    ));
     repo.touch(&["ap"]);
-    let started = Instant::now();
     let output = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .arg("nightly")
         .env("XTASK_MUTATION_SECONDS", "1")
         .output()
         .unwrap();
-    assert!(
-        started.elapsed() < Duration::from_secs(20),
-        "{:?}",
-        started.elapsed()
-    );
+    assert_stopped(&repo.bin);
     assert_mutation_ran(&repo, &output, 0, "pass");
     assert!(
         stdout(&output).contains("second limit"),
@@ -2225,17 +2241,16 @@ impl Drop for Reap {
 fn a_real_scope_stops_a_process_that_left_the_job_group() {
     let repo = Repo::new("real-scope");
     fs::remove_file(repo.bin.join("systemd-run")).unwrap();
-    repo.set_mutants(
+    repo.set_mutants(&format!(
         r#"setsid sh -c 'echo $$ $(ps -o pgid=,sid= -p $$) $(cut -d")" -f2 /proc/$$/stat | cut -d" " -f21) > "$1/escaped.new"
 mv "$1/escaped.new" "$1/escaped"
 exec sleep 3607' sh "$d" </dev/null >/dev/null 2>&1 &
 while [ ! -e "$d/escaped" ]; do sleep 0.1; done
 echo $$ $(ps -o pgid=,sid= -p $$) > "$d/job"
-sleep 30
-"#,
-    );
+{}"#,
+        hang()
+    ));
     repo.touch(&["ap"]);
-    let started = Instant::now();
     let output = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .arg("nightly")
@@ -2244,11 +2259,7 @@ sleep 30
         .unwrap();
     let escaped = ids(&repo, "escaped");
     let _reap = Reap(escaped[0], escaped[3]);
-    assert!(
-        started.elapsed() < Duration::from_secs(20),
-        "{:?}",
-        started.elapsed()
-    );
+    assert_stopped(&repo.bin);
     assert_mutation_ran(&repo, &output, 0, "pass");
     let job = ids(&repo, "job");
     assert_ne!(escaped[1], job[1], "it left the job's group");
@@ -2568,20 +2579,18 @@ fn a_fuzz_failure_fails_the_step() {
 fn a_hung_fuzz_target_is_killed_and_fails() {
     let repo = with_fuzz(
         "fuzz-hangs",
-        "fn main() {\n    std::thread::sleep(std::time::Duration::from_secs(60));\n}\n",
+        &format!(
+            "fn main() {{\n    std::thread::sleep(std::time::Duration::from_secs({}));\n    std::fs::write(\"ran-on\", \"\").unwrap();\n}}\n",
+            common::LIMIT.as_secs()
+        ),
     );
-    let started = Instant::now();
     let output = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .arg("nightly")
         .env("XTASK_FUZZ_SECONDS", "1")
         .output()
         .unwrap();
-    assert!(
-        started.elapsed() < Duration::from_secs(20),
-        "{:?}",
-        started.elapsed()
-    );
+    assert_stopped(&repo.root);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert_eq!(
         check_state(&repo.comment(), "fuzz"),

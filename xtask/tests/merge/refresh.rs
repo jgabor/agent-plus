@@ -461,15 +461,15 @@ fn a_refresh_whose_gate_of_main_hangs_stops_it_at_the_timeout() {
     repo.git(&["checkout", "-q", "main"]);
     // `prepare` refuses the PR before the fetch, so only the gate of `main`
     // asks for the formatter, which is the first thing it does. That call
-    // starts the stray, and then hangs for far longer than the timeout.
-    let started = Instant::now();
+    // starts the stray, and then hangs past `HUNG`, so a refresh that the
+    // timeout didn't stop fails the test however loaded the machine is.
     let output = repo.output(
         repo.command(env!("CARGO_BIN_EXE_xtask"))
             .arg("refresh")
             .env("RUN_ON", "cargo fmt --version")
             .env("RUN_COMMAND", stray(&repo))
             .env("HANG_ON", "cargo fmt --version")
-            .env("HANG_FOR", "60")
+            .env("HANG_FOR", (2 * HUNG.as_secs()).to_string())
             .env("XTASK_MERGE_TIMEOUT_SECONDS", "10"),
     );
     assert_eq!(
@@ -479,7 +479,6 @@ fn a_refresh_whose_gate_of_main_hangs_stops_it_at_the_timeout() {
         stdout(&output),
         stderr(&output)
     );
-    assert!(started.elapsed() < Duration::from_secs(30), "{output:?}");
     let said = stderr(&output);
     let why =
         "refresh: `main` can't be proven on this machine: its gate ran past the 10 second timeout";

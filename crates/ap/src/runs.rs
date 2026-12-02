@@ -1193,8 +1193,8 @@ pub fn hold_resuming(stream: &UnixStream, mut resume: impl FnMut()) -> io::Resul
 
 /// The run's other processes, which job control pauses with `ap run`: the
 /// run process, the share servers, and the network process. `ap stop`
-/// resumes `ap run` alone, so `ap run` resumes these once the stop reaches
-/// it, and nothing else in its job. Each is a child of `ap run` that it
+/// resumes `ap run` alone, so `ap run` resumes these while it holds the
+/// stop, and nothing else in its job. Each is a child of `ap run` that it
 /// hasn't reaped while it is listed, so its id is still its own.
 static PAUSED_WITH: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 

@@ -15,7 +15,7 @@ use std::fs;
 use std::time::Duration;
 use t1::{first_difference, guest_binary, kernel, pattern};
 use vmm::deadline::Deadline;
-use vmm::gpu::{HEIGHT, WIDTH};
+use vmm::gpu::{HEIGHT, LIMIT, QUIET, WIDTH};
 use vmm::initramfs::Entry;
 
 /// A guard against a hang, far past the few seconds a boot takes.
@@ -260,13 +260,13 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
         None,
         "the first pixel that differs, as x and y"
     );
+    // Each tool that sends input waits, and the screen settles, because
+    // nothing draws.
     for answer in &answers[8..] {
         assert_eq!(answer.0, 200);
-        assert_eq!(
-            at(&answer.1, &["result"]).get("isError"),
-            None,
-            "{answer:?}"
-        );
+        let result = at(&answer.1, &["result"]);
+        assert_eq!(result.get("isError"), None, "{answer:?}");
+        assert_eq!(text(result, &["content", "0", "text"]), SETTLED);
     }
 
     // The probe read the events each tool names.
@@ -311,6 +311,77 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
         "{events}"
     );
     assert_eq!(events.lines().count(), 46, "{events}");
+}
+
+/// What a tool that sends input says when the screen settled, and when it
+/// didn't.
+const SETTLED: &str = "Done. The screen settled.";
+const UNSETTLED: &str = "Done. The screen was still changing when the time limit passed.";
+
+// spec(OS): **Settled results.** An action returns once the screen has stopped changing, which the compositor knows from its damage tracking.
+// spec(OS): If it doesn't settle within a time limit, as with a video or a spinner, the action returns anyway and says so.
+// spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.
+#[test]
+fn a_pixel_tool_returns_once_the_screen_settles_or_at_the_limit_and_says_which() {
+    let (status, stdout, stderr) = boot(true, "settle", &[]);
+    let (answers, rest) = frames(&stdout, "answer");
+    let (times, rest) = frames(rest, "times");
+    assert_eq!(
+        (status, answers.len(), times.len(), rest),
+        (Some(0), 3, 1, &b""[..]),
+        "{}\n{stderr}",
+        String::from_utf8_lossy(&stdout)
+    );
+    let results: Vec<Value> = (answers.into_iter())
+        .map(|bytes| {
+            let (status, body) = answer(bytes);
+            assert_eq!(status, 200, "{body:?}");
+            at(&body, &["result"]).clone()
+        })
+        .collect();
+    let said = |result: &Value| text(result, &["content", "0", "text"]).to_owned();
+    let times = String::from_utf8(times[0].to_vec()).unwrap();
+    let timed = |name: &str| -> Vec<Duration> {
+        let line = (times.lines())
+            .find_map(|line| line.strip_prefix(&format!("{name} ")))
+            .unwrap_or_else(|| panic!("{times}"));
+        (line.split(' '))
+            .map(|nanos| Duration::from_nanos(nanos.parse().unwrap()))
+            .collect()
+    };
+
+    // The click that the probe answers with one redraw settles, a quiet
+    // time after its input at the soonest. A redraw that the host has seen
+    // within a quiet time of the click comes before the host can answer,
+    // which then waits a quiet time after it too.
+    let [sent, redrawn, flushed, answered] = timed("once")[..] else {
+        panic!("{times}");
+    };
+    assert_eq!(said(&results[0]), SETTLED);
+    assert!(answered >= sent + QUIET, "{times}");
+    if flushed < sent + QUIET {
+        assert!(answered >= redrawn + QUIET, "{times}");
+    }
+
+    // The click that the probe answers with redraws without end, with
+    // never a quiet time between two, is still changing at the limit.
+    let [sent, answered, gap] = timed("endless")[..] else {
+        panic!("{times}");
+    };
+    let endless = said(&results[1]);
+    assert!(
+        [SETTLED, UNSETTLED].contains(&endless.as_str()),
+        "{endless}"
+    );
+    if gap < QUIET {
+        assert_eq!(endless, UNSETTLED, "{times}");
+    }
+    if endless == UNSETTLED {
+        assert!(answered >= sent + LIMIT, "{times}");
+    }
+
+    // A screenshot as the screen goes on changing comes back too.
+    assert_eq!(text(&results[2], &["content", "0", "type"]), "image");
 }
 
 /// SPEC.md's `Agents calling agents` serves the server in every guest. Only

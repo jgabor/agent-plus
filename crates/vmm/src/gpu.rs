@@ -16,12 +16,16 @@
 //! memory file that each flush writes too, and a stream on which the device
 //! says which part of the screen the flush changed, one [`DAMAGE`] message a
 //! rectangle.
+//!
+//! The compositor flushes only what it drew anew, so a flush is how the VMM
+//! knows the screen changed. [`Settling`] waits for it to stop.
 
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
 
 use crate::memory::GuestMemory;
 use crate::sys::Mapping;
@@ -39,6 +43,10 @@ pub const SHARED_BYTES: usize = (WIDTH * HEIGHT * 4) as usize;
 /// The bytes of a message that says which part of the screen changed: the
 /// rectangle's left, top, width, and height, each a little-endian `u32`.
 pub const DAMAGE: usize = 16;
+/// How long the screen must go without a flush to have settled.
+pub const QUIET: Duration = Duration::from_millis(250);
+/// How long after an action's last input the screen has to settle.
+pub const LIMIT: Duration = Duration::from_secs(3);
 
 const DEVICE_ID: u32 = 16;
 const QUEUE_SIZE: u16 = 256;
@@ -91,6 +99,67 @@ pub struct Gpu {
     scanout: Option<Scanout>,
     screen: Option<Box<[u8]>>,
     shared: Option<Shared>,
+    /// How many flushes have reached the screen.
+    drawn: u64,
+}
+
+/// A wait for the screen to settle after an action's last input. It has
+/// settled once it goes [`QUIET`] without a flush, unless [`LIMIT`] passes
+/// first. The caller says what time it is, each time.
+#[derive(Clone, Copy, Debug)]
+pub struct Settling {
+    /// When the limit passes.
+    limit: Instant,
+    /// When the action's last input was sent, or the last flush since.
+    last: Instant,
+    /// Whether a quiet time has passed already.
+    settled: bool,
+}
+
+/// Where a [`Settling`] wait stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settle {
+    /// The screen settled.
+    Settled,
+    /// The limit passed before the screen settled.
+    Unsettled,
+    /// Nothing is known before this time, unless a flush comes first.
+    Until(Instant),
+}
+
+impl Settling {
+    /// A wait that starts at `input`, when the action's last input was sent.
+    pub fn after(input: Instant) -> Self {
+        Self {
+            limit: input + LIMIT,
+            last: input,
+            settled: false,
+        }
+    }
+
+    /// The screen was flushed at `now`.
+    pub fn drawn(&mut self, now: Instant) {
+        self.settled |= self.quiet_by(now);
+        self.last = self.last.max(now);
+    }
+
+    /// Where the wait stands at `now`.
+    pub fn at(&self, now: Instant) -> Settle {
+        if self.settled || self.quiet_by(now) {
+            Settle::Settled
+        } else if now >= self.limit {
+            Settle::Unsettled
+        } else {
+            Settle::Until((self.last + QUIET).min(self.limit))
+        }
+    }
+
+    /// Whether the screen had gone a quiet time without a flush by `now`,
+    /// within the limit.
+    fn quiet_by(&self, now: Instant) -> bool {
+        let quiet = self.last + QUIET;
+        quiet <= now && quiet <= self.limit
+    }
 }
 
 /// The screen, shared with a window in another process: a memory file that
@@ -247,6 +316,7 @@ impl Gpu {
             scanout: None,
             screen: None,
             shared: None,
+            drawn: 0,
         }
     }
 
@@ -269,6 +339,12 @@ impl Gpu {
     /// guest's first flush of the scanout.
     pub fn screenshot(&self) -> Vec<u8> {
         png(self.screen().unwrap_or_default(), WIDTH, HEIGHT)
+    }
+
+    /// How many flushes have reached the screen, which only grows. A flush
+    /// the device refuses, or of a resource off the scanout, isn't one.
+    pub fn drawn(&self) -> u64 {
+        self.drawn
     }
 
     /// Handles a guest read of the device's registers.
@@ -485,10 +561,11 @@ impl Gpu {
                 }
             }
         }
-        if let Some(shared) = &mut self.shared
-            && left < right
-            && top < bottom
-        {
+        if left >= right || top >= bottom {
+            return Ok(());
+        }
+        self.drawn += 1;
+        if let Some(shared) = &mut self.shared {
             shared.changed(Rect {
                 x: left - shown.rect.x,
                 y: top - shown.rect.y,
@@ -1092,6 +1169,80 @@ mod tests {
         );
         pixels.truncate(info.buffer_size());
         Ok((pixels, info.width, info.height))
+    }
+
+    #[test]
+    fn only_a_flush_that_reaches_the_screen_counts_as_drawn() {
+        let mut driver = Driver::new();
+        driver.shown(1);
+        assert_eq!(driver.create(2, 16, 16), OK_NODATA);
+        assert_eq!(driver.flush(2, [0, 0, 16, 16]), OK_NODATA);
+        assert_eq!(driver.flush(1, [0, 0, 1281, 1]), ERR_INVALID_PARAMETER);
+        assert_eq!(driver.device.drawn(), 0);
+        assert_eq!(driver.flush(1, [0, 0, 1, 1]), OK_NODATA);
+        assert_eq!(driver.flush(1, SCREEN), OK_NODATA);
+        assert_eq!(driver.device.drawn(), 2);
+    }
+
+    /// The time `millis` after `start`.
+    fn after(start: Instant, millis: u64) -> Instant {
+        start + Duration::from_millis(millis)
+    }
+
+    // spec(OS): The screen has stopped changing once the compositor has drawn nothing new for a quiet time.
+    // spec(OS): The quiet time is 250 milliseconds.
+    #[test]
+    fn the_screen_settles_once_a_quiet_time_passes_with_no_flush() {
+        let start = Instant::now();
+        let settling = Settling::after(start);
+        assert_eq!(settling.at(start), Settle::Until(after(start, 250)));
+        assert_eq!(
+            settling.at(after(start, 249)),
+            Settle::Until(after(start, 250))
+        );
+        assert_eq!(settling.at(after(start, 250)), Settle::Settled);
+        // A flush starts the quiet time again.
+        let mut settling = Settling::after(start);
+        settling.drawn(after(start, 100));
+        assert_eq!(
+            settling.at(after(start, 250)),
+            Settle::Until(after(start, 350))
+        );
+        assert_eq!(
+            settling.at(after(start, 349)),
+            Settle::Until(after(start, 350))
+        );
+        assert_eq!(settling.at(after(start, 350)), Settle::Settled);
+        // A quiet time that ended before a flush counts, though nobody
+        // looked until after the flush.
+        let mut settling = Settling::after(start);
+        settling.drawn(after(start, 250));
+        settling.drawn(after(start, 251));
+        assert_eq!(settling.at(after(start, 251)), Settle::Settled);
+    }
+
+    // spec(OS): The time limit is 3 seconds, counted from when the action sent its last input.
+    #[test]
+    fn a_screen_that_keeps_changing_is_unsettled_at_the_limit() {
+        let start = Instant::now();
+        let mut settling = Settling::after(start);
+        for millis in (200..3000).step_by(200) {
+            settling.drawn(after(start, millis));
+        }
+        assert_eq!(
+            settling.at(after(start, 2999)),
+            Settle::Until(after(start, 3000))
+        );
+        assert_eq!(settling.at(after(start, 3000)), Settle::Unsettled);
+        // A quiet time that ends after the limit doesn't count, whenever
+        // anybody looks.
+        assert_eq!(settling.at(after(start, 60_000)), Settle::Unsettled);
+        settling.drawn(after(start, 60_000));
+        assert_eq!(settling.at(after(start, 60_000)), Settle::Unsettled);
+        // One that ends at the limit does.
+        let mut settling = Settling::after(start);
+        settling.drawn(after(start, 2750));
+        assert_eq!(settling.at(after(start, 3000)), Settle::Settled);
     }
 
     #[test]

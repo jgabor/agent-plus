@@ -106,6 +106,7 @@ fn decoded(png: &[u8]) -> Vec<u8> {
 // spec(OS): In the `desktop` tier, `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` name the display's socket, for the harness and for each command that `ap exec` runs.
 // spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
 // spec(OS): When the compositor ends, the next program that opens the display starts it again.
+// spec(OS): **Settled results.** An action returns once the screen has stopped changing, which the compositor knows from its damage tracking.
 #[test]
 fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
     let input = Input::new([-1, -1]);
@@ -166,9 +167,13 @@ fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
         "the first pixel of the screenshot that differs, as x and y"
     );
 
+    // The compositor flushes only what it draws anew, so a window that
+    // draws nothing for the pointer leaves the screen settled.
+    assert_eq!(lines[3], "moved settled", "{said}\n{stderr}");
+
     // Once the compositor has ended, the next program to open the display
     // starts it again, and the screen shows that program's window alone.
-    assert_eq!(lines[3], "second shown 640 200", "{said}\n{stderr}");
+    assert_eq!(lines[4], "second shown 640 200", "{said}\n{stderr}");
     let screen = booted.screen.expect("the VMM's copy of the screen");
     assert_eq!(
         first_difference(&screen, &screen_with_window(640, 200)),

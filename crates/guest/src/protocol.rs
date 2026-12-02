@@ -9,7 +9,7 @@
 //! pointer, which [`ToHost::Computer`] carries on a connection of its own to
 //! [`COMPUTER_PORT`]. The host answers that one on the same connection, with
 //! [`ToGuest::Png`] for each part of a screenshot, then [`ToGuest::Done`],
-//! or with [`ToGuest::Refused`].
+//! with [`ToGuest::Unsettled`], or with [`ToGuest::Refused`].
 
 use std::io::{self, Read, Write};
 
@@ -56,6 +56,7 @@ const PNG: u8 = 18;
 const DONE: u8 = 19;
 const REFUSED: u8 = 20;
 const OPEN_DISPLAY: u8 = 21;
+const UNSETTLED: u8 = 22;
 
 const SCREENSHOT: u8 = 1;
 const POINTER_MOVE: u8 = 2;
@@ -109,8 +110,12 @@ pub enum ToGuest {
     /// order, on the request's connection.
     Png(Vec<u8>),
     /// The computer-use request on this connection was carried out. For a
-    /// screenshot, the parts before this are the whole PNG.
+    /// screenshot, the parts before this are the whole PNG. For any other
+    /// tool, the screen then settled.
     Done,
+    /// The computer-use request on this connection was carried out, and the
+    /// screen was still changing when the time limit passed.
+    Unsettled,
     /// The computer-use request on this connection wasn't carried out, for
     /// this reason.
     Refused(Vec<u8>),
@@ -437,6 +442,8 @@ impl ToGuest {
             PNG => Ok(Some(ToGuest::Png(payload.to_vec()))),
             DONE if payload.is_empty() => Ok(Some(ToGuest::Done)),
             DONE => Err(ProtocolError::Malformed),
+            UNSETTLED if payload.is_empty() => Ok(Some(ToGuest::Unsettled)),
+            UNSETTLED => Err(ProtocolError::Malformed),
             REFUSED => Ok(Some(ToGuest::Refused(payload.to_vec()))),
             RESIZE => match payload.try_into() {
                 Ok(size) => Ok(Some(ToGuest::Resize(Size::from_bytes(size)))),
@@ -471,6 +478,7 @@ impl ToGuest {
             ToGuest::Connect(port) => write_frame(writer, CONNECT, &port.to_le_bytes()),
             ToGuest::Png(part) => write_frame(writer, PNG, part),
             ToGuest::Done => write_frame(writer, DONE, &[]),
+            ToGuest::Unsettled => write_frame(writer, UNSETTLED, &[]),
             ToGuest::Refused(reason) => write_frame(writer, REFUSED, reason),
         }
     }

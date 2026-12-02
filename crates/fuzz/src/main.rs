@@ -8,7 +8,8 @@
 
 #![forbid(unsafe_code)]
 
-use guest::protocol::{Computer, ToGuest, ToHost};
+use guest::mcp::Carried;
+use guest::protocol::{Computer, ProtocolError, ToGuest, ToHost};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
@@ -2273,9 +2274,26 @@ fn device_input(input: &str) -> usize {
 /// Reads the payload of a computer-use request, one byte for each
 /// character of `input`, as the host reads it, and checks the events that
 /// the host would send for it, and for `input` as key names and as text.
-/// A request the reader takes is one the writer writes the same way.
-/// Returns whether the host would carry it out.
+/// A request the reader takes is one the writer writes the same way. The
+/// guest reads `input` as the payload of each answer that carries none, and
+/// takes it only when it is empty. Returns whether the host would carry it
+/// out.
 fn computer_input(input: &str) -> bool {
+    for answer in [ToGuest::Done, ToGuest::Unsettled] {
+        let mut tagged = Vec::new();
+        answer.write(&mut tagged).unwrap();
+        let mut wire = u32::try_from(input.len() + 1)
+            .unwrap()
+            .to_le_bytes()
+            .to_vec();
+        wire.push(tagged[4]);
+        wire.extend_from_slice(input.as_bytes());
+        match ToGuest::read(&mut wire.as_slice()) {
+            Ok(Some(read)) if input.is_empty() => assert_eq!(read, answer),
+            Err(ProtocolError::Malformed) if !input.is_empty() => {}
+            read => panic!("{input:?} read as {read:?}"),
+        }
+    }
     let mut tagged = Vec::new();
     ToHost::Computer(Computer::Screenshot)
         .write(&mut tagged)
@@ -2339,8 +2357,9 @@ fn server_input(input: &str) -> bool {
     guest::mcp::serve(&mut connection, &|request| {
         asked.borrow_mut().push(request.clone());
         match request {
-            Computer::Screenshot => Ok(b"\x89PNG".to_vec()),
-            _ => Ok(Vec::new()),
+            Computer::Screenshot => Ok(Carried::Png(b"\x89PNG".to_vec())),
+            Computer::Type(_) => Ok(Carried::Unsettled),
+            _ => Ok(Carried::Settled),
         }
     });
     for request in asked.into_inner() {

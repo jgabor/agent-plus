@@ -11,6 +11,8 @@
 //!   `t1::memory` gives it.
 //! - `first shown <width> <height>`, once `/window-client` shows its window.
 //! - `after ...`, as `before` says.
+//! - `moved settled`, or `moved unsettled`, as the result of the pointer
+//!   moved onto the first window, which draws nothing new for it, says.
 //! - `second shown <width> <height>`, once the probe has killed every
 //!   compositor and seen it end, and a second `/window-client`, asking for
 //!   640 by 200, shows its window.
@@ -37,7 +39,7 @@
 
 use guest::linux;
 use guest::mcp;
-use guest::protocol::Computer;
+use guest::protocol::{Computer, Point};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -199,8 +201,16 @@ fn main() {
 
     let (mut first, _first_said, shown) = show(&[]);
     say(&format!("first {shown}"));
-    let png = mcp::carry_out(&Computer::Screenshot).unwrap();
+    let Ok(mcp::Carried::Png(png)) = mcp::carry_out(&Computer::Screenshot) else {
+        panic!("the screenshot has no PNG");
+    };
     say(&format!("after {}", state(compositor)));
+    let moved = match mcp::carry_out(&Computer::PointerMove(Point { x: 10, y: 10 })) {
+        Ok(mcp::Carried::Settled) => "settled",
+        Ok(mcp::Carried::Unsettled) => "unsettled",
+        other => panic!("the pointer moved to {other:?}"),
+    };
+    say(&format!("moved {moved}"));
 
     for pid in compositors(compositor) {
         kill(pid);

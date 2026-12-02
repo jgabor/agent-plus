@@ -1005,7 +1005,9 @@ usual loop of screenshot, guess, click, and sleep.
 - **Settled results.** An action returns once the screen has stopped
   changing, which the compositor knows from its damage tracking. The screen
   has stopped changing once the compositor has drawn nothing new for a
-  quiet time. If it doesn't settle within a time limit, as with a video or
+  quiet time. The quiet time is 250 milliseconds. The time limit is 3
+  seconds, counted from when the action sent its last input. If it doesn't
+  settle within a time limit, as with a video or
   a spinner, the action returns anyway and says so. Every tool that sends
   input or changes a window waits this way, the pixel-level tools too, and
   each step of a batch waits before the next one starts. `screenshot`,

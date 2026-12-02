@@ -199,7 +199,9 @@ fn main() {
 
     let (mut first, _first_said, shown) = show(&[]);
     say(&format!("first {shown}"));
-    let png = mcp::carry_out(&Computer::Screenshot).unwrap();
+    let Ok(mcp::Carried::Png(png)) = mcp::carry_out(&Computer::Screenshot) else {
+        panic!("the screenshot has no PNG");
+    };
     say(&format!("after {}", state(compositor)));
 
     for pid in compositors(compositor) {

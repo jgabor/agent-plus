@@ -22,24 +22,44 @@ const INPUT: &str = "/dev/input";
 /// Shows `screen`, XRGB8888 pixels row by row, on the display's scanout,
 /// through the compositor's own dumb buffer, and flushes all of it.
 pub fn draw(screen: &[u8]) -> Result<(), String> {
-    let (width, height) = (
-        screen::SIZE.0.unsigned_abs() as usize,
-        screen::SIZE.1.unsigned_abs() as usize,
-    );
-    let row = width * 4;
-    if screen.len() != row * height {
-        return Err(format!("the screen to draw holds {} bytes", screen.len()));
+    Display::open()?.draw(screen)
+}
+
+/// The display's scanout, through the compositor's own dumb buffer, for as
+/// long as this is open.
+pub struct Display(screen::Screen);
+
+impl Display {
+    pub fn open() -> Result<Display, String> {
+        let shown =
+            screen::Screen::open(Path::new(CARD)).map_err(|error| format!("{CARD}: {error}"))?;
+        Ok(Display(shown))
     }
-    let mut shown =
-        screen::Screen::open(Path::new(CARD)).map_err(|error| format!("{CARD}: {error}"))?;
-    let stride = shown.stride().unsigned_abs() as usize;
-    let pixels = shown.pixels();
-    for (y, line) in screen.chunks_exact(row).enumerate() {
-        pixels[y * stride..y * stride + row].copy_from_slice(line);
+
+    /// Shows `screen`, XRGB8888 pixels row by row, and flushes all of it.
+    pub fn draw(&mut self, screen: &[u8]) -> Result<(), String> {
+        let (width, height) = (
+            screen::SIZE.0.unsigned_abs() as usize,
+            screen::SIZE.1.unsigned_abs() as usize,
+        );
+        let row = width * 4;
+        if screen.len() != row * height {
+            return Err(format!("the screen to draw holds {} bytes", screen.len()));
+        }
+        let stride = self.0.stride().unsigned_abs() as usize;
+        let pixels = self.0.pixels();
+        for (y, line) in screen.chunks_exact(row).enumerate() {
+            pixels[y * stride..y * stride + row].copy_from_slice(line);
+        }
+        self.flush()
     }
-    shown
-        .flush(&[screen::Rect::SCREEN])
-        .map_err(|error| format!("flush: {error}"))
+
+    /// Flushes the whole screen, as it is, as a redraw does.
+    pub fn flush(&self) -> Result<(), String> {
+        (self.0)
+            .flush(&[screen::Rect::SCREEN])
+            .map_err(|error| format!("flush: {error}"))
+    }
 }
 
 /// The keyboard and the pointer, open, each with the name it gives itself.

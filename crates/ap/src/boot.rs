@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use guest::protocol::{
     Button, COMPUTER_PORT, Computer, EXEC_PORT, KEYS_PORT, MAX_BODY, MAX_OUTPUT, OPEN_PORT, PORT,
@@ -27,7 +27,7 @@ use guest::{net, root, share};
 use vmm::block::{Block, Disk};
 use vmm::deadline::Deadline;
 use vmm::fs::{Fs, Relay as ShareRelay};
-use vmm::gpu::{Gpu, HEIGHT, Shared, WIDTH};
+use vmm::gpu::{Gpu, HEIGHT, Settle, Settling, Shared, WIDTH};
 use vmm::initramfs::{self, Entry};
 use vmm::input::{
     self as input_device, ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, EV_ABS, EV_KEY, EV_REL,
@@ -744,10 +744,20 @@ fn boot_machine(
         relays,
     };
     let lines = |line| vm.interrupt(line);
-    let mut machine = Machine::new(vm.memory(), lines, parts, run_frame, guest.input, on_report);
     let waker = guest
         .input
         .map_or_else(Arc::default, |input| Arc::clone(&input.waker));
+    // Only a machine with a desktop waits for its screen.
+    let alarm = Alarm::start(Arc::clone(&waker), parts.display.is_some());
+    let mut machine = Machine::new(
+        vm.memory(),
+        lines,
+        parts,
+        run_frame,
+        guest.input,
+        on_report,
+        Box::new(alarm),
+    );
     if let Some((device, _)) = &machine.net {
         let receiver = device.receiver();
         let waker = Arc::clone(&waker);
@@ -903,6 +913,86 @@ struct Machine<'vm, F, I> {
     /// The connection that asks for a computer-use tool, and how far the
     /// host has come with it. There is one at a time.
     computing: Option<(Connection, Computing)>,
+    /// What tells the time, and wakes the machine when a wait for the screen
+    /// to settle has come to an end.
+    clock: Box<dyn Clock + 'vm>,
+}
+
+/// The time, and an alarm, for a wait for the screen to settle, which ends
+/// on time though the guest does nothing.
+pub trait Clock {
+    fn now(&self) -> Instant;
+    /// Has [`Ports::woken`] run at `at`, or soon after, in place of any
+    /// time set before.
+    fn wake_at(&self, at: Instant);
+}
+
+/// A [`Clock`] whose alarm a thread of its own rings, through a [`Waker`],
+/// until it drops.
+struct Alarm(Arc<Ringing>);
+
+/// What the alarm's thread waits on: the time it rings at, and whether it
+/// is gone.
+#[derive(Default)]
+struct Ringing {
+    at: Mutex<(Option<Instant>, bool)>,
+    set: Condvar,
+}
+
+impl Alarm {
+    /// An alarm that rings through `waker`, with a thread only if `rings`.
+    fn start(waker: Arc<Waker>, rings: bool) -> Self {
+        let ringing = Arc::new(Ringing::default());
+        if rings {
+            let ringing = Arc::clone(&ringing);
+            thread::spawn(move || ringing.ring(&waker));
+        }
+        Alarm(ringing)
+    }
+}
+
+impl Ringing {
+    /// Wakes `waker` each time a time set comes, until the alarm drops.
+    fn ring(&self, waker: &Waker) {
+        let mut at = self.at.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            at = match *at {
+                (_, true) => return,
+                (None, false) => self.set.wait(at).unwrap_or_else(PoisonError::into_inner),
+                (Some(time), false) => match time.checked_duration_since(Instant::now()) {
+                    Some(left) if !left.is_zero() => {
+                        let waited = self.set.wait_timeout(at, left);
+                        waited.unwrap_or_else(PoisonError::into_inner).0
+                    }
+                    _ => {
+                        at.0 = None;
+                        waker.wake();
+                        at
+                    }
+                },
+            };
+        }
+    }
+}
+
+impl Clock for Alarm {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn wake_at(&self, time: Instant) {
+        let mut at = self.0.at.lock().unwrap_or_else(PoisonError::into_inner);
+        at.0 = Some(time);
+        self.0.set.notify_all();
+    }
+}
+
+impl Drop for Alarm {
+    fn drop(&mut self) {
+        let mut at = self.0.at.lock().unwrap_or_else(PoisonError::into_inner);
+        at.1 = true;
+        self.0.set.notify_all();
+    }
 }
 
 /// How far the host has come with a computer-use request.
@@ -912,6 +1002,9 @@ enum Computing {
     /// The reports still to hand to the keyboard or the pointer, the first
     /// first, each a sequence of events that the device ends with a report.
     Pressing(VecDeque<(Kind, Vec<InputEvent>)>),
+    /// The input is in its devices, and the answer waits for the screen to
+    /// settle.
+    Settling(Settling),
     /// The frames of the answer, and how many of their bytes the guest has
     /// taken.
     Answering(Vec<u8>, usize),
@@ -952,7 +1045,8 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
     /// A machine whose devices take the lines that `line` gives, in the order
     /// of their slots: the vsock device's first, then each disk's, each
     /// share's, the network device's, the display device's, and each input
-    /// device's. It sends `run_frame` once the init is ready.
+    /// device's. It sends `run_frame` once the init is ready, and tells
+    /// the time by `clock`.
     fn new(
         memory: &'vm GuestMemory,
         line: impl Fn(u32) -> I,
@@ -960,6 +1054,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
         run_frame: Option<Vec<u8>>,
         input: Option<&'vm Input>,
         on_report: F,
+        clock: Box<dyn Clock + 'vm>,
     ) -> Self {
         let mut lines = (LINE + 1..).map(&line);
         let disks = parts.disks.into_iter().zip(&mut lines).collect();
@@ -1009,6 +1104,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
             bound: BTreeMap::new(),
             opening: None,
             computing: None,
+            clock,
         }
     }
 
@@ -1172,8 +1268,8 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
 
     /// Carries out the computer-use request, as far as it can go now: reads
     /// it once it has all come, hands its reports to the keyboard or the
-    /// pointer as they have room, and sends the answer, then closes the
-    /// connection. One that ends before its answer is sent, or that comes
+    /// pointer as they have room, waits for the screen to settle, and sends
+    /// the answer, then closes the connection. One that ends before its answer is sent, or that comes
     /// before the init's request is sent or after the machine is finished,
     /// is reset. A guest that keeps its connection open both ways gets its
     /// whole answer.
@@ -1210,8 +1306,17 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                         self.computing = Some((connection, Computing::Pressing(reports)));
                         return;
                     }
-                    answer(&[ToGuest::Done])
+                    Computing::Settling(Settling::after(self.clock.now()))
                 }
+                Computing::Settling(settling) => match settling.at(self.clock.now()) {
+                    Settle::Settled => answer(&[ToGuest::Done]),
+                    Settle::Unsettled => answer(&[ToGuest::Unsettled]),
+                    Settle::Until(at) => {
+                        self.clock.wake_at(at);
+                        self.computing = Some((connection, Computing::Settling(settling)));
+                        return;
+                    }
+                },
                 Computing::Answering(frames, mut sent) => {
                     let taken = self.vsock.send(connection, &frames[sent..]);
                     sent += taken;
@@ -1567,8 +1672,14 @@ impl<F: FnMut(Report), I: Line> Ports for Machine<'_, F, I> {
         if slot == self.display_slot()
             && let Some((device, interrupt)) = self.display.as_mut()
         {
+            let drawn = device.drawn();
             if device.write(self.memory, offset, data) {
                 interrupt.pulse();
+            }
+            if device.drawn() != drawn
+                && let Some((_, Computing::Settling(settling))) = &mut self.computing
+            {
+                settling.drawn(self.clock.now());
             }
             return;
         }
@@ -1715,11 +1826,12 @@ fn protocol_failed(error: guest::protocol::ProtocolError) -> io::Error {
 mod tests {
     use super::*;
     use guest::protocol::Exec as ExecRequest;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::os::unix::net::{UnixDatagram, UnixStream};
     use std::rc::Rc;
     use std::time::Instant;
     use vmm::deadline::STEP;
+    use vmm::gpu::QUIET;
 
     fn layer(digest: &str) -> Layer {
         Layer {
@@ -2149,10 +2261,30 @@ mod tests {
         }
     }
 
+    /// A clock that a test moves by hand, and the time the machine last
+    /// asked its alarm for.
+    struct Hands {
+        now: Cell<Instant>,
+        alarm: Cell<Option<Instant>>,
+    }
+
+    struct HandClock(Rc<Hands>);
+
+    impl Clock for HandClock {
+        fn now(&self) -> Instant {
+            self.0.now.get()
+        }
+
+        fn wake_at(&self, at: Instant) {
+            self.0.alarm.set(Some(at));
+        }
+    }
+
     /// A fake guest, which drives the machine's vsock device as Linux's
     /// driver would, and keeps what the host sent on each of its ports.
     struct Driver<'a> {
         machine: Machine<'a, Reports<'a>, TestLine>,
+        hands: Rc<Hands>,
         seen: Rc<RefCell<Vec<Seen>>>,
         pulses: Rc<RefCell<Vec<u32>>>,
         tx_published: u16,
@@ -2183,6 +2315,10 @@ mod tests {
                 });
             });
             let lines = Rc::clone(&pulses);
+            let hands = Rc::new(Hands {
+                now: Cell::new(Instant::now()),
+                alarm: Cell::new(None),
+            });
             let machine = Machine::new(
                 memory,
                 move |line| TestLine(line, Rc::clone(&lines)),
@@ -2190,9 +2326,11 @@ mod tests {
                 request.map(|request| request_frame(request).unwrap()),
                 input,
                 reports,
+                Box::new(HandClock(Rc::clone(&hands))),
             );
             let mut driver = Driver {
                 machine,
+                hands,
                 seen,
                 pulses,
                 tx_published: 0,
@@ -2351,6 +2489,23 @@ mod tests {
         fn woken(&mut self) {
             self.machine.woken();
             self.collect();
+        }
+
+        fn now(&self) -> Instant {
+            self.hands.now.get()
+        }
+
+        /// The time the machine asked its alarm for, which only it clears.
+        fn alarm(&self) -> Option<Instant> {
+            self.hands.alarm.get()
+        }
+
+        /// Moves the clock to the alarm's time, and wakes the machine, as
+        /// the alarm would.
+        fn ring(&mut self) {
+            let at = self.hands.alarm.take().expect("an alarm");
+            self.hands.now.set(at);
+            self.woken();
         }
 
         /// What the host sent `port`, since this was last asked.
@@ -3078,12 +3233,22 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_is_done_once_its_events_wait_in_their_device() {
+    fn a_tool_is_done_once_its_events_wait_in_their_device_and_the_screen_settles() {
         let memory = memory();
         let input = Input::new([-1, -1]);
         let mut driver = started_desktop(&memory, &input);
+        let sent = driver.now();
         let answer = ask(&mut driver, COMPUTING, Computer::PointerMove(at(1279, 799)));
-        assert_eq!(answer, (frames(&[ToGuest::Done]), true));
+        assert_eq!(answer, (Vec::new(), false));
+        assert_eq!(driver.alarm(), Some(sent + QUIET));
+        // Waking early changes nothing.
+        driver.hands.now.set(sent + QUIET - Duration::from_nanos(1));
+        driver.woken();
+        assert_eq!(driver.received(COMPUTING), []);
+        assert_eq!(driver.alarm(), Some(sent + QUIET));
+        driver.ring();
+        assert_eq!(driver.received(COMPUTING), frames(&[ToGuest::Done]));
+        assert!(driver.shut_down(COMPUTING));
         let answer = ask(
             &mut driver,
             MORE_COMPUTING,
@@ -3121,7 +3286,7 @@ mod tests {
             driver.set_in(3, offset, value);
         }
         let mut taken = 0;
-        while driver.received(COMPUTING).is_empty() && taken < 64 {
+        while driver.alarm().is_none() && taken < 64 {
             for index in 0..size {
                 let at = u64::from(table) + u64::from(index) * 16;
                 let buffer = buffers + u64::from(index) * 8;
@@ -3138,7 +3303,10 @@ mod tests {
             driver.set_in(3, QUEUE_NOTIFY, 0);
             driver.collect();
         }
-        assert!(driver.shut_down(COMPUTING), "after {taken} rounds");
+        assert_eq!(driver.received(COMPUTING), [], "after {taken} rounds");
+        driver.ring();
+        assert_eq!(driver.received(COMPUTING), frames(&[ToGuest::Done]));
+        assert!(driver.shut_down(COMPUTING));
     }
 
     #[test]

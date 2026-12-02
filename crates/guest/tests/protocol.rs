@@ -26,6 +26,7 @@ const PNG: u8 = 18;
 const DONE: u8 = 19;
 const REFUSED: u8 = 20;
 const OPEN_DISPLAY: u8 = 21;
+const UNSETTLED: u8 = 22;
 
 fn frame(body: &[u8]) -> Vec<u8> {
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
@@ -264,6 +265,7 @@ fn every_message_survives_the_wire() {
         ToGuest::Png(b"\x89PNG".to_vec()),
         ToGuest::Png(Vec::new()),
         ToGuest::Done,
+        ToGuest::Unsettled,
         ToGuest::Refused(b"no desktop".to_vec()),
         ToGuest::OpenDisplay,
     ] {
@@ -328,6 +330,7 @@ fn an_exec_is_its_arguments_after_its_terminal_s_size() {
         frame(&[END_OF_INPUT, 0]),
         frame(&[TERMINATE, 0]),
         frame(&[OPEN_DISPLAY, 0]),
+        frame(&[UNSETTLED, 0]),
         frame(&[CONNECT]),
         frame(&[CONNECT, 1]),
         frame(&[CONNECT, 1, 2, 3]),
@@ -742,7 +745,7 @@ fn the_guest_refuses_what_only_the_host_reads() {
 
 #[test]
 fn the_host_refuses_what_only_the_guest_reads() {
-    for tag in [PNG, DONE, REFUSED] {
+    for tag in [PNG, DONE, UNSETTLED, REFUSED] {
         assert!(matches!(
             to_host(frame(&[tag])),
             Err(ProtocolError::UnknownTag(found)) if found == tag
@@ -874,6 +877,7 @@ fn every_unknown_tag_is_refused() {
             CONNECT,
             PNG,
             DONE,
+            UNSETTLED,
             REFUSED,
             OPEN_DISPLAY,
         ]

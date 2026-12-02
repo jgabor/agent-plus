@@ -110,14 +110,25 @@ const TOOLS: &str = concat!(
     r#"]}"#,
 );
 
-/// Carries out a computer-use request: returns the PNG of a screenshot, and
-/// nothing for any other tool, or why it wasn't carried out.
-pub type Host<'a> = &'a dyn Fn(&Computer) -> Result<Vec<u8>, String>;
+/// What the host did with a computer-use request it carried out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Carried {
+    /// A screenshot's PNG.
+    Png(Vec<u8>),
+    /// The tool sent its input, and the screen settled.
+    Settled,
+    /// The tool sent its input, and the screen was still changing when the
+    /// time limit passed.
+    Unsettled,
+}
+
+/// Carries out a computer-use request, or says why it wasn't.
+pub type Host<'a> = &'a dyn Fn(&Computer) -> Result<Carried, String>;
 
 /// Listens on [`PORT`] of the guest's loopback, and serves each connection
 /// from a thread of its own, as the module says, with `host` carrying out
 /// each tool.
-pub fn start(host: fn(&Computer) -> Result<Vec<u8>, String>) -> io::Result<()> {
+pub fn start(host: fn(&Computer) -> Result<Carried, String>) -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT))?;
     thread::spawn(move || accept(&listener, host));
     Ok(())
@@ -132,7 +143,7 @@ impl Drop for Held {
     }
 }
 
-fn accept(listener: &TcpListener, host: fn(&Computer) -> Result<Vec<u8>, String>) {
+fn accept(listener: &TcpListener, host: fn(&Computer) -> Result<Carried, String>) {
     let open = Arc::new(AtomicUsize::new(0));
     loop {
         let mut stream = match listener.accept() {
@@ -487,13 +498,17 @@ fn call(params: Option<&Value>, host: Host) -> Result<String, (i32, String)> {
         Some(Err(reason)) => return Ok(tool_error(&reason)),
         Some(Ok(request)) => request,
     };
-    Ok(match (host(&request), request) {
-        (Ok(png), Computer::Screenshot) => format!(
+    let done = |text: &str| format!(r#"{{"content":[{{"type":"text","text":"{text}"}}]}}"#);
+    Ok(match host(&request) {
+        Ok(Carried::Png(png)) => format!(
             r#"{{"content":[{{"type":"image","data":"{}","mimeType":"image/png"}}]}}"#,
             STANDARD.encode(png)
         ),
-        (Ok(_), _) => r#"{"content":[{"type":"text","text":"Done."}]}"#.to_owned(),
-        (Err(reason), _) => tool_error(&reason),
+        Ok(Carried::Settled) => done("Done. The screen settled."),
+        Ok(Carried::Unsettled) => {
+            done("Done. The screen was still changing when the time limit passed.")
+        }
+        Err(reason) => tool_error(&reason),
     })
 }
 
@@ -635,9 +650,10 @@ impl<'a> Arguments<'a> {
 }
 
 /// Asks the host to carry out `request`, on a connection of its own to
-/// [`COMPUTER_PORT`], and returns the PNG of a screenshot, nothing for any
-/// other tool, or the host's reason for refusing it.
-pub fn carry_out(request: &Computer) -> Result<Vec<u8>, String> {
+/// [`COMPUTER_PORT`], and returns what it did, or its reason for refusing.
+/// The host answers a tool that sends input once the screen settles, or
+/// once the time limit passes.
+pub fn carry_out(request: &Computer) -> Result<Carried, String> {
     let failed = |error: io::Error| format!("can't ask the host: {error}");
     let mut host = linux::connect_to_host(COMPUTER_PORT).map_err(failed)?;
     ToHost::Computer(request.clone())
@@ -647,7 +663,13 @@ pub fn carry_out(request: &Computer) -> Result<Vec<u8>, String> {
     loop {
         match ToGuest::read(&mut host) {
             Ok(Some(ToGuest::Png(part))) => png.extend(part),
-            Ok(Some(ToGuest::Done)) => return Ok(png),
+            Ok(Some(ToGuest::Done)) => {
+                return Ok(match request {
+                    Computer::Screenshot => Carried::Png(png),
+                    _ => Carried::Settled,
+                });
+            }
+            Ok(Some(ToGuest::Unsettled)) => return Ok(Carried::Unsettled),
             Ok(Some(ToGuest::Refused(reason))) => {
                 return Err(String::from_utf8_lossy(&reason).into_owned());
             }
@@ -692,14 +714,16 @@ mod tests {
     struct FakeHost(RefCell<Vec<Computer>>);
 
     impl FakeHost {
-        fn carry_out(&self, request: &Computer) -> Result<Vec<u8>, String> {
+        fn carry_out(&self, request: &Computer) -> Result<Carried, String> {
             self.0.borrow_mut().push(request.clone());
             match request {
-                Computer::Screenshot => Ok(b"\x89PNG".to_vec()),
+                Computer::Screenshot => Ok(Carried::Png(b"\x89PNG".to_vec())),
                 Computer::PointerMove(Point { x: 1280.., .. }) => {
                     Err("(1280, 0) is outside the 1280 by 800 screen".to_owned())
                 }
-                _ => Ok(Vec::new()),
+                // Text that starts a spinner.
+                Computer::Type(text) if text == "spin" => Ok(Carried::Unsettled),
+                _ => Ok(Carried::Settled),
             }
         }
     }
@@ -864,8 +888,9 @@ mod tests {
             call(6, "scroll", r#"{"x":0,"y":0,"dx":-2,"dy":3}"#),
             call(7, "key", r#"{"keys":"ctrl+l"}"#),
             call(8, "type", r#"{"text":"Hi \"you\"\n"}"#),
+            call(9, "type", r#"{"text":"spin"}"#),
             post(
-                r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"screenshot"}}"#,
+                r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"screenshot"}}"#,
             ),
         ];
         let answers = exchange(&calls.concat(), &host);
@@ -896,6 +921,7 @@ mod tests {
                 },
                 Computer::Key("ctrl+l".to_owned()),
                 Computer::Type("Hi \"you\"\n".to_owned()),
+                Computer::Type("spin".to_owned()),
                 Computer::Screenshot,
             ]
         );
@@ -912,9 +938,14 @@ mod tests {
         assert_eq!(text(screenshot, &["content", "0", "type"]), "image");
         assert_eq!(text(screenshot, &["content", "0", "mimeType"]), "image/png");
         assert_eq!(text(screenshot, &["content", "0", "data"]), "iVBORw==");
-        for answer in &answers[1..8] {
+        let unsettled = "Done. The screen was still changing when the time limit passed.";
+        for (answer, said) in answers[1..9].iter().zip(
+            ["Done. The screen settled."; 7]
+                .into_iter()
+                .chain([unsettled]),
+        ) {
             let result = answer.get("result").unwrap();
-            assert_eq!(text(result, &["content", "0", "text"]), "Done.");
+            assert_eq!(text(result, &["content", "0", "text"]), said);
             assert_eq!(result.get("isError"), None);
         }
     }

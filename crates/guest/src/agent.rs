@@ -276,6 +276,7 @@ pub fn serve(
             | ToGuest::OpenDisplay
             | ToGuest::Png(_)
             | ToGuest::Done
+            | ToGuest::Unsettled
             | ToGuest::Refused(_) => {
                 return Err(ProtocolError::Malformed);
             }

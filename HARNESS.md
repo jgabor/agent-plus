@@ -297,11 +297,13 @@ build script is allowed only in a dependency listed in
 **The compositor's exception.** The workspace member named `compositor`
 ships outside `ap`, and its tree is the only one that may link C:
 `xkbcommon` links libxkbcommon. Its tree may also build `cc` and
-`pkg-config`, and `smithay`, `wayland-backend`, and `cc` may hold C files,
-when the features it uses compile and probe nothing, as the build with a
-failing `CC` shows. These five packages are allowed only where every path to
-them comes through the compositor, so a crate that depends on it shares the
-exception. `ap`'s tree holds neither `smithay` nor `xkbcommon`.
+`pkg-config`, and `smithay`, `wayland-backend`, and `cc` may hold C sources
+and headers, but no assembly or prebuilt library. The features the
+compositor uses must compile and probe nothing, as the audit of their build
+scripts and the build with a failing `CC` show. These five packages are
+allowed only where every path to them comes through the compositor, so a
+crate that depends on it shares the exception. `ap`'s tree holds neither
+`smithay` nor `xkbcommon`.
 
 **Removed-check floor.** The base is the commit where the branch left
 `origin/main`. For each promise, the gate counts the checks that quote it in the

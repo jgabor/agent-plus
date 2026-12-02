@@ -47,6 +47,10 @@ const COMPOSITOR_ONLY: [&str; 5] = [
 /// The packages of `COMPOSITOR_ONLY` whose C files the floor allows.
 const COMPOSITOR_C_FILES: [&str; 3] = ["smithay", "wayland-backend", "cc"];
 
+/// The extensions of the C files that `COMPOSITOR_C_FILES` may hold. Their
+/// assembly and prebuilt libraries are still findings.
+const C_FILES: [&str; 2] = ["c", "h"];
+
 /// The packages that make a program link C, which `ap`, a static binary,
 /// can't.
 const NOT_IN_AP: [&str; 2] = ["smithay", "xkbcommon"];
@@ -483,15 +487,23 @@ fn inspect_package(
 
     let manifest = Path::new(text(package, "manifest_path")?);
     let directory = manifest.parent().ok_or("a manifest has no parent")?;
-    if excepted && COMPOSITOR_C_FILES.contains(&name) {
-        return Ok(());
-    }
+    let allowed: &[&str] = if excepted && COMPOSITOR_C_FILES.contains(&name) {
+        &C_FILES
+    } else {
+        &[]
+    };
     let mut visited = HashSet::new();
-    find_foreign_files(directory, true, &label, findings, &mut visited).map_err(|e| e.to_string())
+    find_foreign_files(directory, true, &label, allowed, findings, &mut visited)
+        .map_err(|e| e.to_string())
 }
 
-fn is_foreign(name: &str) -> bool {
+/// Whether a file is C, assembly, or a prebuilt library, unless its extension
+/// is `allowed`.
+fn is_foreign(name: &str, allowed: &[&str]) -> bool {
     let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+    if extension.is_some_and(|e| allowed.contains(&e)) {
+        return false;
+    }
     extension.is_some_and(|e| FOREIGN_EXTENSIONS.contains(&e)) || name.contains(".so.")
 }
 
@@ -501,6 +513,7 @@ fn find_foreign_files(
     directory: &Path,
     is_top: bool,
     label: &str,
+    allowed: &[&str],
     findings: &mut BTreeSet<String>,
     visited: &mut HashSet<PathBuf>,
 ) -> std::io::Result<()> {
@@ -516,9 +529,9 @@ fn find_foreign_files(
         };
         if kind.is_dir() {
             if !(is_top && (name == "target" || name == ".git")) {
-                find_foreign_files(&path, false, label, findings, visited)?;
+                find_foreign_files(&path, false, label, allowed, findings, visited)?;
             }
-        } else if kind.is_file() && name.to_str().is_some_and(is_foreign) {
+        } else if kind.is_file() && name.to_str().is_some_and(|n| is_foreign(n, allowed)) {
             findings.insert(format!(
                 "{label}: contains {}, which is C, assembly, or a prebuilt library",
                 path.display()
@@ -571,8 +584,8 @@ mod tests {
     /// A made-up workspace of `ap` and the compositor, with `edges` as
     /// `(from, to, kind)`, where kind is `normal` or `build`. Each package
     /// has a directory of its own under the system's temporary directory, and
-    /// the packages in `with_c` hold a C file.
-    fn findings_for(name: &str, edges: &[(&str, &str, &str)], with_c: &[&str]) -> Vec<String> {
+    /// `files` are paths in those directories, such as `smithay/probe.c`.
+    fn findings_for(name: &str, edges: &[(&str, &str, &str)], files: &[&str]) -> Vec<String> {
         let root = env::temp_dir().join(format!("xtask-floors-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let mut names: Vec<&str> = vec!["ap", COMPOSITOR, "vmm"];
@@ -587,9 +600,6 @@ mod tests {
         for name in &names {
             let directory = root.join(name);
             fs::create_dir_all(&directory).unwrap();
-            if with_c.contains(name) {
-                fs::write(directory.join("probe.c"), "int main(void) { return 0; }\n").unwrap();
-            }
             let source = if members.contains(name) {
                 "null"
             } else {
@@ -625,6 +635,9 @@ mod tests {
             packages.join(","),
             nodes.join(",")
         );
+        for file in files {
+            fs::write(root.join(file), "").unwrap();
+        }
         let built = Built {
             target_side: &built,
             host_side: &built,
@@ -654,15 +667,19 @@ mod tests {
     fn the_compositor_may_reach_the_c_that_harness_md_names() {
         let mut tree = COMPOSITOR_TREE.to_vec();
         tree.push(("wayland-sys", "pkg-config", "build"));
-        let with_c = ["smithay", "wayland-backend", "cc"];
-        assert_eq!(findings_for("compositor", &tree, &with_c), [""; 0]);
+        let files = ["smithay/probe.c", "wayland-backend/shim.c", "cc/detect.c"];
+        assert_eq!(findings_for("compositor", &tree, &files), [""; 0]);
     }
 
     #[test]
     fn the_compositor_may_reach_no_other_c() {
         let mut tree = COMPOSITOR_TREE.to_vec();
         tree.push(("wayland-sys", "cmake", "build"));
-        let findings = findings_for("other-c", &tree, &["wayland-sys", "xkbcommon"]);
+        let findings = findings_for(
+            "other-c",
+            &tree,
+            &["wayland-sys/probe.c", "xkbcommon/probe.c"],
+        );
         assert!(
             findings
                 .iter()
@@ -679,6 +696,25 @@ mod tests {
             findings
                 .iter()
                 .any(|f| f.starts_with("xkbcommon 1.0.0: contains")),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn the_compositor_may_reach_no_assembly_or_prebuilt_library() {
+        let files = [
+            "smithay/probe.S",
+            "wayland-backend/libshim.a",
+            "cc/detect.h",
+        ];
+        let findings = findings_for("not-c", &COMPOSITOR_TREE, &files);
+        let found: Vec<&str> = findings
+            .iter()
+            .filter_map(|f| f.split_once(": contains").map(|(label, _)| label))
+            .collect();
+        assert_eq!(
+            found,
+            ["smithay 1.0.0", "wayland-backend 1.0.0"],
             "{findings:?}"
         );
     }
@@ -715,7 +751,11 @@ mod tests {
         for name in COMPOSITOR_ONLY {
             let mut tree = COMPOSITOR_TREE.to_vec();
             tree.push(("vmm", name, "normal"));
-            let findings = findings_for(&format!("vmm-{name}"), &tree, &["smithay", "cc"]);
+            let findings = findings_for(
+                &format!("vmm-{name}"),
+                &tree,
+                &["smithay/probe.c", "cc/detect.c"],
+            );
             assert!(
                 findings
                     .iter()

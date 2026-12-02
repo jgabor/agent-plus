@@ -1165,12 +1165,6 @@ fn callback_request(server: process::Child) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-/// A port nothing on the host's loopback holds.
-fn free_port() -> u16 {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    listener.local_addr().unwrap().port()
-}
-
 /// A socket bound to `port` on the host's loopback, or to a free port for
 /// 0, and its port. It doesn't listen. A bind to port 0, or a connection
 /// out, never gets a port that it holds. A shared socket sets
@@ -1302,9 +1296,15 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
     let unblocked = "SigBlk:\t0000000000000000\n";
     let pid = run.run.0.id();
 
+    // Each callback port is held until the run ends, so that nothing else
+    // takes it. `ap` can still bind a held port, so a bind it shouldn't
+    // make, on the declined one, would show.
+    let reserved = [0, 1, 2].map(|_| reserve(0, true).unwrap());
+    let [first, second, declined] = reserved.each_ref().map(|(_, port)| *port);
+
     // A harness signs in through a page whose URL names its callback on
     // `localhost`, encoded, and listens on IPv6, as Node does for that name.
-    let port = free_port();
+    let port = first;
     let server = serve_callback(&scratch, &name, "::1", port);
     let page = sign_in_page();
     let target = format!(
@@ -1335,7 +1335,7 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
     assert_eq!(listening_on(pid, port), Vec::<String>::new());
 
     // A callback on `127.0.0.1`, as written, reaches IPv4.
-    let port = free_port();
+    let port = second;
     let server = serve_callback(&scratch, &name, "127.0.0.1", port);
     let url = format!("https://sign-in.example/?redirect_uri=http://127.0.0.1:{port}/cb");
     ask(&scratch, &mut run, &name, &url, 2, b'y');
@@ -1350,7 +1350,7 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
     );
 
     // A no binds nothing, and nor does a URL that names no callback.
-    let port = free_port();
+    let port = declined;
     let url = format!("https://sign-in.example/?redirect_uri=http://localhost:{port}/");
     ask(&scratch, &mut run, &name, &url, 3, b'n');
     assert_eq!(listening_on(pid, port), Vec::<String>::new());
@@ -1379,6 +1379,7 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
 
     run.type_line("exit");
     assert_eq!(run.exit_status().code(), Some(STATUS));
+    drop(reserved);
 }
 
 /// A program for the guest that listens on its loopback, at the address and

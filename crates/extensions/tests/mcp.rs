@@ -665,7 +665,7 @@ fn a_key_given_twice_is_an_error() {
 
 // spec(MCP): A file with a key twice in any one object, even one that `ap` doesn't read, fails the build, and the error names the file and the key.
 #[test]
-fn a_key_twice_in_any_object_is_an_error_that_names_it() {
+fn a_key_twice_in_any_object_of_a_file_names_the_file_and_the_key() {
     let twice = r#"{"a": [{"b": 1, "b": 2}]}"#;
     let plugins = |entry: &str, rest: &str| {
         format!(r#"{{"$schema": "{SCHEMA}", "mcpServers": {{"s": {entry}}}{rest}}}"#)

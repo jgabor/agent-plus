@@ -654,6 +654,14 @@ impl Share {
         })
     }
 
+    /// Whether this is an `ro` share and `request` would change it, which
+    /// fails with `EROFS` before anything else.
+    fn refuses_as_read_only(&self, request: &Request) -> bool {
+        let opened = |flags: u32| request.opcode == OPEN && writes(flags as i32);
+        self.read_only
+            && (WRITES.contains(&request.opcode) || u32_at(request.body, 0).is_some_and(opened))
+    }
+
     fn node(&self, node: u64) -> Result<&Node, i32> {
         self.nodes.get(&node).ok_or(libc::ESTALE)
     }
@@ -901,9 +909,6 @@ impl Share {
 
     fn open(&mut self, node: u64, body: &[u8]) -> Answer {
         let flags = u32_at(body, 0).ok_or(libc::EINVAL)? as i32;
-        if writes(flags) && self.read_only {
-            return Err(libc::EROFS);
-        }
         let found = self.node(node)?;
         if !is(found.mode, libc::S_IFREG) {
             return Err(libc::EINVAL);
@@ -1605,10 +1610,8 @@ impl Server {
             (Some(found), rules) => {
                 // A write to an `ro` share fails with a read-only error, as
                 // SPEC.md's SHARE says, whatever a rule says.
-                let read_only = matches!(found, Served::Direct(found) if found.read_only)
-                    && (WRITES.contains(&request.opcode)
-                        || request.opcode == OPEN
-                            && u32_at(request.body, 0).is_some_and(|flags| writes(flags as i32)));
+                let read_only =
+                    matches!(found, Served::Direct(found) if found.refuses_as_read_only(&request));
                 let refused = match rules.as_ref() {
                     Some(rules) if !read_only => rules.refuse(&request),
                     _ => Ok(()),
@@ -1695,7 +1698,7 @@ fn file_share_allows(request: &Request) -> bool {
 /// The answer to a request, or `None` for one that gets no answer.
 fn dispatch(share: &mut Share, request: &Request) -> Option<Answer> {
     let Request { node, body, .. } = *request;
-    if WRITES.contains(&request.opcode) && share.read_only {
+    if share.refuses_as_read_only(request) {
         return Some(Err(libc::EROFS));
     }
     if share.only.is_some() && !file_share_allows(request) {

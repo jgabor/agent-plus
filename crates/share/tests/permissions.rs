@@ -79,7 +79,7 @@ fn readlink(guest: &mut Guest, path: &str) -> i32 {
 #[test]
 fn a_read_rule_denies_reading_and_listing_its_path_and_everything_beneath() {
     let tree = project("permissions-read");
-    for root in each_mode(&tree) {
+    for (mode, root) in each_mode(&tree).enumerate() {
         let rules = [("-read:3", ".env"), ("-read:3", "secrets")];
         let mut guest = ruled(root, &rules);
         for path in [".env", "secrets/key", "secrets/inner/deep"] {
@@ -87,8 +87,8 @@ fn a_read_rule_denies_reading_and_listing_its_path_and_everything_beneath() {
         }
         let env = guest.walk(".env").unwrap();
         // An `ro` share refuses to open it for writing first.
-        let refused = guest.open(env, O_RDWR);
-        assert!(matches!(refused, Err(EACCES | EROFS)), "{refused:?}");
+        let refused = if mode == 0 { EROFS } else { EACCES };
+        assert_eq!(guest.open(env, O_RDWR), Err(refused));
         assert_eq!(opendir(&mut guest, "secrets"), EACCES);
         assert_eq!(opendir(&mut guest, "secrets/inner"), EACCES);
         assert_eq!(readlink(&mut guest, "secrets/alias"), EACCES);

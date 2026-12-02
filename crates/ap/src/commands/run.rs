@@ -40,7 +40,10 @@
 //! Each run with `PERSIST sessions` holds a shared `flock` on a file beside
 //! the history it mounts, for as long as it lasts. `--resume` takes that
 //! lock alone first, so it fails while another run is active in the same
-//! directory, then shares it. It reads the history on your host for the
+//! directory, then shares it. The kernel lets the lock go before it shares
+//! it again, so two `--resume`s that start in that instant can both
+//! resume, and a run that starts while `--resume` reads the history waits
+//! for it. It reads the history on your host for the
 //! harness's latest session in the run's working directory, as
 //! [`ap::adapter::latest_session`] says, and starts the harness with that
 //! session's ID, and with the prompt from `-p` or none, never `PROMPT`.

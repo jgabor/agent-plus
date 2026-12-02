@@ -1800,16 +1800,30 @@ fn same_session(input: &str, claude: bool, codex: bool) {
         )
     })()
     .unwrap_or(false);
-    let refused = complete.split_inclusive('\n').any(|line| {
+    // Only the lines each harness's rule reads count: Claude Code's up to
+    // its first message from you, and Codex's first.
+    let refuses = |line: &str| {
         let twice = |value: &extensions::json::Value| {
             (value.as_object()).is_some_and(|members| extensions::json::repeated(members).is_some())
         };
         extensions::json::parse(line)
             .is_none_or(|value| twice(&value) || value.get("payload").is_some_and(twice))
-    });
-    for (harness, ours, theirs) in [
-        ("Claude Code", claude, theirs_claude),
-        ("Codex", codex, theirs_codex),
+    };
+    let user = |line: &Option<Value>| {
+        (line.as_ref())
+            .and_then(|line| line.get("type"))
+            .and_then(Value::as_str)
+            == Some("user")
+    };
+    let read_by_claude = lines.iter().position(user).map_or(usize::MAX, |at| at + 1);
+    let refused_claude = complete
+        .split_inclusive('\n')
+        .take(read_by_claude)
+        .any(refuses);
+    let refused_codex = complete.split_inclusive('\n').take(1).any(refuses);
+    for (harness, ours, theirs, refused) in [
+        ("Claude Code", claude, theirs_claude, refused_claude),
+        ("Codex", codex, theirs_codex, refused_codex),
     ] {
         assert!(
             ours == theirs || (theirs && refused),

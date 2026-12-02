@@ -244,8 +244,8 @@ fn codex() -> bool {
 
 /// The file of the session `id`, where the real harness keeps it. Claude
 /// Code keeps a session in a directory for the working directory, named
-/// for its path with each character that isn't a letter or a digit as `-`.
-/// Codex keeps one file for a session, whose name ends in `-<id>.jsonl`, in
+/// for its path with each character that isn't an ASCII letter or digit as
+/// `-`, once for each UTF-16 unit. Codex keeps one file for a session, whose name ends in `-<id>.jsonl`, in
 /// a directory for the day it started, and goes on writing that file. A
 /// new one is named `new`.
 fn session_file(id: &str, new: String) -> Result<PathBuf, String> {
@@ -266,9 +266,13 @@ fn session_file(id: &str, new: String) -> Result<PathBuf, String> {
         }
         false => {
             let directory = env::current_dir().map_err(|e| e.to_string())?;
-            let named: String = (directory.to_string_lossy().chars())
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                .collect();
+            let mut named = String::new();
+            for c in directory.to_string_lossy().chars() {
+                match c.is_ascii_alphanumeric() {
+                    true => named.push(c),
+                    false => named.extend(std::iter::repeat_n('-', c.len_utf16())),
+                }
+            }
             Ok(history.join(named).join(format!("{id}.jsonl")))
         }
     }

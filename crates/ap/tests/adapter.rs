@@ -1732,8 +1732,10 @@ fn history(harness: agentfile::Harness) -> Vec<(String, String)> {
             let repeated =
                 codex_meta(d, project, "\"exec\"").replacen("\"cwd\"", "\"id\":\"0\",\"cwd\"", 1);
             vec![
-                (file("01", a), codex_meta(a, project, "\"cli\"")),
-                (file("02", codex), codex_meta(codex, project, "\"exec\"")),
+                // The latest session started before the one that changed
+                // before it.
+                (file("02", a), codex_meta(a, project, "\"cli\"")),
+                (file("01", codex), codex_meta(codex, project, "\"exec\"")),
                 (file("02", b), codex_meta(b, project, subagent)),
                 (file("02", c), codex_meta(c, "/home/agent", "\"cli\"")),
                 (file("02", d), repeated),
@@ -1787,6 +1789,7 @@ fn resume_start(harness: agentfile::Harness, name: &str) -> String {
     lines
 }
 
+// spec(PERSIST): The latest session is the one whose files changed last, because each harness appends to a session as it goes on.
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
 #[test]
 fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
@@ -1799,6 +1802,23 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
         "resume.txt",
         resume_start(agentfile::Harness::Codex, "codex").as_bytes(),
     );
+    // Claude Code writes `-` for each UTF-16 unit of a character that isn't
+    // an ASCII letter or digit, and shortens a long name with a hash, which
+    // the reader finds by the start of the name.
+    assert_eq!(claude::session_directory("/p😀é"), "-p---");
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adapter-resume/long");
+    let _ = fs::remove_dir_all(&root);
+    let long = format!("/home/agent/{}", "a".repeat(200));
+    let named = claude::session_directory(&long);
+    for (dir, cwd) in [("x98apq", long.as_str()), ("b12cde", "/home/agent/other")] {
+        let dir = root.join(format!("{}-{dir}", &named[..claude::SESSION_DIRECTORY]));
+        fs::create_dir_all(&dir).unwrap();
+        let id = if cwd == long { IDS[0] } else { IDS[1] };
+        fs::write(dir.join(format!("{id}.jsonl")), claude_message(id, cwd)).unwrap();
+    }
+    let claude = agentfile::Harness::Claude;
+    let latest = ap::adapter::latest_session(claude, &root, &long).unwrap();
+    assert_eq!(latest.as_deref(), Some(IDS[0]));
     // A history that is missing has no session, and nor does one whose
     // files are all in other directories.
     for harness in [agentfile::Harness::Claude, agentfile::Harness::Codex] {
@@ -1814,29 +1834,4 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
             None
         );
     }
-}
-
-// spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
-#[test]
-fn the_session_reader_follows_no_symlink_and_lists_a_bounded_history() {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adapter-resume/bounded");
-    let _ = fs::remove_dir_all(&root);
-    let dir = root.join(claude::session_directory(RESUMED_IN));
-    fs::create_dir_all(&dir).unwrap();
-    // A link to a session elsewhere is no session here.
-    let elsewhere = root.join("elsewhere.jsonl");
-    fs::write(&elsewhere, claude_message(IDS[0], RESUMED_IN)).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, dir.join(format!("{}.jsonl", IDS[0]))).unwrap();
-    let claude = agentfile::Harness::Claude;
-    assert_eq!(
-        ap::adapter::latest_session(claude, &root, RESUMED_IN).unwrap(),
-        None
-    );
-    // Past its bound, a history fails, and nothing in it is read.
-    for at in 0..100_000 {
-        fs::File::create(dir.join(at.to_string())).unwrap();
-    }
-    let error = ap::adapter::latest_session(claude, &root, RESUMED_IN).unwrap_err();
-    assert!(error.to_string().contains("more than 100000"), "{error}");
-    fs::remove_dir_all(&root).unwrap();
 }

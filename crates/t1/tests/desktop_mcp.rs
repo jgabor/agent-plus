@@ -313,6 +313,9 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
     assert_eq!(events.lines().count(), 46, "{events}");
 }
 
+/// SPEC.md's `Agents calling agents` serves the server in every guest. Only
+/// the `desktop` tier serves it until the tools for calling agents come, so
+/// this check holds what every other tier does today, not the contract.
 #[test]
 fn a_run_with_no_desktop_serves_nothing_on_the_server_s_port() {
     let (status, stdout, stderr) = boot(false, "absent", &[]);

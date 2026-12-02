@@ -431,7 +431,7 @@ fn answer(body: &[u8], host: Host) -> Option<Answer> {
     };
     let id = id?;
     let params = match message.get("params") {
-        None => None,
+        None | Some(Value::Null) => None,
         Some(params @ Value::Object(members)) if json::repeated(members).is_none() => Some(params),
         Some(_) => {
             let error = error(&id, INVALID_PARAMS, "params is an object");
@@ -530,7 +530,7 @@ fn computer(name: &str, arguments: Option<&Value>) -> Option<Result<Computer, St
                 "click" => Computer::Click {
                     at: at()?,
                     button: arguments.button()?,
-                    count: arguments.number("count", 0, u8::MAX.into(), Some(1))? as u8,
+                    count: arguments.number("count", 1, 3, Some(1))? as u8,
                 },
                 "drag" => Computer::Drag {
                     from: at()?,
@@ -966,8 +966,8 @@ mod tests {
             ),
             (
                 "click",
-                r#"{"x":1,"y":1,"count":256}"#,
-                "count is a whole number from 0 to 255",
+                r#"{"x":1,"y":1,"count":0}"#,
+                "count is a whole number from 1 to 3",
             ),
             (
                 "scroll",
@@ -1038,6 +1038,8 @@ mod tests {
         let sent = post(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{}}"#);
         assert_eq!(error(&sent), ("3".to_owned(), "-32602".to_owned()));
         let sent = post(r#"{"jsonrpc":"2.0","id":4,"method":"ping"}"#);
+        assert_eq!(result(&sent), Value::Object(Vec::new()));
+        let sent = post(r#"{"jsonrpc":"2.0","id":5,"method":"ping","params":null}"#);
         assert_eq!(result(&sent), Value::Object(Vec::new()));
     }
 

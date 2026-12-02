@@ -374,3 +374,98 @@ fn a_change_the_journey_reads_since_the_base_record_walks_it() {
         );
     }
 }
+
+/// A PR that changes only what no test reads runs no test, and its record
+/// keeps its base record's spec counts, though the tests would prove none. No
+/// test fetched the pinned kernel, so the record keeps its base record's size
+/// of it too.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_change_no_test_reads_runs_no_test() {
+    let base = record(1, 0, "kernel_bytes = 21\n");
+    let budgets = format!("{BUDGETS}\n[[budget]]\nkey = \"kernel_bytes\"\nname = \"Kernel\"\n");
+    let pin = "version = \"1\"\nsha256 = \"083c89b4717f7e0be368ddf18af5cc26fb24ccd6c4e7f070226d37225b35b1b2\"\n";
+    let repo = Repo::with(
+        "tests-unread",
+        &[
+            ("harness/ledger/3.toml", base.as_str()),
+            ("harness/budgets.toml", budgets.as_str()),
+            ("guest/kernel/pin.toml", pin),
+        ],
+        &[("AGENTS.md", "# Rules\n")],
+    );
+    let output = repo.output(standing_in(&repo).args(["merge", "9"]));
+    assert_merged(&repo, &output);
+    assert!(
+        stderr(&output).contains(
+            "tests: nothing a test reads changed since the base's record, so no test ran"
+        ),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        stdout(&output).contains("skip tests\n"),
+        "{}",
+        stdout(&output)
+    );
+    let calls = repo.calls();
+    assert!(
+        !calls.contains("Proving: tests") && !calls.contains("cargo test"),
+        "{calls}"
+    );
+    // The floors, the lint, and the spec checks that need no test result ran.
+    for check in [
+        "pass floors",
+        "pass lint",
+        "pass spec",
+        "pass checks-kept",
+        "pass hills",
+    ] {
+        assert!(
+            stdout(&output).contains(check),
+            "{check}: {}",
+            stdout(&output)
+        );
+    }
+    let record = repo.origin(&["show", &format!("{}:harness/ledger/7.toml", repo.head())]);
+    assert!(
+        record.contains("spec = { proven = 1, promises = 2, tested = false }\n"),
+        "{record}"
+    );
+    assert!(record.contains("\nkernel_bytes = 21\n"), "{record}");
+    assert_eq!(last_post(&repo), "success spec 1 of 2, journey 0 of 1");
+}
+
+/// A PR that changes a path just off the list, which a test reads, runs the
+/// tests, and so does one whose base has moved by a change that no record
+/// counted.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_change_a_test_reads_since_the_base_record_runs_the_tests() {
+    let base = record(0, 0, "");
+    for (name, path) in [
+        ("tests-read", "HARNESS.md"),
+        ("tests-unrecorded", "AGENTS.md"),
+    ] {
+        let repo = Repo::with(
+            name,
+            &[("harness/ledger/3.toml", base.as_str())],
+            &[(path, "# Text\n")],
+        );
+        if name == "tests-unrecorded" {
+            repo.advance_main("docs.txt", "from main\n");
+        }
+        let output = repo.output(standing_in(&repo).args(["merge", "9"]));
+        assert_merged(&repo, &output);
+        let calls = repo.calls();
+        assert!(
+            calls.contains("Proving: tests") && calls.contains("cargo test"),
+            "{name}: {calls}"
+        );
+        let record = repo.origin(&["show", &format!("{}:harness/ledger/7.toml", repo.head())]);
+        assert!(
+            record.contains("spec = { proven = 0, promises = 2 }\n"),
+            "{name}: {record}"
+        );
+    }
+}

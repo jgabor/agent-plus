@@ -21,6 +21,9 @@ pub struct Record {
     host: String,
     pub proven: usize,
     pub promises: usize,
+    /// Whether the proof ran the tests. When it didn't, the spec counts are
+    /// its base record's.
+    pub tested: bool,
     pub passing: usize,
     pub steps: usize,
     /// Whether the proof walked the journey. When it didn't, the journey
@@ -182,9 +185,10 @@ impl Record {
         let base = self.base.as_deref().map_or(String::new(), |base| {
             format!("base = {}\n", toml::quoted(base))
         });
+        let tested = if self.tested { "" } else { ", tested = false" };
         let walked = if self.walked { "" } else { ", walked = false" };
         let mut text = format!(
-            "issue = {}\npr = {}\ncommit = {}\n{base}date = {}\nhost = {}\nspec = {{ proven = {}, promises = {} }}\njourney = {{ passing = {}, steps = {}{walked} }}\nreason = {}\n\n[budgets]\n",
+            "issue = {}\npr = {}\ncommit = {}\n{base}date = {}\nhost = {}\nspec = {{ proven = {}, promises = {}{tested} }}\njourney = {{ passing = {}, steps = {}{walked} }}\nreason = {}\n\n[budgets]\n",
             self.issue,
             self.pr,
             toml::quoted(&self.commit),
@@ -225,13 +229,10 @@ impl Record {
             host: string(&table, "host")?,
             proven: count(spec, "proven")?,
             promises: count(spec, "promises")?,
+            tested: flag(spec, "tested")?,
             passing: count(journey, "passing")?,
             steps: count(journey, "steps")?,
-            walked: match journey.get("walked") {
-                None => true,
-                Some(Value::Bool(walked)) => *walked,
-                Some(_) => return Err("`walked` isn't true or false".to_string()),
-            },
+            walked: flag(journey, "walked")?,
             reason: string(&table, "reason")?,
             budgets: read_values(&table, "budgets")?,
             seconds: optional(&table, "seconds", Seconds::parse)?,
@@ -363,6 +364,16 @@ fn count(table: &Table, key: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("`{key}` isn't a count"))
 }
 
+/// A flag that a record writes only when it is false, so a record without it
+/// reads as true.
+fn flag(table: &Table, key: &str) -> Result<bool, String> {
+    match table.get(key) {
+        None => Ok(true),
+        Some(Value::Bool(flag)) => Ok(*flag),
+        Some(_) => Err(format!("`{key}` isn't true or false")),
+    }
+}
+
 fn string(table: &Table, key: &str) -> Result<String, String> {
     table
         .str(key)
@@ -400,6 +411,7 @@ pub fn record(issue: &str, pr: &str) -> Result<Verdict, Problem> {
     let scores = Scores {
         proven: score.proven,
         promises: score.promises.len(),
+        tested: true,
         passing,
         steps,
         walked: true,
@@ -421,6 +433,7 @@ pub fn record(issue: &str, pr: &str) -> Result<Verdict, Problem> {
 pub struct Scores {
     pub proven: usize,
     pub promises: usize,
+    pub tested: bool,
     pub passing: usize,
     pub steps: usize,
     pub walked: bool,
@@ -428,7 +441,9 @@ pub struct Scores {
 
 /// The record for `commit`. Budgets that weren't measured keep their last
 /// values, and the bench's result is used only if it was for this commit. The
-/// sizes of the pinned guest files are read every time.
+/// sizes of the pinned guest files are read whenever the tests ran, which
+/// fetch them. Otherwise nothing that a test reads changed since the last
+/// record, the pins included, so its sizes stand.
 pub fn compose(
     root: &Path,
     issue: usize,
@@ -444,7 +459,9 @@ pub fn compose(
         budgets.extend(measured.budgets);
         reason = measured.reason;
     }
-    budgets.extend(bench::pinned_sizes(root, commit)?);
+    if scores.tested {
+        budgets.extend(bench::pinned_sizes(root, commit)?);
+    }
     Ok(Record {
         issue,
         pr,
@@ -454,6 +471,7 @@ pub fn compose(
         host: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
         proven: scores.proven,
         promises: scores.promises,
+        tested: scores.tested,
         passing: scores.passing,
         steps: scores.steps,
         walked: scores.walked,
@@ -624,6 +642,7 @@ mod tests {
             host: "linux-x86_64".to_string(),
             proven: 417,
             promises: 812,
+            tested: true,
             passing: 7,
             steps: 19,
             walked: true,
@@ -736,21 +755,29 @@ mod tests {
         assert_eq!((record.seconds, record.downloads), (None, None));
     }
 
-    /// A record says only that a journey didn't run, so every record from
-    /// before reads as one that ran.
+    /// A record says only that the tests or the journey didn't run, so every
+    /// record from before reads as one where both ran.
     #[test]
-    fn a_journey_that_did_not_run_is_said_and_round_trips() {
-        let walked = sample("");
+    fn tests_or_a_journey_that_did_not_run_are_said_and_round_trip() {
+        let ran = sample("").render();
         assert!(
-            walked
-                .render()
-                .contains("journey = { passing = 7, steps = 19 }\n")
+            ran.contains("spec = { proven = 417, promises = 812 }\n"),
+            "{ran}"
+        );
+        assert!(
+            ran.contains("journey = { passing = 7, steps = 19 }\n"),
+            "{ran}"
         );
         let carried = Record {
+            tested: false,
             walked: false,
             ..sample("")
         };
         let text = carried.render();
+        assert!(
+            text.contains("spec = { proven = 417, promises = 812, tested = false }\n"),
+            "{text}"
+        );
         assert!(
             text.contains("journey = { passing = 7, steps = 19, walked = false }\n"),
             "{text}"
@@ -768,6 +795,7 @@ mod tests {
             ("proven = 417", "proven = -1"),
             ("steps = 19", "steps = \"19\""),
             ("steps = 19 }", "steps = 19, walked = \"no\" }"),
+            ("promises = 812 }", "promises = 812, tested = 0 }"),
             ("[budgets]\n", ""),
             ("boot_ms = 141.2\n", "boot_ms = \"fast\"\n"),
         ] {

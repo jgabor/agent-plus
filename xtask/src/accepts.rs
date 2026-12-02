@@ -600,7 +600,18 @@ pub fn prove(
     let place = lock::place(tree, scoring.slot)?;
     let mut hold = place.share()?;
     telling(SLOT)?;
-    let merging = Merging { prepare, starting };
+    // What differs since the base's record decides what this proof can keep
+    // of it, in place of running what earned it.
+    let since = since_record(tree, &commit)?;
+    let untested = since
+        .as_ref()
+        .filter(|(_, changed)| changed.iter().all(|path| covers(&UNTESTED, path)))
+        .map(|(record, _)| record);
+    let merging = Merging {
+        prepare,
+        starting,
+        untested,
+    };
     let score = match gate::check(tree, &mut hold, Some(&merging))? {
         (failed, Some(score)) if failed.is_empty() => score,
         (failed, _) => return Ok(Err(failed)),
@@ -618,7 +629,11 @@ pub fn prove(
     } else {
         None
     };
-    let (passing, steps, walked) = match unwalked(tree, &commit)? {
+    let unwalked = since
+        .as_ref()
+        .filter(|(_, changed)| !changed.iter().any(|path| journey::reads(path)))
+        .map(|(record, _)| record);
+    let (passing, steps, walked) = match unwalked {
         Some(base) => {
             eprintln!(
                 "journey: nothing it reads changed since the base's record, so no step ran, and the record keeps that record's counts. HARNESS.md says what it reads"
@@ -647,6 +662,7 @@ pub fn prove(
     let scores = Scores {
         proven: score.proven,
         promises: score.promises.len(),
+        tested: untested.is_none(),
         passing,
         steps,
         walked,
@@ -813,45 +829,52 @@ fn has_hill_line(body: &str) -> bool {
     body.lines().any(|line| line.trim().starts_with("Hill:"))
 }
 
-/// What no count is read from: a path, or a directory that ends in `/`.
-const NO_COUNT: [&str; 5] = [
-    "AGENTS.md",
-    "HARNESS.md",
-    "harness/tasks/",
-    ".github/",
-    "xtask/tests/",
-];
+/// What no test reads: a path, or a directory that ends in `/`. A proof of a
+/// change to nothing else runs no test. A test fails while a test names one of
+/// them where it reads the tree. `HARNESS.md` isn't one, because a test of
+/// `waits.rs` reads it.
+const UNTESTED: [&str; 3] = [".github/", "AGENTS.md", "harness/tasks/"];
 
-/// The paths that differ between two commits, each ended by a NUL.
-fn changed(root: &Path, from: &str, to: &str) -> Result<String, Problem> {
-    base::git_text(
-        root,
-        &["diff", "--name-only", "--no-renames", "-z", from, to],
-    )
+/// What no count is read from, besides what no test reads.
+const NO_COUNT: [&str; 2] = ["HARNESS.md", "xtask/tests/"];
+
+/// Whether one of `entries`, each a path or a directory that ends in `/`, is
+/// `path` or holds it.
+pub fn covers(entries: &[&str], path: &str) -> bool {
+    entries
+        .iter()
+        .any(|entry| path == *entry || (entry.ends_with('/') && path.starts_with(entry)))
 }
 
-/// The base's record, when nothing that the journey reads differs between the
-/// commit that wrote it and the rebased head, so that its journey counts are
-/// this tree's. The newest record that can be a floor is the one read, and
+/// The paths that differ between two commits.
+fn changed(root: &Path, from: &str, to: &str) -> Result<Vec<String>, Problem> {
+    let listing = base::git_text(
+        root,
+        &["diff", "--name-only", "--no-renames", "-z", from, to],
+    )?;
+    Ok(listing
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// The base's record, and what differs between the commit that wrote it and
+/// the rebased head. The newest record that can be a floor is the one read, and
 /// anything that merged after it without one is in the difference.
-fn unwalked(tree: &Path, commit: &str) -> Result<Option<Record>, Problem> {
+fn since_record(tree: &Path, commit: &str) -> Result<Option<(Record, Vec<String>)>, Problem> {
     let Some((record, written)) = ledger::newest_held(tree, commit)? else {
         return Ok(None);
     };
     let changed = changed(tree, &written, "HEAD")?;
-    Ok((!changed.split('\0').any(journey::reads)).then_some(record))
+    Ok(Some((record, changed)))
 }
 
 /// Whether `head` changes a path that a count can come from.
 fn can_raise_a_count(root: &Path, commit: &str, head: &str) -> Result<bool, Problem> {
     Ok(changed(root, commit, head)?
-        .split('\0')
-        .filter(|path| !path.is_empty())
-        .any(|path| {
-            !NO_COUNT
-                .iter()
-                .any(|quiet| path == *quiet || (quiet.ends_with('/') && path.starts_with(quiet)))
-        }))
+        .iter()
+        .any(|path| !covers(&UNTESTED, path) && !covers(&NO_COUNT, path)))
 }
 
 /// Whether the change can move a budget: the product's code, what it is built
@@ -859,8 +882,8 @@ fn can_raise_a_count(root: &Path, commit: &str, head: &str) -> Result<bool, Prob
 /// what was measured is judged.
 fn budget_can_change(tree: &Path, commit: &str) -> Result<bool, Problem> {
     Ok(changed(tree, commit, "HEAD")?
-        .split('\0')
-        .any(affects_a_budget))
+        .iter()
+        .any(|path| affects_a_budget(path)))
 }
 
 /// The packages under `crates/` that `ap` and `fake-harness` are built from,
@@ -892,17 +915,19 @@ fn affects_a_budget(path: &str) -> bool {
         let (package, rest) = inside.split_once('/').unwrap_or((inside, ""));
         return !NOT_BENCHED.contains(&package) && !rest.starts_with("tests/");
     }
-    path.starts_with(".cargo/")
-        || path.starts_with("guest/kernel/")
-        || [
+    covers(
+        &[
+            ".cargo/",
+            "guest/kernel/",
             "Cargo.toml",
             "Cargo.lock",
             "rust-toolchain.toml",
             "harness/budgets.toml",
             "xtask/src/accepts.rs",
             "xtask/src/bench.rs",
-        ]
-        .contains(&path)
+        ],
+        path,
+    )
 }
 
 /// Whether the PR changes the xtask that proves it. Its tests aren't part of
@@ -944,9 +969,12 @@ pub fn proves_with_its_own(tree: &Path, main: &str, mode: Mode) -> Result<bool, 
 #[cfg(test)]
 mod tests {
     use super::{
-        BENCHED, Band, Listed, NOT_BENCHED, Posted, acceptance, acceptances, affects_a_budget,
-        approved, over_band, unapproved,
+        BENCHED, Band, Listed, NOT_BENCHED, Posted, UNTESTED, acceptance, acceptances,
+        affects_a_budget, approved, covers, over_band, unapproved,
     };
+    use crate::{score, workspace};
+    use std::fs;
+    use std::path::{Component, Path, PathBuf};
 
     const OWNER: &str = "o";
 
@@ -1034,6 +1062,193 @@ mod tests {
             BENCHED,
             "`BENCHED` must be what `ap` and `fake-harness` are built from"
         );
+    }
+
+    #[test]
+    fn a_path_on_the_untested_list_is_one_of_them_or_under_one() {
+        for path in [
+            ".github/workflows/x.yml",
+            "AGENTS.md",
+            "harness/tasks/worker.md",
+        ] {
+            assert!(covers(&UNTESTED, path), "{path}");
+        }
+        for path in [
+            "HARNESS.md",
+            "AGENTS.md.orig",
+            "crates/ap/AGENTS.md",
+            "harness/tasks.md",
+            "harness/journey.toml",
+            "SPEC.md",
+        ] {
+            assert!(!covers(&UNTESTED, path), "{path}");
+        }
+    }
+
+    /// The scan finds that a test of `waits.rs` reads `HARNESS.md`.
+    #[test]
+    fn no_test_reads_a_path_on_the_untested_list() {
+        let read = read_by_tests();
+        assert!(
+            read.contains(&("xtask/src/waits.rs".to_string(), "HARNESS.md".to_string())),
+            "{read:?}"
+        );
+        for (file, path) in read {
+            // A directory that holds one is read when it is walked, but the
+            // root is where every test starts.
+            let holds = |entry: &&str| !path.is_empty() && entry.starts_with(&format!("{path}/"));
+            assert!(
+                !covers(&UNTESTED, &path) && !UNTESTED.iter().any(holds),
+                "`{file}` reads `{path}`, so `UNTESTED` mustn't name it"
+            );
+        }
+    }
+
+    /// Each file in the workspace, and each path in the tree that it can read
+    /// in a test. A test reads the tree from a path that `workspace::root()`,
+    /// `CARGO_MANIFEST_DIR`, `include_str!`, or `include_bytes!` starts, or
+    /// from its package's directory, where it runs, with `..`. So each string
+    /// in a function whose code names one of them is taken as a path from the
+    /// root, from its package, and from its file's directory, and so is a
+    /// string that starts with `..` anywhere. A function that reads through a
+    /// helper or a constant that another function or the module holds isn't
+    /// seen, because many tests name these paths in the trees they make.
+    fn read_by_tests() -> Vec<(String, String)> {
+        let root = workspace::root().unwrap().canonicalize().unwrap();
+        let mut read = Vec::new();
+        for package in workspace::packages(&root).unwrap() {
+            for file in score::rust_files(&package.directory).unwrap() {
+                let text = fs::read_to_string(&file).unwrap();
+                let shown = file.strip_prefix(&root).unwrap().display().to_string();
+                for (code, strings) in functions(&text) {
+                    let reaches = code.contains("workspace::root(")
+                        || code.contains("include_str!(")
+                        || code.contains("include_bytes!(")
+                        || strings.contains(&"CARGO_MANIFEST_DIR");
+                    let directories = [&root, &package.directory, file.parent().unwrap()];
+                    for string in strings.iter().filter(|s| !s.contains(char::is_whitespace)) {
+                        // `concat!` puts a string that starts with `/` after a
+                        // directory.
+                        let string = string.trim_start_matches('/');
+                        if !reaches && !string.starts_with("..") {
+                            continue;
+                        }
+                        read.extend(
+                            directories
+                                .iter()
+                                .filter_map(|directory| inside(&root, &directory.join(string)))
+                                .map(|path| (shown.clone(), path)),
+                        );
+                    }
+                }
+            }
+        }
+        read
+    }
+
+    #[test]
+    fn the_scanner_reads_strings_raw_strings_and_code_apart() {
+        let text = concat!(
+            "const A: &str = r##\"\nfn not_one() {}\n\"# \"##;\n",
+            "fn a() {\n",
+            "    // \"not\" a string\n",
+            "    /* nor \" this */\n",
+            "    let c = ['\"', '\\\"'];\n",
+            "    f(\"x\\\"y\", r#\"z\"w\"#);\n",
+            "}\n",
+            "pub(crate) fn b() {}\n",
+        );
+        let functions = functions(text);
+        assert_eq!(functions.len(), 3, "{functions:?}");
+        assert_eq!(functions[0].1, ["\nfn not_one() {}\n\"# "]);
+        let (code, strings) = &functions[1];
+        assert_eq!(strings, &["x\\\"y", "z\"w"]);
+        assert!(code.contains("f(, );"), "{code}");
+        assert!(!code.contains("nor"), "{code}");
+        assert_eq!(functions[2].0, "pub(crate) fn b() {}\n");
+        let root = Path::new("/r");
+        assert_eq!(
+            inside(root, Path::new("/r/xtask/../AGENTS.md")).unwrap(),
+            "AGENTS.md"
+        );
+        assert_eq!(inside(root, Path::new("/r/..")), None);
+    }
+
+    /// Each function in `text`, from the line that starts it to the next, and
+    /// what comes before the first: its code with its strings and comments
+    /// left out, and its strings as they are written, escapes and all. A line
+    /// inside a string or a comment starts no function.
+    fn functions(text: &str) -> Vec<(String, Vec<&str>)> {
+        let starts = |line: &str| {
+            line.split_whitespace()
+                .find(|word| {
+                    !word.starts_with("pub") && !["async", "const", "unsafe"].contains(word)
+                })
+                .is_some_and(|word| word == "fn")
+        };
+        let mut functions = vec![(String::new(), Vec::new())];
+        let mut rest = text;
+        let mut line_start = true;
+        while let Some(c) = rest.chars().next() {
+            if line_start && starts(rest.split('\n').next().unwrap_or("")) {
+                functions.push((String::new(), Vec::new()));
+            }
+            let (code, strings) = functions.last_mut().unwrap();
+            line_start = false;
+            let hashes = rest
+                .strip_prefix('r')
+                .map(|raw| raw.len() - raw.trim_start_matches('#').len());
+            if rest.starts_with("//") {
+                rest = rest.find('\n').map_or("", |end| &rest[end..]);
+            } else if let Some(comment) = rest.strip_prefix("/*") {
+                rest = comment.find("*/").map_or("", |end| &comment[end + 2..]);
+            } else if rest.starts_with("'\"'") {
+                rest = &rest[3..];
+            } else if rest.starts_with("'\\\"'") {
+                rest = &rest[4..];
+            } else if let Some(hashes) = hashes.filter(|n| rest[1 + n..].starts_with('"')) {
+                let raw = &rest[2 + hashes..];
+                let end = format!("\"{}", "#".repeat(hashes));
+                let close = raw.find(&end).unwrap_or(raw.len());
+                strings.push(&raw[..close]);
+                rest = raw.get(close + end.len()..).unwrap_or("");
+            } else if let Some(plain) = rest.strip_prefix('"') {
+                let mut close = plain.len();
+                let mut escaped = false;
+                for (at, c) in plain.char_indices() {
+                    match c {
+                        '\\' if !escaped => escaped = true,
+                        '"' if !escaped => {
+                            close = at;
+                            break;
+                        }
+                        _ => escaped = false,
+                    }
+                }
+                strings.push(&plain[..close]);
+                rest = plain.get(close + 1..).unwrap_or("");
+            } else {
+                code.push(c);
+                line_start = c == '\n';
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+        functions
+    }
+
+    /// `path` from `root`, with each `..` taken, when it is inside.
+    fn inside(root: &Path, path: &Path) -> Option<String> {
+        let mut resolved = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::ParentDir => {
+                    resolved.pop();
+                }
+                Component::CurDir => {}
+                other => resolved.push(other),
+            }
+        }
+        Some(resolved.strip_prefix(root).ok()?.to_str()?.to_string())
     }
 
     fn reasons(items: &[&str]) -> Vec<String> {

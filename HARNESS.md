@@ -234,6 +234,8 @@ bench doesn't measure them. Nothing compares them, so they can't have a target
 or a band. Every record reads them from the copies that T1 fetches into
 `target/guest`. A missing copy, or one whose digest isn't the one its pin
 names, is a problem. A refreshed record reads them too, from the rebased tree.
+A record whose proof ran no test keeps its base record's, because its pins
+are that record's.
 
 The bench compares the medians of 15 interleaved pairs of base and candidate
 runs. A change that worsens a budget by more than its band fails, unless its
@@ -694,9 +696,9 @@ files = 2
 | Field | Meaning |
 |---|---|
 | `commit` | The rebased head that was gated. The merge is that tree plus this record |
-| `spec`, `journey` | Scores at that commit. `journey` adds `walked = false` when the proof walked no step, and its counts are then its base record's |
+| `spec`, `journey` | Scores at that commit. `spec` adds `tested = false` when the proof ran no test, and `journey` adds `walked = false` when it walked no step. The counts are then its base record's |
 | `reason` | Required when a budget is outside its band, otherwise empty |
-| `budgets` | Every budget's latest value. One this change didn't measure carries over from the previous record. The pinned sizes are read for every record |
+| `budgets` | Every budget's latest value. One this change didn't measure carries over from the previous record. The pinned sizes are read for every record whose proof ran the tests |
 | `seconds` | Where the proof's time went: the waits for the merge slot, a place, and the activity lock, then `handoff` if the merge waited for the slot and a verdict was noted, then `start`, then each phase that ran, in the order it began: `lint`, `tests`, `t2`, `journey`, `bench`, and `own_xtask`. `handoff` is how much of the merge's wait came after the newest verdict of a merge that held the slot before it. `start` is the time from taking the slot to the start of the lint, by the clock, so a wait in between counts in it too. `steps` holds each journey step that ran, by its id, and `programs` the ten test programs that took longest, by package and cargo's name for each |
 | `downloads` | What the journey and the bench fetched: the pinned OS layers their stores gained, and the other files that they and the journey's download cache gained |
 
@@ -1086,13 +1088,19 @@ to be staged: teach the reader first, and change the file in a later PR.
 4. Post `pending` on the branch's current head. Run the gate on the rebased
    head, the journey without `spend` steps if
    [something it reads changed](#journey), and the bench if a budget can be
-   affected. If the PR changes `xtask/` outside `xtask/tests/`, its own xtask
-   then runs them too. A lowered count fails `merge`, and passes `prepare`. So
-   does a PR that [waits for the owner](#what-waits-for-the-owner), and `merge`
-   fails it before the gate runs. A PR with no `Hill: none, <reason>` line fails
-   before the gate runs too, if its `Hill:` line gives no reason, or if it
-   changes only paths that no count comes from: `AGENTS.md`, `HARNESS.md`,
-   `harness/tasks/`, `.github/`, and `xtask/tests/`. An exact revert under
+   affected. The gate runs no test when only paths that no test reads differ
+   between the commit that holds the base's record and the rebased head:
+   `AGENTS.md`, `harness/tasks/`, and `.github/`, which `UNTESTED` in
+   `accepts.rs` lists. It still runs the floors, the lint, and the spec checks
+   that need no test result, and says why on stderr. The record then keeps
+   that record's spec counts, and says `tested = false`. If the PR changes
+   `xtask/` outside `xtask/tests/`, its own xtask then runs them too. A
+   lowered count fails `merge`, and passes `prepare`. So does a PR that
+   [waits for the owner](#what-waits-for-the-owner), and `merge` fails it
+   before the gate runs. A PR with no `Hill: none, <reason>` line fails before
+   the gate runs too, if its `Hill:` line gives no reason, or if it changes
+   only paths that no count comes from: those that no test reads,
+   `HARNESS.md`, and `xtask/tests/`. An exact revert under
    `prepare` skips the bench, because its base may be what doesn't build. If the
    rebase or this proof fails, the command posts `failure` on the branch's
    current head and pushes nothing.
@@ -1239,9 +1247,9 @@ PR's proof and its squash. The refresh lets both go before it proves `main`.
    PRs are proven before it: `Queued, next`, `Queued, 1 PR ahead`, or
    `Queued, 2 PRs ahead`.
 3. Run `cargo xtask prepare <pr> --keep-budgets` for each as its own process.
-   It runs no bench. The new record reads the sizes of the pinned layer and
-   kernel from the rebased tree, as every record does, so it follows a pin
-   that `main` changed. It keeps the reason and the other budget values of the
+   It runs no bench. The new record has the sizes of the pinned layer and
+   kernel that the rebased tree pins, so it follows a pin that `main`
+   changed. It keeps the reason and the other budget values of the
    record at the tip of the branch, and `prepare` fails if the tip has none.
 4. Once a PR's head has `success`, `refresh` squashes it, if its auto-merge is
    still armed, its head is the one that was proven, it still closes the issue

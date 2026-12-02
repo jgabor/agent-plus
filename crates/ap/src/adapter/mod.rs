@@ -266,8 +266,9 @@ struct Listing {
 
 impl Listing {
     /// Lists the regular files in `dir`, or in its directories `depth`
-    /// levels down whose names are `named`, as Codex names a day's. A
-    /// missing `dir` has none.
+    /// levels down whose names are `named`, such as Codex's days, or the
+    /// directories Claude Code names for a long path. A missing `dir` has
+    /// none.
     fn list(&mut self, dir: &Path, depth: usize, named: &dyn Fn(&[u8]) -> bool) -> io::Result<()> {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
@@ -705,11 +706,32 @@ mod tests {
                 .unwrap(),
             id
         );
-        // Past its bound, a history fails, and nothing in it is read.
-        for at in 0..10 {
-            File::create(dir.join(at.to_string())).unwrap();
+        // Of more files than it reads, it reads those that changed last.
+        let changed = |path: &Path, seconds: u64| {
+            let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        };
+        for at in 0..SESSION_TRIES {
+            let other = dir.join(at.to_string());
+            File::create(&other).unwrap();
+            changed(&other, 2_000_000_000);
         }
-        let error = latest_within(claude, &root, directory, 10).unwrap_err();
+        let entries = SESSION_TRIES + 1;
+        changed(&file, 2_000_000_001);
+        let latest = latest_within(claude, &root, directory, entries).unwrap();
+        assert_eq!(latest.as_deref(), Some(id));
+        changed(&file, 1_000_000_000);
+        assert_eq!(
+            latest_within(claude, &root, directory, entries).unwrap(),
+            None
+        );
+        // Past its bound, a history fails, and nothing in it is read.
+        let error = latest_within(claude, &root, directory, SESSION_TRIES).unwrap_err();
         assert!(error.to_string().contains("too many"), "{error}");
         fs::remove_dir_all(&root).unwrap();
     }

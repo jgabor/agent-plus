@@ -2174,8 +2174,8 @@ moving it over the old one, and writes others in place.
   submitted again. A non-empty `-p` is submitted, and the run is headless
   unless you add `-i`. Without one, the run is interactive. A session
   continues on the agent's current image, even after a rebuild.
-- The latest session is the one whose files changed last, because each
-  harness appends to a session as it goes on.
+- The latest session is the one whose session file changed last, because
+  each harness appends to that file as the session goes on.
 
 ### PERMISSIONS
 

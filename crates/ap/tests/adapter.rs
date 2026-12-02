@@ -1789,7 +1789,7 @@ fn resume_start(harness: agentfile::Harness, name: &str) -> String {
     lines
 }
 
-// spec(PERSIST): The latest session is the one whose files changed last, because each harness appends to a session as it goes on.
+// spec(PERSIST): The latest session is the one whose session file changed last, because each harness appends to that file as the session goes on.
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
 #[test]
 fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {

@@ -245,9 +245,10 @@ fn codex() -> bool {
 /// The file of the session `id`, where the real harness keeps it. Claude
 /// Code keeps a session in a directory for the working directory, named
 /// for its path with each character that isn't an ASCII letter or digit as
-/// `-`, once for each UTF-16 unit. Codex keeps one file for a session, whose name ends in `-<id>.jsonl`, in
-/// a directory for the day it started, and goes on writing that file. A
-/// new one is named `new`.
+/// `-`, once for each UTF-16 unit, though not shortened past 200
+/// characters, as the real one is. Codex keeps one file for a session,
+/// whose name ends in `-<id>.jsonl`, in a directory for the day it started,
+/// and goes on writing that file. A new one is named `new`.
 fn session_file(id: &str, new: String) -> Result<PathBuf, String> {
     let history = history();
     match codex() {

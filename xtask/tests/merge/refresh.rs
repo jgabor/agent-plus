@@ -1,8 +1,3 @@
-use super::counts::with_base;
-use super::prepare::{last_post, posts};
-use super::slot::{MAIN_UNDER_THE_SLOT, assert_merged_after, merge_ten_during};
-use super::timeout::{assert_stray_stopped, standing_in, stray};
-use super::waits::assert_unproven;
 use super::*;
 
 /// One row of `gh pr list`.
@@ -94,19 +89,6 @@ impl Repo {
         .unwrap();
     }
 
-    /// A branch for another PR, cut from `main`. `pr` is what `gh pr view` says.
-    pub(super) fn other_pr(&self, number: u64, branch: &str, pr: &Pr) {
-        self.git(&["checkout", "-q", "main"]);
-        self.git(&["checkout", "-q", "-b", branch]);
-        self.write(&format!("{branch}.txt"), "x\n");
-        self.commit();
-        self.git(&["push", "-q", "origin", branch]);
-        self.git(&["checkout", "-q", BRANCH]);
-        let json = pr_json(pr, pr.state).replace(BRANCH, branch);
-        fs::write(self.bin.join(format!("pr-{number}.json")), json).unwrap();
-        fs::write(self.bin.join(format!("branch-{number}")), branch).unwrap();
-    }
-
     /// Adds the record that an earlier `prepare` leaves at the tip of a branch.
     fn prepared(&self, branch: &str, issue: u64, reason: &str) {
         self.git(&["checkout", "-q", branch]);
@@ -116,10 +98,6 @@ impl Repo {
         self.commit();
         self.git(&["push", "-q", "origin", branch]);
         self.git(&["checkout", "-q", BRANCH]);
-    }
-
-    pub(super) fn head_of(&self, branch: &str) -> String {
-        self.origin(&["rev-parse", &format!("refs/heads/{branch}")])
     }
 
     /// From a checkout of `main`, as the workflow runs it.

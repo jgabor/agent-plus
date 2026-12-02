@@ -1,15 +1,11 @@
-//! Runs `merge` against a bare origin. Wrappers on `PATH` for `git` and `cargo`
-//! and a fake `gh` log every call, and can kill `xtask` at a chosen call, so
-//! that each step of the merge is tested for recovery. No test reaches GitHub.
-
-#![cfg_attr(
-    not(target_os = "linux"),
-    expect(
-        dead_code,
-        unused_imports,
-        reason = "the tests that use them need Linux"
-    )
-)]
+// What the programs of `merge`'s tests share. Each program includes it with
+// `include!`, and runs the tests of some of the modules beside it, so that no
+// program runs long.
+//
+// The tests run `merge` against a bare origin. Wrappers on `PATH` for `git`
+// and `cargo` and a fake `gh` log every call, and can kill `xtask` at a chosen
+// call, so that each step of the merge is tested for recovery. No test
+// reaches GitHub.
 
 use std::env;
 use std::fs;
@@ -22,20 +18,6 @@ use std::time::{Duration, Instant};
 
 #[path = "../common/mod.rs"]
 mod common;
-
-mod asking;
-mod basics;
-mod counts;
-mod floor;
-mod kept;
-mod land;
-mod mains_xtask;
-mod prepare;
-mod refresh;
-mod slot;
-mod timeout;
-mod tools;
-mod waits;
 
 const SPEC: &str = "# A\n\nOne. Two.\n";
 const CHECK_ONE: &str = "// spec(A): One.\n#[test]\nfn one() {}\n";
@@ -238,9 +220,17 @@ fn tmp() -> &'static Path {
     Path::new(env!("CARGO_TARGET_TMPDIR"))
 }
 
-/// Where a variant of this xtask is built.
+/// Where a variant of this xtask is built. Each program of these tests builds
+/// its own, because the programs can run at once.
+fn variant_directory(name: &str) -> PathBuf {
+    tmp()
+        .join("variants")
+        .join(env!("CARGO_CRATE_NAME"))
+        .join(name)
+}
+
 fn variant_binary(name: &str) -> PathBuf {
-    tmp().join("variants").join(name).join("target/debug/xtask")
+    variant_directory(name).join("target/debug/xtask")
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -256,10 +246,10 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// This xtask with one edit, built once per run of these tests. It judges a
-/// PR differently from the xtask that `main` holds in a test.
+/// This xtask with one edit, built once per run of a program of these tests.
+/// It judges a PR differently from the xtask that `main` holds in a test.
 fn variant(name: &str, file: &str, from: &str, to: &str) -> PathBuf {
-    let directory = tmp().join("variants").join(name);
+    let directory = variant_directory(name);
     if directory.exists() {
         fs::remove_dir_all(&directory).unwrap();
     }
@@ -653,6 +643,23 @@ impl Repo {
                 .env("KILL_WHEN", when),
         )
     }
+
+    /// A branch for another PR, cut from `main`. `pr` is what `gh pr view` says.
+    fn other_pr(&self, number: u64, branch: &str, pr: &Pr) {
+        self.git(&["checkout", "-q", "main"]);
+        self.git(&["checkout", "-q", "-b", branch]);
+        self.write(&format!("{branch}.txt"), "x\n");
+        self.commit();
+        self.git(&["push", "-q", "origin", branch]);
+        self.git(&["checkout", "-q", BRANCH]);
+        let json = pr_json(pr, pr.state).replace(BRANCH, branch);
+        fs::write(self.bin.join(format!("pr-{number}.json")), json).unwrap();
+        fs::write(self.bin.join(format!("branch-{number}")), branch).unwrap();
+    }
+
+    fn head_of(&self, branch: &str) -> String {
+        self.origin(&["rev-parse", &format!("refs/heads/{branch}")])
+    }
 }
 
 #[track_caller]
@@ -705,3 +712,524 @@ fn assert_refused(repo: &Repo, output: &Output, message: &str) {
     assert!(!repo.calls().contains("gh pr merge"), "{}", repo.calls());
     assert!(!repo.calls().contains("git push"), "{}", repo.calls());
 }
+
+/// When the fake `gh` says auto-merge was armed, unless the PR's `armed-`
+/// file names a time. It comes before every comment the fake posts.
+const ARMED_AT: &str = "2026-01-01T00:00:00Z";
+
+/// The day of the fake's clock, whose minutes count the times it posts.
+const CLOCK: &str = "2026-01-02";
+
+impl Repo {
+    /// The next minute of the fake's clock, as `post_comment` takes it.
+    fn tick(&self) -> String {
+        let clock = self.bin.join("clock");
+        let tick =
+            fs::read_to_string(&clock).map_or(0, |text| text.trim().parse::<u32>().unwrap()) + 1;
+        fs::write(&clock, format!("{tick}\n")).unwrap();
+        format!("{CLOCK}T{:02}:{:02}:00Z", tick / 60, tick % 60)
+    }
+
+    /// Wrappers for `git` and `cargo`, and the fake `gh`. Each logs the call.
+    /// `KILL_ON` kills `xtask` at the first call containing it, `KILL_WHEN`
+    /// says whether before or after doing the call, `HANG_ON` makes a matching
+    /// call sleep for `HANG_FOR` seconds, or 3, and with `HANG_UNTIL` a later
+    /// matching call sleeps until that many seconds after the first one
+    /// started. `RUN_ON` runs `RUN_COMMAND` just before the first matching call,
+    /// even one that then hangs. `PAUSE_ON` makes each matching call that
+    /// shares the merge's pipe to its supervisor write `w` to it, which would
+    /// pause the timeout. The fake `gh` keeps the newest state posted on each
+    /// commit, and gives it back when asked for that commit's status. It
+    /// posts a comment with `post_comment`, at the next minute of `clock`.
+    /// `STAND_IN_PROOF` stands in for the proof's cargo work, as its own
+    /// comment says.
+    fn write_tools(&self) {
+        let bin = self.bin.display();
+        let prelude = format!(
+            r#"#!/bin/sh
+call="$(basename "$0") $*"
+echo "$call" >> '{bin}/calls'
+post_comment() {{
+  body="$(cat; echo .)"; body="${{body%.}}"
+  printf '%s\n' "$body" >> '{bin}/pr-comments'
+  tick=$(( $(cat '{bin}/clock' 2>/dev/null || echo 0) + 1 )); echo "$tick" > '{bin}/clock'
+  at=$(printf '{CLOCK}T%02d:%02d:00Z' $((tick / 60)) $((tick % 60)))
+  printf '%s' "$body" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' |
+    awk -v at="$at" 'BEGIN {{ printf "[\"o\",\"%s\",\"%s\",\"", at, at }} {{ printf "%s\\n", $0 }} END {{ print "\"]" }}' >> '{bin}/pr-acceptances'
+}}
+maybe_kill() {{
+  if [ -n "$KILL_ON" ] && [ ! -f '{bin}/killed' ] && [ "$KILL_WHEN" = "$1" ]; then
+    case "$call" in *"$KILL_ON"*) : > '{bin}/killed'; kill -9 "$PPID"; exit 9 ;; esac
+  fi
+}}
+if [ -n "$RUN_ON" ] && [ ! -f '{bin}/ran' ]; then
+  case "$call" in *"$RUN_ON"*) : > '{bin}/ran'; eval "$RUN_COMMAND" ;; esac
+fi
+if [ -n "$PAUSE_ON" ] && [ -p /dev/fd/0 ]; then
+  case "$call" in *"$PAUSE_ON"*) echo "$call" >> '{bin}/paused'; printf w >&0 ;; esac
+fi
+if [ -n "$HANG_ON" ]; then
+  case "$call" in *"$HANG_ON"*)
+    if [ -n "$HANG_UNTIL" ] && [ -f '{bin}/hung' ]; then
+      left=$(( $(cat '{bin}/hung') + HANG_UNTIL - $(date +%s) ))
+      exec sleep $(( left > 0 ? left : 0 ))
+    fi
+    date +%s > '{bin}/hung'; exec sleep "${{HANG_FOR:-3}}" ;;
+  esac
+fi
+maybe_kill before
+"#
+        );
+        for tool in ["git", "cargo"] {
+            let (path, built) = if tool == "cargo" {
+                let cargo = common::toolchain().join("cargo");
+                let stand_ins = format!("{}{STAND_IN_PROOF}", stand_in_build());
+                (cargo.display().to_string(), stand_ins)
+            } else {
+                (real(tool), String::new())
+            };
+            let script =
+                format!("{prelude}{built}'{path}' \"$@\"\ncode=$?\nmaybe_kill after\nexit $code\n");
+            let file = self.bin.join(tool);
+            common::write_tool(&file, &script);
+        }
+        let git = real("git");
+        let origin = self.origin.display();
+        let gh = format!(
+            r#"{prelude}case "$1 $2" in
+  "repo view") echo '{{"nameWithOwner":"o/r","owner":{{"login":"o"}}}}' ;;
+  "pr view") case "$*" in
+    *autoMergeRequest*) if [ -f "{bin}/merged-$3" ]; then state=MERGED; else state=OPEN; fi
+      if [ -f "{bin}/armed-$3" ] && [ ! -f "{bin}/disarmed-$3" ]; then at=$(cat "{bin}/armed-$3")
+        auto='{{"mergeMethod":"SQUASH","enabledAt":"'"${{at:-{ARMED_AT}}}"'"}}'; else auto=null; fi
+      branch=$(cat "{bin}/branch-$3" 2>/dev/null || echo '{BRANCH}')
+      head=$('{git}' --git-dir '{origin}' rev-parse "refs/heads/$branch")
+      printf '{{"state":"%s","headRefOid":"%s","autoMergeRequest":%s}}\n' "$state" "$head" "$auto" ;;
+    *) if [ -f "{bin}/pr-$3.json" ]; then cat "{bin}/pr-$3.json"; elif [ -f '{bin}/merged' ]; then cat '{bin}/pr-merged.json'; else cat '{bin}/pr.json'; fi ;;
+  esac ;;
+  "pr list") if [ -f '{bin}/prs.json' ]; then cat '{bin}/prs.json'; else echo '[]'; fi ;;
+  "issue list") cat '{bin}/issues.json' ;;
+  "pr comment") if [ -f '{bin}/comment-fails' ]; then echo 'gh: no comment (HTTP 403)' >&2; exit 1; fi
+    post_comment; echo 'https://github.com/o/r/pull/9#issuecomment-5' ;;
+  "pr merge") case "$*" in *--disable-auto*) : > "{bin}/disarmed-$3"; exit 0 ;; esac
+    if [ -f '{bin}/merge-fails' ]; then echo 'no merge' >&2; exit 1; fi
+    echo merged >> '{bin}/merges'; : > "{bin}/merged-$3"
+    if [ "$3" = 9 ]; then echo "$9" > '{bin}/merged'; fi
+    if [ -f '{bin}/merge-fails-late' ]; then echo 'no branch to delete' >&2; exit 1; fi ;;
+  "issue view") cat '{bin}/issue.json' ;;
+  "api -X") case "$4" in */labels*) n="${{4%/labels*}}"; n="${{n##*/}}"
+      if [ -f "{bin}/refuse-label-$n" ]; then echo 'gh: Resource not accessible by integration (HTTP 403)' >&2; exit 1; fi
+      exit 0 ;;
+      */issues/*) if [ -f "{bin}/refuse-close-${{4##*/}}" ]; then echo 'gh: Resource not accessible by integration (HTTP 403)' >&2; exit 1; fi
+      exit 0 ;; esac
+    if [ -f '{bin}/status-fails' ]; then echo 'no status' >&2; exit 1; fi
+    if [ -f '{bin}/pending-fails' ] && [ "$6" = state=pending ]; then echo 'no pending' >&2; exit 1; fi
+    printf '{{"statuses":[{{"context":"xtask/gate","state":"%s","description":"%s"}}]}}\n' "${{6#state=}}" "${{10#description=}}" > "{bin}/status-${{4##*/}}" ;;
+  "api repos/"*/comments) case "$*" in *@json*) cat '{bin}/pr-acceptances' ;; *) cat '{bin}/pr-comments' ;; esac 2>/dev/null
+    exit 0 ;;
+  "api repos/"*) if [ -f '{bin}/status-read-fails' ]; then echo 'no status to read' >&2; exit 1; fi
+    posted="${{2#*/commits/}}"; posted="{bin}/status-${{posted%/status}}"
+    if [ -f "$posted" ]; then cat "$posted"; else echo '{{"statuses":[]}}'; fi ;;
+  *) echo "unexpected gh call: $*" >&2; exit 3 ;;
+esac
+code=$?
+maybe_kill after
+exit $code
+"#
+        );
+        let file = self.bin.join("gh");
+        common::write_tool(&file, &gh);
+    }
+}
+
+/// The fixture has no xtask to build, so a merge that builds one in a tree
+/// gets the test's own binary, or the variant that a marker in the tree names.
+fn stand_in_build() -> String {
+    format!(
+        r#"if [ "$1 $2 $3 $4 $5" = "build --quiet --package xtask --target-dir" ]; then
+  built='{own}'
+  if grep -qs 'variant: unprotected' xtask/src/merge.rs; then built='{unprotected}'; fi
+  if grep -qs 'variant: failing' xtask/src/journey.rs; then built='{failing}'; fi
+  if grep -qs 'variant: lying' xtask/src/bench.rs; then built='{lying}'; fi
+  mkdir -p "$6/debug" && rm -f "$6/debug/xtask" && cp "$built" "$6/debug/xtask"
+  code=$?
+  maybe_kill after
+  exit $code
+fi
+"#,
+        own = env!("CARGO_BIN_EXE_xtask"),
+        unprotected = variant_binary("unprotected").display(),
+        failing = variant_binary("failing").display(),
+        lying = variant_binary("lying").display(),
+    )
+}
+
+/// With `STAND_IN_PROOF` set, the proof's format check, lint, and tests pass
+/// at once, and each release build leaves a program that exits 0. A test that
+/// isn't about what cargo does sets it, so that its proof's work takes about
+/// 2 seconds, where the real commands take up to 40 on a loaded machine.
+const STAND_IN_PROOF: &str = r#"if [ -n "$STAND_IN_PROOF" ]; then
+  case "$1 $2" in
+    "fmt --all" | "clippy --workspace" | "test --package") maybe_kill after; exit 0 ;;
+    "build --release")
+      while [ $# -gt 0 ]; do
+        case "$1" in --package) package=$2 ;; --target) target=$2 ;; --target-dir) dir=$2 ;; esac
+        shift
+      done
+      built="$dir/$target/release/$package"
+      mkdir -p "${built%/*}" && printf '#!/bin/sh\nexit 0\n' > "$built" && chmod +x "$built"
+      code=$?
+      maybe_kill after
+      exit $code ;;
+  esac
+fi
+"#;
+
+/// Each status that was posted, in order: its commit, and then its state and
+/// description as `failure Failed: format`.
+fn posts(repo: &Repo) -> Vec<(String, String)> {
+    let prefix = "gh api -X POST repos/{owner}/{repo}/statuses/";
+    repo.calls()
+        .lines()
+        .filter_map(|line| line.strip_prefix(prefix))
+        .map(|post| {
+            let (commit, fields) = post.split_once(" -f state=").expect(post);
+            let (state, rest) = fields.split_once(" -f context=xtask/gate").expect(post);
+            let said = rest.strip_prefix(" -f description=").unwrap_or(rest);
+            let said = said.split(" -f target_url=").next().unwrap();
+            (commit.to_string(), format!("{state} {said}"))
+        })
+        .collect()
+}
+
+/// What the newest status says.
+fn last_post(repo: &Repo) -> String {
+    posts(repo).pop().expect("a status was posted").1
+}
+
+/// The branch's head, which nothing replaced, is red and says why.
+#[track_caller]
+fn assert_failure_posted(repo: &Repo, output: &Output, head: &str, why: &str) {
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(output));
+    assert_eq!(
+        posts(repo).pop().unwrap(),
+        (head.to_string(), format!("failure {why}"))
+    );
+    assert_eq!(repo.head(), head);
+    assert!(!repo.calls().contains("git push"), "{}", repo.calls());
+    assert!(!repo.calls().contains("gh pr merge"), "{}", repo.calls());
+}
+
+fn with_base(name: &str, proven: u32, passing: u32) -> Repo {
+    let base = record(proven, passing, "");
+    Repo::with(
+        name,
+        &[("harness/ledger/3.toml", base.as_str())],
+        &[(JOURNEY_READS, "x\n")],
+    )
+}
+
+/// `xtask`, whose proof stands in for cargo's work, as `STAND_IN_PROOF` in
+/// the tools says.
+fn standing_in(repo: &Repo) -> Command {
+    let mut command = repo.command(env!("CARGO_BIN_EXE_xtask"));
+    command.env("STAND_IN_PROOF", "1");
+    command
+}
+
+/// A command that a merge starts, and that outlives its parent: it ignores
+/// hangups, and nothing waits for it. It writes its process id to `stray`.
+fn stray(repo: &Repo) -> String {
+    format!(
+        "(trap '' HUP; exec sleep 30) </dev/null >/dev/null 2>&1 & echo $! > '{}/stray'",
+        repo.bin.display()
+    )
+}
+
+fn stray_pid(repo: &Repo) -> Option<String> {
+    let text = fs::read_to_string(repo.bin.join("stray")).ok()?;
+    text.ends_with('\n').then(|| text.trim().to_string())
+}
+
+/// A zombie counts as stopped, because only its reaping is left.
+fn running(pid: &str) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(')')
+            .is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z'))
+    })
+}
+
+/// A killed process needs a moment to die, so this waits a little for it.
+#[track_caller]
+fn assert_stray_stopped(repo: &Repo) {
+    let pid = stray_pid(repo).expect("the stray command never started");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while running(&pid) {
+        if Instant::now() > deadline {
+            let _ = Command::new("kill").args(["-KILL", &pid]).status();
+            panic!("the stray command, process {pid}, kept running");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A repository whose `main` also holds `on_main`, and whose branch holds
+/// `on_branch`.
+fn changing(name: &str, on_main: &[(&str, &str)], on_branch: &[(&str, &str)]) -> Repo {
+    let base = record(0, 1, "");
+    let mut main = vec![("harness/ledger/3.toml", base.as_str())];
+    main.extend_from_slice(on_main);
+    Repo::with(name, &main, on_branch)
+}
+
+const TWO_GATE_TESTS: &str = "#[test]\nfn one() {}\n\n#[test]\nfn two() {}\n";
+
+/// How many times a merge built an xtask.
+fn builds(repo: &Repo) -> usize {
+    repo.calls()
+        .matches("cargo build --quiet --package xtask")
+        .count()
+}
+
+/// `main` gains a commit that changes `path` from `before` to `after`, and adds
+/// a ledger record and a repeated line. The branch undoes it, with a commit
+/// message naming `claimed`, or that commit if there is none.
+fn revert_of(
+    name: &str,
+    (path, before, after): (&str, &str, &str),
+    claimed: Option<&str>,
+) -> (Repo, String) {
+    let repo = Repo::new(name);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write(path, before);
+    repo.write("order.txt", "a\nb\n");
+    repo.commit();
+    repo.git(&["push", "-q", "origin", "main"]);
+    let parent = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    repo.write(path, after);
+    repo.write("order.txt", "b\na\nb\n");
+    repo.write("harness/ledger/8.toml", &record(0, 1, ""));
+    repo.commit();
+    repo.git(&["push", "-q", "origin", "main"]);
+    let added = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    repo.git(&["checkout", "-q", "-B", BRANCH, "main"]);
+    repo.write(path, before);
+    repo.write("order.txt", "a\nb\n");
+    repo.git(&["add", "-A"]);
+    let message = format!(
+        "Undo it\n\nThis reverts commit {}.",
+        claimed.unwrap_or(&added)
+    );
+    repo.git(&["commit", "-q", "-m", &message]);
+    repo.git(&["push", "-q", "-f", "origin", BRANCH]);
+    (repo, parent)
+}
+
+fn revert_of_a_check(name: &str, claimed: Option<&str>) -> (Repo, String) {
+    revert_of(
+        name,
+        ("crates/demo/src/lib.rs", NO_CHECK, CHECK_ONE),
+        claimed,
+    )
+}
+
+/// Runs `xtask` with `first`, which pauses once it holds the slot, before it
+/// runs the xtask of `main`, starts `merge 10` then, and lets `first` go on
+/// once that merge says it waits for the slot. Gives back how each ended, and
+/// what the merge said.
+fn merge_ten_during(repo: &Repo, first: &[&str]) -> (Output, Output, Vec<String>) {
+    let (first, mut then) = during(repo, first, &[&["merge", "10"]]);
+    let second = then.remove(0);
+    let heard = stderr(&second).lines().map(String::from).collect();
+    (first, second, heard)
+}
+
+/// Runs `xtask` with `first`, which pauses once it holds the slot, as it reads
+/// where `main` is to run its xtask. Starts each of `then` in turn, once the
+/// one before it says that it waits for the slot, and lets `first` go on once
+/// the last says so. Gives back how each ended.
+fn during(repo: &Repo, first: &[&str], then: &[&[&str]]) -> (Output, Vec<Output>) {
+    let building = repo.bin.join("building");
+    let go = repo.bin.join("go");
+    // Bounded, so that a failed test leaves nothing waiting for good.
+    let pause = format!(
+        ": > '{}'; n=0; until [ -f '{}' ] || [ $n -ge 600 ]; do sleep 0.1; n=$((n+1)); done",
+        building.display(),
+        go.display()
+    );
+    let first = repo
+        .command(env!("CARGO_BIN_EXE_xtask"))
+        .args(first)
+        .env("RUN_ON", MAIN_UNDER_THE_SLOT)
+        .env("RUN_COMMAND", pause)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !building.exists() {
+        assert!(Instant::now() < deadline, "{}", repo.calls());
+        thread::sleep(Duration::from_millis(10));
+    }
+    let waiters: Vec<Waiter> = then
+        .iter()
+        .map(|args| Waiter::start(repo, args, deadline))
+        .collect();
+    fs::write(&go, "").unwrap();
+    let mut pids = vec![first.id()];
+    pids.extend(waiters.iter().map(|waiter| waiter.child.id()));
+    let done = bounded(pids);
+    let first = repo.ended(first);
+    let then = waiters.into_iter().map(|waiter| waiter.end(repo)).collect();
+    let _ = done.send(());
+    (first, then)
+}
+
+/// How a merge reads where `main` is, once it holds the slot. Only `main`'s
+/// xtask reads it again, and only after its proof.
+const MAIN_UNDER_THE_SLOT: &str = "git ls-remote origin refs/heads/main";
+
+/// Kills `pids` unless the test sends on what this gives back within `HUNG`.
+/// A test that panics drops it, which kills them at once, so that a panic
+/// while one waits leaves none of the others running.
+fn bounded(pids: Vec<u32>) -> mpsc::Sender<()> {
+    let (done, ended) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        if ended.recv_timeout(HUNG).is_err() {
+            for pid in pids {
+                let _ = Command::new("kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .status();
+            }
+        }
+    });
+    done
+}
+
+/// A run of `xtask` that has said it waits, as for the merge slot.
+struct Waiter {
+    child: std::process::Child,
+    heard: Vec<String>,
+    lines: mpsc::Receiver<String>,
+}
+
+impl Waiter {
+    /// Starts `args`, a command and a PR, and returns once it says that it
+    /// waits for the slot.
+    #[track_caller]
+    fn start(repo: &Repo, args: &[&str], deadline: Instant) -> Waiter {
+        Waiter::start_as(
+            &mut repo.command(env!("CARGO_BIN_EXE_xtask")),
+            args,
+            deadline,
+        )
+    }
+
+    /// Starts `args` as [`Waiter::start`] does, with what `command` sets.
+    #[track_caller]
+    fn start_as(command: &mut Command, args: &[&str], deadline: Instant) -> Waiter {
+        let waits = format!(
+            "{}: PR {} waits for the merge slot, which another run holds",
+            args[0], args[1]
+        );
+        Waiter::start_until(command, args, &waits, deadline)
+    }
+
+    /// Starts `args` with what `command` sets, and returns once it says
+    /// `waits` on stderr.
+    #[track_caller]
+    fn start_until(
+        command: &mut Command,
+        args: &[&str],
+        waits: &str,
+        deadline: Instant,
+    ) -> Waiter {
+        let mut child = command
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let errors = BufReader::new(child.stderr.take().unwrap());
+        let (said, lines) = mpsc::channel();
+        thread::spawn(move || {
+            for line in errors.lines() {
+                let Ok(line) = line else { break };
+                if said.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut heard = Vec::new();
+        while !heard.iter().any(|line| line == waits) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match lines.recv_timeout(left) {
+                Ok(line) => heard.push(line),
+                Err(_) => panic!("{} {} never waited: {heard:?}", args[0], args[1]),
+            }
+        }
+        Waiter {
+            child,
+            heard,
+            lines,
+        }
+    }
+
+    /// How it ended, with all it said on stderr.
+    fn end(self, repo: &Repo) -> Output {
+        let mut output = repo.ended(self.child);
+        let mut said = self.heard;
+        let deadline = Instant::now() + HUNG;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) => said.push(line),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("its stderr stayed open for {HUNG:?} after it ended: {said:?}")
+                }
+            }
+        }
+        output.stderr = said.join("\n").into_bytes();
+        output
+    }
+}
+
+/// Merge 10 does nothing under the slot until PR `number` has merged.
+#[track_caller]
+fn assert_merged_after(calls: &str, number: u64) {
+    let started = calls
+        .find("+refs/heads/8-y:refs/remotes/origin/8-y")
+        .expect(calls);
+    let merged = calls.find(&format!("gh pr merge {number} ")).expect(calls);
+    assert!(merged < started, "{calls}");
+}
+
+/// `prepare` listed `reason` among what merging the PR accepts, said that
+/// the PR isn't proven yet, and proved nothing: it built no xtask, ran no
+/// check, posted no status, and pushed nothing.
+#[track_caller]
+fn assert_unproven(repo: &Repo, output: &Output, reason: &str) {
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(output),
+        stderr(output)
+    );
+    let out = stdout(output);
+    assert!(out.contains(UNPROVEN), "{out}");
+    let calls = repo.calls();
+    for call in ["--package xtask", "cargo fmt", "git push", "statuses/"] {
+        assert!(!calls.contains(call), "{call}:\n{calls}");
+    }
+    let comments = repo.pr_comments();
+    let heading = format!("Merging this PR at `{}` accepts:", repo.head());
+    assert!(comments.contains(&heading), "{comments}");
+    assert!(comments.contains(&format!("\n- {reason}\n")), "{comments}");
+    assert!(comments.contains(UNPROVEN), "{comments}");
+}
+
+/// What `prepare` says of a PR that waits for the owner, and what its
+/// comment says.
+const UNPROVEN: &str = "isn't proven yet";

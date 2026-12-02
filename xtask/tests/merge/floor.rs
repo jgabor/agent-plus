@@ -1,4 +1,3 @@
-use super::prepare::last_post;
 use super::*;
 
 fn based(proven: u32, base: &str) -> String {
@@ -40,48 +39,6 @@ fn a_record_measured_on_its_parent_is_the_floor() {
         "{}",
         stdout(&output)
     );
-}
-
-/// `main` gains a commit that changes `path` from `before` to `after`, and adds
-/// a ledger record and a repeated line. The branch undoes it, with a commit
-/// message naming `claimed`, or that commit if there is none.
-pub(super) fn revert_of(
-    name: &str,
-    (path, before, after): (&str, &str, &str),
-    claimed: Option<&str>,
-) -> (Repo, String) {
-    let repo = Repo::new(name);
-    repo.git(&["checkout", "-q", "main"]);
-    repo.write(path, before);
-    repo.write("order.txt", "a\nb\n");
-    repo.commit();
-    repo.git(&["push", "-q", "origin", "main"]);
-    let parent = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
-    repo.write(path, after);
-    repo.write("order.txt", "b\na\nb\n");
-    repo.write("harness/ledger/8.toml", &record(0, 1, ""));
-    repo.commit();
-    repo.git(&["push", "-q", "origin", "main"]);
-    let added = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
-    repo.git(&["checkout", "-q", "-B", BRANCH, "main"]);
-    repo.write(path, before);
-    repo.write("order.txt", "a\nb\n");
-    repo.git(&["add", "-A"]);
-    let message = format!(
-        "Undo it\n\nThis reverts commit {}.",
-        claimed.unwrap_or(&added)
-    );
-    repo.git(&["commit", "-q", "-m", &message]);
-    repo.git(&["push", "-q", "-f", "origin", BRANCH]);
-    (repo, parent)
-}
-
-pub(super) fn revert_of_a_check(name: &str, claimed: Option<&str>) -> (Repo, String) {
-    revert_of(
-        name,
-        ("crates/demo/src/lib.rs", NO_CHECK, CHECK_ONE),
-        claimed,
-    )
 }
 
 #[track_caller]

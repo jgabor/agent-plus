@@ -482,24 +482,30 @@ A merge reserves the last place from when it starts to wait for the merge
 slot until it ends, and through its turn. While one does, other runs take
 only the other places, so the proof under the slot finds the last place free,
 and has it as soon as it asks. The proof tries that place first. A run that
-took the last place before a merge came gives it up before its next package.
-Until then, or until a `cargo xtask run` that took it ends its command, the
-proof waits for a place apart from the queue, and gets the next one that
-frees, because every merge waits for it. Before each package, a run of the
-tests with a place of its own lets waiting work go first. It gives its place
-to a proof under the slot that waits for one, gives up the last place while a
-merge reserves it, or lets go of the activity lock while a bench waits for
-it. Then it takes back what it let go: the place first, then the lock through
-the turnstile. While packages run and work waits, the run starts no more
-until they have ended, so it lets nothing go while a package runs. The nightly job does the same
-between its checks. A proof under the slot keeps both, and so does a run
-whose parent passed its place down.
+took the last place before a merge came gives it up before its next `cargo
+test`. Until then, or until a `cargo xtask run` that took it ends its
+command, the proof waits for a place apart from the queue, and gets the next
+one that frees, because every merge waits for it. Before each `cargo test`, a
+run of the tests with a place of its own lets waiting work go first. It gives
+its place to a proof under the slot that waits for one, gives up the last
+place while a merge reserves it, or lets go of the activity lock while a
+bench waits for it. Then it takes back what it let go: the place first, then
+the lock through the turnstile. While parts of the tests run and work waits,
+the run starts no more until they have ended, so it lets nothing go while one
+runs. The nightly job does the same between its checks. A proof under the
+slot keeps both, and so does a run whose parent passed its place down.
 
-**Packages side by side.** A run of the tests runs the tests of up to four
-packages at once. Each package has its own `cargo test --package`, so no
-package is built with another's features, and each is a job with its own
-memory limit. A package that fails fails the run, and the others finish. Each
-line of a package's output reaches the run's stderr whole.
+**Test programs side by side.** A run of the tests builds each package's
+tests in a `cargo test --package --no-run` of its own, one package after
+another, so no package is built with another's features. Then it runs up to
+six parts of the tests at once, each in a `cargo test --package` that
+selects it, and each a job with its own memory limit. A part is one
+integration test program, the unit tests of a package's library, binaries,
+examples, and benches, or its doc tests. So no package's integration tests
+wait for each other, and the run is bound by the CPUs, not by its longest
+package. A part that fails fails the run, and the others finish. A package
+that doesn't build runs no part. Each line of a part's output reaches the
+run's stderr whole.
 
 **Fuzzing.** The nightly job fuzzes the Agentfile parser, network rule
 matching, and device input from the guest. A target for code with an oracle

@@ -1,4 +1,3 @@
-use super::prepare::posts;
 use super::*;
 
 #[cfg(target_os = "linux")]

@@ -1,9 +1,11 @@
-//! Runs each package's tests, a few packages at a time, and keeps the result
-//! of every test by name, and the seconds of each test program and its tests.
+//! Builds each package's tests, runs their test programs a few at a time, and
+//! keeps the result of every test by name, and the seconds of each test
+//! program and its tests.
 
 use crate::ledger::{Program, Tests};
 use crate::lock::{self, Hold};
-use crate::{Problem, limit, workspace};
+use crate::workspace::{self, Package};
+use crate::{Problem, limit};
 use std::collections::HashMap;
 use std::env;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -17,14 +19,18 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Instant;
 
-/// How many packages' tests run at once. On 16 CPUs, four at a time took a
-/// run of every package from 413 seconds to 190.
-const AT_ONCE: usize = 4;
+/// How many parts of the tests run at once. On 16 CPUs shared with other
+/// runs, four packages at a time took a run of every package but t2 270 to
+/// 280 seconds, because one package ran its programs one after another. Six
+/// parts at a time took it 170 to 210, bound by the CPUs.
+const AT_ONCE: usize = 6;
 /// Replaces `AT_ONCE`, so that a test can run fewer.
 const AT_ONCE_OVERRIDE: &str = "XTASK_PACKAGES_AT_ONCE";
 /// How many tests libtest runs at once in a test program. A run sets it for
-/// each package's tests, so that it knows when each test starts.
+/// each job, so that it knows when each test starts.
 const THREADS: &str = "RUST_TEST_THREADS";
+/// What a job selects to build a package's tests and run none.
+const BUILD: &str = "--no-run";
 /// What cargo's run of the doc tests is called among a package's programs.
 const DOC_TESTS: &str = "doc-tests";
 /// What libtest adds to a test's name in its line for some tests.
@@ -133,7 +139,7 @@ impl Results {
     }
 }
 
-/// What one package's `cargo test` reported: each test's function name and
+/// What one job's `cargo test` reported: each test's function name and
 /// whether it passed, each test program's seconds and what its tests took,
 /// and whether the whole run passed.
 struct Ended {
@@ -166,7 +172,7 @@ impl Timing {
     }
 }
 
-/// Times each test from the lines of libtest on a package's stdout. Each run
+/// Times each test from the lines of libtest on a job's stdout. Each run
 /// of libtest is a block, from its `running 3 tests` line to its `test
 /// result:` line. It starts its tests in the order of their names, `threads`
 /// at a time, and starts the next as it prints a test's line. So in name
@@ -288,7 +294,7 @@ impl Block {
     }
 }
 
-/// Gives each of a package's programs what its tests took. Each program but
+/// Gives each of a job's programs what its tests took. Each program but
 /// the doc tests prints one block. Cargo runs the doc tests last, and they
 /// print one block or more. When the blocks don't fit that, no program gets
 /// any.
@@ -338,10 +344,9 @@ pub fn run_except(
         by_test: HashMap::new(),
         all_passed: true,
     };
-    let packages: Vec<String> = workspace::packages(root)?
+    let packages: Vec<Package> = workspace::packages(root)?
         .into_iter()
-        .map(|package| package.name)
-        .filter(|name| Some(name.as_str()) != left_out)
+        .filter(|package| Some(package.name.as_str()) != left_out)
         .collect();
     run_packages(root, &packages, hold, &mut results)?;
     Ok(results)
@@ -354,21 +359,35 @@ pub fn run_package(
     hold: &mut Hold,
     results: &mut Results,
 ) -> Result<bool, Problem> {
-    run_packages(root, &[package.to_string()], hold, results)
+    let packages: Vec<Package> = workspace::packages(root)?
+        .into_iter()
+        .filter(|each| each.name == package)
+        .collect();
+    if packages.is_empty() {
+        return Err(Problem(format!("no package is called {package}")));
+    }
+    run_packages(root, &packages, hold, results)
 }
 
-/// Runs the packages' tests, up to `AT_ONCE` packages at a time, each in a
-/// `cargo test --package` of its own, so that no package is built with
-/// another's features. Says whether they all passed. A package that fails
-/// leaves the others to finish.
+/// One `cargo test` of a run: a package's build, or one part of its tests.
+struct Job<'a> {
+    package: &'a str,
+    selects: &'a [String],
+}
+
+/// Builds each package's tests, one package after another, and then runs
+/// the parts of their tests, up to `AT_ONCE` at a time. Each is a `cargo
+/// test --package` of its own, so that no package is built with another's
+/// features. Says whether they all passed. A part that fails leaves the others
+/// to finish, and a package that doesn't build runs no part.
 ///
-/// Before each package, waiting work goes first, as `Hold::between` says. It
-/// can let go of the place and the activity lock, which every package that
-/// runs shares, so it runs only while none does. While some run and work
+/// Before each `cargo test`, waiting work goes first, as `Hold::between`
+/// says. It can let go of the place and the activity lock, which every part
+/// that runs shares, so it runs only while none does. While some run and work
 /// waits, the run starts no more until they have ended.
 fn run_packages(
     root: &Path,
-    packages: &[String],
+    packages: &[Package],
     hold: &mut Hold,
     results: &mut Results,
 ) -> Result<bool, Problem> {
@@ -379,10 +398,29 @@ fn run_packages(
     }
     let at_once = lock::count(AT_ONCE_OVERRIDE, AT_ONCE)?;
     let threads = threads();
-    let (sender, receiver) = channel();
-    let mut waiting = packages.iter().peekable();
-    let mut running = 0;
+    let build = [BUILD.to_string()];
     let mut passed = true;
+    let mut jobs = Vec::new();
+    for package in packages {
+        hold.between()?;
+        let job = Job {
+            package: &package.name,
+            selects: &build,
+        };
+        let built = watch(spawn(root, &job, hold, threads)?, threads)?.passed;
+        if built {
+            jobs.extend(package.programs.iter().map(|selects| Job {
+                package: &package.name,
+                selects,
+            }));
+        } else {
+            passed = false;
+            results.all_passed = false;
+        }
+    }
+    let (sender, receiver) = channel();
+    let mut waiting = jobs.iter().peekable();
+    let mut running = 0;
     let mut problem = None;
     let mut ran = Vec::new();
     loop {
@@ -401,7 +439,7 @@ fn run_packages(
         if running == 0 {
             break;
         }
-        let (package, ended) = receiver.recv().expect("each package sends once");
+        let (package, ended) = receiver.recv().expect("each job sends once");
         running -= 1;
         match ended {
             Ok(ended) => {
@@ -427,13 +465,13 @@ fn run_packages(
     }
 }
 
-/// Starts waiting packages until `at_once` run, or until work waits for the
-/// hold while a package runs. Each runs `threads` tests at once.
+/// Starts waiting jobs until `at_once` run, or until work waits for the
+/// hold while a job runs. Each runs `threads` tests at once.
 fn start(
     root: &Path,
     hold: &mut Hold,
     (at_once, threads): (usize, Option<usize>),
-    waiting: &mut Peekable<Iter<String>>,
+    waiting: &mut Peekable<Iter<Job>>,
     running: &mut usize,
     sender: &Sender<(String, Result<Ended, Problem>)>,
 ) -> Result<(), Problem> {
@@ -443,8 +481,9 @@ fn start(
         } else if hold.waits()? {
             return Ok(());
         }
-        let package = waiting.next().expect("a package waits").clone();
-        let child = spawn(root, &package, hold, threads)?;
+        let job = waiting.next().expect("a job waits");
+        let child = spawn(root, job, hold, threads)?;
+        let package = job.package.to_string();
         let sender = sender.clone();
         thread::spawn(move || {
             let ended = watch(child, threads);
@@ -455,18 +494,20 @@ fn start(
     Ok(())
 }
 
-/// Starts the package's `cargo test`. `CC` and `CXX` point at a program that
-/// fails, as in the gate. The package's build and tests share one memory
-/// limit, and a test that goes over it is killed, which fails the run. In a
-/// merge, our input is the pipe to the supervisor, which the tests mustn't
-/// reach. Each test program runs `threads` tests at once.
-fn spawn(
-    root: &Path,
-    package: &str,
-    hold: &Hold,
-    threads: Option<usize>,
-) -> Result<Child, Problem> {
-    let arguments = ["test", "--package", package, "--locked", "--no-fail-fast"];
+/// Starts the job's `cargo test`. `CC` and `CXX` point at a program that
+/// fails, as in the gate. The job's build and tests share one memory limit,
+/// and a test that goes over it is killed, which fails the run. In a merge,
+/// our input is the pipe to the supervisor, which the tests mustn't reach.
+/// Each test program runs `threads` tests at once.
+fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<Child, Problem> {
+    let mut arguments = vec![
+        "test",
+        "--package",
+        job.package,
+        "--locked",
+        "--no-fail-fast",
+    ];
+    arguments.extend(job.selects.iter().map(String::as_str));
     let mut command = limit::scope("cargo", &arguments, None)?;
     command
         .current_dir(root)
@@ -484,9 +525,9 @@ fn spawn(
         .map_err(|e| limit::couldnt_start(&command, e))
 }
 
-/// Reads a package's results from its stdout as its tests run. Both of its
+/// Reads a job's results from its stdout as its tests run. Both of its
 /// streams go to our stderr a whole line at a time, so that stdout carries
-/// only the result, and a line from one package is never broken by another's.
+/// only the result, and a line from one job is never broken by another's.
 fn watch(mut child: Child, threads: Option<usize>) -> Result<Ended, Problem> {
     let stderr = child.stderr.take().expect("stderr was piped");
     let errors = thread::spawn(move || {
@@ -526,7 +567,7 @@ fn watch(mut child: Child, threads: Option<usize>) -> Result<Ended, Problem> {
 
 /// Copies `stream` to our stderr a line at a time, and hands each line to
 /// `each`, with when it came. A last line without a newline gets one, so that
-/// the next line on stderr, which can be another package's, starts a line of
+/// the next line on stderr, which can be another job's, starts a line of
 /// its own.
 fn forward(stream: impl Read, mut each: impl FnMut(&str, Instant)) -> Result<(), Problem> {
     let mut reader = BufReader::new(stream);

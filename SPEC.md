@@ -1399,6 +1399,10 @@ from a root `plugin.json`. Each component goes where that format keeps it:
   subagent for Codex, or a hook on an event the harness never fires,
   produces a build warning that names it. `ap build --strict` makes that an
   error.
+- In a Codex agent, a plugin's hook runs without asking you to review it,
+  in a headless and an interactive run, because the Codex adapter passes
+  `--dangerously-bypass-hook-trust`, as [Run](#run) says. Such a hook runs
+  outside Codex's sandbox.
 - Two components with the same name, from any combination of `PLUGIN`,
   `SKILL`, and `MCP` instructions, are an error.
 - A skill and a command with one name have the same name, because Claude

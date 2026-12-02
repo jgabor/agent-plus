@@ -534,8 +534,10 @@ impl Bench {
 
     fn ask_for(&mut self, limit: Duration) -> Result<(), Problem> {
         let turnstile = Unlocking(open(&self.directory, TURNSTILE)?);
-        if !free(&turnstile.0, false).map_err(failed)? {
-            return Ok(());
+        match turnstile.0.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(()),
+            Err(TryLockError::Error(e)) => return Err(failed(e)),
         }
         let (taking, taken) = channel();
         let thread = thread::spawn(move || match taken.recv_timeout(limit) {

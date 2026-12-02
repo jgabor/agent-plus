@@ -891,6 +891,7 @@ mod tests {
         u32::from_le_bytes(window[at..at + 4].try_into().unwrap())
     }
 
+    // spec(Run): The window scales the screen to its own size.
     #[test]
     fn the_screen_is_drawn_at_the_window_s_size() {
         let screen = placed();

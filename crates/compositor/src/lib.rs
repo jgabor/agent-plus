@@ -53,6 +53,7 @@ use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::{Arc, mpsc};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::{mem, slice};
 
@@ -65,19 +66,69 @@ pub struct WindowInfo {
 }
 
 /// What a caller can ask of a running compositor.
-pub enum Request {
+enum Request {
     /// Answers with the mapped windows, oldest first.
     Windows(mpsc::Sender<Vec<WindowInfo>>),
-    /// Answers with what the buffer of the window at this place in
-    /// [`Request::Windows`]'s list shows: its pixels of four bytes, row by
-    /// row with no gap between rows, or `None` for a window that isn't
-    /// there.
+    /// Answers with what the window at this place in that list shows.
     Pixels(usize, mpsc::Sender<Option<Vec<u8>>>),
     /// Takes these events, as from the keyboard and the pointer.
     Input(Vec<input::Event>),
-    /// Asks the window at this place in [`Request::Windows`]'s list to
-    /// close, as its own close button would.
+    /// Asks the window at this place in that list to close.
     Close(usize),
+}
+
+/// The compositor serving clients headless on a thread of its own, where
+/// nothing draws, and answering what its caller asks.
+pub struct Headless {
+    requests: channel::Sender<Request>,
+    server: JoinHandle<io::Result<()>>,
+}
+
+impl Headless {
+    /// Serves clients on `socket`.
+    pub fn serve(socket: Socket) -> Self {
+        let (requests, channel) = channel::channel();
+        let server = thread::spawn(move || socket.run(Some(channel), None, None));
+        Self { requests, server }
+    }
+
+    /// The mapped windows, oldest first, once it has handled everything it
+    /// already has.
+    pub fn windows(&self) -> Vec<WindowInfo> {
+        let (reply, answer) = mpsc::channel();
+        self.ask(Request::Windows(reply));
+        answer.recv().expect("the compositor ended")
+    }
+
+    /// What the buffer of the window at `at` in [`Headless::windows`] shows:
+    /// its pixels of four bytes, row by row with no gap between rows, or
+    /// `None` for a window that isn't there.
+    pub fn pixels(&self, at: usize) -> Option<Vec<u8>> {
+        let (reply, answer) = mpsc::channel();
+        self.ask(Request::Pixels(at, reply));
+        answer.recv().expect("the compositor ended")
+    }
+
+    /// Takes these events, as from the keyboard and the pointer.
+    pub fn input(&self, events: Vec<input::Event>) {
+        self.ask(Request::Input(events));
+    }
+
+    /// Asks the window at `at` in [`Headless::windows`] to close, as its
+    /// own close button would.
+    pub fn close(&self, at: usize) {
+        self.ask(Request::Close(at));
+    }
+
+    fn ask(&self, request: Request) {
+        self.requests.send(request).expect("the compositor ended");
+    }
+
+    /// Stops serving, and says how serving ended.
+    pub fn stop(self) -> io::Result<()> {
+        drop(self.requests);
+        self.server.join().expect("the compositor panicked")
+    }
 }
 
 /// The guest's display, and its keyboard and pointer.
@@ -105,12 +156,6 @@ impl Socket {
     /// returns, before the compositor runs.
     pub fn bind(path: &Path) -> io::Result<Self> {
         UnixListener::bind(path).map(Self)
-    }
-
-    /// Serves clients headless, and answers `requests` until every sender
-    /// of `requests` is gone.
-    pub fn serve(self, requests: Channel<Request>) -> io::Result<()> {
-        self.run(Some(requests), None, None)
     }
 
     /// Serves clients on `devices`, for as long as the process lives, the

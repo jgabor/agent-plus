@@ -1269,6 +1269,7 @@ dependencies = [
  "agentfile",
  "ap",
  "base64",
+ "compositor",
  "erofs",
  "extensions",
  "guest",

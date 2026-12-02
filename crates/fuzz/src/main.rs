@@ -1489,12 +1489,7 @@ const TARGETS: [Target; 26] = [
         check: |input| {
             png_input(input);
         },
-        corpus: &[
-            "",
-            "\0\0abc",
-            "\x02\x01abcdefghijklmnopqr",
-            "\u{ff}\u{ff}",
-        ],
+        corpus: &["", "\0\0abc", "\x02\x01abcdefghijklmnopqr", "\u{ff}\u{ff}"],
         words: &["\0", "\u{ff}", "\x01", "\x10", "abc", "\u{80}\u{80}\u{80}"],
     },
 ];

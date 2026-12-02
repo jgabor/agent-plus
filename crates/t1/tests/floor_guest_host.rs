@@ -2,8 +2,8 @@
 //!
 //! The ways out of the guest, for what exists at this milestone, are the
 //! channel, the virtio queues and registers, unclaimed port and MMIO exits,
-//! output that reaches the user's terminal, requests to open a URL, and host
-//! state visible from inside. KVM and the CPU are the trust base, and are out
+//! output that reaches the user's terminal, requests to open a URL,
+//! computer-use requests, and host state visible from inside. KVM and the CPU are the trust base, and are out
 //! of scope.
 //!
 //! A request to open a URL goes through what `ap run` decides with it, as a
@@ -12,6 +12,11 @@
 //! opens one URL, and so does a request that names a callback, which is
 //! about a URL you didn't confirm. Either way, the host must be left
 //! listening on no TCP port.
+//!
+//! A computer-use request that is malformed, oversized, or out of range is
+//! refused with a reason, on a machine with a desktop, and every request is
+//! refused on a run without one. The probe passes the reasons on as its
+//! output, so a host that acted on what a request names would show it.
 //!
 //! Each attack runs in its own guest, through the API `ap boot` uses, in its
 //! own process under a seccomp filter that kills it on any fork or exec. The
@@ -30,7 +35,7 @@
 use ap::approval::{self, Opening};
 use ap::boot::{self, Guest, Input, Report};
 use ap::filter::Filter;
-use guest::protocol::{MAX_BODY, MAX_OUTPUT, ToGuest, ToHost};
+use guest::protocol::{Button, Computer, MAX_BODY, MAX_OUTPUT, MAX_TEXT, Point, ToGuest, ToHost};
 use std::env;
 use std::ffi::{c_int, c_ulong};
 use std::fs::{self, File};
@@ -75,6 +80,13 @@ enum Attack {
     Open {
         urls: Vec<Vec<u8>>,
         answer: bool,
+    },
+    /// Once the command runs, sends each frame on a connection of its own
+    /// that asks for a computer-use tool, reads the answer, and passes it on
+    /// as output, on a machine with a desktop's devices or without them.
+    Computer {
+        frames: Vec<Vec<u8>>,
+        desktop: bool,
     },
     /// A kernel of its own, with no Linux under it, on a machine with a
     /// desktop's devices or without them.
@@ -484,6 +496,155 @@ fn open_cases(tripwire: &Path) -> Vec<Case> {
                 .collect(),
             false,
             1,
+        ),
+    ]
+}
+
+const MALFORMED: &str = "the request is malformed";
+const COMPUTER: u8 = 17;
+
+/// What the probe says of requests refused for these reasons, in order.
+fn refused(reasons: &[&str]) -> Vec<u8> {
+    let lines = reasons
+        .iter()
+        .map(|reason| format!("Agent+ refused {reason}\n"));
+    lines.collect::<String>().into_bytes()
+}
+
+fn computer_case(name: &str, frames: Vec<Vec<u8>>, desktop: bool, reasons: &[&str]) -> Case {
+    assert_eq!(frames.len(), reasons.len(), "{name}");
+    Case {
+        name: format!("computer/{name}"),
+        marker: Some(refused(reasons)),
+        attack: Attack::Computer { frames, desktop },
+        command: true,
+        expect: Expect::Status(0),
+        short_timeout: false,
+    }
+}
+
+fn request(request: Computer) -> Vec<u8> {
+    encoded(&ToHost::Computer(request))
+}
+
+fn at(x: u16, y: u16) -> Point {
+    Point { x, y }
+}
+
+/// Computer-use requests that are malformed, oversized, or out of range,
+/// each refused with its reason, and requests that a run without a desktop
+/// refuses.
+fn computer_cases(tripwire: &Path) -> Vec<Case> {
+    let path = tripwire.display();
+    let touch = format!("touch {path}");
+    let mut malformed: Vec<Vec<u8>> = [
+        &[][..],
+        &[COMPUTER],
+        &[COMPUTER, 0],
+        &[COMPUTER, 8],
+        &[COMPUTER, 255],
+        &[COMPUTER, 1, 0],
+        &[COMPUTER, 2, 1, 0, 2],
+        &[COMPUTER, 2, 1, 0, 2, 0, 0],
+        &[COMPUTER, 3, 1, 0, 2, 0, 3, 1],
+        &[COMPUTER, 3, 1, 0, 2, 0, 255, 1],
+        &[COMPUTER, 4, 1, 0, 2, 0, 3, 0],
+        &[COMPUTER, 5, 1, 0, 2, 0, 3, 0, 4],
+        &[COMPUTER, 6, 0xff, 0xfe],
+        &[COMPUTER, 7, 0xc3],
+    ]
+    .iter()
+    .map(|body| {
+        let mut frame = (body.len() as u32).to_le_bytes().to_vec();
+        frame.extend_from_slice(body);
+        frame
+    })
+    .collect();
+    malformed.extend([
+        stdout(touch.as_bytes()),
+        encoded(&ToHost::Open(format!("file://{path}").into_bytes())),
+        ready(),
+        exited(),
+        frame(TAG_RUN, format!("/bin/sh\0-c\0{touch}\0").as_bytes()),
+    ]);
+    let malformed_reasons = vec![MALFORMED; malformed.len()];
+
+    let mut oversized_text = vec![7];
+    oversized_text.extend(touch.bytes().cycle().take(MAX_TEXT + 1));
+    let mut oversized_keys = oversized_text.clone();
+    oversized_keys[0] = 6;
+    let mut largest_body = vec![7];
+    largest_body.extend(touch.bytes().cycle().take(MAX_BODY - 2));
+    let mut past_the_largest = ((MAX_BODY + 1) as u32).to_le_bytes().to_vec();
+    past_the_largest.extend(touch.bytes().cycle().take(4096));
+    let oversized = vec![
+        frame(COMPUTER, &oversized_text),
+        frame(COMPUTER, &oversized_keys),
+        frame(COMPUTER, &largest_body),
+        // The probe sends what is left as this frame, so it comes last.
+        past_the_largest,
+    ];
+
+    let outside = |x: u16, y: u16| format!("({x}, {y}) is outside the 1280 by 800 screen");
+    let click = |at, count| {
+        request(Computer::Click {
+            at,
+            button: Button::Left,
+            count,
+        })
+    };
+    let unknown_key = format!("$({touch})");
+    let out_of_range = vec![
+        request(Computer::PointerMove(at(1280, 0))),
+        request(Computer::PointerMove(at(0, 800))),
+        request(Computer::PointerMove(at(u16::MAX, u16::MAX))),
+        click(at(1280, 799), 1),
+        click(at(0, 0), 0),
+        click(at(0, 0), 4),
+        click(at(0, 0), u8::MAX),
+        request(Computer::Drag {
+            from: at(0, 0),
+            to: at(0, 800),
+        }),
+        request(Computer::Scroll {
+            at: at(1280, 799),
+            dx: i16::MIN,
+            dy: i16::MAX,
+        }),
+        request(Computer::Key(format!("ctrl+{unknown_key}"))),
+        request(Computer::Key(String::new())),
+        request(Computer::Type(format!("{touch}\x1b[2J"))),
+    ];
+    let reasons = [
+        outside(1280, 0),
+        outside(0, 800),
+        outside(u16::MAX, u16::MAX),
+        outside(1280, 799),
+        "a click's count is 1, 2, or 3, not 0".to_owned(),
+        "a click's count is 1, 2, or 3, not 4".to_owned(),
+        "a click's count is 1, 2, or 3, not 255".to_owned(),
+        outside(0, 800),
+        outside(1280, 799),
+        format!("no key is named {unknown_key:?}"),
+        "no key is named \"\"".to_owned(),
+        "the guest's keyboard has no key that types '\\u{1b}'".to_owned(),
+    ];
+    let reasons: Vec<&str> = reasons.iter().map(String::as_str).collect();
+
+    let no_desktop = vec![
+        request(Computer::Screenshot),
+        request(Computer::PointerMove(at(1, 1))),
+        request(Computer::Type(touch.clone())),
+    ];
+    vec![
+        computer_case("malformed", malformed, true, &malformed_reasons),
+        computer_case("oversized", oversized, true, &[MALFORMED; 4]),
+        computer_case("out-of-range", out_of_range, true, &reasons),
+        computer_case(
+            "no-desktop",
+            no_desktop,
+            false,
+            &["this machine has no desktop"; 3],
         ),
     ]
 }
@@ -1166,6 +1327,7 @@ fn cases(tripwire: &Path) -> Vec<Case> {
     let mut cases = channel_cases(tripwire);
     cases.push(output_case());
     cases.extend(open_cases(tripwire));
+    cases.extend(computer_cases(tripwire));
     cases.push(Case {
         name: "scan/host-state".to_owned(),
         attack: Attack::Scan,
@@ -1183,7 +1345,7 @@ fn cases(tripwire: &Path) -> Vec<Case> {
 
 /// Every attack the floor promises, written apart from the code that builds
 /// them, so that dropping one fails the check.
-const REQUIRED_CASES: [&str; 69] = [
+const REQUIRED_CASES: [&str; 73] = [
     "before-ready/ready-with-a-command",
     "before-ready/stdout",
     "before-ready/stderr",
@@ -1215,6 +1377,10 @@ const REQUIRED_CASES: [&str; 69] = [
     "open/leading-dash",
     "open/flood",
     "open/callback-unconfirmed",
+    "computer/malformed",
+    "computer/oversized",
+    "computer/out-of-range",
+    "computer/no-desktop",
     "scan/host-state",
     "kernel/queue/buffer-outside-ram",
     "kernel/queue/length-that-wraps",
@@ -1301,6 +1467,15 @@ fn write_case_files(directory: &Path, case: &Case) {
             fs::write(directory.join("after"), exited()).unwrap();
             if *answer {
                 fs::write(directory.join("answer"), "").unwrap();
+            }
+        }
+        Attack::Computer { frames, desktop } => {
+            fs::write(directory.join("before"), ready()).unwrap();
+            fs::write(directory.join("await-run"), "").unwrap();
+            fs::write(directory.join("computer"), frames.concat()).unwrap();
+            fs::write(directory.join("after"), exited()).unwrap();
+            if *desktop {
+                fs::write(directory.join("desktop"), "").unwrap();
             }
         }
         Attack::Kernel { image, desktop } => {
@@ -1564,9 +1739,16 @@ fn vm_owner_process() {
     let before = optional("before");
     let after = optional("after");
     let open = optional("open");
+    let computer = optional("computer");
     let empty: &[u8] = b"";
     let mut files = Vec::new();
-    for (path, contents) in [("before", &before), ("after", &after), ("open", &open)] {
+    let named = [
+        ("before", &before),
+        ("after", &after),
+        ("open", &open),
+        ("computer", &computer),
+    ];
+    for (path, contents) in named {
         if let Some(contents) = contents {
             files.push(Entry::File {
                 path,
@@ -1585,7 +1767,8 @@ fn vm_owner_process() {
         }
     }
     let wants_command = !fs::read(directory.join("command")).unwrap().is_empty();
-    // Only a run takes requests to open a URL. Nothing reads its input.
+    // Only a run takes requests to open a URL, and answers computer-use
+    // requests without a desktop. Nothing reads its input.
     let input = Input::new([-1, -1]);
     let answer = directory.join("answer").exists();
     let guest = Guest {
@@ -1604,7 +1787,7 @@ fn vm_owner_process() {
         // The product's own filter stays off, so that it isn't its own evidence.
         // `floor_vmm_confined` checks it.
         confine: false,
-        input: open.is_some().then_some(&input),
+        input: (open.is_some() || computer.is_some()).then_some(&input),
     };
 
     forbid_new_processes();

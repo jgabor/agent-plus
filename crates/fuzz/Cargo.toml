@@ -17,6 +17,7 @@ hyper = { version = "1", default-features = false, features = ["http1", "server"
 iri-string = { version = "0.7", default-features = false, features = ["alloc"] }
 net = { path = "../net" }
 netstack = { path = "../netstack" }
+png = "0.18.1"
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std", "arbitrary_precision"] }
 share = { path = "../share" }

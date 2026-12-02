@@ -1207,7 +1207,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                     .map(|part| ToGuest::Png(part.to_vec()));
                 answer(&parts.chain([ToGuest::Done]).collect::<Vec<_>>())
             }
-            request => match reports(&request) {
+            request => match computer_reports(&request) {
                 Ok(reports) => Computing::Pressing(reports.into()),
                 Err(reason) => refused(&reason),
             },
@@ -1407,8 +1407,8 @@ fn refused(reason: &str) -> Computing {
 /// The reports that carry out a computer-use tool other than a screenshot,
 /// each for the keyboard or the pointer, or why it can't be carried out:
 /// a point outside the screen, a click's count other than 1, 2, or 3, or a
-/// key name or a character with no key.
-fn reports(request: &Computer) -> Result<Vec<(Kind, Vec<InputEvent>)>, String> {
+/// key name or a character with no key. A screenshot has none.
+pub fn computer_reports(request: &Computer) -> Result<Vec<(Kind, Vec<InputEvent>)>, String> {
     let event = |kind, code, value| InputEvent { kind, code, value };
     let to = |at: &Point| -> Result<(Kind, Vec<InputEvent>), String> {
         if u32::from(at.x) >= WIDTH || u32::from(at.y) >= HEIGHT {
@@ -3188,21 +3188,21 @@ mod tests {
             expected.push(pointer(&[(EV_KEY, BTN_MIDDLE, 1)]));
             expected.push(pointer(&[(EV_KEY, BTN_MIDDLE, 0)]));
         }
-        assert_eq!(reports(&click).unwrap(), expected);
+        assert_eq!(computer_reports(&click).unwrap(), expected);
         let still = Computer::Scroll {
             at: at(0, 0),
             dx: 0,
             dy: 0,
         };
-        assert_eq!(reports(&still).unwrap(), [moved(0, 0)]);
+        assert_eq!(computer_reports(&still).unwrap(), [moved(0, 0)]);
         let scroll = Computer::Scroll {
             at: at(0, 0),
             dx: i16::MIN,
             dy: i16::MIN,
         };
         let turned = pointer(&[(EV_REL, REL_HWHEEL, -32768), (EV_REL, REL_WHEEL, 32768)]);
-        assert_eq!(reports(&scroll).unwrap(), [moved(0, 0), turned]);
-        let typed = reports(&Computer::Type("a".to_owned())).unwrap();
+        assert_eq!(computer_reports(&scroll).unwrap(), [moved(0, 0), turned]);
+        let typed = computer_reports(&Computer::Type("a".to_owned())).unwrap();
         let key = |value| {
             let event = InputEvent {
                 kind: EV_KEY,
@@ -3243,7 +3243,11 @@ mod tests {
                     dy: 1,
                 },
             ] {
-                assert_eq!(reports(&request), Err(reason.clone()), "{request:?}");
+                assert_eq!(
+                    computer_reports(&request),
+                    Err(reason.clone()),
+                    "{request:?}"
+                );
             }
         }
         for count in [0, 4, u8::MAX] {
@@ -3253,7 +3257,7 @@ mod tests {
                 count,
             };
             let reason = format!("a click's count is 1, 2, or 3, not {count}");
-            assert_eq!(reports(&click), Err(reason));
+            assert_eq!(computer_reports(&click), Err(reason));
         }
     }
 }

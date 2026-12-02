@@ -1602,7 +1602,9 @@ impl Tree {
             &name,
             commit,
         ];
+        let changing = changing_worktrees(root)?;
         base::git_text(root, &add)?;
+        drop(changing);
         if takes && let Ok(kept) = kept_target(root) {
             // Nothing kept, or another tree took it first.
             let _ = fs::rename(kept, path.join("target"));
@@ -1671,17 +1673,37 @@ impl Tree {
 
     /// Does what it can, and the next attempt clears the rest. `--force` twice
     /// is what removes a locked worktree, which a killed `git worktree add`
-    /// leaves. First it keeps what Cargo built, for the next tree.
+    /// leaves, and it removes one whose files are gone. First it keeps what
+    /// Cargo built, for the next tree, and deletes the files, which takes
+    /// seconds, before it changes the worktrees.
     fn clear(root: &Path, path: &Path) {
         if let Ok(kept) = kept_target(root) {
             keep_target(&path.join("target"), &kept, KEPT_TARGET_BYTES);
         }
+        let _ = fs::remove_dir_all(path);
+        let _changing = changing_worktrees(root);
         let name = path.to_string_lossy();
         let args = ["worktree", "remove", "--force", "--force", &name];
         let _ = base::git(root, &args);
-        let _ = fs::remove_dir_all(path);
         let _ = base::git(root, &["worktree", "prune"]);
     }
+}
+
+/// Holds the lock under which a run adds or removes this repository's
+/// worktrees. Git makes `.git/worktrees` for an add, and then the add's own
+/// directory in it. A removal or a prune that leaves `.git/worktrees` empty
+/// removes it, and an add whose directory it removed fails.
+fn changing_worktrees(root: &Path) -> Result<fs::File, Problem> {
+    let path = lock::directory(root)?.join("worktrees.lock");
+    let problem = |e: io::Error| Problem(format!("couldn't lock {}: {e}", path.display()));
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(problem)?;
+    file.lock().map_err(problem)?;
+    Ok(file)
 }
 
 /// The most that a kept `target/` may hold. One proof's Cargo output, from

@@ -138,6 +138,65 @@ fn a_worktree_locked_by_a_killed_attempt_is_cleared() {
     assert_merged(&repo, &repo.merge());
 }
 
+/// Git makes `.git/worktrees` for an add, then the add's own directory in it,
+/// and a removal or a prune that leaves `.git/worktrees` empty removes it.
+/// Another run's clear never lands between the two. The wrapper holds the
+/// add of the proof's tree between them until the clear of a left tree has
+/// either removed `.git/worktrees`, which fails the add as git does, or waits
+/// for the add to end.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_clear_never_lands_inside_another_runs_add() {
+    let repo = Repo::new("add-and-clear");
+    let worktrees = repo.root.join(".git/worktrees");
+    let lock = repo.root.join(".git/xtask/worktrees.lock");
+    let led = repo.bin.join("led");
+    let between = format!(
+        r#"mkdir -p '{worktrees}'; : > '{led}'; n=0
+until [ ! -d '{worktrees}' ] || {{ [ -f '{lock}' ] && grep -q -- "-> FLOCK .*:$(stat -c %i '{lock}') " /proc/locks; }}; do
+  if [ $n -ge 600 ]; then echo 'no clear came' >&2; exit 125; fi
+  sleep 0.1; n=$((n+1))
+done
+if [ ! -d '{worktrees}' ]; then echo "fatal: could not create directory of '{worktrees}/x': No such file or directory" >&2; exit 128; fi"#,
+        worktrees = worktrees.display(),
+        led = led.display(),
+        lock = lock.display(),
+    );
+    let add = format!(
+        "worktree add -q --no-checkout --detach {}/xtask-merge-",
+        repo.temp.display()
+    );
+    let merge = piped(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .args(["merge", "9"])
+            .env("RUN_ON", add)
+            .env("RUN_COMMAND", between),
+    );
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !led.exists() {
+        assert!(Instant::now() < deadline, "{}", repo.calls());
+        thread::sleep(Duration::from_millis(10));
+    }
+    // A tree that a killed run left, which the next run clears.
+    let checks = fs::read_dir(&repo.temp)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .find(|name| name.starts_with("xtask-checks-"))
+        .unwrap();
+    fs::create_dir(repo.temp.join(checks.replace("-checks-", "-merge-") + "-8")).unwrap();
+    let land = piped(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .args(["land", "10"]),
+    );
+    let done = bounded(vec![merge.id(), land.id()]);
+    let merged = repo.ended(merge);
+    let landed = repo.ended(land);
+    let _ = done.send(());
+    assert_merged(&repo, &merged);
+    assert!(landed.status.success(), "{}", stderr(&landed));
+    assert!(repo.merge_trees().is_empty(), "{:?}", repo.merge_trees());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_merge_waits_for_the_merge_slot() {

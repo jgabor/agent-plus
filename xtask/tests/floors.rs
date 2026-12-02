@@ -20,8 +20,7 @@ fn workspace(name: &str, extra: &str, files: &[(&str, &str)]) -> PathBuf {
     if root.exists() {
         fs::remove_dir_all(&root).unwrap();
     }
-    let demo =
-        format!("[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n{extra}");
+    let demo = format!("{}{extra}", common::manifest("demo"));
     let root_manifest = "[workspace]\nmembers = [\"demo\"]\nresolver = \"3\"\n";
     let base: [(&str, &str); 4] = [
         ("ws/SPEC.md", "# A\n"),
@@ -30,23 +29,10 @@ fn workspace(name: &str, extra: &str, files: &[(&str, &str)]) -> PathBuf {
         ("ws/demo/src/lib.rs", LIB),
     ];
     for (path, content) in base.iter().chain(files) {
-        let path = root.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
+        common::write(&root, path, content);
     }
     let root = root.join("ws");
-    let output = Command::new("cargo")
-        .arg("generate-lockfile")
-        .current_dir(&root)
-        .env("PATH", common::path(&[]))
-        .env("CARGO_HOME", common::cargo_home())
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    common::lockfile(&root);
     root
 }
 

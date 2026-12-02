@@ -11,10 +11,6 @@ const SPEC: &str = "# A\n\nOne. Two.\n\n## B\n\nThree.\n";
 const CHECK_ONE: &str = "// spec(A): One.\n#[test]\nfn one() {}\n";
 const NO_CHECK: &str = "pub fn f() {}\n";
 
-fn package_manifest(name: &str) -> String {
-    format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n")
-}
-
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
@@ -57,7 +53,7 @@ impl Repo {
         };
         fs::create_dir_all(&repo.bin).unwrap();
         repo.set_gh("echo \"unexpected gh call: $*\" >&2\nexit 3\n");
-        let manifest = package_manifest("demo");
+        let manifest = common::manifest("demo");
         let base = [
             (
                 "Cargo.toml",
@@ -71,7 +67,7 @@ impl Repo {
         for (path, content) in base.iter().chain(extra) {
             repo.write(path, content);
         }
-        repo.lockfile();
+        common::lockfile(&repo.root);
         repo
     }
 
@@ -87,17 +83,7 @@ impl Repo {
     }
 
     fn write(&self, path: &str, content: &str) {
-        let path = self.root.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-
-    fn lockfile(&self) {
-        let output = isolated("cargo", &self.root)
-            .arg("generate-lockfile")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{}", stderr(&output));
+        common::write(&self.root, path, content);
     }
 
     #[track_caller]
@@ -206,7 +192,7 @@ fn repeating_a_quote_does_not_stand_in_for_a_check() {
 
 #[test]
 fn deleting_a_crate_with_a_check_fails() {
-    let manifest = package_manifest("other");
+    let manifest = common::manifest("other");
     let repo = Repo::new(
         "crate",
         CHECK_ONE,
@@ -216,7 +202,7 @@ fn deleting_a_crate_with_a_check_fails() {
         ],
     );
     fs::remove_dir_all(repo.root.join("crates/demo")).unwrap();
-    repo.lockfile();
+    common::lockfile(&repo.root);
     repo.commit();
     assert_fails(&repo.gate(), "checks-kept", "One.");
 }
@@ -478,24 +464,23 @@ fn an_unreadable_base_record_is_a_problem() {
     );
 }
 
-const T2_MANIFEST: &str = "[package]\nname = \"t2\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
 const T2_FAILS: &str = "#[test]\nfn planted_in_t2() {\n    panic!(\"planted\");\n}\n";
-const AP_MANIFEST: &str = "[package]\nname = \"ap\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
-const UPSTREAM_MANIFEST: &str =
-    "[package]\nname = \"fake-upstream\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
 
 /// A workspace whose `t2` package has a test that fails, so that a gate that
 /// runs it fails `t2`.
 fn with_failing_t2(name: &str) -> Repo {
+    let t2 = common::manifest("t2");
+    let ap = common::manifest("ap");
+    let upstream = common::manifest("fake-upstream");
     Repo::new(
         name,
         CHECK_ONE,
         &[
-            ("crates/t2/Cargo.toml", T2_MANIFEST),
+            ("crates/t2/Cargo.toml", t2.as_str()),
             ("crates/t2/src/lib.rs", T2_FAILS),
-            ("crates/ap/Cargo.toml", AP_MANIFEST),
+            ("crates/ap/Cargo.toml", ap.as_str()),
             ("crates/ap/src/lib.rs", NO_CHECK),
-            ("crates/fake-upstream/Cargo.toml", UPSTREAM_MANIFEST),
+            ("crates/fake-upstream/Cargo.toml", upstream.as_str()),
             ("crates/fake-upstream/src/lib.rs", NO_CHECK),
         ],
     )
@@ -585,11 +570,12 @@ fn a_file_beside_an_adapter_file_leaves_t2_out() {
 
 #[test]
 fn without_origin_main_t2_runs() {
+    let t2 = common::manifest("t2");
     let repo = Repo::files(
         "t2-no-origin",
         CHECK_ONE,
         &[
-            ("crates/t2/Cargo.toml", T2_MANIFEST),
+            ("crates/t2/Cargo.toml", t2.as_str()),
             ("crates/t2/src/lib.rs", T2_FAILS),
         ],
     );
@@ -600,11 +586,12 @@ fn without_origin_main_t2_runs() {
 
 #[test]
 fn without_a_base_t2_runs() {
+    let t2 = common::manifest("t2");
     let repo = Repo::files(
         "t2-no-base",
         CHECK_ONE,
         &[
-            ("crates/t2/Cargo.toml", T2_MANIFEST),
+            ("crates/t2/Cargo.toml", t2.as_str()),
             ("crates/t2/src/lib.rs", T2_FAILS),
         ],
     );
@@ -618,12 +605,13 @@ const T2_CHECKS_THREE: &str = "// spec(B): Three.\n#[test]\nfn three() {}\n";
 /// fails, because no check in another tier proves `Three.`.
 #[test]
 fn a_t2_check_counts_toward_the_spec_score_when_t2_runs() {
+    let t2 = common::manifest("t2");
     let record = record_with_proven(2);
     let repo = Repo::new(
         "t2-counts",
         CHECK_ONE,
         &[
-            ("crates/t2/Cargo.toml", T2_MANIFEST),
+            ("crates/t2/Cargo.toml", t2.as_str()),
             ("crates/t2/src/lib.rs", T2_CHECKS_THREE),
             ("harness/ledger/1.toml", record.as_str()),
         ],
@@ -639,12 +627,13 @@ fn a_t2_check_counts_toward_the_spec_score_when_t2_runs() {
 
 #[test]
 fn a_t2_check_left_out_does_not_count() {
+    let t2 = common::manifest("t2");
     let record = record_with_proven(2);
     let repo = Repo::new(
         "t2-left-out-count",
         CHECK_ONE,
         &[
-            ("crates/t2/Cargo.toml", T2_MANIFEST),
+            ("crates/t2/Cargo.toml", t2.as_str()),
             ("crates/t2/src/lib.rs", T2_CHECKS_THREE),
             ("harness/ledger/1.toml", record.as_str()),
         ],

@@ -27,6 +27,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use vmm::GuestMemory;
 use vmm::gpu::{Gpu, HEIGHT, WIDTH};
+use vmm::input::{ABS_X, ABS_Y, BTN_LEFT, EV_ABS, EV_KEY, EV_REL, Event, Input, Kind, REL_WHEEL};
 use vmm::virtio::Transport;
 
 const USAGE: &str = "usage: fuzz <seconds> [seed]";
@@ -112,7 +113,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 23] = [
+const TARGETS: [Target; 24] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -1412,6 +1413,54 @@ const TARGETS: [Target; 23] = [
             "set 0x30 1 4\n",
         ],
     },
+    Target {
+        name: "input",
+        check: |input| {
+            input_input(input);
+        },
+        corpus: &[
+            "",
+            // Asks the pointer's name, and the range of its X axis.
+            concat!(
+                "set 0x100 0x1 1\nget 0x102 1\nget 0x108 8\n",
+                "set 0x100 0x12 1\nset 0x101 0 1\nget 0x102 1\nget 0x10c 4\n",
+            ),
+            // Sends a chain of status, which the pointer takes and ignores.
+            concat!(
+                "mem 0x1000 0x4000\nmem 0x1008 0x8\nmem 0x2000 0x10000\n",
+                "set 0x30 1 4\nset 0x38 16 4\nset 0x80 0x1000 4\nset 0x90 0x2000 4\n",
+                "set 0xa0 0x3000 4\nset 0x44 1 4\nset 0x70 4 4\nset 0x50 1 4\n",
+            ),
+            // Offers a buffer for an event, which the host's events fill.
+            concat!(
+                "mem 0x1000 0x4000\nmem 0x1008 0x200000008\nmem 0x2000 0x10000\n",
+                "set 0x38 16 4\nset 0x80 0x1000 4\nset 0x90 0x2000 4\n",
+                "set 0xa0 0x3000 4\nset 0x44 1 4\nset 0x70 4 4\nset 0x50 0 4\nrun\n",
+            ),
+        ],
+        words: &[
+            "mem ",
+            "set ",
+            "get ",
+            "run\n",
+            " 1\n",
+            " 4\n",
+            "0x",
+            "0xffffffff",
+            "0xffffffffffffffff",
+            "0x100",
+            "0x101",
+            "0x102",
+            "0x108",
+            "0x11",
+            "0x12",
+            "0x200000008",
+            "set 0x50 0 4\n",
+            "set 0x50 1 4\n",
+            "set 0x70 0 4\n",
+            "set 0x30 1 4\n",
+        ],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -2077,6 +2126,46 @@ fn display_input(input: &str) -> bool {
         assert_eq!(screen.len(), (WIDTH * HEIGHT * 3) as usize);
     }
     screen.is_some()
+}
+
+/// Plays a guest against the pointer, which takes its status each time the
+/// guest notifies it. `run` has the host send it a move, a click, and a
+/// wheel step. Returns whether the guest got any of them.
+fn input_input(input: &str) -> bool {
+    let memory = GuestMemory::new(DEVICE_MEMORY).expect("guest memory");
+    let mut device = Input::new(Kind::Pointer);
+    let mut delivered = false;
+    let events = [
+        Event {
+            kind: EV_ABS,
+            code: ABS_X,
+            value: 1,
+        },
+        Event {
+            kind: EV_ABS,
+            code: ABS_Y,
+            value: 2,
+        },
+        Event {
+            kind: EV_KEY,
+            code: BTN_LEFT,
+            value: 1,
+        },
+        Event {
+            kind: EV_REL,
+            code: REL_WHEEL,
+            value: -1,
+        },
+    ];
+    play(input, &memory, |poke| match poke {
+        Poke::Set(offset, bytes) => {
+            device.write(&memory, offset, bytes);
+        }
+        Poke::Get(offset, bytes) => device.read(offset, bytes),
+        // A full queue refuses the events, which is a result too.
+        Poke::Run => delivered |= device.send(&memory, &events) == Ok(true),
+    });
+    delivered
 }
 
 /// Takes every chain from every queue, and panics if an accepted chain breaks
@@ -4257,6 +4346,20 @@ mod tests {
             .map(|input| display_input(input))
             .collect();
         assert_eq!(drawn, [false, false, true]);
+    }
+
+    #[test]
+    fn only_the_input_corpus_that_offers_a_buffer_gets_an_event() {
+        let input = TARGETS
+            .iter()
+            .find(|target| target.name == "input")
+            .unwrap();
+        let delivered: Vec<bool> = input
+            .corpus
+            .iter()
+            .map(|corpus| input_input(corpus))
+            .collect();
+        assert_eq!(delivered, [false, false, false, true]);
     }
 
     #[test]

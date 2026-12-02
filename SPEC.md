@@ -551,17 +551,17 @@ directory) and writes an image into the local store.
   HTTP. Where no rule for a host alone would allow what it blocked, such as
   a request that a `-` URL rule denies, it says so.
 - **Desktop.** With `OS desktop`, `ap run --gui <agent>` opens the agent's
-  desktop in a native window. The window needs a Wayland session, and `ap`
-  draws it through Wayland alone. On a session with no Wayland socket,
-  `--gui` fails with status 125 before the run starts, and says that it
-  needs one. With any tier but `desktop`, `--gui` fails with status 125
-  before the run starts, and names the agent's tier. The window's title is
-  the agent's name and the run's name, as in `try-context7 k3x9q2mf`, and
-  nothing the guest chose. The window scales the screen to its own size.
-  Your pointer and keys in the window reach the desktop, which uses your
-  keyboard layout. Closing the window leaves the run running, and the run's
-  end closes the window. Nothing is copied between your clipboard and the
-  guest's.
+  desktop in a native window. On Linux, the window needs a Wayland session, and
+  `ap` draws it through Wayland alone. On a session with no Wayland socket,
+  `--gui` fails with status 125 before the run starts, and says that it needs
+  one. With any tier but `desktop`, `--gui` fails with status 125 before the run
+  starts, and names the agent's tier. The window's title is the agent's name and
+  the run's name, as in `try-context7 k3x9q2mf`, and nothing the guest chose.
+  The window scales the screen to its own size. Your pointer and keys in the
+  window reach the desktop, which uses your keyboard layout. `ap` draws no title
+  bar of its own, so where your desktop draws none, the window has none. Closing
+  the window leaves the run running, and the run's end closes the window.
+  Nothing is copied between your clipboard and the guest's.
 
 ## Commands
 
@@ -957,7 +957,7 @@ downloaded at run time, where `NETWORK` allows. Those downloads are not in
 the lockfile. Demand decides which toolchains ship.
 
 The `desktop` tier starts lazily: when a program in the guest first opens
-the display, on the first computer-use call, or when you attach with
+the display, on the first computer-use call, or when a window opens with
 `--gui`. Until then it costs disk space, not memory.
 
 **Compositor.** The desktop runs our own Wayland compositor, built on
@@ -970,8 +970,8 @@ computer-use tools for the agent's own desktop.
 
 **Screen.** The desktop is one screen of 1280 by 800 pixels, at scale 1.
 The compositor draws no panel, no wallpaper, and no window decorations of
-its own. A new window opens inside the screen, at the size it asks for, or
-at the screen's size if it asks for more. The tools' coordinates are screen
+its own. A new window opens inside the screen, at the size it asks for,
+with each side no longer than the screen's. The tools' coordinates are screen
 pixels, counted from the top left corner.
 
 The VMM implements the pixel-level tools: screenshots, pointer, keyboard,
@@ -986,7 +986,7 @@ happen outside the guest.
 | `click` | `x`, `y`, and optionally `button` (`left`, `middle`, or `right`, `left` by default) and `count` (1 by default, 2 for a double click) | Moves the pointer there and clicks |
 | `drag` | `x`, `y`, `to_x`, and `to_y` | Presses the left button at one point, moves to the other, and releases it |
 | `scroll` | `x`, `y`, `dx`, and `dy` | Moves the pointer there, and turns the wheel `dx` steps right and `dy` steps down, where a negative count turns it left or up |
-| `key` | `keys`, key names joined by `+`, such as `ctrl+l` or `Return` | Presses the keys in order, and releases them in reverse order. Key names are XKB keysym names |
+| `key` | `keys`, key names joined by `+`, such as `ctrl+l` or `Return` | Presses the keys in order, and releases them in reverse order. `ctrl`, `alt`, `shift`, and `super` name the modifiers, and every other key name is an XKB keysym name |
 | `type` | `text` | Types the text |
 
 The compositor knows more than pixels, so it adds tools that replace the
@@ -996,9 +996,10 @@ usual loop of screenshot, guess, click, and sleep.
   changing, which the compositor knows from its damage tracking. The screen
   has stopped changing once the compositor has drawn nothing new for a
   quiet time. If it doesn't settle within a time limit, as with a video or
-  a spinner, the action returns anyway and says so. The pixel tools wait the
-  same way, and each step of a batch waits before the next one starts.
-  `screenshot` doesn't wait, and returns the screen as it is.
+  a spinner, the action returns anyway and says so. Every tool that sends
+  input or changes a window waits this way, the pixel-level tools too, and
+  each step of a batch waits before the next one starts. `screenshot`,
+  `capture`, `windows`, and `ui_tree` don't wait, and return what is there.
 - **Windows as objects.** List, launch, focus, move, and close windows by
   ID, and capture one window instead of the whole screen.
 - **A semantic UI tree.** The agent reads apps' accessibility data and can
@@ -1010,7 +1011,7 @@ usual loop of screenshot, guess, click, and sleep.
 | Tool | Arguments | What it does |
 |---|---|---|
 | `windows` | none | Lists the windows, each with its ID, title, app ID, position, size, and whether it has the keyboard |
-| `launch` | `command`, a program and its arguments | Starts the program as `agent`, with no shell, and returns the ID of the first window it opens |
+| `launch` | `command`, a program and its arguments | Starts the program as `agent`, with no shell, and returns the ID of the first window it opens, or says that none opened within the time limit |
 | `focus` | `window` | Raises the window and gives it the keyboard |
 | `move` | `window`, `x`, and `y`, and optionally `width` and `height` | Moves the window, and resizes it when given a size |
 | `close` | `window` | Asks the window to close, as its own close button would |
@@ -1020,8 +1021,7 @@ usual loop of screenshot, guess, click, and sleep.
 | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |
 
 Chromium that `launch` starts listens for DevTools on `127.0.0.1:9222` in
-the guest. MCP browser tools in the guest can use Chromium's DevTools
-endpoint.
+the guest, where MCP browser tools in the guest can use it.
 
 **Planned.** After v0.1.0, the Claude Code adapter will connect Claude in
 Chrome to the guest's Chromium. The extension is Anthropic's, so it is

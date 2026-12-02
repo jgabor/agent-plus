@@ -586,7 +586,7 @@ mod tests {
         assert!(driver.offer(EVENTS as u16, SIZE, EVENT as u32));
         assert_eq!(driver.events(0), [key, REPORT].repeat(4));
         assert_eq!(
-            driver.send(&vec![key; 7]),
+            driver.send(&[key; 7]),
             Ok(false),
             "every buffer is used"
         );

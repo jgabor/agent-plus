@@ -3920,6 +3920,74 @@ fn oversize_pack_indexes(scratch: &Scratch, remote: &Remote, in_all: bool) -> St
     }
 }
 
+/// From #1424: as `a_repo_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it`,
+/// but on the first build. The `git` on the `PATH` grows what its fetch
+/// wrote, before `ap build` reads it, the same two ways. The build fails
+/// before it reads an index, within a fixed memory.
+// spec(REPO): `ap build` reads none of a `REPO`'s objects or pack indexes larger than 512 MiB.
+// spec(REPO): At a larger one, it fails with an error that names the source.
+// spec(REPO): It fails the same way when the `REPO`'s pack indexes are larger than 512 MiB in all, before it reads one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fetch_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it() {
+    for case in ["index", "indexes"] {
+        let scratch = Scratch::new(&format!("fetch-large-{case}"));
+        let remote = Remote::new(&scratch, "tools");
+        let program = scratch.root.join("bin/git");
+        let git = scratch.root.join("git");
+        fs::rename(&program, &git).unwrap();
+        let git = git.display();
+        // A second pack holds the commit, which is the fetch's last word.
+        let second = match case {
+            "index" => String::new(),
+            _ => format!(
+                "echo \"$last\" | {git} --git-dir=\"$dir\" pack-objects -q \
+                 \"$dir/objects/pack/pack\" >/dev/null || exit\n"
+            ),
+        };
+        let each = match case {
+            "index" => (512 << 20) + 1,
+            _ => 512 << 20,
+        };
+        let script = format!(
+            "#!/bin/sh\n{git} \"$@\" || exit\n\
+             fetch= dir= last=\n\
+             for word; do\n\
+             \t[ \"$last\" = --git-dir ] && dir=$word\n\
+             \t[ \"$word\" = fetch ] && fetch=1\n\
+             \tlast=$word\n\
+             done\n\
+             [ -n \"$fetch\" ] || exit 0\n\
+             {second}\
+             for idx in \"$dir\"/objects/pack/*.idx; do\n\
+             \tchmod 644 \"$idx\" && truncate -s {each} \"$idx\" || exit\n\
+             done\n"
+        );
+        fs::write(&program, script).unwrap();
+        let runnable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        fs::set_permissions(&program, runnable).unwrap();
+        let dir = scratch.project("notes", &with_repo(&format!("REPO {}\n", remote.url)));
+
+        let mut command = scratch.command(&dir, &["build"], &[], "");
+        common::repo::limit_memory(&mut command, 1 << 30);
+        let output = command.output().unwrap();
+
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{message}");
+        let partial = scratch.home.join(".cache/ap/git/.partial.");
+        let (start, end) = match case {
+            "index" => ("", ".idx is larger than the limit\n"),
+            _ => (
+                "the pack indexes in ",
+                " are larger than the limit in all\n",
+            ),
+        };
+        let start = format!("Agentfile:3: {}: {start}{}", remote.url, partial.display());
+        assert!(message.starts_with(&start), "{message}");
+        assert!(message.ends_with(end), "{message}");
+    }
+}
+
 /// From #1231: the remote's commit holds `big`, 64 KiB more than 512 MiB of
 /// zeros, as a delta of a few KiB that copies a blob of 64 KiB over and
 /// over. The `git` that fetches it fails before it inflates it, within a

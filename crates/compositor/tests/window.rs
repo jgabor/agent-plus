@@ -84,7 +84,8 @@ fn a_client_maps_a_toplevel_with_a_shared_memory_buffer_and_the_compositor_lists
     assert_eq!(
         windows(&requests),
         [WindowInfo {
-            title: Some("probe".into())
+            title: Some("probe".into()),
+            size: (width, height),
         }]
     );
 

@@ -2,7 +2,8 @@
 //! `ENV` values, and the typed values they parse into.
 
 use agentfile::{
-    Auth, Env, Error, Harness, Part, Reserved, Secret, Secrets, Text, parse, parse_for, reserved,
+    Auth, Env, Error, Harness, Part, Reserved, Secret, Secrets, Text, is_variable_name, parse,
+    parse_for, reserved,
 };
 
 /// Parses `lines` after an `AGENT claude` line, and returns their values.
@@ -1183,5 +1184,15 @@ fn claude_code_hosts_are_decrypted_only_on_the_ports_a_narrower_rule_covers() {
         let message = &errors[0].message;
         assert!(message.contains(&format!("`{rule}`")), "{message}");
         assert!(message.contains("`api.anthropic.com`"), "{message}");
+    }
+}
+
+#[test]
+fn a_variable_name_is_a_letter_or_underscore_then_letters_digits_and_underscores() {
+    for name in ["A", "_", "a1", "_9", "API_KEY", "x_Y_2"] {
+        assert!(is_variable_name(name), "{name:?}");
+    }
+    for name in ["", "1A", "A-B", "A B", "${A}", "$A", "Ä", "A.B", "A\n"] {
+        assert!(!is_variable_name(name), "{name:?}");
     }
 }

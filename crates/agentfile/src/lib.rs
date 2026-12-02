@@ -31,7 +31,7 @@ pub use network::{
 mod paths;
 pub use paths::GuestPath;
 mod secrets;
-pub use secrets::{Auth, Env, Part, Reserved, Secret, Secrets, reserved};
+pub use secrets::{Auth, Env, Part, Reserved, Secret, Secrets, is_variable_name, reserved};
 mod settings;
 pub use settings::{Agent, Compression, Effort, Harness, Mode, Os, Settings};
 mod sources;

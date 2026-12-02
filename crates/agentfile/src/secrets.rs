@@ -412,7 +412,7 @@ fn parts(value: &str) -> Result<Vec<Part>, String> {
                 Some((name, default)) => (name, Some(default_of(inner, default)?)),
                 None => (inner, None),
             };
-            if name_length(name) != name.len() || name.is_empty() {
+            if !is_variable_name(name) {
                 return Err(format!(
                     "`${{{inner}}}` needs a variable name, optionally followed by `:-` and a default"
                 ));
@@ -466,6 +466,12 @@ fn default_of(inner: &str, default: &str) -> Result<String, String> {
         rest = &rest[c.len_utf8()..];
     }
     Ok(value)
+}
+
+/// Whether `text` is a whole variable name: a letter or `_`, then letters,
+/// digits, and `_`.
+pub fn is_variable_name(text: &str) -> bool {
+    !text.is_empty() && name_length(text) == text.len()
 }
 
 /// The length of the variable name at the start of `text`: a letter or `_`,

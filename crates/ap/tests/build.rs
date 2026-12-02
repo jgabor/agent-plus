@@ -6275,7 +6275,12 @@ fn a_plugin_whose_name_codex_can_t_take_fails_for_codex() {
     assert_eq!(message.lines().count(), 1, "{message}");
     assert!(message.starts_with("Agentfile:3: "), "{message}");
     assert!(message.contains("`My_Tools`"), "{message}");
+    assert!(message.contains("root `plugin.json`"), "{message}");
     assert!(scratch.agents().list().unwrap().is_empty());
+    // Claude Code takes the name.
+    fs::write(dir.join("Agentfile"), "AGENT claude\nOS minimal\nPLUGIN ./tools\n").unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }
 
 // spec(PLUGIN): When the `hooks` key of its `extensions.com.openai` object or, when that object is absent, of `.codex-plugin/plugin.json` names any, a build warning names that key.

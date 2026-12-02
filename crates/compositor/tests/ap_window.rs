@@ -4,17 +4,25 @@
 //!
 //! The module finds the socket through the environment, as it will in
 //! `ap run`, so each test starts this program again with the environment it
-//! needs, and the module runs there.
+//! needs, and the module runs there. That program plays the VMM too: it
+//! writes the shared screen, and says what changed.
 #![cfg(target_os = "linux")]
 
 mod common;
 
-use ap::window::Window;
+use ap::window::{Desktop, Screen, Window};
 use common::{Compositor, Directory, SOCKET};
 use compositor::WindowInfo;
+use compositor::input::{
+    ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_REL, EV_SYN, Event, REL_WHEEL, SYN_REPORT,
+};
 use std::io::{BufRead, BufReader, Lines, Write};
+use std::os::unix::fs::FileExt;
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
 use std::{env, io};
+use vmm::gpu::{HEIGHT, WIDTH};
+use vmm::input::{Event as InputEvent, Kind};
 
 /// Set for the program this test starts again, to what it does there.
 const ROLE: &str = "AP_WINDOW_TEST_ROLE";
@@ -22,18 +30,28 @@ const ROLE: &str = "AP_WINDOW_TEST_ROLE";
 const SAYS: &str = "window: ";
 
 const TITLE: &str = "try-context7 k3x9q2mf";
-const WIDTH: u32 = 64;
-const HEIGHT: u32 = 48;
+/// A guard against a hang, far past the moment a draw takes.
+const HANG: Duration = Duration::from_secs(60);
+const BTN_LEFT: u16 = 0x110;
+const KEY_A: u16 = 30;
 
+/// The screen the started program shares: each pixel says where it is.
+fn placed() -> Vec<u8> {
+    (0..HEIGHT)
+        .flat_map(|y| (0..WIDTH).map(move |x| x | y << 16))
+        .flat_map(u32::to_le_bytes)
+        .collect()
+}
+
+// spec(Run): The window's title is the agent's name and the run's name, as in `try-context7 k3x9q2mf`, and nothing the guest chose.
 #[test]
-fn ap_opens_a_window_that_the_compositor_maps_with_its_title_and_size_and_closes_it() {
+fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_run() {
     if let Some(role) = role() {
         return play(&role);
     }
     let compositor = Compositor::start("ap-window-open");
-
     let mut window = Started::new(
-        "ap_opens_a_window_that_the_compositor_maps_with_its_title_and_size_and_closes_it",
+        "ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_run",
         "open",
         |command| {
             command
@@ -43,18 +61,101 @@ fn ap_opens_a_window_that_the_compositor_maps_with_its_title_and_size_and_closes
     );
     // Each step answers only once the compositor has handled it, so it has
     // when this test asks.
+    assert_eq!(window.next(), "open display");
     assert_eq!(window.next(), "open");
-    assert_eq!(
-        compositor.windows(),
-        [WindowInfo {
-            title: Some(TITLE.into()),
-            size: (WIDTH as i32, HEIGHT as i32),
-        }]
-    );
+    let shown = [WindowInfo {
+        title: Some(TITLE.into()),
+        size: (WIDTH as i32, HEIGHT as i32),
+    }];
+    assert_eq!(compositor.windows(), shown);
+    let black = vec![0; (WIDTH * HEIGHT * 4) as usize];
+    assert_eq!(compositor.pixels(0), Some(black));
+    // The screen changes, and the window draws the change on its own
+    // thread, so this waits for it.
+    window.go_on();
+    assert_eq!(window.next(), "changed");
+    let placed = Some(placed());
+    let guard = Instant::now() + HANG;
+    while compositor.pixels(0) != placed {
+        assert!(Instant::now() < guard, "the window never drew the change");
+    }
+
+    let event = |kind, code, value| Event {
+        kind,
+        code,
+        value,
+        time: 0,
+    };
+    let report = event(EV_SYN, SYN_REPORT, 0);
+    compositor.input(vec![
+        event(EV_ABS, ABS_X, 640),
+        event(EV_ABS, ABS_Y, 400),
+        event(EV_KEY, BTN_LEFT, 1),
+        report,
+        event(EV_KEY, BTN_LEFT, 0),
+        report,
+        event(EV_KEY, KEY_A, 1),
+        event(EV_KEY, KEY_A, 0),
+    ]);
+    // The window covers the screen at its own size, so the pointer lands
+    // where it is.
+    assert_eq!(window.next(), "Pointer 3 0 640, 3 1 400");
+    assert_eq!(window.next(), "Pointer 1 272 1");
+    assert_eq!(window.next(), "Pointer 1 272 0");
+    assert_eq!(window.next(), "Keyboard 1 30 1");
+    assert_eq!(window.next(), "Keyboard 1 30 0");
+    // A wheel turns by its steps.
+    compositor.input(vec![event(EV_REL, REL_WHEEL, 2), report]);
+    assert_eq!(window.next(), "Pointer 2 8 2");
+
+    // At a size of its own, the window shows the screen scaled, each pixel
+    // the screen's pixel under its center, and the pointer lands on the
+    // screen's pixel under it.
+    compositor.resize(0, 640, 400);
+    let scaled: Vec<u8> = (0..400)
+        .flat_map(|y| (0..640).map(move |x| (2 * x + 1) | (2 * y + 1) << 16))
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let guard = Instant::now() + HANG;
+    while compositor.pixels(0).as_ref() != Some(&scaled) {
+        assert!(Instant::now() < guard, "the window never drew at its size");
+    }
+    let resized = [WindowInfo {
+        size: (640, 400),
+        ..shown[0].clone()
+    }];
+    assert_eq!(compositor.windows(), resized);
+    compositor.input(vec![
+        event(EV_ABS, ABS_X, 100),
+        event(EV_ABS, ABS_Y, 50),
+        report,
+    ]);
+    assert_eq!(window.next(), "Pointer 3 0 200, 3 1 100");
+
+    // Closed as you would close it, with a key and a button held, which
+    // the desktop hears let go of.
+    compositor.input(vec![
+        event(EV_KEY, BTN_LEFT, 1),
+        report,
+        event(EV_KEY, KEY_A, 1),
+    ]);
+    assert_eq!(window.next(), "Pointer 1 272 1");
+    assert_eq!(window.next(), "Keyboard 1 30 1");
+    compositor.close(0);
+    assert_eq!(window.next(), "Pointer 1 272 0");
+    assert_eq!(window.next(), "Keyboard 1 30 0");
+    assert_eq!(window.next(), "closed");
+    assert_eq!(compositor.windows(), []);
+    // A second window shows the same screen, and closes once the run's end
+    // of the stream hangs up.
+    window.go_on();
+    assert_eq!(window.next(), "open display");
+    assert_eq!(window.next(), "open");
+    assert_eq!(compositor.windows(), shown);
+    assert_eq!(compositor.pixels(0), placed);
     window.go_on();
     assert_eq!(window.next(), "closed");
     assert_eq!(compositor.windows(), []);
-    window.go_on();
     window.finish();
     compositor.stop();
 }
@@ -91,22 +192,53 @@ fn role() -> Option<String> {
     env::var(ROLE).ok()
 }
 
-/// Opens a window and closes it, one step after each line on standard
-/// input, or tries to open one and says why it can't.
-fn play(role: &str) {
-    let say = |line: &str| println!("{SAYS}{line}");
-    let wait = || io::stdin().lines().next().unwrap().unwrap();
-    match (role, Window::open(TITLE, WIDTH, HEIGHT)) {
-        ("open", Ok(window)) => {
-            say("open");
-            wait();
-            window.close().unwrap();
-            say("closed");
-            wait();
-        }
-        ("fail", Err(e)) => say(&format!("{:?} {e}", e.kind())),
-        (role, result) => panic!("{role}: {:?}", result.err()),
+fn say(line: &str) {
+    println!("{SAYS}{line}");
+}
+
+/// Says what the window asks of the desktop.
+struct Said;
+
+impl Desktop for Said {
+    fn open_display(&self) {
+        say("open display");
     }
+
+    fn send(&self, device: Kind, events: &[InputEvent]) {
+        let events: Vec<String> = (events.iter())
+            .map(|event| format!("{} {} {}", event.kind, event.code, event.value))
+            .collect();
+        say(&format!("{device:?} {}", events.join(", ")));
+    }
+}
+
+/// Plays the VMM and the window, one step after each line on standard
+/// input, or tries to open a window and says why it can't.
+fn play(role: &str) {
+    let wait = || io::stdin().lines().next().unwrap().unwrap();
+    let (screen, sharing) = Screen::new().unwrap();
+    if role == "fail" {
+        let error = Window::open(TITLE, &screen, Said).err().unwrap();
+        return say(&format!("{:?} {error}", error.kind()));
+    }
+    let window = Window::open(TITLE, &screen, Said).unwrap();
+    say("open");
+    wait();
+    sharing.file.write_all_at(&placed(), 0).unwrap();
+    let mut damage = &sharing.damage;
+    for side in [0, 0, WIDTH, HEIGHT] {
+        damage.write_all(&side.to_le_bytes()).unwrap();
+    }
+    say("changed");
+    window.wait().unwrap();
+    say("closed");
+    wait();
+    let window = Window::open(TITLE, &screen, Said).unwrap();
+    say("open");
+    wait();
+    drop(sharing);
+    window.wait().unwrap();
+    say("closed");
 }
 
 /// This program, started again to play a role in the test `name`.

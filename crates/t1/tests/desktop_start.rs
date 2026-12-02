@@ -76,7 +76,7 @@ fn boot(with_compositor: bool, args: &[&str], input: &Input) -> Booted {
         input: Some(input),
     };
     let (mut stdout, mut stderr, mut screen) = (Vec::new(), Vec::new(), None);
-    let status = boot::boot_desktop(guest, &mut screen, |report| match report {
+    let status = boot::boot_desktop(guest, None, &mut screen, |report| match report {
         Report::Stdout(bytes) => stdout.extend_from_slice(bytes),
         Report::Stderr(bytes) => stderr.extend_from_slice(bytes),
         _ => {}

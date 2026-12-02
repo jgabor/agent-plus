@@ -21,6 +21,14 @@
 //!
 //! With `alone` as its first argument, it only starts `/window-client`, and
 //! prints `client <status>` once the client has ended.
+//!
+//! With `window`, it opens the input devices, and waits for the compositor,
+//! which nothing in the guest starts, so a window on the host must. It
+//! prints `compositor started`, and then the line that says
+//! `/window-client` shows its window. It prints each line the devices give
+//! as `input <line>`, as `t1::devices` reads them, until a key and the left
+//! button are released, and then `read`. It prints the lines that follow
+//! until the left button is released again, and ends.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -33,6 +41,8 @@ use guest::protocol::Computer;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::time::Duration;
+use t1::devices::Devices;
 
 /// Where a command beside the harness writes its variables, and the
 /// harness reads them.
@@ -127,6 +137,35 @@ fn kill(pid: i32) {
     }
 }
 
+/// Says each line the input devices give, as `input <line>`, until it has
+/// said each line of `last`.
+fn read_until(devices: &Devices, last: &[&str]) {
+    let mut waiting = last.to_vec();
+    while !waiting.is_empty() {
+        for line in devices.read(1).unwrap().lines() {
+            waiting.retain(|last| *last != line);
+            say(&format!("input {line}"));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn window() {
+    let devices = Devices::open().unwrap();
+    let compositor = linux::compositor().unwrap().expect("a desktop");
+    let compositor = compositor.to_str().unwrap();
+    while compositors(compositor).is_empty() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    say("compositor started");
+    let (_client, _said, shown) = show(&[]);
+    say(&shown);
+    let released = ["Agent+ keyboard 1 30 0", "Agent+ pointer 1 272 0"];
+    read_until(&devices, &released);
+    say("read");
+    read_until(&devices, &released[1..]);
+}
+
 /// This runs only in the Linux guest.
 #[cfg(not(target_os = "linux"))]
 fn main() {}
@@ -137,6 +176,9 @@ fn main() {
         let status = Command::new("/window-client").status().unwrap();
         say(&format!("client {}", status.code().unwrap_or(-1)));
         return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("window") {
+        return window();
     }
     make_fifo();
     if std::env::args().nth(1).as_deref() == Some("variables") {

@@ -53,6 +53,7 @@ use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::{Arc, mpsc};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::{mem, slice};
 
@@ -65,9 +66,77 @@ pub struct WindowInfo {
 }
 
 /// What a caller can ask of a running compositor.
-pub enum Request {
+enum Request {
     /// Answers with the mapped windows, oldest first.
     Windows(mpsc::Sender<Vec<WindowInfo>>),
+    /// Answers with what the window at this place in that list shows.
+    Pixels(usize, mpsc::Sender<Option<Vec<u8>>>),
+    /// Takes these events, as from the keyboard and the pointer.
+    Input(Vec<input::Event>),
+    /// Asks the window at this place in that list to close.
+    Close(usize),
+    /// Asks the window at this place in that list to take this size.
+    Resize(usize, (i32, i32)),
+}
+
+/// The compositor serving clients headless on a thread of its own, where
+/// nothing draws, and answering what its caller asks.
+pub struct Headless {
+    requests: channel::Sender<Request>,
+    server: JoinHandle<io::Result<()>>,
+}
+
+impl Headless {
+    /// Serves clients on `socket`.
+    pub fn serve(socket: Socket) -> Self {
+        let (requests, channel) = channel::channel();
+        let server = thread::spawn(move || socket.run(Some(channel), None, None));
+        Self { requests, server }
+    }
+
+    /// The mapped windows, oldest first, once it has handled everything it
+    /// already has.
+    pub fn windows(&self) -> Vec<WindowInfo> {
+        let (reply, answer) = mpsc::channel();
+        self.ask(Request::Windows(reply));
+        answer.recv().expect("the compositor ended")
+    }
+
+    /// What the buffer of the window at `at` in [`Headless::windows`] shows:
+    /// its pixels of four bytes, row by row with no gap between rows, or
+    /// `None` for a window that isn't there.
+    pub fn pixels(&self, at: usize) -> Option<Vec<u8>> {
+        let (reply, answer) = mpsc::channel();
+        self.ask(Request::Pixels(at, reply));
+        answer.recv().expect("the compositor ended")
+    }
+
+    /// Takes these events, as from the keyboard and the pointer.
+    pub fn input(&self, events: Vec<input::Event>) {
+        self.ask(Request::Input(events));
+    }
+
+    /// Asks the window at `at` in [`Headless::windows`] to close, as its
+    /// own close button would.
+    pub fn close(&self, at: usize) {
+        self.ask(Request::Close(at));
+    }
+
+    /// Asks the window at `at` in [`Headless::windows`] to take the size
+    /// `width` by `height`, as a tiling compositor would.
+    pub fn resize(&self, at: usize, width: i32, height: i32) {
+        self.ask(Request::Resize(at, (width, height)));
+    }
+
+    fn ask(&self, request: Request) {
+        self.requests.send(request).expect("the compositor ended");
+    }
+
+    /// Stops serving, and says how serving ended.
+    pub fn stop(self) -> io::Result<()> {
+        drop(self.requests);
+        self.server.join().expect("the compositor panicked")
+    }
 }
 
 /// The guest's display, and its keyboard and pointer.
@@ -95,12 +164,6 @@ impl Socket {
     /// returns, before the compositor runs.
     pub fn bind(path: &Path) -> io::Result<Self> {
         UnixListener::bind(path).map(Self)
-    }
-
-    /// Serves clients headless, and answers `requests` until every sender
-    /// of `requests` is gone.
-    pub fn serve(self, requests: Channel<Request>) -> io::Result<()> {
-        self.run(Some(requests), None, None)
     }
 
     /// Serves clients on `devices`, for as long as the process lives, the
@@ -174,10 +237,22 @@ impl Socket {
         if let Some(requests) = requests {
             handle
                 .insert_source(requests, |event, _, running| match event {
+                    // The caller may have stopped waiting for an answer, which
+                    // isn't ours to report.
                     channel::Event::Msg(Request::Windows(reply)) => {
-                        // The caller may have stopped waiting, which isn't ours
-                        // to report.
                         let _ = reply.send(running.state.windows());
+                    }
+                    channel::Event::Msg(Request::Pixels(at, reply)) => {
+                        let _ = reply.send(running.state.pixels(at));
+                    }
+                    channel::Event::Msg(Request::Input(events)) => {
+                        for event in events {
+                            running.state.input(event);
+                        }
+                    }
+                    channel::Event::Msg(Request::Close(at)) => running.state.close(at),
+                    channel::Event::Msg(Request::Resize(at, size)) => {
+                        running.state.resize(at, size);
                     }
                     channel::Event::Closed => running.state.stop.stop(),
                 })
@@ -294,9 +369,7 @@ impl State {
     }
 
     fn windows(&self) -> Vec<WindowInfo> {
-        self.space
-            .elements()
-            .filter_map(Window::toplevel)
+        self.surfaces()
             .map(ToplevelSurface::wl_surface)
             .filter_map(|surface| {
                 Some(WindowInfo {
@@ -308,6 +381,51 @@ impl State {
                 })
             })
             .collect()
+    }
+
+    /// The mapped windows' surfaces, in the order [`State::windows`] gives
+    /// them.
+    fn surfaces(&self) -> impl Iterator<Item = &ToplevelSurface> {
+        (self.space.elements())
+            .filter_map(Window::toplevel)
+            .filter(|toplevel| buffer_size(toplevel.wl_surface()).is_some())
+    }
+
+    /// What the buffer of the window at `at` shows, as [`Request::Pixels`]
+    /// says.
+    fn pixels(&self, at: usize) -> Option<Vec<u8>> {
+        let surface = self.surfaces().nth(at)?.wl_surface().clone();
+        let (width, height) = buffer_size(&surface)?;
+        let len = i64::from(width) * i64::from(height) * 4;
+        let mut pixels = vec![0; usize::try_from(len).ok()?];
+        let mut canvas = Canvas {
+            pixels: &mut pixels,
+            width,
+            height,
+            stride: width * 4,
+        };
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        draw_surface(&mut canvas, &surface, (0, 0).into(), whole);
+        Some(pixels)
+    }
+
+    /// Asks the window at `at` to close.
+    fn close(&self, at: usize) {
+        if let Some(toplevel) = self.surfaces().nth(at) {
+            toplevel.send_close();
+        }
+    }
+
+    fn resize(&self, at: usize, size: (i32, i32)) {
+        if let Some(toplevel) = self.surfaces().nth(at) {
+            toplevel.with_pending_state(|state| state.size = Some(size.into()));
+            toplevel.send_configure();
+        }
     }
 
     /// Where `window`'s surface has its top left corner on the screen.

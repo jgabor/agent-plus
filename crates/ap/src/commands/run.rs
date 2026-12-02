@@ -75,7 +75,9 @@
 //! The guest's network follows the agent's rules in `NETWORK`, merged with
 //! the ones from `--network`. A host with URL rules has each request to it
 //! decided, as [`ap::network`] says. A flag in [`FLAGS_NOT_BUILT`] fails
-//! with 125 and says so, before any VM starts. `ap build` refuses each
+//! with 125 and says so, before any VM starts. So does `--gui` on a Linux
+//! session with no Wayland socket, as [`ap::window::find_socket`] looks for
+//! one, and with an agent whose tier isn't `desktop`. `ap build` refuses each
 //! instruction that isn't built yet, so no agent in the store has one.
 //!
 //! Each `SECRET`'s value comes from the variable of its name in this
@@ -146,7 +148,13 @@ const KEYS: usize = 4096;
 const HELD: usize = 1 << 20;
 
 /// The flags SPEC.md gives `ap run` that aren't built yet.
-const FLAGS_NOT_BUILT: [&str; 3] = ["-t", "--gui", "--approve"];
+#[cfg(target_os = "linux")]
+const FLAGS_NOT_BUILT: &[&str] = &["-t", "--approve"];
+
+/// The flags SPEC.md gives `ap run` that aren't built yet. No window opens
+/// on macOS yet.
+#[cfg(not(target_os = "linux"))]
+const FLAGS_NOT_BUILT: &[&str] = &["-t", "--approve", "--gui"];
 
 /// The arguments of `ap run`.
 pub struct Args {
@@ -157,6 +165,8 @@ pub struct Args {
     interactive: bool,
     /// Whether `--resume` resumes the harness's latest session.
     resume: bool,
+    /// Whether `--gui` opens the agent's desktop in a window.
+    gui: bool,
     /// Each directory from `--share`, as typed.
     shares: Vec<OsString>,
     /// Each rule from `--network=<rule>`, in order.
@@ -165,8 +175,8 @@ pub struct Args {
     not_built: Option<&'static str>,
 }
 
-/// Reads `ap run`'s arguments: the agent, `-i` and `--resume` each at most
-/// once, `-p <prompt>` or `--prompt <prompt>` at most once, `--share
+/// Reads `ap run`'s arguments: the agent, `-i`, `--resume`, and `--gui`
+/// each at most once, `-p <prompt>` or `--prompt <prompt>` at most once, `--share
 /// <path>`, and `--network=<rule>`, in any order. A second `--share` fails the run, not the reading. A flag
 /// that isn't built yet stops the reading, because `ap run` fails on it
 /// anyway. Any other flag is bad usage.
@@ -175,6 +185,7 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
     let mut prompt = None;
     let mut interactive = false;
     let mut resume = false;
+    let mut gui = false;
     let mut shares = Vec::new();
     let mut network = Vec::new();
     let mut args = args.iter();
@@ -190,6 +201,7 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
                 prompt,
                 interactive,
                 resume,
+                gui,
                 shares,
                 network,
                 not_built: Some(not_built),
@@ -205,6 +217,8 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
             interactive = true;
         } else if arg == "--resume" && !resume {
             resume = true;
+        } else if arg == "--gui" && !gui {
+            gui = true;
         } else if flag.starts_with(b"-") || agent.is_some() {
             return None;
         } else {
@@ -216,6 +230,7 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
         prompt,
         interactive,
         resume,
+        gui,
         shares,
         network,
         not_built: None,
@@ -1139,6 +1154,14 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     if let Some(flag) = args.not_built {
         return Err(fail(format!("`ap run {flag}` is not built yet")));
     }
+    // SPEC.md's Run, under **Desktop**: on Linux, the window needs a
+    // Wayland socket.
+    #[cfg(target_os = "linux")]
+    if args.gui && ap::window::find_socket().is_err() {
+        return Err(fail(
+            "`ap run --gui` needs a Wayland socket, and this session has none".to_owned(),
+        ));
+    }
     let typed = match &args.shares[..] {
         [] => None,
         [only] => Some(only),
@@ -1348,11 +1371,16 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     };
     let settings = Settings::read(&instructions).map_err(unreadable)?;
     let tier = match settings.os {
-        Os::Minimal => None,
-        Os::Standard => Some("standard"),
-        Os::Desktop => Some("desktop"),
+        Os::Minimal => "minimal",
+        Os::Standard => "standard",
+        Os::Desktop => "desktop",
     };
-    if let Some(tier) = tier {
+    if args.gui && settings.os != Os::Desktop {
+        return Err(fail(format!(
+            "`ap run --gui` needs `OS desktop`, and agent {name} has `OS {tier}`"
+        )));
+    }
+    if settings.os != Os::Minimal {
         return Err(fail(format!("`OS {tier}` is not built yet")));
     }
     // SPEC.md's NETWORK: rules from `--network` are for this run only, and

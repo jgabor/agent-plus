@@ -195,6 +195,7 @@ dependencies = [
  "libc",
  "smithay",
  "tiny-skia",
+ "vmm",
  "wayland-client",
  "wayland-protocols",
 ]
@@ -1268,6 +1269,7 @@ dependencies = [
  "agentfile",
  "ap",
  "base64",
+ "compositor",
  "erofs",
  "extensions",
  "guest",

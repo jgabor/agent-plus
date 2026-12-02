@@ -25,6 +25,7 @@ const COMPUTER: u8 = 17;
 const PNG: u8 = 18;
 const DONE: u8 = 19;
 const REFUSED: u8 = 20;
+const OPEN_DISPLAY: u8 = 21;
 
 fn frame(body: &[u8]) -> Vec<u8> {
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
@@ -264,6 +265,7 @@ fn every_message_survives_the_wire() {
         ToGuest::Png(Vec::new()),
         ToGuest::Done,
         ToGuest::Refused(b"no desktop".to_vec()),
+        ToGuest::OpenDisplay,
     ] {
         let mut wire = Vec::new();
         message.write(&mut wire).unwrap();
@@ -325,6 +327,7 @@ fn an_exec_is_its_arguments_after_its_terminal_s_size() {
         frame(&[EXEC_IN_TERMINAL, 24, 0, 80]),
         frame(&[END_OF_INPUT, 0]),
         frame(&[TERMINATE, 0]),
+        frame(&[OPEN_DISPLAY, 0]),
         frame(&[CONNECT]),
         frame(&[CONNECT, 1]),
         frame(&[CONNECT, 1, 2, 3]),
@@ -872,6 +875,7 @@ fn every_unknown_tag_is_refused() {
             PNG,
             DONE,
             REFUSED,
+            OPEN_DISPLAY,
         ]
         .contains(&tag)
         {

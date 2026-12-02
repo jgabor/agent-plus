@@ -76,7 +76,7 @@ fn a_screen_the_guest_draws_and_flushes_is_the_vmm_s_copy() {
     };
     let mut screen = None;
     let mut stderr = Vec::new();
-    let status = boot::boot_desktop(guest, &mut screen, |report| {
+    let status = boot::boot_desktop(guest, None, &mut screen, |report| {
         if let Report::Stderr(bytes) = report {
             stderr.extend_from_slice(bytes);
         }
@@ -143,7 +143,7 @@ fn the_guest_reads_what_the_host_sends_its_keyboard_and_pointer() {
         input: Some(&input),
     };
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let status = boot::boot_desktop(guest, &mut None, |report| match report {
+    let status = boot::boot_desktop(guest, None, &mut None, |report| match report {
         // Only an open device gets events, so the host waits for the probe.
         Report::Stdout(b"opened") => {
             input.send_events(Kind::Keyboard, &[event(EV_KEY, KEY_A, 1)]);
@@ -301,7 +301,7 @@ fn the_host_carries_out_each_pixel_level_tool_on_the_guest_s_devices() {
         input: Some(&input),
     };
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let status = boot::boot_desktop(guest, &mut None, |report| match report {
+    let status = boot::boot_desktop(guest, None, &mut None, |report| match report {
         Report::Stdout(bytes) => stdout.extend_from_slice(bytes),
         Report::Stderr(bytes) => stderr.extend_from_slice(bytes),
         _ => {}

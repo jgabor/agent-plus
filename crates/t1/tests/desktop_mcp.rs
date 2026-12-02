@@ -80,7 +80,7 @@ fn boot(desktop: bool, argument: &str, files: &[Entry]) -> (Option<u8>, Vec<u8>,
         _ => {}
     };
     let status = match desktop {
-        true => boot::boot_desktop(guest, &mut None, on_report),
+        true => boot::boot_desktop(guest, None, &mut None, on_report),
         false => boot::boot(guest, on_report),
     };
     let stderr = String::from_utf8_lossy(&stderr).into_owned();

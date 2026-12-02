@@ -3,13 +3,10 @@
 
 #![allow(dead_code, reason = "each test binary uses only some of this module")]
 
-use compositor::{Request, Socket, WindowInfo};
-use smithay::reexports::calloop::channel::{self, Sender};
-use std::io;
+use compositor::{Headless, Socket};
+use std::ops::Deref;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::thread::{self, JoinHandle};
 use std::{fs, process};
 
 /// The name of the compositor's socket in its directory.
@@ -43,12 +40,10 @@ impl Drop for Directory {
     }
 }
 
-/// The compositor, serving clients on [`SOCKET`] in a directory of its own
-/// on another thread.
+/// The compositor, serving clients on [`SOCKET`] in a directory of its own.
 pub struct Compositor {
     pub directory: Directory,
-    requests: Sender<Request>,
-    server: JoinHandle<io::Result<()>>,
+    headless: Headless,
 }
 
 impl Compositor {
@@ -56,25 +51,22 @@ impl Compositor {
     pub fn start(name: &str) -> Self {
         let directory = Directory::new(name);
         let socket = Socket::bind(&directory.link.join(SOCKET)).unwrap();
-        let (requests, channel) = channel::channel();
-        let server = thread::spawn(move || socket.serve(channel));
         Self {
             directory,
-            requests,
-            server,
+            headless: Headless::serve(socket),
         }
-    }
-
-    /// Asks the compositor for its windows, after everything it already has.
-    pub fn windows(&self) -> Vec<WindowInfo> {
-        let (reply, answer) = mpsc::channel();
-        self.requests.send(Request::Windows(reply)).unwrap();
-        answer.recv().unwrap()
     }
 
     /// Stops the compositor, and checks that it stopped without an error.
     pub fn stop(self) {
-        drop(self.requests);
-        self.server.join().unwrap().unwrap();
+        self.headless.stop().unwrap();
+    }
+}
+
+impl Deref for Compositor {
+    type Target = Headless;
+
+    fn deref(&self) -> &Headless {
+        &self.headless
     }
 }

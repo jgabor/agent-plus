@@ -18,9 +18,9 @@ skill() {
 }
 
 # Writes to `$1` an MCP server that answers `initialize`, lists one tool,
-# `note`, and answers every other request with an empty result.
+# `$2`, and answers every other request with an empty result.
 server() {
-  cat >"$1" <<'EOF'
+  sed "s/@TOOL@/$2/" >"$1" <<'EOF'
 #!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
@@ -30,7 +30,7 @@ while IFS= read -r line; do
       version=$(printf '%s' "$line" | sed -nE 's/.*"protocolVersion":"([^"]*)".*/\1/p')
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"%s","capabilities":{"tools":{}},"serverInfo":{"name":"notes","version":"0"}}}\n' "$id" "$version" ;;
     *'"method":"tools/list"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"note","description":"Takes a note.","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"@TOOL@","description":"Takes a note.","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
     *)
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
   esac
@@ -43,15 +43,16 @@ EOF
 # `./skills/tidy-notes`, the server `notes` at `./mcp`, and the plugin
 # `tools` at `./plugin`, written for the harness `$2`. The plugin has the
 # skill `tidy-plugin` and the server `jot`, and when written for Claude
-# Code, the command `hello`.
+# Code, the command `hello`. The server `notes` lists the tool `note`, and
+# `jot` lists `memo`, so each one's tool shows that it ran.
 sources() {
   skill "$1/skills/tidy-notes" tidy-notes
   mkdir -p "$1/mcp"
   printf '{"mcpServers":{"notes":{"command":"./server.sh"}}}\n' \
     >"$1/mcp/.mcp.json"
-  server "$1/mcp/server.sh"
+  server "$1/mcp/server.sh" note
   skill "$1/plugin/skills/tidy-plugin" tidy-plugin
-  server "$1/plugin/server.sh"
+  server "$1/plugin/server.sh" memo
   case $2 in
     claude)
       mkdir -p "$1/plugin/.claude-plugin" "$1/plugin/commands"
@@ -72,18 +73,20 @@ EOF
   esac
 }
 
-# Builds the agent `$1`, for the harness `$1` at its pinned version, from a
-# plugin written for the harness `$2`. A first build that warns fails the
-# step unless its warning has `$3`, and a first build that doesn't warn
-# fails it when `$3` is given. With `$3`, `ap build --strict` has to fail
-# first, name it, and store no agent. A second build has to be a hit.
+# Builds the agent `$1`, for the harness `$1` at its pinned version, with
+# the pin as its lockfile, so a download that step 8 cached needs no
+# network. The plugin is written for the harness `$2`. A first build that
+# warns fails the step unless its warning has `$3`, and a first build that
+# doesn't warn fails it when `$3` is given. With `$3`, `ap build --strict`
+# has to fail first, name it, and store no agent. A second build has to be
+# a hit.
 build() {
-  version=$(grep "^HARNESS $1 " "$pins" | cut -d' ' -f3)
-  if [ -z "$version" ]; then
+  sources "$1" "$2"
+  if ! grep "^HARNESS $1 " "$pins" >"$1/Agentfile.lock"; then
     echo "$pins pins no $1" >&2
     exit 1
   fi
-  sources "$1" "$2"
+  version=$(cut -d' ' -f3 "$1/Agentfile.lock")
   printf 'AGENT %s\nNETWORK -\nPOLICY +\n' "$1" >"$1.grants"
   printf 'AGENT %s:%s\nOS minimal\nNETWORK -\nPLUGIN ./plugin\nSKILL ./skills/tidy-notes\nMCP ./mcp\n' \
     "$1" "$version" >"$1/Agentfile"
@@ -120,8 +123,8 @@ build() {
     cat "$1.warned" >&2
     exit 1
   fi
-  ap build --approve="$1.grants" "$1" </dev/null >"$1.second" 2>&1
-  if ! grep -q '^hit ' "$1.second" || grep -q '^built \|^fetched ' "$1.second"; then
+  if ! ap build --approve="$1.grants" "$1" </dev/null >"$1.second" 2>&1 ||
+    ! grep -q '^hit ' "$1.second" || grep -Eq '^(built|fetched) ' "$1.second"; then
     echo "a rebuild of $1 with nothing changed wasn't a hit:" >&2
     cat "$1.second" >&2
     exit 1
@@ -172,12 +175,14 @@ start() {
   runs="$runs $run"
 }
 
-# Fails unless the report in `$1` has `$2`. A third argument, if given,
-# says how the command that wrote the report ended.
+# Fails unless the report in `$1` has `$2`, and shows the report and the
+# whole output it came from, if any, when it doesn't. A third argument, if
+# given, says how the command that wrote the report ended.
 says() {
   if ! grep -qF -- "$2" "$1"; then
     echo "the harness didn't list $2${3:+, and $3}:" >&2
     cat "$1" >&2
+    if [ -f "${1%.*}.out" ]; then cat "${1%.*}.out" >&2; fi
     exit 1
   fi
 }
@@ -232,13 +237,14 @@ status=0
 # The flags are words with no spaces, so they split as they should.
 # shellcheck disable=SC2086
 timeout -k 10 600 ap exec "$run" claude -p "Say what you can see." \
-  --output-format stream-json --verbose $pointer </dev/null >claude.init 2>&1 ||
+  --output-format stream-json --verbose $pointer </dev/null >claude.out 2>&1 ||
   status=$?
 took=$(($(date +%s) - begun))
 case $status in
   124) ended="the probe timed out after $took seconds" ;;
   *) ended="the probe exited $status after $took seconds" ;;
 esac
+grep '"subtype":"init"' claude.out >claude.init || true
 says claude.init '"subtype":"init"' "$ended"
 # The skill from `SKILL`.
 says claude.init '"tidy-notes"' "$ended"
@@ -249,7 +255,12 @@ says claude.init '"mcp__notes__note"' "$ended"
 says claude.init '"tools:tidy-plugin"' "$ended"
 # The plugin's server ran in the guest, in the plugin, and listed its tool.
 says claude.init '{"name":"plugin:tools:jot","status":"connected"' "$ended"
-says claude.init 'jot__note' "$ended"
+says claude.init 'jot__memo' "$ended"
+if [ "$status" -ne 1 ]; then
+  echo "Claude Code exits 1 with no credentials, but $ended:" >&2
+  cat claude.out >&2
+  exit 1
+fi
 timeout -k 5 30 ap stop "$run"
 
 # Codex reports through its app-server, as in step 8. Its configuration
@@ -266,14 +277,14 @@ start codex
     '{"id":3,"method":"mcpServerStatus/list","params":{}}'
   tries=0
   while [ "$tries" -lt 120 ] &&
-    ! { grep -q '"id":2' codex.rpc && grep -q '"id":3' codex.rpc; }; do
+    ! { grep -q '^{"id":2,' codex.rpc && grep -q '^{"id":3,' codex.rpc; }; do
     sleep 1
     tries=$((tries + 1))
   done
 } | timeout -k 10 150 ap exec "$run" codex app-server >codex.rpc 2>codex.err ||
   true
-grep '"id":2' codex.rpc >codex.skills || true
-grep '"id":3' codex.rpc >codex.servers || true
+grep '^{"id":2,' codex.rpc >codex.skills || true
+grep '^{"id":3,' codex.rpc >codex.servers || true
 if ! grep -q '"result"' codex.skills || ! grep -q '"result"' codex.servers; then
   echo "codex app-server didn't answer skills/list and mcpServerStatus/list:" >&2
   cat codex.rpc codex.err >&2
@@ -283,6 +294,7 @@ says codex.skills '"name":"tidy-notes"'
 says codex.skills '"name":"tools:tidy-plugin"'
 says codex.servers '"name":"notes"'
 says codex.servers '"name":"jot"'
-# The servers ran in the guest, and listed their tool.
-says codex.servers '"note"'
+# Each server ran in the guest, and listed its tool.
+says codex.servers '"name":"note"'
+says codex.servers '"name":"memo"'
 timeout -k 5 30 ap stop "$run"

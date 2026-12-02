@@ -5456,6 +5456,7 @@ fn a_name_codex_wont_start_fails_the_build() {
         "AGENT codex:0.151.0\nOS minimal\nMCP ./servers\n",
     )
     .unwrap();
+    common::pin_harness(&scratch.home, &dir);
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let message = stderr(&output);
@@ -5475,6 +5476,7 @@ fn a_name_codex_wont_start_fails_the_build() {
         "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\n",
     )
     .unwrap();
+    common::pin_harness(&scratch.home, &dir);
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let file = configured(&scratch, "notes", CODEX_MCP).expect("no MCP file");

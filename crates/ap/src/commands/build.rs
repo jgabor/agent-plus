@@ -969,6 +969,7 @@ fn plan(
                         let warned = layer.warnings.iter();
                         warnings.extend(warned.map(|w| fail(skill.line, w.clone())));
                         let key = layer.key.clone();
+                        let found: Vec<_> = found.into_iter().map(|one| one.name).collect();
                         (Content::Add(layer), found, key)
                     }
                     Err(error) => {
@@ -1004,7 +1005,7 @@ fn plan(
                 );
                 match read {
                     Ok(read) => {
-                        let found = read.found.clone();
+                        let found = read.names().map(str::to_string).collect();
                         let key = read.key().to_string();
                         (Content::Skills(read), found, key)
                     }
@@ -1015,11 +1016,11 @@ fn plan(
                 }
             }
         };
-        for one in found {
-            if let Some(warning) = ap::adapter::unloaded(settings.agent.harness, &one.name) {
+        for name in found {
+            if let Some(warning) = ap::adapter::unloaded(settings.agent.harness, &name) {
                 warnings.push(fail(skill.line, warning));
             }
-            names.push((Space::Skill, one.name, skill.line, "a skill"));
+            names.push((Space::Skill, name, skill.line, "a skill"));
         }
         placed.push(Planned {
             line: skill.line,

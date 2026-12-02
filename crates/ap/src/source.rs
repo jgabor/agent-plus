@@ -595,10 +595,9 @@ pub struct Skills {
     /// The source's repository, which an error from [`Skills::image`]
     /// names.
     repository: String,
-    /// The skills it installs, in the order of their directories.
-    pub found: Vec<extensions::skill::Skill>,
-    /// The tree of each skill's directory, in the same order.
-    trees: Vec<Id>,
+    /// The name of each skill it installs, and the tree of its directory,
+    /// in the order of their directories.
+    found: Vec<(String, Id)>,
     /// The bare repository the fetch wrote.
     fetched: PathBuf,
     /// The harness's skills directory, where the layer puts them.
@@ -685,10 +684,13 @@ impl Skills {
                 }
             });
         let found = crate::add::found_skills(found, &format!("{commit}"), at)?;
-        let trees = (found.iter())
-            .map(|one| match one.directory.as_str() {
-                "" => files[SKILL_MD].2,
-                directory => files[&format!("{directory}/{SKILL_MD}")].2,
+        let found = (found.into_iter())
+            .map(|one| {
+                let tree = match one.directory.as_str() {
+                    "" => files[SKILL_MD].2,
+                    directory => files[&format!("{directory}/{SKILL_MD}")].2,
+                };
+                (one.name, tree)
             })
             .collect();
         let credentials = [u8::from(credentials)];
@@ -706,7 +708,6 @@ impl Skills {
         Ok(Skills {
             repository: remote.repository.clone(),
             found,
-            trees,
             fetched: fetched.to_path_buf(),
             skills: skills.to_string(),
             key: key(fields),
@@ -716,6 +717,12 @@ impl Skills {
     /// The layer's key.
     pub fn key(&self) -> &str {
         &self.key
+    }
+
+    /// The name of each skill it installs, in the order of their
+    /// directories.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.found.iter().map(|(name, _)| name.as_str())
     }
 
     /// The layer as an uncompressed EROFS image: each skill's directory, as
@@ -728,10 +735,10 @@ impl Skills {
         let mut placed = BTreeMap::new();
         let mut layer = Layer::new(MAX_BLOCKS, "the skills would take");
         let place = || {
-            for (one, tree) in self.found.iter().zip(&self.trees) {
+            for (name, tree) in &self.found {
                 layer.take(0)?;
                 let node = erofs::Node::Dir(worktree(&repository, tree, 0, 0, &mut layer)?);
-                placed.insert(one.name.as_bytes().to_vec(), node);
+                placed.insert(name.as_bytes().to_vec(), node);
             }
             image_at(&self.skills, dir(placed))
         };

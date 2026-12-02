@@ -3,6 +3,8 @@
 //! then alpha or an unused byte. A client chose every number of its buffer,
 //! so nothing here trusts one: what lies outside a slice isn't drawn.
 
+pub use crate::screen::Rect;
+
 /// How a client's buffer holds its pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -29,15 +31,6 @@ pub struct Canvas<'a> {
     pub width: i32,
     pub height: i32,
     pub stride: i32,
-}
-
-/// A rectangle of the screen, from its top left corner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rect {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
 }
 
 impl Rect {

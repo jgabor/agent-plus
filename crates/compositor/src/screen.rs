@@ -1,7 +1,7 @@
 //! The guest's screen: one dumb buffer on the display's one scanout, set up
 //! and flushed with DRM's requests, as a program with no libdrm makes them.
+//! It needs only `libc`, so `t1`'s static guest probe builds it too.
 
-use crate::blit::{Canvas, Rect};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
@@ -10,6 +10,28 @@ use std::{mem, ptr, slice};
 
 /// The screen's width and height, in pixels.
 pub const SIZE: (i32, i32) = (1280, 800);
+/// The most rectangles one flush takes: the kernel's
+/// `DRM_MODE_FB_DIRTY_MAX_CLIPS`.
+pub const MAX_CLIPS: usize = 256;
+
+/// A rectangle of the screen, from its top left corner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Rect {
+    /// The whole screen.
+    pub const SCREEN: Self = Self {
+        x: 0,
+        y: 0,
+        width: SIZE.0,
+        height: SIZE.1,
+    };
+}
 
 /// A dumb buffer that the display shows, mapped into this process.
 pub struct Screen {
@@ -126,25 +148,26 @@ impl Screen {
             ..Crtc::default()
         };
         request(&screen.card, 0xa2, &mut set)?;
-        screen.canvas().pixels.fill(0);
+        screen.pixels().fill(0);
         Ok(screen)
     }
 
-    /// The buffer's pixels, to draw into.
-    pub fn canvas(&mut self) -> Canvas<'_> {
-        Canvas {
-            // SAFETY: the mapping is `len` bytes, readable and writable, and
-            // lives as long as `self`, which this borrows mutably.
-            pixels: unsafe { slice::from_raw_parts_mut(self.pixels, self.len) },
-            width: SIZE.0,
-            height: SIZE.1,
-            stride: self.stride,
-        }
+    /// The buffer's pixels, as XRGB8888, in rows [`Self::stride`] bytes
+    /// apart.
+    pub fn pixels(&mut self) -> &mut [u8] {
+        // SAFETY: the mapping is `len` bytes, readable and writable, and
+        // lives as long as `self`, which this borrows mutably.
+        unsafe { slice::from_raw_parts_mut(self.pixels, self.len) }
     }
 
-    /// Shows what was drawn inside `rects`, and nothing else.
+    pub fn stride(&self) -> i32 {
+        self.stride
+    }
+
+    /// Shows what was drawn inside `rects`, and nothing else, or the whole
+    /// screen if there are more than [`MAX_CLIPS`] of them.
     pub fn flush(&self, rects: &[Rect]) -> io::Result<()> {
-        let mut clips: Vec<ClipRect> = rects.iter().filter_map(|rect| clip(*rect)).collect();
+        let mut clips = clips(rects);
         if clips.is_empty() {
             return Ok(());
         }
@@ -164,6 +187,15 @@ impl Drop for Screen {
         // nothing borrows it once `self` goes.
         unsafe { libc::munmap(self.pixels.cast(), self.len) };
     }
+}
+
+/// The parts of the screen that `rects` cover, as one flush takes them.
+fn clips(rects: &[Rect]) -> Vec<ClipRect> {
+    let clips: Vec<ClipRect> = rects.iter().filter_map(|rect| clip(*rect)).collect();
+    if clips.len() > MAX_CLIPS {
+        return clip(Rect::SCREEN).into_iter().collect();
+    }
+    clips
 }
 
 /// `rect`'s part of the screen, as DRM takes it, or `None` if it has none.
@@ -195,7 +227,9 @@ fn request<T>(card: &File, number: u64, argument: &mut T) -> io::Result<()> {
     let result = unsafe {
         libc::ioctl(
             card.as_raw_fd(),
-            read_write::<T>(number),
+            // glibc takes the request as an unsigned long, and musl as an
+            // int, which keeps the same 32 bits.
+            read_write::<T>(number) as _,
             ptr::from_mut(argument),
         )
     };
@@ -342,5 +376,25 @@ mod tests {
         assert_eq!(edges(rect(i32::MAX, 0, i32::MAX, 1)), None);
         assert_eq!(edges(rect(0, 0, 0, 10)), None);
         assert_eq!(edges(rect(10, 10, -5, 5)), None);
+    }
+
+    #[test]
+    fn a_flush_of_more_rects_than_drm_takes_flushes_the_whole_screen() {
+        let pixels = |count| -> Vec<Rect> {
+            (0..count)
+                .map(|x| Rect {
+                    x,
+                    y: 0,
+                    width: 1,
+                    height: 1,
+                })
+                .collect()
+        };
+        assert_eq!(clips(&pixels(256)).len(), 256);
+        let whole: Vec<[u16; 4]> = clips(&pixels(257))
+            .iter()
+            .map(|c| [c.x1, c.y1, c.x2, c.y2])
+            .collect();
+        assert_eq!(whole, [[0, 0, 1280, 800]]);
     }
 }

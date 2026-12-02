@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 extensions = { path = "../extensions" }
 guest = { path = "../guest" }
+libc = "0.2"
 store = { path = "../store" }
 vmm = { path = "../vmm" }
 
@@ -20,7 +21,6 @@ wayrs-protocols = { version = "0.14.11", features = ["xdg-shell"] }
 agentfile = { path = "../agentfile" }
 ap = { path = "../ap" }
 erofs = { path = "../erofs" }
-libc = "0.2"
 png = "0.18.1"
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 rustls-graviola = "0.4"

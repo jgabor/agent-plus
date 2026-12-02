@@ -10,7 +10,9 @@
 //! - `/desktop/xkb/`, the keymaps that libxkbcommon reads.
 //!
 //! The client's stdout, and both programs' stderr, go to the host as they
-//! come. The command's status is the client's. If the compositor ends
+//! come. The command ends when the client closes its stdout, which it does
+//! once it's done, keeping its window. Its status is 0 if the client still
+//! runs then, and the client's own if it ended. If the compositor ends
 //! first, the init says so on stderr, and ends the client.
 
 #![cfg_attr(
@@ -65,7 +67,8 @@ impl Channel for Desktop {
     }
 }
 
-/// Runs the compositor and the client, and returns the client's status.
+/// Runs the compositor and the client until the client is done, and returns
+/// 0 if the client still runs then, or else the status it ended with.
 fn run(host: &Host) -> io::Result<u8> {
     let socket = UnixListener::bind(SOCKET)?;
     let mut compositor = Command::new("/desktop/ld.so")
@@ -91,12 +94,16 @@ fn run(host: &Host) -> io::Result<u8> {
         send(&watcher, &ToHost::Stderr(line.into_bytes()));
         let _ = terminate(client_pid);
     });
-    let status = client.wait()?;
+    // The client closes its stdout once it's done, and keeps its window, so
+    // that the screen still shows it when the host reads it.
     let _ = said.join();
-    Ok(status
-        .code()
-        .and_then(|code| u8::try_from(code).ok())
-        .unwrap_or(1))
+    Ok(match client.try_wait()? {
+        None => 0,
+        Some(status) => status
+            .code()
+            .and_then(|code| u8::try_from(code).ok())
+            .unwrap_or(1),
+    })
 }
 
 /// Sends what `pipe` gives to the host, as `frame`s, until it ends.

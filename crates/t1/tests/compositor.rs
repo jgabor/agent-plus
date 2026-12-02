@@ -59,6 +59,7 @@ fn desktop() -> Vec<File> {
         // `/path => /path (address)` for the loader, and `name (address)` for
         // the vDSO, which the kernel gives.
         let line = line.trim();
+        assert!(!line.ends_with("not found"), "the host lacks {line}");
         let (name, path) = line.split_once(" => ").unwrap_or((line, line));
         let path = Path::new(path.split(" (").next().unwrap());
         if name.starts_with('/') {
@@ -93,6 +94,7 @@ fn event(kind: u16, code: u16, value: i32) -> Event {
 // spec(OS): **Screen.** The desktop is one screen of 1280 by 800 pixels, at scale 1.
 // spec(OS): The compositor draws no panel, no wallpaper, and no window decorations of its own.
 // spec(OS): A new window opens inside the screen, at the size it asks for, with each side no longer than the screen's.
+// spec(OS): New windows open at the screen's top left corner.
 #[test]
 fn the_compositor_shows_a_window_on_the_guest_s_screen_and_gives_it_the_keyboard_and_pointer() {
     let image = fs::read(kernel::vmlinux()).unwrap();

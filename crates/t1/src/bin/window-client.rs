@@ -10,7 +10,8 @@
 //! - `button <code> <state> at <x> <y>` for each button it gets, where it
 //!   last saw the pointer, in the window's own pixels.
 //!
-//! It ends once it has seen a key and a button released.
+//! Once it has seen a key and a button released, it closes its stdout, and
+//! keeps its window until the machine powers off.
 
 /// This runs only in the Linux guest.
 #[cfg(not(target_os = "linux"))]
@@ -25,7 +26,7 @@ fn main() {
 mod client {
     use std::fs::OpenOptions;
     use std::io::Write;
-    use std::os::fd::OwnedFd;
+    use std::os::fd::{FromRawFd, OwnedFd};
     use wayrs_client::protocol::wl_buffer::WlBuffer;
     use wayrs_client::protocol::wl_compositor::WlCompositor;
     use wayrs_client::protocol::wl_keyboard::{self, WlKeyboard};
@@ -127,6 +128,14 @@ mod client {
                 said_shown = true;
                 say(&format!("shown {} {}", drawn.0, drawn.1));
             }
+        }
+        // Closing stdout tells the init that the client is done. The window
+        // stays until the machine powers off, so that the screen the host
+        // reads at the end still shows it.
+        // SAFETY: descriptor 1 is stdout, which nothing writes to after this.
+        drop(unsafe { OwnedFd::from_raw_fd(1) });
+        loop {
+            std::thread::park();
         }
     }
 

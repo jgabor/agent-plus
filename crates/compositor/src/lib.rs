@@ -325,7 +325,13 @@ impl State {
             })
             .collect();
         if let Some(screen) = &mut self.screen {
-            let mut canvas = screen.canvas();
+            let stride = screen.stride();
+            let mut canvas = Canvas {
+                pixels: screen.pixels(),
+                width: SIZE.0,
+                height: SIZE.1,
+                stride,
+            };
             for clip in &damage {
                 blit::clear(&mut canvas, *clip);
                 for (surface, origin) in &windows {
@@ -566,15 +572,17 @@ impl CompositorHandler for State {
         if let Some(toplevel) = window.toplevel() {
             if !toplevel.is_initial_configure_sent() {
                 toplevel.send_configure();
-            } else if let Some((width, height)) = buffer_size(surface)
-                && (width > SIZE.0 || height > SIZE.1)
-            {
+            } else {
                 // A window keeps the size it asks for, but no side longer
-                // than the screen's.
-                toplevel.with_pending_state(|state| {
-                    state.size = Some((width.min(SIZE.0), height.min(SIZE.1)).into());
-                });
-                toplevel.send_pending_configure();
+                // than the screen's. Its geometry leaves out the shadows a
+                // client draws around it. A side of 0 stays the client's.
+                let size = window.geometry().size;
+                let longer = |side: i32, screen: i32| if side > screen { screen } else { 0 };
+                let limit = (longer(size.w, SIZE.0), longer(size.h, SIZE.1));
+                if limit != (0, 0) {
+                    toplevel.with_pending_state(|state| state.size = Some(limit.into()));
+                    toplevel.send_pending_configure();
+                }
             }
         }
         let mapped = before.is_some_and(|before| before.is_empty())

@@ -12,7 +12,7 @@ use smithay::input::{SeatHandler, SeatState};
 use smithay::reexports::calloop::channel::{self, Channel};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{EventLoop, Interest, LoopSignal, Mode, PostAction};
-use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
+use smithay::reexports::wayland_server::backend::ClientData;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -98,14 +98,12 @@ impl Socket {
             })
             .map_err(|e| io::Error::other(e.to_string()))?;
         let mut running = Running { display, state };
-        let mut flushed = Ok(());
         event_loop.run(None, &mut running, |running| {
-            if let Err(e) = running.display.flush_clients() {
-                flushed = Err(e);
-                running.state.stop.stop();
-            }
+            // Smithay's Rust backend drops a client it can't write to, and
+            // reports no error here.
+            let _ = running.display.flush_clients();
         })?;
-        flushed
+        Ok(())
     }
 }
 
@@ -162,10 +160,7 @@ struct ClientState {
     compositor: CompositorClientState,
 }
 
-impl ClientData for ClientState {
-    fn initialized(&self, _: ClientId) {}
-    fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
-}
+impl ClientData for ClientState {}
 
 impl CompositorHandler for State {
     fn compositor_state(&mut self) -> &mut CompositorState {

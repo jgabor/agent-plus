@@ -6,9 +6,11 @@ use compositor::{Request, Socket, WindowInfo};
 use smithay::reexports::calloop::channel::{self, Sender};
 use std::fs::{self, File};
 use std::os::fd::AsFd;
+use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::{env, process, thread};
+use std::{process, thread};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_compositor::WlCompositor;
@@ -23,10 +25,15 @@ use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 
 #[test]
 fn a_client_maps_a_toplevel_with_a_shared_memory_buffer_and_the_compositor_lists_it() {
-    let directory = env::temp_dir().join(format!("compositor-window-{}", process::id()));
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("compositor-window");
     let _ = fs::remove_dir_all(&directory);
     fs::create_dir_all(&directory).unwrap();
-    let path = directory.join("wayland-0");
+    // A socket address holds about 104 bytes, fewer than a deep checkout's
+    // target directory needs, so the socket is reached through a short link.
+    let link = PathBuf::from(format!("/tmp/compositor-window-{}", process::id()));
+    let _ = fs::remove_file(&link);
+    symlink(&directory, &link).unwrap();
+    let path = link.join("wayland-0");
     let socket = Socket::bind(&path).unwrap();
     let (requests, channel) = channel::channel();
     let server = thread::spawn(move || socket.serve(channel));
@@ -83,6 +90,7 @@ fn a_client_maps_a_toplevel_with_a_shared_memory_buffer_and_the_compositor_lists
 
     drop(requests);
     server.join().unwrap().unwrap();
+    fs::remove_file(&link).unwrap();
     fs::remove_dir_all(&directory).unwrap();
 }
 

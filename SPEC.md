@@ -500,10 +500,12 @@ directory) and writes an image into the local store.
 - **User.** The agent runs as the non-root user `agent`, with
   `HOME=/home/agent`. Everything the image puts in `/home/agent` belongs to
   `agent`.
-- **Memory.** Every run's VM has 512 MiB of memory. Files the agent writes
-  outside its shares and its persisted state, `/tmp` included, are kept in
-  that memory, and together they can take up to 256 MiB of it. A write past
-  that fails with a `No space left on device` error.
+- **Memory.** Every run's VM boots with 512 MiB of memory. Files the agent
+  writes outside its shares and its persisted state, `/tmp` included, are
+  kept in that memory, and together they can take up to 256 MiB of it. A
+  write past that fails with a `No space left on device` error. In the
+  `desktop` tier, the VM's memory grows when the desktop starts, and not
+  before.
 - **Updates.** Harness self-updates are disabled. The harness version
   changes only through the Agentfile and the lockfile.
 - **Sign-in.** When the guest asks to open a URL, `ap run` asks you first.
@@ -549,7 +551,17 @@ directory) and writes an image into the local store.
   HTTP. Where no rule for a host alone would allow what it blocked, such as
   a request that a `-` URL rule denies, it says so.
 - **Desktop.** With `OS desktop`, `ap run --gui <agent>` opens the agent's
-  desktop in a native window.
+  desktop in a native window. The window needs a Wayland session, and `ap`
+  draws it through Wayland alone. On a session with no Wayland socket,
+  `--gui` fails with status 125 before the run starts, and says that it
+  needs one. With any tier but `desktop`, `--gui` fails with status 125
+  before the run starts, and names the agent's tier. The window's title is
+  the agent's name and the run's name, as in `try-context7 k3x9q2mf`, and
+  nothing the guest chose. The window scales the screen to its own size.
+  Your pointer and keys in the window reach the desktop, which uses your
+  keyboard layout. Closing the window leaves the run running, and the run's
+  end closes the window. Nothing is copied between your clipboard and the
+  guest's.
 
 ## Commands
 
@@ -672,6 +684,9 @@ and sends no input.
   running.
 - If the run has finished or doesn't exist, `ap attach` says so on
   standard error and exits with status 125.
+- With `--gui`, `ap attach` also opens the run's desktop in a window, as
+  `ap run --gui` does (see [Run](#run)), and fails with status 125 where
+  `ap run --gui` does.
 
 ### ap logs
 
@@ -953,32 +968,65 @@ can't see native Wayland windows, so agents use the tools below.
 (see [Agents calling agents](#agents-calling-agents)) gives every harness
 computer-use tools for the agent's own desktop.
 
+**Screen.** The desktop is one screen of 1280 by 800 pixels, at scale 1.
+The compositor draws no panel, no wallpaper, and no window decorations of
+its own. A new window opens inside the screen, at the size it asks for, or
+at the screen's size if it asks for more. The tools' coordinates are screen
+pixels, counted from the top left corner.
+
 The VMM implements the pixel-level tools: screenshots, pointer, keyboard,
 and scrolling. Screenshots come from the guest's framebuffer, and input
 goes through virtual keyboard and pointer devices, so capture and input
 happen outside the guest.
 
+| Tool | Arguments | What it does |
+|---|---|---|
+| `screenshot` | none | Returns the whole screen as a PNG |
+| `pointer_move` | `x` and `y` | Moves the pointer |
+| `click` | `x`, `y`, and optionally `button` (`left`, `middle`, or `right`, `left` by default) and `count` (1 by default, 2 for a double click) | Moves the pointer there and clicks |
+| `drag` | `x`, `y`, `to_x`, and `to_y` | Presses the left button at one point, moves to the other, and releases it |
+| `scroll` | `x`, `y`, `dx`, and `dy` | Moves the pointer there, and turns the wheel `dx` steps right and `dy` steps down, where a negative count turns it left or up |
+| `key` | `keys`, key names joined by `+`, such as `ctrl+l` or `Return` | Presses the keys in order, and releases them in reverse order. Key names are XKB keysym names |
+| `type` | `text` | Types the text |
+
 The compositor knows more than pixels, so it adds tools that replace the
 usual loop of screenshot, guess, click, and sleep.
 
 - **Settled results.** An action returns once the screen has stopped
-  changing, which the compositor knows from its damage tracking. If it
-  doesn't settle within a time limit, as with a video or a spinner, the
-  action returns anyway and says so.
+  changing, which the compositor knows from its damage tracking. The screen
+  has stopped changing once the compositor has drawn nothing new for a
+  quiet time. If it doesn't settle within a time limit, as with a video or
+  a spinner, the action returns anyway and says so. The pixel tools wait the
+  same way, and each step of a batch waits before the next one starts.
+  `screenshot` doesn't wait, and returns the screen as it is.
 - **Windows as objects.** List, launch, focus, move, and close windows by
   ID, and capture one window instead of the whole screen.
 - **A semantic UI tree.** The agent reads apps' accessibility data and can
-  act on a named button instead of coordinates. Apps have to expose that
-  data, and support varies.
+  act on a named button instead of coordinates. The tree is built from each
+  app's AT-SPI data. Apps have to expose that data, and support varies.
 - **Batched actions.** A sequence of clicks and keys runs in one call with
   one result, instead of a model round trip for each step.
 
-MCP browser tools in the guest can use Chromium's DevTools endpoint.
+| Tool | Arguments | What it does |
+|---|---|---|
+| `windows` | none | Lists the windows, each with its ID, title, app ID, position, size, and whether it has the keyboard |
+| `launch` | `command`, a program and its arguments | Starts the program as `agent`, with no shell, and returns the ID of the first window it opens |
+| `focus` | `window` | Raises the window and gives it the keyboard |
+| `move` | `window`, `x`, and `y`, and optionally `width` and `height` | Moves the window, and resizes it when given a size |
+| `close` | `window` | Asks the window to close, as its own close button would |
+| `capture` | `window` | Returns the window as a PNG |
+| `ui_tree` | `window` | Returns the window's UI tree, each element with its ID, role, name, position, size, and the actions it takes |
+| `ui_act` | `window`, `element`, and `action` | Performs one of the element's actions, such as pressing a button |
+| `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |
 
-*Proposed:* the Claude Code adapter can connect Claude in Chrome to the
-guest's Chromium. The extension is Anthropic's, so it is downloaded on your
-machine like the harness. It works only with a subscription sign-in, and it
-needs the host `bridge.claudeusercontent.com`.
+Chromium that `launch` starts listens for DevTools on `127.0.0.1:9222` in
+the guest. MCP browser tools in the guest can use Chromium's DevTools
+endpoint.
+
+**Planned.** After v0.1.0, the Claude Code adapter will connect Claude in
+Chrome to the guest's Chromium. The extension is Anthropic's, so it is
+downloaded on your machine like the harness. It works only with a
+subscription sign-in, and it needs the host `bridge.claudeusercontent.com`.
 
 ### SYSTEM
 
@@ -2669,6 +2717,9 @@ The first `ap build` of this Agentfile asks you to approve its grants.
 | Linux arm64 | next | Read and write access to `/dev/kvm` |
 | Windows x86_64 | next | Windows Hypervisor Platform enabled |
 | macOS on Intel | not planned | |
+
+On Linux, `ap run --gui` and `ap attach --gui` need a Wayland session (see
+[Run](#run)).
 
 On every host, `ap apply` needs `git` to import a branch (see
 [SHARE](#share)).

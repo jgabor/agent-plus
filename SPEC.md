@@ -2261,9 +2261,9 @@ PORT 8080 9000
   Vite does by default, works.
 - Without `<host port>`, `ap` uses the same number, or the next free port
   if it is taken, and prints the URL.
-- With `<host port>`, a taken port is an error. A port that `ap` can't
-  bind for another reason, such as one below 1024 that your user may not
-  bind, is an error too.
+- With `<host port>`, a taken port is an error.
+- A port that `ap` can't bind for another reason, such as one below 1024
+  that your user may not bind, is an error, with or without `<host port>`.
 - `PORT` is not a [grant](#grants), so it needs no approval.
 
 ### NETWORK

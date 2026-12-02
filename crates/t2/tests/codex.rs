@@ -72,16 +72,22 @@ fn codex_edits_its_workspace_in_its_sandbox() {
     runs_the_tool("codex-sandbox", "edit", Mode::Edit);
 }
 
-/// Builds a Codex agent with `MODE <word>`, and starts it with `ap run` in a
-/// terminal, with the fake upstream in `upstream` reachable at
-/// `host.ap.internal`. Returns the run, and its name, once `ap ps` lists it.
-fn start_codex(scratch: &Scratch, upstream: &Path, word: &str) -> (Interactive, String) {
+/// Builds a Codex agent with `MODE <word>`, and the instructions `lines`,
+/// and starts it with `ap run` in a terminal, with the fake upstream in
+/// `upstream` reachable at `host.ap.internal`. Returns the run, and its
+/// name, once `ap ps` lists it.
+fn start_codex(
+    scratch: &Scratch,
+    upstream: &Path,
+    word: &str,
+    lines: &str,
+) -> (Interactive, String) {
     let pin = pin("codex");
     scratch.build(
         "codex",
         &format!(
             "AGENT codex:{}\nOS minimal\nMODE {word}\nNETWORK -\nNETWORK +host.ap.internal\n\
-             SECRET UPSTREAM @host.ap.internal\n",
+             SECRET UPSTREAM @host.ap.internal\n{lines}",
             pin.version
         ),
         &pin.lock,
@@ -183,7 +189,7 @@ fn runs_the_tool(test: &str, word: &str, mode: Mode) {
     let scratch = Scratch::new(test);
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
-    let (_run, name) = start_codex(&scratch, &upstream, word);
+    let (_run, name) = start_codex(&scratch, &upstream, word, "");
     let arguments = ap::adapter::codex::arguments(pin("codex").version, None, None, mode, false);
     let shown = exec_codex(&scratch, &name, port, arguments);
     let answers = tool_outputs(&upstream);
@@ -207,7 +213,7 @@ fn codex_works_in_a_share_in_each_sandboxed_mode() {
     let scratch = Scratch::new("codex-rules");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
-    let (_run, name) = start_codex(&scratch, &upstream, "full");
+    let (_run, name) = start_codex(&scratch, &upstream, "full", "");
     let mut runs = 0;
     for mode in [Mode::Read, Mode::Ask, Mode::Edit, Mode::Auto] {
         for rule in [false, true] {
@@ -299,7 +305,7 @@ fn what_sets_a_codex_subagents_effort() {
     let scratch = Scratch::new("codex-subagent");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
-    let (_run, name) = start_codex(&scratch, &upstream, "full");
+    let (_run, name) = start_codex(&scratch, &upstream, "full", "");
     let project = "/home/agent/roles";
     let set_up =
         "mkdir -p \"$0/.codex/agents\" && printf %s \"$1\" > \"$0/.codex/agents/default.toml\"";
@@ -403,7 +409,7 @@ fn a_trusted_codex_projects_model_catalog_reaches_the_reviewer_in_auto() {
     let scratch = Scratch::new("codex-catalog");
     let upstream = scratch.root.join("upstream");
     let (_upstream, _) = start_upstream(&upstream);
-    let (_run, name) = start_codex(&scratch, &upstream, "auto");
+    let (_run, name) = start_codex(&scratch, &upstream, "auto", "");
     // The project is the working directory, and names its own catalog.
     let project = "/home/agent/catalog";
     let set_up = "mkdir -p \"$0/.codex\" && printf %s \"$1\" > \"$0/catalog.json\" \
@@ -464,7 +470,7 @@ fn codex_loads_nothing_from_a_share_that_isnt_its_working_directory() {
     let scratch = Scratch::new("codex-other-share");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
-    let (_run, name) = start_codex(&scratch, &upstream, "full");
+    let (_run, name) = start_codex(&scratch, &upstream, "full", "");
     // Two trusted shares, and only `there` has a `.codex`: a configuration
     // that gives the model instructions, a hook, and a rule that allows
     // the command the model asks for.
@@ -522,7 +528,7 @@ fn codex_takes_a_linked_worktrees_hooks_from_its_main_checkout() {
     let scratch = Scratch::new("codex-worktree-hooks");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
-    let (_run, name) = start_codex(&scratch, &upstream, "full");
+    let (_run, name) = start_codex(&scratch, &upstream, "full", "");
     // Two trusted shares: a main checkout, and a worktree linked to it as
     // `git worktree add` links one. Each has a `.codex` at its root and in
     // `sub`, and each `.codex` has a hook of its own.
@@ -581,12 +587,20 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(600);
 // spec(Run): The Codex adapter also passes `--dangerously-bypass-hook-trust`, so in a headless and an interactive run, Codex runs a hook from a share that is its working directory without asking you to review it.
 // spec(Run): Such a hook runs outside Codex's sandbox.
 // spec(Run): In a headless run, Codex warns that the flag is on.
+// spec(PLUGIN): In a Codex agent, a plugin's hook runs without asking you to review it, in a headless and an interactive run, because the Codex adapter passes `--dangerously-bypass-hook-trust`, as [Run](#run) says.
+// spec(PLUGIN): Such a hook runs outside Codex's sandbox.
 #[test]
-fn codex_runs_a_hook_from_its_working_directory_outside_its_sandbox() {
+fn codex_runs_a_hook_from_its_working_directory_and_a_plugin_outside_its_sandbox() {
     let scratch = Scratch::new("codex-hooks");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
-    let (_run, name) = start_codex(&scratch, &upstream, "edit");
+    // A plugin with a hook that writes outside the workspace too.
+    let line = plugin(&scratch, "codex", "claude");
+    let plugin_ran = "/home/agent/plugin-hook-ran";
+    let hooks = scratch.root.join("codex/plugin/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    fs::write(hooks.join("hooks.json"), HOOK.replace("$0", plugin_ran)).unwrap();
+    let (_run, name) = start_codex(&scratch, &upstream, "edit", line);
     let project = "/home/agent/project";
     for (runs, interactive) in [false, true].into_iter().enumerate() {
         let case = format!("interactive {interactive}");
@@ -615,6 +629,9 @@ fn codex_runs_a_hook_from_its_working_directory_outside_its_sandbox() {
         };
         let hooked = scratch.ap(&["exec", &name, "test", "-e", &ran]);
         assert_eq!(hooked.status.code(), Some(0), "{case}: {shown}");
+        // The plugin's hook writes one file each run, so it goes once seen.
+        let plugin_hooked = scratch.ap(&["exec", &name, "rm", plugin_ran]);
+        assert_eq!(plugin_hooked.status.code(), Some(0), "{case}: {shown}");
         let tool = scratch.ap(&["exec", &name, "test", "-e", &refused]);
         assert_eq!(tool.status.code(), Some(1), "{case}: {shown}");
         // An interactive Codex 0.171.0 shows only how many warnings it has.

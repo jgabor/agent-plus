@@ -858,10 +858,12 @@ fn a_codex_share_that_is_the_working_directory_keeps_its_rules() {
 // spec(Run): The Codex adapter also passes `--dangerously-bypass-hook-trust`, so in a headless and an interactive run, Codex runs a hook from a share that is its working directory without asking you to review it.
 // spec(Run): Such a hook runs outside Codex's sandbox.
 // spec(Run): In a headless run, Codex warns that the flag is on.
+// spec(PLUGIN): In a Codex agent, a plugin's hook runs without asking you to review it, in a headless and an interactive run, because the Codex adapter passes `--dangerously-bypass-hook-trust`, as [Run](#run) says.
+// spec(PLUGIN): Such a hook runs outside Codex's sandbox.
 #[test]
 fn every_codex_run_bypasses_hook_trust() {
-    // Real Codex runs the hook in T2. This checks the adapter's part: the
-    // flag, once, in every run.
+    // Real Codex runs the hooks, from a share and from a plugin, in T2.
+    // This checks the adapter's part: the flag, once, in every run.
     for version in CODEX_VERSIONS {
         for interactive in [false, true] {
             for mode in MODES {

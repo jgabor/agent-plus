@@ -1171,27 +1171,13 @@ fn free_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
-/// Whether the process `pid` listens on `port` over TCP. It looks at that
-/// process's own sockets, so another program that takes the port changes
-/// nothing.
-fn listens(pid: u32, port: u16) -> bool {
-    let held: Vec<String> = fs::read_dir(format!("/proc/{pid}/fd"))
-        .unwrap()
-        .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
-        .filter_map(|target| {
-            let inode = target
-                .to_str()?
-                .strip_prefix("socket:[")?
-                .strip_suffix(']')?;
-            Some(inode.to_owned())
-        })
-        .collect();
-    let local = format!(":{port:04X}");
-    let table = fs::read_to_string(format!("/proc/{pid}/net/tcp")).unwrap();
-    table.lines().skip(1).any(|line| {
-        let columns: Vec<&str> = line.split_whitespace().collect();
-        columns[1].ends_with(&local) && columns[3] == "0A" && held.iter().any(|h| h == columns[9])
-    })
+/// The local address of each TCP socket on `port` that the process `pid`
+/// listens on, as [`t1::listening`] shows it.
+fn listening_on(pid: u32, port: u16) -> Vec<String> {
+    let port = format!(":{port:04X}");
+    let mut addresses = t1::listening(pid);
+    addresses.retain(|address| address.ends_with(&port));
+    addresses
 }
 
 /// A sign-in page on the host's loopback, which answers one request as a
@@ -1284,7 +1270,7 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
     ask(&scratch, &mut run, &name, &url, 1, b'y');
     // The callback is bound before the opener starts.
     assert_eq!(opened_once(&opened, 3), format!("1\n{url}\n{unblocked}"));
-    assert!(listens(pid, port));
+    assert_eq!(listening_on(pid, port), [format!("0100007F:{port:04X}")]);
     // Your browser loads the page, which this test serves, and follows its
     // redirect to the callback, which reaches the guest.
     let redirected = browse(page, &target);
@@ -1302,7 +1288,7 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
         "{request:?}"
     );
     // Only once: the callback closed when it took the connection.
-    assert!(!listens(pid, port));
+    assert_eq!(listening_on(pid, port), Vec::<String>::new());
 
     // A callback on `127.0.0.1`, as written, reaches IPv4.
     let port = free_port();
@@ -1323,7 +1309,7 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
     let port = free_port();
     let url = format!("https://sign-in.example/?redirect_uri=http://localhost:{port}/");
     ask(&scratch, &mut run, &name, &url, 3, b'n');
-    assert!(!listens(pid, port));
+    assert_eq!(listening_on(pid, port), Vec::<String>::new());
     let url = format!("https://sign-in.example/?next=http://localhost:{port}/");
     ask(&scratch, &mut run, &name, &url, 4, b'y');
     let lines = opened_once(&opened, 9);
@@ -1331,7 +1317,7 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
         lines.ends_with(&format!("1\n{url}\n{unblocked}")),
         "{lines:?}"
     );
-    assert!(!listens(pid, port));
+    assert_eq!(listening_on(pid, port), Vec::<String>::new());
 
     // A callback port that another program on your host holds forwards
     // nothing, and the page opens all the same.
@@ -1344,7 +1330,7 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
         lines.ends_with(&format!("1\n{url}\n{unblocked}")),
         "{lines:?}"
     );
-    assert!(!listens(pid, port));
+    assert_eq!(listening_on(pid, port), Vec::<String>::new());
     drop(held);
 
     run.type_line("exit");

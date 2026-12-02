@@ -1139,10 +1139,8 @@ mod tests {
 
     #[test]
     fn a_relay_to_a_port_nothing_listens_on_fails() {
-        // Free once its listener is gone, so a connection to it is refused.
-        let unused = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = unused.local_addr().unwrap().port();
-        drop(unused);
+        // Nothing can listen on port 0, over IPv4 or IPv6.
+        let port = 0;
         let (guest, mut host) = std::os::unix::net::UnixStream::pair().unwrap();
         relay(port, &mut Connected(guest)).unwrap();
         let Some(ToHost::Failed(reason)) = ToHost::read(&mut host).unwrap() else {

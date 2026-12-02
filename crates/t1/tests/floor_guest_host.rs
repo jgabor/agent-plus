@@ -388,37 +388,7 @@ fn opened_listening(requests: usize, questions: usize, listening: usize) -> Vec<
 
 /// How many TCP sockets this process holds that listen.
 fn listening_sockets() -> usize {
-    let held: Vec<String> = fs::read_dir("/proc/self/fd")
-        .unwrap()
-        .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
-        .filter_map(|target| {
-            let target = target.to_str()?;
-            Some(
-                target
-                    .strip_prefix("socket:[")?
-                    .strip_suffix(']')?
-                    .to_owned(),
-            )
-        })
-        .collect();
-    ["/proc/self/net/tcp", "/proc/self/net/tcp6"]
-        .iter()
-        .flat_map(|table| {
-            fs::read_to_string(table)
-                .unwrap_or_default()
-                .lines()
-                .skip(1)
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .filter(|line| {
-            let columns: Vec<&str> = line.split_whitespace().collect();
-            columns.get(3) == Some(&"0A")
-                && columns
-                    .get(9)
-                    .is_some_and(|inode| held.iter().any(|held| held == inode))
-        })
-        .count()
+    t1::listening(std::process::id()).len()
 }
 
 fn open_case(name: &str, urls: Vec<Vec<u8>>, answer: bool, questions: usize) -> Case {

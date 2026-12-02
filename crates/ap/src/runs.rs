@@ -652,14 +652,15 @@ impl Execs {
             });
             let _ = writer.shutdown(Shutdown::Both);
         });
-        // While the window is full, nothing reads `connection`, so another
-        // thread watches it for a failure. It ends once the writer has shut
-        // it down.
+        // While the window is full, or the guest's answer is awaited,
+        // nothing reads `connection`, so another thread watches it for a
+        // failure, which ends both. It ends once the writer has shut it down.
         if let Ok(watched) = connection.try_clone() {
-            let window = Arc::clone(&window);
+            let (execs, window) = (Arc::clone(&self), Arc::clone(&window));
             thread::spawn(move || {
-                wait_for_failure(&watched);
+                wait_for(&watched, 0);
                 window.close();
+                execs.clients().remove(&id);
             });
         }
         let mut reader = &connection;
@@ -721,13 +722,14 @@ fn accept_within(listener: &TcpListener, wait: Duration) -> Option<TcpStream> {
     }
 }
 
-/// Waits until `socket` fails, as when its other end resets it, or is shut
-/// down both ways. Its other end ending what it sends is neither, so a
-/// half-closed connection still passes what is left. It reads nothing.
-fn wait_for_failure(socket: &impl AsRawFd) {
+/// Waits until `socket` has one of `events`, or fails, as when its other
+/// end resets it, or is shut down both ways. With no `events`, its other end
+/// ending what it sends isn't enough, so a half-closed connection still
+/// passes what is left. It reads nothing.
+fn wait_for(socket: &impl AsRawFd, events: libc::c_short) {
     let mut watched = libc::pollfd {
         fd: socket.as_raw_fd(),
-        events: 0,
+        events,
         revents: 0,
     };
     // SAFETY: `watched` is one valid `pollfd`, which outlives each call.
@@ -740,15 +742,7 @@ fn wait_for_failure(socket: &impl AsRawFd) {
 /// It reads nothing, so what waits in the socket stays for its reader.
 #[cfg(target_os = "linux")]
 pub(crate) fn wait_for_hang_up(socket: &impl AsRawFd) {
-    let mut watched = libc::pollfd {
-        fd: socket.as_raw_fd(),
-        events: libc::POLLRDHUP,
-        revents: 0,
-    };
-    // SAFETY: `watched` is one valid `pollfd`, which outlives each call.
-    while unsafe { libc::poll(&mut watched, 1, -1) } < 0
-        && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
-    {}
+    wait_for(socket, libc::POLLRDHUP);
 }
 
 /// macOS has no `POLLRDHUP`, and no stand-in for it yet. `ap run` fails
@@ -1637,6 +1631,27 @@ mod tests {
             assert!(Instant::now() < guard, "the relay never read");
             thread::yield_now();
         }
+        reset(browser);
+        assert_eq!(for_exec(&mut run), (id, HUNG_UP, Vec::new()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_browser_that_fails_after_its_request_while_the_guest_answers_nothing_ends_the_relay() {
+        let (execs, mut run) = execs();
+        // A guard against a hang, far past the slowest run.
+        run.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        let (listener, port, _) = callback();
+        execs.forward_one(listener, port, CALLBACK_WAIT);
+        let mut browser = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
+        let (id, tag, _) = for_exec(&mut run);
+        assert_eq!(tag, EXEC);
+        browser.write_all(b"x").unwrap();
+        assert_eq!(for_exec(&mut run), (id, INPUT, b"x".to_vec()));
+        // The relay passes the end of the request on, and then waits for the
+        // guest's answer, which never comes.
+        browser.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(for_exec(&mut run), (id, END_OF_INPUT, Vec::new()));
         reset(browser);
         assert_eq!(for_exec(&mut run), (id, HUNG_UP, Vec::new()));
     }

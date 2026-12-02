@@ -280,9 +280,9 @@ if ! grep -q '"result"' codex.skills || ! grep -q '"result"' codex.servers; then
   exit 1
 fi
 says codex.skills '"name":"tidy-notes"'
-says codex.skills 'tidy-plugin'
+says codex.skills '"name":"tools:tidy-plugin"'
 says codex.servers '"name":"notes"'
-says codex.servers 'jot'
+says codex.servers '"name":"jot"'
 # The servers ran in the guest, and listed their tool.
 says codex.servers '"note"'
 timeout -k 5 30 ap stop "$run"

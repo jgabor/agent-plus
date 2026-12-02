@@ -6,6 +6,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+use std::mem;
 use std::os::fd::{OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -25,6 +26,7 @@ use vmm::deadline::Deadline;
 use vmm::fs::{Fs, Relay as ShareRelay};
 use vmm::gpu::Gpu;
 use vmm::initramfs::{self, Entry};
+use vmm::input::{Event as InputEvent, Input as InputDevice, Kind, MAX_QUEUED};
 use vmm::net::Net;
 use vmm::serial::Serial;
 use vmm::vsock::{Connection, Vsock};
@@ -44,10 +46,10 @@ const DEVICE_ADDRESS: u64 = 0xd000_0000;
 const DEVICE_SIZE: u64 = 0x1000;
 const LINE: u32 = 5;
 /// The vsock device has the first slot, each layer's disk one after it, each
-/// share's device after those, then the network device and the display
-/// device, if there are any, each with the next interrupt line. The
-/// guest has no MP table, so its interrupts are the legacy PIC's, which end
-/// at 15.
+/// share's device after those, then the network device and the desktop's
+/// display, keyboard, and pointer, if there are any, each with the next
+/// interrupt line. The guest has no MP table, so its interrupts are the
+/// legacy PIC's, which end at 15.
 const LAST_LINE: u32 = 15;
 const MAX_DEVICES: usize = (LAST_LINE - LINE) as usize;
 const COMMAND_LINE: &str = "console=ttyS0 reboot=t virtio_mmio.device=4K@0xd0000000:5";
@@ -129,7 +131,8 @@ pub struct Shares {
 /// What a run gets while it runs, sent from a thread other than the vCPU's.
 /// Keys and resizes for a harness in a terminal go on a connection of their
 /// own. A stop reaches the guest after the request that started the harness.
-/// The commands beside the harness come with their input.
+/// The commands beside the harness come with their input. Events for the
+/// desktop's keyboard and pointer go to those devices.
 pub struct Input {
     /// A stop for the init, not yet handed to the vsock device.
     stops: Mutex<Vec<u8>>,
@@ -142,6 +145,9 @@ pub struct Input {
     sources: [RawFd; 2],
     /// The commands beside the harness, by the id `ap run` gave each.
     execs: Mutex<BTreeMap<u32, Exec>>,
+    /// Sequences of events for the desktop's devices, not yet handed to
+    /// them.
+    events: Mutex<Vec<(Kind, Vec<InputEvent>)>>,
 }
 
 /// A command beside the harness, until it ends.
@@ -166,7 +172,23 @@ impl Input {
             waker: Arc::default(),
             sources,
             execs: Mutex::new(BTreeMap::new()),
+            events: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Queues `events` for the desktop's keyboard or pointer, which reports
+    /// them to the guest as one. A sequence the device has no room for, as
+    /// [`InputDevice::send`] says, is dropped whole, and so is one sent to
+    /// a machine with no desktop.
+    pub fn send_events(&self, device: Kind, events: &[InputEvent]) {
+        let mut queued = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+        // No device holds more than this, so more is dropped here.
+        let waiting: usize = queued.iter().map(|(_, events)| events.len() + 1).sum();
+        if events.len() < MAX_QUEUED - waiting.min(MAX_QUEUED) {
+            queued.push((device, events.to_vec()));
+        }
+        drop(queued);
+        self.waker.wake();
     }
 
     /// Queues `message` for the command beside the harness that has this id.
@@ -586,11 +608,12 @@ pub fn boot_linked(
     boot_machine(guest, shares, link, None, on_report)
 }
 
-/// Boots `guest` as [`boot`] does, with a display device, which no run has
-/// yet. Once the machine ends, `screen` holds the VMM's copy of the guest's
-/// screen, as [`Gpu::screen`] gives it, or `None` if the guest never flushed
-/// it.
-pub fn boot_displayed(
+/// Boots `guest` as [`boot`] does, with a desktop, which no run has yet: a
+/// display device, a keyboard, and a pointer. [`Input::send_events`] reaches
+/// the keyboard and the pointer. Once the machine ends, `screen` holds the
+/// VMM's copy of the guest's screen, as [`Gpu::screen`] gives it, or `None`
+/// if the guest never flushed it.
+pub fn boot_desktop(
     guest: Guest,
     screen: &mut Option<Vec<u8>>,
     on_report: impl FnMut(Report),
@@ -659,6 +682,13 @@ fn boot_machine(
         shares: serving,
         net,
         display: screen.is_some().then(Gpu::new),
+        inputs: match screen.is_some() {
+            true => vec![
+                InputDevice::new(Kind::Keyboard),
+                InputDevice::new(Kind::Pointer),
+            ],
+            false => Vec::new(),
+        },
         relays,
     };
     let lines = |line| vm.interrupt(line);
@@ -713,17 +743,19 @@ fn command_line(
     layers: &[Layer],
     shares: usize,
     network: bool,
-    display: bool,
+    desktop: bool,
 ) -> Result<String, Error> {
-    // The network and display devices take a slot each.
-    let most = MAX_DEVICES - usize::from(network) - usize::from(display);
+    // The network device takes a slot, and the desktop one for each of its
+    // display, keyboard, and pointer.
+    let others = usize::from(network) + 3 * usize::from(desktop);
+    let most = MAX_DEVICES - others;
     if layers.len() + shares > most {
         return Err(Error::Failed(format!(
             "a run can have at most {most} layers and shares for now, and this one has {}",
             layers.len() + shares
         )));
     }
-    let devices = shares + usize::from(network) + usize::from(display);
+    let devices = shares + others;
     let mut line = COMMAND_LINE.to_owned();
     let mut names = Vec::new();
     for layer in layers {
@@ -761,8 +793,8 @@ fn failed(context: &str, error: io::Error) -> Error {
 }
 
 /// The serial port, the vsock device, the layers' disks, the shares'
-/// devices, the network and display devices, and the host's end of the
-/// channel. It all runs on the vCPU thread, during the guest's exits.
+/// devices, the network device, the desktop's devices, and the host's end of
+/// the channel. It all runs on the vCPU thread, during the guest's exits.
 struct Machine<'vm, F, I> {
     serial: Serial,
     vsock: Vsock,
@@ -775,6 +807,9 @@ struct Machine<'vm, F, I> {
     net: Option<(Net, I)>,
     /// The display device and its interrupt, when the guest has a screen.
     display: Option<(Gpu, I)>,
+    /// The keyboard and the pointer, and their interrupts, when the guest
+    /// has a desktop.
+    inputs: Vec<(InputDevice, I)>,
     /// Each share server's socket.
     relays: Vec<ShareRelay>,
     memory: &'vm GuestMemory,
@@ -817,6 +852,7 @@ struct Parts {
     shares: Vec<usize>,
     net: Option<Net>,
     display: Option<Gpu>,
+    inputs: Vec<InputDevice>,
     relays: Vec<ShareRelay>,
 }
 
@@ -835,8 +871,8 @@ impl Line for Interrupt<'_> {
 impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
     /// A machine whose devices take the lines that `line` gives, in the order
     /// of their slots: the vsock device's first, then each disk's, each
-    /// share's, the network device's, and the display device's. It sends
-    /// `run_frame` once the init is ready.
+    /// share's, the network device's, the display device's, and each input
+    /// device's. It sends `run_frame` once the init is ready.
     fn new(
         memory: &'vm GuestMemory,
         line: impl Fn(u32) -> I,
@@ -859,6 +895,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
         // Only a device that is there takes a line.
         let net = (parts.net).and_then(|net| Some((net, lines.next()?)));
         let display = (parts.display).and_then(|display| Some((display, lines.next()?)));
+        let inputs = parts.inputs.into_iter().zip(&mut lines).collect();
         // Only a run has keys for its harness, commands beside it, and URLs
         // to open.
         let ports: &[u32] = match input {
@@ -872,6 +909,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
             shares,
             net,
             display,
+            inputs,
             relays: parts.relays,
             memory,
             interrupt: line(LINE),
@@ -1067,6 +1105,26 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
         input.room.notify_all();
     }
 
+    /// Hands each sequence of events the host sent to its device.
+    fn pass_events(&mut self) {
+        let Some(input) = self.input else {
+            return;
+        };
+        let sent = mem::take(&mut *input.events.lock().unwrap_or_else(PoisonError::into_inner));
+        for (kind, events) in sent {
+            let device = self
+                .inputs
+                .iter_mut()
+                .find(|(device, _)| device.kind() == kind);
+            // A sequence with no room is dropped, as `send_events` says.
+            if let Some((device, interrupt)) = device
+                && device.send(self.memory, &events) == Ok(true)
+            {
+                interrupt.pulse();
+            }
+        }
+    }
+
     fn handle_frame(&mut self, connection: Connection) {
         let mut rest = self.frame.as_slice();
         let message = ToHost::read(&mut rest);
@@ -1238,6 +1296,13 @@ impl<F: FnMut(Report), I: Line> Ports for Machine<'_, F, I> {
             }
             return;
         }
+        let input = slot.checked_sub(self.display_slot() + 1);
+        if let Some((device, interrupt)) = input.and_then(|at| self.inputs.get_mut(at)) {
+            if device.write(self.memory, offset, data) {
+                interrupt.pulse();
+            }
+            return;
+        }
         if slot != 0 {
             return;
         }
@@ -1259,6 +1324,7 @@ impl<F: FnMut(Report), I: Line> Ports for Machine<'_, F, I> {
             interrupt.pulse();
         }
         self.pass_input();
+        self.pass_events();
         self.serve_execs();
         self.serve_open();
         if self.vsock.service(self.memory) {
@@ -1287,6 +1353,12 @@ impl<F: FnMut(Report), I: Line> Ports for Machine<'_, F, I> {
                 Some((device, _)) => device.read(offset, data),
                 None => data.fill(0xff),
             },
+            Some((slot, offset))
+                if let Some((device, _)) = (slot.checked_sub(self.display_slot() + 1))
+                    .and_then(|at| self.inputs.get(at)) =>
+            {
+                device.read(offset, data);
+            }
             _ => data.fill(0xff),
         }
     }
@@ -1419,21 +1491,26 @@ mod tests {
                 .unwrap()
                 .ends_with(":15 ap.layers=ab,ab,ab,ab,ab,ab,ab,ab,ab")
         );
-        // So does the display device, after the network device.
-        let error = command_line(&most[1..], 0, true, true)
+        // So do the desktop's three devices, after the network device.
+        let error = command_line(&most[3..], 0, true, true)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("at most 8 layers and shares"), "{error}");
-        assert!(command_line(&most[2..], 0, true, true).unwrap().ends_with(
-            ":14 virtio_mmio.device=4K@0xd000a000:15 ap.layers=ab,ab,ab,ab,ab,ab,ab,ab"
-        ));
+        assert!(error.contains("at most 6 layers and shares"), "{error}");
+        assert!(
+            command_line(&most[4..], 0, true, true)
+                .unwrap()
+                .ends_with(":14 virtio_mmio.device=4K@0xd000a000:15 ap.layers=ab,ab,ab,ab,ab,ab")
+        );
     }
 
     #[test]
-    fn only_a_machine_with_a_display_has_its_slot() {
+    fn only_a_machine_with_a_desktop_has_its_slots() {
         assert_eq!(
             command_line(&[], 0, false, true).unwrap(),
-            format!("{COMMAND_LINE} virtio_mmio.device=4K@0xd0001000:6")
+            format!(
+                "{COMMAND_LINE} virtio_mmio.device=4K@0xd0001000:6 \
+                 virtio_mmio.device=4K@0xd0002000:7 virtio_mmio.device=4K@0xd0003000:8"
+            )
         );
     }
 
@@ -1502,7 +1579,7 @@ mod tests {
         assert!(failed(boot(guest(), |_| {})));
         assert!(failed(boot_sharing(guest(), None, |_| {})));
         assert!(failed(boot_linked(guest(), None, None, |_| {})));
-        assert!(failed(boot_displayed(guest(), &mut None, |_| {})));
+        assert!(failed(boot_desktop(guest(), &mut None, |_| {})));
     }
 
     #[test]
@@ -1758,6 +1835,7 @@ mod tests {
             shares: Vec::new(),
             net: None,
             display: None,
+            inputs: Vec::new(),
             relays: Vec::new(),
         }
     }
@@ -2335,6 +2413,10 @@ mod tests {
             shares: vec![0, 1, 0],
             net: Some(Net::new(link.into(), net::MAC).unwrap()),
             display: Some(Gpu::new()),
+            inputs: vec![
+                InputDevice::new(Kind::Keyboard),
+                InputDevice::new(Kind::Pointer),
+            ],
             relays: [share_server, other_server]
                 .map(|server| {
                     ShareRelay::new(server.into(), Deadline::after(Duration::ZERO)).unwrap()
@@ -2353,32 +2435,99 @@ mod tests {
         assert_eq!(shares, [(8, 0), (9, 1), (10, 0)]);
         assert_eq!(machine.net.as_ref().map(|(_, line)| line.0), Some(11));
         assert_eq!(machine.display.as_ref().map(|(_, line)| line.0), Some(12));
+        assert_eq!(lines(&machine.inputs), [13, 14]);
 
         // Each slot reads and writes its own device.
-        let ids: Vec<u32> = (0..9).map(|slot| driver.get_in(slot, DEVICE_ID)).collect();
-        assert_eq!(ids, [19, 2, 2, 26, 26, 26, 1, 16, u32::MAX]);
-        for slot in 1..=7 {
+        let ids: Vec<u32> = (0..11).map(|slot| driver.get_in(slot, DEVICE_ID)).collect();
+        assert_eq!(ids, [19, 2, 2, 26, 26, 26, 1, 16, 18, 18, u32::MAX]);
+        for slot in 1..=9 {
             driver.set_in(slot, STATUS, slot as u32);
         }
-        let statuses: Vec<u32> = (0..=7).map(|slot| driver.get_in(slot, STATUS)).collect();
-        assert_eq!(statuses, [DRIVER_OK, 1, 2, 3, 4, 5, 6, 7]);
+        let statuses: Vec<u32> = (0..=9).map(|slot| driver.get_in(slot, STATUS)).collect();
+        assert_eq!(statuses, [DRIVER_OK, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    }
+
+    fn desktop() -> Parts {
+        Parts {
+            disks: vec![Block::new(vec![0; 512], b"a").unwrap()],
+            display: Some(Gpu::new()),
+            inputs: vec![
+                InputDevice::new(Kind::Keyboard),
+                InputDevice::new(Kind::Pointer),
+            ],
+            ..no_parts()
+        }
     }
 
     #[test]
-    fn without_a_network_device_the_display_takes_its_slot_and_line() {
+    fn without_a_network_device_the_desktop_takes_its_slots_and_lines() {
         let memory = memory();
-        let parts = Parts {
-            disks: vec![Block::new(vec![0; 512], b"a").unwrap()],
-            display: Some(Gpu::new()),
-            ..no_parts()
-        };
-        let mut driver = Driver::new(&memory, parts, None, None);
+        let mut driver = Driver::new(&memory, desktop(), None, None);
         let line = driver.machine.display.as_ref().map(|(_, line)| line.0);
         assert_eq!(line, Some(7));
-        assert_eq!(driver.get_in(2, DEVICE_ID), 16);
-        driver.set_in(2, STATUS, 1);
-        assert_eq!(driver.get_in(2, STATUS), 1);
-        assert_eq!(driver.get_in(3, DEVICE_ID), u32::MAX);
+        let lines: Vec<u32> = driver
+            .machine
+            .inputs
+            .iter()
+            .map(|(_, line)| line.0)
+            .collect();
+        assert_eq!(lines, [8, 9]);
+        let ids: Vec<u32> = (2..6).map(|slot| driver.get_in(slot, DEVICE_ID)).collect();
+        assert_eq!(ids, [16, 18, 18, u32::MAX]);
+        for slot in 2..5 {
+            driver.set_in(slot, STATUS, slot as u32);
+            assert_eq!(driver.get_in(slot, STATUS), slot as u32);
+        }
+    }
+
+    #[test]
+    fn events_the_host_sends_reach_their_device_and_raise_its_line() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = Driver::new(&memory, desktop(), None, Some(&input));
+        let key = InputEvent {
+            kind: 1,
+            code: 30,
+            value: 1,
+        };
+        // The pointer's driver is ready, with one buffer of an event, past
+        // the vsock driver's tables and data.
+        let (table, available, used, buffer): (u32, u32, u32, u32) =
+            (0x40_0000, 0x40_1000, 0x40_2000, 0x40_3000);
+        for (offset, value) in [
+            (QUEUE_SELECT, 0),
+            (QUEUE_NUM, 1),
+            (QUEUE_DESC, table),
+            (QUEUE_DRIVER, available),
+            (QUEUE_DEVICE, used),
+            (QUEUE_READY, 1),
+            (STATUS, DRIVER_OK),
+        ] {
+            driver.set_in(4, offset, value);
+        }
+        let descriptor = [u64::from(buffer), 8 | u64::from(WRITE) << 32];
+        let descriptor = descriptor.map(u64::to_le_bytes).concat();
+        memory.write(u64::from(table), &descriptor).unwrap();
+        memory
+            .write(u64::from(available) + 2, &1_u16.to_le_bytes())
+            .unwrap();
+        input.send_events(Kind::Pointer, &[key]);
+        driver.pulses.borrow_mut().clear();
+        driver.woken();
+        let mut event = [0; 16];
+        memory.read(u64::from(buffer), &mut event).unwrap();
+        assert_eq!(event[..8], [1, 0, 30, 0, 1, 0, 0, 0]);
+        assert_eq!(event[8..], [0; 8], "its report waits for a buffer");
+        assert_eq!(
+            *driver.pulses.borrow(),
+            [9],
+            "the pointer's line, and no other"
+        );
+        // The keyboard has no buffers, so what it gets waits, and nothing
+        // tells the guest.
+        input.send_events(Kind::Keyboard, &[key]);
+        driver.woken();
+        assert_eq!(*driver.pulses.borrow(), [9]);
     }
 
     #[test]

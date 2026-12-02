@@ -1,0 +1,93 @@
+#!/bin/sh
+# Installs the toolchains that Debian doesn't ship into the root given as $1,
+# for the standard tier. debian.sh runs it in the build container, with
+# SOURCE_DATE_EPOCH set, once the root has its Debian packages.
+#
+# Each download is checked against the SHA-256 pinned here. What the version
+# managers then download is checked by them against digests that come from
+# what is pinned: rustup checks each component against the channel's
+# manifest, which is checked here, uv checks Python against the digests built
+# into uv, and vp checks Node.js against the signed checksums of its release,
+# and its own packages against the lockfile that comes with vp.
+#
+# rustup, uv, and vp install where their own installers put them, in the home
+# of `agent`, so that a run can install other versions. Go goes where its own
+# instructions put it. A run finds them with this PATH:
+#
+#   /home/agent/.cargo/bin:/home/agent/.local/bin:
+#   /home/agent/.local/share/vite-plus/bin:/usr/local/go/bin
+set -eu
+
+rustup=1.29.3
+rustup_sha256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+rust=1.100.0
+rust_manifest_sha256=3051e859570f64a8c5acb9d09e87425db52c7d97287c67e8f6d57d7d34ef9258
+go=1.27.4
+go_sha256=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+uv=0.13.9
+uv_sha256=a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5
+python=3.14.10
+vp=1.7.0
+vp_sha256=04c79b282ad65782cc47f19e57ccecc06f8f730b03747a4340b09031786da2da
+node=26.13.1
+
+root=$1
+# The installers run here, with the home they will have in the guest, and the
+# home is copied into the root at the end.
+export HOME=/home/agent
+work=$(mktemp -d)
+mkdir -p "$HOME"
+
+# Downloads $1 to $work/$3, and checks it against the SHA-256 $2.
+fetch() {
+  curl -fsSL --proto =https -o "$work/$3" "$1"
+  if ! echo "$2  $work/$3" | sha256sum -c --status; then
+    echo "build.sh: $1 doesn't match its SHA-256" >&2
+    exit 1
+  fi
+}
+
+# Rust, with rustfmt and clippy, and none of its documentation.
+fetch "https://static.rust-lang.org/rustup/archive/$rustup/x86_64-unknown-linux-gnu/rustup-init" \
+  "$rustup_sha256" rustup-init
+chmod +x "$work/rustup-init"
+"$work/rustup-init" -y --quiet --no-modify-path \
+  --profile minimal --component rustfmt,clippy --default-toolchain "$rust" >&2
+manifest=$HOME/.rustup/toolchains/$rust-x86_64-unknown-linux-gnu/lib/rustlib/multirust-channel-manifest.toml
+if ! echo "$rust_manifest_sha256  $manifest" | sha256sum -c --status; then
+  echo "build.sh: the Rust $rust manifest doesn't match its SHA-256" >&2
+  exit 1
+fi
+rm -rf "$HOME/.rustup/downloads" "$HOME/.rustup/tmp"
+
+# Go.
+fetch "https://go.dev/dl/go$go.linux-amd64.tar.gz" "$go_sha256" go.tar.gz
+tar -xzf "$work/go.tar.gz" -C "$root/usr/local"
+
+# uv, and Python as `python` and `python3`.
+fetch "https://github.com/astral-sh/uv/releases/download/$uv/uv-x86_64-unknown-linux-gnu.tar.gz" \
+  "$uv_sha256" uv.tar.gz
+mkdir -p "$HOME/.local/bin"
+tar -xzf "$work/uv.tar.gz" -C "$HOME/.local/bin" --strip-components=1
+"$HOME/.local/bin/uv" python install --quiet --default "$python" >&2
+
+# vp, with Node.js, and npm and pnpm through its shims.
+fetch "https://registry.npmjs.org/@voidzero-dev/vite-plus-cli-linux-x64-gnu/-/vite-plus-cli-linux-x64-gnu-$vp.tgz" \
+  "$vp_sha256" vp.tgz
+tar -xzf "$work/vp.tgz" -C "$work"
+CI=1 VP_NODE_MANAGER=yes VP_PM_MANAGER=yes VP_SETUP_NODE_VERSION=$node \
+  VP_SELF_SETUP_SHELL=sh "$work/package/vp" > /dev/null
+"$HOME/.local/share/vite-plus/bin/vp" env default "$node" > /dev/null
+# pnpm keeps a copy of every package in its store, and two times of its own.
+rm -rf "$HOME/.local/share/pnpm"
+modules=$HOME/.local/share/vite-plus/$vp/node_modules
+when=$(LC_ALL=C date -u -d "@$SOURCE_DATE_EPOCH" '+%a, %d %b %Y %H:%M:%S GMT')
+sed -i "s/\"prunedAt\": \"[^\"]*\"/\"prunedAt\": \"$when\"/" "$modules/.modules.yaml"
+sed -i "s/\"lastValidatedTimestamp\": [0-9]*/\"lastValidatedTimestamp\": ${SOURCE_DATE_EPOCH}000/" \
+  "$modules/.pnpm-workspace-state-v1.json"
+
+# Caches stay out, because a run fills its own.
+rm -rf "$HOME/.cache"
+mkdir -p "$root/home"
+cp -a "$HOME" "$root/home/"
+rm -rf "$work"

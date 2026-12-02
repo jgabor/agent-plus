@@ -1,10 +1,12 @@
 #!/bin/sh
 # Runs in the container that build.sh starts, and writes the root file system
-# of the minimal tier to stdout as a tar. Its arguments are the snapshot
-# timestamp, and the pinned SHA-256 of each suite's InRelease.
+# of a tier to stdout as a tar. Its arguments are the tier, `minimal` or
+# `standard`, the snapshot timestamp, and the pinned SHA-256 of each suite's
+# InRelease. The standard tier needs standard.sh beside this script.
 set -eu
 
-export snapshot="$1" releases="$2"
+tier=$1
+export snapshot="$2" releases="$3"
 archive=http://snapshot.debian.org/archive
 sources="deb $archive/debian/$snapshot trixie main
 deb $archive/debian/$snapshot trixie-updates main
@@ -34,6 +36,18 @@ apt-get -qq -o Acquire::Check-Valid-Until=false update >&2
 /check-releases /
 apt-get -qq -y --no-install-recommends install mmdebstrap > /dev/null
 
+# The standard tier adds Debian's C toolchain, curl, and ripgrep. Node.js
+# needs libatomic. standard.sh adds the toolchains Debian doesn't ship, and
+# fetches them with curl, and vp runs Node.js here.
+include=git,ca-certificates
+set --
+if [ "$tier" = standard ]; then
+  apt-get -qq -y --no-install-recommends install ca-certificates curl libatomic1 \
+    > /dev/null
+  include=$include,curl,ripgrep,gcc,libc6-dev,make,pkgconf,libatomic1
+  set -- --customize-hook="sh $(dirname "$0")/standard.sh \"\$1\""
+fi
+
 # The essential packages hold a shell and coreutils. ca-certificates gives
 # git and other programs the CA bundle that verifies HTTPS servers, because
 # git's recommends, which would bring it, are left out. Documentation, manuals,
@@ -41,7 +55,7 @@ apt-get -qq -y --no-install-recommends install mmdebstrap > /dev/null
 # mmdebstrap copies the container's resolv.conf and hostname into the root,
 # so the last hook replaces them.
 mmdebstrap --quiet --mode=root --variant=essential \
-  --include=git,ca-certificates \
+  --include="$include" \
   --aptopt='Acquire::Check-Valid-Until "false"' \
   --extract-hook='/check-releases "$1"' \
   --dpkgopt='path-exclude=/usr/share/doc/*' \
@@ -49,6 +63,7 @@ mmdebstrap --quiet --mode=root --variant=essential \
   --dpkgopt='path-exclude=/usr/share/man/*' \
   --dpkgopt='path-exclude=/usr/share/info/*' \
   --dpkgopt='path-exclude=/usr/share/locale/*' \
+  "$@" \
   --customize-hook='rm -f "$1/etc/resolv.conf"' \
   --customize-hook='echo localhost > "$1/etc/hostname"' \
   trixie - "$sources"

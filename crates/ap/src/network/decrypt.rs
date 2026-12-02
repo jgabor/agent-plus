@@ -517,8 +517,8 @@ impl Decrypted {
                     Err(_) => return Err(not_http("a client hello it can't read")),
                 };
                 let server = accepted.client_hello().server_name().map(str::to_owned);
-                let agrees = server.as_deref().map(|server| agrees(server, &self.name));
-                match (self.reads, agrees) {
+                let agreed = server.as_deref().map(|server| agrees(server, &self.name));
+                match (self.reads, agreed) {
                     (_, Some(true)) => self.injects = injection.binds(&self.name),
                     _ if required => return Err(refused("a request without its key")),
                     (Reads::Requests | Reads::Hosts, None) => {}

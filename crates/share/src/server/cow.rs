@@ -2533,12 +2533,14 @@ impl Cow {
     }
 
     /// `struct fuse_flush_in`: the guest closed a file, so its owner's POSIX
-    /// locks on it go, as POSIX says.
+    /// locks on the file the handle has open go, as POSIX says.
     fn flush(&mut self, body: &[u8]) -> Answer {
-        let (_, node) = self.file(body)?;
+        let (fd, node) = self.file(body)?;
         let owner = u64_at(body, 16).ok_or(libc::EINVAL)?;
-        self.locks.retain(|key, _| (key.0, key.1) != (node, owner));
-        self.held.retain(|(key, _)| (key.0, key.1) != (node, owner));
+        let (dev, ino) = file_id(fd.as_fd())?;
+        let closed = (node, owner, dev, ino);
+        self.locks.remove(&closed);
+        self.held.retain(|(key, _)| *key != closed);
         Ok(Vec::new())
     }
 

@@ -867,4 +867,12 @@ fn one_owner_s_locks_through_readers_of_two_files_at_one_path_land_on_each_file(
     assert_eq!(guest.lock(SETLK, second, 7, F_RDLCK, 0).0, 0);
     assert!(host_locked(&opened, libc::F_WRLCK as i16));
     assert!(host_locked(&path, libc::F_WRLCK as i16));
+    // Closing the reader of the file that replaced it lets go only the
+    // owner's lock on that file.
+    let mut flush = second.to_le_bytes().to_vec();
+    flush.extend([0; 8]);
+    flush.extend(7u64.to_le_bytes());
+    assert_eq!(guest.call(FLUSH, hello, &flush).0, 0);
+    assert!(host_locked(&opened, libc::F_WRLCK as i16));
+    assert!(!host_locked(&path, libc::F_WRLCK as i16));
 }

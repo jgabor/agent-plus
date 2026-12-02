@@ -51,6 +51,13 @@ const TIOCGPTPEER: c_ulong = 0x5441;
 /// Where terminals live. The guest mounts them on first use.
 const TERMINALS: &str = "/dev/pts";
 const COMMAND_LINE: &str = "/proc/cmdline";
+/// The kernel command line parameter that says how much memory the host
+/// mapped, when that is more than the guest boots with. A dotted name reads
+/// as a module's parameter, so the kernel passes it to no one.
+const MEMORY_PARAMETER: &str = "ap.memory=";
+/// Where the kernel lists the guest's memory, a block at a time, and takes a
+/// new block's address.
+const MEMORY_BLOCKS: &str = "/sys/devices/system/memory";
 /// Where the init stacks the layers, in the initramfs. Once the stack is the
 /// root, nothing in the guest can reach these.
 const LAYERS: &str = "/layers";
@@ -821,6 +828,45 @@ fn mount_with(
     Ok(())
 }
 
+/// The command line parameter that says the host mapped `size` bytes of
+/// memory, which [`grow_memory`] adds what the guest didn't boot with of.
+pub fn memory_parameter(size: usize) -> String {
+    format!("{MEMORY_PARAMETER}{size}")
+}
+
+/// How much memory the host mapped, as the command line says, if it says.
+fn mapped_memory(command_line: &str) -> Option<u64> {
+    command_line
+        .split_ascii_whitespace()
+        .filter_map(|word| word.strip_prefix(MEMORY_PARAMETER))
+        .next_back()
+        .and_then(|size| size.parse().ok())
+}
+
+/// Adds the memory that the host mapped past what the guest booted with, as
+/// the kernel command line says, and brings it online. The kernel takes
+/// memory a block at a time, so a part of a block at the end is left out. A
+/// block the guest has already is left as it is, so a second call adds
+/// nothing, and a guest whose command line names no more memory has none to
+/// add.
+pub fn grow_memory() -> io::Result<()> {
+    let Some(mapped) = mapped_memory(&fs::read_to_string(COMMAND_LINE)?) else {
+        return Ok(());
+    };
+    let blocks = Path::new(MEMORY_BLOCKS);
+    let size = fs::read_to_string(blocks.join("block_size_bytes"))?;
+    let size = u64::from_str_radix(size.trim(), 16).map_err(io::Error::other)?;
+    for index in 0..mapped / size {
+        let block = blocks.join(format!("memory{index}"));
+        if block.exists() {
+            continue;
+        }
+        fs::write(blocks.join("probe"), format!("{:#x}", index * size))?;
+        fs::write(block.join("state"), "online")?;
+    }
+    Ok(())
+}
+
 /// A call's result, or its error when it returns -1, as these calls do.
 fn checked(result: c_int) -> io::Result<c_int> {
     if result == -1 {
@@ -832,4 +878,27 @@ fn checked(result: c_int) -> io::Result<c_int> {
 
 fn path(target: &CStr) -> &Path {
     Path::new(OsStr::from_bytes(target.to_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_command_line_gives_the_memory_the_host_mapped() {
+        let line = format!("console=ttyS0 {} reboot=t", memory_parameter(2 << 30));
+        assert_eq!(mapped_memory(&line), Some(2 << 30));
+    }
+
+    #[test]
+    fn a_command_line_with_no_memory_maps_nothing_more() {
+        assert_eq!(mapped_memory("console=ttyS0 ap.layers=a"), None);
+        assert_eq!(mapped_memory("xap.memory=1024"), None);
+        assert_eq!(mapped_memory("ap.memory=lots"), None);
+    }
+
+    #[test]
+    fn the_last_memory_parameter_wins() {
+        assert_eq!(mapped_memory("ap.memory=1024 ap.memory=2048"), Some(2048));
+    }
 }

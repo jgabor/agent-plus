@@ -42,6 +42,12 @@ const INIT_PATH: &str = "/init";
 /// gives each run's VM 512 MiB. Claude Code 2.1.323 at its prompt left 76
 /// MiB of 256 MiB available.
 const MEMORY: usize = 512 << 20;
+/// The memory a desktop's VM can grow to. The VMM maps all of it from the
+/// start, and the guest boots with [`MEMORY`] of it, so the rest costs
+/// nothing until the init adds it when the desktop starts. It ends below the
+/// devices, and holds whole blocks of the kernel's 128 MiB. Chromium's need
+/// isn't measured yet, so the size is a stand-in.
+pub const DESKTOP_MEMORY: usize = 2 << 30;
 const DEVICE_ADDRESS: u64 = 0xd000_0000;
 const DEVICE_SIZE: u64 = 0x1000;
 const LINE: u32 = 5;
@@ -609,7 +615,8 @@ pub fn boot_linked(
 }
 
 /// Boots `guest` as [`boot`] does, with a desktop, which no run has yet: a
-/// display device, a keyboard, and a pointer. [`Input::send_events`] reaches
+/// display device, a keyboard, a pointer, and memory past what it boots with
+/// that the init can add. [`Input::send_events`] reaches
 /// the keyboard and the pointer. Once the machine ends, `screen` holds the
 /// VMM's copy of the guest's screen, as [`Gpu::screen`] gives it, or `None`
 /// if the guest never flushed it.
@@ -647,7 +654,8 @@ fn boot_machine(
         .map_err(|error| Error::Failed(format!("can't build the initramfs: {error:?}")))?;
 
     let vm_failed = |error: io::Error| failed("can't start the VM", error);
-    let vm = Vm::new(GuestMemory::new(MEMORY).map_err(vm_failed)?).map_err(vm_failed)?;
+    let memory = GuestMemory::growable(MEMORY, mapped_memory(screen.is_some()));
+    let vm = Vm::new(memory.map_err(vm_failed)?).map_err(vm_failed)?;
     vm.add_interrupt_controllers().map_err(vm_failed)?;
     let bad_kernel = |error: loader::Error| Error::Failed(format!("bad kernel: {error:?}"));
     let entry = loader::load(vm.memory(), &guest.kernel, &command_line).map_err(bad_kernel)?;
@@ -736,9 +744,15 @@ fn confine(readable: &[RawFd]) -> io::Result<()> {
     vmm::confine::confine(readable)
 }
 
+/// The memory the VMM maps for a machine: what it boots with, or with a
+/// desktop, what it can grow to.
+fn mapped_memory(desktop: bool) -> usize {
+    if desktop { DESKTOP_MEMORY } else { MEMORY }
+}
+
 /// The kernel command line: a slot for each layer's disk after the vsock
-/// device's, then one for each of the other devices, and the order to stack
-/// the layers in.
+/// device's, then one for each of the other devices, the order to stack the
+/// layers in, and with a desktop, how much memory the guest can grow to.
 fn command_line(
     layers: &[Layer],
     shares: usize,
@@ -776,6 +790,10 @@ fn command_line(
     if !names.is_empty() {
         line.push(' ');
         line.push_str(&root::parameter(&names));
+    }
+    if desktop {
+        line.push(' ');
+        line.push_str(&guest::linux::memory_parameter(DESKTOP_MEMORY));
     }
     Ok(line)
 }
@@ -1499,7 +1517,7 @@ mod tests {
         assert!(
             command_line(&most[4..], 0, true, true)
                 .unwrap()
-                .ends_with(":14 virtio_mmio.device=4K@0xd000a000:15 ap.layers=ab,ab,ab,ab,ab,ab")
+                .ends_with(":14 virtio_mmio.device=4K@0xd000a000:15 ap.layers=ab,ab,ab,ab,ab,ab ap.memory=2147483648")
         );
     }
 
@@ -1509,7 +1527,8 @@ mod tests {
             command_line(&[], 0, false, true).unwrap(),
             format!(
                 "{COMMAND_LINE} virtio_mmio.device=4K@0xd0001000:6 \
-                 virtio_mmio.device=4K@0xd0002000:7 virtio_mmio.device=4K@0xd0003000:8"
+                 virtio_mmio.device=4K@0xd0002000:7 virtio_mmio.device=4K@0xd0003000:8 \
+                 ap.memory=2147483648"
             )
         );
     }
@@ -1561,6 +1580,21 @@ mod tests {
     #[test]
     fn a_machine_has_the_memory_spec_md_gives_a_run() {
         assert_eq!(MEMORY, 512 * 1024 * 1024);
+    }
+
+    #[test]
+    fn only_a_machine_with_a_desktop_maps_more_than_it_boots_with() {
+        assert_eq!(mapped_memory(false), MEMORY);
+        assert_eq!(mapped_memory(true), DESKTOP_MEMORY);
+        assert!(DESKTOP_MEMORY > MEMORY);
+    }
+
+    #[test]
+    fn a_desktop_s_memory_ends_below_the_devices_in_whole_blocks() {
+        const BLOCK: usize = 128 << 20;
+        assert!(DESKTOP_MEMORY as u64 <= DEVICE_ADDRESS);
+        assert_eq!(DESKTOP_MEMORY % BLOCK, 0);
+        assert_eq!(MEMORY % BLOCK, 0);
     }
 
     #[test]

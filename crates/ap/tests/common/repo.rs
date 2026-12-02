@@ -154,62 +154,80 @@ pub fn commit_zeros(dir: &Path, path: &str, size: u64, loose: bool) -> String {
     blob
 }
 
-/// Commits `path` in the repository `dir` after its `HEAD`, as `size` zero
-/// bytes, beside `base`, as 64 KiB of zeros, and returns the name of the
-/// blob at `path`. A pack of their own holds `base` whole, and the blob at
-/// `path` as a delta against it that copies `base` over and over, so that
-/// the pack is a few KiB whatever `size` is, and git inflates the blob only
-/// when it resolves the delta. `size` is a whole number of 64 KiB, more
-/// than one.
-pub fn commit_delta(dir: &Path, path: &str, size: u64) -> String {
+/// Commits each path of each of `chains` in the repository `dir` after its
+/// `HEAD`, beside `<path>.base` for the first path of each chain, as 64 KiB.
+/// The first path of a chain is `size` bytes, each next one 64 KiB more,
+/// and all of a chain is one byte: 0 for the first chain, 1 for the next,
+/// and so on. A pack of their own holds each base whole, and each path's
+/// blob as a delta against the one before it, or its base, that copies it
+/// 64 KiB at a time, so that the pack is a few KiB whatever `size` is, and
+/// git inflates a blob only when it resolves its delta. `size` is a whole
+/// number of 64 KiB, more than one.
+pub fn commit_deltas(dir: &Path, chains: &[&[&str]], size: u64) {
     const BASE: u64 = 64 << 10;
     assert!(size > BASE && size.is_multiple_of(BASE));
-    // The delta's header holds the sizes of its base and its result.
-    let mut delta = Vec::new();
-    for mut value in [BASE, size] {
-        while value >= 0x80 {
-            delta.push(0x80 | value as u8);
-            value >>= 7;
+    let count: usize = chains.iter().map(|chain| 1 + chain.len()).sum();
+    let mut pack = b"PACK\0\0\0\x02".to_vec();
+    pack.extend_from_slice(&(count as u32).to_be_bytes());
+    let mut bases = Vec::new();
+    for (byte, chain) in chains.iter().enumerate() {
+        let base = vec![byte as u8; BASE as usize];
+        let mut header = format!("blob {BASE}\0").into_bytes();
+        header.extend_from_slice(&base);
+        bases.push(sha1_smol::Sha1::from(&header).digest().to_string());
+        let mut at = pack.len();
+        pack_entry(&mut pack, 3, &[], &base);
+        let mut from = BASE;
+        for to in (0..chain.len() as u64).map(|step| size + step * BASE) {
+            // The delta's header holds the sizes of its base and its result.
+            let mut delta = Vec::new();
+            for mut value in [from, to] {
+                while value >= 0x80 {
+                    delta.push(0x80 | value as u8);
+                    value >>= 7;
+                }
+                delta.push(value as u8);
+            }
+            // Each copy of offset 0 and length 0, which means 64 KiB.
+            delta.resize(delta.len() + (to / BASE) as usize, 0x80);
+            // The delta's base is this far back, in git's offset encoding.
+            let mut back = pack.len() - at;
+            let mut ofs = vec![back as u8 & 0x7f];
+            while back >= 0x80 {
+                back = (back >> 7) - 1;
+                ofs.push(0x80 | (back as u8 & 0x7f));
+            }
+            ofs.reverse();
+            at = pack.len();
+            pack_entry(&mut pack, 6, &ofs, &delta);
+            from = to;
         }
-        delta.push(value as u8);
     }
-    // Each copy of offset 0 and length 0, which means 64 KiB.
-    delta.resize(delta.len() + (size / BASE) as usize, 0x80);
-    let mut pack = b"PACK\0\0\0\x02\0\0\0\x02".to_vec();
-    let at = pack.len();
-    pack_entry(&mut pack, 3, &[], &[0; BASE as usize]);
-    // The delta's base is this far back, in git's offset encoding.
-    let mut back = pack.len() - at;
-    let mut ofs = vec![back as u8 & 0x7f];
-    while back >= 0x80 {
-        back = (back >> 7) - 1;
-        ofs.push(0x80 | (back as u8 & 0x7f));
-    }
-    ofs.reverse();
-    pack_entry(&mut pack, 6, &ofs, &delta);
     let trailer = sha1_smol::Sha1::from(&pack).digest().bytes();
     pack.extend_from_slice(&trailer);
     run_with(dir, &["index-pack", "--stdin"], &pack);
 
-    let blob = |size: u64| {
-        let listing = run(
-            dir,
-            &[
-                "cat-file",
-                "--batch-all-objects",
-                "--batch-check=%(objectname) %(objecttype) %(objectsize)",
-            ],
-        );
-        let wanted = format!(" blob {size}");
-        let found = listing.lines().find(|line| line.ends_with(&wanted));
-        found.unwrap().split(' ').next().unwrap().to_string()
-    };
-    let (base, blob) = (blob(BASE), blob(size));
-    let listing = run(dir, &["ls-tree", "HEAD"]);
-    let root = format!("{listing}\n100644 blob {base}\tbase\n100644 blob {blob}\t{path}\n");
+    let listing = run(
+        dir,
+        &[
+            "cat-file",
+            "--batch-all-objects",
+            "--batch-check=%(objectname) %(deltabase)",
+        ],
+    );
+    let mut root = run(dir, &["ls-tree", "HEAD"]);
+    for (chain, base) in chains.iter().zip(bases) {
+        root += &format!("\n100644 blob {base}\t{}.base", chain[0]);
+        let mut before = base;
+        for path in chain.iter() {
+            let wanted = format!(" {before}");
+            let found = listing.lines().find(|line| line.ends_with(&wanted));
+            before = found.unwrap().split(' ').next().unwrap().to_string();
+            root += &format!("\n100644 blob {before}\t{path}");
+        }
+    }
     let root = run_with(dir, &["mktree"], root.as_bytes());
-    commit_tree(dir, &root, path);
-    blob
+    commit_tree(dir, &root, &chains.concat().join(" "));
 }
 
 /// Adds an entry of `kind` to `pack`: its header, `base`, and `data`

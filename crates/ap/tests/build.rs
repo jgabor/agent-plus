@@ -3926,7 +3926,7 @@ fn a_repo_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it() {
 fn a_remote_source_with_a_delta_larger_than_512_mib_fails_as_git_fetches_it() {
     let scratch = Scratch::new("repo-large-delta");
     let remote = Remote::new(&scratch, "tools");
-    common::repo::commit_delta(&remote.bare, "big", (512 << 20) + (64 << 10));
+    common::repo::commit_deltas(&remote.bare, &[&["big"]], (512 << 20) + (64 << 10));
     let dir = scratch.project("notes", &with_repo(&format!("REPO {}\n", remote.url)));
 
     let mut command = scratch.command(&dir, &["build"], &[], "");
@@ -3951,7 +3951,7 @@ fn a_remote_source_with_a_delta_larger_than_512_mib_fails_as_git_fetches_it() {
 fn a_remote_source_with_a_delta_of_512_mib_fetches() {
     let scratch = Scratch::new("skill-delta-512-mib");
     let remote = skills_remote(&scratch);
-    common::repo::commit_delta(&remote.bare, "big", 512 << 20);
+    common::repo::commit_deltas(&remote.bare, &[&["big"]], 512 << 20);
     let proxy = common::git_server::Proxy::start(remote.server.port);
     let via = PathBuf::from(proxy.url());
     let line = "SKILL skillful/skills/skills@main\n";
@@ -3962,6 +3962,68 @@ fn a_remote_source_with_a_delta_of_512_mib_fetches() {
     let output = command.output().unwrap();
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
+/// From #1409: as above, but beside four blobs of 480 MiB, each a delta
+/// against a base of its own, which come to more than the limit together,
+/// in a private source whose fetch reads your global configuration, which
+/// asks git to resolve deltas in 16 threads. The `git` that fetches them
+/// holds one at a time, and the build passes.
+// spec(Sources): As `git` fetches, it holds no object larger than 512 MiB in memory.
+// spec(Sources): It resolves the objects it fetches one at a time, whatever your `git` configuration says.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_remote_source_with_deltas_of_480_mib_on_several_bases_fetches() {
+    let chains: [&[&str]; 4] = [&["a"], &["b"], &["c"], &["d"]];
+    fetches_within_memory(
+        "skill-deltas-bases",
+        &chains,
+        480 << 20,
+        "[pack]\n\tthreads = 16\n",
+    );
+}
+
+/// From #1409: as above, but five blobs of about 240 MiB, each a delta
+/// against the one before, which git would otherwise keep, as the bases of
+/// the next, in the cache your global configuration makes 4 GiB.
+// spec(Sources): It resolves the objects it fetches one at a time, whatever your `git` configuration says.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_remote_source_with_a_chain_of_deltas_of_240_mib_fetches() {
+    let chains: [&[&str]; 1] = [&["a", "b", "c", "d", "e"]];
+    let cache = "[core]\n\tdeltaBaseCacheLimit = 4g\n";
+    fetches_within_memory("skill-deltas-chain", &chains, 240 << 20, cache);
+}
+
+/// Builds a private `SKILL` source whose commit holds `chains` of `size`,
+/// as [`common::repo::commit_deltas`] commits them, with your credentials
+/// and `config` at the end of your global configuration, and checks that
+/// it passes within 1 GiB of memory.
+#[cfg(target_os = "linux")]
+fn fetches_within_memory(name: &str, chains: &[&[&str]], size: u64, config: &str) {
+    let scratch = Scratch::new(name);
+    let remote = Remote::serve_at(
+        &scratch,
+        "skillful/hidden",
+        Access::Password(SIGNED_IN),
+        |work| {
+            skill(&work.join("skills/alpha"));
+            common::repo::run(work, &["add", "."]);
+        },
+    );
+    common::repo::commit_deltas(&remote.bare, chains, size);
+    let marker = credential_helper(&scratch);
+    append(&scratch.home.join(".gitconfig"), config);
+    let url = &remote.url;
+    let dir = scratch.project("notes", &with_repo(&format!("SKILL {url}\n")));
+    let grant = format!("CREDENTIALS {url}\n");
+
+    let mut command = scratch.command(&dir, &["build"], &[], &grant);
+    common::repo::limit_memory(&mut command, 1 << 30);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(marker.exists(), "the credential helper didn't run");
 }
 
 /// A `SOURCE` line holds a repository, a ref, the full name of the ref it

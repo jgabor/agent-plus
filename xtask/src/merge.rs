@@ -95,8 +95,9 @@ pub fn run(pr: &str, thread: Option<&str>) -> Result<Verdict, Problem> {
 }
 
 /// The sequence up to the squash, which is the owner's. It also takes what
-/// only the owner can accept, and says so on the PR. A PR that waits for the
-/// owner by its diff is proven only once its auto-merge is armed. With
+/// only the owner can accept, and says so on the PR. With a `thread`, as a
+/// worker runs it, a PR that waits for the owner before the slot isn't
+/// proven. With
 /// `keep_budgets`, a branch whose tip is its record runs no bench, and the
 /// new record keeps what that record measured.
 pub fn prepare(pr: &str, keep_budgets: bool, thread: Option<&str>) -> Result<Verdict, Problem> {
@@ -142,11 +143,9 @@ fn sequence(
                 if let Some(fetched) = &early {
                     match before_the_slot(&root, &gh, fetched, &pr, issue, &actions, mode)? {
                         Before::Fails => return Ok(Verdict::Fail),
-                        // Arming it approves the list, and the refresh's
-                        // `prepare` then proves it.
-                        Before::Waits(reasons)
-                            if accepts::approval(&gh.armed(number)?).is_err() =>
-                        {
+                        // The worker that holds the issue hands it to the
+                        // owner, and the refresh proves it once they arm it.
+                        Before::Waits(reasons) if thread.is_some() => {
                             return wait_for_the_owner(&gh, number, &fetched.branch, &reasons);
                         }
                         Before::Waits(_) | Before::Goes => {}
@@ -1858,7 +1857,8 @@ fn rebase(tree: &Path, main: &str) -> Result<bool, Problem> {
 enum Before {
     /// The proof would fail the PR, and the failure is posted.
     Fails,
-    /// Under `prepare`, the PR waits for the owner, for these reasons.
+    /// Under `prepare`, the PR waits for the owner, for these reasons, and the
+    /// tip of its branch isn't a record.
     Waits(Vec<String>),
     /// Nothing that the PR's diff and body decide.
     Goes,
@@ -1882,7 +1882,8 @@ fn before_the_slot(
 ) -> Result<Before, Problem> {
     let number = fetched.number;
     let Early { main, branch, .. } = fetched;
-    let head = if record_at(root, branch, issue)? {
+    let recorded = record_at(root, branch, issue)?;
+    let head = if recorded {
         format!("{branch}~1")
     } else {
         branch.clone()
@@ -1897,7 +1898,9 @@ fn before_the_slot(
     let waiting = waits::reasons(root, main, tree, actions)?;
     let body = &pr.body;
     let Some(failed) = fails_early(root, main, tree, &waiting, number, body, mode)? else {
-        return Ok(if waiting.is_empty() {
+        // A tip that is a record was proven, and may be green, so only a proof
+        // can say what merging it accepts now.
+        return Ok(if waiting.is_empty() || recorded {
             Before::Goes
         } else {
             Before::Waits(waiting)
@@ -1908,7 +1911,7 @@ fn before_the_slot(
     Ok(Before::Fails)
 }
 
-/// What a PR that waits for the owner says until they arm it.
+/// What a PR that a worker hands to the owner says until they arm it.
 const UNPROVEN: &str = "This PR isn't proven yet. Arming its auto-merge approves this list, and the refresh then proves the PR on the newest `main`. If the proof finds more that merging accepts, such as a count that fell, it lists that here, and turns auto-merge off.";
 
 /// Lists what merging the PR at `head` accepts by its diff and body alone,

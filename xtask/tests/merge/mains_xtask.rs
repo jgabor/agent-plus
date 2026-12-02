@@ -11,15 +11,6 @@ pub(super) fn builds(repo: &Repo) -> usize {
 }
 
 impl Repo {
-    /// A PR that waits for the owner: `prepare` lists what merging it
-    /// accepts, and proves nothing until the owner arms it, as they do here.
-    pub(super) fn armed_after_its_list(&self) {
-        assert_eq!(self.prepare().status.code(), Some(0), "{}", self.calls());
-        assert!(!self.calls().contains("statuses/"), "{}", self.calls());
-        self.arm_again(9);
-        self.forget_calls();
-    }
-
     /// Runs another xtask from this checkout, as a checkout whose xtask isn't
     /// `main`'s would.
     fn run_as(&self, binary: &Path, args: &[&str]) -> Output {
@@ -125,7 +116,6 @@ fn a_pr_that_changes_the_journey_runner_is_recorded_by_its_own() {
         &[("harness/ledger/3.toml", base.as_str())],
         &[("xtask/src/journey.rs", "// variant: failing\n")],
     );
-    repo.armed_after_its_list();
     let output = repo.prepare();
     assert_prepared(&repo, &output);
     let record = repo.record_at_head();
@@ -208,7 +198,7 @@ fn an_exact_revert_of_a_change_to_xtask_is_proven_by_mains_alone() {
         ("xtask/src/journey.rs", "// before\n", "// after\n"),
         None,
     );
-    repo.armed_after_its_list();
+    repo.forget_calls();
     let output = repo.prepare();
     assert_prepared(&repo, &output);
     assert_eq!(builds(&repo), 1, "{}", repo.calls());

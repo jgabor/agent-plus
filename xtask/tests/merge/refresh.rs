@@ -1131,8 +1131,8 @@ pub(super) fn falling(name: &str) -> Repo {
 
 /// A PR whose branch changes `.github/` and `ap`, so that it waits for the
 /// owner and its proof runs the bench, with `passing` steps on `main`'s
-/// record. `prepare` lists what merging it accepts and proves nothing. Then
-/// `main` moves, and the owner arms the PR.
+/// record. The worker's `prepare` lists what merging it accepts and proves
+/// nothing. Then `main` moves, and the owner arms the PR.
 fn waiting_then_armed(name: &str, passing: u32) -> Repo {
     let base = record(0, passing, "");
     let repo = Repo::with(
@@ -1143,8 +1143,10 @@ fn waiting_then_armed(name: &str, passing: u32) -> Repo {
             ("crates/ap/src/main.rs", "fn main() {\n    println!();\n}\n"),
         ],
     );
-    let output = repo.prepare();
+    let output = repo.prepare_held();
     assert_unproven(&repo, &output, "it changes `.github/workflows/x.yml`");
+    // The worker parks the issue.
+    repo.set_issue(&[]);
     repo.advance_main("later.txt", "x\n");
     repo.set_open_prs(&[listed(9, BRANCH, &repo.head(), 7, false)]);
     repo.arm_again(9);
@@ -1630,7 +1632,7 @@ fn a_refresh_reads_auto_merge_again_before_it_turns_it_off_again() {
 
 impl Repo {
     /// The owner arms auto-merge on the PR again, after every comment so far.
-    pub(super) fn arm_again(&self, number: u64) {
+    fn arm_again(&self, number: u64) {
         let armed = self.bin.join(format!("armed-{number}"));
         fs::write(armed, self.tick()).unwrap();
         let _ = fs::remove_file(self.bin.join(format!("disarmed-{number}")));

@@ -1078,14 +1078,18 @@ to be staged: teach the reader first, and change the file in a later PR.
    branch into it makes, and fail a PR that step 4 would fail before its gate,
    with the words step 4 uses, and post `failure` on the branch's head. The
    xtask that starts a command can be any, so this only saves a wait. `main`'s
-   xtask checks again in step 4, and decides. If that comparison finds that
-   the PR [waits for the owner](#what-waits-for-the-owner), and its
-   auto-merge isn't armed, `prepare` stops here, and exits 0. It comments on the
-   PR with each reason under "Merging this PR at `<head>` accepts:", unless the
-   newest such list says that already, and says there that the PR isn't proven
-   yet. It takes no slot, runs no proof, and posts no status. A green would be
-   gone by the time the owner arms the PR, because `main` moves, so the
-   [refresh](#refresh) proves it then, once.
+   xtask checks again in step 4, and decides. If that comparison finds that the
+   PR [waits for the owner](#what-waits-for-the-owner), and the tip of its
+   branch isn't a record, `prepare` with `--thread`, as a worker runs it, stops
+   here, and exits 0. It comments on the PR with each reason under "Merging this
+   PR at `<head>` accepts:", unless the newest such list says that already, and
+   says there that the PR isn't proven yet. It takes no slot, runs no proof, and
+   posts no status. A green would be gone by the time the owner arms the PR,
+   because `main` moves, so the [refresh](#refresh) proves it then, once. A tip
+   that is a record was proven, and may be green, so a shorter list would leave
+   that green for the owner to arm, and `prepare` proves it again. Without
+   `--thread`, as the refresh, the nightly job, and the owner run it, `prepare`
+   proves a PR that waits.
 2. Take the merge slot, and read the PR again. If another run holds the slot,
    or waits for it first, the command first says that it waits for it, and
    posts that on the PR, so a queue doesn't look like a hang. If it waited,
@@ -1213,7 +1217,7 @@ record.
 A PR that waits for the owner is approved when the owner arms auto-merge on
 it, or clicks Merge on it while it is behind `main`, which arms auto-merge.
 Nothing proves a waiting PR before that, so until then it shows as behind,
-or, when `prepare` found that it waits before the slot, as not proven.
+or, when a worker's `prepare` found that it waits, as not proven.
 The approval covers the reasons of the newest "Merging this PR at `<head>`
 accepts:" comment that GitHub took before the owner armed auto-merge, since
 that is the one they could read, and nothing if there was none. So a comment
@@ -1259,8 +1263,8 @@ PR's proof and its squash. The refresh lets both go before it proves `main`.
    bench. The new record has the sizes of the pinned layer and kernel that the
    rebased tree pins, so it follows a pin that `main` changed. It keeps the
    reason and the other budget values of the record at the tip. A tip with no
-   record, as of a PR that `prepare` didn't prove because it waits for the
-   owner, has nothing to keep, so the bench runs.
+   record, as of a PR that a worker's `prepare` didn't prove because it waits
+   for the owner, has nothing to keep, so the bench runs.
 4. Once a PR's head has `success`, `refresh` squashes it, if its auto-merge is
    still armed, its head is the one that was proven, it still closes the issue
    this run found it with, and no review requests changes. Any other PR stays

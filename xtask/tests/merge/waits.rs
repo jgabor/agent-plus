@@ -10,8 +10,8 @@ pub(super) fn changing(name: &str, on_main: &[(&str, &str)], on_branch: &[(&str,
     Repo::with(name, &main, on_branch)
 }
 
-/// `merge` refuses the PR and names why. `prepare` says that merging accepts
-/// it, and proves nothing until the owner arms the PR.
+/// `merge` refuses the PR and names why. A worker's `prepare` says that
+/// merging accepts it, and proves nothing.
 #[track_caller]
 fn assert_waits(repo: &Repo, reason: &str) {
     let output = repo.merge();
@@ -31,7 +31,7 @@ fn assert_waits(repo: &Repo, reason: &str) {
     assert!(!repo.calls().contains("gh pr merge"), "{}", repo.calls());
     assert_eq!(last_post(repo), "failure Failed: owner");
     repo.forget_calls();
-    assert_unproven(repo, &repo.prepare(), reason);
+    assert_unproven(repo, &repo.prepare_held(), reason);
 }
 
 /// `prepare` listed `reason` among what merging the PR accepts, said that
@@ -542,10 +542,28 @@ fn prepare_lists_what_a_pr_that_waits_accepts_once_for_each_head() {
         &[(".github/workflows/x.yml", "name: x\n")],
     );
     let reason = "it changes `.github/workflows/x.yml`";
-    assert_unproven(&repo, &repo.prepare(), reason);
+    assert_unproven(&repo, &repo.prepare_held(), reason);
     repo.forget_calls();
-    assert_unproven(&repo, &repo.prepare(), reason);
+    assert_unproven(&repo, &repo.prepare_held(), reason);
     assert!(!repo.calls().contains("gh pr comment"), "{}", repo.calls());
     let comments = repo.pr_comments();
     assert_eq!(comments.matches(reason).count(), 1, "{comments}");
+}
+
+/// A tip that is a record was proven, and may be green. A list of fewer
+/// reasons would leave that green standing for the owner to arm, so a
+/// worker's `prepare` proves the PR again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worker_proves_again_a_pr_that_waits_at_a_proven_tip() {
+    let repo = changing(
+        "waits-proven-tip",
+        &[],
+        &[(".github/workflows/x.yml", "name: x\n")],
+    );
+    assert_prepared(&repo, &repo.prepare());
+    repo.forget_calls();
+    let output = repo.prepare_held();
+    assert_prepared(&repo, &output);
+    assert!(!stdout(&output).contains(UNPROVEN), "{}", stdout(&output));
 }

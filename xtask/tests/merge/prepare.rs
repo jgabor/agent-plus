@@ -177,8 +177,6 @@ fn a_pending_that_can_not_be_posted_changes_nothing() {
     assert_eq!(last_post(&repo), "success spec 0 of 2, journey 1 of 1");
 }
 
-const LIVE: &str = "2999-01-01T00:00Z";
-
 #[test]
 fn a_thread_that_does_not_hold_the_issue_can_not_merge_or_prepare() {
     for args in [
@@ -236,9 +234,9 @@ fn prepare_needs_no_auto_merge_and_takes_a_pr_that_waits() {
     repo.set_issue(&[]);
     repo.change_branch(".github/workflows/x.yml", "name: x\n");
     let reason = "it changes `.github/workflows/x.yml`";
-    assert_unproven(&repo, &repo.prepare(), reason);
-    // Once the owner has armed it, `prepare` proves it.
-    repo.arm_again(9);
+    assert_unproven(&repo, &repo.prepare_held(), reason);
+    // With no thread, as the refresh and the nightly job run it, it proves it.
+    repo.set_issue(&[]);
     assert_prepared(&repo, &repo.prepare());
 }
 

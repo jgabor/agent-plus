@@ -4,7 +4,8 @@
 //! the root: it replaces a directory from a lower layer, runs a `#!` script,
 //! and opens an inotify instance, as a file watcher does. Last, it brings up
 //! loopback and connects to itself over IPv4 and IPv6, and says whether the
-//! kernel has the virtio-net driver and netfilter.
+//! kernel has netfilter, evdev, and the virtio-net, virtio-gpu, and
+//! virtio-input drivers.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -160,8 +161,15 @@ fn main() {
     println!("loopback={}", loopback());
     println!("ipv4={}", connect((Ipv4Addr::LOCALHOST, 0).into()));
     println!("ipv6={}", connect((Ipv6Addr::LOCALHOST, 0).into()));
-    let driver = "/sys/bus/virtio/drivers/virtio_net";
-    println!("virtio_net={}", fs::exists(driver).unwrap_or(false));
+    // virtio-net, and the desktop's devices: a virtio-gpu display, and
+    // virtio-input keys and pointers.
+    for driver in ["virtio_net", "virtio_gpu", "virtio_input"] {
+        let path = format!("/sys/bus/virtio/drivers/{driver}");
+        println!("{driver}={}", fs::exists(path).unwrap_or(false));
+    }
+    // evdev, which gives each input device a /dev/input/event node.
+    let handlers = read("/proc/bus/input/handlers");
+    println!("evdev={}", handlers.contains("Name=evdev"));
     // The kernel makes this directory whenever it has netfilter, and /proc/net
     // whenever it has networking at all.
     println!("proc_net={}", fs::exists("/proc/net/dev").unwrap_or(false));

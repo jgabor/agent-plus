@@ -7,8 +7,8 @@ set -eu
 # that session. The second, with `PERSIST home`, finds a file in its home
 # from its first run. `ap reset` empties each, and refuses while a run has
 # pending changes. The third serves a page in the guest, which the host
-# reaches through `PORT`. Nothing signs in to a real account, and nothing
-# needs the internet.
+# reaches through `PORT`, with the host's `curl`. Nothing signs in to a real
+# account, and nothing needs the internet.
 
 # The journey puts the fake harness next to `ap`. It reaches each agent as
 # its Claude Code, as in step 7.
@@ -118,9 +118,12 @@ run home2 0 home -p 'Say what you can see.'
 says home2 '"note.txt"'
 mkdir -p project
 run pending 0 home --share project -p 'put draft.txt left pending'
-if timeout -k 5 60 ap reset home </dev/null >refused 2>refused.err ||
-  [ -s refused ]; then
-  echo "ap reset home should refuse while a run has pending changes:" >&2
+# It exits 1, and lists the one run that has them.
+status=0
+timeout -k 5 60 ap reset home </dev/null >refused 2>refused.err || status=$?
+if [ "$status" -ne 1 ] || [ -s refused ] || [ "$(wc -l <refused.err)" -ne 2 ] ||
+  [ -z "$(sed -n 2p refused.err)" ]; then
+  echo "ap reset home exited $status, and should refuse pending changes:" >&2
   cat refused refused.err >&2
   exit 1
 fi

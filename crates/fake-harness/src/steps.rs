@@ -82,7 +82,7 @@ pub fn take(prompt: &str, arguments: &[String]) -> Result<(), String> {
             "sign-in" if !rest.is_empty() => sign_in(rest)?,
             "sign-in" => return Err(format!("`{line}` needs some text")),
             "signed-in" => signed_in()?,
-            "serve" => serve(rest)?,
+            "serve" => serve(line, rest)?,
             _ => {}
         }
     }
@@ -242,16 +242,19 @@ fn signed_in() -> Result<(), String> {
 /// agent starts would: it listens on `<port>` of the loopback, or a free
 /// port for 0, prints `serving` and its URL, and answers one request with
 /// `<text>` and a newline. It reads the request up to its blank line first,
-/// so that closing the connection resets nothing.
-fn serve(rest: &str) -> Result<(), String> {
+/// so that closing the connection resets nothing. `line` is the whole step.
+fn serve(line: &str, rest: &str) -> Result<(), String> {
     let (port, text) = rest
         .split_once(' ')
         .filter(|(_, text)| !text.is_empty())
         .and_then(|(port, text)| Some((port.parse::<u16>().ok()?, text)))
-        .ok_or_else(|| format!("`serve {rest}` needs a port and some text"))?;
+        .ok_or_else(|| format!("`{line}` needs a port and some text"))?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .map_err(|e| format!("couldn't serve on port {port}: {e}"))?;
+    let port = (listener.local_addr())
+        .map_err(|e| format!("couldn't serve on port {port}: {e}"))?
+        .port();
     let failed = |e: io::Error| format!("couldn't serve on port {port}: {e}");
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(failed)?;
-    let port = listener.local_addr().map_err(failed)?.port();
     println!("serving http://127.0.0.1:{port}/");
     let (mut connection, _) = listener.accept().map_err(failed)?;
     let mut request = BufReader::new((&connection).take(64 * 1024));

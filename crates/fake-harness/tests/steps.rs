@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
 fn empty_directory(name: &str) -> PathBuf {
@@ -119,17 +119,29 @@ fn it_fails_a_step_it_cant_take() {
     }
 }
 
+/// A harness that is stopped if the test ends before it does.
+struct Started(Child);
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[test]
 fn it_serves_its_text_on_the_loopback() {
     let directory = empty_directory("serve");
-    let mut harness = Command::new(env!("CARGO_BIN_EXE_fake-harness"))
-        .args(["-p", "--", "serve 0 hello from the guest"])
-        .current_dir(&directory)
-        .env_clear()
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdout = BufReader::new(harness.stdout.take().unwrap());
+    let mut harness = Started(
+        Command::new(env!("CARGO_BIN_EXE_fake-harness"))
+            .args(["-p", "--", "serve 0 hello from the guest"])
+            .current_dir(&directory)
+            .env_clear()
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdout = BufReader::new(harness.0.stdout.take().unwrap());
     let (mut report, mut serving) = (String::new(), String::new());
     stdout.read_line(&mut report).unwrap();
     stdout.read_line(&mut serving).unwrap();
@@ -151,7 +163,7 @@ fn it_serves_its_text_on_the_loopback() {
          Connection: close\r\n\r\nhello from the guest\n"
     );
     // It answers one request, then goes on.
-    assert!(harness.wait().unwrap().success());
+    assert!(harness.0.wait().unwrap().success());
 }
 
 #[test]

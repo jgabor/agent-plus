@@ -27,8 +27,9 @@
     expect(dead_code, unused_imports, reason = "only the Linux guest runs this")
 )]
 
-use guest::linux::{self, connect_to_host};
-use guest::protocol::{COMPUTER_PORT, Computer, ToGuest, ToHost};
+use guest::linux;
+use guest::mcp;
+use guest::protocol::Computer;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -101,22 +102,6 @@ fn show(args: &[&str]) -> (Child, BufReader<ChildStdout>, String) {
     (client, said, line.trim_end().to_owned())
 }
 
-/// The PNG of the screen, which the host takes.
-fn screenshot() -> Vec<u8> {
-    let mut host = connect_to_host(COMPUTER_PORT).unwrap();
-    ToHost::Computer(Computer::Screenshot)
-        .write(&mut host)
-        .unwrap();
-    let mut png = Vec::new();
-    loop {
-        match ToGuest::read(&mut host) {
-            Ok(Some(ToGuest::Png(part))) => png.extend(part),
-            Ok(Some(ToGuest::Done)) => return png,
-            answer => panic!("no screenshot: {answer:?}"),
-        }
-    }
-}
-
 /// Kills the process `pid`, and waits until it has ended.
 #[cfg(target_os = "linux")]
 fn kill(pid: i32) {
@@ -172,7 +157,7 @@ fn main() {
 
     let (mut first, _first_said, shown) = show(&[]);
     say(&format!("first {shown}"));
-    let png = screenshot();
+    let png = mcp::carry_out(&Computer::Screenshot).unwrap();
     say(&format!("after {}", state(compositor)));
 
     for pid in compositors(compositor) {

@@ -73,6 +73,8 @@
 //! other program of the agent's, which can keep the compositor from the
 //! display. When the compositor ends, the next connection starts it again.
 //! A compositor that fails takes the connection that started it along.
+//! Before the harness starts, the init also serves the built-in MCP server,
+//! as [`mcp`] says. A boot with no desktop has neither.
 //!
 //! The init doesn't change user itself. std spawns a program that changes
 //! user through a Unix socket, and the guest kernel has none. So the init
@@ -81,6 +83,7 @@
 //! for a command beside it.
 
 use crate::linux::{self, O_NOFOLLOW, bytes_waiting, program_has_ended, readable_within};
+use crate::mcp;
 use crate::protocol::{
     EXEC_PORT, Exec, GuestFile, KEYS_PORT, MAX_OUTPUT, OPEN_PORT, ProtocolError, Size, Start,
     ToGuest, ToHost,
@@ -591,8 +594,9 @@ fn set(env: &mut Vec<(Vec<u8>, Vec<u8>)>, variables: &[(&str, &str)]) {
 }
 
 /// In a boot with a desktop, makes its Wayland socket, names it in `env`,
-/// and starts the compositor on the socket's first connection, as the module
-/// says. A boot with no desktop changes nothing.
+/// starts the compositor on the socket's first connection, and serves the
+/// built-in MCP server, as the module says. A boot with no desktop changes
+/// nothing.
 fn desktop(env: &mut Vec<(Vec<u8>, Vec<u8>)>) -> Result<(), String> {
     let compositor = linux::compositor()
         .map_err(|error| format!("can't read the kernel command line: {error}"))?;
@@ -603,7 +607,8 @@ fn desktop(env: &mut Vec<(Vec<u8>, Vec<u8>)>) -> Result<(), String> {
         display_socket().map_err(|error| format!("can't make the desktop's socket: {error}"))?;
     name_display(env);
     thread::spawn(move || start_on_connection(&socket, &compositor));
-    Ok(())
+    mcp::start(mcp::carry_out)
+        .map_err(|error| format!("can't serve the built-in MCP server: {error}"))
 }
 
 /// Makes [`RUNTIME_DIRECTORY`] and the socket in it, and gives both, the

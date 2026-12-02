@@ -26,6 +26,7 @@
 use std::collections::BTreeMap;
 
 use agentfile::{Effort, Mode};
+pub(super) use extensions::json::string as json_string;
 use extensions::mcp::{Server, Transport};
 
 use super::{effort_name as name, version};
@@ -427,23 +428,6 @@ fn trusted(directory: &str) -> Vec<String> {
     let mut paths = vec!["/".to_owned()];
     paths.extend((1..=parts.len()).map(|end| format!("/{}", parts[..end].join("/"))));
     paths
-}
-
-/// `text` as a JSON string.
-pub(super) fn json_string(text: &str) -> String {
-    let mut quoted = String::from('"');
-    for character in text.chars() {
-        match character {
-            '"' => quoted.push_str("\\\""),
-            '\\' => quoted.push_str("\\\\"),
-            character if character.is_control() => {
-                quoted.push_str(&format!("\\u{:04x}", u32::from(character)));
-            }
-            character => quoted.push(character),
-        }
-    }
-    quoted.push('"');
-    quoted
 }
 
 /// The level this version of Claude Code gets for `effort`, and a warning

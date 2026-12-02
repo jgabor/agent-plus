@@ -20,6 +20,7 @@ wayrs-protocols = { version = "0.14.11", features = ["xdg-shell"] }
 [dev-dependencies]
 agentfile = { path = "../agentfile" }
 ap = { path = "../ap" }
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 erofs = { path = "../erofs" }
 png = "0.18.1"
 rustls = { version = "0.23", default-features = false, features = ["std"] }

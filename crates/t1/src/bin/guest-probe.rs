@@ -39,32 +39,21 @@
 use guest::linux::{Linux, connect_to_host};
 use guest::protocol::{COMPUTER_PORT, MAX_OUTPUT, OPEN_PORT, PORT, ToGuest, ToHost};
 use guest::{Channel, Event};
-use screen::{Rect, SIZE, Screen};
 use std::env;
-use std::ffi::{c_int, c_ulong};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
+use t1::devices::{Devices, draw};
 
 const O_NONBLOCK: i32 = 0o4000;
 const FLUSH: Duration = Duration::from_secs(1);
 /// What the walk of the root skips, because `/proc` is read on purpose and
 /// the rest is the kernel's own.
 const NOT_WALKED: [&str; 3] = ["/proc", "/sys", "/dev"];
-
-/// The compositor's screen, which needs only `libc`.
-#[path = "../../../compositor/src/screen.rs"]
-mod screen;
-
-/// The compositor's input events, which the probe only parses.
-#[path = "../../../compositor/src/input.rs"]
-#[expect(dead_code, reason = "the probe reads events, and doesn't handle them")]
-mod input;
 
 struct Probe;
 
@@ -187,46 +176,6 @@ fn fail(host: &mut File, reason: &str) -> io::Result<()> {
     ToHost::Exited(1).write(host).map_err(failed)
 }
 
-const CARD: &str = "/dev/dri/card0";
-
-unsafe extern "C" {
-    fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
-    fn poll(fds: *mut PollFd, count: c_ulong, timeout: c_int) -> c_int;
-}
-
-/// Shows `screen` on the display's scanout, through the compositor's own
-/// dumb buffer, and flushes all of it.
-fn draw(screen: &[u8]) -> Result<(), String> {
-    let (width, height) = (
-        SIZE.0.unsigned_abs() as usize,
-        SIZE.1.unsigned_abs() as usize,
-    );
-    let row = width * 4;
-    if screen.len() != row * height {
-        return Err(format!("/draw holds {} bytes", screen.len()));
-    }
-    let mut shown = Screen::open(Path::new(CARD)).map_err(|error| format!("{CARD}: {error}"))?;
-    let stride = shown.stride().unsigned_abs() as usize;
-    let pixels = shown.pixels();
-    for (y, line) in screen.chunks_exact(row).enumerate() {
-        pixels[y * stride..y * stride + row].copy_from_slice(line);
-    }
-    shown
-        .flush(&[Rect::SCREEN])
-        .map_err(|error| format!("flush: {error}"))
-}
-
-const INPUT: &str = "/dev/input";
-const POLLIN: i16 = 1;
-
-/// `struct pollfd`
-#[repr(C)]
-struct PollFd {
-    fd: c_int,
-    events: i16,
-    revents: i16,
-}
-
 /// Opens every input device, sends what `/input` says to once they are
 /// all open, and reads events until they have made as many reports as it
 /// says. Meanwhile, it asks the host for what `computer` holds, if
@@ -241,73 +190,15 @@ fn read_input(host: &mut File, input: &[u8], computer: Option<Vec<u8>>) -> Resul
     let reports: usize = String::from_utf8_lossy(count)
         .parse()
         .map_err(|error| format!("/input's count: {error}"))?;
-    let mut devices = Vec::new();
-    for entry in entries(INPUT) {
-        let is_event = entry
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("event"));
-        if is_event {
-            let device = File::open(&entry).map_err(|error| format!("{entry:?}: {error}"))?;
-            devices.push((name_of(&device)?, device));
-        }
-    }
-    if devices.len() != 2 {
-        return Err(format!("{INPUT} has {} event devices", devices.len()));
-    }
+    let devices = Devices::open()?;
     host.write_all(opened)
         .map_err(|error| format!("can't say the devices are open: {error}"))?;
     let asking = computer.map(|requests| thread::spawn(move || ask_computer(&requests)));
-    let mut lines = String::new();
-    let mut seen = 0;
-    while seen < reports {
-        let mut polled: Vec<PollFd> = (devices.iter())
-            .map(|(_, device)| PollFd {
-                fd: device.as_raw_fd(),
-                events: POLLIN,
-                revents: 0,
-            })
-            .collect();
-        // SAFETY: `polled` holds `len` entries, which the kernel writes.
-        let ready = unsafe { poll(polled.as_mut_ptr(), polled.len() as c_ulong, -1) };
-        if ready < 0 {
-            return Err(format!("poll: {}", io::Error::last_os_error()));
-        }
-        for ((name, device), polled) in devices.iter().zip(&polled) {
-            if polled.revents & POLLIN == 0 {
-                continue;
-            }
-            let mut event = [0; input::EVENT];
-            let mut device = device;
-            device
-                .read_exact(&mut event)
-                .map_err(|error| format!("{name}: {error}"))?;
-            for input::Event {
-                kind, code, value, ..
-            } in input::Event::parse(&event)
-            {
-                let _ = writeln!(lines, "{name} {kind} {code} {value}");
-                seen += usize::from(kind == input::EV_SYN && code == input::SYN_REPORT);
-            }
-        }
-    }
-    let mut stdout = lines.into_bytes();
+    let mut stdout = devices.read(reports)?.into_bytes();
     if let Some(asking) = asking {
         stdout.extend(asking.join().map_err(|_| "asking the host panicked")?);
     }
     send_stdout(host, &stdout)
-}
-
-/// The name an input device gives itself.
-fn name_of(device: &File) -> Result<String, String> {
-    let mut name = [0_u8; 64];
-    // `EVIOCGNAME(64)`, which is `_IOC(_IOC_READ, 'E', 0x06, 64)`.
-    let request = 2 << 30 | (name.len() as c_ulong) << 16 | 0x45 << 8 | 0x06;
-    // SAFETY: the request writes at most the 64 bytes its number gives.
-    let len = unsafe { ioctl(device.as_raw_fd(), request, name.as_mut_ptr()) };
-    let len = usize::try_from(len).map_err(|_| io::Error::last_os_error().to_string())?;
-    let name = &name[..len.min(name.len())];
-    Ok(String::from_utf8_lossy(name.strip_suffix(&[0]).unwrap_or(name)).into_owned())
 }
 
 /// Waits for the host to hang up, so that nothing sent is lost to a power-off.

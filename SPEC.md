@@ -1326,9 +1326,11 @@ skill `a`, and `["./extra/a/sub", "./extra/a"]` gives `sub` and `a`.
 The plugin is parsed into a neutral model with these components: skills,
 commands, subagents, hooks, and MCP servers. That model is then rendered for
 the harness version in the lockfile, as a plugin in the harness's own
-format. Claude Code gets `.claude-plugin/plugin.json`, and Codex gets a root
-`plugin.json` in the Agent Plugins 1.0 format. Each component goes where
-that format keeps it:
+format. Claude Code gets `.claude-plugin/plugin.json`. Codex gets a root
+`plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook
+on an event Codex fires. A plugin with such a hook gets
+`.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks
+from a root `plugin.json`. Each component goes where that format keeps it:
 
 | Component | `claude` | `codex` |
 |---|---|---|
@@ -1336,8 +1338,13 @@ that format keeps it:
 | Commands | `commands/` | none |
 | Subagents | `agents/` | none |
 | Hooks | `hooks/hooks.json` | `hooks/hooks.json` |
-| MCP servers | `.mcp.json` | `mcp.json` |
+| MCP servers | `.mcp.json` | `mcp.json`, or `.mcp.json` with `.codex-plugin/plugin.json` |
 
+- In a plugin rendered with `.codex-plugin/plugin.json`, each `SKILL.md`
+  inside a skill, no more than 6 folders below `skills/` and in no hidden
+  folder, is checked as a skill of its own, because Codex lists it as one:
+  an invalid one fails the build, and its name joins the check for two
+  components with one name.
 - A component with no equivalent in that harness, such as a command or a
   subagent for Codex, or a hook on an event the harness never fires,
   produces a build warning that names it. `ap build --strict` makes that an

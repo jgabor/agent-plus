@@ -5650,7 +5650,8 @@ fn plugin_files(
 // spec(PLUGIN): `PLUGIN` installs a harness plugin.
 // spec(PLUGIN): Without names, `<source>` must be a plugin.
 // spec(PLUGIN): That model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
-// spec(PLUGIN): Claude Code gets `.claude-plugin/plugin.json`, and Codex gets a root `plugin.json` in the Agent Plugins 1.0 format.
+// spec(PLUGIN): Claude Code gets `.claude-plugin/plugin.json`.
+// spec(PLUGIN): Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
 #[test]
 fn a_local_plugin_in_the_harness_s_own_format_is_installed_as_it_is() {
     let scratch = Scratch::new("plugin-own");
@@ -5712,7 +5713,7 @@ fn a_local_plugin_in_the_harness_s_own_format_is_installed_as_it_is() {
 }
 
 // spec(PLUGIN): Without names, a source with no plugin manifest and no marketplace manifest is read as a Claude Code plugin, from Claude Code's default locations, and is named after its directory.
-// spec(PLUGIN): Claude Code gets `.claude-plugin/plugin.json`, and Codex gets a root `plugin.json` in the Agent Plugins 1.0 format.
+// spec(PLUGIN): Claude Code gets `.claude-plugin/plugin.json`.
 #[test]
 fn a_claude_code_plugin_without_a_manifest_gets_one_named_after_its_directory() {
     let scratch = Scratch::new("plugin-no-manifest");

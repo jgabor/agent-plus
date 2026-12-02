@@ -235,6 +235,22 @@ impl Agents {
         Ok((removed, then()?))
     }
 
+    /// Calls `then` with the lock on the store's agents held, as
+    /// [`Agents::remove_then`] does, but keeps the agent. It returns `None`,
+    /// and doesn't call `then`, if the store has no agent with this name.
+    pub fn keep_then<T>(
+        &self,
+        name: &str,
+        then: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<Option<T>> {
+        check_name(name)?;
+        let _lock = self.lock()?;
+        match self.dir.join(name).try_exists()? {
+            true => then().map(Some),
+            false => Ok(None),
+        }
+    }
+
     /// Takes the lock on the store's agents shared, for a run of the agent
     /// with this name that reads these layers, and returns it if the store
     /// still has the agent and each layer. No writer frees a layer until the

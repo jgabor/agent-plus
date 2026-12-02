@@ -26,10 +26,11 @@
 //! An agent has no kept repositories yet, so there's nothing else to remove.
 
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
-/// Reads `ap rm`'s arguments: an optional `--force`, then one agent's name,
-/// and returns the name and whether `--force` was given. Anything else is
-/// bad usage.
+/// Reads the arguments of `ap rm` and `ap reset`: an optional `--force`,
+/// then one agent's name, and returns the name and whether `--force` was
+/// given. Anything else is bad usage.
 pub fn parse(args: &[OsString]) -> Option<(String, bool)> {
     let (force, args) = match args {
         [flag, rest @ ..] if flag == "--force" => (true, rest),
@@ -46,7 +47,13 @@ pub fn parse(args: &[OsString]) -> Option<(String, bool)> {
 /// Removes the agent, and returns the exit status. With `force`, it removes
 /// the agent even while its runs have pending changes, and deletes them.
 pub fn run(name: &str, force: bool) -> u8 {
-    match remove(name, force) {
+    status(remove(name, force))
+}
+
+/// The exit status of `ap rm` or `ap reset`, which say why they failed on
+/// standard error.
+pub fn status(result: Result<(), String>) -> u8 {
+    match result {
         Ok(()) => 0,
         Err(message) => {
             eprintln!("{message}");
@@ -55,74 +62,101 @@ pub fn run(name: &str, force: bool) -> u8 {
     }
 }
 
-fn remove(name: &str, force: bool) -> Result<(), String> {
+/// The store's root.
+pub fn root() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME");
-    let root = ap::store::default_root(
+    ap::store::default_root(
         std::env::var_os("XDG_DATA_HOME").as_deref(),
         home.as_deref(),
     )
-    .ok_or("ap: HOME isn't an absolute path, so there's no place for the store")?;
-    let unknown = || {
-        let shown = agentfile::print_argument(name);
-        format!("ap: no agent named {shown}")
-    };
+    .ok_or_else(|| "ap: HOME isn't an absolute path, so there's no place for the store".into())
+}
+
+/// Says that the store has no agent named `name`.
+pub fn unknown(name: &str) -> String {
+    let shown = agentfile::print_argument(name);
+    format!("ap: no agent named {shown}")
+}
+
+/// Says that nothing is `done` because of the runs of the agent `name` in
+/// `pending`, which have pending changes.
+pub fn pending(name: &str, done: &str, pending: &[String]) -> String {
+    format!(
+        "ap: agent {name} has pending changes, so nothing is {done}. \
+         Apply or discard them first:\n{}",
+        pending.join("\n")
+    )
+}
+
+fn remove(name: &str, force: bool) -> Result<(), String> {
+    let root = root()?;
     if !::store::valid_name(name) {
-        return Err(unknown());
+        return Err(unknown(name));
     }
     let runs = ::store::Runs::new(&root);
-    let pending = match force {
+    let pending_runs = match force {
         true => Vec::new(),
-        false => pending_runs(&runs, name)
+        false => runs_where(&runs, name, |run| runs.has_pending(run))
             .map_err(|error| format!("ap: can't read the runs of {name}: {error}"))?,
     };
-    if !pending.is_empty() {
-        return Err(format!(
-            "ap: agent {name} has pending changes, so nothing is removed. \
-             Apply or discard them first:\n{}",
-            pending.join("\n")
-        ));
+    if !pending_runs.is_empty() {
+        return Err(pending(name, "removed", &pending_runs));
     }
     // The runs go before the lock does, so no run of the agent starts while
     // they are looked at, and none is found finished before it has begun.
     // An agent removed while it ran leaves that run's log and the agent's
     // state, which go now.
     let (removed, left) = ::store::Agents::new(&root)
-        .remove_then(name, || {
-            let (removed, active) = remove_runs(&runs, name, force).map_err(|error| {
-                std::io::Error::new(
-                    error.kind(),
-                    format!("can't remove the runs of {name}: {error}"),
-                )
-            })?;
-            if active {
-                return Ok(removed > 0);
-            }
-            let state = ap::store::remove_state(&root, name).map_err(|error| {
-                std::io::Error::new(
-                    error.kind(),
-                    format!("can't remove the persisted state of {name}: {error}"),
-                )
-            })?;
-            Ok(removed > 0 || state)
-        })
+        .remove_then(name, || remove_runs_and_state(&root, &runs, name, force))
         .map_err(|error| format!("ap: {error}"))?;
     match removed || left {
         true => Ok(()),
-        false => Err(unknown()),
+        false => Err(unknown(name)),
     }
 }
 
-/// The names of the runs of the agent `name` that have pending changes,
+/// The names of the runs of the agent `name` for which `has` is true,
 /// newest first.
-fn pending_runs(runs: &::store::Runs, name: &str) -> std::io::Result<Vec<String>> {
-    let mut pending = Vec::new();
+pub fn runs_where(
+    runs: &::store::Runs,
+    name: &str,
+    mut has: impl FnMut(&str) -> std::io::Result<bool>,
+) -> std::io::Result<Vec<String>> {
+    let mut found = Vec::new();
     for run in runs.list()? {
-        if run.agent == name && runs.has_pending(&run.name)? {
-            pending.push(run);
+        if run.agent == name && has(&run.name)? {
+            found.push(run);
         }
     }
-    pending.sort_by(|a, b| b.started.cmp(&a.started).then(a.name.cmp(&b.name)));
-    Ok(pending.into_iter().map(|run| run.name).collect())
+    found.sort_by(|a, b| b.started.cmp(&a.started).then(a.name.cmp(&b.name)));
+    Ok(found.into_iter().map(|run| run.name).collect())
+}
+
+/// Removes the finished runs of the agent `name`, as [`remove_runs`] does,
+/// then its persisted state, unless a run of the agent is still active. It
+/// returns whether it removed anything.
+pub fn remove_runs_and_state(
+    root: &Path,
+    runs: &::store::Runs,
+    name: &str,
+    force: bool,
+) -> std::io::Result<bool> {
+    let (removed, active) = remove_runs(runs, name, force).map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("can't remove the runs of {name}: {error}"),
+        )
+    })?;
+    if active {
+        return Ok(removed > 0);
+    }
+    let state = ap::store::remove_state(root, name).map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("can't remove the persisted state of {name}: {error}"),
+        )
+    })?;
+    Ok(removed > 0 || state)
 }
 
 /// Removes the finished runs of the agent `name`, their logs, and their

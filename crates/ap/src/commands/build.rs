@@ -1504,10 +1504,9 @@ fn in_source(
 
 /// The harness configuration layer, as an uncompressed EROFS image: the
 /// files the harness's adapter renders, the MCP servers in the file the
-/// adapter manages when the Agentfile has an `MCP` line, or its tier has
-/// `ap`'s own server, what turns on the
-/// `plugins`, by name, for a harness that is told in a file, and the prompt
-/// at [`PROMPT`]. What it puts in the agent's home is the agent's, so the
+/// adapter manages when the Agentfile has an `MCP` line or its tier has
+/// `ap`'s own server, what turns on the `plugins`, by name, for a harness
+/// that is told in a file, and the prompt at [`PROMPT`]. What it puts in the agent's home is the agent's, so the
 /// harness can change it.
 fn configuration(
     settings: &Settings,

@@ -479,7 +479,7 @@ pub fn plugin_manifest(
 
 /// `ap`'s own MCP server, from SPEC.md's `Agents calling agents`, which the
 /// guest serves on its loopback over streamable HTTP.
-pub fn own_server() -> Server {
+fn own_server() -> Server {
     let url = format!("http://127.0.0.1:{}{}", guest::mcp::PORT, guest::mcp::PATH);
     Server {
         name: guest::mcp::NAME.to_owned(),
@@ -492,25 +492,26 @@ pub fn own_server() -> Server {
 
 /// The files the adapter for `harness` writes for MCP servers and plugins,
 /// each by guest path, with its content: the file that holds `servers`,
-/// when the Agentfile has an `MCP` line, from [`mcp_file`], with
-/// [`own_server`] after them in the `desktop` tier, whether or not it has
-/// one, and for Codex, the tables in that file that turn on each plugin
-/// named in `plugins`. Claude Code gets its plugins on its command line.
+/// when the Agentfile has an `MCP` line, from [`mcp_file`], and for Codex,
+/// the tables in that file that turn on each plugin named in `plugins`. In
+/// the `desktop` tier, the file also holds [`own_server`] after `servers`,
+/// and holds it alone when the Agentfile has no `MCP` line. Claude Code
+/// gets its plugins on its command line.
 pub fn extension_files(
     harness: Harness,
     os: Os,
     servers: Option<&[Server]>,
     plugins: &[String],
 ) -> Vec<(&'static str, Vec<u8>)> {
-    let servers: Option<Vec<Server>> = match (os, servers) {
-        (Os::Desktop, servers) => {
-            let mut servers = servers.unwrap_or_default().to_vec();
-            servers.push(own_server());
-            Some(servers)
+    let with_own;
+    let servers = match os {
+        Os::Desktop => {
+            with_own = [servers.unwrap_or_default(), &[own_server()]].concat();
+            Some(with_own.as_slice())
         }
-        (_, servers) => servers.map(<[Server]>::to_vec),
+        Os::Minimal | Os::Standard => servers,
     };
-    let mcp = servers.map(|servers| mcp_file(harness, &servers));
+    let mcp = servers.map(|servers| mcp_file(harness, servers));
     match harness {
         Harness::Codex if !plugins.is_empty() => {
             let mut content = mcp.map(|(_, content)| content).unwrap_or_default();

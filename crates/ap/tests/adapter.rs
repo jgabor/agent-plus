@@ -1597,7 +1597,8 @@ fn each_adapter_writes_aps_own_server_in_the_desktop_tier() {
         assert_eq!(beside.len(), 1, "{dir}");
         assert_eq!(beside[0].0, path);
         golden_in(dir, &format!("desktop-mcp-docs.{extension}"), &beside[0].1);
-        // No other tier gets it.
+        // No other tier gets it yet, because the guest serves `ap`'s own
+        // server only in a boot with a desktop.
         for os in [Os::Minimal, Os::Standard] {
             let none = ap::adapter::extension_files(harness, os, None, &[]);
             assert!(none.is_empty(), "{dir} {os:?}");

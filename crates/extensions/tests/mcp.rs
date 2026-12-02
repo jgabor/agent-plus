@@ -706,7 +706,10 @@ fn a_key_twice_in_any_object_of_a_file_names_the_file_and_the_key() {
         ),
         (
             Format::AgentPlugins,
-            plugins(r#"{"type": "stdio", "command": "x"}"#, r#", "$schema": "other""#),
+            plugins(
+                r#"{"type": "stdio", "command": "x"}"#,
+                r#", "$schema": "other""#,
+            ),
             None,
             "$schema",
         ),
@@ -714,7 +717,10 @@ fn a_key_twice_in_any_object_of_a_file_names_the_file_and_the_key() {
     for (format, text, server, key) in cases {
         assert_eq!(
             problem(format, &text),
-            (server.map(str::to_string), Problem::Repeated(key.to_string())),
+            (
+                server.map(str::to_string),
+                Problem::Repeated(key.to_string())
+            ),
             "{text}"
         );
         let message = servers(format, &text).unwrap_err().to_string();

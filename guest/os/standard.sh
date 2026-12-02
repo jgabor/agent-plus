@@ -6,9 +6,9 @@
 # Each download is checked against the SHA-256 pinned here, or against
 # digests that come from what is pinned: rustup checks each component against
 # the channel's manifest, which is checked here, uv checks Python against the
-# digests built into uv, and vp checks Node.js against the signed checksums
-# of its release, and its own packages against the lockfile that comes with
-# vp.
+# digests built into uv, and vp checks its own packages against the lockfile
+# that comes with it. The Node.js that vp installs must match the release
+# that is checked here.
 #
 # rustup, uv, and vp install where their own installers put them, in the home
 # of `agent`, so that a run can install other versions. Go goes where its own
@@ -30,6 +30,7 @@ python=3.14.10
 vp=1.7.0
 vp_sha256=04c79b282ad65782cc47f19e57ccecc06f8f730b03747a4340b09031786da2da
 node=26.13.1
+node_sha256=518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778
 
 root=$1
 # The installers run here, with the home they will have in the guest, and the
@@ -68,8 +69,8 @@ grep -o "https://static.rust-lang.org/dist/[^\"]*-$rust-x86_64-unknown-linux-gnu
     mkdir -p "$(dirname "$path")"
     curl -fsSL --proto =https -o "$path" "$url"
   done
-RUSTUP_DIST_SERVER=file://$mirror "$work/rustup-init" -y --quiet --no-modify-path \
-  --profile minimal --component rustfmt,clippy --default-toolchain "$rust" >&2
+RUSTUP_DIST_SERVER=file://$mirror "$work/rustup-init" -y --quiet \
+  --no-modify-path --profile minimal --component rustfmt,clippy --default-toolchain "$rust" >&2
 
 # Go.
 fetch "https://go.dev/dl/go$go.linux-amd64.tar.gz" "$go_sha256" go.tar.gz
@@ -89,12 +90,25 @@ tar -xzf "$work/vp.tgz" -C "$work"
 CI=1 VP_NODE_MANAGER=yes VP_PM_MANAGER=yes VP_SETUP_NODE_VERSION=$node \
   VP_SELF_SETUP_SHELL=sh "$work/package/vp" > /dev/null
 "$HOME/.local/share/vite-plus/bin/vp" env default "$node" > /dev/null
+fetch "https://nodejs.org/dist/v$node/node-v$node-linux-x64.tar.gz" \
+  "$node_sha256" node.tar.gz
+mkdir "$work/node"
+tar -xzf "$work/node.tar.gz" -C "$work/node" --strip-components=1
+installed=$HOME/.local/share/vite-plus/js_runtime/node/$node
+list() { (cd "$1" && find . -printf '%p %y %m\n' | sort); }
+if ! diff -r --no-dereference "$work/node" "$installed" > /dev/null ||
+  [ "$(list "$work/node")" != "$(list "$installed")" ]; then
+  echo "build.sh: the Node.js that vp installed isn't Node.js $node" >&2
+  exit 1
+fi
 # pnpm keeps a copy of every package in its store, and two times of its own.
 rm -rf "$HOME/.local/share/pnpm"
 modules=$HOME/.local/share/vite-plus/$vp/node_modules
 when=$(LC_ALL=C date -u -d "@$SOURCE_DATE_EPOCH" '+%a, %d %b %Y %H:%M:%S GMT')
-sed -i "s/\"prunedAt\": \"[^\"]*\"/\"prunedAt\": \"$when\"/" "$modules/.modules.yaml"
-sed -i "s/\"lastValidatedTimestamp\": [0-9]*/\"lastValidatedTimestamp\": ${SOURCE_DATE_EPOCH}000/" \
+sed -i "s/\"prunedAt\": \"[^\"]*\"/\"prunedAt\": \"$when\"/" \
+  "$modules/.modules.yaml"
+milliseconds=${SOURCE_DATE_EPOCH}000
+sed -i "s/\"lastValidatedTimestamp\": [0-9]*/\"lastValidatedTimestamp\": $milliseconds/" \
   "$modules/.pnpm-workspace-state-v1.json"
 
 # Caches stay out, because a run fills its own.

@@ -42,8 +42,8 @@ apt-get -qq -y --no-install-recommends install mmdebstrap > /dev/null
 include=git,ca-certificates
 set --
 if [ "$tier" = standard ]; then
-  apt-get -qq -y --no-install-recommends install ca-certificates curl libatomic1 \
-    > /dev/null
+  apt-get -qq -y --no-install-recommends \
+    install ca-certificates curl libatomic1 > /dev/null
   include=$include,curl,ripgrep,gcc,libc6-dev,make,pkgconf,libatomic1
   set -- --customize-hook="sh $(dirname "$0")/standard.sh \"\$1\""
 fi

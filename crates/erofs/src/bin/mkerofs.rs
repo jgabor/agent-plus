@@ -4,12 +4,14 @@
 //! The image holds what the writer can: directories, regular files, and
 //! symlinks, with their permission bits. Times are zero, and so are owners,
 //! except that `--owner` gives a path and everything under it to its owner.
-//! A hard link becomes a copy. A device, FIFO, or socket is refused.
+//! Where two rules name a path, the last one wins. A hard link becomes a
+//! copy. A device, FIFO, or socket is refused.
 //!
 //! With `--lower`, the image is a layer that overlayfs puts above that tree:
 //! it holds only what differs from it, and the directories above that. A
 //! layer can't remove anything, so a path that is only in the lower tree is
-//! refused.
+//! refused. The lower tree's owners aren't known, so a path that differs
+//! only by its owner is left out.
 
 #![forbid(unsafe_code)]
 

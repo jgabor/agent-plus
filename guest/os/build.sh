@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the minimal and standard OS layers from Debian 13 at one
-# snapshot.debian.org timestamp, and prints the SHA-256 of each image. Run it through
-# `cargo xtask run`.
+# snapshot.debian.org timestamp, and prints the SHA-256 of each image. Run it
+# through `cargo xtask run`.
 #
 # Debian's tools run in a container, so nothing is installed on this machine,
 # and our EROFS writer makes the image, so no C tool does.
@@ -41,7 +41,7 @@ root() {
 }
 
 # Writes the image of the tier $1, which holds only what differs from the
-# tier $2, if one is named, and checks it with the test $3. Any more arguments
+# tier $2, if one is named, and checks it with the tests $3. Any more arguments
 # go to mkerofs.
 image() {
   tier=$1 lower=$2 test=$3
@@ -69,8 +69,10 @@ packages minimal > "$out/packages.txt"
 # The standard layer holds what differs from minimal. Everything in the home
 # of `agent` is its own, as in the layers that `ap build` writes.
 root standard
-image standard minimal the_standard_layer_holds_each_toolchain \
+image standard minimal \
+  "the_standard_layer_holds_each_toolchain the_standard_layer_gives_agent_its_home" \
   --owner home/agent=1000:1000
-packages standard | grep -vxFf "$out/packages.txt" > "$out/standard-packages.txt"
+packages standard | grep -vxFf "$out/packages.txt" \
+  > "$out/standard-packages.txt"
 
 sha256sum "$out/minimal.erofs" "$out/standard.erofs"

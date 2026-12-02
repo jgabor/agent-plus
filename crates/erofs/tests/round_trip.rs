@@ -3,6 +3,7 @@
 //! checks in `fs/erofs/super.c`, `inode.c`, and `dir.c`.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Cursor, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -673,12 +674,14 @@ fn content_of_the_wrong_length_is_an_error() {
     }
 }
 
+/// The permission bits of what `path` names, not following a symlink.
+fn mode(path: &Path) -> u16 {
+    let meta = fs::symlink_metadata(path).expect("metadata");
+    (meta.permissions().mode() & 0o7777) as u16
+}
+
 /// What `dir` holds on disk, read with `std::fs` alone.
 fn on_disk(dir: &Path) -> Tree {
-    let mode = |path: &Path| {
-        let meta = fs::symlink_metadata(path).expect("metadata");
-        (meta.permissions().mode() & 0o7777) as u16
-    };
     let mut entries = BTreeMap::new();
     for entry in fs::read_dir(dir).expect("read a directory") {
         let path = entry.expect("an entry").path();
@@ -708,10 +711,9 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-fn mkerofs(tree: &Path, image: &Path) -> std::process::Output {
+fn mkerofs(args: &[&OsStr]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_mkerofs"))
-        .arg(tree)
-        .arg(image)
+        .args(args)
         .output()
         .expect("run mkerofs")
 }
@@ -746,7 +748,7 @@ fn mkerofs_writes_a_directory_as_it_is_on_disk() {
     fs::set_permissions(tree.join("empty"), fs::Permissions::from_mode(0o700)).expect("chmod");
 
     let image = scratch.join("image");
-    let run = mkerofs(&tree, &image);
+    let run = mkerofs(&[tree.as_os_str(), image.as_os_str()]);
     assert!(
         run.status.success(),
         "{}",
@@ -780,7 +782,7 @@ fn mkerofs_refuses_a_fifo() {
         .status()
         .expect("run mkfifo");
     assert!(made.success(), "mkfifo");
-    let run = mkerofs(&tree, &scratch.join("image"));
+    let run = mkerofs(&[tree.as_os_str(), scratch.join("image").as_os_str()]);
     assert!(!run.status.success(), "a FIFO is refused");
     assert_eq!(
         String::from_utf8_lossy(&run.stderr),
@@ -881,17 +883,17 @@ fn mkerofs_writes_only_what_differs_from_the_lower_tree() {
             ("fresh", dir(0o755, [])),
         ],
     );
-    put_tree(&scratch.join("lower"), &lower);
-    put_tree(&scratch.join("upper"), &upper);
+    let (below, above) = (scratch.join("lower"), scratch.join("upper"));
+    put_tree(&below, &lower);
+    put_tree(&above, &upper);
 
     let image = scratch.join("image");
-    let run = Command::new(env!("CARGO_BIN_EXE_mkerofs"))
-        .arg("--lower")
-        .arg(scratch.join("lower"))
-        .arg(scratch.join("upper"))
-        .arg(&image)
-        .output()
-        .expect("run mkerofs");
+    let run = mkerofs(&[
+        "--lower".as_ref(),
+        below.as_os_str(),
+        above.as_os_str(),
+        image.as_os_str(),
+    ]);
     assert!(
         run.status.success(),
         "{}",
@@ -904,7 +906,11 @@ fn mkerofs_writes_only_what_differs_from_the_lower_tree() {
             ("content", text(0o644, "new")),
             ("length", text(0o644, "longer")),
             ("mode", text(0o600, "mode")),
-            ("relink", link("content")),
+            // macOS gives a symlink the mode that the umask leaves.
+            (
+                "relink",
+                Tree::Symlink(mode(&above.join("relink")), b"content".to_vec()),
+            ),
             ("grown", dir(0o755, [("new", text(0o644, "new"))])),
             ("moded", dir(0o700, [])),
             ("typed", dir(0o755, [("inner", text(0o644, "inner"))])),
@@ -913,7 +919,7 @@ fn mkerofs_writes_only_what_differs_from_the_lower_tree() {
         ],
     );
     assert_eq!(read, want);
-    assert_eq!(overlay(lower, read), upper);
+    assert_eq!(overlay(on_disk(&below), read), on_disk(&above));
 }
 
 #[test]
@@ -929,13 +935,12 @@ fn mkerofs_refuses_a_path_only_the_lower_tree_has() {
         &scratch.join("upper"),
         &dir(0o755, [("dir", dir(0o755, [kept()]))]),
     );
-    let run = Command::new(env!("CARGO_BIN_EXE_mkerofs"))
-        .arg("--lower")
-        .arg(scratch.join("lower"))
-        .arg(scratch.join("upper"))
-        .arg(scratch.join("image"))
-        .output()
-        .expect("run mkerofs");
+    let run = mkerofs(&[
+        "--lower".as_ref(),
+        scratch.join("lower").as_os_str(),
+        scratch.join("upper").as_os_str(),
+        scratch.join("image").as_os_str(),
+    ]);
     assert!(!run.status.success(), "a removed path is refused");
     assert_eq!(
         String::from_utf8_lossy(&run.stderr),
@@ -966,22 +971,23 @@ fn mkerofs_gives_a_path_and_what_is_under_it_to_its_owner() {
             ("etc", file()),
         ],
     );
-    put_tree(&scratch.join("tree"), &tree);
-    let mkerofs = |owner: &str| {
-        Command::new(env!("CARGO_BIN_EXE_mkerofs"))
-            .args(["--owner", owner])
-            .arg(scratch.join("tree"))
-            .arg(scratch.join("image"))
-            .output()
-            .expect("run mkerofs")
+    let (root, image) = (scratch.join("tree"), scratch.join("image"));
+    let owned = |rule: &str| {
+        mkerofs(&[
+            "--owner".as_ref(),
+            rule.as_ref(),
+            root.as_os_str(),
+            image.as_os_str(),
+        ])
     };
-    let run = mkerofs("/home/agent=1000:1001");
+    put_tree(&root, &tree);
+    let run = owned("/home/agent=1000:1001");
     assert!(
         run.status.success(),
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    let (read, _, owners) = Reader::read_all(&fs::read(scratch.join("image")).expect("read"));
+    let (read, _, owners) = Reader::read_all(&fs::read(&image).expect("read"));
     assert_eq!(read, tree);
     let want = [
         ("", (0, 0)),
@@ -1001,7 +1007,7 @@ fn mkerofs_gives_a_path_and_what_is_under_it_to_its_owner() {
         "home/agent=x:1",
         "home/agent=65536:1",
     ] {
-        let run = mkerofs(bad);
+        let run = owned(bad);
         assert_eq!(run.status.code(), Some(2), "{bad}");
     }
 }
@@ -1124,6 +1130,7 @@ fn the_standard_layer_holds_each_toolchain() {
         format!("{home}/.rustup/toolchains/{rust}/bin/rustc"),
         "usr/local/go/bin/go".to_string(),
         format!("{home}/.local/bin/uv"),
+        format!("{home}/.local/bin/python"),
         format!("{home}/.local/bin/python3"),
         format!("{vp}/bin/vp"),
         format!("{vp}/bin/node"),

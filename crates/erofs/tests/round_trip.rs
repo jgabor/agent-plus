@@ -1217,12 +1217,20 @@ fn the_desktop_layer_holds_chromium_xwayland_keymaps_and_fonts() {
         };
         assert!(has_glyph(data, letter), "{path} draws {script} {letter}");
     }
-    // The reader can say no, too.
+    // The reader can say no, too, from a format 4 and a format 12 subtable.
     let path = "usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf";
     let Some(Tree::File(_, latin)) = resolve(&root, path) else {
         panic!("{path} is a file");
     };
     assert!(!has_glyph(latin, '漢'), "{path} draws no Han");
+    let path = "usr/share/fonts/truetype/noto/NotoColorEmoji.ttf";
+    let Some(Tree::File(_, emoji)) = resolve(&root, path) else {
+        panic!("{path} is a file");
+    };
+    assert!(
+        !has_glyph(emoji, '𠀀'),
+        "{path} draws no Han beyond the BMP"
+    );
 }
 
 /// Whether the font, or the first font of a collection, maps `letter` to a
@@ -1236,9 +1244,8 @@ fn has_glyph(font: &[u8], letter: char) -> bool {
     } else {
         0
     };
-    let tables = (0..usize::from(be16(start + 4))).map(|i| start + 12 + 16 * i);
+    let mut tables = (0..usize::from(be16(start + 4))).map(|i| start + 12 + 16 * i);
     let Some(cmap) = tables
-        .into_iter()
         .find(|at| &font[*at..*at + 4] == b"cmap")
         .map(|at| be32(at + 8) as usize)
     else {

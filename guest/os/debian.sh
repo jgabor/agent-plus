@@ -46,8 +46,8 @@ apt-get -qq -y --no-install-recommends install mmdebstrap > /dev/null
 # with the widths of the fonts that pages ask for most, Noto CJK draws
 # Chinese, Japanese, and Korean, and Noto Color Emoji draws emoji. Chromium's
 # sandbox runs on user namespaces, so its setuid helper is left out. dconf,
-# which keeps GTK's settings, needs a session bus, and dbus-x11 gives it one
-# without the systemd that apt would bring otherwise.
+# which keeps GTK's settings, depends on a session bus, and dbus-x11 is one
+# that doesn't bring systemd, as apt's first choice would.
 include=git,ca-certificates
 set --
 if [ "$tier" = standard ] || [ "$tier" = desktop ]; then

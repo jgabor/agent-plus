@@ -347,6 +347,10 @@ fn parse(format: Format, bytes: &[u8]) -> Result<Vec<Server>, Failure> {
     let file = |problem| (None, problem);
     let value = json::object(bytes, MAX_FILE).map_err(|refusal| file(refusal.into()))?;
     let top = value.as_object().unwrap_or_default();
+    // `ap` reads a top key's first value, and a harness may read its last.
+    if let Some(key) = json::repeated(top) {
+        return Err(file(Problem::Repeated(key.to_string())));
+    }
     let servers = match format {
         Format::ClaudeCode | Format::Codex => servers_in(top).map_err(file)?,
         Format::AgentPlugins => {

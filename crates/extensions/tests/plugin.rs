@@ -1414,7 +1414,7 @@ fn a_key_twice_in_any_object_is_an_error_that_names_it() {
     for (source, path, key) in &cases {
         assert_eq!(source.problem(path), Problem::Repeated(key.to_string()), "{key}");
     }
-    // `mcp` reads an MCP file, and names the server a key is in.
+    // `mcp` reads an MCP file, so the error is `mcp`'s.
     let mcp_cases = [
         (
             Source::new(&[

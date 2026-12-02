@@ -704,6 +704,12 @@ fn a_key_twice_in_any_object_of_a_file_names_the_file_and_the_key() {
             Some("s"),
             "extensions.a.b",
         ),
+        (
+            Format::AgentPlugins,
+            plugins(r#"{"type": "stdio", "command": "x"}"#, r#", "$schema": "other""#),
+            None,
+            "$schema",
+        ),
     ];
     for (format, text, server, key) in cases {
         assert_eq!(

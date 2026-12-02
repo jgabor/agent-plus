@@ -318,7 +318,7 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
 const SETTLED: &str = "Done. The screen settled.";
 const UNSETTLED: &str = "Done. The screen was still changing when the time limit passed.";
 
-// spec(OS): An action returns once the screen has stopped changing, which the compositor knows from its damage tracking.
+// spec(OS): **Settled results.** An action returns once the screen has stopped changing, which the compositor knows from its damage tracking.
 // spec(OS): If it doesn't settle within a time limit, as with a video or a spinner, the action returns anyway and says so.
 // spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.
 // spec(OS): `screenshot`, `capture`, `windows`, and `ui_tree` don't wait, and return what is there.

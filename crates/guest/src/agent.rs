@@ -578,9 +578,15 @@ fn show_from_image(image: &File, target: &Path) -> io::Result<()> {
 /// Sets each of [`BUNDLE_VARIABLES`] in `env` to [`BUNDLE`], in place of
 /// any value it had.
 pub fn name_bundle(env: &mut Vec<(Vec<u8>, Vec<u8>)>) {
-    env.retain(|(key, _)| !BUNDLE_VARIABLES.iter().any(|name| key == name.as_bytes()));
-    for name in BUNDLE_VARIABLES {
-        env.push((name.as_bytes().to_vec(), BUNDLE.as_bytes().to_vec()));
+    set(env, &BUNDLE_VARIABLES.map(|name| (name, BUNDLE)));
+}
+
+/// Sets each name in `variables` in `env` to its value, in place of any
+/// value it had.
+fn set(env: &mut Vec<(Vec<u8>, Vec<u8>)>, variables: &[(&str, &str)]) {
+    env.retain(|(key, _)| !variables.iter().any(|(name, _)| key == name.as_bytes()));
+    for (name, value) in variables {
+        env.push((name.as_bytes().to_vec(), value.as_bytes().to_vec()));
     }
 }
 
@@ -630,14 +636,13 @@ fn display_socket() -> io::Result<UnixListener> {
 /// Sets `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` in `env` to name the
 /// desktop's socket, in place of any value they had.
 pub fn name_display(env: &mut Vec<(Vec<u8>, Vec<u8>)>) {
-    let names = [
-        ("WAYLAND_DISPLAY", DISPLAY),
-        ("XDG_RUNTIME_DIR", RUNTIME_DIRECTORY),
-    ];
-    env.retain(|(key, _)| !names.iter().any(|(name, _)| key == name.as_bytes()));
-    for (name, value) in names {
-        env.push((name.as_bytes().to_vec(), value.as_bytes().to_vec()));
-    }
+    set(
+        env,
+        &[
+            ("WAYLAND_DISPLAY", DISPLAY),
+            ("XDG_RUNTIME_DIR", RUNTIME_DIRECTORY),
+        ],
+    );
 }
 
 /// Accepts a connection to `socket`, then adds the guest's memory, and runs
@@ -650,8 +655,7 @@ fn start_on_connection(socket: &UnixListener, compositor: &Path) {
     loop {
         // The compositor makes the socket non-blocking, so a connection is
         // waited for here.
-        let first =
-            linux::readable_within(socket.as_fd(), linux::FOREVER).and_then(|_| socket.accept());
+        let first = readable_within(socket.as_fd(), linux::FOREVER).and_then(|_| socket.accept());
         let first = match first {
             Ok((first, _)) => first,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,

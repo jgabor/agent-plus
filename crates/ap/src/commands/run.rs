@@ -60,6 +60,12 @@
 //! [`ap::adapter::latest_session`] says, and starts the harness with that
 //! session's ID, and with the prompt from `-p` or none, never `PROMPT`.
 //!
+//! Each `PORT` is bound on your host's `127.0.0.1` before any VM starts, and
+//! recorded in the run's record for `ap ps`. Every connection to it is
+//! relayed to the guest's loopback as the callback of a sign-in is, as
+//! [`ap::runs`] says, for as long as the run lasts, and `ap run` prints its
+//! URL on standard error.
+//!
 //! The guest's network follows the agent's rules in `NETWORK`, merged with
 //! the ones from `--network`. A host with URL rules has each request to it
 //! decided, as [`ap::network`] says. An instruction in [`NOT_BUILT`], or a
@@ -88,6 +94,7 @@ use std::ffi::{CString, OsString};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::mem::MaybeUninit;
+use std::net::{Ipv4Addr, TcpListener};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -99,9 +106,10 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ::store::Forward;
 use agentfile::{
-    Auth, Files, GuestPath, Harness, Instruction, Network, Os, Part, Secrets, Settings, Share,
-    ShareMode, Sources, State,
+    Auth, Files, GuestPath, Harness, Instruction, Network, Os, Part, Port, Secrets, Settings,
+    Share, ShareMode, Sources, State,
 };
 use ap::adapter::{Keeps, RunFiles};
 use ap::approval::{self, Opening};
@@ -136,7 +144,7 @@ const FLAGS_NOT_BUILT: [&str; 3] = ["-t", "--gui", "--approve"];
 
 /// The instructions a run can't honor yet. `ap build` refuses `SEAL`, so an
 /// agent that has it can't be built either.
-const NOT_BUILT: [&str; 3] = ["PORT", "PERMISSIONS", "SEAL"];
+const NOT_BUILT: [&str; 2] = ["PERMISSIONS", "SEAL"];
 
 /// The arguments of `ap run`.
 pub struct Args {
@@ -215,8 +223,10 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
 /// Runs the agent, and returns the harness's status, or `ap`'s own.
 pub fn run(args: &Args) -> u8 {
     let started = start(args).and_then(|prepared| {
-        let (root, layers, shares, start, network, injection, active) = prepared;
-        let ran = run_agent(&root, args, &layers, shares, start, &network, injection);
+        let (root, layers, shares, start, network, injection, active, ports) = prepared;
+        let ran = run_agent(
+            &root, args, &layers, shares, start, &network, injection, ports,
+        );
         // The run is active in its history and its home until it has ended.
         if let Some(home) = &active.home
             && let Err(error) = home.forget()
@@ -236,7 +246,9 @@ pub fn run(args: &Args) -> u8 {
 }
 
 /// Names the run, starts its processes, and relays its output, filtered,
-/// until it ends. `shares` are its shares, opened, in share order.
+/// until it ends. `shares` are its shares, opened, in share order, and
+/// `ports` its forwards, bound.
+#[expect(clippy::too_many_arguments, reason = "each is one part of the run")]
 fn run_agent(
     root: &Path,
     args: &Args,
@@ -245,6 +257,7 @@ fn run_agent(
     mut start: Start,
     network: &[OsString],
     injection: Injection,
+    ports: Vec<(TcpListener, Forward)>,
 ) -> Result<u8, Error> {
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -266,6 +279,13 @@ fn run_agent(
     let run = runs
         .create(&name, started)
         .map_err(fail("can't record the run"))?;
+    // Recorded before the run is active, so `ap ps` shows them with it.
+    if !ports.is_empty() {
+        let forwards: Vec<Forward> = ports.iter().map(|(_, forward)| *forward).collect();
+        runs.appending(&run.name)
+            .and_then(|record| ::store::record_ports(&record, &forwards))
+            .map_err(fail("can't record the run"))?;
+    }
     let (shares, run_states) = keep_pending(root, &name, &runs, &run.name, shares)?;
     // No process this one starts gets a hidden value, not even through the
     // environment it would inherit.
@@ -400,6 +420,15 @@ fn run_agent(
     let writer = stream.try_clone().map_err(fail("can't start the run"))?;
     let writer = Arc::new(Mutex::new(writer));
     let execs = runs::Execs::serve(listener, Arc::clone(&writer));
+    // SPEC.md's PORT: each one is forwarded for as long as the run lasts,
+    // and its URL is printed before your terminal is in raw mode.
+    for (listener, forward) in ports {
+        execs.forward_all(listener, forward.guest);
+        eprintln!(
+            "ap: forwarding http://127.0.0.1:{}/ to port {} in the guest",
+            forward.host, forward.guest
+        );
+    }
     let asking = interactive.then(|| {
         let forwarding = Arc::clone(&execs);
         Arc::new(Asking::new(io::stdout(), io::stderr(), Some(forwarding)))
@@ -998,7 +1027,7 @@ fn keep_pending(
 
 /// The store's root, the agent's layers, its shares' roots, how to start
 /// its harness, the network process's arguments, what it puts in requests,
-/// and what the run holds while it is active.
+/// what the run holds while it is active, and its ports, bound.
 type Prepared = (
     PathBuf,
     Vec<LayerName>,
@@ -1007,6 +1036,7 @@ type Prepared = (
     Vec<OsString>,
     Injection,
     Active,
+    Vec<(TcpListener, Forward)>,
 );
 
 /// What a run holds while it is active: the lock that marks it active in
@@ -1595,7 +1625,46 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             .collect(),
         secrets: hidden,
     };
-    Ok((root, layers, roots, start, network, injection, active))
+    let ports = bind_ports(&files.port).map_err(fail)?;
+    Ok((
+        root, layers, roots, start, network, injection, active, ports,
+    ))
+}
+
+/// Binds the host side of each `PORT` on `127.0.0.1`, by SPEC.md's PORT
+/// section: its host port, or else its guest port or the next free one
+/// above it. A host port that is taken fails the run. Those with a host
+/// port are bound first, so that none of the others takes their port.
+/// Returns each, in file order.
+fn bind_ports(ports: &[Port]) -> Result<Vec<(TcpListener, Forward)>, String> {
+    let bind = |port: u16| TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+    let mut bound: Vec<Option<(TcpListener, Forward)>> = ports.iter().map(|_| None).collect();
+    for (slot, port) in bound.iter_mut().zip(ports) {
+        let Some(host) = port.host else {
+            continue;
+        };
+        let shown = format!("`PORT {} {host}`", port.guest);
+        let listener = bind(host).map_err(|error| match error.kind() {
+            io::ErrorKind::AddrInUse => format!("{shown}: port {host} on 127.0.0.1 is taken"),
+            _ => format!("{shown}: can't bind port {host} on 127.0.0.1: {error}"),
+        })?;
+        let guest = port.guest;
+        *slot = Some((listener, Forward { host, guest }));
+    }
+    for (slot, port) in bound.iter_mut().zip(ports) {
+        if slot.is_some() {
+            continue;
+        }
+        let guest = port.guest;
+        *slot =
+            (guest..=u16::MAX).find_map(|host| Some((bind(host).ok()?, Forward { host, guest })));
+        if slot.is_none() {
+            return Err(format!(
+                "`PORT {guest}`: no port from {guest} up is free on 127.0.0.1"
+            ));
+        }
+    }
+    Ok(bound.into_iter().flatten().collect())
 }
 
 /// Opens the file whose `flock` marks the runs active in `state`, a history

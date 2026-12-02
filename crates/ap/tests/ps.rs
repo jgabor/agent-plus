@@ -146,6 +146,47 @@ fn ap_ps_a_lists_the_finished_runs_with_logs_and_each_status() {
     );
 }
 
+// spec(ap ps): A run with forwarded ports also shows them.
+// spec(ap ps): They show in a last column, `PORTS`, as `127.0.0.1:<host port>-><guest port>` for each, and the column appears only when a run it lists forwards one.
+#[cfg(target_os = "linux")]
+#[test]
+fn ap_ps_shows_the_ports_an_active_run_forwards() {
+    let scratch = Scratch::new("ports");
+    let runs = Runs::new(&scratch.store);
+    let (plain, _plain_record, _plain_socket) = scratch.run("notes", 1_794_567_729 * SECOND);
+    let forward = |host, guest| store::Forward { host, guest };
+    let (forwarding, _record, _socket) = scratch.run("web", 1_794_567_790 * SECOND);
+    let ports = [forward(5174, 5173), forward(9000, 8080)];
+    store::record_ports(&runs.appending(&forwarding).unwrap(), &ports).unwrap();
+    // A finished run forwards nothing, though its record keeps its ports.
+    let finished = runs.create("web", 1_794_567_800 * SECOND).unwrap();
+    store::record_ports(&runs.appending(&finished.name).unwrap(), &ports).unwrap();
+    runs.create_log(&finished.name).unwrap();
+
+    let output = scratch.ap(&["ps"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!(
+            "NAME      AGENT  STARTED               PORTS\n\
+             {forwarding}  web    2026-11-13T11:03:10Z  127.0.0.1:5174->5173, 127.0.0.1:9000->8080\n\
+             {plain}  notes  2026-11-13T11:02:09Z\n"
+        )
+    );
+    let output = scratch.ap(&["ps", "-a"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!(
+            "NAME      AGENT  STARTED               STATUS    PORTS\n\
+             {finished}  web    2026-11-13T11:03:20Z  exited ?\n\
+             {forwarding}  web    2026-11-13T11:03:10Z  running   127.0.0.1:5174->5173, 127.0.0.1:9000->8080\n\
+             {plain}  notes  2026-11-13T11:02:09Z  running\n",
+            finished = finished.name,
+        )
+    );
+}
+
 #[test]
 fn other_arguments_print_usage() {
     let scratch = Scratch::new("arguments");

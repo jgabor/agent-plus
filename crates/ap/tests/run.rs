@@ -389,14 +389,11 @@ fn a_run_refuses_typed_rules_that_would_decrypt_a_harness_host() {
 fn an_agent_with_an_instruction_that_isnt_built_yet_fails_before_its_vm_starts() {
     let scratch = Scratch::new("instructions");
     fs::create_dir_all(scratch.root.join("kept/notes")).unwrap();
-    for (name, line, refusal) in [
-        ("ported", "PORT 5173", "PORT"),
-        (
-            "kept",
-            "SHARE ./notes ~/notes\nPERMISSIONS -read:~/notes/.env",
-            "PERMISSIONS",
-        ),
-    ] {
+    for (name, line, refusal) in [(
+        "kept",
+        "SHARE ./notes ~/notes\nPERMISSIONS -read:~/notes/.env",
+        "PERMISSIONS",
+    )] {
         scratch.build(name, &format!("{RUNNABLE}{line}\n"));
         refused(
             &scratch.ap(&["run", name, "-p", "hi"], &[]),

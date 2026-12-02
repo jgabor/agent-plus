@@ -653,7 +653,9 @@ removes it.
 `ap ps` lists the active runs. It prints a header row, then one row per
 run, newest first, with the run's name, its agent, and when it started. It
 exits 0, even when no run is active. A run with forwarded ports also shows
-them.
+them. They show in a last column, `PORTS`, as
+`127.0.0.1:<host port>-><guest port>` for each, and the column appears only
+when a run it lists forwards one.
 
 `ap ps -a` also lists the finished runs whose logs are kept. It adds each
 run's status: `running`, or `exited` and the run's exit status.
@@ -2260,6 +2262,9 @@ PORT 8080 9000
 - Without `<host port>`, `ap` uses the same number, or the next free port
   if it is taken, and prints the URL.
 - With `<host port>`, a taken port is an error.
+- `PORT` is not a [grant](#grants), so it needs no approval. It gives the
+  agent nothing of your host, and only what connects to the port reaches
+  the guest.
 
 ### NETWORK
 

@@ -49,7 +49,9 @@
 //! both ways, so one whose `ap exec` doesn't keep up holds back only itself.
 //! The callback of a sign-in that you said yes to takes the same way, with
 //! an id of its own: `ap run` binds it, and [`Execs::forward_one`] passes
-//! its one connection's bytes on, in place of a command's.
+//! its one connection's bytes on, in place of a command's. Each connection
+//! to a `PORT` that `ap run` bound takes it too, through
+//! [`Execs::forward_all`].
 //!
 //! `ap stop` connects to the run's socket too, and sends a stop. `ap run`
 //! passes it on to the run process, which asks the guest to send the harness
@@ -130,6 +132,11 @@ const OPEN: u8 = 17;
 /// How long `ap run` waits for the one connection to a sign-in's callback,
 /// by **Sign-in** under SPEC.md's Run section.
 pub const CALLBACK_WAIT: Duration = Duration::from_secs(5 * 60);
+
+/// How long a `PORT`'s forward waits after it fails to take a connection
+/// for a reason that isn't the connection's own, such as a full table of
+/// files, before it tries again, so that the failure doesn't spin it.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 /// How long a harness has to exit after `SIGTERM`, before `ap stop` powers
 /// the VM off.
@@ -628,6 +635,29 @@ impl Execs {
             drop(listener);
             if let Some(connection) = connection {
                 execs.forward(connection, port);
+            }
+        });
+    }
+
+    /// Forwards each connection to `listener`, a `PORT` that `ap run` bound
+    /// on your host, to `port` on the guest's loopback, each on a thread of
+    /// its own, for as long as this process lasts.
+    pub fn forward_all(self: &Arc<Self>, listener: TcpListener, port: u16) {
+        let execs = Arc::clone(self);
+        thread::spawn(move || {
+            loop {
+                match listener.accept() {
+                    Ok((connection, _)) => {
+                        let execs = Arc::clone(&execs);
+                        thread::spawn(move || execs.forward(connection, port));
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
+                        ) => {}
+                    Err(_) => thread::sleep(ACCEPT_PAUSE),
+                }
             }
         });
     }

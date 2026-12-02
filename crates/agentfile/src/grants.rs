@@ -37,7 +37,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use crate::network::{self, Line};
-use crate::secrets::{self, name_length};
+use crate::secrets::{self, is_variable_name};
 use crate::{
     Auth, Destination, Error, Files, Harness, Instruction, Mcp, Network, NetworkRule, Policy,
     Reserved, Scheme, Secret, Secrets, Settings, ShareMode, Sign, Source, Sources, Text,
@@ -628,7 +628,7 @@ impl Grants {
                 });
             }
             "VARIABLE" => match arguments {
-                [name] if !name.is_empty() && name_length(name) == name.len() => {
+                [name] if is_variable_name(name) => {
                     self.variables.push(name.clone());
                 }
                 _ => return Err("`VARIABLE` takes one variable name".to_string()),

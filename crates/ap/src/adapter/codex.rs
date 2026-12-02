@@ -447,7 +447,8 @@ fn headers(headers: &BTreeMap<String, String>) -> (Option<&str>, Pairs<'_>, Pair
     (bearer, named, rest)
 }
 
-/// The variable `text` is, if it is only `${VAR}` with a variable name.
+/// The name in `text`, if `text` is only `${NAME}`, and `NAME` is an
+/// [`agentfile::is_variable_name`].
 fn variable(text: &str) -> Option<&str> {
     let name = text.strip_prefix("${")?.strip_suffix('}')?;
     agentfile::is_variable_name(name).then_some(name)

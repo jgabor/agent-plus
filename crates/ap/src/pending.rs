@@ -953,11 +953,11 @@ impl Share<'_> {
                 Landing::Files(&bare)
             }
         };
-        // A git-ignored file the agent deleted stays where its `HEAD` holds
+        // A git-ignored file its `HEAD` holds stays where the agent changed
         // it, so it is counted, whether you have it or not.
         let mut paths = changed(&records, &host)?;
         if let Some(replacing) = &replacing {
-            paths.extend(replacing.deleted.iter().cloned());
+            paths.extend(replacing.stays(&records));
         }
         for path in paths {
             match verdict(&records, &landed, &host, &ignore, landing, self.dir, &path)? {
@@ -1235,6 +1235,17 @@ struct Replacing {
 }
 
 impl Replacing {
+    /// Each path the agent changed where a git-ignored file its `HEAD`
+    /// holds stays: a directory the agent made, or wrote in, in its place,
+    /// and one it deleted. One of yours there was never the agent's to
+    /// count.
+    fn stays<'a>(&'a self, records: &'a Records) -> impl Iterator<Item = Vec<u8>> + 'a {
+        (self.dirs.iter())
+            .filter(|path| records.entries.contains_key(*path))
+            .chain(&self.deleted)
+            .cloned()
+    }
+
     /// Whether a directory above `path` is one of `dirs`.
     fn beneath_dir(&self, path: &[u8]) -> bool {
         parents(path).any(|parent| self.dirs.contains(parent))

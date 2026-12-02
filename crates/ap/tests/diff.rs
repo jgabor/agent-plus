@@ -779,6 +779,33 @@ fn a_head_with_too_many_paths_beneath_what_the_agent_replaced_is_said_first() {
     }
 }
 
+/// From #1232, from review: the agent's `HEAD` holds `long`, a directory
+/// that names a file 1100 bytes long, past what `ap diff` reads. The agent
+/// changed only the mode of `long`, so `ap diff` reads nothing in it.
+// spec(SHARE): `ap diff` reads the tree of the agent's `HEAD` in each directory that holds a path the agent changed, and beneath each directory the agent deleted or replaced with a file or symlink.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_head_in_a_directory_whose_mode_the_agent_changed_is_not_read() {
+    let commit = |guest: &Path| {
+        let readme = repo::run(guest, &["rev-parse", "HEAD:README"]);
+        let long = format!("100644 blob {readme}\t{}\n", "n".repeat(1100));
+        let long = repo::run_with(guest, &["mktree"], long.as_bytes());
+        let listing = repo::run(guest, &["ls-tree", "HEAD"]);
+        let root = format!("{listing}\n040000 tree {long}\tlong\n");
+        let root = repo::run_with(guest, &["mktree"], root.as_bytes());
+        let commit = repo::run(guest, &["commit-tree", &root, "-p", "HEAD", "-m", "long"]);
+        repo::run(guest, &["update-ref", "HEAD", &commit]);
+    };
+    let first = first_line(
+        "long-mode",
+        commit,
+        |pending| record(pending, "DIR \"long\" 700"),
+        "README",
+        None,
+    );
+    assert_eq!(first, "branch ap/notes/<run> would carry 1 commit");
+}
+
 /// From #714: the root of the agent's `HEAD` holds a tree entry with no
 /// name, which `git fsck --strict` refuses, and `ap diff` says why on the
 /// first line.
@@ -1651,7 +1678,8 @@ fn a_change_to_the_share_s_own_directory_gets_no_line() {
 /// From #1232: a git-ignored file the agent committed and then deleted, by
 /// itself or with the directory it was in, made again or not, stays as its
 /// `HEAD` holds it, so it is counted, though you don't have it, as
-/// `ap apply` counts it.
+/// `ap apply` counts it. So is one where the agent then made a directory,
+/// and one beneath a directory the agent replaced with a file.
 // spec(SHARE): `ap diff` and `ap apply` report how many files they skipped, and why.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1665,30 +1693,37 @@ fn the_diff_counts_an_ignored_file_the_agent_committed_and_deleted() {
     repo::capture(share, &pending);
     let guest = scratch.root.join("guest");
     repo::guest(share, &guest);
-    for file in ["build.log", "logs/debug.log", "cache/old.log"] {
+    let files = [
+        "build.log",
+        "made.log",
+        "logs/debug.log",
+        "cache/old.log",
+        "old/debug.log",
+    ];
+    for file in files {
         fs::create_dir_all(guest.join(file).parent().unwrap()).unwrap();
         fs::write(guest.join(file), "noise\n").unwrap();
         repo::run(&guest, &["add", "-f", file]);
     }
     repo::run(&guest, &["commit", "-q", "-m", "logs"]);
     repo::land(&guest, share, &pending);
-    for path in [
-        "build.log",
-        "logs/debug.log",
-        "logs",
-        "cache/old.log",
-        "cache",
-    ] {
+    for path in files.into_iter().chain(["logs", "cache", "old"]) {
         record(&pending, &format!("DELETE \"{path}\""));
     }
-    fs::create_dir(pending.join("tree/cache")).unwrap();
-    record(&pending, "DIR \"cache\" 755");
+    for path in ["made.log", "cache"] {
+        fs::create_dir(pending.join("tree").join(path)).unwrap();
+        record(&pending, &format!("DIR \"{path}\" 755"));
+    }
+    write(&pending, "old", 0o644, b"old\n");
 
     let output = scratch.ap(&["diff", &run]);
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let why = "it would replace a directory that holds a git-ignored file";
     assert_eq!(
         stdout(&output),
-        format!("branch ap/notes/{run} would carry 1 commit\nskipped 3 git-ignored files\n")
+        format!(
+            "branch ap/notes/{run} would carry 1 commit\nskipped old: {why}\nskipped 5 git-ignored files\n"
+        )
     );
 }

@@ -2488,7 +2488,9 @@ fn a_deleted_directory_of_ignored_files_lands_as_committed() {
 
 /// From #1232: a git-ignored file the agent committed and then deleted, by
 /// itself or with the directory it was in, made again or not, stays as its
-/// `HEAD` holds it, so it is counted, though you don't have it.
+/// `HEAD` holds it, so it is counted, though you don't have it. So is one
+/// where the agent then made a directory, and one beneath a directory the
+/// agent replaced with a file.
 // spec(SHARE): `ap diff` and `ap apply` report how many files they skipped, and why.
 #[test]
 fn an_import_counts_an_ignored_file_the_agent_committed_and_deleted() {
@@ -2496,36 +2498,50 @@ fn an_import_counts_an_ignored_file_the_agent_committed_and_deleted() {
     fs::write(repository.share().join(".gitignore"), "*.log\n").unwrap();
     let guest = &repository.guest;
     let pending = &repository.pending;
-    for (path, file) in [("logs", "logs/debug.log"), ("cache", "cache/old.log")] {
+    for (path, file) in [
+        ("logs", "logs/debug.log"),
+        ("cache", "cache/old.log"),
+        ("old", "old/debug.log"),
+    ] {
         fs::create_dir(guest.join(path)).unwrap();
         dir(pending, path, 0o755);
         write(pending, file, 0o644, b"noise\n");
     }
-    for file in ["build.log", "logs/debug.log", "cache/old.log"] {
+    let files = [
+        "build.log",
+        "made.log",
+        "logs/debug.log",
+        "cache/old.log",
+        "old/debug.log",
+    ];
+    for file in files {
         fs::write(guest.join(file), "noise\n").unwrap();
         repo::run(guest, &["add", "-f", file]);
     }
     write(pending, "build.log", 0o644, b"noise\n");
+    write(pending, "made.log", 0o644, b"noise\n");
     repo::run(guest, &["commit", "-q", "-m", "logs"]);
     repository.land();
-    for path in [
-        "build.log",
-        "logs/debug.log",
-        "logs",
-        "cache/old.log",
-        "cache",
-    ] {
+    for path in files.into_iter().chain(["logs", "cache", "old"]) {
         record(pending, &format!("DELETE \"{path}\""));
     }
     fs::remove_file(pending.join("tree/build.log")).unwrap();
+    fs::remove_file(pending.join("tree/made.log")).unwrap();
     fs::remove_dir_all(pending.join("tree/logs")).unwrap();
     fs::remove_file(pending.join("tree/cache/old.log")).unwrap();
+    fs::remove_dir_all(pending.join("tree/old")).unwrap();
+    dir(pending, "made.log", 0o755);
     record(pending, "DIR \"cache\" 755");
+    write(pending, "old", 0o644, b"old\n");
 
     let output = repository.apply();
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(stdout(&output), "skipped 3 git-ignored files\n");
+    let why = "it would replace a directory that holds a git-ignored file";
+    assert_eq!(
+        stdout(&output),
+        format!("skipped old: {why}\nskipped 5 git-ignored files\n")
+    );
     assert_eq!(
         repo::history(repository.share(), &repository.branch()),
         repo::history(guest, "HEAD")
@@ -2956,7 +2972,8 @@ fn a_deep_tree_within_the_limits_lands_within_a_fixed_time() {
 /// files and about 40 MiB of paths, and the agent replaced it with a file.
 /// Only the last file `ap apply` reads beneath it is git-ignored, so it
 /// reads all of `d` to find it, and then all of it again for the last
-/// commit. Each read has the limit to itself, so it lands.
+/// commit. Each read has the limit to itself, so it lands. From #1232: the
+/// git-ignored file stays, so it is counted.
 // spec(SHARE): `ap apply` reads it there, and then reads it again, there and beneath each directory the agent deleted.
 // spec(SHARE): Each time, it reads at most a million paths, and at most 64 MiB of paths in all, and none longer than 1024 bytes.
 #[test]
@@ -2994,7 +3011,10 @@ fn each_read_of_the_head_has_the_limit_to_itself() {
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let why = "it would replace a directory that holds a git-ignored file";
-    assert_eq!(stdout(&output), format!("skipped d: {why}\n"));
+    assert_eq!(
+        stdout(&output),
+        format!("skipped d: {why}\nskipped 1 git-ignored file\n")
+    );
     let seconds = |time: std::time::SystemTime| {
         time.duration_since(std::time::UNIX_EPOCH)
             .unwrap()

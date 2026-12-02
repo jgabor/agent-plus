@@ -296,16 +296,19 @@ fn unprotected() -> &'static Path {
     })
 }
 
-/// An xtask whose bench says that it waits for the activity lock once it holds
-/// it, writes the file that `LIED` names, and then keeps it for two minutes.
+/// An xtask whose `prove` first takes the activity lock alone, as a bench does
+/// to measure. Then it says that its bench waits for the lock, writes the file
+/// that `LIED` names, keeps the lock for two minutes, and fails. Its lie comes
+/// before any other work, so no work of its own counts against the timeout
+/// before it.
 fn lying() -> &'static Path {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     BUILT.get_or_init(|| {
         variant(
             "lying",
-            "bench.rs",
-            "    waiting(true)?;\n    let measuring = bench.measuring();\n    waiting(false)?;\n",
-            "    let measuring = bench.measuring();\n    waiting(true)?;\n    let _ = std::fs::write(std::env::var_os(\"LIED\").unwrap_or_default(), \"\");\n    std::thread::sleep(std::time::Duration::from_secs(120));\n",
+            "merge.rs",
+            "    let tree = workspace::root()?;\n    let gh = Gh::new(&tree);\n",
+            "    let tree = workspace::root()?;\n    let _measuring = lock::bench(&tree)?.measuring()?;\n    tell_main(WAITING)?;\n    let _ = std::fs::write(std::env::var_os(\"LIED\").unwrap_or_default(), \"\");\n    std::thread::sleep(std::time::Duration::from_secs(120));\n    std::process::exit(1);\n    let gh = Gh::new(&tree);\n",
         )
     })
 }

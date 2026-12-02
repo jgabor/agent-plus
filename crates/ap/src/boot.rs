@@ -1586,13 +1586,13 @@ mod tests {
     fn only_a_machine_with_a_desktop_maps_more_than_it_boots_with() {
         assert_eq!(mapped_memory(false), MEMORY);
         assert_eq!(mapped_memory(true), DESKTOP_MEMORY);
-        assert!(DESKTOP_MEMORY > MEMORY);
+        const { assert!(DESKTOP_MEMORY > MEMORY) };
     }
 
     #[test]
     fn a_desktop_s_memory_ends_below_the_devices_in_whole_blocks() {
         const BLOCK: usize = 128 << 20;
-        assert!(DESKTOP_MEMORY as u64 <= DEVICE_ADDRESS);
+        const { assert!(DESKTOP_MEMORY as u64 <= DEVICE_ADDRESS) };
         assert_eq!(DESKTOP_MEMORY % BLOCK, 0);
         assert_eq!(MEMORY % BLOCK, 0);
     }

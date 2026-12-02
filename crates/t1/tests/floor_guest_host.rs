@@ -559,8 +559,9 @@ const DEVICE_END: u32 = 0xd000_1000;
 const DISPLAY: u32 = DEVICE_END;
 const KEYBOARD: u32 = DISPLAY + 0x1000;
 const POINTER: u32 = KEYBOARD + 0x1000;
-/// The end of a run's memory, which SPEC.md's Run section gives as 512 MiB.
-const RAM_END: u64 = 512 << 20;
+/// The end of a desktop machine's memory: all that its guest can grow to,
+/// which the VMM maps from the start.
+const DESKTOP_RAM_END: u64 = boot::DESKTOP_MEMORY as u64;
 const PAST_RAM: u32 = 0x1000_0000;
 const HIGH_HOLE: u32 = 0xf000_0000;
 const KERNEL_ADDRESS: u64 = 0x20_0000;
@@ -1031,7 +1032,11 @@ fn display_cases() -> Vec<Case> {
         ),
         answered(
             "backing-past-the-end",
-            &[create(), attach(RAM_END - 0x800, 0x1000), transfer(16)],
+            &[
+                create(),
+                attach(DESKTOP_RAM_END - 0x800, 0x1000),
+                transfer(16),
+            ],
             &outside,
         ),
         answered(

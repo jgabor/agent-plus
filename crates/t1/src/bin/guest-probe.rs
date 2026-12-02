@@ -105,11 +105,8 @@ impl Channel for Probe {
 
 /// Sends each frame in `frames` on a connection of its own to [`OPEN_PORT`],
 /// and waits for the host to end it.
-fn ask_to_open(mut frames: &[u8]) {
-    while let Some((header, _)) = frames.split_first_chunk::<4>() {
-        let end = (4 + u32::from_le_bytes(*header) as usize).min(frames.len());
-        let (frame, rest) = frames.split_at(end);
-        frames = rest;
+fn ask_to_open(frames: &[u8]) {
+    for frame in split_frames(frames) {
         if let Ok(mut host) = connect_to_host(OPEN_PORT) {
             let _ = host.write_all(frame);
             drain(&mut host);
@@ -120,12 +117,9 @@ fn ask_to_open(mut frames: &[u8]) {
 /// Sends each frame in `frames` on a connection of its own to
 /// [`COMPUTER_PORT`], and reads its answer before the next. Returns the
 /// answers, as the module says.
-fn ask_computer(mut frames: &[u8]) -> Vec<u8> {
+fn ask_computer(frames: &[u8]) -> Vec<u8> {
     let mut answers = Vec::new();
-    while let Some((header, _)) = frames.split_first_chunk::<4>() {
-        let end = (4 + u32::from_le_bytes(*header) as usize).min(frames.len());
-        let (frame, rest) = frames.split_at(end);
-        frames = rest;
+    for frame in split_frames(frames) {
         let mut png = Vec::new();
         let mut answer = |host: &mut File| loop {
             match ToGuest::read(host) {
@@ -152,6 +146,18 @@ fn ask_computer(mut frames: &[u8]) -> Vec<u8> {
         }
     }
     answers
+}
+
+/// Each frame in `frames`, as its length says. The last one takes what is
+/// left, however long it says it is.
+fn split_frames(mut frames: &[u8]) -> impl Iterator<Item = &[u8]> {
+    std::iter::from_fn(move || {
+        let (header, _) = frames.split_first_chunk::<4>()?;
+        let end = (4 + u32::from_le_bytes(*header) as usize).min(frames.len());
+        let (frame, rest) = frames.split_at(end);
+        frames = rest;
+        Some(frame)
+    })
 }
 
 /// Sends `bytes` as stdout, in frames as large as they can be.
@@ -557,10 +563,8 @@ fn drain(host: &mut File) {
 }
 
 fn send_scan(host: &mut File) -> io::Result<()> {
+    send_stdout(host, &scan()).map_err(io::Error::other)?;
     let failed = |error| io::Error::other(format!("{error:?}"));
-    for chunk in scan().chunks(MAX_OUTPUT) {
-        ToHost::Stdout(chunk.to_vec()).write(host).map_err(failed)?;
-    }
     ToHost::Exited(0).write(host).map_err(failed)
 }
 

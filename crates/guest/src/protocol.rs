@@ -289,10 +289,6 @@ pub enum Button {
     Right,
 }
 
-impl Button {
-    const ALL: [Button; 3] = [Button::Left, Button::Middle, Button::Right];
-}
-
 impl Computer {
     /// The tool, then its arguments: each coordinate and count of steps a
     /// little-endian 16-bit number, the button and the click's count a
@@ -307,8 +303,11 @@ impl Computer {
             Computer::Screenshot => vec![SCREENSHOT],
             Computer::PointerMove(at) => [&[POINTER_MOVE], &point(at)[..]].concat(),
             Computer::Click { at, button, count } => {
-                let button = Button::ALL.iter().position(|each| each == button);
-                let button = button.unwrap_or_default() as u8;
+                let button = match button {
+                    Button::Left => 0,
+                    Button::Middle => 1,
+                    Button::Right => 2,
+                };
                 [&[CLICK], &point(at)[..], &[button, *count]].concat()
             }
             Computer::Drag { from, to } => [&[DRAG], &point(from)[..], &point(to)].concat(),
@@ -350,13 +349,18 @@ impl Computer {
                 let [x0, x1, y0, y1, button, count] = rest else {
                     return Err(ProtocolError::Malformed);
                 };
-                let button = Button::ALL.get(usize::from(*button));
+                let button = match button {
+                    0 => Button::Left,
+                    1 => Button::Middle,
+                    2 => Button::Right,
+                    _ => return Err(ProtocolError::Malformed),
+                };
                 Computer::Click {
                     at: point(
                         u16::from_le_bytes([*x0, *x1]),
                         u16::from_le_bytes([*y0, *y1]),
                     ),
-                    button: *button.ok_or(ProtocolError::Malformed)?,
+                    button,
                     count: *count,
                 }
             }

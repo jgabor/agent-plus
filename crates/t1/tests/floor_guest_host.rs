@@ -3,8 +3,8 @@
 //! The ways out of the guest, for what exists at this milestone, are the
 //! channel, the virtio queues and registers, unclaimed port and MMIO exits,
 //! output that reaches the user's terminal, requests to open a URL,
-//! computer-use requests, and host state visible from inside. KVM and the CPU are the trust base, and are out
-//! of scope.
+//! computer-use requests, and host state visible from inside. KVM and the
+//! CPU are the trust base, and are out of scope.
 //!
 //! A request to open a URL goes through what `ap run` decides with it, as a
 //! user who says yes to every question would, so a URL that got through

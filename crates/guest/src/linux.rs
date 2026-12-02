@@ -11,7 +11,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{self as unix_fs, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -28,7 +28,8 @@ const SOCK_STREAM: c_int = 1;
 const HOST_CID: u32 = 2;
 const POLLIN: c_short = 1;
 const FIONREAD: c_ulong = 0x541B;
-const FOREVER: c_int = -1;
+/// A poll's timeout that never ends.
+pub const FOREVER: c_int = -1;
 const MS_RDONLY: c_ulong = 1;
 const MS_MOVE: c_ulong = 8192;
 const MS_NOSUID: c_ulong = 2;
@@ -829,6 +830,13 @@ fn mount_with(
 pub fn memory_block_size() -> io::Result<u64> {
     let size = fs::read_to_string(Path::new(MEMORY_BLOCKS).join("block_size_bytes"))?;
     u64::from_str_radix(size.trim(), 16).map_err(io::Error::other)
+}
+
+/// The program of the desktop's compositor, as the kernel command line
+/// names it, or `None` in a boot with no desktop.
+pub fn compositor() -> io::Result<Option<PathBuf>> {
+    let line = fs::read_to_string(COMMAND_LINE)?;
+    Ok(root::compositor(&line).map(PathBuf::from))
 }
 
 /// Adds the memory that the host mapped past what the guest booted with, as

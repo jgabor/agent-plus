@@ -413,6 +413,24 @@ fn the_bundle_variables_name_the_bundle_and_win_over_env() {
     }
 }
 
+#[test]
+fn the_display_variables_name_the_desktop_s_socket_and_win_over_env() {
+    let mut env = vec![
+        (b"WAYLAND_DISPLAY".to_vec(), b"wayland-9".to_vec()),
+        (b"KEPT".to_vec(), b"yes".to_vec()),
+    ];
+    agent::name_display(&mut env);
+    env.sort();
+    assert_eq!(
+        env,
+        [
+            (b"KEPT".to_vec(), b"yes".to_vec()),
+            (b"WAYLAND_DISPLAY".to_vec(), b"wayland-0".to_vec()),
+            (b"XDG_RUNTIME_DIR".to_vec(), b"/run/user/1000".to_vec()),
+        ]
+    );
+}
+
 fn guest_file(path: &str, contents: &[u8]) -> GuestFile {
     GuestFile {
         path: path.as_bytes().to_vec(),

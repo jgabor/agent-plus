@@ -1,91 +1,23 @@
 //! The compositor on a real guest's display, keyboard, and pointer. No tier
 //! has a desktop yet, so the machine gets its devices from
-//! `boot::boot_desktop`, and the compositor and a test client come in the
-//! initramfs.
-//!
-//! The compositor links libxkbcommon, so the guest gets the host's: the
-//! dynamic loader the compositor was linked for, each library that `ldd`
-//! finds for it, and the host's XKB keymaps. The init runs the compositor
-//! through that loader. All of it lives in this check, and none of it in
-//! `ap`.
+//! `boot::boot_desktop`, and the compositor, as `t1::desktop` gives it, and
+//! a test client come in the initramfs.
 
 #![cfg(target_os = "linux")]
 
-use ap::boot::{self, Guest, Input, Report};
+use ap::boot::{self, COMPOSITOR, Guest, Input, Report};
 use guest::protocol::ToGuest;
 use std::fs;
-use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
-use t1::{guest_binary, kernel, pattern};
+use t1::{desktop, first_difference, guest_binary, kernel, screen_with_window};
 use vmm::deadline::Deadline;
-use vmm::gpu::{HEIGHT, WIDTH};
+use vmm::gpu::WIDTH;
 use vmm::initramfs::Entry;
 use vmm::input::{ABS_X, ABS_Y, BTN_LEFT, EV_ABS, EV_KEY, Event, Kind};
 
 /// A guard against a hang, far past the few seconds a boot takes.
 const TIMEOUT: Duration = Duration::from_secs(60);
-/// Where libxkbcommon finds its keymaps on the hosts that run the gate.
-const XKB: &str = "/usr/share/X11/xkb";
 const KEY_A: u16 = 30;
-
-/// A file of the initramfs, before it borrows its path and contents.
-struct File {
-    path: String,
-    mode: u32,
-    contents: Vec<u8>,
-}
-
-impl File {
-    fn new(path: String, mode: u32, from: &Path) -> Self {
-        let contents = fs::read(from).unwrap_or_else(|error| panic!("{from:?}: {error}"));
-        Self {
-            path,
-            mode,
-            contents,
-        }
-    }
-}
-
-/// The compositor, the loader, the libraries, and the keymaps, where the
-/// init looks for them.
-fn desktop() -> Vec<File> {
-    let compositor = guest_binary::compositor();
-    let mut files = vec![File::new("desktop/compositor".into(), 0o755, &compositor)];
-    let listed = Command::new("ldd").arg(&compositor).output().unwrap();
-    assert!(listed.status.success(), "ldd failed on {compositor:?}");
-    for line in String::from_utf8(listed.stdout).unwrap().lines() {
-        // `name => /path (address)` for a library, `/path (address)` or
-        // `/path => /path (address)` for the loader, and `name (address)` for
-        // the vDSO, which the kernel gives.
-        let line = line.trim();
-        assert!(!line.ends_with("not found"), "the host lacks {line}");
-        let (name, path) = line.split_once(" => ").unwrap_or((line, line));
-        let path = Path::new(path.split(" (").next().unwrap());
-        if name.starts_with('/') {
-            files.push(File::new("desktop/ld.so".into(), 0o755, path));
-        } else if path.is_absolute() {
-            files.push(File::new(format!("desktop/lib/{name}"), 0o755, path));
-        }
-    }
-    add_tree(&mut files, Path::new(XKB), "desktop/xkb");
-    files
-}
-
-/// Adds each file under `from`, following links, under `to`.
-fn add_tree(files: &mut Vec<File>, from: &Path, to: &str) {
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let path = entry.path();
-        let name = entry.file_name();
-        let target = format!("{to}/{}", name.to_str().unwrap());
-        if fs::metadata(&path).unwrap().is_dir() {
-            add_tree(files, &path, &target);
-        } else {
-            files.push(File::new(target, 0o644, &path));
-        }
-    }
-}
 
 fn event(kind: u16, code: u16, value: i32) -> Event {
     Event { kind, code, value }
@@ -100,17 +32,13 @@ fn the_compositor_shows_a_window_on_the_guest_s_screen_and_gives_it_the_keyboard
     let image = fs::read(kernel::vmlinux()).unwrap();
     let init = fs::read(guest_binary::build("compositor-init")).unwrap();
     let client = fs::read(guest_binary::build("window-client")).unwrap();
-    let desktop = desktop();
+    let compositor = desktop::compositor(COMPOSITOR);
     let mut files = vec![Entry::File {
         path: "window-client",
         mode: 0o755,
         contents: &client,
     }];
-    files.extend(desktop.iter().map(|file| Entry::File {
-        path: &file.path,
-        mode: file.mode,
-        contents: &file.contents,
-    }));
+    files.extend(compositor.iter().map(desktop::File::entry));
     let input = Input::new([-1, -1]);
     let guest = Guest {
         kernel: (&image).into(),
@@ -174,23 +102,8 @@ fn the_compositor_shows_a_window_on_the_guest_s_screen_and_gives_it_the_keyboard
 
     // The window, at the screen's top left corner, and black around it.
     let screen = screen.expect("the VMM's copy of the screen");
-    let mut expected = Vec::new();
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            let [blue, green, red, _] = match y < 300 {
-                true => pattern(x, y).to_le_bytes(),
-                false => [0; 4],
-            };
-            expected.extend([red, green, blue]);
-        }
-    }
-    assert_eq!(screen.len(), expected.len());
-    let first = screen
-        .iter()
-        .zip(&expected)
-        .position(|(seen, drawn)| seen != drawn);
     assert_eq!(
-        first.map(|at| (at / 3 % WIDTH as usize, at / 3 / WIDTH as usize)),
+        first_difference(&screen, &screen_with_window(WIDTH, 300)),
         None,
         "the first pixel that differs, as x and y"
     );

@@ -1,6 +1,6 @@
 //! How the host tells the init, on the kernel command line, which disks hold
-//! an agent's layers, in what order to stack them, and how much memory the
-//! guest can grow to.
+//! an agent's layers, in what order to stack them, how much memory the
+//! guest can grow to, and where its desktop's compositor is.
 //!
 //! Each layer is a read-only virtio-blk disk whose serial names it. The
 //! kernel command line lists those names, bottom first, so the order comes
@@ -13,6 +13,9 @@ const PARAMETER: &str = "ap.layers=";
 /// The kernel command line parameter that says how much memory the host
 /// mapped, when that is more than the guest boots with.
 const MEMORY_PARAMETER: &str = "ap.memory=";
+/// The kernel command line parameter that names the compositor's program,
+/// in a boot with a desktop.
+const COMPOSITOR_PARAMETER: &str = "ap.compositor=";
 
 /// How much of a layer's digest names its disk: all a virtio-blk serial holds.
 pub const NAME_LEN: usize = 20;
@@ -44,6 +47,18 @@ pub fn memory_parameter(size: usize) -> String {
 /// How much memory the host mapped, as the command line says, if it says.
 pub fn mapped_memory(command_line: &str) -> Option<u64> {
     last_value(command_line, MEMORY_PARAMETER).and_then(|size| size.parse().ok())
+}
+
+/// The command line parameter that says the desktop's compositor is the
+/// program at `path`, which has no space.
+pub fn compositor_parameter(path: &str) -> String {
+    format!("{COMPOSITOR_PARAMETER}{path}")
+}
+
+/// The path of the desktop's compositor, as the command line says, if it
+/// says. A boot with no desktop has none.
+pub fn compositor(command_line: &str) -> Option<&str> {
+    last_value(command_line, COMPOSITOR_PARAMETER).filter(|path| !path.is_empty())
 }
 
 /// The value of the last word of `command_line` that starts with
@@ -115,6 +130,20 @@ mod tests {
     #[test]
     fn the_last_memory_parameter_wins() {
         assert_eq!(mapped_memory("ap.memory=1024 ap.memory=2048"), Some(2048));
+    }
+
+    #[test]
+    fn the_command_line_names_the_compositor() {
+        let line = format!("console=ttyS0 {} reboot=t", compositor_parameter("/a/b"));
+        assert_eq!(compositor(&line), Some("/a/b"));
+        assert_eq!(compositor("ap.compositor=/a ap.compositor=/b"), Some("/b"));
+    }
+
+    #[test]
+    fn a_command_line_with_no_compositor_names_none() {
+        assert_eq!(compositor("console=ttyS0 ap.memory=1024"), None);
+        assert_eq!(compositor("xap.compositor=/a"), None);
+        assert_eq!(compositor("ap.compositor="), None);
     }
 
     #[test]

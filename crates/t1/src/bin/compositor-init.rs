@@ -1,13 +1,7 @@
 //! A static `/init` for `t1`'s compositor check. It reports ready, reads one
-//! request, and then starts the compositor and `/window-client`, from the
-//! files beside it:
-//!
-//! - `/desktop/ld.so`, the dynamic loader the compositor was linked for.
-//! - `/desktop/lib/`, each library the compositor needs, by the name it
-//!   asks for.
-//! - `/desktop/compositor`, which gets [`SOCKET`], bound by this init, as
-//!   its standard input.
-//! - `/desktop/xkb/`, the keymaps that libxkbcommon reads.
+//! request, and then starts the compositor, which the kernel command line
+//! names, and `/window-client`. The compositor gets [`SOCKET`], bound by
+//! this init, as its standard input.
 //!
 //! The client's stdout, and both programs' stderr, go to the host as they
 //! come. The command ends when the client has closed its stdout and either
@@ -21,7 +15,7 @@
     expect(dead_code, unused_imports, reason = "only the Linux guest runs this")
 )]
 
-use guest::linux::{Linux, connect_to_host, terminate};
+use guest::linux::{self, Linux, connect_to_host, terminate};
 use guest::protocol::{MAX_OUTPUT, PORT, ToGuest, ToHost};
 use guest::{Channel, Event};
 use std::fs::File;
@@ -71,10 +65,9 @@ impl Channel for Desktop {
 /// Runs the compositor and the client until the client is done, and returns
 /// 0 if the client stopped itself, or else the status it ended with.
 fn run(host: &Host) -> io::Result<u8> {
+    let path = linux::compositor()?.ok_or_else(|| io::Error::other("no compositor"))?;
     let socket = UnixListener::bind(SOCKET)?;
-    let mut compositor = Command::new("/desktop/ld.so")
-        .args(["--library-path", "/desktop/lib", "/desktop/compositor"])
-        .env("XKB_CONFIG_ROOT", "/desktop/xkb")
+    let mut compositor = Command::new(path)
         .stdin(OwnedFd::from(socket))
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

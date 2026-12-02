@@ -6,6 +6,7 @@ use std::net::{TcpListener, UdpSocket};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+pub mod desktop;
 pub mod guest_binary;
 pub mod kernel;
 pub mod os;
@@ -93,6 +94,63 @@ fn one_port_after(
 /// step, or channels in the wrong order all show.
 pub fn pattern(x: u32, y: u32) -> u32 {
     (x.wrapping_mul(0x9e37_79b9) ^ y.wrapping_mul(0x85eb_ca6b)) & 0x00ff_ffff
+}
+
+/// The value of `name` in a line of `name=value` words, which spaces or
+/// commas separate.
+pub fn value(line: &str, name: &str) -> usize {
+    line.split([' ', ',', '\n'])
+        .find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_else(|| panic!("no {name} in {line:?}"))
+}
+
+/// The screen as the VMM keeps it, red, green, and blue, with [`pattern`]
+/// in a window of `width` by `height` at the top left corner, and black
+/// around it.
+pub fn screen_with_window(width: u32, height: u32) -> Vec<u8> {
+    let mut screen = Vec::new();
+    for y in 0..vmm::gpu::HEIGHT {
+        for x in 0..vmm::gpu::WIDTH {
+            let [blue, green, red, _] = match x < width && y < height {
+                true => pattern(x, y).to_le_bytes(),
+                false => [0; 4],
+            };
+            screen.extend([red, green, blue]);
+        }
+    }
+    screen
+}
+
+/// Where the screen `seen` first differs from `expected`, as x and y.
+pub fn first_difference(seen: &[u8], expected: &[u8]) -> Option<(usize, usize)> {
+    assert_eq!(seen.len(), expected.len());
+    let at = (seen.iter().zip(expected)).position(|(seen, drawn)| seen != drawn)?;
+    let width = vmm::gpu::WIDTH as usize;
+    Some((at / 3 % width, at / 3 / width))
+}
+
+/// `online=<bytes> total=<bytes>`: the memory in the guest's blocks that
+/// are online, and the kernel's `MemTotal`. A probe in the guest reads it.
+pub fn memory() -> io::Result<String> {
+    let size = guest::linux::memory_block_size()?;
+    let mut online = 0;
+    for entry in std::fs::read_dir("/sys/devices/system/memory")? {
+        let path = entry?.path();
+        let is_block = (path.file_name().and_then(|name| name.to_str()))
+            .is_some_and(|name| name.starts_with("memory"));
+        if is_block && std::fs::read_to_string(path.join("online"))?.trim() == "1" {
+            online += size;
+        }
+    }
+    let meminfo = std::fs::read_to_string("/proc/meminfo")?;
+    let total = meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))
+        .and_then(|rest| rest.trim().strip_suffix(" kB"))
+        .and_then(|kib| kib.trim().parse::<u64>().ok())
+        .ok_or_else(|| io::Error::other("no MemTotal"))?;
+    Ok(format!("online={online} total={}", total * 1024))
 }
 
 /// The value of `key` in a `pin.toml`.

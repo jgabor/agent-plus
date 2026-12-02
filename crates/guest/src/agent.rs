@@ -61,6 +61,19 @@
 //! by that name or through `BROWSER`, and it asks the host to open the URL,
 //! as [`ask_to_open`] says.
 //!
+//! In a boot with a desktop, which the kernel command line names the
+//! compositor of, the init makes the desktop's Wayland socket before the
+//! harness starts, at [`DISPLAY`] in [`RUNTIME_DIRECTORY`], and names it in
+//! the harness's environment, so every command beside the harness has it
+//! too. It starts no compositor yet. When a program first connects, it
+//! accepts the connection, adds the rest of the guest's memory, and starts
+//! the compositor as `agent`, with the socket as its standard input and the
+//! connection as its standard output, and starts nothing else. `agent` owns the display and input
+//! devices, so the compositor can draw on and read them, and so can any
+//! other program of the agent's, which can keep the compositor from the
+//! display. When the compositor ends, the next connection starts it again.
+//! A compositor that fails takes the connection that started it along.
+//!
 //! The init doesn't change user itself. std spawns a program that changes
 //! user through a Unix socket, and the guest kernel has none. So the init
 //! starts its own program as [`AS_AGENT`], which becomes `agent` in
@@ -76,9 +89,10 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, PipeReader, PipeWriter, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, chown, fchown};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt, chown, fchown};
+use std::os::unix::net::UnixListener;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, ExitStatus, Stdio};
@@ -123,6 +137,17 @@ const SELF: &str = "/proc/self/exe";
 /// Where the init binds its own program for a harness that opens a URL. It
 /// is first on the harness's `PATH`, and the host names it in `BROWSER`.
 pub const OPENER: &str = "/usr/local/bin/xdg-open";
+
+/// Where a desktop's programs find its Wayland socket, as `XDG_RUNTIME_DIR`
+/// names it. It belongs to `agent`.
+pub const RUNTIME_DIRECTORY: &str = "/run/user/1000";
+/// The name of the desktop's Wayland socket in [`RUNTIME_DIRECTORY`], as
+/// `WAYLAND_DISPLAY` gives it.
+pub const DISPLAY: &str = "wayland-0";
+/// The display device that the compositor draws on.
+const DISPLAY_DEVICE: &str = "/dev/dri/card0";
+/// Where the keyboard and the pointer that the compositor reads are.
+const INPUT_DEVICES: &str = "/dev/input";
 
 /// Output waiting to be sent. The bound stops a program from filling the
 /// guest's memory faster than the host reads.
@@ -194,7 +219,9 @@ pub fn serve(
                 run(command, channel, FromHost::Nothing, exec_refused)?;
             }
             ToGuest::Start(mut start) => {
-                let command = trusted(&mut start).and_then(|()| harness(&start, resolved));
+                let command = trusted(&mut start)
+                    .and_then(|()| desktop(&mut start.env))
+                    .and_then(|()| harness(&start, resolved));
                 if let (Ok(_), Some(connect)) = (&command, connect) {
                     let context = Context {
                         env: start.env.clone(),
@@ -551,9 +578,112 @@ fn show_from_image(image: &File, target: &Path) -> io::Result<()> {
 /// Sets each of [`BUNDLE_VARIABLES`] in `env` to [`BUNDLE`], in place of
 /// any value it had.
 pub fn name_bundle(env: &mut Vec<(Vec<u8>, Vec<u8>)>) {
-    env.retain(|(key, _)| !BUNDLE_VARIABLES.iter().any(|name| key == name.as_bytes()));
-    for name in BUNDLE_VARIABLES {
-        env.push((name.as_bytes().to_vec(), BUNDLE.as_bytes().to_vec()));
+    set(env, &BUNDLE_VARIABLES.map(|name| (name, BUNDLE)));
+}
+
+/// Sets each name in `variables` in `env` to its value, in place of any
+/// value it had.
+fn set(env: &mut Vec<(Vec<u8>, Vec<u8>)>, variables: &[(&str, &str)]) {
+    env.retain(|(key, _)| !variables.iter().any(|(name, _)| key == name.as_bytes()));
+    for (name, value) in variables {
+        env.push((name.as_bytes().to_vec(), value.as_bytes().to_vec()));
+    }
+}
+
+/// In a boot with a desktop, makes its Wayland socket, names it in `env`,
+/// and starts the compositor on the socket's first connection, as the module
+/// says. A boot with no desktop changes nothing.
+fn desktop(env: &mut Vec<(Vec<u8>, Vec<u8>)>) -> Result<(), String> {
+    let compositor = linux::compositor()
+        .map_err(|error| format!("can't read the kernel command line: {error}"))?;
+    let Some(compositor) = compositor else {
+        return Ok(());
+    };
+    let socket =
+        display_socket().map_err(|error| format!("can't make the desktop's socket: {error}"))?;
+    name_display(env);
+    thread::spawn(move || start_on_connection(&socket, &compositor));
+    Ok(())
+}
+
+/// Makes [`RUNTIME_DIRECTORY`] and the socket in it, and gives both, the
+/// display device, and the input devices to `agent`.
+fn display_socket() -> io::Result<UnixListener> {
+    let directory = Path::new(RUNTIME_DIRECTORY);
+    fs::create_dir_all(directory)?;
+    // A symlink here would hand its target to the agent.
+    if !fs::symlink_metadata(directory)?.is_dir() {
+        return Err(io::Error::other(format!(
+            "{RUNTIME_DIRECTORY} isn't a directory"
+        )));
+    }
+    chown(directory, Some(ID), Some(ID))?;
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
+    let path = directory.join(DISPLAY);
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let socket = UnixListener::bind(&path)?;
+    chown(&path, Some(ID), Some(ID))?;
+    chown(DISPLAY_DEVICE, Some(ID), Some(ID))?;
+    for device in fs::read_dir(INPUT_DEVICES)? {
+        chown(device?.path(), Some(ID), Some(ID))?;
+    }
+    Ok(socket)
+}
+
+/// Sets `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` in `env` to name the
+/// desktop's socket, in place of any value they had.
+pub fn name_display(env: &mut Vec<(Vec<u8>, Vec<u8>)>) {
+    set(
+        env,
+        &[
+            ("WAYLAND_DISPLAY", DISPLAY),
+            ("XDG_RUNTIME_DIR", RUNTIME_DIRECTORY),
+        ],
+    );
+}
+
+/// Accepts a connection to `socket`, then adds the guest's memory, and runs
+/// `compositor` as `agent`, with the socket and that connection, until it
+/// ends. Then accepts the next. Each start takes one connection, which goes
+/// with a compositor that fails, so a compositor that can't start never
+/// starts again for nothing. When it can't be run at all, the init closes
+/// the socket, so no program waits for it.
+fn start_on_connection(socket: &UnixListener, compositor: &Path) {
+    loop {
+        // The compositor makes the socket non-blocking, so a connection is
+        // waited for here.
+        let first = readable_within(socket.as_fd(), linux::FOREVER).and_then(|_| socket.accept());
+        let first = match first {
+            Ok((first, _)) => first,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(error) => {
+                eprintln!("ap: can't wait for the desktop's first program: {error}");
+                return;
+            }
+        };
+        if let Err(error) = linux::grow_memory() {
+            eprintln!("ap: can't add the desktop's memory: {error}");
+        }
+        let started = socket.try_clone().and_then(|socket| {
+            let mut command = Command::new(SELF);
+            command
+                .arg0(EXEC_AS_AGENT)
+                .arg(compositor)
+                .env_clear()
+                .stdin(OwnedFd::from(socket))
+                .stdout(OwnedFd::from(first));
+            linux::spawn(&mut command)
+        });
+        match started {
+            Ok((_, ended)) => drop(ended.recv()),
+            Err(error) => {
+                eprintln!("ap: can't start the compositor: {error}");
+                return;
+            }
+        }
     }
 }
 

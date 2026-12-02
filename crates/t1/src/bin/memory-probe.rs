@@ -11,19 +11,18 @@
     expect(dead_code, unused_imports, reason = "only the Linux guest runs this")
 )]
 
-use guest::linux::{Linux, connect_to_host, grow_memory, memory_block_size};
+use guest::linux::{Linux, connect_to_host, grow_memory};
 use guest::protocol::{PORT, ToGuest, ToHost};
 use guest::{Channel, Event};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io;
-use std::path::Path;
+use t1::memory;
 
 const MIB: usize = 1 << 20;
 /// What the probe fills once the memory has grown: more than all the memory
 /// the guest boots with.
 const FILLED: usize = 640 * MIB;
 const PAGE: usize = 4096;
-const BLOCKS: &str = "/sys/devices/system/memory";
 
 struct Probe;
 
@@ -58,30 +57,6 @@ fn failed(error: impl std::fmt::Debug) -> io::Error {
 
 fn send(host: &mut File, message: ToHost) -> io::Result<()> {
     message.write(host).map_err(failed)
-}
-
-/// `online=<bytes> total=<bytes>`: the memory in the blocks that are online,
-/// and the kernel's `MemTotal`.
-fn memory() -> io::Result<String> {
-    let blocks = Path::new(BLOCKS);
-    let size = memory_block_size()?;
-    let mut online = 0;
-    for entry in fs::read_dir(blocks)? {
-        let path = entry?.path();
-        let is_block = (path.file_name().and_then(|name| name.to_str()))
-            .is_some_and(|name| name.starts_with("memory"));
-        if is_block && fs::read_to_string(path.join("online"))?.trim() == "1" {
-            online += size;
-        }
-    }
-    let meminfo = fs::read_to_string("/proc/meminfo")?;
-    let total = meminfo
-        .lines()
-        .find_map(|line| line.strip_prefix("MemTotal:"))
-        .and_then(|rest| rest.trim().strip_suffix(" kB"))
-        .and_then(|kib| kib.trim().parse::<u64>().ok())
-        .ok_or_else(|| failed("no MemTotal"))?;
-    Ok(format!("online={online} total={}", total * 1024))
 }
 
 /// Fills [`FILLED`] bytes, a page at a time with a value of its own, and

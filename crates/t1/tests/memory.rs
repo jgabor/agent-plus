@@ -11,7 +11,7 @@ use guest::protocol::ToGuest;
 use std::ffi::c_void;
 use std::fs;
 use std::time::Duration;
-use t1::{guest_binary, kernel};
+use t1::{guest_binary, kernel, value};
 use vmm::boot::{COMMAND_LINE_ADDRESS, START_INFO_ADDRESS, START_INFO_MAGIC};
 use vmm::deadline::Deadline;
 
@@ -91,15 +91,6 @@ fn resident_past(size: usize, boot: usize) -> usize {
     let from = (start + boot).next_multiple_of(HUGE_PAGE);
     let pages = in_memory(from, start + size - from);
     pages.iter().filter(|page| **page & 1 == 1).count()
-}
-
-/// The value of `name` in a line of `name=value` words, which spaces or
-/// commas separate.
-fn value(line: &str, name: &str) -> usize {
-    line.split([' ', ',', '\n'])
-        .find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_else(|| panic!("no {name} in {line:?}"))
 }
 
 // spec(Run): In the `desktop` tier, the VM's memory grows when the desktop starts, and not before.

@@ -54,6 +54,9 @@ const MEMORY: usize = 512 << 20;
 /// devices, and holds whole blocks of the kernel's 128 MiB. Chromium's need
 /// isn't measured yet, so the size is a stand-in.
 pub const DESKTOP_MEMORY: usize = 2 << 30;
+/// Where a desktop's compositor is, in the guest. The init starts it when a
+/// program first connects to the desktop's Wayland socket.
+pub const COMPOSITOR: &str = "/usr/lib/ap/compositor";
 const DEVICE_ADDRESS: u64 = 0xd000_0000;
 const DEVICE_SIZE: u64 = 0x1000;
 const LINE: u32 = 5;
@@ -621,8 +624,9 @@ pub fn boot_linked(
 }
 
 /// Boots `guest` as [`boot`] does, with a desktop, which no run has yet: a
-/// display device, a keyboard, a pointer, and memory past what it boots with
-/// that the init can add. [`Input::send_events`] reaches
+/// display device, a keyboard, a pointer, memory past what it boots with
+/// that the init can add, and the init is told that its compositor is at
+/// [`COMPOSITOR`]. [`Input::send_events`] reaches
 /// the keyboard and the pointer. Once the machine ends, `screen` holds the
 /// VMM's copy of the guest's screen, as [`Gpu::screen`] gives it, or `None`
 /// if the guest never flushed it.
@@ -758,7 +762,8 @@ fn mapped_memory(desktop: bool) -> usize {
 
 /// The kernel command line: a slot for each layer's disk after the vsock
 /// device's, then one for each of the other devices, the order to stack the
-/// layers in, and with a desktop, how much memory the guest can grow to.
+/// layers in, and with a desktop, how much memory the guest can grow to, and
+/// where its compositor is.
 fn command_line(
     layers: &[Layer],
     shares: usize,
@@ -800,6 +805,8 @@ fn command_line(
     if desktop {
         line.push(' ');
         line.push_str(&root::memory_parameter(DESKTOP_MEMORY));
+        line.push(' ');
+        line.push_str(&root::compositor_parameter(COMPOSITOR));
     }
     Ok(line)
 }
@@ -1743,7 +1750,8 @@ mod tests {
         assert!(
             command_line(&most[4..], 0, true, true)
                 .unwrap()
-                .ends_with(":14 virtio_mmio.device=4K@0xd000a000:15 ap.layers=ab,ab,ab,ab,ab,ab ap.memory=2147483648")
+                .ends_with(":14 virtio_mmio.device=4K@0xd000a000:15 ap.layers=ab,ab,ab,ab,ab,ab ap.memory=2147483648 \
+                 ap.compositor=/usr/lib/ap/compositor")
         );
     }
 
@@ -1754,7 +1762,7 @@ mod tests {
             format!(
                 "{COMMAND_LINE} virtio_mmio.device=4K@0xd0001000:6 \
                  virtio_mmio.device=4K@0xd0002000:7 virtio_mmio.device=4K@0xd0003000:8 \
-                 ap.memory=2147483648"
+                 ap.memory=2147483648 ap.compositor=/usr/lib/ap/compositor"
             )
         );
     }

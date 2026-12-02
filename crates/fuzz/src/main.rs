@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+use guest::protocol::ToHost;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
@@ -110,7 +111,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 19] = [
+const TARGETS: [Target; 20] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -1131,6 +1132,25 @@ const TARGETS: [Target; 19] = [
         ],
     },
     Target {
+        name: "open",
+        check: |input| {
+            open_input(input);
+        },
+        corpus: &[
+            "",
+            "https://example.com",
+            "https://user@example.com:8443/sign-in?code=1&state=$(x)#done",
+            "https://[::1]:8443/callback",
+            "http://localhost:1455/auth/callback",
+            "-https://example.com",
+            "https://example.com/\x1b]52;c;cHduZWQ=\x07",
+        ],
+        words: &[
+            "https://", "http://", "HTTPS://", "file:", "-", "--", "@", ":", ":443", "[", "]",
+            "::1", "/", "?", "#", "%", "%zz", "\"", "\\", "\x1b", "\u{9b}", "\u{202e}", "\u{7f}",
+        ],
+    },
+    Target {
         name: "h2-streams",
         check: |input| {
             h2_streams_input(input);
@@ -1477,6 +1497,54 @@ fn plugin_input(input: &str) -> usize {
 /// How deeply our JSON reader lets arrays and objects nest, as `MAX_DEPTH`
 /// in `crates/extensions/src/json.rs` says.
 const JSON_DEPTH: usize = 64;
+
+/// Sends `input` as a request to open a URL, and asks about it as `ap run`
+/// does. Returns whether it was asked about.
+fn open_input(input: &str) -> bool {
+    let mut wire = Vec::new();
+    let sent = ToHost::Open(input.as_bytes().to_vec());
+    sent.write(&mut wire).unwrap();
+    assert_eq!(ToHost::read(&mut wire.as_slice()).unwrap(), Some(sent));
+    let asked = ap::approval::Opening::default().ask(input.as_bytes());
+    same_open(input, asked.as_deref());
+    asked.is_some()
+}
+
+/// Whether `asked`, the question `ap run` asks about `input`, or none, is
+/// the one it should ask. Whatever iri-string reads, `ap` asks about only a
+/// URL of RFC 3986's characters that starts with `https://` and a host, and
+/// names no user. Where iri-string reads the URL, `ap` asks exactly when
+/// iri-string finds those. A URL iri-string refuses, with a port that isn't
+/// a number for example, may still be asked about, because a browser reads
+/// it by other rules anyway.
+fn same_open(input: &str, asked: Option<&str>) {
+    let allowed =
+        |byte: u8| byte.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&byte);
+    let characters = input.bytes().all(allowed);
+    let authority = input
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split(['/', '?', '#']).next());
+    if let Some(question) = asked {
+        let host = authority.filter(|authority| !authority.contains('@'));
+        assert!(
+            characters && host.is_some_and(|host| !host.is_empty()),
+            "ap asked {input:?}"
+        );
+        let shown = agentfile::print_argument(input);
+        assert!(question.ends_with(&shown), "ap asked {question:?}");
+    }
+    let theirs = iri_string::types::UriStr::new(input).ok();
+    if let Some(uri) = theirs.filter(|_| characters && input.starts_with("https://")) {
+        let parts = uri.authority_components();
+        let host = parts.as_ref().map(|parts| parts.host());
+        let user = parts.as_ref().and_then(|parts| parts.userinfo());
+        assert_eq!(
+            asked.is_some(),
+            host.is_some_and(|host| !host.is_empty()) && user.is_none(),
+            "{input:?}: ap {asked:?}, iri-string's host {host:?} and user {user:?}"
+        );
+    }
+}
 
 /// Reads `input` with our JSON reader and with serde_json. Returns whether
 /// ours took it.
@@ -3786,6 +3854,49 @@ mod tests {
 
     fn soon() -> Instant {
         Instant::now() + Duration::from_millis(50)
+    }
+
+    #[test]
+    fn the_open_corpus_is_asked_about_only_for_https_and_a_host() {
+        let open = TARGETS.iter().find(|target| target.name == "open").unwrap();
+        let asked: Vec<bool> = open.corpus.iter().map(|input| open_input(input)).collect();
+        assert_eq!(asked, [false, true, false, true, false, false, false]);
+    }
+
+    #[test]
+    #[should_panic(expected = "ap asked")]
+    fn a_url_with_a_user_asked_about_is_found() {
+        same_open(
+            "https://a@b.example/",
+            Some("ap: open in your browser? [y/N] https://a@b.example/"),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "ap asked")]
+    fn a_url_with_a_backslash_asked_about_is_found() {
+        same_open(r"https://evil.example\@b.example/", Some("q"));
+    }
+
+    #[test]
+    #[should_panic(expected = "ap asked")]
+    fn a_url_with_no_host_asked_about_is_found() {
+        same_open(
+            "https:///path",
+            Some("ap: open in your browser? [y/N] https:///path"),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "iri-string's host")]
+    fn a_url_with_a_host_not_asked_about_is_found() {
+        same_open("https://example.com", None);
+    }
+
+    #[test]
+    #[should_panic(expected = "ap asked")]
+    fn a_question_about_another_scheme_is_found() {
+        same_open("http://example.com", Some("http://example.com"));
     }
 
     #[test]

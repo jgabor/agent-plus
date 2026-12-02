@@ -4,6 +4,9 @@
 //!
 //! - `/before` holds raw bytes to send as soon as the channel is up.
 //! - `/await-run`, if present, waits for the host's request after that.
+//! - `/open`, if present, holds frames that ask to open a URL. Each goes on
+//!   a connection of its own, which the probe holds until the host ends it,
+//!   so that the host has taken each before the next.
 //! - `/after` holds raw bytes to send next.
 //! - `/scan`, if present, sends everything the guest can see of its world, so
 //!   that the host can search it. The guest never learns what is searched for.
@@ -16,7 +19,7 @@
 )]
 
 use guest::linux::{Linux, connect_to_host};
-use guest::protocol::{MAX_OUTPUT, PORT, ToGuest, ToHost};
+use guest::protocol::{MAX_OUTPUT, OPEN_PORT, PORT, ToGuest, ToHost};
 use guest::{Channel, Event};
 use std::env;
 use std::fmt::Write as _;
@@ -44,6 +47,7 @@ impl Channel for Probe {
         if Path::new("/await-run").exists() {
             let _ = ToGuest::read(&mut host);
         }
+        ask_to_open(&fs::read("/open").unwrap_or_default());
         let _ = host.write_all(&fs::read("/after").unwrap_or_default());
         if Path::new("/scan").exists() {
             let _ = send_scan(&mut host);
@@ -55,6 +59,20 @@ impl Channel for Probe {
             drain(&mut host);
         }
         Ok(Event::PowerOff)
+    }
+}
+
+/// Sends each frame in `frames` on a connection of its own to [`OPEN_PORT`],
+/// and waits for the host to end it.
+fn ask_to_open(mut frames: &[u8]) {
+    while let Some((header, _)) = frames.split_first_chunk::<4>() {
+        let end = (4 + u32::from_le_bytes(*header) as usize).min(frames.len());
+        let (frame, rest) = frames.split_at(end);
+        frames = rest;
+        if let Ok(mut host) = connect_to_host(OPEN_PORT) {
+            let _ = host.write_all(frame);
+            drain(&mut host);
+        }
     }
 }
 

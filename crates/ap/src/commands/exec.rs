@@ -100,12 +100,12 @@ fn exec(args: &Args) -> Result<u8, String> {
             // modes to put back.
             let raw =
                 RawMode::start().map_err(|error| format!("can't set up your terminal: {error}"))?;
-            pass_keys(Arc::clone(&writer), false);
+            pass_keys(Arc::clone(&writer), false, None);
             take_signals(writer);
             Some(raw)
         }
         false => {
-            pass_keys(writer, true);
+            pass_keys(writer, true, None);
             None
         }
     };
@@ -137,7 +137,7 @@ fn relay(stream: &mut UnixStream) -> io::Result<End> {
                 let _ = io::stderr().write_all(&stderr_filter.push(&bytes));
             }
             Some(FromRun::End(end)) => return Ok(end),
-            Some(FromRun::ForExec(..)) | None => {
+            Some(FromRun::ForExec(..) | FromRun::Open(_)) | None => {
                 return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
             }
         }

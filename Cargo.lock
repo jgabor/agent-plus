@@ -227,6 +227,7 @@ dependencies = [
  "ap",
  "extensions",
  "git",
+ "guest",
  "h2",
  "httparse",
  "hyper",

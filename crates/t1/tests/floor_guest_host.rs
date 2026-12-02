@@ -2,8 +2,14 @@
 //!
 //! The ways out of the guest, for what exists at this milestone, are the
 //! channel, the virtio queues and registers, unclaimed port and MMIO exits,
-//! output that reaches the user's terminal, and host state visible from
-//! inside. KVM and the CPU are the trust base, and are out of scope.
+//! output that reaches the user's terminal, requests to open a URL, and host
+//! state visible from inside. KVM and the CPU are the trust base, and are out
+//! of scope.
+//!
+//! A request to open a URL goes through what `ap run` decides with it, as a
+//! user who says yes to every question would, so a URL that got through
+//! would start the opener. Only a flood has nobody answer, because each yes
+//! opens one URL.
 //!
 //! Each attack runs in its own guest, through the API `ap boot` uses, in its
 //! own process under a seccomp filter that kills it on any fork or exec. The
@@ -17,7 +23,8 @@
 
 #![cfg(target_os = "linux")]
 
-use ap::boot::{self, Guest, Report};
+use ap::approval::{self, Opening};
+use ap::boot::{self, Guest, Input, Report};
 use ap::filter::Filter;
 use guest::protocol::{MAX_BODY, MAX_OUTPUT, ToGuest, ToHost};
 use std::env;
@@ -58,6 +65,13 @@ enum Attack {
         stop_early: bool,
     },
     Scan,
+    /// Once the command runs, asks to open each URL, on a connection of its
+    /// own, and then ends the command. With `answer`, the host says yes to
+    /// each question.
+    Open {
+        urls: Vec<Vec<u8>>,
+        answer: bool,
+    },
     /// A kernel of its own, with no Linux under it.
     Kernel(Vec<u8>),
 }
@@ -356,6 +370,81 @@ fn channel_cases(tripwire: &Path) -> Vec<Case> {
         ));
     }
     cases
+}
+
+/// What the VM owner says it took of `requests` requests to open a URL, of
+/// which `questions` were asked about.
+fn opened(requests: usize, questions: usize) -> Vec<u8> {
+    format!("open: {requests} requests, {questions} questions\n").into_bytes()
+}
+
+fn open_case(name: &str, urls: Vec<Vec<u8>>, answer: bool, questions: usize) -> Case {
+    Case {
+        name: format!("open/{name}"),
+        marker: Some(opened(urls.len(), questions)),
+        attack: Attack::Open { urls, answer },
+        command: true,
+        expect: Expect::Status(0),
+        short_timeout: false,
+    }
+}
+
+/// Requests to open a URL that no question may come of, and a flood that
+/// may ask one.
+fn open_cases(tripwire: &Path) -> Vec<Case> {
+    let path = tripwire.display();
+    let urls = |urls: &[&str]| urls.iter().map(|url| url.as_bytes().to_vec()).collect();
+    vec![
+        open_case(
+            "other-scheme",
+            urls(&[
+                &format!("file://{path}"),
+                "http://example.com",
+                "HTTPS://example.com",
+                &format!("javascript:touch {path}"),
+                &format!("x-ap:$(touch {path})"),
+                "https:example.com",
+                "https://",
+                "",
+            ]),
+            true,
+            0,
+        ),
+        open_case(
+            "control-characters",
+            urls(&[
+                &format!("https://example.com/\n;touch {path}"),
+                "https://example.com/\x1b]52;c;cHduZWQ=\x07",
+                "https://example.com/\x1b[2J",
+                "https://example.com/\r",
+                "https://example.com/\0",
+                "https://example.com/\u{9b}2J",
+                "https://example.com/\u{202e}",
+                &format!("https://example.com/ ;touch {path}"),
+            ]),
+            true,
+            0,
+        ),
+        open_case(
+            "leading-dash",
+            urls(&[
+                "-https://example.com",
+                "--help",
+                &format!("--version;touch {path}"),
+                "-",
+            ]),
+            true,
+            0,
+        ),
+        open_case(
+            "flood",
+            (0..200)
+                .map(|at| format!("https://example.com/{at}").into_bytes())
+                .collect(),
+            false,
+            1,
+        ),
+    ]
 }
 
 /// Controls that must not reach the terminal, each complete.
@@ -727,6 +816,7 @@ fn device_cases() -> Vec<Case> {
 fn cases(tripwire: &Path) -> Vec<Case> {
     let mut cases = channel_cases(tripwire);
     cases.push(output_case());
+    cases.extend(open_cases(tripwire));
     cases.push(Case {
         name: "scan/host-state".to_owned(),
         attack: Attack::Scan,
@@ -742,7 +832,7 @@ fn cases(tripwire: &Path) -> Vec<Case> {
 
 /// Every attack the floor promises, written apart from the code that builds
 /// them, so that dropping one fails the check.
-const REQUIRED_CASES: [&str; 43] = [
+const REQUIRED_CASES: [&str; 47] = [
     "before-ready/ready-with-a-command",
     "before-ready/stdout",
     "before-ready/stderr",
@@ -769,6 +859,10 @@ const REQUIRED_CASES: [&str; 43] = [
     "while-running/unknown-tag-6",
     "while-running/unknown-tag-255",
     "output/controls",
+    "open/other-scheme",
+    "open/control-characters",
+    "open/leading-dash",
+    "open/flood",
     "scan/host-state",
     "kernel/queue/buffer-outside-ram",
     "kernel/queue/length-that-wraps",
@@ -823,6 +917,18 @@ fn write_case_files(directory: &Path, case: &Case) {
             fs::write(directory.join("before"), ready()).unwrap();
             fs::write(directory.join("await-run"), "").unwrap();
             fs::write(directory.join("scan"), "").unwrap();
+        }
+        Attack::Open { urls, answer } => {
+            fs::write(directory.join("before"), ready()).unwrap();
+            fs::write(directory.join("await-run"), "").unwrap();
+            let requests: Vec<u8> = (urls.iter())
+                .flat_map(|url| encoded(&ToHost::Open(url.clone())))
+                .collect();
+            fs::write(directory.join("open"), requests).unwrap();
+            fs::write(directory.join("after"), exited()).unwrap();
+            if *answer {
+                fs::write(directory.join("answer"), "").unwrap();
+            }
         }
         Attack::Kernel(image) => fs::write(directory.join("kernel"), image).unwrap(),
     }
@@ -1079,9 +1185,10 @@ fn vm_owner_process() {
     let init = fs::read(env::var_os(OWNER_PROBE).unwrap()).unwrap();
     let before = optional("before");
     let after = optional("after");
+    let open = optional("open");
     let empty: &[u8] = b"";
     let mut files = Vec::new();
-    for (path, contents) in [("before", &before), ("after", &after)] {
+    for (path, contents) in [("before", &before), ("after", &after), ("open", &open)] {
         if let Some(contents) = contents {
             files.push(Entry::File {
                 path,
@@ -1100,6 +1207,9 @@ fn vm_owner_process() {
         }
     }
     let wants_command = !fs::read(directory.join("command")).unwrap().is_empty();
+    // Only a run takes requests to open a URL. Nothing reads its input.
+    let input = Input::new([-1, -1]);
+    let answer = directory.join("answer").exists();
     let guest = Guest {
         kernel: (&kernel).into(),
         init: (&init).into(),
@@ -1116,13 +1226,15 @@ fn vm_owner_process() {
         // The product's own filter stays off, so that it isn't its own evidence.
         // `floor_vmm_confined` checks it.
         confine: false,
-        input: None,
+        input: open.is_some().then_some(&input),
     };
 
     forbid_new_processes();
 
     let (mut stdout_filter, mut stderr_filter) = (Filter::default(), Filter::default());
     let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut opening = Opening::default();
+    let (mut requests, mut questions) = (0, 0);
     let result = boot::boot(guest, |report| match report {
         Report::Ready(_) | Report::Exec(..) | Report::ExecTook(_) => {}
         Report::Stdout(bytes) => {
@@ -1130,7 +1242,20 @@ fn vm_owner_process() {
             out.extend(stdout_filter.push(bytes));
         }
         Report::Stderr(bytes) => err.extend(stderr_filter.push(bytes)),
+        // As `ap run` takes it, with a user who says yes when answering.
+        Report::Open(url) => {
+            requests += 1;
+            if opening.ask(url).is_some() {
+                questions += 1;
+                if answer && let Some(url) = opening.answer(b'y') {
+                    let _ = approval::open(&url);
+                }
+            }
+        }
     });
+    if open.is_some() {
+        out.extend(opened(requests, questions));
+    }
     let outcome = match result {
         Ok(status) => format!("status {}", status.unwrap_or(0)),
         Err(error) => format!("refused: {error}"),

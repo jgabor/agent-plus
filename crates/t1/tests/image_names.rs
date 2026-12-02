@@ -206,7 +206,7 @@ impl Scratch {
         let status = boot::boot_sharing(guest, Some(shares), |report| match report {
             Report::Stdout(bytes) => stdout.extend_from_slice(bytes),
             Report::Stderr(bytes) => stderr.extend_from_slice(bytes),
-            Report::Ready(_) | Report::Exec(..) | Report::ExecTook(_) => {}
+            Report::Ready(_) | Report::Exec(..) | Report::ExecTook(_) | Report::Open(_) => {}
         });
         // The machine's end of each socket is closed, so its server is done
         // with the directory, and ends.

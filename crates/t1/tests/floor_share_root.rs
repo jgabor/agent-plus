@@ -116,7 +116,7 @@ fn share_owner_process() {
     };
     let result = boot::boot_sharing(guest, Some(shares), |report| match report {
         Report::Stdout(bytes) | Report::Stderr(bytes) => log.write_all(bytes).unwrap(),
-        Report::Ready(_) | Report::Exec(..) | Report::ExecTook(_) => {}
+        Report::Ready(_) | Report::Exec(..) | Report::ExecTook(_) | Report::Open(_) => {}
     });
     let result = result.map_err(|error| error.to_string());
     log.write_all(format!("booted: {result:?}\n").as_bytes())

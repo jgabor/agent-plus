@@ -10,6 +10,10 @@
 //! guest, and your terminal is put in raw mode for as long as the run lasts,
 //! so every key reaches the harness. Its resizes follow.
 //!
+//! When the guest asks to open a URL, an interactive run asks you about it
+//! on the bottom line of your terminal, as [`Asking`] says, and a headless
+//! one, which reads none of your keys, opens nothing.
+//!
 //! An agent's shares are checked again, then opened, and share servers
 //! serve those handles to the run: one for its `rw` shares, and one for the
 //! others. A file share is served from the directory that holds it, by its
@@ -68,7 +72,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -77,12 +81,13 @@ use agentfile::{
     ShareMode, Sources, State,
 };
 use ap::adapter::{Keeps, RunFiles};
+use ap::approval::{self, Opening};
 use ap::boot::Error;
 use ap::filter::Filter;
 use ap::network::{Hidden, Injection, same_host};
 use ap::paths::HostPath;
 use ap::runs::{self, End, FromRun, LayerName};
-use guest::agent::HOME;
+use guest::agent::{HOME, OPENER};
 use guest::protocol::Share as GuestShare;
 use guest::protocol::{GuestFile, Size, Start};
 
@@ -98,6 +103,10 @@ const DEFAULT_SIZE: Size = Size {
 
 /// How much of what you type goes to the run at a time.
 const KEYS: usize = 4096;
+
+/// The most of the guest's output that is held back while `ap run` asks you
+/// about a URL. Past it, the question closes as a no.
+const HELD: usize = 1 << 20;
 
 /// The flags SPEC.md gives `ap run` that aren't built yet.
 const FLAGS_NOT_BUILT: [&str; 4] = ["-t", "--resume", "--gui", "--approve"];
@@ -350,6 +359,7 @@ fn run_agent(
     let lookups = ap::network::answer_lookups(lookups, ap::network::asks(network), Some(keeper));
 
     let interactive = start.terminal.is_some();
+    let asking = interactive.then(|| Arc::new(Asking::new(io::stdout(), io::stderr())));
     runs::send_request(&mut stream, layers, start).map_err(fail("lost the run"))?;
     let writer = stream.try_clone().map_err(fail("can't start the run"))?;
     let writer = Arc::new(Mutex::new(writer));
@@ -360,13 +370,17 @@ fn run_agent(
             // modes to put back, and nothing changes them after.
             let raw = RawMode::start().map_err(fail("can't set up your terminal"))?;
             let keys = Arc::new(Mutex::new(keys));
-            pass_keys(Arc::clone(&keys), false);
+            pass_keys(Arc::clone(&keys), false, asking.clone());
             take_signals(keys);
             Some(raw)
         }
         false => None,
     };
-    let end = relay(&mut stream, &execs, &mut log).map_err(fail("lost the run"));
+    let end = relay(&mut stream, &execs, &mut log, asking.as_deref()).map_err(fail("lost the run"));
+    // A question still open goes with the run, and what it held back shows.
+    if let Some(asking) = &asking {
+        asking.end();
+    }
     drop(raw);
     // The run process exits once it has reported, so this doesn't wait long.
     let exited = runs::reap(&mut process);
@@ -549,8 +563,9 @@ fn restore(modes: &libc::termios) {
 
 /// Passes what you type to the run, until your input ends. The run goes on,
 /// and ends when the harness does. With `end`, the end of your input is
-/// passed on too.
-pub(super) fn pass_keys(writer: Arc<Mutex<UnixStream>>, end: bool) {
+/// passed on too. While `asking` has a question open, what you type answers
+/// it instead, and the end of your input is a no.
+pub(super) fn pass_keys(writer: Arc<Mutex<UnixStream>>, end: bool, asking: Option<Arc<Asking>>) {
     thread::spawn(move || {
         let mut keys = [0; KEYS];
         let mut stdin = io::stdin();
@@ -561,16 +576,26 @@ pub(super) fn pass_keys(writer: Arc<Mutex<UnixStream>>, end: bool) {
                         let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
                         let _ = runs::send_end_of_input(&mut *writer);
                     }
-                    return;
+                    break;
                 }
                 Ok(count) => count,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => return,
+                Err(_) => break,
             };
+            if asking
+                .as_ref()
+                .is_some_and(|asking| asking.answer(&keys[..count]))
+            {
+                continue;
+            }
             let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
             if runs::send_input(&mut *writer, &keys[..count]).is_err() {
-                return;
+                break;
             }
+        }
+        // Nothing answers a question from here on.
+        if let Some(asking) = asking {
+            asking.end();
         }
     });
 }
@@ -659,20 +684,32 @@ pub(super) fn terminal_size() -> Size {
 
 /// Writes the run's output, filtered, to the run's log and then to this
 /// process's, as [`show`] does, and hands each `ap exec` what is for it,
-/// until the run ends. Write errors are ignored: a reader that went away,
-/// or a full disk, shouldn't change what the harness does or how it ends.
-fn relay(stream: &mut UnixStream, execs: &runs::Execs, log: &mut File) -> io::Result<End> {
+/// until the run ends. An interactive run shows its output through `asking`,
+/// which asks you about each URL the guest asks to open. Write errors are
+/// ignored: a reader that went away, or a full disk, shouldn't change what
+/// the harness does or how it ends.
+fn relay(
+    stream: &mut UnixStream,
+    execs: &runs::Execs,
+    log: &mut File,
+    asking: Option<&Asking>,
+) -> io::Result<End> {
     let mut stdout_filter = Filter::default();
     let mut stderr_filter = Filter::default();
     loop {
-        match runs::read_from_run(stream)? {
-            Some(FromRun::Stdout(bytes)) => {
-                show(log, false, &stdout_filter.push(&bytes), &mut io::stdout());
+        let (stderr, shown) = match runs::read_from_run(stream)? {
+            Some(FromRun::Stdout(bytes)) => (false, stdout_filter.push(&bytes)),
+            Some(FromRun::Stderr(bytes)) => (true, stderr_filter.push(&bytes)),
+            Some(FromRun::Open(url)) => {
+                if let Some(asking) = asking {
+                    asking.ask(&url, terminal_size());
+                }
+                continue;
             }
-            Some(FromRun::Stderr(bytes)) => {
-                show(log, true, &stderr_filter.push(&bytes), &mut io::stderr());
+            Some(FromRun::ForExec(id, tag, body)) => {
+                execs.deliver(id, tag, body);
+                continue;
             }
-            Some(FromRun::ForExec(id, tag, body)) => execs.deliver(id, tag, body),
             Some(FromRun::End(end)) => return Ok(end),
             None => {
                 return Err(io::Error::new(
@@ -680,8 +717,154 @@ fn relay(stream: &mut UnixStream, execs: &runs::Execs, log: &mut File) -> io::Re
                     "the run process ended before the run did",
                 ));
             }
+        };
+        match (asking, stderr) {
+            (Some(asking), _) => {
+                let _ = runs::write_log(log, stderr, &shown);
+                asking.show(stderr, &shown);
+            }
+            (None, false) => show(log, false, &shown, &mut io::stdout()),
+            (None, true) => show(log, true, &shown, &mut io::stderr()),
         }
     }
+}
+
+/// The question about a URL that the guest asked to open, as [`Opening`]
+/// decides it, on the bottom line of your terminal. While it is open, the
+/// guest's output is held back, so that nothing draws over it, and what you
+/// type next answers it and reaches nothing else. Output past [`HELD`]
+/// bytes closes it as a no, so that the run never waits for you, and so
+/// does the end of your keys. Write errors are ignored, as [`relay`] says.
+pub(super) struct Asking<O = io::Stdout, E = io::Stderr>(Mutex<Asked<O, E>>);
+
+struct Asked<O, E> {
+    opening: Opening,
+    stdout: O,
+    stderr: E,
+    /// The row the open question is on.
+    row: u16,
+    /// Output held back, in the order it came, and whether each is for
+    /// standard error.
+    held: Vec<(bool, Vec<u8>)>,
+    held_bytes: usize,
+    /// Nothing reads your keys any more, so nothing is asked.
+    ended: bool,
+}
+
+impl<O: Write, E: Write> Asking<O, E> {
+    fn new(stdout: O, stderr: E) -> Self {
+        Asking(Mutex::new(Asked {
+            opening: Opening::default(),
+            stdout,
+            stderr,
+            row: 0,
+            held: Vec::new(),
+            held_bytes: 0,
+            ended: false,
+        }))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Asked<O, E>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Shows output, filtered, on standard error if `stderr`, or holds it
+    /// back while a question is open.
+    fn show(&self, stderr: bool, bytes: &[u8]) {
+        let mut asked = self.lock();
+        if asked.opening.is_open() && asked.held_bytes + bytes.len() > HELD {
+            asked.close(0);
+        }
+        match asked.opening.is_open() {
+            true => {
+                asked.held_bytes += bytes.len();
+                // Each stream's run is one piece, so pieces are bounded as
+                // bytes are.
+                match asked.held.last_mut() {
+                    Some((last, held)) if *last == stderr => held.extend_from_slice(bytes),
+                    _ if bytes.is_empty() => {}
+                    _ => asked.held.push((stderr, bytes.to_vec())),
+                }
+            }
+            false => asked.write(stderr, bytes),
+        }
+    }
+
+    /// Asks you about `url` on the bottom row of a terminal of `size`, unless
+    /// [`Opening`] refuses it or drops it, or nothing reads your keys.
+    fn ask(&self, url: &[u8], size: Size) {
+        let mut asked = self.lock();
+        if asked.ended {
+            return;
+        }
+        if let Some(question) = asked.opening.ask(url) {
+            asked.row = size.rows;
+            let line = bottom_line(size.rows, &question, size.columns);
+            asked.write(false, line.as_bytes());
+        }
+    }
+
+    /// Takes `keys`, what you typed, as the answer to the open question, if
+    /// there is one, and returns whether there was. On yes, the URL opens.
+    fn answer(&self, keys: &[u8]) -> bool {
+        let mut asked = self.lock();
+        if !asked.opening.is_open() {
+            return false;
+        }
+        let url = asked.close(keys.first().copied().unwrap_or_default());
+        drop(asked);
+        if let Some(url) = url {
+            // Nothing is shown if your opener can't start, because the
+            // harness has the terminal.
+            let _ = approval::open(&url);
+        }
+        true
+    }
+
+    /// Closes any open question as a no, and asks nothing from now on,
+    /// because nothing reads your keys.
+    fn end(&self) {
+        let mut asked = self.lock();
+        asked.ended = true;
+        if asked.opening.is_open() {
+            asked.close(0);
+        }
+    }
+}
+
+impl<O: Write, E: Write> Asked<O, E> {
+    /// Closes the open question with `key` as the answer: clears its line,
+    /// and shows what it held back. Returns the URL to open on yes.
+    fn close(&mut self, key: u8) -> Option<String> {
+        let url = self.opening.answer(key);
+        let line = bottom_line(self.row, "", 0);
+        self.write(false, line.as_bytes());
+        for (stderr, bytes) in std::mem::take(&mut self.held) {
+            self.write(stderr, &bytes);
+        }
+        self.held_bytes = 0;
+        url
+    }
+
+    fn write(&mut self, stderr: bool, bytes: &[u8]) {
+        let _ = match stderr {
+            true => (self.stderr.write_all(bytes)).and_then(|()| self.stderr.flush()),
+            false => (self.stdout.write_all(bytes)).and_then(|()| self.stdout.flush()),
+        };
+    }
+}
+
+/// The row `row` of a terminal, cleared, with as much of `text` as fits
+/// before column `columns`, the last, so that it never wraps or scrolls.
+/// The cursor and how text is drawn are saved first, and put back after.
+/// In between, the cursor's position counts from the top of the screen, and
+/// text is drawn plainly, in ASCII, whatever the guest set.
+fn bottom_line(row: u16, text: &str, columns: u16) -> String {
+    let shown: String = text
+        .chars()
+        .take(columns.saturating_sub(1).into())
+        .collect();
+    format!("\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K{shown}\x1b8")
 }
 
 /// Writes output to the run's log, then shows it on `terminal`, so that
@@ -1073,6 +1256,8 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     };
     let mut env = BTreeMap::new();
     env.insert(b"PATH".to_vec(), PATH.as_bytes().to_vec());
+    // Where the guest puts the program that asks `ap run` to open a URL.
+    env.insert(b"BROWSER".to_vec(), OPENER.as_bytes().to_vec());
     for variable in &secrets.env {
         let value = expand(&variable.value).map_err(|unset| {
             fail(format!(
@@ -1528,5 +1713,162 @@ mod tests {
             };
             assert_eq!(last, Some(expected));
         }
+    }
+
+    /// What a stream of your terminal was sent, which a test can take.
+    #[derive(Clone, Default)]
+    struct Sent(Arc<Mutex<Vec<u8>>>);
+
+    impl Sent {
+        fn take(&self) -> String {
+            String::from_utf8(std::mem::take(&mut *self.0.lock().unwrap())).unwrap()
+        }
+    }
+
+    impl Write for Sent {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    const SIZE: Size = Size {
+        rows: 24,
+        columns: 80,
+    };
+
+    /// Row `row`, cleared, with `text` drawn plainly on it.
+    fn on_row(row: u16, text: &str) -> String {
+        format!("\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K{text}\x1b8")
+    }
+
+    /// The bottom row of [`SIZE`], cleared, with `text` on it.
+    fn on_the_bottom_row(text: &str) -> String {
+        on_row(24, text)
+    }
+
+    // spec(Run): The question shows the URL escaped as approval prompts are (see [Grants](#grants)), on one line at the bottom of your terminal, and no is the default.
+    // spec(Run): While it is open, the harness's output waits, so that nothing draws over the question.
+    #[test]
+    fn the_question_is_on_the_bottom_row_and_output_waits_for_the_answer() {
+        let (stdout, stderr) = (Sent::default(), Sent::default());
+        let asking = Asking::new(stdout.clone(), stderr.clone());
+        // With no question open, output shows, and keys pass on.
+        asking.show(false, b"before");
+        asking.show(true, b"warned");
+        assert!(!asking.answer(b"y"));
+        assert_eq!(stdout.take(), "before");
+        assert_eq!(stderr.take(), "warned");
+
+        let url = "https://example.com/a'b";
+        asking.ask(url.as_bytes(), SIZE);
+        let question = format!(
+            "ap: open in your browser? [y/N] {}",
+            agentfile::print_argument(url)
+        );
+        assert_eq!(stdout.take(), on_the_bottom_row(&question));
+        asking.show(false, b"held ");
+        asking.show(true, b"also held");
+        asking.show(false, b"in order");
+        // A second request draws nothing.
+        asking.ask(b"https://second.example", SIZE);
+        assert_eq!(stdout.take(), "");
+        assert_eq!(stderr.take(), "");
+
+        // Any key but `y` is a no. The line is cleared, and what was held
+        // shows.
+        assert!(asking.answer(b"\r"));
+        assert_eq!(stdout.take(), on_the_bottom_row("") + "held in order");
+        assert_eq!(stderr.take(), "also held");
+        assert!(!asking.answer(b"y"));
+        asking.show(false, b"after");
+        assert_eq!(stdout.take(), "after");
+    }
+
+    #[test]
+    fn a_question_wider_than_the_terminal_stops_before_its_last_column() {
+        let (stdout, stderr) = (Sent::default(), Sent::default());
+        let asking = Asking::new(stdout.clone(), stderr);
+        let url = format!("https://example.com/{}", "a".repeat(200));
+        asking.ask(
+            url.as_bytes(),
+            Size {
+                rows: 5,
+                columns: 40,
+            },
+        );
+        let question = format!("ap: open in your browser? [y/N] {url}");
+        assert_eq!(stdout.take(), on_row(5, &question[..39]));
+        // The answer clears the row it was asked on.
+        assert!(asking.answer(b"n"));
+        assert_eq!(stdout.take(), on_row(5, ""));
+    }
+
+    #[test]
+    fn a_refused_url_asks_nothing_and_holds_nothing() {
+        let (stdout, stderr) = (Sent::default(), Sent::default());
+        let asking = Asking::new(stdout.clone(), stderr);
+        asking.ask(b"http://example.com", SIZE);
+        asking.ask(b"-https://example.com", SIZE);
+        asking.show(false, b"shown");
+        assert_eq!(stdout.take(), "shown");
+        assert!(!asking.answer(b"y"));
+    }
+
+    // spec(Run): Past 1 MiB of it, the question closes as a no.
+    #[test]
+    fn output_past_what_is_held_closes_the_question_as_a_no() {
+        let (stdout, stderr) = (Sent::default(), Sent::default());
+        let asking = Asking::new(stdout.clone(), stderr.clone());
+        asking.ask(b"https://example.com", SIZE);
+        stdout.take();
+        let half = vec![b'a'; HELD / 2];
+        asking.show(false, &half);
+        asking.show(true, &half);
+        assert_eq!(stdout.take(), "");
+        // One more byte is past it: the question goes, what it held shows,
+        // and then the byte.
+        asking.show(false, b"b");
+        let held = String::from_utf8(half).unwrap();
+        assert_eq!(stdout.take(), on_the_bottom_row("") + &held + "b");
+        assert_eq!(stderr.take(), held);
+        assert!(!asking.answer(b"y"));
+    }
+
+    #[test]
+    fn once_your_keys_end_a_question_closes_and_nothing_more_is_asked() {
+        let (stdout, stderr) = (Sent::default(), Sent::default());
+        let asking = Asking::new(stdout.clone(), stderr);
+        asking.ask(b"https://example.com", SIZE);
+        asking.show(false, b"held");
+        stdout.take();
+        asking.end();
+        assert_eq!(stdout.take(), on_the_bottom_row("") + "held");
+        asking.ask(b"https://example.com", SIZE);
+        asking.show(false, b"shown");
+        assert_eq!(stdout.take(), "shown");
+        assert!(!asking.answer(b"y"));
+    }
+
+    #[test]
+    fn output_held_back_takes_a_piece_for_each_change_of_stream() {
+        let (stdout, stderr) = (Sent::default(), Sent::default());
+        let asking = Asking::new(stdout.clone(), stderr.clone());
+        asking.ask(b"https://example.com", SIZE);
+        for _ in 0..1000 {
+            asking.show(false, b"");
+            asking.show(false, b"o");
+        }
+        asking.show(true, b"e");
+        asking.show(true, b"");
+        asking.show(false, b"o");
+        assert_eq!(asking.lock().held.len(), 3);
+        stdout.take();
+        assert!(asking.answer(b"n"));
+        assert_eq!(stdout.take(), on_the_bottom_row("") + &"o".repeat(1001));
+        assert_eq!(stderr.take(), "e");
     }
 }

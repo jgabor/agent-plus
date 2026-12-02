@@ -2,6 +2,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStringExt;
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -71,6 +72,12 @@ fn main() -> ExitCode {
         let name = args.first().map(|name| name.to_string_lossy());
         eprintln!("ap exec: {}: {error}", name.unwrap_or_default());
         return ExitCode::from(guest::agent::status_of_failure(&error));
+    }
+    let name = program.as_deref().map(Path::new).and_then(Path::file_name);
+    if name == Path::new(guest::agent::OPENER).file_name() {
+        // A harness in the guest runs this, where the init bound it, to open
+        // a URL.
+        return ExitCode::from(guest::agent::ask_to_open(&args));
     }
     if program.as_deref() == Some(OsStr::new(ap::runs::RUN_PROCESS)) {
         ap::runs::leave_terminal_signals();

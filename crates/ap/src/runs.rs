@@ -652,6 +652,16 @@ impl Execs {
             });
             let _ = writer.shutdown(Shutdown::Both);
         });
+        // While the window is full, nothing reads `connection`, so another
+        // thread watches it for a failure. It ends once the writer has shut
+        // it down.
+        if let Ok(watched) = connection.try_clone() {
+            let window = Arc::clone(&window);
+            thread::spawn(move || {
+                wait_for_failure(&watched);
+                window.close();
+            });
+        }
         let mut reader = &connection;
         let mut buffer = vec![0; MAX_OUTPUT];
         let ended = loop {
@@ -674,8 +684,10 @@ impl Execs {
     }
 }
 
-/// The first connection to `listener` within `wait`, or `None`.
+/// The first connection to `listener` within `wait`, or `None`. One that
+/// ends before it is taken is passed over.
 fn accept_within(listener: &TcpListener, wait: Duration) -> Option<TcpStream> {
+    listener.set_nonblocking(true).ok()?;
     let deadline = Instant::now() + wait;
     let mut waiting = libc::pollfd {
         fd: listener.as_raw_fd(),
@@ -688,11 +700,40 @@ fn accept_within(listener: &TcpListener, wait: Duration) -> Option<TcpStream> {
         // SAFETY: `waiting` is one valid `pollfd`, which outlives the call.
         match unsafe { libc::poll(&mut waiting, 1, timeout) } {
             0 => return None,
-            ready if ready > 0 => return listener.accept().ok().map(|(connection, _)| connection),
+            ready if ready > 0 => match listener.accept() {
+                Ok((connection, _)) => {
+                    // A taken connection may share the listener's mode.
+                    connection.set_nonblocking(false).ok()?;
+                    return Some(connection);
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::Interrupted
+                            | io::ErrorKind::ConnectionAborted
+                    ) => {}
+                Err(_) => return None,
+            },
             _ if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
             _ => return None,
         }
     }
+}
+
+/// Waits until `socket` fails, as when its other end resets it, or is shut
+/// down both ways. Its other end ending what it sends is neither, so a
+/// half-closed connection still passes what is left. It reads nothing.
+fn wait_for_failure(socket: &impl AsRawFd) {
+    let mut watched = libc::pollfd {
+        fd: socket.as_raw_fd(),
+        events: 0,
+        revents: 0,
+    };
+    // SAFETY: `watched` is one valid `pollfd`, which outlives each call.
+    while unsafe { libc::poll(&mut watched, 1, -1) } < 0
+        && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+    {}
 }
 
 /// Waits until the other end of `socket` hangs up, or this end shuts down.
@@ -1411,6 +1452,7 @@ mod tests {
     }
 
     /// `Execs` with no `ap exec`, and the run process's end of its stream.
+    #[cfg(target_os = "linux")]
     fn execs() -> (Arc<Execs>, UnixStream) {
         let (to_run, run) = UnixStream::pair().unwrap();
         let execs = Arc::new(Execs {
@@ -1423,6 +1465,7 @@ mod tests {
 
     /// The next message the run process reads for a command: its id, tag,
     /// and body.
+    #[cfg(target_os = "linux")]
     fn for_exec(run: &mut UnixStream) -> (u32, u8, Vec<u8>) {
         let (tag, body) = read_frame(run).unwrap().unwrap();
         assert_eq!(tag, FOR_EXEC);
@@ -1431,30 +1474,45 @@ mod tests {
         (u32::from_le_bytes(*id), *tag, body.to_vec())
     }
 
-    fn callback() -> (TcpListener, u16) {
+    /// A callback bound on a free port, its port, and its socket's inode.
+    #[cfg(target_os = "linux")]
+    fn callback() -> (TcpListener, u16, u64) {
+        use std::os::unix::fs::MetadataExt;
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        (listener, port)
+        let socket = format!("/proc/self/fd/{}", listener.as_raw_fd());
+        let inode = std::fs::metadata(socket).unwrap().ino();
+        (listener, port, inode)
+    }
+
+    /// Whether the TCP socket with this inode is still open. Another socket
+    /// may take its port once it closes, but not its inode while it is open.
+    #[cfg(target_os = "linux")]
+    fn is_open(inode: u64) -> bool {
+        let table = std::fs::read_to_string("/proc/self/net/tcp").unwrap();
+        let inode = inode.to_string();
+        table
+            .lines()
+            .any(|line| line.split_whitespace().nth(9) == Some(&*inode))
     }
 
     // spec(Run): When the URL names such a callback as its `redirect_uri`, as the harness's own sign-in page and an MCP server's OAuth page do, `ap` binds that callback port on the host's `127.0.0.1` and forwards one connection into the guest, or gives up after five minutes.
     // spec(Run): It relays that connection without parsing it, so the guest sees whatever the browser sends, which can include cookies your browser holds for other apps on `localhost`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_callback_forwards_one_connection_as_it_is_and_refuses_the_next() {
         let (execs, mut run) = execs();
-        let (listener, port) = callback();
+        let (listener, port, inode) = callback();
         execs.forward_one(listener, port, CALLBACK_WAIT);
         let mut browser = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
 
         // The guest is asked to connect to the same port on its loopback,
-        // and the port on the host is closed by then.
+        // and the callback is closed by then, so it takes no other.
         let (id, tag, body) = for_exec(&mut run);
         assert_eq!(tag, EXEC);
         let request = ToGuest::read(&mut body.as_slice()).unwrap();
         assert_eq!(request, Some(ToGuest::Connect(port)));
-        let second = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port));
-        let refused = second.map(drop).unwrap_err();
-        assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
+        assert!(!is_open(inode));
 
         // Bytes pass both ways as they are, whatever they hold.
         let sent = b"GET /callback?code=1 HTTP/1.1\r\nCookie: a=b\r\n\r\n\0\xff\x1b[2J";
@@ -1483,27 +1541,19 @@ mod tests {
     }
 
     // spec(Run): When the URL names such a callback as its `redirect_uri`, as the harness's own sign-in page and an MCP server's OAuth page do, `ap` binds that callback port on the host's `127.0.0.1` and forwards one connection into the guest, or gives up after five minutes.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_callback_that_gets_no_connection_in_time_is_closed() {
         assert_eq!(CALLBACK_WAIT, Duration::from_secs(5 * 60));
         let (execs, mut run) = execs();
-        let (listener, port) = callback();
+        let (listener, port, inode) = callback();
         execs.forward_one(listener, port, Duration::from_millis(100));
-        // Binding the port takes no connection, and works once it is free.
+        // A guard against a hang, far past the slowest run.
         let guard = Instant::now() + Duration::from_secs(60);
-        let freed = loop {
-            match TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)) {
-                Ok(freed) => break freed,
-                Err(_) => assert!(Instant::now() < guard, "the callback stayed bound"),
-            }
+        while is_open(inode) {
+            assert!(Instant::now() < guard, "the callback stayed bound");
             thread::yield_now();
-        };
-        drop(freed);
-        let late = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port));
-        assert_eq!(
-            late.map(drop).unwrap_err().kind(),
-            io::ErrorKind::ConnectionRefused
-        );
+        }
         // Nothing reached the run, whose stream ends once nothing holds it.
         drop(execs);
         let mut sent = Vec::new();
@@ -1511,15 +1561,40 @@ mod tests {
         assert_eq!(sent, b"");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_callback_whose_browser_fails_resets_the_guest_s_connection() {
         let (execs, mut run) = execs();
-        let (listener, port) = callback();
+        let (listener, port, _) = callback();
         execs.forward_one(listener, port, CALLBACK_WAIT);
         let browser = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
         let (id, tag, _) = for_exec(&mut run);
         assert_eq!(tag, EXEC);
-        // A close that lingers for no time is a reset.
+        reset(browser);
+        assert_eq!(for_exec(&mut run), (id, HUNG_UP, Vec::new()));
+    }
+
+    /// How many bytes wait unread in this process's connection on the host's
+    /// loopback from port `peer` to port `port`.
+    #[cfg(target_os = "linux")]
+    fn unread(port: u16, peer: u16) -> u32 {
+        let (local, remote) = (
+            format!("0100007F:{port:04X}"),
+            format!("0100007F:{peer:04X}"),
+        );
+        let table = std::fs::read_to_string("/proc/self/net/tcp").unwrap();
+        let line = table
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>())
+            .find(|columns| columns.get(1) == Some(&&*local) && columns.get(2) == Some(&&*remote))
+            .unwrap();
+        let (_, rx) = line[4].split_once(':').unwrap();
+        u32::from_str_radix(rx, 16).unwrap()
+    }
+
+    /// Closes `connection` so that its other end reads a reset.
+    #[cfg(target_os = "linux")]
+    fn reset(connection: TcpStream) {
         let linger = libc::linger {
             l_onoff: 1,
             l_linger: 0,
@@ -1527,7 +1602,7 @@ mod tests {
         // SAFETY: `linger` is the option's own type, and outlives the call.
         let set = unsafe {
             libc::setsockopt(
-                browser.as_raw_fd(),
+                connection.as_raw_fd(),
                 libc::SOL_SOCKET,
                 libc::SO_LINGER,
                 (&raw const linger).cast(),
@@ -1535,7 +1610,34 @@ mod tests {
             )
         };
         assert_eq!(set, 0);
-        drop(browser);
+        drop(connection);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_browser_that_fails_while_the_guest_takes_nothing_ends_the_relay() {
+        let (execs, mut run) = execs();
+        // A guard against a hang, far past the slowest run.
+        run.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        let (listener, port, _) = callback();
+        execs.forward_one(listener, port, CALLBACK_WAIT);
+        let mut browser = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
+        let peer = browser.local_addr().unwrap().port();
+        let (id, tag, _) = for_exec(&mut run);
+        assert_eq!(tag, EXEC);
+        // The guest takes nothing, so the window fills, one byte a message.
+        for _ in 1..EXEC_WINDOW {
+            browser.write_all(b"x").unwrap();
+            assert_eq!(for_exec(&mut run), (id, INPUT, b"x".to_vec()));
+        }
+        // The relay reads one more byte, and waits for room to send it.
+        browser.write_all(b"y").unwrap();
+        let guard = Instant::now() + Duration::from_secs(60);
+        while unread(port, peer) > 0 {
+            assert!(Instant::now() < guard, "the relay never read");
+            thread::yield_now();
+        }
+        reset(browser);
         assert_eq!(for_exec(&mut run), (id, HUNG_UP, Vec::new()));
     }
 

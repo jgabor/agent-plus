@@ -1621,30 +1621,52 @@ fn callback_input(input: &str) -> bool {
     ours.is_some()
 }
 
-/// Whether `ours`, the callback `ap` reads in `input`, is the one iri-string
-/// reads: the first `redirect_uri` in the query, by its name with its
-/// escapes decoded, whose value, decoded once, is `http` to `localhost` or
+/// Whether `ours`, the callback `ap` reads in `input`, is the one it should
+/// read. iri-string finds the query, and decodes each escape, and the pairs
+/// are split as WHATWG's `application/x-www-form-urlencoded` parser splits
+/// them: on `&`, then at the first `=`, with `+` for a space, and a pair
+/// with no `=` as a name with an empty value. The first `redirect_uri`
+/// counts, and iri-string reads its value: `http` to `localhost` or
 /// `127.0.0.1` with a port and no user, in any case but the address's.
-/// Where iri-string refuses `input`, or the decoded value, as a URI, `ap`
-/// may still read a port, as a browser would.
+/// Where iri-string refuses `input`, or that value, as a URI, `ap` may still
+/// read a port, as a browser would.
 fn same_callback(input: &str, ours: Option<u16>) {
     use iri_string::percent_encode::decode::decode_whatwg_bytes;
     use iri_string::types::{UriReferenceStr, UriStr};
-    let Some(query) = UriReferenceStr::new(input)
-        .ok()
-        .and_then(|uri| Some(uri.query_str()?.to_owned()))
-    else {
+    let Ok(uri) = UriReferenceStr::new(input) else {
         return;
     };
-    let value = query.split('&').find_map(|pair| {
-        let (name, value) = pair.split_once('=')?;
-        (decode_whatwg_bytes(name.as_bytes()).into_bytes() == &b"redirect_uri"[..]).then_some(value)
+    let form = |text: &str| {
+        decode_whatwg_bytes(text.replace('+', " ").as_bytes())
+            .into_bytes()
+            .into_owned()
+    };
+    let value = uri.query_str().and_then(|query| {
+        query
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| match pair.find('=') {
+                Some(at) => (form(&pair[..at]), form(&pair[at + 1..])),
+                None => (form(pair), Vec::new()),
+            })
+            .find(|(name, _)| name == b"redirect_uri")
     });
-    let Some(value) = value else {
-        assert_eq!(ours, None, "{input:?}");
+    let Some((_, value)) = value else {
+        assert_eq!(
+            ours, None,
+            "ap read a callback in {input:?}, which names none"
+        );
         return;
     };
-    let Ok(redirect) = decode_whatwg_bytes(value.as_bytes()).into_string() else {
+    // Whatever iri-string reads, a callback is a value that starts so.
+    let http = value
+        .get(..7)
+        .is_some_and(|start| start.eq_ignore_ascii_case(b"http://"));
+    assert!(
+        http || ours.is_none(),
+        "ap read {ours:?} in {input:?}, past its redirect_uri"
+    );
+    let Ok(redirect) = String::from_utf8(value) else {
         return;
     };
     let Ok(redirect) = UriStr::new(&redirect) else {
@@ -1661,7 +1683,10 @@ fn same_callback(input: &str, ours: Option<u16>) {
         }
         port.parse::<u16>().ok().filter(|port| *port != 0)
     });
-    assert_eq!(ours, theirs, "{input:?}: the redirect {redirect}");
+    assert_eq!(
+        ours, theirs,
+        "ap read {ours:?} in {input:?}: the redirect {redirect}"
+    );
 }
 
 /// Reads `input` with our JSON reader and with serde_json. Returns whether
@@ -4015,6 +4040,53 @@ mod tests {
     #[should_panic(expected = "ap asked")]
     fn a_question_about_another_scheme_is_found() {
         same_open("http://example.com", Some("http://example.com"));
+    }
+
+    #[test]
+    fn the_callback_corpus_names_the_callbacks_it_should() {
+        let callback = TARGETS
+            .iter()
+            .find(|target| target.name == "callback")
+            .unwrap();
+        let named: Vec<bool> = callback
+            .corpus
+            .iter()
+            .map(|input| callback_input(input))
+            .collect();
+        assert_eq!(named, [false, true, true, true, false, false, false]);
+    }
+
+    #[test]
+    #[should_panic(expected = "ap read None")]
+    fn a_callback_not_read_is_found() {
+        same_callback("https://a.example/?redirect_uri=http://localhost:1/", None);
+    }
+
+    #[test]
+    #[should_panic(expected = "names none")]
+    fn a_callback_read_in_a_url_with_no_query_is_found() {
+        same_callback(
+            "https://a.example/#?redirect_uri=http://localhost:1/",
+            Some(1),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "ap read Some(1)")]
+    fn a_callback_read_past_an_empty_redirect_uri_is_found() {
+        same_callback(
+            "https://a.example/?redirect_uri&redirect_uri=http://localhost:1/",
+            Some(1),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "ap read Some(1)")]
+    fn a_callback_read_with_a_user_is_found() {
+        same_callback(
+            "https://a.example/?redirect_uri=http://a@localhost:1/",
+            Some(1),
+        );
     }
 
     #[test]

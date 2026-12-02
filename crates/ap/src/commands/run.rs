@@ -1846,21 +1846,6 @@ mod tests {
         assert_eq!(stdout.take(), on_row(5, ""));
     }
 
-    // spec(Run): This needs no grant, because it happens only for a page you confirmed, and only once.
-    #[test]
-    fn a_no_binds_no_callback() {
-        let free = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = free.local_addr().unwrap().port();
-        drop(free);
-        let (stdout, stderr) = (Sent::default(), Sent::default());
-        let asking = Asking::new(stdout.clone(), stderr, None);
-        let url = format!("https://example.com/?redirect_uri=http://localhost:{port}/callback");
-        asking.ask(url.as_bytes(), SIZE);
-        assert!(asking.answer(b"n"));
-        // Nothing holds the port.
-        drop(std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).unwrap());
-    }
-
     #[test]
     fn a_refused_url_asks_nothing_and_holds_nothing() {
         let (stdout, stderr) = (Sent::default(), Sent::default());

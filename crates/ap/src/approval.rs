@@ -256,14 +256,15 @@ fn openable(url: &[u8]) -> Option<&str> {
 /// The port of the local callback that `url` names as its `redirect_uri`,
 /// by **Sign-in** under SPEC.md's Run section: `http://localhost:<port>` or
 /// `http://127.0.0.1:<port>`, with any path, query, or fragment after it.
-/// The name and the value are read with their escapes decoded, once, and
-/// the first `redirect_uri` in the query counts. The scheme and the name are
-/// read in any case, as a browser reads them.
+/// The parameter's name and value are read with their escapes decoded,
+/// once, and the first `redirect_uri` in the query counts, even one with no
+/// `=`, which has an empty value. The scheme and the host name are read in
+/// any case, as a browser reads them.
 pub fn callback(url: &str) -> Option<u16> {
     let before_fragment = url.split('#').next().unwrap_or_default();
     let (_, query) = before_fragment.split_once('?')?;
     let value = query.split('&').find_map(|pair| {
-        let (name, value) = pair.split_once('=')?;
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         (decoded(name) == b"redirect_uri").then_some(value)
     })?;
     let redirect = decoded(value);
@@ -504,6 +505,8 @@ mod tests {
             "https://a.example/?redirect_uri=http%3A%2F%2Fevil.example%2F%3Flocalhost%3A1",
             "https://a.example/?redirect_uri=http%253A%252F%252Flocalhost%253A1",
             "https://a.example/?redirect_uri=%ff",
+            // The first one has an empty value.
+            "https://a.example/?redirect_uri&redirect_uri=http://localhost:1/",
         ] {
             assert_eq!(callback(url), None, "{url}");
         }

@@ -1171,9 +1171,27 @@ fn free_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
-/// Whether nothing on the host's loopback holds `port`.
-fn is_free(port: u16) -> bool {
-    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+/// Whether the process `pid` listens on `port` over TCP. It looks at that
+/// process's own sockets, so another program that takes the port changes
+/// nothing.
+fn listens(pid: u32, port: u16) -> bool {
+    let held: Vec<String> = fs::read_dir(format!("/proc/{pid}/fd"))
+        .unwrap()
+        .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
+        .filter_map(|target| {
+            let inode = target
+                .to_str()?
+                .strip_prefix("socket:[")?
+                .strip_suffix(']')?;
+            Some(inode.to_owned())
+        })
+        .collect();
+    let local = format!(":{port:04X}");
+    let table = fs::read_to_string(format!("/proc/{pid}/net/tcp")).unwrap();
+    table.lines().skip(1).any(|line| {
+        let columns: Vec<&str> = line.split_whitespace().collect();
+        columns[1].ends_with(&local) && columns[3] == "0A" && held.iter().any(|h| h == columns[9])
+    })
 }
 
 /// A sign-in page on the host's loopback, which answers one request as a
@@ -1236,7 +1254,6 @@ fn ask(scratch: &Scratch, run: &mut Interactive, name: &str, url: &str, asked: u
     });
 }
 
-// spec(Run): Sign-in pages often redirect to a local callback (`http://localhost:<port>` or `http://127.0.0.1:<port>`).
 // spec(Run): When the URL names such a callback as its `redirect_uri`, as the harness's own sign-in page and an MCP server's OAuth page do, `ap` binds that callback port on the host's `127.0.0.1` and forwards one connection into the guest, or gives up after five minutes.
 // spec(Run): It relays that connection without parsing it, so the guest sees whatever the browser sends, which can include cookies your browser holds for other apps on `localhost`.
 // spec(Run): The guest chooses the port, through the URL.
@@ -1253,6 +1270,7 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
     let rows = scratch.ps();
     let name = rows[0].split_whitespace().next().unwrap().to_owned();
     let unblocked = "SigBlk:\t0000000000000000\n";
+    let pid = run.run.0.id();
 
     // A harness signs in through a page whose URL names its callback on
     // `localhost`, encoded, and listens on IPv6, as Node does for that name.
@@ -1264,7 +1282,9 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
     );
     let url = format!("https://sign-in.example{target}");
     ask(&scratch, &mut run, &name, &url, 1, b'y');
+    // The callback is bound before the opener starts.
     assert_eq!(opened_once(&opened, 3), format!("1\n{url}\n{unblocked}"));
+    assert!(listens(pid, port));
     // Your browser loads the page, which this test serves, and follows its
     // redirect to the callback, which reaches the guest.
     let redirected = browse(page, &target);
@@ -1281,15 +1301,16 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
         request.contains("\r\nCookie: other-app=kept\r\n"),
         "{request:?}"
     );
-    // Only once.
-    let again = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).map(drop);
-    assert_eq!(again.unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+    // Only once: the callback closed when it took the connection.
+    assert!(!listens(pid, port));
 
     // A callback on `127.0.0.1`, as written, reaches IPv4.
     let port = free_port();
     let server = serve_callback(&scratch, &name, "127.0.0.1", port);
     let url = format!("https://sign-in.example/?redirect_uri=http://127.0.0.1:{port}/cb");
     ask(&scratch, &mut run, &name, &url, 2, b'y');
+    // The callback is bound before the opener starts.
+    opened_once(&opened, 6);
     let answer = browse(port, "/cb?code=2");
     assert!(answer.ends_with("signed in"), "{answer:?}");
     let request = callback_request(server);
@@ -1302,7 +1323,7 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
     let port = free_port();
     let url = format!("https://sign-in.example/?redirect_uri=http://localhost:{port}/");
     ask(&scratch, &mut run, &name, &url, 3, b'n');
-    assert!(is_free(port));
+    assert!(!listens(pid, port));
     let url = format!("https://sign-in.example/?next=http://localhost:{port}/");
     ask(&scratch, &mut run, &name, &url, 4, b'y');
     let lines = opened_once(&opened, 9);
@@ -1310,7 +1331,7 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
         lines.ends_with(&format!("1\n{url}\n{unblocked}")),
         "{lines:?}"
     );
-    assert!(is_free(port));
+    assert!(!listens(pid, port));
 
     // A callback port that another program on your host holds forwards
     // nothing, and the page opens all the same.
@@ -1323,6 +1344,8 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
         lines.ends_with(&format!("1\n{url}\n{unblocked}")),
         "{lines:?}"
     );
+    assert!(!listens(pid, port));
+    drop(held);
 
     run.type_line("exit");
     assert_eq!(run.exit_status().code(), Some(STATUS));

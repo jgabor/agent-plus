@@ -26,7 +26,7 @@ use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::channel::{self, Channel};
 use smithay::reexports::calloop::generic::Generic;
-use smithay::reexports::calloop::{EventLoop, Interest, LoopSignal, PostAction};
+use smithay::reexports::calloop::{self, EventLoop, InsertError, Interest, LoopSignal, PostAction};
 use smithay::reexports::wayland_server::backend::ClientData;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
@@ -49,6 +49,7 @@ use smithay::{
 };
 use std::fs::File;
 use std::io;
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
@@ -116,57 +117,35 @@ impl Socket {
         };
         let state = State::new(&display, event_loop.get_signal(), screen)?;
         let handle = event_loop.handle();
-        let failed = |error: smithay::reexports::calloop::InsertError<_>| {
-            io::Error::other(error.to_string())
-        };
         let clients = display.backend().poll_fd().try_clone_to_owned()?;
         handle
-            .insert_source(
-                Generic::new(
-                    clients,
-                    Interest::READ,
-                    smithay::reexports::calloop::Mode::Level,
-                ),
-                |_, _, running: &mut Running| {
-                    running.display.dispatch_clients(&mut running.state)?;
-                    Ok(PostAction::Continue)
-                },
-            )
-            .map_err(failed)?;
+            .insert_source(readable(clients), |_, _, running: &mut Running| {
+                running.display.dispatch_clients(&mut running.state)?;
+                Ok(PostAction::Continue)
+            })
+            .map_err(not_inserted)?;
         self.0.set_nonblocking(true)?;
         handle
-            .insert_source(
-                Generic::new(
-                    self.0,
-                    Interest::READ,
-                    smithay::reexports::calloop::Mode::Level,
-                ),
-                |_, socket, running: &mut Running| {
-                    loop {
-                        match socket.accept() {
-                            Ok((stream, _)) => {
-                                running
-                                    .display
-                                    .handle()
-                                    .insert_client(stream, Arc::new(ClientState::default()))?;
-                            }
-                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                            Err(error) => return Err(error),
+            .insert_source(readable(self.0), |_, socket, running: &mut Running| {
+                loop {
+                    match socket.accept() {
+                        Ok((stream, _)) => {
+                            running
+                                .display
+                                .handle()
+                                .insert_client(stream, Arc::new(ClientState::default()))?;
                         }
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(error) => return Err(error),
                     }
-                    Ok(PostAction::Continue)
-                },
-            )
-            .map_err(|error| io::Error::other(error.to_string()))?;
+                }
+                Ok(PostAction::Continue)
+            })
+            .map_err(not_inserted)?;
         for device in inputs {
             handle
-                .insert_source(
-                    Generic::new(
-                        device,
-                        Interest::READ,
-                        smithay::reexports::calloop::Mode::Level,
-                    ),
-                    |_, device, running: &mut Running| match input::read(device) {
+                .insert_source(readable(device), |_, device, running: &mut Running| {
+                    match input::read(device) {
                         Ok(events) => {
                             for event in events {
                                 running.state.input(event);
@@ -177,9 +156,9 @@ impl Socket {
                             eprintln!("compositor: an input device stopped: {error}");
                             Ok(PostAction::Remove)
                         }
-                    },
-                )
-                .map_err(|error| io::Error::other(error.to_string()))?;
+                    }
+                })
+                .map_err(not_inserted)?;
         }
         if let Some(requests) = requests {
             handle
@@ -191,7 +170,7 @@ impl Socket {
                     }
                     channel::Event::Closed => running.state.stop.stop(),
                 })
-                .map_err(|error| io::Error::other(error.to_string()))?;
+                .map_err(not_inserted)?;
         }
         let mut running = Running { display, state };
         event_loop.run(None, &mut running, |running| {
@@ -209,6 +188,15 @@ impl From<UnixListener> for Socket {
     fn from(listener: UnixListener) -> Self {
         Self(listener)
     }
+}
+
+/// A source that wakes the event loop while `fd` has something to read.
+fn readable<F: AsFd>(fd: F) -> Generic<F> {
+    Generic::new(fd, Interest::READ, calloop::Mode::Level)
+}
+
+fn not_inserted<T>(error: InsertError<T>) -> io::Error {
+    io::Error::other(error.error)
 }
 
 /// What the event loop's callbacks reach.
@@ -329,18 +317,19 @@ impl State {
             return;
         }
         let damage = mem::take(&mut self.damage);
+        // Bottom first, so that each window covers the ones under it.
+        let windows: Vec<(WlSurface, Point<i32, Logical>)> = (self.space.elements())
+            .filter_map(|window| {
+                let surface = window.toplevel()?.wl_surface().clone();
+                Some((surface, self.origin(window)?))
+            })
+            .collect();
         if let Some(screen) = &mut self.screen {
             let mut canvas = screen.canvas();
             for clip in &damage {
                 blit::clear(&mut canvas, *clip);
-                for window in self.space.elements() {
-                    let origin = self
-                        .space
-                        .element_location(window)
-                        .map(|at| at - window.geometry().loc);
-                    if let (Some(origin), Some(toplevel)) = (origin, window.toplevel()) {
-                        draw_surface(&mut canvas, toplevel.wl_surface(), origin, *clip);
-                    }
+                for (surface, origin) in &windows {
+                    draw_surface(&mut canvas, surface, *origin, *clip);
                 }
             }
             if let Err(error) = screen.flush(&damage) {
@@ -426,7 +415,7 @@ impl State {
                 // The wheel turns up for a positive step, and Wayland scrolls
                 // down for a positive value.
                 let (axis, steps) = match code {
-                    REL_WHEEL => (Axis::Vertical, -value),
+                    REL_WHEEL => (Axis::Vertical, value.saturating_neg()),
                     _ => (Axis::Horizontal, value),
                 };
                 let frame = AxisFrame::new(time)
@@ -510,7 +499,7 @@ fn draw_surface(canvas: &mut Canvas, surface: &WlSurface, origin: Point<i32, Log
     });
 }
 
-fn rect(rectangle: Rectangle<i32, Logical>) -> Rect {
+fn rect<Kind>(rectangle: Rectangle<i32, Kind>) -> Rect {
     Rect {
         x: rectangle.loc.x,
         y: rectangle.loc.y,
@@ -534,12 +523,7 @@ fn reported_damage(surface: &WlSurface) -> Vec<Rect> {
         (attributes.current().damage.iter())
             .map(|damage| match damage {
                 Damage::Surface(area) => rect(*area),
-                Damage::Buffer(area) => Rect {
-                    x: area.loc.x,
-                    y: area.loc.y,
-                    width: area.size.w,
-                    height: area.size.h,
-                },
+                Damage::Buffer(area) => rect(*area),
             })
             .collect()
     })

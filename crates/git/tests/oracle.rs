@@ -3,11 +3,13 @@
 //! the same from the crate and from `git cat-file`, `git rev-parse`, and
 //! `git for-each-ref`, whether the object is loose or packed.
 
+use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::Mutex;
 
 use git::{Error, Id, Kind, Object, Repository, Target, TreeEntry};
 
@@ -15,11 +17,19 @@ mod plant;
 
 use plant::{delta_header, entry_header, plant_pack, ref_delta, whole};
 
+/// A new, empty directory that only the test that names it uses. Tests run
+/// at once, so two that shared one would each see the other's objects.
 fn scratch(name: &str) -> PathBuf {
+    static NAMES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let new = NAMES.lock().unwrap().insert(name.to_string());
+    assert!(new, "two tests use the scratch directory {name}");
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("git")
         .join(name);
-    let _ = fs::remove_dir_all(&dir);
+    match fs::remove_dir_all(&dir) {
+        Err(e) if e.kind() != ErrorKind::NotFound => panic!("{}: {e}", dir.display()),
+        _ => {}
+    }
     fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -278,8 +288,11 @@ fn name_of(raw: &[u8]) -> String {
 fn a_loose_object_whose_size_disagrees_with_its_header_is_refused() {
     // `git cat-file` reads these leniently, so `git fsck` is the oracle.
     // Each is named by its hash, so fsck can object only to its contents.
-    for raw in [&b"blob 3\0four"[..], b"blob 5\0four"] {
-        let root = init("size");
+    for (n, raw) in [&b"blob 3\0four"[..], b"blob 5\0four"]
+        .into_iter()
+        .enumerate()
+    {
+        let root = init(&format!("size-{n}"));
         let hex = name_of(raw);
         plant(&root, &hex, raw);
         let out = output(&root, &["fsck", "--strict"], b"");
@@ -384,7 +397,7 @@ fn a_repository_with_no_commits_has_no_refs() {
 
 #[test]
 fn a_name_git_would_refuse_is_refused() {
-    let root = init("names");
+    let root = init("refused-names");
     commit(&root, "a", b"a\n");
     let repo = Repository::at(root.join(".git"));
     for name in [

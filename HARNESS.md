@@ -1313,7 +1313,8 @@ PR's proof and its squash. The refresh lets both go before it proves `main`.
    and says the issue's label is gone only if it is. It comments once for each
    head, so a later run that fails the same head again posts nothing. Either way
    auto-merge stays armed, so the PR merges once a refresh proves it, without
-   another approval.
+   another approval, unless the worker's new list says more than the owner
+   approved, which turns it off.
 
 Before each proof, `refresh` prints `refresh: proving PR 5 (1 of 2)`. A
 proven PR that stays open says why in a line of its own. The owner reads a
@@ -1579,16 +1580,18 @@ start to fail on timing, lower the worker slots on Linux, first back to 5.
 - Add `auto:*` labels to top-level issues. The triage comment on `Roadmap
   details` says which unlabeled issues are ready, which need an answer, and
   which parents are ready to close.
-- Merge each PR that [waits for the owner](#what-waits-for-the-owner) with any
-  merge button once `xtask/gate` is green. A PR comment says why it waits.
+- Merge each PR that [waits for the owner](#what-waits-for-the-owner) by
+  arming its auto-merge, or by clicking Merge, which arms it. A PR comment
+  says why it waits. A worker doesn't prove it, so the [refresh](#refresh)
+  proves it, and merges it.
 - Merge `auto:pr` PRs, revert PRs, and any PR that lowers a hill, the same way.
   A PR comment says what merging a lowered count or a revert accepts.
 - If the PR is behind `main`, arm auto-merge on it, or click Merge, which
   arms it. That is the approval. The [refresh](#refresh) then proves the PR
   on the newest `main` and merges it. Nothing proves a waiting PR before it.
 - Don't use Update branch. It adds a commit with no ledger record at the tip
-  and no `xtask/gate` status, so the ruleset blocks the PR, and the next
-  refresh turns it red.
+  and no `xtask/gate` status, so the ruleset blocks the PR until a refresh
+  proves it again, with its bench.
 - Or run `cargo xtask land <pr>`, which proves the PR and squashes it. It is
   the right tool when no refresh will prove the PR, because its issue isn't
   `land-needed` or its refresh failed, or when a budget needs a new bench. It

@@ -959,11 +959,6 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             return Ok(());
         }
         let bytes = self.bytes(path)?;
-        // `mcp` reads only the objects it needs, and refuses a key twice in
-        // those.
-        if let Ok(value) = json::object(&bytes, mcp::MAX_FILE) {
-            once(&value).map_err(|problem| invalid(path, problem))?;
-        }
         let servers = mcp::read_file(format, path, &bytes).map_err(Error::Mcp)?;
         let from = |server| (server, path.to_string());
         self.parts.servers.extend(servers.into_iter().map(from));
@@ -1161,24 +1156,9 @@ fn invalid(path: &str, problem: Problem) -> Error {
 
 /// Refuses a value with a key twice in any one object, however deep.
 fn once(value: &Value) -> Result<(), Problem> {
-    match repeated(value) {
+    match value.repeated() {
         Some(key) => Err(Problem::Repeated(key)),
         None => Ok(()),
-    }
-}
-
-/// A key that appears twice in one object in `value`, after the keys of
-/// the objects it is in. An object's own comes before any in the objects
-/// inside it. `json` bounds how deep this goes.
-pub(crate) fn repeated(value: &Value) -> Option<String> {
-    match value {
-        Value::Object(members) => match json::repeated(members) {
-            Some(key) => Some(key.to_string()),
-            None => (members.iter())
-                .find_map(|(key, value)| Some(format!("{key}.{}", repeated(value)?))),
-        },
-        Value::Array(values) => values.iter().find_map(repeated),
-        _ => None,
     }
 }
 

@@ -556,7 +556,13 @@ pub fn mount_overlay_share(tag: &str, target: &Path) -> io::Result<()> {
         .and_then(|()| fs::create_dir_all(&work))
         .and_then(|()| {
             let options = root::overlay_options(std::slice::from_ref(&target), &upper, &work);
-            mount_with("overlay", &target, "overlay", MS_NOSUID | MS_NODEV, &options)
+            mount_with(
+                "overlay",
+                &target,
+                "overlay",
+                MS_NOSUID | MS_NODEV,
+                &options,
+            )
         });
     let staged = CString::new(stage.as_str()).map_err(io::Error::other)?;
     // SAFETY: the path is a `CString` that outlives the call.

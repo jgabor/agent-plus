@@ -597,7 +597,11 @@ fn a_path_forgotten_while_no_server_serves_is_gone_for_the_next_one() {
     ];
     share::records::forget(&dir, &forgotten).unwrap();
     let text = fs::read(&records).unwrap();
-    assert!(text.starts_with(&whole), "{}", String::from_utf8_lossy(&text));
+    assert!(
+        text.starts_with(&whole),
+        "{}",
+        String::from_utf8_lossy(&text)
+    );
     for gone in ["secret", "gone", "dir"] {
         assert!(!dir.join("tree/upper/held").join(gone).exists(), "{gone}");
     }

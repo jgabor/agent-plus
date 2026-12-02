@@ -909,18 +909,27 @@ fn sign_ins(harness: agentfile::Harness) -> String {
     lines
 }
 
-/// What a run of `harness` with `AUTH login` starts with, and with
-/// `sessions`, `PERSIST sessions` too: each share of the agent's state, in
-/// the order the guest mounts it, with what it keeps and the names that
-/// show the image's files, then the adapter's variables for them, then the
-/// files the run writes, and those it writes only when absent.
-fn login_start(harness: agentfile::Harness, sessions: bool) -> String {
+/// What a run of `harness` starts with, with `AUTH login` when `login`, and
+/// with `PERSIST sessions` and `PERSIST home` when `sessions` and `home`:
+/// each share of the agent's state, in the order the host lists it, with
+/// what it keeps and the paths that show the image's files, then the
+/// adapter's variables for them, then the files the run writes, and those
+/// it writes only when absent.
+fn persisted_start(harness: agentfile::Harness, login: bool, sessions: bool, home: bool) -> String {
     let mut lines = String::new();
-    let (kept, environment) = ap::adapter::persisted(harness, true, sessions);
+    let (kept, environment) = ap::adapter::persisted(harness, login, sessions, home);
     for kept in kept {
         let keeps = match kept.keeps {
             ap::adapter::Keeps::SignIn(names) => names.join(" "),
-            ap::adapter::Keeps::Sessions => "everything".to_owned(),
+            ap::adapter::Keeps::Sessions | ap::adapter::Keeps::Configuration => {
+                "everything".to_owned()
+            }
+            ap::adapter::Keeps::Home(left_out) if left_out.is_empty() => {
+                "everything, over the image's".to_owned()
+            }
+            ap::adapter::Keeps::Home(left_out) => {
+                format!("everything but {}, over the image's", left_out.join(" "))
+            }
         };
         lines.push_str(&format!("share {} keeps {keeps}\n", kept.path));
         if !kept.from_image.is_empty() {
@@ -931,7 +940,7 @@ fn login_start(harness: agentfile::Harness, sessions: bool) -> String {
     for (key, value) in environment {
         lines.push_str(&format!("env {key}={value}\n"));
     }
-    let files = ap::adapter::run_files(harness, "/home/agent", None, true);
+    let files = ap::adapter::run_files(harness, "/home/agent", None, login);
     for (path, _) in files.written {
         lines.push_str(&format!("file {path}\n"));
     }
@@ -949,12 +958,13 @@ fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
         ("claude", agentfile::Harness::Claude),
         ("codex", agentfile::Harness::Codex),
     ] {
-        golden_in(dir, "login.txt", login_start(harness, false).as_bytes());
-        let both = login_start(harness, true);
+        let login = persisted_start(harness, true, false, false);
+        golden_in(dir, "login.txt", login.as_bytes());
+        let both = persisted_start(harness, true, true, false);
         golden_in(dir, "login-sessions.txt", both.as_bytes());
         // Without `AUTH login`, nothing of it is kept, and Claude Code's
         // state is written in place of the image's.
-        let (kept, _) = ap::adapter::persisted(harness, false, true);
+        let (kept, _) = ap::adapter::persisted(harness, false, true, false);
         let paths: Vec<&str> = kept.iter().map(|kept| kept.path).collect();
         let history = match harness {
             agentfile::Harness::Claude => claude::SESSIONS,
@@ -963,6 +973,29 @@ fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
         assert_eq!(paths, [history]);
         let files = ap::adapter::run_files(harness, "/home/agent", None, false);
         assert!(files.absent.is_empty(), "{dir}");
+    }
+}
+
+// spec(PERSIST): | `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` |
+// spec(PERSIST): `PERSIST home` then keeps the rest of that directory too.
+// spec(PERSIST): Without it, `PERSIST home` leaves out the harness's login files.
+// spec(PERSIST): Files the adapter manages (the harness binary and its generated configuration) are regenerated from the image on every run.
+#[test]
+fn each_adapter_keeps_the_whole_home_with_or_without_the_sign_in() {
+    for (dir, harness) in [
+        ("claude", agentfile::Harness::Claude),
+        ("codex", agentfile::Harness::Codex),
+    ] {
+        let home = persisted_start(harness, false, false, true);
+        golden_in(dir, "home.txt", home.as_bytes());
+        let both = persisted_start(harness, true, false, true);
+        golden_in(dir, "login-home.txt", both.as_bytes());
+        // The home keeps the sessions with or without `PERSIST sessions`.
+        for login in [false, true] {
+            let with = persisted_start(harness, login, true, true);
+            let without = persisted_start(harness, login, false, true);
+            assert_eq!(with, without, "{dir} {login}");
+        }
     }
 }
 

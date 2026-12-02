@@ -128,7 +128,10 @@ pub fn forget(state: &Path, paths: &[&[u8]]) -> io::Result<()> {
         .open(state.join("records"))?;
     records.lock()?;
     let text = fs::read(state.join("records"))?;
-    let whole = text.iter().rposition(|&byte| byte == b'\n').map_or(0, |end| end + 1);
+    let whole = text
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .map_or(0, |end| end + 1);
     records.set_len(whole as u64)?;
     let mut lines = Vec::new();
     for path in &there {

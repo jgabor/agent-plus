@@ -60,7 +60,10 @@ fn start(prompt: Option<&[u8]>) -> ToGuest {
             Share {
                 path: b"/home/agent".to_vec(),
                 file: None,
-                from_image: vec![b".claude/settings.json".to_vec(), b".agents/skills".to_vec()],
+                from_image: vec![
+                    b".claude/settings.json".to_vec(),
+                    b".agents/skills".to_vec(),
+                ],
                 overlay: true,
             },
             Share {

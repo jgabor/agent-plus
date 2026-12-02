@@ -1,0 +1,7 @@
+share /home/agent keeps everything, over the image's
+share /home/agent shows the image's .claude/CLAUDE.md .claude/settings.json .claude/skills
+share /home/agent/.claude keeps everything
+share /home/agent/.claude shows the image's CLAUDE.md settings.json skills
+share /home/agent/.claude/projects keeps everything
+env CLAUDE_CONFIG_DIR=/home/agent/.claude
+file /home/agent/.claude/.claude.json when absent

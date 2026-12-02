@@ -5,22 +5,18 @@
 //! `ap run` can't take the connection, or exit, so `ap stop` resumes it.
 //! One in the background of its terminal can be suspended again as soon as
 //! it resumes, before it takes the stop, so `ap stop` resumes it every
-//! [`RESUME_EVERY`] until it hangs up.
+//! [`runs::RESUME_EVERY`] until it hangs up.
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::os::fd::OwnedFd;
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
 
 use ap::runs;
 use store::Runs;
-
-/// How often `ap stop` resumes the `ap run` it waits for.
-const RESUME_EVERY: Duration = Duration::from_millis(10);
 
 /// Reads `ap stop`'s arguments: one run's name. Anything else is bad usage.
 pub fn parse(args: &[OsString]) -> Option<String> {
@@ -65,22 +61,7 @@ fn stop(name: &str) -> Result<(), String> {
         let mut stream = UnixStream::connect(runs::short_path(&opened, &runs::socket_name(name)))?;
         let serving = server(&stream);
         runs::send_stop(&mut stream)?;
-        stream.set_read_timeout(Some(RESUME_EVERY))?;
-        loop {
-            resume(serving.as_ref());
-            match stream.read(&mut [0; 64]) {
-                Ok(0) => return Ok(()),
-                Ok(_) => {}
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::Interrupted
-                    ) => {}
-                Err(error) => return Err(error),
-            }
-        }
+        runs::hold_resuming(&stream, || resume(serving.as_ref()))
     };
     match ask() {
         Err(error) if runs.active(name).map_err(|error| error.to_string())? => {

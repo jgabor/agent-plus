@@ -53,14 +53,7 @@ fn a_merge_removes_trees_no_live_run_holds_before_the_slot() {
     let killed = repo.merge_killed("git rebase", "after");
     assert_eq!(killed.status.code(), None, "{}", stderr(&killed));
     assert!(repo.merge_trees().is_empty(), "{:?}", repo.merge_trees());
-    // Where the xtask of `main` is built, whose name ends as a tree's begins.
-    let checks = fs::read_dir(&repo.temp)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .find(|name| name.starts_with("xtask-checks-"))
-        .unwrap();
-    let named = |number: u64| checks.replace("-checks-", "-merge-") + &format!("-{number}");
-    let (dead, live) = (named(8), named(7));
+    let (dead, live) = (repo.merge_tree(8), repo.merge_tree(7));
     let added = repo.temp.join(&dead).display().to_string();
     repo.git(&["worktree", "add", "-q", "--detach", &added, "HEAD"]);
     fs::create_dir(repo.temp.join(&live)).unwrap();
@@ -151,16 +144,18 @@ fn a_clear_never_lands_inside_another_runs_add() {
     let worktrees = repo.root.join(".git/worktrees");
     let lock = repo.root.join(".git/xtask/worktrees.lock");
     let led = repo.bin.join("led");
+    // Bounded, so that a failed test leaves no wrapper waiting for good.
     let between = format!(
         r#"mkdir -p '{worktrees}'; : > '{led}'; n=0
 until [ ! -d '{worktrees}' ] || {{ [ -f '{lock}' ] && grep -q -- "-> FLOCK .*:$(stat -c %i '{lock}') " /proc/locks; }}; do
-  if [ $n -ge 600 ]; then echo 'no clear came' >&2; exit 125; fi
+  if [ $n -ge {tenths} ]; then echo 'no clear came' >&2; exit 125; fi
   sleep 0.1; n=$((n+1))
 done
 if [ ! -d '{worktrees}' ]; then echo "fatal: could not create directory of '{worktrees}/x': No such file or directory" >&2; exit 128; fi"#,
         worktrees = worktrees.display(),
         led = led.display(),
         lock = lock.display(),
+        tenths = HUNG.as_secs() * 10,
     );
     let add = format!(
         "worktree add -q --no-checkout --detach {}/xtask-merge-",
@@ -178,12 +173,7 @@ if [ ! -d '{worktrees}' ]; then echo "fatal: could not create directory of '{wor
         thread::sleep(Duration::from_millis(10));
     }
     // A tree that a killed run left, which the next run clears.
-    let checks = fs::read_dir(&repo.temp)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .find(|name| name.starts_with("xtask-checks-"))
-        .unwrap();
-    fs::create_dir(repo.temp.join(checks.replace("-checks-", "-merge-") + "-8")).unwrap();
+    fs::create_dir(repo.temp.join(repo.merge_tree(8))).unwrap();
     let land = piped(
         repo.command(env!("CARGO_BIN_EXE_xtask"))
             .args(["land", "10"]),

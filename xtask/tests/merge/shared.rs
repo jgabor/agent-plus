@@ -629,6 +629,17 @@ impl Repo {
             .collect()
     }
 
+    /// The name of PR `number`'s tree, which the merge named by repository
+    /// as it named where it builds the xtask of `main`.
+    fn merge_tree(&self, number: u64) -> String {
+        let checks = fs::read_dir(&self.temp)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .find(|name| name.starts_with("xtask-checks-"))
+            .unwrap();
+        checks.replace("-checks-", "-merge-") + &format!("-{number}")
+    }
+
     fn merge_running(&self, on: &str, command: &str) -> Output {
         self.output(
             self.command(env!("CARGO_BIN_EXE_xtask"))

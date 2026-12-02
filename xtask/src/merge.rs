@@ -1694,16 +1694,8 @@ impl Tree {
 /// directory in it. A removal or a prune that leaves `.git/worktrees` empty
 /// removes it, and an add whose directory it removed fails.
 fn changing_worktrees(root: &Path) -> Result<fs::File, Problem> {
-    let path = lock::directory(root)?.join("worktrees.lock");
-    let problem = |e: io::Error| Problem(format!("couldn't lock {}: {e}", path.display()));
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(problem)?;
-    file.lock().map_err(problem)?;
-    Ok(file)
+    let held = hold(&lock::directory(root)?.join("worktrees"), true)?;
+    Ok(held.expect("a blocking lock is always taken"))
 }
 
 /// The most that a kept `target/` may hold. One proof's Cargo output, from
@@ -1809,7 +1801,8 @@ fn lock_of(tree: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Locks the file beside a tree, or a `Run`, that says a run holds it, or
+/// Locks the file beside a tree, a `Run`, or the worktrees, that says a run
+/// holds it, or
 /// says that one does when `wait` is false. Whoever removes the tree unlinks
 /// the file while it holds the lock, so a lock on a file that is gone is taken
 /// again.

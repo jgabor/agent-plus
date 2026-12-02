@@ -25,3 +25,4 @@ rustix 1.1.6 Sets cfgs from the target, and runs rustc on Rust snippets to probe
 rustversion 1.0.23 Runs only `rustc --version`, and writes the version into OUT_DIR. Compiles nothing.
 thiserror 2.0.21 Writes a module into OUT_DIR, and runs rustc on its own Rust probe for a nightly feature. Compiles no C.
 zerocopy 0.8.66 Reads its own Cargo.toml, runs only `rustc --version`, and sets cfgs from it. Compiles nothing.
+crc32fast 1.5.6 Runs only `rustc --version`, and sets cfgs for intrinsics from it. Compiles nothing.

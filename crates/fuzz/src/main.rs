@@ -1,14 +1,14 @@
 //! Feeds generated text to the code that reads untrusted input, and stops at
 //! the first panic. It needs no fuzzing engine, so it builds on stable. Where
 //! httparse, hyper, h2, iri-string, smoltcp, yaml-rust2's loader,
-//! serde_json, `git`, or `sha1sum` does the same job, a target compares the
-//! two. miniz_oxide compresses the loose objects that `crates/git` and `git`
+//! serde_json, png, `git`, or `sha1sum` does the same job, a target compares
+//! the two. miniz_oxide compresses the loose objects that `crates/git` and `git`
 //! both read. Those crates are pure Rust, so the fuzzer adds no C to the
 //! tree. A run is reproduced by passing its seed again.
 
 #![forbid(unsafe_code)]
 
-use guest::protocol::{ToGuest, ToHost};
+use guest::protocol::{Computer, ToGuest, ToHost};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
@@ -27,7 +27,10 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use vmm::GuestMemory;
 use vmm::gpu::{Gpu, HEIGHT, WIDTH};
-use vmm::input::{ABS_X, ABS_Y, BTN_LEFT, EV_ABS, EV_KEY, EV_REL, Event, Input, Kind, REL_WHEEL};
+use vmm::input::{
+    ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, EV_ABS, EV_KEY, EV_REL, Event, Input, Kind,
+    REL_HWHEEL, REL_WHEEL,
+};
 use vmm::virtio::Transport;
 
 const USAGE: &str = "usage: fuzz <seconds> [seed]";
@@ -113,7 +116,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 24] = [
+const TARGETS: [Target; 26] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -1461,6 +1464,34 @@ const TARGETS: [Target; 24] = [
             "set 0x30 1 4\n",
         ],
     },
+    Target {
+        name: "computer",
+        check: |input| {
+            computer_input(input);
+        },
+        corpus: &[
+            "",
+            "\x01",
+            "\x02\x10\0\x20\0",
+            "\x03\u{ff}\x04\x1f\x03\x02\x02",
+            "\x04\0\0\0\0\u{ff}\x04\x1f\x03",
+            "\x05\x01\0\x01\0\u{fe}\u{ff}\x03\0",
+            "\x06ctrl+shift+Return",
+            "\x07Hello, world!\n",
+        ],
+        words: &[
+            "\0", "\u{ff}", "\x01", "\x02", "\x03", "\x05", "\x20\x03", "\x1f\x03", "+", "ctrl",
+            "alt", "shift", "super", "Return", "A", "exclam", "plus", "F12", "\n", "\t", "é",
+        ],
+    },
+    Target {
+        name: "png",
+        check: |input| {
+            png_input(input);
+        },
+        corpus: &["", "\0\0abc", "\x02\x01abcdefghijklmnopqr", "\u{ff}\u{ff}"],
+        words: &["\0", "\u{ff}", "\x01", "\x10", "abc", "\u{80}\u{80}\u{80}"],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -2106,6 +2137,102 @@ fn device_input(input: &str) -> usize {
         Poke::Run => accepted += drain(&mut device, &memory),
     });
     accepted
+}
+
+/// Reads the payload of a computer-use request, one byte for each
+/// character of `input`, as the host reads it, and checks the events that
+/// the host would send for it, and for `input` as key names and as text.
+/// A request the reader takes is one the writer writes the same way.
+/// Returns whether the host would carry it out.
+fn computer_input(input: &str) -> bool {
+    let mut tagged = Vec::new();
+    ToHost::Computer(Computer::Screenshot)
+        .write(&mut tagged)
+        .unwrap();
+    let mut body = vec![tagged[4]];
+    body.extend(input.chars().map(|c| c as u32 as u8));
+    let mut wire = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+    wire.extend(&body);
+    for request in [
+        Computer::Key(input.to_owned()),
+        Computer::Type(input.to_owned()),
+    ] {
+        same_reports(&request);
+    }
+    match ToHost::read(&mut wire.as_slice()) {
+        Ok(Some(ToHost::Computer(request))) => {
+            let mut again = Vec::new();
+            ToHost::Computer(request.clone()).write(&mut again).unwrap();
+            assert_eq!(again, wire, "{request:?}");
+            same_reports(&request)
+        }
+        Ok(other) => panic!("{input:?} read as {other:?}"),
+        Err(_) => false,
+    }
+}
+
+/// Whether the host carries out `request`. Every report it would send fits
+/// its device, names a point on the screen, and a key or a button the
+/// device has, and leaves no key or button held.
+fn same_reports(request: &Computer) -> bool {
+    let Ok(reports) = ap::boot::computer_reports(request) else {
+        return false;
+    };
+    let mut held = BTreeSet::new();
+    for (kind, events) in &reports {
+        assert!((1..=2).contains(&events.len()), "{request:?}");
+        for event in events {
+            match (kind, event.kind, event.code) {
+                (Kind::Pointer, EV_ABS, ABS_X) => {
+                    assert!((0..WIDTH as i32).contains(&event.value));
+                }
+                (Kind::Pointer, EV_ABS, ABS_Y) => {
+                    assert!((0..HEIGHT as i32).contains(&event.value));
+                }
+                (Kind::Pointer, EV_REL, REL_WHEEL | REL_HWHEEL) => assert_ne!(event.value, 0),
+                (Kind::Pointer, EV_KEY, BTN_LEFT | BTN_MIDDLE | BTN_RIGHT)
+                | (Kind::Keyboard, EV_KEY, 1..=248) => {
+                    let changed = match event.value {
+                        1 => held.insert((*kind == Kind::Pointer, event.code)),
+                        0 => held.remove(&(*kind == Kind::Pointer, event.code)),
+                        _ => false,
+                    };
+                    assert!(changed, "{request:?} sent {event:?}");
+                }
+                _ => panic!("{request:?} sent {event:?} to the {kind:?}"),
+            }
+        }
+    }
+    assert!(held.is_empty(), "{request:?} leaves {held:?} held");
+    true
+}
+
+/// Encodes an image as a PNG, with our encoder, and decodes it with png's:
+/// the first two characters of `input` give its width and height, less
+/// one, and the rest its pixels, one byte for each character. Returns
+/// whether `input` held every pixel.
+fn png_input(input: &str) -> bool {
+    let bytes: Vec<u8> = input.chars().map(|c| c as u32 as u8).collect();
+    let (width, height, rgb) = match bytes[..] {
+        [width, height, ref rgb @ ..] => (u32::from(width) + 1, u32::from(height) + 1, rgb),
+        _ => (1, 1, &bytes[..]),
+    };
+    let encoded = vmm::gpu::png(rgb, width, height);
+    let mut reader = png::Decoder::new(std::io::Cursor::new(encoded))
+        .read_info()
+        .expect("png reads the header");
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).expect("png reads the image");
+    assert_eq!((info.width, info.height), (width, height));
+    assert_eq!(
+        (info.color_type, info.bit_depth),
+        (png::ColorType::Rgb, png::BitDepth::Eight)
+    );
+    let size = (width * height * 3) as usize;
+    let mut expected = rgb[..size.min(rgb.len())].to_vec();
+    expected.resize(size, 0);
+    assert_eq!(&pixels[..info.buffer_size()], expected);
+    rgb.len() >= size
 }
 
 /// Plays a guest against the display device, which serves its control
@@ -4368,6 +4495,20 @@ mod tests {
             .map(|corpus| input_input(corpus))
             .collect();
         assert_eq!(delivered, [false, false, false, true]);
+    }
+
+    #[test]
+    fn the_computer_corpus_is_carried_out_but_for_the_empty_input() {
+        let computer = TARGETS.iter().find(|t| t.name == "computer").unwrap();
+        let done: Vec<bool> = computer.corpus.iter().map(|i| computer_input(i)).collect();
+        assert_eq!(done, [false, true, true, true, true, true, true, true]);
+    }
+
+    #[test]
+    fn the_png_corpus_holds_every_pixel_but_for_the_empty_input_and_the_largest() {
+        let target = TARGETS.iter().find(|t| t.name == "png").unwrap();
+        let whole: Vec<bool> = target.corpus.iter().map(|i| png_input(i)).collect();
+        assert_eq!(whole, [false, true, true, false]);
     }
 
     #[test]

@@ -14,7 +14,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use guest::protocol::{EXEC_PORT, KEYS_PORT, MAX_BODY, OPEN_PORT, PORT, Start, ToGuest, ToHost};
+use guest::protocol::{
+    Button, COMPUTER_PORT, Computer, EXEC_PORT, KEYS_PORT, MAX_BODY, MAX_OUTPUT, OPEN_PORT, PORT,
+    Point, Start, ToGuest, ToHost,
+};
 #[cfg(target_os = "linux")]
 use guest::{
     Channel, Event, agent,
@@ -24,9 +27,12 @@ use guest::{net, root, share};
 use vmm::block::{Block, Disk};
 use vmm::deadline::Deadline;
 use vmm::fs::{Fs, Relay as ShareRelay};
-use vmm::gpu::Gpu;
+use vmm::gpu::{Gpu, HEIGHT, WIDTH};
 use vmm::initramfs::{self, Entry};
-use vmm::input::{Event as InputEvent, Input as InputDevice, Kind, MAX_QUEUED};
+use vmm::input::{
+    self as input_device, ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, EV_ABS, EV_KEY, EV_REL,
+    Event as InputEvent, Input as InputDevice, Kind, MAX_QUEUED, REL_HWHEEL, REL_WHEEL,
+};
 use vmm::net::Net;
 use vmm::serial::Serial;
 use vmm::vsock::{Connection, Vsock};
@@ -853,6 +859,21 @@ struct Machine<'vm, F, I> {
     /// The connection that asks to open a URL, and what it has sent of its
     /// frame so far. There is one at a time.
     opening: Option<(Connection, Vec<u8>)>,
+    /// The connection that asks for a computer-use tool, and how far the
+    /// host has come with it. There is one at a time.
+    computing: Option<(Connection, Computing)>,
+}
+
+/// How far the host has come with a computer-use request.
+enum Computing {
+    /// What the guest has sent of its frame so far.
+    Reading(Vec<u8>),
+    /// The reports still to hand to the keyboard or the pointer, the first
+    /// first, each a sequence of events that the device ends with a report.
+    Pressing(VecDeque<(Kind, Vec<InputEvent>)>),
+    /// The frames of the answer, and how many of their bytes the guest has
+    /// taken.
+    Answering(Vec<u8>, usize),
 }
 
 /// What the guest reported about a command beside the harness, kept until the
@@ -915,10 +936,12 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
         let display = (parts.display).and_then(|display| Some((display, lines.next()?)));
         let inputs = parts.inputs.into_iter().zip(&mut lines).collect();
         // Only a run has keys for its harness, commands beside it, and URLs
-        // to open.
-        let ports: &[u32] = match input {
-            Some(_) => &[PORT, EXEC_PORT, KEYS_PORT, OPEN_PORT],
-            None => &[PORT],
+        // to open. A run, or a machine with a desktop, answers computer-use
+        // requests.
+        let ports: &[u32] = match (input, &display) {
+            (Some(_), _) => &[PORT, EXEC_PORT, KEYS_PORT, OPEN_PORT, COMPUTER_PORT],
+            (None, Some(_)) => &[PORT, COMPUTER_PORT],
+            (None, None) => &[PORT],
         };
         Machine {
             serial: Serial::new(),
@@ -944,6 +967,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
             spares: VecDeque::new(),
             bound: BTreeMap::new(),
             opening: None,
+            computing: None,
         }
     }
 
@@ -987,8 +1011,9 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
 
     /// Takes the connections the guest has opened: the first to [`PORT`] is
     /// the init's, the first to [`KEYS_PORT`] takes the harness's keys, each
-    /// to [`EXEC_PORT`] waits for a command, and one to [`OPEN_PORT`] asks to
-    /// open a URL, unless another still does.
+    /// to [`EXEC_PORT`] waits for a command, one to [`OPEN_PORT`] asks to
+    /// open a URL, unless another still does, and one to [`COMPUTER_PORT`]
+    /// asks for a computer-use tool, unless another still does.
     fn accept(&mut self) {
         while let Some(connection) = self.vsock.accept() {
             match connection.port() {
@@ -999,6 +1024,10 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                     self.opening = Some((connection, Vec::new()))
                 }
                 OPEN_PORT => self.vsock.reset(connection),
+                COMPUTER_PORT if self.computing.is_none() => {
+                    self.computing = Some((connection, Computing::Reading(Vec::new())))
+                }
+                COMPUTER_PORT => self.vsock.reset(connection),
                 _ if self.connection.is_none() => self.connection = Some(connection),
                 _ => self.vsock.close(connection),
             }
@@ -1097,6 +1126,113 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                 (self.on_report)(Report::Open(&url));
             }
             _ => self.vsock.reset(connection),
+        }
+    }
+
+    /// Carries out the computer-use request, as far as it can go now: reads
+    /// it once it has all come, hands its reports to the keyboard or the
+    /// pointer as they have room, and sends the answer, then closes the
+    /// connection. One that ends before its answer is sent, or that comes
+    /// before the init's request is sent or after the machine is finished,
+    /// is reset. A guest that keeps its connection open both ways gets its
+    /// whole answer.
+    fn serve_computer(&mut self) {
+        let Some((connection, mut computing)) = self.computing.take() else {
+            return;
+        };
+        if !self.ready || self.run_frame.is_some() || self.finished {
+            self.vsock.reset(connection);
+            return;
+        }
+        loop {
+            computing = match computing {
+                Computing::Reading(mut frame) => {
+                    let mut buffer = [0; 4096];
+                    let len = self.vsock.recv(connection, &mut buffer);
+                    frame.extend_from_slice(&buffer[..len]);
+                    match frame_is_complete(&frame) {
+                        true => self.carry_out(&frame),
+                        false if len > 0 => Computing::Reading(frame),
+                        false if self.vsock.guest_finished(connection) => {
+                            self.vsock.reset(connection);
+                            return;
+                        }
+                        false => {
+                            self.computing = Some((connection, Computing::Reading(frame)));
+                            return;
+                        }
+                    }
+                }
+                Computing::Pressing(mut reports) => {
+                    self.press(&mut reports);
+                    if !reports.is_empty() {
+                        self.computing = Some((connection, Computing::Pressing(reports)));
+                        return;
+                    }
+                    answer(&[ToGuest::Done])
+                }
+                Computing::Answering(frames, mut sent) => {
+                    let taken = self.vsock.send(connection, &frames[sent..]);
+                    sent += taken;
+                    if sent == frames.len() {
+                        self.vsock.close(connection);
+                        return;
+                    }
+                    if taken == 0 && self.vsock.guest_finished(connection) {
+                        self.vsock.reset(connection);
+                        return;
+                    }
+                    self.computing = Some((connection, Computing::Answering(frames, sent)));
+                    return;
+                }
+            };
+        }
+    }
+
+    /// What the host does with a computer-use request: refuses it, with the
+    /// reason, unless it is well formed, and the machine has a desktop.
+    fn carry_out(&self, frame: &[u8]) -> Computing {
+        let request = match ToHost::read(&mut &frame[..]) {
+            Ok(Some(ToHost::Computer(request))) => request,
+            _ => return refused("the request is malformed"),
+        };
+        let Some((display, _)) = &self.display else {
+            return refused("this machine has no desktop");
+        };
+        match request {
+            Computer::Screenshot => {
+                let png = display.screenshot();
+                let parts = png
+                    .chunks(MAX_OUTPUT)
+                    .map(|part| ToGuest::Png(part.to_vec()));
+                answer(&parts.chain([ToGuest::Done]).collect::<Vec<_>>())
+            }
+            request => match computer_reports(&request) {
+                Ok(reports) => Computing::Pressing(reports.into()),
+                Err(reason) => refused(&reason),
+            },
+        }
+    }
+
+    /// Hands `reports` to their devices, the first first, while each has
+    /// room for the next.
+    fn press(&mut self, reports: &mut VecDeque<(Kind, Vec<InputEvent>)>) {
+        while let Some((kind, events)) = reports.front() {
+            let device = self
+                .inputs
+                .iter_mut()
+                .find(|(device, _)| device.kind() == *kind);
+            let Some((device, interrupt)) = device else {
+                // A machine with a desktop has both devices.
+                reports.clear();
+                return;
+            };
+            match device.send(self.memory, events) {
+                Ok(true) => interrupt.pulse(),
+                Ok(false) => {}
+                Err(_) => return,
+            }
+            reports.pop_front();
         }
     }
 
@@ -1254,6 +1390,87 @@ fn frame_is_complete(bytes: &[u8]) -> bool {
     length > MAX_BODY || bytes.len() >= HEADER_SIZE + length
 }
 
+/// An answer of these frames.
+fn answer(messages: &[ToGuest]) -> Computing {
+    let mut frames = Vec::new();
+    for message in messages {
+        // No answer is larger than a frame can hold.
+        let _ = message.write(&mut frames);
+    }
+    Computing::Answering(frames, 0)
+}
+
+fn refused(reason: &str) -> Computing {
+    answer(&[ToGuest::Refused(reason.as_bytes().to_vec())])
+}
+
+/// The reports that carry out a computer-use tool other than a screenshot,
+/// each for the keyboard or the pointer, or why it can't be carried out:
+/// a point outside the screen, a click's count other than 1, 2, or 3, or a
+/// key name or a character with no key. A screenshot has none.
+pub fn computer_reports(request: &Computer) -> Result<Vec<(Kind, Vec<InputEvent>)>, String> {
+    let event = |kind, code, value| InputEvent { kind, code, value };
+    let to = |at: &Point| -> Result<(Kind, Vec<InputEvent>), String> {
+        if u32::from(at.x) >= WIDTH || u32::from(at.y) >= HEIGHT {
+            return Err(format!(
+                "({}, {}) is outside the {WIDTH} by {HEIGHT} screen",
+                at.x, at.y
+            ));
+        }
+        let moved = [
+            event(EV_ABS, ABS_X, i32::from(at.x)),
+            event(EV_ABS, ABS_Y, i32::from(at.y)),
+        ];
+        Ok((Kind::Pointer, moved.to_vec()))
+    };
+    let button = |code, value| (Kind::Pointer, vec![event(EV_KEY, code, value)]);
+    let each_key = |events: Vec<InputEvent>| {
+        (events.into_iter())
+            .map(|event| (Kind::Keyboard, vec![event]))
+            .collect()
+    };
+    Ok(match request {
+        Computer::Screenshot => Vec::new(),
+        Computer::PointerMove(at) => vec![to(at)?],
+        Computer::Click {
+            at,
+            button: which,
+            count,
+        } => {
+            let moved = to(at)?;
+            if !(1..=3).contains(count) {
+                return Err(format!("a click's count is 1, 2, or 3, not {count}"));
+            }
+            let code = match which {
+                Button::Left => BTN_LEFT,
+                Button::Middle => BTN_MIDDLE,
+                Button::Right => BTN_RIGHT,
+            };
+            let clicks = (0..*count).flat_map(|_| [button(code, 1), button(code, 0)]);
+            [moved].into_iter().chain(clicks).collect()
+        }
+        Computer::Drag { from, to: end } => vec![
+            to(from)?,
+            button(BTN_LEFT, 1),
+            to(end)?,
+            button(BTN_LEFT, 0),
+        ],
+        Computer::Scroll { at, dx, dy } => {
+            let moved = to(at)?;
+            // A wheel's step down is a negative one, as evdev counts it.
+            let steps = [(REL_HWHEEL, i32::from(*dx)), (REL_WHEEL, -i32::from(*dy))];
+            let turned: Vec<InputEvent> = (steps.into_iter())
+                .filter(|(_, value)| *value != 0)
+                .map(|(code, value)| event(EV_REL, code, value))
+                .collect();
+            let turned = (!turned.is_empty()).then_some((Kind::Pointer, turned));
+            [moved].into_iter().chain(turned).collect()
+        }
+        Computer::Key(keys) => each_key(input_device::key_events(keys)?),
+        Computer::Type(text) => each_key(input_device::type_events(text)?),
+    })
+}
+
 /// A reason the guest gave, for the user's terminal. Control characters
 /// become `?`, so the guest can't send the terminal an escape sequence.
 pub(crate) fn shown(reason: &[u8]) -> String {
@@ -1319,6 +1536,13 @@ impl<F: FnMut(Report), I: Line> Ports for Machine<'_, F, I> {
             if device.write(self.memory, offset, data) {
                 interrupt.pulse();
             }
+            // The device may have room now for the rest of a request.
+            if matches!(self.computing, Some((_, Computing::Pressing(_)))) {
+                self.serve_computer();
+                if self.vsock.service(self.memory) {
+                    self.interrupt.pulse();
+                }
+            }
             return;
         }
         if slot != 0 {
@@ -1329,6 +1553,7 @@ impl<F: FnMut(Report), I: Line> Ports for Machine<'_, F, I> {
         self.pass_input();
         self.serve_execs();
         self.serve_open();
+        self.serve_computer();
         interrupt |= self.vsock.service(self.memory);
         if interrupt {
             self.interrupt.pulse();
@@ -1345,6 +1570,7 @@ impl<F: FnMut(Report), I: Line> Ports for Machine<'_, F, I> {
         self.pass_events();
         self.serve_execs();
         self.serve_open();
+        self.serve_computer();
         if self.vsock.service(self.memory) {
             self.interrupt.pulse();
         }
@@ -1846,6 +2072,9 @@ mod tests {
     /// The guest ports of the connections that ask to open a URL.
     const OPENING: u32 = 5004;
     const MORE_OPENING: u32 = 5005;
+    /// The guest ports of the connections that ask for a computer-use tool.
+    const COMPUTING: u32 = 5006;
+    const MORE_COMPUTING: u32 = 5007;
 
     fn table(queue: u16) -> u64 {
         0x1_0000 * (u64::from(queue) + 1)
@@ -2746,5 +2975,289 @@ mod tests {
             &[ToHost::Open(b"https://a.example".to_vec())],
         );
         assert_eq!(driver.seen(), [Seen::Ready("6.1.0".to_owned())]);
+    }
+
+    fn at(x: u16, y: u16) -> Point {
+        Point { x, y }
+    }
+
+    /// A run on a machine with a desktop whose devices no driver has
+    /// started, so the events wait in them.
+    fn started_desktop<'a>(memory: &'a GuestMemory, input: &'a Input) -> Driver<'a> {
+        let mut driver = Driver::new(memory, desktop(), Some(&run()), Some(input));
+        driver.connect(INIT, PORT);
+        driver.say(INIT, PORT, &[ready()]);
+        assert_eq!(driver.received(INIT), frames(&[run()]));
+        driver
+    }
+
+    /// Asks for `request` on a connection of its own, and returns what the
+    /// host sent back on it, and whether it then closed it.
+    fn ask(driver: &mut Driver, port: u32, request: Computer) -> (Vec<u8>, bool) {
+        driver.connect(port, COMPUTER_PORT);
+        driver.say(port, COMPUTER_PORT, &[ToHost::Computer(request)]);
+        (driver.received(port), driver.shut_down(port))
+    }
+
+    fn refusal(reason: &str) -> Vec<u8> {
+        frames(&[ToGuest::Refused(reason.as_bytes().to_vec())])
+    }
+
+    #[test]
+    fn a_run_without_a_desktop_refuses_each_computer_use_request() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started(&memory, &input);
+        driver.seen();
+        let answer = ask(&mut driver, COMPUTING, Computer::Screenshot);
+        assert_eq!(answer, (refusal("this machine has no desktop"), true));
+        let answer = ask(&mut driver, MORE_COMPUTING, Computer::PointerMove(at(1, 1)));
+        assert_eq!(answer, (refusal("this machine has no desktop"), true));
+        assert_eq!(driver.seen(), []);
+        assert!(!driver.shut_down(INIT));
+    }
+
+    #[test]
+    fn a_screenshot_is_the_screen_s_png_in_parts_then_done() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started_desktop(&memory, &input);
+        let png = Gpu::new().screenshot();
+        let mut parts: Vec<ToGuest> = (png.chunks(MAX_OUTPUT))
+            .map(|part| ToGuest::Png(part.to_vec()))
+            .collect();
+        parts.push(ToGuest::Done);
+        let answer = ask(&mut driver, COMPUTING, Computer::Screenshot);
+        assert_eq!(answer, (frames(&parts), true));
+    }
+
+    #[test]
+    fn a_tool_is_done_once_its_events_wait_in_their_device() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started_desktop(&memory, &input);
+        let answer = ask(&mut driver, COMPUTING, Computer::PointerMove(at(1279, 799)));
+        assert_eq!(answer, (frames(&[ToGuest::Done]), true));
+        let answer = ask(
+            &mut driver,
+            MORE_COMPUTING,
+            Computer::PointerMove(at(1280, 799)),
+        );
+        let outside = refusal("(1280, 799) is outside the 1280 by 800 screen");
+        assert_eq!(answer, (outside, true));
+    }
+
+    #[test]
+    fn a_tool_waits_for_room_in_its_device_and_holds_back_the_next() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started_desktop(&memory, &input);
+        // Each character is a press and a release, each a report of two
+        // events, which is more than the keyboard holds.
+        let text = "a".repeat(MAX_QUEUED / 4 + 1);
+        let answer = ask(&mut driver, COMPUTING, Computer::Type(text));
+        assert_eq!(answer, (Vec::new(), false));
+        driver.connect(MORE_COMPUTING, COMPUTER_PORT);
+        assert!(driver.was_reset(MORE_COMPUTING));
+        // The keyboard's driver starts, with room for every event.
+        let (table, available, used, buffers): (u32, u32, u32, u64) =
+            (0x40_0000, 0x40_1000, 0x40_2000, 0x40_3000);
+        let size = 64_u16;
+        for (offset, value) in [
+            (QUEUE_SELECT, 0),
+            (QUEUE_NUM, u32::from(size)),
+            (QUEUE_DESC, table),
+            (QUEUE_DRIVER, available),
+            (QUEUE_DEVICE, used),
+            (QUEUE_READY, 1),
+            (STATUS, DRIVER_OK),
+        ] {
+            driver.set_in(3, offset, value);
+        }
+        let mut taken = 0;
+        while driver.received(COMPUTING).is_empty() && taken < 64 {
+            for index in 0..size {
+                let at = u64::from(table) + u64::from(index) * 16;
+                let buffer = buffers + u64::from(index) * 8;
+                memory.write(at, &buffer.to_le_bytes()).unwrap();
+                memory
+                    .write(at + 8, &(8_u64 | 2 << 32).to_le_bytes())
+                    .unwrap();
+                let slot = u64::from(available) + 4 + u64::from(index) * 2;
+                memory.write(slot, &index.to_le_bytes()).unwrap();
+            }
+            taken += 1;
+            let published = (taken * size).to_le_bytes();
+            memory.write(u64::from(available) + 2, &published).unwrap();
+            driver.set_in(3, QUEUE_NOTIFY, 0);
+            driver.collect();
+        }
+        assert!(driver.shut_down(COMPUTING), "after {taken} rounds");
+    }
+
+    #[test]
+    fn a_computer_use_request_that_isn_t_one_is_refused() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started_desktop(&memory, &input);
+        driver.connect(COMPUTING, COMPUTER_PORT);
+        driver.say(COMPUTING, COMPUTER_PORT, &[ToHost::Stdout(b"x".to_vec())]);
+        assert_eq!(
+            driver.received(COMPUTING),
+            refusal("the request is malformed")
+        );
+        assert!(driver.shut_down(COMPUTING));
+        driver.connect(MORE_COMPUTING, COMPUTER_PORT);
+        let oversized = ((MAX_BODY + 1) as u32).to_le_bytes();
+        driver.packet(MORE_COMPUTING, COMPUTER_PORT, OP_RW, 0, &oversized);
+        let answer = driver.received(MORE_COMPUTING);
+        assert_eq!(answer, refusal("the request is malformed"));
+        assert!(!driver.shut_down(INIT));
+    }
+
+    #[test]
+    fn one_computer_use_request_is_read_at_a_time() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started_desktop(&memory, &input);
+        let mut frame = Vec::new();
+        ToHost::Computer(Computer::Screenshot)
+            .write(&mut frame)
+            .unwrap();
+        driver.connect(COMPUTING, COMPUTER_PORT);
+        driver.packet(COMPUTING, COMPUTER_PORT, OP_RW, 0, &frame[..3]);
+        driver.connect(MORE_COMPUTING, COMPUTER_PORT);
+        assert!(driver.was_reset(MORE_COMPUTING));
+        assert_eq!(driver.received(COMPUTING), []);
+        driver.packet(COMPUTING, COMPUTER_PORT, OP_RW, 0, &frame[3..]);
+        assert!(
+            driver
+                .received(COMPUTING)
+                .ends_with(&frames(&[ToGuest::Done]))
+        );
+    }
+
+    #[test]
+    fn a_computer_use_request_before_the_harness_runs_or_after_is_reset() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = Driver::new(&memory, desktop(), Some(&run()), Some(&input));
+        driver.connect(INIT, PORT);
+        driver.connect(COMPUTING, COMPUTER_PORT);
+        assert!(driver.was_reset(COMPUTING));
+        driver.say(INIT, PORT, &[ready()]);
+        driver.say(INIT, PORT, &[ToHost::Exited(0)]);
+        driver.connect(MORE_COMPUTING, COMPUTER_PORT);
+        driver.say(
+            MORE_COMPUTING,
+            COMPUTER_PORT,
+            &[ToHost::Computer(Computer::Screenshot)],
+        );
+        assert!(driver.was_reset(MORE_COMPUTING));
+        assert_eq!(driver.received(MORE_COMPUTING), []);
+    }
+
+    #[test]
+    fn a_machine_without_a_run_or_a_desktop_takes_no_computer_use_request() {
+        let memory = memory();
+        let mut driver = Driver::new(&memory, no_parts(), Some(&run()), None);
+        driver.connect(INIT, PORT);
+        driver.say(INIT, PORT, &[ready()]);
+        driver.connect(COMPUTING, COMPUTER_PORT);
+        assert!(driver.was_reset(COMPUTING));
+    }
+
+    #[test]
+    fn each_tool_s_reports_go_to_its_device_in_order() {
+        let pointer = |events: &[(u16, u16, i32)]| {
+            let events = events.iter().map(|(kind, code, value)| InputEvent {
+                kind: *kind,
+                code: *code,
+                value: *value,
+            });
+            (Kind::Pointer, events.collect::<Vec<_>>())
+        };
+        let moved = |x, y| pointer(&[(EV_ABS, ABS_X, x), (EV_ABS, ABS_Y, y)]);
+        let click = Computer::Click {
+            at: at(3, 4),
+            button: Button::Middle,
+            count: 3,
+        };
+        let mut expected = vec![moved(3, 4)];
+        for _ in 0..3 {
+            expected.push(pointer(&[(EV_KEY, BTN_MIDDLE, 1)]));
+            expected.push(pointer(&[(EV_KEY, BTN_MIDDLE, 0)]));
+        }
+        assert_eq!(computer_reports(&click).unwrap(), expected);
+        let still = Computer::Scroll {
+            at: at(0, 0),
+            dx: 0,
+            dy: 0,
+        };
+        assert_eq!(computer_reports(&still).unwrap(), [moved(0, 0)]);
+        let scroll = Computer::Scroll {
+            at: at(0, 0),
+            dx: i16::MIN,
+            dy: i16::MIN,
+        };
+        let turned = pointer(&[(EV_REL, REL_HWHEEL, -32768), (EV_REL, REL_WHEEL, 32768)]);
+        assert_eq!(computer_reports(&scroll).unwrap(), [moved(0, 0), turned]);
+        let typed = computer_reports(&Computer::Type("a".to_owned())).unwrap();
+        let key = |value| {
+            let event = InputEvent {
+                kind: EV_KEY,
+                code: 30,
+                value,
+            };
+            (Kind::Keyboard, vec![event])
+        };
+        assert_eq!(typed, [key(1), key(0)]);
+    }
+
+    #[test]
+    fn a_tool_with_a_point_outside_the_screen_or_a_bad_count_does_nothing() {
+        let outside = [at(1280, 0), at(0, 800), at(u16::MAX, u16::MAX)];
+        for point in outside {
+            let reason = format!(
+                "({}, {}) is outside the 1280 by 800 screen",
+                point.x, point.y
+            );
+            for request in [
+                Computer::PointerMove(point),
+                Computer::Click {
+                    at: point,
+                    button: Button::Left,
+                    count: 1,
+                },
+                Computer::Drag {
+                    from: at(0, 0),
+                    to: point,
+                },
+                Computer::Drag {
+                    from: point,
+                    to: at(0, 0),
+                },
+                Computer::Scroll {
+                    at: point,
+                    dx: 1,
+                    dy: 1,
+                },
+            ] {
+                assert_eq!(
+                    computer_reports(&request),
+                    Err(reason.clone()),
+                    "{request:?}"
+                );
+            }
+        }
+        for count in [0, 4, u8::MAX] {
+            let click = Computer::Click {
+                at: at(0, 0),
+                button: Button::Left,
+                count,
+            };
+            let reason = format!("a click's count is 1, 2, or 3, not {count}");
+            assert_eq!(computer_reports(&click), Err(reason));
+        }
     }
 }

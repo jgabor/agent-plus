@@ -1,5 +1,6 @@
-//! Runs each package's tests, a few packages at a time, and keeps the result
-//! of every test by name, and the seconds of each test program and its tests.
+//! Builds each package's tests, runs their test programs a few at a time, and
+//! keeps the result of every test by name, and the seconds of each test
+//! program and its tests.
 
 use crate::ledger::{Program, Tests};
 use crate::lock::{self, Hold};
@@ -18,9 +19,11 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Instant;
 
-/// How many packages' tests run at once. On 16 CPUs, four at a time took a
-/// run of every package from 413 seconds to 190.
-const AT_ONCE: usize = 4;
+/// How many parts of the tests run at once. On 16 CPUs shared with other
+/// runs, four packages at a time took a run of every package but t2 270 to
+/// 280 seconds, because one package ran its programs one after another. Six
+/// parts at a time took it 170 to 210, bound by the CPUs.
+const AT_ONCE: usize = 6;
 /// Replaces `AT_ONCE`, so that a test can run fewer.
 const AT_ONCE_OVERRIDE: &str = "XTASK_PACKAGES_AT_ONCE";
 /// How many tests libtest runs at once in a test program. A run sets it for

@@ -186,3 +186,53 @@ fn linked<'a>(
     }
     seen
 }
+
+#[cfg(test)]
+mod tests {
+    use super::programs;
+    use crate::json;
+
+    fn target(kind: &str, name: &str, test: bool, doctest: bool) -> String {
+        format!(
+            "{{\"kind\":[\"{kind}\"],\"name\":\"{name}\",\"test\":{test},\"doctest\":{doctest}}}"
+        )
+    }
+
+    fn parts(targets: &[String]) -> Vec<Vec<String>> {
+        let package = format!("{{\"targets\":[{}]}}", targets.join(","));
+        programs(&json::parse(&package).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn each_integration_test_is_a_part_and_the_unit_tests_one_more() {
+        let found = parts(&[
+            target("lib", "ap", true, true),
+            target("bin", "ap", true, false),
+            target("bin", "probe", true, false),
+            target("test", "build", true, false),
+            target("test", "run", true, false),
+        ]);
+        assert_eq!(
+            found,
+            [
+                vec!["--lib", "--bins"],
+                vec!["--test", "build"],
+                vec!["--test", "run"],
+                vec!["--doc"],
+            ]
+        );
+    }
+
+    #[test]
+    fn what_cargo_test_does_not_run_is_no_part() {
+        let found = parts(&[
+            target("bin", "xtask", true, false),
+            target("lib", "quiet", false, false),
+            target("test", "off", false, false),
+            target("example", "demo", false, false),
+            target("bench", "speed", false, false),
+            target("custom-build", "build-script-build", false, false),
+        ]);
+        assert_eq!(found, [vec!["--bins"]]);
+    }
+}

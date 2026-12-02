@@ -1503,6 +1503,7 @@ mod tests {
         assert!(failed(boot(guest(), |_| {})));
         assert!(failed(boot_sharing(guest(), None, |_| {})));
         assert!(failed(boot_linked(guest(), None, None, |_| {})));
+        assert!(failed(boot_displayed(guest(), &mut None, |_| {})));
     }
 
     #[test]

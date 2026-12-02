@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use vmm::GuestMemory;
+use vmm::gpu::{Gpu, HEIGHT, WIDTH};
 use vmm::virtio::Transport;
 
 const USAGE: &str = "usage: fuzz <seconds> [seed]";
@@ -111,7 +112,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 22] = [
+const TARGETS: [Target; 23] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -1347,6 +1348,70 @@ const TARGETS: [Target; 22] = [
             "\"/home/agent\"",
         ],
     },
+    Target {
+        name: "display",
+        check: |input| {
+            display_input(input);
+        },
+        corpus: &[
+            "",
+            // Asks for the display's information.
+            concat!(
+                "mem 0x4000 0x100\nmem 0x1000 0x4000\nmem 0x1008 0x1000100000018\n",
+                "mem 0x1010 0x8000\nmem 0x1018 0x200000198\nmem 0x2000 0x10000\n",
+                "set 0x38 16 4\nset 0x80 0x1000 4\nset 0x90 0x2000 4\nset 0xa0 0x3000 4\n",
+                "set 0x44 1 4\nset 0x70 4 4\nset 0x50 0 4\n",
+            ),
+            // Creates a resource of 4 by 4 pixels, backs it, shows it,
+            // transfers it, and flushes it.
+            concat!(
+                "mem 0x4000 0x101\nmem 0x4018 0x200000001\nmem 0x4020 0x400000004\n",
+                "mem 0x1000 0x4000\nmem 0x1008 0x1000100000028\n",
+                "mem 0x1010 0x8000\nmem 0x1018 0x200000018\n",
+                "mem 0x4100 0x106\nmem 0x4118 0x100000001\nmem 0x4120 0x9000\n",
+                "mem 0x4128 0x40\nmem 0x1020 0x4100\nmem 0x1028 0x3000100000030\n",
+                "mem 0x1030 0x8040\nmem 0x1038 0x200000018\n",
+                "mem 0x4200 0x103\nmem 0x4220 0x400000004\nmem 0x4228 0x100000000\n",
+                "mem 0x1040 0x4200\nmem 0x1048 0x5000100000030\n",
+                "mem 0x1050 0x8080\nmem 0x1058 0x200000018\n",
+                "mem 0x4300 0x105\nmem 0x4320 0x400000004\nmem 0x4330 0x1\n",
+                "mem 0x1060 0x4300\nmem 0x1068 0x7000100000038\n",
+                "mem 0x1070 0x80c0\nmem 0x1078 0x200000018\n",
+                "mem 0x4400 0x104\nmem 0x4420 0x400000004\nmem 0x4428 0x1\n",
+                "mem 0x1080 0x4400\nmem 0x1088 0x9000100000030\n",
+                "mem 0x1090 0x8100\nmem 0x1098 0x200000018\n",
+                "mem 0x2000 0x2000000050000\nmem 0x2008 0x800060004\n",
+                "mem 0x9000 0xff00ff00ff00ff\n",
+                "set 0x38 16 4\nset 0x80 0x1000 4\nset 0x90 0x2000 4\nset 0xa0 0x3000 4\n",
+                "set 0x44 1 4\nset 0x70 4 4\nset 0x50 0 4\n",
+            ),
+        ],
+        words: &[
+            "mem ",
+            "set ",
+            "get ",
+            " 4\n",
+            "0x",
+            "0xffffffff",
+            "0xffffffffffffffff",
+            "0x10000",
+            "0x100",
+            "0x101",
+            "0x102",
+            "0x103",
+            "0x104",
+            "0x105",
+            "0x106",
+            "0x107",
+            "0x200000001",
+            "0x400000004",
+            "0x100000000",
+            "set 0x50 0 4\n",
+            "set 0x50 1 4\n",
+            "set 0x70 0 4\n",
+            "set 0x30 1 4\n",
+        ],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -1937,43 +2002,81 @@ fn number(word: Option<&str>) -> Option<u64> {
     }
 }
 
+/// What a line of a guest's input does to a device. A line that pokes guest
+/// memory does so itself.
+enum Poke<'a> {
+    /// Writes these bytes to the register at this offset.
+    Set(u64, &'a [u8]),
+    /// Reads the register at this offset into these bytes.
+    Get(u64, &'a mut [u8]),
+    /// Makes the device drain its queues.
+    Run,
+}
+
 /// Plays a guest: each line pokes guest memory or a device register, and
 /// `run` makes the device drain its queues. Text lets the generator's edits
-/// reach deep into a valid setup. Returns how many chains the device accepted.
+/// reach deep into a valid setup. `device` gets each poke at a register, in
+/// order with the guest's writes to memory.
+fn play(input: &str, memory: &GuestMemory, mut device: impl FnMut(Poke)) {
+    for line in input.lines() {
+        let mut words = line.split_whitespace();
+        let verb = words.next();
+        let (first, second, third) = (
+            number(words.next()),
+            number(words.next()),
+            number(words.next()),
+        );
+        let width = |width: u64| (width as usize).min(8);
+        match (verb, first, second, third) {
+            (Some("mem"), Some(address), Some(value), _) => {
+                let _ = memory.write(address, &value.to_le_bytes());
+            }
+            (Some("set"), Some(offset), Some(value), Some(bytes)) => {
+                device(Poke::Set(offset, &value.to_le_bytes()[..width(bytes)]));
+            }
+            (Some("get"), Some(offset), Some(bytes), _) => {
+                device(Poke::Get(offset, &mut [0; 8][..width(bytes)]));
+            }
+            (Some("run"), ..) => device(Poke::Run),
+            _ => {}
+        }
+    }
+}
+
+/// Plays a guest against the transport alone. Returns how many chains the
+/// device accepted.
 fn device_input(input: &str) -> usize {
     let memory = GuestMemory::new(DEVICE_MEMORY).expect("guest memory");
     let mut device = Transport::new(19, 1, vec![3; 8], DEVICE_QUEUES, DEVICE_QUEUE_SIZE);
     let mut accepted = 0;
-    for line in input.lines() {
-        let mut words = line.split_whitespace();
-        match words.next() {
-            Some("mem") => {
-                if let (Some(address), Some(value)) = (number(words.next()), number(words.next())) {
-                    let _ = memory.write(address, &value.to_le_bytes());
-                }
-            }
-            Some("set") => {
-                let (offset, value, width) = (
-                    number(words.next()),
-                    number(words.next()),
-                    number(words.next()),
-                );
-                if let (Some(offset), Some(value), Some(width)) = (offset, value, width) {
-                    let bytes = value.to_le_bytes();
-                    let _ = device.write(offset, &bytes[..(width as usize).min(8)]);
-                }
-            }
-            Some("get") => {
-                if let (Some(offset), Some(width)) = (number(words.next()), number(words.next())) {
-                    let mut bytes = [0; 8];
-                    device.read(offset, &mut bytes[..(width as usize).min(8)]);
-                }
-            }
-            Some("run") => accepted += drain(&mut device, &memory),
-            _ => {}
+    play(input, &memory, |poke| match poke {
+        Poke::Set(offset, bytes) => {
+            let _ = device.write(offset, bytes);
         }
-    }
+        Poke::Get(offset, bytes) => device.read(offset, bytes),
+        Poke::Run => accepted += drain(&mut device, &memory),
+    });
     accepted
+}
+
+/// Plays a guest against the display device, which serves its control
+/// queue each time the guest notifies it, so `run` does nothing. Returns
+/// whether the guest flushed anything to the screen.
+fn display_input(input: &str) -> bool {
+    let memory = GuestMemory::new(DEVICE_MEMORY).expect("guest memory");
+    let mut device = Gpu::new();
+    play(input, &memory, |poke| match poke {
+        Poke::Set(offset, bytes) => {
+            device.write(&memory, offset, bytes);
+        }
+        Poke::Get(offset, bytes) => device.read(offset, bytes),
+        Poke::Run => {}
+    });
+    let screen = device.screen();
+    if let Some(screen) = screen {
+        assert_eq!(screen.len(), (WIDTH * HEIGHT * 3) as usize);
+    }
+    screen.is_some()
 }
 
 /// Takes every chain from every queue, and panics if an accepted chain breaks
@@ -4140,6 +4243,20 @@ mod tests {
 
     fn soon() -> Instant {
         Instant::now() + Duration::from_millis(50)
+    }
+
+    #[test]
+    fn the_display_corpus_reaches_the_screen() {
+        let display = TARGETS
+            .iter()
+            .find(|target| target.name == "display")
+            .unwrap();
+        let drawn: Vec<bool> = display
+            .corpus
+            .iter()
+            .map(|input| display_input(input))
+            .collect();
+        assert_eq!(drawn, [false, false, true]);
     }
 
     #[test]

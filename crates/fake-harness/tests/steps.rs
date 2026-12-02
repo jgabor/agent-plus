@@ -3,8 +3,11 @@
 //! every commit.
 
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 fn empty_directory(name: &str) -> PathBuf {
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -104,6 +107,8 @@ fn it_fails_a_step_it_cant_take() {
         "delete missing.txt",
         "put a.txt",
         "commit Nothing to commit",
+        "serve 8080",
+        "serve http hello",
     ] {
         let output = harness(&directory, prompt);
         assert!(!output.status.success(), "{prompt}");
@@ -112,6 +117,41 @@ fn it_fails_a_step_it_cant_take() {
             "{prompt}"
         );
     }
+}
+
+#[test]
+fn it_serves_its_text_on_the_loopback() {
+    let directory = empty_directory("serve");
+    let mut harness = Command::new(env!("CARGO_BIN_EXE_fake-harness"))
+        .args(["-p", "--", "serve 0 hello from the guest"])
+        .current_dir(&directory)
+        .env_clear()
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(harness.stdout.take().unwrap());
+    let (mut report, mut serving) = (String::new(), String::new());
+    stdout.read_line(&mut report).unwrap();
+    stdout.read_line(&mut serving).unwrap();
+    let port = (serving.strip_prefix("serving http://127.0.0.1:"))
+        .and_then(|rest| rest.strip_suffix("/\n"))
+        .and_then(|port| port.parse::<u16>().ok())
+        .unwrap_or_else(|| panic!("{report}{serving}"));
+    let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    // A guard against a hang, far past the slowest run.
+    connection
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    (connection.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")).unwrap();
+    let mut answer = String::new();
+    connection.read_to_string(&mut answer).unwrap();
+    assert_eq!(
+        answer,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 21\r\n\
+         Connection: close\r\n\r\nhello from the guest\n"
+    );
+    // It answers one request, then goes on.
+    assert!(harness.wait().unwrap().success());
 }
 
 #[test]

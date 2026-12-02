@@ -34,6 +34,9 @@
 //!   its login flow ends, where it keeps its sign-in, as [`steps`] says.
 //! - `signed-in` prints `signed in as` and what it signed in with, or fails
 //!   as a real harness does when it isn't signed in.
+//! - `serve <port> <text>` listens on `<port>` of the loopback, or on a free
+//!   port for 0, prints `serving` and its URL, and answers one HTTP request
+//!   with `<text>` and a newline.
 //!
 //! Each path is relative to the working directory. Other lines are left
 //! alone, and the first step that fails stops it with status 1.

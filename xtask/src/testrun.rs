@@ -494,7 +494,13 @@ fn start(
 /// our input is the pipe to the supervisor, which the tests mustn't reach.
 /// Each test program runs `threads` tests at once.
 fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<Child, Problem> {
-    let mut arguments = vec!["test", "--package", job.package, "--locked", "--no-fail-fast"];
+    let mut arguments = vec![
+        "test",
+        "--package",
+        job.package,
+        "--locked",
+        "--no-fail-fast",
+    ];
     arguments.extend(job.selects.iter().map(String::as_str));
     let mut command = limit::scope("cargo", &arguments, None)?;
     command

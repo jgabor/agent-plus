@@ -135,7 +135,10 @@ fn programs(package: &Json) -> Option<Vec<Vec<String>>> {
             "--bins"
         } else if is("test") {
             "--test"
-        } else if ["example", "bench", "custom-build"].iter().any(|kind| is(kind)) {
+        } else if ["example", "bench", "custom-build"]
+            .iter()
+            .any(|kind| is(kind))
+        {
             continue;
         } else {
             doc = target.get("doctest")?.as_bool()?;

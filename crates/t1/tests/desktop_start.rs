@@ -188,7 +188,7 @@ fn a_program_that_opens_the_display_is_refused_when_the_compositor_fails_to_star
         "{status:?}\n{said}\n{stderr}"
     );
     // The client connects, and panics when the compositor's socket hangs up
-    // on it.
+    // on it. It says "the compositor's socket" only when it can't connect.
     assert!(!stderr.contains("the compositor's socket"), "{stderr}");
     assert_eq!(said, "client 101\n", "{stderr}");
 }

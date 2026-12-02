@@ -3,8 +3,9 @@
 //! starts it owns the socket. When its standard output is a socket, that is
 //! a client's connection, which whatever started it accepted, and which it
 //! serves first. It takes both from their places, and leaves `/dev/null`
-//! there, so that only it holds them. It draws on the guest's display, and
-//! takes the guest's keyboard and pointer.
+//! there, so that it holds no second copy, and no child inherits one. It
+//! draws on the guest's display, and takes the guest's keyboard and
+//! pointer.
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
@@ -20,7 +21,8 @@ fn main() -> std::process::ExitCode {
     /// place.
     fn take(fd: RawFd, null: &File) -> io::Result<OwnedFd> {
         // SAFETY: these calls take no pointer, and the new descriptor is
-        // owned here alone.
+        // owned here alone. Nothing owns `fd` as an `OwnedFd`, because std's
+        // standard streams only borrow it, and no other thread runs yet.
         unsafe {
             let taken = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3);
             if taken < 0 {

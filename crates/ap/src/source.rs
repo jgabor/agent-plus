@@ -183,7 +183,9 @@ pub fn resolve(
 
 /// The bare repository in the download cache `cache` that holds `commit`
 /// from the repository at `url`, with its whole history if `history`, as
-/// `credentials` fetched it. One that the cache doesn't hold yet is fetched.
+/// `credentials` fetched it. One that the cache doesn't hold yet is fetched,
+/// and fails when its pack indexes are larger than [`MAX_OBJECT`], alone or
+/// in all.
 pub fn fetch(
     url: &str,
     commit: &Id,
@@ -214,7 +216,10 @@ pub fn fetch(
     }
     command.args(["--", url, &commit.to_string()]);
     run(command, "fetch")?;
-    match Repository::at(&repository).kind(commit) {
+    match Repository::at(&repository)
+        .with_limit(MAX_OBJECT)
+        .kind(commit)
+    {
         Ok(Some(Kind::Commit)) => {}
         Ok(Some(kind)) => {
             return Err(io::Error::new(

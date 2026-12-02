@@ -1669,7 +1669,8 @@ fn bind_ports(ports: &[Port]) -> Result<Vec<(TcpListener, Forward)>, String> {
         if slot.is_some() {
             continue;
         }
-        for host in port.guest.saturating_add(1)..=u16::MAX {
+        let above = port.guest.checked_add(1).map(|first| first..=u16::MAX);
+        for host in above.into_iter().flatten() {
             match bind(host, port.guest) {
                 Ok(forward) => {
                     *slot = Some(forward);
@@ -1908,6 +1909,81 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+
+    fn port(guest: u16, host: Option<u16>) -> Port {
+        Port {
+            line: 1,
+            guest,
+            host,
+        }
+    }
+
+    fn forwards(bound: &[(TcpListener, Forward)]) -> Vec<(u16, u16)> {
+        let forwards = bound
+            .iter()
+            .map(|(_, forward)| (forward.guest, forward.host));
+        forwards.collect()
+    }
+
+    /// A port held on `127.0.0.1`, with the port above it free, and that
+    /// port's listener, which the caller drops to free it.
+    fn held_below_a_free_port() -> (TcpListener, TcpListener) {
+        loop {
+            let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let next = held.local_addr().unwrap().port().checked_add(1);
+            if let Some(Ok(free)) = next.map(|next| TcpListener::bind((Ipv4Addr::LOCALHOST, next)))
+            {
+                return (held, free);
+            }
+        }
+    }
+
+    // spec(PORT): Without `<host port>`, `ap` uses the same number, or the next free port if it is taken, and prints the URL.
+    #[test]
+    fn a_port_that_moves_never_takes_another_port_s_own_number() {
+        // Another program holds `taken`. Once its listener drops, nothing
+        // in this test binds `free` but `bind_ports`, though another
+        // program on this host could, and no test can force that order.
+        let (held, free) = held_below_a_free_port();
+        let taken = held.local_addr().unwrap().port();
+        let next = free.local_addr().unwrap().port();
+        drop(free);
+        let bound = bind_ports(&[port(taken, None), port(next, None)]).unwrap();
+        let moved = bound[0].1.host;
+        assert!(moved > next, "{:?}", forwards(&bound));
+        assert_eq!(forwards(&bound), [(taken, moved), (next, next)]);
+        drop(held);
+    }
+
+    // spec(PORT): With `<host port>`, a taken port is an error.
+    // spec(PORT): A port that `ap` can't bind for another reason, such as one below 1024 that your user may not bind, is an error too.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_port_that_is_taken_or_refused_fails() {
+        let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let taken = held.local_addr().unwrap().port();
+        let error = bind_ports(&[port(80, Some(taken))]).err().unwrap();
+        assert_eq!(
+            error,
+            format!("`PORT 80 {taken}`: port {taken} on 127.0.0.1 is taken")
+        );
+        // Linux lets no user but root bind below 1024 unless it is
+        // configured to, and the gate's machine isn't.
+        let refused = TcpListener::bind((Ipv4Addr::LOCALHOST, 1)).err().unwrap();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+        for line in [port(1, None), port(8080, Some(1))] {
+            let error = bind_ports(&[line]).err().unwrap();
+            let shown = match line.host {
+                Some(host) => format!("`PORT {} {host}`", line.guest),
+                None => format!("`PORT {}`", line.guest),
+            };
+            assert_eq!(
+                error,
+                format!("{shown}: can't bind port 1 on 127.0.0.1: {refused}")
+            );
+        }
+        drop(held);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

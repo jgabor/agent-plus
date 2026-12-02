@@ -697,12 +697,7 @@ impl Share {
         }
         let root = self.node(ROOT)?;
         let root = (root.device, root.inode);
-        let identity = |fd: BorrowedFd| {
-            sys::fstat(fd)
-                .map(|stat| (stat.st_dev, stat.st_ino))
-                .map_err(errno)
-        };
-        let mut here = identity(directory.as_fd())?;
+        let mut here = file_id(directory.as_fd())?;
         let mut above: Option<Rc<OwnedFd>> = None;
         let mut named = Vec::new();
         while here != root {
@@ -715,14 +710,14 @@ impl Share {
                     let found = found.ok_or(libc::EACCES)?;
                     let flags = libc::O_PATH | libc::O_NOFOLLOW;
                     let fd = sys::open_beneath(found.parent.as_fd(), &found.name, flags);
-                    if identity(fd.map_err(errno)?.as_fd())? != here {
+                    if file_id(fd.map_err(errno)?.as_fd())? != here {
                         return Err(libc::ENOENT);
                     }
                     Rc::clone(&found.parent)
                 }
                 Err(error) => return Err(error),
             };
-            let next = identity(up.as_fd())?;
+            let next = file_id(up.as_fd())?;
             if next == here {
                 return Err(libc::ENOENT);
             }
@@ -805,8 +800,7 @@ impl Share {
         }
         self.served(&found.parent)?;
         let fd = sys::open_beneath(found.parent.as_fd(), &found.name, flags).map_err(errno)?;
-        let stat = sys::fstat(fd.as_fd()).map_err(errno)?;
-        if (stat.st_dev, stat.st_ino) != (found.device, found.inode) {
+        if file_id(fd.as_fd())? != (found.device, found.inode) {
             return Err(libc::ESTALE);
         }
         Ok(fd)
@@ -1205,9 +1199,8 @@ impl Share {
         sys::linkat(found.parent.as_fd(), &found.name, directory.as_fd(), &name).map_err(errno)?;
         let flags = libc::O_PATH | libc::O_NOFOLLOW;
         let fd = sys::open_beneath(directory.as_fd(), &name, flags).map_err(errno)?;
-        let stat = sys::fstat(fd.as_fd()).map_err(errno)?;
         // The old name may have moved on to another file since its lookup.
-        if (stat.st_dev, stat.st_ino) != inode {
+        if file_id(fd.as_fd())? != inode {
             let _ = sys::unlinkat(directory.as_fd(), &name, 0);
             return Err(libc::ESTALE);
         }
@@ -1664,15 +1657,16 @@ fn parse(bytes: &[u8]) -> Option<Request<'_>> {
 fn still_the_file(file: &OwnedFd, directory: &OwnedFd, name: &CStr) -> Result<OwnedFd, i32> {
     let flags = libc::O_PATH | libc::O_NOFOLLOW;
     let found = sys::open_beneath(directory.as_fd(), name, flags).map_err(errno)?;
-    let identity = |fd: BorrowedFd| {
-        sys::fstat(fd)
-            .map(|stat| (stat.st_dev, stat.st_ino))
-            .map_err(errno)
-    };
-    match identity(found.as_fd())? == identity(file.as_fd())? {
+    match file_id(found.as_fd())? == file_id(file.as_fd())? {
         true => Ok(found),
         false => Err(libc::ESTALE),
     }
+}
+
+/// The device and inode of the file `fd` has open.
+fn file_id(fd: BorrowedFd) -> Result<(u64, u64), i32> {
+    let found = sys::fstat(fd).map_err(errno)?;
+    Ok((found.st_dev, found.st_ino))
 }
 
 /// Whether a file share answers `request`. Its root is the directory that

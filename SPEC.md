@@ -2132,6 +2132,12 @@ moving it over the old one, and writes others in place.
 - Only `AUTH login` persists a sign-in. Without it, `PERSIST home` leaves
   out the harness's login files. Claude Code's `.claude.json` isn't a
   credential file, and the adapter prepares it only when it is absent.
+- Without `AUTH login`, the login files are in the store while a run with
+  `PERSIST home` lasts. `ap run` removes them when the run ends, and the
+  next run removes what a killed run left.
+- With `PERSIST home`, the home keeps the sign-in from `AUTH login`, so you
+  sign in again after you add `PERSIST home`. Removing `AUTH login` leaves
+  out only the login files, and the rest of the home stays.
 - Both names keep one history per host directory. Two directories with the
   same name both appear as `~/<name>` in the guest, and `ap` puts the right
   history in place when the run starts. A run whose working directory isn't

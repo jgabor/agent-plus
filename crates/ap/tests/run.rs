@@ -442,6 +442,29 @@ fn a_run_with_persist_sessions_keeps_them_in_the_store_under_the_agent_s_name() 
     assert_eq!(runs.count(), 0);
 }
 
+// spec(PERSIST): `ap run` removes them when the run ends, and the next run removes what a killed run left.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_with_persist_home_removes_the_login_files_a_killed_run_left() {
+    let scratch = Scratch::new("home-left");
+    scratch.build("home", &format!("{RUNNABLE}PERSIST home\n"));
+    past_checks(&scratch.ap(&["run", "home", "-p", "hi"], &[]));
+    let home = scratch.home.join(".local/share/ap/state/home/home");
+    // What a killed run's server left: the file, and the record of it.
+    let left = home.join("tree/upper/.claude/.credentials.json");
+    fs::create_dir_all(left.parent().unwrap()).unwrap();
+    fs::write(&left, "token\n").unwrap();
+    let record = "FILE \"upper/.claude/.credentials.json\"\n";
+    fs::write(home.join("records"), record).unwrap();
+    past_checks(&scratch.ap(&["run", "home", "-p", "hi"], &[]));
+    assert!(!left.exists(), "{left:?}");
+    let records = fs::read_to_string(home.join("records")).unwrap();
+    assert!(
+        records.ends_with("DELETE \"upper/.claude/.credentials.json\"\n"),
+        "{records}"
+    );
+}
+
 /// A session's ID, as Claude Code names one.
 const SESSION: &str = "0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13";
 

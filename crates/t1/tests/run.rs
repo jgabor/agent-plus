@@ -3960,6 +3960,8 @@ fn found(dir: &Path, name: &str) -> Vec<PathBuf> {
 // spec(PERSIST): For other files that both the agent and a rebuild changed, the agent's version wins.
 // spec(PERSIST): A persisted home keeps whatever a run leaves in it, and later runs execute with the same grants.
 // spec(PERSIST): It needs `PERSIST sessions` or `PERSIST home`.
+// spec(PERSIST): Without `AUTH login`, the login files are in the store while a run with `PERSIST home` lasts.
+// spec(PERSIST): `ap run` removes them when the run ends, and the next run removes what a killed run left.
 #[test]
 fn persist_home_keeps_the_agent_s_home_between_runs() {
     let scratch = Scratch::new("persist-home");
@@ -4021,13 +4023,22 @@ fn persist_home_keeps_the_agent_s_home_between_runs() {
     );
     let shown = cat(settings);
     assert_eq!(shown.status.code(), Some(0), "{shown:?}");
-    assert!(!String::from_utf8_lossy(&shown.stdout).contains("agent"));
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    assert!(
+        shown.starts_with('{') && !shown.contains("agent"),
+        "{shown}"
+    );
     printed(
         &scratch.exec(&name, &["test", "-O", "/home/agent"], b""),
         "",
     );
+    // A sign-in is in the store while the run lasts, and gone once it ends.
+    let sign_in = "printf token > /home/agent/.claude/.credentials.json";
+    printed(&scratch.exec(&name, &["sh", "-c", sign_in], b""), "");
+    assert_eq!(found(&home, ".credentials.json").len(), 1);
     printed(&scratch.ap(&["stop", &name]), "");
     wait_within(&mut run, Duration::from_secs(60));
+    assert_eq!(found(&home, ".credentials.json"), Vec::<PathBuf>::new());
 }
 
 // spec(PERSIST): With `PERSIST home`, only one run of the agent can be active at a time.
@@ -4081,20 +4092,47 @@ fn persist_home_runs_one_at_a_time_and_shows_a_share_over_the_home() {
 }
 
 // spec(PERSIST): `PERSIST home` then keeps the rest of that directory too.
+// spec(PERSIST): With `PERSIST home`, the home keeps the sign-in from `AUTH login`, so you sign in again after you add `PERSIST home`.
+// spec(PERSIST): Removing `AUTH login` leaves out only the login files, and the rest of the home stays.
 #[test]
-fn persist_home_with_auth_login_keeps_the_rest_of_the_sign_in_s_directory() {
+fn persist_home_keeps_the_sign_in_from_auth_login_and_the_rest_of_its_directory() {
     let scratch = Scratch::new("persist-home-login");
+    scratch.build("both", &fake("AUTH login\n"));
+    scratch.run(&["both", "-p", "sign-in before the home"]);
+    let not_signed_in = |scratch: &Scratch| {
+        let (status, report, said) = run_signed(scratch, "both", "signed-in");
+        assert_eq!(status, Some(1), "{said}");
+        assert!(said.contains("not signed in"), "{said}");
+        report
+    };
+
+    // The home keeps a sign-in of its own, and the rest of its directory.
     scratch.build("both", &fake("AUTH login\nPERSIST home\n"));
+    not_signed_in(&scratch);
     let first = ["put .claude/history.jsonl typed", "sign-in token"];
     scratch.run(&["both", "-p", &first.join("\n")]);
     let (status, report, said) = run_signed(&scratch, "both", "signed-in");
     assert_eq!(status, Some(STATUS), "{said}");
     assert_eq!(said, "signed in as token\n");
-    let files = array(&report, &["files"]);
+    let history = ".claude/history.jsonl";
     assert!(
-        files.iter().any(|file| file == ".claude/history.jsonl"),
-        "{report}"
+        array(&report, &["files"])
+            .iter()
+            .any(|file| file == history)
     );
-    let kept = sign_in(&scratch, "both", "claude").join("history.jsonl");
-    assert_eq!(fs::read_to_string(kept).unwrap(), "typed\n");
+    let upper = state(&scratch, "both").join("home/tree/upper");
+    assert_eq!(fs::read_to_string(upper.join(history)).unwrap(), "typed\n");
+    let credentials = upper.join(".claude/.credentials.json");
+    assert!(credentials.is_file(), "{credentials:?}");
+
+    // Without `AUTH login`, only the sign-in is gone.
+    scratch.build("both", &fake("PERSIST home\n"));
+    let report = not_signed_in(&scratch);
+    assert!(
+        array(&report, &["files"])
+            .iter()
+            .any(|file| file == history)
+    );
+    assert_eq!(fs::read_to_string(upper.join(history)).unwrap(), "typed\n");
+    assert!(!credentials.exists(), "{credentials:?}");
 }

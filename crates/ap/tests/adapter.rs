@@ -921,9 +921,7 @@ fn persisted_start(harness: agentfile::Harness, login: bool, sessions: bool, hom
     for kept in kept {
         let keeps = match kept.keeps {
             ap::adapter::Keeps::SignIn(names) => names.join(" "),
-            ap::adapter::Keeps::Sessions | ap::adapter::Keeps::Configuration => {
-                "everything".to_owned()
-            }
+            ap::adapter::Keeps::Sessions => "everything".to_owned(),
             ap::adapter::Keeps::Home(left_out) if left_out.is_empty() => {
                 "everything, over the image's".to_owned()
             }

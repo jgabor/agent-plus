@@ -23,10 +23,10 @@
 //! Paths section gives it. The share from `--share` needs no approval. It
 //! is copy-on-write, and the guest mounts it at `~/<directory name>`.
 //!
-//! With `AUTH login`, the harness's configuration directory is one more
-//! root, a share of kept state in the store, as [`ap::store::login`] says,
-//! which keeps only the names of the harness's sign-in that the adapter
-//! lists. What the guest writes at any other name there goes to a directory
+//! With `AUTH login` and no `PERSIST home`, the harness's configuration
+//! directory is one more root, a share of kept state in the store, as
+//! [`ap::store::login`] says, which keeps only the names of the harness's
+//! sign-in that the adapter lists. What the guest writes at any other name there goes to a directory
 //! of the run's, beside the agent's state, which is removed when the run
 //! ends, by `ap run` or else by the cleanup process. The guest shows the
 //! image's files at the names the adapter manages, and writes Claude Code's
@@ -42,9 +42,9 @@
 //! which the guest mounts as the upper layer of an overlay on the image's
 //! home, and shows the image's files at the paths the adapter manages. The
 //! history is mounted too, with or without `PERSIST sessions`. With `AUTH
-//! login`, the harness's configuration directory keeps everything, not only
-//! the sign-in. Without it, the harness's login files are forgotten from the
-//! home before the run starts and once it ends. Each run takes a `flock` on
+//! login`, the home keeps the sign-in, and no other share keeps it. Without
+//! it, the harness's login files are forgotten from the home before the run
+//! starts and once it ends. Each run takes a `flock` on
 //! a file beside the home, alone and without waiting, for as long as it
 //! lasts, so a second run fails, and names the active one. An agent with
 //! `REPO` too fails with 125, as not built yet.
@@ -1037,12 +1037,9 @@ impl KeptHome {
             |error: io::Error| Error::Failed(format!("can't keep the agent's home: {error}"));
         let Some(lock) = hold_state(host, true).map_err(failed)? else {
             let runs = ::store::Runs::new(root);
-            let list = runs.list().unwrap_or_default();
-            let active = (list.into_iter())
-                .filter(|run| run.agent == agent)
-                .find(|run| runs.active(&run.name).unwrap_or(false));
-            let other = match active {
-                Some(run) => format!("run {} of agent {agent}", run.name),
+            let active = super::rm::runs_where(&runs, agent, |run| runs.active(run));
+            let other = match active.ok().and_then(|active| active.into_iter().next()) {
+                Some(run) => format!("run {run} of agent {agent}"),
                 None => format!("another run of agent {agent}"),
             };
             return Err(Error::Failed(format!(
@@ -1482,10 +1479,6 @@ fn start(args: &Args) -> Result<Prepared, Error> {
                 let mode = names.and_then(|names| share::Names::new(names, ()));
                 let host = ap::store::login(&root, &name, harness);
                 ("sign-in", host, mode.map(share::Mode::Names))
-            }
-            Keeps::Configuration => {
-                let host = ap::store::login(&root, &name, harness);
-                ("sign-in", host, Ok(share::Mode::State))
             }
             Keeps::Sessions => {
                 let host = ap::store::sessions(&root, &name, harness, started_in.as_deref());

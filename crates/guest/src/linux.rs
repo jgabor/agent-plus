@@ -549,9 +549,9 @@ fn staged(tag: &str, mount: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<
     let mounted = mount(Path::new(&stage));
     let staged = CString::new(stage.as_str()).map_err(io::Error::other)?;
     // SAFETY: the path is a `CString` that outlives the call.
-    checked(unsafe { umount2(staged.as_ptr(), MNT_DETACH) })?;
-    fs::remove_dir(&stage)?;
-    mounted
+    let detached = checked(unsafe { umount2(staged.as_ptr(), MNT_DETACH) });
+    // The mount's own error says more than what fails after it.
+    mounted.and(detached).and_then(|_| fs::remove_dir(&stage))
 }
 
 /// `path` as text, which `mount` takes.

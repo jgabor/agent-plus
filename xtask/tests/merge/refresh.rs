@@ -1195,7 +1195,7 @@ fn a_refresh_proves_a_pr_that_waits_once_with_its_bench() {
         .filter(|(_, said)| said.starts_with("success"))
         .map(|(commit, _)| commit)
         .collect();
-    assert_eq!(greens, [head.clone()]);
+    assert_eq!(greens, std::slice::from_ref(&head));
     assert!(summary.contains("| #9 | merged | "), "{summary}");
     let record = repo.origin(&["show", &format!("{head}:harness/ledger/7.toml")]);
     assert!(record.contains("version_ms = "), "{record}");

@@ -47,8 +47,14 @@ impl Layers {
         }
         let frame = crate::compress(data, level);
         // The encoder and the decoder are different crates. A frame that
-        // doesn't read back never reaches the store.
-        if crate::decompress(&frame)? != data {
+        // doesn't read back never reaches the store. Its bytes are hashed as
+        // they are read, so that no second copy of the layer is held.
+        let mut hash = Sha256Context::new();
+        crate::decompress_to(&frame[..], |piece| {
+            hash.update(piece);
+            Ok(())
+        })?;
+        if hex(hash.finish()) != digest {
             return Err(io::Error::other(format!(
                 "layer {digest} doesn't read back after compressing it at level {level}"
             )));

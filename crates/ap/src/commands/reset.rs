@@ -6,8 +6,10 @@
 //! It refuses while a run of the agent is active, even with `--force`,
 //! because the run reads and writes the state. It holds the lock on the
 //! store's agents from before it looks at the runs until it has deleted
-//! them, so no run of the agent starts meanwhile, and a run that was
-//! starting is active by then.
+//! them, so no run of the agent becomes active meanwhile, and a run that
+//! held the lock first is active by then. A run that opened the agent's
+//! state before it took the lock can still keep that state open, though
+//! (#1481).
 
 use super::rm;
 

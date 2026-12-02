@@ -481,6 +481,31 @@ fn a_run_holds_the_layers_only_of_an_agent_still_in_the_store() {
 }
 
 #[test]
+fn keeping_an_agent_holds_the_lock_and_keeps_its_record_and_layers() {
+    let root = store_root("keep-then");
+    let agents = Agents::new(&root);
+    let a = agent("a", "/work/a", layers(&root, &["a"]));
+    agents.record(&a, false).unwrap();
+    let lock = || File::open(root.join("agents/.lock")).unwrap();
+
+    let kept = agents.keep_then("a", || {
+        assert!(matches!(
+            lock().try_lock_shared(),
+            Err(TryLockError::WouldBlock)
+        ));
+        Ok(1)
+    });
+
+    assert_eq!(kept.unwrap(), Some(1));
+    lock().try_lock().unwrap();
+    assert_eq!(agents.get("a").unwrap(), Some(a.clone()));
+    assert!(has_layer(&root, &a.layers[0].digest));
+    // With no such agent, it calls nothing.
+    let none = agents.keep_then("b", || -> std::io::Result<()> { panic!("called") });
+    assert_eq!(none.unwrap(), None);
+}
+
+#[test]
 fn removing_an_agent_leaves_layers_no_agent_recorded() {
     let root = store_root("unrecorded");
     let agents = Agents::new(&root);

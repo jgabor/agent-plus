@@ -246,7 +246,8 @@ fn reset_of_an_unknown_agent_fails_and_names_it() {
     assert!(scratch.has_state("notes"));
 }
 
-// spec(ap reset): While a run of the agent is active, it refuses, even with `--force`. It names each active run on standard error and exits 1.
+// spec(ap reset): While a run of the agent is active, it refuses, even with `--force`.
+// spec(ap reset): It names each active run on standard error and exits 1.
 #[test]
 fn reset_refuses_while_a_run_of_the_agent_is_active() {
     let scratch = Scratch::new("active");
@@ -260,6 +261,8 @@ fn reset_refuses_while_a_run_of_the_agent_is_active() {
     let held_newest = runs.hold(&newest).unwrap();
     let other = runs.create("other", 4).unwrap().name;
     let _held_other = runs.hold(&other).unwrap();
+    // Active runs come first, even when another run has pending changes.
+    scratch.pending_run("notes", 0);
 
     for args in [&["reset", "notes"][..], &["reset", "--force", "notes"]] {
         let output = scratch.ap(args);
@@ -279,7 +282,7 @@ fn reset_refuses_while_a_run_of_the_agent_is_active() {
     // Once they end, and another agent's active run doesn't count, it goes.
     drop(held_oldest);
     drop(held_newest);
-    scratch.ok(&["reset", "notes"]);
+    scratch.ok(&["reset", "--force", "notes"]);
     assert!(!scratch.has_state("notes"));
     assert_eq!(runs.get(&finished).unwrap(), None);
 }
@@ -327,7 +330,8 @@ fn reset_refuses_for_pending_changes_unless_forced() {
     assert!(Agents::new(scratch.store()).get("notes").unwrap().is_some());
 }
 
-// spec(ap reset): While a run of the agent is active, it refuses, even with `--force`. It names each active run on standard error and exits 1.
+// spec(ap reset): While a run of the agent is active, it refuses, even with `--force`.
+// spec(ap reset): It names each active run on standard error and exits 1.
 #[cfg(target_os = "linux")]
 #[test]
 fn reset_finds_a_run_that_started_before_it_took_the_lock() {

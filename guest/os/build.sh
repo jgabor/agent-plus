@@ -42,7 +42,8 @@ root() {
 
 # Writes the image of the tier $1, which holds only what differs from the
 # tier $2, if one is named, and checks it with the tests $3. Any more arguments
-# go to mkerofs.
+# go to mkerofs. Each test holds the whole layer in memory, so they take
+# turns.
 image() {
   tier=$1 lower=$2 test=$3
   shift 3
@@ -52,7 +53,8 @@ image() {
   AP_OS_TREE=$out/$tier AP_OS_IMAGE=$out/$tier.erofs.part \
     AP_OS_LOWER=${lower:+$out/$lower.erofs} \
     cargo test --quiet --release -p erofs --test round_trip -- \
-    --ignored --exact the_os_layer_holds_its_tree $test > /dev/null
+    --ignored --test-threads 1 --exact the_os_layer_holds_its_tree $test \
+    > /dev/null
   mv "$out/$tier.erofs.part" "$out/$tier.erofs"
 }
 

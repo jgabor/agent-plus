@@ -120,7 +120,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 28] = [
+const TARGETS: [Target; 29] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -1560,6 +1560,34 @@ const TARGETS: [Target; 28] = [
         words: &["\0", "\u{ff}", "\x01", "\x10", "abc", "\u{80}\u{80}\u{80}"],
     },
     Target {
+        name: "damage",
+        check: |input| {
+            damage_input(input);
+        },
+        corpus: &[
+            "",
+            // The whole screen, read whole.
+            "\x10\0\0\0\0\0\0\0\0\0\x05\0\0\x20\x03\0\0",
+            // Two changes, read 3 bytes at a time, the second at the
+            // screen's bottom right corner.
+            concat!(
+                "\x03\x0a\0\0\0\x14\0\0\0\x1e\0\0\0\x28\0\0\0",
+                "\u{f6}\x04\0\0\x16\x03\0\0\x0a\0\0\0\x0a\0\0\0",
+            ),
+            // A change just past the screen's right edge.
+            "\x10\0\x05\0\0\0\0\0\0\x01\0\0\0\x01\0\0\0",
+        ],
+        words: &[
+            "\0\0\0\0",
+            "\0\x05\0\0",
+            "\x20\x03\0\0",
+            "\u{ff}\u{ff}\u{ff}\u{ff}",
+            "\x01\0\0\0",
+            "\x10",
+            "\x01",
+        ],
+    },
+    Target {
         name: "blit",
         check: |input| {
             blit_input(input);
@@ -2432,6 +2460,71 @@ fn display_input(input: &str) -> bool {
         assert_eq!(screen.len(), (WIDTH * HEIGHT * 3) as usize);
     }
     screen.is_some()
+}
+
+/// Reads what the VMM says changed on the screen, as `ap`'s window does, in
+/// pieces of the size the input's first byte gives, and as whole messages
+/// that each say a rectangle. Both must agree on the rectangle that holds
+/// every change, which must lie on the screen, or both refuse. Returns
+/// whether a change was read.
+#[cfg(target_os = "linux")]
+fn damage_input(input: &str) -> bool {
+    use vmm::gpu::{DAMAGE, HEIGHT, WIDTH};
+    let bytes: Vec<u8> = input.chars().map(|c| c as u32 as u8).collect();
+    let Some((&piece, stream)) = bytes.split_first() else {
+        return false;
+    };
+    let mut reader = ap::window::Damage::default();
+    let mut read = Ok(None);
+    for piece in stream.chunks(usize::from(piece.max(1))) {
+        let rect = reader.read(piece);
+        let rect = rect.map(|rect| rect.map(|rect| (rect.x, rect.y, rect.width, rect.height)));
+        read = match (read, rect) {
+            (Ok(Some(changed)), Ok(Some(rect))) => Ok(Some(union(changed, rect))),
+            (Ok(changed), Ok(rect)) => Ok(changed.or(rect)),
+            (_, Err(reason)) => Err(reason),
+            (Err(reason), _) => Err(reason),
+        };
+        if read.is_err() {
+            break;
+        }
+    }
+    let mut whole = Ok(None);
+    for message in stream.as_chunks::<DAMAGE>().0 {
+        let field = |at: usize| u32::from_le_bytes(message[at..at + 4].try_into().unwrap());
+        let [x, y, width, height] = [0, 4, 8, 12].map(field);
+        let on = |start: u64, len: u64, size: u32| len > 0 && start + len <= u64::from(size);
+        if !on(x.into(), width.into(), WIDTH) || !on(y.into(), height.into(), HEIGHT) {
+            whole = Err(());
+            break;
+        }
+        let rect = (x, y, width, height);
+        whole = Ok(Some(match whole {
+            Ok(Some(changed)) => union(changed, rect),
+            _ => rect,
+        }));
+    }
+    match (&read, whole) {
+        (Ok(read), Ok(whole)) => assert_eq!(*read, whole, "{input:?}"),
+        (Err(_), Err(())) => return false,
+        (read, whole) => panic!("{input:?}: read as {read:?}, and whole as {whole:?}"),
+    }
+    read.is_ok_and(|read| read.is_some())
+}
+
+/// The smallest rectangle that holds both, each as x, y, width, and height.
+#[cfg(target_os = "linux")]
+fn union(one: (u32, u32, u32, u32), other: (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
+    let right = (one.0 + one.2).max(other.0 + other.2);
+    let bottom = (one.1 + one.3).max(other.1 + other.3);
+    let (x, y) = (one.0.min(other.0), one.1.min(other.1));
+    (x, y, right - x, bottom - y)
+}
+
+/// `ap`'s window builds only on Linux, where the fuzzer runs.
+#[cfg(not(target_os = "linux"))]
+fn damage_input(_: &str) -> bool {
+    false
 }
 
 /// Draws a buffer on a canvas, both as the compositor's blitter does and as
@@ -4744,6 +4837,14 @@ mod tests {
         let blit = TARGETS.iter().find(|target| target.name == "blit").unwrap();
         let judged: Vec<bool> = blit.corpus.iter().map(|input| blit_input(input)).collect();
         assert_eq!(judged, [false, true, true]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_damage_corpus_is_read_but_for_the_empty_input_and_the_change_off_the_screen() {
+        let damage = TARGETS.iter().find(|t| t.name == "damage").unwrap();
+        let read: Vec<bool> = damage.corpus.iter().map(|i| damage_input(i)).collect();
+        assert_eq!(read, [false, true, true, false]);
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! model didn't read, and puts the model's components there instead.
 //!
 //! A component the harness has no equivalent for is a warning that names
-//! it, and isn't installed.
+//! it.
 
 use agentfile::Harness;
 use extensions::json::Value;
@@ -124,8 +124,8 @@ pub struct Rendering {
     /// The files to write, relative to the plugin, with their content, once
     /// the rest is done.
     pub written: Vec<(&'static str, Vec<u8>)>,
-    /// Each component the harness has no equivalent for, which isn't
-    /// installed, and each value the harness won't expand.
+    /// Each component the harness has no equivalent for, and each value the
+    /// harness won't expand.
     pub warnings: Vec<String>,
 }
 
@@ -326,15 +326,17 @@ fn for_codex(server: &Server) -> Result<Server, String> {
             Some(path) => Some(path.to_string()),
             None => in_plugin(command),
         };
-        if let Some(path) = path {
-            *command = format!("./{path}");
-        }
-        if !extensions::mcp::bare_or_inside(command) {
+        let started = match path {
+            Some(path) => format!("./{path}"),
+            None => command.clone(),
+        };
+        if !extensions::mcp::bare_or_inside(&started) {
             return Err(format!(
                 "Codex starts a plugin's MCP server only by a bare command or a path in the \
                  plugin, and not by `{command}`"
             ));
         }
+        *command = started;
     }
     Ok(Server {
         name: server.name.clone(),

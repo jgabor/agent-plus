@@ -678,8 +678,8 @@ fn mcp_error(error: extensions::mcp::Error, at: impl Fn(&str) -> String, shown: 
 }
 
 /// Takes the entry at `path`, relative to `entries`, out of the tree, or
-/// the first entry above it that isn't a directory, such as a symlink, so
-/// that nothing is left that a reader of `path` could reach.
+/// the first symlink above it, so that nothing is left that a reader of
+/// `path` could reach.
 fn clear(entries: &mut BTreeMap<Vec<u8>, Entry>, path: &str) {
     let (name, rest) = match path.split_once('/') {
         Some((name, rest)) => (name.as_bytes(), Some(rest)),
@@ -687,10 +687,10 @@ fn clear(entries: &mut BTreeMap<Vec<u8>, Entry>, path: &str) {
     };
     match (entries.get_mut(name), rest) {
         (Some(Entry::Dir(_, inside)), Some(rest)) => clear(inside, rest),
-        (Some(_), _) => {
+        (Some(Entry::Symlink(_)), Some(_)) | (Some(_), None) => {
             entries.remove(name);
         }
-        (None, _) => {}
+        _ => {}
     }
 }
 

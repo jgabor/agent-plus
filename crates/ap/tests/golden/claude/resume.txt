@@ -1,0 +1,10 @@
+-home-agent-project/0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13.jsonl: 0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13
+-home-agent-project/1c6d4b63-9a5f-4d52-8e2f-7a1b3c8dae24.jsonl: 1c6d4b63-9a5f-4d52-8e2f-7a1b3c8dae24
+-home-agent-project/1c6d4b63-9a5f-4d52-8e2f-7a1b3c8dae24/subagents/agent-1.jsonl: none
+-home-agent-project/2d7e5c74-ab60-4e63-9f30-8b2c4d9ebf35.jsonl: none
+-home-agent-project/3e8f6d85-bc71-4f74-a041-9c3d5eafc046.jsonl: none
+-home-agent-project/4f907e96-cd82-4085-b152-ad4e6fb0d157.jsonl: none
+-home-agent-project/notes.jsonl: none
+-home-agent/4f907e96-cd82-4085-b152-ad4e6fb0d157.jsonl: none
+latest in /home/agent/project: 1c6d4b63-9a5f-4d52-8e2f-7a1b3c8dae24
+resume: ["--resume", "1c6d4b63-9a5f-4d52-8e2f-7a1b3c8dae24"]

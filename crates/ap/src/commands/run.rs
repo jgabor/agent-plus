@@ -37,6 +37,17 @@
 //! adapter says the harness keeps it, so a run with no `SHARE` starts a
 //! share server too. `PERSIST home` fails with 125, as not built yet.
 //!
+//! Each run with `PERSIST sessions` holds a shared `flock` on a file beside
+//! the history it mounts, for as long as it lasts. `--resume` takes that
+//! lock alone first, so it fails while another run is active in the same
+//! directory, then shares it. The kernel lets the lock go before it shares
+//! it again, so two `--resume`s that start in that instant can both
+//! resume, and a run that starts while `--resume` reads the history waits
+//! for it. It reads the history on your host for the
+//! harness's latest session in the run's working directory, as
+//! [`ap::adapter::latest_session`] says, and starts the harness with that
+//! session's ID, and with the prompt from `-p` or none, never `PROMPT`.
+//!
 //! The guest's network follows the agent's rules in `NETWORK`, merged with
 //! the ones from `--network`. A host with URL rules has each request to it
 //! decided, as [`ap::network`] says. An instruction in [`NOT_BUILT`], or a
@@ -67,7 +78,7 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -109,7 +120,7 @@ const KEYS: usize = 4096;
 const HELD: usize = 1 << 20;
 
 /// The flags SPEC.md gives `ap run` that aren't built yet.
-const FLAGS_NOT_BUILT: [&str; 4] = ["-t", "--resume", "--gui", "--approve"];
+const FLAGS_NOT_BUILT: [&str; 3] = ["-t", "--gui", "--approve"];
 
 /// The instructions a run can't honor yet. `ap build` refuses `SEAL`, so an
 /// agent that has it can't be built either. `PERSIST home` isn't built yet
@@ -123,6 +134,8 @@ pub struct Args {
     prompt: Option<Vec<u8>>,
     /// Whether `-i` forces an interactive run.
     interactive: bool,
+    /// Whether `--resume` resumes the harness's latest session.
+    resume: bool,
     /// Each directory from `--share`, as typed.
     shares: Vec<OsString>,
     /// Each rule from `--network=<rule>`, in order.
@@ -131,15 +144,16 @@ pub struct Args {
     not_built: Option<&'static str>,
 }
 
-/// Reads `ap run`'s arguments: the agent, `-i` at most once,
-/// `-p <prompt>` or `--prompt <prompt>` at most once, `--share <path>`, and
-/// `--network=<rule>`, in any order. A second `--share` fails the run, not the reading. A flag
+/// Reads `ap run`'s arguments: the agent, `-i` and `--resume` each at most
+/// once, `-p <prompt>` or `--prompt <prompt>` at most once, `--share
+/// <path>`, and `--network=<rule>`, in any order. A second `--share` fails the run, not the reading. A flag
 /// that isn't built yet stops the reading, because `ap run` fails on it
 /// anyway. Any other flag is bad usage.
 pub fn parse(args: &[OsString]) -> Option<Args> {
     let mut agent = None;
     let mut prompt = None;
     let mut interactive = false;
+    let mut resume = false;
     let mut shares = Vec::new();
     let mut network = Vec::new();
     let mut args = args.iter();
@@ -154,6 +168,7 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
                 agent: agent.unwrap_or_default(),
                 prompt,
                 interactive,
+                resume,
                 shares,
                 network,
                 not_built: Some(not_built),
@@ -167,6 +182,8 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
             network.push(OsString::from_vec(rule.to_vec()));
         } else if arg == "-i" && !interactive {
             interactive = true;
+        } else if arg == "--resume" && !resume {
+            resume = true;
         } else if flag.starts_with(b"-") || agent.is_some() {
             return None;
         } else {
@@ -177,6 +194,7 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
         agent: agent?,
         prompt,
         interactive,
+        resume,
         shares,
         network,
         not_built: None,
@@ -185,8 +203,12 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
 
 /// Runs the agent, and returns the harness's status, or `ap`'s own.
 pub fn run(args: &Args) -> u8 {
-    let started = start(args).and_then(|(root, layers, shares, start, network, injection)| {
-        run_agent(&root, args, &layers, shares, start, &network, injection)
+    let started = start(args).and_then(|prepared| {
+        let (root, layers, shares, start, network, injection, active) = prepared;
+        let ran = run_agent(&root, args, &layers, shares, start, &network, injection);
+        // The run is active in its history until it has ended.
+        drop(active);
+        ran
     });
     match started {
         Ok(status) => status,
@@ -957,8 +979,9 @@ fn keep_pending(
 }
 
 /// The store's root, the agent's layers, its shares' roots, how to start
-/// its harness, the network process's arguments, and what it puts in
-/// requests.
+/// its harness, the network process's arguments, what it puts in requests,
+/// and the lock that marks the run active in its history, from
+/// [`hold_history`].
 type Prepared = (
     PathBuf,
     Vec<LayerName>,
@@ -966,6 +989,7 @@ type Prepared = (
     Start,
     Vec<OsString>,
     Injection,
+    Option<File>,
 );
 
 /// How many random bytes a placeholder has. It holds them in hex.
@@ -1118,6 +1142,12 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     if (files.persist.iter()).any(|persist| persist.state == State::Home) {
         return Err(fail("`PERSIST home` is not built yet".to_owned()));
     }
+    let sessions = (files.persist.iter()).any(|persist| persist.state == State::Sessions);
+    if args.resume && !sessions {
+        return Err(fail(format!(
+            "agent {name} keeps no sessions to resume. `ap run --resume` needs `PERSIST sessions` or `PERSIST home`"
+        )));
+    }
     let home_dir = home.clone().unwrap_or_default();
     let checked = check_shares(&root, &record, &instructions, &files.share, &home_dir)?;
     let mut roots = Vec::new();
@@ -1240,11 +1270,12 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         .declared
         .iter()
         .any(|declared| declared.name == "PROMPT");
+    // SPEC.md's PERSIST: a resumed session gets no `PROMPT`.
     let interactive = args.interactive
         || args
             .prompt
             .as_ref()
-            .map_or(!built_prompt, |prompt| prompt.is_empty());
+            .map_or(args.resume || !built_prompt, |prompt| prompt.is_empty());
     let terminal = match interactive {
         true if !io::stdin().is_terminal() => {
             return Err(fail(
@@ -1342,8 +1373,10 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     }
     // The share from `--share` is a directory.
     let kinds = (checked.iter().map(|(_, directory)| *directory)).chain(std::iter::repeat(true));
-    let shared = (shares.iter().map(String::as_str).zip(kinds))
-        .chain(repos.iter().map(|repo| (repo.as_str(), true)));
+    // Owned, because the shares of kept state join `shares` below.
+    let shared: Vec<(String, bool)> = (shares.iter().cloned().zip(kinds))
+        .chain(repos.iter().map(|repo| (repo.clone(), true)))
+        .collect();
     // A build records each `MCP` line, which the adapter wrote a file for.
     let mcp = (record.declared.iter()).any(|declared| declared.name == "MCP");
     // A `PLUGIN` line installs one plugin, or one for each name it picks
@@ -1351,10 +1384,9 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let plugins = (sources.plugin.iter())
         .map(|plugin| plugin.names.len().max(1))
         .sum();
-    let argv = harness_argv(&settings, version, interactive, (mcp, plugins), shared);
     // The sign-in and the history aren't part of the harness's workspace.
-    let sessions = (files.persist.iter()).any(|persist| persist.state == State::Sessions);
     let (persisted, variables) = ap::adapter::persisted(harness, login, sessions);
+    let mut history = None;
     for kept in persisted {
         let harness = ap::lock::name(harness);
         let (what, host, mode) = match kept.keeps {
@@ -1373,6 +1405,9 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         };
         let failed = |error: io::Error| fail(format!("can't keep the agent's {what}: {error}"));
         let host = host.map_err(failed)?;
+        if kept.keeps == Keeps::Sessions {
+            history = Some(host.clone());
+        }
         roots.push(Opened {
             directory: File::open(&host).map_err(failed)?,
             file: None,
@@ -1387,6 +1422,48 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     for (key, value) in variables {
         env.insert(key.as_bytes().to_vec(), value.as_bytes().to_vec());
     }
+    let held = |error: io::Error| fail(format!("can't hold the agent's sessions: {error}"));
+    let active = (history.as_deref())
+        .map(|history| hold_history(history, args.resume))
+        .transpose()
+        .map_err(held)?;
+    // SPEC.md's PERSIST: `--resume` resumes the latest session in the
+    // working directory, which no other run is active in.
+    let resumed = match (args.resume, &history, &active) {
+        (false, _, _) => None,
+        (true, _, Some(None)) => {
+            return Err(fail(format!(
+                "another run of agent {name} is active in {directory}, so its session can't be resumed"
+            )));
+        }
+        (true, Some(history), Some(Some(_))) => {
+            let latest = ap::adapter::latest_session(harness, &history.join("tree"), &directory);
+            let latest = latest
+                .map_err(|error| fail(format!("can't read the agent's sessions: {error}")))?
+                .ok_or_else(|| {
+                    fail(format!(
+                        "agent {name} has no session in {directory} to resume"
+                    ))
+                })?;
+            Some(latest)
+        }
+        (true, _, _) => unreachable!("a run that resumes keeps sessions"),
+    };
+    let active = active.flatten();
+    if let Some(active) = &active {
+        // Other runs in the directory can start from here.
+        active.lock_shared().map_err(held)?;
+    }
+    let argv = harness_argv(
+        &settings,
+        version,
+        interactive,
+        (mcp, plugins),
+        shared
+            .iter()
+            .map(|(path, directory)| (path.as_str(), *directory)),
+        resumed.as_deref(),
+    );
 
     let layers = record
         .layers
@@ -1411,7 +1488,11 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         absent_files: guest_files(absent),
         // The network process makes the run's authority, once it starts.
         authority: Vec::new(),
-        prompt: args.prompt.clone(),
+        // A resumed session gets no `PROMPT`, as `interactive` says.
+        prompt: match args.resume {
+            true => Some(args.prompt.clone().unwrap_or_default()),
+            false => args.prompt.clone(),
+        },
         terminal,
     };
     let hosts = ap::adapter::reserved(settings.agent.harness).hosts;
@@ -1422,7 +1503,31 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             .collect(),
         secrets: hidden,
     };
-    Ok((root, layers, roots, start, network, injection))
+    Ok((root, layers, roots, start, network, injection, active))
+}
+
+/// Opens the file whose `flock` marks the runs active in `history`, from
+/// [`ap::store::sessions_lock`], and takes that lock: shared, so runs in one
+/// directory can be active together, or with `resume`, alone and without
+/// waiting, which gives `None` while another run holds it. A run that
+/// resumes shares it once it has read the history. The lock lasts as long
+/// as the file is open, and a process that `ap run` starts doesn't inherit
+/// it.
+fn hold_history(history: &Path, resume: bool) -> io::Result<Option<File>> {
+    let file = File::options()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(ap::store::sessions_lock(history))?;
+    if !resume {
+        file.lock_shared()?;
+        return Ok(Some(file));
+    }
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
 }
 
 /// `files`, by guest path, as the guest takes them.
@@ -1442,13 +1547,15 @@ fn guest_files(files: Vec<(&str, Vec<u8>)>) -> Vec<GuestFile> {
 /// an `MCP` line, the first of `extensions`, Claude Code is pointed at the
 /// file the adapter wrote its servers in. SPEC.md's PLUGIN section: Claude
 /// Code is pointed at each of the agent's plugins, which the second counts.
-/// Codex reads both from its own configuration on every start.
+/// Codex reads both from its own configuration on every start. SPEC.md's
+/// PERSIST: the session `resumed` is resumed, after every other option.
 fn harness_argv<'a>(
     settings: &Settings,
     version: &str,
     interactive: bool,
     (mcp, plugins): (bool, usize),
     shares: impl IntoIterator<Item = (&'a str, bool)>,
+    resumed: Option<&str>,
 ) -> Vec<String> {
     let workspace = ap::adapter::workspace(shares);
     let mut argv = vec![super::build::harness_path(settings.agent.harness)];
@@ -1480,6 +1587,9 @@ fn harness_argv<'a>(
             ));
             argv.extend(ap::adapter::codex::workspace(&workspace, settings.mode));
         }
+    }
+    if let Some(id) = resumed {
+        argv.extend(ap::adapter::resume(settings.agent.harness, id));
     }
     // `--` keeps a prompt that starts with `-` from reading as a flag.
     argv.push("--".to_owned());
@@ -1682,7 +1792,7 @@ mod tests {
             let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
             let settings = Settings::read(&instructions).unwrap();
             for interactive in [false, true] {
-                let argv = harness_argv(&settings, "0.0.0", interactive, (false, 0), shares);
+                let argv = harness_argv(&settings, "0.0.0", interactive, (false, 0), shares, None);
                 let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
                 let tail = [&workspace[..], &["--"]].concat();
                 assert!(argv.ends_with(&tail), "{agent} {interactive}: {argv:?}");
@@ -1698,7 +1808,7 @@ mod tests {
             let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
             let settings = Settings::read(&instructions).unwrap();
             for (mcp, interactive) in [(false, false), (true, false), (true, true)] {
-                let argv = harness_argv(&settings, "0.0.0", interactive, (mcp, 0), []);
+                let argv = harness_argv(&settings, "0.0.0", interactive, (mcp, 0), [], None);
                 let pointed = (argv.windows(2)).any(|pair| pair == pointer);
                 // Codex reads `/etc/codex/config.toml` on its own.
                 assert_eq!(pointed, mcp && agent == "claude", "{agent} {mcp}: {argv:?}");
@@ -1713,7 +1823,7 @@ mod tests {
         for agent in ["claude", "codex"] {
             let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
             let settings = Settings::read(&instructions).unwrap();
-            let argv = harness_argv(&settings, "0.0.0", false, (false, 2), []);
+            let argv = harness_argv(&settings, "0.0.0", false, (false, 2), [], None);
             let pointed: Vec<&str> = (argv.windows(2))
                 .filter(|pair| pair[0] == "--plugin-dir")
                 .map(|pair| pair[1].as_str())

@@ -7,7 +7,16 @@ pub mod claude;
 pub mod codex;
 pub mod plugin;
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
 use agentfile::{Auth, Harness, Reserved};
+use extensions::json::{self, Value};
 use extensions::mcp::{Format, Server};
 use guest::agent::BUNDLE_VARIABLES;
 
@@ -164,6 +173,198 @@ pub fn persisted(
         }
     }
     (kept, environment)
+}
+
+/// How much of a kept session's file the session reader reads: the start
+/// of the file, where each harness says which session it is. Codex's first
+/// line holds its instructions, which take tens of kilobytes.
+pub const SESSION_HEAD: usize = 1 << 20;
+
+/// The most files and directories the session reader lists in a history.
+/// A history with more fails to resume.
+const SESSION_ENTRIES: usize = 1_000_000;
+
+/// How many of a history's latest files the session reader reads, newest
+/// first, for a session to resume.
+const SESSION_TRIES: usize = 64;
+
+/// The ID of `harness`'s latest session in the guest directory `directory`,
+/// or `None` if it has none, from SPEC.md's `PERSIST`: `history` is the
+/// host directory that holds what the guest sees at the path that
+/// [`persisted`] gives the sessions. The latest is the one whose file
+/// changed last, as the harness appends to a session in place.
+///
+/// The agent wrote those files, so the reader is strict and bounded. It
+/// lists at most [`SESSION_ENTRIES`] entries, keeps the [`SESSION_TRIES`]
+/// files that changed last, and reads at most [`SESSION_HEAD`] bytes of
+/// each, newest first. A file that isn't a session in `directory`, as
+/// [`session`] reads it, is passed over. It follows no symlink. The share
+/// server keeps none in `history` either: it keeps a symlink the agent made
+/// as an empty regular file, which is no session.
+pub fn latest_session(
+    harness: Harness,
+    history: &Path,
+    directory: &str,
+) -> io::Result<Option<String>> {
+    latest_within(harness, history, directory, SESSION_ENTRIES)
+}
+
+/// [`latest_session`], listing at most `entries` entries.
+fn latest_within(
+    harness: Harness,
+    history: &Path,
+    directory: &str,
+    entries: usize,
+) -> io::Result<Option<String>> {
+    let mut listing = Listing {
+        left: entries,
+        newest: BinaryHeap::new(),
+    };
+    match harness {
+        Harness::Claude => {
+            let name = claude::session_directory(directory);
+            match name.get(..claude::SESSION_DIRECTORY) {
+                // Claude Code shortens a longer name, and ends it with a
+                // hash, so each directory that starts as it does is read,
+                // and the `cwd` in each session picks the right one.
+                Some(start) if name.len() > start.len() => {
+                    let start = format!("{start}-");
+                    listing.list(history, 1, &|name: &[u8]| {
+                        name.starts_with(start.as_bytes())
+                    })?;
+                }
+                _ => listing.list(&history.join(name), 0, &|_| false)?,
+            }
+        }
+        Harness::Codex => {
+            let day = |name: &[u8]| name.iter().all(u8::is_ascii_digit);
+            listing.list(history, codex::SESSION_DEPTH, &day)?;
+        }
+    }
+    // The latest first, and of two that changed at once, the one named last.
+    let mut head = Vec::new();
+    for Reverse((_, name, path)) in listing.newest.into_sorted_vec() {
+        head.clear();
+        if !read_head(&path, &mut head)? {
+            continue;
+        }
+        if let Some(id) = session(harness, name.as_encoded_bytes(), &head, directory) {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
+/// The files of a history that the session reader has listed so far.
+struct Listing {
+    /// How many more entries it may list.
+    left: usize,
+    /// The [`SESSION_TRIES`] files that changed last, each with when it
+    /// changed, its name, and its path, the oldest on top.
+    newest: BinaryHeap<Reverse<(SystemTime, std::ffi::OsString, PathBuf)>>,
+}
+
+impl Listing {
+    /// Lists the regular files in `dir`, or in its directories `depth`
+    /// levels down whose names are `named`, such as Codex's days, or the
+    /// directories Claude Code names for a long path. A missing `dir` has
+    /// none.
+    fn list(&mut self, dir: &Path, depth: usize, named: &dyn Fn(&[u8]) -> bool) -> io::Result<()> {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = entry?;
+            self.left = self.left.checked_sub(1).ok_or_else(|| {
+                io::Error::other("the history has too many files and directories to read")
+            })?;
+            // The file type of an entry is its own, so no symlink is
+            // followed.
+            let kind = entry.file_type()?;
+            let name = entry.file_name();
+            if depth > 0 && kind.is_dir() && named(name.as_encoded_bytes()) {
+                self.list(&entry.path(), depth - 1, named)?;
+            } else if depth == 0 && kind.is_file() {
+                let changed = entry.metadata()?.modified()?;
+                self.newest.push(Reverse((changed, name, entry.path())));
+                if self.newest.len() > SESSION_TRIES {
+                    self.newest.pop();
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Reads at most [`SESSION_HEAD`] bytes of the file at `path` into `head`,
+/// and returns whether it was a regular file to read. It follows no
+/// symlink, and waits for no writer.
+fn read_head(path: &Path, head: &mut Vec<u8>) -> io::Result<bool> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path);
+    let file = match file {
+        Ok(file) => file,
+        // Gone since it was listed, or made a symlink.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !file.metadata()?.is_file() {
+        return Ok(false);
+    }
+    file.take(SESSION_HEAD as u64).read_to_end(head)?;
+    Ok(true)
+}
+
+/// The ID of the session in the file named `name`, whose first bytes are
+/// `head`, if it is a session of `harness` in the guest directory
+/// `directory` that the harness resumes, from [`claude::session`] and
+/// [`codex::session`]. The ID is a UUID.
+pub fn session(harness: Harness, name: &[u8], head: &[u8], directory: &str) -> Option<String> {
+    match harness {
+        Harness::Claude => claude::session(name, head, directory),
+        Harness::Codex => codex::session(name, head, directory),
+    }
+}
+
+/// The arguments that resume the session `id`, from [`latest_session`],
+/// after the harness's other options and before its prompt: Claude Code's
+/// `--resume`, and Codex's `resume` subcommand. `codex exec resume` takes
+/// fewer options than `codex exec`, and refuses `--add-dir`, so they all
+/// come before it. Codex 0.172.0 resumes a session by its ID, whatever
+/// started it, where `--last` passes over a headless one.
+pub fn resume(harness: Harness, id: &str) -> Vec<String> {
+    let flag = match harness {
+        Harness::Claude => "--resume",
+        Harness::Codex => "resume",
+    };
+    vec![flag.to_owned(), id.to_owned()]
+}
+
+/// Whether `text` is a UUID, in hex digits and hyphens, as both harnesses
+/// write a session's ID. Nothing else in a session's file reaches the
+/// harness's command line.
+fn uuid(text: &[u8]) -> bool {
+    text.len() == 36
+        && (text.iter().enumerate()).all(|(at, byte)| match at {
+            8 | 13 | 18 | 23 => *byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
+/// `line` as one JSON object of a session's file, which names no member
+/// twice, at its top or in the object `inner` names, if it has one.
+fn session_line(line: &[u8], inner: Option<&str>) -> Option<Value> {
+    let value = json::object(line, SESSION_HEAD).ok()?;
+    let once = |value: &Value| {
+        (value.as_object()).is_some_and(|members| json::repeated(members).is_none())
+    };
+    let inner = inner.and_then(|inner| value.get(inner));
+    (once(&value) && inner.is_none_or(once)).then_some(value)
 }
 
 /// The format of MCP configuration native to `harness`, which a source with
@@ -473,4 +674,65 @@ pub fn workspace<'a>(shares: impl IntoIterator<Item = (&'a str, bool)>) -> Vec<&
         }
     }
     directories
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
+    #[test]
+    fn the_session_reader_follows_no_symlink_and_lists_a_bounded_history() {
+        let root = std::env::temp_dir().join(format!("ap-sessions-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let directory = "/home/agent/project";
+        let dir = root.join(claude::session_directory(directory));
+        fs::create_dir_all(&dir).unwrap();
+        let id = "0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13";
+        let line =
+            format!("{{\"type\":\"user\",\"sessionId\":\"{id}\",\"cwd\":\"{directory}\"}}\n");
+        // A link to a session elsewhere is no session here.
+        let elsewhere = root.join("elsewhere.jsonl");
+        fs::write(&elsewhere, &line).unwrap();
+        let file = dir.join(format!("{id}.jsonl"));
+        std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+        let claude = Harness::Claude;
+        assert_eq!(latest_within(claude, &root, directory, 10).unwrap(), None);
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, &line).unwrap();
+        assert_eq!(
+            latest_within(claude, &root, directory, 10)
+                .unwrap()
+                .unwrap(),
+            id
+        );
+        // Of more files than it reads, it reads those that changed last.
+        let changed = |path: &Path, seconds: u64| {
+            let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        };
+        for at in 0..SESSION_TRIES {
+            let other = dir.join(at.to_string());
+            File::create(&other).unwrap();
+            changed(&other, 2_000_000_000);
+        }
+        let entries = SESSION_TRIES + 1;
+        changed(&file, 2_000_000_001);
+        let latest = latest_within(claude, &root, directory, entries).unwrap();
+        assert_eq!(latest.as_deref(), Some(id));
+        changed(&file, 1_000_000_000);
+        assert_eq!(
+            latest_within(claude, &root, directory, entries).unwrap(),
+            None
+        );
+        // Past its bound, a history fails, and nothing in it is read.
+        let error = latest_within(claude, &root, directory, SESSION_TRIES).unwrap_err();
+        assert!(error.to_string().contains("too many"), "{error}");
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

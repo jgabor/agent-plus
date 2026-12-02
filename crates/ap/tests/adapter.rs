@@ -1651,3 +1651,187 @@ fn codex_reads_a_whole_variable_from_the_guest_environment() {
             .all(|server| ap::adapter::unexpanded(agentfile::Harness::Claude, server).is_none())
     );
 }
+
+/// Session IDs, as both harnesses write them, in the order the files of a
+/// history in [`resume_start`] changed.
+const IDS: [&str; 6] = [
+    "0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13",
+    "1c6d4b63-9a5f-4d52-8e2f-7a1b3c8dae24",
+    "2d7e5c74-ab60-4e63-9f30-8b2c4d9ebf35",
+    "3e8f6d85-bc71-4f74-a041-9c3d5eafc046",
+    "4f907e96-cd82-4085-b152-ad4e6fb0d157",
+    "019de4a1-7c5b-7e2a-9f3d-5b8c1a2e4d60",
+];
+
+/// The guest directory the sessions in [`resume_start`] resume in.
+const RESUMED_IN: &str = "/home/agent/project";
+
+/// A line of a Claude Code session: a message from you in the session `id`,
+/// in `cwd`.
+fn claude_message(id: &str, cwd: &str) -> String {
+    format!(
+        "{{\"parentUuid\":null,\"isSidechain\":false,\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"hi\"}},\"uuid\":\"9a8b7c6d-0000-4000-8000-000000000001\",\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"cwd\":\"{cwd}\",\"sessionId\":\"{id}\",\"version\":\"2.1.323\"}}\n"
+    )
+}
+
+/// The first line of a Codex session: what the session `id` is, in `cwd`,
+/// and what started it.
+fn codex_meta(id: &str, cwd: &str, source: &str) -> String {
+    format!(
+        "{{\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\",\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"cwd\":\"{cwd}\",\"originator\":\"codex_exec\",\"cli_version\":\"0.172.0\",\"source\":{source},\"model_provider\":\"openai\",\"base_instructions\":{{\"text\":\"You are Codex.\"}}}}}}\n{{\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"hi\"}}]}}}}\n"
+    )
+}
+
+/// The files of a history of `harness`, by path below where it keeps its
+/// sessions, in the order they changed, each with what it holds.
+fn history(harness: agentfile::Harness) -> Vec<(String, String)> {
+    let [a, b, c, d, e, codex] = IDS;
+    let project = RESUMED_IN;
+    match harness {
+        agentfile::Harness::Claude => {
+            let dir = claude::session_directory(project);
+            let queued = format!(
+                "{{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"sessionId\":\"{b}\"}}\n"
+            );
+            let snapshot = "{\"type\":\"file-history-snapshot\",\"messageId\":\"x\",\"snapshot\":{},\"isSnapshotUpdate\":false}\n";
+            vec![
+                (
+                    format!("{dir}/{a}.jsonl"),
+                    format!("{snapshot}{}", claude_message(a, project)),
+                ),
+                (
+                    format!("{dir}/{b}.jsonl"),
+                    format!("{queued}{}", claude_message(b, project)),
+                ),
+                (
+                    format!("{dir}/{b}/subagents/agent-1.jsonl"),
+                    claude_message(b, project),
+                ),
+                (
+                    format!("{dir}/{c}.jsonl"),
+                    claude_message(c, "/home/agent/project/sub"),
+                ),
+                (format!("{dir}/{d}.jsonl"), claude_message(a, project)),
+                (
+                    format!("{dir}/{e}.jsonl"),
+                    claude_message(e, project).trim_end().to_owned(),
+                ),
+                (format!("{dir}/notes.jsonl"), claude_message(a, project)),
+                (
+                    format!("-home-agent/{e}.jsonl"),
+                    claude_message(e, "/home/agent"),
+                ),
+            ]
+        }
+        agentfile::Harness::Codex => {
+            let file = |day: &str, id: &str| {
+                format!("2026/12/{day}/rollout-2026-12-{day}T10-00-00-{id}.jsonl")
+            };
+            let subagent =
+                "{\"subagent\":{\"thread_spawn\":{\"parent_thread_id\":\"x\",\"depth\":1}}}";
+            let repeated =
+                codex_meta(d, project, "\"exec\"").replacen("\"cwd\"", "\"id\":\"0\",\"cwd\"", 1);
+            vec![
+                // The latest session started before the one that changed
+                // before it.
+                (file("02", a), codex_meta(a, project, "\"cli\"")),
+                (file("01", codex), codex_meta(codex, project, "\"exec\"")),
+                (file("02", b), codex_meta(b, project, subagent)),
+                (file("02", c), codex_meta(c, "/home/agent", "\"cli\"")),
+                (file("02", d), repeated),
+                (
+                    format!("2026/12/latest/rollout-2026-12-02T10-00-00-{e}.jsonl"),
+                    codex_meta(e, project, "\"cli\""),
+                ),
+                (
+                    format!("2026/12/02/{e}.jsonl"),
+                    codex_meta(e, project, "\"cli\""),
+                ),
+            ]
+        }
+    }
+}
+
+/// What `--resume` reads in a [`history`] of `harness`, in the order its
+/// files changed: the session each file is, by [`ap::adapter::session`],
+/// or `none`, then the latest session in [`RESUMED_IN`], by
+/// [`ap::adapter::latest_session`], and the arguments that resume it.
+fn resume_start(harness: agentfile::Harness, name: &str) -> String {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("adapter-resume")
+        .join(name);
+    let _ = fs::remove_dir_all(&root);
+    let started = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+    let mut lines = String::new();
+    for (at, (path, held)) in history(harness).into_iter().enumerate() {
+        let file = root.join(&path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, &held).unwrap();
+        let changed = started + std::time::Duration::from_secs(at as u64);
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(changed)
+            .unwrap();
+        let name = path.rsplit('/').next().unwrap();
+        let found = ap::adapter::session(harness, name.as_bytes(), held.as_bytes(), RESUMED_IN);
+        lines.push_str(&format!("{path}: {}\n", found.as_deref().unwrap_or("none")));
+    }
+    let latest = ap::adapter::latest_session(harness, &root, RESUMED_IN)
+        .unwrap()
+        .unwrap();
+    lines.push_str(&format!("latest in {RESUMED_IN}: {latest}\n"));
+    lines.push_str(&format!(
+        "resume: {:?}\n",
+        ap::adapter::resume(harness, &latest)
+    ));
+    lines
+}
+
+// spec(PERSIST): The latest session is the one whose session file changed last, because each harness appends to that file as the session goes on.
+// spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
+#[test]
+fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
+    golden(
+        "resume.txt",
+        resume_start(agentfile::Harness::Claude, "claude").as_bytes(),
+    );
+    golden_in(
+        "codex",
+        "resume.txt",
+        resume_start(agentfile::Harness::Codex, "codex").as_bytes(),
+    );
+    // Claude Code writes `-` for each UTF-16 unit of a character that isn't
+    // an ASCII letter or digit, and shortens a long name with a hash, which
+    // the reader finds by the start of the name.
+    assert_eq!(claude::session_directory("/p😀é"), "-p---");
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adapter-resume/long");
+    let _ = fs::remove_dir_all(&root);
+    let long = format!("/home/agent/{}", "a".repeat(200));
+    let named = claude::session_directory(&long);
+    for (dir, cwd) in [("x98apq", long.as_str()), ("b12cde", "/home/agent/other")] {
+        let dir = root.join(format!("{}-{dir}", &named[..claude::SESSION_DIRECTORY]));
+        fs::create_dir_all(&dir).unwrap();
+        let id = if cwd == long { IDS[0] } else { IDS[1] };
+        fs::write(dir.join(format!("{id}.jsonl")), claude_message(id, cwd)).unwrap();
+    }
+    let claude = agentfile::Harness::Claude;
+    let latest = ap::adapter::latest_session(claude, &root, &long).unwrap();
+    assert_eq!(latest.as_deref(), Some(IDS[0]));
+    // A history that is missing has no session, and nor does one whose
+    // files are all in other directories.
+    for harness in [agentfile::Harness::Claude, agentfile::Harness::Codex] {
+        let missing = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adapter-resume/missing");
+        assert_eq!(
+            ap::adapter::latest_session(harness, &missing, RESUMED_IN).unwrap(),
+            None
+        );
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adapter-resume/claude");
+        let elsewhere = "/home/agent/elsewhere";
+        assert_eq!(
+            ap::adapter::latest_session(harness, &root, elsewhere).unwrap(),
+            None
+        );
+    }
+}

@@ -64,6 +64,13 @@ pub fn sessions(
     made(state(root, agent)?.join("sessions").join(harness).join(key))
 }
 
+/// The file whose `flock` marks the runs that are active in the history at
+/// `sessions`, a directory from [`sessions`]: beside it, so the guest, which
+/// sees only what is in it, can't take that lock.
+pub fn sessions_lock(sessions: &Path) -> PathBuf {
+    sessions.with_extension("lock")
+}
+
 /// The directory in the store at `root` that keeps `agent`'s sign-in from
 /// `AUTH login` for the harness `harness`, made if it is missing, and yours
 /// alone.

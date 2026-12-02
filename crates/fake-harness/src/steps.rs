@@ -1,5 +1,5 @@
 //! The steps a prompt asks for: `put`, `delete`, `commit`, `mcp`,
-//! `session`, `lock`, `sign-in`, and `signed-in`.
+//! `session`, `say`, `lock`, `sign-in`, and `signed-in`.
 
 use extensions::json::{self, Value};
 use git::{Id, Kind, Object, Repository, Target, TreeEntry};
@@ -23,6 +23,8 @@ pub fn take(prompt: &str, arguments: &[String]) -> Result<(), String> {
     // What changed since the last commit, by path: a file's mode in git and
     // its new contents, or `None` for a deleted file.
     let mut changes: Changes = BTreeMap::new();
+    // The session that `say` speaks in, once it has spoken.
+    let mut session = None;
     for line in prompt.lines() {
         let line = line.trim_end_matches('\r');
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -70,8 +72,11 @@ pub fn take(prompt: &str, arguments: &[String]) -> Result<(), String> {
                     .split_once(' ')
                     .filter(|(id, text)| !id.is_empty() && !id.contains('/') && !text.is_empty())
                     .ok_or_else(|| format!("`{line}` needs a session ID and some text"))?;
-                append_session(id, text)?;
+                let file = session_file(id, format!("rollout-{id}.jsonl"))?;
+                append(&file, None, text)?;
             }
+            "say" if !rest.is_empty() => say(&mut session, arguments, rest)?,
+            "say" => return Err(format!("`{line}` needs some text")),
             "lock" => lock(rest)?,
             "sign-in" if !rest.is_empty() => sign_in(rest)?,
             "sign-in" => return Err(format!("`{line}` needs some text")),
@@ -237,31 +242,46 @@ fn codex() -> bool {
     Path::new(&program).file_name() == Some("codex".as_ref())
 }
 
-/// Appends `text` and a newline to the session `id`, in place, where the
-/// real harness keeps it. Claude Code keeps a session in a directory for
-/// the working directory, named for its path with each character that
-/// isn't a letter or a digit as `-`. Codex keeps one file for a session,
-/// in a directory for the day it started, and goes on writing that file.
-fn append_session(id: &str, text: &str) -> Result<(), String> {
+/// The file of the session `id`, where the real harness keeps it. Claude
+/// Code keeps a session in a directory for the working directory, named
+/// for its path with each character that isn't an ASCII letter or digit as
+/// `-`, once for each UTF-16 unit, though not shortened past 200
+/// characters, as the real one is. Codex keeps one file for a session,
+/// whose name ends in `-<id>.jsonl`, in a directory for the day it started,
+/// and goes on writing that file. A new one is named `new`.
+fn session_file(id: &str, new: String) -> Result<PathBuf, String> {
     let history = history();
-    let file = match codex() {
+    match codex() {
         true => {
-            let name = format!("rollout-{id}.jsonl");
+            let ending = format!("-{id}.jsonl");
             let mut kept = Vec::new();
             super::list_files(&history, "", &mut kept);
-            match (kept.iter()).find(|path| Path::new(path).file_name() == Some(name.as_ref())) {
+            let found = kept.iter().find(|path| {
+                (Path::new(path).file_name())
+                    .is_some_and(|name| name.to_string_lossy().ends_with(&ending))
+            });
+            Ok(match found {
                 Some(found) => history.join(found),
-                None => history.join(today()).join(name),
-            }
+                None => history.join(now().0).join(new),
+            })
         }
         false => {
             let directory = env::current_dir().map_err(|e| e.to_string())?;
-            let named: String = (directory.to_string_lossy().chars())
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                .collect();
-            history.join(named).join(format!("{id}.jsonl"))
+            let mut named = String::new();
+            for c in directory.to_string_lossy().chars() {
+                match c.is_ascii_alphanumeric() {
+                    true => named.push(c),
+                    false => named.extend(std::iter::repeat_n('-', c.len_utf16())),
+                }
+            }
+            Ok(history.join(named).join(format!("{id}.jsonl")))
         }
-    };
+    }
+}
+
+/// Appends `text` and a newline to `file`, in place, as the real harness
+/// appends to a session, after `first` and a newline when `file` is new.
+fn append(file: &Path, first: Option<&str>, text: &str) -> Result<(), String> {
     let failed = |e: io::Error| format!("couldn't write the session {}: {e}", file.display());
     if let Some(parent) = file.parent() {
         fs::create_dir_all(parent).map_err(failed)?;
@@ -269,19 +289,79 @@ fn append_session(id: &str, text: &str) -> Result<(), String> {
     let mut session = fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&file)
+        .open(file)
         .map_err(failed)?;
-    session
-        .write_all(format!("{text}\n").as_bytes())
-        .map_err(failed)
+    let mut lines = String::new();
+    if let Some(first) = first.filter(|_| session.metadata().is_ok_and(|kept| kept.len() == 0)) {
+        lines.push_str(&format!("{first}\n"));
+    }
+    lines.push_str(&format!("{text}\n"));
+    session.write_all(lines.as_bytes()).map_err(failed)
 }
 
-/// Today's date in UTC, as Codex names a day's directory:
-/// `<year>/<month>/<day>`.
-fn today() -> String {
+/// Says `text` in the conversation, as you would type it: appends it as a
+/// message from you to the session the harness resumes, which `arguments`
+/// name, or else to a new one with an ID of its own, in the real harness's
+/// format, as [`session_file`] says. Each `say` of one run speaks in one
+/// session, which `session` holds.
+fn say(session: &mut Option<String>, arguments: &[String], text: &str) -> Result<(), String> {
+    let id = match session {
+        Some(id) => id.clone(),
+        None => {
+            let id = match resumed(arguments) {
+                Some(id) => id.to_owned(),
+                None => fs::read_to_string("/proc/sys/kernel/random/uuid")
+                    .map_err(|e| format!("couldn't make a session ID: {e}"))?
+                    .trim()
+                    .to_owned(),
+            };
+            session.insert(id).clone()
+        }
+    };
+    let directory = env::current_dir().map_err(|e| e.to_string())?;
+    let directory = super::quote(&directory.to_string_lossy());
+    let (quoted, text) = (super::quote(&id), super::quote(text));
+    match codex() {
+        true => {
+            let (_, stamp) = now();
+            let file = session_file(&id, format!("rollout-{stamp}-{id}.jsonl"))?;
+            let meta = format!(
+                "{{\"type\":\"session_meta\",\"payload\":{{\"id\":{quoted},\"cwd\":{directory},\"source\":\"exec\"}}}}"
+            );
+            let message = format!(
+                "{{\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":{text}}}]}}}}"
+            );
+            append(&file, Some(&meta), &message)
+        }
+        false => {
+            let file = session_file(&id, String::new())?;
+            let message = format!(
+                "{{\"type\":\"user\",\"sessionId\":{quoted},\"cwd\":{directory},\"message\":{{\"role\":\"user\",\"content\":{text}}}}}"
+            );
+            append(&file, None, &message)
+        }
+    }
+}
+
+/// The ID of the session that `arguments` resume, if they resume one: the
+/// one after Claude Code's `--resume`, or after Codex's `resume`, before
+/// the prompt.
+fn resumed(arguments: &[String]) -> Option<&str> {
+    let options = arguments.split(|argument| argument == "--").next()?;
+    let flag = if codex() { "resume" } else { "--resume" };
+    (options.windows(2))
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].as_str())
+}
+
+/// The UTC day and time now, as Codex names a session's day directory,
+/// `<year>/<month>/<day>`, and its file, `<year>-<month>-<day>T<hour>-<minute>-<second>`.
+fn now() -> (String, String) {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
+    let of_day = seconds % 86_400;
+    let (hour, minute, second) = (of_day / 3600, of_day / 60 % 60, of_day % 60);
     // Howard Hinnant's `civil_from_days`, for days since 1970-01-01.
     let days = (seconds / 86_400) as i64 + 719_468;
     let era = days.div_euclid(146_097);
@@ -296,7 +376,10 @@ fn today() -> String {
         shifted - 9
     };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!("{year:04}/{month:02}/{day:02}")
+    (
+        format!("{year:04}/{month:02}/{day:02}"),
+        format!("{year:04}-{month:02}-{day:02}T{hour:02}-{minute:02}-{second:02}"),
+    )
 }
 
 /// The components of a relative path, which stays below the working

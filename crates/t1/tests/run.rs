@@ -1396,23 +1396,27 @@ fn echoed(port: u16, line: &str) -> String {
 // spec(PORT): The host side binds to `127.0.0.1` only.
 // spec(PORT): The guest side connects to the guest's loopback interface, so a server that binds only `localhost`, as Vite does by default, works.
 // spec(PORT): Without `<host port>`, `ap` uses the same number, or the next free port if it is taken, and prints the URL.
-// spec(PORT): It gives the agent nothing of your host, and only what connects to the port reaches the guest.
 // spec(ap ps): A run with forwarded ports also shows them.
 #[test]
 fn port_forwards_a_server_on_the_guest_s_loopback_for_the_whole_run() {
     let scratch = Scratch::new("port");
-    let same = free_port();
+    // Held until the run starts, so each is a port of its own, and free.
+    let bound: Vec<TcpListener> = (0..3)
+        .map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap())
+        .collect();
+    let [same, guest, host] = [0, 1, 2].map(|index| bound[index].local_addr().unwrap().port());
     let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let taken = held.local_addr().unwrap().port();
-    let (guest, host) = (free_port(), free_port());
     let ports = format!("PORT {same}\nPORT {taken}\nPORT {guest} {host}\n");
     scratch.build(
         "web",
         &fake(&format!("ENV FAKE_HARNESS_SLEEP 300\n{ports}")),
     );
     let mut command = run_command(&scratch, "web", PROMPT, &[]);
-    let mut run = Started(command.stderr(Stdio::piped()).spawn().unwrap());
-    // Each URL is printed before the harness starts.
+    command.stderr(Stdio::piped());
+    drop(bound);
+    let (mut run, name, _) = start_run(&scratch, command);
+    // Each URL was printed, before the harness reported.
     let mut stderr = BufReader::new(run.0.stderr.take().unwrap());
     let mut urls = Vec::new();
     for _ in 0..3 {
@@ -1434,14 +1438,7 @@ fn port_forwards_a_server_on_the_guest_s_loopback_for_the_whole_run() {
             format!("ap: forwarding http://127.0.0.1:{host}/ to port {guest} in the guest\n"),
         ]
     );
-    let mut report = String::new();
-    BufReader::new(run.0.stdout.take().unwrap())
-        .read_line(&mut report)
-        .unwrap();
-    assert!(report.starts_with("{\"arguments\":"), "{report}");
     let rows = scratch.ps();
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    let name = rows[0].split_whitespace().next().unwrap().to_owned();
     let shown =
         format!("127.0.0.1:{same}->{same}, 127.0.0.1:{next}->{taken}, 127.0.0.1:{host}->{guest}");
     assert!(rows[0].ends_with(&shown), "{rows:?}");

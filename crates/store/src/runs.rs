@@ -3,14 +3,15 @@
 //! ```text
 //! AGENT notes
 //! STARTED 1794567729123456789
-//! PORT 5174 5173
+//! PORT 5173 5174
 //! ```
 //!
 //! `AGENT` is the agent the run started, and `STARTED` is when, in
 //! nanoseconds since the Unix epoch. A record appears under its name complete
 //! and synced, or not at all, and never replaces another run's. Before the
 //! run is active, `ap run` adds a `PORT` line for each port it forwards: the
-//! port on your host, then the one in the guest. When the run ends, its run
+//! port in the guest, then the one on your host, as the Agentfile's `PORT`
+//! has them. When the run ends, its run
 //! process adds `EXITED <status>`, the status `ap run` exits with, before it
 //! exits.
 //!
@@ -130,7 +131,7 @@ pub fn record_exit(mut held: &File, status: u8) -> io::Result<()> {
 /// opened, in one write, as [`record_exit`] does.
 pub fn record_ports(mut record: &File, ports: &[Forward]) -> io::Result<()> {
     let lines: String = (ports.iter())
-        .map(|port| format!("PORT {} {}\n", port.host, port.guest))
+        .map(|port| format!("PORT {} {}\n", port.guest, port.host))
         .collect();
     record.write_all(lines.as_bytes())
 }
@@ -509,8 +510,8 @@ fn read_record(name: &str, text: &str) -> Result<Run, String> {
             }
             Some(("PORT", value)) => {
                 let port = (value.split_once(' '))
-                    .and_then(|(host, guest)| Some((port(host)?, port(guest)?)))
-                    .map(|(host, guest)| Forward { host, guest });
+                    .and_then(|(guest, host)| Some((port(guest)?, port(host)?)))
+                    .map(|(guest, host)| Forward { host, guest });
                 ports.push(port.ok_or_else(|| format!("bad line {line:?}"))?);
             }
             _ => return Err(format!("bad line {line:?}")),
@@ -525,13 +526,9 @@ fn read_record(name: &str, text: &str) -> Result<Run, String> {
     })
 }
 
-/// A port from `1` to `65535`, in decimal digits.
+/// A port from `1` to `65535`, as `ap run` wrote it.
 fn port(text: &str) -> Option<u16> {
-    let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    digits
-        .then(|| text.parse().ok())
-        .flatten()
-        .filter(|port| *port != 0)
+    text.parse().ok().filter(|port| *port != 0)
 }
 
 /// Lets you read, write, and search `dir` and each directory beneath it,
@@ -592,7 +589,7 @@ mod tests {
         let run = read_record("k3x9q2mf", "AGENT notes\nSTARTED 12\nEXITED 137\n").unwrap();
         assert_eq!(run.exited, Some(137));
         assert_eq!(run.ports, []);
-        let text = "AGENT notes\nSTARTED 12\nPORT 5174 5173\nPORT 9000 8080\nEXITED 0\n";
+        let text = "AGENT notes\nSTARTED 12\nPORT 5173 5174\nPORT 8080 9000\nEXITED 0\n";
         let run = read_record("k3x9q2mf", text).unwrap();
         let forward = |host, guest| Forward { host, guest };
         assert_eq!(run.ports, [forward(5174, 5173), forward(9000, 8080)]);
@@ -606,7 +603,6 @@ mod tests {
             "AGENT notes\nSTARTED 12\nPORT 80\n",
             "AGENT notes\nSTARTED 12\nPORT 80 0\n",
             "AGENT notes\nSTARTED 12\nPORT 80 65536\n",
-            "AGENT notes\nSTARTED 12\nPORT +80 80\n",
             "AGENT notes\nSTARTED 12\nPORT 80 80 80\n",
             "AGENT notes\nSTARTED 12\nEXITED 256\n",
             "AGENT notes\nSTARTED 12\nEXITED 1\nEXITED 2\n",

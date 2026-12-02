@@ -1632,35 +1632,58 @@ fn start(args: &Args) -> Result<Prepared, Error> {
 }
 
 /// Binds the host side of each `PORT` on `127.0.0.1`, by SPEC.md's PORT
-/// section: its host port, or else its guest port or the next free one
-/// above it. A host port that is taken fails the run. Those with a host
-/// port are bound first, so that none of the others takes their port.
-/// Returns each, in file order.
+/// section: its host port, or else its guest port, or the next free one
+/// above it if that is taken. A host port that is taken fails the run, and
+/// so does any failure but a taken port. Each port is tried at its own
+/// number before any moves, those with a host port first, so that no port
+/// that moves takes another's own number. Returns each, in file order.
 fn bind_ports(ports: &[Port]) -> Result<Vec<(TcpListener, Forward)>, String> {
-    let bind = |port: u16| TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+    let bind = |host: u16, guest: u16| {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, host));
+        listener.map(|listener| (listener, Forward { host, guest }))
+    };
+    let shown = |port: &Port| match port.host {
+        Some(host) => format!("`PORT {} {host}`", port.guest),
+        None => format!("`PORT {}`", port.guest),
+    };
+    let failed = |port: &Port, host: u16, error: io::Error| match error.kind() {
+        io::ErrorKind::AddrInUse => format!("{}: port {host} on 127.0.0.1 is taken", shown(port)),
+        _ => format!(
+            "{}: can't bind port {host} on 127.0.0.1: {error}",
+            shown(port)
+        ),
+    };
     let mut bound: Vec<Option<(TcpListener, Forward)>> = ports.iter().map(|_| None).collect();
-    for (slot, port) in bound.iter_mut().zip(ports) {
-        let Some(host) = port.host else {
-            continue;
-        };
-        let shown = format!("`PORT {} {host}`", port.guest);
-        let listener = bind(host).map_err(|error| match error.kind() {
-            io::ErrorKind::AddrInUse => format!("{shown}: port {host} on 127.0.0.1 is taken"),
-            _ => format!("{shown}: can't bind port {host} on 127.0.0.1: {error}"),
-        })?;
-        let guest = port.guest;
-        *slot = Some((listener, Forward { host, guest }));
+    let mut order: Vec<usize> = (0..ports.len()).collect();
+    order.sort_by_key(|index| ports[*index].host.is_none());
+    for index in order {
+        let port = &ports[index];
+        let host = port.host.unwrap_or(port.guest);
+        match bind(host, port.guest) {
+            Ok(forward) => bound[index] = Some(forward),
+            Err(error) if port.host.is_none() && error.kind() == io::ErrorKind::AddrInUse => {}
+            Err(error) => return Err(failed(port, host, error)),
+        }
     }
     for (slot, port) in bound.iter_mut().zip(ports) {
         if slot.is_some() {
             continue;
         }
-        let guest = port.guest;
-        *slot =
-            (guest..=u16::MAX).find_map(|host| Some((bind(host).ok()?, Forward { host, guest })));
+        for host in port.guest.saturating_add(1)..=u16::MAX {
+            match bind(host, port.guest) {
+                Ok(forward) => {
+                    *slot = Some(forward);
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
+                Err(error) => return Err(failed(port, host, error)),
+            }
+        }
         if slot.is_none() {
             return Err(format!(
-                "`PORT {guest}`: no port from {guest} up is free on 127.0.0.1"
+                "{}: no port above {} is free on 127.0.0.1",
+                shown(port),
+                port.guest
             ));
         }
     }

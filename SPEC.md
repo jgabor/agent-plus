@@ -2262,9 +2262,7 @@ PORT 8080 9000
 - Without `<host port>`, `ap` uses the same number, or the next free port
   if it is taken, and prints the URL.
 - With `<host port>`, a taken port is an error.
-- `PORT` is not a [grant](#grants), so it needs no approval. It gives the
-  agent nothing of your host, and only what connects to the port reaches
-  the guest.
+- `PORT` is not a [grant](#grants), so it needs no approval.
 
 ### NETWORK
 

@@ -2592,6 +2592,24 @@ mod tests {
         assert_eq!(nothing, [0xff]);
     }
 
+    #[test]
+    fn a_guest_access_past_its_memory_reaches_no_memory() {
+        let memory = memory();
+        let mut machine = Driver::new(&memory, no_parts(), None, None).machine;
+        // KVM hands the VMM every access outside the memory it maps, as it
+        // does a device's. A guest that adds memory past the mapping, as
+        // its kernel lets it, reads all ones there, and its writes go
+        // nowhere.
+        for address in [memory.size() as u64, DESKTOP_MEMORY as u64] {
+            machine.mmio_write(address, &[1, 2, 3, 4]);
+            let mut read = [0; 4];
+            machine.mmio_read(address, &mut read);
+            assert_eq!(read, [0xff; 4], "at {address:#x}");
+            assert!(memory.read(address, &mut read).is_err());
+        }
+        assert_eq!(memory.size(), 1 << 23);
+    }
+
     /// What the confined process's panic says.
     const PANIC: &str = "a confined ap run panicked";
 

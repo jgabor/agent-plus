@@ -21,37 +21,79 @@ const BOOT_MEMORY: usize = 512 << 20;
 const MIB: usize = 1 << 20;
 const PAGE: usize = 4096;
 
-/// The pages of this process's mapping of exactly `size` bytes, past its
-/// first `boot` bytes, that are in memory. There must be one such mapping.
-fn resident_past(size: usize, boot: usize) -> usize {
-    let maps = fs::read_to_string("/proc/self/maps").unwrap();
-    let mut found = maps.lines().filter_map(|line| {
-        let range = line.split(' ').next()?;
-        let (start, end) = range.split_once('-')?;
-        let start = usize::from_str_radix(start, 16).ok()?;
-        let end = usize::from_str_radix(end, 16).ok()?;
-        (end - start == size).then_some(start)
-    });
-    let start = found.next().expect("the guest's memory is mapped");
-    assert_eq!(found.next(), None, "one mapping of {size} bytes");
-    let len = size - boot;
-    let mut pages = vec![0_u8; len / PAGE];
-    // SAFETY: the range lies in a mapping, which the VM holds while this
-    // runs on its vCPU thread, and `pages` has a byte for each page.
-    let result = unsafe {
-        libc::mincore(
-            (start + boot) as *mut c_void,
-            len,
-            pages.as_mut_ptr().cast(),
-        )
-    };
+/// Where the loader puts the PVH start info, and the command line, in guest
+/// memory.
+const START_INFO: usize = 0x6000;
+const START_INFO_MAGIC: [u8; 4] = 0x336e_c578_u32.to_le_bytes();
+const COMMAND_LINE: usize = 0x2_0000;
+const COMMAND_LINE_START: &[u8] = b"console=ttyS0 ";
+
+/// Whether the page at `address` is in memory.
+fn resident(pages: &[u8], start: usize, address: usize) -> bool {
+    pages[(address - start) / PAGE] & 1 == 1
+}
+
+/// The pages in memory of the `len` bytes at `start`, which are mapped.
+fn in_memory(start: usize, len: usize) -> Vec<u8> {
+    let mut pages = vec![0_u8; len.div_ceil(PAGE)];
+    // SAFETY: the range is mapped, and `pages` has a byte for each page.
+    let result = unsafe { libc::mincore(start as *mut c_void, len, pages.as_mut_ptr().cast()) };
     assert_eq!(result, 0, "{}", std::io::Error::last_os_error());
+    pages
+}
+
+/// The start of the guest's memory of `size` bytes in this process. A
+/// mapping can merge with its neighbours, so this looks for what the loader
+/// wrote, and reads only pages in memory, so it touches no page of its own.
+fn guest_memory(size: usize) -> usize {
+    let maps = fs::read_to_string("/proc/self/maps").unwrap();
+    let mut found = Vec::new();
+    for line in maps.lines() {
+        let mut fields = line.split(' ');
+        let (Some(range), Some("rw-p")) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        let (start, end) = range.split_once('-').unwrap();
+        let start = usize::from_str_radix(start, 16).unwrap();
+        let end = usize::from_str_radix(end, 16).unwrap();
+        if end - start < size {
+            continue;
+        }
+        let pages = in_memory(start, end - start);
+        for base in (start..=end - size).step_by(PAGE) {
+            let (info, line) = (base + START_INFO, base + COMMAND_LINE);
+            if !resident(&pages, start, info) || !resident(&pages, start, line) {
+                continue;
+            }
+            // SAFETY: both pages are mapped and in memory, and the vCPU
+            // that could write them waits while this runs on its thread.
+            let (magic, command) = unsafe {
+                (
+                    std::slice::from_raw_parts(info as *const u8, 4),
+                    std::slice::from_raw_parts(line as *const u8, COMMAND_LINE_START.len()),
+                )
+            };
+            if magic == START_INFO_MAGIC && command == COMMAND_LINE_START {
+                found.push(base);
+            }
+        }
+    }
+    assert_eq!(found.len(), 1, "the guest's memory, once: {found:x?}");
+    found[0]
+}
+
+/// The pages of the guest's memory of `size` bytes, past its first `boot`
+/// bytes, that are in memory.
+fn resident_past(size: usize, boot: usize) -> usize {
+    let start = guest_memory(size);
+    let pages = in_memory(start + boot, size - boot);
     pages.iter().filter(|page| **page & 1 == 1).count()
 }
 
-/// The value of `name` in a line of `name=value` words.
+/// The value of `name` in a line of `name=value` words, which spaces or
+/// commas separate.
 fn value(line: &str, name: &str) -> usize {
-    line.split_ascii_whitespace()
+    line.split([' ', ',', '\n'])
         .find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
         .and_then(|value| value.parse().ok())
         .unwrap_or_else(|| panic!("no {name} in {line:?}"))

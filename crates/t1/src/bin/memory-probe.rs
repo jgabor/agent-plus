@@ -30,7 +30,9 @@ struct Probe;
 impl Channel for Probe {
     fn next_event(&mut self) -> io::Result<Event> {
         let mut host = connect_to_host(PORT)?;
-        send(&mut host, ToHost::Ready(memory()?.into_bytes()))?;
+        // A release is printable with no spaces.
+        let ready = memory()?.replace(' ', ",");
+        send(&mut host, ToHost::Ready(ready.into_bytes()))?;
         ToGuest::read(&mut host).map_err(failed)?;
         match grow_memory() {
             Ok(()) => {

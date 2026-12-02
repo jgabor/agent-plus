@@ -1,3 +1,3 @@
-version = "7.3.3-ap.8"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/kernel-7.3.3-ap.8/vmlinux"
-sha256 = "e7678488e41b17e7f7390a941533ac378e704c7707f5fe12470c4c0c413c7acb"
+version = "7.3.3-ap.9"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/kernel-7.3.3-ap.9/vmlinux"
+sha256 = "0d3f15812a64aab16f9b703f56379da62ff26cd1ff10dae936d300fc7be027f4"

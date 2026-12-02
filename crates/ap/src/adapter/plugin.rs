@@ -5,10 +5,10 @@
 //! with a hook Codex fires, because Codex loads hooks only from that one.
 //! Codex 0.171.0 does so, as `load_plugin_hooks` and its caller in
 //! `codex-rs/core-plugins/src/loader.rs` say at tag `rust-v0.171.0`. The
-//! plugin's files stay where they are, so a script
-//! that a server or a hook runs is still there, and the adapter takes out
-//! each place the harness would read a component from that the neutral
-//! model didn't read, and puts the model's components there instead.
+//! plugin's files stay where they are, so a script that a server or a hook
+//! runs is still there, and the adapter takes out each place the harness
+//! would read a component from that the neutral model didn't read, and puts
+//! the model's components there instead.
 //!
 //! A component the harness has no equivalent for is a warning that names
 //! it.
@@ -210,12 +210,14 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     }
     // Codex loads hooks only from `.codex-plugin/plugin.json`, which lists
     // each `SKILL.md` below `skills/` as a skill, so a skill inside another
-    // comes with it.
+    // that Codex lists there comes with it.
     let codex_plugin = harness == Harness::Codex && !events.is_empty();
+    let depth = super::codex::SKILL_DEPTH;
     rendering.copied = (plugin.skills.iter())
         .filter(|skill| {
             !codex_plugin
-                || !(plugin.skills.iter()).any(|other| within(&skill.directory, &other.directory))
+                || !(plugin.skills.iter())
+                    .any(|other| super::listed_inside(&skill.directory, &other.directory, depth))
         })
         .map(|skill| (skill.directory.clone(), format!("skills/{}", skill.name)))
         .collect();
@@ -276,7 +278,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             }
             if codex_plugin {
                 rendering.removed = CODEX_PLUGIN_LOCATIONS.to_vec();
-                rendering.nested = Some(super::codex::SKILL_DEPTH);
+                rendering.nested = Some(depth);
                 let manifest = format!("{{\n  \"name\": {}\n}}\n", json(name));
                 (rendering.written).push((plugin::CODEX, manifest.into_bytes()));
                 if !servers.is_empty() {
@@ -301,17 +303,6 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     }
     rendering.warnings.extend(never);
     Ok(rendering)
-}
-
-/// Whether the directory `inner` is inside the directory `outer`, both
-/// relative to the plugin, where the plugin's own is empty.
-fn within(inner: &str, outer: &str) -> bool {
-    match outer {
-        "" => !inner.is_empty(),
-        outer => inner
-            .strip_prefix(outer)
-            .is_some_and(|rest| rest.starts_with('/')),
-    }
 }
 
 /// The warning for a part of plugin `name` that the neutral model left out.

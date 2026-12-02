@@ -6161,6 +6161,7 @@ fn a_plugin_with_a_hook_codex_fires_gets_codex_s_compatibility_manifest() {
                   \"name\": \"tools\"}\n";
     fs::write(tools.join("plugin.json"), schema).unwrap();
     fs::write(tools.join(".app.json"), "{\"apps\": {}}\n").unwrap();
+    skill(&tools.join(".codex-plugin/migrated-command-skills/hello"));
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
@@ -6302,6 +6303,21 @@ fn a_skill_inside_a_skill_of_a_codex_plugin_is_checked_as_one() {
         found.contains_key("skills/lint/x/inner/SKILL.md"),
         "{found:?}"
     );
+
+    // A skill inside another where Codex doesn't look is still one of its
+    // own.
+    skill(&tools.join("extra/a/.private/sub"));
+    skill(&tools.join("extra/a"));
+    fs::write(
+        tools.join(".claude-plugin/plugin.json"),
+        "{\"name\": \"tools\", \"skills\": [\"./extra/a/.private/sub\", \"./extra/a\"]}\n",
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    assert!(found.contains_key("skills/a/SKILL.md"), "{found:?}");
+    assert!(found.contains_key("skills/sub/SKILL.md"), "{found:?}");
     broken("skills/lint/a/b/c/d/e");
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));

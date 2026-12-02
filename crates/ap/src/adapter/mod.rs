@@ -79,6 +79,23 @@ pub fn nested_skills(harness: Harness) -> Option<usize> {
     }
 }
 
+/// Whether a harness that lists a skill inside another, no more than
+/// `depth` folders below its skills directory, lists the skill in the
+/// directory `inner` when the one in `outer` is in that directory: `inner`
+/// is below `outer` in no hidden folder, and no more than `depth` folders
+/// below the skills directory, where `outer` is the first. Both are
+/// relative to one tree, whose root is empty.
+pub fn listed_inside(inner: &str, outer: &str, depth: usize) -> bool {
+    let below = match outer {
+        "" => Some(inner).filter(|inner| !inner.is_empty()),
+        outer => (inner.strip_prefix(outer)).and_then(|rest| rest.strip_prefix('/')),
+    };
+    below.is_some_and(|below| {
+        let mut folders = below.split('/');
+        folders.clone().count() < depth && !folders.any(|folder| folder.starts_with('.'))
+    })
+}
+
 /// The warning for a skill named `name` when `harness` won't load it:
 /// Claude Code skips one named `synced`.
 pub fn unloaded(harness: Harness, name: &str) -> Option<String> {

@@ -3774,6 +3774,15 @@ fn run_signed(scratch: &Scratch, agent: &str, prompt: &str) -> (Option<i32>, Str
     )
 }
 
+/// The report of a run of `agent` that asks whether it is signed in, after
+/// checking that it isn't, and ends as the harness does.
+fn not_signed_in(scratch: &Scratch, agent: &str) -> String {
+    let (status, report, said) = run_signed(scratch, agent, "signed-in");
+    assert_eq!(status, Some(1), "{said}");
+    assert!(said.contains("fake-harness: not signed in"), "{said}");
+    report
+}
+
 // spec(AUTH): | `login` | Through its own login flow, inside the agent. The sign-in is kept between runs | The harness's credential file |
 // spec(AUTH): `ap` never reads, parses, or sends the credentials that flow creates.
 // spec(AUTH): The harness's own credential file stays in the agent's persisted state (see [PERSIST](#persist)), much as a dev container keeps credentials in a volume.
@@ -3789,9 +3798,7 @@ fn auth_login_keeps_claude_code_s_sign_in_between_runs() {
     scratch.build("signed", &fake("AUTH login\nSYSTEM Be careful.\n"));
 
     // A run that isn't signed in ends as the harness does.
-    let (status, first, said) = run_signed(&scratch, "signed", "signed-in");
-    assert_eq!(status, Some(1), "{said}");
-    assert!(said.contains("fake-harness: not signed in"), "{said}");
+    let first = not_signed_in(&scratch, "signed");
     // Claude Code's state is in its configuration directory, beside the
     // image's files, and the adapter prepared it there.
     assert_eq!(seen(&first, "CLAUDE_CONFIG_DIR"), "/home/agent/.claude");
@@ -3982,9 +3989,7 @@ fn persist_home_keeps_the_agent_s_home_between_runs() {
 
     // The next run finds what the first left in the home, and its session,
     // but not its sign-in.
-    let (status, report, said) = run_signed(&scratch, "home", "signed-in");
-    assert_eq!(status, Some(1), "{said}");
-    assert!(said.contains("not signed in"), "{said}");
+    let report = not_signed_in(&scratch, "home");
     let files = array(&report, &["files"]);
     for file in ["notes.txt", ".claude/history.jsonl", ".local/bin/tool"] {
         assert!(files.iter().any(|kept| kept == file), "{file}: {report}");
@@ -4092,23 +4097,17 @@ fn persist_home_runs_one_at_a_time_and_shows_a_share_over_the_home() {
 }
 
 // spec(PERSIST): `PERSIST home` then keeps the rest of that directory too.
-// spec(PERSIST): With `PERSIST home`, the home keeps the sign-in from `AUTH login`, so you sign in again after you add `PERSIST home`.
-// spec(PERSIST): Removing `AUTH login` leaves out only the login files, and the rest of the home stays.
+// spec(PERSIST): With `PERSIST home`, the home keeps the sign-in from `AUTH login`, so you sign in again after you add `PERSIST home`, and a run after you remove it has the sign-in from before.
+// spec(PERSIST): Removing `AUTH login` deletes the sign-in from the home, and the rest of the home stays.
 #[test]
 fn persist_home_keeps_the_sign_in_from_auth_login_and_the_rest_of_its_directory() {
     let scratch = Scratch::new("persist-home-login");
     scratch.build("both", &fake("AUTH login\n"));
     scratch.run(&["both", "-p", "sign-in before the home"]);
-    let not_signed_in = |scratch: &Scratch| {
-        let (status, report, said) = run_signed(scratch, "both", "signed-in");
-        assert_eq!(status, Some(1), "{said}");
-        assert!(said.contains("not signed in"), "{said}");
-        report
-    };
 
     // The home keeps a sign-in of its own, and the rest of its directory.
     scratch.build("both", &fake("AUTH login\nPERSIST home\n"));
-    not_signed_in(&scratch);
+    not_signed_in(&scratch, "both");
     let first = ["put .claude/history.jsonl typed", "sign-in token"];
     scratch.run(&["both", "-p", &first.join("\n")]);
     let (status, report, said) = run_signed(&scratch, "both", "signed-in");
@@ -4125,9 +4124,9 @@ fn persist_home_keeps_the_sign_in_from_auth_login_and_the_rest_of_its_directory(
     let credentials = upper.join(".claude/.credentials.json");
     assert!(credentials.is_file(), "{credentials:?}");
 
-    // Without `AUTH login`, only the sign-in is gone.
+    // Without `AUTH login`, only the sign-in is gone, and it isn't kept.
     scratch.build("both", &fake("PERSIST home\n"));
-    let report = not_signed_in(&scratch);
+    let report = not_signed_in(&scratch, "both");
     assert!(
         array(&report, &["files"])
             .iter()
@@ -4135,4 +4134,10 @@ fn persist_home_keeps_the_sign_in_from_auth_login_and_the_rest_of_its_directory(
     );
     assert_eq!(fs::read_to_string(upper.join(history)).unwrap(), "typed\n");
     assert!(!credentials.exists(), "{credentials:?}");
+
+    // Without `PERSIST home`, the sign-in from before it is back.
+    scratch.build("both", &fake("AUTH login\n"));
+    let (status, _, said) = run_signed(&scratch, "both", "signed-in");
+    assert_eq!(status, Some(STATUS), "{said}");
+    assert_eq!(said, "signed in as before the home\n");
 }

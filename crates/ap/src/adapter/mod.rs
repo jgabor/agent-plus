@@ -105,8 +105,8 @@ pub enum Keeps {
     Sessions,
     /// The home from `PERSIST home`, as the upper layer of an overlay over
     /// the image's: all of it, with the sign-in from `AUTH login`, but these
-    /// paths beneath it, which the run leaves out, the harness's login files
-    /// without `AUTH login`.
+    /// paths beneath it, which the run leaves out, the login files of each
+    /// harness whose sign-in isn't kept.
     Home(Vec<String>),
 }
 
@@ -121,11 +121,19 @@ pub struct Kept {
     pub from_image: Vec<&'static str>,
 }
 
+/// Each harness's configuration directory, and the names in it that hold
+/// its sign-in, from SPEC.md's `PERSIST` table, which only `AUTH login`
+/// keeps. Claude Code's first-launch state isn't one of them.
+const LOGIN_FILES: [(&str, &[&str]); 2] = [
+    (claude::CONFIG_DIR, claude::CREDENTIALS),
+    (codex::HOME_DIRECTORY, codex::SIGNED_IN),
+];
+
 /// What a run of `harness` mounts of the agent's persisted state, in the
 /// order the host lists it, and the variables the adapter sets for it,
 /// from SPEC.md's `AUTH` and `PERSIST` sections. With `home`, the home is
-/// kept, and the sign-in in it with `login`, or without `login`, all but
-/// the harness's login files. With `login` alone, the harness's
+/// kept, but for every harness's login files, and with `login` the
+/// sign-in of `harness` is kept in it. With `login` alone, the harness's
 /// configuration directory keeps its sign-in. With `login`, Claude Code is
 /// pointed at that directory with `CLAUDE_CONFIG_DIR`, so its first-launch
 /// state is kept there too. With `sessions` or `home`, the
@@ -139,18 +147,15 @@ pub fn persisted(
     sessions: bool,
     home: bool,
 ) -> (Vec<Kept>, Vec<(&'static str, &'static str)>) {
-    let (directory, signed_in, credentials, managed, history): (_, _, _, &[&str], _) = match harness
-    {
+    let (directory, signed_in, managed, history): (_, _, &[&str], _) = match harness {
         Harness::Claude => (
             claude::CONFIG_DIR,
             claude::SIGNED_IN,
-            claude::CREDENTIALS,
             &[claude::INSTRUCTIONS, claude::SETTINGS, claude::SKILLS],
             claude::SESSIONS,
         ),
         Harness::Codex => (
             codex::HOME_DIRECTORY,
-            codex::SIGNED_IN,
             codex::SIGNED_IN,
             &[
                 codex::INSTRUCTIONS,
@@ -169,15 +174,17 @@ pub fn persisted(
     let mut kept = Vec::new();
     let mut environment = Vec::new();
     if home {
-        let relative = (directory.strip_prefix(HOME))
-            .and_then(|path| path.strip_prefix('/'))
-            .expect("each harness keeps its configuration in the home");
-        let left_out = match login {
-            true => Vec::new(),
-            false => (credentials.iter())
-                .map(|name| format!("{relative}/{name}"))
-                .collect(),
-        };
+        // Every harness's, so a sign-in kept before a change of `AGENT`
+        // leaves the home too.
+        let left_out = (LOGIN_FILES.iter())
+            .filter(|(other, _)| !login || *other != directory)
+            .flat_map(|(other, names)| {
+                let relative = (other.strip_prefix(HOME))
+                    .and_then(|path| path.strip_prefix('/'))
+                    .expect("each harness keeps its configuration in the home");
+                names.iter().map(move |name| format!("{relative}/{name}"))
+            })
+            .collect();
         kept.push(Kept {
             keeps: Keeps::Home(left_out),
             path: HOME,

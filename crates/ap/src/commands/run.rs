@@ -26,28 +26,28 @@
 //! With `AUTH login` and no `PERSIST home`, the harness's configuration
 //! directory is one more root, a share of kept state in the store, as
 //! [`ap::store::login`] says, which keeps only the names of the harness's
-//! sign-in that the adapter lists. What the guest writes at any other name there goes to a directory
-//! of the run's, beside the agent's state, which is removed when the run
-//! ends, by `ap run` or else by the cleanup process. The guest shows the
-//! image's files at the names the adapter manages, and writes Claude Code's
-//! first-launch state there only when it is absent. With `PERSIST
-//! sessions`, the harness's conversation history for the host directory it
-//! starts in is one more root after that, a share of kept state in the
-//! store, as [`ap::store::sessions`] says. The guest mounts each where the
-//! adapter says the harness keeps it, so a run with no `SHARE` starts a
-//! share server too.
+//! sign-in that the adapter lists. What the guest writes at any other name
+//! there goes to a directory of the run's, beside the agent's state, which
+//! is removed when the run ends, by `ap run` or else by the cleanup
+//! process. The guest shows the image's files at the names the adapter
+//! manages, and writes Claude Code's first-launch state there only when it
+//! is absent. With `PERSIST sessions`, the harness's conversation history
+//! for the host directory it starts in is one more root after that, a share
+//! of kept state in the store, as [`ap::store::sessions`] says. The guest
+//! mounts each where the adapter says the harness keeps it, so a run with
+//! no `SHARE` starts a share server too.
 //!
 //! With `PERSIST home`, the agent's home is one more root, before the
 //! others, a share of kept state in the store, as [`ap::store::home`] says,
 //! which the guest mounts as the upper layer of an overlay on the image's
 //! home, and shows the image's files at the paths the adapter manages. The
 //! history is mounted too, with or without `PERSIST sessions`. With `AUTH
-//! login`, the home keeps the sign-in, and no other share keeps it. Without
-//! it, the harness's login files are forgotten from the home before the run
-//! starts and once it ends. Each run takes a `flock` on
-//! a file beside the home, alone and without waiting, for as long as it
-//! lasts, so a second run fails, and names the active one. An agent with
-//! `REPO` too fails with 125, as not built yet.
+//! login`, the home keeps the sign-in, and no other share keeps it. The
+//! login files of each harness whose sign-in isn't kept are forgotten from
+//! the home before the run starts and once it ends. Each run takes a
+//! `flock` on a file beside the home, alone and without waiting, for as
+//! long as it lasts, so a second run fails, and names the active one. An
+//! agent with `REPO` too fails with 125, as not built yet.
 //!
 //! Each run with `PERSIST sessions` holds a shared `flock` on a file beside
 //! the history it mounts, for as long as it lasts. `--resume` takes that
@@ -1056,7 +1056,8 @@ impl KeptHome {
     }
 
     /// Forgets what the run leaves out of the home's upper layer, as SPEC.md's
-    /// `PERSIST` says: the harness's login files, without `AUTH login`.
+    /// `PERSIST` says: each harness's login files, but the sign-in that
+    /// `AUTH login` keeps.
     fn forget(&self) -> io::Result<()> {
         let paths: Vec<Vec<u8>> = (self.left_out.iter())
             .map(|path| format!("{}/{path}", guest::share::UPPER).into_bytes())

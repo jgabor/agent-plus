@@ -456,7 +456,12 @@ fn a_run_with_persist_home_removes_the_login_files_a_killed_run_left() {
     fs::write(&left, "token\n").unwrap();
     let record = "FILE \"upper/.claude/.credentials.json\"\n";
     fs::write(home.join("records"), record).unwrap();
-    past_checks(&scratch.ap(&["run", "home", "-p", "hi"], &[]));
+    // `--resume` fails after the run holds the home, and before it starts,
+    // so `ap run` has no run to clean up after.
+    refused(
+        &scratch.ap(&["run", "--resume", "home", "-p", "hi"], &[]),
+        "agent home has no session in /home/agent to resume",
+    );
     assert!(!left.exists(), "{left:?}");
     let records = fs::read_to_string(home.join("records")).unwrap();
     assert!(

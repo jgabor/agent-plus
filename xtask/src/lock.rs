@@ -106,17 +106,25 @@ impl Drop for Waiting {
     }
 }
 
-/// Locks `file`, shared or alone, and starts a wait for `what` if it has to.
-fn take(file: &File, shared: bool, what: Wait, waiting: &mut Option<Waiting>) -> io::Result<()> {
+/// Locks `file`, shared or alone, if the lock is free, and says whether it
+/// did.
+fn try_take(file: &File, shared: bool) -> io::Result<bool> {
     let tried = if shared {
         file.try_lock_shared()
     } else {
         file.try_lock()
     };
     match tried {
-        Ok(()) => return Ok(()),
-        Err(TryLockError::WouldBlock) => {}
-        Err(TryLockError::Error(e)) => return Err(e),
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Locks `file`, shared or alone, and starts a wait for `what` if it has to.
+fn take(file: &File, shared: bool, what: Wait, waiting: &mut Option<Waiting>) -> io::Result<()> {
+    if try_take(file, shared)? {
+        return Ok(());
     }
     Waiting::start(waiting, what);
     if shared {
@@ -534,10 +542,8 @@ impl Bench {
 
     fn ask_for(&mut self, limit: Duration) -> Result<(), Problem> {
         let turnstile = Unlocking(open(&self.directory, TURNSTILE)?);
-        match turnstile.0.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Ok(()),
-            Err(TryLockError::Error(e)) => return Err(failed(e)),
+        if !try_take(&turnstile.0, false).map_err(failed)? {
+            return Ok(());
         }
         let (taking, taken) = channel();
         let thread = thread::spawn(move || match taken.recv_timeout(limit) {
@@ -791,10 +797,10 @@ fn slot(directory: &Path, name: &str, waiting: impl FnOnce()) -> Result<Hold, Pr
 /// The lock on `name` if it is free, or else its file, to wait on.
 fn try_slot(directory: &Path, name: &str) -> Result<Result<Hold, File>, Problem> {
     let file = open(directory, name)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Ok(holding(directory, file))),
-        Err(TryLockError::WouldBlock) => Ok(Err(file)),
-        Err(TryLockError::Error(e)) => Err(couldnt_take(name, e)),
+    if try_take(&file, false).map_err(|e| couldnt_take(name, e))? {
+        Ok(Ok(holding(directory, file)))
+    } else {
+        Ok(Err(file))
     }
 }
 
@@ -980,12 +986,14 @@ fn take_place(directory: &Path, count: usize, ahead: bool) -> Result<(File, bool
         if ahead {
             return Ok((place, last(at)));
         }
-        if kept(directory, AHEAD)? {
-            drop(place);
+        let behind = kept(directory, AHEAD)?;
+        if !behind && (!last(at) || !reserved(directory)?) {
+            return Ok((place, last(at)));
+        }
+        drop(Unlocking(place));
+        if behind {
             let behind = Unlocking(open(directory, AHEAD)?);
             take(&behind.0, true, Wait::Place, &mut waiting).map_err(couldnt)?;
-        } else if !last(at) || !reserved(directory)? {
-            return Ok((place, last(at)));
         }
     }
 }
@@ -1006,10 +1014,8 @@ fn free_place(
     let name = |at: usize| format!("place-{at}.lock");
     for &at in order {
         let file = open(directory, &name(at))?;
-        match file.try_lock() {
-            Ok(()) => return Ok(Some((file, at))),
-            Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(e)) => return Err(couldnt(e)),
+        if try_take(&file, false).map_err(couldnt)? {
+            return Ok(Some((file, at)));
         }
     }
     Waiting::start(waiting, Wait::Place);
@@ -1060,16 +1066,11 @@ fn kept(directory: &Path, name: &str) -> Result<bool, Problem> {
 /// Whether the lock on `file` is free, to share or to hold alone. A lock this
 /// takes, it lets go before it returns, as `Unlocking` says.
 fn free(file: &File, shared: bool) -> io::Result<bool> {
-    let tried = if shared {
-        file.try_lock_shared()
-    } else {
-        file.try_lock()
-    };
-    match tried {
-        Ok(()) => file.unlock().map(|()| true),
-        Err(TryLockError::WouldBlock) => Ok(false),
-        Err(TryLockError::Error(e)) => Err(e),
+    let free = try_take(file, shared)?;
+    if free {
+        file.unlock()?;
     }
+    Ok(free)
 }
 
 fn failed(error: std::io::Error) -> Problem {

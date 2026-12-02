@@ -1,4 +1,11 @@
-//! How the host names each share's device to the guest.
+//! How the host names each share's device to the guest, and what the
+//! share of an overlay's upper layer holds.
+
+/// The directory in an overlay's share that holds its upper layer, where
+/// what the guest changes beneath the overlay is kept.
+pub const UPPER: &str = "upper";
+/// The directory in an overlay's share that overlayfs works in.
+pub const WORK: &str = "work";
 
 /// The tag of the virtio-fs device that serves the share at `index`, in
 /// the order the host lists them. A tag holds at most 36 bytes.

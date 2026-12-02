@@ -55,16 +55,25 @@ fn start(prompt: Option<&[u8]>) -> ToGuest {
                 path: b"/srv/notes".to_vec(),
                 file: None,
                 from_image: Vec::new(),
+                overlay: false,
+            },
+            Share {
+                path: b"/home/agent".to_vec(),
+                file: None,
+                from_image: vec![b".claude/settings.json".to_vec(), b".agents/skills".to_vec()],
+                overlay: true,
             },
             Share {
                 path: b"/home/agent/notes.txt".to_vec(),
                 file: Some(b"notes.txt".to_vec()),
                 from_image: Vec::new(),
+                overlay: false,
             },
             Share {
                 path: b"/home/agent/.claude".to_vec(),
                 file: None,
                 from_image: vec![b"settings.json".to_vec(), b"skills".to_vec()],
+                overlay: false,
             },
         ],
         files: vec![
@@ -123,6 +132,7 @@ fn directory_share(path: &[u8]) -> Share {
         path: path.to_vec(),
         file: None,
         from_image: Vec::new(),
+        overlay: false,
     }
 }
 
@@ -131,6 +141,7 @@ fn file_share(path: &[u8], file: &[u8]) -> Share {
         path: path.to_vec(),
         file: Some(file.to_vec()),
         from_image: Vec::new(),
+        overlay: false,
     }
 }
 
@@ -139,6 +150,14 @@ fn share_from_image(path: &[u8], names: &[&[u8]]) -> Share {
         path: path.to_vec(),
         file: None,
         from_image: names.iter().map(|name| name.to_vec()).collect(),
+        overlay: false,
+    }
+}
+
+fn overlay_share(path: &[u8], names: &[&[u8]]) -> Share {
+    Share {
+        overlay: true,
+        ..share_from_image(path, names)
     }
 }
 
@@ -285,6 +304,7 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
             directory_share(b"/s"),
             file_share(b"/f", b"n"),
             share_from_image(b"/i", &[b"x", b"y"]),
+            overlay_share(b"/h", &[b".c/s"]),
         ],
         files: vec![guest_file(b"/w", b"c")],
         absent_files: vec![guest_file(b"/v", b"e")],
@@ -295,16 +315,17 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
     .write(&mut wire)
     .unwrap();
     // Each share's guest path, then its file's name, empty for a directory,
-    // then its names from the image, joined by a slash, each file's path and
-    // contents, each file's written only when absent, and the authority
-    // after the directory.
+    // then `overlay` for an overlay's share and nothing for any other, then
+    // each of its paths from the image, and an empty string after them.
+    // Then each file's path and contents, each file's written only when
+    // absent, and the authority after the directory.
     let payload = [
         &1u32.to_le_bytes()[..],
         &1u32.to_le_bytes(),
-        &3u32.to_le_bytes(),
+        &4u32.to_le_bytes(),
         &1u32.to_le_bytes(),
         &1u32.to_le_bytes(),
-        b"h\0K=v\0/s\0\0\0/f\0n\0\0/i\0\0x/y\0/w\0c\0/v\0e\0/d\0a\0p\0",
+        b"h\0K=v\0/s\0\0\0\0/f\0n\0\0\0/i\0\0\0x\0y\0\0/h\0\0overlay\0.c/s\0\0/w\0c\0/v\0e\0/d\0a\0p\0",
     ]
     .concat();
     assert_eq!(wire, frame(&[&[START][..], &payload].concat()));
@@ -320,6 +341,7 @@ fn a_start_counts_its_arguments_variables_shares_and_files_and_ends_each_string_
                 directory_share(b"/s"),
                 file_share(b"/f", b"n"),
                 share_from_image(b"/i", &[b"x", b"y"]),
+                overlay_share(b"/h", &[b".c/s"]),
             ],
             files: vec![guest_file(b"/w", b"c")],
             absent_files: vec![guest_file(b"/v", b"e")],
@@ -410,14 +432,34 @@ fn a_start_that_execve_or_chdir_would_refuse_is_never_written() {
             shares: vec![file_share(b"/f", b"n\0")],
             ..base.clone()
         },
-        // A name from the image is one name in the share's root, and only
-        // a directory share has any.
+        // A path from the image is relative, and names a place beneath the
+        // share's root. Only a directory share has any, and an overlay's
+        // share is a directory.
         Start {
             shares: vec![share_from_image(b"/i", &[b""])],
             ..base.clone()
         },
         Start {
-            shares: vec![share_from_image(b"/i", &[b"a/b"])],
+            shares: vec![share_from_image(b"/i", &[b"/a"])],
+            ..base.clone()
+        },
+        Start {
+            shares: vec![share_from_image(b"/i", &[b"a//b"])],
+            ..base.clone()
+        },
+        Start {
+            shares: vec![share_from_image(b"/i", &[b"a/"])],
+            ..base.clone()
+        },
+        Start {
+            shares: vec![overlay_share(b"/i", &[b"a/../b"])],
+            ..base.clone()
+        },
+        Start {
+            shares: vec![Share {
+                overlay: true,
+                ..file_share(b"/f", b"n")
+            }],
             ..base.clone()
         },
         Start {

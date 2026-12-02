@@ -1,7 +1,7 @@
 //! The real system calls.
 
 use crate::protocol::Size;
-use crate::{MOUNTS, Mount, System, net, root};
+use crate::{MOUNTS, Mount, System, net, root, share};
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_long, c_short, c_uint, c_ulong, c_void};
 use std::fs::{File, OpenOptions};
@@ -523,6 +523,46 @@ pub fn mount_file_share(tag: &str, name: &OsStr, target: &Path) -> io::Result<()
     checked(unsafe { umount2(staged.as_ptr(), MNT_DETACH) })?;
     fs::remove_dir(&stage)?;
     bound
+}
+
+/// Mounts an overlay on `target`, with what `target` holds below, and above
+/// it the [`share::UPPER`] directory of the share whose device has `tag`,
+/// which it makes with `target`'s mode if it is missing. Overlayfs works in
+/// the share's [`share::WORK`] directory, which it makes too. The share's
+/// root is mounted only on the way, as [`mount_file_share`] mounts it,
+/// because the overlay keeps a mount of its own.
+pub fn mount_overlay_share(tag: &str, target: &Path) -> io::Result<()> {
+    let text = |path: &Path| {
+        (path.to_str().map(str::to_owned))
+            .ok_or_else(|| io::Error::other("a share's guest path isn't text"))
+    };
+    let target = text(target)?;
+    // SPEC.md reserves `/run`, so no share is mounted there.
+    let stage = format!("/run/{tag}");
+    let (upper, work) = (
+        format!("{stage}/{}", share::UPPER),
+        format!("{stage}/{}", share::WORK),
+    );
+    fs::create_dir_all(&stage)?;
+    mount_with(tag, &stage, "virtiofs", MS_NOSUID | MS_NODEV, "")?;
+    let mounted = fs::metadata(&target)
+        .and_then(|lower| {
+            let mode = lower.permissions().mode() & 0o7777;
+            match unix_fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), mode).create(&upper) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+                made => made,
+            }
+        })
+        .and_then(|()| fs::create_dir_all(&work))
+        .and_then(|()| {
+            let options = root::overlay_options(std::slice::from_ref(&target), &upper, &work);
+            mount_with("overlay", &target, "overlay", MS_NOSUID | MS_NODEV, &options)
+        });
+    let staged = CString::new(stage.as_str()).map_err(io::Error::other)?;
+    // SAFETY: the path is a `CString` that outlives the call.
+    checked(unsafe { umount2(staged.as_ptr(), MNT_DETACH) })?;
+    fs::remove_dir(&stage)?;
+    mounted
 }
 
 /// Binds what `source` is over what `target` is, where it then shows as

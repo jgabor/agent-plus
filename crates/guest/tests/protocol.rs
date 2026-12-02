@@ -19,6 +19,7 @@ const EXEC_IN_TERMINAL: u8 = 12;
 const END_OF_INPUT: u8 = 13;
 const TERMINATE: u8 = 14;
 const OPEN: u8 = 15;
+const CONNECT: u8 = 16;
 
 fn frame(body: &[u8]) -> Vec<u8> {
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
@@ -184,6 +185,8 @@ fn every_message_survives_the_wire() {
         }),
         ToGuest::EndOfInput,
         ToGuest::Terminate,
+        ToGuest::Connect(0),
+        ToGuest::Connect(54545),
     ] {
         let mut wire = Vec::new();
         message.write(&mut wire).unwrap();
@@ -242,6 +245,9 @@ fn an_exec_is_its_arguments_after_its_terminal_s_size() {
         frame(&[EXEC_IN_TERMINAL, 24, 0, 80]),
         frame(&[END_OF_INPUT, 0]),
         frame(&[TERMINATE, 0]),
+        frame(&[CONNECT]),
+        frame(&[CONNECT, 1]),
+        frame(&[CONNECT, 1, 2, 3]),
     ] {
         assert!(
             matches!(to_guest(bad.clone()), Err(ProtocolError::Malformed)),
@@ -638,6 +644,21 @@ fn a_request_to_open_a_url_carries_its_bytes_as_they_are() {
 }
 
 #[test]
+fn a_connection_names_its_port_in_two_little_endian_bytes() {
+    let mut wire = Vec::new();
+    ToGuest::Connect(0x0102).write(&mut wire).unwrap();
+    assert_eq!(wire, [3, 0, 0, 0, CONNECT, 2, 1]);
+}
+
+#[test]
+fn the_host_refuses_a_connection_request() {
+    assert!(matches!(
+        to_host(frame(&[CONNECT, 2, 1])),
+        Err(ProtocolError::UnknownTag(CONNECT))
+    ));
+}
+
+#[test]
 fn every_unknown_tag_is_refused() {
     for tag in 0..=u8::MAX {
         if ![
@@ -650,6 +671,7 @@ fn every_unknown_tag_is_refused() {
             EXEC_IN_TERMINAL,
             END_OF_INPUT,
             TERMINATE,
+            CONNECT,
         ]
         .contains(&tag)
         {

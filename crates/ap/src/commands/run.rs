@@ -358,11 +358,14 @@ fn run_agent(
     let lookups = ap::network::answer_lookups(lookups, ap::network::asks(network), Some(keeper));
 
     let interactive = start.terminal.is_some();
-    let asking = interactive.then(|| Arc::new(Asking::new(io::stdout(), io::stderr())));
     runs::send_request(&mut stream, layers, start).map_err(fail("lost the run"))?;
     let writer = stream.try_clone().map_err(fail("can't start the run"))?;
     let writer = Arc::new(Mutex::new(writer));
     let execs = runs::Execs::serve(listener, Arc::clone(&writer));
+    let asking = interactive.then(|| {
+        let forwarding = Arc::clone(&execs);
+        Arc::new(Asking::new(io::stdout(), io::stderr(), Some(forwarding)))
+    });
     let raw = match interactive {
         true => {
             // Raw mode comes first, so a signal taken from here on finds the
@@ -738,6 +741,8 @@ pub(super) struct Asking<O = io::Stdout, E = io::Stderr>(Mutex<Asked<O, E>>);
 
 struct Asked<O, E> {
     opening: Opening,
+    /// What forwards the callback of a URL you said yes to.
+    forwarding: Option<Arc<runs::Execs>>,
     stdout: O,
     stderr: E,
     /// The row the open question is on.
@@ -751,9 +756,10 @@ struct Asked<O, E> {
 }
 
 impl<O: Write, E: Write> Asking<O, E> {
-    fn new(stdout: O, stderr: E) -> Self {
+    fn new(stdout: O, stderr: E, forwarding: Option<Arc<runs::Execs>>) -> Self {
         Asking(Mutex::new(Asked {
             opening: Opening::default(),
+            forwarding,
             stdout,
             stderr,
             row: 0,
@@ -804,18 +810,23 @@ impl<O: Write, E: Write> Asking<O, E> {
     }
 
     /// Takes `keys`, what you typed, as the answer to the open question, if
-    /// there is one, and returns whether there was. On yes, the URL opens.
+    /// there is one, and returns whether there was. On yes, the URL opens,
+    /// and the callback it names is forwarded to the guest.
     fn answer(&self, keys: &[u8]) -> bool {
         let mut asked = self.lock();
         if !asked.opening.is_open() {
             return false;
         }
         let url = asked.close(keys.first().copied().unwrap_or_default());
+        let forwarding = asked.forwarding.clone();
         drop(asked);
-        if let Some(url) = url {
-            // Nothing is shown if your opener can't start, because the
-            // harness has the terminal.
-            let _ = approval::open(&url);
+        // Nothing is shown if your opener can't start, because the harness
+        // has the terminal.
+        if let Some(url) = url
+            && let Ok(Some((listener, port))) = approval::open(&url)
+            && let Some(forwarding) = forwarding
+        {
+            forwarding.forward_one(listener, port, runs::CALLBACK_WAIT);
         }
         true
     }
@@ -1783,7 +1794,7 @@ mod tests {
     #[test]
     fn the_question_is_on_the_bottom_row_and_output_waits_for_the_answer() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
-        let asking = Asking::new(stdout.clone(), stderr.clone());
+        let asking = Asking::new(stdout.clone(), stderr.clone(), None);
         // With no question open, output shows, and keys pass on.
         asking.show(false, b"before");
         asking.show(true, b"warned");
@@ -1819,7 +1830,7 @@ mod tests {
     #[test]
     fn a_question_wider_than_the_terminal_stops_before_its_last_column() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
-        let asking = Asking::new(stdout.clone(), stderr);
+        let asking = Asking::new(stdout.clone(), stderr, None);
         let url = format!("https://example.com/{}", "a".repeat(200));
         asking.ask(
             url.as_bytes(),
@@ -1838,7 +1849,7 @@ mod tests {
     #[test]
     fn a_refused_url_asks_nothing_and_holds_nothing() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
-        let asking = Asking::new(stdout.clone(), stderr);
+        let asking = Asking::new(stdout.clone(), stderr, None);
         asking.ask(b"http://example.com", SIZE);
         asking.ask(b"-https://example.com", SIZE);
         asking.show(false, b"shown");
@@ -1850,7 +1861,7 @@ mod tests {
     #[test]
     fn output_past_what_is_held_closes_the_question_as_a_no() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
-        let asking = Asking::new(stdout.clone(), stderr.clone());
+        let asking = Asking::new(stdout.clone(), stderr.clone(), None);
         asking.ask(b"https://example.com", SIZE);
         stdout.take();
         let half = vec![b'a'; HELD / 2];
@@ -1869,7 +1880,7 @@ mod tests {
     #[test]
     fn once_your_keys_end_a_question_closes_and_nothing_more_is_asked() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
-        let asking = Asking::new(stdout.clone(), stderr);
+        let asking = Asking::new(stdout.clone(), stderr, None);
         asking.ask(b"https://example.com", SIZE);
         asking.show(false, b"held");
         stdout.take();
@@ -1884,7 +1895,7 @@ mod tests {
     #[test]
     fn output_held_back_takes_a_piece_for_each_change_of_stream() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
-        let asking = Asking::new(stdout.clone(), stderr.clone());
+        let asking = Asking::new(stdout.clone(), stderr.clone(), None);
         asking.ask(b"https://example.com", SIZE);
         for _ in 0..1000 {
             asking.show(false, b"");

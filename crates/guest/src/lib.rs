@@ -79,9 +79,9 @@ pub trait System {
     /// the filesystems in [`MOUNTS`] into it, but for `/tmp`, which it makes
     /// in the same memory as the root's writable layer.
     fn stack_layers(&mut self) -> io::Result<()>;
-    /// Sets up the link, if the host attached a network device, as
-    /// [`net`] says, and names `ap` as the only resolver. Without the
-    /// device it does nothing.
+    /// Brings the loopback up. If the host attached a network device, it
+    /// also sets up the link, as [`net`] says, and names `ap` as the only
+    /// resolver.
     fn set_up_link(&mut self) -> io::Result<()>;
     /// Collects one exited child and returns its PID, or `None` if no child
     /// has exited.

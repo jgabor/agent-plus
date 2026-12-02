@@ -360,7 +360,18 @@ fn a_guest_without_the_device_gets_no_link_and_no_resolver() {
         confine: false,
     });
     assert!(probe.contains("ipv4=No such device"), "{probe}");
-    assert_eq!(rows(&probe, "/proc/net/if_inet6"), Vec::<Vec<&str>>::new());
+    // Only the loopback's own address, which the guest's programs listen on.
+    assert_eq!(
+        rows(&probe, "/proc/net/if_inet6"),
+        [[
+            "00000000000000000000000000000001",
+            "01",
+            "80",
+            "10",
+            "80",
+            "lo"
+        ]]
+    );
     // Only the header line.
     assert_eq!(file(&probe, "/proc/net/route").len(), 1, "{probe}");
     let resolver = file(&probe, "/etc/resolv.conf");

@@ -19,6 +19,35 @@ pub fn alone() -> bool {
     std::fs::read_dir("/proc/self/task").unwrap().count() == 1
 }
 
+/// The local address of each TCP socket that the process `pid` holds and
+/// listens on, as `/proc` shows it: the address and the port, in hex, with a
+/// colon between. It looks at that process's own sockets, so another
+/// program on the same port changes nothing.
+pub fn listening(pid: u32) -> Vec<String> {
+    let held: Vec<String> = std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .unwrap()
+        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+        .filter_map(|target| {
+            let inode = target
+                .to_str()?
+                .strip_prefix("socket:[")?
+                .strip_suffix(']')?;
+            Some(inode.to_owned())
+        })
+        .collect();
+    let mut addresses = Vec::new();
+    for table in ["tcp", "tcp6"] {
+        let table = std::fs::read_to_string(format!("/proc/{pid}/net/{table}")).unwrap();
+        for line in table.lines().skip(1) {
+            let columns: Vec<&str> = line.split_whitespace().collect();
+            if columns[3] == "0A" && held.iter().any(|inode| inode == columns[9]) {
+                addresses.push(columns[1].to_owned());
+            }
+        }
+    }
+    addresses
+}
+
 /// This host's address on its route out, which isn't a loopback address.
 pub fn outward_address() -> std::net::Ipv4Addr {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();

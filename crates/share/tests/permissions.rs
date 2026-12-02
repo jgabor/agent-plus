@@ -1,0 +1,226 @@
+//! The share server's `PERMISSIONS` rules, against the device's own relay in
+//! this process: each request is a FUSE request as a guest's kernel would
+//! send it, and the rules are ones `ap run` gives a share.
+
+#![cfg(target_os = "linux")]
+
+mod guest;
+
+use guest::*;
+use share::{Mode, Root, Rule};
+use std::ffi::CString;
+use std::fs::{self, File};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+
+/// A guest of `root`, with `rules`, each a [`Rule::argument`] and a path
+/// beneath the root.
+fn ruled(mut root: Root, rules: &[(&str, &str)]) -> Guest {
+    root.rules = (rules.iter())
+        .map(|(argument, path)| Rule::read(argument, CString::new(*path).unwrap()).unwrap())
+        .collect();
+    Guest::serving(root)
+}
+
+fn direct(root: &Path, mode: Mode) -> Root {
+    Root::new(OwnedFd::from(File::open(root).unwrap()), mode)
+}
+
+/// The share's root in each mode, each made as it is reached: `ro`, `rw`,
+/// and copy-on-write, which keeps its changes in a new `pending`.
+fn each_mode(tree: &Tree) -> impl Iterator<Item = Root> {
+    (0..3).map(|mode| match mode {
+        0 => direct(&tree.root, Mode::ReadOnly),
+        1 => direct(&tree.root, Mode::ReadWrite),
+        _ => cow_root(&tree.root, &tree.base.join("pending")),
+    })
+}
+
+/// A tree with files a project keeps from its agent.
+fn project(label: &str) -> Tree {
+    let tree = Tree::new(label);
+    let root = &tree.root;
+    for dir in ["secrets/inner", ".husky", "docs/locked", "notes"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    for (file, text) in [
+        (".env", "TOKEN=1"),
+        (".envrc", "use nix"),
+        ("secrets/key", "key"),
+        ("secrets/inner/deep", "deep"),
+        (".husky/pre-commit", "hook"),
+        ("other.txt", "other"),
+        ("notes/a", "a"),
+        ("*.env", "star"),
+        ("a.env", "a"),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+    }
+    symlink("key", root.join("secrets/alias")).unwrap();
+    tree
+}
+
+fn opendir(guest: &mut Guest, path: &str) -> i32 {
+    let node = guest.walk(path).unwrap();
+    guest.call(OPENDIR, node, &[0; 8]).0
+}
+
+fn readlink(guest: &mut Guest, path: &str) -> i32 {
+    let node = guest.walk(path).unwrap();
+    guest.call(READLINK, node, &[]).0
+}
+
+// spec(PERMISSIONS): `PERMISSIONS` decides which files in shares and in persisted state the agent can read and write.
+// spec(PERMISSIONS): By default, everything inside the guest is allowed.
+// spec(PERMISSIONS): A rule covers its path and everything under it.
+// spec(PERMISSIONS): `read` covers reading or running a file and listing a directory.
+// spec(PERMISSIONS): A denied access fails with a permission error.
+#[test]
+fn a_read_rule_denies_reading_and_listing_its_path_and_everything_beneath() {
+    let tree = project("permissions-read");
+    for root in each_mode(&tree) {
+        let rules = [("-read:3", ".env"), ("-read:3", "secrets")];
+        let mut guest = ruled(root, &rules);
+        for path in [".env", "secrets/key", "secrets/inner/deep"] {
+            assert_eq!(guest.read_file(path), Err(EACCES), "{path}");
+        }
+        let env = guest.walk(".env").unwrap();
+        assert_eq!(guest.open(env, O_RDWR), Err(EACCES));
+        assert_eq!(opendir(&mut guest, "secrets"), EACCES);
+        assert_eq!(opendir(&mut guest, "secrets/inner"), EACCES);
+        assert_eq!(readlink(&mut guest, "secrets/alias"), EACCES);
+        // Looking a file up, and reading its attributes, aren't reading it.
+        assert_eq!(guest.call(GETATTR, env, &[0; 16]).0, 0);
+        // Everything else is allowed, even a name the rule's name starts.
+        assert!(guest.list(1).contains(".env"));
+        assert_eq!(guest.read_file(".envrc"), Ok(b"use nix".to_vec()));
+        assert_eq!(guest.read_file("dir/nested.txt"), Ok(b"nested".to_vec()));
+        assert_eq!(readlink(&mut guest, "link"), 0);
+        assert_eq!(opendir(&mut guest, "dir"), 0);
+    }
+}
+
+// spec(PERMISSIONS): `write` covers creating, changing, renaming, and removing.
+#[test]
+fn a_write_rule_denies_creating_changing_renaming_and_removing() {
+    let tree = project("permissions-write");
+    for root in each_mode(&tree).skip(1) {
+        let mut guest = ruled(root, &[("-write:3", ".husky")]);
+        let husky = guest.walk(".husky").unwrap();
+        let hook = guest.walk(".husky/pre-commit").unwrap();
+        let other = guest.walk("other.txt").unwrap();
+        for flags in [O_WRONLY, O_RDWR, O_TRUNC, O_APPEND] {
+            assert_eq!(guest.open(hook, flags), Err(EACCES), "{flags:o}");
+        }
+        assert_eq!(guest.setattr(hook, FATTR_SIZE, 0, 0), EACCES);
+        assert_eq!(guest.setattr(hook, FATTR_MODE, 0, 0o600), EACCES);
+        assert_eq!(guest.create(husky, b"new", 0), Err(EACCES));
+        assert_eq!(guest.mkdir(husky, b"dir"), Err(EACCES));
+        assert_eq!(guest.symlink(husky, b"link", b"x"), Err(EACCES));
+        assert_eq!(guest.link(other, husky, b"linked"), Err(EACCES));
+        assert_eq!(guest.remove(UNLINK, husky, b"pre-commit"), EACCES);
+        assert_eq!(guest.remove(RMDIR, 1, b".husky"), EACCES);
+        assert_eq!(guest.rename(husky, b"pre-commit", 1, b"moved", 0), EACCES);
+        assert_eq!(guest.rename(1, b"other.txt", husky, b"in", 0), EACCES);
+        assert_eq!(guest.rename(1, b".husky", 1, b".hooks", 0), EACCES);
+        // Reading isn't changing.
+        assert_eq!(guest.read_file(".husky/pre-commit"), Ok(b"hook".to_vec()));
+        // Everywhere else, writes work as they did.
+        let (_, handle) = guest.create(1, b"free", 0).unwrap();
+        guest.release(handle);
+        assert_eq!(guest.overwrite("other.txt", b"changed"), Ok(()));
+        assert_eq!(guest.rename(1, b"free", 1, b"freed", 0), 0);
+        drop(guest);
+        assert_eq!(
+            fs::read(tree.root.join(".husky/pre-commit")).unwrap(),
+            b"hook"
+        );
+        let entries = fs::read_dir(tree.root.join(".husky")).unwrap().count();
+        assert_eq!(entries, 1);
+        assert!(!tree.root.join("moved").exists());
+        assert!(!tree.root.join(".hooks").exists());
+    }
+}
+
+// spec(PERMISSIONS): The most specific rule wins, as in [NETWORK](#network): a longer path beats a shorter one, and two rules for the same path and access with opposite signs resolve to deny.
+// spec(PERMISSIONS): A `+` rule only allows again what a broader `-` rule denied.
+#[test]
+fn the_rule_for_the_longest_path_wins_and_a_tie_denies() {
+    let tree = project("permissions-specific");
+    let rules = [
+        ("-write:2", ""),
+        ("+write:3", "docs"),
+        ("-write:4", "docs/locked"),
+        ("+read:3", "notes"),
+        ("-read:3", "notes"),
+    ];
+    let mut guest = ruled(direct(&tree.root, Mode::ReadWrite), &rules);
+    let docs = guest.walk("docs").unwrap();
+    let locked = guest.walk("docs/locked").unwrap();
+    assert_eq!(guest.create(1, b"top", 0), Err(EACCES));
+    let (_, handle) = guest.create(docs, b"page", 0).unwrap();
+    guest.release(handle);
+    assert_eq!(guest.create(locked, b"page", 0), Err(EACCES));
+    assert_eq!(guest.read_file("notes/a"), Err(EACCES));
+    drop(guest);
+    // Two rules that cover the whole share: the one for the longer guest
+    // path wins.
+    let rules = [("-write:1", ""), ("+write:2", "")];
+    let mut guest = ruled(direct(&tree.root, Mode::ReadWrite), &rules);
+    let (_, handle) = guest.create(1, b"top", 0).unwrap();
+    guest.release(handle);
+    drop(guest);
+    let rules = [("+write:1", ""), ("-write:2", "")];
+    let mut guest = ruled(direct(&tree.root, Mode::ReadWrite), &rules);
+    assert_eq!(guest.create(1, b"second", 0), Err(EACCES));
+}
+
+// spec(PERMISSIONS): It can't make an `ro` share writable, or open the files that `SHARE` keeps read-only.
+#[test]
+fn an_allow_rule_opens_nothing_the_share_keeps_read_only() {
+    let tree = protected_tree("permissions-allow");
+    let mut guest = ruled(direct(&tree.root, Mode::ReadOnly), &[("+write:3", "")]);
+    assert_eq!(guest.create(1, b"new", 0), Err(EROFS));
+    assert_eq!(guest.overwrite("hello.txt", b"changed"), Err(EROFS));
+    drop(guest);
+    let rules = [("+write:3", ""), ("+write:4", "Agentfile")];
+    let rules = [rules.as_slice(), &[("+write:5", ".git/config")]].concat();
+    let mut guest = ruled(direct(&tree.root, Mode::ReadWrite), &rules);
+    for path in ["Agentfile", ".git/config"] {
+        assert_eq!(guest.overwrite(path, b"agent"), Err(EPERM), "{path}");
+        assert_eq!(fs::read(tree.root.join(path)).unwrap(), b"host");
+    }
+    // Where no `-` rule denied anything, it changes nothing.
+    assert_eq!(guest.overwrite("hello.txt", b"changed"), Ok(()));
+}
+
+// spec(PERMISSIONS): There are no wildcards.
+#[test]
+fn a_rule_names_one_path_and_matches_no_pattern() {
+    let tree = project("permissions-wildcard");
+    let rules = [("-read:3", "*.env"), ("-read:3", "dir/*")];
+    let mut guest = ruled(direct(&tree.root, Mode::ReadOnly), &rules);
+    assert_eq!(guest.read_file("*.env"), Err(EACCES));
+    assert_eq!(guest.read_file("a.env"), Ok(b"a".to_vec()));
+    assert_eq!(guest.read_file(".env"), Ok(b"TOKEN=1".to_vec()));
+    assert_eq!(guest.read_file("dir/nested.txt"), Ok(b"nested".to_vec()));
+}
+
+/// A file the guest found before a rename has the path the rename gave it.
+#[test]
+fn a_file_keeps_the_rule_of_the_path_a_rename_gives_it() {
+    let tree = project("permissions-renamed");
+    let mut guest = ruled(direct(&tree.root, Mode::ReadWrite), &[("-read:3", "kept")]);
+    let note = guest.walk("notes/a").unwrap();
+    assert_eq!(guest.rename(1, b"notes", 1, b"kept", 0), 0);
+    assert_eq!(guest.open(note, 0), Err(EACCES));
+    assert_eq!(guest.rename(1, b"kept", 1, b"notes", 0), 0);
+    let handle = guest.open(note, 0).unwrap();
+    guest.release(handle);
+    // An exchange swaps the two paths.
+    let other = guest.walk("other.txt").unwrap();
+    fs::write(tree.root.join("kept"), "kept").unwrap();
+    assert_eq!(guest.rename(1, b"other.txt", 1, b"kept", RENAME_EXCHANGE), 0);
+    assert_eq!(guest.open(other, 0), Err(EACCES));
+}

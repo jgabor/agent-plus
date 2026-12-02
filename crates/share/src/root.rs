@@ -58,14 +58,69 @@ impl<P> Names<P> {
     }
 }
 
+/// One of SPEC.md's `PERMISSIONS` rules, as a share's server takes it. It
+/// covers `path`, a path beneath the share's root with its names joined by
+/// `/`, and everything beneath it. An empty path is the root. `rank` is how
+/// many names the rule's guest path has, so that of two rules that cover a
+/// file, the one written for the longer guest path wins, even when both
+/// cover the whole share.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rule {
+    pub allow: bool,
+    /// `write`, or else `read`.
+    pub write: bool,
+    pub rank: usize,
+    pub path: CString,
+}
+
+impl Rule {
+    /// The rule's sign, access, and rank, as the server's argument before
+    /// its path: `+read:3`, say.
+    pub fn argument(&self) -> String {
+        let sign = if self.allow { '+' } else { '-' };
+        let access = if self.write { "write" } else { "read" };
+        format!("{sign}{access}:{}", self.rank)
+    }
+
+    /// The rule that [`Rule::argument`] and `path` describe, or `None`. A
+    /// path can't start or end with `/`, or hold an empty name, `.`, or
+    /// `..`.
+    pub fn read(argument: &str, path: CString) -> Option<Rule> {
+        let (allow, rest) = match argument.split_at_checked(1)? {
+            ("+", rest) => (true, rest),
+            ("-", rest) => (false, rest),
+            _ => return None,
+        };
+        let (access, rank) = rest.split_once(':')?;
+        let write = match access {
+            "read" => false,
+            "write" => true,
+            _ => return None,
+        };
+        let names = path.to_bytes();
+        let bad = |name: &[u8]| matches!(name, b"" | b"." | b"..");
+        if !names.is_empty() && names.split(|&byte| byte == b'/').any(bad) {
+            return None;
+        }
+        Some(Rule {
+            allow,
+            write,
+            rank: rank.parse().ok()?,
+            path,
+        })
+    }
+}
+
 /// A share's root, as the server takes it: a directory, and what the share
 /// allows. A file share shows one `file` in the directory, by its name, and
-/// nothing else of it.
+/// nothing else of it. Its `rules` are the `PERMISSIONS` rules that cover
+/// any of it.
 #[derive(Debug)]
 pub struct Root<F = OwnedFd> {
     pub directory: F,
     pub file: Option<CString>,
     pub mode: Mode<F>,
+    pub rules: Vec<Rule>,
 }
 
 impl<F> Root<F> {
@@ -75,6 +130,7 @@ impl<F> Root<F> {
             directory,
             file: None,
             mode,
+            rules: Vec::new(),
         }
     }
 
@@ -84,6 +140,7 @@ impl<F> Root<F> {
             directory,
             file: Some(name),
             mode,
+            rules: Vec::new(),
         }
     }
 }
@@ -104,6 +161,7 @@ impl<F: AsFd> Root<F> {
                     run: names.run.as_fd(),
                 }),
             },
+            rules: self.rules.clone(),
         }
     }
 }

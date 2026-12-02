@@ -37,6 +37,7 @@ use crate::sys;
 use crate::{Mode, Root};
 
 mod cow;
+mod rules;
 
 #[doc(hidden)]
 pub use cow::{when_a_copy_moves, when_a_write_opens, when_git_is_listed};
@@ -354,6 +355,8 @@ struct Share {
 /// Answers every share's requests.
 pub struct Server {
     shares: Vec<Served>,
+    /// Each share's `PERMISSIONS` rules, if it has any, in share order.
+    rules: Vec<Option<rules::Rules>>,
 }
 
 /// A share, as the server serves it.
@@ -1471,6 +1474,7 @@ impl Server {
     /// root is.
     pub fn new(roots: Vec<Root>) -> io::Result<Self> {
         let owner = Owner::of_server();
+        let mut rules = Vec::new();
         let shares = roots
             .into_iter()
             .map(
@@ -1478,30 +1482,36 @@ impl Server {
                      directory,
                      file,
                      mode,
-                 }| match mode {
-                    Mode::CopyOnWrite(_) if file.is_some() => Err(io::Error::other(
-                        "a copy-on-write file share is not built yet",
-                    )),
-                    Mode::State | Mode::Names(_) if file.is_some() => {
-                        Err(io::Error::other("a share of kept state is a directory"))
-                    }
-                    Mode::CopyOnWrite(pending) => {
-                        cow::Cow::new(directory, pending, owner).map(Served::CopyOnWrite)
-                    }
-                    Mode::State => cow::Cow::state(directory, None, owner).map(Served::CopyOnWrite),
-                    Mode::Names(names) => {
-                        let names = Some(names.into_parts());
-                        cow::Cow::state(directory, names, owner).map(Served::CopyOnWrite)
-                    }
-                    mode => {
-                        let place = root_place(&directory);
-                        let read_only = matches!(mode, Mode::ReadOnly);
-                        Share::new(directory, file, read_only, place, owner).map(Served::Direct)
+                     rules: share,
+                 }| {
+                    rules.push(rules::Rules::new(share));
+                    match mode {
+                        Mode::CopyOnWrite(_) if file.is_some() => Err(io::Error::other(
+                            "a copy-on-write file share is not built yet",
+                        )),
+                        Mode::State | Mode::Names(_) if file.is_some() => {
+                            Err(io::Error::other("a share of kept state is a directory"))
+                        }
+                        Mode::CopyOnWrite(pending) => {
+                            cow::Cow::new(directory, pending, owner).map(Served::CopyOnWrite)
+                        }
+                        Mode::State => {
+                            cow::Cow::state(directory, None, owner).map(Served::CopyOnWrite)
+                        }
+                        Mode::Names(names) => {
+                            let names = Some(names.into_parts());
+                            cow::Cow::state(directory, names, owner).map(Served::CopyOnWrite)
+                        }
+                        mode => {
+                            let place = root_place(&directory);
+                            let read_only = matches!(mode, Mode::ReadOnly);
+                            Share::new(directory, file, read_only, place, owner).map(Served::Direct)
+                        }
                     }
                 },
             )
             .collect::<io::Result<_>>()?;
-        Ok(Self { shares })
+        Ok(Self { shares, rules })
     }
 
     /// The directories the server reaches files beneath, and what it does
@@ -1563,15 +1573,27 @@ impl Server {
         let Some(request) = parse(request) else {
             return Vec::new();
         };
-        let result = match self.shares.get_mut(share as usize) {
-            Some(found) => match match found {
-                Served::Direct(found) => dispatch(found, &request),
-                Served::CopyOnWrite(found) => cow::dispatch(found, &request),
-            } {
-                Some(result) => result,
-                None => return Vec::new(),
-            },
-            None => Err(libc::ENODEV),
+        let share = share as usize;
+        let rules = self.rules.get_mut(share).and_then(Option::as_mut);
+        let result = match (self.shares.get_mut(share), rules) {
+            (Some(found), rules) => {
+                let refused = rules
+                    .as_ref()
+                    .map_or(Ok(()), |rules| rules.refuse(&request));
+                let result = match (refused, found) {
+                    (Err(error), _) => Some(Err(error)),
+                    (Ok(()), Served::Direct(found)) => dispatch(found, &request),
+                    (Ok(()), Served::CopyOnWrite(found)) => cow::dispatch(found, &request),
+                };
+                if let Some(rules) = rules {
+                    rules.learn(&request, result.as_ref());
+                }
+                match result {
+                    Some(result) => result,
+                    None => return Vec::new(),
+                }
+            }
+            (None, _) => Err(libc::ENODEV),
         };
         let (error, payload) = match result {
             Ok(payload) => (0, payload),

@@ -51,6 +51,9 @@ const TIOCGPTPEER: c_ulong = 0x5441;
 /// Where terminals live. The guest mounts them on first use.
 const TERMINALS: &str = "/dev/pts";
 const COMMAND_LINE: &str = "/proc/cmdline";
+/// Where the kernel lists the guest's memory, a block at a time, and takes a
+/// new block's address.
+const MEMORY_BLOCKS: &str = "/sys/devices/system/memory";
 /// Where the init stacks the layers, in the initramfs. Once the stack is the
 /// root, nothing in the guest can reach these.
 const LAYERS: &str = "/layers";
@@ -818,6 +821,41 @@ fn mount_with(
             or_null(&data).cast(),
         )
     })?;
+    Ok(())
+}
+
+/// The size of a block of the guest's memory: what the kernel adds or takes
+/// at a time.
+pub fn memory_block_size() -> io::Result<u64> {
+    let size = fs::read_to_string(Path::new(MEMORY_BLOCKS).join("block_size_bytes"))?;
+    u64::from_str_radix(size.trim(), 16).map_err(io::Error::other)
+}
+
+/// Adds the memory that the host mapped past what the guest booted with, as
+/// the kernel command line says, and brings it online. The kernel takes
+/// memory a block at a time, so a part of a block at the end is left out. A
+/// block that is online already is left as it is, so a second call adds
+/// nothing, and a guest whose command line names no more memory has none to
+/// add.
+pub fn grow_memory() -> io::Result<()> {
+    let Some(mapped) = root::mapped_memory(&fs::read_to_string(COMMAND_LINE)?) else {
+        return Ok(());
+    };
+    let size = memory_block_size()?;
+    let blocks = Path::new(MEMORY_BLOCKS);
+    for index in 0..mapped / size {
+        let block = blocks.join(format!("memory{index}"));
+        match fs::read_to_string(block.join("online")) {
+            Ok(online) if online.trim() == "1" => continue,
+            // Added by an earlier call that couldn't bring it online.
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::write(blocks.join("probe"), format!("{:#x}", index * size))?;
+            }
+            Err(error) => return Err(error),
+        }
+        fs::write(block.join("state"), "online")?;
+    }
     Ok(())
 }
 

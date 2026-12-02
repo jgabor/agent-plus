@@ -20,10 +20,12 @@ const XEN_ELFNOTE_PHYS32_ENTRY: u32 = 18;
 // Where the boot structures go. All of it is below the kernel, which a segment
 // can't reach because it has to start at `HIGH_MEMORY` or above.
 const GDT_ADDRESS: u64 = 0x500;
-const START_INFO_ADDRESS: u64 = 0x6000;
+/// Where the PVH start info goes.
+pub const START_INFO_ADDRESS: u64 = 0x6000;
 const MEMORY_MAP_ADDRESS: u64 = 0x7000;
 const MODULE_LIST_ADDRESS: u64 = 0x8000;
-const COMMAND_LINE_ADDRESS: u64 = 0x2_0000;
+/// Where the kernel's command line goes, on a page of its own.
+pub const COMMAND_LINE_ADDRESS: u64 = 0x2_0000;
 /// `COMMAND_LINE_SIZE` on x86, which counts the final NUL.
 const COMMAND_LINE_SIZE: usize = 2048;
 const PAGE_SIZE: u64 = 4096;
@@ -32,7 +34,8 @@ const PAGE_SIZE: u64 = 4096;
 const LOW_MEMORY_END: u64 = 0x9_fc00;
 const HIGH_MEMORY: u64 = 0x10_0000;
 
-const START_INFO_MAGIC: u32 = 0x336e_c578;
+/// What the PVH start info begins with.
+pub const START_INFO_MAGIC: u32 = 0x336e_c578;
 const START_INFO_VERSION: u32 = 1;
 const E820_RAM: u32 = 1;
 
@@ -191,7 +194,7 @@ fn load_segment(memory: &GuestMemory, file: &[u8], header: &[u8]) -> Result<Load
         .ok_or(Error::Malformed("a segment runs past the end of the file"))?;
     let memory_end = address
         .checked_add(memory_size)
-        .filter(|end| *end <= memory.size() as u64)
+        .filter(|end| *end <= memory.boot_size() as u64)
         .ok_or(OutOfBounds {
             address,
             len: memory_size as usize,
@@ -216,7 +219,7 @@ fn write_boot_data(memory: &GuestMemory, command_line: &str) -> Result<(), Error
         (0, LOW_MEMORY_END),
         (
             HIGH_MEMORY,
-            (memory.size() as u64).saturating_sub(HIGH_MEMORY),
+            (memory.boot_size() as u64).saturating_sub(HIGH_MEMORY),
         ),
     ];
     for (index, (address, size)) in ram.iter().enumerate() {
@@ -243,7 +246,8 @@ fn write_boot_data(memory: &GuestMemory, command_line: &str) -> Result<(), Error
 }
 
 /// Loads the ELF `file` and its boot data into `memory`, which must be
-/// zeroed, as a new [`GuestMemory`] is. Nothing clears a segment's tail.
+/// zeroed, as a new [`GuestMemory`] is. Nothing clears a segment's tail. The
+/// kernel and its memory map hold only the memory the guest boots with.
 pub fn load(memory: &GuestMemory, file: &[u8], command_line: &str) -> Result<Entry, Error> {
     let header = file
         .get(..ELF_HEADER_SIZE)
@@ -284,14 +288,14 @@ pub fn load(memory: &GuestMemory, file: &[u8], command_line: &str) -> Result<Ent
     })
 }
 
-/// Puts an initramfs at the top of RAM, clear of the kernel, and tells the
-/// kernel where it is. Call it after [`load`].
+/// Puts an initramfs at the top of the memory the guest boots with, clear of
+/// the kernel, and tells the kernel where it is. Call it after [`load`].
 pub fn load_initramfs(memory: &GuestMemory, entry: &Entry, image: &[u8]) -> Result<(), Error> {
     let too_large = OutOfBounds {
         address: entry.kernel_end,
         len: image.len(),
     };
-    let address = (memory.size() as u64)
+    let address = (memory.boot_size() as u64)
         .checked_sub(image.len() as u64)
         .map(|start| start & !(PAGE_SIZE - 1))
         .filter(|start| *start >= entry.kernel_end)
@@ -874,6 +878,45 @@ mod tests {
         let beyond = vec![1; SIZE + 1];
         assert!(matches!(
             load_initramfs(&memory, &entry, &beyond),
+            Err(Error::Memory(_))
+        ));
+    }
+
+    fn growable() -> GuestMemory {
+        GuestMemory::growable(SIZE, 2 * SIZE).unwrap()
+    }
+
+    #[test]
+    fn the_memory_map_gives_only_what_the_guest_boots_with() {
+        let memory = growable();
+        load(&memory, &valid(), "").unwrap();
+        assert_eq!(read_u32(&memory, START_INFO_ADDRESS + 48), 2);
+        assert_eq!(read_u64(&memory, MEMORY_MAP_ADDRESS + 24), HIGH_MEMORY);
+        assert_eq!(
+            read_u64(&memory, MEMORY_MAP_ADDRESS + 32),
+            SIZE as u64 - HIGH_MEMORY
+        );
+    }
+
+    #[test]
+    fn the_initramfs_sits_at_the_top_of_what_the_guest_boots_with() {
+        let memory = growable();
+        let entry = load(&memory, &valid(), "").unwrap();
+        load_initramfs(&memory, &entry, &[0x5a; 5000]).unwrap();
+        assert_eq!(
+            read_u64(&memory, MODULE_LIST_ADDRESS),
+            SIZE as u64 - 2 * PAGE_SIZE
+        );
+    }
+
+    #[test]
+    fn a_segment_past_what_the_guest_boots_with_is_refused() {
+        let mut past = code_segment();
+        past.address = SIZE as u64;
+        let notes = entry_note(SIZE as u64 + 4);
+        let file = elf(&[past, note_segment(notes.len())], &notes);
+        assert!(matches!(
+            load(&growable(), &file, ""),
             Err(Error::Memory(_))
         ));
     }

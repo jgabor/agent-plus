@@ -29,19 +29,42 @@ impl std::error::Error for OutOfBounds {}
 /// Addresses and lengths may come from the guest, so every access is checked.
 pub struct GuestMemory {
     mapping: Mapping,
+    /// How much of the mapping the guest is told about at boot.
+    boot_size: usize,
 }
 
 impl GuestMemory {
     /// Allocates `size` bytes of zeroed memory. KVM needs a multiple of the
     /// page size.
     pub fn new(size: usize) -> io::Result<Self> {
+        Self::growable(size, size)
+    }
+
+    /// Allocates `size` bytes of zeroed memory, as [`new`](Self::new) does,
+    /// of which the guest is told about the first `boot_size` at boot. The
+    /// guest can add the rest later. A page costs nothing until the guest
+    /// touches it.
+    pub fn growable(boot_size: usize, size: usize) -> io::Result<Self> {
+        if boot_size > size {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the guest can't boot with more memory than is mapped",
+            ));
+        }
         Ok(Self {
             mapping: Mapping::anonymous(size)?,
+            boot_size,
         })
     }
 
+    /// All the memory the guest can ever use.
     pub fn size(&self) -> usize {
         self.mapping.len()
+    }
+
+    /// The memory the guest is told about at boot.
+    pub fn boot_size(&self) -> usize {
+        self.boot_size
     }
 
     pub(crate) fn start(&self) -> *mut u8 {
@@ -91,6 +114,26 @@ mod tests {
 
     fn memory() -> GuestMemory {
         GuestMemory::new(PAGE).unwrap()
+    }
+
+    #[test]
+    fn new_memory_boots_with_all_of_itself() {
+        let memory = memory();
+        assert_eq!((memory.boot_size(), memory.size()), (PAGE, PAGE));
+    }
+
+    #[test]
+    fn growable_memory_boots_with_part_and_reaches_all() {
+        let memory = GuestMemory::growable(PAGE, 3 * PAGE).unwrap();
+        assert_eq!((memory.boot_size(), memory.size()), (PAGE, 3 * PAGE));
+        memory.write(3 * PAGE as u64 - 1, &[7]).unwrap();
+        assert!(memory.write(3 * PAGE as u64, &[7]).is_err());
+    }
+
+    #[test]
+    fn memory_can_t_boot_with_more_than_it_maps() {
+        let error = GuestMemory::growable(2 * PAGE, PAGE).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]

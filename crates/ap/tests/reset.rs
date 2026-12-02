@@ -1,0 +1,388 @@
+//! `ap reset`, from SPEC.md's `ap reset` and PERSIST sections: it deletes an
+//! agent's persisted state, its sign-in, and its finished runs' logs, and
+//! keeps the agent.
+//!
+//! It refuses while a run of the agent is active, even with `--force`, and
+//! while a run of the agent has pending changes, unless it gets `--force`,
+//! as the SHARE section says.
+
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        unused_imports,
+        reason = "the tests that use them need Linux"
+    )
+)]
+
+mod common;
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use store::{Agents, Runs};
+
+/// A test's own directory, with a home directory in it.
+struct Scratch {
+    root: PathBuf,
+    home: PathBuf,
+}
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("reset")
+            .join(name);
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        common::seed_os(&home.join(".local/share/ap"));
+        Scratch {
+            root: root.canonicalize().unwrap(),
+            home: home.canonicalize().unwrap(),
+        }
+    }
+
+    /// The command `ap` with these arguments, with only `HOME` in its
+    /// environment and no terminal.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ap"));
+        command
+            .args(args)
+            .current_dir(&self.root)
+            .env_clear()
+            .env("HOME", &self.home)
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn ap(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    /// Runs `ap`, and fails the test unless it exits 0.
+    fn ok(&self, args: &[&str]) -> String {
+        let output = self.ap(args);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        stdout(&output)
+    }
+
+    /// Builds the agent `name` from a directory of that name, and returns
+    /// the directory.
+    fn build(&self, name: &str) -> PathBuf {
+        let dir = self.root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Agentfile"), AGENTFILE).unwrap();
+        common::pin_harness(&self.home, &dir);
+        fs::write(dir.join("data"), name).unwrap();
+        let grants = self.root.join("grants");
+        fs::write(&grants, GRANTS).unwrap();
+        let approve = format!("--approve={}", grants.display());
+        let mut build = self.command(&["build", &approve]);
+        let output = build.current_dir(&dir).output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        dir
+    }
+
+    fn store(&self) -> PathBuf {
+        self.home.join(".local/share/ap")
+    }
+
+    /// Writes a sign-in and a session into `agent`'s persisted state.
+    fn keep_state(&self, agent: &str) {
+        let login = ap::store::login(&self.store(), agent, "claude").unwrap();
+        fs::write(login.join(".credentials.json"), "{}").unwrap();
+        let sessions = ap::store::sessions(&self.store(), agent, "claude", None).unwrap();
+        fs::write(sessions.join("records"), "FILE \"s1.jsonl\" 600\n").unwrap();
+    }
+
+    fn has_state(&self, agent: &str) -> bool {
+        self.store().join("state").join(agent).exists()
+    }
+
+    /// Records a finished run of `agent` with a log, and returns its name.
+    fn finished_run(&self, agent: &str, started: u128) -> String {
+        let runs = Runs::new(self.store());
+        let run = runs.create(agent, started).unwrap();
+        runs.create_log(&run.name).unwrap();
+        run.name
+    }
+
+    /// Records a finished run of `agent` with pending changes in one
+    /// copy-on-write share, and returns its name.
+    fn pending_run(&self, agent: &str, started: u128) -> String {
+        let runs = Runs::new(self.store());
+        let run = runs.create(agent, started).unwrap();
+        runs.create_log(&run.name).unwrap();
+        runs.create_pending(&run.name).unwrap();
+        let pending = runs.create_pending_share(&run.name, &self.root).unwrap();
+        fs::create_dir(pending.join("tree")).unwrap();
+        fs::write(pending.join("records"), "DELETE \"data\"\n").unwrap();
+        run.name
+    }
+}
+
+/// Waits until `done` is true, and fails the test after a minute.
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what} took over a minute");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether the process `pid` waits for a lock on a file, as `/proc/locks`
+/// lists a waiter: `1: -> FLOCK  ADVISORY  WRITE <pid> ...`.
+fn waits_for_a_lock(pid: u32) -> bool {
+    let locks = fs::read_to_string("/proc/locks").unwrap();
+    let pid = pid.to_string();
+    locks.lines().any(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        fields.get(1) == Some(&"->") && fields.get(5) == Some(&pid.as_str())
+    })
+}
+
+/// An `ap` the test started, killed if the test ends before it does.
+struct Started(Option<Child>);
+
+impl Started {
+    fn exited(&mut self) -> bool {
+        self.0.as_mut().unwrap().try_wait().unwrap().is_some()
+    }
+
+    fn output(mut self) -> Output {
+        self.0.take().unwrap().wait_with_output().unwrap()
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+const AGENTFILE: &str = "AGENT claude\nOS minimal\nADD ./data\nNETWORK -\nPOLICY -\n";
+const GRANTS: &str = "AGENT claude\nNETWORK -\nPOLICY -\n";
+
+// spec(ap reset): On success, `ap reset <agent>` prints nothing and exits 0.
+// spec(PERSIST): `ap reset <agent>` deletes it.
+// spec(ap logs): A finished run's log is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
+#[test]
+fn reset_deletes_the_state_and_finished_runs_and_keeps_the_agent() {
+    let scratch = Scratch::new("deletes");
+    let notes = scratch.build("notes");
+    let other = scratch.build("other");
+    scratch.keep_state("notes");
+    scratch.keep_state("other");
+    let finished = scratch.finished_run("notes", 1);
+    let others = scratch.finished_run("other", 2);
+    let agents = Agents::new(scratch.store());
+    let built = agents.get("notes").unwrap().unwrap();
+
+    let output = scratch.ap(&["reset", "notes"]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(stderr(&output), "");
+    assert!(!scratch.has_state("notes"));
+    let runs = Runs::new(scratch.store());
+    assert_eq!(runs.get(&finished).unwrap(), None);
+    assert!(runs.log(&finished).unwrap().is_none());
+    // The agent is still built, with each of its layers.
+    assert_eq!(agents.get("notes").unwrap(), Some(built.clone()));
+    for layer in &built.layers {
+        let path = scratch.store().join("zstd-layers").join(&layer.digest);
+        assert!(path.exists(), "{}", layer.digest);
+    }
+    assert_eq!(
+        scratch.ok(&["ls"]),
+        format!("notes {}\nother {}\n", notes.display(), other.display())
+    );
+    // Another agent keeps its state and its runs.
+    assert!(
+        scratch
+            .store()
+            .join("state/other/login/claude/.credentials.json")
+            .is_file()
+    );
+    assert!(runs.log(&others).unwrap().is_some());
+
+    // An agent with nothing to reset resets too.
+    scratch.ok(&["reset", "notes"]);
+}
+
+// spec(ap reset): If the store has no such agent, it says so on standard error and exits 1.
+#[test]
+fn reset_of_an_unknown_agent_fails_and_names_it() {
+    let scratch = Scratch::new("unknown");
+    scratch.build("notes");
+    // State that outlived its agent is no agent to reset.
+    scratch.keep_state("gone");
+    scratch.ok(&["rm", "notes"]);
+    scratch.keep_state("notes");
+
+    for name in ["notes", "gone", "Not-A-Name", ".."] {
+        let output = scratch.ap(&["reset", name]);
+
+        assert_eq!(output.status.code(), Some(1), "{name}");
+        assert_eq!(stdout(&output), "");
+        assert_eq!(stderr(&output), format!("ap: no agent named {name}\n"));
+    }
+    assert!(scratch.has_state("gone"));
+    assert!(scratch.has_state("notes"));
+}
+
+// spec(ap reset): While a run of the agent is active, it refuses, even with `--force`.
+// spec(ap reset): It names each active run on standard error and exits 1.
+#[test]
+fn reset_refuses_while_a_run_of_the_agent_is_active() {
+    let scratch = Scratch::new("active");
+    scratch.build("notes");
+    scratch.keep_state("notes");
+    let runs = Runs::new(scratch.store());
+    let finished = scratch.finished_run("notes", 1);
+    let oldest = runs.create("notes", 2).unwrap().name;
+    let held_oldest = runs.hold(&oldest).unwrap();
+    let newest = runs.create("notes", 3).unwrap().name;
+    let held_newest = runs.hold(&newest).unwrap();
+    let other = runs.create("other", 4).unwrap().name;
+    let _held_other = runs.hold(&other).unwrap();
+    // Active runs come first, even when another run has pending changes.
+    scratch.pending_run("notes", 0);
+
+    for args in [&["reset", "notes"][..], &["reset", "--force", "notes"]] {
+        let output = scratch.ap(args);
+
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert_eq!(stdout(&output), "");
+        assert_eq!(
+            stderr(&output),
+            format!(
+                "ap: agent notes has active runs, so nothing is reset. Stop them first:\n{newest}\n{oldest}\n"
+            )
+        );
+        assert!(scratch.has_state("notes"));
+        assert!(runs.log(&finished).unwrap().is_some());
+    }
+
+    // Once they end, and another agent's active run doesn't count, it goes.
+    drop(held_oldest);
+    drop(held_newest);
+    scratch.ok(&["reset", "--force", "notes"]);
+    assert!(!scratch.has_state("notes"));
+    assert_eq!(runs.get(&finished).unwrap(), None);
+}
+
+// spec(ap reset): Without `--force`, while the agent has pending changes, it lists the runs that have them on standard error, newest first, and exits 1 (see [SHARE](#share)).
+// spec(SHARE): `ap rm` and `ap reset` delete pending changes too, so they refuse while an agent has any, unless you pass `--force`.
+#[test]
+fn reset_refuses_for_pending_changes_unless_forced() {
+    let scratch = Scratch::new("pending");
+    scratch.build("notes");
+    scratch.keep_state("notes");
+    let runs = Runs::new(scratch.store());
+    let oldest = scratch.pending_run("notes", 1);
+    let clean = scratch.finished_run("notes", 2);
+    let newest = scratch.pending_run("notes", 3);
+    let other = scratch.pending_run("other", 4);
+
+    let output = scratch.ap(&["reset", "notes"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        format!(
+            "ap: agent notes has pending changes, so nothing is reset. Apply or discard them first:\n{newest}\n{oldest}\n"
+        )
+    );
+    // Nothing is deleted: not the state, the runs, or their changes.
+    assert!(scratch.has_state("notes"));
+    assert!(runs.log(&clean).unwrap().is_some());
+    assert!(runs.has_pending(&oldest).unwrap());
+    assert!(runs.has_pending(&newest).unwrap());
+
+    let output = scratch.ap(&["reset", "--force", "notes"]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(stderr(&output), "");
+    assert!(!scratch.has_state("notes"));
+    for run in [&oldest, &clean, &newest] {
+        assert_eq!(runs.get(run).unwrap(), None, "{run}");
+        assert!(!runs.list_pending().unwrap().contains(run), "{run}");
+    }
+    assert!(runs.has_pending(&other).unwrap());
+    assert!(Agents::new(scratch.store()).get("notes").unwrap().is_some());
+}
+
+// spec(ap reset): While a run of the agent is active, it refuses, even with `--force`.
+// spec(ap reset): It names each active run on standard error and exits 1.
+#[cfg(target_os = "linux")]
+#[test]
+fn reset_finds_a_run_that_started_before_it_took_the_lock() {
+    let scratch = Scratch::new("starting");
+    scratch.build("notes");
+    scratch.keep_state("notes");
+    let runs = Runs::new(scratch.store());
+    // A run that is starting holds the lock on the store's agents until it
+    // is active, so `ap reset` waits for it.
+    let lock = File::open(scratch.store().join("agents/.lock")).unwrap();
+    lock.lock_shared().unwrap();
+    let child = scratch
+        .command(&["reset", "--force", "notes"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let mut reset = Started(Some(child));
+    wait_until("ap reset", || reset.exited() || waits_for_a_lock(pid));
+
+    let run = runs.create("notes", 1).unwrap().name;
+    let _held = runs.hold(&run).unwrap();
+    drop(lock);
+
+    let output = reset.output();
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        format!("ap: agent notes has active runs, so nothing is reset. Stop them first:\n{run}\n")
+    );
+    assert!(scratch.has_state("notes"));
+}
+
+#[test]
+fn reset_takes_one_agent() {
+    let scratch = Scratch::new("arguments");
+    for args in [
+        &["reset"][..],
+        &["reset", "a", "b"],
+        &["reset", "--force"],
+        &["reset", "--force", "a", "b"],
+        &["reset", "--force", "--force", "a"],
+        &["reset", "-f", "a"],
+    ] {
+        let output = scratch.ap(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(
+            stderr(&output).contains("ap reset [--force] agent\n"),
+            "{}",
+            stderr(&output)
+        );
+    }
+}

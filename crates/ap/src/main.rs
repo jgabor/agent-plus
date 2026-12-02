@@ -20,6 +20,7 @@ mod commands {
     pub mod logs;
     pub mod ls;
     pub mod ps;
+    pub mod reset;
     pub mod rm;
     pub mod run;
     pub mod secret;
@@ -34,6 +35,7 @@ const USAGE: &str = "usage: ap --version
        ap ls
        ap inspect [--grants | --network=destination] agent
        ap rm [--force] agent
+       ap reset [--force] agent
        ap run [-i] [-p prompt] [--network=rule]... agent
        ap ps [-a]
        ap logs run
@@ -132,6 +134,11 @@ fn main() -> ExitCode {
         && let Some((name, force)) = commands::rm::parse(&args[1..])
     {
         return ExitCode::from(commands::rm::run(&name, force));
+    }
+    if args.first().is_some_and(|command| command == "reset")
+        && let Some((name, force)) = commands::rm::parse(&args[1..])
+    {
+        return ExitCode::from(commands::reset::run(&name, force));
     }
     if args.first().is_some_and(|command| command == "run")
         && let Some(run) = commands::run::parse(&args[1..])

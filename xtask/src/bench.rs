@@ -745,8 +745,14 @@ fn measure<'a>(
     Ok(rows)
 }
 
-/// The medians of the pairs, in milliseconds. Each pair swaps which build goes
-/// first, so that neither build always runs on a machine the other just warmed.
+/// The base's value and the candidate's median, in milliseconds. Each pair
+/// swaps which build goes first, so that neither build always runs on a
+/// machine the other just warmed. The base's value is the candidate's median
+/// less the median difference within a pair. Both runs of a pair see the same
+/// machine, so a machine that speeds up or slows down partway through moves no
+/// difference but the one pair's it changed in. Compared median to median, it
+/// could leave one more run of a build on each side of the change, and put
+/// the two medians either side of it.
 fn interleaved(
     base: &Path,
     candidate: &Path,
@@ -763,7 +769,10 @@ fn interleaved(
             before.push(run(base)?);
         }
     }
-    Ok((median(before), median(after)))
+    let differences: Vec<f64> = after.iter().zip(&before).map(|(a, b)| a - b).collect();
+    let candidate = median(after);
+    let base = median(differences.iter().map(|d| candidate - d).collect());
+    Ok((base, candidate))
 }
 
 fn run_once(binary: &Path) -> Result<f64, Problem> {
@@ -1322,8 +1331,10 @@ fn median(mut values: Vec<f64>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        Copies, NOOP_FILES, NOOP_HARNESS, NOOP_HARNESS_SHA256, asked, choose_temp, median,
+        Copies, NOOP_FILES, NOOP_HARNESS, NOOP_HARNESS_SHA256, PAIRS, asked, choose_temp,
+        interleaved, median,
     };
+    use std::cell::Cell;
     use std::fs;
     use std::io::Write;
     use std::path::{Path, PathBuf};
@@ -1439,6 +1450,22 @@ mod tests {
     fn the_median_is_the_middle_value() {
         assert_eq!(median(vec![3.0, 1.0, 2.0]), 2.0);
         assert_eq!(median(vec![1.234, 9.0, 0.5]), 1.23);
+    }
+
+    #[test]
+    fn a_machine_that_speeds_up_partway_moves_no_comparison() {
+        // The machine runs either build in 135 ms, until it speeds up to
+        // 100 ms between the two runs of a pair. That leaves the base one
+        // more fast run than the candidate, 8 of 15, so each build's own
+        // median falls on a different side of the change.
+        let (base, candidate) = (Path::new("base"), Path::new("candidate"));
+        let runs = Cell::new(0);
+        let run = |_: &Path| {
+            runs.set(runs.get() + 1);
+            Ok(if runs.get() <= PAIRS { 135.0 } else { 100.0 })
+        };
+        let (before, after) = interleaved(base, candidate, run).unwrap();
+        assert_eq!(after - before, 0.0, "base {before}, candidate {after}");
     }
 
     const DISK_TMP: &str = "\

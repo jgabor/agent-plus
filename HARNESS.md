@@ -237,11 +237,14 @@ names, is a problem. A refreshed record reads them too, from the rebased tree.
 A record whose proof ran no test keeps its base record's, because its pins
 are that record's.
 
-The bench compares the medians of 15 interleaved pairs of base and candidate
-runs. A change that worsens a budget by more than its band fails, unless its
-ledger record has a reason, taken from a `Budget reason: <text>` line in the
-PR body. The reviewer confirms the reason. The nightly report lists every
-reason given that day.
+The bench runs 15 interleaved pairs of base and candidate runs. The
+candidate's value is its median, and the base's is that less the median
+difference within a pair. Both runs of a pair see the same machine, so a
+machine that speeds up or slows down partway through the bench changes one
+pair's difference, and not the comparison. A change that worsens a budget by
+more than its band fails, unless its ledger record has a reason, taken from
+a `Budget reason: <text>` line in the PR body. The reviewer confirms the
+reason. The nightly report lists every reason given that day.
 
 Boot time runs from spawning `ap boot` until its ready line appears, by the
 host's clock. Each build gets one warm-up run first, and all runs share one

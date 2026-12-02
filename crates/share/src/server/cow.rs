@@ -693,12 +693,6 @@ fn is_file(fd: BorrowedFd, stat: &libc::stat) -> Result<bool, i32> {
     Ok(file_id(fd)? == (stat.st_dev, stat.st_ino))
 }
 
-/// The device and inode of the file `fd` has open.
-fn file_id(fd: BorrowedFd) -> Result<(u64, u64), i32> {
-    let found = sys::fstat(fd).map_err(errno)?;
-    Ok((found.st_dev, found.st_ino))
-}
-
 /// The access and modification times that `stat` describes, as
 /// `futimens` takes them.
 fn times_of(stat: &libc::stat) -> [libc::timespec; 2] {

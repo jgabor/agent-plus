@@ -109,12 +109,15 @@ fn a_command_the_proof_runs_cannot_pause_the_timeout() {
 
 /// A PR that changes xtask is proven twice, and each proof gets the whole
 /// timeout, so the two together may take longer. The doc tests of the second
-/// proof end a second past the timeout after the first proof's first cargo
-/// call, so a timeout that both proofs shared would stop the merge. To fit in
-/// its own timeout, the second proof has to start more than a second, plus
-/// the little work after its hang, after that first cargo call. The first
-/// proof's work does that, and so does a 3 second hold on its own doc tests,
-/// which leaves it all of its timeout but those 3 seconds.
+/// proof end more than the timeout after the first proof's first cargo call,
+/// which comes after the first proof's timeout starts. So a timeout that both
+/// proofs shared would stop the merge. The doc tests of the first proof hold
+/// it for 10 seconds, which leaves it the rest of its timeout for its other
+/// work. The second proof starts after that hold and the first proof's work,
+/// so it has at least 8 seconds more than that work took for what comes after
+/// its own hang: the rest of its proof, and the merge. Even load slows both
+/// alike, so it fails only a proof that takes most of the timeout alone, or a
+/// stall of about 8 seconds after the second hang.
 #[test]
 fn each_proof_of_a_pr_that_changes_xtask_gets_the_timeout() {
     let repo = changing(
@@ -127,7 +130,7 @@ fn each_proof_of_a_pr_that_changes_xtask_gets_the_timeout() {
         timed_merge(&repo)
             .env("HANG_FROM", "cargo fmt --version")
             .env("HANG_ON", hang)
-            .env("HANG_FOR", "3")
+            .env("HANG_FOR", "10")
             .env("HANG_UNTIL", (TIMEOUT + 1).to_string()),
     );
     assert_eq!(

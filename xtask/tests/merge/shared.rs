@@ -745,11 +745,12 @@ impl Repo {
     }
 
     /// Wrappers for `git` and `cargo`, and the fake `gh`. Each logs the call.
-    /// `KILL_ON` kills `xtask` at the first call containing it, `KILL_WHEN`
-    /// says whether before or after doing the call, `HANG_ON` makes a matching
-    /// call sleep for `HANG_FOR` seconds, or 3, and with `HANG_UNTIL` a later
-    /// matching call sleeps until that many seconds after the first call
-    /// matching `HANG_FROM` started. `RUN_ON` runs `RUN_COMMAND` just before
+    /// `KILL_ON` kills `xtask` at the first call containing it, and
+    /// `KILL_WHEN` says whether before or after doing the call. `HANG_ON` makes
+    /// a matching call sleep for `HANG_FOR` seconds, or 3, in place of the
+    /// call. With `HANG_UNTIL`, which needs `HANG_FROM`, a later matching call
+    /// sleeps until that many seconds after the first call matching
+    /// `HANG_FROM` started. `RUN_ON` runs `RUN_COMMAND` just before
     /// the first matching call, even one that then hangs. `PAUSE_ON` makes
     /// each matching call that shares the merge's pipe to its supervisor write
     /// `w` to it, which would pause the timeout. The fake `gh` keeps the newest state posted on each

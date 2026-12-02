@@ -3,12 +3,12 @@
 # for the standard tier. debian.sh runs it in the build container, with
 # SOURCE_DATE_EPOCH set, once the root has its Debian packages.
 #
-# Each download is checked against the SHA-256 pinned here. What the version
-# managers then download is checked by them against digests that come from
-# what is pinned: rustup checks each component against the channel's
-# manifest, which is checked here, uv checks Python against the digests built
-# into uv, and vp checks Node.js against the signed checksums of its release,
-# and its own packages against the lockfile that comes with vp.
+# Each download is checked against the SHA-256 pinned here, or against
+# digests that come from what is pinned: rustup checks each component against
+# the channel's manifest, which is checked here, uv checks Python against the
+# digests built into uv, and vp checks Node.js against the signed checksums
+# of its release, and its own packages against the lockfile that comes with
+# vp.
 #
 # rustup, uv, and vp install where their own installers put them, in the home
 # of `agent`, so that a run can install other versions. Go goes where its own
@@ -35,7 +35,9 @@ root=$1
 # The installers run here, with the home they will have in the guest, and the
 # home is copied into the root at the end.
 export HOME=/home/agent
-work=$(mktemp -d)
+# A fixed path, because vp keeps the path it was set up from.
+work=/tmp/standard
+mkdir "$work"
 mkdir -p "$HOME"
 
 # Downloads $1 to $work/$3, and checks it against the SHA-256 $2.
@@ -47,18 +49,27 @@ fetch() {
   fi
 }
 
-# Rust, with rustfmt and clippy, and none of its documentation.
+# Rust, with rustfmt and clippy, and none of its documentation. rustup
+# fetches the channel's manifest from the mirror made here, and checks each
+# component against it.
 fetch "https://static.rust-lang.org/rustup/archive/$rustup/x86_64-unknown-linux-gnu/rustup-init" \
   "$rustup_sha256" rustup-init
 chmod +x "$work/rustup-init"
-"$work/rustup-init" -y --quiet --no-modify-path \
+mirror=$work/rust
+mkdir -p "$mirror/dist"
+fetch "https://static.rust-lang.org/dist/channel-rust-$rust.toml" \
+  "$rust_manifest_sha256" "rust/dist/channel-rust-$rust.toml"
+(cd "$mirror/dist" && sha256sum "channel-rust-$rust.toml" > "channel-rust-$rust.toml.sha256")
+grep -o "https://static.rust-lang.org/dist/[^\"]*-$rust-x86_64-unknown-linux-gnu.tar.xz" \
+  "$mirror/dist/channel-rust-$rust.toml" |
+  grep -E "/(cargo|clippy|rust-std|rustc|rustfmt)-$rust-" |
+  while read -r url; do
+    path=$mirror/${url#https://static.rust-lang.org/}
+    mkdir -p "$(dirname "$path")"
+    curl -fsSL --proto =https -o "$path" "$url"
+  done
+RUSTUP_DIST_SERVER=file://$mirror "$work/rustup-init" -y --quiet --no-modify-path \
   --profile minimal --component rustfmt,clippy --default-toolchain "$rust" >&2
-manifest=$HOME/.rustup/toolchains/$rust-x86_64-unknown-linux-gnu/lib/rustlib/multirust-channel-manifest.toml
-if ! echo "$rust_manifest_sha256  $manifest" | sha256sum -c --status; then
-  echo "build.sh: the Rust $rust manifest doesn't match its SHA-256" >&2
-  exit 1
-fi
-rm -rf "$HOME/.rustup/downloads" "$HOME/.rustup/tmp"
 
 # Go.
 fetch "https://go.dev/dl/go$go.linux-amd64.tar.gz" "$go_sha256" go.tar.gz

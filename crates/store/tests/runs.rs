@@ -80,10 +80,22 @@ fn a_run_keeps_its_status_and_log_until_it_is_removed() {
         "said"
     );
 
+    let ports = [
+        store::Forward {
+            host: 5174,
+            guest: 5173,
+        },
+        store::Forward {
+            host: 9000,
+            guest: 8080,
+        },
+    ];
+    store::record_ports(&runs.appending(&run.name).unwrap(), &ports).unwrap();
     let held = runs.hold(&run.name).unwrap();
     store::record_exit(&held, 3).unwrap();
     drop(held);
-    assert_eq!(runs.get(&run.name).unwrap().unwrap().exited, Some(3));
+    let kept = runs.get(&run.name).unwrap().unwrap();
+    assert_eq!((kept.exited, kept.ports), (Some(3), ports.to_vec()));
     let mut listed = runs.list().unwrap();
     listed.sort_by_key(|run| run.started);
     assert_eq!(

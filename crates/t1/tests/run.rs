@@ -1337,6 +1337,163 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
     assert_eq!(run.exit_status().code(), Some(STATUS));
 }
 
+/// A program for the guest that listens on its loopback, at the address and
+/// port its arguments name, and prints `listening`. Then it answers each
+/// connection with what it read, after `served <n>: `, until it has answered
+/// as many as its third argument says.
+const ECHO_SERVER: &str = r#"
+use IO::Socket::IP;
+my $server = IO::Socket::IP->new(
+    LocalHost => $ARGV[0], LocalPort => $ARGV[1], Listen => 1, ReuseAddr => 1
+) or die "can't listen: $@";
+$| = 1;
+print "listening\n";
+for my $served (1 .. $ARGV[2]) {
+    my $client = $server->accept or die "can't accept: $!";
+    my $line = <$client>;
+    print $client "served $served: $line";
+    close $client;
+}
+"#;
+
+/// Starts [`ECHO_SERVER`] in the run `name`, on `address` and `port` of the
+/// guest's loopback, for `connections`, and waits until it listens.
+fn serve_echo(
+    scratch: &Scratch,
+    name: &str,
+    address: &str,
+    port: u16,
+    connections: usize,
+) -> Started {
+    let (port, connections) = (port.to_string(), connections.to_string());
+    let args = ["perl", "-e", ECHO_SERVER, address, &port, &connections];
+    let mut server = Started(
+        (scratch.exec_command(name, &args))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap(),
+    );
+    let mut listening = [0; 10];
+    let stdout = server.0.stdout.as_mut().unwrap();
+    stdout.read_exact(&mut listening).unwrap();
+    assert_eq!(&listening, b"listening\n");
+    server
+}
+
+/// What `port` on the host's loopback answers to `line`.
+fn echoed(port: u16, line: &str) -> String {
+    let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    connection.set_read_timeout(Some(SHOWN_WITHIN)).unwrap();
+    connection.write_all(line.as_bytes()).unwrap();
+    let mut answer = String::new();
+    connection.read_to_string(&mut answer).unwrap();
+    answer
+}
+
+// spec(PORT): `PORT` forwards a TCP port from the guest to the host, so you can open a server the agent starts in your own browser.
+// spec(PORT): The host side binds to `127.0.0.1` only.
+// spec(PORT): The guest side connects to the guest's loopback interface, so a server that binds only `localhost`, as Vite does by default, works.
+// spec(PORT): Without `<host port>`, `ap` uses the same number, or the next free port if it is taken, and prints the URL.
+// spec(ap ps): A run with forwarded ports also shows them.
+#[test]
+fn port_forwards_a_server_on_the_guest_s_loopback_for_the_whole_run() {
+    let scratch = Scratch::new("port");
+    // Held until the run starts, so each is a port of its own, and free.
+    let bound: Vec<TcpListener> = (0..3)
+        .map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap())
+        .collect();
+    let [same, guest, host] = [0, 1, 2].map(|index| bound[index].local_addr().unwrap().port());
+    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let taken = held.local_addr().unwrap().port();
+    let ports = format!("PORT {same}\nPORT {taken}\nPORT {guest} {host}\n");
+    scratch.build(
+        "web",
+        &fake(&format!("ENV FAKE_HARNESS_SLEEP 300\n{ports}")),
+    );
+    let mut command = run_command(&scratch, "web", PROMPT, &[]);
+    command.stderr(Stdio::piped());
+    drop(bound);
+    let (mut run, name, _) = start_run(&scratch, command);
+    // Each URL was printed, before the harness reported.
+    let mut stderr = BufReader::new(run.0.stderr.take().unwrap());
+    let mut urls = Vec::new();
+    for _ in 0..3 {
+        let mut line = String::new();
+        stderr.read_line(&mut line).unwrap();
+        urls.push(line);
+    }
+    let next = urls[1]
+        .strip_prefix("ap: forwarding http://127.0.0.1:")
+        .and_then(|rest| rest.split_once('/'))
+        .and_then(|(port, _)| port.parse::<u16>().ok())
+        .unwrap_or_else(|| panic!("{urls:?}"));
+    assert!(next > taken, "{urls:?}");
+    assert_eq!(
+        urls,
+        [
+            format!("ap: forwarding http://127.0.0.1:{same}/ to port {same} in the guest\n"),
+            format!("ap: forwarding http://127.0.0.1:{next}/ to port {taken} in the guest\n"),
+            format!("ap: forwarding http://127.0.0.1:{host}/ to port {guest} in the guest\n"),
+        ]
+    );
+    let rows = scratch.ps();
+    let shown =
+        format!("127.0.0.1:{same}->{same}, 127.0.0.1:{next}->{taken}, 127.0.0.1:{host}->{guest}");
+    assert!(rows[0].ends_with(&shown), "{rows:?}");
+    // Each host side listens on `127.0.0.1`, and nowhere else.
+    let pid = run.0.id();
+    for port in [same, next, host] {
+        assert_eq!(listening_on(pid, port), [format!("0100007F:{port:04X}")]);
+    }
+
+    // With nothing listening in the guest, a connection reaches nothing,
+    // and ends.
+    assert_eq!(echoed(same, "early\n"), "");
+    // A server that binds only IPv6's `localhost`, as Node does, and one on
+    // IPv4, each answer more than one connection.
+    let mut ipv6 = serve_echo(&scratch, &name, "::1", same, 2);
+    let mut ipv4 = serve_echo(&scratch, &name, "127.0.0.1", guest, 2);
+    assert_eq!(echoed(same, "one\n"), "served 1: one\n");
+    assert_eq!(echoed(host, "two\n"), "served 1: two\n");
+    assert_eq!(echoed(same, "three\n"), "served 2: three\n");
+    assert_eq!(echoed(host, "four\n"), "served 2: four\n");
+    for server in [&mut ipv6, &mut ipv4] {
+        assert!(server.0.wait().unwrap().success());
+    }
+
+    printed(&scratch.ap(&["stop", &name]), "");
+    let status = wait_within(&mut run, Duration::from_secs(10));
+    assert_eq!(status.code(), Some(128 + 15), "{status:?}");
+    // The ports close with the run.
+    for port in [same, next, host] {
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+    }
+    drop(held);
+}
+
+// spec(PORT): With `<host port>`, a taken port is an error.
+#[test]
+fn port_with_a_host_port_that_is_taken_fails_the_run() {
+    let scratch = Scratch::new("port-taken");
+    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let taken = held.local_addr().unwrap().port();
+    scratch.build("web", &fake(&format!("PORT 5173 {taken}\n")));
+    let output = scratch.ap(&["run", "web", "-p", PROMPT]);
+    assert_eq!(output.status.code(), Some(FAILED), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with(&format!(
+            "ap: `PORT 5173 {taken}`: port {taken} on 127.0.0.1 is taken\n"
+        )),
+        "{output:?}"
+    );
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(scratch.ps(), Vec::<String>::new());
+    drop(held);
+}
+
 // spec(Run): When `ap run` has no terminal, it opens nothing.
 // spec(Run): A headless run opens nothing either, because it reads none of your keys.
 #[test]

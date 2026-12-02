@@ -5,6 +5,9 @@
 //!
 //! `ap ps -a` reads the store's runs instead, and lists each one that is
 //! active or has a log, with its status.
+//!
+//! When a run it lists is active and forwards ports, a last column shows
+//! each, as its record keeps them.
 
 use std::ffi::OsString;
 use std::io;
@@ -53,7 +56,8 @@ pub fn run(all: bool) -> u8 {
     }
 }
 
-/// The runs with a socket in `dir` that are active.
+/// The runs with a socket in `dir` that are active, each with the ports it
+/// forwards.
 fn active(dir: &Path, runs: &Runs) -> io::Result<Vec<Run>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -93,10 +97,11 @@ struct Row {
 
 /// The runs that are active or have a log, with their status: `running`, or
 /// `exited` and the status it recorded, or `?` if it recorded none, because
-/// its `ap run` was killed.
+/// its `ap run` was killed. Only an active run keeps its ports.
 fn kept(runs: &Runs) -> io::Result<Vec<Row>> {
     let mut kept = Vec::new();
     for run in runs.list()? {
+        let mut run = run;
         let status = if runs.active(&run.name)? {
             "running".to_owned()
         } else if runs.log(&run.name)?.is_some() {
@@ -104,6 +109,8 @@ fn kept(runs: &Runs) -> io::Result<Vec<Row>> {
             // status before it lets go of the lock.
             let exited = runs.get(&run.name)?.and_then(|run| run.exited);
             let exited = exited.map_or("?".to_owned(), |status| status.to_string());
+            // A finished run forwards nothing.
+            run.ports.clear();
             format!("exited {exited}")
         } else {
             continue;
@@ -117,28 +124,46 @@ fn kept(runs: &Runs) -> io::Result<Vec<Row>> {
 }
 
 /// The header and a row per run, newest first, in aligned columns, with a
-/// column for the status with `all`.
+/// column for the status with `all`, and one for the ports when a run
+/// forwards any.
 fn table(mut runs: Vec<Row>, all: bool) -> String {
     runs.sort_by(|a, b| {
         (b.run.started.cmp(&a.run.started)).then_with(|| a.run.name.cmp(&b.run.name))
     });
-    let header = ["NAME", "AGENT", "STARTED", "STATUS"].map(str::to_owned);
-    let mut rows = vec![header];
+    let ports = runs.iter().any(|row| !row.run.ports.is_empty());
+    let mut header = vec!["NAME", "AGENT", "STARTED"];
+    header.extend(all.then_some("STATUS"));
+    header.extend(ports.then_some("PORTS"));
+    let mut rows = vec![header.into_iter().map(str::to_owned).collect::<Vec<_>>()];
     rows.extend(runs.into_iter().map(|row| {
         let run = row.run;
-        [
-            run.name,
-            run.agent,
-            utc(run.started),
-            row.status.unwrap_or_default(),
-        ]
+        let mut cells = vec![run.name, run.agent, utc(run.started)];
+        cells.extend(all.then(|| row.status.unwrap_or_default()));
+        cells.extend(ports.then(|| {
+            (run.ports.iter())
+                .map(|port| format!("127.0.0.1:{}->{}", port.host, port.guest))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }));
+        cells
     }));
-    let name_width = rows.iter().map(|row| row[0].len()).max().unwrap_or(0);
-    let agent_width = rows.iter().map(|row| row[1].len()).max().unwrap_or(0);
+    // A time is 20 characters wide, which the header keeps without a run.
+    let mut widths = vec![0, 0, utc(0).len()];
+    widths.resize(rows[0].len(), 0);
+    for row in &rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.len());
+        }
+    }
     rows.iter()
-        .map(|[name, agent, started, status]| match all {
-            true => format!("{name:name_width$}  {agent:agent_width$}  {started:20}  {status}\n"),
-            false => format!("{name:name_width$}  {agent:agent_width$}  {started}\n"),
+        .map(|row| {
+            let (last, padded) = row.split_last().expect("a row has cells");
+            let mut line: String = (padded.iter().zip(&widths))
+                .map(|(cell, width)| format!("{cell:width$}  "))
+                .collect();
+            line.push_str(last);
+            line.truncate(line.trim_end().len());
+            line + "\n"
         })
         .collect()
 }
@@ -181,6 +206,7 @@ mod tests {
                 agent: agent.to_owned(),
                 started,
                 exited: None,
+                ports: Vec::new(),
             },
             status: None,
         }
@@ -235,6 +261,32 @@ mod tests {
         assert_eq!(
             table(Vec::new(), true),
             "NAME  AGENT  STARTED               STATUS\n"
+        );
+    }
+
+    #[test]
+    fn a_last_column_shows_the_ports_only_when_a_run_forwards_one() {
+        let second = 1_000_000_000;
+        let rows = || {
+            let mut forwarding = run("k3x9q2mf", "notes", 10 * second);
+            let forward = |host, guest| store::Forward { host, guest };
+            forwarding.run.ports = vec![forward(5174, 5173), forward(9000, 8080)];
+            vec![forwarding, run("a0b1c2d3", "x", 30 * second)]
+        };
+        assert_eq!(
+            table(rows(), false),
+            "NAME      AGENT  STARTED               PORTS\n\
+             a0b1c2d3  x      1970-01-01T00:00:30Z\n\
+             k3x9q2mf  notes  1970-01-01T00:00:10Z  127.0.0.1:5174->5173, 127.0.0.1:9000->8080\n"
+        );
+        let mut rows = rows();
+        rows[0].status = Some("running".to_owned());
+        rows[1].status = Some("exited 0".to_owned());
+        assert_eq!(
+            table(rows, true),
+            "NAME      AGENT  STARTED               STATUS    PORTS\n\
+             a0b1c2d3  x      1970-01-01T00:00:30Z  exited 0\n\
+             k3x9q2mf  notes  1970-01-01T00:00:10Z  running   127.0.0.1:5174->5173, 127.0.0.1:9000->8080\n"
         );
     }
 }

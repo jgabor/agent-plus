@@ -236,6 +236,22 @@ fn a_later_build_with_the_same_grants_does_not_ask() {
     assert!(!run.screen.contains("Approve"), "{}", run.screen);
 }
 
+// spec(PORT): `PORT` is not a [grant](#grants), so it needs no approval.
+#[test]
+fn port_is_no_grant_so_adding_one_does_not_ask() {
+    let scratch = Scratch::new("port");
+    let dir = scratch.project("notes", NOTES);
+    assert_eq!(scratch.on_terminal(&dir, &["build"], "y\n").code, Some(0));
+    let approved = scratch.approved(&dir);
+    let ports = format!("{NOTES}PORT 5173\nPORT 8080 9000\n");
+    fs::write(dir.join("Agentfile"), ports).unwrap();
+    // An answer is typed, so a prompt would get `n` and fail the build.
+    let run = scratch.on_terminal(&dir, &["build"], "n\n");
+    assert_eq!(run.code, Some(0), "{}", run.screen);
+    assert!(!run.screen.contains("Approve"), "{}", run.screen);
+    assert_eq!(scratch.approved(&dir), approved);
+}
+
 // spec(Grants): A later build that **widens** a grant asks again and shows what changed.
 // spec(Grants): It doesn't matter who edited the Agentfile, so a wider grant that arrives through `git pull` or `ap apply` is caught at your next build.
 #[test]

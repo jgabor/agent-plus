@@ -3,13 +3,16 @@
 //! ```text
 //! AGENT notes
 //! STARTED 1794567729123456789
+//! PORT 5173 5174
 //! ```
 //!
 //! `AGENT` is the agent the run started, and `STARTED` is when, in
 //! nanoseconds since the Unix epoch. A record appears under its name complete
-//! and synced, or not at all, and never replaces another run's. When the run
-//! ends, its run process adds `EXITED <status>`, the status `ap run` exits
-//! with, before it exits.
+//! and synced, or not at all, and never replaces another run's. Before the
+//! run is active, `ap run` adds a `PORT` line for each port it forwards: the
+//! port in the guest, then the one on your host, as the Agentfile's `PORT`
+//! has them. When the run ends, its run process adds `EXITED <status>`, the
+//! status `ap run` exits with, before it exits.
 //!
 //! While a run is active, an exclusive lock on its record is held. `ap run`
 //! takes it with [`Runs::lock`], and its run process and the share server
@@ -78,6 +81,17 @@ pub struct Run {
     /// The status the run ended with, once it has, if its run process could
     /// record it.
     pub exited: Option<u8>,
+    /// The ports the run forwards, in the order it recorded them.
+    pub ports: Vec<Forward>,
+}
+
+/// A port that a run forwards from the guest to your host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Forward {
+    /// The port on your host's `127.0.0.1`.
+    pub host: u16,
+    /// The port on the guest's loopback.
+    pub guest: u16,
 }
 
 /// Whether `name` can name a run: one or more characters of the alphabet.
@@ -110,6 +124,15 @@ pub fn random_name() -> io::Result<String> {
 /// reader sees the whole line or none of it.
 pub fn record_exit(mut held: &File, status: u8) -> io::Result<()> {
     held.write_all(format!("EXITED {status}\n").as_bytes())
+}
+
+/// Adds the ports the run forwards to its record, which [`Runs::appending`]
+/// opened, in one write, as [`record_exit`] does.
+pub fn record_ports(mut record: &File, ports: &[Forward]) -> io::Result<()> {
+    let lines: String = (ports.iter())
+        .map(|port| format!("PORT {} {}\n", port.guest, port.host))
+        .collect();
+    record.write_all(lines.as_bytes())
 }
 
 /// The lock on a run's record, which [`Runs::hold`] takes. The run is active
@@ -199,6 +222,7 @@ impl Runs {
             agent: agent.to_owned(),
             started,
             exited: None,
+            ports: Vec::new(),
         };
         Ok(run)
     }
@@ -471,6 +495,7 @@ fn read_record(name: &str, text: &str) -> Result<Run, String> {
     let mut agent = None;
     let mut started = None;
     let mut exited = None;
+    let mut ports = Vec::new();
     for line in text.lines() {
         match line.split_once(' ') {
             Some(("AGENT", value)) if agent.is_none() && valid_name(value) => {
@@ -482,6 +507,12 @@ fn read_record(name: &str, text: &str) -> Result<Run, String> {
             Some(("EXITED", value)) if exited.is_none() => {
                 exited = Some(value.parse().map_err(|_| format!("bad line {line:?}"))?);
             }
+            Some(("PORT", value)) => {
+                let port = (value.split_once(' '))
+                    .and_then(|(guest, host)| Some((port(guest)?, port(host)?)))
+                    .map(|(guest, host)| Forward { host, guest });
+                ports.push(port.ok_or_else(|| format!("bad line {line:?}"))?);
+            }
             _ => return Err(format!("bad line {line:?}")),
         }
     }
@@ -490,7 +521,13 @@ fn read_record(name: &str, text: &str) -> Result<Run, String> {
         agent: agent.ok_or("no AGENT line")?,
         started: started.ok_or("no STARTED line")?,
         exited,
+        ports,
     })
+}
+
+/// A port from `1` to `65535`, as `ap run` wrote it.
+fn port(text: &str) -> Option<u16> {
+    text.parse().ok().filter(|port| *port != 0)
 }
 
 /// Lets you read, write, and search `dir` and each directory beneath it,
@@ -550,6 +587,11 @@ mod tests {
         assert_eq!(run.exited, None);
         let run = read_record("k3x9q2mf", "AGENT notes\nSTARTED 12\nEXITED 137\n").unwrap();
         assert_eq!(run.exited, Some(137));
+        assert_eq!(run.ports, []);
+        let text = "AGENT notes\nSTARTED 12\nPORT 5173 5174\nPORT 8080 9000\nEXITED 0\n";
+        let run = read_record("k3x9q2mf", text).unwrap();
+        let forward = |host, guest| Forward { host, guest };
+        assert_eq!(run.ports, [forward(5174, 5173), forward(9000, 8080)]);
         for bad in [
             "",
             "AGENT notes\n",
@@ -558,6 +600,9 @@ mod tests {
             "AGENT notes\nSTARTED soon\n",
             "AGENT notes\nAGENT notes\nSTARTED 12\n",
             "AGENT notes\nSTARTED 12\nPORT 80\n",
+            "AGENT notes\nSTARTED 12\nPORT 80 0\n",
+            "AGENT notes\nSTARTED 12\nPORT 80 65536\n",
+            "AGENT notes\nSTARTED 12\nPORT 80 80 80\n",
             "AGENT notes\nSTARTED 12\nEXITED 256\n",
             "AGENT notes\nSTARTED 12\nEXITED 1\nEXITED 2\n",
         ] {

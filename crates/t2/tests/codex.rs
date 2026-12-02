@@ -629,7 +629,8 @@ fn codex_runs_a_hook_from_its_working_directory_and_a_plugin_outside_its_sandbox
         };
         let hooked = scratch.ap(&["exec", &name, "test", "-e", &ran]);
         assert_eq!(hooked.status.code(), Some(0), "{case}: {shown}");
-        // The plugin's hook writes one file each run, so it goes once seen.
+        // The plugin's hook writes the same file each run, so removing it
+        // makes each run prove its own.
         let plugin_hooked = scratch.ap(&["exec", &name, "rm", plugin_ran]);
         assert_eq!(plugin_hooked.status.code(), Some(0), "{case}: {shown}");
         let tool = scratch.ap(&["exec", &name, "test", "-e", &refused]);

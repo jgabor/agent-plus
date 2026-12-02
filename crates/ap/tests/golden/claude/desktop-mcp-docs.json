@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "docs": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp"
+    },
+    "ap": {
+      "type": "http",
+      "url": "http://127.0.0.1:999/mcp"
+    }
+  }
+}

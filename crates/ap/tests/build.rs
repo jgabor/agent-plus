@@ -5237,6 +5237,33 @@ fn an_mcp_line_with_a_url_registers_a_remote_server() {
     }
 }
 
+// spec(MCP): A server from `MCP` named `ap` fails the build in every tier, and the error names the server and its line, because `ap`'s own server has that name.
+#[test]
+fn an_mcp_server_named_ap_fails_the_build_in_every_tier() {
+    let error = "Agentfile:3: the MCP server `ap` has the name of `ap`'s own MCP server";
+    for os in ["OS minimal", "OS standard", "OS desktop", "# no OS line"] {
+        let scratch = Scratch::new("mcp-named-ap");
+        let agentfile = format!("AGENT claude\n{os}\nMCP ap https://mcp.example.com/mcp\n");
+        let dir = scratch.project("notes", &agentfile);
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(1), "{os}");
+        let message = stderr(&output);
+        assert!(message.contains(error), "{os}: {message}");
+    }
+    // A server that a source declares fails the same way.
+    let scratch = Scratch::new("mcp-named-ap-source");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nMCP ./servers\n");
+    mcp_source(
+        &dir.join("servers"),
+        ".mcp.json",
+        &NOTES_MCP.replace("\"notes\"", "\"ap\""),
+    );
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert_eq!(message.trim_end(), error, "{message}");
+}
+
 #[test]
 fn an_agent_without_mcp_lines_has_no_mcp_file() {
     for (harness, path) in [("claude", CLAUDE_MCP), ("codex:0.171.0", CODEX_MCP)] {

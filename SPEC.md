@@ -1524,6 +1524,9 @@ Rules:
   [Agents calling agents](#agents-calling-agents)), into a file it manages
   and points the harness at it (`--mcp-config` for Claude Code), so a
   rebuild's changes reach a persisted home.
+- A server from `MCP` named `ap` fails the build in every tier, and the
+  error names the server and its line, because `ap`'s own server has that
+  name.
 - The harness also loads the servers it finds on its own, as it does on
   your host: a plugin's servers, a project's `.mcp.json` or Codex project
   configuration, servers kept in Claude Code's `.claude.json`, and claude.ai

@@ -1,0 +1,5 @@
+[mcp_servers."docs"]
+url = "https://mcp.example.com/mcp"
+
+[mcp_servers."ap"]
+url = "http://127.0.0.1:999/mcp"

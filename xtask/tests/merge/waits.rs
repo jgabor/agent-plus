@@ -1,14 +1,4 @@
-use super::prepare::last_post;
 use super::*;
-
-/// A repository whose `main` also holds `on_main`, and whose branch holds
-/// `on_branch`.
-pub(super) fn changing(name: &str, on_main: &[(&str, &str)], on_branch: &[(&str, &str)]) -> Repo {
-    let base = record(0, 1, "");
-    let mut main = vec![("harness/ledger/3.toml", base.as_str())];
-    main.extend_from_slice(on_main);
-    Repo::with(name, &main, on_branch)
-}
 
 /// `merge` refuses the PR and names why. A worker's `prepare` says that
 /// merging accepts it, and proves nothing.
@@ -42,35 +32,6 @@ fn assert_waits(repo: &Repo, reason: &str) {
     let proven = proven.unwrap_or_else(|| panic!("{comments}"));
     assert!(proven.contains(&format!("\n- {reason}\n")), "{comments}");
 }
-
-/// `prepare` listed `reason` among what merging the PR accepts, said that
-/// the PR isn't proven yet, and proved nothing: it built no xtask, ran no
-/// check, posted no status, and pushed nothing.
-#[track_caller]
-pub(super) fn assert_unproven(repo: &Repo, output: &Output, reason: &str) {
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{}{}",
-        stdout(output),
-        stderr(output)
-    );
-    let out = stdout(output);
-    assert!(out.contains(UNPROVEN), "{out}");
-    let calls = repo.calls();
-    for call in ["--package xtask", "cargo fmt", "git push", "statuses/"] {
-        assert!(!calls.contains(call), "{call}:\n{calls}");
-    }
-    let comments = repo.pr_comments();
-    let heading = format!("Merging this PR at `{}` accepts:", repo.head());
-    assert!(comments.contains(&heading), "{comments}");
-    assert!(comments.contains(&format!("\n- {reason}\n")), "{comments}");
-    assert!(comments.contains(UNPROVEN), "{comments}");
-}
-
-/// What `prepare` says of a PR that waits for the owner, and what its
-/// comment says.
-pub(super) const UNPROVEN: &str = "isn't proven yet";
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -170,8 +131,6 @@ fn a_pr_that_audits_a_build_script_waits() {
     );
     assert_waits(&repo, "it adds `foo 1.0.0` to harness/build-scripts.txt");
 }
-
-pub(super) const TWO_GATE_TESTS: &str = "#[test]\nfn one() {}\n\n#[test]\nfn two() {}\n";
 
 #[cfg(target_os = "linux")]
 #[test]

@@ -3,7 +3,8 @@
 
 use crate::ledger::{Program, Tests};
 use crate::lock::{self, Hold};
-use crate::{Problem, limit, workspace};
+use crate::workspace::{self, Package};
+use crate::{Problem, limit};
 use std::collections::HashMap;
 use std::env;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -25,6 +26,8 @@ const AT_ONCE_OVERRIDE: &str = "XTASK_PACKAGES_AT_ONCE";
 /// How many tests libtest runs at once in a test program. A run sets it for
 /// each package's tests, so that it knows when each test starts.
 const THREADS: &str = "RUST_TEST_THREADS";
+/// What a job selects to build a package's tests and run none.
+const BUILD: &str = "--no-run";
 /// What cargo's run of the doc tests is called among a package's programs.
 const DOC_TESTS: &str = "doc-tests";
 /// What libtest adds to a test's name in its line for some tests.
@@ -338,10 +341,9 @@ pub fn run_except(
         by_test: HashMap::new(),
         all_passed: true,
     };
-    let packages: Vec<String> = workspace::packages(root)?
+    let packages: Vec<Package> = workspace::packages(root)?
         .into_iter()
-        .map(|package| package.name)
-        .filter(|name| Some(name.as_str()) != left_out)
+        .filter(|package| Some(package.name.as_str()) != left_out)
         .collect();
     run_packages(root, &packages, hold, &mut results)?;
     Ok(results)
@@ -354,21 +356,32 @@ pub fn run_package(
     hold: &mut Hold,
     results: &mut Results,
 ) -> Result<bool, Problem> {
-    run_packages(root, &[package.to_string()], hold, results)
+    let packages: Vec<Package> = workspace::packages(root)?
+        .into_iter()
+        .filter(|each| each.name == package)
+        .collect();
+    run_packages(root, &packages, hold, results)
 }
 
-/// Runs the packages' tests, up to `AT_ONCE` packages at a time, each in a
-/// `cargo test --package` of its own, so that no package is built with
-/// another's features. Says whether they all passed. A package that fails
-/// leaves the others to finish.
+/// One `cargo test` of a run: a package's build, or one part of its tests.
+struct Job<'a> {
+    package: &'a str,
+    selects: &'a [String],
+}
+
+/// Builds each package's tests, one package after another, and then runs
+/// the parts of their tests, up to `AT_ONCE` at a time. Each is a `cargo
+/// test --package` of its own, so that no package is built with another's
+/// features. Says whether they all passed. A part that fails leaves the others
+/// to finish, and a package that doesn't build runs no part.
 ///
-/// Before each package, waiting work goes first, as `Hold::between` says. It
-/// can let go of the place and the activity lock, which every package that
-/// runs shares, so it runs only while none does. While some run and work
+/// Before each `cargo test`, waiting work goes first, as `Hold::between`
+/// says. It can let go of the place and the activity lock, which every part
+/// that runs shares, so it runs only while none does. While some run and work
 /// waits, the run starts no more until they have ended.
 fn run_packages(
     root: &Path,
-    packages: &[String],
+    packages: &[Package],
     hold: &mut Hold,
     results: &mut Results,
 ) -> Result<bool, Problem> {
@@ -379,10 +392,29 @@ fn run_packages(
     }
     let at_once = lock::count(AT_ONCE_OVERRIDE, AT_ONCE)?;
     let threads = threads();
-    let (sender, receiver) = channel();
-    let mut waiting = packages.iter().peekable();
-    let mut running = 0;
+    let build = [BUILD.to_string()];
     let mut passed = true;
+    let mut jobs = Vec::new();
+    for package in packages {
+        hold.between()?;
+        let job = Job {
+            package: &package.name,
+            selects: &build,
+        };
+        let built = watch(spawn(root, &job, hold, threads)?, threads)?.passed;
+        if built {
+            jobs.extend(package.programs.iter().map(|selects| Job {
+                package: &package.name,
+                selects,
+            }));
+        } else {
+            passed = false;
+            results.all_passed = false;
+        }
+    }
+    let (sender, receiver) = channel();
+    let mut waiting = jobs.iter().peekable();
+    let mut running = 0;
     let mut problem = None;
     let mut ran = Vec::new();
     loop {
@@ -401,7 +433,7 @@ fn run_packages(
         if running == 0 {
             break;
         }
-        let (package, ended) = receiver.recv().expect("each package sends once");
+        let (package, ended) = receiver.recv().expect("each job sends once");
         running -= 1;
         match ended {
             Ok(ended) => {
@@ -427,13 +459,13 @@ fn run_packages(
     }
 }
 
-/// Starts waiting packages until `at_once` run, or until work waits for the
-/// hold while a package runs. Each runs `threads` tests at once.
+/// Starts waiting jobs until `at_once` run, or until work waits for the
+/// hold while a job runs. Each runs `threads` tests at once.
 fn start(
     root: &Path,
     hold: &mut Hold,
     (at_once, threads): (usize, Option<usize>),
-    waiting: &mut Peekable<Iter<String>>,
+    waiting: &mut Peekable<Iter<Job>>,
     running: &mut usize,
     sender: &Sender<(String, Result<Ended, Problem>)>,
 ) -> Result<(), Problem> {
@@ -443,8 +475,9 @@ fn start(
         } else if hold.waits()? {
             return Ok(());
         }
-        let package = waiting.next().expect("a package waits").clone();
-        let child = spawn(root, &package, hold, threads)?;
+        let job = waiting.next().expect("a job waits");
+        let child = spawn(root, job, hold, threads)?;
+        let package = job.package.to_string();
         let sender = sender.clone();
         thread::spawn(move || {
             let ended = watch(child, threads);
@@ -455,18 +488,14 @@ fn start(
     Ok(())
 }
 
-/// Starts the package's `cargo test`. `CC` and `CXX` point at a program that
-/// fails, as in the gate. The package's build and tests share one memory
-/// limit, and a test that goes over it is killed, which fails the run. In a
-/// merge, our input is the pipe to the supervisor, which the tests mustn't
-/// reach. Each test program runs `threads` tests at once.
-fn spawn(
-    root: &Path,
-    package: &str,
-    hold: &Hold,
-    threads: Option<usize>,
-) -> Result<Child, Problem> {
-    let arguments = ["test", "--package", package, "--locked", "--no-fail-fast"];
+/// Starts the job's `cargo test`. `CC` and `CXX` point at a program that
+/// fails, as in the gate. The job's build and tests share one memory limit,
+/// and a test that goes over it is killed, which fails the run. In a merge,
+/// our input is the pipe to the supervisor, which the tests mustn't reach.
+/// Each test program runs `threads` tests at once.
+fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<Child, Problem> {
+    let mut arguments = vec!["test", "--package", job.package, "--locked", "--no-fail-fast"];
+    arguments.extend(job.selects.iter().map(String::as_str));
     let mut command = limit::scope("cargo", &arguments, None)?;
     command
         .current_dir(root)

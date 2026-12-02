@@ -1,15 +1,4 @@
-use super::prepare::last_post;
-use super::timeout::standing_in;
 use super::*;
-
-pub(super) fn with_base(name: &str, proven: u32, passing: u32) -> Repo {
-    let base = record(proven, passing, "");
-    Repo::with(
-        name,
-        &[("harness/ledger/3.toml", base.as_str())],
-        &[(JOURNEY_READS, "x\n")],
-    )
-}
 
 #[cfg(target_os = "linux")]
 #[test]

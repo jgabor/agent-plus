@@ -40,6 +40,11 @@ pub struct Package {
     /// The workspace's packages that a build of this one compiles, itself
     /// included, in name order. Dev-dependencies aren't.
     pub built_from: Vec<String>,
+    /// What `cargo test` runs of it, in parts that each run alone: each part
+    /// as the options of `cargo test` that select it. The unit tests of its
+    /// library and binaries are one part, each of its integration tests is
+    /// one, and its doc tests are the last.
+    pub programs: Vec<Vec<String>>,
 }
 
 struct Dependency {
@@ -100,6 +105,7 @@ pub fn packages(root: &Path) -> Result<Vec<Package>, Problem> {
             directory: directory.to_path_buf(),
             fake: false,
             built_from: Vec::new(),
+            programs: programs(package).ok_or_else(unexpected)?,
         });
     }
     for package in &mut packages {
@@ -113,6 +119,46 @@ pub fn packages(root: &Path) -> Result<Vec<Package>, Problem> {
             .collect();
     }
     Ok(packages)
+}
+
+/// The parts of a package's tests, from its targets in `cargo metadata`, as
+/// `Package::programs` says.
+fn programs(package: &Json) -> Option<Vec<Vec<String>>> {
+    let mut units: Vec<&str> = Vec::new();
+    let mut tests = Vec::new();
+    let mut doc = false;
+    for target in package.get("targets")?.as_arr()? {
+        let name = target.get("name")?.as_str()?;
+        let kinds = target.get("kind")?.as_arr()?;
+        let is = |kind: &str| kinds.iter().any(|k| k.as_str() == Some(kind));
+        let unit = if is("bin") {
+            "--bins"
+        } else if is("test") {
+            "--test"
+        } else if ["example", "bench", "custom-build"].iter().any(|kind| is(kind)) {
+            continue;
+        } else {
+            doc = target.get("doctest")?.as_bool()?;
+            "--lib"
+        };
+        if !target.get("test")?.as_bool()? {
+            continue;
+        }
+        if unit == "--test" {
+            tests.push(vec![unit.to_string(), name.to_string()]);
+        } else if !units.contains(&unit) {
+            units.push(unit);
+        }
+    }
+    let mut programs = Vec::new();
+    if !units.is_empty() {
+        programs.push(units.into_iter().map(String::from).collect());
+    }
+    programs.extend(tests);
+    if doc {
+        programs.push(vec!["--doc".to_string()]);
+    }
+    Some(programs)
 }
 
 /// The packages linked into a package, itself included. With `own_dev`,

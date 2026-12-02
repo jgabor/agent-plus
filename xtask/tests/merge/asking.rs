@@ -1,7 +1,6 @@
 //! A proof whose bench will run asks the runs that share the activity lock to
 //! let it go as its journey starts, as the Activity lock in HARNESS.md says.
 
-use super::timeout::standing_in;
 use super::*;
 
 /// A change that the bench measures, and that the journey reads.

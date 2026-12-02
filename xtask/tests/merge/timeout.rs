@@ -1,6 +1,3 @@
-use super::prepare::{last_post, posts};
-use super::slot::{MAIN_UNDER_THE_SLOT, Waiter};
-use super::waits::changing;
 use super::*;
 
 /// The program on `PATH`, not a shell builtin of the same name.
@@ -22,14 +19,6 @@ const TIMEOUT: u64 = 45;
 
 /// A wait that outlasts the timeout.
 const PAST_THE_TIMEOUT: Duration = Duration::from_secs(TIMEOUT + 2);
-
-/// `xtask`, whose proof stands in for cargo's work, as `STAND_IN_PROOF` in
-/// the tools says.
-pub(super) fn standing_in(repo: &Repo) -> Command {
-    let mut command = repo.command(env!("CARGO_BIN_EXE_xtask"));
-    command.env("STAND_IN_PROOF", "1");
-    command
-}
 
 /// A merge of the PR with `TIMEOUT`, whose proof stands in for cargo's work.
 fn timed_merge(repo: &Repo) -> Command {
@@ -634,42 +623,6 @@ fn outwait_the_timeout(repo: &Repo, holding_from: Option<&str>, bench_from: &str
         status,
         stdout: fs::read(repo.temp.join("merge.out")).unwrap(),
         stderr: fs::read(repo.temp.join("merge.err")).unwrap(),
-    }
-}
-
-/// A command that a merge starts, and that outlives its parent: it ignores
-/// hangups, and nothing waits for it. It writes its process id to `stray`.
-pub(super) fn stray(repo: &Repo) -> String {
-    format!(
-        "(trap '' HUP; exec sleep 30) </dev/null >/dev/null 2>&1 & echo $! > '{}/stray'",
-        repo.bin.display()
-    )
-}
-
-fn stray_pid(repo: &Repo) -> Option<String> {
-    let text = fs::read_to_string(repo.bin.join("stray")).ok()?;
-    text.ends_with('\n').then(|| text.trim().to_string())
-}
-
-/// A zombie counts as stopped, because only its reaping is left.
-fn running(pid: &str) -> bool {
-    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        stat.rsplit_once(')')
-            .is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z'))
-    })
-}
-
-/// A killed process needs a moment to die, so this waits a little for it.
-#[track_caller]
-pub(super) fn assert_stray_stopped(repo: &Repo) {
-    let pid = stray_pid(repo).expect("the stray command never started");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while running(&pid) {
-        if Instant::now() > deadline {
-            let _ = Command::new("kill").args(["-KILL", &pid]).status();
-            panic!("the stray command, process {pid}, kept running");
-        }
-        thread::sleep(Duration::from_millis(50));
     }
 }
 

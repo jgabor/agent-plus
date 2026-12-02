@@ -1,28 +1,4 @@
-use super::counts::with_base;
-use super::waits::assert_unproven;
 use super::*;
-
-/// Each status that was posted, in order: its commit, and then its state and
-/// description as `failure Failed: format`.
-pub(super) fn posts(repo: &Repo) -> Vec<(String, String)> {
-    let prefix = "gh api -X POST repos/{owner}/{repo}/statuses/";
-    repo.calls()
-        .lines()
-        .filter_map(|line| line.strip_prefix(prefix))
-        .map(|post| {
-            let (commit, fields) = post.split_once(" -f state=").expect(post);
-            let (state, rest) = fields.split_once(" -f context=xtask/gate").expect(post);
-            let said = rest.strip_prefix(" -f description=").unwrap_or(rest);
-            let said = said.split(" -f target_url=").next().unwrap();
-            (commit.to_string(), format!("{state} {said}"))
-        })
-        .collect()
-}
-
-/// What the newest status says.
-pub(super) fn last_post(repo: &Repo) -> String {
-    posts(repo).pop().expect("a status was posted").1
-}
 
 #[test]
 fn the_gate_posts_no_status() {
@@ -309,19 +285,6 @@ fn a_prepared_branch_reads_its_own_record() {
         "{}",
         stdout(&output)
     );
-}
-
-/// The branch's head, which nothing replaced, is red and says why.
-#[track_caller]
-pub(super) fn assert_failure_posted(repo: &Repo, output: &Output, head: &str, why: &str) {
-    assert_eq!(output.status.code(), Some(1), "{}", stdout(output));
-    assert_eq!(
-        posts(repo).pop().unwrap(),
-        (head.to_string(), format!("failure {why}"))
-    );
-    assert_eq!(repo.head(), head);
-    assert!(!repo.calls().contains("git push"), "{}", repo.calls());
-    assert!(!repo.calls().contains("gh pr merge"), "{}", repo.calls());
 }
 
 #[test]

@@ -1,14 +1,4 @@
-use super::floor::revert_of;
-use super::prepare::last_post;
-use super::waits::{TWO_GATE_TESTS, changing};
 use super::*;
-
-/// How many times a merge built an xtask.
-pub(super) fn builds(repo: &Repo) -> usize {
-    repo.calls()
-        .matches("cargo build --quiet --package xtask")
-        .count()
-}
 
 impl Repo {
     /// Runs another xtask from this checkout, as a checkout whose xtask isn't

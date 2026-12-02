@@ -1506,7 +1506,14 @@ mod tests {
         assert_eq!(tag, EXEC);
         let request = ToGuest::read(&mut body.as_slice()).unwrap();
         assert_eq!(request, Some(ToGuest::Connect(port)));
-        assert!(!is_open(inode));
+        // A child that another test forks holds a copy of every descriptor
+        // until it execs, so the socket can close a moment after the relay
+        // lets go of it. A guard against a hang, far past the slowest run.
+        let guard = Instant::now() + Duration::from_secs(60);
+        while is_open(inode) {
+            assert!(Instant::now() < guard, "the callback stayed bound");
+            thread::yield_now();
+        }
 
         // Bytes pass both ways as they are, whatever they hold.
         let sent = b"GET /callback?code=1 HTTP/1.1\r\nCookie: a=b\r\n\r\n\0\xff\x1b[2J";

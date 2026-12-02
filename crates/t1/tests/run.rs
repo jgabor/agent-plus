@@ -1171,6 +1171,46 @@ fn free_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
+/// A socket bound to `port` on the host's loopback, or to a free port for
+/// 0, and its port. It doesn't listen. A bind to port 0, or a connection
+/// out, never gets a port that it holds. A shared socket sets
+/// `SO_REUSEADDR`, so `ap`'s listener, which sets it too, can bind the port
+/// while the socket holds it. A socket that isn't shared binds no port that
+/// another socket holds, and no other socket can bind its port.
+fn reserve(port: u16, shared: bool) -> io::Result<(OwnedFd, u16)> {
+    // SAFETY: each call gets only the socket and plain values it names.
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        assert!(fd >= 0, "{}", io::Error::last_os_error());
+        let socket = OwnedFd::from_raw_fd(fd);
+        let on = c_int::from(shared);
+        let size = size_of::<c_int>() as libc::socklen_t;
+        let set = libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_REUSEADDR,
+            (&raw const on).cast(),
+            size,
+        );
+        assert_eq!(set, 0, "{}", io::Error::last_os_error());
+        let mut address = libc::sockaddr_in {
+            sin_family: libc::AF_INET as libc::sa_family_t,
+            sin_port: port.to_be(),
+            sin_addr: libc::in_addr {
+                s_addr: u32::from(Ipv4Addr::LOCALHOST).to_be(),
+            },
+            sin_zero: [0; 8],
+        };
+        let mut size = size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        if libc::bind(fd, (&raw const address).cast(), size) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let named = libc::getsockname(fd, (&raw mut address).cast(), &raw mut size);
+        assert_eq!(named, 0, "{}", io::Error::last_os_error());
+        Ok((socket, u16::from_be(address.sin_port)))
+    }
+}
+
 /// The local address of each TCP socket on `port` that the process `pid`
 /// listens on, as [`t1::listening`] shows it.
 fn listening_on(pid: u32, port: u16) -> Vec<String> {
@@ -1400,13 +1440,21 @@ fn echoed(port: u16, line: &str) -> String {
 #[test]
 fn port_forwards_a_server_on_the_guest_s_loopback_for_the_whole_run() {
     let scratch = Scratch::new("port");
-    // Held until the run starts, so each is a port of its own, and free.
-    let bound: Vec<TcpListener> = (0..3)
-        .map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap())
-        .collect();
-    let [same, guest, host] = [0, 1, 2].map(|index| bound[index].local_addr().unwrap().port());
-    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let taken = held.local_addr().unwrap().port();
+    // A port held for `ap`, and the port below it, which is taken, so `ap`
+    // moves from it to the held one. No other socket held either, so another
+    // run of this test never moves to this one.
+    let (moved, next, held) = (0..100)
+        .find_map(|_| {
+            let (moved, next) = reserve(0, true).unwrap();
+            let (held, _) = reserve(next.checked_sub(1)?, false).ok()?;
+            Some((moved, next, held))
+        })
+        .expect("a free port below a held one");
+    let taken = next - 1;
+    // Each is a port of its own, held until the run ends, so that nothing
+    // takes it before `ap` binds it.
+    let reserved = [0, 1, 2].map(|_| reserve(0, true).unwrap());
+    let [same, guest, host] = reserved.each_ref().map(|(_, port)| *port);
     let ports = format!("PORT {same}\nPORT {taken}\nPORT {guest} {host}\n");
     scratch.build(
         "web",
@@ -1414,7 +1462,6 @@ fn port_forwards_a_server_on_the_guest_s_loopback_for_the_whole_run() {
     );
     let mut command = run_command(&scratch, "web", PROMPT, &[]);
     command.stderr(Stdio::piped());
-    drop(bound);
     let (mut run, name, _) = start_run(&scratch, command);
     // Each URL was printed, before the harness reported.
     let mut stderr = BufReader::new(run.0.stderr.take().unwrap());
@@ -1424,12 +1471,6 @@ fn port_forwards_a_server_on_the_guest_s_loopback_for_the_whole_run() {
         stderr.read_line(&mut line).unwrap();
         urls.push(line);
     }
-    let next = urls[1]
-        .strip_prefix("ap: forwarding http://127.0.0.1:")
-        .and_then(|rest| rest.split_once('/'))
-        .and_then(|(port, _)| port.parse::<u16>().ok())
-        .unwrap_or_else(|| panic!("{urls:?}"));
-    assert!(next > taken, "{urls:?}");
     assert_eq!(
         urls,
         [
@@ -1470,7 +1511,7 @@ fn port_forwards_a_server_on_the_guest_s_loopback_for_the_whole_run() {
     for port in [same, next, host] {
         TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
     }
-    drop(held);
+    drop((held, moved, reserved));
 }
 
 // spec(PORT): With `<host port>`, a taken port is an error.

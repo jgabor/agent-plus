@@ -157,6 +157,9 @@ fn the_guest_runs_from_its_layers_under_a_tmpfs_upper_layer() {
     assert_eq!(seen["ipv4"], "true", "{seen:?}");
     assert_eq!(seen["ipv6"], "true", "{seen:?}");
     assert_eq!(seen["virtio_net"], "true", "{seen:?}");
+    assert_eq!(seen["virtio_gpu"], "true", "{seen:?}");
+    assert_eq!(seen["virtio_input"], "true", "{seen:?}");
+    assert_eq!(seen["evdev"], "true", "{seen:?}");
     assert_eq!(seen["proc_net"], "true", "{seen:?}");
     assert_eq!(seen["netfilter"], "false", "{seen:?}");
 

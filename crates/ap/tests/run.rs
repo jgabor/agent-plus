@@ -270,7 +270,7 @@ fn a_run_without_a_prompt_or_with_i_is_interactive_and_needs_a_terminal() {
 fn a_flag_that_isnt_built_yet_is_named() {
     let scratch = Scratch::new("flags");
     scratch.build("runnable", RUNNABLE);
-    for flag in ["-t", "--resume", "--gui", "--approve=grants"] {
+    for flag in ["-t", "--gui", "--approve=grants"] {
         let output = scratch.ap(&["run", "runnable", flag, "-p", "hi"], &[]);
         let name = flag.split('=').next().unwrap();
         refused(&output, &format!("`ap run {name}` is not built yet"));
@@ -437,6 +437,58 @@ fn a_run_with_persist_sessions_keeps_them_in_the_store_under_the_agent_s_name() 
     // The run's own directory beside the sign-in went with the run.
     let runs = fs::read_dir(state.join("signed/runs")).unwrap();
     assert_eq!(runs.count(), 0);
+}
+
+/// A session's ID, as Claude Code names one.
+const SESSION: &str = "0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13";
+
+/// Writes the file of a Claude Code session with the ID [`SESSION`] in
+/// `dir`, the directory where the agent's history keeps the sessions of one
+/// working directory, with a message from you that names `cwd`.
+fn claude_session(dir: &Path, cwd: &str) {
+    fs::create_dir_all(dir).unwrap();
+    let line = format!(
+        "{{\"type\":\"user\",\"sessionId\":\"{SESSION}\",\"cwd\":\"{cwd}\",\"message\":{{\"role\":\"user\",\"content\":\"hi\"}}}}\n"
+    );
+    fs::write(dir.join(format!("{SESSION}.jsonl")), line).unwrap();
+}
+
+// spec(PERSIST): It needs `PERSIST sessions` or `PERSIST home`.
+// spec(PERSIST): It fails if that directory has no session, or if another run of the agent is active in it.
+#[cfg(target_os = "linux")]
+#[test]
+fn ap_run_resume_needs_persisted_sessions_and_a_session_in_the_directory() {
+    let scratch = Scratch::new("resume");
+    scratch.build("forgets", RUNNABLE);
+    refused(
+        &scratch.ap(&["run", "--resume", "forgets", "-p", "hi"], &[]),
+        "`ap run --resume` needs `PERSIST sessions` or `PERSIST home`",
+    );
+    scratch.build("home", &format!("{RUNNABLE}PERSIST home\n"));
+    refused(
+        &scratch.ap(&["run", "home", "--resume", "-p", "hi"], &[]),
+        "`PERSIST home` is not built yet",
+    );
+
+    scratch.build("kept", &format!("{RUNNABLE}PERSIST sessions\n"));
+    let none = "agent kept has no session in /home/agent to resume";
+    refused(
+        &scratch.ap(&["run", "--resume", "kept", "-p", "hi"], &[]),
+        none,
+    );
+    // A session in another directory isn't this directory's, even where
+    // the harness would keep this one's.
+    let history = scratch
+        .home
+        .join(".local/share/ap/state/kept/sessions/claude/agent/tree");
+    claude_session(&history.join("-home-agent-project"), "/home/agent/project");
+    claude_session(&history.join("-home-agent"), "/home/agent/elsewhere");
+    refused(
+        &scratch.ap(&["run", "--resume", "kept", "-p", "hi"], &[]),
+        none,
+    );
+    claude_session(&history.join("-home-agent"), "/home/agent");
+    past_checks(&scratch.ap(&["run", "--resume", "kept", "-p", "hi"], &[]));
 }
 
 /// Puts in `dir` a skill, `review`, and a `.mcp.json` whose one server,

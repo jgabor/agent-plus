@@ -3563,6 +3563,172 @@ fn persist_sessions_keeps_each_harness_s_own_history() {
     assert_eq!(sessions(&back), held, "{back}");
 }
 
+/// The ID of the one session in `report`'s history that holds `text`, from
+/// its file's name: `<id>.jsonl` for Claude Code, and
+/// `rollout-<time>-<id>.jsonl` for Codex.
+fn session_holding(report: &str, text: &str) -> String {
+    let held = sessions(report);
+    let found: Vec<&str> = (held.iter())
+        .filter(|(_, held)| held.contains(text))
+        .map(|(path, _)| path.as_str())
+        .collect();
+    let [path] = found[..] else {
+        panic!("{text:?}: {report}")
+    };
+    let name = path.rsplit('/').next().unwrap();
+    let stem = name.strip_suffix(".jsonl").unwrap();
+    stem[stem.len() - 36..].to_owned()
+}
+
+// spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
+// spec(PERSIST): `PROMPT` isn't submitted again.
+// spec(PERSIST): A non-empty `-p` is submitted, and the run is headless unless you add `-i`.
+// spec(PERSIST): Without one, the run is interactive.
+// spec(PERSIST): A session continues on the agent's current image, even after a rebuild.
+// spec(MODE): The adapter sets the mode on the harness's command line, with flags or Codex's `-c` overrides, every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
+#[test]
+fn ap_run_resume_continues_the_latest_session_in_the_directory() {
+    let scratch = Scratch::new("resume");
+    let agentfile = fake(&format!("PERSIST sessions\nPROMPT {BUILT_PROMPT}\n"));
+    scratch.build("kept", &agentfile);
+    // Two headless sessions, of which the second is the latest.
+    scratch.run(&["kept", "-p", "say first"]);
+    scratch.run(&["kept", "-p", "say second"]);
+    let resumed = scratch.run(&["--resume", "kept", "-p", "say third"]);
+    let latest = session_holding(&resumed, "second");
+    assert_ne!(latest, session_holding(&resumed, "first"), "{resumed}");
+    assert_eq!(
+        array(&resumed, &["arguments"]),
+        [
+            "-p",
+            "--permission-mode",
+            "default",
+            "--resume",
+            &latest,
+            "--",
+            "say third"
+        ],
+        "{resumed}"
+    );
+
+    // The session goes on, in a rebuilt agent too, and without a prompt
+    // the run is interactive.
+    scratch.build("kept", &format!("{agentfile}ENV REBUILT yes\n"));
+    let mut run = Interactive::start(&scratch, &["--resume", "kept"], size(24, 80));
+    let screen = run.wait_for_report();
+    assert_eq!(seen(&screen, "REBUILT"), "yes", "{screen:?}");
+    assert_eq!(session_holding(&screen, "third"), latest, "{screen:?}");
+    assert_eq!(string(&screen, &["terminal"]), "24x80", "{screen:?}");
+    assert_eq!(
+        array(&screen, &["arguments"]),
+        ["--permission-mode", "default", "--resume", &latest, "--"],
+        "{screen:?}"
+    );
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+
+    // With `-i`, the prompt from `-p` is the first message.
+    let args = ["--resume", "-i", "kept", "-p", PROMPT];
+    let mut run = Interactive::start(&scratch, &args, size(24, 80));
+    let screen = run.wait_for_report();
+    assert_eq!(string(&screen, &["terminal"]), "24x80", "{screen:?}");
+    assert_eq!(
+        array(&screen, &["arguments"]),
+        [
+            "--permission-mode",
+            "default",
+            "--resume",
+            &latest,
+            "--",
+            PROMPT
+        ],
+        "{screen:?}"
+    );
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+}
+
+// spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
+#[test]
+fn ap_run_resume_starts_codex_with_its_latest_session() {
+    let scratch = Scratch::new("resume-codex");
+    scratch.build(
+        "kept",
+        &format!(
+            "AGENT codex:0.172.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_STATUS {STATUS}\n\
+             PERSIST sessions\n"
+        ),
+    );
+    scratch.run(&["kept", "-p", "say first"]);
+    let resumed = scratch.run(&["--resume", "kept", "-p", "say again"]);
+    let latest = session_holding(&resumed, "first");
+    let arguments = array(&resumed, &["arguments"]);
+    assert_eq!(
+        arguments[..2],
+        ["exec", "--skip-git-repo-check"],
+        "{resumed}"
+    );
+    assert_eq!(
+        arguments[arguments.len() - 4..],
+        ["resume", &latest, "--", "say again"],
+        "{resumed}"
+    );
+    let again = scratch.run(&["--resume", "kept", "-p", PROMPT]);
+    assert_eq!(session_holding(&again, "again"), latest, "{again}");
+}
+
+// spec(PERSIST): It fails if that directory has no session, or if another run of the agent is active in it.
+#[test]
+fn ap_run_resume_fails_while_another_run_is_active_in_the_directory() {
+    let scratch = Scratch::new("resume-active");
+    scratch.build("kept", &fake("PERSIST sessions\n"));
+    let project = scratch.root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    let project = project.to_str().unwrap();
+    let refused = |args: &[&str], says: &str| {
+        let output = scratch.ap(args);
+        assert_eq!(output.status.code(), Some(FAILED), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(says),
+            "{output:?}"
+        );
+    };
+    let in_project = ["run", "--resume", "kept", "--share", project, "-p", PROMPT];
+    refused(
+        &in_project,
+        "agent kept has no session in /home/agent/project to resume",
+    );
+    scratch.run(&["kept", "--share", project, "-p", "say in the project"]);
+    scratch.run(&["kept", "-p", "say at home"]);
+
+    // A run in the agent's home leaves the project's session free.
+    scratch.build(
+        "kept",
+        &fake("PERSIST sessions\nENV FAKE_HARNESS_SLEEP 300\n"),
+    );
+    let (mut run, name, _) = start_reporting(&scratch, "kept", &[]);
+    scratch.build("kept", &fake("PERSIST sessions\n"));
+    let resumed = scratch.run(&in_project[1..]);
+    let held = session_holding(&resumed, "in the project");
+    assert!(
+        (array(&resumed, &["arguments"]).windows(2)).any(|pair| pair == ["--resume", &held]),
+        "{resumed}"
+    );
+    let at_home = ["run", "--resume", "kept", "-p", PROMPT];
+    refused(
+        &at_home,
+        "another run of agent kept is active in /home/agent",
+    );
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
+    let resumed = scratch.run(&at_home[1..]);
+    let held = session_holding(&resumed, "at home");
+    assert!(
+        (array(&resumed, &["arguments"]).windows(2)).any(|pair| pair == ["--resume", &held]),
+        "{resumed}"
+    );
+}
+
 /// The directory in the store that keeps the persisted state of `agent`.
 fn state(scratch: &Scratch, agent: &str) -> PathBuf {
     scratch.home.join(".local/share/ap/state").join(agent)

@@ -1272,8 +1272,8 @@ dependencies = [
  "share",
  "store",
  "vmm",
- "wayland-client",
- "wayland-protocols",
+ "wayrs-client",
+ "wayrs-protocols",
 ]
 
 [[package]]

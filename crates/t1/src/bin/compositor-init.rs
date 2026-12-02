@@ -29,7 +29,10 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
-/// Where clients find the compositor.
+/// Where clients find the compositor: in `XDG_RUNTIME_DIR`, under the name
+/// `WAYLAND_DISPLAY` gives.
+const RUNTIME_DIR: &str = "/tmp";
+const DISPLAY: &str = "wayland-0";
 const SOCKET: &str = "/tmp/wayland-0";
 
 /// The connection to the host, which each thread writes whole frames to.
@@ -73,7 +76,8 @@ fn run(host: &Host) -> io::Result<u8> {
         .stderr(Stdio::piped())
         .spawn()?;
     let mut client = Command::new("/window-client")
-        .env("WAYLAND_DISPLAY", SOCKET)
+        .env("XDG_RUNTIME_DIR", RUNTIME_DIR)
+        .env("WAYLAND_DISPLAY", DISPLAY)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;

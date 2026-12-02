@@ -90,7 +90,7 @@ fn event(kind: u16, code: u16, value: i32) -> Event {
     Event { kind, code, value }
 }
 
-// spec(OS): The desktop is one screen of 1280 by 800 pixels, at scale 1.
+// spec(OS): **Screen.** The desktop is one screen of 1280 by 800 pixels, at scale 1.
 // spec(OS): The compositor draws no panel, no wallpaper, and no window decorations of its own.
 // spec(OS): A new window opens inside the screen, at the size it asks for, with each side no longer than the screen's.
 #[test]

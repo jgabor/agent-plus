@@ -9,7 +9,9 @@
 #![forbid(unsafe_code)]
 
 use guest::mcp::{Carried, Tool};
-use guest::protocol::{Computer, FromCompositor, ProtocolError, ToCompositor, ToGuest, ToHost};
+use guest::protocol::{
+    Computer, FromCompositor, MAX_TEXT, ProtocolError, ToCompositor, ToGuest, ToHost,
+};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
@@ -1508,6 +1510,12 @@ const TARGETS: [Target; 30] = [
             ),
             "\x05\0\0\0\x12\u{89}PNG\x03\0\0\0\x12\r\n\x01\0\0\0\x13",
             "\x0f\0\0\0\x14no window here",
+            "\x1a\x01\0\0\0",
+            "\x1b\x01\0\0\0\x05\0\x06\0\x07\0\x08\0",
+            "\x1c\u{ff}\u{ff}\u{ff}\u{ff}",
+            "\x1d\x07\0\0\0",
+            "\x01\0\0\0\x16",
+            "\x05\0\0\0\x1e\x03\0\0\0\x01\0\0\0\x13",
         ],
         words: &[
             "\0\0\0",
@@ -1515,8 +1523,14 @@ const TARGETS: [Target; 30] = [
             "\x12",
             "\x13",
             "\x14",
+            "\x16",
             "\x17",
             "\x18",
+            "\x1a",
+            "\x1b",
+            "\x1c",
+            "\x1d",
+            "\x1e",
             "\x19",
             "\u{ff}\u{ff}\u{ff}\u{ff}",
             "\x01",
@@ -1554,6 +1568,12 @@ const TARGETS: [Target; 30] = [
                 r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"type","arguments":{"text":"é\"\n🦀"}}}"#,
             ),
             "GET /mcp HTTP/1.1\r\nOrigin: null\r\n\r\n",
+            concat!(
+                "POST /mcp HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 119\r\n\r\n",
+                r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"launch","arguments":{"command":["/bin/app","a b; c"]}}}"#,
+                "POST /mcp HTTP/1.1\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 129\r\n\r\n",
+                r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"move","arguments":{"window":1,"x":5,"y":6,"width":7,"height":8}}}"#,
+            ),
         ],
         words: &[
             "POST",
@@ -1582,6 +1602,11 @@ const TARGETS: [Target; 30] = [
             "\"drag\"",
             "\"scroll\"",
             "\"key\"",
+            "\"launch\"",
+            "\"command\":[\"a\"]",
+            "\"move\"",
+            "\"width\":",
+            "\"window\":",
             "-1",
             "65536",
             "1.5",
@@ -2363,8 +2388,8 @@ fn computer_input(input: &str) -> bool {
 /// takes only within its bounds. A list the server takes reaches the model
 /// as a JSON array of as many windows, each with the values it read.
 /// Returns whether the compositor reads a request, and whether the server
-/// takes a list and a capture.
-fn compositor_input(input: &str) -> (bool, bool, bool) {
+/// takes a list, a capture, a change to a window, and a launch's window.
+fn compositor_input(input: &str) -> (bool, bool, bool, bool, bool) {
     let bytes: Vec<u8> = input.chars().map(|c| c as u32 as u8).collect();
     let mut framed = u32::try_from(bytes.len()).unwrap().to_le_bytes().to_vec();
     framed.extend(&bytes);
@@ -2401,7 +2426,19 @@ fn compositor_input(input: &str) -> (bool, bool, bool) {
             Ok(other) => panic!("{input:?} read as {other:?}"),
             Err(_) => false,
         };
-    (request, listed, captured)
+    let changed = match guest::mcp::compositor_answer(&mut bytes.as_slice(), ToCompositor::Focus(1))
+    {
+        Ok(Carried::Settled | Carried::Unsettled) => true,
+        Ok(other) => panic!("{input:?} read as {other:?}"),
+        Err(_) => false,
+    };
+    let launched =
+        match guest::mcp::compositor_answer(&mut bytes.as_slice(), ToCompositor::Launched(1)) {
+            Ok(Carried::Opened { .. }) => true,
+            Ok(other) => panic!("{input:?} read as {other:?}"),
+            Err(_) => false,
+        };
+    (request, listed, captured, changed, launched)
 }
 
 /// Lists `windows` through the built-in server, and reads its answer with
@@ -2479,14 +2516,25 @@ fn server_input(input: &str) -> bool {
                 Ok(Carried::Png(b"\x89PNG".to_vec()))
             }
             Tool::Host(Computer::Type(_)) => Ok(Carried::Unsettled),
-            Tool::Host(_) => Ok(Carried::Settled),
             Tool::Compositor(ToCompositor::Windows) => Ok(Carried::Windows(Vec::new())),
+            Tool::Host(_) | Tool::Compositor(_) => Ok(Carried::Settled),
+            Tool::Launch(_) => Ok(Carried::Opened {
+                window: 1,
+                settled: true,
+            }),
         }
     });
     for tool in asked.into_inner() {
         let written = match &tool {
             Tool::Host(request) => ToHost::Computer(request.clone()).write(&mut Vec::new()),
             Tool::Compositor(request) => request.write(&mut Vec::new()),
+            // What a program's arguments can carry.
+            Tool::Launch(command) => {
+                match (command.iter()).all(|arg| arg.len() <= MAX_TEXT && !arg.contains('\0')) {
+                    true if !command.is_empty() => Ok(()),
+                    _ => Err(ProtocolError::Malformed),
+                }
+            }
         };
         written.unwrap_or_else(|error| panic!("{tool:?}: {error:?}"));
     }
@@ -4997,20 +5045,26 @@ mod tests {
     }
 
     #[test]
-    fn the_compositor_corpus_holds_each_request_a_list_and_a_capture() {
+    fn the_compositor_corpus_holds_each_request_a_list_a_capture_a_change_and_a_launch() {
         let target = TARGETS.iter().find(|t| t.name == "compositor").unwrap();
-        let read: Vec<(bool, bool, bool)> =
+        let read: Vec<(bool, bool, bool, bool, bool)> =
             target.corpus.iter().map(|i| compositor_input(i)).collect();
         assert_eq!(
             read,
             [
-                (false, false, false),
-                (true, false, false),
-                (true, false, false),
-                (false, true, false),
-                (false, true, false),
-                (false, false, true),
-                (false, false, false),
+                (false, false, false, false, false),
+                (true, false, false, false, false),
+                (true, false, false, false, false),
+                (false, true, false, true, false),
+                (false, true, false, false, false),
+                (false, false, true, false, false),
+                (false, false, false, false, false),
+                (true, false, false, false, false),
+                (true, false, false, false, false),
+                (true, false, false, false, false),
+                (true, false, false, false, false),
+                (false, false, false, true, false),
+                (false, false, false, false, true),
             ]
         );
     }
@@ -5019,7 +5073,7 @@ mod tests {
     fn the_mcp_server_corpus_gets_a_result_but_for_the_empty_input_and_the_refused_one() {
         let target = TARGETS.iter().find(|t| t.name == "mcp-server").unwrap();
         let results: Vec<bool> = target.corpus.iter().map(|i| server_input(i)).collect();
-        assert_eq!(results, [false, true, true, true, false]);
+        assert_eq!(results, [false, true, true, true, false, true]);
     }
 
     #[test]

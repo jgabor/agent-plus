@@ -4,7 +4,7 @@
 //! `t1::pattern`, at whatever size the compositor configures. With
 //! `inverted` as a third argument, it fills it with the pattern's inverse.
 //! Its app ID is `window-client`, and its title is `pattern`, or `inverted`
-//! for the inverse. It speaks
+//! for the inverse, or any other third argument, as it is. It speaks
 //! Wayland through `wayrs-client`, as `ap`'s window does, which is Rust all
 //! the way down. It prints:
 //!
@@ -16,7 +16,8 @@
 //!
 //! Once it has seen a key and a button released, it closes its stdout, and
 //! stops itself with `SIGSTOP`, which keeps its window until the machine
-//! powers off.
+//! powers off. When the compositor asks it to close its window, it prints
+//! `closed`, and exits.
 
 /// This runs only in the Linux guest.
 #[cfg(not(target_os = "linux"))]
@@ -29,6 +30,7 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod client {
+    use std::ffi::CString;
     use std::fs::OpenOptions;
     use std::io::Write;
     use std::os::fd::{FromRawFd, OwnedFd};
@@ -47,18 +49,20 @@ mod client {
     /// screen.
     const ASKED: (i32, i32) = (1600, 300);
 
-    /// The size the window asks for, and whether it fills it with the
-    /// pattern's inverse.
-    fn asked() -> ((i32, i32), bool) {
+    /// The size the window asks for, whether it fills it with the
+    /// pattern's inverse, and its title.
+    fn asked() -> ((i32, i32), bool, CString) {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let number = |arg: &String| arg.parse().expect("a width and a height");
+        let titled = |title: &str| CString::new(title).expect("a title with no NUL");
         match &args[..] {
-            [] => (ASKED, false),
-            [width, height] => ((number(width), number(height)), false),
+            [] => (ASKED, false, titled("pattern")),
+            [width, height] => ((number(width), number(height)), false, titled("pattern")),
             [width, height, inverted] if inverted == "inverted" => {
-                ((number(width), number(height)), true)
+                ((number(width), number(height)), true, titled(inverted))
             }
-            _ => panic!("usage: window-client [width height [inverted]]"),
+            [width, height, title] => ((number(width), number(height)), false, titled(title)),
+            _ => panic!("usage: window-client [width height [inverted | title]]"),
         }
     }
 
@@ -110,14 +114,18 @@ mod client {
                 ctx.state.configure = Some(serial);
             }
         });
-        let toplevel = xdg_surface.get_toplevel_with_cb(&mut connection, |ctx| {
-            if let xdg_toplevel::Event::Configure(configure) = ctx.event {
+        let toplevel = xdg_surface.get_toplevel_with_cb(&mut connection, |ctx| match ctx.event {
+            xdg_toplevel::Event::Configure(configure) => {
                 ctx.state.size = (configure.width, configure.height);
             }
+            xdg_toplevel::Event::Close => {
+                say("closed");
+                std::process::exit(0);
+            }
+            _ => {}
         });
-        let (asked, inverted) = asked();
-        let title = if inverted { c"inverted" } else { c"pattern" };
-        toplevel.set_title(&mut connection, title.into());
+        let (asked, inverted, title) = asked();
+        toplevel.set_title(&mut connection, title);
         toplevel.set_app_id(&mut connection, c"window-client".into());
         surface.commit(&mut connection);
 

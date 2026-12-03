@@ -251,7 +251,10 @@ impl Headless {
     }
 
     fn ask(&self, request: Request) {
-        self.handle.requests.send(request).expect("the compositor ended");
+        self.handle
+            .requests
+            .send(request)
+            .expect("the compositor ended");
     }
 
     /// Stops serving, and says how serving ended.
@@ -766,12 +769,7 @@ impl State {
     /// says, and asks it to take `size`, no larger than the screen, when
     /// one is given, which places it again once it does. A point off the
     /// screen is refused, as the host refuses one.
-    fn move_window(
-        &mut self,
-        id: u32,
-        to: Pixel,
-        size: Option<(u16, u16)>,
-    ) -> Result<(), String> {
+    fn move_window(&mut self, id: u32, to: Pixel, size: Option<(u16, u16)>) -> Result<(), String> {
         let window = self.found(id)?;
         let (x, y) = (i32::from(to.x), i32::from(to.y));
         if x >= SIZE.0 || y >= SIZE.1 {

@@ -772,7 +772,9 @@ impl<'a> Arguments<'a> {
     /// [`MAX_TEXT`] bytes, with no NUL, as a program's arguments are.
     fn texts(&self, name: &str) -> Result<Vec<String>, String> {
         let wrong = || {
-            format!("{name} is a list of one or more texts, each of at most {MAX_TEXT} bytes with no NUL")
+            format!(
+                "{name} is a list of one or more texts, each of at most {MAX_TEXT} bytes with no NUL"
+            )
         };
         match self.get(name) {
             None => Err(format!("{} needs {name}", self.tool)),
@@ -791,7 +793,10 @@ impl<'a> Arguments<'a> {
     /// The size that `width` and `height` give, each from 1 to 65535, or
     /// `None` when both are left out.
     fn size(&self) -> Result<Option<(u16, u16)>, String> {
-        let side = |name| self.number(name, 1, u16::MAX.into(), None).map(|side| side as u16);
+        let side = |name| {
+            self.number(name, 1, u16::MAX.into(), None)
+                .map(|side| side as u16)
+        };
         match (self.get("width"), self.get("height")) {
             (None, None) => Ok(None),
             (Some(_), Some(_)) => Ok(Some((side("width")?, side("height")?))),
@@ -999,10 +1004,7 @@ mod tests {
                 Tool::Compositor(
                     ToCompositor::Focus(1 | 2)
                     | ToCompositor::Close(1 | 2)
-                    | ToCompositor::Move {
-                        window: 1 | 2,
-                        ..
-                    },
+                    | ToCompositor::Move { window: 1 | 2, .. },
                 ) => Ok(Carried::Settled),
                 Tool::Compositor(
                     ToCompositor::Capture(id)
@@ -1464,7 +1466,7 @@ mod tests {
         );
         let none = FromCompositor::Refused(b"no window opened within 10 seconds".to_vec());
         assert_eq!(
-            from_compositor(launched, &[none.clone()]),
+            from_compositor(launched, std::slice::from_ref(&none)),
             Err("no window opened within 10 seconds".to_owned())
         );
         for wrong in [
@@ -1647,7 +1649,8 @@ mod tests {
             call(8, "focus", r#"{"window":4294967295}"#),
         ];
         let answers = exchange(&calls.concat(), &host);
-        let launched = |command: &[&str]| Tool::Launch(command.iter().map(|arg| arg.to_string()).collect());
+        let launched =
+            |command: &[&str]| Tool::Launch(command.iter().map(|arg| arg.to_string()).collect());
         let moved = |x, y, size| {
             Tool::Compositor(ToCompositor::Move {
                 window: 2,

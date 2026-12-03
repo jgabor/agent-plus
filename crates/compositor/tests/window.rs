@@ -253,7 +253,7 @@ fn click(compositor: &Compositor, x: i32, y: i32) {
 // spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.
 // spec(OS): `move` keeps the window's place among the windows over and under it.
 // spec(OS): `move` refuses a point off the screen, and cuts a size larger than the screen's to the screen's.
-// spec(OS): A window stays wholly on the screen, so one moved where it wouldn't fit goes as far left and up as it must.
+// spec(OS): A window stays wholly on the screen, so one that is moved or grows where it wouldn't fit goes as far left and up as it must.
 #[test]
 fn the_init_focuses_moves_and_closes_a_window_once_the_screen_settles() {
     let compositor = Compositor::start("compositor-change");
@@ -279,9 +279,7 @@ fn the_init_focuses_moves_and_closes_a_window_once_the_screen_settles() {
 
     // A move of the second leaves it under the first, so a click where
     // both are goes to the first.
-    let (moved_under, took) = asking(&compositor, moved(2, 50, 10, None))
-        .join()
-        .unwrap();
+    let (moved_under, took) = asking(&compositor, moved(2, 50, 10, None)).join().unwrap();
     assert_eq!(moved_under, Ok(Carried::Settled));
     assert!(took >= QUIET, "{took:?}");
     click(&compositor, 60, 20);
@@ -358,21 +356,43 @@ fn a_change_to_a_window_that_keeps_drawing_returns_at_the_limit_and_says_so() {
     let compositor = Compositor::start("compositor-spinner");
     let mut spinner = Opened::new(&compositor, "spinner", None);
     spinner.show(&compositor.directory.link.join("spinner"), 8, 8, 0);
+    let sent = Instant::now();
     let focusing = asking(&compositor, ToCompositor::Focus(1));
     let (done, finished) = mpsc::channel();
     let watching = thread::spawn(move || {
         let answer = focusing.join().unwrap();
-        done.send(()).unwrap();
+        done.send(Instant::now()).unwrap();
         answer
     });
-    // A redraw well within each quiet time, until the answer comes.
-    while finished.try_recv().is_err() {
+    // Each redraw, as when it started and when the compositor had drawn
+    // it, until the answer comes.
+    let mut redraws = vec![(sent, sent)];
+    let answered = loop {
+        if let Ok(answered) = finished.try_recv() {
+            break answered;
+        }
+        let began = Instant::now();
         spinner.redraw(8, 8);
-        thread::sleep(QUIET / 10);
-    }
+        redraws.push((began, Instant::now()));
+    };
+    redraws.retain(|(began, _)| *began < answered);
+    redraws.push((answered, answered));
+    // The longest the compositor could have gone without drawing.
+    let gap = (redraws.windows(2))
+        .map(|pair| pair[1].1.duration_since(pair[0].0))
+        .max()
+        .unwrap_or_default();
     let (answer, took) = watching.join().unwrap();
-    assert_eq!(answer, Ok(Carried::Unsettled));
-    assert!(took >= LIMIT, "{took:?}");
+    assert!(
+        [Ok(Carried::Settled), Ok(Carried::Unsettled)].contains(&answer),
+        "{answer:?}"
+    );
+    if gap < QUIET {
+        assert_eq!(answer, Ok(Carried::Unsettled), "{gap:?}");
+    }
+    if answer == Ok(Carried::Unsettled) {
+        assert!(took >= LIMIT, "{took:?}");
+    }
     compositor.stop();
 }
 
@@ -383,7 +403,7 @@ fn own_group() -> u32 {
     u32::try_from(unsafe { libc::getpgrp() }).unwrap()
 }
 
-// spec(OS): `launch` runs the program in a process group of its own, and the first window that a process in that group opens is the program's.
+// spec(OS): The first window that a process in that group opens is the program's, and `launch` waits 10 seconds at most for it.
 #[test]
 fn the_init_learns_the_first_window_a_process_group_opens_once_the_screen_settles() {
     let compositor = Compositor::start("compositor-launched");

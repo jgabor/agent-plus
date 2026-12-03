@@ -1042,6 +1042,15 @@ reuses a number while it runs. `capture` draws the window from its own
 pixels, so a window under another comes back whole. A window's size in both
 is no larger than the screen's.
 
+`launch` runs the program in a process group of its own, with the harness's
+environment and working directory, as `ap exec` runs a command, with an
+empty input, and its output goes nowhere. The first window that a process
+in that group opens is the program's, and `launch` waits 10 seconds at most
+for it. `move` keeps the window's place among the windows over and under
+it. `move` refuses a point off the screen, and cuts a size larger than the
+screen's to the screen's. A window stays wholly on the screen, so one that
+is moved or grows where it wouldn't fit goes as far left and up as it must.
+
 Chromium that `launch` starts listens for DevTools on `127.0.0.1:9222` in
 the guest, where MCP browser tools in the guest can use it.
 

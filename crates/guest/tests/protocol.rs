@@ -1019,7 +1019,11 @@ fn an_opened_window_is_its_id_and_an_unsettled_answer_is_its_tag() {
         wire,
         [frame(&[OPENED, 4, 3, 2, 1]), frame(&[UNSETTLED])].concat()
     );
-    for body in [&[OPENED, 1, 2, 3][..], &[OPENED, 1, 2, 3, 4, 5], &[UNSETTLED, 0]] {
+    for body in [
+        &[OPENED, 1, 2, 3][..],
+        &[OPENED, 1, 2, 3, 4, 5],
+        &[UNSETTLED, 0],
+    ] {
         assert!(
             matches!(from_compositor(frame(body)), Err(ProtocolError::Malformed)),
             "{body:?}"

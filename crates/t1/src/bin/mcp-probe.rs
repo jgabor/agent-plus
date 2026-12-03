@@ -40,9 +40,11 @@
 //!
 //! With `x11` as its argument, it starts `/x11-client`, and prints `early
 //! <status>` and a newline once the client has ended. Then it calls
-//! `windows`, which starts the compositor, and XWayland with it, then
-//! `launch` for `/x11-client`, then `windows`, and prints each answer as
-//! above. The client keeps its window until the machine powers off.
+//! `windows`, which starts the compositor, and XWayland with it, and waits
+//! until XWayland takes a connection, so that `launch` doesn't wait for
+//! XWayland to start. Then it calls `launch` for `/x11-client`, then
+//! `windows`, and prints each answer as above. The client keeps its window
+//! until the machine powers off.
 //!
 //! With `batch` as its argument, it starts `/window-client` asking for 640
 //! by 200, and once it shows, calls `batch` twice: to click at 5 and 5,
@@ -265,8 +267,10 @@ fn batch() -> Vec<u8> {
 fn x11() -> Vec<u8> {
     let early = Command::new("/x11-client").status().unwrap();
     let mut stdout = format!("early {}\n", early.code().unwrap_or(-1)).into_bytes();
+    stdout.extend(framed("answer", &ask(&call("windows", "{}"))));
+    // XWayland answers a connection once it is ready.
+    drop(x11rb::connect(None).unwrap());
     for answer in [
-        ask(&call("windows", "{}")),
         ask(&call("launch", r#"{"command":["/x11-client"]}"#)),
         ask(&call("windows", "{}")),
     ] {

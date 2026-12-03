@@ -664,9 +664,8 @@ fn an_x11_app_opens_a_window_through_xwayland_once_the_desktop_has_started() {
     });
     let (status, stdout, stderr) = boot(true, "x11", &files);
     let printed = String::from_utf8_lossy(&stdout);
-    // The client panics when it can't connect.
-    let rest =
-        (stdout.strip_prefix(b"early 101\n")).unwrap_or_else(|| panic!("{printed}\n{stderr}"));
+    // The client exits with 2 when it can't connect.
+    let rest = (stdout.strip_prefix(b"early 2\n")).unwrap_or_else(|| panic!("{printed}\n{stderr}"));
     let (answers, rest) = frames(rest, "answer");
     assert_eq!(
         (status, answers.len(), rest),
@@ -683,6 +682,7 @@ fn an_x11_app_opens_a_window_through_xwayland_once_the_desktop_has_started() {
 
     // Once the desktop has started, the client's window opens as a Wayland
     // window does, and the tools see it, with its class as its app ID.
+    // `launch` finds it though the client doesn't name its process.
     assert_eq!(listed(&results[0]), Vec::<String>::new());
     assert_eq!(
         text(&results[1], &["content", "0", "text"]),

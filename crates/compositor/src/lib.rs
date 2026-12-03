@@ -22,11 +22,13 @@
 //! where it wouldn't fit, goes as far left and up as it must.
 //!
 //! On the guest's devices, the compositor starts XWayland as it starts, at
-//! display [`X11_DISPLAY`], which the init names in `DISPLAY`, and manages its windows as it does a Wayland
-//! client's, through Smithay. Smithay binds XWayland's socket itself, so
-//! the socket exists only while the compositor runs. Override-redirect
-//! windows, such as an X11 app's menus, aren't shown, as no Wayland popup
-//! is.
+//! display [`X11_DISPLAY`], which the init names in `DISPLAY`, and manages
+//! its windows as it does a Wayland client's, through Smithay. Smithay
+//! binds XWayland's socket itself, at a path and with no abstract name, so
+//! the socket exists only while the compositor runs, and an XWayland that
+//! hasn't yet seen its compositor end holds nothing the next one needs.
+//! Override-redirect windows, such as an X11 app's menus, aren't shown, as
+//! no Wayland popup is.
 #![cfg(target_os = "linux")]
 
 pub mod atspi;
@@ -61,7 +63,7 @@ use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
-use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Transform};
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     self, CompositorClientState, CompositorHandler, CompositorState, Damage, SurfaceAttributes,
@@ -74,7 +76,7 @@ use smithay::wayland::shell::xdg::{
 };
 use smithay::wayland::shm::{self, ShmHandler, ShmState};
 use smithay::wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState};
-use smithay::xwayland::xwm::{Reorder, ResizeEdge, X11Window, XwmId};
+use smithay::xwayland::xwm::{Reorder, ResizeEdge, X11SurfaceError, X11Window, XwmId};
 use smithay::xwayland::{X11Surface, X11Wm, XWayland, XWaylandClientData, XwmHandler};
 use smithay::{
     delegate_compositor, delegate_output, delegate_seat, delegate_shm, delegate_xdg_shell,
@@ -461,7 +463,7 @@ fn start_xwayland(
         &state.display,
         X11_DISPLAY,
         std::iter::empty::<(&str, &str)>(),
-        true,
+        false,
         Stdio::null(),
         Stdio::inherit(),
         |_| (),
@@ -479,8 +481,11 @@ fn start_xwayland(
                 Some(Ok(Some(x11_socket))) => {
                     match X11Wm::start_wm(windows.clone(), x11_socket, client.clone()) {
                         Ok(wm) => state.xwm = Some(wm),
+                        // XWayland goes, so nothing it sends reaches a window
+                        // manager that isn't there.
                         Err(error) => {
                             eprintln!("compositor: can't manage XWayland's windows: {error}");
+                            state.xwayland = None;
                         }
                     }
                 }
@@ -879,13 +884,28 @@ impl State {
             toplevel.with_pending_state(|state| state.size = Some(size.into()));
             toplevel.send_configure();
         }
-        // An X11 window takes its size at once, and draws at it later.
         if let Some(x11) = window.x11_surface() {
-            self.damage_window(&window);
-            (x11.configure(Rectangle::new(x11.geometry().loc, size.into())))
+            (self.resize_x11(x11, size.into()))
                 .map_err(|error| format!("can't resize the window: {error}"))?;
-            self.place(&window);
-            self.damage_window(&window);
+        }
+        Ok(())
+    }
+
+    /// Gives the X11 window `x11` the size `size` where it is, which it
+    /// takes at once, and draws at later, and keeps it wholly on the screen.
+    fn resize_x11(
+        &mut self,
+        x11: &X11Surface,
+        size: Size<i32, Logical>,
+    ) -> Result<(), X11SurfaceError> {
+        let window = self.x11_window(x11);
+        if let Some(window) = &window {
+            self.damage_window(window);
+        }
+        x11.configure(Rectangle::new(x11.geometry().loc, size))?;
+        if let Some(window) = &window {
+            self.place(window);
+            self.damage_window(window);
         }
         Ok(())
     }
@@ -989,11 +1009,12 @@ impl State {
     }
 
     /// The process group of the process that opened `window`.
-    /// For an X11 window, XWayland draws it, and the process is the one
-    /// that its `_NET_WM_PID` names.
+    /// For an X11 window, XWayland draws it, and the process is the X11
+    /// client that XWayland says made it, whether or not the client says
+    /// so itself.
     fn group(&self, window: &Window) -> Option<u32> {
         let pid = match window.x11_surface() {
-            Some(x11) => i32::try_from(x11.pid()?).ok()?,
+            Some(x11) => i32::try_from(x11.get_client_pid().ok()?).ok()?,
             None => {
                 let client = surface_of(window)?.client()?;
                 client.get_credentials(&self.display).ok()?.pid
@@ -1500,25 +1521,16 @@ impl XwmHandler for State {
         height: Option<u32>,
         _: Option<Reorder>,
     ) {
-        let mut geometry = x11.geometry();
+        let mut size = x11.geometry().size;
         let side = |asked: Option<u32>, had: i32, screen: i32| {
             asked.map_or(had, |asked| {
                 i32::try_from(asked).unwrap_or(screen).min(screen)
             })
         };
-        geometry.size.w = side(width, geometry.size.w, SIZE.0);
-        geometry.size.h = side(height, geometry.size.h, SIZE.1);
-        let window = self.x11_window(&x11);
-        if let Some(window) = &window {
-            self.damage_window(window);
-        }
-        if x11.configure(geometry).is_err() {
-            return;
-        }
-        if let Some(window) = &window {
-            self.place(window);
-            self.damage_window(window);
-        }
+        size.w = side(width, size.w, SIZE.0);
+        size.h = side(height, size.h, SIZE.1);
+        // An error means XWayland has gone, and the window with it.
+        let _ = self.resize_x11(&x11, size);
     }
 
     fn configure_notify(

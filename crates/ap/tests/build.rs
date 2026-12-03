@@ -6762,6 +6762,7 @@ fn a_plugin_s_servers_get_the_variables_and_commands_of_the_harness() {
         "AGENT claude\nOS minimal\nPLUGIN ./other\n",
     )
     .unwrap();
+    common::pin_harness(&scratch.home, &dir);
     let other = dir.join("other");
     agent_plugin(&other, "other");
     fs::write(
@@ -6814,6 +6815,7 @@ fn a_plugin_whose_name_codex_can_t_take_fails_for_codex() {
         "AGENT claude\nOS minimal\nPLUGIN ./tools\n",
     )
     .unwrap();
+    common::pin_harness(&scratch.home, &dir);
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }
@@ -6878,6 +6880,7 @@ fn a_plugin_with_several_manifests_is_read_from_the_harness_s_own_first() {
     .unwrap();
     let manifest = |agentfile: &str, at: &str, path: &str| {
         fs::write(dir.join("Agentfile"), agentfile).unwrap();
+        common::pin_harness(&scratch.home, &dir);
         let output = scratch.ap(&dir, &["build"]);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", at);

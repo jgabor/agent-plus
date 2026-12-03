@@ -1777,9 +1777,9 @@ Bound hosts:
 Injection requires decrypting TLS to the bound hosts (see
 [Enforcement](#network)). The guest trusts a certificate authority
 generated for each run. `ap` installs it in the guest's system store and
-Chromium's certificate database, and sets `NODE_EXTRA_CA_CERTS`,
-`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and
-`GIT_SSL_CAINFO`, because many tools ignore the system store.
+Chromium's policy, and sets `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`,
+`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO`, because many
+tools ignore the system store.
 
 **`visible`** hands the real value to the agent. Use it for credentials a
 proxy cannot inject, such as AWS request-signing keys and SSH keys.

@@ -994,12 +994,12 @@ fn a_program_in_the_guest_presses_chromium_s_button_by_its_name_in_the_ui_tree()
     let settled = |line: &str, tool: &str| {
         line == format!("{tool} {SETTLED}") || line == format!("{tool} {UNSETTLED}")
     };
-    let lines: Vec<&str> = stdout.lines().collect();
+    let lines: Vec<&str> = stdout.lines().filter(|line| !line.is_empty()).collect();
     assert_eq!(lines.len(), 12, "{stdout}{stderr}");
     assert!(lines[0].starts_with("launch Opened window "), "{stdout}");
     assert_eq!(
         lines[1],
-        r#"button {"role":"push button","actions":["press"],"placed":true,"children":[]}"#
+        r#"button {"role":"button","actions":["press","showContextMenu"],"placed":true,"children":[]}"#
     );
     assert_eq!(lines[2], "title Ready - Chromium");
     assert!(settled(lines[3], "act"), "{stdout}");

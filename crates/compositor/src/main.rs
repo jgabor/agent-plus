@@ -1,6 +1,6 @@
 //! The compositor in the guest. It serves clients on the listening socket
 //! it is given as its standard input, as inetd gives one, so whatever
-//! starts it owns the socket. When its standard output is a socket, that is
+//! starts it owns the socket. It binds the accessibility bus beside it. When its standard output is a socket, that is
 //! a client's connection, which whatever started it accepted, and which it
 //! serves first. It takes both from their places, and leaves `/dev/null`
 //! there, so that it holds no second copy, and no child inherits one. It
@@ -48,7 +48,7 @@ fn main() -> std::process::ExitCode {
                 false => None,
             };
             let devices = Devices::open(Path::new("/dev/dri/card0"), Path::new("/dev/input"))?;
-            Socket::from(UnixListener::from(socket)).serve_on(devices, first)
+            Socket::try_from(UnixListener::from(socket))?.serve_on(devices, first)
         });
     match served {
         Ok(()) => std::process::ExitCode::SUCCESS,

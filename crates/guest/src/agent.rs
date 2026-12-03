@@ -134,6 +134,13 @@ pub const CHROMIUM: &str = "/etc/chromium";
 /// The policy, in [`CHROMIUM`], that has Chromium trust the run's
 /// authority, through its `CACertificates` policy.
 pub const POLICY: &str = "/etc/chromium/policies/managed/ap-authority.json";
+/// The directory whose each file Debian's `chromium` sources before it
+/// starts Chromium.
+const CHROMIUM_SETTINGS: &str = "/etc/chromium.d";
+/// The file in [`CHROMIUM_SETTINGS`] that has a Chromium with
+/// `AT_SPI_BUS_ADDRESS` in its environment, as `launch` gives it, serve
+/// its pages' accessibility too, which Chromium leaves out unless asked.
+pub const CHROMIUM_ACCESSIBILITY: &str = "/etc/chromium.d/ap-accessibility";
 /// The variables that SPEC.md's SECRET section names, which each name
 /// [`BUNDLE`], because many tools ignore the system store. Every adapter
 /// keeps them, so no `ENV` or `SECRET` sets one.
@@ -161,6 +168,10 @@ pub const RUNTIME_DIRECTORY: &str = "/run/user/1000";
 /// The name of the desktop's Wayland socket in [`RUNTIME_DIRECTORY`], as
 /// `WAYLAND_DISPLAY` gives it.
 pub const DISPLAY: &str = "wayland-0";
+/// The name of the accessibility bus in [`RUNTIME_DIRECTORY`], which the
+/// compositor serves beside [`DISPLAY`], and which `AT_SPI_BUS_ADDRESS`
+/// names for each program that `launch` starts.
+pub const ACCESSIBILITY_BUS: &str = "at-spi-bus";
 /// Where D-Bus, and any other program, reads the machine's id. Each boot
 /// with a desktop writes its own.
 const MACHINE_ID: &str = "/etc/machine-id";
@@ -712,6 +723,8 @@ fn desktop(env: &mut Vec<(Vec<u8>, Vec<u8>)>) -> Result<bool, String> {
         return Ok(false);
     };
     machine_id().map_err(|error| format!("can't write the machine id: {error}"))?;
+    accessible_chromium(Path::new("/"))
+        .map_err(|error| format!("can't write {CHROMIUM_ACCESSIBILITY}: {error}"))?;
     let socket =
         display_socket().map_err(|error| format!("can't make the desktop's socket: {error}"))?;
     name_display(env);
@@ -733,6 +746,31 @@ fn machine_id() -> io::Result<()> {
     .write_all(format!("{id}\n").as_bytes())
 }
 
+/// Writes [`CHROMIUM_ACCESSIBILITY`] in the root at `root`, in place of
+/// what it held, when the root has [`CHROMIUM_SETTINGS`]. A path that is a
+/// symlink is refused.
+pub fn accessible_chromium(root: &Path) -> io::Result<()> {
+    if !root
+        .join(CHROMIUM_SETTINGS.trim_start_matches('/'))
+        .is_dir()
+    {
+        return Ok(());
+    }
+    // An `if`, because a sourced file that ends with a failed test fails
+    // the script that sources it under `set -e`.
+    let script = concat!(
+        "if [ -n \"$AT_SPI_BUS_ADDRESS\" ]; then\n",
+        "  export CHROMIUM_FLAGS=\"$CHROMIUM_FLAGS --force-renderer-accessibility\"\n",
+        "fi\n",
+    );
+    open_in(
+        root,
+        CHROMIUM_ACCESSIBILITY,
+        File::options().write(true).truncate(true),
+    )?
+    .write_all(script.as_bytes())
+}
+
 /// Serves the built-in MCP server, as [`mcp`] says, which launches each
 /// program as `context` says, as a command beside the harness.
 fn serve_mcp(context: Arc<Context>) -> Result<(), String> {
@@ -742,12 +780,18 @@ fn serve_mcp(context: Arc<Context>) -> Result<(), String> {
 
 /// Starts `command` as `agent`, as a command beside the harness runs, with
 /// `context`'s environment and directory, but in a process group of its
-/// own, with an empty input, and with its output going nowhere. Returns
-/// the group's ID, which is the program's process ID. Nothing waits for it
-/// but [`linux::spawn`]'s reaper.
+/// own, with an empty input, and with its output going nowhere. Its
+/// environment names the compositor's accessibility bus too, as
+/// `AT_SPI_BUS_ADDRESS`, and has `ACCESSIBILITY_ENABLED`, which Chromium
+/// reads, so the compositor can read its windows' UI trees. Returns the
+/// group's ID, which is the program's process ID. Nothing waits for it but
+/// [`linux::spawn`]'s reaper.
 fn launch(command: &[String], context: &Context) -> io::Result<u32> {
+    let bus = format!("unix:path={RUNTIME_DIRECTORY}/{ACCESSIBILITY_BUS}");
     let (child, _) = linux::spawn(
         beside_harness(command, context)
+            .env("AT_SPI_BUS_ADDRESS", bus)
+            .env("ACCESSIBILITY_ENABLED", "1")
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

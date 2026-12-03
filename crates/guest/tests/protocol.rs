@@ -35,6 +35,9 @@ const MOVE: u8 = 27;
 const CLOSE: u8 = 28;
 const LAUNCHED: u8 = 29;
 const OPENED: u8 = 30;
+const UI_TREE: u8 = 31;
+const UI_ACT: u8 = 32;
+const TREE: u8 = 33;
 
 fn frame(body: &[u8]) -> Vec<u8> {
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
@@ -893,6 +896,10 @@ fn what_the_init_and_the_compositor_say_survives_the_wire() {
         },
         ToCompositor::Close(3),
         ToCompositor::Launched(u32::MAX),
+        ToCompositor::UiTree(4),
+        act("/org/a11y/atspi/accessible/1", "press"),
+        act("", ""),
+        act(&"e".repeat(MAX_TEXT), &"ä".repeat(MAX_TEXT / 2)),
     ] {
         let mut wire = Vec::new();
         request.write(&mut wire).unwrap();
@@ -915,6 +922,8 @@ fn what_the_init_and_the_compositor_say_survives_the_wire() {
         FromCompositor::Window(longest),
         FromCompositor::Png(b"\x89PNG".to_vec()),
         FromCompositor::Png(vec![0; MAX_OUTPUT]),
+        FromCompositor::Tree(b"{\"id\":".to_vec()),
+        FromCompositor::Tree(vec![b'a'; MAX_OUTPUT]),
         FromCompositor::Opened(u32::MAX),
         FromCompositor::Done,
         FromCompositor::Unsettled,
@@ -923,6 +932,73 @@ fn what_the_init_and_the_compositor_say_survives_the_wire() {
         let mut wire = Vec::new();
         answer.write(&mut wire).unwrap();
         assert_eq!(from_compositor(wire).unwrap(), Some(answer));
+    }
+}
+
+/// A request to act on the element `element` of window 5's tree.
+fn act(element: &str, action: &str) -> ToCompositor {
+    ToCompositor::UiAct {
+        window: 5,
+        element: element.to_owned(),
+        action: action.to_owned(),
+    }
+}
+
+#[test]
+fn an_act_is_the_window_s_id_then_the_element_a_nul_and_the_action() {
+    let mut wire = Vec::new();
+    ToCompositor::UiAct {
+        window: 0x0102_0304,
+        element: "/é".to_owned(),
+        action: "press".to_owned(),
+    }
+    .write(&mut wire)
+    .unwrap();
+    let body = [&[UI_ACT, 4, 3, 2, 1][..], "/é".as_bytes(), b"\0press"].concat();
+    assert_eq!(wire, frame(&body));
+    let long = [&b"e".repeat(MAX_TEXT + 1)[..], b"\0press"].concat();
+    for texts in [
+        &b""[..],
+        b"/a",
+        b"/a\0b\0c",
+        b"\xc3\0press",
+        b"/a\0\xc3",
+        &long,
+    ] {
+        let body = [&[UI_ACT, 5, 0, 0, 0][..], texts].concat();
+        assert!(
+            matches!(to_compositor(frame(&body)), Err(ProtocolError::Malformed)),
+            "{texts:?}"
+        );
+    }
+    assert!(matches!(
+        to_compositor(frame(&[UI_ACT, 5, 0, 0])),
+        Err(ProtocolError::Malformed)
+    ));
+    for request in [act("/a\0b", "press"), act("/a", &"p".repeat(MAX_TEXT + 1))] {
+        let mut wire = Vec::new();
+        assert!(request.write(&mut wire).is_err());
+        assert!(wire.is_empty());
+    }
+}
+
+#[test]
+fn a_tree_is_its_tag_then_a_part_of_the_json() {
+    let mut wire = Vec::new();
+    FromCompositor::Tree(b"{}".to_vec())
+        .write(&mut wire)
+        .unwrap();
+    assert_eq!(wire, frame(&[TREE, b'{', b'}']));
+    // The compositor reads no answer, and the init no request.
+    assert!(matches!(
+        to_compositor(frame(&[TREE])),
+        Err(ProtocolError::UnknownTag(TREE))
+    ));
+    for tag in [UI_TREE, UI_ACT] {
+        assert!(matches!(
+            from_compositor(frame(&[tag, 1, 0, 0, 0])),
+            Err(ProtocolError::UnknownTag(_))
+        ));
     }
 }
 
@@ -942,6 +1018,7 @@ fn a_request_to_the_compositor_is_its_tag_then_a_window_s_id() {
         (ToCompositor::Focus(0x0102_0304), FOCUS),
         (ToCompositor::Close(0x0102_0304), CLOSE),
         (ToCompositor::Launched(0x0102_0304), LAUNCHED),
+        (ToCompositor::UiTree(0x0102_0304), UI_TREE),
     ] {
         assert_eq!(wire(request), frame(&[tag, 4, 3, 2, 1]));
     }
@@ -952,6 +1029,7 @@ fn a_request_to_the_compositor_is_its_tag_then_a_window_s_id() {
         &[FOCUS, 1, 2, 3],
         &[CLOSE, 1, 2, 3, 4, 5],
         &[LAUNCHED],
+        &[UI_TREE, 1, 2, 3],
     ] {
         assert!(
             matches!(to_compositor(frame(body)), Err(ProtocolError::Malformed)),

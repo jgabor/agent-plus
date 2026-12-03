@@ -69,6 +69,10 @@ pub const MAX_WINDOWS: usize = 1024;
 /// compositor. A window is no larger than the screen, whose PNG is at most
 /// about 3 MiB even when nothing in it compresses.
 pub const MAX_PNG: usize = 8 << 20;
+/// The most bytes of a window's UI tree that the server takes from the
+/// compositor. A tree holds at most a mebibyte of text, which JSON escapes
+/// at six bytes to a byte at most, and its elements' other fields.
+pub const MAX_TREE: usize = 8 << 20;
 /// The most steps a batch takes.
 pub const MAX_STEPS: usize = 32;
 /// How long the server waits for the compositor's whole answer, which may
@@ -161,6 +165,21 @@ const TOOLS: &str = concat!(
     r#""inputSchema":{"type":"object","properties":{"window":{"type":"integer","#,
     r#""minimum":1,"maximum":4294967295,"description":"The window's ID, as windows "#,
     r#"gives it."}},"required":["window"],"additionalProperties":false}},"#,
+    r#"{"name":"ui_tree","description":"Returns the window's UI tree, from its "#,
+    r#"app's accessibility data, as a JSON object for the window's element. Each "#,
+    r#"element has id, role, name, actions, and children, which are elements, and "#,
+    r#"x, y, width, and height in screen pixels when it has a place on the screen.","#,
+    r#""inputSchema":{"type":"object","properties":{"window":{"type":"integer","#,
+    r#""minimum":1,"maximum":4294967295,"description":"The window's ID, as windows "#,
+    r#"gives it."}},"required":["window"],"additionalProperties":false}},"#,
+    r#"{"name":"ui_act","description":"Performs one of the element's actions, such "#,
+    r#"as pressing a button.","#,
+    r#""inputSchema":{"type":"object","properties":{"window":{"type":"integer","#,
+    r#""minimum":1,"maximum":4294967295,"description":"The window's ID, as windows "#,
+    r#"gives it."},"element":{"type":"string","description":"The element's id, "#,
+    r#"as ui_tree gives it."},"action":{"type":"string","description":"One of "#,
+    r#"the element's actions, as ui_tree gives them."}},"#,
+    r#""required":["window","element","action"],"additionalProperties":false}},"#,
     r#"{"name":"batch","description":"Runs the steps in order as one call, each as "#,
     r#"its own call would, and stops at the first that fails. Each step that sends "#,
     r#"input or changes a window waits for the screen to settle before the next "#,
@@ -194,6 +213,8 @@ pub enum Carried {
     Png(Vec<u8>),
     /// The windows, in the order the compositor gave them.
     Windows(Vec<Window>),
+    /// A window's UI tree, as JSON.
+    Tree(String),
     /// The tool sent its input, or changed a window, and the screen
     /// settled.
     Settled,
@@ -640,6 +661,7 @@ fn carried(name: &str, arguments: Option<&Value>, host: Host) -> Result<Outcome,
             failed: false,
         },
         Ok(Carried::Windows(windows)) => done(&windows_json(&windows)),
+        Ok(Carried::Tree(tree)) => done(&tree),
         Ok(Carried::Settled) => done(&format!("Done. {SETTLED}")),
         Ok(Carried::Unsettled) => done(&format!("Done. {UNSETTLED}")),
         Ok(Carried::Opened { window, settled }) => done(&format!(
@@ -719,7 +741,8 @@ fn tool(name: &str, arguments: Option<&Value>) -> Option<Result<Tool, String>> {
     let names: &[&str] = match name {
         "windows" => &[],
         "launch" => &["command"],
-        "focus" | "close" | "capture" => &["window"],
+        "focus" | "close" | "capture" | "ui_tree" => &["window"],
+        "ui_act" => &["window", "element", "action"],
         "move" => &["window", "x", "y", "width", "height"],
         "screenshot" => &[],
         "pointer_move" => &["x", "y"],
@@ -755,6 +778,14 @@ fn tool(name: &str, arguments: Option<&Value>) -> Option<Result<Tool, String>> {
                 }
                 "close" => return compositor(ToCompositor::Close(window()?)),
                 "capture" => return compositor(ToCompositor::Capture(window()?)),
+                "ui_tree" => return compositor(ToCompositor::UiTree(window()?)),
+                "ui_act" => {
+                    return compositor(ToCompositor::UiAct {
+                        window: window()?,
+                        element: arguments.text("element")?,
+                        action: arguments.text("action")?,
+                    });
+                }
                 "screenshot" => Computer::Screenshot,
                 "pointer_move" => Computer::PointerMove(at()?),
                 "click" => Computer::Click {
@@ -934,11 +965,11 @@ impl<'a> Arguments<'a> {
 pub fn carry_out(tool: &Tool, launch: Launch) -> Result<Carried, String> {
     match tool {
         Tool::Host(request) => ask_host(request),
-        Tool::Compositor(request) => ask_compositor(*request),
+        Tool::Compositor(request) => ask_compositor(request),
         Tool::Launch(command) => {
             let group = launch(command)
                 .map_err(|error| format!("can't start {:?}: {error}", command[0]))?;
-            ask_compositor(ToCompositor::Launched(group))
+            ask_compositor(&ToCompositor::Launched(group))
         }
     }
 }
@@ -977,7 +1008,7 @@ fn ask_host(request: &Computer) -> Result<Carried, String> {
 /// [`compositor_answer`] takes it. The compositor tells this connection
 /// from a client's because it comes from root, and a connection to the
 /// socket starts a compositor that isn't running, as [`crate::agent`] says.
-fn ask_compositor(request: ToCompositor) -> Result<Carried, String> {
+fn ask_compositor(request: &ToCompositor) -> Result<Carried, String> {
     let failed = |error: io::Error| format!("can't ask the compositor: {error}");
     let waits = match request {
         ToCompositor::Launched(_) => LAUNCH_WAIT,
@@ -1012,21 +1043,30 @@ impl Read for Until<'_> {
 /// [`ToCompositor::Windows`], at most [`MAX_WINDOWS`] windows, then
 /// [`FromCompositor::Done`], for [`ToCompositor::Capture`], a PNG of at
 /// most [`MAX_PNG`] bytes, then [`FromCompositor::Done`], for
-/// [`ToCompositor::Launched`], one [`FromCompositor::Opened`], and for it and
-/// each request that changes a window, then [`FromCompositor::Done`] or
+/// [`ToCompositor::UiTree`], from 1 to [`MAX_TREE`] bytes of UTF-8, then
+/// [`FromCompositor::Done`], for [`ToCompositor::Launched`], one
+/// [`FromCompositor::Opened`], and for it and each request that changes a
+/// window or acts on one, then [`FromCompositor::Done`] or
 /// [`FromCompositor::Unsettled`]. A refusal is the compositor's reason.
-pub fn compositor_answer(answer: &mut impl Read, request: ToCompositor) -> Result<Carried, String> {
-    use FromCompositor::{Done, Opened, Png, Refused, Unsettled};
-    use ToCompositor::{Capture, Close, Focus, Launched, Move, Windows};
-    let (mut windows, mut png, mut opened) = (Vec::new(), Vec::new(), None);
+pub fn compositor_answer(
+    answer: &mut impl Read,
+    request: &ToCompositor,
+) -> Result<Carried, String> {
+    use FromCompositor::{Done, Opened, Png, Refused, Tree, Unsettled};
+    use ToCompositor::{Capture, Close, Focus, Launched, Move, UiAct, UiTree, Windows};
+    let (mut windows, mut bytes, mut opened) = (Vec::new(), Vec::new(), None);
     loop {
         let settled = match (FromCompositor::read(answer), request) {
             (Ok(Some(FromCompositor::Window(window))), Windows) if windows.len() < MAX_WINDOWS => {
                 windows.push(window);
                 continue;
             }
-            (Ok(Some(Png(part))), Capture(_)) if png.len() + part.len() <= MAX_PNG => {
-                png.extend(part);
+            (Ok(Some(Png(part))), Capture(_)) if bytes.len() + part.len() <= MAX_PNG => {
+                bytes.extend(part);
+                continue;
+            }
+            (Ok(Some(Tree(part))), UiTree(_)) if bytes.len() + part.len() <= MAX_TREE => {
+                bytes.extend(part);
                 continue;
             }
             (Ok(Some(Opened(window))), Launched(_)) if opened.is_none() => {
@@ -1034,9 +1074,19 @@ pub fn compositor_answer(answer: &mut impl Read, request: ToCompositor) -> Resul
                 continue;
             }
             (Ok(Some(Done)), Windows) => return Ok(Carried::Windows(windows)),
-            (Ok(Some(Done)), Capture(_)) if !png.is_empty() => return Ok(Carried::Png(png)),
-            (Ok(Some(Done)), Focus(_) | Move { .. } | Close(_) | Launched(_)) => true,
-            (Ok(Some(Unsettled)), Focus(_) | Move { .. } | Close(_) | Launched(_)) => false,
+            (Ok(Some(Done)), Capture(_)) if !bytes.is_empty() => return Ok(Carried::Png(bytes)),
+            (Ok(Some(Done)), UiTree(_)) if !bytes.is_empty() => {
+                return String::from_utf8(bytes)
+                    .map(Carried::Tree)
+                    .map_err(|_| MALFORMED.to_owned());
+            }
+            (Ok(Some(Done)), Focus(_) | Move { .. } | Close(_) | Launched(_) | UiAct { .. }) => {
+                true
+            }
+            (
+                Ok(Some(Unsettled)),
+                Focus(_) | Move { .. } | Close(_) | Launched(_) | UiAct { .. },
+            ) => false,
             (Ok(Some(Refused(reason))), _) if opened.is_none() => {
                 return Err(String::from_utf8_lossy(&reason).into_owned());
             }
@@ -1089,10 +1139,14 @@ mod tests {
         }
     }
 
+    /// A window's UI tree, as the compositor gives it.
+    const TREE: &str = r#"{"id":"/a","role":"push button","name":"Go","x":1,"y":2,"width":3,"height":4,"actions":["press"],"children":[]}"#;
+
     /// A host and a compositor that keep each request. The host refuses a
     /// point past 1279, as the real one does, and the compositor has the
     /// windows [`windows`] gives, and refuses to capture or change any
-    /// other. A program named `/opens` opens window 3, one named `/spins`
+    /// other. Window 1's tree is [`TREE`], whose elements take only
+    /// `press`. A program named `/opens` opens window 3, one named `/spins`
     /// opens it as the screen goes on changing, and any other opens none.
     #[derive(Default)]
     struct FakeHost(RefCell<Vec<Tool>>);
@@ -1122,6 +1176,16 @@ mod tests {
                     | ToCompositor::Focus(id)
                     | ToCompositor::Close(id)
                     | ToCompositor::Move { window: id, .. },
+                ) => Err(format!("no window has the ID {id}")),
+                Tool::Compositor(ToCompositor::UiTree(1)) => Ok(Carried::Tree(TREE.to_owned())),
+                Tool::Compositor(ToCompositor::UiAct {
+                    window: 1, action, ..
+                }) if action == "press" => Ok(Carried::Settled),
+                Tool::Compositor(ToCompositor::UiAct {
+                    window: 1, action, ..
+                }) => Err(format!("the element takes no action `{action}`")),
+                Tool::Compositor(
+                    ToCompositor::UiTree(id) | ToCompositor::UiAct { window: id, .. },
                 ) => Err(format!("no window has the ID {id}")),
                 Tool::Compositor(ToCompositor::Launched(group)) => panic!("{group}"),
                 Tool::Launch(command) => match command[0].as_str() {
@@ -1314,6 +1378,12 @@ mod tests {
                 ),
                 tool("close", &["window"], &["window"]),
                 tool("capture", &["window"], &["window"]),
+                tool("ui_tree", &["window"], &["window"]),
+                tool(
+                    "ui_act",
+                    &["window", "element", "action"],
+                    &["window", "element", "action"]
+                ),
                 tool("batch", &["steps"], &["steps"]),
             ]
         );
@@ -1446,8 +1516,8 @@ mod tests {
         let inner = format!(r#"{{"steps":[{}]}}"#, click());
         let failing = [
             (
-                r#"{"name":"ui_tree"}"#.to_owned(),
-                "no tool is named \"ui_tree\"",
+                r#"{"name":"undo"}"#.to_owned(),
+                "no tool is named \"undo\"",
                 1,
             ),
             (
@@ -1652,7 +1722,7 @@ mod tests {
 
     /// The compositor's answer to `request`, from `answers` as it sends them.
     fn from_compositor(
-        request: ToCompositor,
+        request: &ToCompositor,
         answers: &[FromCompositor],
     ) -> Result<Carried, String> {
         let mut wire = Vec::new();
@@ -1669,54 +1739,60 @@ mod tests {
         let capture = ToCompositor::Capture(1);
         assert_eq!(
             from_compositor(
-                ToCompositor::Windows,
+                &ToCompositor::Windows,
                 &[window(), window(), FromCompositor::Done]
             ),
             Ok(Carried::Windows(vec![windows().remove(0); 2]))
         );
         assert_eq!(
-            from_compositor(ToCompositor::Windows, &[FromCompositor::Done]),
+            from_compositor(&ToCompositor::Windows, &[FromCompositor::Done]),
             Ok(Carried::Windows(Vec::new()))
         );
         assert_eq!(
-            from_compositor(capture, &[png(b"ab"), png(b"c"), FromCompositor::Done]),
+            from_compositor(&capture, &[png(b"ab"), png(b"c"), FromCompositor::Done]),
             Ok(Carried::Png(b"abc".to_vec()))
         );
         let refused = FromCompositor::Refused(b"no window has the ID 1".to_vec());
         assert_eq!(
-            from_compositor(capture, &[refused]),
+            from_compositor(&capture, &[refused]),
             Err("no window has the ID 1".to_owned())
         );
         let malformed = Err("the compositor's answer is malformed".to_owned());
         let ended = Err("the compositor ended with no answer".to_owned());
         assert_eq!(
-            from_compositor(ToCompositor::Windows, &[png(b"a")]),
+            from_compositor(&ToCompositor::Windows, &[png(b"a")]),
             malformed
         );
-        assert_eq!(from_compositor(capture, &[window()]), malformed);
-        assert_eq!(from_compositor(capture, &[FromCompositor::Done]), malformed);
-        assert_eq!(from_compositor(ToCompositor::Windows, &[window()]), ended);
-        assert_eq!(from_compositor(capture, &[]), ended);
+        assert_eq!(from_compositor(&capture, &[window()]), malformed);
+        assert_eq!(
+            from_compositor(&capture, &[FromCompositor::Done]),
+            malformed
+        );
+        assert_eq!(from_compositor(&ToCompositor::Windows, &[window()]), ended);
+        assert_eq!(from_compositor(&capture, &[]), ended);
         let many = vec![window(); MAX_WINDOWS];
         let listed = from_compositor(
-            ToCompositor::Windows,
+            &ToCompositor::Windows,
             &[&many[..], &[FromCompositor::Done]].concat(),
         );
         assert!(matches!(listed, Ok(Carried::Windows(listed)) if listed.len() == MAX_WINDOWS));
         let too_many = [&many[..], &[window(), FromCompositor::Done]].concat();
-        assert_eq!(from_compositor(ToCompositor::Windows, &too_many), malformed);
+        assert_eq!(
+            from_compositor(&ToCompositor::Windows, &too_many),
+            malformed
+        );
         let part = vec![0; crate::protocol::MAX_OUTPUT];
         let parts = MAX_PNG / part.len();
         let largest = [vec![png(&part); parts], vec![FromCompositor::Done]].concat();
         assert!(
-            matches!(from_compositor(capture, &largest), Ok(Carried::Png(png)) if png.len() == MAX_PNG)
+            matches!(from_compositor(&capture, &largest), Ok(Carried::Png(png)) if png.len() == MAX_PNG)
         );
         let too_large = [
             vec![png(&part); parts],
             vec![png(b"a"), FromCompositor::Done],
         ]
         .concat();
-        assert_eq!(from_compositor(capture, &too_large), malformed);
+        assert_eq!(from_compositor(&capture, &too_large), malformed);
 
         // A change is done once the screen settles, or at the limit, and a
         // launch says which window opened first.
@@ -1732,26 +1808,26 @@ mod tests {
             },
         ] {
             assert_eq!(
-                from_compositor(change, &[FromCompositor::Done]),
+                from_compositor(&change, &[FromCompositor::Done]),
                 Ok(Carried::Settled)
             );
             assert_eq!(
-                from_compositor(change, &[FromCompositor::Unsettled]),
+                from_compositor(&change, &[FromCompositor::Unsettled]),
                 Ok(Carried::Unsettled)
             );
             for wrong in [opened(1), FromCompositor::Png(b"a".to_vec()), window()] {
-                assert_eq!(from_compositor(change, &[wrong]), malformed);
+                assert_eq!(from_compositor(&change, &[wrong]), malformed);
             }
         }
         assert_eq!(
-            from_compositor(launched, &[opened(3), FromCompositor::Done]),
+            from_compositor(&launched, &[opened(3), FromCompositor::Done]),
             Ok(Carried::Opened {
                 window: 3,
                 settled: true
             })
         );
         assert_eq!(
-            from_compositor(launched, &[opened(3), FromCompositor::Unsettled]),
+            from_compositor(&launched, &[opened(3), FromCompositor::Unsettled]),
             Ok(Carried::Opened {
                 window: 3,
                 settled: false
@@ -1759,7 +1835,7 @@ mod tests {
         );
         let none = FromCompositor::Refused(b"no window opened within 10 seconds".to_vec());
         assert_eq!(
-            from_compositor(launched, std::slice::from_ref(&none)),
+            from_compositor(&launched, std::slice::from_ref(&none)),
             Err("no window opened within 10 seconds".to_owned())
         );
         for wrong in [
@@ -1767,11 +1843,51 @@ mod tests {
             &[opened(3), opened(4), FromCompositor::Done],
             &[opened(3), none],
         ] {
-            assert_eq!(from_compositor(launched, wrong), malformed, "{wrong:?}");
+            assert_eq!(from_compositor(&launched, wrong), malformed, "{wrong:?}");
         }
-        assert_eq!(from_compositor(launched, &[opened(3)]), ended);
+        assert_eq!(from_compositor(&launched, &[opened(3)]), ended);
+
+        // A tree is UTF-8, in parts, and an act is done as a change is.
+        let tree = ToCompositor::UiTree(1);
+        let part = |bytes: &[u8]| FromCompositor::Tree(bytes.to_vec());
         assert_eq!(
-            from_compositor(ToCompositor::Windows, &[FromCompositor::Unsettled]),
+            from_compositor(
+                &tree,
+                &[part(b"{\"a"), part(b"\":1}"), FromCompositor::Done]
+            ),
+            Ok(Carried::Tree(r#"{"a":1}"#.to_owned()))
+        );
+        let parts = MAX_TREE / crate::protocol::MAX_OUTPUT;
+        let largest = vec![part(&vec![b'a'; crate::protocol::MAX_OUTPUT]); parts];
+        assert!(
+            matches!(from_compositor(&tree, &[&largest[..], &[FromCompositor::Done]].concat()), Ok(Carried::Tree(tree)) if tree.len() == MAX_TREE)
+        );
+        for wrong in [
+            &[FromCompositor::Done][..],
+            &[part(b"\xc3"), FromCompositor::Done],
+            &[png(b"a"), FromCompositor::Done],
+            &[part(b"a"), FromCompositor::Unsettled],
+            &[&largest[..], &[part(b"a"), FromCompositor::Done]].concat(),
+        ] {
+            assert_eq!(from_compositor(&tree, wrong), malformed);
+        }
+        assert_eq!(from_compositor(&capture, &[part(b"a")]), malformed);
+        let act = ToCompositor::UiAct {
+            window: 1,
+            element: "/a".to_owned(),
+            action: "press".to_owned(),
+        };
+        assert_eq!(
+            from_compositor(&act, &[FromCompositor::Done]),
+            Ok(Carried::Settled)
+        );
+        assert_eq!(
+            from_compositor(&act, &[FromCompositor::Unsettled]),
+            Ok(Carried::Unsettled)
+        );
+        assert_eq!(from_compositor(&act, &[part(b"a")]), malformed);
+        assert_eq!(
+            from_compositor(&ToCompositor::Windows, &[FromCompositor::Unsettled]),
             malformed
         );
     }
@@ -1888,6 +2004,17 @@ mod tests {
             ("launch", r#"{"command":"ls -l"}"#, COMMAND),
             ("launch", r#"{"command":["ls",1]}"#, COMMAND),
             ("launch", r#"{"command":["a\u0000b"]}"#, COMMAND),
+            ("ui_tree", "{}", "ui_tree needs window"),
+            (
+                "ui_act",
+                r#"{"window":1,"element":"/a"}"#,
+                "ui_act needs action",
+            ),
+            (
+                "ui_act",
+                r#"{"window":1,"element":1,"action":"press"}"#,
+                "element is text",
+            ),
             ("batch", "{}", "batch needs steps"),
             (
                 "batch",
@@ -1926,6 +2053,14 @@ mod tests {
             "launch",
             &format!(r#"{{"command":["{}"]}}"#, "a".repeat(MAX_TEXT + 1)),
         );
+        sent += &call(
+            102,
+            "ui_act",
+            &format!(
+                r#"{{"window":1,"element":"{}","action":"press"}}"#,
+                "a".repeat(MAX_TEXT + 1)
+            ),
+        );
         let windows = vec![r#"{"name":"windows"}"#; MAX_STEPS + 1].join(",");
         sent += &call(101, "batch", &format!(r#"{{"steps":[{windows}]}}"#));
         let answers = exchange(&sent, &host);
@@ -1933,6 +2068,7 @@ mod tests {
         let mut reasons = calls.map(|(_, _, reason)| reason.to_owned()).to_vec();
         reasons.push(format!("text is at most {MAX_TEXT} bytes"));
         reasons.push(COMMAND.to_owned());
+        reasons.push(format!("element is at most {MAX_TEXT} bytes"));
         reasons.push(STEPS.to_owned());
         let seen: Vec<String> = (answers.iter())
             .map(|(status, body)| {
@@ -2027,6 +2163,59 @@ mod tests {
     }
 
     #[test]
+    fn the_ui_tools_ask_the_compositor_and_ui_act_says_what_the_screen_did() {
+        let host = FakeHost::default();
+        let calls = [
+            call(1, "ui_tree", r#"{"window":1}"#),
+            call(2, "ui_tree", r#"{"window":2}"#),
+            call(
+                3,
+                "ui_act",
+                r#"{"window":1,"element":"/a","action":"press"}"#,
+            ),
+            call(
+                4,
+                "ui_act",
+                r#"{"window":1,"element":"/a","action":"toss"}"#,
+            ),
+        ];
+        let answers = exchange(&calls.concat(), &host);
+        let act = |action: &str| {
+            Tool::Compositor(ToCompositor::UiAct {
+                window: 1,
+                element: "/a".to_owned(),
+                action: action.to_owned(),
+            })
+        };
+        assert_eq!(
+            *host.0.borrow(),
+            [
+                Tool::Compositor(ToCompositor::UiTree(1)),
+                Tool::Compositor(ToCompositor::UiTree(2)),
+                act("press"),
+                act("toss"),
+            ]
+        );
+        let said: Vec<(String, bool)> = (answers.iter())
+            .map(|(status, body)| {
+                assert_eq!(*status, 200, "{body}");
+                let result = json::parse(body).unwrap().get("result").unwrap().clone();
+                let failed = result.get("isError").is_some();
+                (text(&result, &["content", "0", "text"]), failed)
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (TREE.to_owned(), false),
+                ("no window has the ID 2".to_owned(), true),
+                ("Done. The screen settled.".to_owned(), false),
+                ("the element takes no action `toss`".to_owned(), true),
+            ]
+        );
+    }
+
+    #[test]
     fn the_host_s_refusal_is_a_tool_error() {
         let host = FakeHost::default();
         let answers = exchange(&call(1, "pointer_move", r#"{"x":1280,"y":0}"#), &host);
@@ -2050,7 +2239,7 @@ mod tests {
             (text(&answer, &["id"]), text(&answer, &["error", "code"]))
         };
         assert_eq!(
-            error(&call(1, "ui_tree", "{}")),
+            error(&call(1, "undo", "{}")),
             ("1".to_owned(), "-32602".to_owned())
         );
         let sent = post(r#"{"jsonrpc":"2.0","id":"x","method":"resources/list"}"#);

@@ -14,10 +14,12 @@
 //! Inside the guest, the init asks the desktop's compositor for what only it
 //! knows with a [`ToCompositor`], on a connection of its own to the
 //! desktop's Wayland socket. The compositor answers on the same connection,
-//! with a [`FromCompositor::Window`] for each window, or a
-//! [`FromCompositor::Png`] for each part of a window's PNG, then
+//! with a [`FromCompositor::Window`] for each window, a
+//! [`FromCompositor::Png`] for each part of a window's PNG, or a
+//! [`FromCompositor::Tree`] for each part of a window's UI tree, then
 //! [`FromCompositor::Done`], or with [`FromCompositor::Refused`]. A request
-//! that changes a window, or waits for one to open, ends with
+//! that changes a window, acts on one of its elements, or waits for one to
+//! open, ends with
 //! [`FromCompositor::Done`] once the screen settles, or with
 //! [`FromCompositor::Unsettled`] at the time limit, after a
 //! [`FromCompositor::Opened`] for the window that opened. Its frames are
@@ -81,6 +83,9 @@ const MOVE: u8 = 27;
 const CLOSE: u8 = 28;
 const LAUNCHED: u8 = 29;
 const OPENED: u8 = 30;
+const UI_TREE: u8 = 31;
+const UI_ACT: u8 = 32;
+const TREE: u8 = 33;
 
 const SCREENSHOT: u8 = 1;
 const POINTER_MOVE: u8 = 2;
@@ -411,7 +416,7 @@ impl Computer {
 }
 
 /// What the init asks the desktop's compositor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToCompositor {
     /// Lists the windows.
     Windows,
@@ -433,6 +438,16 @@ pub enum ToCompositor {
     /// waits for the first window that a process in that group opens, for
     /// [`LAUNCH_WAIT`] at most.
     Launched(u32),
+    /// Reads the UI tree of the window with this ID, as JSON.
+    UiTree(u32),
+    /// Asks the element with the ID `element`, in the UI tree of the window
+    /// with the ID `window`, to take its action named `action`. Each text
+    /// is at most [`MAX_TEXT`] bytes, with no NUL.
+    UiAct {
+        window: u32,
+        element: String,
+        action: String,
+    },
 }
 
 /// What the desktop's compositor answers the init. It runs as `agent`, so
@@ -444,6 +459,9 @@ pub enum FromCompositor {
     Window(Window),
     /// A part of the PNG that [`ToCompositor::Capture`] asked for, in order.
     Png(Vec<u8>),
+    /// A part of the JSON that [`ToCompositor::UiTree`] asked for, in
+    /// order.
+    Tree(Vec<u8>),
     /// The ID of the window that [`ToCompositor::Launched`] waited for.
     Opened(u32),
     /// The answer is whole, and the screen settled, if the request waits
@@ -484,11 +502,7 @@ impl Window {
     /// number, whether it has the keyboard as a byte of 0 or 1, then the
     /// title, a NUL, and the app's ID, each UTF-8.
     fn payload(&self) -> Result<Vec<u8>, ProtocolError> {
-        for text in [&self.title, &self.app_id] {
-            if text.len() > MAX_TEXT || text.contains('\0') {
-                return Err(ProtocolError::Malformed);
-            }
-        }
+        check_texts([&self.title, &self.app_id])?;
         let mut payload =
             Vec::with_capacity(WINDOW_FIELDS + 1 + self.title.len() + self.app_id.len());
         payload.extend(self.id.to_le_bytes());
@@ -518,10 +532,6 @@ impl Window {
         let (Some(title), Some(app_id), None) = (texts.next(), texts.next(), texts.next()) else {
             return Err(ProtocolError::Malformed);
         };
-        let text = |text: &[u8]| match text.len() <= MAX_TEXT {
-            true => String::from_utf8(text.to_vec()).map_err(|_| ProtocolError::Malformed),
-            false => Err(ProtocolError::Malformed),
-        };
         Ok(Window {
             id: u32::from_le_bytes(number(0)),
             x: i32::from_le_bytes(number(4)),
@@ -529,8 +539,8 @@ impl Window {
             width: u32::from_le_bytes(number(12)),
             height: u32::from_le_bytes(number(16)),
             focused,
-            title: text(title)?,
-            app_id: text(app_id)?,
+            title: read_text(title)?,
+            app_id: read_text(app_id)?,
         })
     }
 }
@@ -550,6 +560,8 @@ impl ToCompositor {
             FOCUS => ToCompositor::Focus(id()?),
             CLOSE => ToCompositor::Close(id()?),
             LAUNCHED => ToCompositor::Launched(id()?),
+            UI_TREE => ToCompositor::UiTree(id()?),
+            UI_ACT => read_act(payload)?,
             MOVE => read_move(payload)?,
             tag => return Err(ProtocolError::UnknownTag(tag)),
         }))
@@ -562,6 +574,21 @@ impl ToCompositor {
             ToCompositor::Focus(id) => write_frame(writer, FOCUS, &id.to_le_bytes()),
             ToCompositor::Close(id) => write_frame(writer, CLOSE, &id.to_le_bytes()),
             ToCompositor::Launched(group) => write_frame(writer, LAUNCHED, &group.to_le_bytes()),
+            ToCompositor::UiTree(id) => write_frame(writer, UI_TREE, &id.to_le_bytes()),
+            ToCompositor::UiAct {
+                window,
+                element,
+                action,
+            } => {
+                check_texts([element, action])?;
+                let payload = [
+                    &window.to_le_bytes()[..],
+                    element.as_bytes(),
+                    b"\0",
+                    action.as_bytes(),
+                ];
+                write_frame(writer, UI_ACT, &payload.concat())
+            }
             ToCompositor::Move { window, to, size } => {
                 let mut payload = window.to_le_bytes().to_vec();
                 payload.extend(to.x.to_le_bytes());
@@ -576,6 +603,39 @@ impl ToCompositor {
                 write_frame(writer, MOVE, &payload)
             }
         }
+    }
+}
+
+/// Reads a [`ToCompositor::UiAct`]'s payload: the window's ID as a
+/// little-endian 32-bit number, then the element's ID, a NUL, and the
+/// action's name, each UTF-8 of at most [`MAX_TEXT`] bytes.
+fn read_act(payload: &[u8]) -> Result<ToCompositor, ProtocolError> {
+    let (window, texts) = (payload.split_first_chunk::<4>()).ok_or(ProtocolError::Malformed)?;
+    let mut texts = texts.split(|byte| *byte == 0);
+    let (Some(element), Some(action), None) = (texts.next(), texts.next(), texts.next()) else {
+        return Err(ProtocolError::Malformed);
+    };
+    Ok(ToCompositor::UiAct {
+        window: u32::from_le_bytes(*window),
+        element: read_text(element)?,
+        action: read_text(action)?,
+    })
+}
+
+/// Fails unless each of `texts` is at most [`MAX_TEXT`] bytes, with no NUL,
+/// as a frame that holds them NUL-separated needs.
+fn check_texts<'a>(texts: impl IntoIterator<Item = &'a String>) -> Result<(), ProtocolError> {
+    match (texts.into_iter()).all(|text| text.len() <= MAX_TEXT && !text.contains('\0')) {
+        true => Ok(()),
+        false => Err(ProtocolError::Malformed),
+    }
+}
+
+/// `text` as UTF-8 of at most [`MAX_TEXT`] bytes.
+fn read_text(text: &[u8]) -> Result<String, ProtocolError> {
+    match text.len() <= MAX_TEXT {
+        true => String::from_utf8(text.to_vec()).map_err(|_| ProtocolError::Malformed),
+        false => Err(ProtocolError::Malformed),
     }
 }
 
@@ -630,6 +690,7 @@ impl FromCompositor {
         match (*tag, payload) {
             (WINDOW, window) => Ok(Some(FromCompositor::Window(Window::read(window)?))),
             (PNG, part) => Ok(Some(FromCompositor::Png(part.to_vec()))),
+            (TREE, part) => Ok(Some(FromCompositor::Tree(part.to_vec()))),
             (OPENED, id) => Ok(Some(FromCompositor::Opened(read_id(id)?))),
             (DONE, []) => Ok(Some(FromCompositor::Done)),
             (UNSETTLED, []) => Ok(Some(FromCompositor::Unsettled)),
@@ -643,6 +704,7 @@ impl FromCompositor {
         match self {
             FromCompositor::Window(window) => write_frame(writer, WINDOW, &window.payload()?),
             FromCompositor::Png(part) => write_frame(writer, PNG, part),
+            FromCompositor::Tree(part) => write_frame(writer, TREE, part),
             FromCompositor::Opened(id) => write_frame(writer, OPENED, &id.to_le_bytes()),
             FromCompositor::Done => write_frame(writer, DONE, &[]),
             FromCompositor::Unsettled => write_frame(writer, UNSETTLED, &[]),

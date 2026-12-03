@@ -7,6 +7,7 @@ publish.workspace = true
 
 # Smithay builds only on Linux and the BSDs, and the guest is Linux.
 [target.'cfg(target_os = "linux")'.dependencies]
+extensions = { path = "../extensions" }
 guest = { path = "../guest" }
 libc = "0.2"
 smithay = { version = "0.7.0", default-features = false, features = ["wayland_frontend", "desktop", "xwayland"] }

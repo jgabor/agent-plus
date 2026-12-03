@@ -1,13 +1,19 @@
-//! A client for the accessibility data that an app serves over AT-SPI, on a
-//! D-Bus connection to it alone, with no bus in between. It reads the tree
-//! of an app's elements, and asks an element to take one of its actions.
+//! A server for the accessibility data that an app serves over AT-SPI. An
+//! app finds its accessibility bus where `AT_SPI_BUS_ADDRESS` says, and the
+//! compositor serves that address itself, so each app's connection reaches
+//! the compositor alone, with no bus in between. The app authenticates, and
+//! says Hello, as it would to a bus. Then the compositor reads the tree of
+//! the app's elements on that connection, and asks an element to take one
+//! of its actions. Every call that the app makes, but Hello, is answered with
+//! an error, as a bus with no registry on it would.
 //!
 //! The app chose every byte that comes back, so a reply that doesn't parse,
 //! a tree past [`MAX_ELEMENTS`], [`MAX_DEPTH`], or [`MAX_TEXT`], an element
 //! with more than [`MAX_ACTIONS`], a message larger than [`MAX_MESSAGE`], and
 //! an app that doesn't finish answering within [`TIME_LIMIT`] are each an
-//! error. After an error, what the app sends next may not parse, so the
-//! caller drops the connection, and makes a new one.
+//! error. An app connects once, so its connection stays after an error.
+//! What the app sent waits until it parses, and a reply that comes after
+//! its call gave up is passed over.
 //!
 //! `zbus` writes and parses the messages and the lines of the handshake, and
 //! this module does its own I/O on a blocking socket, so no async runtime
@@ -18,18 +24,19 @@ use std::mem;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 use zbus::connection::handshake::{AuthMechanism, Command};
-use zbus::message::{Message, PrimaryHeader, Type};
+use zbus::message::{Flags, Message, PrimaryHeader, Type};
 use zbus::wire::export::serde::Serialize;
 use zbus::wire::{DynamicDeserialize, DynamicType, OwnedObjectPath, OwnedVariant};
+use zbus::{Guid, OwnedGuid};
 
-/// The time that one call of [`App::connect`], [`App::tree`], or
+/// The time that one call of [`App::accept`], [`App::window`], or
 /// [`App::act`] waits for the app at most, in all.
 pub const TIME_LIMIT: Duration = Duration::from_secs(5);
 
 /// The most elements that a tree holds.
 pub const MAX_ELEMENTS: usize = 2000;
 
-/// The most levels of elements under the one that a tree starts at.
+/// The most levels of elements under a window's element.
 pub const MAX_DEPTH: usize = 64;
 
 /// The most bytes that a tree's IDs, names, and action names hold together.
@@ -51,10 +58,19 @@ const MAX_LINE: usize = 1024;
 /// follows.
 const PRIMARY: usize = 16;
 
+/// The path of an app's root element, whose children are its windows'
+/// elements.
+const ROOT: &str = "/org/a11y/atspi/accessible/root";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const COMPONENT: &str = "org.a11y.atspi.Component";
 const ACTION: &str = "org.a11y.atspi.Action";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+const BUS: &str = "org.freedesktop.DBus";
+/// The name that the compositor gives each app in its answer to Hello, as
+/// a bus gives a connection its unique name. Nothing else names the app.
+const UNIQUE_NAME: &str = ":1.0";
+/// Where the kernel gives a new random version 4 UUID on each read.
+const RANDOM_UUID: &str = "/proc/sys/kernel/random/uuid";
 
 /// `GetExtents` gives a position in the element's window, which is what an
 /// app on Wayland knows. The other kinds are the screen's and the parent's.
@@ -245,35 +261,76 @@ pub struct App {
 }
 
 impl App {
-    /// Authenticates to the app at the other end of `stream`, as D-Bus's
-    /// `EXTERNAL` mechanism does, with the user this process runs as. The
-    /// stream is made blocking.
-    pub fn connect(stream: UnixStream) -> io::Result<App> {
+    /// Takes the bus's side of the handshake with the app at the other end
+    /// of `stream`, which authenticates with D-Bus's `EXTERNAL` mechanism,
+    /// and answers its Hello. Any other mechanism is rejected, and so is
+    /// passing file descriptors. The stream is made blocking.
+    pub fn accept(stream: UnixStream) -> io::Result<App> {
         stream.set_nonblocking(false)?;
         let mut app = App {
             stream,
             buffer: Vec::new(),
             deadline: Instant::now() + TIME_LIMIT,
         };
-        // SAFETY: `geteuid` takes nothing, and can't fail.
-        let user = unsafe { libc::geteuid() }.to_string().into_bytes();
-        let auth = Command::Auth(Some(AuthMechanism::External), Some(user));
-        app.write(format!("\0{auth}\r\n").as_bytes())?;
-        match app.read_line()? {
-            Command::Ok(_) => app.write(format!("{}\r\n", Command::Begin).as_bytes())?,
-            other => return Err(malformed(format!("the app answered `{other}`"))),
+        // A client starts with one NUL byte, before the first line.
+        while app.buffer.is_empty() {
+            app.fill()?;
         }
-        Ok(app)
+        if app.buffer.remove(0) != 0 {
+            return Err(malformed("the app didn't start with a NUL byte"));
+        }
+        let mut ok = false;
+        loop {
+            let answer = match app.read_line() {
+                Ok(Command::Auth(Some(AuthMechanism::External), _)) => {
+                    ok = true;
+                    Command::Ok(guid()?)
+                }
+                Ok(Command::Begin) if ok => break,
+                Ok(Command::NegotiateUnixFD) if ok => Command::Error(String::new()),
+                Err(error) if error.kind() != ErrorKind::InvalidData => return Err(error),
+                _ => {
+                    ok = false;
+                    Command::Rejected("EXTERNAL".into())
+                }
+            };
+            app.write(format!("{answer}\r\n").as_bytes())?;
+        }
+        // Messages follow, and the first that a bus's client sends is Hello.
+        loop {
+            let message = app.read_message()?;
+            if app.answer(&message)? {
+                return Ok(app);
+            }
+        }
     }
 
-    /// Reads the tree of elements that starts at `id`.
-    pub fn tree(&mut self, id: &str) -> io::Result<Element> {
+    /// Reads the tree of the app's window named `title`: the tree of the
+    /// first element under the app's root with that name, as an app names
+    /// each of its windows' elements by the window's title.
+    pub fn window(&mut self, title: &str) -> io::Result<Element> {
         self.deadline = Instant::now() + TIME_LIMIT;
-        let mut found = Found {
-            elements: 1,
-            text: id.len(),
-        };
-        self.element(id.to_owned(), 0, &mut found)
+        let [children] = self.calls([call(ROOT, ACCESSIBLE, "GetChildren", &())?])?;
+        let children = body::<Vec<(String, OwnedObjectPath)>>(&children)?;
+        if children.len() > MAX_ELEMENTS {
+            return Err(too_many(format!(
+                "the app has more than {MAX_ELEMENTS} windows"
+            )));
+        }
+        for (_, path) in children {
+            let [name] = self.calls([call(&path, PROPERTIES, "Get", &(ACCESSIBLE, "Name"))?])?;
+            if property::<String>(&name)? == title {
+                let mut found = Found {
+                    elements: 1,
+                    text: path.len(),
+                };
+                return self.element(path.to_string(), 0, &mut found);
+            }
+        }
+        Err(io::Error::new(
+            ErrorKind::NotFound,
+            "the app has no element for the window",
+        ))
     }
 
     /// Asks the element `id` to take the action named `action`.
@@ -296,8 +353,8 @@ impl App {
         }
     }
 
-    /// Reads the element `id`, `depth` levels under the one the tree starts
-    /// at, and the elements under it. `found` counts this one, and its ID.
+    /// Reads the element `id`, `depth` levels under the window's element,
+    /// and the elements under it. `found` counts this one, and its ID.
     fn element(&mut self, id: String, depth: usize, found: &mut Found) -> io::Result<Element> {
         let (mut element, paths) = self.one(id, depth, found)?;
         element.children = paths
@@ -399,7 +456,8 @@ impl App {
     }
 
     /// Sends the calls together, and returns the replies to them in the same
-    /// order. A message that answers none of them is passed over.
+    /// order. A call from the app is answered, as [`App::answer`] says, and
+    /// any other message that answers none of them is passed over.
     fn calls<const N: usize>(&mut self, calls: [Message; N]) -> io::Result<[Message; N]> {
         for message in &calls {
             self.write(message.data().bytes())?;
@@ -408,6 +466,7 @@ impl App {
         while replies.iter().any(Option::is_none) {
             let message = self.read_message()?;
             if !matches!(message.message_type(), Type::MethodReturn | Type::Error) {
+                self.answer(&message)?;
                 continue;
             }
             let serial = message.header().reply_serial();
@@ -419,6 +478,31 @@ impl App {
             }
         }
         Ok(replies.map(|reply| reply.expect("each call has its reply")))
+    }
+
+    /// Answers `message`, when it is a call from the app that expects an
+    /// answer: Hello with the app's unique name, as a bus would, and any
+    /// other call with an error. Returns whether it answered Hello.
+    fn answer(&mut self, message: &Message) -> io::Result<bool> {
+        let header = message.header();
+        if message.message_type() != Type::MethodCall
+            || message
+                .primary_header()
+                .flags()
+                .contains(Flags::NO_REPLY_EXPECTED)
+        {
+            return Ok(false);
+        }
+        let hello = header.interface().is_some_and(|name| name == BUS)
+            && header.member().is_some_and(|name| name == "Hello");
+        let reply = match hello {
+            true => Message::method_return(&header).build(&UNIQUE_NAME),
+            false => Message::error(&header, "org.freedesktop.DBus.Error.UnknownMethod")
+                .build(&"the compositor serves no method here"),
+        };
+        let reply = reply.map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))?;
+        self.write(reply.data().bytes())?;
+        Ok(hello)
     }
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -496,6 +580,14 @@ impl App {
     }
 }
 
+/// A new GUID for the server's side of a handshake, from the kernel's random
+/// UUID.
+fn guid() -> io::Result<OwnedGuid> {
+    let uuid = std::fs::read_to_string(RANDOM_UUID)?;
+    let hex: String = uuid.trim().split('-').collect();
+    Guid::try_from(hex).map(OwnedGuid::from).map_err(malformed)
+}
+
 /// A call of `member` of `interface` on the object at `path`.
 fn call(
     path: &str,
@@ -553,21 +645,21 @@ fn timed_out(error: io::Error) -> io::Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::thread;
     use zbus::connection::{self, Connection};
-    use zbus::{Guid, interface};
+    use zbus::interface;
 
-    const ROOT: &str = "/org/a11y/atspi/accessible/root";
+    const WINDOW: &str = "/org/a11y/atspi/accessible/0";
     const BUTTON: &str = "/org/a11y/atspi/accessible/1";
     const PANEL: &str = "/org/a11y/atspi/accessible/2";
 
     /// What the served app holds for one of its objects.
     #[derive(Clone, Default)]
-    struct Node {
+    pub(crate) struct Node {
         role: u32,
         name: &'static str,
         /// Its place in its window, for an object with the `Component`
@@ -651,16 +743,23 @@ mod tests {
         }
     }
 
-    /// An app that serves `objects` at their paths, on a connection to it
-    /// alone, its end of which zbus serves, and the indexes of the actions
-    /// that it is asked to take.
-    fn serve(objects: &[(&'static str, Node)]) -> (App, Connection, Receiver<i32>) {
+    /// An app that serves `objects` at their paths, on its connection to the
+    /// compositor as its bus, which zbus makes as a bus's client, and the
+    /// indexes of the actions that it is asked to take. Unless `objects`
+    /// has the app's root, its root has the first object as its one window.
+    pub(crate) fn serve(objects: &[(&'static str, Node)]) -> (App, Connection, Receiver<i32>) {
         let (theirs, ours) = UnixStream::pair().unwrap();
-        let client = thread::spawn(move || App::connect(ours));
+        let compositor = thread::spawn(move || App::accept(ours));
         let (done, acted) = mpsc::channel();
-        let mut app = connection::Builder::unix_stream(theirs)
-            .server(Guid::generate())
-            .p2p();
+        let mut app = connection::Builder::unix_stream(theirs);
+        if !objects.iter().any(|(path, _)| *path == ROOT) {
+            let root = Node {
+                role: 75,
+                children: vec![objects[0].0],
+                ..Node::default()
+            };
+            app = app.serve_at(ROOT, Accessible(root));
+        }
         for (path, node) in objects {
             app = app.serve_at(*path, Accessible(node.clone()));
             if let Some(extents) = node.extents {
@@ -673,12 +772,12 @@ mod tests {
             }
         }
         let app = zbus::block_on(app.build()).unwrap();
-        (client.join().unwrap().unwrap(), app, acted)
+        (compositor.join().unwrap().unwrap(), app, acted)
     }
 
     /// A window with a button that takes two actions, and a panel with no
     /// place, whose role AT-SPI doesn't number.
-    fn window() -> [(&'static str, Node); 3] {
+    pub(crate) fn window() -> [(&'static str, Node); 3] {
         let root = Node {
             role: 23,
             name: "Demo",
@@ -697,7 +796,7 @@ mod tests {
             role: 999,
             ..Node::default()
         };
-        [(ROOT, root), (BUTTON, button), (PANEL, panel)]
+        [(WINDOW, root), (BUTTON, button), (PANEL, panel)]
     }
 
     #[test]
@@ -722,7 +821,7 @@ mod tests {
             children: Vec::new(),
         };
         let window = Element {
-            id: ROOT.to_owned(),
+            id: WINDOW.to_owned(),
             role: "frame".to_owned(),
             name: "Demo".to_owned(),
             position: Some((0, 0)),
@@ -730,7 +829,22 @@ mod tests {
             actions: Vec::new(),
             children: vec![button, panel],
         };
-        assert_eq!(app.tree(ROOT).unwrap(), window);
+        assert_eq!(app.window("Demo").unwrap(), window);
+    }
+
+    #[test]
+    fn a_window_s_element_is_the_one_under_the_root_named_by_its_title() {
+        let [window, button, panel] = window();
+        let root = Node {
+            role: 75,
+            children: vec![PANEL, WINDOW],
+            ..Node::default()
+        };
+        let (mut app, _served, _) = serve(&[(ROOT, root), window, button, panel]);
+        assert_eq!(app.window("Demo").unwrap().id, WINDOW);
+        assert_eq!(app.window("").unwrap().id, PANEL);
+        let error = app.window("Other").unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::NotFound, "{error}");
     }
 
     #[test]
@@ -750,8 +864,8 @@ mod tests {
             children: vec![BUTTON; MAX_ELEMENTS],
             ..Node::default()
         };
-        let (mut app, _served, _) = serve(&[(ROOT, root), (BUTTON, Node::default())]);
-        let error = app.tree(ROOT).unwrap_err();
+        let (mut app, _served, _) = serve(&[(WINDOW, root), (BUTTON, Node::default())]);
+        let error = app.window("").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
     }
 
@@ -759,11 +873,11 @@ mod tests {
     fn a_tree_deeper_than_the_limit_is_an_error() {
         // The element is its own child, so the tree never ends.
         let looped = Node {
-            children: vec![ROOT],
+            children: vec![WINDOW],
             ..Node::default()
         };
-        let (mut app, _served, _) = serve(&[(ROOT, looped)]);
-        let error = app.tree(ROOT).unwrap_err();
+        let (mut app, _served, _) = serve(&[(WINDOW, looped)]);
+        let error = app.window("").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
         assert!(error.to_string().contains("levels deep"), "{error}");
     }
@@ -781,8 +895,8 @@ mod tests {
             name,
             ..Node::default()
         };
-        let (mut app, _served, _) = serve(&[(ROOT, root), (BUTTON, button)]);
-        let error = app.tree(ROOT).unwrap_err();
+        let (mut app, _served, _) = serve(&[(WINDOW, root), (BUTTON, button)]);
+        let error = app.window(name).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
         assert!(error.to_string().contains("text"), "{error}");
     }
@@ -793,11 +907,11 @@ mod tests {
             actions: vec!["click"; MAX_ACTIONS + 1],
             ..Node::default()
         };
-        let (mut app, _served, _) = serve(&[(ROOT, root.clone())]);
-        let error = app.tree(ROOT).unwrap_err();
+        let (mut app, _served, _) = serve(&[(WINDOW, root.clone())]);
+        let error = app.window("").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
-        let (mut app, _served, acted) = serve(&[(ROOT, root)]);
-        let error = app.act(ROOT, "click").unwrap_err();
+        let (mut app, _served, acted) = serve(&[(WINDOW, root)]);
+        let error = app.act(WINDOW, "click").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
         assert!(acted.try_recv().is_err());
     }
@@ -814,27 +928,34 @@ mod tests {
         );
     }
 
-    /// Takes the client's side of the handshake on `stream`, as an app
-    /// would, and returns what comes after it.
-    fn accept(stream: UnixStream) -> BufReader<UnixStream> {
+    /// Takes the client's side of the handshake on `stream`, and says Hello,
+    /// as an app does on its bus, and returns what comes after the answer.
+    fn connect(stream: UnixStream) -> BufReader<UnixStream> {
         let mut reader = BufReader::new(stream);
-        let mut line = Vec::new();
-        reader.read_until(b'\n', &mut line).unwrap();
-        assert!(line.starts_with(b"\0AUTH EXTERNAL "), "{line:?}");
-        let ok = Command::Ok(Guid::generate().into());
-        reader
-            .get_mut()
-            .write_all(format!("{ok}\r\n").as_bytes())
+        let auth = Command::Auth(Some(AuthMechanism::External), Some(b"1000".to_vec()));
+        let writer = reader.get_mut();
+        writer
+            .write_all(format!("\0{auth}\r\n").as_bytes())
             .unwrap();
-        line.clear();
-        reader.read_until(b'\n', &mut line).unwrap();
-        assert_eq!(line, b"BEGIN\r\n");
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.starts_with("OK "), "{line:?}");
+        let hello = Message::method_call("/org/freedesktop/DBus", "Hello")
+            .interface(BUS)
+            .destination(BUS)
+            .build(&())
+            .unwrap();
+        let writer = reader.get_mut();
+        writer.write_all(b"BEGIN\r\n").unwrap();
+        writer.write_all(hello.data().bytes()).unwrap();
+        let name = next_message(&mut reader).unwrap();
+        assert_eq!(name.body().deserialize::<String>().unwrap(), UNIQUE_NAME);
         reader
     }
 
-    /// The next call that comes on `reader`, until the client closes the
-    /// connection.
-    fn next_call(reader: &mut BufReader<UnixStream>) -> Option<Message> {
+    /// The next message that comes on `reader`, until the other end closes
+    /// the connection.
+    fn next_message(reader: &mut BufReader<UnixStream>) -> Option<Message> {
         let mut bytes = vec![0; PRIMARY];
         reader.read_exact(&mut bytes).ok()?;
         let (_, len) = PrimaryHeader::parse_with_len(&bytes).unwrap();
@@ -847,20 +968,20 @@ mod tests {
     fn answering(mut answer: impl FnMut(&Message) -> Vec<u8> + Send + 'static) -> App {
         let (theirs, ours) = UnixStream::pair().unwrap();
         thread::spawn(move || {
-            let mut reader = accept(theirs);
-            while let Some(call) = next_call(&mut reader) {
+            let mut reader = connect(theirs);
+            while let Some(call) = next_message(&mut reader) {
                 if reader.get_mut().write_all(&answer(&call)).is_err() {
                     break;
                 }
             }
         });
-        App::connect(ours).unwrap()
+        App::accept(ours).unwrap()
     }
 
     #[test]
     fn a_reply_that_does_not_parse_is_an_error() {
         let mut app = answering(|_| vec![b'X'; 64]);
-        let error = app.tree(ROOT).unwrap_err();
+        let error = app.window("").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidData, "{error}");
 
         // A reply whose body has another type than the method's.
@@ -868,7 +989,7 @@ mod tests {
             let reply = Message::method_return(&call.header()).build(&"a string");
             reply.unwrap().data().bytes().to_vec()
         });
-        let error = app.tree(ROOT).unwrap_err();
+        let error = app.window("").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidData, "{error}");
     }
 
@@ -880,7 +1001,7 @@ mod tests {
             let reply = Message::error(&call.header(), "org.example.Error").build(&text);
             reply.unwrap().data().bytes().to_vec()
         });
-        let error = app.tree(ROOT).unwrap_err().to_string();
+        let error = app.window("").unwrap_err().to_string();
         let text = error.split_once(": ").unwrap().1;
         assert!(text.ends_with('…'), "{error}");
         assert!(text.len() <= MAX_ERROR + '…'.len_utf8(), "{error}");
@@ -893,20 +1014,108 @@ mod tests {
             let reply = Message::method_return(&call.header()).build(&long);
             reply.unwrap().data().bytes().to_vec()
         });
-        let error = app.tree(ROOT).unwrap_err();
+        let error = app.window("").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
     }
 
     #[test]
     fn an_app_that_does_not_answer_in_time_is_an_error() {
         let (theirs, ours) = UnixStream::pair().unwrap();
-        let app = thread::spawn(move || accept(theirs));
-        let mut client = App::connect(ours).unwrap();
+        let app = thread::spawn(move || connect(theirs));
+        let mut compositor = App::accept(ours).unwrap();
         // The app keeps its end open, and never answers.
         let _app = app.join().unwrap();
         let started = Instant::now();
-        let error = client.tree(ROOT).unwrap_err();
+        let error = compositor.window("").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::TimedOut, "{error}");
         assert!(started.elapsed() >= TIME_LIMIT);
+    }
+
+    #[test]
+    fn an_app_that_does_not_say_hello_in_time_is_an_error() {
+        let (theirs, ours) = UnixStream::pair().unwrap();
+        let app = thread::spawn(move || {
+            let mut reader = BufReader::new(theirs);
+            let auth = Command::Auth(Some(AuthMechanism::External), None);
+            let writer = reader.get_mut();
+            writer
+                .write_all(format!("\0{auth}\r\n").as_bytes())
+                .unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            reader.get_mut().write_all(b"BEGIN\r\n").unwrap();
+            reader
+        });
+        let started = Instant::now();
+        let error = App::accept(ours).err().unwrap();
+        assert_eq!(error.kind(), ErrorKind::TimedOut, "{error}");
+        assert!(started.elapsed() >= TIME_LIMIT);
+        drop(app.join().unwrap());
+    }
+
+    #[test]
+    fn the_handshake_takes_only_external_and_no_file_descriptors() {
+        let (theirs, ours) = UnixStream::pair().unwrap();
+        let app = thread::spawn(move || {
+            let mut reader = BufReader::new(theirs);
+            let mut answers = Vec::new();
+            let lines = [
+                "\0AUTH ANONYMOUS\r\n",
+                "AUTH EXTERNAL 31303030\r\n",
+                "NEGOTIATE_UNIX_FD\r\n",
+            ];
+            for line in lines {
+                reader.get_mut().write_all(line.as_bytes()).unwrap();
+                let mut answer = String::new();
+                reader.read_line(&mut answer).unwrap();
+                answers.push(answer);
+            }
+            let hello = Message::method_call("/org/freedesktop/DBus", "Hello")
+                .interface(BUS)
+                .build(&())
+                .unwrap();
+            reader.get_mut().write_all(b"BEGIN\r\n").unwrap();
+            reader.get_mut().write_all(hello.data().bytes()).unwrap();
+            next_message(&mut reader).unwrap();
+            answers
+        });
+        App::accept(ours).unwrap();
+        let answers = app.join().unwrap();
+        assert_eq!(answers[0], "REJECTED EXTERNAL\r\n");
+        assert!(answers[1].starts_with("OK "), "{answers:?}");
+        assert_eq!(answers[2], "ERROR\r\n");
+    }
+
+    #[test]
+    fn each_call_from_the_app_is_answered_with_an_error() {
+        let (theirs, ours) = UnixStream::pair().unwrap();
+        let app = thread::spawn(move || {
+            let mut reader = connect(theirs);
+            // An app embeds itself in the registry's desktop, which no
+            // registry answers here.
+            let embed = Message::method_call(ROOT, "Embed")
+                .interface("org.a11y.atspi.Socket")
+                .build(&())
+                .unwrap();
+            reader.get_mut().write_all(embed.data().bytes()).unwrap();
+            loop {
+                let message = next_message(&mut reader).unwrap();
+                if message.message_type() == Type::Error {
+                    break message.header().error_name().unwrap().to_string();
+                }
+                let reply = Message::method_return(&message.header()).build(&vec!["x".to_owned()]);
+                reader
+                    .get_mut()
+                    .write_all(reply.unwrap().data().bytes())
+                    .unwrap();
+            }
+        });
+        let mut compositor = App::accept(ours).unwrap();
+        // Each reply is malformed, but the app's call is answered first.
+        compositor.window("").unwrap_err();
+        assert_eq!(
+            app.join().unwrap(),
+            "org.freedesktop.DBus.Error.UnknownMethod"
+        );
     }
 }

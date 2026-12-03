@@ -93,7 +93,8 @@ fn the_compositor_shows_a_window_on_the_guest_s_screen_and_gives_it_the_keyboard
             .filter(|line| line.starts_with(prefix))
             .collect()
     };
-    assert_eq!(said("key "), ["key 30 1", "key 30 0"], "{stdout}");
+    // With no keymap kept, the desktop uses its default layout.
+    assert_eq!(said("key "), ["key 30 1 a", "key 30 0 a"], "{stdout}");
     assert_eq!(
         said("button "),
         ["button 272 1 at 100 50", "button 272 0 at 100 50"],

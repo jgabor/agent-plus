@@ -715,8 +715,8 @@ fn a_program_in_the_guest_clicks_and_types_into_a_window_with_one_batch_call() {
             "button 272 0 at 5 5",
             "button 272 1 at 20 30",
             "button 272 0 at 20 30",
-            "key 35 1",
-            "key 35 0",
+            "key 35 1 h",
+            "key 35 0 h",
         ]
     );
 }

@@ -1519,6 +1519,7 @@ const TARGETS: [Target; 30] = [
             "\x1f\x01\0\0\0",
             "\x20\x01\0\0\0/a/1\0press",
             "\x03\0\0\0\x21{}\x01\0\0\0\x13",
+            "\x22",
         ],
         words: &[
             "\0\0\0",
@@ -1534,6 +1535,7 @@ const TARGETS: [Target; 30] = [
             "\x1f",
             "\x20",
             "\x21",
+            "\x22",
             "\x1c",
             "\x1d",
             "\x1e",
@@ -5108,6 +5110,7 @@ mod tests {
                 (true, false, false, false, false, false),
                 (true, false, false, false, false, false),
                 (false, false, false, false, false, true),
+                (true, false, false, false, false, false),
             ]
         );
     }

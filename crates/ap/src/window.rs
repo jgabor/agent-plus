@@ -9,7 +9,10 @@
 //! reads those strictly, as [`Damage`] says, because the guest drew every
 //! pixel, and draws the file scaled to its own size. Its pointer, scaled
 //! back to the screen, and its keys, as key positions, go to the desktop's
-//! keyboard and pointer. Its title is the caller's alone.
+//! keyboard and pointer. The keymap of your keyboard layout, which your
+//! session gives the window's keyboard, goes to the desktop too, so that
+//! those positions type what they type for you. Its title is the caller's
+//! alone.
 //!
 //! The window runs on a thread of its own. It closes when you close it, when
 //! [`Window::close`] closes it, or once the VMM's end of the stream hangs
@@ -20,11 +23,13 @@ use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::thread::{self, JoinHandle};
 use std::{env, mem, ptr, slice};
 
+use guest::protocol::MAX_KEYMAP;
 use vmm::gpu::{DAMAGE, HEIGHT, Rect, SHARED_BYTES, WIDTH};
 use vmm::input::{
     ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, EV_ABS, EV_KEY, EV_REL, Event as InputEvent,
@@ -123,6 +128,14 @@ pub trait Desktop: Send + 'static {
     /// Sends `events` to the keyboard or the pointer, which reports them as
     /// one.
     fn send(&self, device: Kind, events: &[InputEvent]);
+    /// Gives the keyboard your layout's keymap, as XKB text of at most
+    /// [`MAX_KEYMAP`] bytes, or its default layout for an empty one.
+    fn keymap(&self, keymap: &[u8]);
+    /// Tells you what the window did in place of what you asked, on
+    /// standard error.
+    fn tell(&self, message: &str) {
+        eprintln!("ap: {message}");
+    }
 }
 
 /// A new file of `len` zero bytes, in memory, which no program runs.
@@ -208,6 +221,9 @@ impl Window {
         let pixels = Pixels::map(&screen.file, SHARED_BYTES, libc::PROT_READ)?;
         let damage = screen.damage.try_clone()?;
         let mut shown = Shown::open(&title, pixels)?;
+        // A keymap that came while the window opened reaches a desktop
+        // that starts now before its first program does.
+        shown.state.pass_on(&desktop);
         desktop.open_display();
         let (stop, stopped) = UnixStream::pair()?;
         let thread = thread::Builder::new()
@@ -281,6 +297,9 @@ struct State {
     buttons: BTreeSet<u16>,
     /// What the pointer and the keys did, for the desktop.
     events: Vec<(Kind, Vec<InputEvent>)>,
+    /// The keymap the window's keyboard last got, for the desktop, or why
+    /// the desktop doesn't take it.
+    keymap: Option<Result<Vec<u8>, String>>,
     /// Whether the seat's pointer and keyboard are bound.
     seated: bool,
 }
@@ -309,6 +328,14 @@ impl State {
 
     /// Sends `desktop` what the pointer and the keys did.
     fn pass_on(&mut self, desktop: &dyn Desktop) {
+        match self.keymap.take() {
+            Some(Ok(keymap)) => desktop.keymap(&keymap),
+            Some(Err(why)) => {
+                desktop.tell(&why);
+                desktop.keymap(&[]);
+            }
+            None => {}
+        }
         for (device, events) in self.events.drain(..) {
             desktop.send(device, &events);
         }
@@ -650,7 +677,47 @@ fn keyboard(ctx: EventCtx<State, WlKeyboard>) {
         }
         // What is held as the window loses the keyboard is let go of.
         wl_keyboard::Event::Leave(_) => state.let_go(),
+        wl_keyboard::Event::Keymap(keymap) => {
+            state.keymap = Some(match keymap.format {
+                wl_keyboard::KeymapFormat::XkbV1 => {
+                    read_keymap(&File::from(keymap.fd), keymap.size)
+                }
+                _ => Ok(Vec::new()),
+            });
+        }
         _ => {}
+    }
+}
+
+/// Reads the keymap of `size` bytes at the start of `file`, as XKB text
+/// with no NUL at its end, or says why the desktop doesn't take it. The
+/// bound counts the text, and not the NUL that ends it. It reads without
+/// moving the file's offset, which other clients share.
+fn read_keymap(file: &File, size: u32) -> Result<Vec<u8>, String> {
+    let too_large = |len: usize| {
+        let (kib, most) = (len.div_ceil(1024), MAX_KEYMAP / 1024);
+        Err(format!(
+            "your keyboard layout's keymap is {kib} KiB, more than the {most} KiB the desktop \
+             takes, so the desktop uses its default layout"
+        ))
+    };
+    let size = size as usize;
+    if size > MAX_KEYMAP + 1 {
+        return too_large(size);
+    }
+    let mut keymap = vec![0; size];
+    file.read_exact_at(&mut keymap, 0).map_err(|error| {
+        format!(
+            "can't read your keyboard layout's keymap, so the desktop uses its default \
+             layout: {error}"
+        )
+    })?;
+    while keymap.last() == Some(&0) {
+        keymap.pop();
+    }
+    match keymap.len() > MAX_KEYMAP {
+        true => too_large(keymap.len()),
+        false => Ok(keymap),
     }
 }
 
@@ -967,6 +1034,79 @@ mod tests {
     impl Desktop for Nothing {
         fn open_display(&self) {}
         fn send(&self, _: Kind, _: &[InputEvent]) {}
+        fn keymap(&self, _: &[u8]) {}
+    }
+
+    /// A desktop that keeps what the window asks of it.
+    #[derive(Default)]
+    struct Kept(std::sync::Mutex<Vec<String>>);
+
+    impl Desktop for Kept {
+        fn open_display(&self) {}
+        fn send(&self, _: Kind, _: &[InputEvent]) {}
+        fn keymap(&self, keymap: &[u8]) {
+            let keymap = format!("keymap {}", String::from_utf8_lossy(keymap));
+            self.0.lock().unwrap().push(keymap);
+        }
+        fn tell(&self, message: &str) {
+            self.0.lock().unwrap().push(message.to_owned());
+        }
+    }
+
+    /// A file that holds `keymap`, as a session's keyboard gives it.
+    fn keymap_file(keymap: &[u8]) -> File {
+        let file = memory_file(c"keymap", 0, keymap.len()).unwrap();
+        file.write_all_at(keymap, 0).unwrap();
+        file
+    }
+
+    #[test]
+    fn your_keymap_reaches_the_desktop_without_its_nul() {
+        let keymap = b"xkb_keymap {};\0";
+        let file = keymap_file(keymap);
+        assert_eq!(
+            read_keymap(&file, keymap.len() as u32),
+            Ok(b"xkb_keymap {};".to_vec())
+        );
+        let kept = Kept::default();
+        let mut state = State {
+            keymap: Some(read_keymap(&file, keymap.len() as u32)),
+            ..State::default()
+        };
+        state.pass_on(&kept);
+        assert_eq!(*kept.0.lock().unwrap(), ["keymap xkb_keymap {};"]);
+    }
+
+    // spec(Run): If your layout's keymap is larger than 256 KiB, `ap` says so, and the desktop uses its default layout.
+    #[test]
+    fn a_keymap_past_the_bound_is_refused_and_the_desktop_uses_its_default_layout() {
+        assert_eq!(MAX_KEYMAP, 256 * 1024);
+        // The largest, with the NUL that ends it.
+        let mut largest = vec![b'x'; MAX_KEYMAP];
+        largest.push(0);
+        let file = keymap_file(&largest);
+        let read = read_keymap(&file, largest.len() as u32);
+        assert_eq!(read, Ok(largest[..MAX_KEYMAP].to_vec()));
+        for size in [MAX_KEYMAP + 2, MAX_KEYMAP + 1] {
+            let file = keymap_file(&vec![b'x'; size]);
+            assert!(read_keymap(&file, size as u32).is_err(), "{size}");
+        }
+        let file = keymap_file(&vec![b'x'; MAX_KEYMAP + 1]);
+        let read = read_keymap(&file, MAX_KEYMAP as u32 + 1);
+        let kept = Kept::default();
+        let mut state = State {
+            keymap: Some(read),
+            ..State::default()
+        };
+        state.pass_on(&kept);
+        assert_eq!(
+            *kept.0.lock().unwrap(),
+            [
+                "your keyboard layout's keymap is 257 KiB, more than the 256 KiB the desktop \
+                 takes, so the desktop uses its default layout",
+                "keymap ",
+            ]
+        );
     }
 
     #[test]

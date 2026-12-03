@@ -50,6 +50,7 @@ fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_ru
         return play(&role);
     }
     let compositor = Compositor::start("ap-window-open");
+    compositor.layout("de").unwrap();
     let mut window = Started::new(
         "ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_run",
         "open",
@@ -60,7 +61,9 @@ fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_ru
         },
     );
     // Each step answers only once the compositor has handled it, so it has
-    // when this test asks.
+    // when this test asks. Your keymap reaches the desktop before the
+    // desktop starts.
+    assert_eq!(window.next(), "keymap German");
     assert_eq!(window.next(), "open display");
     assert_eq!(window.next(), "open");
     let shown = |id| {
@@ -116,6 +119,9 @@ fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_ru
     // A wheel turns by its steps.
     compositor.input(vec![event(EV_REL, REL_WHEEL, 2), report]);
     assert_eq!(window.next(), "Pointer 2 8 2");
+    // A new layout reaches the desktop while the window is open.
+    compositor.layout("fr").unwrap();
+    assert_eq!(window.next(), "keymap French");
 
     // At a size of its own, the window shows the screen scaled, each pixel
     // the screen's pixel under its center, and the pointer lands on the
@@ -159,6 +165,7 @@ fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_ru
     // A second window shows the same screen, and closes once the run's end
     // of the stream hangs up.
     window.go_on();
+    assert_eq!(window.next(), "keymap French");
     assert_eq!(window.next(), "open display");
     assert_eq!(window.next(), "open");
     assert_eq!(compositor.windows(), shown(2));
@@ -220,6 +227,21 @@ impl Desktop for Said {
             .collect();
         say(&format!("{device:?} {}", events.join(", ")));
     }
+
+    fn keymap(&self, keymap: &[u8]) {
+        say(&format!("keymap {}", layout(keymap)));
+    }
+}
+
+/// The name of the first layout in `keymap`, as XKB text names it.
+fn layout(keymap: &[u8]) -> String {
+    let keymap = String::from_utf8_lossy(keymap);
+    let named = (keymap.split_once("name[")).and_then(|(_, rest)| rest.split_once("]=\""));
+    let name = named.and_then(|(_, rest)| rest.split_once('"'));
+    name.map_or_else(
+        || format!("unnamed {}", keymap.len()),
+        |(name, _)| name.to_owned(),
+    )
 }
 
 /// Plays the VMM and the window, one step after each line on standard

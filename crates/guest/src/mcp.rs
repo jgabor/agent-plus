@@ -1188,6 +1188,7 @@ mod tests {
                     ToCompositor::UiTree(id) | ToCompositor::UiAct { window: id, .. },
                 ) => Err(format!("no window has the ID {id}")),
                 Tool::Compositor(ToCompositor::Launched(group)) => panic!("{group}"),
+                Tool::Compositor(ToCompositor::Keymap) => panic!("no tool reads a keymap"),
                 Tool::Launch(command) => match command[0].as_str() {
                     "/opens" | "/spins" => Ok(Carried::Opened {
                         window: 3,

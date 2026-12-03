@@ -52,6 +52,9 @@
 //! harness `SIGTERM`, or a [`ToGuest::OpenDisplay`], which it takes as a
 //! request to connect to the desktop's Wayland socket, as a program would,
 //! and close the connection, which starts a desktop that isn't running.
+//! It keeps the last keymap that [`ToGuest::Keymap`] brings at [`KEYMAP`],
+//! where the compositor reads it when it starts, and tells a running
+//! compositor to read it again.
 //! Once the harness ends, nothing more is served.
 //!
 //! Once the harness has started, the agent keeps one connection of its own
@@ -94,8 +97,8 @@
 use crate::linux::{self, O_NOFOLLOW, bytes_waiting, program_has_ended, readable_within};
 use crate::mcp;
 use crate::protocol::{
-    EXEC_PORT, Exec, GuestFile, KEYS_PORT, MAX_OUTPUT, OPEN_PORT, ProtocolError, Size, Start,
-    ToGuest, ToHost,
+    EXEC_PORT, Exec, GuestFile, KEYS_PORT, MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT, ProtocolError, Size,
+    Start, ToCompositor, ToGuest, ToHost,
 };
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -109,6 +112,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread;
 use std::time::Duration;
@@ -181,6 +185,12 @@ const RANDOM_UUID: &str = "/proc/sys/kernel/random/uuid";
 const DISPLAY_DEVICE: &str = "/dev/dri/card0";
 /// Where the keyboard and the pointer that the compositor reads are.
 const INPUT_DEVICES: &str = "/dev/input";
+/// Where the init keeps the keymap of your keyboard layout, as XKB text,
+/// which the compositor reads. Only root can write there.
+pub const KEYMAP: &str = "/run/ap-keymap";
+/// Whether a compositor runs, or is starting, so that it reads
+/// [`KEYMAP`] again when that changes.
+static COMPOSITOR_RUNS: AtomicBool = AtomicBool::new(false);
 
 /// Output waiting to be sent. The bound stops a program from filling the
 /// guest's memory faster than the host reads.
@@ -308,6 +318,7 @@ pub fn serve(
             | ToGuest::Resize(_)
             | ToGuest::Terminate
             | ToGuest::OpenDisplay
+            | ToGuest::Keymap(_)
             | ToGuest::Png(_)
             | ToGuest::Done
             | ToGuest::Unsettled
@@ -834,6 +845,41 @@ fn open_display() -> io::Result<()> {
     UnixStream::connect(Path::new(RUNTIME_DIRECTORY).join(DISPLAY)).map(drop)
 }
 
+/// Keeps `keymap` at [`KEYMAP`], in place of the one kept before, or keeps
+/// none for an empty one, and tells a running compositor to read it again.
+/// A compositor that isn't running reads it when it starts, so nothing
+/// starts one here.
+fn keep_keymap(keymap: &[u8]) {
+    let kept = match keymap.is_empty() {
+        true => match fs::remove_file(KEYMAP) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        },
+        false => {
+            // A compositor that reads it meanwhile reads it whole.
+            let new = format!("{KEYMAP}.new");
+            let mut options = File::options();
+            let written = open_in(Path::new("/"), &new, options.write(true).truncate(true));
+            (written.and_then(|mut file| file.write_all(keymap)))
+                .and_then(|()| fs::rename(&new, KEYMAP))
+        }
+    };
+    if let Err(error) = kept {
+        eprintln!("ap: can't keep your keyboard layout: {error}");
+        return;
+    }
+    if COMPOSITOR_RUNS.load(Ordering::SeqCst) {
+        // The compositor says itself why it can't take the keymap, so its
+        // answer says nothing the init needs.
+        drop(thread::spawn(|| {
+            let socket = UnixStream::connect(Path::new(RUNTIME_DIRECTORY).join(DISPLAY));
+            if let Ok(mut socket) = socket {
+                let _ = ToCompositor::Keymap.write(&mut socket);
+            }
+        }));
+    }
+}
+
 /// Sets `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` in `env` to name the
 /// desktop's socket, in place of any value they had.
 pub fn name_display(env: &mut Vec<(Vec<u8>, Vec<u8>)>) {
@@ -868,6 +914,8 @@ fn start_on_connection(socket: &UnixListener, compositor: &Path) {
         if let Err(error) = linux::grow_memory() {
             eprintln!("ap: can't add the desktop's memory: {error}");
         }
+        // Before it starts, so that a keymap kept meanwhile reaches it.
+        COMPOSITOR_RUNS.store(true, Ordering::SeqCst);
         let started = socket.try_clone().and_then(|socket| {
             let mut command = Command::new(SELF);
             command
@@ -878,12 +926,11 @@ fn start_on_connection(socket: &UnixListener, compositor: &Path) {
                 .stdout(OwnedFd::from(first));
             linux::spawn(&mut command)
         });
-        match started {
-            Ok((_, ended)) => drop(ended.recv()),
-            Err(error) => {
-                eprintln!("ap: can't start the compositor: {error}");
-                return;
-            }
+        let ended = started.map(|(_, ended)| drop(ended.recv()));
+        COMPOSITOR_RUNS.store(false, Ordering::SeqCst);
+        if let Err(error) = ended {
+            eprintln!("ap: can't start the compositor: {error}");
+            return;
         }
     }
 }
@@ -1215,6 +1262,7 @@ fn run(
 /// dropped, so the host is never held back.
 fn feed(mut from_host: Box<dyn Read + Send>, mut stdin: Option<ChildStdin>, pid: u32) {
     thread::spawn(move || {
+        let mut keymap = Some(Vec::new());
         while let Ok(Some(message)) = ToGuest::read(&mut from_host) {
             match message {
                 ToGuest::Input(bytes) => {
@@ -1233,10 +1281,31 @@ fn feed(mut from_host: Box<dyn Read + Send>, mut stdin: Option<ChildStdin>, pid:
                 // A connection the compositor never takes holds up nothing
                 // that follows.
                 ToGuest::OpenDisplay => drop(thread::spawn(open_display)),
+                ToGuest::Keymap(part) => {
+                    if let Some(whole) = keymap_part(&mut keymap, &part) {
+                        keep_keymap(&whole);
+                    }
+                }
                 _ => return,
             }
         }
     });
+}
+
+/// Adds `part` of a keymap to `so_far`, the parts before it, which is `None`
+/// once they pass [`MAX_KEYMAP`] bytes. Returns the whole keymap at the
+/// empty part that ends it, unless it passed the bound, and starts the next.
+fn keymap_part(so_far: &mut Option<Vec<u8>>, part: &[u8]) -> Option<Vec<u8>> {
+    if part.is_empty() {
+        return so_far.replace(Vec::new());
+    }
+    *so_far = so_far
+        .take()
+        .filter(|before| before.len() + part.len() <= MAX_KEYMAP);
+    if let Some(before) = so_far {
+        before.extend_from_slice(part);
+    }
+    None
 }
 
 /// Runs `command` in a new terminal of this size, and streams back what the
@@ -1430,6 +1499,30 @@ fn status_of_exit(status: ExitStatus) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_keymap_comes_whole_at_its_end_unless_it_passes_the_bound() {
+        let mut so_far = Some(Vec::new());
+        assert_eq!(keymap_part(&mut so_far, b"ab"), None);
+        assert_eq!(keymap_part(&mut so_far, b"c"), None);
+        assert_eq!(keymap_part(&mut so_far, b""), Some(b"abc".to_vec()));
+        // An empty keymap is the end alone.
+        assert_eq!(keymap_part(&mut so_far, b""), Some(Vec::new()));
+        // The largest, in two parts.
+        let half = vec![b'k'; MAX_KEYMAP / 2];
+        assert_eq!(keymap_part(&mut so_far, &half), None);
+        assert_eq!(keymap_part(&mut so_far, &half), None);
+        let whole = keymap_part(&mut so_far, b"");
+        assert_eq!(whole.map(|whole| whole.len()), Some(MAX_KEYMAP));
+        // One byte more is dropped, and the next keymap starts afresh.
+        assert_eq!(keymap_part(&mut so_far, &half), None);
+        assert_eq!(keymap_part(&mut so_far, &half), None);
+        assert_eq!(keymap_part(&mut so_far, b"k"), None);
+        assert_eq!(keymap_part(&mut so_far, b"k"), None);
+        assert_eq!(keymap_part(&mut so_far, b""), None);
+        assert_eq!(keymap_part(&mut so_far, b"next"), None);
+        assert_eq!(keymap_part(&mut so_far, b""), Some(b"next".to_vec()));
+    }
+
     use super::*;
 
     #[test]

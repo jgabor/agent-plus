@@ -15,8 +15,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use guest::protocol::{
-    Button, COMPUTER_PORT, Computer, EXEC_PORT, KEYS_PORT, MAX_BODY, MAX_OUTPUT, OPEN_PORT, PORT,
-    Point, Start, ToGuest, ToHost,
+    Button, COMPUTER_PORT, Computer, EXEC_PORT, KEYS_PORT, MAX_BODY, MAX_KEYMAP, MAX_OUTPUT,
+    OPEN_PORT, PORT, Point, Start, ToGuest, ToHost,
 };
 #[cfg(target_os = "linux")]
 use guest::{
@@ -275,21 +275,39 @@ impl Input {
     /// Queues a request to send the harness `SIGTERM`. It waits for no
     /// key, so it reaches a harness that has stopped reading them.
     pub fn terminate(&self) -> Result<(), Error> {
-        self.stop(&ToGuest::Terminate)
+        self.stop(&[ToGuest::Terminate])
     }
 
     /// Queues a request to open the desktop's display, which starts the
     /// desktop if it isn't running. It goes where a stop does, and waits
     /// for nothing.
     pub fn open_display(&self) -> Result<(), Error> {
-        self.stop(&ToGuest::OpenDisplay)
+        self.stop(&[ToGuest::OpenDisplay])
     }
 
-    fn stop(&self, message: &ToGuest) -> Result<(), Error> {
+    /// Queues your keyboard layout's keymap for the desktop, as XKB text
+    /// of at most [`MAX_KEYMAP`] bytes, in parts, or its default layout
+    /// for an empty one. It goes where a stop does, and waits for nothing.
+    pub fn keymap(&self, keymap: &[u8]) -> Result<(), Error> {
+        if keymap.len() > MAX_KEYMAP {
+            let len = keymap.len();
+            return Err(Error::Failed(format!(
+                "a keymap of {len} bytes is too large"
+            )));
+        }
+        let parts = keymap.chunks(MAX_OUTPUT).chain([&[][..]]);
+        let messages: Vec<ToGuest> = parts.map(|part| ToGuest::Keymap(part.to_vec())).collect();
+        self.stop(&messages)
+    }
+
+    /// Queues `messages` where a stop goes, together.
+    fn stop(&self, messages: &[ToGuest]) -> Result<(), Error> {
         let mut stops = lock(&self.stops);
-        message
-            .write(&mut *stops)
-            .map_err(|error| Error::Failed(format!("can't send the stop: {error:?}")))?;
+        for message in messages {
+            message
+                .write(&mut *stops)
+                .map_err(|error| Error::Failed(format!("can't send the stop: {error:?}")))?;
+        }
         drop(stops);
         self.waker.wake();
         Ok(())
@@ -303,6 +321,10 @@ impl crate::window::Desktop for Arc<Input> {
         // A message that can't be written is one the protocol has no frame
         // for, and the window shows the screen all the same.
         let _ = Input::open_display(self);
+    }
+
+    fn keymap(&self, keymap: &[u8]) {
+        let _ = Input::keymap(self, keymap);
     }
 
     fn send(&self, device: Kind, events: &[InputEvent]) {
@@ -2190,6 +2212,20 @@ mod tests {
         input.open_display().unwrap();
         let stops = [ToGuest::Terminate, ToGuest::OpenDisplay];
         assert_eq!(*lock(&input.stops), frames(&stops));
+        // So does your keymap, in parts that each fit a frame, and then an
+        // empty part. An empty keymap is that part alone.
+        lock(&input.stops).clear();
+        let keymap = vec![b'k'; MAX_OUTPUT + 1];
+        input.keymap(&keymap).unwrap();
+        input.keymap(&[]).unwrap();
+        let parts = [
+            ToGuest::Keymap(keymap[..MAX_OUTPUT].to_vec()),
+            ToGuest::Keymap(b"k".to_vec()),
+            ToGuest::Keymap(Vec::new()),
+            ToGuest::Keymap(Vec::new()),
+        ];
+        assert_eq!(*lock(&input.stops), frames(&parts));
+        assert!(input.keymap(&vec![b'k'; MAX_KEYMAP + 1]).is_err());
 
         let exec = ToGuest::Exec(ExecRequest {
             argv: vec![b"ls".to_vec()],

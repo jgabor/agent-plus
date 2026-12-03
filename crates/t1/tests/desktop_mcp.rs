@@ -179,14 +179,14 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
         // Each tool.
         call(5, "screenshot", "{}"),
         call(6, "pointer_move", r#"{"x":100,"y":200}"#),
-        call(7, "click", r#"{"x":101,"y":201}"#),
+        call(7, "click", r#"{"x":101,"y":201,"button":"left"}"#),
         call(8, "click", r#"{"x":102,"y":202,"button":"middle"}"#),
-        call(9, "click", r#"{"x":103,"y":203,"button":"right","count":2}"#),
+        call(9, "click", r#"{"x":3,"y":4,"button":"right","count":2}"#),
         call(10, "drag", r#"{"x":10,"y":20,"to_x":1279,"to_y":799}"#),
         call(11, "scroll", r#"{"x":0,"y":0,"dx":-2,"dy":3}"#),
         call(12, "scroll", r#"{"x":1,"y":1,"dx":4,"dy":-1}"#),
         call(13, "key", r#"{"keys":"ctrl+l"}"#),
-        call(14, "key", r#"{"keys":"super+alt+shift+ctrl+Page_Down"}"#),
+        call(14, "key", r#"{"keys":"super+alt+shift+ctrl+Return"}"#),
         call(15, "type", r#"{"text":"Hi"}"#),
     ];
     let framed: Vec<u8> = (requests.iter())
@@ -302,7 +302,7 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
     let syn = "0 0 0";
     let key = |code: u16, value: i32| format!("1 {code} {value}");
     let mut keyboard = Vec::new();
-    // `ctrl+l`, then Super, Alt, Shift, Ctrl, and Page Down pressed in that
+    // `ctrl+l`, then Super, Alt, Shift, Ctrl, and Return pressed in that
     // order and released in reverse, then `Hi`, with Shift for the H.
     let presses = [
         (29, 1),
@@ -313,8 +313,8 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
         (56, 1),
         (42, 1),
         (29, 1),
-        (109, 1),
-        (109, 0),
+        (28, 1),
+        (28, 0),
         (29, 0),
         (42, 0),
         (56, 0),
@@ -339,8 +339,7 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
             // The middle click.
             "3 0 102", "3 1 202", syn, "1 274 1", syn, "1 274 0", syn,
             // The right double click.
-            "3 0 103", "3 1 203", syn, "1 273 1", syn, "1 273 0", syn, "1 273 1", syn,
-            "1 273 0", syn,
+            "3 0 3", "3 1 4", syn, "1 273 1", syn, "1 273 0", syn, "1 273 1", syn, "1 273 0", syn,
             // The drag, from near the top left to the bottom right pixel.
             "3 0 10", "3 1 20", syn, "1 272 1", syn, "3 0 1279", "3 1 799", syn, "1 272 0", syn,
             // The scroll at the top left, 2 steps left and 3 down.

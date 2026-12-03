@@ -1,7 +1,7 @@
 #!/bin/sh
-# Builds the minimal and standard OS layers from Debian 13 at one
-# snapshot.debian.org timestamp, and prints the SHA-256 of each image. Run it
-# through `cargo xtask run`.
+# Builds the minimal and standard OS layers, and the Debian layer of the
+# desktop tier, from Debian 13 at one snapshot.debian.org timestamp, and
+# prints the SHA-256 of each image. Run it through `cargo xtask run`.
 #
 # Debian's tools run in a container, so nothing is installed on this machine,
 # and our EROFS writer makes the image, so no C tool does.
@@ -41,17 +41,21 @@ root() {
 }
 
 # Writes the image of the tier $1, which holds only what differs from the
-# tier $2, if one is named, and checks it with the tests $3. Any more arguments
-# go to mkerofs. Each test holds the whole layer in memory, so they take
-# turns.
+# last of the tiers $2, if any are named, and checks it with the tests $3. The
+# tests read it above the images of the tiers $2, lowest first. Any more
+# arguments go to mkerofs. Each test holds the whole layer in memory, so they
+# take turns.
 image() {
   tier=$1 lower=$2 test=$3
   shift 3
   rm -f "$out/$tier.erofs"
   cargo run --quiet --release -p erofs --bin mkerofs -- \
-    ${lower:+--lower "$out/$lower"} "$@" "$out/$tier" "$out/$tier.erofs.part"
-  AP_OS_TREE=$out/$tier AP_OS_IMAGE=$out/$tier.erofs.part \
-    AP_OS_LOWER=${lower:+$out/$lower.erofs} \
+    ${lower:+--lower "$out/${lower##* }"} "$@" "$out/$tier" "$out/$tier.erofs.part"
+  images=
+  for below in $lower; do
+    images=$images${images:+:}$out/$below.erofs
+  done
+  AP_OS_TREE=$out/$tier AP_OS_IMAGE=$out/$tier.erofs.part AP_OS_LOWER=$images \
     cargo test --quiet --release -p erofs --test round_trip -- \
     --ignored --test-threads 1 --exact the_os_layer_holds_its_tree $test \
     > /dev/null
@@ -77,4 +81,12 @@ image standard minimal \
 packages standard | grep -vxFf "$out/packages.txt" \
   > "$out/standard-packages.txt"
 
-sha256sum "$out/minimal.erofs" "$out/standard.erofs"
+# The desktop tier's Debian layer holds what differs from standard.
+root desktop
+image desktop "minimal standard" \
+  the_desktop_layer_holds_chromium_xwayland_keymaps_and_fonts \
+  --owner home/agent=1000:1000
+packages desktop | grep -vxFf "$out/packages.txt" |
+  grep -vxFf "$out/standard-packages.txt" > "$out/desktop-packages.txt"
+
+sha256sum "$out/minimal.erofs" "$out/standard.erofs" "$out/desktop.erofs"

@@ -1,8 +1,9 @@
 #!/bin/sh
 # Runs in the container that build.sh starts, and writes the root file system
-# of a tier to stdout as a tar. Its arguments are the tier, `minimal` or
-# `standard`, the snapshot timestamp, and the pinned SHA-256 of each suite's
-# InRelease. The standard tier needs standard.sh beside this script.
+# of a tier to stdout as a tar. Its arguments are the tier, `minimal`,
+# `standard`, or `desktop`, the snapshot timestamp, and the pinned SHA-256 of
+# each suite's InRelease. The standard and desktop tiers need standard.sh
+# beside this script.
 set -eu
 
 tier=$1
@@ -39,13 +40,26 @@ apt-get -qq -y --no-install-recommends install mmdebstrap > /dev/null
 # The standard tier adds Debian's C toolchain, curl, and ripgrep. Node.js
 # needs libatomic. standard.sh adds the toolchains Debian doesn't ship, and
 # fetches them with curl, and vp runs Node.js here.
+#
+# The desktop tier adds Chromium, XWayland, libxkbcommon and its keymaps,
+# and fonts to the standard tier. Liberation draws Latin, Greek, and Cyrillic
+# with the widths of the fonts that pages ask for most, Noto CJK draws
+# Chinese, Japanese, and Korean, and Noto Color Emoji draws emoji. Chromium's
+# sandbox runs on user namespaces, so its setuid helper is left out. dconf,
+# which keeps GTK's settings, depends on a session bus, and dbus-x11 is one
+# that doesn't bring systemd, as apt's first choice would.
 include=git,ca-certificates
 set --
-if [ "$tier" = standard ]; then
+if [ "$tier" = standard ] || [ "$tier" = desktop ]; then
   apt-get -qq -y --no-install-recommends \
     install ca-certificates curl libatomic1 > /dev/null
   include=$include,curl,ripgrep,gcc,libc6-dev,make,pkgconf,libatomic1
   set -- --customize-hook="sh $(dirname "$0")/standard.sh \"\$1\""
+fi
+if [ "$tier" = desktop ]; then
+  include=$include,chromium,xwayland,libxkbcommon0,xkb-data
+  include=$include,fonts-liberation,fonts-noto-cjk,fonts-noto-color-emoji
+  include=$include,dbus-x11
 fi
 
 # The essential packages hold a shell and coreutils. ca-certificates gives

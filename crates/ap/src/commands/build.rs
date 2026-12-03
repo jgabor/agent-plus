@@ -778,9 +778,9 @@ fn read_lock(path: &Path, context: &Path) -> Result<Lock, String> {
 }
 
 /// Checks the Agentfile against the host, and plans its layers: the OS
-/// image's first, lowest first, then the locked harness, one for each `ADD`, `REPO`, `SKILL`, `MCP`, and
-/// `PLUGIN` with a local source, in line order, and the harness
-/// configuration last.
+/// image's first, lowest first, then the locked harness, one for each `ADD`,
+/// `REPO`, `SKILL`, `MCP`, and `PLUGIN` with a local source, in line order,
+/// and the harness configuration last.
 /// It returns every error it finds, or the plan.
 fn plan(
     instructions: &[Instruction],

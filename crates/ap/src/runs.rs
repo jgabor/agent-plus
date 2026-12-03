@@ -291,17 +291,15 @@ pub fn send_open_display(stream: &mut impl Write) -> io::Result<()> {
 }
 
 /// Sends the run process `events` for the desktop's keyboard or pointer,
-/// which reports them as one: a byte for the device, then each event's
-/// type, code, and value, little-endian.
+/// which reports them as one: a byte for the device, then each event as
+/// [`InputEvent::to_bytes`] writes it.
 pub fn send_events(stream: &mut impl Write, device: Kind, events: &[InputEvent]) -> io::Result<()> {
     let mut body = vec![match device {
         Kind::Keyboard => 0,
         Kind::Pointer => 1,
     }];
     for event in events {
-        body.extend_from_slice(&event.kind.to_le_bytes());
-        body.extend_from_slice(&event.code.to_le_bytes());
-        body.extend_from_slice(&event.value.to_le_bytes());
+        body.extend_from_slice(&event.to_bytes());
     }
     let mut message = Vec::new();
     push_frame(&mut message, EVENTS, &body);
@@ -317,15 +315,12 @@ fn read_events(body: &[u8]) -> Option<(Kind, Vec<InputEvent>)> {
         1 => Kind::Pointer,
         _ => return None,
     };
-    let (events, []) = events.as_chunks::<8>() else {
+    let (events, []) = events.as_chunks::<{ InputEvent::BYTES }>() else {
         return None;
     };
-    let events = (events.iter())
-        .map(|&[k0, k1, c0, c1, v0, v1, v2, v3]| InputEvent {
-            kind: u16::from_le_bytes([k0, k1]),
-            code: u16::from_le_bytes([c0, c1]),
-            value: i32::from_le_bytes([v0, v1, v2, v3]),
-        })
+    let events = events
+        .iter()
+        .map(|&bytes| InputEvent::from_bytes(bytes))
         .collect();
     Some((device, events))
 }
@@ -886,10 +881,9 @@ pub fn leave_terminal_signals() {
 /// desktop, `desktop` for one with a desktop, and for one whose desktop a
 /// window shows, the numbers of two more, joined by `:`: the file that the
 /// screen is shared through, and the VMM's end of the stream that tells the
-/// window what changed, as `window::Sharing` has them. A run with
-/// shares has one more for each
-/// share, in share order: the number of another, the VMM's end of the
-/// socket of the share server that serves it. Shares that one server
+/// window what changed, as `window::Sharing` has them. A run with shares
+/// has one more for each share, in share order: the number of another, the
+/// VMM's end of the socket of the share server that serves it. Shares that one server
 /// serves name the same descriptor. It returns the status to exit with,
 /// which nobody reads, because it reports how the run ended over the
 /// socket.
@@ -1359,8 +1353,9 @@ fn stop(input: &Input, output: &ToRun) {
 
 /// Passes what `ap run` sends from `source` on to the guest, until it sends
 /// something else or is gone: what each `ap exec` sends, a stop, and what
-/// the window sends the desktop. Nothing here waits for the guest. A stop goes to a thread of its own, started
-/// now, while this process may still start one, so the rest goes on passing
+/// the window sends the desktop. Nothing here waits for the guest. A stop
+/// goes to a thread of its own, started now, while this process may still
+/// start one, so the rest goes on passing
 /// while the harness ends. `ap run` exits when the run ends, so these
 /// threads end with this process.
 fn pass_input(mut source: File, input: Arc<Input>, output: Arc<ToRun>) {
@@ -1596,6 +1591,35 @@ mod tests {
         let mut other = Vec::new();
         push_frame(&mut other, EXITED, &[0]);
         assert!(read_log(&mut &other[..]).is_err());
+    }
+
+    #[test]
+    fn events_read_back_with_their_device_and_a_bad_body_reads_as_none() {
+        let events = [
+            InputEvent {
+                kind: 3,
+                code: 0,
+                value: -2,
+            },
+            InputEvent {
+                kind: 1,
+                code: 272,
+                value: 1,
+            },
+        ];
+        for device in [Kind::Keyboard, Kind::Pointer] {
+            let mut message = Vec::new();
+            send_events(&mut message, device, &events).unwrap();
+            let (tag, body) = read_frame(&mut &message[..]).unwrap().unwrap();
+            assert_eq!(tag, EVENTS);
+            assert_eq!(read_events(&body), Some((device, events.to_vec())));
+            // A device it doesn't know, or an event cut short.
+            let mut unknown = body.clone();
+            unknown[0] = 2;
+            assert_eq!(read_events(&unknown), None);
+            assert_eq!(read_events(&body[..body.len() - 1]), None);
+            assert_eq!(read_events(&[]), None);
+        }
     }
 
     #[test]

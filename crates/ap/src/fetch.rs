@@ -18,8 +18,8 @@ const OS_PIN: &str = include_str!("../../../guest/os/pin.toml");
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_HEAD_BYTES: u64 = 64 * 1024;
 /// Far above any file `ap` pins, the largest of which is the `standard` OS
-/// layer, and low enough that a bad server can't fill the disk before the
-/// digest check.
+/// layer. A layer is held in memory until its digest is checked, so this is
+/// also the most memory a bad server can make `ap` take.
 const MAX_BODY_BYTES: u64 = 1 << 32;
 /// How many times a download that ends early, or whose link expired, starts
 /// over, as many as cargo's `net.retry` allows by default.

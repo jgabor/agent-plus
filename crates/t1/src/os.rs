@@ -106,13 +106,14 @@ fn make_seed(name: &str) -> PathBuf {
 }
 
 /// The `curl` command the OS layer downloads with, which `t1::download`
-/// gives the rest. A download that stalls for 30 seconds, or takes 5
-/// minutes, fails and is retried, and the retries end after 15 minutes.
+/// gives the rest. A download that stalls for 30 seconds fails and is
+/// retried, and no retry starts after 15 minutes. A layer can hold gigabytes,
+/// so a download that keeps going has no time limit.
 pub fn curl() -> Command {
     let mut curl = Command::new("curl");
     curl.args(["--retry", "3", "--connect-timeout", "30"])
         .args(["--speed-limit", "1", "--speed-time", "30"])
-        .args(["--max-time", "300", "--retry-max-time", "900"]);
+        .args(["--retry-max-time", "900"]);
     curl
 }
 

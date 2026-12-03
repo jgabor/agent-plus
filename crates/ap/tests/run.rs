@@ -328,11 +328,11 @@ fn gui_needs_a_wayland_socket_and_the_desktop_tier() {
     fs::remove_file(&short).unwrap();
 }
 
-/// An agent of each tier gets as far as the boot, which reads its bottom
-/// layer, the stand-in for `OS minimal`.
+/// An agent of each tier passes the run's checks and gets as far as the boot,
+/// which reads its bottom layer, the stand-in for `OS minimal`.
 #[cfg(target_os = "linux")]
 #[test]
-fn an_agent_of_each_tier_runs() {
+fn an_agent_of_each_tier_starts_its_run() {
     let scratch = Scratch::new("tiers");
     common::seed_os_layers(&scratch.home.join(".local/share/ap"));
     for (name, os) in [

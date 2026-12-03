@@ -33,10 +33,9 @@ pub fn seed_os(root: &Path) {
 /// Puts a stand-in, as [`seed_os`] does, for each layer that `ap` pins for
 /// any tier's OS image.
 pub fn seed_os_layers(root: &Path) {
-    for os in [Os::Minimal, Os::Standard, Os::Desktop] {
-        for image in ap::lock::pinned(os) {
-            seed_layer(root, &image.sha256);
-        }
+    // The desktop tier's image holds every layer.
+    for image in ap::lock::pinned(Os::Desktop) {
+        seed_layer(root, &image.sha256);
     }
 }
 

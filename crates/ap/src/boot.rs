@@ -669,10 +669,11 @@ pub fn boot_linked(
     boot_machine(guest, shares, link, None, on_report)
 }
 
-/// Boots `guest` as [`boot`] does, with a desktop: a display device, a keyboard, a pointer, memory past what it boots with
-/// that the init can add, and the init is told that its compositor is at
-/// [`COMPOSITOR`]. [`Input::send_events`] reaches
-/// the keyboard and the pointer. The display shares its screen through
+/// Boots `guest` as [`boot`] does, with a desktop: a display device, a
+/// keyboard, a pointer, memory past what it boots with that the init can add,
+/// and the init is told that its compositor is at [`COMPOSITOR`].
+/// [`Input::send_events`] reaches the keyboard and the pointer. The display
+/// shares its screen through
 /// `shared`, if there is one, which a window shows. Once the machine ends,
 /// `screen` holds the VMM's copy of the guest's screen, as [`Gpu::screen`]
 /// gives it, or `None` if the guest never flushed it, and `shared` is

@@ -42,7 +42,7 @@ const STATUS_QUEUE: usize = 1;
 const QUEUES: usize = 2;
 const STATUS: u64 = 0x070;
 const CONFIG: u64 = 0x100;
-const EVENT: usize = 8;
+const EVENT: usize = Event::BYTES;
 
 const ID_NAME: u8 = 0x01;
 const ID_DEVIDS: u8 = 0x03;
@@ -68,6 +68,31 @@ pub struct Event {
     pub kind: u16,
     pub code: u16,
     pub value: i32,
+}
+
+impl Event {
+    /// How many bytes an event takes, as [`Event::to_bytes`] writes it.
+    pub const BYTES: usize = 8;
+
+    /// The event as the device's queue holds it: its type, code, and value,
+    /// little-endian.
+    pub fn to_bytes(self) -> [u8; Self::BYTES] {
+        let mut bytes = [0; Self::BYTES];
+        bytes[..2].copy_from_slice(&self.kind.to_le_bytes());
+        bytes[2..4].copy_from_slice(&self.code.to_le_bytes());
+        bytes[4..].copy_from_slice(&self.value.to_le_bytes());
+        bytes
+    }
+
+    /// The event that [`Event::to_bytes`] wrote as `bytes`.
+    pub fn from_bytes(bytes: [u8; Self::BYTES]) -> Self {
+        let [k0, k1, c0, c1, v0, v1, v2, v3] = bytes;
+        Self {
+            kind: u16::from_le_bytes([k0, k1]),
+            code: u16::from_le_bytes([c0, c1]),
+            value: i32::from_le_bytes([v0, v1, v2, v3]),
+        }
+    }
 }
 
 /// The device's queue has no room for a sequence, which is dropped whole.
@@ -113,11 +138,7 @@ impl Input {
             value: 0,
         };
         for event in events.iter().chain([&report]) {
-            let mut bytes = [0; EVENT];
-            bytes[..2].copy_from_slice(&event.kind.to_le_bytes());
-            bytes[2..4].copy_from_slice(&event.code.to_le_bytes());
-            bytes[4..].copy_from_slice(&event.value.to_le_bytes());
-            self.queued.push_back(bytes);
+            self.queued.push_back(event.to_bytes());
         }
         Ok(self.deliver(memory))
     }

@@ -6,8 +6,9 @@
 #![cfg(target_os = "linux")]
 
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output, Stdio};
 use std::thread;
@@ -329,4 +330,37 @@ fn ap_run_gui_opens_the_desktop_of_a_desktop_run_in_a_window() {
     run.0.wait().unwrap();
     assert_eq!(display.windows(), []);
     display.stop().unwrap();
+}
+
+// spec(Run): If the window can't open, `ap` says why, and the run goes on without it.
+#[test]
+fn a_window_that_can_t_open_leaves_the_run_running() {
+    let scratch = Scratch::new("no-window");
+    scratch.build("unwatched", "");
+    // A socket where the session's display should be, which closes each
+    // connection before it says anything.
+    let listener = UnixListener::bind(scratch.runtime.join("wayland-0")).unwrap();
+    thread::spawn(move || {
+        for connection in listener.incoming() {
+            drop(connection);
+        }
+    });
+    let mut command = scratch.command(&["run", "unwatched", "--gui", "-p", "go"]);
+    command.env("WAYLAND_DISPLAY", "wayland-0");
+    command.stderr(Stdio::piped());
+    let (mut run, name, report) = scratch.start(command);
+    assert!(report.contains("\"WAYLAND_DISPLAY\":"), "{report}");
+    // The run runs: a command in it answers.
+    assert_eq!(scratch.sh(&name, "echo here"), "here\n");
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    let mut stderr = String::new();
+    run.0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    run.0.wait().unwrap();
+    assert!(stderr.contains("ap: can't open the window: "), "{stderr}");
 }

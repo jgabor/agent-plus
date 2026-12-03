@@ -1183,6 +1183,7 @@ fn a_bad_lockfile_fails() {
 /// `ap` pins for this tier.
 // spec(OS): `OS` chooses one of three curated operating system images.
 // spec(OS): The default is `desktop`.
+// spec(Build): A lockfile that records another tier's OS image, because `OS` changed, gets the image `ap` pins for the new tier.
 #[test]
 fn each_tier_builds_on_the_layers_of_its_image() {
     let scratch = Scratch::new("os-tiers");

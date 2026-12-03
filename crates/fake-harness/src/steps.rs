@@ -1,5 +1,6 @@
 //! The steps a prompt asks for: `put`, `delete`, `commit`, `mcp`, `call`,
-//! `act`, `session`, `say`, `lock`, `sign-in`, `signed-in`, and `serve`.
+//! `wait`, `act`, `session`, `say`, `lock`, `sign-in`, `signed-in`, and
+//! `serve`.
 
 use extensions::json::{self, Value};
 use git::{Id, Kind, Object, Repository, Target, TreeEntry};
@@ -70,6 +71,7 @@ pub fn take(prompt: &str, arguments: &[String]) -> Result<(), String> {
             }
             "mcp" => start_server(arguments, rest)?,
             "call" => call(arguments, line, rest)?,
+            "wait" => wait(arguments, line, rest)?,
             "act" => act(arguments, line, rest)?,
             "session" => {
                 let (id, text) = rest
@@ -181,19 +183,73 @@ fn call(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
     called(arguments, name, tool, input)
 }
 
-/// How long `act` looks for an element: as long as a call waits, far past
-/// the time an app takes to put a new window's elements in its tree.
-const ACT_WAIT: Duration = CALL_WAIT;
+/// When `wait` and `act` stop looking again: as long as a call waits from
+/// now, far past the time an app takes to react, unless `FAKE_HARNESS_WAIT`
+/// says how many seconds.
+fn deadline() -> Result<Instant, String> {
+    let wait = match env::var("FAKE_HARNESS_WAIT") {
+        Err(_) => Some(CALL_WAIT),
+        Ok(seconds) => seconds.parse().ok().map(Duration::from_secs),
+    };
+    (wait.and_then(|wait| Instant::now().checked_add(wait))).ok_or_else(|| {
+        let seconds = env::var("FAKE_HARNESS_WAIT").unwrap_or_default();
+        format!("FAKE_HARNESS_WAIT isn't a number of seconds the clock can wait: {seconds}")
+    })
+}
 
-/// How long `act` waits before it reads a tree again.
+/// How long `wait` and `act` wait before they call a tool again.
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
+
+/// Calls a tool from `rest`, a `<server> <tool> <arguments> holds <text>`,
+/// or `lacks <text>`, where the arguments are a JSON object, until one of
+/// its result's texts holds `<text>`, or none does, and prints the result
+/// as [`called`] does. A result that is an error does neither. It calls the
+/// tool again until the [`deadline`]. `line` is the whole step.
+fn wait(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
+    let words = rest.split_once(' ').and_then(|(server, rest)| {
+        let (tool, rest) = rest.split_once(' ')?;
+        // The arguments end where one of the words does, after a whole JSON
+        // object, so neither the object nor the text has to lack the words.
+        let mut ends: Vec<(usize, &str)> = rest.match_indices(" holds ").collect();
+        ends.extend(rest.match_indices(" lacks "));
+        ends.sort();
+        ends.into_iter().find_map(|(at, word)| {
+            let (input, text) = (&rest[..at], &rest[at + word.len()..]);
+            let object = matches!(json::parse(input), Some(Value::Object(_)));
+            (object && !text.is_empty()).then_some((server, tool, input, word.trim(), text))
+        })
+    });
+    let Some((server, tool, input, word, text)) = words else {
+        return Err(format!(
+            "`{line}` needs a server, a tool, its arguments as a JSON object, \
+             and `holds` or `lacks` with a text"
+        ));
+    };
+    let deadline = deadline()?;
+    loop {
+        let result = request(arguments, server, tool, input)?;
+        let held = texts(&result).iter().any(|held| held.contains(text));
+        if failure(&result).is_none() && held == (word == "holds") {
+            println!("called {server} {tool} {}", written(&result));
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "the tool {tool} of the MCP server {server} gave no result that \
+                 {word} `{text}`. The last was {}",
+                written(&result)
+            ));
+        }
+        thread::sleep(LOOK_AGAIN);
+    }
+}
 
 /// Presses an element by its name, from `rest`, a `<server> <window>
 /// <name> <action>`, as a model would: it reads the window's tree with
 /// `ui_tree`, and calls `ui_act` with the ID of the first element named
 /// `<name>`, and `<action>`, as [`called`] calls a tool. An app puts a new
 /// window's elements in its tree after the window opens, so it reads the
-/// tree again until it holds the element, or [`ACT_WAIT`] has passed.
+/// tree again until it holds the element, or until the [`deadline`].
 /// `<name>` may hold spaces. `line` is the whole step.
 fn act(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
     let words = rest.split_once(' ').and_then(|(server, rest)| {
@@ -207,7 +263,7 @@ fn act(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
             "`{line}` needs a server, a window's ID, an element's name, and an action"
         ));
     };
-    let deadline = Instant::now() + ACT_WAIT;
+    let deadline = deadline()?;
     let id = loop {
         let tree = request(
             arguments,

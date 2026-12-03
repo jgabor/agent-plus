@@ -1,12 +1,13 @@
 //! A stand-in for a coding agent, which T1 checks and the journey run in the
 //! guest. It prints what it can see as one line of JSON, and exits.
 //!
-//! Four variables steer it, so an Agentfile's `ENV` lines can. After it
+//! Five variables steer it, so an Agentfile's `ENV` lines can. After it
 //! reports, it writes an empty file at each path that `FAKE_HARNESS_WRITE`
 //! names, separated by `:`, creating or emptying it in place. It waits as
 //! many seconds as `FAKE_HARNESS_SLEEP` says, and exits with the status in
 //! `FAKE_HARNESS_STATUS`, or 0. With `FAKE_HARNESS_IGNORE_TERM` set, it
-//! ignores `SIGTERM`.
+//! ignores `SIGTERM`. `FAKE_HARNESS_WAIT` is how many seconds `wait` and
+//! `act` look again, or 60.
 //!
 //! Its prompt, the last argument, steers it too. After those writes, it
 //! takes each line of the prompt that starts with a step's word, in order:
@@ -27,15 +28,22 @@
 //!   JSON object, and prints `called <name> <tool>` and the tool's result,
 //!   as JSON on that line. It fails when the tool answers with an error,
 //!   and says the error's text.
+//! - `wait <name> <tool> <arguments> holds <text>` calls a tool as `call`
+//!   does, until one of the texts in its result holds `<text>`, which may
+//!   hold spaces, and prints that result as `call` does. With `lacks` in
+//!   place of `holds`, it calls the tool until none of them does. A result
+//!   that is an error does neither. It calls the tool again for as long as
+//!   `FAKE_HARNESS_WAIT` says, and then fails, and says the text and the
+//!   last result. It fails at once when a call can't be made.
 //! - `act <name> <window> <element> <action>` presses an element by its
 //!   name, as a model would: it calls `ui_tree` of the MCP server `<name>`
 //!   for the window with the ID `<window>`, and then `ui_act` with
 //!   `<action>` and the ID of the first element named `<element>`, which
 //!   may hold spaces. While `ui_tree` answers with an error, or the tree
-//!   lacks the element, it reads the tree again, for a minute at most. It
-//!   prints the result of `ui_act` as `call` does. It fails, and says why,
-//!   when a call can't be made, when `ui_act` fails, or when the minute
-//!   passes.
+//!   lacks the element, it reads the tree again, for as long as
+//!   `FAKE_HARNESS_WAIT` says. It prints the result of `ui_act` as `call`
+//!   does. It fails, and says why, when a call can't be made, when `ui_act`
+//!   fails, or when that time passes.
 //! - `session <id> <text>` appends `<text>` and a newline to the session
 //!   `<id>`, in place, where the real harness keeps it, as [`steps`] says.
 //! - `say <text>` appends `<text>` as a message from you to a session, in

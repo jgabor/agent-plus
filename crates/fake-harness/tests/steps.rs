@@ -258,15 +258,22 @@ fn it_commits_an_executable_file_as_one() {
 /// Runs the fake harness in `directory` headless, pointed at the MCP
 /// configuration `config`, as the Claude Code adapter starts it.
 fn harness_with_mcp(directory: &Path, config: &Path, prompt: &str) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_fake-harness"))
+    harness_with_mcp_command(directory, config, prompt)
+        .output()
+        .unwrap()
+}
+
+/// The command that [`harness_with_mcp`] runs.
+fn harness_with_mcp_command(directory: &Path, config: &Path, prompt: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fake-harness"));
+    command
         .arg("-p")
         .arg("--mcp-config")
         .arg(config)
         .args(["--", prompt])
         .current_dir(directory)
-        .env_clear()
-        .output()
-        .unwrap()
+        .env_clear();
+    command
 }
 
 #[test]
@@ -316,15 +323,17 @@ fn it_starts_the_mcp_server_its_configuration_names() {
 }
 
 /// A stand-in for an MCP server at an `http://` URL, which answers each
-/// request in turn with the next of `results`, a tool's result in JSON,
-/// and then hangs up. Returns its URL, and the body of each request, which
-/// it sends before it answers.
+/// request in turn with the next of `results`, a tool's result in JSON, and
+/// then hangs up. After the last, it answers each request with the last
+/// again. Returns its URL, and the body of each request, which it sends
+/// before it answers.
 fn mcp_server(results: Vec<&'static str>) -> (String, mpsc::Receiver<String>) {
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let (sent, received) = mpsc::channel();
+    let last = *results.last().unwrap();
     std::thread::spawn(move || {
-        for result in results {
+        for result in results.into_iter().chain(std::iter::repeat(last)) {
             let (mut connection, _) = listener.accept().unwrap();
             let mut request = BufReader::new(&connection);
             let mut length = 0;
@@ -337,7 +346,8 @@ fn mcp_server(results: Vec<&'static str>) -> (String, mpsc::Receiver<String>) {
             }
             let mut body = vec![0; length];
             request.read_exact(&mut body).unwrap();
-            sent.send(String::from_utf8(body).unwrap()).unwrap();
+            // The test may have stopped listening, once it has what it needs.
+            let _ = sent.send(String::from_utf8(body).unwrap());
             let body = format!(r#"{{"jsonrpc":"2.0","id":1,"result":{result}}}"#);
             let answer = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
@@ -348,6 +358,15 @@ fn mcp_server(results: Vec<&'static str>) -> (String, mpsc::Receiver<String>) {
         }
     });
     (url, received)
+}
+
+/// Writes an MCP configuration in `directory` that names the server
+/// `notes` at `url`, and returns its path.
+fn notes_config(directory: &Path, url: &str) -> PathBuf {
+    let config = directory.join("mcp.json");
+    let servers = format!(r#"{{"mcpServers":{{"notes":{{"type":"http","url":"{url}"}}}}}}"#);
+    fs::write(&config, servers).unwrap();
+    config
 }
 
 /// What a tool's call to `tool` with `arguments` sends.
@@ -372,9 +391,7 @@ fn it_presses_an_element_by_its_name_once_the_window_s_tree_holds_it() {
         tree,
         r#"{"isError":true,"content":[{"type":"text","text":"no action `toss`"}]}"#,
     ]);
-    let config = directory.join("mcp.json");
-    let servers = format!(r#"{{"mcpServers":{{"notes":{{"type":"http","url":"{url}"}}}}}}"#);
-    fs::write(&config, servers).unwrap();
+    let config = notes_config(&directory, &url);
     let prompt = "act notes 7 Save as press\nact notes 7 Open toss";
     let output = harness_with_mcp(&directory, &config, prompt);
     // The harness has read each answer, so each request has been received.
@@ -413,4 +430,119 @@ fn it_presses_an_element_by_its_name_once_the_window_s_tree_holds_it() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(says), "{stderr}");
     }
+}
+
+#[test]
+fn it_calls_a_tool_again_until_its_result_holds_a_text() {
+    let directory = empty_directory("wait-holds");
+    let (url, received) = mcp_server(vec![
+        // The app isn't up yet, and then hasn't set its new title.
+        r#"{"isError":true,"content":[{"type":"text","text":"no app yet"}]}"#,
+        r#"{"content":[{"type":"text","text":"[{\"id\":7,\"title\":\"Notes\"}]"}]}"#,
+        r#"{"content":[{"type":"text","text":"[{\"id\":7,\"title\":\"Saved notes\"}]"}]}"#,
+    ]);
+    let config = notes_config(&directory, &url);
+    let prompt = r#"wait notes windows {"all": true} holds "title":"Saved notes""#;
+    let output = harness_with_mcp(&directory, &config, prompt);
+    assert!(output.status.success(), "{output:?}");
+    // The harness has read each answer, so each request has been received.
+    let sent: Vec<String> = received.try_iter().collect();
+    let windows = tool_call("windows", r#"{"all": true}"#);
+    assert_eq!(sent, [&windows, &windows, &windows].map(String::as_str));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.ends_with(
+            "}\ncalled notes windows {\"content\":[{\"type\":\"text\",\"text\":\"[{\\\"id\\\":7,\\\"title\\\":\\\"Saved notes\\\"}]\"}]}\n"
+        ),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn it_calls_a_tool_again_until_its_result_lacks_a_text() {
+    let directory = empty_directory("wait-lacks");
+    let (url, received) = mcp_server(vec![
+        r#"{"content":[{"type":"text","text":"Notes holds 7"}]}"#,
+        r#"{"isError":true,"content":[{"type":"text","text":"busy"}]}"#,
+        r#"{"content":[{"type":"text","text":"Notes"}]}"#,
+    ]);
+    let config = notes_config(&directory, &url);
+    let output = harness_with_mcp(&directory, &config, "wait notes windows {} lacks holds 7");
+    assert!(output.status.success(), "{output:?}");
+    let sent: Vec<String> = received.try_iter().collect();
+    let windows = tool_call("windows", "{}");
+    assert_eq!(sent, [&windows, &windows, &windows].map(String::as_str));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.ends_with(
+            "}\ncalled notes windows {\"content\":[{\"type\":\"text\",\"text\":\"Notes\"}]}\n"
+        ),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn it_fails_a_wait_that_its_time_runs_out_on() {
+    let directory = empty_directory("wait-fails");
+    for (result, prompt, says) in [
+        (
+            r#"{"content":[{"type":"text","text":"Notes"}]}"#,
+            "wait notes windows {} holds Saved",
+            r#"fake-harness: the tool windows of the MCP server notes gave no result that holds `Saved`. The last was {"content":[{"type":"text","text":"Notes"}]}"#,
+        ),
+        (
+            r#"{"content":[{"type":"text","text":"Notes"}]}"#,
+            "wait notes windows {} lacks Notes",
+            r#"fake-harness: the tool windows of the MCP server notes gave no result that lacks `Notes`. The last was {"content":[{"type":"text","text":"Notes"}]}"#,
+        ),
+        // An error that doesn't go away holds no text, and lacks none.
+        (
+            r#"{"isError":true,"content":[{"type":"text","text":"no app"}]}"#,
+            "wait notes windows {} lacks Notes",
+            r#"fake-harness: the tool windows of the MCP server notes gave no result that lacks `Notes`. The last was {"isError":true,"content":[{"type":"text","text":"no app"}]}"#,
+        ),
+    ] {
+        let (url, received) = mcp_server(vec![result]);
+        let config = notes_config(&directory, &url);
+        // With no time to wait, it calls the tool once, and gives up.
+        let output = harness_with_mcp_command(&directory, &config, prompt)
+            .env("FAKE_HARNESS_WAIT", "0")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), format!("{says}\n"));
+        assert_eq!(received.try_iter().count(), 1, "{prompt}");
+    }
+
+    let (url, _) = mcp_server(vec![r#"{"content":[]}"#]);
+    let config = notes_config(&directory, &url);
+    for prompt in [
+        "wait notes windows {}",
+        "wait notes windows {} holds",
+        "wait notes windows {} keeps x",
+        "wait notes windows [] holds x",
+    ] {
+        let output = harness_with_mcp(&directory, &config, prompt);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("needs a server, a tool, its arguments"),
+            "{prompt}: {stderr}"
+        );
+    }
+    // A time too long for the clock fails as a step does.
+    let output = harness_with_mcp_command(&directory, &config, "wait notes windows {} holds x")
+        .env("FAKE_HARNESS_WAIT", u64::MAX.to_string())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("FAKE_HARNESS_WAIT"), "{stderr}");
+    let output = harness_with_mcp(&directory, &config, "wait missing windows {} holds x");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("no MCP server is named missing"),
+        "{stderr}"
+    );
 }

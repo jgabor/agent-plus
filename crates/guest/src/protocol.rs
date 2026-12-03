@@ -10,6 +10,14 @@
 //! [`COMPUTER_PORT`]. The host answers that one on the same connection, with
 //! [`ToGuest::Png`] for each part of a screenshot, then [`ToGuest::Done`],
 //! with [`ToGuest::Unsettled`], or with [`ToGuest::Refused`].
+//!
+//! Inside the guest, the init asks the desktop's compositor for what only it
+//! knows with a [`ToCompositor`], on a connection of its own to the
+//! desktop's Wayland socket. The compositor answers on the same connection,
+//! with a [`FromCompositor::Window`] for each window, or a
+//! [`FromCompositor::Png`] for each part of a window's PNG, then
+//! [`FromCompositor::Done`], or with [`FromCompositor::Refused`]. Its frames
+//! are framed as the host's are.
 
 use std::io::{self, Read, Write};
 
@@ -57,6 +65,9 @@ const DONE: u8 = 19;
 const REFUSED: u8 = 20;
 const OPEN_DISPLAY: u8 = 21;
 const UNSETTLED: u8 = 22;
+const WINDOWS: u8 = 23;
+const CAPTURE: u8 = 24;
+const WINDOW: u8 = 25;
 
 const SCREENSHOT: u8 = 1;
 const POINTER_MOVE: u8 = 2;
@@ -393,6 +404,161 @@ impl Computer {
             TYPE => Computer::Type(text()?),
             _ => return Err(ProtocolError::Malformed),
         })
+    }
+}
+
+/// What the init asks the desktop's compositor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToCompositor {
+    /// Lists the windows.
+    Windows,
+    /// Captures the window with this ID as a PNG.
+    Capture(u32),
+}
+
+/// What the desktop's compositor answers the init. It runs as `agent`, so
+/// the init checks each value it reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FromCompositor {
+    /// One of the windows that [`ToCompositor::Windows`] asked for, in
+    /// order.
+    Window(Window),
+    /// A part of the PNG that [`ToCompositor::Capture`] asked for, in order.
+    Png(Vec<u8>),
+    /// The answer is whole.
+    Done,
+    /// The request wasn't carried out, for this reason.
+    Refused(Vec<u8>),
+}
+
+/// A window, as the compositor lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Window {
+    /// What names the window for as long as the compositor runs.
+    pub id: u32,
+    /// Its title, empty when it has none. At most [`MAX_TEXT`] bytes, with
+    /// no NUL.
+    pub title: String,
+    /// The ID of the app that drew it, empty when it gave none. At most
+    /// [`MAX_TEXT`] bytes, with no NUL.
+    pub app_id: String,
+    /// Where its top left corner is on the screen.
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    /// Whether it has the keyboard.
+    pub focused: bool,
+}
+
+/// The bytes of a [`Window`] before its title.
+const WINDOW_FIELDS: usize = 21;
+
+impl Window {
+    /// The ID, the position, and the size, each a little-endian 32-bit
+    /// number, whether it has the keyboard as a byte of 0 or 1, then the
+    /// title, a NUL, and the app's ID, each UTF-8.
+    fn payload(&self) -> Result<Vec<u8>, ProtocolError> {
+        for text in [&self.title, &self.app_id] {
+            if text.len() > MAX_TEXT || text.contains('\0') {
+                return Err(ProtocolError::Malformed);
+            }
+        }
+        let mut payload =
+            Vec::with_capacity(WINDOW_FIELDS + 1 + self.title.len() + self.app_id.len());
+        payload.extend(self.id.to_le_bytes());
+        payload.extend(self.x.to_le_bytes());
+        payload.extend(self.y.to_le_bytes());
+        payload.extend(self.width.to_le_bytes());
+        payload.extend(self.height.to_le_bytes());
+        payload.push(u8::from(self.focused));
+        payload.extend(self.title.as_bytes());
+        payload.push(0);
+        payload.extend(self.app_id.as_bytes());
+        Ok(payload)
+    }
+
+    /// Reads what [`Window::payload`] writes, and nothing else.
+    fn read(payload: &[u8]) -> Result<Window, ProtocolError> {
+        let (fields, texts) = payload
+            .split_first_chunk::<WINDOW_FIELDS>()
+            .ok_or(ProtocolError::Malformed)?;
+        let number = |at: usize| [fields[at], fields[at + 1], fields[at + 2], fields[at + 3]];
+        let focused = match fields[20] {
+            0 => false,
+            1 => true,
+            _ => return Err(ProtocolError::Malformed),
+        };
+        let mut texts = texts.split(|byte| *byte == 0);
+        let (Some(title), Some(app_id), None) = (texts.next(), texts.next(), texts.next()) else {
+            return Err(ProtocolError::Malformed);
+        };
+        let text = |text: &[u8]| match text.len() <= MAX_TEXT {
+            true => String::from_utf8(text.to_vec()).map_err(|_| ProtocolError::Malformed),
+            false => Err(ProtocolError::Malformed),
+        };
+        Ok(Window {
+            id: u32::from_le_bytes(number(0)),
+            x: i32::from_le_bytes(number(4)),
+            y: i32::from_le_bytes(number(8)),
+            width: u32::from_le_bytes(number(12)),
+            height: u32::from_le_bytes(number(16)),
+            focused,
+            title: text(title)?,
+            app_id: text(app_id)?,
+        })
+    }
+}
+
+impl ToCompositor {
+    /// Reads one message, or `None` if the stream ended between frames.
+    pub fn read(reader: &mut impl Read) -> Result<Option<ToCompositor>, ProtocolError> {
+        let Some(body) = read_body(reader)? else {
+            return Ok(None);
+        };
+        match body.split_first().ok_or(ProtocolError::Malformed)? {
+            (&WINDOWS, []) => Ok(Some(ToCompositor::Windows)),
+            (&CAPTURE, id) => match id.try_into() {
+                Ok(id) => Ok(Some(ToCompositor::Capture(u32::from_le_bytes(id)))),
+                Err(_) => Err(ProtocolError::Malformed),
+            },
+            (&WINDOWS, _) => Err(ProtocolError::Malformed),
+            (tag, _) => Err(ProtocolError::UnknownTag(*tag)),
+        }
+    }
+
+    pub fn write(&self, writer: &mut impl Write) -> Result<(), ProtocolError> {
+        match self {
+            ToCompositor::Windows => write_frame(writer, WINDOWS, &[]),
+            ToCompositor::Capture(id) => write_frame(writer, CAPTURE, &id.to_le_bytes()),
+        }
+    }
+}
+
+impl FromCompositor {
+    /// Reads one message, or `None` if the stream ended between frames.
+    pub fn read(reader: &mut impl Read) -> Result<Option<FromCompositor>, ProtocolError> {
+        let Some(body) = read_body(reader)? else {
+            return Ok(None);
+        };
+        let (tag, payload) = body.split_first().ok_or(ProtocolError::Malformed)?;
+        match (*tag, payload) {
+            (WINDOW, window) => Ok(Some(FromCompositor::Window(Window::read(window)?))),
+            (PNG, part) => Ok(Some(FromCompositor::Png(part.to_vec()))),
+            (DONE, []) => Ok(Some(FromCompositor::Done)),
+            (DONE, _) => Err(ProtocolError::Malformed),
+            (REFUSED, reason) => Ok(Some(FromCompositor::Refused(reason.to_vec()))),
+            (tag, _) => Err(ProtocolError::UnknownTag(tag)),
+        }
+    }
+
+    pub fn write(&self, writer: &mut impl Write) -> Result<(), ProtocolError> {
+        match self {
+            FromCompositor::Window(window) => write_frame(writer, WINDOW, &window.payload()?),
+            FromCompositor::Png(part) => write_frame(writer, PNG, part),
+            FromCompositor::Done => write_frame(writer, DONE, &[]),
+            FromCompositor::Refused(reason) => write_frame(writer, REFUSED, reason),
+        }
     }
 }
 

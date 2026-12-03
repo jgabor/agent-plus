@@ -1,8 +1,8 @@
 //! The frames, and what the guest and the host refuse to read.
 
 use guest::protocol::{
-    Button, Computer, Exec, GuestFile, MAX_BODY, MAX_OUTPUT, MAX_TEXT, Point, ProtocolError, Share,
-    Size, Start, ToGuest, ToHost,
+    Button, Computer, Exec, FromCompositor, GuestFile, MAX_BODY, MAX_OUTPUT, MAX_TEXT, Point,
+    ProtocolError, Share, Size, Start, ToCompositor, ToGuest, ToHost, Window,
 };
 use std::io::{self, Cursor, Read};
 
@@ -27,6 +27,9 @@ const DONE: u8 = 19;
 const REFUSED: u8 = 20;
 const OPEN_DISPLAY: u8 = 21;
 const UNSETTLED: u8 = 22;
+const WINDOWS: u8 = 23;
+const CAPTURE: u8 = 24;
+const WINDOW: u8 = 25;
 
 fn frame(body: &[u8]) -> Vec<u8> {
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
@@ -846,6 +849,165 @@ fn a_computer_use_request_the_writer_wouldn_t_write_is_refused() {
     assert!(wire.is_empty());
 }
 
+fn to_compositor(bytes: Vec<u8>) -> Result<Option<ToCompositor>, ProtocolError> {
+    ToCompositor::read(&mut Cursor::new(bytes))
+}
+
+fn from_compositor(bytes: Vec<u8>) -> Result<Option<FromCompositor>, ProtocolError> {
+    FromCompositor::read(&mut Cursor::new(bytes))
+}
+
+fn window() -> Window {
+    Window {
+        id: 0x0102_0304,
+        title: "Ünïcode".to_owned(),
+        app_id: "org.example".to_owned(),
+        x: -1,
+        y: 2,
+        width: 640,
+        height: 0x0100_0000,
+        focused: true,
+    }
+}
+
+#[test]
+fn what_the_init_and_the_compositor_say_survives_the_wire() {
+    for request in [ToCompositor::Windows, ToCompositor::Capture(u32::MAX)] {
+        let mut wire = Vec::new();
+        request.write(&mut wire).unwrap();
+        assert_eq!(to_compositor(wire).unwrap(), Some(request));
+    }
+    let untitled = Window {
+        title: String::new(),
+        app_id: String::new(),
+        focused: false,
+        ..window()
+    };
+    let longest = Window {
+        title: "t".repeat(MAX_TEXT),
+        app_id: "a".repeat(MAX_TEXT),
+        ..window()
+    };
+    for answer in [
+        FromCompositor::Window(window()),
+        FromCompositor::Window(untitled),
+        FromCompositor::Window(longest),
+        FromCompositor::Png(b"\x89PNG".to_vec()),
+        FromCompositor::Png(vec![0; MAX_OUTPUT]),
+        FromCompositor::Done,
+        FromCompositor::Refused(b"no window has the ID 7".to_vec()),
+    ] {
+        let mut wire = Vec::new();
+        answer.write(&mut wire).unwrap();
+        assert_eq!(from_compositor(wire).unwrap(), Some(answer));
+    }
+}
+
+#[test]
+fn a_request_to_the_compositor_is_its_tag_then_a_window_s_id() {
+    let wire = |request: ToCompositor| {
+        let mut wire = Vec::new();
+        request.write(&mut wire).unwrap();
+        wire
+    };
+    assert_eq!(wire(ToCompositor::Windows), frame(&[WINDOWS]));
+    assert_eq!(
+        wire(ToCompositor::Capture(0x0102_0304)),
+        frame(&[CAPTURE, 4, 3, 2, 1])
+    );
+    for body in [
+        &[WINDOWS, 0][..],
+        &[CAPTURE, 1, 2, 3],
+        &[CAPTURE, 1, 2, 3, 4, 5],
+    ] {
+        assert!(
+            matches!(to_compositor(frame(body)), Err(ProtocolError::Malformed)),
+            "{body:?}"
+        );
+    }
+    // The compositor reads nothing but the init's two requests.
+    for tag in [COMPUTER, DONE, WINDOW, RUN] {
+        assert!(matches!(
+            to_compositor(frame(&[tag])),
+            Err(ProtocolError::UnknownTag(_))
+        ));
+    }
+}
+
+#[test]
+fn a_window_is_its_numbers_whether_it_has_the_keyboard_its_title_a_nul_and_its_app_s_id() {
+    let mut wire = Vec::new();
+    FromCompositor::Window(window()).write(&mut wire).unwrap();
+    let mut body = vec![WINDOW, 4, 3, 2, 1, 0xff, 0xff, 0xff, 0xff, 2, 0, 0, 0];
+    body.extend([0x80, 2, 0, 0, 0, 0, 0, 1, 1]);
+    body.extend("Ünïcode".as_bytes());
+    body.push(0);
+    body.extend(b"org.example");
+    assert_eq!(wire, frame(&body));
+}
+
+#[test]
+fn a_window_the_compositor_wouldn_t_write_is_refused() {
+    let fields = [
+        WINDOW, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0,
+    ];
+    let with = |focused: u8, texts: &[u8]| [&fields[..], &[focused], texts].concat();
+    let long = [&b"t".repeat(MAX_TEXT + 1)[..], b"\0"].concat();
+    let bodies = [
+        fields[..20].to_vec(),
+        with(0, b""),
+        with(2, b"\0"),
+        with(0, b"a\0b\0c"),
+        with(0, b"\xc3\0"),
+        with(0, b"\0\xc3"),
+        with(0, &long),
+        [&with(0, b"\0")[..], &b"a".repeat(MAX_TEXT + 1)].concat(),
+    ];
+    for body in bodies {
+        assert!(
+            matches!(from_compositor(frame(&body)), Err(ProtocolError::Malformed)),
+            "{:?}",
+            &body[..body.len().min(24)]
+        );
+    }
+    assert_eq!(
+        from_compositor(frame(&with(0, b"\0"))).unwrap(),
+        Some(FromCompositor::Window(Window {
+            id: 1,
+            title: String::new(),
+            app_id: String::new(),
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+            focused: false,
+        }))
+    );
+    for window in [
+        Window {
+            title: "a\0b".to_owned(),
+            ..window()
+        },
+        Window {
+            app_id: "a".repeat(MAX_TEXT + 1),
+            ..window()
+        },
+    ] {
+        let mut wire = Vec::new();
+        assert!(FromCompositor::Window(window).write(&mut wire).is_err());
+        assert!(wire.is_empty());
+    }
+    // The init reads nothing but the compositor's answers.
+    for body in [
+        &[DONE, 0][..],
+        &[COMPUTER, 1],
+        &[CAPTURE, 0, 0, 0, 0],
+        &[UNSETTLED],
+    ] {
+        assert!(from_compositor(frame(body)).is_err(), "{body:?}");
+    }
+}
+
 #[test]
 fn a_connection_names_its_port_in_two_little_endian_bytes() {
     let mut wire = Vec::new();
@@ -1055,6 +1217,8 @@ fn arbitrary_bytes_never_panic() {
             bytes = frame(&bytes);
         }
         let _ = to_guest(bytes.clone());
+        let _ = to_compositor(bytes.clone());
+        let _ = from_compositor(bytes.clone());
         let _ = to_host(bytes);
     }
 }

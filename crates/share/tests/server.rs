@@ -1183,10 +1183,7 @@ fn file_locks_pass_through_to_the_host() {
             F_UNLCK
         );
         // Closing the file in the guest lets the owner's locks go.
-        let mut flush = handle.to_le_bytes().to_vec();
-        flush.extend([0; 8]);
-        flush.extend(7u64.to_le_bytes());
-        assert_eq!(guest.call(FLUSH, node, &flush).0, 0);
+        assert_eq!(guest.flush(node, handle, 7), 0);
         assert!(!host_locked(&path, libc::F_WRLCK as i16));
 
         // `flock` passes through as `flock`.

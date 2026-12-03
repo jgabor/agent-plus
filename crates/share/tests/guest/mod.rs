@@ -543,6 +543,14 @@ impl Guest {
         body.extend([0; 4]);
         self.call(opcode, 0, &body)
     }
+
+    /// A flush request: `fuse_flush_in`, as closing a descriptor sends it.
+    pub fn flush(&mut self, node: u64, handle: u64, owner: u64) -> i32 {
+        let mut body = handle.to_le_bytes().to_vec();
+        body.extend([0; 8]);
+        body.extend(owner.to_le_bytes());
+        self.call(FLUSH, node, &body).0
+    }
 }
 
 /// A tree that holds what SPEC.md protects in an `rw` share.

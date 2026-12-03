@@ -121,7 +121,8 @@ impl Drop for Scratch {
 
 /// What the guest runs, as `agent`, with `bash`. It asks the built-in MCP
 /// server to launch Chromium, waits for DevTools on its port, and prints
-/// what `/json/version` gives on one line. Then it drives Chromium through
+/// what `/json/version` gives on one line. Then it opens a tab of its own,
+/// so it needn't wait for Chromium's first, and drives it through
 /// DevTools, with Node.js's WebSocket: Chromium sends `Authorization`, with
 /// the placeholder in the secret's variable, on each request, and loads
 /// `url`. The script prints the page's status, or why it failed.
@@ -139,8 +140,8 @@ done
 echo "version $version"
 node --input-type=module -e '
 const [url, secret] = process.argv.slice(1);
-const pages = await (await fetch("http://127.0.0.1:9222/json/list")).json();
-const page = pages.find((target) => target.type === "page");
+const opened = await fetch("http://127.0.0.1:9222/json/new?about:blank", {{ method: "PUT" }});
+const page = await opened.json();
 const socket = new WebSocket(page.webSocketDebuggerUrl);
 const waiting = new Map();
 let done;
@@ -210,8 +211,11 @@ fn chromium_trusts_the_run_s_authority_and_serves_devtools() {
     let lines: Vec<&str> = stdout.lines().collect();
     // A program in the guest reads DevTools' version from its port.
     assert!(
-        lines.first().is_some_and(|line| line.starts_with("version {")
-            && line.contains("\"webSocketDebuggerUrl\": \"ws://127.0.0.1:9222/devtools/browser/")),
+        lines
+            .first()
+            .is_some_and(|line| line.starts_with("version {")
+                && line
+                    .contains("\"webSocketDebuggerUrl\": \"ws://127.0.0.1:9222/devtools/browser/")),
         "{stdout}{stderr}"
     );
     // Chromium got the upstream's answer, a 404, so it trusted the

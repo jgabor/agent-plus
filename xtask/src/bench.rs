@@ -713,33 +713,10 @@ fn measure<'a>(
             Some(Measure::Build) => {
                 noop_builds(base, candidate, budget, &directory.join("noop"), copies)?
             }
-            Some(Measure::Run) => {
-                let harness = harness.expect("the fake harness is built for `run_ms`");
-                let directory = directory.join("run");
-                runs(
-                    base,
-                    candidate,
-                    budget,
-                    harness,
-                    &directory,
-                    copies,
-                    RUN_AGENTFILE,
-                    run_once_headless,
-                )?
-            }
-            Some(Measure::Idle) => {
-                let harness = harness.expect("the fake harness is built for `idle_mib`");
-                let directory = directory.join("idle");
-                runs(
-                    base,
-                    candidate,
-                    budget,
-                    harness,
-                    &directory,
-                    copies,
-                    IDLE_AGENTFILE,
-                    idle_once,
-                )?
+            Some(Measure::Run | Measure::Idle) => {
+                let harness =
+                    harness.expect("the fake harness is built for `run_ms` and `idle_mib`");
+                runs(base, candidate, budget, harness, directory, copies)?
             }
             Some(Measure::Pinned(_)) | None => continue,
         };
@@ -762,10 +739,10 @@ fn measure<'a>(
 /// and put the two medians either side of it.
 ///
 /// A budget with a band runs 15 more pairs at a time, up to `MOST_PAIRS`,
-/// until `interval` is no wider than the band. Work outside the activity lock
-/// can load the machine so unevenly that no number of pairs gets there, and
-/// then the machine is too busy to measure the budget, which is a problem and
-/// not a fail.
+/// until `interval` lies within the band, past it, or is no wider than it.
+/// Work outside the activity lock can load the machine so unevenly that no
+/// number of pairs gets there, and then the machine is too busy to measure the
+/// budget, which is a problem and not a fail.
 fn interleaved(
     base: &Path,
     candidate: &Path,
@@ -790,14 +767,15 @@ fn interleaved(
         let Some(band) = budget.band else {
             return Ok((base_value, candidate_value));
         };
-        let width = band.abs.max(base_value * band.pct / 100.0);
+        // What `accepts::over_band` allows the difference to be.
+        let allowance = band.abs.max(base_value * band.pct / 100.0);
         let (low, high) = interval(differences);
-        if high - low <= width {
+        if high <= allowance || low > allowance || high - low <= allowance {
             return Ok((base_value, candidate_value));
         }
         let (key, pairs) = (&budget.key, before.len());
         let between = format!(
-            "over {pairs} pairs, the difference lies between {low:.2} and {high:.2}, more than its band of {width:.2} apart"
+            "over {pairs} pairs, the difference lies between {low:.2} and {high:.2}, either side of its band of {allowance:.2}, and wider than it"
         );
         if pairs >= MOST_PAIRS {
             return Err(Problem(format!(
@@ -1069,9 +1047,13 @@ fn runs(
     harness: &Path,
     directory: &Path,
     copies: &Copies,
-    agentfile: &str,
-    once: fn(&Path, &str, &Path) -> Result<Option<f64>, Problem>,
 ) -> Result<(Option<f64>, f64), Problem> {
+    type Once = fn(&Path, &str, &Path) -> Result<Option<f64>, Problem>;
+    let (directory, agentfile, once): (_, _, Once) = match measure_of(&budget.key) {
+        Some(Measure::Idle) => (directory.join("idle"), IDLE_AGENTFILE, idle_once),
+        _ => (directory.join("run"), RUN_AGENTFILE, run_once_headless),
+    };
+    let directory = directory.as_path();
     let problem =
         |e: std::io::Error| Problem(format!("couldn't write {}: {e}", directory.display()));
     if directory.exists() {
@@ -1380,7 +1362,7 @@ fn median(mut values: Vec<f64>) -> f64 {
 mod tests {
     use super::{
         Copies, NOOP_FILES, NOOP_HARNESS, NOOP_HARNESS_SHA256, PAIRS, asked, choose_temp,
-        interleaved, median,
+        interleaved, interval, median,
     };
     use crate::Problem;
     use crate::accepts::{Band, Budget};
@@ -1545,7 +1527,7 @@ mod tests {
             x ^= x << 17;
             state.set(x);
             let unit = (x >> 11) as f64 / (1u64 << 53) as f64;
-            let loaded = (clock.get() / 3000.0) as u64 % 2 == 0;
+            let loaded = ((clock.get() / 3000.0) as u64).is_multiple_of(2);
             let ms = 170.0 + unit * if loaded { 430.0 } else { 60.0 };
             clock.set(clock.get() + ms + 50.0);
             Ok(ms)
@@ -1557,6 +1539,7 @@ mod tests {
         let (base, candidate) = (Path::new("base"), Path::new("candidate"));
         let budget = boot_ms();
         let band = budget.band.unwrap();
+        let mut agreed = 0;
         for seed in 1..=40 {
             match interleaved(base, candidate, &budget, switching_load(seed)) {
                 Ok((before, after)) => {
@@ -1565,11 +1548,42 @@ mod tests {
                         after - before <= allowed,
                         "seed {seed}: base {before}, candidate {after}"
                     );
+                    agreed += 1;
                 }
                 Err(Problem(message)) => {
                     assert!(message.contains("too busy"), "seed {seed}: {message}")
                 }
             }
+        }
+        assert!(agreed > 0, "every seed was too busy");
+    }
+
+    #[test]
+    fn a_slowdown_under_switching_load_is_measured_and_not_too_busy() {
+        let (base, candidate) = (Path::new("base"), Path::new("candidate"));
+        for seed in 1..=40 {
+            let load = switching_load(seed);
+            // The candidate takes 100 ms longer, five times the band.
+            let run =
+                |binary: &Path| load(binary).map(|ms| ms + 100.0 * f64::from(binary == candidate));
+            let (before, after) = interleaved(base, candidate, &boot_ms(), run)
+                .unwrap_or_else(|Problem(message)| panic!("seed {seed}: {message}"));
+            assert!(
+                after - before > 50.0,
+                "seed {seed}: base {before}, candidate {after}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_interval_leaves_out_the_values_a_99_percent_range_does() {
+        for (n, low) in [(15, 2), (30, 7), (45, 13)] {
+            let values: Vec<f64> = (0..n).map(f64::from).collect();
+            assert_eq!(
+                interval(values),
+                (f64::from(low), f64::from(n - 1 - low)),
+                "{n} values"
+            );
         }
     }
 

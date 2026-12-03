@@ -2395,6 +2395,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn a_kept_xtask_stays_while_it_runs() {
         use super::Checks;
+        use std::io::{BufRead, BufReader};
         use std::process::{Command, Stdio};
 
         let directory = std::env::temp_dir().join(format!("xtask-kept-{}", std::process::id()));
@@ -2404,8 +2405,9 @@ mod tests {
         let running = keep("running");
         let spawn = || {
             Command::new(&running)
-                .args(["-c", "read line"])
+                .args(["-c", "echo; read line"])
                 .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
                 .spawn()
         };
         // Another test that forks while the copy is open for writing makes
@@ -2420,6 +2422,14 @@ mod tests {
                 spawned => break spawned.unwrap(),
             }
         };
+        // A spawn returns once the child lets go of this process's memory,
+        // which is before its exec puts the copy in its place. The child
+        // says it runs only once it does.
+        let mut said = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut said)
+            .unwrap();
+        assert_eq!(said, "\n", "the child runs the copy");
         let idle = keep("idle");
         // The merge in the slot runs this one next.
         let next = keep("next");

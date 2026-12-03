@@ -300,8 +300,8 @@ const BOOT_MEMORY: &str = "536870912";
 #[test]
 fn an_os_desktop_run_has_no_compositor_and_no_more_memory_until_first_use() {
     let scratch = Scratch::new("lazy");
-    let agentfile = AGENTFILE.replace("NETWORK -\n", "NETWORK -\nOS desktop\n");
-    scratch.build("lazy", &agentfile, "");
+    let agentfile = "AGENT claude:0.0.0\nOS desktop\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
+    scratch.build("lazy", agentfile, "");
     let (mut run, name, _) = scratch.start(scratch.command(&["run", "lazy", "-p", "go"]));
 
     // The harness has started, and nothing has opened the display, so no

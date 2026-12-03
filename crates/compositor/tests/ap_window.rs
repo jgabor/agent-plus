@@ -11,12 +11,13 @@
 mod common;
 
 use ap::window::{Desktop, Screen, Window};
-use common::{Compositor, Directory, SOCKET};
+use common::{Compositor, Directory, OFFERED, Offering, SOCKET};
 use compositor::input::{
     ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_REL, EV_SYN, Event, REL_WHEEL, SYN_REPORT,
 };
 use guest::protocol::Window as Listed;
 use std::io::{BufRead, BufReader, Lines, Write};
+use std::net::TcpListener;
 use std::os::unix::fs::FileExt;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -30,6 +31,8 @@ const ROLE: &str = "AP_WINDOW_TEST_ROLE";
 const SAYS: &str = "window: ";
 
 const TITLE: &str = "try-context7 k3x9q2mf";
+/// The socket the window finds its session on, beside the compositor's.
+const OFFERING: &str = "wayland-offering";
 /// A guard against a hang, far past the moment a draw takes.
 const HANG: Duration = Duration::from_secs(60);
 const BTN_LEFT: u16 = 0x110;
@@ -44,6 +47,8 @@ fn placed() -> Vec<u8> {
 }
 
 // spec(Run): The window's title is the agent's name and the run's name, as in `try-context7 k3x9q2mf`, and nothing the guest chose.
+// spec(Run): `ap` draws no title bar of its own, so where your desktop draws none, the window has none.
+// spec(Run): Nothing is copied between your clipboard and the guest's.
 #[test]
 fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_run() {
     if let Some(role) = role() {
@@ -51,13 +56,18 @@ fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_ru
     }
     let compositor = Compositor::start("ap-window-open");
     compositor.layout("de").unwrap();
+    // The window's session offers a title bar and the selections too, and
+    // an X server, which the window takes none of.
+    let offering = Offering::start(&compositor, OFFERING);
+    let x11 = X11::listen();
     let mut window = Started::new(
         "ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_run",
         "open",
         |command| {
             command
                 .env("XDG_RUNTIME_DIR", &compositor.directory.link)
-                .env("WAYLAND_DISPLAY", SOCKET);
+                .env("WAYLAND_DISPLAY", OFFERING)
+                .env("DISPLAY", &x11.display);
         },
     );
     // Each step answers only once the compositor has handled it, so it has
@@ -174,25 +184,36 @@ fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_ru
     assert_eq!(window.next(), "closed");
     assert_eq!(compositor.windows(), []);
     window.finish();
+    let bound = offering.stop();
+    assert!(bound.contains("xdg_wm_base"), "{bound:?}");
+    for (interface, _) in OFFERED {
+        assert!(!bound.contains(interface), "{bound:?}");
+    }
+    x11.assert_unused();
     compositor.stop();
 }
 
+// spec(Run): On Linux, the window needs a Wayland session, and `ap` draws it through Wayland alone.
 #[test]
 fn ap_says_a_window_needs_a_wayland_socket_when_there_is_none() {
     if let Some(role) = role() {
         return play(&role);
     }
     let directory = Directory::new("ap-window-none");
+    let x11 = X11::listen();
     let name = "ap_says_a_window_needs_a_wayland_socket_when_there_is_none";
     let missing = Started::new(name, "fail", |command| {
         command
             .env("XDG_RUNTIME_DIR", &directory.link)
-            .env("WAYLAND_DISPLAY", SOCKET);
+            .env("WAYLAND_DISPLAY", SOCKET)
+            .env("DISPLAY", &x11.display);
     });
     // With no `WAYLAND_DISPLAY`, the client tries no socket, so it can't
     // reach this machine's own session through `XDG_RUNTIME_DIR`.
     let unset = Started::new(name, "fail", |command| {
-        command.env_remove("WAYLAND_DISPLAY");
+        command
+            .env_remove("WAYLAND_DISPLAY")
+            .env("DISPLAY", &x11.display);
     });
     for mut started in [missing, unset] {
         let line = started.next();
@@ -201,6 +222,35 @@ fn ap_says_a_window_needs_a_wayland_socket_when_there_is_none() {
             "{line}"
         );
         started.finish();
+    }
+    x11.assert_unused();
+}
+
+/// An X server, as far as a client can tell before it speaks, which
+/// `display` names.
+struct X11 {
+    listener: TcpListener,
+    display: String,
+}
+
+impl X11 {
+    fn listen() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // Display N listens on TCP port 6000 + N.
+        let display = format!("127.0.0.1:{}", port.checked_sub(6000).unwrap());
+        Self { listener, display }
+    }
+
+    /// Asserts that nothing connected, once each client it was named to
+    /// has ended.
+    fn assert_unused(self) {
+        self.listener.set_nonblocking(true).unwrap();
+        let connected = self.listener.accept().map(|(_, from)| from);
+        assert!(
+            matches!(&connected, Err(error) if error.kind() == io::ErrorKind::WouldBlock),
+            "{connected:?}"
+        );
     }
 }
 

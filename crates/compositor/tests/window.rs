@@ -208,7 +208,7 @@ fn asking(
     thread::spawn(move || {
         let start = Instant::now();
         request.write(&mut init).unwrap();
-        (mcp::compositor_answer(&mut init, request), start.elapsed())
+        (mcp::compositor_answer(&mut init, &request), start.elapsed())
     })
 }
 
@@ -412,7 +412,7 @@ fn the_init_focuses_moves_and_closes_a_window_once_the_screen_settles() {
         ToCompositor::Close(2),
     ] {
         assert_eq!(
-            ask(&compositor, request),
+            ask(&compositor, request.clone()),
             Err("no window has the ID 2".to_owned()),
             "{request:?}"
         );
@@ -576,7 +576,7 @@ fn the_init_lists_the_windows_and_captures_one_from_its_own_buffer() {
     compositor.answer_init(theirs);
     init.write_all(&[2, 0, 0, 0, 24, 1]).unwrap();
     assert_eq!(
-        mcp::compositor_answer(&mut init, ToCompositor::Capture(1)),
+        mcp::compositor_answer(&mut init, &ToCompositor::Capture(1)),
         Err("the compositor ended with no answer".to_owned())
     );
 
@@ -596,6 +596,29 @@ fn the_init_lists_the_windows_and_captures_one_from_its_own_buffer() {
         Err("no window has the ID 2".to_owned())
     );
 
+    compositor.stop();
+}
+
+// spec(OS): A window whose app exposes no tree is a tool error.
+#[test]
+fn the_compositor_serves_the_accessibility_bus_and_a_window_with_no_app_on_it_has_no_tree() {
+    let compositor = Compositor::start("compositor-ui");
+    let directory = &compositor.directory.link;
+    // Apps reach the bus beside the display's socket.
+    UnixStream::connect(directory.join(guest::agent::ACCESSIBILITY_BUS)).unwrap();
+    let mut window = Opened::new(&compositor, "plain", None);
+    window.show(&directory.join("plain"), 4, 4, 0);
+    let no_tree = Err("the window's app exposes no UI tree".to_owned());
+    assert_eq!(ask(&compositor, ToCompositor::UiTree(1)), no_tree);
+    let act = |window| ToCompositor::UiAct {
+        window,
+        element: "/org/a11y/atspi/accessible/1".to_owned(),
+        action: "press".to_owned(),
+    };
+    assert_eq!(ask(&compositor, act(1)), no_tree);
+    let missing = Err("no window has the ID 2".to_owned());
+    assert_eq!(ask(&compositor, ToCompositor::UiTree(2)), missing);
+    assert_eq!(ask(&compositor, act(2)), missing);
     compositor.stop();
 }
 

@@ -1516,6 +1516,9 @@ const TARGETS: [Target; 30] = [
             "\x1d\x07\0\0\0",
             "\x01\0\0\0\x16",
             "\x05\0\0\0\x1e\x03\0\0\0\x01\0\0\0\x13",
+            "\x1f\x01\0\0\0",
+            "\x20\x01\0\0\0/a/1\0press",
+            "\x03\0\0\0\x21{}\x01\0\0\0\x13",
         ],
         words: &[
             "\0\0\0",
@@ -1528,6 +1531,9 @@ const TARGETS: [Target; 30] = [
             "\x18",
             "\x1a",
             "\x1b",
+            "\x1f",
+            "\x20",
+            "\x21",
             "\x1c",
             "\x1d",
             "\x1e",
@@ -2397,8 +2403,9 @@ fn computer_input(input: &str) -> bool {
 /// takes only within its bounds. A list the server takes reaches the model
 /// as a JSON array of as many windows, each with the values it read.
 /// Returns whether the compositor reads a request, and whether the server
-/// takes a list, a capture, a change to a window, and a launch's window.
-fn compositor_input(input: &str) -> (bool, bool, bool, bool, bool) {
+/// takes a list, a capture, a change to a window, a launch's window, and a
+/// UI tree. It takes an act on an element just as it takes a change.
+fn compositor_input(input: &str) -> (bool, bool, bool, bool, bool, bool) {
     let bytes: Vec<u8> = input.chars().map(|c| c as u32 as u8).collect();
     let mut framed = u32::try_from(bytes.len()).unwrap().to_le_bytes().to_vec();
     framed.extend(&bytes);
@@ -2412,7 +2419,8 @@ fn compositor_input(input: &str) -> (bool, bool, bool, bool, bool) {
         Ok(None) => panic!("{input:?} read as nothing"),
         Err(_) => false,
     };
-    let listed = match guest::mcp::compositor_answer(&mut bytes.as_slice(), ToCompositor::Windows) {
+    let listed = match guest::mcp::compositor_answer(&mut bytes.as_slice(), &ToCompositor::Windows)
+    {
         Ok(Carried::Windows(windows)) => {
             assert!(windows.len() <= guest::mcp::MAX_WINDOWS);
             for window in &windows {
@@ -2427,7 +2435,7 @@ fn compositor_input(input: &str) -> (bool, bool, bool, bool, bool) {
         Err(_) => false,
     };
     let captured =
-        match guest::mcp::compositor_answer(&mut bytes.as_slice(), ToCompositor::Capture(1)) {
+        match guest::mcp::compositor_answer(&mut bytes.as_slice(), &ToCompositor::Capture(1)) {
             Ok(Carried::Png(png)) => {
                 assert!(!png.is_empty() && png.len() <= guest::mcp::MAX_PNG);
                 true
@@ -2435,19 +2443,39 @@ fn compositor_input(input: &str) -> (bool, bool, bool, bool, bool) {
             Ok(other) => panic!("{input:?} read as {other:?}"),
             Err(_) => false,
         };
-    let changed = match guest::mcp::compositor_answer(&mut bytes.as_slice(), ToCompositor::Focus(1))
-    {
-        Ok(Carried::Settled | Carried::Unsettled) => true,
-        Ok(other) => panic!("{input:?} read as {other:?}"),
-        Err(_) => false,
-    };
+    let changed =
+        match guest::mcp::compositor_answer(&mut bytes.as_slice(), &ToCompositor::Focus(1)) {
+            Ok(Carried::Settled | Carried::Unsettled) => true,
+            Ok(other) => panic!("{input:?} read as {other:?}"),
+            Err(_) => false,
+        };
     let launched =
-        match guest::mcp::compositor_answer(&mut bytes.as_slice(), ToCompositor::Launched(1)) {
+        match guest::mcp::compositor_answer(&mut bytes.as_slice(), &ToCompositor::Launched(1)) {
             Ok(Carried::Opened { .. }) => true,
             Ok(other) => panic!("{input:?} read as {other:?}"),
             Err(_) => false,
         };
-    (request, listed, captured, changed, launched)
+    let tree = match guest::mcp::compositor_answer(&mut bytes.as_slice(), &ToCompositor::UiTree(1))
+    {
+        Ok(Carried::Tree(tree)) => {
+            assert!(!tree.is_empty() && tree.len() <= guest::mcp::MAX_TREE);
+            true
+        }
+        Ok(other) => panic!("{input:?} read as {other:?}"),
+        Err(_) => false,
+    };
+    let act = ToCompositor::UiAct {
+        window: 1,
+        element: "/a/1".to_owned(),
+        action: "press".to_owned(),
+    };
+    let acted = match guest::mcp::compositor_answer(&mut bytes.as_slice(), &act) {
+        Ok(Carried::Settled | Carried::Unsettled) => true,
+        Ok(other) => panic!("{input:?} read as {other:?}"),
+        Err(_) => false,
+    };
+    assert_eq!(acted, changed, "{input:?}");
+    (request, listed, captured, changed, launched, tree)
 }
 
 /// Lists `windows` through the built-in server, and reads its answer with
@@ -2528,6 +2556,7 @@ fn server_input(input: &str) -> bool {
             // A refusal, which stops a batch.
             Tool::Host(Computer::PointerMove(at)) if at.x >= 1280 => Err("off the screen".into()),
             Tool::Compositor(ToCompositor::Windows) => Ok(Carried::Windows(Vec::new())),
+            Tool::Compositor(ToCompositor::UiTree(_)) => Ok(Carried::Tree("{}".to_owned())),
             Tool::Host(_) | Tool::Compositor(_) => Ok(Carried::Settled),
             Tool::Launch(_) => Ok(Carried::Opened {
                 window: 1,
@@ -5056,26 +5085,29 @@ mod tests {
     }
 
     #[test]
-    fn the_compositor_corpus_holds_each_request_a_list_a_capture_a_change_and_a_launch() {
+    fn the_compositor_corpus_holds_each_request_a_list_a_capture_a_change_a_launch_and_a_tree() {
         let target = TARGETS.iter().find(|t| t.name == "compositor").unwrap();
-        let read: Vec<(bool, bool, bool, bool, bool)> =
+        let read: Vec<(bool, bool, bool, bool, bool, bool)> =
             target.corpus.iter().map(|i| compositor_input(i)).collect();
         assert_eq!(
             read,
             [
-                (false, false, false, false, false),
-                (true, false, false, false, false),
-                (true, false, false, false, false),
-                (false, true, false, true, false),
-                (false, true, false, false, false),
-                (false, false, true, false, false),
-                (false, false, false, false, false),
-                (true, false, false, false, false),
-                (true, false, false, false, false),
-                (true, false, false, false, false),
-                (true, false, false, false, false),
-                (false, false, false, true, false),
-                (false, false, false, false, true),
+                (false, false, false, false, false, false),
+                (true, false, false, false, false, false),
+                (true, false, false, false, false, false),
+                (false, true, false, true, false, false),
+                (false, true, false, false, false, false),
+                (false, false, true, false, false, false),
+                (false, false, false, false, false, false),
+                (true, false, false, false, false, false),
+                (true, false, false, false, false, false),
+                (true, false, false, false, false, false),
+                (true, false, false, false, false, false),
+                (false, false, false, true, false, false),
+                (false, false, false, false, true, false),
+                (true, false, false, false, false, false),
+                (true, false, false, false, false, false),
+                (false, false, false, false, false, true),
             ]
         );
     }

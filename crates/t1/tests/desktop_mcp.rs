@@ -18,10 +18,12 @@ use extensions::json::{self, Value};
 use guest::mcp::MAX_BODY;
 use guest::protocol::{Start, ToGuest};
 use std::fs::{self, File};
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::time::Duration;
+use t1::started::Started;
 use t1::{desktop, first_difference, first_difference_in, guest_binary, kernel, os, pattern};
 use vmm::deadline::Deadline;
 use vmm::gpu::{HEIGHT, LIMIT, QUIET, WIDTH};
@@ -248,6 +250,8 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
             "move",
             "close",
             "capture",
+            "ui_tree",
+            "ui_act",
             "batch"
         ]
     );
@@ -549,6 +553,7 @@ fn listed(result: &Value) -> Vec<String> {
 // spec(OS): | `close` | `window` | Asks the window to close, as its own close button would |
 // spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.
 // spec(OS): `launch` runs the program in a process group of its own, with the harness's environment and working directory, as `ap exec` runs a command, with an empty input, and its output goes nowhere.
+// spec(OS): A program that `launch` starts has `AT_SPI_BUS_ADDRESS` in its environment too, which names the compositor's accessibility bus, and `ACCESSIBILITY_ENABLED` set to `1`.
 // spec(OS): The first window that a process in that group opens is the program's, and `launch` waits 10 seconds at most for it.
 // spec(OS): A window stays wholly on the screen, so one that is moved or grows where it wouldn't fit goes as far left and up as it must.
 #[test]
@@ -586,16 +591,17 @@ fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_
     let failed = |text: &str| (text.to_owned(), true);
 
     // The program runs as `agent`, the init's child, in a group of its own,
-    // with the harness's environment and directory, and nothing to read or
-    // write. Its title is its argument as it was given, which no shell
-    // split.
+    // with the harness's environment, and the accessibility bus's, and its
+    // directory, and nothing to read or write. Its title is its argument as
+    // it was given, which no shell split.
     assert_eq!(
         said(&results[0]),
         done("Opened window 1. The screen settled.")
     );
     assert_eq!(
         String::from_utf8_lossy(launched[0]),
-        "uid 1000 ppid 1 group own directory same environment same \
+        "uid 1000 ppid 1 group own directory same environment \
+         +ACCESSIBILITY_ENABLED=1 +AT_SPI_BUS_ADDRESS=unix:path=/run/user/1000/at-spi-bus \
          input /dev/null output /dev/null error /dev/null"
     );
     assert_eq!(
@@ -744,9 +750,10 @@ struct Scratch {
 }
 
 impl Scratch {
-    fn new() -> Scratch {
-        let root =
-            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("desktop-mcp-{}", process::id()));
+    /// A scratch named `name`, so each check that runs at once has its own.
+    fn new(name: &str) -> Scratch {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("desktop-mcp-{name}-{}", process::id()));
         let _ = fs::remove_dir_all(&root);
         let home = root.join("home");
         let data = home.join(".local/share/ap");
@@ -758,7 +765,7 @@ impl Scratch {
             .unwrap();
         os::put_desktop(&data);
         fs::create_dir_all(root.join("runtime")).unwrap();
-        let runtime = PathBuf::from(format!("/tmp/t1-desktop-mcp-{}", process::id()));
+        let runtime = PathBuf::from(format!("/tmp/t1-mcp-{name}-{}", process::id()));
         let _ = fs::remove_file(&runtime);
         symlink(root.join("runtime"), &runtime).unwrap();
         Scratch {
@@ -795,17 +802,21 @@ impl Scratch {
 
     /// `ap` with these arguments and only `HOME` and `XDG_RUNTIME_DIR` in its
     /// environment, under a timeout.
-    fn ap(&self, args: &[&str]) -> process::Output {
-        Command::new("timeout")
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("timeout");
+        command
             .args(["-k", "10", RUN_TIMEOUT])
             .arg(guest_binary::ap())
             .args(args)
             .env_clear()
             .env("HOME", &self.home)
             .env("XDG_RUNTIME_DIR", &self.runtime)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn ap(&self, args: &[&str]) -> process::Output {
+        self.command(args).output().unwrap()
     }
 }
 
@@ -828,7 +839,7 @@ const PROMPT: &str = "call ap windows {}\ncall ap screenshot {}\ncall ap capture
 
 #[test]
 fn the_fake_harness_calls_the_built_in_server_from_its_prompt_in_a_desktop_run() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("caller");
     scratch.build("caller", "AGENT claude:0.0.0\nOS desktop\nNETWORK -\n");
     // The run ends with the harness, which the failed capture stops.
     let run = scratch.ap(&["run", "caller", "-p", PROMPT]);
@@ -869,5 +880,144 @@ fn the_fake_harness_calls_the_built_in_server_from_its_prompt_in_a_desktop_run()
             "fake-harness: the tool capture of the MCP server ap failed: no window has the ID 99"
         ),
         "{stderr}"
+    );
+}
+
+/// A page with a button, `Go`, that counts its presses in the page's title.
+const PAGE: &str = "data:text/html,<title>Ready</title>\
+    <button onclick=\"document.title='Pressed%20'+(++n)\">Go</button><script>n=0</script>";
+
+/// What the guest runs, with Node.js, which calls the built-in server: it
+/// launches Chromium on [`PAGE`], waits for the button in the window's UI
+/// tree, and presses it with `ui_act`, then with `ui_act` in a batch, and
+/// then with a click at the middle of its place. It prints each result, and
+/// the window's title after each press. Then it asks for what isn't there.
+const BROWSE: &str = r#"
+const [page] = process.argv.slice(1);
+const call = async (name, args) => {
+  const answer = await fetch("http://127.0.0.1:999/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+  });
+  return (await answer.json()).result;
+};
+const said = (result) => (result.isError ? "error " : "") + result.content.map((c) => c.text).join(" | ");
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const find = (element, found) =>
+  found(element) ? element : element.children.map((child) => find(child, found)).find(Boolean);
+const launched = await call("launch", { command: ["chromium", page] });
+console.log(`launch ${said(launched)}`);
+const window = Number(/Opened window (\d+)/.exec(said(launched))[1]);
+// The window's title once it is `want`, or what it is after 20 seconds, a
+// guard far past the time Chromium takes, and short enough that each wait
+// can fail within the time limit of `ap exec`.
+const title = async (want) => {
+  for (let tries = 0; ; tries++) {
+    const windows = JSON.parse((await call("windows", {})).content[0].text);
+    const now = windows.find((listed) => listed.id === window).title;
+    if (now === want || tries === 80) return now;
+    await sleep(250);
+  }
+};
+let button, tree;
+for (let tries = 0; tries < 240 && !button; tries++) {
+  tree = await call("ui_tree", { window });
+  if (!tree.isError) button = find(JSON.parse(tree.content[0].text), (e) => e.name === "Go");
+  if (!button) await sleep(250);
+}
+if (!button) throw new Error(`no button: ${said(tree)}`);
+const { id, role, actions, x, y, width, height, children } = button;
+console.log(`button ${JSON.stringify({ role, actions, placed: [x, y, width, height].every(Number.isInteger), children })}`);
+const press = { window, element: id, action: actions[0] };
+console.log(`title ${await title("Ready - Chromium")}`);
+console.log(`act ${said(await call("ui_act", press))}`);
+console.log(`title ${await title("Pressed 1 - Chromium")}`);
+const steps = [{ name: "ui_tree", arguments: { window } }, { name: "ui_act", arguments: press }];
+console.log(`batch ${said(await call("batch", { steps }))}`);
+console.log(`title ${await title("Pressed 2 - Chromium")}`);
+const middle = { x: x + Math.floor(width / 2), y: y + Math.floor(height / 2) };
+console.log(`click ${said(await call("click", middle))}`);
+console.log(`title ${await title("Pressed 3 - Chromium")}`);
+console.log(`no window ${said(await call("ui_tree", { window: 99 }))}`);
+console.log(`no action ${said(await call("ui_act", { ...press, action: "toss" }))}`);
+const stranger = { window, element: "/org/a11y/atspi/accessible/nothing", action: actions[0] };
+console.log(`no element ${said(await call("ui_act", stranger))}`);
+"#;
+
+// spec(OS): | `ui_tree` | `window` | Returns the window's UI tree, each element with its ID, role, name, position, size, and the actions it takes |
+// spec(OS): | `ui_act` | `window`, `element`, and `action` | Performs one of the element's actions, such as pressing a button |
+// spec(OS): The tree is built from each app's AT-SPI data.
+// spec(OS): **A semantic UI tree.** The agent reads apps' accessibility data and can act on a named button instead of coordinates.
+// spec(OS): `ui_tree` returns a JSON object for the window's element, whose fields are `id`, `role`, `name`, `actions`, and `children`, which holds an object of the same kind for each element under it.
+// spec(OS): An element with a place on the screen has `x`, `y`, `width`, and `height` too, in the screen's pixels, as `click` takes them.
+// spec(OS): `ui_act` takes an element's `id` as `element`, and one of its `actions` as `action`.
+// spec(OS): Chromium that `launch` starts puts its pages' elements in its tree.
+#[test]
+fn a_program_in_the_guest_presses_chromium_s_button_by_its_name_in_the_ui_tree() {
+    let scratch = Scratch::new("browser");
+    let agentfile = "AGENT claude:0.0.0\nOS desktop\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
+    scratch.build("browser", agentfile);
+    let mut run = Started(
+        scratch
+            .command(&["run", "browser", "-p", "Browse."])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut report = String::new();
+    BufReader::new(run.0.stdout.take().unwrap())
+        .read_line(&mut report)
+        .unwrap();
+    assert!(report.starts_with("{\"arguments\":"), "{report}");
+    let listed = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
+    let row = listed.lines().nth(1).expect("ap ps lists the run");
+    let name = row.split_whitespace().next().unwrap().to_owned();
+
+    let args = [
+        "exec",
+        &name,
+        "node",
+        "--input-type=module",
+        "-e",
+        BROWSE,
+        PAGE,
+    ];
+    let browsed = scratch.ap(&args);
+    let stdout = String::from_utf8_lossy(&browsed.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&browsed.stderr);
+    println!("{stdout}{stderr}");
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    let _ = run.0.wait();
+    assert_eq!(browsed.status.code(), Some(0), "{stdout}{stderr}");
+
+    // Each action either settled or says that it didn't.
+    let settled = |line: &str, tool: &str| {
+        line == format!("{tool} {SETTLED}") || line == format!("{tool} {UNSETTLED}")
+    };
+    let lines: Vec<&str> = stdout.lines().filter(|line| !line.is_empty()).collect();
+    assert_eq!(lines.len(), 12, "{stdout}{stderr}");
+    assert!(lines[0].starts_with("launch Opened window "), "{stdout}");
+    assert_eq!(
+        lines[1],
+        r#"button {"role":"button","actions":["press","showContextMenu"],"placed":true,"children":[]}"#
+    );
+    assert_eq!(lines[2], "title Ready - Chromium");
+    assert!(settled(lines[3], "act"), "{stdout}");
+    assert_eq!(lines[4], "title Pressed 1 - Chromium");
+    assert!(settled(lines[5], "batch Ran 2 of 2 steps. |"), "{stdout}");
+    assert_eq!(lines[6], "title Pressed 2 - Chromium");
+    // The button's place is on the screen, where a click presses it too.
+    assert!(settled(lines[7], "click"), "{stdout}");
+    assert_eq!(lines[8], "title Pressed 3 - Chromium");
+    assert_eq!(lines[9], "no window error no window has the ID 99");
+    assert_eq!(
+        lines[10],
+        "no action error the element takes no action `toss`"
+    );
+    assert!(
+        lines[11].starts_with("no element error the app answered "),
+        "{stdout}"
     );
 }

@@ -3,8 +3,12 @@
 //! nowhere else.
 //!
 //! It serves clients on a socket. Headless, it keeps their windows on a
-//! screen that nothing draws. On the guest's devices, it draws them on the
-//! virtio-gpu display, and takes the virtio-input keyboard and pointer.
+//! screen that nothing draws. Beside the socket, it serves the
+//! accessibility bus, as [`atspi`] says, and keeps each app's connection
+//! by the app's process ID. A window's UI tree comes from the connection
+//! of the process that opened the window. On the guest's devices, it draws
+//! them on the virtio-gpu display, and takes the virtio-input keyboard and
+//! pointer.
 //!
 //! On the guest's devices, a connection to the socket from root is the
 //! init's, and not a client's, because the compositor runs as `agent`, and
@@ -27,7 +31,10 @@ pub mod blit;
 pub mod input;
 pub mod screen;
 
+use atspi::{App, Element};
 use blit::{Canvas, Format, Image, Rect};
+use extensions::json;
+use guest::agent::ACCESSIBILITY_BUS;
 use guest::protocol::{
     FromCompositor, LAUNCH_WAIT, MAX_OUTPUT, MAX_TEXT, Point as Pixel, ToCompositor,
     Window as Listed,
@@ -68,7 +75,7 @@ use smithay::{
     delegate_compositor, delegate_output, delegate_seat, delegate_shm, delegate_xdg_shell,
 };
 use std::cell::Cell;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -127,6 +134,61 @@ enum Request {
     /// process group with this ID opens, as soon as one has, within
     /// [`LAUNCH_WAIT`].
     Launched(u32, mpsc::Sender<u32>),
+    /// Answers with the app that opened the window with this ID, or why
+    /// there is none.
+    Owner(u32, mpsc::Sender<Result<Owner, String>>),
+}
+
+/// The app that opened a window, as the window's UI tree needs it.
+struct Owner {
+    /// The app's process ID.
+    pid: u32,
+    /// Where the window's surface has its top left corner on the screen.
+    origin: Point<i32, Logical>,
+    /// The window's title, which names its element in the app's tree.
+    title: String,
+}
+
+/// Why a window has no UI tree.
+const NO_TREE: &str = "the window's app exposes no UI tree";
+
+/// The apps' connections to the accessibility bus, which the compositor
+/// serves itself, as [`atspi`] says, each by the process ID of the app.
+#[derive(Default)]
+struct Apps(Mutex<Vec<(u32, Arc<Mutex<App>>)>>);
+
+impl Apps {
+    /// Keeps `app`, the connection of the process `pid`, in place of any
+    /// it had, and drops each connection of a process that has ended.
+    fn add(&self, pid: u32, app: App) {
+        let mut apps = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        apps.retain(|(other, _)| *other != pid && alive(*other));
+        apps.push((pid, Arc::new(Mutex::new(app))));
+    }
+
+    /// What `call` gives on the connection of the process `pid`, or why
+    /// it failed. A connection that the app closed, or that
+    /// [`atspi`] ended, is dropped.
+    fn call<T>(&self, pid: u32, call: impl FnOnce(&mut App) -> io::Result<T>) -> Result<T, String> {
+        let apps = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = apps.iter().find(|(other, _)| *other == pid);
+        let app = Arc::clone(&found.ok_or(NO_TREE)?.1);
+        drop(apps);
+        let called = call(&mut app.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Err(error) = &called
+            && matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+            )
+        {
+            let mut apps = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            apps.retain(|(_, other)| !Arc::ptr_eq(other, &app));
+        }
+        called.map_err(|error| error.to_string())
+    }
 }
 
 /// What reaches a running compositor from outside its event loop: what
@@ -135,14 +197,19 @@ enum Request {
 struct Handle {
     requests: channel::Sender<Request>,
     drawn: Arc<Drawn>,
+    apps: Arc<Apps>,
 }
 
 impl Handle {
     /// A handle, and the channel its requests come on.
     fn new() -> (Self, Channel<Request>) {
         let (requests, channel) = channel::channel();
-        let drawn = Arc::default();
-        (Self { requests, drawn }, channel)
+        let handle = Self {
+            requests,
+            drawn: Arc::default(),
+            apps: Arc::default(),
+        };
+        (handle, channel)
     }
 }
 
@@ -227,8 +294,8 @@ impl Headless {
     /// Serves clients on `socket`.
     pub fn serve(socket: Socket) -> Self {
         let (handle, channel) = Handle::new();
-        let drawn = Arc::clone(&handle.drawn);
-        let server = thread::spawn(move || socket.run(channel, drawn, None, None, None));
+        let shared = (Arc::clone(&handle.drawn), Arc::clone(&handle.apps));
+        let server = thread::spawn(move || socket.run(channel, shared, None, None, None));
         Self { handle, server }
     }
 
@@ -309,14 +376,19 @@ impl Devices {
     }
 }
 
-/// The socket the compositor serves clients on.
-pub struct Socket(UnixListener);
+/// The socket the compositor serves clients on, and the accessibility bus
+/// it serves beside it, at [`ACCESSIBILITY_BUS`] in the same directory.
+pub struct Socket {
+    display: UnixListener,
+    bus: UnixListener,
+}
 
 impl Socket {
-    /// Binds the socket at `path`, so a client can connect as soon as this
-    /// returns, before the compositor runs.
+    /// Binds the socket at `path`, and the bus beside it, so a client can
+    /// connect to either as soon as this returns, before the compositor
+    /// runs.
     pub fn bind(path: &Path) -> io::Result<Self> {
-        UnixListener::bind(path).map(Self)
+        Self::try_from(UnixListener::bind(path)?)
     }
 
     /// Serves clients on `devices`, for as long as the process lives, the
@@ -324,17 +396,19 @@ impl Socket {
     /// A connection from root is the init's, as the module says.
     pub fn serve_on(self, devices: Devices, first: Option<UnixStream>) -> io::Result<()> {
         let (init, requests) = Handle::new();
-        let drawn = Arc::clone(&init.drawn);
-        self.run(requests, drawn, Some(init), Some(devices), first)
+        let shared = (Arc::clone(&init.drawn), Arc::clone(&init.apps));
+        self.run(requests, shared, Some(init), Some(devices), first)
     }
 
     /// Serves clients, and the requests on `requests`, and tells `drawn`
-    /// each time it draws something new. With `init`, a connection from
-    /// root is the init's, which asks through `init`.
+    /// each time it draws something new. It serves the accessibility bus at
+    /// [`ACCESSIBILITY_BUS`] beside the socket too, and keeps each app's
+    /// connection in `apps`. With `init`, a connection from root is the
+    /// init's, which asks through `init`.
     fn run(
         self,
         requests: Channel<Request>,
-        drawn: Arc<Drawn>,
+        (drawn, apps): (Arc<Drawn>, Arc<Apps>),
         init: Option<Handle>,
         devices: Option<Devices>,
         first: Option<UnixStream>,
@@ -357,14 +431,29 @@ impl Socket {
                 Ok(PostAction::Continue)
             })
             .map_err(not_inserted)?;
-        self.0.set_nonblocking(true)?;
+        self.display.set_nonblocking(true)?;
         handle
-            .insert_source(readable(self.0), |_, socket, running: &mut Running| {
-                loop {
-                    match socket.accept() {
-                        Ok((stream, _)) => {
-                            take(&mut running.display, running.init.as_ref(), stream)?;
+            .insert_source(
+                readable(self.display),
+                |_, socket, running: &mut Running| {
+                    loop {
+                        match socket.accept() {
+                            Ok((stream, _)) => {
+                                take(&mut running.display, running.init.as_ref(), stream)?;
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                            Err(error) => return Err(error),
                         }
+                    }
+                    Ok(PostAction::Continue)
+                },
+            )
+            .map_err(not_inserted)?;
+        handle
+            .insert_source(readable(self.bus), move |_, bus, _| {
+                loop {
+                    match bus.accept() {
+                        Ok((stream, _)) => connected(stream, &apps),
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                         Err(error) => return Err(error),
                     }
@@ -411,6 +500,9 @@ impl Socket {
                 channel::Event::Msg(Request::Launched(group, reply)) => {
                     running.state.launched(group, reply);
                 }
+                channel::Event::Msg(Request::Owner(id, reply)) => {
+                    let _ = reply.send(running.state.owner(id));
+                }
                 channel::Event::Closed => running.state.stop.stop(),
             })
             .map_err(not_inserted)?;
@@ -429,11 +521,53 @@ impl Socket {
     }
 }
 
-impl From<UnixListener> for Socket {
-    /// A socket that something else bound, such as the init.
-    fn from(listener: UnixListener) -> Self {
-        Self(listener)
+impl TryFrom<UnixListener> for Socket {
+    type Error = io::Error;
+
+    /// A socket that something else bound, such as the init, and the bus
+    /// beside it, which this binds in place of what was there, as a
+    /// compositor that ran before may have left it. An app that waits for
+    /// the display before it starts its accessibility finds the bus there.
+    fn try_from(display: UnixListener) -> io::Result<Self> {
+        let address = display.local_addr()?;
+        let path = (address.as_pathname())
+            .and_then(Path::parent)
+            .ok_or_else(|| io::Error::other("the compositor's socket has no directory"))?
+            .join(ACCESSIBILITY_BUS);
+        match fs::remove_file(&path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        let bus = UnixListener::bind(&path)?;
+        bus.set_nonblocking(true)?;
+        Ok(Self { display, bus })
     }
+}
+
+/// Whether the process `pid` is there, which it is too when it runs as
+/// another user, whom no signal can reach.
+fn alive(pid: u32) -> bool {
+    // SAFETY: `kill` takes no pointer, and signal 0 sends nothing.
+    let signaled = unsafe { libc::kill(pid as i32, 0) };
+    signaled == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+/// Takes an app's connection to the accessibility bus on a thread of its
+/// own, because the handshake waits for the app, and keeps it in `apps` by
+/// the app's process ID. A connection whose handshake fails is dropped.
+fn connected(stream: UnixStream, apps: &Arc<Apps>) {
+    let Ok(peer) = peer(&stream) else {
+        return;
+    };
+    let Ok(pid) = u32::try_from(peer.pid) else {
+        return;
+    };
+    let apps = Arc::clone(apps);
+    thread::spawn(move || {
+        if let Ok(app) = App::accept(stream) {
+            apps.add(pid, app);
+        }
+    });
 }
 
 /// A source that wakes the event loop while `fd` has something to read.
@@ -451,7 +585,7 @@ fn not_inserted<T>(error: InsertError<T>) -> io::Error {
 fn take(display: &mut Display<State>, init: Option<&Handle>, stream: UnixStream) -> io::Result<()> {
     match init {
         // SAFETY: `geteuid` takes nothing, and can't fail.
-        Some(init) if peer_uid(&stream)? == 0 && unsafe { libc::geteuid() } != 0 => {
+        Some(init) if peer(&stream)?.uid == 0 && unsafe { libc::geteuid() } != 0 => {
             let init = init.clone();
             thread::spawn(move || answer_init(stream, &init));
         }
@@ -464,9 +598,9 @@ fn take(display: &mut Display<State>, init: Option<&Handle>, stream: UnixStream)
     Ok(())
 }
 
-/// The user that the process at the other end of `stream` ran as when it
-/// connected.
-fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+/// Who the process at the other end of `stream` was when it connected: its
+/// process ID, user, and group.
+fn peer(stream: &UnixStream) -> io::Result<libc::ucred> {
     let mut credentials = libc::ucred {
         pid: 0,
         uid: 0,
@@ -485,7 +619,7 @@ fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
         )
     };
     match got {
-        0 if len as usize == mem::size_of::<libc::ucred>() => Ok(credentials.uid),
+        0 if len as usize == mem::size_of::<libc::ucred>() => Ok(credentials),
         0 => Err(io::Error::other("the kernel gave no peer credentials")),
         _ => Err(io::Error::last_os_error()),
     }
@@ -570,7 +704,67 @@ fn answer(request: ToCompositor, handle: &Handle) -> Option<Vec<FromCompositor>>
                 Err(RecvTimeoutError::Disconnected) => return None,
             })
         }
+        ToCompositor::UiTree(id) => {
+            let (reply, answer) = mpsc::channel();
+            ask(Request::Owner(id, reply))?;
+            let tree = answer.recv().ok()?.and_then(|owner| {
+                let element = handle
+                    .apps
+                    .call(owner.pid, |app| app.window(&owner.title))?;
+                Ok(tree_json(&element, owner.origin))
+            });
+            Some(match tree {
+                Ok(tree) => (tree.as_bytes().chunks(MAX_OUTPUT))
+                    .map(|part| FromCompositor::Tree(part.to_vec()))
+                    .chain([FromCompositor::Done])
+                    .collect(),
+                Err(reason) => vec![FromCompositor::Refused(reason.into_bytes())],
+            })
+        }
+        ToCompositor::UiAct {
+            window,
+            element,
+            action,
+        } => {
+            let (reply, answer) = mpsc::channel();
+            ask(Request::Owner(window, reply))?;
+            let acted = answer
+                .recv()
+                .ok()?
+                .and_then(|owner| (handle.apps).call(owner.pid, |app| app.act(&element, &action)));
+            Some(match acted {
+                Ok(()) => vec![handle.drawn.settled()],
+                Err(reason) => vec![FromCompositor::Refused(reason.into_bytes())],
+            })
+        }
     }
+}
+
+/// `element`'s tree as JSON: an object with its `id`, `role`, `name`,
+/// `x`, `y`, `width`, and `height` on the screen, when it has a place, its
+/// `actions`, and its `children`, each an object of the same kind. `origin`
+/// is where the window's surface has its top left corner on the screen.
+fn tree_json(element: &Element, origin: Point<i32, Logical>) -> String {
+    let place = match (element.position, element.size) {
+        (Some((x, y)), Some((width, height))) => format!(
+            r#""x":{},"y":{},"width":{width},"height":{height},"#,
+            origin.x.saturating_add(x),
+            origin.y.saturating_add(y),
+        ),
+        _ => String::new(),
+    };
+    let actions: Vec<String> = element.actions.iter().map(|a| json::string(a)).collect();
+    let children: Vec<String> = (element.children.iter())
+        .map(|child| tree_json(child, origin))
+        .collect();
+    format!(
+        r#"{{"id":{},"role":{},"name":{},{place}"actions":[{}],"children":[{}]}}"#,
+        json::string(&element.id),
+        json::string(&element.role),
+        json::string(&element.name),
+        actions.join(","),
+        children.join(","),
+    )
 }
 
 /// Why the compositor can't do anything with the window with the ID `id`.
@@ -693,12 +887,7 @@ impl State {
                 let surface = window.toplevel()?.wl_surface();
                 let at = self.space.element_location(window)?;
                 let (width, height) = size(window);
-                let (title, app_id) = compositor::with_states(surface, |states| {
-                    let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
-                    let data = data.lock().ok()?;
-                    Some((data.title.clone(), data.app_id.clone()))
-                })
-                .unwrap_or_default();
+                let (title, app_id) = names(surface);
                 Some(Listed {
                     id,
                     title: bounded(title),
@@ -883,11 +1072,28 @@ impl State {
 
     /// The process group of the process that opened `window`.
     fn group(&self, window: &Window) -> Option<u32> {
+        // SAFETY: `getpgid` takes no pointer.
+        let group = unsafe { libc::getpgid(self.pid(window)? as i32) };
+        u32::try_from(group).ok()
+    }
+
+    /// The ID of the process that opened `window`.
+    fn pid(&self, window: &Window) -> Option<u32> {
         let client = window.toplevel()?.wl_surface().client()?;
         let pid = client.get_credentials(&self.display).ok()?.pid;
-        // SAFETY: `getpgid` takes no pointer.
-        let group = unsafe { libc::getpgid(pid) };
-        u32::try_from(group).ok()
+        u32::try_from(pid).ok()
+    }
+
+    /// The app that opened the window with the ID `id`, or why there is
+    /// none.
+    fn owner(&self, id: u32) -> Result<Owner, String> {
+        let window = self.found(id)?;
+        let toplevel = window.toplevel().ok_or_else(|| missing(id))?;
+        Ok(Owner {
+            pid: self.pid(&window).ok_or(NO_TREE)?,
+            origin: self.origin(&window).ok_or_else(|| missing(id))?,
+            title: names(toplevel.wl_surface()).0.unwrap_or_default(),
+        })
     }
 
     /// Where `window`'s surface has its top left corner on the screen.
@@ -1120,6 +1326,17 @@ fn size(window: &Window) -> (i32, i32) {
     (size.w.min(SIZE.0), size.h.min(SIZE.1))
 }
 
+/// The title and the app ID that `surface`'s toplevel set, each `None`
+/// until it sets one.
+fn names(surface: &WlSurface) -> (Option<String>, Option<String>) {
+    compositor::with_states(surface, |states| {
+        let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
+        let data = data.lock().ok()?;
+        Some((data.title.clone(), data.app_id.clone()))
+    })
+    .unwrap_or_default()
+}
+
 /// `text`, or nothing, cut to at most [`MAX_TEXT`] bytes, as the init
 /// takes it.
 fn bounded(text: Option<String>) -> String {
@@ -1314,5 +1531,84 @@ mod tests {
             Settle::Until(second + QUIET)
         );
         assert_eq!(Drawn::at(&waits, wait, second + QUIET), Settle::Settled);
+    }
+
+    // spec(OS): `ui_tree` returns a JSON object for the window's element, whose fields are `id`, `role`, `name`, `actions`, and `children`, which holds an object of the same kind for each element under it.
+    #[test]
+    fn a_tree_is_json_with_each_place_on_the_screen() {
+        let element = |id: &str, place: Option<(i32, i32)>, children| Element {
+            id: id.to_owned(),
+            role: "push button".to_owned(),
+            name: "Say \"hi\"".to_owned(),
+            position: place,
+            size: place.map(|_| (80, 30)),
+            actions: vec!["press".to_owned()],
+            children,
+        };
+        let tree = element(
+            "/a/1",
+            Some((10, 20)),
+            vec![element("/a/2", None, Vec::new())],
+        );
+        assert_eq!(
+            tree_json(&tree, (100, -5).into()),
+            concat!(
+                r#"{"id":"/a/1","role":"push button","name":"Say \"hi\"","#,
+                r#""x":110,"y":15,"width":80,"height":30,"actions":["press"],"children":["#,
+                r#"{"id":"/a/2","role":"push button","name":"Say \"hi\"","#,
+                r#""actions":["press"],"children":[]}]}"#,
+            )
+        );
+    }
+
+    #[test]
+    fn an_app_is_found_by_its_process_until_it_closes_its_connection() {
+        let apps = Apps::default();
+        let me = std::process::id();
+        assert_eq!(apps.call(me, |_| Ok(())), Err(NO_TREE.to_owned()));
+        let (app, served, _) = atspi::tests::serve(&atspi::tests::window());
+        apps.add(me, app);
+        let tree = apps.call(me, |app| app.window("Demo")).unwrap();
+        assert_eq!(tree.name, "Demo");
+        // An app's error leaves its connection.
+        assert!(apps.call(me, |app| app.window("Other")).is_err());
+        assert!(apps.call(me, |app| app.window("Demo")).is_ok());
+        zbus::block_on(served.close()).unwrap();
+        let closed = apps.call(me, |app| app.window("Demo")).unwrap_err();
+        assert_ne!(closed, NO_TREE, "{closed}");
+        assert_eq!(apps.call(me, |_| Ok(())), Err(NO_TREE.to_owned()));
+    }
+
+    #[test]
+    fn an_app_whose_header_does_not_parse_is_dropped() {
+        let apps = Apps::default();
+        let me = std::process::id();
+        apps.add(me, atspi::tests::answering(|_| vec![b'X'; 64]));
+        let error = apps.call(me, |app| app.window("")).unwrap_err();
+        assert_ne!(error, NO_TREE, "{error}");
+        assert_eq!(apps.call(me, |_| Ok(())), Err(NO_TREE.to_owned()));
+    }
+
+    #[test]
+    fn a_process_that_runs_as_another_user_is_alive() {
+        // The test doesn't run as root, so it can't signal init.
+        // SAFETY: `geteuid` takes nothing, and can't fail.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(alive(1));
+        }
+        assert!(alive(std::process::id()));
+    }
+
+    #[test]
+    fn a_new_connection_drops_the_ones_of_processes_that_ended() {
+        let apps = Apps::default();
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let ended = child.id();
+        child.wait().unwrap();
+        let (app, _served, _) = atspi::tests::serve(&atspi::tests::window());
+        apps.add(ended, app);
+        let (app, _again, _) = atspi::tests::serve(&atspi::tests::window());
+        apps.add(std::process::id(), app);
+        assert_eq!(apps.call(ended, |_| Ok(())), Err(NO_TREE.to_owned()));
     }
 }

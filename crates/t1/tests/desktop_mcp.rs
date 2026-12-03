@@ -1,9 +1,11 @@
 //! The guest's built-in MCP server, on a real guest. Most checks boot the
 //! machine with `boot::boot_desktop`, with `ap`'s own init, and no
 //! compositor, unless a check adds it, as `t1::desktop` gives it. Their
-//! harness is `mcp-probe`, which says what it does. The last check has a
-//! static `ap` build and run an agent of the fake harness with `OS desktop`,
-//! on the layers that `guest/os/pin.toml` pins, which `t1::os` fetches once.
+//! harness is `mcp-probe`, which says what it does. The check
+//! `the_fake_harness_calls_the_built_in_server_from_its_prompt_in_a_desktop_run`
+//! has a static `ap` build and run an agent of the fake harness with
+//! `OS desktop`, on the layers that `guest/os/pin.toml` pins, which `t1::os`
+//! fetches once.
 
 #![cfg(target_os = "linux")]
 

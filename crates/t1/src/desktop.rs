@@ -1,14 +1,16 @@
 //! The compositor, for a guest whose initramfs is its root. It links
-//! libxkbcommon, and it starts XWayland, which runs `xkbcomp`, so the guest
-//! gets the host's: the host's XWayland and `xkbcomp`, the dynamic loader
+//! libxkbcommon, and it starts XWayland, which runs `xkbcomp` through
+//! `/bin/sh`, so the guest gets the host's: the host's XWayland, `xkbcomp`,
+//! and `/bin/sh`, the dynamic loader
 //! each program was linked for, each library that `ldd` finds for it, the
-//! loader's cache, and the XKB keymaps, each at the path the host has it at.
+//! libraries XWayland loads as it runs, the loader's cache, and the XKB
+//! keymaps, each at the path the host has it at.
 //! The compositor then runs by its own path, with no environment, as it does
 //! from an OS layer. All of it lives in `t1`, and none of it in `ap`.
 
 use crate::guest_binary;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use vmm::initramfs::Entry;
 
@@ -16,9 +18,13 @@ use vmm::initramfs::Entry;
 const XKB: &str = "/usr/share/X11/xkb";
 /// Where the loader looks first for a library, when the host has one.
 const LOADER_CACHE: &str = "/etc/ld.so.cache";
-/// XWayland, and the keymap compiler it runs, where the hosts that run the
-/// gate have them, and where XWayland looks for them in an OS layer.
-const XWAYLAND: [&str; 2] = ["/usr/bin/Xwayland", "/usr/bin/xkbcomp"];
+/// XWayland, the keymap compiler it runs, and the shell it runs it with,
+/// where the hosts that run the gate have them, and where XWayland looks
+/// for them in an OS layer.
+const XWAYLAND: [&str; 3] = ["/usr/bin/Xwayland", "/usr/bin/xkbcomp", "/bin/sh"];
+/// What XWayland loads as it runs, by the name it asks for. It aborts
+/// without libEGL, even when it uses no GPU, as in the guest.
+const LOADED: [&str; 1] = ["libEGL.so.1"];
 
 /// A file of the initramfs, before it borrows its path and contents.
 pub struct File {
@@ -54,6 +60,10 @@ pub fn compositor(compositor: &str) -> Vec<File> {
     for program in XWAYLAND {
         add_program(&mut files, program, Path::new(program));
     }
+    for library in LOADED {
+        let path = found(library);
+        add_program(&mut files, path.to_str().unwrap(), &path);
+    }
     if Path::new(LOADER_CACHE).exists() {
         files.push(File::new(LOADER_CACHE, 0o644, Path::new(LOADER_CACHE)));
     }
@@ -86,6 +96,19 @@ fn add_program(files: &mut Vec<File>, to: &str, built: &Path) {
             files.push(File::new(path.to_str().unwrap(), 0o755, path));
         }
     }
+}
+
+/// Where the host's loader finds the library `name`, as its cache says.
+fn found(name: &str) -> PathBuf {
+    let cached = Command::new("ldconfig").arg("-p").output().unwrap();
+    assert!(cached.status.success(), "ldconfig -p failed");
+    // `\tname (kind) => /path` for each library, 64-bit ones first.
+    let cached = String::from_utf8(cached.stdout).unwrap();
+    (cached.lines())
+        .filter_map(|line| line.trim().split_once(" => "))
+        .find(|(entry, _)| entry.split(' ').next() == Some(name) && entry.contains("x86-64"))
+        .map(|(_, path)| PathBuf::from(path))
+        .unwrap_or_else(|| panic!("the host lacks {name}"))
 }
 
 /// Adds each file under `directory`, following links, at its own path.

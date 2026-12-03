@@ -38,6 +38,12 @@
 //! 6. `close` for window 2, then `windows` until window 2 has gone.
 //! 7. `focus`, `move`, and `close` for window 99.
 //!
+//! With `x11` as its argument, it starts `/x11-client`, and prints `early
+//! <status>` and a newline once the client has ended. Then it calls
+//! `windows`, which starts the compositor, and XWayland with it, then
+//! `launch` for `/x11-client`, then `windows`, and prints each answer as
+//! above. The client keeps its window until the machine powers off.
+//!
 //! With `batch` as its argument, it starts `/window-client` asking for 640
 //! by 200, and once it shows, calls `batch` twice: to click at 5 and 5,
 //! move the pointer off the screen, which the host refuses, and type `h`,
@@ -254,6 +260,21 @@ fn batch() -> Vec<u8> {
     stdout
 }
 
+/// Starts an X11 client before and after the desktop starts, as the module
+/// says, and returns what it prints.
+fn x11() -> Vec<u8> {
+    let early = Command::new("/x11-client").status().unwrap();
+    let mut stdout = format!("early {}\n", early.code().unwrap_or(-1)).into_bytes();
+    for answer in [
+        ask(&call("windows", "{}")),
+        ask(&call("launch", r#"{"command":["/x11-client"]}"#)),
+        ask(&call("windows", "{}")),
+    ] {
+        stdout.extend(framed("answer", &answer));
+    }
+    stdout
+}
+
 /// Calls the window tools on windows that `launch` opens, as the module
 /// says, and returns what it prints.
 fn launch() -> Vec<u8> {
@@ -393,6 +414,10 @@ fn main() {
     }
     if argument == "launch" {
         io::stdout().write_all(&launch()).unwrap();
+        return;
+    }
+    if argument == "x11" {
+        io::stdout().write_all(&x11()).unwrap();
         return;
     }
     if argument == "batch" {

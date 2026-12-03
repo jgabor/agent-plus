@@ -24,14 +24,6 @@
 //! With `alone` as its first argument, it only starts `/window-client`, and
 //! prints `client <status>` once the client has ended.
 //!
-//! With `x11`, it starts `/x11-client`, and prints `early <status>` once
-//! the client has ended. Then it asks the windows tool for the windows,
-//! which starts the compositor, and XWayland with it, and prints `before
-//! <count>` with how many it lists. Then it starts `/x11-client` through the launch tool,
-//! and prints `opened <id>` with the ID of the window that the tool says
-//! the client opened. Last, it prints `window <id> <title> <app ID> <x>
-//! <y> <width> <height>` for each window that the windows tool lists.
-//!
 //! With `window`, it opens the input devices, and waits for the compositor,
 //! which nothing in the guest starts, so a window on the host must. It
 //! prints `compositor started`, and then the line that says
@@ -47,7 +39,7 @@
 
 use guest::linux;
 use guest::mcp;
-use guest::protocol::{Computer, Point, ToCompositor};
+use guest::protocol::{Computer, Point};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -162,46 +154,6 @@ fn window() {
     read_until(&devices, &released[1..]);
 }
 
-/// Starts `command` in a process group of its own, as the launch tool
-/// does, and returns the group's ID.
-#[cfg(target_os = "linux")]
-fn launch(command: &[String]) -> io::Result<u32> {
-    use std::os::unix::process::CommandExt;
-    let child = Command::new(&command[0]).process_group(0).spawn()?;
-    Ok(child.id())
-}
-
-#[cfg(target_os = "linux")]
-fn x11() {
-    let windows = || match mcp::carry_out(&mcp::Tool::Compositor(ToCompositor::Windows), &launch) {
-        Ok(mcp::Carried::Windows(windows)) => windows,
-        other => panic!("the windows tool came to {other:?}"),
-    };
-    let early = Command::new("/x11-client").status().unwrap();
-    say(&format!("early {}", early.code().unwrap_or(-1)));
-    say(&format!("before {}", windows().len()));
-    let client = mcp::Tool::Launch(vec!["/x11-client".to_owned()]);
-    match mcp::carry_out(&client, &launch) {
-        Ok(mcp::Carried::Opened { window, .. }) => say(&format!("opened {window}")),
-        other => panic!("the launch tool came to {other:?}"),
-    }
-    for window in windows() {
-        let guest::protocol::Window {
-            id,
-            title,
-            app_id,
-            x,
-            y,
-            width,
-            height,
-            ..
-        } = window;
-        say(&format!(
-            "window {id} {title} {app_id} {x} {y} {width} {height}"
-        ));
-    }
-}
-
 /// This runs only in the Linux guest.
 #[cfg(not(target_os = "linux"))]
 fn main() {}
@@ -215,9 +167,6 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("window") {
         return window();
-    }
-    if std::env::args().nth(1).as_deref() == Some("x11") {
-        return x11();
     }
     make_fifo();
     if std::env::args().nth(1).as_deref() == Some("variables") {

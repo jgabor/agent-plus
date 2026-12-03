@@ -36,7 +36,6 @@ fn boot(with_compositor: bool, args: &[&str], input: &Input) -> Booted {
     let init = fs::read(guest_binary::ap()).unwrap();
     let probe = fs::read(guest_binary::build("desktop-probe")).unwrap();
     let client = fs::read(guest_binary::build("window-client")).unwrap();
-    let x11_client = fs::read(guest_binary::build("x11-client")).unwrap();
     let compositor = match with_compositor {
         true => desktop::compositor(COMPOSITOR),
         false => Vec::new(),
@@ -51,11 +50,6 @@ fn boot(with_compositor: bool, args: &[&str], input: &Input) -> Booted {
             path: "window-client",
             mode: 0o755,
             contents: &client,
-        },
-        Entry::File {
-            path: "x11-client",
-            mode: 0o755,
-            contents: &x11_client,
         },
     ];
     files.extend(compositor.iter().map(desktop::File::entry));
@@ -203,29 +197,4 @@ fn a_program_that_opens_the_display_is_refused_when_the_compositor_fails_to_star
     // on it. It says "the compositor's socket" only when it can't connect.
     assert!(!stderr.contains("the compositor's socket"), "{stderr}");
     assert_eq!(said, "client 101\n", "{stderr}");
-}
-
-// spec(OS): **Compositor.** The desktop runs our own Wayland compositor, built on Smithay, with XWayland for X11 apps.
-// spec(OS): An X11 app finds no display until the desktop has started.
-#[test]
-fn an_x11_app_opens_a_window_through_xwayland_once_the_desktop_has_started() {
-    let booted = boot(true, &["x11"], &Input::new([-1, -1]));
-    let said = String::from_utf8_lossy(&booted.stdout);
-    let (status, stderr) = (booted.status, booted.stderr);
-    assert!(
-        matches!(status, Ok(Some(0))),
-        "{status:?}\n{said}\n{stderr}"
-    );
-    let lines: Vec<&str> = said.lines().collect();
-    assert_eq!(
-        lines,
-        [
-            // The client panics when it can't connect.
-            "early 101",
-            "before 0",
-            "opened 1",
-            "window 1 x11-client x11-client 0 0 300 200",
-        ],
-        "{stderr}"
-    );
 }

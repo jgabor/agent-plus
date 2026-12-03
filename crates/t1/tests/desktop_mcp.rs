@@ -650,6 +650,51 @@ fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_
     }
 }
 
+// spec(OS): **Compositor.** The desktop runs our own Wayland compositor, built on Smithay, with XWayland for X11 apps.
+// spec(OS): An X11 app finds no display until the desktop has started.
+#[test]
+fn an_x11_app_opens_a_window_through_xwayland_once_the_desktop_has_started() {
+    let compositor = desktop::compositor(COMPOSITOR);
+    let client = fs::read(guest_binary::build("x11-client")).unwrap();
+    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
+    files.push(Entry::File {
+        path: "x11-client",
+        mode: 0o755,
+        contents: &client,
+    });
+    let (status, stdout, stderr) = boot(true, "x11", &files);
+    let printed = String::from_utf8_lossy(&stdout);
+    // The client panics when it can't connect.
+    let rest =
+        (stdout.strip_prefix(b"early 101\n")).unwrap_or_else(|| panic!("{printed}\n{stderr}"));
+    let (answers, rest) = frames(rest, "answer");
+    assert_eq!(
+        (status, answers.len(), rest),
+        (Some(0), 3, &b""[..]),
+        "{printed}\n{stderr}"
+    );
+    let results: Vec<Value> = (answers.into_iter())
+        .map(|bytes| {
+            let (status, body) = answer(bytes);
+            assert_eq!(status, 200, "{body:?}");
+            at(&body, &["result"]).clone()
+        })
+        .collect();
+
+    // Once the desktop has started, the client's window opens as a Wayland
+    // window does, and the tools see it, with its class as its app ID.
+    assert_eq!(listed(&results[0]), Vec::<String>::new());
+    assert_eq!(
+        text(&results[1], &["content", "0", "text"]),
+        "Opened window 1. The screen settled.",
+        "{stderr}"
+    );
+    assert_eq!(
+        listed(&results[2]),
+        ["1 x11-client x11-client 0 0 300 200 true"]
+    );
+}
+
 // spec(OS): | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |
 // spec(OS): **Batched actions.** A sequence of clicks and keys runs in one call with one result, instead of a model round trip for each step.
 // spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.

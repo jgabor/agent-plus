@@ -75,7 +75,7 @@ use smithay::wayland::shell::xdg::{
 use smithay::wayland::shm::{self, ShmHandler, ShmState};
 use smithay::wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState};
 use smithay::xwayland::xwm::{Reorder, ResizeEdge, X11Window, XwmId};
-use smithay::xwayland::{X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler};
+use smithay::xwayland::{X11Surface, X11Wm, XWayland, XWaylandClientData, XwmHandler};
 use smithay::{
     delegate_compositor, delegate_output, delegate_seat, delegate_shm, delegate_xdg_shell,
     delegate_xwayland_shell,
@@ -83,7 +83,7 @@ use smithay::{
 use std::cell::Cell;
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::Stdio;
@@ -371,7 +371,7 @@ impl Socket {
         let handle = event_loop.handle();
         // Before any request is answered, so XWayland's socket exists once
         // the compositor has answered one.
-        if on_devices && let Err(error) = start_xwayland(&handle, &state.display) {
+        if on_devices && let Err(error) = start_xwayland(&handle, &mut state) {
             eprintln!("compositor: can't start XWayland: {error}");
         }
         let clients = display.backend().poll_fd().try_clone_to_owned()?;
@@ -449,16 +449,16 @@ impl Socket {
     }
 }
 
-/// Starts XWayland at display [`X11_DISPLAY`], and manages its windows once it is
-/// ready. Smithay runs it by the name `Xwayland`, which the loader's
+/// Starts XWayland at display [`X11_DISPLAY`], and manages its windows once
+/// it is ready. Smithay runs it by the name `Xwayland`, which the loader's
 /// default search finds in `/usr/bin`, because the compositor has no
 /// `PATH`.
 fn start_xwayland(
     handle: &calloop::LoopHandle<'static, State>,
-    display: &DisplayHandle,
+    state: &mut State,
 ) -> io::Result<()> {
     let (xwayland, client) = XWayland::spawn(
-        display,
+        &state.display,
         X11_DISPLAY,
         std::iter::empty::<(&str, &str)>(),
         true,
@@ -466,19 +466,49 @@ fn start_xwayland(
         Stdio::inherit(),
         |_| (),
     )?;
+    // XWayland writes to this pipe once it is ready, or closes it as it
+    // ends. Smithay's own source takes a closed pipe for one that isn't
+    // ready yet, and wakes the loop without end, so the compositor waits
+    // for the pipe itself, once.
+    let ready = xwayland.poll_fd().try_clone_to_owned()?;
+    state.xwayland = Some(xwayland);
     let windows = handle.clone();
     handle
-        .insert_source(xwayland, move |event, (), state| match event {
-            XWaylandEvent::Ready { x11_socket, .. } => {
-                match X11Wm::start_wm(windows.clone(), x11_socket, client.clone()) {
-                    Ok(wm) => state.xwm = Some(wm),
-                    Err(error) => eprintln!("compositor: can't manage XWayland's windows: {error}"),
+        .insert_source(readable(ready), move |_, pipe, state: &mut State| {
+            match state.xwayland.as_mut().map(XWayland::take_socket) {
+                Some(Ok(Some(x11_socket))) => {
+                    match X11Wm::start_wm(windows.clone(), x11_socket, client.clone()) {
+                        Ok(wm) => state.xwm = Some(wm),
+                        Err(error) => {
+                            eprintln!("compositor: can't manage XWayland's windows: {error}");
+                        }
+                    }
+                }
+                // XWayland writes the number and the newline apart.
+                Some(Ok(None)) if !hung_up(pipe.as_fd()) => return Ok(PostAction::Continue),
+                _ => {
+                    eprintln!("compositor: XWayland ended as it started");
+                    state.xwayland = None;
                 }
             }
-            XWaylandEvent::Error => eprintln!("compositor: XWayland ended as it started"),
+            Ok(PostAction::Remove)
         })
         .map_err(not_inserted)?;
     Ok(())
+}
+
+/// Whether nothing writes to the pipe `pipe` any more, and nothing is left
+/// to read from it.
+fn hung_up(pipe: BorrowedFd) -> bool {
+    let mut polled = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: the pointer and count describe `polled`, which outlives the
+    // call.
+    let ready = unsafe { libc::poll(&raw mut polled, 1, 0) };
+    ready == 1 && polled.revents & libc::POLLHUP != 0 && polled.revents & libc::POLLIN == 0
 }
 
 impl From<UnixListener> for Socket {
@@ -633,6 +663,8 @@ struct State {
     compositor: CompositorState,
     xdg_shell: XdgShellState,
     xwayland_shell: XWaylandShellState,
+    /// XWayland, while it runs, which ends when this goes.
+    xwayland: Option<XWayland>,
     /// What manages XWayland's windows, once XWayland is ready.
     xwm: Option<X11Wm>,
     shm: ShmState,
@@ -713,6 +745,7 @@ impl State {
             compositor: CompositorState::new::<Self>(&handle),
             xdg_shell: XdgShellState::new::<Self>(&handle),
             xwayland_shell: XWaylandShellState::new::<Self>(&handle),
+            xwayland: None,
             xwm: None,
             shm: ShmState::new::<Self>(&handle, []),
             seat_state,
@@ -1200,9 +1233,10 @@ impl State {
 }
 
 /// The surface that `window` draws on, which an X11 window has once
-/// XWayland has associated one with it.
+/// XWayland has associated one with it, and until XWayland ends.
 fn surface_of(window: &Window) -> Option<WlSurface> {
-    window.wl_surface().map(std::borrow::Cow::into_owned)
+    let surface = window.wl_surface()?.into_owned();
+    surface.is_alive().then_some(surface)
 }
 
 /// Draws `surface`'s shared-memory buffer, if it has one, with its top
@@ -1295,9 +1329,12 @@ impl CompositorHandler for State {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        if let Some(xwayland) = client.get_data::<XWaylandClientData>() {
+            return &xwayland.compositor_state;
+        }
         match client.get_data::<ClientState>() {
             Some(state) => &state.compositor,
-            None => unreachable!("every client is inserted with a ClientState"),
+            None => unreachable!("every client but XWayland is inserted with a ClientState"),
         }
     }
 
@@ -1496,6 +1533,20 @@ impl XwmHandler for State {
     fn resize_request(&mut self, _: XwmId, _: X11Surface, _: u32, _: ResizeEdge) {}
 
     fn move_request(&mut self, _: XwmId, _: X11Surface, _: u32) {}
+
+    /// XWayland has ended, and its windows with it.
+    fn disconnected(&mut self, _: XwmId) {
+        self.xwm = None;
+        self.xwayland = None;
+        let x11: Vec<Window> = (self.space.elements())
+            .filter(|window| window.is_x11())
+            .cloned()
+            .collect();
+        for window in x11 {
+            self.damage_window(&window);
+            self.space.unmap_elem(&window);
+        }
+    }
 }
 
 delegate_compositor!(State);
@@ -1511,6 +1562,24 @@ mod tests {
     use vmm::gpu::QUIET;
 
     // spec(OS): **Settled results.** An action returns once the screen has stopped changing, which the compositor knows from its damage tracking.
+    // XWayland writes its display number and the newline after it apart,
+    // so a pipe it has written only part to hasn't hung up.
+    #[test]
+    fn a_pipe_hangs_up_once_its_writer_has_gone_and_nothing_is_left_in_it() {
+        use std::io::{Read, Write};
+        let (mut reader, mut writer) = io::pipe().unwrap();
+        assert!(!hung_up(reader.as_fd()));
+        writer.write_all(b"0").unwrap();
+        let mut number = [0];
+        reader.read_exact(&mut number).unwrap();
+        assert!(!hung_up(reader.as_fd()));
+        writer.write_all(b"\n").unwrap();
+        drop(writer);
+        assert!(!hung_up(reader.as_fd()));
+        reader.read_exact(&mut number).unwrap();
+        assert!(hung_up(reader.as_fd()));
+    }
+
     #[test]
     fn a_wait_hears_of_each_draw_though_it_looks_only_after_both() {
         let drawn = Drawn::default();

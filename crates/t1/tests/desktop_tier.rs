@@ -433,7 +433,7 @@ fn a_desktop_run_takes_shares_beside_its_os_layers() {
 /// Starts a session bus with `dbus-launch`, asks the bus for the machine id
 /// it read, through a client that connects to it, prints that and the
 /// guest's `/etc/machine-id`, and stops the bus.
-const SESSION_BUS: &str = "eval \"$(dbus-launch --sh-syntax)\" && \
+const SESSION_BUS: &str = "bus=$(dbus-launch --sh-syntax) && eval \"$bus\" && \
     id=$(dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus \
     /org/freedesktop/DBus org.freedesktop.DBus.Peer.GetMachineId); \
     status=$?; kill \"$DBUS_SESSION_BUS_PID\"; echo \"$id\"; cat /etc/machine-id; exit $status";

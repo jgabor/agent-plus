@@ -82,9 +82,8 @@
 //! A compositor that fails takes the connection that started it along.
 //! Before the harness starts, the init also serves the built-in MCP server,
 //! as [`mcp`] says, and writes a random machine id at [`MACHINE_ID`], in
-//! place of what the root had there, as systemd would on a first boot, so
-//! that a program can start a D-Bus session bus. A boot with no desktop has
-//! none of them.
+//! place of what the root had there, so that a program can start a D-Bus
+//! session bus. A boot with no desktop has none of them.
 //!
 //! The init doesn't change user itself. std spawns a program that changes
 //! user through a Unix socket, and the guest kernel has none. So the init

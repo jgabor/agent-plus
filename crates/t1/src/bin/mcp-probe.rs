@@ -343,9 +343,9 @@ fn launched(argv: &[&str]) -> String {
         variables.sort();
         variables
     };
-    // `same`, then each variable that the program has and the harness
-    // hasn't, after a `+`, and each the harness has and the program hasn't,
-    // after a `-`.
+    // Each variable that the program has and the harness hasn't, after a
+    // `+`, and each the harness has and the program hasn't, after a `-`, or
+    // `same` when there are none.
     let (program, harness) = (
         environment(process.join("environ").to_str().unwrap()),
         environment("/proc/self/environ"),
@@ -353,14 +353,18 @@ fn launched(argv: &[&str]) -> String {
     let differ = |sign: &str, from: &[Vec<u8>], without: &[Vec<u8>]| -> Vec<String> {
         (from.iter())
             .filter(|variable| !variable.is_empty() && !without.contains(variable))
-            .map(|variable| format!(" {sign}{}", String::from_utf8_lossy(variable)))
+            .map(|variable| format!("{sign}{}", String::from_utf8_lossy(variable)))
             .collect()
     };
-    let environment = ["same".to_owned()]
-        .into_iter()
-        .chain(differ("+", &program, &harness))
-        .chain(differ("-", &harness, &program))
-        .collect::<String>();
+    let differences = [
+        differ("+", &program, &harness),
+        differ("-", &harness, &program),
+    ]
+    .concat();
+    let environment = match differences.is_empty() {
+        true => "same".to_owned(),
+        false => differences.join(" "),
+    };
     let stream = |fd: u8| {
         let target = fs::read_link(process.join("fd").join(fd.to_string())).unwrap();
         target.display().to_string()

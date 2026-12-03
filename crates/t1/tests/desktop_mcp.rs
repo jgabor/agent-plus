@@ -592,15 +592,15 @@ fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_
 
     // The program runs as `agent`, the init's child, in a group of its own,
     // with the harness's environment, and the accessibility bus's, and its
-    // directory, and nothing to read or write. Its title is its argument as it was given, which no shell
-    // split.
+    // directory, and nothing to read or write. Its title is its argument as
+    // it was given, which no shell split.
     assert_eq!(
         said(&results[0]),
         done("Opened window 1. The screen settled.")
     );
     assert_eq!(
         String::from_utf8_lossy(launched[0]),
-        "uid 1000 ppid 1 group own directory same environment same \
+        "uid 1000 ppid 1 group own directory same environment \
          +ACCESSIBILITY_ENABLED=1 +AT_SPI_BUS_ADDRESS=unix:path=/run/user/1000/at-spi-bus \
          input /dev/null output /dev/null error /dev/null"
     );
@@ -909,11 +909,13 @@ const find = (element, found) =>
 const launched = await call("launch", { command: ["chromium", page] });
 console.log(`launch ${said(launched)}`);
 const window = Number(/Opened window (\d+)/.exec(said(launched))[1]);
-const title = async (was) => {
+// The window's title once it is `want`, or what it is after a minute, a
+// guard far past the time Chromium takes.
+const title = async (want) => {
   for (let tries = 0; ; tries++) {
     const windows = JSON.parse((await call("windows", {})).content[0].text);
     const now = windows.find((listed) => listed.id === window).title;
-    if (now !== was || tries === 20) return now;
+    if (now === want || tries === 240) return now;
     await sleep(250);
   }
 };
@@ -927,16 +929,15 @@ if (!button) throw new Error(`no button: ${said(tree)}`);
 const { id, role, actions, x, y, width, height, children } = button;
 console.log(`button ${JSON.stringify({ role, actions, placed: [x, y, width, height].every(Number.isInteger), children })}`);
 const press = { window, element: id, action: actions[0] };
-let was = await title("");
-console.log(`title ${was}`);
+console.log(`title ${await title("Ready - Chromium")}`);
 console.log(`act ${said(await call("ui_act", press))}`);
-console.log(`title ${(was = await title(was))}`);
+console.log(`title ${await title("Pressed 1 - Chromium")}`);
 const steps = [{ name: "ui_tree", arguments: { window } }, { name: "ui_act", arguments: press }];
 console.log(`batch ${said(await call("batch", { steps }))}`);
-console.log(`title ${(was = await title(was))}`);
+console.log(`title ${await title("Pressed 2 - Chromium")}`);
 const middle = { x: x + Math.floor(width / 2), y: y + Math.floor(height / 2) };
 console.log(`click ${said(await call("click", middle))}`);
-console.log(`title ${(was = await title(was))}`);
+console.log(`title ${await title("Pressed 3 - Chromium")}`);
 console.log(`no window ${said(await call("ui_tree", { window: 99 }))}`);
 console.log(`no action ${said(await call("ui_act", { ...press, action: "toss" }))}`);
 const stranger = { window, element: "/org/a11y/atspi/accessible/nothing", action: actions[0] };
@@ -1004,11 +1005,7 @@ fn a_program_in_the_guest_presses_chromium_s_button_by_its_name_in_the_ui_tree()
     assert_eq!(lines[2], "title Ready - Chromium");
     assert!(settled(lines[3], "act"), "{stdout}");
     assert_eq!(lines[4], "title Pressed 1 - Chromium");
-    assert!(
-        lines[5] == format!("batch Ran 2 of 2 steps. | {SETTLED}")
-            || lines[5] == format!("batch Ran 2 of 2 steps. | {UNSETTLED}"),
-        "{stdout}"
-    );
+    assert!(settled(lines[5], "batch Ran 2 of 2 steps. |"), "{stdout}");
     assert_eq!(lines[6], "title Pressed 2 - Chromium");
     // The button's place is on the screen, where a click presses it too.
     assert!(settled(lines[7], "click"), "{stdout}");

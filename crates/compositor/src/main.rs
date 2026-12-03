@@ -1,11 +1,11 @@
 //! The compositor in the guest. It serves clients on the listening socket
 //! it is given as its standard input, as inetd gives one, so whatever
-//! starts it owns the socket. It binds the accessibility bus beside it. When its standard output is a socket, that is
-//! a client's connection, which whatever started it accepted, and which it
-//! serves first. It takes both from their places, and leaves `/dev/null`
-//! there, so that it holds no second copy, and no child inherits one. It
-//! draws on the guest's display, and takes the guest's keyboard and
-//! pointer.
+//! starts it owns the socket. It binds the accessibility bus beside it.
+//! When its standard output is a socket, that is a client's connection,
+//! which whatever started it accepted, and which it serves first. It takes
+//! both from their places, and leaves `/dev/null` there, so that it holds no
+//! second copy, and no child inherits one. It draws on the guest's display,
+//! and takes the guest's keyboard and pointer.
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {

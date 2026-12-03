@@ -6,8 +6,9 @@
 //! screen that nothing draws. Beside the socket, it serves the
 //! accessibility bus, as [`atspi`] says, and keeps each app's connection
 //! by the app's process ID. A window's UI tree comes from the connection
-//! of the process that opened the window. On the guest's devices, it draws them on the
-//! virtio-gpu display, and takes the virtio-input keyboard and pointer.
+//! of the process that opened the window. On the guest's devices, it draws
+//! them on the virtio-gpu display, and takes the virtio-input keyboard and
+//! pointer.
 //!
 //! On the guest's devices, a connection to the socket from root is the
 //! init's, and not a client's, because the compositor runs as `agent`, and
@@ -161,13 +162,13 @@ impl Apps {
     /// it had, and drops each connection of a process that has ended.
     fn add(&self, pid: u32, app: App) {
         let mut apps = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        // SAFETY: `kill` takes no pointer, and signal 0 sends nothing.
-        apps.retain(|(other, _)| *other != pid && unsafe { libc::kill(*other as i32, 0) } == 0);
+        apps.retain(|(other, _)| *other != pid && alive(*other));
         apps.push((pid, Arc::new(Mutex::new(app))));
     }
 
     /// What `call` gives on the connection of the process `pid`, or why
-    /// it failed. A connection that the app closed is dropped.
+    /// it failed. A connection that the app closed, or that
+    /// [`atspi`] ended, is dropped.
     fn call<T>(&self, pid: u32, call: impl FnOnce(&mut App) -> io::Result<T>) -> Result<T, String> {
         let apps = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let found = apps.iter().find(|(other, _)| *other == pid);
@@ -180,6 +181,7 @@ impl Apps {
                 io::ErrorKind::UnexpectedEof
                     | io::ErrorKind::BrokenPipe
                     | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
             )
         {
             let mut apps = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -540,6 +542,14 @@ impl TryFrom<UnixListener> for Socket {
         bus.set_nonblocking(true)?;
         Ok(Self { display, bus })
     }
+}
+
+/// Whether the process `pid` is there, which it is too when it runs as
+/// another user, whom no signal can reach.
+fn alive(pid: u32) -> bool {
+    // SAFETY: `kill` takes no pointer, and signal 0 sends nothing.
+    let signaled = unsafe { libc::kill(pid as i32, 0) };
+    signaled == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 /// Takes an app's connection to the accessibility bus on a thread of its

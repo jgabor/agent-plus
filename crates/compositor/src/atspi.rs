@@ -12,8 +12,11 @@
 //! with more than [`MAX_ACTIONS`], a message larger than [`MAX_MESSAGE`], and
 //! an app that doesn't finish answering within [`TIME_LIMIT`] are each an
 //! error. An app connects once, so its connection stays after an error.
-//! What the app sent waits until it parses, and a reply that comes after
-//! its call gave up is passed over.
+//! What the app sent waits until it parses, a message that is too long is
+//! passed over, and so is a reply that comes after its call gave up. Only
+//! a header that doesn't parse ends the connection, as
+//! [`ErrorKind::ConnectionAborted`] says, because no later message can be
+//! found after it.
 //!
 //! `zbus` writes and parses the messages and the lines of the handshake, and
 //! this module does its own I/O on a blocking socket, so no async runtime
@@ -258,6 +261,12 @@ pub struct App {
     buffer: Vec<u8>,
     /// When the call in progress gives up.
     deadline: Instant,
+    /// The bytes still to pass over of a message longer than
+    /// [`MAX_MESSAGE`].
+    skip: usize,
+    /// Whether the app sent a header that doesn't parse, after which no
+    /// later message can be found.
+    lost: bool,
 }
 
 impl App {
@@ -271,6 +280,8 @@ impl App {
             stream,
             buffer: Vec::new(),
             deadline: Instant::now() + TIME_LIMIT,
+            skip: 0,
+            lost: false,
         };
         // A client starts with one NUL byte, before the first line.
         while app.buffer.is_empty() {
@@ -506,6 +517,7 @@ impl App {
     }
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.check_lost()?;
         self.stream.set_write_timeout(Some(self.left()?))?;
         self.stream.write_all(bytes).map_err(timed_out)
     }
@@ -529,12 +541,32 @@ impl App {
     }
 
     /// Reads one message.
+    /// A message longer than [`MAX_MESSAGE`] is an error, and is passed over
+    /// as it comes, so the next can be read.
     fn read_message(&mut self) -> io::Result<Message> {
+        while self.skip > 0 {
+            if self.buffer.is_empty() {
+                self.fill()?;
+            }
+            let passed = self.skip.min(self.buffer.len());
+            self.buffer.drain(..passed);
+            self.skip -= passed;
+        }
         while self.buffer.len() < PRIMARY {
             self.fill()?;
         }
-        let (_, len) = PrimaryHeader::parse_with_len(&self.buffer[..PRIMARY]).map_err(malformed)?;
+        let (_, len) = match PrimaryHeader::parse_with_len(&self.buffer[..PRIMARY]) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                self.lost = true;
+                return Err(io::Error::new(
+                    ErrorKind::ConnectionAborted,
+                    format!("the app sent a header that doesn't parse: {error}"),
+                ));
+            }
+        };
         if len > MAX_MESSAGE {
+            self.skip = len;
             return Err(too_many(format!("the app sent a message of {len} bytes")));
         }
         while self.buffer.len() < len {
@@ -547,6 +579,7 @@ impl App {
 
     /// Reads what the app has sent, or waits for it to send something.
     fn fill(&mut self) -> io::Result<()> {
+        self.check_lost()?;
         self.stream.set_read_timeout(Some(self.left()?))?;
         let mut chunk = [0; 8192];
         match self.stream.read(&mut chunk) {
@@ -568,6 +601,17 @@ impl App {
                 Ok(())
             }
             Err(error) => Err(error),
+        }
+    }
+
+    /// An error once the app sent a header that doesn't parse.
+    fn check_lost(&self) -> io::Result<()> {
+        match self.lost {
+            true => Err(io::Error::new(
+                ErrorKind::ConnectionAborted,
+                "the app's connection was dropped after a header that doesn't parse",
+            )),
+            false => Ok(()),
         }
     }
 
@@ -832,15 +876,19 @@ pub(crate) mod tests {
         assert_eq!(app.window("Demo").unwrap(), window);
     }
 
+    // spec(OS): A window's element is the one that its app names with the window's title, so two windows of one app with the same title both give the first one's tree.
     #[test]
     fn a_window_s_element_is_the_one_under_the_root_named_by_its_title() {
+        const SAME: &str = "/org/a11y/atspi/accessible/3";
         let [window, button, panel] = window();
+        let same = (SAME, window.1.clone());
         let root = Node {
             role: 75,
-            children: vec![PANEL, WINDOW],
+            children: vec![PANEL, WINDOW, SAME],
             ..Node::default()
         };
-        let (mut app, _served, _) = serve(&[(ROOT, root), window, button, panel]);
+        let (mut app, _served, _) = serve(&[(ROOT, root), window, button, panel, same]);
+        // Of two named alike, the first.
         assert_eq!(app.window("Demo").unwrap().id, WINDOW);
         assert_eq!(app.window("").unwrap().id, PANEL);
         let error = app.window("Other").unwrap_err();
@@ -858,6 +906,7 @@ pub(crate) mod tests {
         assert_eq!(acted.recv().unwrap(), 0);
     }
 
+    // spec(OS): A tree of more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions is a tool error, and so is an app that doesn't answer within 5 seconds.
     #[test]
     fn a_tree_with_more_elements_than_the_limit_is_an_error() {
         let root = Node {
@@ -869,6 +918,7 @@ pub(crate) mod tests {
         assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
     }
 
+    // spec(OS): A tree of more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions is a tool error, and so is an app that doesn't answer within 5 seconds.
     #[test]
     fn a_tree_deeper_than_the_limit_is_an_error() {
         // The element is its own child, so the tree never ends.
@@ -882,6 +932,7 @@ pub(crate) mod tests {
         assert!(error.to_string().contains("levels deep"), "{error}");
     }
 
+    // spec(OS): A tree of more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions is a tool error, and so is an app that doesn't answer within 5 seconds.
     #[test]
     fn a_tree_with_more_text_than_the_limit_is_an_error() {
         // Each name fits in a message, but not both in a tree.
@@ -980,9 +1031,13 @@ pub(crate) mod tests {
 
     #[test]
     fn a_reply_that_does_not_parse_is_an_error() {
+        // A header that doesn't parse leaves no way to find the next
+        // message, so the connection ends.
         let mut app = answering(|_| vec![b'X'; 64]);
         let error = app.window("").unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::InvalidData, "{error}");
+        assert_eq!(error.kind(), ErrorKind::ConnectionAborted, "{error}");
+        let error = app.window("").unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ConnectionAborted, "{error}");
 
         // A reply whose body has another type than the method's.
         let mut app = answering(|call| {
@@ -1008,16 +1063,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_message_longer_than_the_limit_is_an_error() {
-        let mut app = answering(|call| {
-            let long = "x".repeat(MAX_MESSAGE);
-            let reply = Message::method_return(&call.header()).build(&long);
+    fn a_message_longer_than_the_limit_is_an_error_and_the_next_is_read() {
+        let mut first = true;
+        let mut app = answering(move |call| {
+            let reply = match mem::take(&mut first) {
+                true => Message::method_return(&call.header()).build(&"x".repeat(MAX_MESSAGE)),
+                false => Message::error(&call.header(), "org.example.Error").build(&"no"),
+            };
             reply.unwrap().data().bytes().to_vec()
         });
         let error = app.window("").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
+        // The long message is passed over, and the app's next answer read.
+        let error = app.window("").unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Other, "{error}");
+        assert!(error.to_string().contains("org.example.Error"), "{error}");
     }
 
+    // spec(OS): A tree of more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions is a tool error, and so is an app that doesn't answer within 5 seconds.
     #[test]
     fn an_app_that_does_not_answer_in_time_is_an_error() {
         let (theirs, ours) = UnixStream::pair().unwrap();

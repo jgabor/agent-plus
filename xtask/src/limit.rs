@@ -323,7 +323,7 @@ fn signal(name: &str, pids: &[u32]) {
 /// process runs. One in uninterruptible sleep, `D`, stops as it wakes, so it
 /// counts. The limit is only a guard against a process that never stops.
 #[cfg(target_os = "linux")]
-fn stopped(pid: u32) {
+pub fn stopped(pid: u32) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while matches!(state(pid), Some('R' | 'S')) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(1));

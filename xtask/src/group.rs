@@ -8,17 +8,20 @@ use std::process::{Child, Command, Stdio};
 
 /// The shell and script that stop the group when `xtask` dies, as on Ctrl-C,
 /// which reaches only the group of `xtask`. Only `xtask` holds the other end
-/// of the watcher's input, so the input ends when `xtask` does. It runs the
-/// same `kill` as [`stop`], because dash's builtin refuses `--`.
+/// of the watcher's input, so the input ends when `xtask` does. If `xtask`
+/// dies while a step's late stop holds the group still, Linux wakes the group
+/// with `SIGHUP` and `SIGCONT`, so the watcher ignores `SIGHUP` to stop the
+/// group then. It runs the same `kill` as [`stop`], because dash's builtin
+/// refuses `--`.
 #[cfg(not(target_os = "macos"))]
-const WATCHER: [&str; 2] = ["sh", "read _; env kill -KILL -- \"-$$\""];
+const WATCHER: [&str; 2] = ["sh", "trap '' HUP; read _; env kill -KILL -- \"-$$\""];
 
 /// On macOS, a signal from inside the group ends with the sender, as [`stop`]
 /// says, so the watcher signals as [`stop`] does from a job in a group of its
 /// own. `set -m` gives it one in bash, which macOS always has, whatever its
-/// `sh` is. If `xtask` dies while [`stop`] holds the group still, macOS wakes
-/// the group with `SIGHUP` and `SIGCONT`, so the watcher ignores `SIGHUP` to
-/// stop the group then.
+/// `sh` is. If `xtask` dies while [`stop`] or a step's late stop holds the
+/// group still, macOS wakes the group with `SIGHUP` and `SIGCONT`, so the
+/// watcher ignores `SIGHUP` to stop the group then.
 #[cfg(target_os = "macos")]
 const WATCHER: [&str; 2] = [
     "/bin/bash",
@@ -112,6 +115,10 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
+    #[cfg(target_os = "linux")]
+    use std::time::Instant;
+    #[cfg(target_os = "linux")]
+    use {super::signal, crate::limit, std::env, std::process};
 
     /// Two shells, one in the background, that each start a `sleep` again
     /// whenever one ends, as a script goes on to its next line. Each says when
@@ -139,7 +146,7 @@ mod tests {
     /// What the shells say once every process that holds `out` ends, or
     /// nothing if one doesn't. The limit only guards against a hang, since a
     /// process the stop missed never ends.
-    fn said_by_the_end(mut out: BufReader<ChildStdout>) -> Option<String> {
+    fn said_by_the_end(mut out: BufReader<impl Read + Send + 'static>) -> Option<String> {
         let (ended, end) = mpsc::channel();
         thread::spawn(move || {
             let mut said = String::new();
@@ -176,5 +183,67 @@ mod tests {
         let _ = process.wait();
         let said = said.expect("a process of the group outlived its watcher's stop");
         assert_eq!(said, "", "a shell ran on after its watcher's stop began");
+    }
+
+    /// Set when the test below runs again to play its `xtask`.
+    #[cfg(target_os = "linux")]
+    const XTASK: &str = "XTASK_GROUP_TEST_XTASK";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_watcher_whose_xtask_dies_while_its_group_is_held_still_leaves_nothing_running() {
+        if env::var_os(XTASK).is_some() {
+            // A member that ignores `SIGHUP`, in a group held still as
+            // `stop_late` holds it, when `xtask` dies.
+            let (mut member, watcher) = start(
+                Command::new("sh")
+                    .args(["-c", "trap '' HUP; echo; exec sleep 1000"])
+                    .stdout(Stdio::piped()),
+            )
+            .unwrap();
+            let mut started = BufReader::new(member.stdout.take().unwrap());
+            started.read_line(&mut String::new()).unwrap();
+            // At a step's limit, the watcher waits for its input, past where
+            // it sets its traps. Its shell sleeps only in that wait.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while limit::state(watcher.group()) != Some('S') {
+                assert!(Instant::now() < deadline, "the watcher never waited");
+                thread::sleep(Duration::from_millis(1));
+            }
+            eprintln!("{}", watcher.group());
+            signal(watcher.group(), "-STOP");
+            for pid in [watcher.group(), member.id()] {
+                limit::stopped(pid);
+                assert_eq!(limit::state(pid), Some('T'), "the group didn't stop");
+            }
+            process::exit(0);
+        }
+        // In a session of its own, the group is orphaned when this `xtask`
+        // dies, whatever adopts it. Its member holds `xtask`'s stderr.
+        let mut xtask = Command::new("setsid")
+            .arg(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "group::tests::a_watcher_whose_xtask_dies_while_its_group_is_held_still_leaves_nothing_running",
+                "--nocapture",
+            ])
+            .env(XTASK, "")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(xtask.stderr.take().unwrap());
+        let mut group = String::new();
+        out.read_line(&mut group).unwrap();
+        let group: u32 =
+            (group.trim().parse()).unwrap_or_else(|_| panic!("the stand-in xtask said {group:?}"));
+        let said = said_by_the_end(out);
+        let _ = xtask.wait();
+        if said.is_none() {
+            stop(group);
+        }
+        let said = said.expect("a process of the group outlived its watcher");
+        assert_eq!(said, "", "the stand-in xtask failed");
     }
 }

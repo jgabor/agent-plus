@@ -198,12 +198,49 @@ fn started_as(root: u32, program: &[u8]) -> u32 {
     found[0]
 }
 
-/// Whether the process `pid` exists and isn't a zombie.
+/// Whether the process `pid` exists and hasn't exited.
 fn running(pid: u32) -> bool {
-    fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|stat| Some(stat.rsplit_once(") ")?.1.chars().next()? != 'Z'))
-        .unwrap_or(false)
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| alive(&stat))
+}
+
+/// Whether a process whose `/proc/<pid>/stat` reads `stat` hasn't exited.
+/// One that has is a zombie, `Z`, until it is reaped, and then dead, `X`,
+/// until the kernel releases it.
+fn alive(stat: &str) -> bool {
+    stat.rsplit_once(") ")
+        .and_then(|(_, rest)| rest.chars().next())
+        .is_some_and(|state| !matches!(state, 'Z' | 'X'))
+}
+
+/// The network process ends before its `ap run`, which never reaps it, so
+/// the process that `ap run` leaves it to can reap it while the floor reads
+/// it. The floor then reads it as a zombie and then as dead, and each
+/// reading says it ended.
+#[test]
+fn a_process_that_its_reaper_is_reaping_has_ended() {
+    assert!(running(process::id()));
+    let mut child = Started(Command::new("true").spawn().unwrap());
+    // SAFETY: all zeroes is a valid `siginfo_t`.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // Until it has exited, and without reaping it.
+    // SAFETY: `info` outlives the call, and `waitid` writes nothing else.
+    let waited = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            child.0.id(),
+            &mut info,
+            libc::WEXITED | libc::WNOWAIT,
+        )
+    };
+    assert_eq!(waited, 0, "{}", io::Error::last_os_error());
+    let zombie = fs::read_to_string(format!("/proc/{}/stat", child.0.id())).unwrap();
+    assert!(!alive(&zombie), "{zombie}");
+    // A reaper's wait marks it dead, before the kernel releases it.
+    let (command, rest) = zombie.rsplit_once(") ").unwrap();
+    assert!(rest.starts_with('Z'), "{zombie}");
+    let dead = format!("{command}) X{}", &rest[1..]);
+    assert!(!alive(&dead), "{dead}");
+    child.0.wait().unwrap();
 }
 
 fn status_field(status: &str, field: &str) -> Option<u32> {

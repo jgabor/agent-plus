@@ -66,6 +66,7 @@ use smithay::wayland::shm::{self, ShmHandler, ShmState};
 use smithay::{
     delegate_compositor, delegate_output, delegate_seat, delegate_shm, delegate_xdg_shell,
 };
+use std::cell::Cell;
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
@@ -84,6 +85,10 @@ const INIT_WAIT: Duration = Duration::from_secs(10);
 
 /// A window's ID, which its [`Window`]'s user data holds.
 struct Id(u32);
+
+/// Where a window was last asked to have its top left corner, which its
+/// [`Window`]'s user data holds. It is there whenever it fits.
+struct At(Cell<Point<i32, Logical>>);
 
 /// What a window shows: `width` by `height` pixels of four bytes, blue,
 /// green, red, and one unused, row by row with no gap between rows.
@@ -759,8 +764,8 @@ impl State {
 
     /// Moves the window with the ID `id` to `to`, as [`State::place`]
     /// says, and asks it to take `size`, no larger than the screen, when
-    /// one is given. A point off the screen is refused, as the host refuses
-    /// one.
+    /// one is given, which places it again once it does. A point off the
+    /// screen is refused, as the host refuses one.
     fn move_window(
         &mut self,
         id: u32,
@@ -775,25 +780,29 @@ impl State {
                 "({x}, {y}) is outside the {width} by {height} screen"
             ));
         }
-        let size = match size {
-            Some((width, height)) => {
-                let size = (i32::from(width).min(SIZE.0), i32::from(height).min(SIZE.1));
-                self.resize(id, size)?;
-                size
-            }
-            None => self::size(&window),
-        };
-        self.place(&window, (x, y).into(), size);
+        if let Some((width, height)) = size {
+            let size = (i32::from(width).min(SIZE.0), i32::from(height).min(SIZE.1));
+            self.resize(id, size)?;
+        }
+        if let Some(at) = window.user_data().get::<At>() {
+            at.0.set((x, y).into());
+        }
+        self.place(&window);
         Ok(())
     }
 
-    /// Puts `window`, at `size`, with its top left corner at `to`, or as
-    /// far left and up of it as the window needs to be wholly on the
-    /// screen, and keeps its place among the windows over and under it.
-    fn place(&mut self, window: &Window, to: Point<i32, Logical>, size: (i32, i32)) {
+    /// Puts `window` with its top left corner where it was last asked to
+    /// be, or as far left and up of it as the window needs to be wholly on
+    /// the screen at its [`size`], and keeps its place among the windows
+    /// over and under it.
+    fn place(&mut self, window: &Window) {
+        let Some(at) = window.user_data().get::<At>() else {
+            return;
+        };
+        let (at, (width, height)) = (at.0.get(), size(window));
         let to: Point<i32, Logical> = (
-            to.x.min(SIZE.0 - size.0).max(0),
-            to.y.min(SIZE.1 - size.1).max(0),
+            at.x.min(SIZE.0 - width).max(0),
+            at.y.min(SIZE.1 - height).max(0),
         )
             .into();
         if self.space.element_location(window) == Some(to) {
@@ -1176,10 +1185,8 @@ impl CompositorHandler for State {
             self.damage
                 .extend(before.into_iter().chain(after).map(rect));
         }
-        if before != after
-            && let Some(location) = self.space.element_location(&window)
-        {
-            self.place(&window, location, size(&window));
+        if before != after {
+            self.place(&window);
         }
         if mapped {
             self.keyboard.clone().set_focus(
@@ -1214,6 +1221,7 @@ impl XdgShellHandler for State {
         surface.with_pending_state(|state| state.bounds = Some(SIZE.into()));
         let window = Window::new_wayland_window(surface);
         window.user_data().insert_if_missing(|| Id(self.next_id));
+        (window.user_data()).insert_if_missing(|| At(Cell::new((0, 0).into())));
         self.next_id = self.next_id.saturating_add(1);
         self.space.map_element(window, (0, 0), false);
     }

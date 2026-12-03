@@ -605,9 +605,14 @@ struct State {
     /// waits to hear that it can draw again.
     committed: bool,
     started: Instant,
-    /// Where the pointer is, and whether it moved since clients last heard.
+    /// Where the pointer is.
     cursor: Point<f64, Logical>,
-    moved: bool,
+    /// Where the pointer was, and the surface it was over with that
+    /// surface's top left corner, when clients last heard.
+    told: (
+        Point<f64, Logical>,
+        Option<(WlSurface, Point<f64, Logical>)>,
+    ),
     /// Whether the pointer told clients something since its last frame.
     in_frame: bool,
     /// The ID the next window gets.
@@ -673,7 +678,7 @@ impl State {
             committed: false,
             started: Instant::now(),
             cursor: (0.0, 0.0).into(),
-            moved: false,
+            told: ((0.0, 0.0).into(), None),
             in_frame: false,
             next_id: 1,
             display: handle,
@@ -964,11 +969,9 @@ impl State {
         match (kind, code) {
             (EV_ABS, ABS_X) => {
                 self.cursor.x = f64::from(value.clamp(0, SIZE.0 - 1));
-                self.moved = true;
             }
             (EV_ABS, ABS_Y) => {
                 self.cursor.y = f64::from(value.clamp(0, SIZE.1 - 1));
-                self.moved = true;
             }
             (EV_KEY, button) if BUTTONS.contains(&button) => {
                 self.move_pointer(time);
@@ -1033,9 +1036,11 @@ impl State {
         }
     }
 
-    /// Tells clients where the pointer moved, if it did.
+    /// Tells clients where the pointer is, if it moved since they last
+    /// heard, or a window opened, closed, or moved under it.
     fn move_pointer(&mut self, time: u32) {
-        if !mem::take(&mut self.moved) {
+        let now = (self.cursor, self.surface_under(self.cursor));
+        if now == self.told {
             return;
         }
         let event = MotionEvent {
@@ -1043,8 +1048,8 @@ impl State {
             serial: SERIAL_COUNTER.next_serial(),
             time,
         };
-        let focus = self.surface_under(self.cursor);
-        self.pointer.clone().motion(self, focus, &event);
+        self.told = now.clone();
+        self.pointer.clone().motion(self, now.1, &event);
         self.in_frame = true;
     }
 

@@ -1,0 +1,235 @@
+#!/bin/sh
+set -eu
+
+# Builds an agent with `OS desktop` on the fake harness, which calls the
+# built-in MCP server's computer-use tools from lines of its prompt. Before
+# the first call, and after the last, the harness serves a page and waits,
+# so that `ap exec` can look for the compositor in the guest. The calls take
+# a screenshot, launch Chromium on a page from an `ADD`, click its button by
+# position, type into its field, and read the window's new title from the
+# window list. Then they close that window, and run the same steps as one
+# batch. Nothing needs the internet in the guest, or a display on the host.
+
+# The journey puts the fake harness next to `ap`. It reaches the agent as its
+# Claude Code, as in step 7.
+fake=$(command -v fake-harness)
+if command -v sha256sum >/dev/null; then
+  digest=$(sha256sum "$fake" | cut -d ' ' -f 1)
+else
+  digest=$(shasum -a 256 "$fake" | cut -d ' ' -f 1)
+fi
+mkdir -p "$XDG_CACHE_HOME/ap" desk
+cp "$fake" "$XDG_CACHE_HOME/ap/$digest"
+printf 'AGENT claude\nNETWORK -\nPOLICY +\n' >grants
+
+# The page's button fills most of the window, so a click at the middle of
+# the screen finds it under Chromium's own bar. Pressing it counts, and
+# moves the keyboard to the field. The title says both.
+cat >desk/page.html <<'EOF'
+<!doctype html>
+<meta charset="utf-8">
+<title>pressed 0 typed </title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  button { position: fixed; left: 0; top: 0; width: 100%; height: 80%; }
+  input { position: fixed; left: 0; bottom: 0; width: 100%; height: 20%; }
+</style>
+<button id="press">Press</button>
+<input id="field" aria-label="Field">
+<script>
+  let pressed = 0;
+  const show = () => {
+    document.title = `pressed ${pressed} typed ${field.value}`;
+  };
+  press.onclick = () => {
+    pressed += 1;
+    show();
+    field.focus();
+  };
+  field.oninput = show;
+</script>
+EOF
+cat >desk/Agentfile <<'EOF'
+AGENT claude:0.0.0
+OS desktop
+NETWORK -
+PORT 8016
+ADD page.html /home/agent/page.html
+EOF
+echo "HARNESS claude 0.0.0 $digest" >desk/Agentfile.lock
+if ! ap build --approve=grants desk </dev/null >/dev/null 2>desk.build; then
+  echo "ap build desk failed:" >&2
+  cat desk.build >&2
+  exit 1
+fi
+
+# Each launch asks for a window as large as the screen, and the second has a
+# profile of its own, so it needn't wait for the first Chromium to exit.
+chromium='"chromium","--app=file:///home/agent/page.html","--window-size=1280,800"'
+second="$chromium,\"--user-data-dir=/home/agent/second\""
+prompt="serve 8016 before
+call ap screenshot {}
+call ap launch {\"command\":[$chromium]}
+call ap click {\"x\":640,\"y\":300}
+call ap type {\"text\":\"journey\"}
+call ap windows {}
+call ap close {\"window\":1}
+call ap batch {\"steps\":[{\"name\":\"launch\",\"arguments\":{\"command\":[$second]}},{\"name\":\"click\",\"arguments\":{\"x\":640,\"y\":300}},{\"name\":\"type\",\"arguments\":{\"text\":\"journey\"}}]}
+call ap windows {}
+serve 8016 after"
+
+# The run, and what holds it, so that neither outlasts the script.
+run=""
+held=""
+cleanup() {
+  if [ -n "$run" ]; then
+    timeout -k 5 30 ap stop "$run" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$held" ]; then
+    kill "$held" 2>/dev/null || true
+    wait "$held" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+# The timeout stops a run that hangs, and with it the VM that its `ap run`
+# holds.
+timeout -k 10 360 ap run desk -p "$prompt" </dev/null >desk.out 2>desk.err &
+held=$!
+
+# Fails unless the run prints its `$1`th line that starts with `serving`
+# within `$2` seconds.
+serving() {
+  tries=0
+  until [ "$(grep -c '^serving http://127.0.0.1:8016/$' desk.out)" -ge "$1" ]; do
+    if [ "$tries" -ge "$2" ] || ! kill -0 "$held" 2>/dev/null; then
+      echo "the agent didn't serve port 8016 a time $1 within $2 seconds:" >&2
+      cat desk.out desk.err >&2
+      exit 1
+    fi
+    sleep 1
+    tries=$((tries + 1))
+  done
+}
+
+# Fails unless `$1` processes in the guest run the compositor, and says
+# that `$2`. The pattern can't match its own `grep`.
+compositors() {
+  got=$(timeout -k 5 60 ap exec "$run" sh -c \
+    "grep -ls '/usr/lib/ap/composito[r]' /proc/[0-9]*/cmdline | wc -l" \
+    </dev/null) || {
+    echo "ap exec $run, which counts the compositors, exited $?" >&2
+    exit 1
+  }
+  if [ "$got" != "$1" ]; then
+    echo "$got processes in the guest run the compositor, not $1, $2" >&2
+    exit 1
+  fi
+}
+
+# Answers the page that the agent serves, so that it goes on.
+answer() {
+  if ! curl -fsS --max-time 30 "$url" >/dev/null 2>answer.err; then
+    echo "the host couldn't reach $url:" >&2
+    cat answer.err desk.out desk.err >&2
+    exit 1
+  fi
+}
+
+# A desktop run's VM grows, so its first page can take longer.
+serving 1 120
+url=$(sed -n \
+  's|^ap: forwarding \(http://127\.0\.0\.1:[0-9]*/\) to port 8016 in the guest$|\1|p' \
+  desk.err)
+if [ -z "$url" ]; then
+  echo "ap run didn't print the URL of port 8016:" >&2
+  cat desk.err >&2
+  exit 1
+fi
+run=$(ap ps 2>/dev/null | awk '$2 == "desk" { print $1; exit }')
+if [ -z "$run" ]; then
+  echo "ap ps doesn't list the run of desk:" >&2
+  ap ps >&2 || true
+  exit 1
+fi
+compositors 0 'because nothing has used the desktop yet'
+answer
+# Chromium starts twice, which takes the longest.
+serving 2 200
+compositors 1 'because the first call started it'
+answer
+status=0
+wait "$held" || status=$?
+held=""
+run=""
+if [ "$status" -ne 0 ]; then
+  echo "ap run desk exited $status, not 0:" >&2
+  cat desk.out desk.err >&2
+  exit 1
+fi
+
+# The result of the `$1`th call, which fails unless it called the tool `$2`.
+result() {
+  line=$(grep '^called ap ' desk.out | sed -n "$1p")
+  case $line in
+    "called ap $2 "*) printf '%s\n' "${line#"called ap $2 "}" ;;
+    *)
+      echo "call $1 isn't to $2:" >&2
+      cat desk.out >&2
+      exit 1
+      ;;
+  esac
+}
+
+# Fails unless the result of the `$1`th call, to `$2`, has `$3`, and says
+# what it shows if it doesn't.
+shows() {
+  result "$1" "$2" >"call$1"
+  if ! grep -qF -- "$3" "call$1"; then
+    echo "call $1, to $2, should have $3, because $4:" >&2
+    cat "call$1" >&2
+    exit 1
+  fi
+}
+
+# Fails if the result of the `$1`th call, to `$2`, has `$3`.
+hides() {
+  result "$1" "$2" >"call$1"
+  if grep -qF -- "$3" "call$1"; then
+    echo "call $1, to $2, has $3, and shouldn't, because $4:" >&2
+    cat "call$1" >&2
+    exit 1
+  fi
+}
+
+if [ "$(grep -c '^called ap ' desk.out)" -ne 8 ]; then
+  echo "the agent should have made 8 calls:" >&2
+  cat desk.out desk.err >&2
+  exit 1
+fi
+
+# The screenshot is a PNG of the whole screen, 1280 by 800 pixels, as its
+# header says.
+shows 1 screenshot '"mimeType":"image/png"' 'a screenshot is a PNG'
+sed -n 's/.*"data":"\([^"]*\)".*/\1/p' call1 | base64 -d >screen.png
+size=$(od -An -tx1 -j16 -N8 screen.png | tr -d ' \n')
+if [ "$size" != 0000050000000320 ]; then
+  echo "the screenshot isn't 1280 by 800 pixels, but $size as hex:" >&2
+  exit 1
+fi
+
+settled='The screen settled.'
+shows 2 launch "Opened window 1. $settled" 'Chromium opens the first window'
+shows 3 click "Done. $settled" 'the click settles'
+shows 4 type "Done. $settled" 'the typing settles'
+shows 5 windows '"id":1,"title":"pressed 1 typed journey"' \
+  'the click pressed the button once, and the typing went into the field'
+shows 6 close "Done. $settled" 'closing settles'
+
+# The batch's result says how many steps ran, and then the typing's.
+shows 7 batch "Ran 3 of 3 steps." 'every step of the batch ran'
+shows 7 batch "Done. $settled" 'the batch'\''s last step settles'
+shows 8 windows '"id":2,"title":"pressed 1 typed journey"' \
+  'the batch pressed the button of the second window, and typed in its field'
+hides 8 windows '"id":1,' 'the first window closed'

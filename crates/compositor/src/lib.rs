@@ -210,7 +210,8 @@ impl Drawn {
     fn at(waits: &Waits, wait: u64, now: Instant) -> Settle {
         (waits.each.iter())
             .find(|(number, _)| *number == wait)
-            .map_or(Settle::Settled, |(_, settling)| settling.at(now))
+            .map(|(_, settling)| settling.at(now))
+            .expect("only the wait itself ends its wait")
     }
 }
 
@@ -1298,15 +1299,17 @@ mod tests {
         let drawn = Drawn::default();
         let change = Instant::now();
         let wait = drawn.start(change);
-        let after = |millis| change + Duration::from_millis(millis);
         // Two draws, never a quiet time apart, come before the wait looks.
-        drawn.drew_at(after(100));
-        drawn.drew_at(after(300));
+        // The second comes more than a quiet time after the change, so a
+        // wait that heard only it would think the screen had settled.
+        let (first, second) = (change + QUIET * 2 / 3, change + QUIET * 4 / 3);
+        drawn.drew_at(first);
+        drawn.drew_at(second);
         let waits = drawn.waits.lock().unwrap();
         assert_eq!(
-            Drawn::at(&waits, wait, after(310)),
-            Settle::Until(after(300) + QUIET)
+            Drawn::at(&waits, wait, second),
+            Settle::Until(second + QUIET)
         );
-        assert_eq!(Drawn::at(&waits, wait, after(300) + QUIET), Settle::Settled);
+        assert_eq!(Drawn::at(&waits, wait, second + QUIET), Settle::Settled);
     }
 }

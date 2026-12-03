@@ -22,6 +22,11 @@
 //! - `mcp <name>` starts the stdio MCP server `<name>` from the file that
 //!   `--mcp-config` names in its arguments, as a harness would, and waits
 //!   for it to exit 0. The server's output follows the report.
+//! - `call <name> <tool> <arguments>` calls `<tool>` of the MCP server
+//!   `<name>` from that file, at its `http://` URL, with `<arguments>`, a
+//!   JSON object, and prints `called <name> <tool>` and the tool's result,
+//!   as JSON on that line. It fails when the tool answers with an error,
+//!   and says the error's text.
 //! - `session <id> <text>` appends `<text>` and a newline to the session
 //!   `<id>`, in place, where the real harness keeps it, as [`steps`] says.
 //! - `say <text>` appends `<text>` as a message from you to a session, in

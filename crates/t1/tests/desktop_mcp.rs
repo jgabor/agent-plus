@@ -1,19 +1,28 @@
-//! The guest's built-in MCP server, on a real guest. No tier has a desktop
-//! yet, so the machine comes from `boot::boot_desktop`, with `ap`'s own init,
-//! and no compositor, unless a check adds it, as `t1::desktop` gives it. The
-//! harness is `mcp-probe`, which says what it does.
+//! The guest's built-in MCP server, on a real guest. Most checks boot the
+//! machine with `boot::boot_desktop`, with `ap`'s own init, and no
+//! compositor, unless a check adds it, as `t1::desktop` gives it. Their
+//! harness is `mcp-probe`, which says what it does. The check
+//! `the_fake_harness_calls_the_built_in_server_from_its_prompt_in_a_desktop_run`
+//! has a static `ap` build and run an agent of the fake harness with
+//! `OS desktop`, on the layers that `guest/os/pin.toml` pins, which `t1::os`
+//! fetches once.
 
 #![cfg(target_os = "linux")]
 
 use ap::boot::{self, COMPOSITOR, Guest, Input, Report};
+use ap::fetch;
+use ap::store::Store;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use extensions::json::{self, Value};
 use guest::mcp::MAX_BODY;
 use guest::protocol::{Start, ToGuest};
-use std::fs;
+use std::fs::{self, File};
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::{self, Command, Stdio};
 use std::time::Duration;
-use t1::{desktop, first_difference, first_difference_in, guest_binary, kernel, pattern};
+use t1::{desktop, first_difference, first_difference_in, guest_binary, kernel, os, pattern};
 use vmm::deadline::Deadline;
 use vmm::gpu::{HEIGHT, LIMIT, QUIET, WIDTH};
 use vmm::initramfs::Entry;
@@ -687,4 +696,150 @@ fn a_run_with_no_desktop_serves_nothing_on_the_server_s_port() {
     let said = String::from_utf8_lossy(&stdout);
     assert_eq!(status, Some(0), "{said}\n{stderr}");
     assert_eq!(said, "absent ConnectionRefused\n", "{stderr}");
+}
+
+/// How long `ap build` or `ap run` may take, in seconds, before `timeout`
+/// stops it, and the VM it holds with it. A guard against a hang, far past
+/// the seconds a run takes.
+const RUN_TIMEOUT: &str = "180";
+
+/// A home of its own, with the kernel and the `desktop` tier's OS layers in
+/// its store and the fake harness in its download cache, so that `ap` reads
+/// none of the owner's files and fetches nothing.
+struct Scratch {
+    root: PathBuf,
+    home: PathBuf,
+    /// `XDG_RUNTIME_DIR`, where `ap` keeps the sockets of active runs. It
+    /// is a short link, because a socket's address holds about 104 bytes,
+    /// fewer than a deep checkout's target directory needs.
+    runtime: PathBuf,
+}
+
+impl Scratch {
+    fn new() -> Scratch {
+        let root =
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("desktop-mcp-{}", process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let data = home.join(".local/share/ap");
+        Store::new(&data)
+            .put(
+                fetch::kernel().sha256,
+                File::open(kernel::vmlinux()).unwrap(),
+            )
+            .unwrap();
+        os::put_desktop(&data);
+        fs::create_dir_all(root.join("runtime")).unwrap();
+        let runtime = PathBuf::from(format!("/tmp/t1-desktop-mcp-{}", process::id()));
+        let _ = fs::remove_file(&runtime);
+        symlink(root.join("runtime"), &runtime).unwrap();
+        Scratch {
+            root,
+            home,
+            runtime,
+        }
+    }
+
+    /// Builds the agent `name` of the fake harness from `agentfile`, with
+    /// its grants approved.
+    fn build(&self, name: &str, agentfile: &str) {
+        let fake = guest_binary::fake_harness();
+        let digest = sha256(&fake);
+        let cache = self.home.join(".cache/ap");
+        fs::create_dir_all(&cache).unwrap();
+        fs::copy(&fake, cache.join(&digest)).unwrap();
+        let dir = self.root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Agentfile"), agentfile).unwrap();
+        let lock = format!("HARNESS claude 0.0.0 {digest}\n");
+        fs::write(dir.join("Agentfile.lock"), lock).unwrap();
+        let instructions = agentfile::parse(agentfile).unwrap();
+        let grants = ap::approval::grants(&instructions, |text| {
+            ap::paths::HostPath::resolve(text, &dir, &self.home)
+        })
+        .unwrap();
+        let approved = self.root.join("approved-grants");
+        fs::write(&approved, grants.to_string()).unwrap();
+        let approve = format!("--approve={}", approved.display());
+        let built = self.ap(&["build", &approve, dir.to_str().unwrap()]);
+        assert_eq!(built.status.code(), Some(0), "{built:?}");
+    }
+
+    /// `ap` with these arguments and only `HOME` and `XDG_RUNTIME_DIR` in its
+    /// environment, under a timeout.
+    fn ap(&self, args: &[&str]) -> process::Output {
+        Command::new("timeout")
+            .args(["-k", "10", RUN_TIMEOUT])
+            .arg(guest_binary::ap())
+            .args(args)
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("XDG_RUNTIME_DIR", &self.runtime)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.runtime);
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn sha256(path: &Path) -> String {
+    let output = Command::new("sha256sum").arg(path).output().unwrap();
+    assert!(output.status.success(), "sha256sum failed on {path:?}");
+    String::from_utf8(output.stdout).unwrap()[..64].to_owned()
+}
+
+/// The fake harness's prompt: it lists the windows, takes a screenshot, and
+/// captures a window that isn't there, on the server named `ap`.
+const PROMPT: &str = "call ap windows {}\ncall ap screenshot {}\ncall ap capture {\"window\":99}";
+
+#[test]
+fn the_fake_harness_calls_the_built_in_server_from_its_prompt_in_a_desktop_run() {
+    let scratch = Scratch::new();
+    scratch.build("caller", "AGENT claude:0.0.0\nOS desktop\nNETWORK -\n");
+    // The run ends with the harness, which the failed capture stops.
+    let run = scratch.ap(&["run", "caller", "-p", PROMPT]);
+    let stdout = String::from_utf8(run.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stdout}\n{stderr}");
+    assert!(stdout.starts_with("{\"arguments\":"), "{stdout}");
+    // Each call that answered prints a line after the report.
+    let called: Vec<(&str, Value)> = (stdout.lines().skip(1))
+        .map(|line| {
+            let (tool, result) = (line.strip_prefix("called ap "))
+                .and_then(|rest| rest.split_once(' '))
+                .unwrap_or_else(|| panic!("{line}"));
+            let result = json::parse(result).unwrap_or_else(|| panic!("{line}"));
+            assert_eq!(result.get("isError"), None, "{line}");
+            (tool, result)
+        })
+        .collect();
+    let tools: Vec<&str> = called.iter().map(|(tool, _)| *tool).collect();
+    assert_eq!(tools, ["windows", "screenshot"], "{stdout}\n{stderr}");
+
+    // The first call started the desktop, which has no window yet.
+    assert_eq!(listed(&called[0].1), Vec::<String>::new());
+
+    // The screenshot is a PNG of the whole screen.
+    let screenshot = &called[1].1;
+    assert_eq!(text(screenshot, &["content", "0", "type"]), "image");
+    assert_eq!(text(screenshot, &["content", "0", "mimeType"]), "image/png");
+    let png = STANDARD
+        .decode(text(screenshot, &["content", "0", "data"]))
+        .unwrap();
+    let (_, width, height) = decoded(&png);
+    assert_eq!((width, height), (WIDTH, HEIGHT));
+
+    // The tool error fails the step, and the harness says why.
+    assert!(
+        stderr.contains(
+            "fake-harness: the tool capture of the MCP server ap failed: no window has the ID 99"
+        ),
+        "{stderr}"
+    );
 }

@@ -23,7 +23,7 @@ mkdir -p "$XDG_CACHE_HOME/ap" desk
 cp "$fake" "$XDG_CACHE_HOME/ap/$digest"
 printf 'AGENT claude\nNETWORK -\nPOLICY +\n' >grants
 
-# The page's button fills most of the window, so a click at the middle of
+# The page's button fills most of the window, so a click at (640, 300) of
 # the screen finds it under Chromium's own bar. Pressing it counts, and
 # moves the keyboard to the field. The title says both.
 cat >desk/page.html <<'EOF'
@@ -101,13 +101,24 @@ trap 'exit 1' HUP INT TERM
 timeout -k 10 360 ap run desk -p "$prompt" </dev/null >desk.out 2>desk.err &
 held=$!
 
+# How many times the run has said it serves port 8016, which is 0 before
+# it has printed anything.
+served() {
+  cat desk.out 2>/dev/null | grep -c '^serving http://127.0.0.1:8016/$'
+}
+
 # Fails unless the run prints its `$1`th line that starts with `serving`
 # within `$2` seconds.
 serving() {
   tries=0
-  until [ "$(grep -c '^serving http://127.0.0.1:8016/$' desk.out)" -ge "$1" ]; do
-    if [ "$tries" -ge "$2" ] || ! kill -0 "$held" 2>/dev/null; then
-      echo "the agent didn't serve port 8016 a time $1 within $2 seconds:" >&2
+  until [ "$(served)" -ge "$1" ]; do
+    if ! kill -0 "$held" 2>/dev/null; then
+      echo "ap run desk exited before it served port 8016 $1 times:" >&2
+      cat desk.out desk.err >&2
+      exit 1
+    fi
+    if [ "$tries" -ge "$2" ]; then
+      echo "the agent didn't serve port 8016 $1 times within $2 seconds:" >&2
       cat desk.out desk.err >&2
       exit 1
     fi
@@ -140,7 +151,7 @@ answer() {
   fi
 }
 
-# A desktop run's VM grows, so its first page can take longer.
+# A desktop run boots a larger VM, so its first page can take longer.
 serving 1 120
 url=$(sed -n \
   's|^ap: forwarding \(http://127\.0\.0\.1:[0-9]*/\) to port 8016 in the guest$|\1|p' \
@@ -215,7 +226,12 @@ fi
 # The screenshot is a PNG of the whole screen, 1280 by 800 pixels, as its
 # header says.
 shows 1 screenshot '"mimeType":"image/png"' 'a screenshot is a PNG'
-sed -n 's/.*"data":"\([^"]*\)".*/\1/p' call1 | base64 -d >screen.png
+if ! sed -n 's/.*"data":"\([^"]*\)".*/\1/p' call1 | base64 -d >screen.png
+then
+  echo "the screenshot's data isn't base64:" >&2
+  cat call1 >&2
+  exit 1
+fi
 size=$(od -An -tx1 -j16 -N8 screen.png | tr -d ' \n')
 if [ "$size" != 0000050000000320 ]; then
   echo "the screenshot isn't 1280 by 800 pixels, but $size as hex:" >&2

@@ -4,13 +4,18 @@
 //! the guest mounts a persisted home. Then it runs the command it was
 //! given, and exits with its status.
 
-use std::env;
-use std::path::Path;
-use std::process::{Command, exit};
+/// This runs only in the Linux guest.
+#[cfg(not(target_os = "linux"))]
+fn main() {}
 
-const HOME: &str = "/home/agent";
-
+#[cfg(target_os = "linux")]
 fn main() {
+    use std::env;
+    use std::path::Path;
+    use std::process::{Command, exit};
+
+    const HOME: &str = "/home/agent";
+
     let tag = guest::share::tag(0);
     if let Err(error) = guest::linux::mount_overlay_share(&tag, Path::new(HOME)) {
         eprintln!("home-probe: can't mount the home: {error}");

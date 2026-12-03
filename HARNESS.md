@@ -237,14 +237,19 @@ names, is a problem. A refreshed record reads them too, from the rebased tree.
 A record whose proof ran no test keeps its base record's, because its pins
 are that record's.
 
-The bench runs 15 interleaved pairs of base and candidate runs. The
-candidate's value is its median, and the base's is that less the median
-difference within a pair. The two runs of a pair are moments apart, so a
-machine that speeds up or slows down partway through the bench changes one
-pair's difference, and not the comparison. A change that worsens a budget by
-more than its band fails, unless its ledger record has a reason, taken from
-a `Budget reason: <text>` line in the PR body. The reviewer confirms the
-reason. The nightly report lists every reason given that day.
+The bench runs 15 interleaved pairs of base and candidate runs. The candidate's
+value is its median, and the base's is that less the median difference within a
+pair. The two runs of a pair are moments apart, so a machine that speeds up or
+slows down partway through the bench changes one pair's difference, and not the
+comparison. A budget with a band runs 15 more pairs at a time, up to 45, until
+the range that holds the median difference 99 times in 100 lies within the band,
+lies past it, or is no wider than it. Work outside the activity lock can load
+the machine so unevenly that 45 pairs don't get there. Then the bench stops with
+a problem that says the machine was too busy to measure the budget, and doesn't
+fail. A change that worsens a budget by more than its band fails, unless its
+ledger record has a reason, taken from a `Budget reason: <text>` line in the PR
+body. The reviewer confirms the reason. The nightly report lists every reason
+given that day.
 
 Boot time runs from spawning `ap boot` until its ready line appears, by the
 host's clock. Each build gets one warm-up run first, and all runs share one
@@ -465,14 +470,14 @@ keeps the turnstile, that one has asked already, and the proof asks nothing.
 A proof that runs no bench asks for nothing, and one that stops before its
 bench lets the turnstile go at once.
 
-**Giving way.** A bench waits at most 5 minutes for a command under `cargo
-xtask run`, or for the nightly job. A proof's bench waits from when it asks.
-Once a bench has waited that long, the run or the job holds every process it
-started still, lets go of the lock until the bench ends, and then lets them
-go on. It says so on stderr as it pauses and as it goes on. A process whose
-parent had already ended goes on, as a daemon does. A pause lasts as long as
-the bench, about a minute, and longer when a proof's journey ran long. A
-time limit inside the command keeps counting through it. A command that
+**Giving way.** A bench waits at most 5 minutes for a command under `cargo xtask
+run`, or for the nightly job. A proof's bench waits from when it asks. Once a
+bench has waited that long, the run or the job holds every process it started
+still, lets go of the lock until the bench ends, and then lets them go on. It
+says so on stderr as it pauses and as it goes on. A process whose parent had
+already ended goes on, as a daemon does. A pause lasts as long as the bench,
+about a minute, and longer when a proof's journey ran long or the machine is
+busy. A time limit inside the command keeps counting through it. A command that
 stopped instead would rarely finish, because a merge comes about every 15
 minutes.
 

@@ -19,6 +19,9 @@ use std::time::Instant;
 
 pub const BUDGETS_FILE: &str = "harness/budgets.toml";
 const PAIRS: usize = 15;
+/// The most pairs a comparison runs, when the machine is too noisy for fewer
+/// to resolve its band.
+const MOST_PAIRS: usize = 3 * PAIRS;
 const BOOT_TIMEOUT_SECONDS: &str = "30";
 /// What every build of `ap` exits with when it doesn't know its arguments. A
 /// boot that fails exits with 124 or 125.
@@ -702,37 +705,18 @@ fn measure<'a>(
     for budget in budgets {
         let (before, after) = match measure_of(&budget.key) {
             Some(Measure::Time) => {
-                let (before, after) = interleaved(base, candidate, run_once)?;
+                let (before, after) = interleaved(base, candidate, budget, run_once)?;
                 (Some(before), after)
             }
             Some(Measure::Size) => (Some(size(base)?), size(candidate)?),
-            Some(Measure::Boot) => boots(base, candidate, &directory.join("home"), copies)?,
-            Some(Measure::Build) => noop_builds(base, candidate, &directory.join("noop"), copies)?,
-            Some(Measure::Run) => {
-                let harness = harness.expect("the fake harness is built for `run_ms`");
-                let directory = directory.join("run");
-                runs(
-                    base,
-                    candidate,
-                    harness,
-                    &directory,
-                    copies,
-                    RUN_AGENTFILE,
-                    run_once_headless,
-                )?
+            Some(Measure::Boot) => boots(base, candidate, budget, &directory.join("home"), copies)?,
+            Some(Measure::Build) => {
+                noop_builds(base, candidate, budget, &directory.join("noop"), copies)?
             }
-            Some(Measure::Idle) => {
-                let harness = harness.expect("the fake harness is built for `idle_mib`");
-                let directory = directory.join("idle");
-                runs(
-                    base,
-                    candidate,
-                    harness,
-                    &directory,
-                    copies,
-                    IDLE_AGENTFILE,
-                    idle_once,
-                )?
+            Some(Measure::Run | Measure::Idle) => {
+                let harness =
+                    harness.expect("the fake harness is built for `run_ms` and `idle_mib`");
+                runs(base, candidate, budget, harness, directory, copies)?
             }
             Some(Measure::Pinned(_)) | None => continue,
         };
@@ -753,26 +737,63 @@ fn measure<'a>(
 /// moves no difference but the one pair's it changed in. Compared median to
 /// median, it could leave one more run of a build on each side of the change,
 /// and put the two medians either side of it.
+///
+/// A budget with a band runs 15 more pairs at a time, up to `MOST_PAIRS`,
+/// until `interval` lies within the band, past it, or is no wider than it.
+/// Work outside the activity lock can load the machine so unevenly that no
+/// number of pairs gets there, and then the machine is too busy to measure the
+/// budget, which is a problem and not a fail.
 fn interleaved(
     base: &Path,
     candidate: &Path,
+    budget: &Budget,
     run: impl Fn(&Path) -> Result<f64, Problem>,
 ) -> Result<(f64, f64), Problem> {
-    let mut before = Vec::with_capacity(PAIRS);
-    let mut after = Vec::with_capacity(PAIRS);
-    for pair in 0..PAIRS {
-        if pair % 2 == 0 {
-            before.push(run(base)?);
-            after.push(run(candidate)?);
-        } else {
-            after.push(run(candidate)?);
-            before.push(run(base)?);
+    let mut before = Vec::with_capacity(MOST_PAIRS);
+    let mut after = Vec::with_capacity(MOST_PAIRS);
+    loop {
+        for pair in before.len()..before.len() + PAIRS {
+            if pair % 2 == 0 {
+                before.push(run(base)?);
+                after.push(run(candidate)?);
+            } else {
+                after.push(run(candidate)?);
+                before.push(run(base)?);
+            }
         }
+        let differences: Vec<f64> = after.iter().zip(&before).map(|(a, b)| a - b).collect();
+        let candidate_value = median(after.clone());
+        let base_value = median(differences.iter().map(|d| candidate_value - d).collect());
+        let Some(band) = budget.band else {
+            return Ok((base_value, candidate_value));
+        };
+        // What `accepts::over_band` allows the difference to be.
+        let allowance = band.abs.max(base_value * band.pct / 100.0);
+        let (low, high) = interval(differences);
+        if high <= allowance || low > allowance || high - low <= allowance {
+            return Ok((base_value, candidate_value));
+        }
+        let (key, pairs) = (&budget.key, before.len());
+        let between = format!(
+            "over {pairs} pairs, the median difference lies between {low:.2} and {high:.2} 99 times in 100, either side of its band of {allowance:.2}, and wider than it"
+        );
+        if pairs >= MOST_PAIRS {
+            return Err(Problem(format!(
+                "the machine was too busy to measure `{key}`: {between}. Try again when work outside the activity lock has eased"
+            )));
+        }
+        eprintln!("bench: {key} {between}, so {PAIRS} more pairs run");
     }
-    let differences: Vec<f64> = after.iter().zip(&before).map(|(a, b)| a - b).collect();
-    let candidate = median(after);
-    let base = median(differences.iter().map(|d| candidate - d).collect());
-    Ok((base, candidate))
+}
+
+/// The range that holds the median difference of the two builds 99 times in
+/// 100, as the order statistics either side of the middle that a count of
+/// heads in as many fair coin flips puts it between.
+fn interval(mut differences: Vec<f64>) -> (f64, f64) {
+    differences.sort_by(f64::total_cmp);
+    let n = differences.len() as f64;
+    let low = ((n - 2.576 * n.sqrt()) / 2.0).floor().max(0.0) as usize;
+    (differences[low], differences[differences.len() - 1 - low])
 }
 
 fn run_once(binary: &Path) -> Result<f64, Problem> {
@@ -801,6 +822,7 @@ fn run_once(binary: &Path) -> Result<f64, Problem> {
 fn boots(
     base: &Path,
     candidate: &Path,
+    budget: &Budget,
     home: &Path,
     copies: &Copies,
 ) -> Result<(Option<f64>, f64), Problem> {
@@ -817,7 +839,7 @@ fn boots(
     }
     timed(candidate)?;
     if base_boots {
-        let (before, after) = interleaved(base, candidate, timed)?;
+        let (before, after) = interleaved(base, candidate, budget, timed)?;
         return Ok((Some(before), after));
     }
     let after = (0..PAIRS)
@@ -858,6 +880,7 @@ fn no_boot(binary: &Path) -> Problem {
 fn noop_builds(
     base: &Path,
     candidate: &Path,
+    budget: &Budget,
     directory: &Path,
     copies: &Copies,
 ) -> Result<(Option<f64>, f64), Problem> {
@@ -895,7 +918,7 @@ fn noop_builds(
     }
     timed(candidate)?;
     if base_builds {
-        let (before, after) = interleaved(base, candidate, timed)?;
+        let (before, after) = interleaved(base, candidate, budget, timed)?;
         return Ok((Some(before), after));
     }
     let after = (0..PAIRS)
@@ -1020,12 +1043,21 @@ fn build_once(
 fn runs(
     base: &Path,
     candidate: &Path,
+    budget: &Budget,
     harness: &Path,
     directory: &Path,
     copies: &Copies,
-    agentfile: &str,
-    once: fn(&Path, &str, &Path) -> Result<Option<f64>, Problem>,
 ) -> Result<(Option<f64>, f64), Problem> {
+    type Once = fn(&Path, &str, &Path) -> Result<Option<f64>, Problem>;
+    let (directory, agentfile, once): (_, _, Once) = match measure_of(&budget.key) {
+        Some(Measure::Idle) => (directory.join("idle"), IDLE_AGENTFILE, idle_once),
+        Some(Measure::Run) => (directory.join("run"), RUN_AGENTFILE, run_once_headless),
+        _ => unreachable!(
+            "`runs` measures `run_ms` and `idle_mib`, not `{}`",
+            budget.key
+        ),
+    };
+    let directory = directory.as_path();
     let problem =
         |e: std::io::Error| Problem(format!("couldn't write {}: {e}", directory.display()));
     if directory.exists() {
@@ -1061,7 +1093,7 @@ fn runs(
     }
     warm(candidate)?;
     if base_runs {
-        let (before, after) = interleaved(base, candidate, timed)?;
+        let (before, after) = interleaved(base, candidate, budget, timed)?;
         return Ok((Some(before), after));
     }
     let after = (0..PAIRS)
@@ -1334,8 +1366,10 @@ fn median(mut values: Vec<f64>) -> f64 {
 mod tests {
     use super::{
         Copies, NOOP_FILES, NOOP_HARNESS, NOOP_HARNESS_SHA256, PAIRS, asked, choose_temp,
-        interleaved, median,
+        interleaved, interval, median,
     };
+    use crate::Problem;
+    use crate::accepts::{Band, Budget};
     use std::cell::Cell;
     use std::fs;
     use std::io::Write;
@@ -1466,8 +1500,110 @@ mod tests {
             runs.set(runs.get() + 1);
             Ok(if runs.get() <= PAIRS { 135.0 } else { 100.0 })
         };
-        let (before, after) = interleaved(base, candidate, run).unwrap();
+        let (before, after) = interleaved(base, candidate, &boot_ms(), run).unwrap();
         assert_eq!(after - before, 0.0, "base {before}, candidate {after}");
+    }
+
+    /// The budget that `boot_ms` has in `harness/budgets.toml`.
+    fn boot_ms() -> Budget {
+        Budget {
+            key: "boot_ms".to_string(),
+            name: "Boot to guest init".to_string(),
+            target: None,
+            band: Some(Band {
+                pct: 10.0,
+                abs: 5.0,
+            }),
+        }
+    }
+
+    /// Runs of one build, as either side, timed by a clock that runs as they
+    /// do. Work outside the activity lock loads the machine for 3 seconds,
+    /// then leaves it alone for 3, over and over. A run takes 170 to 230 ms
+    /// between the loads, and 170 to 600 ms under them, as boots did on
+    /// 2026-12-02.
+    /// `seed` picks the times, the same ones each time.
+    fn switching_load(seed: u64) -> impl Fn(&Path) -> Result<f64, Problem> {
+        let (clock, state) = (Cell::new(0.0), Cell::new(seed));
+        move |_| {
+            let mut x = state.get();
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            state.set(x);
+            let unit = (x >> 11) as f64 / (1u64 << 53) as f64;
+            let loaded = ((clock.get() / 3000.0) as u64).is_multiple_of(2);
+            let ms = 170.0 + unit * if loaded { 430.0 } else { 60.0 };
+            clock.set(clock.get() + ms + 50.0);
+            Ok(ms)
+        }
+    }
+
+    #[test]
+    fn one_build_under_switching_load_agrees_with_itself_or_is_too_busy() {
+        let (base, candidate) = (Path::new("base"), Path::new("candidate"));
+        let budget = boot_ms();
+        let band = budget.band.unwrap();
+        let mut agreed = 0;
+        for seed in 1..=40 {
+            match interleaved(base, candidate, &budget, switching_load(seed)) {
+                Ok((before, after)) => {
+                    let allowed = band.abs.max(before * band.pct / 100.0);
+                    assert!(
+                        after - before <= allowed,
+                        "seed {seed}: base {before}, candidate {after}"
+                    );
+                    agreed += 1;
+                }
+                Err(Problem(message)) => {
+                    assert!(message.contains("too busy"), "seed {seed}: {message}")
+                }
+            }
+        }
+        assert!(agreed > 0, "every seed was too busy");
+    }
+
+    #[test]
+    fn a_slowdown_under_switching_load_is_measured_and_not_too_busy() {
+        let (base, candidate) = (Path::new("base"), Path::new("candidate"));
+        for seed in 1..=40 {
+            let load = switching_load(seed);
+            // The candidate takes 100 ms longer, five times the band.
+            let run =
+                |binary: &Path| load(binary).map(|ms| ms + 100.0 * f64::from(binary == candidate));
+            let (before, after) = interleaved(base, candidate, &boot_ms(), run)
+                .unwrap_or_else(|Problem(message)| panic!("seed {seed}: {message}"));
+            assert!(
+                after - before > 50.0,
+                "seed {seed}: base {before}, candidate {after}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_interval_leaves_out_the_values_a_99_percent_range_does() {
+        for (n, low) in [(15, 2), (30, 7), (45, 13)] {
+            let values: Vec<f64> = (0..n).map(f64::from).collect();
+            assert_eq!(
+                interval(values),
+                (f64::from(low), f64::from(n - 1 - low)),
+                "{n} values"
+            );
+        }
+    }
+
+    #[test]
+    fn a_quiet_machine_compares_in_one_set_of_pairs() {
+        let (base, candidate) = (Path::new("base"), Path::new("candidate"));
+        let runs = Cell::new(0);
+        let quiet = switching_load(7);
+        let run = |binary: &Path| {
+            runs.set(runs.get() + 1);
+            // The machine as it is alone, 170 to 180 ms a run.
+            quiet(binary).map(|ms| 170.0 + (ms - 170.0) % 10.0)
+        };
+        interleaved(base, candidate, &boot_ms(), run).unwrap();
+        assert_eq!(runs.get(), 2 * PAIRS);
     }
 
     const DISK_TMP: &str = "\

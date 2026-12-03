@@ -75,9 +75,9 @@ impl Scratch {
         }
     }
 
-    /// Builds the agent `name` from [`AGENTFILE`], with `lock` as its
-    /// lockfile after the fake harness's line, and returns what the build
-    /// printed.
+    /// Builds the agent `name` from [`AGENTFILE`], with its grants approved
+    /// and `lock` as its lockfile after the fake harness's line, and returns
+    /// what the build printed.
     fn build(&self, name: &str, lock: &str) -> String {
         let dir = self.root.join(name);
         fs::create_dir_all(&dir).unwrap();
@@ -88,7 +88,15 @@ impl Scratch {
             format!("HARNESS claude 0.0.0 {harness}\n{lock}"),
         )
         .unwrap();
-        let built = self.ap(&["build", dir.to_str().unwrap()]);
+        let instructions = agentfile::parse(AGENTFILE).unwrap();
+        let grants = ap::approval::grants(&instructions, |text| {
+            ap::paths::HostPath::resolve(text, &dir, &self.home)
+        })
+        .unwrap();
+        let approved = self.root.join("approved-grants");
+        fs::write(&approved, grants.to_string()).unwrap();
+        let approve = format!("--approve={}", approved.display());
+        let built = self.ap(&["build", &approve, dir.to_str().unwrap()]);
         assert_eq!(built.status.code(), Some(0), "{built:?}");
         String::from_utf8(built.stdout).unwrap()
     }

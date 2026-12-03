@@ -1,7 +1,7 @@
-//! `ap run --gui`'s window on a real guest. No tier has a desktop yet, so
-//! the machine comes from `boot::boot_desktop`, with `ap`'s own init, the
-//! compositor as `t1::desktop` gives it, and a test client in the
-//! initramfs. The harness is `desktop-probe window`, which says what it
+//! `ap run --gui`'s window on a real guest. The machine comes from
+//! `boot::boot_desktop`, with `ap`'s own init, the compositor as
+//! `t1::desktop` gives it, and a test client in the initramfs, which no OS
+//! layer holds. The harness is `desktop-probe window`, which says what it
 //! does. The window opens on our compositor, which runs headless on the
 //! host, and finds it through the environment, as it will in `ap run`, so
 //! the test starts this program again with that environment, and the check

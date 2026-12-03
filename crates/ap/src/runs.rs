@@ -317,14 +317,14 @@ fn read_events(body: &[u8]) -> Option<(Kind, Vec<InputEvent>)> {
         1 => Kind::Pointer,
         _ => return None,
     };
-    if events.len() % 8 != 0 {
+    let (events, []) = events.as_chunks::<8>() else {
         return None;
-    }
-    let events = (events.chunks_exact(8))
-        .map(|event| InputEvent {
-            kind: u16::from_le_bytes([event[0], event[1]]),
-            code: u16::from_le_bytes([event[2], event[3]]),
-            value: i32::from_le_bytes([event[4], event[5], event[6], event[7]]),
+    };
+    let events = (events.iter())
+        .map(|&[k0, k1, c0, c1, v0, v1, v2, v3]| InputEvent {
+            kind: u16::from_le_bytes([k0, k1]),
+            code: u16::from_le_bytes([c0, c1]),
+            value: i32::from_le_bytes([v0, v1, v2, v3]),
         })
         .collect();
     Some((device, events))

@@ -1561,7 +1561,6 @@ mod tests {
     use super::*;
     use vmm::gpu::QUIET;
 
-    // spec(OS): **Settled results.** An action returns once the screen has stopped changing, which the compositor knows from its damage tracking.
     // XWayland writes its display number and the newline after it apart,
     // so a pipe it has written only part to hasn't hung up.
     #[test]
@@ -1580,6 +1579,7 @@ mod tests {
         assert!(hung_up(reader.as_fd()));
     }
 
+    // spec(OS): **Settled results.** An action returns once the screen has stopped changing, which the compositor knows from its damage tracking.
     #[test]
     fn a_wait_hears_of_each_draw_though_it_looks_only_after_both() {
         let drawn = Drawn::default();

@@ -2295,7 +2295,8 @@ impl Drop for Slice {
 
 /// A test binary's job stays in the slice of the job that runs `cargo mutants`,
 /// and stops when that job stops. This job starts one with the runner that
-/// `cargo` would use.
+/// `cargo` would use, and ends once that one has started, however long it
+/// takes. The limit only guards against a hang.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_test_job_stays_in_the_slice_of_its_outer_job() {
@@ -2309,7 +2310,6 @@ echo $$ $(cut -d")" -f2 /proc/$$/stat | cut -d" " -f21) >> "$1/inner.new"
 mv "$1/inner.new" "$1/inner"
 exec sleep 3609' sh "$d" </dev/null >/dev/null 2>&1 &
 while [ ! -e "$d/inner" ]; do sleep 0.1; done
-sleep 30
 "#,
     );
     repo.touch(&["ap"]);
@@ -2319,7 +2319,10 @@ sleep 30
         .args(["--user", "--scope", "--quiet", "--collect"])
         .arg(format!("--slice={}", slice.0))
         .args(["--", env!("CARGO_BIN_EXE_xtask"), "nightly"])
-        .env("XTASK_MUTATION_SECONDS", "1")
+        .env(
+            "XTASK_MUTATION_SECONDS",
+            common::LIMIT.as_secs().to_string(),
+        )
         .output()
         .unwrap();
     let inner = repo.read_bin("inner");

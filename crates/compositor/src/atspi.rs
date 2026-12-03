@@ -7,7 +7,7 @@
 //! with more than [`MAX_ACTIONS`], a message larger than [`MAX_MESSAGE`], and
 //! an app that doesn't finish answering within [`TIME_LIMIT`] are each an
 //! error. After an error, what the app sends next may not parse, so the
-//! connection is dropped, and a new one made.
+//! caller drops the connection, and makes a new one.
 //!
 //! `zbus` writes and parses the messages and the lines of the handshake, and
 //! this module does its own I/O on a blocking socket, so no async runtime
@@ -248,6 +248,7 @@ impl App {
     /// Authenticates to the app at the other end of `stream`, as D-Bus's
     /// `EXTERNAL` mechanism does, with the user this process runs as.
     pub fn connect(stream: UnixStream) -> io::Result<App> {
+        stream.set_nonblocking(false)?;
         let mut app = App {
             stream,
             buffer: Vec::new(),
@@ -297,6 +298,23 @@ impl App {
     /// Reads the element `id`, `depth` levels under the one the tree starts
     /// at, and the elements under it. `found` counts this one, and its ID.
     fn element(&mut self, id: String, depth: usize, found: &mut Found) -> io::Result<Element> {
+        let (mut element, paths) = self.one(id, depth, found)?;
+        element.children = paths
+            .into_iter()
+            .map(|path| self.element(path, depth + 1, found))
+            .collect::<io::Result<_>>()?;
+        Ok(element)
+    }
+
+    /// Reads the element `id` without the elements under it, and returns
+    /// their IDs. What the app sent drops here, before they are read, so each
+    /// level of the tree holds only what `found` counts.
+    fn one(
+        &mut self,
+        id: String,
+        depth: usize,
+        found: &mut Found,
+    ) -> io::Result<(Element, Vec<String>)> {
         // The calls for the `Component` and `Action` interfaces go too, so
         // that most elements take one round trip. An element without one of
         // them answers its call with an error, which is passed over.
@@ -338,21 +356,19 @@ impl App {
             Vec::new()
         };
         found.text(actions.iter().map(String::len).sum())?;
-        // A reference also names the app's connection to a bus, and there is
-        // none here.
-        let children = children
-            .into_iter()
-            .map(|(_, path)| self.element(path.to_string(), depth + 1, found))
-            .collect::<io::Result<_>>()?;
-        Ok(Element {
+        let element = Element {
             id,
             role: role.to_owned(),
             name,
             position,
             size,
             actions,
-            children,
-        })
+            children: Vec::new(),
+        };
+        // A reference also names the app's connection to a bus, and there is
+        // none here.
+        let paths = children.into_iter().map(|(_, path)| path.to_string());
+        Ok((element, paths.collect()))
     }
 
     /// The names of the actions that the element `id` takes, by their
@@ -776,9 +792,10 @@ mod tests {
             actions: vec!["click"; MAX_ACTIONS + 1],
             ..Node::default()
         };
-        let (mut app, _served, acted) = serve(&[(ROOT, root)]);
+        let (mut app, _served, _) = serve(&[(ROOT, root.clone())]);
         let error = app.tree(ROOT).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
+        let (mut app, _served, acted) = serve(&[(ROOT, root)]);
         let error = app.act(ROOT, "click").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
         assert!(acted.try_recv().is_err());
@@ -852,6 +869,20 @@ mod tests {
         });
         let error = app.tree(ROOT).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidData, "{error}");
+    }
+
+    #[test]
+    fn an_apps_long_error_text_is_cut_at_a_character() {
+        // 600 bytes of three-byte characters, none of which ends at the cut.
+        let text = "€".repeat(200);
+        let mut app = answering(move |call| {
+            let reply = Message::error(&call.header(), "org.example.Error").build(&text);
+            reply.unwrap().data().bytes().to_vec()
+        });
+        let error = app.tree(ROOT).unwrap_err().to_string();
+        let text = error.split_once(": ").unwrap().1;
+        assert!(text.ends_with('…'), "{error}");
+        assert!(text.len() <= MAX_ERROR + '…'.len_utf8(), "{error}");
     }
 
     #[test]

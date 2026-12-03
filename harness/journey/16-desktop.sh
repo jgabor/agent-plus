@@ -7,8 +7,9 @@ set -eu
 # so that `ap exec` can look for the compositor in the guest. The calls take
 # a screenshot, launch Chromium on a page from an `ADD`, click its button by
 # position, type into its field, and read the window's new title from the
-# window list. Then they close that window, and run the same steps as one
-# batch. Nothing needs the internet in the guest, or a display on the host.
+# window list. Then they close that window, run the same steps as one batch,
+# and press the button again by its name in the window's UI tree. Nothing
+# needs the internet in the guest, or a display on the host.
 
 # The journey puts the fake harness next to `ap`. It reaches the agent as its
 # Claude Code, as in step 7.
@@ -75,6 +76,8 @@ call ap type {\"text\":\"journey\"}
 call ap windows {}
 call ap close {\"window\":1}
 call ap batch {\"steps\":[{\"name\":\"launch\",\"arguments\":{\"command\":[$second]}},{\"name\":\"click\",\"arguments\":{\"x\":640,\"y\":300}},{\"name\":\"type\",\"arguments\":{\"text\":\"journey\"}}]}
+call ap windows {}
+act ap 2 Press press
 call ap windows {}
 serve 8016 after"
 
@@ -203,8 +206,8 @@ hides() {
   fi
 }
 
-if [ "$(grep -c '^called ap ' desk.out)" -ne 8 ]; then
-  echo "the agent should have made 8 calls:" >&2
+if [ "$(grep -c '^called ap ' desk.out)" -ne 10 ]; then
+  echo "the agent should have made 10 calls:" >&2
   cat desk.out desk.err >&2
   exit 1
 fi
@@ -234,3 +237,9 @@ shows 7 batch "Done. $settled" 'the batch'\''s last step settles'
 shows 8 windows '\"id\":2,\"title\":\"pressed 1 typed journey\"' \
   'the batch pressed the button of the second window, and typed in its field'
 hides 8 windows '\"id\":1,' 'the first window closed'
+
+# `act` read the window's tree, and pressed the button it named there, which
+# counts as the click did.
+shows 9 ui_act "Done. $settled" 'pressing by name settles'
+shows 10 windows '\"id\":2,\"title\":\"pressed 2 typed journey\"' \
+  'pressing the button by its name in the UI tree counts'

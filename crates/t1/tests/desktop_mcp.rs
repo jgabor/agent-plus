@@ -227,7 +227,8 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
             "focus",
             "move",
             "close",
-            "capture"
+            "capture",
+            "batch"
         ]
     );
 
@@ -610,6 +611,71 @@ fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_
     for result in &results[11..] {
         assert_eq!(said(result), failed("no window has the ID 99"));
     }
+}
+
+// spec(OS): | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |
+// spec(OS): **Batched actions.** A sequence of clicks and keys runs in one call with one result, instead of a model round trip for each step.
+// spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.
+#[test]
+fn a_program_in_the_guest_clicks_and_types_into_a_window_with_one_batch_call() {
+    let compositor = desktop::compositor(COMPOSITOR);
+    let client = fs::read(guest_binary::build("window-client")).unwrap();
+    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
+    files.push(Entry::File {
+        path: "window-client",
+        mode: 0o755,
+        contents: &client,
+    });
+    let (status, stdout, stderr) = boot(true, "batch", &files);
+    let (answers, rest) = frames(&stdout, "answer");
+    let (client, rest) = frames(rest, "client");
+    assert_eq!(
+        (status, answers.len(), client.len(), rest),
+        (Some(0), 2, 1, &b""[..]),
+        "{}\n{stderr}",
+        String::from_utf8_lossy(&stdout)
+    );
+    let results: Vec<Value> = (answers.into_iter())
+        .map(|bytes| {
+            let (status, body) = answer(bytes);
+            assert_eq!(status, 200, "{body:?}");
+            at(&body, &["result"]).clone()
+        })
+        .collect();
+    let said = |result: &Value| -> Vec<String> {
+        (at(result, &["content"]).as_array().unwrap().iter())
+            .map(|item| text(item, &["text"]).to_owned())
+            .collect()
+    };
+
+    // The first batch clicked, and stopped where the host refused the
+    // pointer's move, so it never typed.
+    assert_eq!(at(&results[0], &["isError"]), &Value::Bool(true));
+    assert_eq!(
+        said(&results[0]),
+        [
+            "Ran 2 of 3 steps.",
+            "(1280, 0) is outside the 1280 by 800 screen"
+        ]
+    );
+    // The second clicked and typed, and the screen settled.
+    assert_eq!(results[1].get("isError"), None, "{:?}", results[1]);
+    assert_eq!(said(&results[1]), ["Ran 2 of 2 steps.", SETTLED]);
+
+    // The window got each click, and the key only after the second.
+    assert_eq!(
+        String::from_utf8_lossy(client[0])
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "button 272 1 at 5 5",
+            "button 272 0 at 5 5",
+            "button 272 1 at 20 30",
+            "button 272 0 at 20 30",
+            "key 35 1",
+            "key 35 0",
+        ]
+    );
 }
 
 /// SPEC.md's `Agents calling agents` serves the server in every guest. Only

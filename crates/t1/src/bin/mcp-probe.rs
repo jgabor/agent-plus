@@ -38,6 +38,13 @@
 //! 6. `close` for window 2, then `windows` until window 2 has gone.
 //! 7. `focus`, `move`, and `close` for window 99.
 //!
+//! With `batch` as its argument, it starts `/window-client` asking for 640
+//! by 200, and once it shows, calls `batch` twice: to click at 5 and 5,
+//! move the pointer off the screen, which the host refuses, and type `h`,
+//! and then to click at 20 and 30, and type `h`. It prints each answer as
+//! above, then `client`, its length, a newline, and what the client printed
+//! after it showed, until it closed its stdout.
+//!
 //! With `settle` as its argument, it calls tools while it draws, and
 //! prints each answer as above, then `times`, its length, a newline, and
 //! two lines of times, each in nanoseconds from the probe's start:
@@ -211,6 +218,39 @@ fn windows() -> Vec<u8> {
     stdout
 }
 
+/// Clicks and types into a window with `batch`, as the module says, and
+/// returns what it prints.
+fn batch() -> Vec<u8> {
+    let mut client = Command::new("/window-client")
+        .args(["640", "200"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(client.stdout.take().unwrap());
+    let mut shown = String::new();
+    said.read_line(&mut shown).unwrap();
+    assert_eq!(shown, "shown 640 200\n");
+    let mut stdout = Vec::new();
+    for steps in [
+        concat!(
+            r#"[{"name":"click","arguments":{"x":5,"y":5}},"#,
+            r#"{"name":"pointer_move","arguments":{"x":1280,"y":0}},"#,
+            r#"{"name":"type","arguments":{"text":"h"}}]"#
+        ),
+        concat!(
+            r#"[{"name":"click","arguments":{"x":20,"y":30}},"#,
+            r#"{"name":"type","arguments":{"text":"h"}}]"#
+        ),
+    ] {
+        let answer = ask(&call("batch", &format!(r#"{{"steps":{steps}}}"#)));
+        stdout.extend(framed("answer", &answer));
+    }
+    let mut rest = Vec::new();
+    said.read_to_end(&mut rest).unwrap();
+    stdout.extend(framed("client", &rest));
+    stdout
+}
+
 /// Calls the window tools on windows that `launch` opens, as the module
 /// says, and returns what it prints.
 fn launch() -> Vec<u8> {
@@ -350,6 +390,10 @@ fn main() {
     }
     if argument == "launch" {
         io::stdout().write_all(&launch()).unwrap();
+        return;
+    }
+    if argument == "batch" {
+        io::stdout().write_all(&batch()).unwrap();
         return;
     }
     let reports: usize = argument.parse().unwrap();

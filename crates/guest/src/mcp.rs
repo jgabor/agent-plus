@@ -613,7 +613,11 @@ impl Outcome {
 
     /// The result as JSON, with `isError` when it failed.
     fn json(&self) -> String {
-        let failed = if self.failed { r#","isError":true"# } else { "" };
+        let failed = if self.failed {
+            r#","isError":true"#
+        } else {
+            ""
+        };
         format!(r#"{{"content":[{}]{failed}}}"#, self.content)
     }
 }
@@ -665,14 +669,19 @@ fn batch(arguments: Option<&Value>, host: Host) -> Outcome {
         ran += 1;
         let outcome = match name {
             "batch" => Outcome::text("a step can't be batch", true),
-            _ => carried(name, arguments, host).unwrap_or_else(|reason| Outcome::text(&reason, true)),
+            _ => {
+                carried(name, arguments, host).unwrap_or_else(|reason| Outcome::text(&reason, true))
+            }
         };
         if outcome.failed || ran == steps.len() {
             break outcome;
         }
     };
     let plural = if steps.len() == 1 { "" } else { "s" };
-    let count = Outcome::text(&format!("Ran {ran} of {} step{plural}.", steps.len()), false);
+    let count = Outcome::text(
+        &format!("Ran {ran} of {} step{plural}.", steps.len()),
+        false,
+    );
     Outcome {
         content: format!("{},{}", count.content, last.content),
         failed: last.failed,
@@ -1320,7 +1329,11 @@ mod tests {
 
     /// A call of `batch` with `steps`.
     fn batch(id: u32, steps: &[String]) -> String {
-        call(id, "batch", &format!(r#"{{"steps":[{}]}}"#, steps.join(",")))
+        call(
+            id,
+            "batch",
+            &format!(r#"{{"steps":[{}]}}"#, steps.join(",")),
+        )
     }
 
     /// The result of each call in `sent`, which `host` carries out.
@@ -1329,7 +1342,10 @@ mod tests {
             .map(|(status, body)| {
                 assert_eq!(*status, 200, "{body}");
                 let answer = json::parse(body).unwrap();
-                answer.get("result").unwrap_or_else(|| panic!("{body}")).clone()
+                answer
+                    .get("result")
+                    .unwrap_or_else(|| panic!("{body}"))
+                    .clone()
             })
             .collect()
     }
@@ -1394,7 +1410,10 @@ mod tests {
         ];
         for (tool, arguments) in lasts {
             let alone = &results(&call(1, tool, arguments), &FakeHost::default())[0];
-            let sent = batch(2, &[step("click", r#"{"x":1,"y":2}"#), step(tool, arguments)]);
+            let sent = batch(
+                2,
+                &[step("click", r#"{"x":1,"y":2}"#), step(tool, arguments)],
+            );
             let batched = &results(&sent, &FakeHost::default())[0];
             assert_eq!(
                 text(batched, &["content", "0", "text"]),
@@ -1424,8 +1443,16 @@ mod tests {
         let typing = step("type", r#"{"text":"never"}"#);
         let inner = format!(r#"{{"steps":[{}]}}"#, click());
         let failing = [
-            (r#"{"name":"ui_tree"}"#.to_owned(), "no tool is named \"ui_tree\"", 1),
-            (step("pointer_move", r#"{"x":1}"#), "pointer_move needs y", 1),
+            (
+                r#"{"name":"ui_tree"}"#.to_owned(),
+                "no tool is named \"ui_tree\"",
+                1,
+            ),
+            (
+                step("pointer_move", r#"{"x":1}"#),
+                "pointer_move needs y",
+                1,
+            ),
             (step("click", "[1]"), "click's arguments are an object", 1),
             (step("batch", &inner), "a step can't be batch", 1),
             (
@@ -1859,13 +1886,21 @@ mod tests {
             ("launch", r#"{"command":["ls",1]}"#, COMMAND),
             ("launch", r#"{"command":["a\u0000b"]}"#, COMMAND),
             ("batch", "{}", "batch needs steps"),
-            ("batch", r#"{"steps":[],"all":1}"#, "batch takes no argument named \"all\""),
+            (
+                "batch",
+                r#"{"steps":[],"all":1}"#,
+                "batch takes no argument named \"all\"",
+            ),
             ("batch", r#"{"steps":[]}"#, STEPS),
             ("batch", r#"{"steps":{"name":"windows"}}"#, STEPS),
             ("batch", r#"{"steps":["windows"]}"#, STEPS),
             ("batch", r#"{"steps":[{"arguments":{}}]}"#, STEPS),
             ("batch", r#"{"steps":[{"name":1}]}"#, STEPS),
-            ("batch", r#"{"steps":[{"name":"windows","after":1}]}"#, STEPS),
+            (
+                "batch",
+                r#"{"steps":[{"name":"windows","after":1}]}"#,
+                STEPS,
+            ),
             (
                 "batch",
                 r#"{"steps":[{"name":"windows","name":"windows"}]}"#,

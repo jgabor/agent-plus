@@ -533,7 +533,8 @@ impl Repo {
 
     fn origin(&self, args: &[&str]) -> String {
         let directory = self.origin.display().to_string();
-        let output = Command::new(real("git"))
+        let output = self
+            .command(real("git"))
             .args(["--git-dir", &directory])
             .args(args)
             .output()

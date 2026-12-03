@@ -599,6 +599,79 @@ fn the_init_lists_the_windows_and_captures_one_from_its_own_buffer() {
     compositor.stop();
 }
 
+/// The window the compositor lists with the ID `id`, if it lists one.
+fn listing(compositor: &Compositor, id: u32) -> Option<Window> {
+    let listed = ask(compositor, ToCompositor::Windows);
+    let Ok(Carried::Windows(listed)) = listed else {
+        panic!("{listed:?}");
+    };
+    listed.into_iter().find(|window| window.id == id)
+}
+
+// spec(OS): **Windows as objects.** List, launch, focus, move, and close windows by ID, and capture one window instead of the whole screen.
+#[test]
+fn the_init_acts_on_a_launched_window_by_its_id_until_it_closes() {
+    let compositor = Compositor::start("compositor-objects");
+    let directory = &compositor.directory.link;
+    let launching = asking(&compositor, ToCompositor::Launched(own_group()));
+    let mut launched = Opened::new(&compositor, "launched", Some("org.example.launched"));
+    let (width, height) = (64, 48);
+    launched.show(&directory.join("launched"), width, height, 0x0011_2233);
+    let Ok(Carried::Opened { window: id, .. }) = launching.join().unwrap().0 else {
+        panic!("launch gave no window");
+    };
+    // Another window opens over it, and takes the keyboard.
+    let mut other = Opened::new(&compositor, "other", None);
+    other.show(&directory.join("other"), 100, 100, 0x00aa_bbcc);
+
+    // The list has the launched window by its ID, and the other by the
+    // next one.
+    let found = listing(&compositor, id).expect("the list has no launched window");
+    assert_eq!(
+        (found.title.as_str(), found.app_id.as_str(), found.focused),
+        ("launched", "org.example.launched", false)
+    );
+    let other_id = id + 1;
+    assert_eq!(listing(&compositor, other_id).unwrap().title, "other");
+
+    // Focus gives it the keyboard.
+    assert_eq!(
+        ask(&compositor, ToCompositor::Focus(id)),
+        Ok(Carried::Settled)
+    );
+    assert!(listing(&compositor, id).unwrap().focused);
+    assert!(!listing(&compositor, other_id).unwrap().focused);
+
+    // Move puts it where it was asked to go.
+    assert_eq!(
+        ask(&compositor, moved(id, 300, 200, None)),
+        Ok(Carried::Settled)
+    );
+    let found = listing(&compositor, id).unwrap();
+    assert_eq!((found.x, found.y), (300, 200));
+
+    // Capture gives the window alone, at its own size, not the screen's.
+    let Ok(Carried::Png(png)) = ask(&compositor, ToCompositor::Capture(id)) else {
+        panic!("no capture of {id}");
+    };
+    let (pixels, captured_width, captured_height) = decoded(&png);
+    let size = (width.unsigned_abs(), height.unsigned_abs());
+    assert_eq!((captured_width, captured_height), size);
+    assert!(pixels == [0x11, 0x22, 0x33].repeat((size.0 * size.1) as usize));
+
+    // Close asks it to close, and once it has, the list doesn't have it.
+    assert_eq!(
+        ask(&compositor, ToCompositor::Close(id)),
+        Ok(Carried::Settled)
+    );
+    launched.asked_to_close();
+    launched.close();
+    assert_eq!(listing(&compositor, id), None);
+    assert!(listing(&compositor, other_id).is_some());
+
+    compositor.stop();
+}
+
 // spec(OS): A window whose app exposes no tree is a tool error.
 #[test]
 fn the_compositor_serves_the_accessibility_bus_and_a_window_with_no_app_on_it_has_no_tree() {

@@ -4,9 +4,10 @@
 //! harness configuration into a layer, and records the agent in the store. A
 //! layer whose key an agent already recorded is a hit, and isn't built again.
 //!
-//! The agent's bottom layer is the `OS minimal` layer that `Agentfile.lock`
-//! pins, or else the one `ap` pins, downloaded only if the store doesn't have
-//! it. Once it is stored, the lock records it. The harness layer
+//! The agent's bottom layers are the layers of its tier's OS image that
+//! `Agentfile.lock` pins, or else the ones `ap` pins, as
+//! [`ap::lock::Lock::image`] says, each downloaded only if the store doesn't
+//! have it. Once they are stored, the lock records them. The harness layer
 //! comes from the file that `Agentfile.lock` pins. After approval, a lock that
 //! doesn't resolve `AGENT` resolves again, the file is downloaded into the
 //! download cache unless it holds it, and a changed lock is written, as
@@ -33,12 +34,13 @@
 //! the harness's own format, where the adapter keeps them, as `ap::add`
 //! says, and the harness configuration turns them on for a harness that
 //! reads that from a file. Two components with one name, from any `PLUGIN`,
-//! `SKILL`, or `MCP` lines, fail. The other tiers, a `REPO` with a local
+//! `SKILL`, or `MCP` lines, fail. A `REPO` with a local
 //! source, an `MCP` or `PLUGIN` with a remote one, and the instructions
 //! that need any other fetch, fail.
 //!
 //! `ap update` builds the same way, once `ap::lock::Lock::forget` has
-//! forgotten what it resolves again, with the OS image `ap` pins.
+//! forgotten what it resolves again, with the OS image `ap` pins for the
+//! tier.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -52,7 +54,7 @@ use std::rc::Rc;
 
 use super::run::Mount;
 use agentfile::{
-    Auth, Error, Files, Grants, GuestPath, Harness, Instruction, Mcp, Network, Os, Policy, Secrets,
+    Auth, Error, Files, Grants, GuestPath, Harness, Instruction, Mcp, Network, Policy, Secrets,
     Settings, Source, Sources, State, Text,
 };
 use ap::add;
@@ -171,7 +173,7 @@ enum Content {
     /// A `SKILL` with a remote source, from its fetch in the download cache.
     Skills(source::Skills),
     Image(Vec<u8>),
-    /// The OS image's layer, to download unless the store has it.
+    /// An OS image's layer, to download unless the store has it.
     Fetch(lock::Image),
     /// The locked harness, from its files in the download cache.
     Harness(Locked, PathBuf),
@@ -259,19 +261,21 @@ fn build(args: &Args) -> Result<(), String> {
     let mut lock = read_lock(&path.with_extension("lock"), &context)?;
     // What the lockfile on disk pins, before `ap update` forgets it.
     let on_disk = lock.sources.clone();
-    if args.update
-        && let Ok(settings) = Settings::read(&instructions)
-    {
-        lock.forget(&settings.agent);
+    // The OS image the layers are built with: the one the lock records for
+    // the tier, or for `ap update` the one `ap` pins. The lock keeps the
+    // image it records until the store has this one. Without settings,
+    // planning fails before it needs one.
+    let mut image = Vec::new();
+    if let Ok(settings) = Settings::read(&instructions) {
+        if args.update {
+            lock.forget(&settings.agent);
+        }
+        image = match args.update {
+            true => lock::pinned(settings.os),
+            false => lock.image(settings.os),
+        };
     }
-    // The OS image the layers are built with: the one the lock records, or
-    // for `ap update` the one `ap` pins. The lock keeps the image it records
-    // until the store has this one.
-    let image = match args.update {
-        true => lock::Image::pinned(),
-        false => lock.image(),
-    };
-    if let Some(error) = image.unsupported() {
+    if let Some(error) = image.iter().find_map(lock::Image::unsupported) {
         return Err(format!(
             "{}: {error}",
             path.with_extension("lock").display()
@@ -497,8 +501,8 @@ fn build(args: &Args) -> Result<(), String> {
         }
     };
     // The store has the OS image now, so the lock records it.
-    let os_changed = lock.os.as_ref() != Some(&image);
-    lock.os = Some(image);
+    let os_changed = lock.os != image;
+    lock.os = image;
     if marked || os_changed {
         lock.write(&lock_path)
             .map_err(|error| format!("ap: {error}"))?;
@@ -568,7 +572,7 @@ enum Made {
     Hit(String),
     /// An image to put at a zstd level.
     Image(Vec<u8>, i8),
-    /// The OS image's layer, to download at a zstd level unless the store
+    /// An OS image's layer, to download at a zstd level unless the store
     /// has it.
     Fetch(lock::Image, i8),
 }
@@ -749,8 +753,8 @@ fn check_rules(
 /// What the lockfile pins, and the download cache that holds it.
 struct Cached<'a> {
     lock: &'a Lock,
-    /// The OS image to build with.
-    image: &'a lock::Image,
+    /// The layers of the OS image to build with, lowest first.
+    image: &'a [lock::Image],
     /// `None` when there is no place for the cache.
     cache: Option<&'a Path>,
 }
@@ -773,8 +777,8 @@ fn read_lock(path: &Path, context: &Path) -> Result<Lock, String> {
     Lock::read(&text).map_err(|error| format!("{shown}:{}: {}", error.line, error.message))
 }
 
-/// Checks the Agentfile against the host, and plans its layers: the OS first,
-/// then the locked harness, one for each `ADD`, `REPO`, `SKILL`, `MCP`, and
+/// Checks the Agentfile against the host, and plans its layers: the OS
+/// image's first, lowest first, then the locked harness, one for each `ADD`, `REPO`, `SKILL`, `MCP`, and
 /// `PLUGIN` with a local source, in line order, and the harness
 /// configuration last.
 /// It returns every error it finds, or the plan.
@@ -791,21 +795,6 @@ fn plan(
         .iter()
         .find(|instruction| instruction.name == "OS")
         .map(|instruction| instruction.line);
-    let unbuilt = match settings.as_ref().map(|settings| settings.os) {
-        Some(Os::Standard) => Some("standard"),
-        Some(Os::Desktop) => Some("desktop"),
-        Some(Os::Minimal) | None => None,
-    };
-    if let Some(tier) = unbuilt {
-        let message = match os_line {
-            Some(_) => format!("`OS {tier}` is not built yet"),
-            None => format!("`OS {tier}`, the default, is not built yet"),
-        };
-        errors.push(Error {
-            line: os_line.unwrap_or(1),
-            message,
-        });
-    }
     let sources = take(&mut errors, Sources::read(instructions));
     let files = take(&mut errors, Files::read(instructions));
     take(&mut errors, Secrets::read(instructions));
@@ -874,14 +863,15 @@ fn plan(
         return Err(errors);
     };
     let level = settings.compression.level();
-    let image = cached.image.clone();
-    planned.push(Planned {
-        line: os_line.unwrap_or(1),
-        label: "OS minimal".to_string(),
-        key: os_key(&image.sha256),
-        level: BASE_LEVEL,
-        content: Content::Fetch(image),
-    });
+    for image in cached.image {
+        planned.push(Planned {
+            line: os_line.unwrap_or(1),
+            label: format!("OS {}", image.layer.name()),
+            key: os_key(image),
+            level: BASE_LEVEL,
+            content: Content::Fetch(image.clone()),
+        });
+    }
     let agent_line = agent_line(instructions);
     let locked = (cached.lock.harness.as_ref()).filter(|locked| locked.resolves(&settings.agent));
     match (locked, cached.cache) {
@@ -1771,11 +1761,11 @@ fn harness_key(locked: &Locked) -> String {
     ::store::hex(hash.finish())
 }
 
-/// The OS layer's key, from the digest it is pinned to.
-fn os_key(sha256: &str) -> String {
+/// An OS layer's key, from its name and the digest it is pinned to.
+fn os_key(image: &lock::Image) -> String {
     let mut hash = Sha256Context::new();
-    hash.update(b"OS minimal\0");
-    hash.update(sha256.as_bytes());
+    hash.update(format!("OS {}\0", image.layer.name()).as_bytes());
+    hash.update(image.sha256.as_bytes());
     ::store::hex(hash.finish())
 }
 

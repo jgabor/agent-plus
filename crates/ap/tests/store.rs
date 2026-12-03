@@ -383,14 +383,23 @@ fn a_layer_whose_digest_is_not_the_pin_is_refused_and_not_stored() {
     assert_eq!(files(&root), Vec::<PathBuf>::new());
 }
 
+/// Each OS layer's pin names the layer in its own release.
 #[test]
-fn the_pin_names_the_os_layer_in_pin_toml() {
+fn the_pins_name_each_os_layer_in_pin_toml() {
     let toml = include_str!("../../../guest/os/pin.toml");
-    let pin = fetch::os();
-    assert!(toml.contains(&format!("url = \"{}\"", pin.url)));
-    assert!(toml.contains(&format!("sha256 = \"{}\"", pin.sha256)));
-    assert!(pin.url.starts_with("https://"));
-    assert_eq!(pin.sha256.len(), 64);
+    for name in ["minimal", "standard", "desktop", "compositor"] {
+        let pin = fetch::os(name);
+        let version = fetch::os_version(name);
+        assert_eq!(
+            pin.url,
+            format!(
+                "https://github.com/jgabor/agent-plus-guest/releases/download/\
+                 os-{name}-{version}/{name}.erofs"
+            )
+        );
+        assert!(toml.contains(&format!("sha256 = \"{}\"", pin.sha256)));
+        assert_eq!(pin.sha256.len(), 64);
+    }
 }
 
 #[test]

@@ -1,9 +1,10 @@
 #!/bin/sh
 # Runs in the container that build.sh starts, and writes the root file system
 # of a tier to stdout as a tar. Its arguments are the tier, `minimal`,
-# `standard`, or `desktop`, the snapshot timestamp, and the pinned SHA-256 of
-# each suite's InRelease. The standard and desktop tiers need standard.sh
-# beside this script.
+# `standard`, `desktop`, or `compositor`, the snapshot timestamp, and the
+# pinned SHA-256 of each suite's InRelease. The standard and desktop tiers
+# need standard.sh beside this script. The compositor tier needs compositor.sh
+# beside it, and what that script says.
 set -eu
 
 tier=$1
@@ -35,6 +36,9 @@ rm -f /etc/apt/sources.list.d/*
 echo "$sources" > /etc/apt/sources.list
 apt-get -qq -o Acquire::Check-Valid-Until=false update >&2
 /check-releases /
+if [ "$tier" = compositor ]; then
+  exec sh "$(dirname "$0")/compositor.sh"
+fi
 apt-get -qq -y --no-install-recommends install mmdebstrap > /dev/null
 
 # The standard tier adds Debian's C toolchain, curl, and ripgrep. Node.js

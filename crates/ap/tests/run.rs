@@ -318,8 +318,34 @@ fn gui_needs_a_wayland_socket_and_the_desktop_tier() {
         &scratch.ap(&args, &session),
         "`ap run --gui` needs `OS desktop`, and agent runnable has `OS minimal`",
     );
+    common::seed_os_layers(&scratch.home.join(".local/share/ap"));
+    scratch.build("standard", &RUNNABLE.replace("OS minimal", "OS standard"));
+    refused(
+        &scratch.ap(&["run", "standard", "--gui", "-p", "hi"], &session),
+        "`ap run --gui` needs `OS desktop`, and agent standard has `OS standard`",
+    );
     drop(listener);
     fs::remove_file(&short).unwrap();
+}
+
+/// An agent of each tier gets as far as the boot, which reads its bottom
+/// layer, the stand-in for `OS minimal`.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_agent_of_each_tier_runs() {
+    let scratch = Scratch::new("tiers");
+    common::seed_os_layers(&scratch.home.join(".local/share/ap"));
+    for (name, os) in [
+        ("standard", "OS standard\n"),
+        ("desktop", "OS desktop\n"),
+        ("default", ""),
+    ] {
+        scratch.build(name, &RUNNABLE.replace("OS minimal\n", os));
+        let output = scratch.ap(&["run", name, "-p", "hi"], &[]);
+        assert_eq!(output.status.code(), Some(FAILED), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(PAST_CHECKS), "{name}: {stderr}");
+    }
 }
 
 #[cfg(target_os = "linux")]

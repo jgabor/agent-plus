@@ -1,10 +1,12 @@
 #!/bin/sh
-# Builds the minimal and standard OS layers, and the Debian layer of the
-# desktop tier, from Debian 13 at one snapshot.debian.org timestamp, and
-# prints the SHA-256 of each image. Run it through `cargo xtask run`.
+# Builds the minimal and standard OS layers, and the two layers of the
+# desktop tier, Debian's and the compositor's, from Debian 13 at one
+# snapshot.debian.org timestamp, and prints the SHA-256 of each image. Run it
+# through `cargo xtask run`.
 #
 # Debian's tools run in a container, so nothing is installed on this machine,
-# and our EROFS writer makes the image, so no C tool does.
+# and our EROFS writer makes the image, so no C tool does. The container
+# reads this checkout at /src, where the compositor is built from.
 set -eu
 
 snapshot=20261110T000000Z
@@ -27,7 +29,8 @@ epoch=$(date -u -d "$epoch" +%s)
 # and this script builds the x86-64 root.
 root() {
   docker run --rm -i --platform linux/amd64 --env SOURCE_DATE_EPOCH="$epoch" \
-    --env DEBIAN_FRONTEND=noninteractive --volume "$here:/os:ro" "$image" \
+    --env DEBIAN_FRONTEND=noninteractive --volume "$here:/os:ro" \
+    --volume "$here/../..:/src:ro" "$image" \
     sh /os/debian.sh "$1" "$snapshot" "$releases" > "$out/$1.tar.part"
   mv "$out/$1.tar.part" "$out/$1.tar"
   # Always a fresh tree, so that nothing from an earlier build reaches this
@@ -89,4 +92,10 @@ image desktop "minimal standard" \
 packages desktop | grep -vxFf "$out/packages.txt" |
   grep -vxFf "$out/standard-packages.txt" > "$out/desktop-packages.txt"
 
-sha256sum "$out/minimal.erofs" "$out/standard.erofs" "$out/desktop.erofs"
+# The compositor's layer holds only the compositor, and goes above the
+# desktop tier's Debian layer, which holds the libraries it links.
+root compositor
+image compositor "" the_compositor_layer_holds_only_the_compositor
+
+sha256sum "$out/minimal.erofs" "$out/standard.erofs" "$out/desktop.erofs" \
+  "$out/compositor.erofs"

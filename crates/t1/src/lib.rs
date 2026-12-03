@@ -180,14 +180,25 @@ pub fn memory() -> io::Result<String> {
     Ok(format!("online={online} total={}", total * 1024))
 }
 
-/// The value of `key` in a `pin.toml`.
+/// The value of `key` at the top level of a `pin.toml`.
 fn pinned(pin: &'static str, key: &str) -> &'static str {
+    pinned_in(pin, None, key)
+}
+
+/// The value of `key` in a `pin.toml`, at its top level for no `table`, or
+/// in the table named `table`.
+fn pinned_in(pin: &'static str, table: Option<&str>, key: &str) -> &'static str {
+    let mut current = None;
     pin.lines()
         .find_map(|line| {
+            if let Some(name) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+                current = Some(name);
+                return None;
+            }
             let (name, value) = line.split_once(" = ")?;
-            (name == key).then(|| value.trim_matches('"'))
+            (current == table && name == key).then(|| value.trim_matches('"'))
         })
-        .unwrap_or_else(|| panic!("pin.toml has no {key}"))
+        .unwrap_or_else(|| panic!("pin.toml has no {key} in {table:?}"))
 }
 
 /// Whether the file at `path` has the SHA-256 digest `digest`.

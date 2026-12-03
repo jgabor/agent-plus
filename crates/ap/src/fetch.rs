@@ -39,31 +39,47 @@ pub fn kernel() -> Pin<'static> {
     pin(KERNEL_PIN)
 }
 
-/// The `OS minimal` layer named in `guest/os/pin.toml`.
-pub fn os() -> Pin<'static> {
-    pin(OS_PIN)
+/// The OS layer named `name` in `guest/os/pin.toml`.
+pub fn os(name: &str) -> Pin<'static> {
+    Pin {
+        url: os_value(name, "url"),
+        sha256: os_value(name, "sha256"),
+    }
 }
 
-/// The version of the `OS minimal` layer named in `guest/os/pin.toml`.
-pub fn os_version() -> &'static str {
-    value(OS_PIN, "version")
+/// The version of the OS layer named `name` in `guest/os/pin.toml`.
+pub fn os_version(name: &str) -> &'static str {
+    os_value(name, "version")
+}
+
+/// The value of `key` for the OS layer named `name`: the top-level key for
+/// `minimal`, and the key in the table of its name for each layer above it.
+fn os_value(name: &str, key: &str) -> &'static str {
+    let table = (name != "minimal").then_some(name);
+    value_in(OS_PIN, table, key)
 }
 
 fn pin(toml: &'static str) -> Pin<'static> {
     Pin {
-        url: value(toml, "url"),
-        sha256: value(toml, "sha256"),
+        url: value_in(toml, None, "url"),
+        sha256: value_in(toml, None, "sha256"),
     }
 }
 
-/// The value of `key` in a `pin.toml`.
-fn value(toml: &'static str, key: &str) -> &'static str {
+/// The value of `key` in a `pin.toml`, at its top level for no `table`, or
+/// in the table named `table`.
+fn value_in(toml: &'static str, table: Option<&str>, key: &str) -> &'static str {
+    let mut current = None;
     toml.lines()
         .find_map(|line| {
+            if let Some(name) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+                current = Some(name);
+                return None;
+            }
             let (name, value) = line.split_once(" = ")?;
-            (name == key).then(|| value.trim_matches('"'))
+            (current == table && name == key).then(|| value.trim_matches('"'))
         })
-        .unwrap_or_else(|| panic!("pin.toml has no {key}"))
+        .unwrap_or_else(|| panic!("pin.toml has no {key} in {table:?}"))
 }
 
 /// An HTTPS client that trusts a fixed set of roots.

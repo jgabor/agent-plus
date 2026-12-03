@@ -91,7 +91,10 @@ use std::time::{Duration, Instant};
 
 use guest::protocol::{Exec, MAX_OUTPUT, Size, Start, ToGuest, ToHost};
 
-use crate::boot::{self, EXEC_WINDOW, Error, Input, Layer, Report, Shares};
+use vmm::gpu::Shared;
+use vmm::input::{Event as InputEvent, Kind};
+
+use crate::boot::{self, Desktop, EXEC_WINDOW, Error, Input, Layer, Report, Shares};
 
 /// The `argv[0]` that starts `ap` as a run process.
 pub const RUN_PROCESS: &str = "ap-run-process";
@@ -131,6 +134,10 @@ const STOP: u8 = 15;
 const DECISION: u8 = 16;
 /// A program in the guest asks to open a URL.
 const OPEN: u8 = 17;
+/// `ap run` asks to open the desktop's display, for its window.
+const DISPLAY: u8 = 18;
+/// Events from `ap run`'s window for the desktop's keyboard or pointer.
+const EVENTS: u8 = 19;
 
 /// How long `ap run` waits for the one connection to a sign-in's callback,
 /// by **Sign-in** under SPEC.md's Run section.
@@ -273,6 +280,54 @@ pub fn send_request(stream: &mut impl Write, layers: &[LayerName], start: Start)
         .map_err(|error| io::Error::other(format!("can't send the run: {error:?}")))?;
     push_frame(&mut message, START, &start_frame);
     stream.write_all(&message)
+}
+
+/// Sends the run process a request to open the desktop's display, which
+/// starts the desktop if it isn't running.
+pub fn send_open_display(stream: &mut impl Write) -> io::Result<()> {
+    let mut message = Vec::new();
+    push_frame(&mut message, DISPLAY, &[]);
+    stream.write_all(&message)
+}
+
+/// Sends the run process `events` for the desktop's keyboard or pointer,
+/// which reports them as one: a byte for the device, then each event's
+/// type, code, and value, little-endian.
+pub fn send_events(stream: &mut impl Write, device: Kind, events: &[InputEvent]) -> io::Result<()> {
+    let mut body = vec![match device {
+        Kind::Keyboard => 0,
+        Kind::Pointer => 1,
+    }];
+    for event in events {
+        body.extend_from_slice(&event.kind.to_le_bytes());
+        body.extend_from_slice(&event.code.to_le_bytes());
+        body.extend_from_slice(&event.value.to_le_bytes());
+    }
+    let mut message = Vec::new();
+    push_frame(&mut message, EVENTS, &body);
+    stream.write_all(&message)
+}
+
+/// The device and the events of an [`EVENTS`] body, as [`send_events`]
+/// writes them, or `None` for one it doesn't.
+fn read_events(body: &[u8]) -> Option<(Kind, Vec<InputEvent>)> {
+    let (device, events) = body.split_first()?;
+    let device = match device {
+        0 => Kind::Keyboard,
+        1 => Kind::Pointer,
+        _ => return None,
+    };
+    if events.len() % 8 != 0 {
+        return None;
+    }
+    let events = (events.chunks_exact(8))
+        .map(|event| InputEvent {
+            kind: u16::from_le_bytes([event[0], event[1]]),
+            code: u16::from_le_bytes([event[2], event[3]]),
+            value: i32::from_le_bytes([event[4], event[5], event[6], event[7]]),
+        })
+        .collect();
+    Some((device, events))
 }
 
 /// Sends the run process what you typed, for the harness's terminal.
@@ -827,7 +882,12 @@ pub fn leave_terminal_signals() {
 /// brings your keys, the fifth another's, the shared lock on the store's
 /// agents that keeps the run's layers until it has opened them, and the
 /// sixth another's, the run's record, which `ap run` locked, and which this
-/// process holds until it exits. A run with shares has one more for each
+/// process holds until it exits. The seventh is `-` for a run with no
+/// desktop, `desktop` for one with a desktop, and for one whose desktop a
+/// window shows, the numbers of two more, joined by `:`: the file that the
+/// screen is shared through, and the VMM's end of the stream that tells the
+/// window what changed, as `window::Sharing` has them. A run with
+/// shares has one more for each
 /// share, in share order: the number of another, the VMM's end of the
 /// socket of the share server that serves it. Shares that one server
 /// serves name the same descriptor. It returns the status to exit with,
@@ -839,7 +899,7 @@ pub fn run_process(args: &[OsString]) -> u8 {
         .and_then(|arg| arg.to_str()?.parse::<libc::pid_t>().ok());
     // SAFETY: `getppid` takes nothing, and returns a plain integer.
     let orphaned = die_with_parent().is_err() || Some(unsafe { libc::getppid() }) != parent;
-    if args.len() < 6 || orphaned {
+    if args.len() < 7 || orphaned {
         // `ap run` exited before its death could stop this process.
         return 125;
     }
@@ -860,15 +920,32 @@ pub fn run_process(args: &[OsString]) -> u8 {
         return 125;
     };
     // A descriptor that two shares name is owned once.
-    let held = [
+    let mut held = vec![
         link.as_raw_fd(),
         keys.as_raw_fd(),
         held_layers.as_raw_fd(),
         record.as_raw_fd(),
     ];
+    let desktop = match args[6].to_str() {
+        Some("-") => None,
+        Some("desktop") => Some(None),
+        Some(shared) => {
+            let fds = shared.split_once(':').and_then(|(file, damage)| {
+                let file = inherited(&OsString::from(file))?;
+                let damage = inherited(&OsString::from(damage))?;
+                Some((File::from(file), UnixStream::from(damage)))
+            });
+            let Some((file, damage)) = fds else {
+                return 125;
+            };
+            held.extend([file.as_raw_fd(), damage.as_raw_fd()]);
+            Some(Some((file, damage)))
+        }
+        None => return 125,
+    };
     let mut sockets: Vec<OwnedFd> = Vec::new();
     let mut serving = Vec::new();
-    for arg in &args[6..] {
+    for arg in &args[7..] {
         let Some(fd) = arg.to_str().and_then(|arg| arg.parse::<i32>().ok()) else {
             return 125;
         };
@@ -904,6 +981,7 @@ pub fn run_process(args: &[OsString]) -> u8 {
         keys,
         link,
         shares,
+        desktop,
         held_layers,
         &output,
     ) {
@@ -949,13 +1027,17 @@ fn record_exit(status: u8) {
 /// Opens the record of the run named `name` into [`RECORD`], reads the
 /// request from `stream`, opens the layers it names, then lets go of
 /// `held_layers`, and boots the agent with its output sent to `output`, its
-/// keys read from `keys`, its network on `link`, and `shares`.
+/// keys read from `keys`, its network on `link`, `shares`, and a desktop if
+/// it has `desktop`, whose screen is shared through the file and the stream
+/// it holds, if any.
+#[expect(clippy::too_many_arguments, reason = "each is one part of the run")]
 fn serve(
     name: &str,
     stream: &UnixStream,
     keys: File,
     link: OwnedFd,
     shares: Shares,
+    desktop: Option<Option<(File, UnixStream)>>,
     held_layers: OwnedFd,
     output: &Arc<ToRun>,
 ) -> Result<u8, Error> {
@@ -1054,7 +1136,26 @@ fn serve(
         }
         output.send(&message);
     };
-    boot::boot_agent(TIMEOUT, layers, shares, link, start, Some(&input), report)
+    // The screen is mapped before the machine confines this process.
+    let desktop = match desktop {
+        None => None,
+        Some(None) => Some(Desktop { shared: None }),
+        Some(Some((file, damage))) => Some(Desktop {
+            shared: Some(Shared::new(&file, damage).map_err(|error| {
+                Error::Failed(format!("can't share the desktop's screen: {error}"))
+            })?),
+        }),
+    };
+    boot::boot_agent(
+        TIMEOUT,
+        layers,
+        shares,
+        link,
+        desktop,
+        start,
+        Some(&input),
+        report,
+    )
 }
 
 /// What the run process writes to `ap run`: what the run does, then how it
@@ -1257,8 +1358,8 @@ fn stop(input: &Input, output: &ToRun) {
 }
 
 /// Passes what `ap run` sends from `source` on to the guest, until it sends
-/// something else or is gone: what each `ap exec` sends, and a stop. Nothing
-/// here waits for the guest. A stop goes to a thread of its own, started
+/// something else or is gone: what each `ap exec` sends, a stop, and what
+/// the window sends the desktop. Nothing here waits for the guest. A stop goes to a thread of its own, started
 /// now, while this process may still start one, so the rest goes on passing
 /// while the harness ends. `ap run` exits when the run ends, so these
 /// threads end with this process.
@@ -1281,6 +1382,14 @@ fn pass_input(mut source: File, input: Arc<Input>, output: Arc<ToRun>) {
                 (FOR_EXEC, [a, b, c, d, tag, rest @ ..]) => {
                     pass_to_exec(&input, u32::from_le_bytes([*a, *b, *c, *d]), *tag, rest)
                 }
+                (DISPLAY, []) => input.open_display(),
+                (EVENTS, body) => match read_events(body) {
+                    Some((device, events)) => {
+                        input.send_events(device, &events);
+                        Ok(())
+                    }
+                    None => return,
+                },
                 _ => return,
             };
             if passed.is_err() {

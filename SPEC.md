@@ -961,6 +961,9 @@ with a default version installed. A project that asks for another version
 downloaded at run time, where `NETWORK` allows. Those downloads are not in
 the lockfile. Demand decides which toolchains ship.
 
+In the `standard` and `desktop` tiers, each toolchain's directory comes first
+on the `PATH` of the harness and of each command that `ap exec` runs.
+
 The `desktop` tier starts lazily: when a program in the guest first opens
 the display, on the first computer-use call, or when a window opens with
 `--gui`. Until then it costs disk space, not memory.

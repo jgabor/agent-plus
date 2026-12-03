@@ -1,11 +1,11 @@
-//! Fetches the pinned `OS minimal` layer for tests once, so that a test's
-//! store can start with it, and only the tests about fetching it download it.
+//! Fetches each pinned OS layer for tests once, so that a test's store can
+//! start with it, and only the tests about fetching it download it.
 
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
-use std::sync::OnceLock;
+use std::sync::{Mutex, PoisonError};
 
 use store::Layers;
 
@@ -15,11 +15,33 @@ const LEVEL: i8 = 3;
 /// Where a store keeps each layer, compressed and uncompressed.
 const DIRECTORIES: [&str; 2] = ["zstd-layers", "plain-layers"];
 
+/// The layers of the `desktop` tier's OS image, lowest first.
+pub const DESKTOP: [&str; 4] = ["minimal", "standard", "desktop", "compositor"];
+
 /// Puts the pinned `OS minimal` layer in the store at `root`, compressed and
 /// uncompressed, as a build that fetched it leaves it.
 pub fn put(root: &Path) {
-    let digest = crate::pinned(PIN, "sha256");
-    let seed = seed();
+    put_layer(root, "minimal");
+}
+
+/// Puts each pinned layer of the `desktop` tier's OS image in the store at
+/// `root`, as [`put`] does.
+pub fn put_desktop(root: &Path) {
+    for name in DESKTOP {
+        put_layer(root, name);
+    }
+}
+
+/// The value of `key` for the OS layer `name` in `guest/os/pin.toml`, at its
+/// top level for `minimal`, and in the table of its name for the others.
+fn pinned(name: &str, key: &str) -> &'static str {
+    crate::pinned_in(PIN, (name != "minimal").then_some(name), key)
+}
+
+/// Puts the pinned OS layer `name` in the store at `root`, as [`put`] does.
+fn put_layer(root: &Path, name: &str) {
+    let digest = pinned(name, "sha256");
+    let seed = seed(name);
     for directory in DIRECTORIES {
         let from = seed.join(directory).join(digest);
         let to = root.join(directory).join(digest);
@@ -35,14 +57,25 @@ pub fn put(root: &Path) {
     }
 }
 
-/// A store that holds only the pinned layer, checked against `pin.toml` once
-/// in each process. Test binaries make and check it under a lock, and its
-/// directory moves into place only when it's complete, so none can use part
-/// of one, even after a killed one.
-fn seed() -> &'static Path {
-    static SEED: OnceLock<PathBuf> = OnceLock::new();
-    SEED.get_or_init(|| {
-        let digest = crate::pinned(PIN, "sha256");
+/// A store that holds only the pinned layer `name`, checked against
+/// `pin.toml` once in each process. Test binaries make and check it under a
+/// lock, and its directory moves into place only when it's complete, so none
+/// can use part of one, even after a killed one.
+fn seed(name: &str) -> PathBuf {
+    static SEEDS: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
+    let mut seeds = SEEDS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, seed)) = seeds.iter().find(|(seeded, _)| seeded == name) {
+        return seed.clone();
+    }
+    let seed = make_seed(name);
+    seeds.push((name.to_owned(), seed.clone()));
+    seed
+}
+
+/// Makes the store that [`seed`] gives for `name`, unless it's complete.
+fn make_seed(name: &str) -> PathBuf {
+    {
+        let digest = pinned(name, "sha256");
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/guest");
         let seed = directory.join(format!("os-{digest}"));
         fs::create_dir_all(&directory).expect("target/guest should be writable");
@@ -57,7 +90,7 @@ fn seed() -> &'static Path {
         fs::create_dir_all(&partial).unwrap();
         let download = partial.join("download");
         assert!(
-            crate::download(curl(), crate::pinned(PIN, "url"), &download),
+            crate::download(curl(), pinned(name, "url"), &download),
             "curl couldn't fetch the OS layer"
         );
         assert!(
@@ -71,7 +104,7 @@ fn seed() -> &'static Path {
         drop(layers.open(digest).unwrap());
         fs::rename(&partial, &seed).unwrap();
         seed
-    })
+    }
 }
 
 /// The `curl` command the OS layer downloads with, which `t1::download`

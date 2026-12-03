@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use agentfile::Os;
 use ap::fetch::Client;
 use graviola::hashing::sha2::Sha256Context;
 use rustls::pki_types::pem::PemObject;
@@ -26,7 +27,17 @@ use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 /// that records a layer's zstd level, so a build that reads the layer, as a
 /// boot does, fails. T1 builds with the real layer.
 pub fn seed_os(root: &Path) {
-    seed_layer(root, ap::fetch::os().sha256);
+    seed_layer(root, ap::fetch::os("minimal").sha256);
+}
+
+/// Puts a stand-in, as [`seed_os`] does, for each layer that `ap` pins for
+/// any tier's OS image.
+pub fn seed_os_layers(root: &Path) {
+    for os in [Os::Minimal, Os::Standard, Os::Desktop] {
+        for image in ap::lock::pinned(os) {
+            seed_layer(root, &image.sha256);
+        }
+    }
 }
 
 /// Puts a stand-in, as [`seed_os`] does, for the layer with the digest
@@ -41,8 +52,18 @@ pub fn seed_layer(root: &Path, sha256: &str) {
 
 /// The lockfile's line for the `OS minimal` layer in `guest/os/pin.toml`.
 pub fn os_line() -> String {
-    let sha256 = ap::fetch::os().sha256;
-    format!("OS minimal {} {sha256}\n", ap::fetch::os_version())
+    os_lines(Os::Minimal)
+}
+
+/// The lockfile's lines for the layers in `guest/os/pin.toml` of the image
+/// of `os`.
+pub fn os_lines(os: Os) -> String {
+    (ap::lock::pinned(os).iter())
+        .map(|image| {
+            let name = image.layer.name();
+            format!("OS {name} {} {}\n", image.version, image.sha256)
+        })
+        .collect()
 }
 
 /// The file the tests lock as their harness. A build only stores it, so any

@@ -92,7 +92,7 @@ fn layers(home: &Path, name: &str) -> Vec<store::Layer> {
         .unwrap()
         .unwrap()
         .layers;
-    assert_eq!(layers[0].digest, fetch::os().sha256);
+    assert_eq!(layers[0].digest, fetch::os("minimal").sha256);
     layers
 }
 

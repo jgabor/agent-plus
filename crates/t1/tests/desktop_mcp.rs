@@ -143,6 +143,13 @@ fn text<'a>(value: &'a Value, path: &[&str]) -> &'a str {
 
 // spec(OS): **Computer use.** In the `desktop` tier, the guest's built-in MCP server (see [Agents calling agents](#agents-calling-agents)) gives every harness computer-use tools for the agent's own desktop.
 // spec(Agents calling agents): The server is named `ap`, and serves MCP's streamable HTTP transport at `http://127.0.0.1:999/mcp` in the guest.
+// spec(OS): | `screenshot` | none | Returns the whole screen as a PNG |
+// spec(OS): | `pointer_move` | `x` and `y` | Moves the pointer |
+// spec(OS): | `click` | `x`, `y`, and optionally `button` (`left`, `middle`, or `right`, `left` by default) and `count` (1 by default, 2 for a double click) | Moves the pointer there and clicks |
+// spec(OS): | `drag` | `x`, `y`, `to_x`, and `to_y` | Presses the left button at one point, moves to the other, and releases it |
+// spec(OS): | `scroll` | `x`, `y`, `dx`, and `dy` | Moves the pointer there, and turns the wheel `dx` steps right and `dy` steps down, where a negative count turns it left or up |
+// spec(OS): | `key` | `keys`, key names joined by `+`, such as `ctrl+l` or `Return` | Presses the keys in order, and releases them in reverse order. `ctrl`, `alt`, `shift`, and `super` name the modifiers, and every other key name is an XKB keysym name |
+// spec(OS): | `type` | `text` | Types the text |
 #[test]
 fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_server() {
     let (mut drawn, mut expected_screen) = (Vec::new(), Vec::new());
@@ -173,10 +180,14 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
         call(5, "screenshot", "{}"),
         call(6, "pointer_move", r#"{"x":100,"y":200}"#),
         call(7, "click", r#"{"x":101,"y":201}"#),
-        call(8, "drag", r#"{"x":10,"y":20,"to_x":1279,"to_y":799}"#),
-        call(9, "scroll", r#"{"x":0,"y":0,"dx":-2,"dy":3}"#),
-        call(10, "key", r#"{"keys":"ctrl+l"}"#),
-        call(11, "type", r#"{"text":"Hi"}"#),
+        call(8, "click", r#"{"x":102,"y":202,"button":"middle"}"#),
+        call(9, "click", r#"{"x":103,"y":203,"button":"right","count":2}"#),
+        call(10, "drag", r#"{"x":10,"y":20,"to_x":1279,"to_y":799}"#),
+        call(11, "scroll", r#"{"x":0,"y":0,"dx":-2,"dy":3}"#),
+        call(12, "scroll", r#"{"x":1,"y":1,"dx":4,"dy":-1}"#),
+        call(13, "key", r#"{"keys":"ctrl+l"}"#),
+        call(14, "key", r#"{"keys":"super+alt+shift+ctrl+Page_Down"}"#),
+        call(15, "type", r#"{"text":"Hi"}"#),
     ];
     let framed: Vec<u8> = (requests.iter())
         .flat_map(|request| {
@@ -199,8 +210,8 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
             contents: &framed,
         },
     ];
-    // The pointer makes 10 reports, and the keyboard 10.
-    let (status, stdout, stderr) = boot(true, "20", &files);
+    // The pointer makes 20 reports, and the keyboard 20.
+    let (status, stdout, stderr) = boot(true, "40", &files);
     let (answers, rest) = frames(&stdout, "answer");
     let (events, rest) = frames(rest, "events");
     assert_eq!(
@@ -291,12 +302,23 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
     let syn = "0 0 0";
     let key = |code: u16, value: i32| format!("1 {code} {value}");
     let mut keyboard = Vec::new();
-    // `ctrl+l`, then `Hi`, with Shift for the H.
+    // `ctrl+l`, then Super, Alt, Shift, Ctrl, and Page Down pressed in that
+    // order and released in reverse, then `Hi`, with Shift for the H.
     let presses = [
         (29, 1),
         (38, 1),
         (38, 0),
         (29, 0),
+        (125, 1),
+        (56, 1),
+        (42, 1),
+        (29, 1),
+        (109, 1),
+        (109, 0),
+        (29, 0),
+        (42, 0),
+        (56, 0),
+        (125, 0),
         (42, 1),
         (35, 1),
         (35, 0),
@@ -314,14 +336,21 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
             // The move.
             "3 0 100", "3 1 200", syn, // The click.
             "3 0 101", "3 1 201", syn, "1 272 1", syn, "1 272 0", syn,
+            // The middle click.
+            "3 0 102", "3 1 202", syn, "1 274 1", syn, "1 274 0", syn,
+            // The right double click.
+            "3 0 103", "3 1 203", syn, "1 273 1", syn, "1 273 0", syn, "1 273 1", syn,
+            "1 273 0", syn,
             // The drag, from near the top left to the bottom right pixel.
             "3 0 10", "3 1 20", syn, "1 272 1", syn, "3 0 1279", "3 1 799", syn, "1 272 0", syn,
             // The scroll at the top left, 2 steps left and 3 down.
             "3 0 0", "3 1 0", syn, "2 6 -2", "2 8 -3", syn,
+            // The scroll near it, 4 steps right and 1 up.
+            "3 0 1", "3 1 1", syn, "2 6 4", "2 8 1", syn,
         ],
         "{events}"
     );
-    assert_eq!(events.lines().count(), 46, "{events}");
+    assert_eq!(events.lines().count(), 90, "{events}");
 }
 
 /// What a tool that sends input says when the screen settled, and when it

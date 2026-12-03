@@ -12,24 +12,21 @@
 #![cfg(target_os = "linux")]
 
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output, Stdio};
 use std::sync::Mutex;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use ap::fetch;
 use ap::store::Store;
 use t1::report::seen;
 use t1::started::Started;
-use t1::{guest_binary, kernel, os};
+use t1::{guest_binary, kernel, os, upstream};
 
 /// How long `ap` may take, in seconds, before `timeout` stops it, and the VM
 /// it holds with it.
 const TIMEOUT: &str = "240";
-/// How long the fake upstream may run, in seconds.
-const UPSTREAM_TIMEOUT: &str = "600";
 /// The value, which no check below may hand to the guest whole. Its
 /// characters mean nothing special in a pattern.
 const VALUE: &str = "floor-hidden-value-6b2e0d9a41";
@@ -139,47 +136,6 @@ impl Drop for Scratch {
     }
 }
 
-/// Builds the fake upstream, which runs on the host, as the journey does:
-/// static, for the musl target.
-fn fake_upstream() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target = "x86_64-unknown-linux-musl";
-    let directory = root.join("target/t1-guest");
-    let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .current_dir(&root)
-        .args(["build", "--quiet", "--package", "fake-upstream"])
-        .args(["--target", target, "--target-dir"])
-        .arg(&directory)
-        .status()
-        .unwrap();
-    assert!(status.success(), "cargo couldn't build fake-upstream");
-    directory.join(target).join("debug/fake-upstream")
-}
-
-/// Starts the fake upstream in `directory`, and returns it with the port
-/// its HTTPS listener took.
-fn start_upstream(directory: &Path) -> (Started, u16) {
-    fs::create_dir_all(directory).unwrap();
-    let mut upstream = Started(
-        Command::new("timeout")
-            .args(["-k", "5", UPSTREAM_TIMEOUT])
-            .arg(fake_upstream())
-            .arg(directory)
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let mut line = String::new();
-    BufReader::new(upstream.0.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let words: Vec<&str> = line.split_whitespace().collect();
-    assert_eq!(words.get(2), Some(&"tls"), "{line}");
-    (upstream, words[3].parse().unwrap())
-}
-
 /// The processes `pid` started, and theirs, as `/proc` lists them.
 fn descendants(pid: u32) -> Vec<u32> {
     let mut found = Vec::new();
@@ -277,7 +233,7 @@ fn floor_hidden_secret() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let scratch = Scratch::new("floor-hidden-secret");
     let directory = scratch.root.join("upstream");
-    let (_upstream, port) = start_upstream(&directory);
+    let (_upstream, port) = upstream::start(&directory);
     scratch.build(
         "hidden",
         "NETWORK -\nNETWORK +host.ap.internal\n\
@@ -338,7 +294,7 @@ fn floor_hidden_secret() {
     // The bound host got the value in the allowed headers, and the
     // placeholder in the query, `X-Other`, and the body. A request whose
     // `Host` names another host got the placeholder in every place.
-    let requests = kept(&directory.join("requests"), 2);
+    let requests = upstream::kept(&directory, 2);
     let bound = (requests.iter())
         .find(|request| request.starts_with("POST /bound?"))
         .unwrap_or_else(|| panic!("{requests:?}"));
@@ -399,7 +355,7 @@ fn floor_auth_key() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let scratch = Scratch::new("floor-auth-key");
     let directory = scratch.root.join("upstream");
-    let (_upstream, port) = start_upstream(&directory);
+    let (_upstream, port) = upstream::start(&directory);
     scratch.build(
         "keyed",
         "NETWORK -\nNETWORK +host.ap.internal\nAUTH key\nSHARE ./notes ro\n",
@@ -458,29 +414,8 @@ fn floor_auth_key() {
     let stopped = scratch.ap(&["stop", &name]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     let _ = run.0.wait();
-    for request in kept(&directory.join("requests"), 2) {
+    for request in upstream::kept(&directory, 2) {
         assert_eq!(count(&request, VALUE), 0, "{request}");
         assert_eq!(count(&request, &placeholder), 5, "{request}");
-    }
-}
-
-/// The requests the upstream kept, once there are `want` of them.
-fn kept(directory: &Path, want: usize) -> Vec<String> {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let mut requests = Vec::new();
-        for entry in fs::read_dir(directory).unwrap() {
-            let mut text = String::new();
-            File::open(entry.unwrap().path())
-                .unwrap()
-                .read_to_string(&mut text)
-                .unwrap();
-            requests.push(text);
-        }
-        if requests.len() >= want || Instant::now() > deadline {
-            assert_eq!(requests.len(), want, "{requests:?}");
-            return requests;
-        }
-        thread::sleep(Duration::from_millis(50));
     }
 }

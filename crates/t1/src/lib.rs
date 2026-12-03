@@ -13,6 +13,7 @@ pub mod kernel;
 pub mod os;
 pub mod report;
 pub mod started;
+pub mod upstream;
 
 /// Whether this process has one thread. A filter that a process installs
 /// confines every thread of it, so a thread of the test harness would die

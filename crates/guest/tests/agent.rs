@@ -386,6 +386,40 @@ fn trust_refuses_a_bundle_that_is_a_symlink() {
 }
 
 #[test]
+fn trust_gives_chromium_the_authority_in_its_policy_when_the_root_has_chromium() {
+    let root = fresh_root("trust-chromium");
+    let policy = root.join(agent::POLICY.trim_start_matches('/'));
+    agent::trust(&root, AUTHORITY).unwrap();
+    assert!(!root.join("etc/chromium").exists());
+
+    fs::create_dir_all(root.join("etc/chromium")).unwrap();
+    // A run replaces what the policy held, so only its own authority is
+    // trusted.
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    fs::write(&policy, br#"{"CACertificates":["old","older"]}"#).unwrap();
+    let authority = b"-----BEGIN CERTIFICATE-----\nMIIB\r\nAbC+/=\n-----END CERTIFICATE-----\n";
+    agent::trust(&root, authority).unwrap();
+    assert_eq!(
+        fs::read_to_string(&policy).unwrap(),
+        "{\"CACertificates\":[\"MIIBAbC+/=\"]}\n"
+    );
+    let mode = fs::metadata(&policy).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o644);
+}
+
+#[test]
+fn trust_refuses_a_policy_that_is_a_symlink() {
+    let root = fresh_root("trust-policy-symlink");
+    let policy = root.join(agent::POLICY.trim_start_matches('/'));
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    let target = root.join("elsewhere");
+    fs::write(&target, b"kept").unwrap();
+    std::os::unix::fs::symlink(&target, &policy).unwrap();
+    assert!(agent::trust(&root, AUTHORITY).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"kept");
+}
+
+#[test]
 fn the_bundle_variables_name_the_bundle_and_win_over_env() {
     let mut env = vec![
         (b"SSL_CERT_FILE".to_vec(), b"/mine.pem".to_vec()),

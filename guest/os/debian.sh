@@ -53,7 +53,10 @@ apt-get -qq -y --no-install-recommends install mmdebstrap > /dev/null
 # which keeps GTK's settings, depends on a session bus, and dbus-x11 is one
 # that doesn't bring systemd, as apt's first choice would. fontconfig's install
 # logs the font directories in the order this machine's filesystem lists them,
-# so the log is left out, or another machine would build other bytes.
+# so the log is left out, or another machine would build other bytes. Debian's
+# `chromium` sources each file in /etc/chromium.d, and `ap` there has Chromium
+# draw on the desktop's Wayland display, where it would look for X11, and
+# listen for DevTools on port 9222 of the loopback.
 include=git,ca-certificates
 set --
 if [ "$tier" = standard ] || [ "$tier" = desktop ]; then
@@ -66,7 +69,9 @@ if [ "$tier" = desktop ]; then
   include=$include,chromium,xwayland,libxkbcommon0,xkb-data
   include=$include,fonts-liberation,fonts-noto-cjk,fonts-noto-color-emoji
   include=$include,dbus-x11
-  set -- "$@" --customize-hook='rm -f "$1/var/log/fontconfig.log"'
+  set -- "$@" --customize-hook='rm -f "$1/var/log/fontconfig.log"' \
+    --customize-hook='echo "export CHROMIUM_FLAGS=\"\$CHROMIUM_FLAGS \
+--ozone-platform=wayland --remote-debugging-port=9222\"" > "$1/etc/chromium.d/ap"'
 fi
 
 # The essential packages hold a shell and coreutils. ca-certificates gives

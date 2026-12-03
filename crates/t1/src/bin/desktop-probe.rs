@@ -78,21 +78,7 @@ fn say(line: &str) {
 
 /// The processes that run `compositor`, by their command lines.
 fn compositors(compositor: &str) -> Vec<i32> {
-    let mut found = Vec::new();
-    for entry in fs::read_dir("/proc").unwrap() {
-        let entry = entry.unwrap();
-        let Some(pid) = entry.file_name().to_str().and_then(|pid| pid.parse().ok()) else {
-            continue;
-        };
-        // A process that ended meanwhile has no command line.
-        let Ok(line) = fs::read(entry.path().join("cmdline")) else {
-            continue;
-        };
-        if line.split(|byte| *byte == 0).next() == Some(compositor.as_bytes()) {
-            found.push(pid);
-        }
-    }
-    found
+    t1::processes(|line| line.split(|byte| *byte == 0).next() == Some(compositor.as_bytes()))
 }
 
 fn state(compositor: &str) -> String {
@@ -201,14 +187,13 @@ fn main() {
 
     let (mut first, _first_said, shown) = show(&[]);
     say(&format!("first {shown}"));
-    let Ok(mcp::Carried::Png(png)) = mcp::carry_out(&mcp::Tool::Host(Computer::Screenshot)) else {
+    // Neither tool launches a program.
+    let carry_out = |tool| mcp::carry_out(&mcp::Tool::Host(tool), &|_| unreachable!());
+    let Ok(mcp::Carried::Png(png)) = carry_out(Computer::Screenshot) else {
         panic!("the screenshot has no PNG");
     };
     say(&format!("after {}", state(compositor)));
-    let moved = match mcp::carry_out(&mcp::Tool::Host(Computer::PointerMove(Point {
-        x: 10,
-        y: 10,
-    }))) {
+    let moved = match carry_out(Computer::PointerMove(Point { x: 10, y: 10 })) {
         Ok(mcp::Carried::Settled) => "settled",
         Ok(mcp::Carried::Unsettled) => "unsettled",
         other => panic!("the pointer moved to {other:?}"),

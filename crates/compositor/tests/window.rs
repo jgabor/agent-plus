@@ -5,13 +5,18 @@
 mod common;
 
 use common::{Compositor, SOCKET};
+use compositor::input::{ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_SYN, Event, SYN_REPORT};
 use guest::mcp::{self, Carried};
-use guest::protocol::{ToCompositor, Window};
+use guest::protocol::{Point, ToCompositor, Window};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::mpsc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use vmm::gpu::{LIMIT, QUIET};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_compositor::WlCompositor;
@@ -21,7 +26,7 @@ use wayland_client::protocol::wl_shm_pool::WlShmPool;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
-use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
+use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 
 /// A client's window, which stays while this lives.
@@ -35,6 +40,8 @@ struct Opened {
     /// The configure that the window hasn't acknowledged yet.
     serial: u32,
     toplevel: XdgToplevel,
+    /// The buffer it last showed.
+    buffer: Option<WlBuffer>,
 }
 
 impl Opened {
@@ -59,7 +66,7 @@ impl Opened {
         surface.commit();
         let mut client = Client::default();
         let serial = loop {
-            if let Some(serial) = client.configured {
+            if let Some(serial) = client.configured.take() {
                 break serial;
             }
             queue.blocking_dispatch(&mut client).unwrap();
@@ -73,7 +80,35 @@ impl Opened {
             xdg_surface,
             serial,
             toplevel,
+            buffer: None,
         }
+    }
+
+    /// Waits for the compositor to configure the window again, and returns
+    /// the size it gave, where 0 leaves a side to the client.
+    fn reconfigured(&mut self) -> (i32, i32) {
+        loop {
+            if let Some(serial) = self.client.configured.take() {
+                self.serial = serial;
+                return self.client.size;
+            }
+            self.queue.blocking_dispatch(&mut self.client).unwrap();
+        }
+    }
+
+    /// Waits for the compositor to ask the window to close.
+    fn asked_to_close(&mut self) {
+        while !self.client.asked_to_close {
+            self.queue.blocking_dispatch(&mut self.client).unwrap();
+        }
+    }
+
+    /// Shows the last buffer again, all of it changed, as a spinner does.
+    fn redraw(&mut self, width: i32, height: i32) {
+        self.surface.attach(self.buffer.as_ref(), 0, 0);
+        self.surface.damage_buffer(0, 0, width, height);
+        self.surface.commit();
+        self.queue.roundtrip(&mut self.client).unwrap();
     }
 
     /// Shows a buffer of `width` by `height` pixels, each `pixel` as a
@@ -103,6 +138,7 @@ impl Opened {
         self.surface.attach(Some(&buffer), 0, 0);
         self.surface.damage_buffer(0, 0, width, height);
         self.surface.commit();
+        self.buffer = Some(buffer);
         // The compositor handles a client's requests in order, so it has
         // handled the commit when it answers the round trip.
         self.queue.roundtrip(&mut self.client).unwrap();
@@ -145,10 +181,257 @@ fn a_client_maps_a_toplevel_with_a_shared_memory_buffer_and_the_compositor_lists
 
 /// What the compositor answers the init's `request`.
 fn ask(compositor: &Compositor, request: ToCompositor) -> Result<Carried, String> {
+    asking(compositor, request).join().unwrap().0
+}
+
+/// Asks the compositor the init's `request` from a thread of its own, which
+/// gives what it answers, and how long the answer took.
+fn asking(
+    compositor: &Compositor,
+    request: ToCompositor,
+) -> JoinHandle<(Result<Carried, String>, Duration)> {
     let (mut init, theirs) = UnixStream::pair().unwrap();
     compositor.answer_init(theirs);
-    request.write(&mut init).unwrap();
-    mcp::compositor_answer(&mut init, request)
+    thread::spawn(move || {
+        let start = Instant::now();
+        request.write(&mut init).unwrap();
+        (mcp::compositor_answer(&mut init, request), start.elapsed())
+    })
+}
+
+/// Each window the compositor lists, as its ID, position, size, and whether
+/// it has the keyboard.
+fn listed(compositor: &Compositor) -> Vec<(u32, i32, i32, u32, u32, bool)> {
+    (compositor.windows().into_iter())
+        .map(|window| {
+            let Window {
+                id,
+                x,
+                y,
+                width,
+                height,
+                focused,
+                ..
+            } = window;
+            (id, x, y, width, height, focused)
+        })
+        .collect()
+}
+
+/// A move of the window with the ID `window` to `x` and `y`, with `size`.
+fn moved(window: u32, x: u16, y: u16, size: Option<(u16, u16)>) -> ToCompositor {
+    ToCompositor::Move {
+        window,
+        to: Point { x, y },
+        size,
+    }
+}
+
+/// Clicks the left button at `x` and `y`, as the pointer would.
+fn click(compositor: &Compositor, x: i32, y: i32) {
+    const BTN_LEFT: u16 = 0x110;
+    let event = |kind, code, value| Event {
+        kind,
+        code,
+        value,
+        time: 0,
+    };
+    let report = event(EV_SYN, SYN_REPORT, 0);
+    compositor.input(vec![
+        event(EV_ABS, ABS_X, x),
+        event(EV_ABS, ABS_Y, y),
+        event(EV_KEY, BTN_LEFT, 1),
+        report,
+        event(EV_KEY, BTN_LEFT, 0),
+        report,
+    ]);
+}
+
+// spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
+// spec(OS): | `move` | `window`, `x`, and `y`, and optionally `width` and `height` | Moves the window, and resizes it when given a size |
+// spec(OS): | `close` | `window` | Asks the window to close, as its own close button would |
+// spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.
+// spec(OS): It keeps the window's place among the windows over and under it.
+// spec(OS): `move` refuses a point off the screen, and cuts a size larger than the screen's to the screen's.
+// spec(OS): A window stays wholly on the screen, so one that is moved or grows where it wouldn't fit goes as far left and up as it must.
+#[test]
+fn the_init_focuses_moves_and_closes_a_window_once_the_screen_settles() {
+    let compositor = Compositor::start("compositor-change");
+    let directory = &compositor.directory.link;
+    let mut under = Opened::new(&compositor, "under", None);
+    under.show(&directory.join("under"), 100, 50, 0x0011_2233);
+    let mut over = Opened::new(&compositor, "over", None);
+    over.show(&directory.join("over"), 40, 40, 0x00aa_bbcc);
+    assert_eq!(
+        listed(&compositor),
+        [(1, 0, 0, 100, 50, false), (2, 0, 0, 40, 40, true)]
+    );
+
+    // Focus raises the first, and gives it the keyboard, once nothing has
+    // been drawn for a quiet time.
+    let (focused, took) = asking(&compositor, ToCompositor::Focus(1)).join().unwrap();
+    assert_eq!(focused, Ok(Carried::Settled));
+    assert!(took >= QUIET, "{took:?}");
+    assert_eq!(
+        listed(&compositor),
+        [(1, 0, 0, 100, 50, true), (2, 0, 0, 40, 40, false)]
+    );
+
+    // A move of the second leaves it under the first, so a click where
+    // both are goes to the first.
+    let (moved_under, took) = asking(&compositor, moved(2, 50, 10, None)).join().unwrap();
+    assert_eq!(moved_under, Ok(Carried::Settled));
+    assert!(took >= QUIET, "{took:?}");
+    click(&compositor, 60, 20);
+    assert_eq!(
+        listed(&compositor),
+        [(1, 0, 0, 100, 50, true), (2, 50, 10, 40, 40, false)]
+    );
+
+    // A window moved where it wouldn't fit stays wholly on the screen, and
+    // a point off the screen is refused.
+    assert_eq!(
+        ask(&compositor, moved(1, 1279, 799, None)),
+        Ok(Carried::Settled)
+    );
+    assert_eq!(listed(&compositor)[0], (1, 1180, 750, 100, 50, true));
+    for (x, y) in [(1280, 0), (0, 800)] {
+        assert_eq!(
+            ask(&compositor, moved(1, x, y, None)),
+            Err(format!("({x}, {y}) is outside the 1280 by 800 screen"))
+        );
+    }
+
+    // A move with a size asks the window to take it, no larger than the
+    // screen, and places it as that size fits.
+    let resizing = asking(&compositor, moved(2, 1200, 700, Some((200, 150))));
+    assert_eq!(over.reconfigured(), (200, 150));
+    over.show(&directory.join("resized"), 200, 150, 0x00aa_bbcc);
+    assert_eq!(resizing.join().unwrap().0, Ok(Carried::Settled));
+    assert_eq!(listed(&compositor)[1], (2, 1080, 650, 200, 150, false));
+    let cut = asking(&compositor, moved(2, 0, 0, Some((u16::MAX, 1))));
+    assert_eq!(over.reconfigured(), (1280, 1));
+    over.show(&directory.join("cut"), 1280, 1, 0x00aa_bbcc);
+    assert_eq!(cut.join().unwrap().0, Ok(Carried::Settled));
+    assert_eq!(listed(&compositor)[1], (2, 0, 0, 1280, 1, false));
+
+    // A window that grows past the screen's edge moves left as far as it
+    // must.
+    assert_eq!(
+        ask(&compositor, moved(2, 1000, 0, Some((100, 1)))),
+        Ok(Carried::Settled)
+    );
+    assert_eq!(over.reconfigured(), (100, 1));
+    over.show(&directory.join("grown"), 400, 1, 0x00aa_bbcc);
+    assert_eq!(listed(&compositor)[1], (2, 880, 0, 400, 1, false));
+
+    // Close asks the window to close, which it does.
+    assert_eq!(
+        ask(&compositor, ToCompositor::Close(2)),
+        Ok(Carried::Settled)
+    );
+    over.asked_to_close();
+    over.close();
+    assert_eq!(listed(&compositor), [(1, 1180, 750, 100, 50, true)]);
+
+    // Each fails for a window that isn't there.
+    for request in [
+        ToCompositor::Focus(2),
+        moved(2, 0, 0, None),
+        ToCompositor::Close(2),
+    ] {
+        assert_eq!(
+            ask(&compositor, request),
+            Err("no window has the ID 2".to_owned()),
+            "{request:?}"
+        );
+    }
+
+    compositor.stop();
+}
+
+// spec(OS): If it doesn't settle within a time limit, as with a video or a spinner, the action returns anyway and says so.
+#[test]
+fn a_change_to_a_window_that_keeps_drawing_returns_at_the_limit_and_says_so() {
+    let compositor = Compositor::start("compositor-spinner");
+    let mut spinner = Opened::new(&compositor, "spinner", None);
+    spinner.show(&compositor.directory.link.join("spinner"), 8, 8, 0);
+    let sent = Instant::now();
+    let focusing = asking(&compositor, ToCompositor::Focus(1));
+    let (done, finished) = mpsc::channel();
+    let watching = thread::spawn(move || {
+        let answer = focusing.join().unwrap();
+        done.send(Instant::now()).unwrap();
+        answer
+    });
+    // Each redraw, as when it started and when the compositor had drawn
+    // it, until the answer comes.
+    let mut redraws = vec![(sent, sent)];
+    let answered = loop {
+        if let Ok(answered) = finished.try_recv() {
+            break answered;
+        }
+        let began = Instant::now();
+        spinner.redraw(8, 8);
+        redraws.push((began, Instant::now()));
+    };
+    redraws.retain(|(began, _)| *began < answered);
+    redraws.push((answered, answered));
+    // The longest the compositor could have gone without drawing.
+    let gap = (redraws.windows(2))
+        .map(|pair| pair[1].1.duration_since(pair[0].0))
+        .max()
+        .unwrap_or_default();
+    let (answer, took) = watching.join().unwrap();
+    assert!(
+        [Ok(Carried::Settled), Ok(Carried::Unsettled)].contains(&answer),
+        "{answer:?}"
+    );
+    if gap < QUIET {
+        assert_eq!(answer, Ok(Carried::Unsettled), "{gap:?}");
+    }
+    if answer == Ok(Carried::Unsettled) {
+        assert!(took >= LIMIT, "{took:?}");
+    }
+    compositor.stop();
+}
+
+/// The process group that this test runs in, and each client of its opens
+/// its windows from.
+fn own_group() -> u32 {
+    // SAFETY: `getpgrp` takes nothing, and can't fail.
+    u32::try_from(unsafe { libc::getpgrp() }).unwrap()
+}
+
+// spec(OS): The first window that a process in that group opens is the program's, and `launch` waits 10 seconds at most for it.
+#[test]
+fn the_init_learns_the_first_window_a_process_group_opens_once_the_screen_settles() {
+    let compositor = Compositor::start("compositor-launched");
+    let directory = &compositor.directory.link;
+    let group = own_group();
+    let launched = asking(&compositor, ToCompositor::Launched(group));
+    let mut first = Opened::new(&compositor, "first", None);
+    first.show(&directory.join("first"), 8, 8, 0);
+    let (answer, took) = launched.join().unwrap();
+    assert_eq!(
+        answer,
+        Ok(Carried::Opened {
+            window: 1,
+            settled: true
+        })
+    );
+    assert!(took >= QUIET, "{took:?}");
+    // A window the group opened already is its first.
+    let mut second = Opened::new(&compositor, "second", None);
+    second.show(&directory.join("second"), 8, 8, 0);
+    assert_eq!(
+        ask(&compositor, ToCompositor::Launched(group)),
+        Ok(Carried::Opened {
+            window: 1,
+            settled: true
+        })
+    );
+    compositor.stop();
 }
 
 /// The pixels of `png`, as red, green, and blue, and its size.
@@ -248,6 +531,26 @@ fn the_init_lists_the_windows_and_captures_one_from_its_own_buffer() {
 #[derive(Default)]
 struct Client {
     configured: Option<u32>,
+    /// The size of the last configure.
+    size: (i32, i32),
+    asked_to_close: bool,
+}
+
+impl Dispatch<XdgToplevel, ()> for Client {
+    fn event(
+        client: &mut Self,
+        _: &XdgToplevel,
+        event: xdg_toplevel::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            xdg_toplevel::Event::Configure { width, height, .. } => client.size = (width, height),
+            xdg_toplevel::Event::Close => client.asked_to_close = true,
+            _ => {}
+        }
+    }
 }
 
 impl Dispatch<WlRegistry, GlobalListContents> for Client {
@@ -297,4 +600,3 @@ delegate_noop!(Client: WlShmPool);
 delegate_noop!(Client: ignore WlShm);
 delegate_noop!(Client: ignore WlSurface);
 delegate_noop!(Client: ignore WlBuffer);
-delegate_noop!(Client: ignore XdgToplevel);

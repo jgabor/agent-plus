@@ -23,6 +23,21 @@
 //! above, with the first `windows`'s first. The clients keep their windows
 //! until the machine powers off.
 //!
+//! With `launch` as its argument, it calls `launch` for `/window-client`
+//! asking for 640 by 200, with a title of `a b; c`, and prints the answer
+//! as above. Then it prints `launched`, its length, a newline, and a line
+//! that says what that process is, as [`launched`] gives it. Then it calls
+//! each of these, and prints each answer as above:
+//!
+//! 1. `windows`.
+//! 2. `launch` for `/mcp-probe absent`, which opens no window.
+//! 3. `launch` for `/window-client` asking for 300 by 500, inverted.
+//! 4. `focus` for window 1, then `windows`.
+//! 5. `move` for window 1 to 1279 and 799, then for window 2 to 1100 and
+//!    700 at 200 by 100, then `windows` until window 2 has that size.
+//! 6. `close` for window 2, then `windows` until window 2 has gone.
+//! 7. `focus`, `move`, and `close` for window 99.
+//!
 //! With `settle` as its argument, it calls tools while it draws, and
 //! prints each answer as above, then `times`, its length, a newline, and
 //! two lines of times, each in nanoseconds from the probe's start:
@@ -45,6 +60,7 @@ use guest::mcp::PORT;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -195,6 +211,120 @@ fn windows() -> Vec<u8> {
     stdout
 }
 
+/// Calls the window tools on windows that `launch` opens, as the module
+/// says, and returns what it prints.
+fn launch() -> Vec<u8> {
+    let titled = ["/window-client", "640", "200", "a b; c"];
+    let command = |argv: &[&str]| {
+        let argv: Vec<String> = argv.iter().map(|arg| format!("{arg:?}")).collect();
+        format!(r#"{{"command":[{}]}}"#, argv.join(","))
+    };
+    let mut stdout = framed("answer", &ask(&call("launch", &command(&titled))));
+    stdout.extend(framed("launched", launched(&titled).as_bytes()));
+    let windows = || ask(&call("windows", "{}"));
+    // Lists the windows until `until` holds for what the answer says, with
+    // the JSON's escapes taken out.
+    let windows_until = |until: &dyn Fn(&str) -> bool| loop {
+        let answer = windows();
+        if until(&String::from_utf8_lossy(&answer).replace('\\', "")) {
+            return answer;
+        }
+    };
+    let resized = r#""id":2,"title":"inverted","app_id":"window-client","x":1080,"y":700,"width":200,"height":100"#;
+    for answer in [
+        windows(),
+        ask(&call("launch", &command(&["/mcp-probe", "absent"]))),
+        ask(&call(
+            "launch",
+            &command(&["/window-client", "300", "500", "inverted"]),
+        )),
+        ask(&call("focus", r#"{"window":1}"#)),
+        windows(),
+        ask(&call("move", r#"{"window":1,"x":1279,"y":799}"#)),
+        ask(&call(
+            "move",
+            r#"{"window":2,"x":1100,"y":700,"width":200,"height":100}"#,
+        )),
+        windows_until(&|said| said.contains(resized)),
+        ask(&call("close", r#"{"window":2}"#)),
+        windows_until(&|said| !said.contains(r#""id":2"#)),
+        ask(&call("focus", r#"{"window":99}"#)),
+        ask(&call("move", r#"{"window":99,"x":0,"y":0}"#)),
+        ask(&call("close", r#"{"window":99}"#)),
+    ] {
+        stdout.extend(framed("answer", &answer));
+    }
+    stdout
+}
+
+/// What the process whose arguments are `argv` is: `uid`, its user's ID,
+/// `ppid`, its parent's process ID, `group`, `own` if its process group is
+/// its own, `directory` and `environment`, `same` if they are the probe's,
+/// and `input`, `output`, and `error`, what each of its standard streams
+/// is, each name followed by its value, all on one line.
+fn launched(argv: &[&str]) -> String {
+    let cmdline: Vec<u8> = argv
+        .iter()
+        .flat_map(|arg| [arg.as_bytes(), b"\0"].concat())
+        .collect();
+    let [pid] = t1::processes(|line| line == cmdline)[..] else {
+        panic!("no one process runs {argv:?}");
+    };
+    let process = PathBuf::from(format!("/proc/{pid}"));
+    let status = fs::read_to_string(process.join("status")).unwrap();
+    let field = |name: &str| {
+        (status.lines())
+            .find_map(|line| line.strip_prefix(&format!("{name}:")))
+            .and_then(|value| value.split_whitespace().next())
+            .unwrap()
+            .to_owned()
+    };
+    let stat = fs::read_to_string(process.join("stat")).unwrap();
+    // The fields after the name, which ends at the last `)`: the state, the
+    // parent, and the process group.
+    let after: Vec<&str> = stat[stat.rfind(')').unwrap() + 1..]
+        .split_whitespace()
+        .collect();
+    let group = if after[2] == pid.to_string() {
+        "own"
+    } else {
+        "other"
+    };
+    let same = |left: PathBuf, right: PathBuf| {
+        if left == right { "same" } else { "other" }
+    };
+    let environment = |path: &str| {
+        let mut variables: Vec<Vec<u8>> = (fs::read(path).unwrap().split(|byte| *byte == 0))
+            .map(<[u8]>::to_vec)
+            .collect();
+        variables.sort();
+        variables
+    };
+    let environ = process.join("environ");
+    let environment = if environment(environ.to_str().unwrap()) == environment("/proc/self/environ")
+    {
+        "same"
+    } else {
+        "other"
+    };
+    let stream = |fd: u8| {
+        let target = fs::read_link(process.join("fd").join(fd.to_string())).unwrap();
+        target.display().to_string()
+    };
+    format!(
+        "uid {} ppid {} group {group} directory {} environment {environment} input {} output {} error {}",
+        field("Uid"),
+        field("PPid"),
+        same(
+            fs::read_link(process.join("cwd")).unwrap(),
+            std::env::current_dir().unwrap()
+        ),
+        stream(0),
+        stream(1),
+        stream(2),
+    )
+}
+
 /// This runs only in the Linux guest.
 #[cfg(not(target_os = "linux"))]
 fn main() {}
@@ -216,6 +346,10 @@ fn main() {
     }
     if argument == "windows" {
         io::stdout().write_all(&windows()).unwrap();
+        return;
+    }
+    if argument == "launch" {
+        io::stdout().write_all(&launch()).unwrap();
         return;
     }
     let reports: usize = argument.parse().unwrap();

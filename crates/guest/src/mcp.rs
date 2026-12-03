@@ -3,7 +3,9 @@
 //! guest's loopback, over MCP's streamable HTTP transport, at [`PATH`]. It
 //! gives the computer-use tools that SPEC.md's `OS` tables name, and carries
 //! out each pixel-level one through the host, and asks the compositor for
-//! the rest, as [`carry_out`] says.
+//! the rest, as [`carry_out`] says. `launch` starts its program as the
+//! [`Launch`] it is given says, before it asks the compositor for the
+//! program's first window.
 //!
 //! Any program in the guest can send it anything, so the reader is strict
 //! and bounded. A request is an HTTP/1.1 `POST` to [`PATH`], with a head of
@@ -24,8 +26,8 @@
 use crate::agent::{DISPLAY, RUNTIME_DIRECTORY};
 use crate::linux;
 use crate::protocol::{
-    Button, COMPUTER_PORT, Computer, FromCompositor, MAX_TEXT, Point, ToCompositor, ToGuest,
-    ToHost, Window,
+    Button, COMPUTER_PORT, Computer, FromCompositor, LAUNCH_WAIT, MAX_TEXT, Point, ToCompositor,
+    ToGuest, ToHost, Window,
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -67,7 +69,7 @@ pub const MAX_WINDOWS: usize = 1024;
 /// about 3 MiB even when nothing in it compresses.
 pub const MAX_PNG: usize = 8 << 20;
 /// How long the server waits for the compositor's whole answer, which may
-/// first have to start.
+/// first have to start, past the [`LAUNCH_WAIT`] that `launch` waits.
 const COMPOSITOR_ANSWER: Duration = Duration::from_secs(10);
 /// The most header fields a request may have.
 const HEADERS: usize = 32;
@@ -128,6 +130,30 @@ const TOOLS: &str = concat!(
     r#"objects with id, title, app_id, x, y, width, height, and focused. x and y "#,
     r#"are the window's top left corner, in screen pixels.","#,
     r#""inputSchema":{"type":"object","properties":{},"additionalProperties":false}},"#,
+    r#"{"name":"launch","description":"Starts the program, with no shell, and "#,
+    r#"returns the ID of the first window it opens, or says that none opened "#,
+    r#"within 10 seconds.","#,
+    r#""inputSchema":{"type":"object","properties":{"command":{"type":"array","#,
+    r#""items":{"type":"string"},"minItems":1,"description":"The program, then "#,
+    r#"its arguments."}},"required":["command"],"additionalProperties":false}},"#,
+    r#"{"name":"focus","description":"Raises the window and gives it the keyboard.","#,
+    r#""inputSchema":{"type":"object","properties":{"window":{"type":"integer","#,
+    r#""minimum":1,"maximum":4294967295,"description":"The window's ID, as windows "#,
+    r#"gives it."}},"required":["window"],"additionalProperties":false}},"#,
+    r#"{"name":"move","description":"Moves the window's top left corner to x and "#,
+    r#"y, in screen pixels, and resizes it to width and height when given them. "#,
+    r#"The window stays wholly on the screen.","#,
+    r#""inputSchema":{"type":"object","properties":{"window":{"type":"integer","#,
+    r#""minimum":1,"maximum":4294967295,"description":"The window's ID, as windows "#,
+    r#"gives it."},"x":{"type":"integer","minimum":0},"#,
+    r#""y":{"type":"integer","minimum":0},"#,
+    r#""width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1}},"#,
+    r#""required":["window","x","y"],"additionalProperties":false}},"#,
+    r#"{"name":"close","description":"Asks the window to close, as its own close "#,
+    r#"button would.","#,
+    r#""inputSchema":{"type":"object","properties":{"window":{"type":"integer","#,
+    r#""minimum":1,"maximum":4294967295,"description":"The window's ID, as windows "#,
+    r#"gives it."}},"required":["window"],"additionalProperties":false}},"#,
     r#"{"name":"capture","description":"Returns the window as a PNG.","#,
     r#""inputSchema":{"type":"object","properties":{"window":{"type":"integer","#,
     r#""minimum":1,"maximum":4294967295,"description":"The window's ID, as windows "#,
@@ -142,6 +168,9 @@ pub enum Tool {
     Host(Computer),
     /// One of the compositor's own tools, which the compositor answers.
     Compositor(ToCompositor),
+    /// Starts the program that the first argument names, with the rest as
+    /// its arguments, and waits for its first window.
+    Launch(Vec<String>),
 }
 
 /// What became of a computer-use tool that was carried out.
@@ -151,22 +180,36 @@ pub enum Carried {
     Png(Vec<u8>),
     /// The windows, in the order the compositor gave them.
     Windows(Vec<Window>),
-    /// The tool sent its input, and the screen settled.
+    /// The tool sent its input, or changed a window, and the screen
+    /// settled.
     Settled,
-    /// The tool sent its input, and the screen was still changing when the
-    /// time limit passed.
+    /// The tool sent its input, or changed a window, and the screen was
+    /// still changing when the time limit passed.
     Unsettled,
+    /// The window with this ID opened, and the screen settled, if
+    /// `settled`.
+    Opened { window: u32, settled: bool },
 }
 
 /// Carries out a computer-use tool, or says why it wasn't.
 pub type Host<'a> = &'a dyn Fn(&Tool) -> Result<Carried, String>;
 
+/// Starts a program, from its name and its arguments, in a process group of
+/// its own, and returns that group's ID.
+pub type Launch<'a> = &'a dyn Fn(&[String]) -> io::Result<u32>;
+
+/// What carries out each tool for every connection.
+type Shared = Arc<dyn Fn(&Tool) -> Result<Carried, String> + Send + Sync>;
+
 /// Listens on [`PORT`] of the guest's loopback, and serves each connection
 /// from a thread of its own, as the module says, with `host` carrying out
 /// each tool.
-pub fn start(host: fn(&Tool) -> Result<Carried, String>) -> io::Result<()> {
+pub fn start(
+    host: impl Fn(&Tool) -> Result<Carried, String> + Send + Sync + 'static,
+) -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT))?;
-    thread::spawn(move || accept(&listener, host));
+    let host: Shared = Arc::new(host);
+    thread::spawn(move || accept(&listener, &host));
     Ok(())
 }
 
@@ -179,7 +222,7 @@ impl Drop for Held {
     }
 }
 
-fn accept(listener: &TcpListener, host: fn(&Tool) -> Result<Carried, String>) {
+fn accept(listener: &TcpListener, host: &Shared) {
     let open = Arc::new(AtomicUsize::new(0));
     loop {
         let mut stream = match listener.accept() {
@@ -198,13 +241,14 @@ fn accept(listener: &TcpListener, host: fn(&Tool) -> Result<Carried, String>) {
             continue;
         }
         let held = Held(Arc::clone(&open));
+        let host = Arc::clone(host);
         // A thread that can't start drops `held` with its closure.
         let _ = thread::Builder::new().spawn(move || {
             let _held = held;
             let timed = (stream.set_read_timeout(Some(IDLE)))
                 .and_then(|()| stream.set_write_timeout(Some(IDLE)));
             if timed.is_ok() {
-                serve(&mut stream, &host);
+                serve(&mut stream, &*host);
                 linger(&mut stream);
             }
         });
@@ -544,13 +588,19 @@ fn call(params: Option<&Value>, host: Host) -> Result<String, (i32, String)> {
             STANDARD.encode(png)
         ),
         Ok(Carried::Windows(windows)) => done(&windows_json(&windows)),
-        Ok(Carried::Settled) => done("Done. The screen settled."),
-        Ok(Carried::Unsettled) => {
-            done("Done. The screen was still changing when the time limit passed.")
-        }
+        Ok(Carried::Settled) => done(&format!("Done. {SETTLED}")),
+        Ok(Carried::Unsettled) => done(&format!("Done. {UNSETTLED}")),
+        Ok(Carried::Opened { window, settled }) => done(&format!(
+            "Opened window {window}. {}",
+            if settled { SETTLED } else { UNSETTLED }
+        )),
         Err(reason) => tool_error(&reason),
     })
 }
+
+/// What a tool that waits says when the screen settled, and when it didn't.
+const SETTLED: &str = "The screen settled.";
+const UNSETTLED: &str = "The screen was still changing when the time limit passed.";
 
 /// A tool's result that says it failed, and why.
 fn tool_error(reason: &str) -> String {
@@ -584,7 +634,9 @@ fn windows_json(windows: &[Window]) -> String {
 fn tool(name: &str, arguments: Option<&Value>) -> Option<Result<Tool, String>> {
     let names: &[&str] = match name {
         "windows" => &[],
-        "capture" => &["window"],
+        "launch" => &["command"],
+        "focus" | "close" | "capture" => &["window"],
+        "move" => &["window", "x", "y", "width", "height"],
         "screenshot" => &[],
         "pointer_move" => &["x", "y"],
         "click" => &["x", "y", "button", "count"],
@@ -602,12 +654,23 @@ fn tool(name: &str, arguments: Option<&Value>) -> Option<Result<Tool, String>> {
                 Ok(point(x, y))
             };
             let steps = |name| arguments.number(name, i16::MIN.into(), i16::MAX.into(), None);
+            let window = || -> Result<u32, String> {
+                Ok(arguments.number("window", 1, u32::MAX.into(), None)? as u32)
+            };
+            let compositor = |request| Ok(Tool::Compositor(request));
             Ok(Tool::Host(match name {
-                "windows" => return Ok(Tool::Compositor(ToCompositor::Windows)),
-                "capture" => {
-                    let window = arguments.number("window", 1, u32::MAX.into(), None)?;
-                    return Ok(Tool::Compositor(ToCompositor::Capture(window as u32)));
+                "windows" => return compositor(ToCompositor::Windows),
+                "launch" => return Ok(Tool::Launch(arguments.texts("command")?)),
+                "focus" => return compositor(ToCompositor::Focus(window()?)),
+                "move" => {
+                    return compositor(ToCompositor::Move {
+                        window: window()?,
+                        to: at()?,
+                        size: arguments.size()?,
+                    });
                 }
+                "close" => return compositor(ToCompositor::Close(window()?)),
+                "capture" => return compositor(ToCompositor::Capture(window()?)),
                 "screenshot" => Computer::Screenshot,
                 "pointer_move" => Computer::PointerMove(at()?),
                 "click" => Computer::Click {
@@ -705,6 +768,42 @@ impl<'a> Arguments<'a> {
         }
     }
 
+    /// The list of text `name`, with one or more items, each of at most
+    /// [`MAX_TEXT`] bytes, with no NUL, as a program's arguments are.
+    fn texts(&self, name: &str) -> Result<Vec<String>, String> {
+        let wrong = || {
+            format!(
+                "{name} is a list of one or more texts, each of at most {MAX_TEXT} bytes with no NUL"
+            )
+        };
+        match self.get(name) {
+            None => Err(format!("{} needs {name}", self.tool)),
+            Some(Value::Array(items)) if !items.is_empty() => (items.iter())
+                .map(|item| match item {
+                    Value::String(text) if text.len() <= MAX_TEXT && !text.contains('\0') => {
+                        Ok(text.clone())
+                    }
+                    _ => Err(wrong()),
+                })
+                .collect(),
+            Some(_) => Err(wrong()),
+        }
+    }
+
+    /// The size that `width` and `height` give, each from 1 to 65535, or
+    /// `None` when both are left out.
+    fn size(&self) -> Result<Option<(u16, u16)>, String> {
+        let side = |name| {
+            self.number(name, 1, u16::MAX.into(), None)
+                .map(|side| side as u16)
+        };
+        match (self.get("width"), self.get("height")) {
+            (None, None) => Ok(None),
+            (Some(_), Some(_)) => Ok(Some((side("width")?, side("height")?))),
+            _ => Err(format!("{} takes width and height together", self.tool)),
+        }
+    }
+
     /// A click's button, left when it is left out.
     fn button(&self) -> Result<Button, String> {
         match self.get("button") {
@@ -718,11 +817,18 @@ impl<'a> Arguments<'a> {
 }
 
 /// Carries out `tool`: through the host, for a pixel-level tool, and
-/// through the compositor, for one of its own.
-pub fn carry_out(tool: &Tool) -> Result<Carried, String> {
+/// through the compositor, for one of its own. `launch` starts the program
+/// that `launch` the tool names, and the compositor says which window it
+/// opened first.
+pub fn carry_out(tool: &Tool, launch: Launch) -> Result<Carried, String> {
     match tool {
         Tool::Host(request) => ask_host(request),
         Tool::Compositor(request) => ask_compositor(*request),
+        Tool::Launch(command) => {
+            let group = launch(command)
+                .map_err(|error| format!("can't start {:?}: {error}", command[0]))?;
+            ask_compositor(ToCompositor::Launched(group))
+        }
     }
 }
 
@@ -762,7 +868,11 @@ fn ask_host(request: &Computer) -> Result<Carried, String> {
 /// socket starts a compositor that isn't running, as [`crate::agent`] says.
 fn ask_compositor(request: ToCompositor) -> Result<Carried, String> {
     let failed = |error: io::Error| format!("can't ask the compositor: {error}");
-    let deadline = Instant::now() + COMPOSITOR_ANSWER;
+    let waits = match request {
+        ToCompositor::Launched(_) => LAUNCH_WAIT,
+        _ => Duration::ZERO,
+    };
+    let deadline = Instant::now() + waits + COMPOSITOR_ANSWER;
     let mut compositor =
         UnixStream::connect(Path::new(RUNTIME_DIRECTORY).join(DISPLAY)).map_err(failed)?;
     (compositor.set_write_timeout(Some(COMPOSITOR_ANSWER))).map_err(failed)?;
@@ -788,40 +898,55 @@ impl Read for Until<'_> {
 
 /// Reads the compositor's answer to `request` from `answer`. The compositor
 /// runs as `agent`, so this takes only what answers `request`: for
-/// [`ToCompositor::Windows`], at most [`MAX_WINDOWS`] windows, and for
-/// [`ToCompositor::Capture`], a PNG of at most [`MAX_PNG`] bytes, then
-/// [`FromCompositor::Done`]. A refusal is the compositor's reason.
+/// [`ToCompositor::Windows`], at most [`MAX_WINDOWS`] windows, then
+/// [`FromCompositor::Done`], for [`ToCompositor::Capture`], a PNG of at
+/// most [`MAX_PNG`] bytes, then [`FromCompositor::Done`], for
+/// [`ToCompositor::Launched`], one [`FromCompositor::Opened`], and for it and
+/// each request that changes a window, then [`FromCompositor::Done`] or
+/// [`FromCompositor::Unsettled`]. A refusal is the compositor's reason.
 pub fn compositor_answer(answer: &mut impl Read, request: ToCompositor) -> Result<Carried, String> {
-    let (mut windows, mut png) = (Vec::new(), Vec::new());
+    use FromCompositor::{Done, Opened, Png, Refused, Unsettled};
+    use ToCompositor::{Capture, Close, Focus, Launched, Move, Windows};
+    let (mut windows, mut png, mut opened) = (Vec::new(), Vec::new(), None);
     loop {
-        match (FromCompositor::read(answer), request) {
-            (Ok(Some(FromCompositor::Window(window))), ToCompositor::Windows)
-                if windows.len() < MAX_WINDOWS =>
-            {
+        let settled = match (FromCompositor::read(answer), request) {
+            (Ok(Some(FromCompositor::Window(window))), Windows) if windows.len() < MAX_WINDOWS => {
                 windows.push(window);
+                continue;
             }
-            (Ok(Some(FromCompositor::Png(part))), ToCompositor::Capture(_))
-                if png.len() + part.len() <= MAX_PNG =>
-            {
+            (Ok(Some(Png(part))), Capture(_)) if png.len() + part.len() <= MAX_PNG => {
                 png.extend(part);
+                continue;
             }
-            (Ok(Some(FromCompositor::Done)), ToCompositor::Windows) => {
-                return Ok(Carried::Windows(windows));
+            (Ok(Some(Opened(window))), Launched(_)) if opened.is_none() => {
+                opened = Some(window);
+                continue;
             }
-            (Ok(Some(FromCompositor::Done)), ToCompositor::Capture(_)) if !png.is_empty() => {
-                return Ok(Carried::Png(png));
-            }
-            (Ok(Some(FromCompositor::Refused(reason))), _) => {
+            (Ok(Some(Done)), Windows) => return Ok(Carried::Windows(windows)),
+            (Ok(Some(Done)), Capture(_)) if !png.is_empty() => return Ok(Carried::Png(png)),
+            (Ok(Some(Done)), Focus(_) | Move { .. } | Close(_) | Launched(_)) => true,
+            (Ok(Some(Unsettled)), Focus(_) | Move { .. } | Close(_) | Launched(_)) => false,
+            (Ok(Some(Refused(reason))), _) if opened.is_none() => {
                 return Err(String::from_utf8_lossy(&reason).into_owned());
             }
             (Ok(None), _) => return Err("the compositor ended with no answer".to_owned()),
             (Err(crate::protocol::ProtocolError::Io(error)), _) => {
                 return Err(format!("can't read the compositor's answer: {error}"));
             }
-            _ => return Err("the compositor's answer is malformed".to_owned()),
-        }
+            _ => return Err(MALFORMED.to_owned()),
+        };
+        return match (request, opened) {
+            (Launched(_), Some(window)) => Ok(Carried::Opened { window, settled }),
+            (Launched(_), None) => Err(MALFORMED.to_owned()),
+            (_, _) if settled => Ok(Carried::Settled),
+            (_, _) => Ok(Carried::Unsettled),
+        };
     }
 }
+
+/// What the server says of an answer from the compositor that it doesn't
+/// take.
+const MALFORMED: &str = "the compositor's answer is malformed";
 
 #[cfg(test)]
 mod tests {
@@ -855,7 +980,9 @@ mod tests {
 
     /// A host and a compositor that keep each request. The host refuses a
     /// point past 1279, as the real one does, and the compositor has the
-    /// windows [`windows`] gives, and refuses to capture any other.
+    /// windows [`windows`] gives, and refuses to capture or change any
+    /// other. A program named `/opens` opens window 3, one named `/spins`
+    /// opens it as the screen goes on changing, and any other opens none.
     #[derive(Default)]
     struct FakeHost(RefCell<Vec<Tool>>);
 
@@ -874,9 +1001,25 @@ mod tests {
                 Tool::Compositor(ToCompositor::Capture(1 | 2)) => {
                     Ok(Carried::Png(b"\x89PNG window".to_vec()))
                 }
-                Tool::Compositor(ToCompositor::Capture(id)) => {
-                    Err(format!("no window has the ID {id}"))
-                }
+                Tool::Compositor(
+                    ToCompositor::Focus(1 | 2)
+                    | ToCompositor::Close(1 | 2)
+                    | ToCompositor::Move { window: 1 | 2, .. },
+                ) => Ok(Carried::Settled),
+                Tool::Compositor(
+                    ToCompositor::Capture(id)
+                    | ToCompositor::Focus(id)
+                    | ToCompositor::Close(id)
+                    | ToCompositor::Move { window: id, .. },
+                ) => Err(format!("no window has the ID {id}")),
+                Tool::Compositor(ToCompositor::Launched(group)) => panic!("{group}"),
+                Tool::Launch(command) => match command[0].as_str() {
+                    "/opens" | "/spins" => Ok(Carried::Opened {
+                        window: 3,
+                        settled: command[0] == "/opens",
+                    }),
+                    _ => Err("no window opened within 10 seconds".to_owned()),
+                },
             }
         }
     }
@@ -1051,6 +1194,14 @@ mod tests {
                 tool("key", &["keys"], &["keys"]),
                 tool("type", &["text"], &["text"]),
                 tool("windows", &[], &[]),
+                tool("launch", &["command"], &["command"]),
+                tool("focus", &["window"], &["window"]),
+                tool(
+                    "move",
+                    &["window", "x", "y", "width", "height"],
+                    &["window", "x", "y"]
+                ),
+                tool("close", &["window"], &["window"]),
                 tool("capture", &["window"], &["window"]),
             ]
         );
@@ -1078,7 +1229,7 @@ mod tests {
         let asked: Vec<Computer> = (host.0.borrow().iter())
             .map(|tool| match tool {
                 Tool::Host(request) => request.clone(),
-                Tool::Compositor(request) => panic!("{request:?}"),
+                other => panic!("{other:?}"),
             })
             .collect();
         assert_eq!(
@@ -1273,8 +1424,66 @@ mod tests {
         ]
         .concat();
         assert_eq!(from_compositor(capture, &too_large), malformed);
+
+        // A change is done once the screen settles, or at the limit, and a
+        // launch says which window opened first.
+        let launched = ToCompositor::Launched(7);
+        let opened = |window| FromCompositor::Opened(window);
+        for change in [
+            ToCompositor::Focus(1),
+            ToCompositor::Close(1),
+            ToCompositor::Move {
+                window: 1,
+                to: Point { x: 0, y: 0 },
+                size: None,
+            },
+        ] {
+            assert_eq!(
+                from_compositor(change, &[FromCompositor::Done]),
+                Ok(Carried::Settled)
+            );
+            assert_eq!(
+                from_compositor(change, &[FromCompositor::Unsettled]),
+                Ok(Carried::Unsettled)
+            );
+            for wrong in [opened(1), FromCompositor::Png(b"a".to_vec()), window()] {
+                assert_eq!(from_compositor(change, &[wrong]), malformed);
+            }
+        }
+        assert_eq!(
+            from_compositor(launched, &[opened(3), FromCompositor::Done]),
+            Ok(Carried::Opened {
+                window: 3,
+                settled: true
+            })
+        );
+        assert_eq!(
+            from_compositor(launched, &[opened(3), FromCompositor::Unsettled]),
+            Ok(Carried::Opened {
+                window: 3,
+                settled: false
+            })
+        );
+        let none = FromCompositor::Refused(b"no window opened within 10 seconds".to_vec());
+        assert_eq!(
+            from_compositor(launched, std::slice::from_ref(&none)),
+            Err("no window opened within 10 seconds".to_owned())
+        );
+        for wrong in [
+            &[FromCompositor::Done][..],
+            &[opened(3), opened(4), FromCompositor::Done],
+            &[opened(3), none],
+        ] {
+            assert_eq!(from_compositor(launched, wrong), malformed, "{wrong:?}");
+        }
+        assert_eq!(from_compositor(launched, &[opened(3)]), ended);
+        assert_eq!(
+            from_compositor(ToCompositor::Windows, &[FromCompositor::Unsettled]),
+            malformed
+        );
     }
 
+    // spec(OS): `move` takes `width` and `height` together, or neither.
     #[test]
     fn a_bad_argument_is_a_tool_error_and_asks_the_host_nothing() {
         let host = FakeHost::default();
@@ -1352,6 +1561,38 @@ mod tests {
                 r#"{"window":1}"#,
                 "windows takes no argument named \"window\"",
             ),
+            ("focus", "{}", "focus needs window"),
+            (
+                "close",
+                r#"{"window":-1}"#,
+                "window is a whole number from 1 to 4294967295",
+            ),
+            ("move", r#"{"window":1,"x":0}"#, "move needs y"),
+            (
+                "move",
+                r#"{"window":1,"x":0,"y":65536}"#,
+                "y is a whole number from 0 to 65535",
+            ),
+            (
+                "move",
+                r#"{"window":1,"x":0,"y":0,"width":10}"#,
+                "move takes width and height together",
+            ),
+            (
+                "move",
+                r#"{"window":1,"x":0,"y":0,"width":0,"height":10}"#,
+                "width is a whole number from 1 to 65535",
+            ),
+            (
+                "move",
+                r#"{"window":1,"x":0,"y":0,"width":10,"height":65536}"#,
+                "height is a whole number from 1 to 65535",
+            ),
+            ("launch", "{}", "launch needs command"),
+            ("launch", r#"{"command":[]}"#, COMMAND),
+            ("launch", r#"{"command":"ls -l"}"#, COMMAND),
+            ("launch", r#"{"command":["ls",1]}"#, COMMAND),
+            ("launch", r#"{"command":["a\u0000b"]}"#, COMMAND),
         ];
         let mut sent: String = (calls.iter().zip(1..))
             .map(|((tool, arguments, _), id)| call(id, tool, arguments))
@@ -1361,10 +1602,16 @@ mod tests {
             "type",
             &format!(r#"{{"text":"{}"}}"#, "a".repeat(MAX_TEXT + 1)),
         );
+        sent += &call(
+            100,
+            "launch",
+            &format!(r#"{{"command":["{}"]}}"#, "a".repeat(MAX_TEXT + 1)),
+        );
         let answers = exchange(&sent, &host);
         assert_eq!(*host.0.borrow(), []);
         let mut reasons = calls.map(|(_, _, reason)| reason.to_owned()).to_vec();
         reasons.push(format!("text is at most {MAX_TEXT} bytes"));
+        reasons.push(COMMAND.to_owned());
         let seen: Vec<String> = (answers.iter())
             .map(|(status, body)| {
                 assert_eq!(*status, 200, "{body}");
@@ -1374,6 +1621,83 @@ mod tests {
             })
             .collect();
         assert_eq!(seen, reasons);
+    }
+
+    /// Why `launch` refuses a command that isn't a program and its
+    /// arguments.
+    const COMMAND: &str =
+        "command is a list of one or more texts, each of at most 4096 bytes with no NUL";
+
+    // spec(OS): | `launch` | `command`, a program and its arguments | Starts the program as `agent`, with no shell, and returns the ID of the first window it opens, or says that none opened within the time limit |
+    // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
+    // spec(OS): | `move` | `window`, `x`, and `y`, and optionally `width` and `height` | Moves the window, and resizes it when given a size |
+    // spec(OS): | `close` | `window` | Asks the window to close, as its own close button would |
+    #[test]
+    fn the_window_tools_ask_the_compositor_and_say_what_the_screen_did() {
+        let host = FakeHost::default();
+        let calls = [
+            call(1, "launch", r#"{"command":["/opens","a b; c",""]}"#),
+            call(2, "launch", r#"{"command":["/spins"]}"#),
+            call(3, "launch", r#"{"command":["/none"]}"#),
+            call(4, "focus", r#"{"window":1}"#),
+            call(5, "move", r#"{"window":2,"x":65535,"y":0}"#),
+            call(
+                6,
+                "move",
+                r#"{"window":2,"x":5,"y":6,"width":65535,"height":1}"#,
+            ),
+            call(7, "close", r#"{"window":1}"#),
+            call(8, "focus", r#"{"window":4294967295}"#),
+        ];
+        let answers = exchange(&calls.concat(), &host);
+        let launched =
+            |command: &[&str]| Tool::Launch(command.iter().map(|arg| arg.to_string()).collect());
+        let moved = |x, y, size| {
+            Tool::Compositor(ToCompositor::Move {
+                window: 2,
+                to: Point { x, y },
+                size,
+            })
+        };
+        assert_eq!(
+            *host.0.borrow(),
+            [
+                launched(&["/opens", "a b; c", ""]),
+                launched(&["/spins"]),
+                launched(&["/none"]),
+                Tool::Compositor(ToCompositor::Focus(1)),
+                moved(u16::MAX, 0, None),
+                moved(5, 6, Some((u16::MAX, 1))),
+                Tool::Compositor(ToCompositor::Close(1)),
+                Tool::Compositor(ToCompositor::Focus(u32::MAX)),
+            ]
+        );
+        let said: Vec<(String, bool)> = (answers.iter())
+            .map(|(status, body)| {
+                assert_eq!(*status, 200, "{body}");
+                let result = json::parse(body).unwrap().get("result").unwrap().clone();
+                let failed = result.get("isError").is_some();
+                (text(&result, &["content", "0", "text"]), failed)
+            })
+            .collect();
+        let settled = "Done. The screen settled.".to_owned();
+        assert_eq!(
+            said,
+            [
+                ("Opened window 3. The screen settled.".to_owned(), false),
+                (
+                    "Opened window 3. The screen was still changing when the time limit passed."
+                        .to_owned(),
+                    false
+                ),
+                ("no window opened within 10 seconds".to_owned(), true),
+                (settled.clone(), false),
+                (settled.clone(), false),
+                (settled.clone(), false),
+                (settled, false),
+                ("no window has the ID 4294967295".to_owned(), true),
+            ]
+        );
     }
 
     #[test]
@@ -1400,7 +1724,7 @@ mod tests {
             (text(&answer, &["id"]), text(&answer, &["error", "code"]))
         };
         assert_eq!(
-            error(&call(1, "launch", "{}")),
+            error(&call(1, "ui_tree", "{}")),
             ("1".to_owned(), "-32602".to_owned())
         );
         let sent = post(r#"{"jsonrpc":"2.0","id":"x","method":"resources/list"}"#);

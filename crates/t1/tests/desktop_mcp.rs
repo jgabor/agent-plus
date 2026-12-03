@@ -223,6 +223,10 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
             "key",
             "type",
             "windows",
+            "launch",
+            "focus",
+            "move",
+            "close",
             "capture"
         ]
     );
@@ -437,34 +441,13 @@ fn a_program_in_the_guest_lists_the_windows_and_captures_each_through_the_built_
             at(&body, &["result"]).clone()
         })
         .collect();
-    let listed = |result: &Value| -> Value {
-        assert_eq!(result.get("isError"), None, "{result:?}");
-        json::parse(text(result, &["content", "0", "text"])).unwrap()
-    };
-
     // The first call started the compositor, which had no window yet. Each
     // answer is only what is there, with no word of the screen settling.
-    assert_eq!(listed(&results[0]), Value::Array(Vec::new()));
+    assert_eq!(listed(&results[0]), Vec::<String>::new());
 
     // Each window, with the second over the first, and with the keyboard.
-    let windows = listed(&results[1]);
-    let windows = windows.as_array().unwrap();
-    let each: Vec<String> = (windows.iter())
-        .map(|window| {
-            let field = |name| match at(window, &[name]) {
-                Value::String(text) | Value::Number(text) => text.clone(),
-                Value::Bool(value) => value.to_string(),
-                other => panic!("{other:?}"),
-            };
-            [
-                "id", "title", "app_id", "x", "y", "width", "height", "focused",
-            ]
-            .map(field)
-            .join(" ")
-        })
-        .collect();
     assert_eq!(
-        each,
+        listed(&results[1]),
         [
             "1 pattern window-client 0 0 640 200 false",
             "2 inverted window-client 0 0 300 500 true",
@@ -499,6 +482,134 @@ fn a_program_in_the_guest_lists_the_windows_and_captures_each_through_the_built_
         text(&results[4], &["content", "0", "text"]),
         "no window has the ID 99"
     );
+}
+
+/// The fields of each window that `result`, an answer to `windows`, lists,
+/// as one line each.
+fn listed(result: &Value) -> Vec<String> {
+    assert_eq!(result.get("isError"), None, "{result:?}");
+    let windows = json::parse(text(result, &["content", "0", "text"])).unwrap();
+    (windows.as_array().unwrap().iter())
+        .map(|window| {
+            let field = |name| match at(window, &[name]) {
+                Value::String(text) | Value::Number(text) => text.clone(),
+                Value::Bool(value) => value.to_string(),
+                other => panic!("{other:?}"),
+            };
+            [
+                "id", "title", "app_id", "x", "y", "width", "height", "focused",
+            ]
+            .map(field)
+            .join(" ")
+        })
+        .collect()
+}
+
+// spec(OS): | `launch` | `command`, a program and its arguments | Starts the program as `agent`, with no shell, and returns the ID of the first window it opens, or says that none opened within the time limit |
+// spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
+// spec(OS): | `move` | `window`, `x`, and `y`, and optionally `width` and `height` | Moves the window, and resizes it when given a size |
+// spec(OS): | `close` | `window` | Asks the window to close, as its own close button would |
+// spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.
+// spec(OS): `launch` runs the program in a process group of its own, with the harness's environment and working directory, as `ap exec` runs a command, with an empty input, and its output goes nowhere.
+// spec(OS): The first window that a process in that group opens is the program's, and `launch` waits 10 seconds at most for it.
+// spec(OS): A window stays wholly on the screen, so one that is moved or grows where it wouldn't fit goes as far left and up as it must.
+#[test]
+fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_built_in_server() {
+    let compositor = desktop::compositor(COMPOSITOR);
+    let client = fs::read(guest_binary::build("window-client")).unwrap();
+    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
+    files.push(Entry::File {
+        path: "window-client",
+        mode: 0o755,
+        contents: &client,
+    });
+    let (status, stdout, stderr) = boot(true, "launch", &files);
+    let (first, rest) = frames(&stdout, "answer");
+    let (launched, rest) = frames(rest, "launched");
+    let (answers, rest) = frames(rest, "answer");
+    assert_eq!(
+        (status, first.len(), launched.len(), answers.len(), rest),
+        (Some(0), 1, 1, 13, &b""[..]),
+        "{}\n{stderr}",
+        String::from_utf8_lossy(&stdout)
+    );
+    let results: Vec<Value> = (first.into_iter().chain(answers))
+        .map(|bytes| {
+            let (status, body) = answer(bytes);
+            assert_eq!(status, 200, "{body:?}");
+            at(&body, &["result"]).clone()
+        })
+        .collect();
+    let said = |result: &Value| -> (String, bool) {
+        let failed = result.get("isError") == Some(&Value::Bool(true));
+        (text(result, &["content", "0", "text"]).to_owned(), failed)
+    };
+    let done = |text: &str| (text.to_owned(), false);
+    let failed = |text: &str| (text.to_owned(), true);
+
+    // The program runs as `agent`, the init's child, in a group of its own,
+    // with the harness's environment and directory, and nothing to read or
+    // write. Its title is its argument as it was given, which no shell
+    // split.
+    assert_eq!(
+        said(&results[0]),
+        done("Opened window 1. The screen settled.")
+    );
+    assert_eq!(
+        String::from_utf8_lossy(launched[0]),
+        "uid 1000 ppid 1 group own directory same environment same \
+         input /dev/null output /dev/null error /dev/null"
+    );
+    assert_eq!(
+        listed(&results[1]),
+        ["1 a b; c window-client 0 0 640 200 true"]
+    );
+
+    // A program that opens no window is a tool error, once the time limit
+    // passes.
+    assert_eq!(
+        said(&results[2]),
+        failed("no window opened within 10 seconds")
+    );
+
+    // The second window opens over the first, and takes the keyboard, and
+    // focus gives it back.
+    assert_eq!(
+        said(&results[3]),
+        done("Opened window 2. The screen settled.")
+    );
+    assert_eq!(said(&results[4]), done(SETTLED));
+    assert_eq!(
+        listed(&results[5]),
+        [
+            "1 a b; c window-client 0 0 640 200 true",
+            "2 inverted window-client 0 0 300 500 false",
+        ]
+    );
+
+    // Each move keeps the window wholly on the screen, and the second takes
+    // the size it was given.
+    assert_eq!(said(&results[6]), done(SETTLED));
+    assert_eq!(said(&results[7]), done(SETTLED));
+    assert_eq!(
+        listed(&results[8]),
+        [
+            "1 a b; c window-client 640 600 640 200 true",
+            "2 inverted window-client 1080 700 200 100 false",
+        ]
+    );
+
+    // The client closes its window when it is asked to.
+    assert_eq!(said(&results[9]), done(SETTLED));
+    assert_eq!(
+        listed(&results[10]),
+        ["1 a b; c window-client 640 600 640 200 true"]
+    );
+
+    // Each fails for a window that isn't there.
+    for result in &results[11..] {
+        assert_eq!(said(result), failed("no window has the ID 99"));
+    }
 }
 
 /// SPEC.md's `Agents calling agents` serves the server in every guest. Only

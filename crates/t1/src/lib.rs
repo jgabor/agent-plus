@@ -137,6 +137,26 @@ pub fn first_difference_in(seen: &[u8], expected: &[u8], width: u32) -> Option<(
     Some((at / 3 % width, at / 3 / width))
 }
 
+/// The IDs of the processes whose command lines, each argument followed by
+/// a NUL, `matches` takes. A probe in the guest reads them.
+pub fn processes(matches: impl Fn(&[u8]) -> bool) -> Vec<i32> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/proc").unwrap() {
+        let entry = entry.unwrap();
+        let Some(pid) = entry.file_name().to_str().and_then(|pid| pid.parse().ok()) else {
+            continue;
+        };
+        // A process that ended meanwhile has no command line.
+        let Ok(line) = std::fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        if matches(&line) {
+            found.push(pid);
+        }
+    }
+    found
+}
+
 /// `online=<bytes> total=<bytes>`: the memory in the guest's blocks that
 /// are online, and the kernel's `MemTotal`. A probe in the guest reads it.
 pub fn memory() -> io::Result<String> {

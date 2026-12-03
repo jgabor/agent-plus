@@ -22,6 +22,7 @@
 //! where it wouldn't fit, goes as far left and up as it must.
 #![cfg(target_os = "linux")]
 
+pub mod atspi;
 pub mod blit;
 pub mod input;
 pub mod screen;

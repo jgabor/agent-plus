@@ -1,6 +1,8 @@
 //! Runs `remove` in a worktree of a scratch repository, the way step 9 of the
 //! worker brief does.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -256,14 +258,21 @@ fn remove_refuses_a_worktree_path_that_isnt_utf8_and_deletes_nothing() {
     }
 }
 
-/// Whether a process waits for the flock on `path`, as `/proc/locks` lists it.
+/// Whether process `pid` waits for a flock on `path`, as `/proc/locks` lists
+/// it. Only this test's child counts, because btrfs lists each of its
+/// subvolumes under one device, and subvolumes reuse inode numbers.
 #[cfg(target_os = "linux")]
-fn waits_for(path: &Path) -> bool {
+fn waits_for(pid: u32, path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let inode = format!(":{}", fs::metadata(path).unwrap().ino());
+    let (pid, inode) = (
+        pid.to_string(),
+        format!(":{}", fs::metadata(path).unwrap().ino()),
+    );
     let locks = fs::read_to_string("/proc/locks").unwrap();
     locks.lines().any(|line| {
-        line.contains("-> FLOCK") && line.split_whitespace().any(|f| f.ends_with(&inode))
+        let words: Vec<&str> = line.split_whitespace().collect();
+        matches!(words[..], [_, "->", "FLOCK", _, _, by, file, ..]
+            if by == pid && file.ends_with(&inode))
     })
 }
 
@@ -277,10 +286,8 @@ fn waits_for(path: &Path) -> bool {
 fn remove_never_lands_inside_a_merges_add() {
     let repo = Repo::new("add");
     let worktrees = repo.main.join(".git/worktrees");
+    let held = common::hold(&repo.main, "worktrees.lock");
     let lock = repo.main.join(".git/xtask/worktrees.lock");
-    fs::create_dir_all(lock.parent().unwrap()).unwrap();
-    let held = fs::File::create(&lock).unwrap();
-    held.lock().unwrap();
     // The add's leading directories.
     fs::create_dir_all(&worktrees).unwrap();
     let child = repo
@@ -290,15 +297,10 @@ fn remove_never_lands_inside_a_merges_add() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    // A guard against a hang, far past the slowest run.
-    let deadline = Instant::now() + Duration::from_secs(120);
-    while worktrees.exists() && !waits_for(&lock) {
-        assert!(
-            Instant::now() < deadline,
-            "remove neither waited nor removed"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    let pid = child.id();
+    common::wait_until("remove neither waited nor removed", || {
+        !worktrees.exists() || waits_for(pid, &lock)
+    });
     let added = fs::create_dir(worktrees.join("x"));
     drop(held);
     let output = child.wait_with_output().unwrap();

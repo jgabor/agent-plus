@@ -229,7 +229,7 @@ pub fn serve(
             }
             ToGuest::Start(mut start) => {
                 let command = trusted(&mut start)
-                    .and_then(|()| desktop(&mut start.env))
+                    .and_then(|()| desktop(&mut start.env, &start.directory))
                     .and_then(|()| harness(&start, resolved));
                 if let (Ok(_), Some(connect)) = (&command, connect) {
                     let context = Context {
@@ -383,16 +383,8 @@ fn relay(port: u16, channel: &mut impl Split) -> Result<(), ProtocolError> {
 /// Runs `exec` as `agent`, with `context`'s environment and directory, and
 /// streams back what it does.
 fn run_exec(exec: &Exec, context: &Context, channel: &mut File) -> Result<(), ProtocolError> {
-    let mut command = Command::new(SELF);
-    command
-        .arg0(EXEC_AS_AGENT)
-        .args(exec.argv.iter().map(|arg| OsStr::from_bytes(arg)))
-        .env_clear()
-        .envs(
-            (context.env.iter())
-                .map(|(key, value)| (OsStr::from_bytes(key), OsStr::from_bytes(value))),
-        )
-        .current_dir(OsStr::from_bytes(&context.directory));
+    let argv = exec.argv.iter().map(|arg| OsStr::from_bytes(arg));
+    let command = beside_harness(argv, context);
     match exec.terminal {
         None => {
             let input = channel.split_reader()?;
@@ -403,6 +395,22 @@ fn run_exec(exec: &Exec, context: &Context, channel: &mut File) -> Result<(), Pr
             run_in_terminal(command, size, channel, keys, None, exec_refused)
         }
     }
+}
+
+/// What runs `argv` as `agent`, with `context`'s environment and
+/// directory, as a command beside the harness.
+fn beside_harness(argv: impl IntoIterator<Item = impl AsRef<OsStr>>, context: &Context) -> Command {
+    let mut command = Command::new(SELF);
+    command
+        .arg0(EXEC_AS_AGENT)
+        .args(argv)
+        .env_clear()
+        .envs(
+            (context.env.iter())
+                .map(|(key, value)| (OsStr::from_bytes(key), OsStr::from_bytes(value))),
+        )
+        .current_dir(OsStr::from_bytes(&context.directory));
+    command
 }
 
 fn exec_refused(error: &io::Error) -> ToHost {
@@ -654,9 +662,9 @@ fn set(env: &mut Vec<(Vec<u8>, Vec<u8>)>, variables: &[(&str, &str)]) {
 
 /// In a boot with a desktop, makes its Wayland socket, names it in `env`,
 /// starts the compositor on the socket's first connection, and serves the
-/// built-in MCP server, as the module says. A boot with no desktop changes
-/// nothing.
-fn desktop(env: &mut Vec<(Vec<u8>, Vec<u8>)>) -> Result<(), String> {
+/// built-in MCP server, as the module says, which launches each program
+/// with `env` and `directory`. A boot with no desktop changes nothing.
+fn desktop(env: &mut Vec<(Vec<u8>, Vec<u8>)>, directory: &[u8]) -> Result<(), String> {
     let compositor = linux::compositor()
         .map_err(|error| format!("can't read the kernel command line: {error}"))?;
     let Some(compositor) = compositor else {
@@ -666,8 +674,28 @@ fn desktop(env: &mut Vec<(Vec<u8>, Vec<u8>)>) -> Result<(), String> {
         display_socket().map_err(|error| format!("can't make the desktop's socket: {error}"))?;
     name_display(env);
     thread::spawn(move || start_on_connection(&socket, &compositor));
-    mcp::start(mcp::carry_out)
+    let context = Context {
+        env: env.clone(),
+        directory: directory.to_vec(),
+    };
+    mcp::start(move |tool| mcp::carry_out(tool, &|command| launch(command, &context)))
         .map_err(|error| format!("can't serve the built-in MCP server: {error}"))
+}
+
+/// Starts `command` as `agent`, as a command beside the harness runs, with
+/// `context`'s environment and directory, but in a process group of its
+/// own, with an empty input, and with its output going nowhere. Returns
+/// the group's ID, which is the program's process ID. Nothing waits for it
+/// but [`linux::spawn`]'s reaper.
+fn launch(command: &[String], context: &Context) -> io::Result<u32> {
+    let (child, _) = linux::spawn(
+        beside_harness(command, context)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )?;
+    Ok(child.id())
 }
 
 /// Makes [`RUNTIME_DIRECTORY`] and the socket in it, and gives both, the

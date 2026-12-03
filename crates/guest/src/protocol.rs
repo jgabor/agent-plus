@@ -16,10 +16,15 @@
 //! desktop's Wayland socket. The compositor answers on the same connection,
 //! with a [`FromCompositor::Window`] for each window, or a
 //! [`FromCompositor::Png`] for each part of a window's PNG, then
-//! [`FromCompositor::Done`], or with [`FromCompositor::Refused`]. Its frames
-//! are framed as the host's are.
+//! [`FromCompositor::Done`], or with [`FromCompositor::Refused`]. A request
+//! that changes a window, or waits for one to open, ends with
+//! [`FromCompositor::Done`] once the screen settles, or with
+//! [`FromCompositor::Unsettled`] at the time limit, after a
+//! [`FromCompositor::Opened`] for the window that opened. Its frames are
+//! framed as the host's are.
 
 use std::io::{self, Read, Write};
+use std::time::Duration;
 
 /// The largest body either side reads or writes.
 pub const MAX_BODY: usize = 64 * 1024;
@@ -42,6 +47,9 @@ pub const COMPUTER_PORT: u32 = 1028;
 /// The most bytes of key names or of text that one computer-use request
 /// carries.
 pub const MAX_TEXT: usize = 4096;
+/// How long the compositor waits for the first window of a program that the
+/// init launched.
+pub const LAUNCH_WAIT: Duration = Duration::from_secs(10);
 
 const RUN: u8 = 1;
 const STDOUT: u8 = 2;
@@ -68,6 +76,11 @@ const UNSETTLED: u8 = 22;
 const WINDOWS: u8 = 23;
 const CAPTURE: u8 = 24;
 const WINDOW: u8 = 25;
+const FOCUS: u8 = 26;
+const MOVE: u8 = 27;
+const CLOSE: u8 = 28;
+const LAUNCHED: u8 = 29;
+const OPENED: u8 = 30;
 
 const SCREENSHOT: u8 = 1;
 const POINTER_MOVE: u8 = 2;
@@ -414,6 +427,22 @@ pub enum ToCompositor {
     Windows,
     /// Captures the window with this ID as a PNG.
     Capture(u32),
+    /// Raises the window with this ID, and gives it the keyboard.
+    Focus(u32),
+    /// Moves the window with the ID `window` so its top left corner is at
+    /// `to`, and asks it to take `size`, a width and a height of at least 1
+    /// each, when one is given.
+    Move {
+        window: u32,
+        to: Point,
+        size: Option<(u16, u16)>,
+    },
+    /// Asks the window with this ID to close.
+    Close(u32),
+    /// The init started a program in the process group with this ID, and
+    /// waits for the first window that a process in that group opens, for
+    /// [`LAUNCH_WAIT`] at most.
+    Launched(u32),
 }
 
 /// What the desktop's compositor answers the init. It runs as `agent`, so
@@ -425,8 +454,14 @@ pub enum FromCompositor {
     Window(Window),
     /// A part of the PNG that [`ToCompositor::Capture`] asked for, in order.
     Png(Vec<u8>),
-    /// The answer is whole.
+    /// The ID of the window that [`ToCompositor::Launched`] waited for.
+    Opened(u32),
+    /// The answer is whole, and the screen settled, if the request waits
+    /// for it to.
     Done,
+    /// The request was carried out, and the screen was still changing when
+    /// the time limit passed.
+    Unsettled,
     /// The request wasn't carried out, for this reason.
     Refused(Vec<u8>),
 }
@@ -516,23 +551,72 @@ impl ToCompositor {
         let Some(body) = read_body(reader)? else {
             return Ok(None);
         };
-        match body.split_first().ok_or(ProtocolError::Malformed)? {
-            (&WINDOWS, []) => Ok(Some(ToCompositor::Windows)),
-            (&CAPTURE, id) => match id.try_into() {
-                Ok(id) => Ok(Some(ToCompositor::Capture(u32::from_le_bytes(id)))),
-                Err(_) => Err(ProtocolError::Malformed),
-            },
-            (&WINDOWS, _) => Err(ProtocolError::Malformed),
-            (tag, _) => Err(ProtocolError::UnknownTag(*tag)),
-        }
+        let (tag, payload) = body.split_first().ok_or(ProtocolError::Malformed)?;
+        let id = || match payload.try_into() {
+            Ok(id) => Ok(u32::from_le_bytes(id)),
+            Err(_) => Err(ProtocolError::Malformed),
+        };
+        Ok(Some(match *tag {
+            WINDOWS if payload.is_empty() => ToCompositor::Windows,
+            WINDOWS => return Err(ProtocolError::Malformed),
+            CAPTURE => ToCompositor::Capture(id()?),
+            FOCUS => ToCompositor::Focus(id()?),
+            CLOSE => ToCompositor::Close(id()?),
+            LAUNCHED => ToCompositor::Launched(id()?),
+            MOVE => read_move(payload)?,
+            tag => return Err(ProtocolError::UnknownTag(tag)),
+        }))
     }
 
     pub fn write(&self, writer: &mut impl Write) -> Result<(), ProtocolError> {
         match self {
             ToCompositor::Windows => write_frame(writer, WINDOWS, &[]),
             ToCompositor::Capture(id) => write_frame(writer, CAPTURE, &id.to_le_bytes()),
+            ToCompositor::Focus(id) => write_frame(writer, FOCUS, &id.to_le_bytes()),
+            ToCompositor::Close(id) => write_frame(writer, CLOSE, &id.to_le_bytes()),
+            ToCompositor::Launched(group) => write_frame(writer, LAUNCHED, &group.to_le_bytes()),
+            ToCompositor::Move { window, to, size } => {
+                let mut payload = window.to_le_bytes().to_vec();
+                payload.extend(to.x.to_le_bytes());
+                payload.extend(to.y.to_le_bytes());
+                if let Some((width, height)) = size {
+                    if *width == 0 || *height == 0 {
+                        return Err(ProtocolError::Malformed);
+                    }
+                    payload.extend(width.to_le_bytes());
+                    payload.extend(height.to_le_bytes());
+                }
+                write_frame(writer, MOVE, &payload)
+            }
         }
     }
+}
+
+/// Reads a [`ToCompositor::Move`]'s payload: the window's ID as a
+/// little-endian 32-bit number, then the point, and the size if it has
+/// one, each side a little-endian 16-bit number. Neither side of a size is
+/// 0.
+fn read_move(payload: &[u8]) -> Result<ToCompositor, ProtocolError> {
+    let (window, sides) = (payload.split_first_chunk::<4>()).ok_or(ProtocolError::Malformed)?;
+    let sides: Vec<u16> = match sides.len() {
+        4 | 8 => (sides.as_chunks().0.iter())
+            .map(|side| u16::from_le_bytes(*side))
+            .collect(),
+        _ => return Err(ProtocolError::Malformed),
+    };
+    let size = match sides[2..] {
+        [] => None,
+        [width, height] if width > 0 && height > 0 => Some((width, height)),
+        _ => return Err(ProtocolError::Malformed),
+    };
+    Ok(ToCompositor::Move {
+        window: u32::from_le_bytes(*window),
+        to: Point {
+            x: sides[0],
+            y: sides[1],
+        },
+        size,
+    })
 }
 
 impl FromCompositor {
@@ -545,8 +629,13 @@ impl FromCompositor {
         match (*tag, payload) {
             (WINDOW, window) => Ok(Some(FromCompositor::Window(Window::read(window)?))),
             (PNG, part) => Ok(Some(FromCompositor::Png(part.to_vec()))),
+            (OPENED, id) => match id.try_into() {
+                Ok(id) => Ok(Some(FromCompositor::Opened(u32::from_le_bytes(id)))),
+                Err(_) => Err(ProtocolError::Malformed),
+            },
             (DONE, []) => Ok(Some(FromCompositor::Done)),
-            (DONE, _) => Err(ProtocolError::Malformed),
+            (UNSETTLED, []) => Ok(Some(FromCompositor::Unsettled)),
+            (DONE | UNSETTLED, _) => Err(ProtocolError::Malformed),
             (REFUSED, reason) => Ok(Some(FromCompositor::Refused(reason.to_vec()))),
             (tag, _) => Err(ProtocolError::UnknownTag(tag)),
         }
@@ -556,7 +645,9 @@ impl FromCompositor {
         match self {
             FromCompositor::Window(window) => write_frame(writer, WINDOW, &window.payload()?),
             FromCompositor::Png(part) => write_frame(writer, PNG, part),
+            FromCompositor::Opened(id) => write_frame(writer, OPENED, &id.to_le_bytes()),
             FromCompositor::Done => write_frame(writer, DONE, &[]),
+            FromCompositor::Unsettled => write_frame(writer, UNSETTLED, &[]),
             FromCompositor::Refused(reason) => write_frame(writer, REFUSED, reason),
         }
     }

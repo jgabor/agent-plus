@@ -30,6 +30,11 @@ const UNSETTLED: u8 = 22;
 const WINDOWS: u8 = 23;
 const CAPTURE: u8 = 24;
 const WINDOW: u8 = 25;
+const FOCUS: u8 = 26;
+const MOVE: u8 = 27;
+const CLOSE: u8 = 28;
+const LAUNCHED: u8 = 29;
+const OPENED: u8 = 30;
 
 fn frame(body: &[u8]) -> Vec<u8> {
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
@@ -872,7 +877,23 @@ fn window() -> Window {
 
 #[test]
 fn what_the_init_and_the_compositor_say_survives_the_wire() {
-    for request in [ToCompositor::Windows, ToCompositor::Capture(u32::MAX)] {
+    for request in [
+        ToCompositor::Windows,
+        ToCompositor::Capture(u32::MAX),
+        ToCompositor::Focus(1),
+        ToCompositor::Move {
+            window: 2,
+            to: at(u16::MAX, 0),
+            size: None,
+        },
+        ToCompositor::Move {
+            window: u32::MAX,
+            to: at(0, 799),
+            size: Some((1, u16::MAX)),
+        },
+        ToCompositor::Close(3),
+        ToCompositor::Launched(u32::MAX),
+    ] {
         let mut wire = Vec::new();
         request.write(&mut wire).unwrap();
         assert_eq!(to_compositor(wire).unwrap(), Some(request));
@@ -894,7 +915,9 @@ fn what_the_init_and_the_compositor_say_survives_the_wire() {
         FromCompositor::Window(longest),
         FromCompositor::Png(b"\x89PNG".to_vec()),
         FromCompositor::Png(vec![0; MAX_OUTPUT]),
+        FromCompositor::Opened(u32::MAX),
         FromCompositor::Done,
+        FromCompositor::Unsettled,
         FromCompositor::Refused(b"no window has the ID 7".to_vec()),
     ] {
         let mut wire = Vec::new();
@@ -915,22 +938,92 @@ fn a_request_to_the_compositor_is_its_tag_then_a_window_s_id() {
         wire(ToCompositor::Capture(0x0102_0304)),
         frame(&[CAPTURE, 4, 3, 2, 1])
     );
+    for (request, tag) in [
+        (ToCompositor::Focus(0x0102_0304), FOCUS),
+        (ToCompositor::Close(0x0102_0304), CLOSE),
+        (ToCompositor::Launched(0x0102_0304), LAUNCHED),
+    ] {
+        assert_eq!(wire(request), frame(&[tag, 4, 3, 2, 1]));
+    }
     for body in [
         &[WINDOWS, 0][..],
         &[CAPTURE, 1, 2, 3],
         &[CAPTURE, 1, 2, 3, 4, 5],
+        &[FOCUS, 1, 2, 3],
+        &[CLOSE, 1, 2, 3, 4, 5],
+        &[LAUNCHED],
     ] {
         assert!(
             matches!(to_compositor(frame(body)), Err(ProtocolError::Malformed)),
             "{body:?}"
         );
     }
-    // The compositor reads nothing but the init's two requests.
-    for tag in [COMPUTER, DONE, WINDOW, RUN] {
+    // The compositor reads nothing but the init's requests.
+    for tag in [COMPUTER, DONE, WINDOW, OPENED, RUN] {
         assert!(matches!(
             to_compositor(frame(&[tag])),
             Err(ProtocolError::UnknownTag(_))
         ));
+    }
+}
+
+#[test]
+fn a_move_is_the_window_s_id_then_the_point_and_the_size_if_it_has_one() {
+    let wire = |request: ToCompositor| {
+        let mut wire = Vec::new();
+        request.write(&mut wire).map(|()| wire)
+    };
+    let to = at(0x0201, 0x0403);
+    let moved = |size| ToCompositor::Move {
+        window: 0x0102_0304,
+        to,
+        size,
+    };
+    assert_eq!(
+        wire(moved(None)).unwrap(),
+        frame(&[MOVE, 4, 3, 2, 1, 1, 2, 3, 4])
+    );
+    assert_eq!(
+        wire(moved(Some((0x0605, 0x0807)))).unwrap(),
+        frame(&[MOVE, 4, 3, 2, 1, 1, 2, 3, 4, 5, 6, 7, 8])
+    );
+    // A size of nothing is never written, and never read.
+    for size in [(0, 1), (1, 0)] {
+        assert!(matches!(
+            wire(moved(Some(size))),
+            Err(ProtocolError::Malformed)
+        ));
+    }
+    for body in [
+        &[MOVE, 1, 0, 0, 0, 1, 0, 1][..],
+        &[MOVE, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0],
+        &[MOVE, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0],
+        &[MOVE, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
+        &[MOVE, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0],
+    ] {
+        assert!(
+            matches!(to_compositor(frame(body)), Err(ProtocolError::Malformed)),
+            "{body:?}"
+        );
+    }
+}
+
+#[test]
+fn an_opened_window_is_its_id_and_an_unsettled_answer_is_its_tag() {
+    let mut wire = Vec::new();
+    FromCompositor::Opened(0x0102_0304)
+        .write(&mut wire)
+        .unwrap();
+    FromCompositor::Unsettled.write(&mut wire).unwrap();
+    assert_eq!(
+        wire,
+        [frame(&[OPENED, 4, 3, 2, 1]), frame(&[UNSETTLED])].concat()
+    );
+    for body in [&[OPENED, 1, 2, 3][..], &[OPENED, 1, 2, 3, 4, 5], &[UNSETTLED, 0]] {
+        assert!(
+            matches!(from_compositor(frame(body)), Err(ProtocolError::Malformed)),
+            "{body:?}"
+        );
     }
 }
 
@@ -1002,7 +1095,8 @@ fn a_window_the_compositor_wouldn_t_write_is_refused() {
         &[DONE, 0][..],
         &[COMPUTER, 1],
         &[CAPTURE, 0, 0, 0, 0],
-        &[UNSETTLED],
+        &[FOCUS, 0, 0, 0, 0],
+        &[LAUNCHED, 0, 0, 0, 0],
     ] {
         assert!(from_compositor(frame(body)).is_err(), "{body:?}");
     }

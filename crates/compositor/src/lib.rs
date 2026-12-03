@@ -15,6 +15,11 @@
 //! [`answer_init`] answers it from a thread of its own, so a slow reader
 //! holds back nothing else. Each window has an ID, which the compositor
 //! gives it when it opens, from 1 up, and never gives again while it runs.
+//! A request that changes a window is answered once the screen settles, as
+//! `vmm::gpu::Settling` says, which the compositor knows from its own draws.
+//!
+//! A window stays wholly on the screen. One that grows, or that is moved
+//! where it wouldn't fit, goes as far left and up as it must.
 #![cfg(target_os = "linux")]
 
 pub mod blit;
@@ -22,7 +27,10 @@ pub mod input;
 pub mod screen;
 
 use blit::{Canvas, Format, Image, Rect};
-use guest::protocol::{FromCompositor, MAX_OUTPUT, MAX_TEXT, ToCompositor, Window as Listed};
+use guest::protocol::{
+    FromCompositor, LAUNCH_WAIT, MAX_OUTPUT, MAX_TEXT, Point as Pixel, ToCompositor,
+    Window as Listed,
+};
 use input::{
     ABS_X, ABS_Y, BUTTONS, EV_ABS, EV_KEY, EV_REL, EV_SYN, REL_HWHEEL, REL_WHEEL, SYN_REPORT,
 };
@@ -43,7 +51,7 @@ use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::reexports::wayland_server::{Client, Display};
+use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Transform};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
@@ -63,10 +71,12 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::{mem, slice};
+use vmm::gpu::{Settle, Settling};
 
 /// How long the compositor waits for the init to send its request, or to
 /// read the answer.
@@ -94,6 +104,9 @@ impl Pixels {
     }
 }
 
+/// A change to a window, which says why it couldn't be made.
+type Change = Box<dyn FnOnce(&mut State) -> Result<(), String> + Send>;
+
 /// What a caller can ask of a running compositor.
 enum Request {
     /// Answers with the mapped windows, as [`Headless::windows`] gives them.
@@ -102,25 +115,88 @@ enum Request {
     Pixels(u32, mpsc::Sender<Option<Pixels>>),
     /// Takes these events, as from the keyboard and the pointer.
     Input(Vec<input::Event>),
-    /// Asks the window with this ID to close.
-    Close(u32),
-    /// Asks the window with this ID to take this size.
-    Resize(u32, (i32, i32)),
+    /// Makes the change, and answers with what became of it.
+    Change(Change, mpsc::Sender<Result<(), String>>),
+    /// Answers with the ID of the first window that a process in the
+    /// process group with this ID opens, as soon as one has, within
+    /// [`LAUNCH_WAIT`].
+    Launched(u32, mpsc::Sender<u32>),
+}
+
+/// What reaches a running compositor from outside its event loop: what
+/// asks it, and when it drew.
+#[derive(Clone)]
+struct Handle {
+    requests: channel::Sender<Request>,
+    drawn: Arc<Drawn>,
+}
+
+impl Handle {
+    /// A handle, and the channel its requests come on.
+    fn new() -> (Self, Channel<Request>) {
+        let (requests, channel) = channel::channel();
+        let drawn = Arc::default();
+        (Self { requests, drawn }, channel)
+    }
+}
+
+/// When the compositor last drew something new on the screen, which a wait
+/// for the screen to settle watches.
+#[derive(Default)]
+struct Drawn {
+    /// How many times it has drawn, and when it last did.
+    last: Mutex<(u64, Option<Instant>)>,
+    changed: Condvar,
+}
+
+impl Drawn {
+    /// The compositor drew something new now.
+    fn drew(&self) {
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        *last = (last.0.wrapping_add(1), Some(Instant::now()));
+        self.changed.notify_all();
+    }
+
+    /// Waits for the screen to settle after a change made just before, as
+    /// [`Settling`] says, and says whether it did before the time limit.
+    fn settled(&self) -> FromCompositor {
+        let mut settling = Settling::after(Instant::now());
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut seen = last.0;
+        loop {
+            if last.0 != seen {
+                seen = last.0;
+                if let Some(at) = last.1 {
+                    settling.drawn(at);
+                }
+            }
+            match settling.at(Instant::now()) {
+                Settle::Settled => return FromCompositor::Done,
+                Settle::Unsettled => return FromCompositor::Unsettled,
+                Settle::Until(at) => {
+                    let left = at.saturating_duration_since(Instant::now());
+                    let waited = self.changed.wait_timeout(last, left);
+                    last = waited.unwrap_or_else(PoisonError::into_inner).0;
+                }
+            }
+        }
+    }
 }
 
 /// The compositor serving clients headless on a thread of its own, where
 /// nothing draws, and answering what its caller asks.
 pub struct Headless {
-    requests: channel::Sender<Request>,
+    handle: Handle,
     server: JoinHandle<io::Result<()>>,
 }
 
 impl Headless {
     /// Serves clients on `socket`.
     pub fn serve(socket: Socket) -> Self {
-        let (requests, channel) = channel::channel();
-        let server = thread::spawn(move || socket.run(channel, None, None, None));
-        Self { requests, server }
+        let (handle, channel) = Handle::new();
+        let drawn = Arc::clone(&handle.drawn);
+        let server = thread::spawn(move || socket.run(channel, drawn, None, None, None));
+        Self { handle, server }
     }
 
     /// The mapped windows, each with a buffer, by their IDs, once it has
@@ -143,8 +219,8 @@ impl Headless {
     /// Answers the init's request on `stream`, as the compositor on the
     /// guest's devices answers a connection from root.
     pub fn answer_init(&self, stream: UnixStream) {
-        let requests = self.requests.clone();
-        thread::spawn(move || answer_init(stream, &requests));
+        let handle = self.handle.clone();
+        thread::spawn(move || answer_init(stream, &handle));
     }
 
     /// Takes these events, as from the keyboard and the pointer.
@@ -155,22 +231,27 @@ impl Headless {
     /// Asks the window with the ID `id` to close, as its own close button
     /// would.
     pub fn close(&self, id: u32) {
-        self.ask(Request::Close(id));
+        self.change(Box::new(move |state| state.close(id)));
     }
 
     /// Asks the window with the ID `id` to take the size `width` by
     /// `height`, as a tiling compositor would.
     pub fn resize(&self, id: u32, width: i32, height: i32) {
-        self.ask(Request::Resize(id, (width, height)));
+        self.change(Box::new(move |state| state.resize(id, (width, height))));
+    }
+
+    /// Makes `change`, with no word of what became of it.
+    fn change(&self, change: Change) {
+        self.ask(Request::Change(change, mpsc::channel().0));
     }
 
     fn ask(&self, request: Request) {
-        self.requests.send(request).expect("the compositor ended");
+        self.handle.requests.send(request).expect("the compositor ended");
     }
 
     /// Stops serving, and says how serving ended.
     pub fn stop(self) -> io::Result<()> {
-        drop(self.requests);
+        drop(self.handle);
         self.server.join().expect("the compositor panicked")
     }
 }
@@ -206,16 +287,19 @@ impl Socket {
     /// client on `first` first, when something else accepted it.
     /// A connection from root is the init's, as the module says.
     pub fn serve_on(self, devices: Devices, first: Option<UnixStream>) -> io::Result<()> {
-        let (init, requests) = channel::channel();
-        self.run(requests, Some(init), Some(devices), first)
+        let (init, requests) = Handle::new();
+        let drawn = Arc::clone(&init.drawn);
+        self.run(requests, drawn, Some(init), Some(devices), first)
     }
 
-    /// Serves clients, and the requests on `requests`. With `init`, a
-    /// connection from root is the init's, which asks through `init`.
+    /// Serves clients, and the requests on `requests`, and tells `drawn`
+    /// each time it draws something new. With `init`, a connection from
+    /// root is the init's, which asks through `init`.
     fn run(
         self,
         requests: Channel<Request>,
-        init: Option<channel::Sender<Request>>,
+        drawn: Arc<Drawn>,
+        init: Option<Handle>,
         devices: Option<Devices>,
         first: Option<UnixStream>,
     ) -> io::Result<()> {
@@ -225,7 +309,7 @@ impl Socket {
             Some(devices) => (Some(devices.screen), devices.input),
             None => (None, Vec::new()),
         };
-        let state = State::new(&display, event_loop.get_signal(), screen)?;
+        let state = State::new(&display, event_loop.get_signal(), screen, drawn)?;
         if let Some(first) = first {
             take(&mut display, init.as_ref(), first)?;
         }
@@ -285,9 +369,11 @@ impl Socket {
                         running.state.input(event);
                     }
                 }
-                channel::Event::Msg(Request::Close(id)) => running.state.close(id),
-                channel::Event::Msg(Request::Resize(id, size)) => {
-                    running.state.resize(id, size);
+                channel::Event::Msg(Request::Change(change, reply)) => {
+                    let _ = reply.send(change(&mut running.state));
+                }
+                channel::Event::Msg(Request::Launched(group, reply)) => {
+                    running.state.launched(group, reply);
                 }
                 channel::Event::Closed => running.state.stop.stop(),
             })
@@ -326,11 +412,7 @@ fn not_inserted<T>(error: InsertError<T>) -> io::Error {
 /// Takes a connection to the socket: the init's, which asks through `init`,
 /// when `init` is given and it comes from root, and the compositor doesn't
 /// run as root, or else a client's.
-fn take(
-    display: &mut Display<State>,
-    init: Option<&channel::Sender<Request>>,
-    stream: UnixStream,
-) -> io::Result<()> {
+fn take(display: &mut Display<State>, init: Option<&Handle>, stream: UnixStream) -> io::Result<()> {
     match init {
         // SAFETY: `geteuid` takes nothing, and can't fail.
         Some(init) if peer_uid(&stream)? == 0 && unsafe { libc::geteuid() } != 0 => {
@@ -374,54 +456,20 @@ fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
 }
 
 /// Answers the init's one request on `stream`, which asks the event loop
-/// through `requests`, as `guest::protocol` says, and closes the
-/// connection. A window that `requests` captures becomes a PNG here, off
-/// the event loop. The init is trusted no more than it must be: a request
-/// that doesn't come within [`INIT_WAIT`], or that the protocol refuses,
-/// closes the connection with no answer.
-fn answer_init(mut stream: UnixStream, requests: &channel::Sender<Request>) {
+/// through `handle`, as `guest::protocol` says, and closes the connection.
+/// A window that the event loop captures becomes a PNG here, and a change
+/// waits here for the screen to settle, off the event loop. The init is
+/// trusted no more than it must be: a request that doesn't come within
+/// [`INIT_WAIT`], or that the protocol refuses, closes the connection with
+/// no answer.
+fn answer_init(mut stream: UnixStream, handle: &Handle) {
     let timed = (stream.set_read_timeout(Some(INIT_WAIT)))
         .and_then(|()| stream.set_write_timeout(Some(INIT_WAIT)));
     let (Ok(()), Ok(Some(request))) = (timed, ToCompositor::read(&mut stream)) else {
         return;
     };
-    let answers = match request {
-        ToCompositor::Windows => {
-            let (reply, answer) = mpsc::channel();
-            let Some(windows) = requests
-                .send(Request::Windows(reply))
-                .ok()
-                .and_then(|()| answer.recv().ok())
-            else {
-                return;
-            };
-            (windows.into_iter())
-                .map(FromCompositor::Window)
-                .chain([FromCompositor::Done])
-                .collect()
-        }
-        ToCompositor::Capture(id) => {
-            let (reply, answer) = mpsc::channel();
-            let Ok(pixels) = requests
-                .send(Request::Pixels(id, reply))
-                .map_err(drop)
-                .and_then(|()| answer.recv().map_err(drop))
-            else {
-                return;
-            };
-            match pixels {
-                None => vec![FromCompositor::Refused(
-                    format!("no window has the ID {id}").into_bytes(),
-                )],
-                Some(pixels) => {
-                    let png = vmm::gpu::png(&pixels.rgb(), pixels.width, pixels.height);
-                    (png.chunks(MAX_OUTPUT))
-                        .map(|part| FromCompositor::Png(part.to_vec()))
-                        .chain([FromCompositor::Done])
-                        .collect::<Vec<_>>()
-                }
-            }
-        }
+    let Some(answers) = answer(request, handle) else {
+        return;
     };
     for answer in answers {
         if answer.write(&mut stream).is_err() {
@@ -430,13 +478,77 @@ fn answer_init(mut stream: UnixStream, requests: &channel::Sender<Request>) {
     }
 }
 
+/// What answers `request`, which asks the event loop through `handle`, or
+/// `None` if the event loop ended first.
+fn answer(request: ToCompositor, handle: &Handle) -> Option<Vec<FromCompositor>> {
+    let ask = |request: Request| handle.requests.send(request).ok();
+    let changed = |change: Change| {
+        let (reply, answer) = mpsc::channel();
+        ask(Request::Change(change, reply))?;
+        Some(match answer.recv().ok()? {
+            Ok(()) => vec![handle.drawn.settled()],
+            Err(reason) => vec![FromCompositor::Refused(reason.into_bytes())],
+        })
+    };
+    match request {
+        ToCompositor::Windows => {
+            let (reply, answer) = mpsc::channel();
+            ask(Request::Windows(reply))?;
+            let windows = answer.recv().ok()?;
+            Some(
+                (windows.into_iter())
+                    .map(FromCompositor::Window)
+                    .chain([FromCompositor::Done])
+                    .collect(),
+            )
+        }
+        ToCompositor::Capture(id) => {
+            let (reply, answer) = mpsc::channel();
+            ask(Request::Pixels(id, reply))?;
+            Some(match answer.recv().ok()? {
+                None => vec![FromCompositor::Refused(missing(id).into_bytes())],
+                Some(pixels) => {
+                    let png = vmm::gpu::png(&pixels.rgb(), pixels.width, pixels.height);
+                    (png.chunks(MAX_OUTPUT))
+                        .map(|part| FromCompositor::Png(part.to_vec()))
+                        .chain([FromCompositor::Done])
+                        .collect()
+                }
+            })
+        }
+        ToCompositor::Focus(id) => changed(Box::new(move |state| state.focus(id))),
+        ToCompositor::Close(id) => changed(Box::new(move |state| state.close(id))),
+        ToCompositor::Move { window, to, size } => {
+            changed(Box::new(move |state| state.move_window(window, to, size)))
+        }
+        ToCompositor::Launched(group) => {
+            let (reply, answer) = mpsc::channel();
+            ask(Request::Launched(group, reply))?;
+            Some(match answer.recv_timeout(LAUNCH_WAIT) {
+                Ok(id) => vec![FromCompositor::Opened(id), handle.drawn.settled()],
+                Err(RecvTimeoutError::Timeout) => {
+                    let seconds = LAUNCH_WAIT.as_secs();
+                    let reason = format!("no window opened within {seconds} seconds");
+                    vec![FromCompositor::Refused(reason.into_bytes())]
+                }
+                Err(RecvTimeoutError::Disconnected) => return None,
+            })
+        }
+    }
+}
+
+/// Why the compositor can't do anything with the window with the ID `id`.
+fn missing(id: u32) -> String {
+    format!("no window has the ID {id}")
+}
+
 /// What the event loop's callbacks reach.
 struct Running {
     display: Display<State>,
     state: State,
     /// What a connection from the init asks through, when the compositor
     /// takes one.
-    init: Option<channel::Sender<Request>>,
+    init: Option<Handle>,
 }
 
 struct State {
@@ -464,10 +576,22 @@ struct State {
     in_frame: bool,
     /// The ID the next window gets.
     next_id: u32,
+    /// What clients connect to, which knows who each one is.
+    display: DisplayHandle,
+    /// What to tell each time the compositor draws something new.
+    drawn: Arc<Drawn>,
+    /// The process groups whose first window something waits for, until
+    /// when, and where its ID goes.
+    launches: Vec<(u32, Instant, mpsc::Sender<u32>)>,
 }
 
 impl State {
-    fn new(display: &Display<Self>, stop: LoopSignal, screen: Option<Screen>) -> io::Result<Self> {
+    fn new(
+        display: &Display<Self>,
+        stop: LoopSignal,
+        screen: Option<Screen>,
+        drawn: Arc<Drawn>,
+    ) -> io::Result<Self> {
         let handle = display.handle();
         let mut seat_state = SeatState::new();
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&handle, "seat0");
@@ -516,6 +640,9 @@ impl State {
             moved: false,
             in_frame: false,
             next_id: 1,
+            display: handle,
+            drawn,
+            launches: Vec::new(),
         })
     }
 
@@ -601,18 +728,129 @@ impl State {
         })
     }
 
-    /// Asks the window with the ID `id` to close.
-    fn close(&self, id: u32) {
-        if let Some(toplevel) = self.window(id).and_then(Window::toplevel) {
-            toplevel.send_close();
-        }
+    /// The mapped window with the ID `id`, or why there is none.
+    fn found(&self, id: u32) -> Result<Window, String> {
+        self.window(id).cloned().ok_or_else(|| missing(id))
     }
 
-    fn resize(&self, id: u32, size: (i32, i32)) {
-        if let Some(toplevel) = self.window(id).and_then(Window::toplevel) {
+    /// Asks the window with the ID `id` to close.
+    fn close(&mut self, id: u32) -> Result<(), String> {
+        if let Some(toplevel) = self.found(id)?.toplevel() {
+            toplevel.send_close();
+        }
+        Ok(())
+    }
+
+    /// Asks the window with the ID `id` to take `size`.
+    fn resize(&mut self, id: u32, size: (i32, i32)) -> Result<(), String> {
+        if let Some(toplevel) = self.found(id)?.toplevel() {
             toplevel.with_pending_state(|state| state.size = Some(size.into()));
             toplevel.send_configure();
         }
+        Ok(())
+    }
+
+    /// Raises the window with the ID `id`, and gives it the keyboard.
+    fn focus(&mut self, id: u32) -> Result<(), String> {
+        let window = self.found(id)?;
+        self.focus_window(&window);
+        Ok(())
+    }
+
+    /// Moves the window with the ID `id` to `to`, as [`State::place`]
+    /// says, and asks it to take `size`, no larger than the screen, when
+    /// one is given. A point off the screen is refused, as the host refuses
+    /// one.
+    fn move_window(
+        &mut self,
+        id: u32,
+        to: Pixel,
+        size: Option<(u16, u16)>,
+    ) -> Result<(), String> {
+        let window = self.found(id)?;
+        let (x, y) = (i32::from(to.x), i32::from(to.y));
+        if x >= SIZE.0 || y >= SIZE.1 {
+            let (width, height) = SIZE;
+            return Err(format!(
+                "({x}, {y}) is outside the {width} by {height} screen"
+            ));
+        }
+        let size = match size {
+            Some((width, height)) => {
+                let size = (i32::from(width).min(SIZE.0), i32::from(height).min(SIZE.1));
+                self.resize(id, size)?;
+                size
+            }
+            None => self::size(&window),
+        };
+        self.place(&window, (x, y).into(), size);
+        Ok(())
+    }
+
+    /// Puts `window`, at `size`, with its top left corner at `to`, or as
+    /// far left and up of it as the window needs to be wholly on the
+    /// screen, and keeps its place among the windows over and under it.
+    fn place(&mut self, window: &Window, to: Point<i32, Logical>, size: (i32, i32)) {
+        let to: Point<i32, Logical> = (
+            to.x.min(SIZE.0 - size.0).max(0),
+            to.y.min(SIZE.1 - size.1).max(0),
+        )
+            .into();
+        if self.space.element_location(window) == Some(to) {
+            return;
+        }
+        self.damage_window(window);
+        let over: Vec<Window> = (self.space.elements())
+            .skip_while(|other| *other != window)
+            .skip(1)
+            .cloned()
+            .collect();
+        self.space.map_element(window.clone(), to, false);
+        for other in &over {
+            self.space.raise_element(other, false);
+        }
+        self.damage_window(window);
+    }
+
+    /// Answers on `reply` with the ID of the first window that a process in
+    /// the process group `group` opens: the one with the lowest ID that is
+    /// open now, or else the next that opens within [`LAUNCH_WAIT`].
+    fn launched(&mut self, group: u32, reply: mpsc::Sender<u32>) {
+        let now = Instant::now();
+        self.launches.retain(|(_, until, _)| *until > now);
+        let first = (self.mapped())
+            .filter(|(_, window)| self.group(window) == Some(group))
+            .map(|(id, _)| id)
+            .min();
+        match first {
+            Some(id) => drop(reply.send(id)),
+            None => self.launches.push((group, now + LAUNCH_WAIT, reply)),
+        }
+    }
+
+    /// Answers each wait for `window`'s process group, which just opened
+    /// it, with its ID.
+    fn opened(&mut self, window: &Window) {
+        let (Some(group), Some(id)) = (self.group(window), window.user_data().get::<Id>()) else {
+            return;
+        };
+        self.launches.retain(|(waited, _, reply)| {
+            if *waited == group {
+                // The waiter may have stopped waiting, which isn't ours to
+                // report.
+                let _ = reply.send(id.0);
+            }
+            *waited != group
+        });
+    }
+
+    /// The process group of the process that opened `window`.
+    fn group(&self, window: &Window) -> Option<u32> {
+        let client = window.toplevel()?.wl_surface().client()?;
+        let pid = client.get_credentials(&self.display).ok()?.pid;
+        // SAFETY: `getpgid` takes no pointer.
+        let group = unsafe { libc::getpgid(pid) };
+        u32::try_from(group).ok()
     }
 
     /// Where `window`'s surface has its top left corner on the screen.
@@ -633,6 +871,9 @@ impl State {
             return;
         }
         let damage = mem::take(&mut self.damage);
+        if damage.iter().any(|area| area.width > 0 && area.height > 0) {
+            self.drawn.drew();
+        }
         // Bottom first, so that each window covers the ones under it.
         let windows: Vec<(WlSurface, Point<i32, Logical>)> = (self.space.elements())
             .filter_map(|window| {
@@ -778,8 +1019,13 @@ impl State {
             return;
         };
         let window = window.clone();
-        self.space.raise_element(&window, false);
-        self.damage_window(&window);
+        self.focus_window(&window);
+    }
+
+    /// Raises `window`, and gives it the keyboard.
+    fn focus_window(&mut self, window: &Window) {
+        self.space.raise_element(window, false);
+        self.damage_window(window);
         if let Some(toplevel) = window.toplevel() {
             let surface = toplevel.wl_surface().clone();
             self.keyboard
@@ -930,12 +1176,18 @@ impl CompositorHandler for State {
             self.damage
                 .extend(before.into_iter().chain(after).map(rect));
         }
+        if before != after
+            && let Some(location) = self.space.element_location(&window)
+        {
+            self.place(&window, location, size(&window));
+        }
         if mapped {
             self.keyboard.clone().set_focus(
                 self,
                 Some(surface.clone()),
                 SERIAL_COUNTER.next_serial(),
             );
+            self.opened(&window);
         }
         self.committed = true;
     }

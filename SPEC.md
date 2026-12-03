@@ -1058,6 +1058,13 @@ point off the screen, and cuts a size larger than the screen's to the
 screen's. A window stays wholly on the screen, so one that is moved or
 grows where it wouldn't fit goes as far left and up as it must.
 
+`batch` takes from 1 to 32 steps, each an object with a tool's `name`, and
+its `arguments` if it has any. A step can't be `batch`. A step that names no
+tool, or has a bad argument, fails like a step that the host refuses. The
+result starts with a text that says how many steps ran, the one that failed
+included, and how many were given. The last step's result follows, as that
+tool's own call returns it, and the batch fails when that step fails.
+
 Chromium that `launch` starts listens for DevTools on `127.0.0.1:9222` in
 the guest, where MCP browser tools in the guest can use it.
 

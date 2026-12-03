@@ -4075,7 +4075,7 @@ fn auth_login_keeps_claude_code_s_sign_in_between_runs() {
 // in, which trusts it only once you accept the trust dialog.
 // spec(PERSIST): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says, and changes nothing else the file holds.
 // spec(PERSIST): It writes the file in the layout Claude Code writes, and can escape a character in a string another way, such as a newline as `\u000a`.
-// spec(PERSIST): It leaves alone a kept `.claude.json` that isn't a regular file holding a JSON object whose `projects`, and each record there, are objects.
+// spec(PERSIST): It leaves alone a kept `.claude.json` that isn't a regular file holding a JSON object that `ap` can read, or whose `projects`, if it has one, or a record there, isn't an object.
 // spec(Run): Each run also marks its working directory and every directory above it as trusted, so an interactive run whose working directory is in a git repository doesn't ask whether to trust it.
 // spec(Run): Each run also marks the directory its working directory resolves to, and every directory above it, as trusted, so Claude Code loads the MCP servers and hooks that a project's agent definitions in `.claude/agents` declare even when the working directory goes through a symlink.
 #[test]
@@ -4131,8 +4131,8 @@ fn auth_login_trusts_the_working_directory_in_a_kept_claude_json() {
     assert_eq!(inode(&tree.join(".claude.json")), renamed);
 
     // A run leaves alone a `.claude.json` that isn't a regular file. The
-    // share server shows the guest a symlink there that it can't open, and
-    // the run starts all the same.
+    // share server shows the guest a symlink made on the host as a file it
+    // can't open, and the run starts all the same.
     fs::remove_file(tree.join(".claude.json")).unwrap();
     std::os::unix::fs::symlink("settings.json", tree.join(".claude.json")).unwrap();
     not_signed_in(&scratch, "kept");
@@ -4149,6 +4149,26 @@ fn auth_login_trusts_the_working_directory_in_a_kept_claude_json() {
             .unwrap()
             .is_dir()
     );
+    // And a symlink the agent made there, which the next run doesn't follow
+    // to the adapter's own settings, a JSON object too.
+    fs::remove_dir(tree.join(".claude.json")).unwrap();
+    scratch.build(
+        "kept",
+        &fake(&format!("{workdir}ENV FAKE_HARNESS_SLEEP 300\n")),
+    );
+    let link = "cd /home/agent/.claude && rm .claude.json && ln -s settings.json .claude.json";
+    for command in [link, "readlink /home/agent/.claude/.claude.json"] {
+        let (mut run, name, _) = start_reporting(&scratch, "kept", &[]);
+        let made = scratch.exec(&name, &["sh", "-c", command], b"");
+        printed(&scratch.ap(&["stop", &name]), "");
+        wait_within(&mut run, Duration::from_secs(60));
+        let shown = if command == link {
+            ""
+        } else {
+            "settings.json\n"
+        };
+        printed(&made, shown);
+    }
 }
 
 // spec(PERSIST): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it |

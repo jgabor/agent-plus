@@ -2228,7 +2228,8 @@ moving it over the old one, and writes others in place.
   holds. It writes the file in the layout Claude Code writes, and can escape
   a character in a string another way, such as a newline as `\u000a`. It
   leaves alone a kept `.claude.json` that isn't a regular file holding a
-  JSON object whose `projects`, and each record there, are objects.
+  JSON object that `ap` can read, or whose `projects`, if it has one, or a
+  record there, isn't an object.
 - Without `AUTH login`, the login files are in the store while a run with
   `PERSIST home` lasts. `ap run` removes them when the run ends, and the
   next run removes what a killed run left.

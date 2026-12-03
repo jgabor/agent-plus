@@ -1251,7 +1251,7 @@ fn a_runs_state_also_trusts_the_directory_its_working_directory_resolves_to() {
 // `JSON.stringify(state, null, 2)` does.
 // spec(PERSIST): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says, and changes nothing else the file holds.
 // spec(PERSIST): It writes the file in the layout Claude Code writes, and can escape a character in a string another way, such as a newline as `\u000a`.
-// spec(PERSIST): It leaves alone a kept `.claude.json` that isn't a regular file holding a JSON object whose `projects`, and each record there, are objects.
+// spec(PERSIST): It leaves alone a kept `.claude.json` that isn't a regular file holding a JSON object that `ap` can read, or whose `projects`, if it has one, or a record there, isn't an object.
 #[test]
 fn a_kept_state_gains_only_the_trust_it_lacks() {
     let path = claude::LOGIN_STATE.as_bytes();

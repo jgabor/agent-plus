@@ -512,9 +512,8 @@ fn place_by_rename(path: &Path, contents: &[u8], mode: u32, over: bool) -> io::R
 /// Adds to the file the agent keeps at `path`, in place of `file`, what
 /// `resolved` gives for each of `directories` in turn. The file is replaced
 /// by rename, as Claude Code replaces it, and keeps its mode. A path that
-/// isn't a regular file stays as it is. The share server already shows the
-/// guest no symlink, so `O_NOFOLLOW` only makes sure. Returns whether
-/// anything was at `path`.
+/// isn't a regular file stays as it is, even a symlink to one. Returns
+/// whether anything was at `path`.
 fn add_to_kept(
     path: &Path,
     file: &GuestFile,

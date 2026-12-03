@@ -977,6 +977,9 @@ When the compositor ends, the next program that opens the display starts it
 again. A program that opens the display while the compositor fails to start
 is refused.
 
+In the `desktop` tier, each run has a machine id of its own in
+`/etc/machine-id`, so a program in it can start a D-Bus session bus.
+
 **Compositor.** The desktop runs our own Wayland compositor, built on
 Smithay, with XWayland for X11 apps. X11-only tools, such as `xdotool`,
 can't see native Wayland windows, so agents use the tools below.

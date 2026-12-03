@@ -81,7 +81,10 @@
 //! display. When the compositor ends, the next connection starts it again.
 //! A compositor that fails takes the connection that started it along.
 //! Before the harness starts, the init also serves the built-in MCP server,
-//! as [`mcp`] says. A boot with no desktop has neither.
+//! as [`mcp`] says, and writes a random machine id at [`MACHINE_ID`], in
+//! place of what the root had there, as systemd would on a first boot, so
+//! that a program can start a D-Bus session bus. A boot with no desktop has
+//! none of them.
 //!
 //! The init doesn't change user itself. std spawns a program that changes
 //! user through a Unix socket, and the guest kernel has none. So the init
@@ -159,6 +162,11 @@ pub const RUNTIME_DIRECTORY: &str = "/run/user/1000";
 /// The name of the desktop's Wayland socket in [`RUNTIME_DIRECTORY`], as
 /// `WAYLAND_DISPLAY` gives it.
 pub const DISPLAY: &str = "wayland-0";
+/// Where D-Bus, and any other program, reads the machine's id. Each boot
+/// with a desktop writes its own.
+const MACHINE_ID: &str = "/etc/machine-id";
+/// Where the kernel gives a new random version 4 UUID on each read.
+const RANDOM_UUID: &str = "/proc/sys/kernel/random/uuid";
 /// The display device that the compositor draws on.
 const DISPLAY_DEVICE: &str = "/dev/dri/card0";
 /// Where the keyboard and the pointer that the compositor reads are.
@@ -518,7 +526,7 @@ pub fn place(root: &Path, file: &GuestFile) -> io::Result<File> {
 /// was placed.
 fn place_by_rename(path: &Path, contents: &[u8], mode: u32, over: bool) -> io::Result<bool> {
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    let unique = fs::read_to_string("/proc/sys/kernel/random/uuid")?;
+    let unique = fs::read_to_string(RANDOM_UUID)?;
     let mut beside = OsString::from(".");
     beside.push(name);
     beside.push(format!(".{}", unique.trim()));
@@ -694,21 +702,36 @@ fn set(env: &mut Vec<(Vec<u8>, Vec<u8>)>, variables: &[(&str, &str)]) {
     }
 }
 
-/// In a boot with a desktop, makes its Wayland socket, names it in `env`,
-/// and starts the compositor on the socket's first connection, as the
-/// module says. Returns whether the boot has a desktop. A boot with no
-/// desktop changes nothing.
+/// In a boot with a desktop, writes its machine id, makes its Wayland
+/// socket, names it in `env`, and starts the compositor on the socket's
+/// first connection, as the module says. Returns whether the boot has a
+/// desktop. A boot with no desktop changes nothing.
 fn desktop(env: &mut Vec<(Vec<u8>, Vec<u8>)>) -> Result<bool, String> {
     let compositor = linux::compositor()
         .map_err(|error| format!("can't read the kernel command line: {error}"))?;
     let Some(compositor) = compositor else {
         return Ok(false);
     };
+    machine_id().map_err(|error| format!("can't write the machine id: {error}"))?;
     let socket =
         display_socket().map_err(|error| format!("can't make the desktop's socket: {error}"))?;
     name_display(env);
     thread::spawn(move || start_on_connection(&socket, &compositor));
     Ok(true)
+}
+
+/// Writes [`MACHINE_ID`] in the guest's root, in place of what it held, as
+/// systemd writes a random one: a version 4 UUID's 32 lowercase hex digits,
+/// and a newline. A path that is a symlink is refused.
+fn machine_id() -> io::Result<()> {
+    let uuid = fs::read_to_string(RANDOM_UUID)?;
+    let id: String = uuid.trim().split('-').collect();
+    open_in(
+        Path::new("/"),
+        MACHINE_ID,
+        File::options().write(true).truncate(true),
+    )?
+    .write_all(format!("{id}\n").as_bytes())
 }
 
 /// Serves the built-in MCP server, as [`mcp`] says, which launches each

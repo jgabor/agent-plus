@@ -429,3 +429,39 @@ fn a_desktop_run_takes_shares_beside_its_os_layers() {
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     run.0.wait().unwrap();
 }
+
+/// Starts a session bus with `dbus-launch`, asks the bus for the machine id
+/// it read, through a client that connects to it, prints that and the
+/// guest's `/etc/machine-id`, and stops the bus.
+const SESSION_BUS: &str = "eval \"$(dbus-launch --sh-syntax)\" && \
+    id=$(dbus-send --session --print-reply=literal --dest=org.freedesktop.DBus \
+    /org/freedesktop/DBus org.freedesktop.DBus.Peer.GetMachineId); \
+    status=$?; kill \"$DBUS_SESSION_BUS_PID\"; echo \"$id\"; cat /etc/machine-id; exit $status";
+
+// spec(OS): In the `desktop` tier, each run has a machine id of its own in `/etc/machine-id`, so a program in it can start a D-Bus session bus.
+#[test]
+fn each_desktop_run_has_its_own_machine_id_and_can_start_a_session_bus() {
+    let scratch = Scratch::new("machine-id");
+    scratch.build("bus", AGENTFILE, "");
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let (mut run, name, _) = scratch.start(scratch.command(&["run", "bus", "-p", "go"]));
+        let printed = scratch.sh(&name, SESSION_BUS);
+        let lines: Vec<&str> = printed.lines().map(str::trim).collect();
+        // The bus read the guest's id, which is 32 lowercase hex digits.
+        assert_eq!(lines.len(), 2, "{printed}");
+        assert_eq!(lines[0], lines[1], "{printed}");
+        let id = lines[1].to_owned();
+        assert_eq!(id.len(), 32, "{id}");
+        assert!(
+            id.bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+            "{id}"
+        );
+        ids.push(id);
+        let stopped = scratch.ap(&["stop", &name]);
+        assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+        run.0.wait().unwrap();
+    }
+    assert_ne!(ids[0], ids[1]);
+}

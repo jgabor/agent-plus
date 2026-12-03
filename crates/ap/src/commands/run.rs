@@ -252,8 +252,7 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
 /// Runs the agent, and returns the harness's status, or `ap`'s own.
 pub fn run(args: &Args) -> u8 {
     let started = start(args).and_then(|prepared| {
-        let (root, layers, shares, start, network, injection, active, ports, desktop) =
-            prepared;
+        let (root, layers, shares, start, network, injection, active, ports, desktop) = prepared;
         let ran = run_agent(
             &root, args, &layers, shares, start, &network, injection, ports, desktop,
         );

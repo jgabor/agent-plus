@@ -209,7 +209,10 @@ fn an_agent_with_no_os_line_runs_on_the_desktop_tier_s_layers() {
         .map(|line| line.replace("13-ap.", "13-ap.9"))
         .collect();
     let built = scratch.build("desktop", &older);
-    let hits: String = names.iter().map(|name| format!("hit OS {name}\n")).collect();
+    let hits: String = names
+        .iter()
+        .map(|name| format!("hit OS {name}\n"))
+        .collect();
     assert!(built.starts_with(&hits), "{built}");
     assert!(scratch.lock("desktop").ends_with(&older));
     // `ap update` locks the layers `ap` pins.

@@ -191,7 +191,10 @@ fn pinned_in(pin: &'static str, table: Option<&str>, key: &str) -> &'static str 
     let mut current = None;
     pin.lines()
         .find_map(|line| {
-            if let Some(name) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+            if let Some(name) = line
+                .strip_prefix('[')
+                .and_then(|rest| rest.strip_suffix(']'))
+            {
                 current = Some(name);
                 return None;
             }

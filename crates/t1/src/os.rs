@@ -74,37 +74,35 @@ fn seed(name: &str) -> PathBuf {
 
 /// Makes the store that [`seed`] gives for `name`, unless it's complete.
 fn make_seed(name: &str) -> PathBuf {
-    {
-        let digest = pinned(name, "sha256");
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/guest");
-        let seed = directory.join(format!("os-{digest}"));
-        fs::create_dir_all(&directory).expect("target/guest should be writable");
-        let lock = File::create(directory.join(format!("os-{digest}.lock"))).unwrap();
-        lock.lock().unwrap();
-        if complete(&seed, digest) {
-            return seed;
-        }
-        let _ = fs::remove_dir_all(&seed);
-        let partial = directory.join(format!(".os-{digest}.{}", process::id()));
-        let _ = fs::remove_dir_all(&partial);
-        fs::create_dir_all(&partial).unwrap();
-        let download = partial.join("download");
-        assert!(
-            crate::download(curl(), pinned(name, "url"), &download),
-            "curl couldn't fetch the OS layer"
-        );
-        assert!(
-            crate::digest_matches(&download, digest),
-            "the downloaded OS layer doesn't match pin.toml"
-        );
-        let layers = Layers::new(&partial);
-        let data = fs::read(&download).unwrap();
-        fs::remove_file(&download).unwrap();
-        assert_eq!(layers.put(&data, LEVEL).unwrap(), digest);
-        drop(layers.open(digest).unwrap());
-        fs::rename(&partial, &seed).unwrap();
-        seed
+    let digest = pinned(name, "sha256");
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/guest");
+    let seed = directory.join(format!("os-{digest}"));
+    fs::create_dir_all(&directory).expect("target/guest should be writable");
+    let lock = File::create(directory.join(format!("os-{digest}.lock"))).unwrap();
+    lock.lock().unwrap();
+    if complete(&seed, digest) {
+        return seed;
     }
+    let _ = fs::remove_dir_all(&seed);
+    let partial = directory.join(format!(".os-{digest}.{}", process::id()));
+    let _ = fs::remove_dir_all(&partial);
+    fs::create_dir_all(&partial).unwrap();
+    let download = partial.join("download");
+    assert!(
+        crate::download(curl(), pinned(name, "url"), &download),
+        "curl couldn't fetch the OS layer"
+    );
+    assert!(
+        crate::digest_matches(&download, digest),
+        "the downloaded OS layer doesn't match pin.toml"
+    );
+    let layers = Layers::new(&partial);
+    let data = fs::read(&download).unwrap();
+    fs::remove_file(&download).unwrap();
+    assert_eq!(layers.put(&data, LEVEL).unwrap(), digest);
+    drop(layers.open(digest).unwrap());
+    fs::rename(&partial, &seed).unwrap();
+    seed
 }
 
 /// The `curl` command the OS layer downloads with, which `t1::download`

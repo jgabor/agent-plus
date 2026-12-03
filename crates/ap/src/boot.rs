@@ -534,14 +534,20 @@ fn relayed(
     // A run reads nothing of the screen once it ends.
     let mut screen = None;
     let desktop = (devices.desktop).map(|desktop| (&mut screen, desktop.shared));
-    let result = boot_machine(guest, devices.shares, devices.link, desktop, |report| match report {
-        Report::Ready(release) => relay.send(Piece::Release(release.to_owned())),
-        Report::Stdout(bytes) => relay.send(Piece::Stdout(bytes.to_vec())),
-        Report::Stderr(bytes) => relay.send(Piece::Stderr(bytes.to_vec())),
-        Report::Exec(id, message) => relay.send(Piece::Exec(id, message.clone())),
-        Report::ExecTook(id) => relay.send(Piece::ExecTook(id)),
-        Report::Open(url) => relay.send(Piece::Open(url.to_vec())),
-    });
+    let result = boot_machine(
+        guest,
+        devices.shares,
+        devices.link,
+        desktop,
+        |report| match report {
+            Report::Ready(release) => relay.send(Piece::Release(release.to_owned())),
+            Report::Stdout(bytes) => relay.send(Piece::Stdout(bytes.to_vec())),
+            Report::Stderr(bytes) => relay.send(Piece::Stderr(bytes.to_vec())),
+            Report::Exec(id, message) => relay.send(Piece::Exec(id, message.clone())),
+            Report::ExecTook(id) => relay.send(Piece::ExecTook(id)),
+            Report::Open(url) => relay.send(Piece::Open(url.to_vec())),
+        },
+    );
     relay.finish();
     result.map(|status| status.unwrap_or(0))
 }

@@ -10,7 +10,12 @@
 //!
 //! - `shown <width> <height>`, once the compositor has drawn the window at
 //!   the size it last configured, and given it the keyboard.
-//! - `key <code> <state>` for each key it gets, with the evdev code.
+//! - `key <code> <state> <keysym>` for each key it gets, with the evdev
+//!   code, and the keysym that the key types with no modifier under the
+//!   keymap the client last got, as XKB text names it, a letter or a digit
+//!   as itself, or `?`.
+//! - `keymap <layout>` for each keymap it gets once it has said `shown`,
+//!   with the name of the keymap's first layout.
 //! - `button <code> <state> at <x> <y>` for each button it gets, where it
 //!   last saw the pointer, in the window's own pixels.
 //!
@@ -31,8 +36,9 @@ fn main() {
 #[cfg(target_os = "linux")]
 mod client {
     use std::ffi::CString;
-    use std::fs::OpenOptions;
+    use std::fs::{File, OpenOptions};
     use std::io::Write;
+    use std::os::unix::fs::FileExt;
     use std::os::fd::{FromRawFd, OwnedFd};
     use wayrs_client::protocol::wl_buffer::WlBuffer;
     use wayrs_client::protocol::wl_compositor::WlCompositor;
@@ -76,6 +82,10 @@ mod client {
         /// The size of the last frame the compositor said it drew.
         shown: Option<(i32, i32)>,
         has_keyboard: bool,
+        /// The keymap the compositor last gave the keyboard, as XKB text.
+        keymap: String,
+        /// Whether the client has said `shown`.
+        said_shown: bool,
         pointer: (f64, f64),
         key_released: bool,
         button_released: bool,
@@ -130,7 +140,7 @@ mod client {
         surface.commit(&mut connection);
 
         let mut client = Client::default();
-        let (mut drawn, mut said_shown) = ((0, 0), false);
+        let mut drawn = (0, 0);
         while !(client.key_released && client.button_released) {
             connection.flush(IoMode::Blocking).unwrap();
             connection.recv_events(IoMode::Blocking).unwrap();
@@ -156,8 +166,8 @@ mod client {
                 surface.commit(&mut connection);
                 drawn = (width, height);
             }
-            if !said_shown && client.has_keyboard && client.shown == Some(drawn) {
-                said_shown = true;
+            if !client.said_shown && client.has_keyboard && client.shown == Some(drawn) {
+                client.said_shown = true;
                 say(&format!("shown {} {}", drawn.0, drawn.1));
             }
         }
@@ -213,12 +223,62 @@ mod client {
     fn keyboard(ctx: EventCtx<Client, WlKeyboard>) {
         match ctx.event {
             wl_keyboard::Event::Enter(_) => ctx.state.has_keyboard = true,
+            wl_keyboard::Event::Keymap(keymap) => {
+                let mut text = vec![0; keymap.size as usize];
+                File::from(keymap.fd).read_exact_at(&mut text, 0).unwrap();
+                let text = String::from_utf8(text).unwrap();
+                ctx.state.keymap = text.trim_end_matches('\0').to_owned();
+                if ctx.state.said_shown {
+                    say(&format!("keymap {}", layout(&ctx.state.keymap)));
+                }
+            }
             wl_keyboard::Event::Key(key) => {
                 let pressed = key.state == wl_keyboard::KeyState::Pressed;
-                say(&format!("key {} {}", key.key, u8::from(pressed)));
+                let keysym = keysym(&ctx.state.keymap, key.key).unwrap_or_else(|| "?".into());
+                say(&format!("key {} {} {keysym}", key.key, u8::from(pressed)));
                 ctx.state.key_released |= !pressed;
             }
             _ => {}
+        }
+    }
+
+    /// The name of the first layout in `keymap`, as XKB text names it.
+    fn layout(keymap: &str) -> &str {
+        let named = (keymap.split_once("name[")).and_then(|(_, rest)| rest.split_once("]=\""));
+        let name = named.and_then(|(_, rest)| rest.split_once('"'));
+        name.map_or("?", |(name, _)| name)
+    }
+
+    /// The keysym that the key with the evdev code `code` types with no
+    /// modifier in `keymap`: the first in the key's first list of symbols.
+    /// A list that `symbols[1]=` names counts, and the bracket of that name
+    /// doesn't. A keysym that XKB text gives as a number, as libxkbcommon
+    /// may, is a letter or a digit's own character.
+    fn keysym(keymap: &str, code: u32) -> Option<String> {
+        let keysym = named_keysym(keymap, code)?;
+        let number = keysym.strip_prefix("0x").map(|hex| u32::from_str_radix(hex, 16));
+        match number.and_then(Result::ok).and_then(char::from_u32) {
+            Some(character) if character.is_ascii_alphanumeric() => Some(character.to_string()),
+            _ => Some(keysym.to_owned()),
+        }
+    }
+
+    /// The keysym that [`keysym`] finds, as XKB text gives it.
+    fn named_keysym(keymap: &str, code: u32) -> Option<&str> {
+        let code = format!("= {};", code + 8);
+        let name = keymap.lines().find_map(|line| {
+            let name = line.trim().strip_suffix(&code)?.trim();
+            name.strip_prefix('<')?.strip_suffix('>')
+        })?;
+        let mut rest = &keymap[keymap.find(&format!("key <{name}>"))?..];
+        loop {
+            let open = rest.find('[')?;
+            let close = open + rest[open..].find(']')?;
+            let inside = &rest[open + 1..close];
+            rest = &rest[close + 1..];
+            if !rest.starts_with('=') {
+                return inside.split(',').next().map(str::trim);
+            }
         }
     }
 

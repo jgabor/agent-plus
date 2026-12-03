@@ -1,11 +1,11 @@
 //! `ap run --gui`'s window on a real guest. The machine comes from
 //! `boot::boot_desktop`, with `ap`'s own init, the compositor as
 //! `t1::desktop` gives it, and a test client in the initramfs, which no OS
-//! layer holds. The harness is `desktop-probe window`, which says what it
-//! does. The window opens on our compositor, which runs headless on the
-//! host, and finds it through the environment, as it will in `ap run`, so
-//! the test starts this program again with that environment, and the check
-//! runs there.
+//! layer holds. The harness is `desktop-probe`, which says what it does.
+//! The window opens on our compositor, which runs headless on the host, and
+//! finds it through the environment, as it will in `ap run`, so each test
+//! starts this program again with that environment, and its check runs
+//! there.
 
 #![cfg(target_os = "linux")]
 
@@ -24,6 +24,7 @@ use t1::{desktop, first_difference, guest_binary, kernel, screen_with_window};
 use vmm::deadline::Deadline;
 use vmm::gpu::Shared;
 use vmm::initramfs::Entry;
+use vmm::input::{Event as Sent, Kind};
 
 /// A guard against a hang, far past the few seconds a boot takes.
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -33,11 +34,32 @@ const SOCKET: &str = "wayland-0";
 const TITLE: &str = "desktop-window t1";
 const BTN_LEFT: u16 = 0x110;
 const KEY_A: u16 = 30;
+/// The key that types `y` in a US layout, and `z` in a German one.
+const KEY_Y: u16 = 21;
 
 // spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
 // spec(Run): Closing the window leaves the run running, and the run's end closes the window.
 #[test]
 fn a_window_shows_the_guest_s_screen_sends_it_input_and_closes_with_the_run() {
+    again(
+        "a_window_shows_the_guest_s_screen_sends_it_input_and_closes_with_the_run",
+        check,
+    );
+}
+
+// spec(Run): Your pointer and keys in the window reach the desktop, which uses your keyboard layout.
+#[test]
+fn the_desktop_uses_your_keyboard_layout_once_a_window_opens() {
+    again(
+        "the_desktop_uses_your_keyboard_layout_once_a_window_opens",
+        check_layout,
+    );
+}
+
+/// Starts this program again to run the test `name`, with a socket for the
+/// compositor in the environment, and checks that it passed. In the program
+/// started again, runs `check` instead.
+fn again(name: &str, check: fn()) {
     if env::var_os(AGAIN).is_some() {
         return check();
     }
@@ -50,11 +72,7 @@ fn a_window_shows_the_guest_s_screen_sends_it_input_and_closes_with_the_run() {
     let _ = fs::remove_file(&link);
     symlink(&directory, &link).unwrap();
     let status = Command::new(env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "a_window_shows_the_guest_s_screen_sends_it_input_and_closes_with_the_run",
-            "--nocapture",
-        ])
+        .args(["--exact", name, "--nocapture"])
         .env(AGAIN, "1")
         .env("XDG_RUNTIME_DIR", &link)
         .env("WAYLAND_DISPLAY", SOCKET)
@@ -66,29 +84,99 @@ fn a_window_shows_the_guest_s_screen_sends_it_input_and_closes_with_the_run() {
     assert!(status.success(), "{status}");
 }
 
+/// The compositor on the host, which serves the socket in the environment.
+fn host_compositor() -> Headless {
+    let socket = Path::new(&env::var_os("XDG_RUNTIME_DIR").unwrap()).join(SOCKET);
+    Headless::serve(Socket::bind(&socket).unwrap())
+}
+
+/// What a machine needs that every check gives it the same way: the
+/// kernel, `ap`'s init, and the initramfs's files.
+struct Machine {
+    image: Vec<u8>,
+    init: Vec<u8>,
+    probe: Vec<u8>,
+    client: Vec<u8>,
+    compositor: Vec<desktop::File>,
+}
+
+impl Machine {
+    fn new() -> Self {
+        Self {
+            image: fs::read(kernel::vmlinux()).unwrap(),
+            init: fs::read(guest_binary::ap()).unwrap(),
+            probe: fs::read(guest_binary::build("desktop-probe")).unwrap(),
+            client: fs::read(guest_binary::build("window-client")).unwrap(),
+            compositor: desktop::compositor(COMPOSITOR),
+        }
+    }
+
+    /// Boots the machine, with `desktop-probe` as the harness, given
+    /// `argument`, and the screen that `shared` maps, when it has one. Each
+    /// line of the harness's output goes to `said`. Returns how the machine
+    /// ended, and what the harness wrote on standard error.
+    fn boot(
+        &self,
+        argument: &str,
+        input: &Input,
+        shared: Option<Shared>,
+        said: &mpsc::Sender<String>,
+    ) -> (Result<Option<u8>, boot::Error>, String) {
+        let mut files = vec![
+            Entry::File {
+                path: "desktop-probe",
+                mode: 0o755,
+                contents: &self.probe,
+            },
+            Entry::File {
+                path: "window-client",
+                mode: 0o755,
+                contents: &self.client,
+            },
+        ];
+        files.extend(self.compositor.iter().map(desktop::File::entry));
+        let guest = Guest {
+            kernel: (&self.image).into(),
+            init: (&self.init).into(),
+            files: &files,
+            layers: Vec::new(),
+            request: Some(ToGuest::Start(Start {
+                argv: vec![b"/desktop-probe".to_vec(), argument.as_bytes().to_vec()],
+                env: Vec::new(),
+                directory: b"/".to_vec(),
+                shares: Vec::new(),
+                files: Vec::new(),
+                absent_files: Vec::new(),
+                authority: Vec::new(),
+                prompt: Some(b"go".to_vec()),
+                terminal: None,
+            })),
+            deadline: Deadline::after(TIMEOUT),
+            confine: false,
+            input: Some(input),
+        };
+        let mut stderr = Vec::new();
+        let mut partial = Vec::new();
+        let status = boot::boot_desktop(guest, shared, &mut None, |report| match report {
+            Report::Stdout(bytes) => {
+                partial.extend_from_slice(bytes);
+                while let Some(end) = partial.iter().position(|byte| *byte == b'\n') {
+                    let line: Vec<u8> = partial.drain(..=end).collect();
+                    let line = String::from_utf8_lossy(&line).trim_end().to_owned();
+                    let _ = said.send(line);
+                }
+            }
+            Report::Stderr(bytes) => stderr.extend_from_slice(bytes),
+            _ => {}
+        });
+        (status, String::from_utf8_lossy(&stderr).into_owned())
+    }
+}
+
 /// The check itself, with the compositor's socket in the environment.
 fn check() {
-    let socket = Path::new(&env::var_os("XDG_RUNTIME_DIR").unwrap()).join(SOCKET);
-    let compositor = Headless::serve(Socket::bind(&socket).unwrap());
-    let image = fs::read(kernel::vmlinux()).unwrap();
-    let init = fs::read(guest_binary::ap()).unwrap();
-    let probe = fs::read(guest_binary::build("desktop-probe")).unwrap();
-    let client = fs::read(guest_binary::build("window-client")).unwrap();
-    let guest_compositor = desktop::compositor(COMPOSITOR);
-    let mut files = vec![
-        Entry::File {
-            path: "desktop-probe",
-            mode: 0o755,
-            contents: &probe,
-        },
-        Entry::File {
-            path: "window-client",
-            mode: 0o755,
-            contents: &client,
-        },
-    ];
-    files.extend(guest_compositor.iter().map(desktop::File::entry));
-
+    let compositor = host_compositor();
+    let machine = Machine::new();
     let input = Arc::new(Input::new([-1, -1]));
     let (screen, sharing) = Screen::new().unwrap();
     // The window opens before the machine boots, and its wish to open the
@@ -99,42 +187,7 @@ fn check() {
         let machine = scope.spawn(|| {
             // The mapping stays on the thread that the machine runs on.
             let shared = Shared::new(&sharing.file, sharing.damage).unwrap();
-            let guest = Guest {
-                kernel: (&image).into(),
-                init: (&init).into(),
-                files: &files,
-                layers: Vec::new(),
-                request: Some(ToGuest::Start(Start {
-                    argv: vec![b"/desktop-probe".to_vec(), b"window".to_vec()],
-                    env: Vec::new(),
-                    directory: b"/".to_vec(),
-                    shares: Vec::new(),
-                    files: Vec::new(),
-                    absent_files: Vec::new(),
-                    authority: Vec::new(),
-                    prompt: Some(b"go".to_vec()),
-                    terminal: None,
-                })),
-                deadline: Deadline::after(TIMEOUT),
-                confine: false,
-                input: Some(input.as_ref()),
-            };
-            let mut stderr = Vec::new();
-            let mut partial = Vec::new();
-            let status =
-                boot::boot_desktop(guest, Some(shared), &mut None, |report| match report {
-                    Report::Stdout(bytes) => {
-                        partial.extend_from_slice(bytes);
-                        while let Some(end) = partial.iter().position(|byte| *byte == b'\n') {
-                            let line: Vec<u8> = partial.drain(..=end).collect();
-                            let line = String::from_utf8_lossy(&line).trim_end().to_owned();
-                            let _ = said.send(line);
-                        }
-                    }
-                    Report::Stderr(bytes) => stderr.extend_from_slice(bytes),
-                    _ => {}
-                });
-            (status, String::from_utf8_lossy(&stderr).into_owned())
+            machine.boot("window", &input, Some(shared), &said)
         });
         let next = || {
             lines
@@ -234,6 +287,77 @@ fn check() {
         // The run ended, and its window closed with it.
         second.wait().unwrap();
         assert_eq!(compositor.windows(), []);
+    });
+    compositor.stop().unwrap();
+}
+
+/// The check of the layout, with the compositor's socket in the
+/// environment. Your session's layout is German, and a key reaches the
+/// guest's client as the keysym it types, under the keymap the client last
+/// got.
+fn check_layout() {
+    let compositor = host_compositor();
+    compositor.layout("de").unwrap();
+    let machine = Machine::new();
+    let input = Arc::new(Input::new([-1, -1]));
+    let (screen, sharing) = Screen::new().unwrap();
+    let (said, lines) = mpsc::channel();
+    thread::scope(|scope| {
+        let machine = scope.spawn(|| {
+            let shared = Shared::new(&sharing.file, sharing.damage).unwrap();
+            machine.boot("layout", &input, Some(shared), &said)
+        });
+        let next = || {
+            lines
+                .recv_timeout(TIMEOUT)
+                .unwrap_or_else(|error| panic!("the probe said nothing more: {error}"))
+        };
+
+        // No window has opened, as in a run with no `--gui`, so the desktop
+        // uses its default layout, a US one.
+        assert_eq!(next(), "shown 1280 300");
+        let key = |value| Sent {
+            kind: EV_KEY,
+            code: KEY_Y,
+            value,
+        };
+        input.send_events(Kind::Keyboard, &[key(1)]);
+        input.send_events(Kind::Keyboard, &[key(0)]);
+        assert_eq!(next(), "key 21 1 y");
+        assert_eq!(next(), "key 21 0 y");
+
+        // Once the window opens, the desktop uses your layout, and the same
+        // key, pressed in the window, types what it types for you.
+        let window = Window::open(TITLE, &screen, Arc::clone(&input)).unwrap();
+        assert_eq!(next(), "keymap German");
+        let event = |kind, code, value| Event {
+            kind,
+            code,
+            value,
+            time: 0,
+        };
+        compositor.input(vec![event(EV_KEY, KEY_Y, 1), event(EV_KEY, KEY_Y, 0)]);
+        assert_eq!(next(), "key 21 1 z");
+        assert_eq!(next(), "key 21 0 z");
+
+        // A click ends the client, and with it the run, which closes the
+        // window.
+        let report = event(EV_SYN, SYN_REPORT, 0);
+        compositor.input(vec![
+            event(EV_ABS, ABS_X, 100),
+            event(EV_ABS, ABS_Y, 50),
+            event(EV_KEY, BTN_LEFT, 1),
+            report,
+            event(EV_KEY, BTN_LEFT, 0),
+            report,
+        ]);
+        let (status, stderr) = machine.join().unwrap();
+        let rest: Vec<String> = lines.try_iter().collect();
+        assert!(
+            matches!(status, Ok(Some(0))),
+            "{status:?}\n{rest:#?}\n{stderr}"
+        );
+        window.wait().unwrap();
     });
     compositor.stop().unwrap();
 }

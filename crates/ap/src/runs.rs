@@ -89,7 +89,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use guest::protocol::{Exec, MAX_OUTPUT, Size, Start, ToGuest, ToHost};
+use guest::protocol::{Exec, MAX_KEYMAP, MAX_OUTPUT, Size, Start, ToGuest, ToHost};
 
 use vmm::gpu::Shared;
 use vmm::input::{Event as InputEvent, Kind};
@@ -138,6 +138,9 @@ const OPEN: u8 = 17;
 const DISPLAY: u8 = 18;
 /// Events from `ap run`'s window for the desktop's keyboard or pointer.
 const EVENTS: u8 = 19;
+/// The keymap of your keyboard layout, from `ap run`'s window, for the
+/// desktop.
+const KEYMAP: u8 = 20;
 
 /// How long `ap run` waits for the one connection to a sign-in's callback,
 /// by **Sign-in** under SPEC.md's Run section.
@@ -287,6 +290,18 @@ pub fn send_request(stream: &mut impl Write, layers: &[LayerName], start: Start)
 pub fn send_open_display(stream: &mut impl Write) -> io::Result<()> {
     let mut message = Vec::new();
     push_frame(&mut message, DISPLAY, &[]);
+    stream.write_all(&message)
+}
+
+/// Sends the run process your keyboard layout's keymap for the desktop, as
+/// XKB text of at most [`MAX_KEYMAP`] bytes, or an empty one for the
+/// desktop's default layout.
+pub fn send_keymap(stream: &mut impl Write, keymap: &[u8]) -> io::Result<()> {
+    if keymap.len() > MAX_KEYMAP {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    let mut message = Vec::new();
+    push_frame(&mut message, KEYMAP, keymap);
     stream.write_all(&message)
 }
 
@@ -1377,6 +1392,7 @@ fn pass_input(mut source: File, input: Arc<Input>, output: Arc<ToRun>) {
                     pass_to_exec(&input, u32::from_le_bytes([*a, *b, *c, *d]), *tag, rest)
                 }
                 (DISPLAY, []) => input.open_display(),
+                (KEYMAP, keymap) if keymap.len() <= MAX_KEYMAP => input.keymap(keymap),
                 (EVENTS, body) => match read_events(body) {
                     Some((device, events)) => {
                         input.send_events(device, &events);

@@ -49,6 +49,9 @@ pub const COMPUTER_PORT: u32 = 1028;
 /// The most bytes of key names or of text that one computer-use request
 /// carries.
 pub const MAX_TEXT: usize = 4096;
+/// The most bytes of a keyboard layout's keymap, as XKB text, that the
+/// guest takes. One with four layouts and a few options is about 84 KB.
+pub const MAX_KEYMAP: usize = 256 * 1024;
 /// How long the compositor waits for the first window of a program that the
 /// init launched.
 pub const LAUNCH_WAIT: Duration = Duration::from_secs(10);
@@ -86,6 +89,7 @@ const OPENED: u8 = 30;
 const UI_TREE: u8 = 31;
 const UI_ACT: u8 = 32;
 const TREE: u8 = 33;
+const KEYMAP: u8 = 34;
 
 const SCREENSHOT: u8 = 1;
 const POINTER_MOVE: u8 = 2;
@@ -152,6 +156,12 @@ pub enum ToGuest {
     /// starts the desktop if it isn't running. A window on the host sends it
     /// when it opens.
     OpenDisplay,
+    /// A part of the keymap of your keyboard layout, as XKB text, which a
+    /// window on the host sends when its keyboard gets one. The parts come
+    /// in order, each at most [`MAX_OUTPUT`] bytes, and an empty part ends
+    /// the keymap. A keymap with no other part is the desktop's default
+    /// layout, and one past [`MAX_KEYMAP`] bytes is dropped.
+    Keymap(Vec<u8>),
 }
 
 /// A command to run beside the harness. Arguments can't contain a NUL.
@@ -448,6 +458,9 @@ pub enum ToCompositor {
         element: String,
         action: String,
     },
+    /// Takes the keymap that the init keeps at [`crate::agent::KEYMAP`]
+    /// again, or the default layout when there is none there.
+    Keymap,
 }
 
 /// What the desktop's compositor answers the init. It runs as `agent`, so
@@ -563,6 +576,8 @@ impl ToCompositor {
             UI_TREE => ToCompositor::UiTree(id()?),
             UI_ACT => read_act(payload)?,
             MOVE => read_move(payload)?,
+            KEYMAP if payload.is_empty() => ToCompositor::Keymap,
+            KEYMAP => return Err(ProtocolError::Malformed),
             tag => return Err(ProtocolError::UnknownTag(tag)),
         }))
     }
@@ -575,6 +590,7 @@ impl ToCompositor {
             ToCompositor::Close(id) => write_frame(writer, CLOSE, &id.to_le_bytes()),
             ToCompositor::Launched(group) => write_frame(writer, LAUNCHED, &group.to_le_bytes()),
             ToCompositor::UiTree(id) => write_frame(writer, UI_TREE, &id.to_le_bytes()),
+            ToCompositor::Keymap => write_frame(writer, KEYMAP, &[]),
             ToCompositor::UiAct {
                 window,
                 element,
@@ -743,6 +759,7 @@ impl ToGuest {
             TERMINATE => Err(ProtocolError::Malformed),
             OPEN_DISPLAY if payload.is_empty() => Ok(Some(ToGuest::OpenDisplay)),
             OPEN_DISPLAY => Err(ProtocolError::Malformed),
+            KEYMAP => Ok(Some(ToGuest::Keymap(payload.to_vec()))),
             CONNECT => match payload.try_into() {
                 Ok(port) => Ok(Some(ToGuest::Connect(u16::from_le_bytes(port)))),
                 Err(_) => Err(ProtocolError::Malformed),
@@ -792,6 +809,7 @@ impl ToGuest {
             ToGuest::Resize(size) => write_frame(writer, RESIZE, &size.to_bytes()),
             ToGuest::Terminate => write_frame(writer, TERMINATE, &[]),
             ToGuest::OpenDisplay => write_frame(writer, OPEN_DISPLAY, &[]),
+            ToGuest::Keymap(part) => write_frame(writer, KEYMAP, part),
             ToGuest::Connect(port) => write_frame(writer, CONNECT, &port.to_le_bytes()),
             ToGuest::Png(part) => write_frame(writer, PNG, part),
             ToGuest::Done => write_frame(writer, DONE, &[]),

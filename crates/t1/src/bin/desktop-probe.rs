@@ -31,6 +31,9 @@
 //! as `input <line>`, as `t1::devices` reads them, until a key and the left
 //! button are released, and then `read`. It prints the lines that follow
 //! until the left button is released again, and ends.
+//!
+//! With `layout`, it starts `/window-client`, which starts the compositor,
+//! and prints each line the client prints, until the client is done.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -167,6 +170,14 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("window") {
         return window();
+    }
+    if std::env::args().nth(1).as_deref() == Some("layout") {
+        let (_client, said, shown) = show(&[]);
+        say(&shown);
+        for line in said.lines() {
+            say(&line.unwrap());
+        }
+        return;
     }
     make_fifo();
     if std::env::args().nth(1).as_deref() == Some("variables") {

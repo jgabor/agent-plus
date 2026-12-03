@@ -22,6 +22,12 @@
 //! A request that changes a window is answered once the screen settles, as
 //! `vmm::gpu::Settling` says, which the compositor knows from its own draws.
 //!
+//! On the guest's devices, the keyboard uses the keymap that the init keeps
+//! at `guest::agent::KEYMAP`, which it reads when it starts, and again
+//! when the init asks, or the default layout when there is none there.
+//! Headless, it uses the default layout, unless [`Headless::layout`] sets
+//! another.
+//!
 //! A window stays wholly on the screen. One that grows, or that is moved
 //! where it wouldn't fit, goes as far left and up as it must.
 #![cfg(target_os = "linux")]
@@ -34,7 +40,7 @@ pub mod screen;
 use atspi::{App, Element};
 use blit::{Canvas, Format, Image, Rect};
 use extensions::json;
-use guest::agent::ACCESSIBILITY_BUS;
+use guest::agent::{ACCESSIBILITY_BUS, KEYMAP};
 use guest::protocol::{
     FromCompositor, LAUNCH_WAIT, MAX_OUTPUT, MAX_TEXT, Point as Pixel, ToCompositor,
     Window as Listed,
@@ -79,7 +85,7 @@ use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
@@ -198,6 +204,8 @@ struct Handle {
     requests: channel::Sender<Request>,
     drawn: Arc<Drawn>,
     apps: Arc<Apps>,
+    /// Where the keymap is that the keyboard uses, when it uses one.
+    keymap: Option<PathBuf>,
 }
 
 impl Handle {
@@ -208,6 +216,7 @@ impl Handle {
             requests,
             drawn: Arc::default(),
             apps: Arc::default(),
+            keymap: None,
         };
         (handle, channel)
     }
@@ -340,6 +349,24 @@ impl Headless {
         self.change(Box::new(move |state| state.resize(id, (width, height))));
     }
 
+    /// Gives the keyboard the layout named `layout`, such as `de`, as a
+    /// session on your machine has it, and returns once it has, or says
+    /// why it can't.
+    pub fn layout(&self, layout: &str) -> Result<(), String> {
+        let layout = layout.to_owned();
+        let change: Change = Box::new(move |state| {
+            let config = XkbConfig {
+                layout: &layout,
+                ..XkbConfig::default()
+            };
+            let keyboard = state.keyboard.clone();
+            (keyboard.set_xkb_config(state, config)).map_err(|error| error.to_string())
+        });
+        let (reply, answer) = mpsc::channel();
+        self.ask(Request::Change(change, reply));
+        answer.recv().expect("the compositor ended")
+    }
+
     /// Makes `change`, with no word of what became of it.
     fn change(&self, change: Change) {
         self.ask(Request::Change(change, mpsc::channel().0));
@@ -395,7 +422,8 @@ impl Socket {
     /// client on `first` first, when something else accepted it.
     /// A connection from root is the init's, as the module says.
     pub fn serve_on(self, devices: Devices, first: Option<UnixStream>) -> io::Result<()> {
-        let (init, requests) = Handle::new();
+        let (mut init, requests) = Handle::new();
+        init.keymap = Some(PathBuf::from(KEYMAP));
         let shared = (Arc::clone(&init.drawn), Arc::clone(&init.apps));
         self.run(requests, shared, Some(init), Some(devices), first)
     }
@@ -419,7 +447,12 @@ impl Socket {
             Some(devices) => (Some(devices.screen), devices.input),
             None => (None, Vec::new()),
         };
-        let state = State::new(&display, event_loop.get_signal(), screen, drawn)?;
+        let mut state = State::new(&display, event_loop.get_signal(), screen, drawn)?;
+        if let Some(keymap) = init.as_ref().and_then(|init| init.keymap.as_ref())
+            && let Err(reason) = state.take_keymap(keymap)
+        {
+            eprintln!("compositor: {reason}");
+        }
         if let Some(first) = first {
             take(&mut display, init.as_ref(), first)?;
         }
@@ -721,6 +754,21 @@ fn answer(request: ToCompositor, handle: &Handle) -> Option<Vec<FromCompositor>>
                 Err(reason) => vec![FromCompositor::Refused(reason.into_bytes())],
             })
         }
+        ToCompositor::Keymap => {
+            let Some(keymap) = handle.keymap.clone() else {
+                let reason = "this compositor keeps no keymap";
+                return Some(vec![FromCompositor::Refused(reason.into())]);
+            };
+            let (reply, answer) = mpsc::channel();
+            ask(Request::Change(
+                Box::new(move |state| state.take_keymap(&keymap)),
+                reply,
+            ))?;
+            Some(match answer.recv().ok()? {
+                Ok(()) => vec![FromCompositor::Done],
+                Err(reason) => vec![FromCompositor::Refused(reason.into_bytes())],
+            })
+        }
         ToCompositor::UiAct {
             window,
             element,
@@ -975,6 +1023,25 @@ impl State {
             toplevel.send_configure();
         }
         Ok(())
+    }
+
+    /// Gives the keyboard the keymap at `path`, as XKB text, or the default
+    /// layout when there is none there, or when the keymap doesn't compile,
+    /// which it says.
+    fn take_keymap(&mut self, path: &Path) -> Result<(), String> {
+        let keyboard = self.keyboard.clone();
+        let taken = match fs::read_to_string(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("can't read your keyboard layout's keymap: {error}")),
+            Ok(keymap) => match keyboard.set_keymap_from_string(self, keymap) {
+                Ok(()) => return Ok(()),
+                Err(error) => Err(format!(
+                    "your keyboard layout's keymap doesn't compile: {error}"
+                )),
+            },
+        };
+        (keyboard.set_xkb_config(self, XkbConfig::default())).map_err(|error| error.to_string())?;
+        taken
     }
 
     /// Raises the window with the ID `id`, and gives it the keyboard.

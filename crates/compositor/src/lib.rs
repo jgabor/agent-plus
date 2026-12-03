@@ -8,7 +8,9 @@
 //!
 //! On the guest's devices, a connection to the socket from root is the
 //! init's, and not a client's, because the compositor runs as `agent`, and
-//! the init is the guest's one program that runs as root. The init asks
+//! the init is the guest's one program that runs as root. A compositor
+//! that runs as root itself, as a test's may, takes every connection as a
+//! client's. The init asks
 //! for what only the compositor knows there, as `guest::protocol` says, and
 //! [`answer_init`] answers it from a thread of its own, so a slow reader
 //! holds back nothing else. Each window has an ID, which the compositor
@@ -322,14 +324,16 @@ fn not_inserted<T>(error: InsertError<T>) -> io::Error {
 }
 
 /// Takes a connection to the socket: the init's, which asks through `init`,
-/// when it comes from root and `init` is given, or else a client's.
+/// when `init` is given and it comes from root, and the compositor doesn't
+/// run as root, or else a client's.
 fn take(
     display: &mut Display<State>,
     init: Option<&channel::Sender<Request>>,
     stream: UnixStream,
 ) -> io::Result<()> {
     match init {
-        Some(init) if peer_uid(&stream)? == 0 => {
+        // SAFETY: `geteuid` takes nothing, and can't fail.
+        Some(init) if peer_uid(&stream)? == 0 && unsafe { libc::geteuid() } != 0 => {
             let init = init.clone();
             thread::spawn(move || answer_init(stream, &init));
         }

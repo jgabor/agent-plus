@@ -1690,10 +1690,11 @@ impl Tree {
 }
 
 /// Holds the lock under which a run adds or removes this repository's
-/// worktrees. Git makes `.git/worktrees` for an add, and then the add's own
-/// directory in it. A removal or a prune that leaves `.git/worktrees` empty
-/// removes it, and an add whose directory it removed fails.
-fn changing_worktrees(root: &Path) -> Result<fs::File, Problem> {
+/// worktrees, and under which `remove` removes its own. Git makes
+/// `.git/worktrees` for an add, and then the add's own directory in it. A
+/// removal or a prune that leaves `.git/worktrees` empty removes it, and an
+/// add whose directory it removed fails.
+pub fn changing_worktrees(root: &Path) -> Result<fs::File, Problem> {
     let held = hold(&lock::directory(root)?.join("worktrees"), true)?;
     Ok(held.expect("a blocking lock is always taken"))
 }

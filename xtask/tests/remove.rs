@@ -255,3 +255,56 @@ fn remove_refuses_a_worktree_path_that_isnt_utf8_and_deletes_nothing() {
         );
     }
 }
+
+/// Whether a process waits for the flock on `path`, as `/proc/locks` lists it.
+#[cfg(target_os = "linux")]
+fn waits_for(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let inode = format!(":{}", fs::metadata(path).unwrap().ino());
+    let locks = fs::read_to_string("/proc/locks").unwrap();
+    locks.lines().any(|line| {
+        line.contains("-> FLOCK") && line.split_whitespace().any(|f| f.ends_with(&inode))
+    })
+}
+
+/// Git makes `.git/worktrees` for an add, then the add's own directory in it,
+/// and a removal that leaves `.git/worktrees` empty removes it. A merge adds
+/// its tree under `.git/xtask/worktrees.lock`. This stands in for that add:
+/// it holds the lock between the two steps until `remove` has either removed
+/// `.git/worktrees`, which fails the add as git does, or waits for the lock.
+#[cfg(target_os = "linux")]
+#[test]
+fn remove_never_lands_inside_a_merges_add() {
+    let repo = Repo::new("add");
+    let worktrees = repo.main.join(".git/worktrees");
+    let lock = repo.main.join(".git/xtask/worktrees.lock");
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let held = fs::File::create(&lock).unwrap();
+    held.lock().unwrap();
+    // The add's leading directories.
+    fs::create_dir_all(&worktrees).unwrap();
+    let child = repo
+        .command(env!("CARGO_BIN_EXE_xtask"), &repo.worktree)
+        .arg("remove")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A guard against a hang, far past the slowest run.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while worktrees.exists() && !waits_for(&lock) {
+        assert!(
+            Instant::now() < deadline,
+            "remove neither waited nor removed"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let added = fs::create_dir(worktrees.join("x"));
+    drop(held);
+    let output = child.wait_with_output().unwrap();
+    assert!(added.is_ok(), "{added:?}\n{}", describe(&output));
+    assert!(output.status.success(), "{}", describe(&output));
+    assert!(!repo.worktree.exists());
+    assert!(!repo.is_listed());
+    assert!(!repo.has_branch());
+}

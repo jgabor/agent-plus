@@ -220,7 +220,7 @@ each step as the last journey ran it.
 | `ap run` to a ready harness, with layers cached | under 1 s | 10% or 5 ms, whichever is larger |
 | Idle overhead of `ap`, the VMM, and the guest kernel | under 64 MiB | 5% or 2 MiB, whichever is larger |
 | `ap build` with nothing changed | under 100 ms | 10% or 5 ms, whichever is larger |
-| Desktop cost until first use | disk only | none |
+| Desktop cost until first use | under 2 MiB | 2 MiB |
 | Stripped release binary | to be set | 5% |
 | `ap --version` | none | 20% or 2 ms, whichever is larger |
 | The pinned `OS minimal` layer | none | none |
@@ -275,6 +275,16 @@ it reports. Once the run has reported, the bench sums the proportional set
 size, from `/proc/<pid>/smaps_rollup`, of `ap run` and every process under it,
 which includes the run process that holds the VM. It then ends the run, and
 waits until those processes have stopped.
+
+Desktop cost until first use is the idle overhead of that agent with `OS
+desktop`, less its idle overhead with `OS minimal`, in each run of a pair.
+Each overhead is the lesser of two runs, because a guest now and then touches
+2 to 3 MiB more, whatever its OS image. Nothing opens the display, so it is
+what a desktop costs before its first use. It reads about 0.1 MiB, and its
+target leaves room for noise. Both agents start in `/tmp` with `WORKDIR`,
+because the fake harness lists every file under its working directory, and
+the desktop tier's `/home/agent` holds the standard tier's toolchains. The bench's stores start with the tree's copy of each pinned OS
+layer that T1 fetched, so the desktop agent downloads none of them again.
 
 ## Floors
 

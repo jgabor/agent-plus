@@ -21,7 +21,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, Stdio};
+use std::process::{self, ChildStdout, Command, Stdio};
 use std::time::Duration;
 use t1::started::Started;
 use t1::{desktop, first_difference, first_difference_in, guest_binary, kernel, os, pattern};
@@ -818,6 +818,26 @@ impl Scratch {
     fn ap(&self, args: &[&str]) -> process::Output {
         self.command(args).output().unwrap()
     }
+
+    /// Starts a run of the agent `name` with `prompt`, and reads its
+    /// report. Returns the run, what it prints after the report, and the
+    /// run's name, which `ap ps` lists.
+    fn start(&self, name: &str, prompt: &str) -> (Started, BufReader<ChildStdout>, String) {
+        let mut run = Started(
+            (self.command(&["run", name, "-p", prompt]))
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut stdout = BufReader::new(run.0.stdout.take().unwrap());
+        let mut report = String::new();
+        stdout.read_line(&mut report).unwrap();
+        assert!(report.starts_with("{\"arguments\":"), "{report}");
+        let listed = String::from_utf8(self.ap(&["ps"]).stdout).unwrap();
+        let row = listed.lines().nth(1).expect("ap ps lists the run");
+        let name = row.split_whitespace().next().unwrap().to_owned();
+        (run, stdout, name)
+    }
 }
 
 impl Drop for Scratch {
@@ -887,13 +907,12 @@ fn the_fake_harness_calls_the_built_in_server_from_its_prompt_in_a_desktop_run()
 const PAGE: &str = "data:text/html,<title>Ready</title>\
     <button onclick=\"document.title='Pressed%20'+(++n)\">Go</button><script>n=0</script>";
 
-/// What the guest runs, with Node.js, which calls the built-in server: it
-/// launches Chromium on [`PAGE`], waits for the button in the window's UI
-/// tree, and presses it with `ui_act`, then with `ui_act` in a batch, and
-/// then with a click at the middle of its place. It prints each result, and
-/// the window's title after each press. Then it asks for what isn't there.
-const BROWSE: &str = r#"
-const [page] = process.argv.slice(1);
+/// What the guest runs with Node.js to call the built-in server: `call`,
+/// which calls a tool, `said`, which gives a result's text, `sleep`, and
+/// `title`, which gives a window's title once it is `want`, or what it is
+/// after 20 seconds, a guard far past the time Chromium takes, and short
+/// enough that each wait can fail within the time limit of `ap exec`.
+const CALLS: &str = r#"
 const call = async (name, args) => {
   const answer = await fetch("http://127.0.0.1:999/mcp", {
     method: "POST",
@@ -904,15 +923,7 @@ const call = async (name, args) => {
 };
 const said = (result) => (result.isError ? "error " : "") + result.content.map((c) => c.text).join(" | ");
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-const find = (element, found) =>
-  found(element) ? element : element.children.map((child) => find(child, found)).find(Boolean);
-const launched = await call("launch", { command: ["chromium", page] });
-console.log(`launch ${said(launched)}`);
-const window = Number(/Opened window (\d+)/.exec(said(launched))[1]);
-// The window's title once it is `want`, or what it is after 20 seconds, a
-// guard far past the time Chromium takes, and short enough that each wait
-// can fail within the time limit of `ap exec`.
-const title = async (want) => {
+const title = async (window, want) => {
   for (let tries = 0; ; tries++) {
     const windows = JSON.parse((await call("windows", {})).content[0].text);
     const now = windows.find((listed) => listed.id === window).title;
@@ -920,6 +931,20 @@ const title = async (want) => {
     await sleep(250);
   }
 };
+"#;
+
+/// What the guest runs after [`CALLS`], which launches Chromium on
+/// [`PAGE`], waits for the button in the window's UI tree, and presses it
+/// with `ui_act`, then with `ui_act` in a batch, and then with a click at
+/// the middle of its place. It prints each result, and the window's title
+/// after each press. Then it asks for what isn't there.
+const BROWSE: &str = r#"
+const [page] = process.argv.slice(1);
+const find = (element, found) =>
+  found(element) ? element : element.children.map((child) => find(child, found)).find(Boolean);
+const launched = await call("launch", { command: ["chromium", page] });
+console.log(`launch ${said(launched)}`);
+const window = Number(/Opened window (\d+)/.exec(said(launched))[1]);
 let button, tree;
 for (let tries = 0; tries < 240 && !button; tries++) {
   tree = await call("ui_tree", { window });
@@ -930,15 +955,15 @@ if (!button) throw new Error(`no button: ${said(tree)}`);
 const { id, role, actions, x, y, width, height, children } = button;
 console.log(`button ${JSON.stringify({ role, actions, placed: [x, y, width, height].every(Number.isInteger), children })}`);
 const press = { window, element: id, action: actions[0] };
-console.log(`title ${await title("Ready - Chromium")}`);
+console.log(`title ${await title(window, "Ready - Chromium")}`);
 console.log(`act ${said(await call("ui_act", press))}`);
-console.log(`title ${await title("Pressed 1 - Chromium")}`);
+console.log(`title ${await title(window, "Pressed 1 - Chromium")}`);
 const steps = [{ name: "ui_tree", arguments: { window } }, { name: "ui_act", arguments: press }];
 console.log(`batch ${said(await call("batch", { steps }))}`);
-console.log(`title ${await title("Pressed 2 - Chromium")}`);
+console.log(`title ${await title(window, "Pressed 2 - Chromium")}`);
 const middle = { x: x + Math.floor(width / 2), y: y + Math.floor(height / 2) };
 console.log(`click ${said(await call("click", middle))}`);
-console.log(`title ${await title("Pressed 3 - Chromium")}`);
+console.log(`title ${await title(window, "Pressed 3 - Chromium")}`);
 console.log(`no window ${said(await call("ui_tree", { window: 99 }))}`);
 console.log(`no action ${said(await call("ui_act", { ...press, action: "toss" }))}`);
 const stranger = { window, element: "/org/a11y/atspi/accessible/nothing", action: actions[0] };
@@ -958,29 +983,16 @@ fn a_program_in_the_guest_presses_chromium_s_button_by_its_name_in_the_ui_tree()
     let scratch = Scratch::new("browser");
     let agentfile = "AGENT claude:0.0.0\nOS desktop\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
     scratch.build("browser", agentfile);
-    let mut run = Started(
-        scratch
-            .command(&["run", "browser", "-p", "Browse."])
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let mut report = String::new();
-    BufReader::new(run.0.stdout.take().unwrap())
-        .read_line(&mut report)
-        .unwrap();
-    assert!(report.starts_with("{\"arguments\":"), "{report}");
-    let listed = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
-    let row = listed.lines().nth(1).expect("ap ps lists the run");
-    let name = row.split_whitespace().next().unwrap().to_owned();
+    let (mut run, _, name) = scratch.start("browser", "Browse.");
 
+    let script = format!("{CALLS}{BROWSE}");
     let args = [
         "exec",
         &name,
         "node",
         "--input-type=module",
         "-e",
-        BROWSE,
+        &script,
         PAGE,
     ];
     let browsed = scratch.ap(&args);
@@ -1020,4 +1032,46 @@ fn a_program_in_the_guest_presses_chromium_s_button_by_its_name_in_the_ui_tree()
         lines[11].starts_with("no element error the app answered "),
         "{stdout}"
     );
+}
+
+/// What the guest runs after [`CALLS`]: it prints the title of the window
+/// with the ID in its first argument, once it is its second argument.
+const TITLED: &str = r#"
+const [window, want] = process.argv.slice(1);
+console.log(`title ${await title(Number(window), want)}`);
+"#;
+
+#[test]
+fn the_fake_harness_presses_chromium_s_button_by_its_name_from_its_prompt() {
+    let scratch = Scratch::new("presser");
+    let agentfile = "AGENT claude:0.0.0\nOS desktop\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
+    scratch.build("presser", agentfile);
+    // The compositor numbers windows from 1, so Chromium's is 1. The button
+    // isn't in the tree as soon as the window opens, so `act` waits for it.
+    let launch = format!(r#"{{"command":["chromium",{}]}}"#, json::string(PAGE));
+    let prompt = format!("call ap launch {launch}\nact ap 1 Go press");
+    let (mut run, mut stdout, name) = scratch.start("presser", &prompt);
+    let mut lines = [String::new(), String::new()];
+    for line in &mut lines {
+        stdout.read_line(line).unwrap();
+    }
+    let script = format!("{CALLS}{TITLED}");
+    let args = ["exec", &name, "node", "--input-type=module", "-e", &script];
+    let titled = scratch.ap(&[&args[..], &["1", "Pressed 1 - Chromium"]].concat());
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    let _ = run.0.wait();
+
+    let [launched, acted] = &lines;
+    assert!(launched.starts_with("called ap launch "), "{lines:?}");
+    assert!(launched.contains("Opened window 1."), "{lines:?}");
+    let result = (acted.trim_end().strip_prefix("called ap ui_act "))
+        .and_then(json::parse)
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    let said = text(&result, &["content", "0", "text"]);
+    assert!([SETTLED, UNSETTLED].contains(&said), "{lines:?}");
+    // The press changed the page's title, which names the window.
+    let stdout = String::from_utf8_lossy(&titled.stdout);
+    let stderr = String::from_utf8_lossy(&titled.stderr);
+    assert_eq!(stdout, "title Pressed 1 - Chromium\n", "{stderr}");
 }

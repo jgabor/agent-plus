@@ -1,5 +1,5 @@
 //! The steps a prompt asks for: `put`, `delete`, `commit`, `mcp`, `call`,
-//! `session`, `say`, `lock`, `sign-in`, `signed-in`, and `serve`.
+//! `act`, `session`, `say`, `lock`, `sign-in`, `signed-in`, and `serve`.
 
 use extensions::json::{self, Value};
 use git::{Id, Kind, Object, Repository, Target, TreeEntry};
@@ -11,7 +11,8 @@ use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Who makes the commits.
 const IDENTITY: &str = "Fake Harness <fake-harness@localhost>";
@@ -69,6 +70,7 @@ pub fn take(prompt: &str, arguments: &[String]) -> Result<(), String> {
             }
             "mcp" => start_server(arguments, rest)?,
             "call" => call(arguments, line, rest)?,
+            "act" => act(arguments, line, rest)?,
             "session" => {
                 let (id, text) = rest
                     .split_once(' ')
@@ -164,12 +166,8 @@ fn server(arguments: &[String], name: &str) -> Result<Value, String> {
 const CALL_WAIT: Duration = Duration::from_secs(60);
 
 /// Calls a tool from `rest`, a `<server> <tool> <arguments>`, where the
-/// arguments are a JSON object, and prints `called`, the server, the tool,
-/// and its result, as one line of JSON. It finds the server as
-/// [`start_server`] does, and sends one `tools/call` request to its `url`,
-/// over MCP's streamable HTTP transport, as the built-in server takes it:
-/// plain `http`, with no session, and an answer in JSON. A tool that answers
-/// with an error fails, with the text it gave. `line` is the whole step.
+/// arguments are a JSON object, as [`called`] does. `line` is the whole
+/// step.
 fn call(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
     let mut words = rest.splitn(3, ' ');
     let (Some(name), Some(tool), Some(input)) = (words.next(), words.next(), words.next()) else {
@@ -180,6 +178,100 @@ fn call(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
     if !matches!(json::parse(input), Some(Value::Object(_))) {
         return Err(format!("`{line}` needs its arguments as a JSON object"));
     }
+    called(arguments, name, tool, input)
+}
+
+/// How long `act` looks for an element: as long as a call waits, far past
+/// the time an app takes to put a new window's elements in its tree.
+const ACT_WAIT: Duration = CALL_WAIT;
+
+/// How long `act` waits before it reads a tree again.
+const LOOK_AGAIN: Duration = Duration::from_millis(250);
+
+/// Presses an element by its name, from `rest`, a `<server> <window>
+/// <name> <action>`, as a model would: it reads the window's tree with
+/// `ui_tree`, and calls `ui_act` with the ID of the first element named
+/// `<name>`, and `<action>`, as [`called`] calls a tool. An app puts a new
+/// window's elements in its tree after the window opens, so it reads the
+/// tree again until it holds the element, or [`ACT_WAIT`] has passed.
+/// `<name>` may hold spaces. `line` is the whole step.
+fn act(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
+    let words = rest.split_once(' ').and_then(|(server, rest)| {
+        let (window, rest) = rest.split_once(' ')?;
+        let (element, action) = rest.rsplit_once(' ')?;
+        let window = window.parse::<u64>().ok()?;
+        (!element.is_empty() && !action.is_empty()).then_some((server, window, element, action))
+    });
+    let Some((server, window, element, action)) = words else {
+        return Err(format!(
+            "`{line}` needs a server, a window's ID, an element's name, and an action"
+        ));
+    };
+    let deadline = Instant::now() + ACT_WAIT;
+    let id = loop {
+        let tree = request(
+            arguments,
+            server,
+            "ui_tree",
+            &format!(r#"{{"window":{window}}}"#),
+        )?;
+        let missing = match failure(&tree) {
+            Some(text) => format!("the tool ui_tree of the MCP server {server} failed: {text}"),
+            None => match texts(&tree).first().and_then(|text| json::parse(text)) {
+                Some(root) => match named(&root, element) {
+                    Some(id) => break id,
+                    None => format!("the window {window} has no element named {element}"),
+                },
+                None => format!("the tool ui_tree of the MCP server {server} gave no tree"),
+            },
+        };
+        if Instant::now() >= deadline {
+            return Err(missing);
+        }
+        thread::sleep(LOOK_AGAIN);
+    };
+    let input = format!(
+        r#"{{"window":{window},"element":{},"action":{}}}"#,
+        json::string(&id),
+        json::string(action)
+    );
+    called(arguments, server, "ui_act", &input)
+}
+
+/// The ID of the first element named `name`, in `element` or under it, as
+/// `ui_tree` gives them, the element before those under it.
+fn named(element: &Value, name: &str) -> Option<String> {
+    let id = element.get("id").and_then(Value::as_str);
+    match id.filter(|_| element.get("name").and_then(Value::as_str) == Some(name)) {
+        Some(id) => Some(id.to_owned()),
+        None => (element.get("children").and_then(Value::as_array))
+            .unwrap_or_default()
+            .iter()
+            .find_map(|child| named(child, name)),
+    }
+}
+
+/// Calls `tool` of the MCP server `name` with `input`, a JSON object, as
+/// [`request`] does, and prints `called`, the server, the tool, and its
+/// result, as one line of JSON. A tool that answers with an error fails,
+/// with the text it gave.
+fn called(arguments: &[String], name: &str, tool: &str, input: &str) -> Result<(), String> {
+    let result = request(arguments, name, tool, input)?;
+    if let Some(text) = failure(&result) {
+        return Err(format!(
+            "the tool {tool} of the MCP server {name} failed: {text}"
+        ));
+    }
+    println!("called {name} {tool} {}", written(&result));
+    Ok(())
+}
+
+/// The result of `tool` of the MCP server `name`, called with `input`, a
+/// JSON object. It finds the server as [`start_server`] does, and sends one
+/// `tools/call` request to its `url`, over MCP's streamable HTTP transport,
+/// as the built-in server takes it: plain `http`, with no session, and an
+/// answer in JSON. A result can be a tool's error, which [`failure`] reads.
+fn request(arguments: &[String], name: &str, tool: &str, input: &str) -> Result<Value, String> {
     let server = server(arguments, name)?;
     let url = (server.get("url").and_then(Value::as_str))
         .ok_or_else(|| format!("the MCP server {name} has no url"))?;
@@ -212,26 +304,26 @@ fn call(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
         .then(|| json::parse(body))
         .flatten()
         .ok_or_else(|| failed(&format!("{status}: {}", body.trim_end())))?;
-    let result = match (message.get("result"), message.get("error")) {
-        (Some(result), _) => result,
-        (None, error) => {
-            let reason = error.and_then(|error| error.get("message"));
-            let reason = reason.and_then(Value::as_str).unwrap_or(body);
-            return Err(failed(&reason));
+    match message.get("result") {
+        Some(result) => Ok(result.clone()),
+        None => {
+            let reason = message.get("error").and_then(|error| error.get("message"));
+            Err(failed(&reason.and_then(Value::as_str).unwrap_or(body)))
         }
-    };
-    if result.get("isError") == Some(&Value::Bool(true)) {
-        let content = result.get("content").and_then(Value::as_array);
-        let texts: Vec<&str> = (content.unwrap_or_default().iter())
-            .filter_map(|item| item.get("text").and_then(Value::as_str))
-            .collect();
-        return Err(format!(
-            "the tool {tool} of the MCP server {name} failed: {}",
-            texts.join(" ")
-        ));
     }
-    println!("called {name} {tool} {}", written(result));
-    Ok(())
+}
+
+/// The text of a tool's `result`, if it is an error.
+fn failure(result: &Value) -> Option<String> {
+    (result.get("isError") == Some(&Value::Bool(true))).then(|| texts(result).join(" "))
+}
+
+/// The texts in a tool's `result`.
+fn texts(result: &Value) -> Vec<&str> {
+    let content = result.get("content").and_then(Value::as_array);
+    (content.unwrap_or_default().iter())
+        .filter_map(|item| item.get("text").and_then(Value::as_str))
+        .collect()
 }
 
 /// `value` as JSON, on one line.

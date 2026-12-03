@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc;
 use std::time::Duration;
 
 fn empty_directory(name: &str) -> PathBuf {
@@ -312,4 +313,104 @@ fn it_starts_the_mcp_server_its_configuration_names() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("no --mcp-config"), "{stderr}");
+}
+
+/// A stand-in for an MCP server at an `http://` URL, which answers each
+/// request in turn with the next of `results`, a tool's result in JSON,
+/// and then hangs up. Returns its URL, and the body of each request, which
+/// it sends before it answers.
+fn mcp_server(results: Vec<&'static str>) -> (String, mpsc::Receiver<String>) {
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let (sent, received) = mpsc::channel();
+    std::thread::spawn(move || {
+        for result in results {
+            let (mut connection, _) = listener.accept().unwrap();
+            let mut request = BufReader::new(&connection);
+            let mut length = 0;
+            let mut line = String::new();
+            while request.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                if let Some(value) = line.trim_end().strip_prefix("Content-Length: ") {
+                    length = value.parse().unwrap();
+                }
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            request.read_exact(&mut body).unwrap();
+            sent.send(String::from_utf8(body).unwrap()).unwrap();
+            let body = format!(r#"{{"jsonrpc":"2.0","id":1,"result":{result}}}"#);
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            connection.write_all(answer.as_bytes()).unwrap();
+        }
+    });
+    (url, received)
+}
+
+/// What a tool's call to `tool` with `arguments` sends.
+fn tool_call(tool: &str, arguments: &str) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments}}}}}"#
+    )
+}
+
+#[test]
+fn it_presses_an_element_by_its_name_once_the_window_s_tree_holds_it() {
+    let directory = empty_directory("act");
+    // A window's tree, where two elements are named `Save as`, and the
+    // first is under `Open`.
+    let tree = r#"{"content":[{"type":"text","text":"{\"id\":\"/w\",\"name\":\"Notes\",\"children\":[{\"id\":\"/a/1\",\"name\":\"Open\",\"children\":[{\"id\":\"/a/3\",\"name\":\"Save as\",\"children\":[]}]},{\"id\":\"/a/2\",\"name\":\"Save as\",\"children\":[]}]}"}]}"#;
+    let (url, received) = mcp_server(vec![
+        // The app has no tree yet, and then not the element.
+        r#"{"isError":true,"content":[{"type":"text","text":"no tree yet"}]}"#,
+        r#"{"content":[{"type":"text","text":"{\"id\":\"/w\",\"name\":\"Notes\",\"children\":[]}"}]}"#,
+        tree,
+        r#"{"content":[{"text":"Done."}]}"#,
+        tree,
+        r#"{"isError":true,"content":[{"type":"text","text":"no action `toss`"}]}"#,
+    ]);
+    let config = directory.join("mcp.json");
+    let servers = format!(r#"{{"mcpServers":{{"notes":{{"type":"http","url":"{url}"}}}}}}"#);
+    fs::write(&config, servers).unwrap();
+    let prompt = "act notes 7 Save as press\nact notes 7 Open toss";
+    let output = harness_with_mcp(&directory, &config, prompt);
+    // The harness has read each answer, so each request has been received.
+    let sent: Vec<String> = received.try_iter().collect();
+    let tree = tool_call("ui_tree", r#"{"window":7}"#);
+    let pressed = tool_call(
+        "ui_act",
+        r#"{"window":7,"element":"/a/3","action":"press"}"#,
+    );
+    let tossed = tool_call("ui_act", r#"{"window":7,"element":"/a/1","action":"toss"}"#);
+    assert_eq!(
+        sent,
+        [&tree, &tree, &tree, &pressed, &tree, &tossed].map(String::as_str)
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout.ends_with("}\ncalled notes ui_act {\"content\":[{\"text\":\"Done.\"}]}\n"),
+        "{stdout}"
+    );
+    // An action the element doesn't take fails the step.
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        stderr,
+        "fake-harness: the tool ui_act of the MCP server notes failed: no action `toss`\n"
+    );
+
+    for (prompt, says) in [
+        ("act notes 7 press", "`act notes 7 press` needs a server"),
+        ("act notes seven Open press", "a window's ID"),
+        ("act missing 7 Open press", "no MCP server is named missing"),
+    ] {
+        let output = harness_with_mcp(&directory, &config, prompt);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(says), "{stderr}");
+    }
 }

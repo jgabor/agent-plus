@@ -162,7 +162,18 @@ fn it_serves_its_text_on_the_loopback() {
         "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 21\r\n\
          Connection: close\r\n\r\nhello from the guest\n"
     );
-    // It answers one request, then goes on.
+    // It answers one request, and goes on only once its client hangs up,
+    // so a run that forwards the answer doesn't end while it is on its way.
+    // The connection is held open here, so the harness says it answered,
+    // and is still running.
+    let mut answered = String::new();
+    if stdout.read_line(&mut answered).unwrap() == 0 {
+        let status = harness.0.wait().unwrap();
+        panic!("the harness ended with {status} before its client hung up");
+    }
+    assert_eq!(answered, format!("answered http://127.0.0.1:{port}/\n"));
+    assert!(harness.0.try_wait().unwrap().is_none());
+    drop(connection);
     assert!(harness.0.wait().unwrap().success());
 }
 

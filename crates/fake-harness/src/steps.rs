@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -344,7 +344,10 @@ fn signed_in() -> Result<(), String> {
 /// agent starts would: it listens on `<port>` of the loopback, or a free
 /// port for 0, prints `serving` and its URL, and answers one request with
 /// `<text>` and a newline. It reads the request up to its blank line first,
-/// so that closing the connection resets nothing. `line` is the whole step.
+/// and ends what it sends. Then it prints `answered` and its URL, and goes
+/// on once the client hangs up. A server outlives its request, so a run
+/// doesn't end while the answer is on its way to the host. `line` is the
+/// whole step.
 fn serve(line: &str, rest: &str) -> Result<(), String> {
     let (port, text) = rest
         .split_once(' ')
@@ -369,7 +372,13 @@ fn serve(line: &str, rest: &str) -> Result<(), String> {
         "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    connection.write_all(answer.as_bytes()).map_err(failed)
+    connection.write_all(answer.as_bytes()).map_err(failed)?;
+    // A client that resets the connection has hung up, even before it is
+    // shut down, and what a client sends now is passed over.
+    let _ = connection.shutdown(Shutdown::Write);
+    println!("answered http://127.0.0.1:{port}/");
+    let _ = io::copy(&mut connection, &mut io::sink());
+    Ok(())
 }
 
 /// Whether the harness runs as Codex.

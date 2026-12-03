@@ -1,4 +1,4 @@
-//! The steps a prompt asks for: `put`, `delete`, `commit`, `mcp`,
+//! The steps a prompt asks for: `put`, `delete`, `commit`, `mcp`, `call`,
 //! `session`, `say`, `lock`, `sign-in`, `signed-in`, and `serve`.
 
 use extensions::json::{self, Value};
@@ -7,11 +7,11 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Who makes the commits.
 const IDENTITY: &str = "Fake Harness <fake-harness@localhost>";
@@ -68,6 +68,7 @@ pub fn take(prompt: &str, arguments: &[String]) -> Result<(), String> {
                 changes.clear();
             }
             "mcp" => start_server(arguments, rest)?,
+            "call" => call(arguments, line, rest)?,
             "session" => {
                 let (id, text) = rest
                     .split_once(' ')
@@ -110,15 +111,7 @@ fn lock(path: &str) -> Result<(), String> {
 /// `args`, and its `env` added to the harness's own. Its output follows the
 /// harness's, and it fails unless the server exits 0.
 fn start_server(arguments: &[String], name: &str) -> Result<(), String> {
-    let config = (arguments.windows(2))
-        .find(|pair| pair[0] == "--mcp-config")
-        .map(|pair| &pair[1])
-        .ok_or("there is no --mcp-config to find an MCP server in")?;
-    let text = fs::read_to_string(config).map_err(|e| format!("couldn't read {config}: {e}"))?;
-    let servers = json::parse(&text)
-        .and_then(|value| value.get("mcpServers").cloned())
-        .ok_or_else(|| format!("{config} has no mcpServers"))?;
-    let server = (servers.get(name)).ok_or_else(|| format!("no MCP server is named {name}"))?;
+    let server = server(arguments, name)?;
     let command = (server.get("command").and_then(Value::as_str))
         .ok_or_else(|| format!("the MCP server {name} has no command"))?;
     let strings = |values: &[Value]| -> Vec<String> {
@@ -149,6 +142,115 @@ fn start_server(arguments: &[String], name: &str) -> Result<(), String> {
     match status.success() {
         true => Ok(()),
         false => Err(format!("the MCP server {name} ended with {status}")),
+    }
+}
+
+/// The MCP server `name` in the file that follows `--mcp-config` in
+/// `arguments`.
+fn server(arguments: &[String], name: &str) -> Result<Value, String> {
+    let config = (arguments.windows(2))
+        .find(|pair| pair[0] == "--mcp-config")
+        .map(|pair| &pair[1])
+        .ok_or("there is no --mcp-config to find an MCP server in")?;
+    let text = fs::read_to_string(config).map_err(|e| format!("couldn't read {config}: {e}"))?;
+    let servers = json::parse(&text)
+        .and_then(|value| value.get("mcpServers").cloned())
+        .ok_or_else(|| format!("{config} has no mcpServers"))?;
+    (servers.get(name).cloned()).ok_or_else(|| format!("no MCP server is named {name}"))
+}
+
+/// How long a call may wait for its answer: past the 10 seconds that the
+/// built-in server's `launch` waits for a window, and the desktop's start.
+const CALL_WAIT: Duration = Duration::from_secs(60);
+
+/// Calls a tool from `rest`, a `<server> <tool> <arguments>`, where the
+/// arguments are a JSON object, and prints `called`, the server, the tool,
+/// and its result, as one line of JSON. It finds the server as
+/// [`start_server`] does, and sends one `tools/call` request to its `url`,
+/// over MCP's streamable HTTP transport, as the built-in server takes it:
+/// plain `http`, with no session, and an answer in JSON. A tool that answers
+/// with an error fails, with the text it gave. `line` is the whole step.
+fn call(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
+    let mut words = rest.splitn(3, ' ');
+    let (Some(name), Some(tool), Some(input)) = (words.next(), words.next(), words.next()) else {
+        return Err(format!(
+            "`{line}` needs a server, a tool, and its arguments"
+        ));
+    };
+    if !matches!(json::parse(input), Some(Value::Object(_))) {
+        return Err(format!("`{line}` needs its arguments as a JSON object"));
+    }
+    let server = server(arguments, name)?;
+    let url = (server.get("url").and_then(Value::as_str))
+        .ok_or_else(|| format!("the MCP server {name} has no url"))?;
+    let (address, path) = (url.strip_prefix("http://"))
+        .map(|rest| rest.find('/').map_or((rest, "/"), |at| rest.split_at(at)))
+        .ok_or_else(|| format!("the MCP server {name} isn't at an http:// URL: {url}"))?;
+    let failed = |e: &dyn std::fmt::Display| format!("couldn't call the MCP server {name}: {e}");
+    let body = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":{},"arguments":{input}}}}}"#,
+        json::string(tool)
+    );
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\n\
+         Accept: application/json, text/event-stream\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut connection = TcpStream::connect(address).map_err(|e| failed(&e))?;
+    connection
+        .set_read_timeout(Some(CALL_WAIT))
+        .map_err(|e| failed(&e))?;
+    connection
+        .write_all(request.as_bytes())
+        .map_err(|e| failed(&e))?;
+    let mut answer = String::new();
+    (connection.read_to_string(&mut answer)).map_err(|e| failed(&e))?;
+    let (head, body) = (answer.split_once("\r\n\r\n")).ok_or_else(|| failed(&"no answer"))?;
+    let status = head.lines().next().unwrap_or_default();
+    let message = (status.split(' ').nth(1) == Some("200"))
+        .then(|| json::parse(body))
+        .flatten()
+        .ok_or_else(|| failed(&format!("{status}: {}", body.trim_end())))?;
+    let result = match (message.get("result"), message.get("error")) {
+        (Some(result), _) => result,
+        (None, error) => {
+            let reason = error.and_then(|error| error.get("message"));
+            let reason = reason.and_then(Value::as_str).unwrap_or(body);
+            return Err(failed(&reason));
+        }
+    };
+    if result.get("isError") == Some(&Value::Bool(true)) {
+        let content = result.get("content").and_then(Value::as_array);
+        let texts: Vec<&str> = (content.unwrap_or_default().iter())
+            .filter_map(|item| item.get("text").and_then(Value::as_str))
+            .collect();
+        return Err(format!(
+            "the tool {tool} of the MCP server {name} failed: {}",
+            texts.join(" ")
+        ));
+    }
+    println!("called {name} {tool} {}", written(result));
+    Ok(())
+}
+
+/// `value` as JSON, on one line.
+fn written(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_owned(),
+        Value::Bool(value) => value.to_string(),
+        Value::Number(text) => text.clone(),
+        Value::String(text) => json::string(text),
+        Value::Array(values) => {
+            let values: Vec<String> = values.iter().map(written).collect();
+            format!("[{}]", values.join(","))
+        }
+        Value::Object(members) => {
+            let members: Vec<String> = (members.iter())
+                .map(|(key, value)| format!("{}:{}", json::string(key), written(value)))
+                .collect();
+            format!("{{{}}}", members.join(","))
+        }
     }
 }
 

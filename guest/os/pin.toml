@@ -12,7 +12,7 @@ sha256 = "2f49eb18701663a56d90dde51d38d2673a587ce1d249f142124dc25b206499a7"
 [desktop]
 version = "13-ap.1"
 url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-desktop-13-ap.1/desktop.erofs"
-sha256 = "262b7782fc891a7aa254ada044385b3abb207361211f374280e6ca7e144ebfe2"
+sha256 = "13e192ebdd51673e57cbe5715b9b8239bf0eef592b3ca09f86087520b39218ed"
 
 [compositor]
 version = "13-ap.1"

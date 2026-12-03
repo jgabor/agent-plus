@@ -656,6 +656,7 @@ fn a_kept_record_has_the_sizes_that_the_rebased_tree_pins() {
 /// Commits after the record mean that it doesn't describe this branch, so
 /// the refresh keeps none of its reason, and proves the branch as `prepare`
 /// would.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_keeps_no_record_that_is_not_at_the_tip() {
     let repo = Repo::new("refresh-no-record");

@@ -62,7 +62,11 @@ fn a_run_with_no_window_keeps_the_desktop_s_default_layout() {
     let (said, lines) = mpsc::channel();
     let (status, stderr) = thread::scope(|scope| {
         let machine = scope.spawn(|| Machine::new().boot("layout", &input, None, &said));
-        let next = || lines.recv_timeout(TIMEOUT).expect("the probe said nothing more");
+        let next = || {
+            lines
+                .recv_timeout(TIMEOUT)
+                .expect("the probe said nothing more")
+        };
         assert_eq!(next(), "shown 1280 300");
         // The default layout is a US one.
         let sent = |kind, code, value| Sent { kind, code, value };

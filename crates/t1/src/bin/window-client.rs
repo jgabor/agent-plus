@@ -38,8 +38,8 @@ mod client {
     use std::ffi::CString;
     use std::fs::{File, OpenOptions};
     use std::io::Write;
-    use std::os::unix::fs::FileExt;
     use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::fs::FileExt;
     use wayrs_client::protocol::wl_buffer::WlBuffer;
     use wayrs_client::protocol::wl_compositor::WlCompositor;
     use wayrs_client::protocol::wl_keyboard::{self, WlKeyboard};
@@ -256,7 +256,9 @@ mod client {
     /// may, is a letter or a digit's own character.
     fn keysym(keymap: &str, code: u32) -> Option<String> {
         let keysym = named_keysym(keymap, code)?;
-        let number = keysym.strip_prefix("0x").map(|hex| u32::from_str_radix(hex, 16));
+        let number = keysym
+            .strip_prefix("0x")
+            .map(|hex| u32::from_str_radix(hex, 16));
         match number.and_then(Result::ok).and_then(char::from_u32) {
             Some(character) if character.is_ascii_alphanumeric() => Some(character.to_string()),
             _ => Some(keysym.to_owned()),

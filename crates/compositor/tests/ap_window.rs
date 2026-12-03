@@ -238,7 +238,10 @@ fn layout(keymap: &[u8]) -> String {
     let keymap = String::from_utf8_lossy(keymap);
     let named = (keymap.split_once("name[")).and_then(|(_, rest)| rest.split_once("]=\""));
     let name = named.and_then(|(_, rest)| rest.split_once('"'));
-    name.map_or_else(|| format!("unnamed {}", keymap.len()), |(name, _)| name.to_owned())
+    name.map_or_else(
+        || format!("unnamed {}", keymap.len()),
+        |(name, _)| name.to_owned(),
+    )
 }
 
 /// Plays the VMM and the window, one step after each line on standard

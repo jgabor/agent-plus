@@ -291,7 +291,9 @@ impl Input {
     pub fn keymap(&self, keymap: &[u8]) -> Result<(), Error> {
         if keymap.len() > MAX_KEYMAP {
             let len = keymap.len();
-            return Err(Error::Failed(format!("a keymap of {len} bytes is too large")));
+            return Err(Error::Failed(format!(
+                "a keymap of {len} bytes is too large"
+            )));
         }
         let parts = keymap.chunks(MAX_OUTPUT).chain([&[][..]]);
         let messages: Vec<ToGuest> = parts.map(|part| ToGuest::Keymap(part.to_vec())).collect();
@@ -2210,6 +2212,20 @@ mod tests {
         input.open_display().unwrap();
         let stops = [ToGuest::Terminate, ToGuest::OpenDisplay];
         assert_eq!(*lock(&input.stops), frames(&stops));
+        // So does your keymap, in parts that each fit a frame, and then an
+        // empty part. An empty keymap is that part alone.
+        lock(&input.stops).clear();
+        let keymap = vec![b'k'; MAX_OUTPUT + 1];
+        input.keymap(&keymap).unwrap();
+        input.keymap(&[]).unwrap();
+        let parts = [
+            ToGuest::Keymap(keymap[..MAX_OUTPUT].to_vec()),
+            ToGuest::Keymap(b"k".to_vec()),
+            ToGuest::Keymap(Vec::new()),
+            ToGuest::Keymap(Vec::new()),
+        ];
+        assert_eq!(*lock(&input.stops), frames(&parts));
+        assert!(input.keymap(&vec![b'k'; MAX_KEYMAP + 1]).is_err());
 
         let exec = ToGuest::Exec(ExecRequest {
             argv: vec![b"ls".to_vec()],

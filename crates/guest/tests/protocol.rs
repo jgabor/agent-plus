@@ -38,6 +38,7 @@ const OPENED: u8 = 30;
 const UI_TREE: u8 = 31;
 const UI_ACT: u8 = 32;
 const TREE: u8 = 33;
+const KEYMAP: u8 = 34;
 
 fn frame(body: &[u8]) -> Vec<u8> {
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
@@ -279,6 +280,9 @@ fn every_message_survives_the_wire() {
         ToGuest::Unsettled,
         ToGuest::Refused(b"no desktop".to_vec()),
         ToGuest::OpenDisplay,
+        ToGuest::Keymap(b"xkb_keymap {".to_vec()),
+        ToGuest::Keymap(vec![b'x'; MAX_OUTPUT]),
+        ToGuest::Keymap(Vec::new()),
     ] {
         let mut wire = Vec::new();
         message.write(&mut wire).unwrap();
@@ -897,6 +901,7 @@ fn what_the_init_and_the_compositor_say_survives_the_wire() {
         ToCompositor::Close(3),
         ToCompositor::Launched(u32::MAX),
         ToCompositor::UiTree(4),
+        ToCompositor::Keymap,
         act("/org/a11y/atspi/accessible/1", "press"),
         act("", ""),
         act(&"e".repeat(MAX_TEXT), &"ä".repeat(MAX_TEXT / 2)),
@@ -1010,6 +1015,7 @@ fn a_request_to_the_compositor_is_its_tag_then_a_window_s_id() {
         wire
     };
     assert_eq!(wire(ToCompositor::Windows), frame(&[WINDOWS]));
+    assert_eq!(wire(ToCompositor::Keymap), frame(&[KEYMAP]));
     assert_eq!(
         wire(ToCompositor::Capture(0x0102_0304)),
         frame(&[CAPTURE, 4, 3, 2, 1])
@@ -1030,6 +1036,7 @@ fn a_request_to_the_compositor_is_its_tag_then_a_window_s_id() {
         &[CLOSE, 1, 2, 3, 4, 5],
         &[LAUNCHED],
         &[UI_TREE, 1, 2, 3],
+        &[KEYMAP, 0],
     ] {
         assert!(
             matches!(to_compositor(frame(body)), Err(ProtocolError::Malformed)),
@@ -1218,6 +1225,7 @@ fn every_unknown_tag_is_refused() {
             UNSETTLED,
             REFUSED,
             OPEN_DISPLAY,
+            KEYMAP,
         ]
         .contains(&tag)
         {

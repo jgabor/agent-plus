@@ -89,7 +89,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use guest::protocol::{Exec, MAX_KEYMAP, MAX_OUTPUT, Size, Start, ToGuest, ToHost};
+use guest::protocol::{Exec, MAX_OUTPUT, Size, Start, ToGuest, ToHost};
 
 use vmm::gpu::Shared;
 use vmm::input::{Event as InputEvent, Kind};
@@ -294,12 +294,8 @@ pub fn send_open_display(stream: &mut impl Write) -> io::Result<()> {
 }
 
 /// Sends the run process your keyboard layout's keymap for the desktop, as
-/// XKB text of at most [`MAX_KEYMAP`] bytes, or an empty one for the
-/// desktop's default layout.
+/// [`Input::keymap`] takes it.
 pub fn send_keymap(stream: &mut impl Write, keymap: &[u8]) -> io::Result<()> {
-    if keymap.len() > MAX_KEYMAP {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput));
-    }
     let mut message = Vec::new();
     push_frame(&mut message, KEYMAP, keymap);
     stream.write_all(&message)
@@ -1392,7 +1388,7 @@ fn pass_input(mut source: File, input: Arc<Input>, output: Arc<ToRun>) {
                     pass_to_exec(&input, u32::from_le_bytes([*a, *b, *c, *d]), *tag, rest)
                 }
                 (DISPLAY, []) => input.open_display(),
-                (KEYMAP, keymap) if keymap.len() <= MAX_KEYMAP => input.keymap(keymap),
+                (KEYMAP, keymap) => input.keymap(keymap),
                 (EVENTS, body) => match read_events(body) {
                     Some((device, events)) => {
                         input.send_events(device, &events);
@@ -1606,6 +1602,16 @@ mod tests {
         let mut other = Vec::new();
         push_frame(&mut other, EXITED, &[0]);
         assert!(read_log(&mut &other[..]).is_err());
+    }
+
+    #[test]
+    fn a_keymap_goes_as_its_bytes_in_a_frame_of_its_own() {
+        for keymap in [&b"xkb_keymap {};"[..], b""] {
+            let mut message = Vec::new();
+            send_keymap(&mut message, keymap).unwrap();
+            let read = read_frame(&mut &message[..]).unwrap();
+            assert_eq!(read, Some((KEYMAP, keymap.to_vec())));
+        }
     }
 
     #[test]

@@ -679,7 +679,9 @@ fn keyboard(ctx: EventCtx<State, WlKeyboard>) {
         wl_keyboard::Event::Leave(_) => state.let_go(),
         wl_keyboard::Event::Keymap(keymap) => {
             state.keymap = Some(match keymap.format {
-                wl_keyboard::KeymapFormat::XkbV1 => read_keymap(&File::from(keymap.fd), keymap.size),
+                wl_keyboard::KeymapFormat::XkbV1 => {
+                    read_keymap(&File::from(keymap.fd), keymap.size)
+                }
                 _ => Ok(Vec::new()),
             });
         }

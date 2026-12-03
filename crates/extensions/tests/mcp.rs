@@ -663,6 +663,75 @@ fn a_key_given_twice_is_an_error() {
     );
 }
 
+// spec(MCP): A file with a key twice in any one object, even one that `ap` doesn't read, fails the build, and the error names the file and the key.
+#[test]
+fn a_key_twice_in_any_object_of_a_file_names_the_file_and_the_key() {
+    let twice = r#"{"a": [{"b": 1, "b": 2}]}"#;
+    let plugins = |entry: &str, rest: &str| {
+        format!(r#"{{"$schema": "{SCHEMA}", "mcpServers": {{"s": {entry}}}{rest}}}"#)
+    };
+    let cases = [
+        (
+            Format::ClaudeCode,
+            format!(r#"{{"mcpServers": {{"s": {{"command": "x", "oauth": {twice}}}}}}}"#),
+            Some("s"),
+            "oauth.a.b",
+        ),
+        (
+            Format::ClaudeCode,
+            format!(r#"{{"mcpServers": {{"s": {{"command": "x"}}}}, "other": {twice}}}"#),
+            None,
+            "other.a.b",
+        ),
+        (
+            Format::Codex,
+            format!(r#"{{"s": {{"command": "x", "startup_timeout_sec": {twice}}}}}"#),
+            Some("s"),
+            "startup_timeout_sec.a.b",
+        ),
+        (
+            Format::Codex,
+            format!(r#"{{"mcpServers": {{"s": {{"command": "x"}}}}, "other": {twice}}}"#),
+            None,
+            "other.a.b",
+        ),
+        (
+            Format::AgentPlugins,
+            plugins(
+                &format!(r#"{{"type": "stdio", "command": "x", "extensions": {twice}}}"#),
+                "",
+            ),
+            Some("s"),
+            "extensions.a.b",
+        ),
+        (
+            Format::AgentPlugins,
+            plugins(
+                r#"{"type": "stdio", "command": "x"}"#,
+                r#", "$schema": "other""#,
+            ),
+            None,
+            "$schema",
+        ),
+    ];
+    for (format, text, server, key) in cases {
+        assert_eq!(
+            problem(format, &text),
+            (
+                server.map(str::to_string),
+                Problem::Repeated(key.to_string())
+            ),
+            "{text}"
+        );
+        let message = servers(format, &text).unwrap_err().to_string();
+        assert!(
+            message.starts_with(&format!("{}: ", format.file()))
+                && message.contains(&format!("`{key}`")),
+            "{message}"
+        );
+    }
+}
+
 #[test]
 fn a_server_with_no_transport_the_reader_knows_is_an_error() {
     for kind in ["sdk", "grpc", "HTTP", ""] {

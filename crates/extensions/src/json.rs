@@ -54,6 +54,22 @@ impl Value {
             _ => None,
         }
     }
+
+    /// A key that appears twice in one object in this value, however deep,
+    /// after the keys of the objects it is in, joined by `.`. An object's
+    /// own comes before any in the objects inside it. [`MAX_DEPTH`] bounds
+    /// how deep this goes.
+    pub fn repeated(&self) -> Option<String> {
+        match self {
+            Value::Object(members) => match repeated(members) {
+                Some(key) => Some(key.to_string()),
+                None => (members.iter())
+                    .find_map(|(key, value)| Some(format!("{key}.{}", value.repeated()?))),
+            },
+            Value::Array(values) => values.iter().find_map(Value::repeated),
+            _ => None,
+        }
+    }
 }
 
 /// Why bytes aren't one JSON object.
@@ -79,7 +95,8 @@ pub fn object(bytes: &[u8], max: usize) -> Result<Value, Refusal> {
 }
 
 /// The first name in `members` that appears twice, which JSON readers read
-/// in different ways.
+/// in different ways. [`Value::repeated`] looks in the objects inside them
+/// too.
 pub fn repeated(members: &[(String, Value)]) -> Option<&str> {
     let mut seen = std::collections::BTreeSet::new();
     members

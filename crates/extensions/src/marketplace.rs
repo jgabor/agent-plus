@@ -132,7 +132,7 @@ pub fn read(
             json::Refusal::NotObject => Problem::NotObject,
         })
     })?;
-    if let Some(key) = plugin::repeated(&manifest) {
+    if let Some(key) = manifest.repeated() {
         return Err(invalid(Problem::Repeated(key)));
     }
     let root = match manifest.get("metadata").and_then(|it| it.get("pluginRoot")) {

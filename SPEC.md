@@ -1560,6 +1560,8 @@ Rules:
   as Claude Code reads a plugin's.
 - A server that breaks its format's rules fails the build, and the error
   names the file and the server.
+- A file with a key twice in any one object, even one that `ap` doesn't
+  read, fails the build, and the error names the file and the key.
 - Keys outside the neutral model, such as Claude Code's `headersHelper` and
   `oauth`, are dropped, even for Claude Code.
 - A server whose transport the harness doesn't have, `sse` or `ws` on Codex,

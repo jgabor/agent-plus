@@ -127,8 +127,9 @@ pub enum Problem {
     Kind(&'static str),
     /// The server is declared twice.
     Twice,
-    /// A key appears twice in one object, after `env.` or `headers.` when
-    /// it is in one of those.
+    /// A key appears twice in one object, after the keys of the objects it
+    /// is in, joined by `.`, from the server when it is in one, and from
+    /// the file's root otherwise.
     Repeated(String),
     Missing(&'static str),
     /// A Claude Code server has a `url` but no `type`.
@@ -346,10 +347,13 @@ fn parse(format: Format, bytes: &[u8]) -> Result<Vec<Server>, Failure> {
     let file = |problem| (None, problem);
     let value = json::object(bytes, MAX_FILE).map_err(|refusal| file(refusal.into()))?;
     let top = value.as_object().unwrap_or_default();
+    // `ap` reads a top key's first value, and a harness may read its last.
+    if let Some(key) = json::repeated(top) {
+        return Err(file(Problem::Repeated(key.to_string())));
+    }
     let servers = match format {
         Format::ClaudeCode | Format::Codex => servers_in(top).map_err(file)?,
         Format::AgentPlugins => {
-            once(top).map_err(file)?;
             // The `$schema` says which rules the rest is read by.
             match value.get("$schema") {
                 Some(Value::String(schema)) if schema == SCHEMA => {}
@@ -368,7 +372,12 @@ fn parse(format: Format, bytes: &[u8]) -> Result<Vec<Server>, Failure> {
             servers_of(top).map_err(file)?
         }
     };
-    entries(format, servers)
+    let servers = entries(format, servers)?;
+    // A key twice where `ap` reads nothing, which a harness may read.
+    match value.repeated() {
+        Some(key) => Err(file(Problem::Repeated(key))),
+        None => Ok(servers),
+    }
 }
 
 fn entries(format: Format, servers: &[(String, Value)]) -> Result<Vec<Server>, Failure> {
@@ -379,6 +388,9 @@ fn entries(format: Format, servers: &[(String, Value)]) -> Result<Vec<Server>, F
             let failed = |problem| (Some(name.clone()), problem);
             if !seen.insert(name.as_str()) {
                 return Err(failed(Problem::Twice));
+            }
+            if let Some(key) = entry.repeated() {
+                return Err(failed(Problem::Repeated(key)));
             }
             let transport = match format {
                 Format::ClaudeCode => claude_code(entry),
@@ -396,11 +408,10 @@ fn entries(format: Format, servers: &[(String, Value)]) -> Result<Vec<Server>, F
 /// The servers in `top`, an object that Claude Code or Codex reads as the
 /// servers themselves when it has no `mcpServers`.
 fn servers_in(top: &[(String, Value)]) -> Result<&[(String, Value)], Problem> {
-    if !top.iter().any(|(key, _)| key == "mcpServers") {
-        return Ok(top);
+    match top.iter().any(|(key, _)| key == "mcpServers") {
+        true => servers_of(top),
+        false => Ok(top),
     }
-    once(top)?;
-    servers_of(top)
 }
 
 fn servers_of(top: &[(String, Value)]) -> Result<&[(String, Value)], Problem> {
@@ -410,18 +421,10 @@ fn servers_of(top: &[(String, Value)]) -> Result<&[(String, Value)], Problem> {
     servers.as_object().ok_or(Problem::Kind("mcpServers"))
 }
 
-/// Refuses an object with a name that appears twice.
-fn once(members: &[(String, Value)]) -> Result<(), Problem> {
-    match json::repeated(members) {
-        Some(key) => Err(Problem::Repeated(key.to_string())),
-        None => Ok(()),
-    }
-}
-
 /// A Claude Code server. A key the model has no place for, such as
 /// `timeout` or `headersHelper`, is skipped.
 fn claude_code(entry: &Value) -> Result<Transport, Problem> {
-    once(entry.as_object().ok_or(Problem::NotObject)?)?;
+    entry.as_object().ok_or(Problem::NotObject)?;
     match text(entry, "type")?.as_deref() {
         None if entry.get("url").is_some() => Err(Problem::NoType),
         None | Some("stdio") => stdio(entry, None),
@@ -442,7 +445,6 @@ fn claude_code(entry: &Value) -> Result<Transport, Problem> {
 /// variants. Codex adds an `extensions` object to each, which is skipped.
 fn agent_plugins(entry: &Value) -> Result<Transport, Problem> {
     let members = entry.as_object().ok_or(Problem::NotObject)?;
-    once(members)?;
     let kind = text(entry, "type")?.ok_or(Problem::Missing("type"))?;
     let keys: &[&str] = match kind.as_str() {
         "stdio" => &["type", "command", "args", "env", "cwd", "extensions"],
@@ -505,7 +507,6 @@ fn agent_plugins(entry: &Value) -> Result<Transport, Problem> {
 /// checked, as Claude Code's reader skips keys such as `timeout`.
 fn codex(entry: &Value) -> Result<Transport, Problem> {
     let members = entry.as_object().ok_or(Problem::NotObject)?;
-    once(members)?;
     let present = members.iter().filter(|(_, value)| *value != Value::Null);
     let entry = &Value::Object(present.cloned().collect());
     let set = |key: &str| match entry.get(key) {
@@ -602,16 +603,12 @@ fn table(entry: &Value, key: &'static str) -> Result<BTreeMap<String, String>, P
     let Some(value) = entry.get(key) else {
         return Ok(BTreeMap::new());
     };
-    let mut table = BTreeMap::new();
-    for (name, value) in value.as_object().ok_or(Problem::Kind(key))? {
-        let Value::String(value) = value else {
-            return Err(Problem::Kind(key));
-        };
-        if table.insert(name.clone(), value.clone()).is_some() {
-            return Err(Problem::Repeated(format!("{key}.{name}")));
-        }
-    }
-    Ok(table)
+    (value.as_object().ok_or(Problem::Kind(key))?.iter())
+        .map(|(name, value)| match value {
+            Value::String(value) => Ok((name.clone(), value.clone())),
+            _ => Err(Problem::Kind(key)),
+        })
+        .collect()
 }
 
 /// A name with no `/`, or a path that starts with `./` and names a file

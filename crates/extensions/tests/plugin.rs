@@ -1410,6 +1410,16 @@ fn a_key_twice_in_any_object_is_an_error_that_names_it() {
             "hooks/hooks.json",
             "hooks.Stop.matcher",
         ),
+    ];
+    for (source, path, key) in &cases {
+        assert_eq!(
+            source.problem(path),
+            Problem::Repeated(key.to_string()),
+            "{key}"
+        );
+    }
+    // `mcp` reads an MCP file, so the error is `mcp`'s.
+    let mcp_cases = [
         (
             Source::new(&[
                 (ROOT, &root("p")),
@@ -1419,7 +1429,7 @@ fn a_key_twice_in_any_object_is_an_error_that_names_it() {
                 ),
             ]),
             "mcp.json",
-            "mcpServers.s.extensions.com.openai.a",
+            "extensions.com.openai.a",
         ),
         (
             Source::new(&[(".mcp.json", r#"{"mcpServers": {}, "mcpServers": {}}"#)]),
@@ -1427,13 +1437,14 @@ fn a_key_twice_in_any_object_is_an_error_that_names_it() {
             "mcpServers",
         ),
     ];
-    for (source, path, key) in cases {
-        assert_eq!(source.problem(path), Problem::Repeated(key.into()), "{key}");
-        let message = source.read(Harness::Claude).unwrap_err().to_string();
-        assert!(
-            message.starts_with(&format!("{path}: ")) && message.contains(&format!("`{key}`")),
-            "{message}"
-        );
+    for (source, path, key) in cases.iter().chain(&mcp_cases) {
+        for target in BOTH {
+            let message = source.read(target).unwrap_err().to_string();
+            assert!(
+                message.starts_with(&format!("{path}: ")) && message.contains(&format!("`{key}`")),
+                "{message}"
+            );
+        }
     }
 }
 

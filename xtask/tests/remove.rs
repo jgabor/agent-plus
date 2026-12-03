@@ -1,6 +1,8 @@
 //! Runs `remove` in a worktree of a scratch repository, the way step 9 of the
 //! worker brief does.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -254,4 +256,57 @@ fn remove_refuses_a_worktree_path_that_isnt_utf8_and_deletes_nothing() {
                 .is_empty()
         );
     }
+}
+
+/// Whether process `pid` waits for a flock on `path`, as `/proc/locks` lists
+/// it. Only this test's child counts, because btrfs lists each of its
+/// subvolumes under one device, and subvolumes reuse inode numbers.
+#[cfg(target_os = "linux")]
+fn waits_for(pid: u32, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (pid, inode) = (
+        pid.to_string(),
+        format!(":{}", fs::metadata(path).unwrap().ino()),
+    );
+    let locks = fs::read_to_string("/proc/locks").unwrap();
+    locks.lines().any(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        matches!(words[..], [_, "->", "FLOCK", _, _, by, file, ..]
+            if by == pid && file.ends_with(&inode))
+    })
+}
+
+/// Git makes `.git/worktrees` for an add, then the add's own directory in it,
+/// and a removal that leaves `.git/worktrees` empty removes it. A merge adds
+/// its tree under `.git/xtask/worktrees.lock`. This stands in for that add:
+/// it holds the lock between the two steps until `remove` has either removed
+/// `.git/worktrees`, which fails the add as git does, or waits for the lock.
+#[cfg(target_os = "linux")]
+#[test]
+fn remove_never_lands_inside_a_merges_add() {
+    let repo = Repo::new("add");
+    let worktrees = repo.main.join(".git/worktrees");
+    let held = common::hold(&repo.main, "worktrees.lock");
+    let lock = repo.main.join(".git/xtask/worktrees.lock");
+    // The add's leading directories.
+    fs::create_dir_all(&worktrees).unwrap();
+    let child = repo
+        .command(env!("CARGO_BIN_EXE_xtask"), &repo.worktree)
+        .arg("remove")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    common::wait_until("remove neither waited nor removed", || {
+        !worktrees.exists() || waits_for(pid, &lock)
+    });
+    let added = fs::create_dir(worktrees.join("x"));
+    drop(held);
+    let output = child.wait_with_output().unwrap();
+    assert!(added.is_ok(), "{added:?}\n{}", describe(&output));
+    assert!(output.status.success(), "{}", describe(&output));
+    assert!(!repo.worktree.exists());
+    assert!(!repo.is_listed());
+    assert!(!repo.has_branch());
 }

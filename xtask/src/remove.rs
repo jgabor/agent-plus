@@ -7,6 +7,10 @@
 //! `Cargo.toml` go and starts a check that writes `target/flycheck0/`. Git
 //! then forgets the worktree and leaves the directory. This command deletes
 //! what is left, at the path git recorded before the removal.
+//!
+//! It removes the worktree under the lock a merge adds its tree under. A
+//! removal that leaves `.git/worktrees` empty removes it, and an add that has
+//! just made it would fail.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,6 +18,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::base::git;
+use crate::merge::changing_worktrees;
 use crate::{Problem, Verdict};
 
 /// How many times to delete what is left, because the writer can come back.
@@ -134,7 +139,9 @@ pub fn run() -> Result<Verdict, Problem> {
     let path = this.path.clone();
     let main = main.path.clone();
 
+    let changing = changing_worktrees(&main)?;
     let removal = git(&main, &["worktree", "remove", &path.to_string_lossy()])?;
+    drop(changing);
     if !removal.status.success() {
         let why = String::from_utf8_lossy(&removal.stderr).trim().to_string();
         if list(&main)?.iter().any(|w| same(&w.path, &path)) {

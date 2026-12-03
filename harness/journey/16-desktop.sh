@@ -223,13 +223,14 @@ settled='The screen settled.'
 shows 2 launch "Opened window 1. $settled" 'Chromium opens the first window'
 shows 3 click "Done. $settled" 'the click settles'
 shows 4 type "Done. $settled" 'the typing settles'
-shows 5 windows '"id":1,"title":"pressed 1 typed journey"' \
+# The window list is JSON inside a text, so its quotes are escaped there.
+shows 5 windows '\"id\":1,\"title\":\"pressed 1 typed journey\"' \
   'the click pressed the button once, and the typing went into the field'
 shows 6 close "Done. $settled" 'closing settles'
 
 # The batch's result says how many steps ran, and then the typing's.
 shows 7 batch "Ran 3 of 3 steps." 'every step of the batch ran'
 shows 7 batch "Done. $settled" 'the batch'\''s last step settles'
-shows 8 windows '"id":2,"title":"pressed 1 typed journey"' \
+shows 8 windows '\"id\":2,\"title\":\"pressed 1 typed journey\"' \
   'the batch pressed the button of the second window, and typed in its field'
-hides 8 windows '"id":1,' 'the first window closed'
+hides 8 windows '\"id\":1,' 'the first window closed'

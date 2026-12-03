@@ -7,8 +7,9 @@ set -eu
 # so that `ap exec` can look for the compositor in the guest. The calls take
 # a screenshot, launch Chromium on a page from an `ADD`, click its button by
 # position, type into its field, and read the window's new title from the
-# window list. Then they close that window, run the same steps as one batch,
-# and press the button again by its name in the window's UI tree. Nothing
+# window list. Then they close that window, launch another, click and type
+# in it as one batch, and press the button again by its name in the window's
+# UI tree. Nothing
 # needs the internet in the guest, or a display on the host.
 
 # The journey puts the fake harness next to `ap`. It reaches the agent as its
@@ -68,17 +69,26 @@ fi
 # profile of its own, so it needn't wait for the first Chromium to exit.
 chromium='"chromium","--app=file:///home/agent/page.html","--window-size=1280,800"'
 second="$chromium,\"--user-data-dir=/home/agent/second\""
+# A click by position finds the button only once the page has loaded, and an
+# app sets its title after the input that changes it. So the agent calls a
+# tool again until its result shows what the next step needs: the button in
+# the window's UI tree, a new title, or a closed window gone.
+button='"name":"Press"'
 prompt="serve 8016 before
 call ap screenshot {}
 call ap launch {\"command\":[$chromium]}
+wait ap ui_tree {\"window\":1} holds $button
 call ap click {\"x\":640,\"y\":300}
 call ap type {\"text\":\"journey\"}
-call ap windows {}
+wait ap windows {} holds \"id\":1,\"title\":\"pressed 1 typed journey\"
 call ap close {\"window\":1}
-call ap batch {\"steps\":[{\"name\":\"launch\",\"arguments\":{\"command\":[$second]}},{\"name\":\"click\",\"arguments\":{\"x\":640,\"y\":300}},{\"name\":\"type\",\"arguments\":{\"text\":\"journey\"}}]}
-call ap windows {}
+wait ap windows {} lacks \"id\":1,
+call ap launch {\"command\":[$second]}
+wait ap ui_tree {\"window\":2} holds $button
+call ap batch {\"steps\":[{\"name\":\"click\",\"arguments\":{\"x\":640,\"y\":300}},{\"name\":\"type\",\"arguments\":{\"text\":\"journey\"}}]}
+wait ap windows {} holds \"id\":2,\"title\":\"pressed 1 typed journey\"
 act ap 2 Press press
-call ap windows {}
+wait ap windows {} holds \"id\":2,\"title\":\"pressed 2 typed journey\"
 serve 8016 after"
 
 # The run, and what holds it, so that neither outlasts the script.
@@ -217,8 +227,8 @@ hides() {
   fi
 }
 
-if [ "$(grep -c '^called ap ' desk.out)" -ne 10 ]; then
-  echo "the agent should have made 10 calls:" >&2
+if [ "$(grep -c '^called ap ' desk.out)" -ne 14 ]; then
+  echo "the agent should have made 14 calls:" >&2
   cat desk.out desk.err >&2
   exit 1
 fi
@@ -240,22 +250,25 @@ fi
 
 settled='The screen settled.'
 shows 2 launch "Opened window 1. $settled" 'Chromium opens the first window'
-shows 3 click "Done. $settled" 'the click settles'
-shows 4 type "Done. $settled" 'the typing settles'
+shows 3 ui_tree '\"name\":\"Press\"' 'the page has loaded'
+shows 4 click "Done. $settled" 'the click settles'
+shows 5 type "Done. $settled" 'the typing settles'
 # The window list is JSON inside a text, so its quotes are escaped there.
-shows 5 windows '\"id\":1,\"title\":\"pressed 1 typed journey\"' \
+shows 6 windows '\"id\":1,\"title\":\"pressed 1 typed journey\"' \
   'the click pressed the button once, and the typing went into the field'
-shows 6 close "Done. $settled" 'closing settles'
-
-# The batch's result says how many steps ran, and then the typing's.
-shows 7 batch "Ran 3 of 3 steps." 'every step of the batch ran'
-shows 7 batch "Done. $settled" 'the batch'\''s last step settles'
-shows 8 windows '\"id\":2,\"title\":\"pressed 1 typed journey\"' \
-  'the batch pressed the button of the second window, and typed in its field'
+shows 7 close "Done. $settled" 'closing settles'
 hides 8 windows '\"id\":1,' 'the first window closed'
+
+shows 9 launch "Opened window 2. $settled" 'Chromium opens the second window'
+shows 10 ui_tree '\"name\":\"Press\"' 'the second page has loaded'
+# The batch's result says how many steps ran, and then the typing's.
+shows 11 batch "Ran 2 of 2 steps." 'every step of the batch ran'
+shows 11 batch "Done. $settled" 'the batch'\''s last step settles'
+shows 12 windows '\"id\":2,\"title\":\"pressed 1 typed journey\"' \
+  'the batch pressed the button of the second window, and typed in its field'
 
 # `act` read the window's tree, and pressed the button it named there, which
 # counts as the click did.
-shows 9 ui_act "Done. $settled" 'pressing by name settles'
-shows 10 windows '\"id\":2,\"title\":\"pressed 2 typed journey\"' \
+shows 13 ui_act "Done. $settled" 'pressing by name settles'
+shows 14 windows '\"id\":2,\"title\":\"pressed 2 typed journey\"' \
   'pressing the button by its name in the UI tree counts'

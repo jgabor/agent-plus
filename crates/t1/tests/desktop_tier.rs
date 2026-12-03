@@ -393,3 +393,38 @@ fn a_window_that_can_t_open_leaves_the_run_running() {
     run.0.wait().unwrap();
     assert!(stderr.contains("ap: can't open the window: "), "{stderr}");
 }
+
+// spec(SHARE): `SHARE` gives the agent a live view of a host file or directory while it runs.
+// spec(SHARE): `ap run --share <directory>` adds a copy-on-write share for a single run.
+#[test]
+fn a_desktop_run_takes_shares_beside_its_os_layers() {
+    let scratch = Scratch::new("shares");
+    // Five shares put the last one's device past line 15, the legacy PIC's
+    // last, so its interrupts reach the guest through the IOAPIC.
+    let mut agentfile = AGENTFILE.to_owned();
+    for share in ["one", "two", "three", "four"] {
+        let dir = scratch.root.join("shared").join(share);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("file"), format!("{share}\n")).unwrap();
+        agentfile.push_str(&format!("SHARE ./{share} ro\n"));
+    }
+    scratch.build("shared", &agentfile, "");
+    let yours = scratch.root.join("yours");
+    let project = yours.join("project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("file"), "five\n").unwrap();
+
+    let mut command = scratch.command(&["run", "shared", "--share", "project", "-p", "go"]);
+    command.current_dir(&yours);
+    let (mut run, name, _) = scratch.start(command);
+    assert_eq!(
+        scratch.sh(
+            &name,
+            "cd ~ && cat one/file two/file three/file four/file project/file"
+        ),
+        "one\ntwo\nthree\nfour\nfive\n"
+    );
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    run.0.wait().unwrap();
+}

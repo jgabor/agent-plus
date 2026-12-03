@@ -515,6 +515,22 @@ fn decoded(png: &[u8]) -> (Vec<u8>, u32, u32) {
     (pixels, info.width, info.height)
 }
 
+/// The windows the compositor answers the init's `windows` with.
+fn windows(compositor: &Compositor) -> Vec<Window> {
+    let listed = ask(compositor, ToCompositor::Windows);
+    let Ok(Carried::Windows(listed)) = listed else {
+        panic!("{listed:?}");
+    };
+    listed
+}
+
+/// The window the compositor lists with the ID `id`, if it lists one.
+fn listing(compositor: &Compositor, id: u32) -> Option<Window> {
+    windows(compositor)
+        .into_iter()
+        .find(|window| window.id == id)
+}
+
 // spec(OS): | `windows` | none | Lists the windows, each with its ID, title, app ID, position, size, and whether it has the keyboard |
 // spec(OS): | `capture` | `window` | Returns the window as a PNG |
 // spec(OS): The compositor numbers windows from 1 as they open, and never reuses a number while it runs.
@@ -585,11 +601,10 @@ fn the_init_lists_the_windows_and_captures_one_from_its_own_buffer() {
     tall.close();
     let mut next = Opened::new(&compositor, "next", None);
     next.show(&directory.join("next"), 4, 4, 0);
-    let listed = ask(&compositor, ToCompositor::Windows);
-    let Ok(Carried::Windows(listed)) = listed else {
-        panic!("{listed:?}");
-    };
-    let ids: Vec<u32> = listed.iter().map(|window| window.id).collect();
+    let ids: Vec<u32> = windows(&compositor)
+        .iter()
+        .map(|window| window.id)
+        .collect();
     assert_eq!(ids, [1, 3]);
     assert_eq!(
         ask(&compositor, ToCompositor::Capture(2)),
@@ -597,15 +612,6 @@ fn the_init_lists_the_windows_and_captures_one_from_its_own_buffer() {
     );
 
     compositor.stop();
-}
-
-/// The window the compositor lists with the ID `id`, if it lists one.
-fn listing(compositor: &Compositor, id: u32) -> Option<Window> {
-    let listed = ask(compositor, ToCompositor::Windows);
-    let Ok(Carried::Windows(listed)) = listed else {
-        panic!("{listed:?}");
-    };
-    listed.into_iter().find(|window| window.id == id)
 }
 
 // spec(OS): **Windows as objects.** List, launch, focus, move, and close windows by ID, and capture one window instead of the whole screen.

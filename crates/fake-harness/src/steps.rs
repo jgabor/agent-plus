@@ -183,15 +183,18 @@ fn call(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
     called(arguments, name, tool, input)
 }
 
-/// How long `wait` and `act` look again: as long as a call waits, far past
-/// the time an app takes to react, unless `FAKE_HARNESS_WAIT` says how many
-/// seconds.
-fn look_for() -> Result<Duration, String> {
-    match env::var("FAKE_HARNESS_WAIT") {
-        Err(_) => Ok(CALL_WAIT),
-        Ok(seconds) => (seconds.parse().map(Duration::from_secs))
-            .map_err(|_| format!("FAKE_HARNESS_WAIT isn't a number of seconds: {seconds}")),
-    }
+/// When `wait` and `act` stop looking again: as long as a call waits from
+/// now, far past the time an app takes to react, unless `FAKE_HARNESS_WAIT`
+/// says how many seconds.
+fn deadline() -> Result<Instant, String> {
+    let wait = match env::var("FAKE_HARNESS_WAIT") {
+        Err(_) => Some(CALL_WAIT),
+        Ok(seconds) => seconds.parse().ok().map(Duration::from_secs),
+    };
+    (wait.and_then(|wait| Instant::now().checked_add(wait))).ok_or_else(|| {
+        let seconds = env::var("FAKE_HARNESS_WAIT").unwrap_or_default();
+        format!("FAKE_HARNESS_WAIT isn't a number of seconds the clock can wait: {seconds}")
+    })
 }
 
 /// How long `wait` and `act` wait before they call a tool again.
@@ -201,7 +204,7 @@ const LOOK_AGAIN: Duration = Duration::from_millis(250);
 /// or `lacks <text>`, where the arguments are a JSON object, until one of
 /// its result's texts holds `<text>`, or none does, and prints the result
 /// as [`called`] does. A result that is an error does neither. It calls the
-/// tool again until [`look_for`] has passed. `line` is the whole step.
+/// tool again until the [`deadline`]. `line` is the whole step.
 fn wait(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
     let words = rest.split_once(' ').and_then(|(server, rest)| {
         let (tool, rest) = rest.split_once(' ')?;
@@ -222,7 +225,7 @@ fn wait(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
              and `holds` or `lacks` with a text"
         ));
     };
-    let deadline = Instant::now() + look_for()?;
+    let deadline = deadline()?;
     loop {
         let result = request(arguments, server, tool, input)?;
         let held = texts(&result).iter().any(|held| held.contains(text));
@@ -246,7 +249,7 @@ fn wait(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
 /// `ui_tree`, and calls `ui_act` with the ID of the first element named
 /// `<name>`, and `<action>`, as [`called`] calls a tool. An app puts a new
 /// window's elements in its tree after the window opens, so it reads the
-/// tree again until it holds the element, or [`look_for`] has passed.
+/// tree again until it holds the element, or until the [`deadline`].
 /// `<name>` may hold spaces. `line` is the whole step.
 fn act(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
     let words = rest.split_once(' ').and_then(|(server, rest)| {
@@ -260,7 +263,7 @@ fn act(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
             "`{line}` needs a server, a window's ID, an element's name, and an action"
         ));
     };
-    let deadline = Instant::now() + look_for()?;
+    let deadline = deadline()?;
     let id = loop {
         let tree = request(
             arguments,

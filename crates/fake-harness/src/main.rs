@@ -32,18 +32,18 @@
 //!   does, until one of the texts in its result holds `<text>`, which may
 //!   hold spaces, and prints that result as `call` does. With `lacks` in
 //!   place of `holds`, it calls the tool until none of them does. A result
-//!   that is an error does neither. It calls the tool again for a minute at
-//!   most, and then fails, and says the text and the last result. It fails
-//!   at once when a call can't be made.
+//!   that is an error does neither. It calls the tool again for as long as
+//!   `FAKE_HARNESS_WAIT` says, and then fails, and says the text and the
+//!   last result. It fails at once when a call can't be made.
 //! - `act <name> <window> <element> <action>` presses an element by its
 //!   name, as a model would: it calls `ui_tree` of the MCP server `<name>`
 //!   for the window with the ID `<window>`, and then `ui_act` with
 //!   `<action>` and the ID of the first element named `<element>`, which
 //!   may hold spaces. While `ui_tree` answers with an error, or the tree
-//!   lacks the element, it reads the tree again, for a minute at most. It
-//!   prints the result of `ui_act` as `call` does. It fails, and says why,
-//!   when a call can't be made, when `ui_act` fails, or when the minute
-//!   passes.
+//!   lacks the element, it reads the tree again, for as long as
+//!   `FAKE_HARNESS_WAIT` says. It prints the result of `ui_act` as `call`
+//!   does. It fails, and says why, when a call can't be made, when `ui_act`
+//!   fails, or when that time passes.
 //! - `session <id> <text>` appends `<text>` and a newline to the session
 //!   `<id>`, in place, where the real harness keeps it, as [`steps`] says.
 //! - `say <text>` appends `<text>` as a message from you to a session, in

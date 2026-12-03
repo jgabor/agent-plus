@@ -258,15 +258,22 @@ fn it_commits_an_executable_file_as_one() {
 /// Runs the fake harness in `directory` headless, pointed at the MCP
 /// configuration `config`, as the Claude Code adapter starts it.
 fn harness_with_mcp(directory: &Path, config: &Path, prompt: &str) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_fake-harness"))
+    harness_with_mcp_command(directory, config, prompt)
+        .output()
+        .unwrap()
+}
+
+/// The command that [`harness_with_mcp`] runs.
+fn harness_with_mcp_command(directory: &Path, config: &Path, prompt: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fake-harness"));
+    command
         .arg("-p")
         .arg("--mcp-config")
         .arg(config)
         .args(["--", prompt])
         .current_dir(directory)
-        .env_clear()
-        .output()
-        .unwrap()
+        .env_clear();
+    command
 }
 
 #[test]
@@ -353,6 +360,15 @@ fn mcp_server(results: Vec<&'static str>) -> (String, mpsc::Receiver<String>) {
     (url, received)
 }
 
+/// Writes an MCP configuration in `directory` that names the server
+/// `notes` at `url`, and returns its path.
+fn notes_config(directory: &Path, url: &str) -> PathBuf {
+    let config = directory.join("mcp.json");
+    let servers = format!(r#"{{"mcpServers":{{"notes":{{"type":"http","url":"{url}"}}}}}}"#);
+    fs::write(&config, servers).unwrap();
+    config
+}
+
 /// What a tool's call to `tool` with `arguments` sends.
 fn tool_call(tool: &str, arguments: &str) -> String {
     format!(
@@ -375,9 +391,7 @@ fn it_presses_an_element_by_its_name_once_the_window_s_tree_holds_it() {
         tree,
         r#"{"isError":true,"content":[{"type":"text","text":"no action `toss`"}]}"#,
     ]);
-    let config = directory.join("mcp.json");
-    let servers = format!(r#"{{"mcpServers":{{"notes":{{"type":"http","url":"{url}"}}}}}}"#);
-    fs::write(&config, servers).unwrap();
+    let config = notes_config(&directory, &url);
     let prompt = "act notes 7 Save as press\nact notes 7 Open toss";
     let output = harness_with_mcp(&directory, &config, prompt);
     // The harness has read each answer, so each request has been received.
@@ -416,15 +430,6 @@ fn it_presses_an_element_by_its_name_once_the_window_s_tree_holds_it() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(says), "{stderr}");
     }
-}
-
-/// Writes an MCP configuration in `directory` that names the server
-/// `notes` at `url`, and returns its path.
-fn notes_config(directory: &Path, url: &str) -> PathBuf {
-    let config = directory.join("mcp.json");
-    let servers = format!(r#"{{"mcpServers":{{"notes":{{"type":"http","url":"{url}"}}}}}}"#);
-    fs::write(&config, servers).unwrap();
-    config
 }
 
 #[test]
@@ -500,12 +505,7 @@ fn it_fails_a_wait_that_its_time_runs_out_on() {
         let (url, received) = mcp_server(vec![result]);
         let config = notes_config(&directory, &url);
         // With no time to wait, it calls the tool once, and gives up.
-        let output = Command::new(env!("CARGO_BIN_EXE_fake-harness"))
-            .args(["-p", "--mcp-config"])
-            .arg(&config)
-            .args(["--", prompt])
-            .current_dir(&directory)
-            .env_clear()
+        let output = harness_with_mcp_command(&directory, &config, prompt)
             .env("FAKE_HARNESS_WAIT", "0")
             .output()
             .unwrap();
@@ -530,6 +530,14 @@ fn it_fails_a_wait_that_its_time_runs_out_on() {
             "{prompt}: {stderr}"
         );
     }
+    // A time too long for the clock fails as a step does.
+    let output = harness_with_mcp_command(&directory, &config, "wait notes windows {} holds x")
+        .env("FAKE_HARNESS_WAIT", u64::MAX.to_string())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("FAKE_HARNESS_WAIT"), "{stderr}");
     let output = harness_with_mcp(&directory, &config, "wait missing windows {} holds x");
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);

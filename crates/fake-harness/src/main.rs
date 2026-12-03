@@ -41,7 +41,8 @@
 //!   as a real harness does when it isn't signed in.
 //! - `serve <port> <text>` listens on `<port>` of the loopback, or on a free
 //!   port for 0, prints `serving` and its URL, and answers one HTTP request
-//!   with `<text>` and a newline.
+//!   with `<text>` and a newline. Then it prints `answered` and its URL,
+//!   and goes on once the client hangs up.
 //!
 //! Each path is relative to the working directory. Other lines are left
 //! alone, and the first step that fails stops it with status 1.

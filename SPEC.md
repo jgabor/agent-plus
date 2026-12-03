@@ -2224,8 +2224,10 @@ moving it over the old one, and writes others in place.
   credential file, and the adapter prepares it only when it is absent.
   When the agent keeps a `.claude.json` already, a run adds to it only what
   trusts the run's working directory, the directory it resolves to, and
-  every directory above each, as [Run](#run) says, and leaves the rest of
-  it as it was.
+  every directory above each, as [Run](#run) says, and keeps the rest of
+  what it holds. The run writes it as Claude Code does, and leaves alone one
+  that isn't a regular file holding a JSON object shaped as Claude Code
+  writes it.
 - Without `AUTH login`, the login files are in the store while a run with
   `PERSIST home` lasts. `ap run` removes them when the run ends, and the
   next run removes what a killed run left.

@@ -517,7 +517,7 @@ const KEPT_MAX: u64 = 16 << 20;
 /// `resolved` gives for each of `directories` in turn. The file is replaced
 /// by rename, as Claude Code replaces it, and keeps its mode. A path that
 /// isn't a regular file, and a file longer than [`KEPT_MAX`], stay as they
-/// are.
+/// are, and so does a path where nothing is any more.
 fn add_to_kept(
     path: &Path,
     file: &GuestFile,
@@ -529,6 +529,8 @@ fn add_to_kept(
         .custom_flags(O_NOFOLLOW | linux::O_NONBLOCK)
         .open(path);
     let kept = match kept {
+        // Another run that shares it can have just removed it.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) if error.raw_os_error() == Some(linux::ELOOP) => return Ok(()),
         kept => kept?,
     };

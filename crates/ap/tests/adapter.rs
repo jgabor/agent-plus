@@ -1249,7 +1249,8 @@ fn a_runs_state_also_trusts_the_directory_its_working_directory_resolves_to() {
 // Claude Code keeps a record for each directory it ran in, which trusts it
 // only once you accept the trust dialog, and writes its state as
 // `JSON.stringify(state, null, 2)` does.
-// spec(PERSIST): When the agent keeps a `.claude.json` already, a run adds to it only what trusts the run's working directory, the directory it resolves to, and every directory above each, as [Run](#run) says, and leaves the rest of it as it was.
+// spec(PERSIST): When the agent keeps a `.claude.json` already, a run adds to it only what trusts the run's working directory, the directory it resolves to, and every directory above each, as [Run](#run) says, and keeps the rest of what it holds.
+// spec(PERSIST): The run writes it as Claude Code does, and leaves alone one that isn't a regular file holding a JSON object shaped as Claude Code writes it.
 #[test]
 fn a_kept_state_gains_only_the_trust_it_lacks() {
     let path = claude::LOGIN_STATE.as_bytes();

@@ -909,13 +909,14 @@ const find = (element, found) =>
 const launched = await call("launch", { command: ["chromium", page] });
 console.log(`launch ${said(launched)}`);
 const window = Number(/Opened window (\d+)/.exec(said(launched))[1]);
-// The window's title once it is `want`, or what it is after a minute, a
-// guard far past the time Chromium takes.
+// The window's title once it is `want`, or what it is after 20 seconds, a
+// guard far past the time Chromium takes, and short enough that each wait
+// can fail within the time limit of `ap exec`.
 const title = async (want) => {
   for (let tries = 0; ; tries++) {
     const windows = JSON.parse((await call("windows", {})).content[0].text);
     const now = windows.find((listed) => listed.id === window).title;
-    if (now === want || tries === 240) return now;
+    if (now === want || tries === 80) return now;
     await sleep(250);
   }
 };

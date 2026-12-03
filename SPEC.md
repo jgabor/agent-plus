@@ -1061,8 +1061,8 @@ error. A window's element is the one that its app names with the window's
 title, so two windows of one app with the same title both give the first
 one's tree. A tree of more than 2000 elements, more than 64 levels under
 the window's element, or more than a mebibyte of text in its IDs, names,
-and actions is a tool error, and so is an app that doesn't answer within 5
-seconds.
+and actions, or with an element that takes more than 32 actions, is a tool
+error, and so is an app that doesn't finish answering within 5 seconds.
 
 `launch` runs the program in a process group of its own, with the harness's
 environment and working directory, as `ap exec` runs a command, with an

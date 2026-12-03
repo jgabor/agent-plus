@@ -15,8 +15,8 @@
 //! What the app sent waits until it parses, a message that is too long is
 //! passed over, and so is a reply that comes after its call gave up. Only
 //! a header that doesn't parse ends the connection, as
-//! [`ErrorKind::ConnectionAborted`] says, because no later message can be
-//! found after it.
+//! [`ErrorKind::ConnectionAborted`] says, because what follows it can't be
+//! trusted to be the start of a message.
 //!
 //! `zbus` writes and parses the messages and the lines of the handshake, and
 //! this module does its own I/O on a blocking socket, so no async runtime
@@ -906,7 +906,7 @@ pub(crate) mod tests {
         assert_eq!(acted.recv().unwrap(), 0);
     }
 
-    // spec(OS): A tree of more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions is a tool error, and so is an app that doesn't answer within 5 seconds.
+    // spec(OS): A tree of more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, or with an element that takes more than 32 actions, is a tool error, and so is an app that doesn't finish answering within 5 seconds.
     #[test]
     fn a_tree_with_more_elements_than_the_limit_is_an_error() {
         let root = Node {
@@ -918,7 +918,7 @@ pub(crate) mod tests {
         assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
     }
 
-    // spec(OS): A tree of more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions is a tool error, and so is an app that doesn't answer within 5 seconds.
+    // spec(OS): A tree of more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, or with an element that takes more than 32 actions, is a tool error, and so is an app that doesn't finish answering within 5 seconds.
     #[test]
     fn a_tree_deeper_than_the_limit_is_an_error() {
         // The element is its own child, so the tree never ends.
@@ -932,7 +932,7 @@ pub(crate) mod tests {
         assert!(error.to_string().contains("levels deep"), "{error}");
     }
 
-    // spec(OS): A tree of more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions is a tool error, and so is an app that doesn't answer within 5 seconds.
+    // spec(OS): A tree of more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, or with an element that takes more than 32 actions, is a tool error, and so is an app that doesn't finish answering within 5 seconds.
     #[test]
     fn a_tree_with_more_text_than_the_limit_is_an_error() {
         // Each name fits in a message, but not both in a tree.
@@ -952,6 +952,7 @@ pub(crate) mod tests {
         assert!(error.to_string().contains("text"), "{error}");
     }
 
+    // spec(OS): A tree of more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, or with an element that takes more than 32 actions, is a tool error, and so is an app that doesn't finish answering within 5 seconds.
     #[test]
     fn an_element_with_more_actions_than_the_limit_is_an_error() {
         let root = Node {
@@ -1016,7 +1017,7 @@ pub(crate) mod tests {
     }
 
     /// An app that answers each call with what `answer` makes of it.
-    fn answering(mut answer: impl FnMut(&Message) -> Vec<u8> + Send + 'static) -> App {
+    pub(crate) fn answering(mut answer: impl FnMut(&Message) -> Vec<u8> + Send + 'static) -> App {
         let (theirs, ours) = UnixStream::pair().unwrap();
         thread::spawn(move || {
             let mut reader = connect(theirs);
@@ -1080,7 +1081,7 @@ pub(crate) mod tests {
         assert!(error.to_string().contains("org.example.Error"), "{error}");
     }
 
-    // spec(OS): A tree of more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions is a tool error, and so is an app that doesn't answer within 5 seconds.
+    // spec(OS): A tree of more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, or with an element that takes more than 32 actions, is a tool error, and so is an app that doesn't finish answering within 5 seconds.
     #[test]
     fn an_app_that_does_not_answer_in_time_is_an_error() {
         let (theirs, ours) = UnixStream::pair().unwrap();

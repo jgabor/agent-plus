@@ -1580,6 +1580,26 @@ mod tests {
     }
 
     #[test]
+    fn an_app_whose_header_does_not_parse_is_dropped() {
+        let apps = Apps::default();
+        let me = std::process::id();
+        apps.add(me, atspi::tests::answering(|_| vec![b'X'; 64]));
+        let error = apps.call(me, |app| app.window("")).unwrap_err();
+        assert_ne!(error, NO_TREE, "{error}");
+        assert_eq!(apps.call(me, |_| Ok(())), Err(NO_TREE.to_owned()));
+    }
+
+    #[test]
+    fn a_process_that_runs_as_another_user_is_alive() {
+        // The test doesn't run as root, so it can't signal init.
+        // SAFETY: `geteuid` takes nothing, and can't fail.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(alive(1));
+        }
+        assert!(alive(std::process::id()));
+    }
+
+    #[test]
     fn a_new_connection_drops_the_ones_of_processes_that_ended() {
         let apps = Apps::default();
         let mut child = std::process::Command::new("true").spawn().unwrap();

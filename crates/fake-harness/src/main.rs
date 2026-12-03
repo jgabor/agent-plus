@@ -31,10 +31,11 @@
 //!   name, as a model would: it calls `ui_tree` of the MCP server `<name>`
 //!   for the window with the ID `<window>`, and then `ui_act` with
 //!   `<action>` and the ID of the first element named `<element>`, which
-//!   may hold spaces. It reads the tree again until it holds that element,
-//!   for a minute at most, and prints the result of `ui_act` as `call`
-//!   does. It fails, and says why, when either call fails, or when the
-//!   tree never holds the element.
+//!   may hold spaces. While `ui_tree` answers with an error, or the tree
+//!   lacks the element, it reads the tree again, for a minute at most. It
+//!   prints the result of `ui_act` as `call` does. It fails, and says why,
+//!   when a call can't be made, when `ui_act` fails, or when the minute
+//!   passes.
 //! - `session <id> <text>` appends `<text>` and a newline to the session
 //!   `<id>`, in place, where the real harness keeps it, as [`steps`] says.
 //! - `say <text>` appends `<text>` as a message from you to a session, in

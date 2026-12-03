@@ -1055,13 +1055,7 @@ fn the_fake_harness_presses_chromium_s_button_by_its_name_from_its_prompt() {
     for line in &mut lines {
         stdout.read_line(line).unwrap();
     }
-    let script = format!("{CALLS}{TITLED}");
-    let args = ["exec", &name, "node", "--input-type=module", "-e", &script];
-    let titled = scratch.ap(&[&args[..], &["1", "Pressed 1 - Chromium"]].concat());
-    let stopped = scratch.ap(&["stop", &name]);
-    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
-    let _ = run.0.wait();
-
+    // A step that fails ends the run, so these come first.
     let [launched, acted] = &lines;
     assert!(launched.starts_with("called ap launch "), "{lines:?}");
     assert!(launched.contains("Opened window 1."), "{lines:?}");
@@ -1070,6 +1064,13 @@ fn the_fake_harness_presses_chromium_s_button_by_its_name_from_its_prompt() {
         .unwrap_or_else(|| panic!("{lines:?}"));
     let said = text(&result, &["content", "0", "text"]);
     assert!([SETTLED, UNSETTLED].contains(&said), "{lines:?}");
+
+    let script = format!("{CALLS}{TITLED}");
+    let args = ["exec", &name, "node", "--input-type=module", "-e", &script];
+    let titled = scratch.ap(&[&args[..], &["1", "Pressed 1 - Chromium"]].concat());
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    let _ = run.0.wait();
     // The press changed the page's title, which names the window.
     let stdout = String::from_utf8_lossy(&titled.stdout);
     let stderr = String::from_utf8_lossy(&titled.stderr);

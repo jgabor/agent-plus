@@ -599,7 +599,7 @@ fn the_init_lists_the_windows_and_captures_one_from_its_own_buffer() {
     compositor.stop();
 }
 
-// spec(OS): The tree is built from each app's AT-SPI data.
+// spec(OS): A window whose app exposes no tree is a tool error.
 #[test]
 fn the_compositor_serves_the_accessibility_bus_and_a_window_with_no_app_on_it_has_no_tree() {
     let compositor = Compositor::start("compositor-ui");

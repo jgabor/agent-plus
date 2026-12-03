@@ -1051,6 +1051,14 @@ reuses a number while it runs. `capture` draws the window from its own
 pixels, so a window under another comes back whole. A window's size in both
 is no larger than the screen's.
 
+`ui_tree` returns a JSON object for the window's element, whose fields are
+`id`, `role`, `name`, `actions`, and `children`, which holds an object of
+the same kind for each element under it. An element with a place on the
+screen has `x`, `y`, `width`, and `height` too, in the screen's pixels, as
+`click` takes them. `ui_act` takes an element's `id` as `element`, and one
+of its `actions` as `action`. A window whose app exposes no tree is a tool
+error.
+
 `launch` runs the program in a process group of its own, with the harness's
 environment and working directory, as `ap exec` runs a command, with an
 empty input, and its output goes nowhere. The first window that a process
@@ -1072,6 +1080,11 @@ fails.
 
 Chromium that `launch` starts listens for DevTools on `127.0.0.1:9222` in
 the guest, where MCP browser tools in the guest can use it.
+
+A program that `launch` starts has `AT_SPI_BUS_ADDRESS` in its environment
+too, which names the compositor's accessibility bus, and
+`ACCESSIBILITY_ENABLED` set to `1`. Chromium that `launch` starts puts its
+pages' elements in its tree.
 
 **Planned.** After v0.1.0, the Claude Code adapter will connect Claude in
 Chrome to the guest's Chromium. The extension is Anthropic's, so it is

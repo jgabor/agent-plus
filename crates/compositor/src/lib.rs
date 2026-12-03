@@ -1523,7 +1523,7 @@ mod tests {
         assert_eq!(Drawn::at(&waits, wait, second + QUIET), Settle::Settled);
     }
 
-    // spec(OS): | `ui_tree` | `window` | Returns the window's UI tree, each element with its ID, role, name, position, size, and the actions it takes |
+    // spec(OS): `ui_tree` returns a JSON object for the window's element, whose fields are `id`, `role`, `name`, `actions`, and `children`, which holds an object of the same kind for each element under it.
     #[test]
     fn a_tree_is_json_with_each_place_on_the_screen() {
         let element = |id: &str, place: Option<(i32, i32)>, children| Element {

@@ -145,46 +145,72 @@ impl Handle {
     }
 }
 
-/// When the compositor last drew something new on the screen, which a wait
-/// for the screen to settle watches.
+/// The waits for the screen to settle, each of which hears of every time
+/// the compositor draws something new on the screen, as it draws, so that
+/// none misses a draw that came while it slept.
 #[derive(Default)]
 struct Drawn {
-    /// How many times it has drawn, and when it last did.
-    last: Mutex<(u64, Option<Instant>)>,
+    waits: Mutex<Waits>,
     changed: Condvar,
+}
+
+/// The waits that [`Drawn`] holds, each by a number of its own.
+#[derive(Default)]
+struct Waits {
+    next: u64,
+    each: Vec<(u64, Settling)>,
 }
 
 impl Drawn {
     /// The compositor drew something new now.
     fn drew(&self) {
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        *last = (last.0.wrapping_add(1), Some(Instant::now()));
+        self.drew_at(Instant::now());
+    }
+
+    /// The compositor drew something new at `at`.
+    fn drew_at(&self, at: Instant) {
+        let mut waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
+        for (_, settling) in &mut waits.each {
+            settling.drawn(at);
+        }
         self.changed.notify_all();
     }
 
     /// Waits for the screen to settle after a change made just before, as
     /// [`Settling`] says, and says whether it did before the time limit.
     fn settled(&self) -> FromCompositor {
-        let mut settling = Settling::after(Instant::now());
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut seen = last.0;
-        loop {
-            if last.0 != seen {
-                seen = last.0;
-                if let Some(at) = last.1 {
-                    settling.drawn(at);
-                }
-            }
-            match settling.at(Instant::now()) {
-                Settle::Settled => return FromCompositor::Done,
-                Settle::Unsettled => return FromCompositor::Unsettled,
+        let wait = self.start(Instant::now());
+        let mut waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
+        let settled = loop {
+            match Self::at(&waits, wait, Instant::now()) {
+                Settle::Settled => break FromCompositor::Done,
+                Settle::Unsettled => break FromCompositor::Unsettled,
                 Settle::Until(at) => {
                     let left = at.saturating_duration_since(Instant::now());
-                    let waited = self.changed.wait_timeout(last, left);
-                    last = waited.unwrap_or_else(PoisonError::into_inner).0;
+                    let waited = self.changed.wait_timeout(waits, left);
+                    waits = waited.unwrap_or_else(PoisonError::into_inner).0;
                 }
             }
-        }
+        };
+        waits.each.retain(|(number, _)| *number != wait);
+        settled
+    }
+
+    /// Starts a wait after a change at `change`, which hears of each draw
+    /// from now on, and returns its number.
+    fn start(&self, change: Instant) -> u64 {
+        let mut waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
+        let number = waits.next;
+        waits.next = number.wrapping_add(1);
+        waits.each.push((number, Settling::after(change)));
+        number
+    }
+
+    /// Where the wait numbered `wait` stands at `now`.
+    fn at(waits: &Waits, wait: u64, now: Instant) -> Settle {
+        (waits.each.iter())
+            .find(|(number, _)| *number == wait)
+            .map_or(Settle::Settled, |(_, settling)| settling.at(now))
     }
 }
 
@@ -1260,3 +1286,30 @@ delegate_output!(State);
 delegate_seat!(State);
 delegate_shm!(State);
 delegate_xdg_shell!(State);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vmm::gpu::QUIET;
+
+    // spec(OS): **Settled results.** An action returns once the screen has stopped changing, which the compositor knows from its damage tracking.
+    #[test]
+    fn a_wait_hears_of_each_draw_though_it_looks_only_after_both() {
+        let drawn = Drawn::default();
+        let change = Instant::now();
+        let wait = drawn.start(change);
+        let after = |millis| change + Duration::from_millis(millis);
+        // Two draws, never a quiet time apart, come before the wait looks.
+        drawn.drew_at(after(100));
+        drawn.drew_at(after(300));
+        let waits = drawn.waits.lock().unwrap();
+        assert_eq!(
+            Drawn::at(&waits, wait, after(310)),
+            Settle::Until(after(300) + QUIET)
+        );
+        assert_eq!(
+            Drawn::at(&waits, wait, after(300) + QUIET),
+            Settle::Settled
+        );
+    }
+}

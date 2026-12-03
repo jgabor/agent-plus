@@ -399,8 +399,9 @@ fn a_window_that_can_t_open_leaves_the_run_running() {
 #[test]
 fn a_desktop_run_takes_shares_beside_its_os_layers() {
     let scratch = Scratch::new("shares");
-    // Five shares put the last one's device past line 15, the legacy PIC's
-    // last, so its interrupts reach the guest through the IOAPIC.
+    // After the desktop tier's six layers, five shares put the last one's
+    // device past line 15, the legacy PIC's last, so its interrupts reach
+    // the guest through the IOAPIC.
     let mut agentfile = AGENTFILE.to_owned();
     for share in ["one", "two", "three", "four"] {
         let dir = scratch.root.join("shared").join(share);

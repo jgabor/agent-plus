@@ -883,9 +883,9 @@ pub fn leave_terminal_signals() {
 /// screen is shared through, and the VMM's end of the stream that tells the
 /// window what changed, as `window::Sharing` has them. A run with shares
 /// has one more for each share, in share order: the number of another, the
-/// VMM's end of the socket of the share server that serves it. Shares that one server
-/// serves name the same descriptor. It returns the status to exit with,
-/// which nobody reads, because it reports how the run ended over the
+/// VMM's end of the socket of the share server that serves it. Shares that
+/// one server serves name the same descriptor. It returns the status to exit
+/// with, which nobody reads, because it reports how the run ended over the
 /// socket.
 pub fn run_process(args: &[OsString]) -> u8 {
     let parent = args
@@ -1355,9 +1355,8 @@ fn stop(input: &Input, output: &ToRun) {
 /// something else or is gone: what each `ap exec` sends, a stop, and what
 /// the window sends the desktop. Nothing here waits for the guest. A stop
 /// goes to a thread of its own, started now, while this process may still
-/// start one, so the rest goes on passing
-/// while the harness ends. `ap run` exits when the run ends, so these
-/// threads end with this process.
+/// start one, so the rest goes on passing while the harness ends. `ap run`
+/// exits when the run ends, so these threads end with this process.
 fn pass_input(mut source: File, input: Arc<Input>, output: Arc<ToRun>) {
     let (stops, stopped) = mpsc::channel();
     let stopping = Arc::clone(&input);

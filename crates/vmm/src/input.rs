@@ -42,7 +42,6 @@ const STATUS_QUEUE: usize = 1;
 const QUEUES: usize = 2;
 const STATUS: u64 = 0x070;
 const CONFIG: u64 = 0x100;
-const EVENT: usize = Event::BYTES;
 
 const ID_NAME: u8 = 0x01;
 const ID_DEVIDS: u8 = 0x03;
@@ -106,7 +105,7 @@ pub struct Input {
     /// What the guest's last config space query asks for.
     select: u8,
     subselect: u8,
-    queued: VecDeque<[u8; EVENT]>,
+    queued: VecDeque<[u8; Event::BYTES]>,
 }
 
 impl Input {
@@ -205,12 +204,12 @@ impl Input {
             };
             let buffer = chain.buffers.iter().find(|buffer| buffer.writable);
             let written = buffer.is_some_and(|buffer| {
-                buffer.len as usize >= EVENT && memory.write(buffer.address, event).is_ok()
+                buffer.len as usize >= Event::BYTES && memory.write(buffer.address, event).is_ok()
             });
             if written {
                 self.queued.pop_front();
             }
-            let len = if written { EVENT as u32 } else { 0 };
+            let len = if written { Event::BYTES as u32 } else { 0 };
             if queue.add_used(memory, chain.head, len).is_err() {
                 break;
             }
@@ -600,7 +599,7 @@ mod tests {
                 let slot = *published % SIZE;
                 let at = table(queue) + u64::from(slot) * 16;
                 let address = BUFFERS + u64::from(slot) * 0x100;
-                self.memory.write(address, &[0xee; EVENT]).unwrap();
+                self.memory.write(address, &[0xee; Event::BYTES]).unwrap();
                 self.memory.write(at, &address.to_le_bytes()).unwrap();
                 self.memory.write(at + 8, &len.to_le_bytes()).unwrap();
                 let flags = if queue == EVENTS as u16 { WRITE } else { 0 };
@@ -638,8 +637,8 @@ mod tests {
             (from..self.used_count(EVENTS as u16))
                 .map(|index| {
                     let (head, len) = self.used_at(EVENTS as u16, index);
-                    assert_eq!(len, EVENT as u32);
-                    let mut bytes = [0; EVENT];
+                    assert_eq!(len, Event::BYTES as u32);
+                    let mut bytes = [0; Event::BYTES];
                     let address = BUFFERS + u64::from(head) * 0x100;
                     self.memory.read(address, &mut bytes).unwrap();
                     Event {
@@ -926,13 +925,13 @@ mod tests {
         let moved = [event(EV_ABS, ABS_X, 640), event(EV_ABS, ABS_Y, 400)];
         assert_eq!(driver.send(&moved), Ok(false), "no buffers yet");
         assert_eq!(driver.send(&[event(EV_REL, REL_WHEEL, -1)]), Ok(false));
-        assert!(driver.offer(EVENTS as u16, 4, EVENT as u32));
+        assert!(driver.offer(EVENTS as u16, 4, Event::BYTES as u32));
         assert_eq!(
             driver.events(0),
             [moved[0], moved[1], REPORT, event(EV_REL, REL_WHEEL, -1)]
         );
         // The last event waits for the next buffer, and is sent at once.
-        assert!(driver.offer(EVENTS as u16, 2, EVENT as u32));
+        assert!(driver.offer(EVENTS as u16, 2, Event::BYTES as u32));
         assert_eq!(driver.events(4), [REPORT]);
         let click = [event(EV_KEY, BTN_LEFT, 1)];
         assert_eq!(driver.send(&click), Ok(true));
@@ -944,9 +943,9 @@ mod tests {
         let mut driver = Driver::new(Kind::Keyboard);
         let key = event(EV_KEY, 30, 1);
         driver.send(&[key]).unwrap();
-        assert!(driver.offer(EVENTS as u16, 1, EVENT as u32 - 1));
+        assert!(driver.offer(EVENTS as u16, 1, Event::BYTES as u32 - 1));
         assert_eq!(driver.used_at(EVENTS as u16, 0), (0, 0));
-        assert!(driver.offer(EVENTS as u16, 2, EVENT as u32));
+        assert!(driver.offer(EVENTS as u16, 2, Event::BYTES as u32));
         assert_eq!(driver.events(1), [key, REPORT]);
     }
 
@@ -963,7 +962,7 @@ mod tests {
         assert_eq!(driver.send(&[]), Err(Full), "even a report alone");
         assert_eq!(driver.send(&vec![key; MAX_QUEUED * 2]), Err(Full));
         // The guest reads what waits, and there is room again.
-        assert!(driver.offer(EVENTS as u16, SIZE, EVENT as u32));
+        assert!(driver.offer(EVENTS as u16, SIZE, Event::BYTES as u32));
         assert_eq!(driver.events(0), [key, REPORT].repeat(4));
         assert_eq!(driver.send(&[key; 7]), Ok(false), "every buffer is used");
         assert_eq!(driver.send(&[key]), Err(Full));
@@ -980,10 +979,10 @@ mod tests {
                 driver.used_at(STATUS_QUEUE as u16, slot),
                 (u32::from(slot), 0)
             );
-            let mut bytes = [0; EVENT];
+            let mut bytes = [0; Event::BYTES];
             let address = BUFFERS + u64::from(slot) * 0x100;
             driver.memory.read(address, &mut bytes).unwrap();
-            assert_eq!(bytes, [0xee; EVENT], "the device wrote nothing");
+            assert_eq!(bytes, [0xee; Event::BYTES], "the device wrote nothing");
         }
         // The events still wait for buffers of their own.
         assert_eq!(driver.used_count(EVENTS as u16), 0);
@@ -998,7 +997,7 @@ mod tests {
         assert_eq!(driver.send(&[click]), Ok(false));
         assert!(!driver.set(QUEUE_NOTIFY, EVENTS as u32), "no driver");
         driver.start();
-        assert!(driver.offer(EVENTS as u16, 2, EVENT as u32));
+        assert!(driver.offer(EVENTS as u16, 2, Event::BYTES as u32));
         assert_eq!(driver.events(0), [click, REPORT]);
     }
 }

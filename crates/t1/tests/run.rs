@@ -3260,7 +3260,7 @@ fn auth_key_approves_only_the_runs_placeholder() {
     printed(
         &scratch.exec(&name, &["cat", "/home/agent/.claude.json"], b""),
         &format!(
-            "{{\n  \"hasCompletedOnboarding\": true,\n  \"projects\": {{\n    \"/\": {{\n      \"hasTrustDialogAccepted\": true\n    }},\n    \"/home\": {{\n      \"hasTrustDialogAccepted\": true\n    }},\n    \"/home/agent\": {{\n      \"hasTrustDialogAccepted\": true\n    }}\n  }},\n  \"customApiKeyResponses\": {{\n    \"approved\": [\"{approved}\"]\n  }}\n}}\n"
+            "{{\n  \"hasCompletedOnboarding\": true,\n  \"projects\": {{\n    \"/\": {{\n      \"hasTrustDialogAccepted\": true\n    }},\n    \"/home\": {{\n      \"hasTrustDialogAccepted\": true\n    }},\n    \"/home/agent\": {{\n      \"hasTrustDialogAccepted\": true\n    }}\n  }},\n  \"customApiKeyResponses\": {{\n    \"approved\": [\n      \"{approved}\"\n    ]\n  }}\n}}\n"
         ),
     );
     // Claude Code keeps its state there, so the harness can change it.
@@ -4048,7 +4048,8 @@ fn auth_login_keeps_claude_code_s_sign_in_between_runs() {
     }
 
     // The next run is signed in, keeps the harness's own `.claude.json`,
-    // and has nothing else the last one wrote.
+    // which it adds trust for its working directory to, and has nothing
+    // else the last one wrote.
     let (status, second, said) = run_signed(&scratch, "signed", "signed-in");
     assert_eq!(status, Some(STATUS), "{said}");
     assert_eq!(said, "signed in as not json, just bytes\n");
@@ -4057,11 +4058,71 @@ fn auth_login_keeps_claude_code_s_sign_in_between_runs() {
         !files.iter().any(|file| file == ".claude/history.jsonl"),
         "{second}"
     );
+    let trusted: String = ["/", "/home", "/home/agent"]
+        .map(|path| format!("    \"{path}\": {{\n      \"hasTrustDialogAccepted\": true\n    }}"))
+        .join(",\n");
     assert_eq!(
         fs::read_to_string(tree.join(".claude.json")).unwrap(),
-        account
+        format!(
+            "{{\n  \"oauthAccount\": \"not json, just bytes\",\n  \"projects\": {{\n{trusted}\n  }}\n}}\n"
+        )
     );
     assert_eq!(names_in(&tree), [".claude.json", ".credentials.json"]);
+}
+
+// Claude Code writes its state as `JSON.stringify(state, null, 2)` does,
+// with no newline at the end, and keeps a record for each directory it ran
+// in, which trusts it only once you accept the trust dialog.
+// spec(PERSIST): When the agent keeps a `.claude.json` already, a run adds to it only what trusts the run's working directory, the directory it resolves to, and every directory above each, as [Run](#run) says, and leaves the rest of it as it was.
+// spec(Run): Each run also marks its working directory and every directory above it as trusted, so an interactive run whose working directory is in a git repository doesn't ask whether to trust it.
+// spec(Run): Each run also marks the directory its working directory resolves to, and every directory above it, as trusted, so Claude Code loads the MCP servers and hooks that a project's agent definitions in `.claude/agents` declare even when the working directory goes through a symlink.
+#[test]
+fn auth_login_trusts_the_working_directory_in_a_kept_claude_json() {
+    let scratch = Scratch::new("login-trust");
+    let work = scratch.root.join("kept/work");
+    fs::create_dir_all(work.join("repos/app")).unwrap();
+    std::os::unix::fs::symlink("repos/app", work.join("current")).unwrap();
+    let workdir = "AUTH login\nSHARE ./work\nWORKDIR ~/work/current\n";
+    scratch.build("kept", &fake(workdir));
+    let kept = "{\n  \"numStartups\": 3,\n  \"projects\": {\n    \
+                \"/home/agent/old\": {\n      \"allowedTools\": [],\n      \
+                \"hasTrustDialogAccepted\": true\n    },\n    \
+                \"/home/agent/work\": {\n      \"allowedTools\": [\n        \"Bash\"\n      \
+                ],\n      \"hasTrustDialogAccepted\": false,\n      \
+                \"projectOnboardingSeenCount\": 1\n    }\n  },\n  \
+                \"oauthAccount\": {\n    \"emailAddress\": \"agent@example.com\"\n  }\n}";
+    // The first run makes the sign-in's directory, and the harness keeps
+    // its own state there.
+    not_signed_in(&scratch, "kept");
+    let tree = sign_in(&scratch, "kept", "claude");
+    fs::write(tree.join(".claude.json"), kept).unwrap();
+
+    not_signed_in(&scratch, "kept");
+    let added: String = ["/", "/home", "/home/agent", "/home/agent/work/current"]
+        .into_iter()
+        .chain(["/home/agent/work/repos", "/home/agent/work/repos/app"])
+        .map(|path| {
+            format!(",\n    \"{path}\": {{\n      \"hasTrustDialogAccepted\": true\n    }}")
+        })
+        .collect();
+    let trusted = kept
+        .replace(
+            "\"hasTrustDialogAccepted\": false",
+            "\"hasTrustDialogAccepted\": true",
+        )
+        .replace("1\n    }\n  },", &format!("1\n    }}{added}\n  }},"));
+    assert_ne!(trusted, kept);
+    assert_eq!(
+        fs::read_to_string(tree.join(".claude.json")).unwrap(),
+        trusted
+    );
+
+    // A run whose state trusts every directory already leaves it alone.
+    not_signed_in(&scratch, "kept");
+    assert_eq!(
+        fs::read_to_string(tree.join(".claude.json")).unwrap(),
+        trusted
+    );
 }
 
 // spec(PERSIST): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it |

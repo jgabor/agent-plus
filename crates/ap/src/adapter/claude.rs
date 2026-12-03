@@ -26,6 +26,7 @@
 use std::collections::BTreeMap;
 
 use agentfile::{Effort, Mode};
+use extensions::json::Value;
 pub(super) use extensions::json::string as json_string;
 use extensions::mcp::{Server, Transport};
 
@@ -230,6 +231,10 @@ pub fn files(system: &[Vec<u8>], mode: Mode) -> Vec<(&'static str, Vec<u8>)> {
 /// How many of a key's last characters Claude Code keeps to approve it.
 const APPROVED_CHARACTERS: usize = 20;
 
+/// The member of a record in [`STATE`]'s `projects` that trusts its
+/// directory.
+const TRUSTED: &str = "hasTrustDialogAccepted";
+
 /// What [`STATE`] holds. It marks `directory` and every directory above it
 /// as trusted, from `/` down. Claude Code 2.1.323 skips the trust dialog
 /// when its working directory, or a directory above it up to the root of the
@@ -243,51 +248,110 @@ const APPROVED_CHARACTERS: usize = 20;
 /// uses a key from its environment without asking only when its state lists
 /// the key's last 20 characters in `customApiKeyResponses.approved`.
 pub fn state(directory: &str, placeholder: Option<&[u8]>) -> Vec<u8> {
-    let projects: Vec<String> = trusted(directory).iter().map(|path| record(path)).collect();
-    let mut state = format!(
-        "{{\n  \"hasCompletedOnboarding\": true,\n  \"projects\": {{\n{}\n  }}",
-        projects.join(",\n")
-    )
-    .into_bytes();
+    let mut state = vec![
+        ("hasCompletedOnboarding".to_owned(), Value::Bool(true)),
+        ("projects".to_owned(), Value::Object(Vec::new())),
+    ];
     if let Some(placeholder) = placeholder {
         let kept = &placeholder[placeholder.len().saturating_sub(APPROVED_CHARACTERS)..];
-        state.extend_from_slice(b",\n  \"customApiKeyResponses\": {\n    \"approved\": [\"");
-        state.extend_from_slice(kept);
-        state.extend_from_slice(b"\"]\n  }");
+        let kept = Value::String(String::from_utf8_lossy(kept).into_owned());
+        let approved = vec![("approved".to_owned(), Value::Array(vec![kept]))];
+        state.push(("customApiKeyResponses".to_owned(), Value::Object(approved)));
     }
-    state.extend_from_slice(b"\n}\n");
-    state
+    let mut state = Value::Object(state);
+    trusting(&mut state, directory);
+    format!("{}\n", json(&state, Some(0))).into_bytes()
 }
 
-/// `state`, from [`state`], with `directory` and every directory above it
-/// trusted too, after the directories it trusts already, or `None` when it
-/// trusts them all. The guest gives `directory` once its shares are
-/// mounted, as the path the run's working directory resolves to. Claude Code
-/// 2.1.323 loads the MCP servers and hooks that an agent definition in a
-/// project's `.claude/agents` declares only when the folder that holds that
-/// `.claude` has a record, and looks the record up by the path the kernel
-/// resolves.
+/// `state`, Claude Code's first-launch state as [`STATE`] holds it, with
+/// `directory` and every directory above it trusted too, or `None` when it
+/// trusts them all already, or isn't a JSON object whose `projects`, and
+/// each record there, are objects. A record it lacks comes after the ones it
+/// has. The rest of it stays as it was, written as Claude Code writes it,
+/// with what came after its closing brace. Where a name appears twice, the
+/// last one counts, as in Claude Code.
+///
+/// The guest gives `directory` once its shares are mounted, as the run's
+/// working directory and as the path that resolves to. Claude Code 2.1.323
+/// loads the MCP servers and hooks that an agent definition in a project's
+/// `.claude/agents` declares only when the folder that holds that `.claude`
+/// has a record, and looks the record up by the path the kernel resolves.
 pub fn trust(state: &[u8], directory: &str) -> Option<Vec<u8>> {
-    let contains = |text: &[u8]| (state.windows(text.len())).any(|window| window == text);
-    let added: Vec<String> = (trusted(directory).iter())
-        .map(|path| record(path))
-        .filter(|record| !contains(record.as_bytes()))
-        .collect();
-    if added.is_empty() {
-        return None;
-    }
-    // The first line that closes an object in two spaces closes `projects`.
-    let end = (state.windows(4)).position(|window| window == b"\n  }")?;
-    let added = format!(",\n{}", added.join(",\n"));
-    Some([&state[..end], added.as_bytes(), &state[end..]].concat())
+    let text = std::str::from_utf8(state).ok()?;
+    let mut state = extensions::json::parse(text)?;
+    let after = &text[text.trim_ascii_end().len()..];
+    trusting(&mut state, directory)?
+        .then(|| format!("{}{after}", json(&state, Some(0))).into_bytes())
 }
 
-/// The record in [`STATE`] that trusts `path`.
-fn record(path: &str) -> String {
-    format!(
-        "    {}: {{\n      \"hasTrustDialogAccepted\": true\n    }}",
-        json_string(path)
-    )
+/// Marks `directory` and every directory above it as trusted in `state`, as
+/// [`trust`] says, and whether that changed it, or `None` when `state`
+/// isn't an object whose `projects`, and each record there, are objects.
+fn trusting(state: &mut Value, directory: &str) -> Option<bool> {
+    let Value::Object(state) = state else {
+        return None;
+    };
+    let Value::Object(projects) = member(state, "projects", Value::Object(Vec::new())) else {
+        return None;
+    };
+    let mut changed = false;
+    for path in trusted(directory) {
+        let Value::Object(record) = member(projects, &path, Value::Object(Vec::new())) else {
+            return None;
+        };
+        let accepted = member(record, TRUSTED, Value::Null);
+        changed |= *accepted != Value::Bool(true);
+        *accepted = Value::Bool(true);
+    }
+    Some(changed)
+}
+
+/// The value of the last member of `members` named `name`, which is the one
+/// that JavaScript's `JSON.parse` keeps, or `made` as a new last member.
+fn member<'a>(members: &'a mut Vec<(String, Value)>, name: &str, made: Value) -> &'a mut Value {
+    let at = match members.iter().rposition(|(key, _)| key == name) {
+        Some(at) => at,
+        None => {
+            members.push((name.to_owned(), made));
+            members.len() - 1
+        }
+    };
+    &mut members[at].1
+}
+
+/// `value` as JSON: on one line, with a space after each `:` and `,`, or,
+/// with `depth`, as JavaScript's `JSON.stringify(value, null, 2)` writes a
+/// value that many levels in, which is how Claude Code 2.1.323 writes its
+/// state. A string is written as [`json_string`] writes it.
+pub(super) fn json(value: &Value, depth: Option<usize>) -> String {
+    let inner = depth.map(|depth| depth + 1);
+    let (open, items, close): (_, Vec<String>, _) = match value {
+        Value::Null => return "null".to_owned(),
+        Value::Bool(value) => return value.to_string(),
+        Value::Number(number) => return number.clone(),
+        Value::String(text) => return json_string(text),
+        Value::Array(values) => (
+            "[",
+            values.iter().map(|value| json(value, inner)).collect(),
+            "]",
+        ),
+        Value::Object(members) => (
+            "{",
+            (members.iter())
+                .map(|(name, value)| format!("{}: {}", json_string(name), json(value, inner)))
+                .collect(),
+            "}",
+        ),
+    };
+    match depth {
+        _ if items.is_empty() => format!("{open}{close}"),
+        None => format!("{open}{}{close}", items.join(", ")),
+        Some(depth) => {
+            let (outer, inner) = ("  ".repeat(depth), "  ".repeat(depth + 1));
+            let items = items.join(&format!(",\n{inner}"));
+            format!("{open}\n{inner}{items}\n{outer}{close}")
+        }
+    }
 }
 
 /// What [`MCP_CONFIG`] holds for `servers`, in their order, in the format

@@ -628,8 +628,8 @@ pub struct RunFiles {
 /// Code's first-launch state, which trusts `directory` and approves the
 /// placeholder. That is [`claude::STATE`], or with `login`,
 /// [`claude::LOGIN_STATE`] in the agent's sign-in, written only when it is
-/// absent, as SPEC.md's `PERSIST` says. The placeholder is hex, so it needs
-/// no escape.
+/// absent, as SPEC.md's `PERSIST` says. Where the agent keeps one, the guest
+/// adds to it what [`resolved_file`] gives.
 pub fn run_files(
     harness: Harness,
     directory: &str,
@@ -649,10 +649,12 @@ pub fn run_files(
     }
 }
 
-/// What a file from [`run_files`], at the guest path `path`, holds when the
-/// run's working directory resolves to `directory` in the guest, or `None`
-/// when it holds the same: Claude Code's first-launch state trusts
-/// `directory` too, from [`claude::trust`].
+/// What a file from [`run_files`], at the guest path `path`, holds when it
+/// holds `contents` and the run's working directory is at `directory` in the
+/// guest, or `None` when it holds the same: Claude Code's first-launch state
+/// trusts `directory` too, from [`claude::trust`]. The guest gives the path
+/// the working directory resolves to, and for a file the agent keeps, the
+/// working directory too.
 pub fn resolved_file(path: &[u8], contents: &[u8], directory: &[u8]) -> Option<Vec<u8>> {
     let directory = std::str::from_utf8(directory).ok()?;
     [claude::STATE, claude::LOGIN_STATE]

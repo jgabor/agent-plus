@@ -2222,6 +2222,10 @@ moving it over the old one, and writes others in place.
 - Only `AUTH login` persists a sign-in. Without it, `PERSIST home` leaves
   out the harness's login files. Claude Code's `.claude.json` isn't a
   credential file, and the adapter prepares it only when it is absent.
+  When the agent keeps a `.claude.json` already, a run adds to it only what
+  trusts the run's working directory, the directory it resolves to, and
+  every directory above each, as [Run](#run) says, and leaves the rest of
+  it as it was.
 - Without `AUTH login`, the login files are in the store while a run with
   `PERSIST home` lasts. `ap run` removes them when the run ends, and the
   next run removes what a killed run left.

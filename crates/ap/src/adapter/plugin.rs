@@ -572,32 +572,14 @@ fn codex_mcp(servers: &[Server], codex_plugin: bool) -> Vec<u8> {
 fn hooks(events: &[(&str, Vec<&Value>)]) -> Vec<u8> {
     let events: Vec<String> = (events.iter())
         .map(|(event, groups)| {
-            let groups: Vec<String> = groups.iter().map(|group| value(group)).collect();
+            let groups: Vec<String> = groups
+                .iter()
+                .map(|group| claude::json(group, None))
+                .collect();
             format!("    {}: [{}]", json(event), groups.join(", "))
         })
         .collect();
     format!("{{\n  \"hooks\": {{\n{}\n  }}\n}}\n", events.join(",\n")).into_bytes()
-}
-
-/// `value` as JSON, on one line.
-fn value(value: &Value) -> String {
-    match value {
-        Value::Null => "null".to_string(),
-        Value::Bool(true) => "true".to_string(),
-        Value::Bool(false) => "false".to_string(),
-        Value::Number(number) => number.clone(),
-        Value::String(text) => json(text),
-        Value::Array(values) => {
-            let values: Vec<String> = values.iter().map(self::value).collect();
-            format!("[{}]", values.join(", "))
-        }
-        Value::Object(members) => {
-            let members: Vec<String> = (members.iter())
-                .map(|(key, member)| format!("{}: {}", json(key), self::value(member)))
-                .collect();
-            format!("{{{}}}", members.join(", "))
-        }
-    }
 }
 
 fn json(text: &str) -> String {

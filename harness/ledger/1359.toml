@@ -1,0 +1,36 @@
+issue = 1359
+pr = 1603
+commit = "c2c95e17cc6549cf242a5e68d56e0baddb4f3247"
+base = "7322b9ca7b45c1e3133941582a38fdc2a8cf5149"
+date = "2026-12-03"
+host = "linux-x86_64"
+spec = { proven = 950, promises = 1240 }
+journey = { passing = 13, steps = 19 }
+reason = ""
+
+[budgets]
+binary_bytes = 9634768
+boot_ms = 77.78
+idle_mib = 58.31
+kernel_bytes = 15654944
+noop_build_ms = 1.26
+os_bytes = 183574528
+run_ms = 113.08
+version_ms = 0.24
+
+[seconds]
+slot = 460.8
+place = 0.0
+activity_lock = 0.0
+handoff = 38.1
+start = 9.3
+lint = 25.4
+tests = 384.2
+journey = 125.0
+bench = 30.3
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.6, 5 = 18.7, 6 = 0.1, 7 = 0.7, 8 = 52.4, 9 = 0.7, 10 = 5.0, 11 = 6.8, 14 = 15.9, 15 = 2.7, 16 = 0.0, 17 = 0.0 }
+programs = [{ package = "xtask", name = "tests/merge_refresh.rs", seconds = 163.2, tests = 77, longest = { name = "refresh::a_refresh_keeps_a_pr_that_github_fails_after_its_proof", seconds = 63.0 }, sum = 2317.6 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 155.7, tests = 57, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 104.4 }, sum = 1897.4 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 133.1, tests = 37, longest = { name = "mains_xtask::a_checkout_behind_main_proves_a_pr_with_the_xtask_of_main", seconds = 113.1 }, sum = 1403.4 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 130.5, tests = 35, longest = { name = "slot::a_label_the_checks_do_not_read_can_change_during_the_proof", seconds = 116.1 }, sum = 1431.5 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 116.3, tests = 22, longest = { name = "timeout::a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout", seconds = 104.0 }, sum = 1370.1 }, { package = "xtask", name = "tests/nightly.rs", seconds = 90.3, tests = 98, longest = { name = "a_hung_fuzz_target_is_killed_and_fails", seconds = 31.2 }, sum = 1337.0 }, { package = "ap", name = "tests/build.rs", seconds = 79.0, tests = 174, longest = { name = "a_plugin_with_several_manifests_is_read_from_the_harness_s_own_first", seconds = 74.6 }, sum = 583.1 }, { package = "xtask", name = "tests/bisect.rs", seconds = 72.2, tests = 17, longest = { name = "the_revert_is_prepared_after_the_issue_hears_of_it", seconds = 72.1 }, sum = 836.5 }, { package = "xtask", name = "tests/base.rs", seconds = 64.1, tests = 34, longest = { name = "a_level_spec_count_says_the_pr_needs_a_hill_line", seconds = 53.9 }, sum = 953.8 }, { package = "xtask", name = "tests/floors.rs", seconds = 62.8, tests = 32, longest = { name = "a_built_package_sharing_a_name_and_version_still_fails", seconds = 40.4 }, sum = 833.2 }]
+
+[downloads]
+layers = 1
+files = 4

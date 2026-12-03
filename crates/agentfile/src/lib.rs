@@ -25,7 +25,7 @@ pub use grants::{
 };
 mod network;
 pub use network::{
-    Destination, Network, NetworkRule, Policy, Scheme, Sign, most_specific, name_rule,
+    Destination, Network, NetworkRule, Policy, Scheme, Sign, address_rule, name_rule,
     normal as normal_host, under as name_under, unescape_unreserved, with_typed_network,
 };
 mod paths;

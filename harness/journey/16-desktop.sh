@@ -9,8 +9,7 @@ set -eu
 # position, type into its field, and read the window's new title from the
 # window list. Then they close that window, launch another, click and type
 # in it as one batch, and press the button again by its name in the window's
-# UI tree. Nothing
-# needs the internet in the guest, or a display on the host.
+# UI tree. Nothing needs the internet in the guest, or a display on the host.
 
 # The journey puts the fake harness next to `ap`. It reaches the agent as its
 # Claude Code, as in step 7.

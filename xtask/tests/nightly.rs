@@ -2319,7 +2319,10 @@ while [ ! -e "$d/inner" ]; do sleep 0.1; done
         .args(["--user", "--scope", "--quiet", "--collect"])
         .arg(format!("--slice={}", slice.0))
         .args(["--", env!("CARGO_BIN_EXE_xtask"), "nightly"])
-        .env("XTASK_MUTATION_SECONDS", common::LIMIT.as_secs().to_string())
+        .env(
+            "XTASK_MUTATION_SECONDS",
+            common::LIMIT.as_secs().to_string(),
+        )
         .output()
         .unwrap();
     let inner = repo.read_bin("inner");

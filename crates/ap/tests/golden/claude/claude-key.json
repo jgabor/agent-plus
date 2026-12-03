@@ -6,6 +6,8 @@
     }
   },
   "customApiKeyResponses": {
-    "approved": ["cdef0123456789abcdef"]
+    "approved": [
+      "cdef0123456789abcdef"
+    ]
   }
 }

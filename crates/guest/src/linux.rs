@@ -43,6 +43,11 @@ const O_NOCTTY: c_int = 0o400;
 const O_CLOEXEC: c_int = 0o2000000;
 /// Linux's `O_NOFOLLOW` on x86_64.
 pub const O_NOFOLLOW: c_int = 0o400000;
+/// Linux's `O_NONBLOCK` on x86_64.
+pub const O_NONBLOCK: c_int = 0o4000;
+/// Linux's `ELOOP`, which an open with [`O_NOFOLLOW`] fails with at a
+/// symlink.
+pub const ELOOP: i32 = 40;
 const TIOCSCTTY: c_ulong = 0x540E;
 const TIOCSWINSZ: c_ulong = 0x5414;
 // _IOW('T', 0x31, int)

@@ -1219,7 +1219,7 @@ fn a_runs_state_also_trusts_the_directory_its_working_directory_resolves_to() {
     let approved = &placeholder[12..];
     let approved = std::str::from_utf8(approved).unwrap();
     assert!(state.ends_with(&format!(
-        "\n  }},\n  \"customApiKeyResponses\": {{\n    \"approved\": [\"{approved}\"]\n  }}\n}}\n"
+        "\n  }},\n  \"customApiKeyResponses\": {{\n    \"approved\": [\n      \"{approved}\"\n    ]\n  }}\n}}\n"
     )));
     // A directory it trusts already, a path that isn't text, and another
     // file change nothing.
@@ -1244,6 +1244,78 @@ fn a_runs_state_also_trusts_the_directory_its_working_directory_resolves_to() {
         trusted(&state).ends_with(&["/home/agent/work/a".to_owned()]),
         "{state}"
     );
+}
+
+// Claude Code keeps a record for each directory it ran in, which trusts it
+// only once you accept the trust dialog, and writes its state as
+// `JSON.stringify(state, null, 2)` does.
+// spec(PERSIST): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says, and changes nothing else the file holds.
+// spec(PERSIST): It writes the file in the layout Claude Code writes, and can escape a character in a string another way, such as a newline as `\u000a`.
+// spec(PERSIST): It leaves alone a kept `.claude.json` that isn't a regular file holding a JSON object that `ap` can read, or whose `projects`, if it has one, or a record there, isn't an object.
+#[test]
+fn a_kept_state_gains_only_the_trust_it_lacks() {
+    let path = claude::LOGIN_STATE.as_bytes();
+    let trust = |kept: &str, directory: &str| {
+        ap::adapter::resolved_file(path, kept.as_bytes(), directory.as_bytes())
+            .map(|state| String::from_utf8(state).unwrap())
+    };
+    let kept = "{\n  \"tips\": {\n    \"a\": 1.50e3,\n    \"b\": [\n      null,\n      \"\\u00e9 \\\"x\\\"\"\n    ]\n  },\n  \
+                \"projects\": {\n    \"/\": {\n      \"hasTrustDialogAccepted\": true\n    },\n    \
+                \"/a\": {\n      \"mcpServers\": {},\n      \"hasTrustDialogAccepted\": false\n    },\n    \
+                \"/a/b\": {\n      \"allowedTools\": []\n    },\n    \
+                \"/a/b\": {\n      \"hasTrustDialogAccepted\": \"no\"\n    }\n  }\n}\n\n";
+    let state = trust(kept, "/a/b/c").expect("no new records");
+    // The record a JSON reader in JavaScript keeps for a name is the last.
+    let trusted = kept
+        .replace(
+            "\"hasTrustDialogAccepted\": false",
+            "\"hasTrustDialogAccepted\": true",
+        )
+        .replace(
+            "\"hasTrustDialogAccepted\": \"no\"",
+            "\"hasTrustDialogAccepted\": true",
+        )
+        .replace(
+            "\n    }\n  }\n}",
+            "\n    },\n    \"/a/b/c\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  }\n}",
+        );
+    // A string is written with what it holds, if not as it was written.
+    let trusted = trusted.replace("\\u00e9", "\u{e9}");
+    assert_eq!(state, trusted);
+    assert_eq!(trust(&state, "/a/b/c"), None);
+    assert_eq!(trust(&state, "/a"), None);
+
+    // A record where nothing records its directory goes last, and so do
+    // the projects where nothing records them.
+    let state = trust("{\"projects\":{\"/\":{\"a\":1}}}", "/x").unwrap();
+    let records = "\"/\": {\n      \"a\": 1,\n      \"hasTrustDialogAccepted\": true\n    },\n    \
+                   \"/x\": {\n      \"hasTrustDialogAccepted\": true\n    }";
+    assert_eq!(
+        state,
+        format!("{{\n  \"projects\": {{\n    {records}\n  }}\n}}")
+    );
+    let state = trust("{\"a\":true}", "/").unwrap();
+    assert_eq!(
+        state,
+        "{\n  \"a\": true,\n  \"projects\": {\n    \"/\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  }\n}"
+    );
+
+    // A newline in a string is escaped another way than Claude Code's.
+    let state = trust("{\"a\": \"x\\ny\", \"projects\": {\"/\": {}}}", "/").unwrap();
+    assert!(state.starts_with("{\n  \"a\": \"x\\u000ay\",\n"), "{state}");
+
+    // A state that isn't JSON, or isn't shaped as Claude Code's, stays as
+    // it was.
+    for kept in [
+        "not json",
+        "[]",
+        "{\"projects\": []}",
+        "{\"projects\": {\"/\": true}}",
+        "{\"projects\": {\"/x\": true}}",
+        "{\"projects\": {}} {}",
+    ] {
+        assert_eq!(trust(kept, "/"), None, "{kept}");
+    }
 }
 
 /// The directories that `state`, Claude Code's, trusts, in its order.

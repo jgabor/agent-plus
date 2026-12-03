@@ -35,7 +35,9 @@
 //! handle it was written with, with what a [`Resolved`] gives for that path.
 //! Then each file the host gives to write only when absent is written, with
 //! what a [`Resolved`] gives too, where nothing is at its path, and belongs
-//! to `agent`. A share's files already do.
+//! to `agent`. A share's files already do. Where the agent keeps a regular
+//! file at its path, what a [`Resolved`] gives for the working directory,
+//! and then for the path that resolves to, replaces it by rename.
 //!
 //! A start with a terminal runs the harness in a new one, which it gets as
 //! its controlling terminal, and owns. What the terminal shows goes to the
@@ -199,8 +201,9 @@ impl Split for File {
 /// Opens a new connection to this port on the host.
 pub type Connect = fn(u32) -> io::Result<File>;
 
-/// What a file the host gave holds instead, when the working directory
-/// resolves to this path, or `None` when it holds the same.
+/// What a file holds instead, when the working directory is at this path,
+/// or `None` when it holds the same. The file is one the host gave, or the
+/// one the agent keeps in place of it.
 pub type Resolved = fn(&GuestFile, &[u8]) -> Option<Vec<u8>>;
 
 /// Serves requests until the host hangs up, or until a harness has ended.
@@ -465,11 +468,13 @@ pub fn place(root: &Path, file: &GuestFile) -> io::Result<File> {
     Ok(written)
 }
 
-/// Writes `contents` at `path`, with mode 644, only if nothing is there,
-/// not even a symlink, and gives it to `agent` if it isn't the agent's
-/// already. It is written whole beside `path` first, and renamed there, so
-/// another run that shares the directory never finds it part written.
-fn place_if_absent(path: &Path, contents: &[u8]) -> io::Result<()> {
+/// Writes `contents` at `path`, with `mode`, and gives it to `agent` if it
+/// isn't the agent's already. It is written whole beside `path` first, and
+/// renamed there, so another run that shares the directory never finds it
+/// part written. With `over`, it replaces what is at `path`. Without, it is
+/// placed only if nothing is there, not even a symlink. Returns whether it
+/// was placed.
+fn place_by_rename(path: &Path, contents: &[u8], mode: u32, over: bool) -> io::Result<bool> {
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let unique = fs::read_to_string("/proc/sys/kernel/random/uuid")?;
     let mut beside = OsString::from(".");
@@ -479,23 +484,72 @@ fn place_if_absent(path: &Path, contents: &[u8]) -> io::Result<()> {
     let mut written = File::options()
         .write(true)
         .create_new(true)
-        .mode(0o644)
+        .mode(mode)
         .open(&beside)?;
     let placed = written.write_all(contents).and_then(|()| {
+        written.set_permissions(fs::Permissions::from_mode(mode))?;
         let metadata = written.metadata()?;
         if (metadata.uid(), metadata.gid()) != (ID, ID) {
             fchown(&written, Some(ID), Some(ID))?;
         }
-        linux::rename_unless_there(&beside, path)
+        match over {
+            true => fs::rename(&beside, path),
+            false => linux::rename_unless_there(&beside, path),
+        }
     });
     match placed {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => fs::remove_file(&beside),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            fs::remove_file(&beside).map(|()| false)
+        }
         Err(error) => {
             let _ = fs::remove_file(&beside);
             Err(error)
         }
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(true),
     }
+}
+
+/// Adds to the file the agent keeps at `path`, in place of `file`, what
+/// `resolved` gives for each of `directories` in turn. The file is replaced
+/// by rename, as Claude Code replaces it, and keeps its mode. A path that
+/// isn't a regular file stays as it is, even a symlink to one. Returns
+/// whether anything was at `path`.
+fn add_to_kept(
+    path: &Path,
+    file: &GuestFile,
+    directories: &[&[u8]],
+    resolved: Resolved,
+) -> io::Result<bool> {
+    let kept = File::options()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | linux::O_NONBLOCK)
+        .open(path);
+    let kept = match kept {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.raw_os_error() == Some(linux::ELOOP) => return Ok(true),
+        kept => kept?,
+    };
+    let metadata = kept.metadata()?;
+    if !metadata.is_file() {
+        return Ok(true);
+    }
+    let mut contents = Vec::new();
+    (&kept).read_to_end(&mut contents)?;
+    let mut kept = GuestFile {
+        path: file.path.clone(),
+        contents,
+    };
+    let mut changed = false;
+    for directory in directories {
+        if let Some(contents) = resolved(&kept, directory) {
+            kept.contents = contents;
+            changed = true;
+        }
+    }
+    if changed {
+        place_by_rename(path, &kept.contents, metadata.mode() & 0o777, true)?;
+    }
+    Ok(true)
 }
 
 /// What the root has at each of `paths` beneath `directory`, with the path
@@ -780,12 +834,26 @@ fn harness(start: &Start, resolved: Resolved) -> Result<Command, String> {
                 .map_err(|error| format!("can't write {path}: {error}"))?;
         }
     }
+    // A file the agent keeps gets what the run adds to it, for the
+    // working directory, and for the path that resolves to.
+    let mut directories = vec![directory.as_bytes()];
+    if moved {
+        directories.push(real.as_os_str().as_bytes());
+    }
     for file in &start.absent_files {
         let contents = resolve(file);
         let contents = contents.as_deref().unwrap_or(&file.contents);
         let path = Path::new(OsStr::from_bytes(&file.path));
-        place_if_absent(path, contents)
-            .map_err(|error| format!("can't write {}: {error}", path.display()))?;
+        let write = || -> io::Result<()> {
+            if place_by_rename(path, contents, 0o644, false)?
+                || add_to_kept(path, file, &directories, resolved)?
+            {
+                return Ok(());
+            }
+            // Something removed the kept file between the two.
+            place_by_rename(path, contents, 0o644, false).map(drop)
+        };
+        write().map_err(|error| format!("can't write {}: {error}", path.display()))?;
     }
     let prompt = match &start.prompt {
         Some(prompt) => prompt.clone(),

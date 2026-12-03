@@ -124,14 +124,14 @@ impl Drop for Scratch {
 /// what `/json/version` gives on one line. Then it drives Chromium through
 /// DevTools, with Node.js's WebSocket: Chromium sends `Authorization`, with
 /// the placeholder in the secret's variable, on each request, and loads
-/// `url`. The script prints the page's location once it has loaded.
+/// `url`. The script prints the page's status, or why it failed.
 fn script(url: &str) -> String {
     format!(
         r#"
 set -eu
 curl -sS --max-time 60 http://127.0.0.1:999/mcp -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
-  -d '{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"launch","arguments":{{"command":["chromium","--remote-debugging-port=9222","about:blank"]}}}}}}' >&2
+  -d '{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"launch","arguments":{{"command":["chromium","about:blank"]}}}}}}' >&2
 for _ in $(seq 600); do
   version=$(curl -sf --max-time 5 http://127.0.0.1:9222/json/version | tr -d '\n') && break
   sleep 0.1
@@ -143,12 +143,16 @@ const pages = await (await fetch("http://127.0.0.1:9222/json/list")).json();
 const page = pages.find((target) => target.type === "page");
 const socket = new WebSocket(page.webSocketDebuggerUrl);
 const waiting = new Map();
-let loaded;
-const load = new Promise((resolve) => (loaded = resolve));
+let done;
+const finished = new Promise((resolve) => (done = resolve));
 socket.onmessage = (event) => {{
   const message = JSON.parse(event.data);
   if (waiting.has(message.id)) waiting.get(message.id)(message);
-  if (message.method === "Page.loadEventFired") loaded();
+  const params = message.params;
+  if (params?.type !== "Document") return;
+  if (message.method === "Network.responseReceived")
+    done(`status ${{params.response.status}} ${{params.response.url}}`);
+  if (message.method === "Network.loadingFailed") done(`failed ${{params.errorText}}`);
 }};
 await new Promise((resolve) => (socket.onopen = resolve));
 let id = 0;
@@ -157,19 +161,17 @@ const send = (method, params = {{}}) =>
     waiting.set(++id, resolve);
     socket.send(JSON.stringify({{ id, method, params }}));
   }});
-await send("Page.enable");
 await send("Network.enable");
 await send("Network.setExtraHTTPHeaders", {{ headers: {{ Authorization: "Bearer " + secret }} }});
 await send("Page.navigate", {{ url }});
-await load;
-const shown = await send("Runtime.evaluate", {{ expression: "location.href" }});
-console.log("loaded " + shown.result.result.value);
+console.log(await finished);
 process.exit(0);
 ' '{url}' "$SECRET"
 "#
     )
 }
 
+// spec(SECRET): `ap` installs it in the guest's system store and Chromium's policy, and sets `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO`, because many tools ignore the system store.
 // spec(OS): Chromium that `launch` starts listens for DevTools on `127.0.0.1:9222` in the guest, where MCP browser tools in the guest can use it.
 #[test]
 fn chromium_trusts_the_run_s_authority_and_serves_devtools() {
@@ -212,9 +214,13 @@ fn chromium_trusts_the_run_s_authority_and_serves_devtools() {
             && line.contains("\"webSocketDebuggerUrl\": \"ws://127.0.0.1:9222/devtools/browser/")),
         "{stdout}{stderr}"
     );
-    // Chromium loaded the page itself, not an error page, so it trusted the
+    // Chromium got the upstream's answer, a 404, so it trusted the
     // certificate that the proxy made with the run's authority.
-    assert_eq!(lines.get(1), Some(&&*format!("loaded {url}")), "{stdout}{stderr}");
+    assert_eq!(
+        lines.get(1),
+        Some(&&*format!("status 404 {url}")),
+        "{stdout}{stderr}"
+    );
     assert_eq!(browsed.status.code(), Some(0), "{browsed:?}");
 
     let stopped = scratch.ap(&["stop", &name]);

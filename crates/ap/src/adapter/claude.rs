@@ -267,8 +267,9 @@ pub fn state(directory: &str, placeholder: Option<&[u8]>) -> Vec<u8> {
 /// `directory` and every directory above it trusted too, or `None` when it
 /// trusts them all already, or isn't a JSON object whose `projects`, and
 /// each record there, are objects. A record it lacks comes after the ones it
-/// has. The rest of it stays as it was, written as Claude Code writes it,
-/// with what came after its closing brace. Where a name appears twice, the
+/// has. The rest of what it holds stays the same, in the layout Claude Code
+/// writes, with what came after its closing brace, though a string can be
+/// escaped as [`json_string`] escapes it. Where a name appears twice, the
 /// last one counts, as in Claude Code.
 ///
 /// The guest gives `directory` once its shares are mounted, as the run's
@@ -294,6 +295,9 @@ fn trusting(state: &mut Value, directory: &str) -> Option<bool> {
     let Value::Object(projects) = member(state, "projects", Value::Object(Vec::new())) else {
         return None;
     };
+    if !(projects.iter()).all(|(_, record)| matches!(record, Value::Object(_))) {
+        return None;
+    }
     let mut changed = false;
     for path in trusted(directory) {
         let Value::Object(record) = member(projects, &path, Value::Object(Vec::new())) else {

@@ -509,40 +509,33 @@ fn place_by_rename(path: &Path, contents: &[u8], mode: u32, over: bool) -> io::R
     }
 }
 
-/// The most of a file the agent keeps that the guest reads to add to it.
-/// Claude Code's first-launch state takes kilobytes.
-const KEPT_MAX: u64 = 16 << 20;
-
 /// Adds to the file the agent keeps at `path`, in place of `file`, what
 /// `resolved` gives for each of `directories` in turn. The file is replaced
 /// by rename, as Claude Code replaces it, and keeps its mode. A path that
-/// isn't a regular file, and a file longer than [`KEPT_MAX`], stay as they
-/// are, and so does a path where nothing is any more.
+/// isn't a regular file stays as it is. The share server already shows the
+/// guest no symlink, so `O_NOFOLLOW` only makes sure. Returns whether
+/// anything was at `path`.
 fn add_to_kept(
     path: &Path,
     file: &GuestFile,
     directories: &[&[u8]],
     resolved: Resolved,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let kept = File::options()
         .read(true)
         .custom_flags(O_NOFOLLOW | linux::O_NONBLOCK)
         .open(path);
     let kept = match kept {
-        // Another run that shares it can have just removed it.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) if error.raw_os_error() == Some(linux::ELOOP) => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.raw_os_error() == Some(linux::ELOOP) => return Ok(true),
         kept => kept?,
     };
     let metadata = kept.metadata()?;
     if !metadata.is_file() {
-        return Ok(());
+        return Ok(true);
     }
     let mut contents = Vec::new();
-    kept.take(KEPT_MAX + 1).read_to_end(&mut contents)?;
-    if contents.len() as u64 > KEPT_MAX {
-        return Ok(());
-    }
+    (&kept).read_to_end(&mut contents)?;
     let mut kept = GuestFile {
         path: file.path.clone(),
         contents,
@@ -557,7 +550,7 @@ fn add_to_kept(
     if changed {
         place_by_rename(path, &kept.contents, metadata.mode() & 0o777, true)?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// What the root has at each of `paths` beneath `directory`, with the path
@@ -852,12 +845,16 @@ fn harness(start: &Start, resolved: Resolved) -> Result<Command, String> {
         let contents = resolve(file);
         let contents = contents.as_deref().unwrap_or(&file.contents);
         let path = Path::new(OsStr::from_bytes(&file.path));
-        (place_by_rename(path, contents, 0o644, false))
-            .and_then(|placed| match placed {
-                true => Ok(()),
-                false => add_to_kept(path, file, &directories, resolved),
-            })
-            .map_err(|error| format!("can't write {}: {error}", path.display()))?;
+        let write = || -> io::Result<()> {
+            if place_by_rename(path, contents, 0o644, false)?
+                || add_to_kept(path, file, &directories, resolved)?
+            {
+                return Ok(());
+            }
+            // Something removed the kept file between the two.
+            place_by_rename(path, contents, 0o644, false).map(drop)
+        };
+        write().map_err(|error| format!("can't write {}: {error}", path.display()))?;
     }
     let prompt = match &start.prompt {
         Some(prompt) => prompt.clone(),

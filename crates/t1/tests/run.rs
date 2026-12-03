@@ -4073,8 +4073,9 @@ fn auth_login_keeps_claude_code_s_sign_in_between_runs() {
 // Claude Code writes its state as `JSON.stringify(state, null, 2)` does,
 // with no newline at the end, and keeps a record for each directory it ran
 // in, which trusts it only once you accept the trust dialog.
-// spec(PERSIST): When the agent keeps a `.claude.json` already, a run adds to it only what trusts the run's working directory, the directory it resolves to, and every directory above each, as [Run](#run) says, and keeps the rest of what it holds.
-// spec(PERSIST): The run writes it as Claude Code does, and leaves alone one that isn't a regular file holding a JSON object shaped as Claude Code writes it.
+// spec(PERSIST): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says, and changes nothing else the file holds.
+// spec(PERSIST): It writes the file in the layout Claude Code writes, and can escape a character in a string another way, such as a newline as `\u000a`.
+// spec(PERSIST): It leaves alone a kept `.claude.json` that isn't a regular file holding a JSON object whose `projects`, and each record there, are objects.
 // spec(Run): Each run also marks its working directory and every directory above it as trusted, so an interactive run whose working directory is in a git repository doesn't ask whether to trust it.
 // spec(Run): Each run also marks the directory its working directory resolves to, and every directory above it, as trusted, so Claude Code loads the MCP servers and hooks that a project's agent definitions in `.claude/agents` declare even when the working directory goes through a symlink.
 #[test]
@@ -4138,6 +4139,15 @@ fn auth_login_trusts_the_working_directory_in_a_kept_claude_json() {
     assert_eq!(
         fs::read_link(tree.join(".claude.json")).unwrap(),
         Path::new("settings.json")
+    );
+    // And a directory there.
+    fs::remove_file(tree.join(".claude.json")).unwrap();
+    fs::create_dir(tree.join(".claude.json")).unwrap();
+    not_signed_in(&scratch, "kept");
+    assert!(
+        fs::symlink_metadata(tree.join(".claude.json"))
+            .unwrap()
+            .is_dir()
     );
 }
 

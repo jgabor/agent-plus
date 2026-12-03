@@ -1249,8 +1249,9 @@ fn a_runs_state_also_trusts_the_directory_its_working_directory_resolves_to() {
 // Claude Code keeps a record for each directory it ran in, which trusts it
 // only once you accept the trust dialog, and writes its state as
 // `JSON.stringify(state, null, 2)` does.
-// spec(PERSIST): When the agent keeps a `.claude.json` already, a run adds to it only what trusts the run's working directory, the directory it resolves to, and every directory above each, as [Run](#run) says, and keeps the rest of what it holds.
-// spec(PERSIST): The run writes it as Claude Code does, and leaves alone one that isn't a regular file holding a JSON object shaped as Claude Code writes it.
+// spec(PERSIST): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says, and changes nothing else the file holds.
+// spec(PERSIST): It writes the file in the layout Claude Code writes, and can escape a character in a string another way, such as a newline as `\u000a`.
+// spec(PERSIST): It leaves alone a kept `.claude.json` that isn't a regular file holding a JSON object whose `projects`, and each record there, are objects.
 #[test]
 fn a_kept_state_gains_only_the_trust_it_lacks() {
     let path = claude::LOGIN_STATE.as_bytes();
@@ -1299,6 +1300,10 @@ fn a_kept_state_gains_only_the_trust_it_lacks() {
         "{\n  \"a\": true,\n  \"projects\": {\n    \"/\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  }\n}"
     );
 
+    // A newline in a string is escaped another way than Claude Code's.
+    let state = trust("{\"a\": \"x\\ny\", \"projects\": {\"/\": {}}}", "/").unwrap();
+    assert!(state.starts_with("{\n  \"a\": \"x\\u000ay\",\n"), "{state}");
+
     // A state that isn't JSON, or isn't shaped as Claude Code's, stays as
     // it was.
     for kept in [
@@ -1306,6 +1311,7 @@ fn a_kept_state_gains_only_the_trust_it_lacks() {
         "[]",
         "{\"projects\": []}",
         "{\"projects\": {\"/\": true}}",
+        "{\"projects\": {\"/x\": true}}",
         "{\"projects\": {}} {}",
     ] {
         assert_eq!(trust(kept, "/"), None, "{kept}");

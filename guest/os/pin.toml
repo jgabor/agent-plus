@@ -17,4 +17,4 @@ sha256 = "262b7782fc891a7aa254ada044385b3abb207361211f374280e6ca7e144ebfe2"
 [compositor]
 version = "13-ap.1"
 url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-compositor-13-ap.1/compositor.erofs"
-sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+sha256 = "f0d428364e089eb76480a920c3f2064fd109d50030818f7b75fd78274f556410"

@@ -10,6 +10,7 @@ use guest::mcp::{self, Carried};
 use guest::protocol::{Point, ToCompositor, Window};
 use std::fs::File;
 use std::io::{self, Write};
+use std::mem;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -20,7 +21,9 @@ use vmm::gpu::{LIMIT, QUIET};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_compositor::WlCompositor;
+use wayland_client::protocol::wl_pointer::{self, ButtonState, WlPointer};
 use wayland_client::protocol::wl_registry::WlRegistry;
+use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_shm::{self, WlShm};
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -56,6 +59,8 @@ impl Opened {
         let wl_compositor: WlCompositor = globals.bind(&handle, 1..=6, ()).unwrap();
         let shm: WlShm = globals.bind(&handle, 1..=1, ()).unwrap();
         let wm_base: XdgWmBase = globals.bind(&handle, 1..=6, ()).unwrap();
+        let seat: WlSeat = globals.bind(&handle, 1..=5, ()).unwrap();
+        seat.get_pointer(&handle, ());
         let surface = wl_compositor.create_surface(&handle, ());
         let xdg_surface = wm_base.get_xdg_surface(&surface, &handle, ());
         let toplevel = xdg_surface.get_toplevel(&handle, ());
@@ -144,6 +149,14 @@ impl Opened {
         self.queue.roundtrip(&mut self.client).unwrap();
     }
 
+    /// What the pointer told the window since this last asked, once the
+    /// compositor has handled everything it already has.
+    fn pointed(&mut self, compositor: &Compositor) -> Vec<&'static str> {
+        compositor.windows();
+        self.queue.roundtrip(&mut self.client).unwrap();
+        mem::take(&mut self.client.pointed)
+    }
+
     /// Destroys the window. Returns once the compositor has handled it.
     fn close(mut self) {
         self.toplevel.destroy();
@@ -227,24 +240,82 @@ fn moved(window: u32, x: u16, y: u16, size: Option<(u16, u16)>) -> ToCompositor 
     }
 }
 
-/// Clicks the left button at `x` and `y`, as the pointer would.
-fn click(compositor: &Compositor, x: i32, y: i32) {
-    const BTN_LEFT: u16 = 0x110;
-    let event = |kind, code, value| Event {
+/// One event from the pointer.
+fn event(kind: u16, code: u16, value: i32) -> Event {
+    Event {
         kind,
         code,
         value,
         time: 0,
-    };
+    }
+}
+
+/// Clicks the left button at `x` and `y`, as the pointer would.
+fn click(compositor: &Compositor, x: i32, y: i32) {
+    let mut events = vec![event(EV_ABS, ABS_X, x), event(EV_ABS, ABS_Y, y)];
+    events.extend(pressed());
+    compositor.input(events);
+}
+
+/// Clicks the left button where the pointer is, as the kernel reports a
+/// click at the pointer's own position, with no motion.
+fn press(compositor: &Compositor) {
+    compositor.input(pressed());
+}
+
+/// The left button's press and release, each in a report of its own.
+fn pressed() -> Vec<Event> {
+    const BTN_LEFT: u16 = 0x110;
     let report = event(EV_SYN, SYN_REPORT, 0);
-    compositor.input(vec![
-        event(EV_ABS, ABS_X, x),
-        event(EV_ABS, ABS_Y, y),
+    vec![
         event(EV_KEY, BTN_LEFT, 1),
         report,
         event(EV_KEY, BTN_LEFT, 0),
         report,
-    ]);
+    ]
+}
+
+// spec(OS): | `click` | `x`, `y`, and optionally `button` (`left`, `middle`, or `right`, `left` by default) and `count` (1 by default, 2 for a double click) | Moves the pointer there and clicks |
+#[test]
+fn a_click_reaches_the_window_under_a_pointer_that_did_not_move() {
+    let compositor = Compositor::start("compositor-pointer");
+    let directory = &compositor.directory.link;
+    let clicked = ["enter", "press", "release"];
+    click(&compositor, 10, 10);
+
+    // A window opens under the pointer.
+    let mut under = Opened::new(&compositor, "under", None);
+    under.show(&directory.join("under"), 100, 50, 0);
+    press(&compositor);
+    assert_eq!(under.pointed(&compositor), clicked);
+
+    // A window opens over it.
+    let mut over = Opened::new(&compositor, "over", None);
+    over.show(&directory.join("over"), 40, 40, 0);
+    press(&compositor);
+    assert_eq!(over.pointed(&compositor), clicked);
+    assert_eq!(under.pointed(&compositor), ["leave"]);
+
+    // The window over it closes.
+    over.close();
+    press(&compositor);
+    assert_eq!(under.pointed(&compositor), clicked);
+
+    // A window opens over it, then moves away.
+    let mut moving = Opened::new(&compositor, "moving", None);
+    moving.show(&directory.join("moving"), 40, 40, 0);
+    press(&compositor);
+    assert_eq!(moving.pointed(&compositor), clicked);
+    assert_eq!(under.pointed(&compositor), ["leave"]);
+    assert_eq!(
+        ask(&compositor, moved(3, 200, 200, None)),
+        Ok(Carried::Settled)
+    );
+    press(&compositor);
+    assert_eq!(under.pointed(&compositor), clicked);
+    assert_eq!(moving.pointed(&compositor), ["leave"]);
+
+    compositor.stop();
 }
 
 // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
@@ -534,6 +605,31 @@ struct Client {
     /// The size of the last configure.
     size: (i32, i32),
     asked_to_close: bool,
+    /// What the pointer told the window: `enter`, `leave`, `press`, and
+    /// `release`.
+    pointed: Vec<&'static str>,
+}
+
+impl Dispatch<WlPointer, ()> for Client {
+    fn event(
+        client: &mut Self,
+        _: &WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let heard = match event {
+            wl_pointer::Event::Enter { .. } => "enter",
+            wl_pointer::Event::Leave { .. } => "leave",
+            wl_pointer::Event::Button { state, .. } => match state.into_result() {
+                Ok(ButtonState::Pressed) => "press",
+                _ => "release",
+            },
+            _ => return,
+        };
+        client.pointed.push(heard);
+    }
 }
 
 impl Dispatch<XdgToplevel, ()> for Client {
@@ -598,5 +694,6 @@ impl Dispatch<XdgSurface, ()> for Client {
 delegate_noop!(Client: WlCompositor);
 delegate_noop!(Client: WlShmPool);
 delegate_noop!(Client: ignore WlShm);
+delegate_noop!(Client: ignore WlSeat);
 delegate_noop!(Client: ignore WlSurface);
 delegate_noop!(Client: ignore WlBuffer);

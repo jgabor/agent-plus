@@ -383,14 +383,23 @@ fn a_layer_whose_digest_is_not_the_pin_is_refused_and_not_stored() {
     assert_eq!(files(&root), Vec::<PathBuf>::new());
 }
 
+/// Each OS layer's pin names the layer in its own release.
 #[test]
-fn the_pin_names_the_os_layer_in_pin_toml() {
+fn the_pins_name_each_os_layer_in_pin_toml() {
     let toml = include_str!("../../../guest/os/pin.toml");
-    let pin = fetch::os();
-    assert!(toml.contains(&format!("url = \"{}\"", pin.url)));
-    assert!(toml.contains(&format!("sha256 = \"{}\"", pin.sha256)));
-    assert!(pin.url.starts_with("https://"));
-    assert_eq!(pin.sha256.len(), 64);
+    for name in ["minimal", "standard", "desktop", "compositor"] {
+        let pin = fetch::os(name);
+        let version = fetch::os_version(name);
+        assert_eq!(
+            pin.url,
+            format!(
+                "https://github.com/jgabor/agent-plus-guest/releases/download/\
+                 os-{name}-{version}/{name}.erofs"
+            )
+        );
+        assert!(toml.contains(&format!("sha256 = \"{}\"", pin.sha256)));
+        assert_eq!(pin.sha256.len(), 64);
+    }
 }
 
 #[test]
@@ -435,8 +444,9 @@ fn a_head_longer_than_64_kib_is_refused_without_a_retry() {
 #[test]
 fn a_body_of_exactly_the_most_a_download_may_hold_is_accepted() {
     // The server sends less than it says, so the download ends early, after
-    // the length was accepted.
-    let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 1073741824\r\n\r\nbody".to_vec();
+    // the length was accepted. The most is 4 GiB, since the `standard` OS
+    // layer alone holds more than 1 GiB.
+    let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 4294967296\r\n\r\nbody".to_vec();
     let server = Server::start(|_| vec![("/vmlinux", reply)]);
     fails_and_stores_nothing(&server, "most", "/vmlinux", BODY_SHA256, "ended early");
 }

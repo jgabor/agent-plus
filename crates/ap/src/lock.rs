@@ -14,11 +14,14 @@
 //!
 //! ```text
 //! OS minimal 13-ap.2 92bc91d05…
+//! OS standard 13-ap.1 2f49eb187…
 //! ```
 //!
-//! `OS` holds the OS image's tier, its version, and the SHA-256 digest of
-//! its layer, which [`Image::url`] downloads. A lockfile with no `OS` line
-//! gets the image `ap` pins, [`Image::pinned`].
+//! Each `OS` line holds one layer of the OS image, as [`OsLayer`] names it,
+//! its version, and its SHA-256 digest, which [`Image::url`] downloads. A
+//! lock holds the layers of one tier, each once. A build uses them when
+//! they are the layers of the Agentfile's tier, and otherwise the layers
+//! `ap` pins for it, [`pinned`].
 //!
 //! ```text
 //! SOURCE https://github.com/torvalds/linux v6.12 refs/tags/v6.12 adc218676…
@@ -42,7 +45,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use agentfile::{Agent, Harness, print_argument, read_arguments};
+use agentfile::{Agent, Harness, Os, print_argument, read_arguments};
 use extensions::json::{self, Value};
 
 use graviola::hashing::sha2::Sha256Context;
@@ -84,8 +87,8 @@ pub const CODEX_HOST_ASSET: &str = "codex-code-mode-host-x86_64-unknown-linux-mu
 pub const CODEX_BWRAP_ASSET: &str = "bwrap-x86_64-unknown-linux-musl.zst";
 
 /// Where the guest's releases are published.
-/// `<base>/os-minimal-<version>/minimal.erofs` is a version's `OS minimal`
-/// layer.
+/// `<base>/os-<layer>-<version>/<layer>.erofs` is a version of an OS layer,
+/// such as `<base>/os-minimal-13-ap.2/minimal.erofs`.
 const GUEST: &str = "https://github.com/jgabor/agent-plus-guest/releases/download";
 
 /// The prefix of a Codex release's tag, before its version.
@@ -119,49 +122,111 @@ const MAX_TEXT_BYTES: u64 = 64 * 1024;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lock {
     pub harness: Option<Locked>,
-    pub os: Option<Image>,
+    /// The OS image's layers, lowest first.
+    pub os: Vec<Image>,
     pub sources: Vec<Source>,
 }
 
-/// The `OS minimal` image a lockfile pins.
+/// A layer of an OS image. The guest stacks them in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OsLayer {
+    /// The `minimal` tier.
+    Minimal,
+    /// What the `standard` tier adds to `minimal`.
+    Standard,
+    /// The Debian packages that the `desktop` tier adds to `standard`.
+    Desktop,
+    /// Our compositor, which the `desktop` tier adds too.
+    Compositor,
+}
+
+impl OsLayer {
+    const ALL: [OsLayer; 4] = [
+        OsLayer::Minimal,
+        OsLayer::Standard,
+        OsLayer::Desktop,
+        OsLayer::Compositor,
+    ];
+
+    /// The layers of the image of `os`, lowest first.
+    pub fn of(os: Os) -> &'static [OsLayer] {
+        let count = match os {
+            Os::Minimal => 1,
+            Os::Standard => 2,
+            Os::Desktop => 4,
+        };
+        &Self::ALL[..count]
+    }
+
+    /// The name of the layer, in its `OS` line, its release, and
+    /// `guest/os/pin.toml`.
+    pub fn name(self) -> &'static str {
+        match self {
+            OsLayer::Minimal => "minimal",
+            OsLayer::Standard => "standard",
+            OsLayer::Desktop => "desktop",
+            OsLayer::Compositor => "compositor",
+        }
+    }
+
+    /// The oldest version of the layer this `ap` builds with. `minimal`
+    /// 13-ap.2 added the CA certificates that SPEC.md's OS section promises,
+    /// and `compositor` 13-ap.2 the window tools that the built-in MCP server
+    /// asks it for. The others start at their first release.
+    pub fn oldest(self) -> &'static str {
+        match self {
+            OsLayer::Minimal | OsLayer::Compositor => "13-ap.2",
+            OsLayer::Standard | OsLayer::Desktop => "13-ap.1",
+        }
+    }
+}
+
+/// One layer of the OS image a lockfile pins.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
+    pub layer: OsLayer,
     /// The version of the guest's release that publishes it.
     pub version: String,
-    /// The SHA-256 digest of its layer.
+    /// The SHA-256 digest of the layer.
     pub sha256: String,
 }
 
 impl Image {
-    /// The image this `ap` pins, from `guest/os/pin.toml`.
-    pub fn pinned() -> Image {
+    /// The version of `layer` that this `ap` pins, from `guest/os/pin.toml`.
+    pub fn pinned(layer: OsLayer) -> Image {
         Image {
-            version: fetch::os_version().to_string(),
-            sha256: fetch::os().sha256.to_string(),
+            layer,
+            version: fetch::os_version(layer.name()).to_string(),
+            sha256: fetch::os(layer.name()).sha256.to_string(),
         }
     }
 
-    /// Where its layer is published.
+    /// Where the layer is published.
     pub fn url(&self) -> String {
-        format!("{GUEST}/os-minimal-{}/minimal.erofs", self.version)
+        let name = self.layer.name();
+        format!("{GUEST}/os-{name}-{}/{name}.erofs", self.version)
     }
 
-    /// Why a build can't use this image: it is older than [`OLDEST_OS`]. A
-    /// version that isn't `<Debian release>-ap.<n>` counts as older.
+    /// Why a build can't use this layer: it is older than
+    /// [`OsLayer::oldest`]. A version that isn't `<Debian release>-ap.<n>`
+    /// counts as older.
     pub fn unsupported(&self) -> Option<String> {
-        (release(&self.version) < release(OLDEST_OS)).then(|| {
+        let oldest = self.layer.oldest();
+        (release(&self.version) < release(oldest)).then(|| {
             format!(
-                "OS minimal {} is older than {OLDEST_OS}, the oldest image `ap` builds with. \
+                "OS {} {} is older than {oldest}, the oldest image `ap` builds with. \
                  Run `ap update` to lock the image `ap` pins",
+                self.layer.name(),
                 self.version
             )
         })
     }
 }
 
-/// The oldest `OS minimal` image this `ap` builds with. 13-ap.2 added the CA
-/// certificates that SPEC.md's OS section promises.
-pub const OLDEST_OS: &str = "13-ap.2";
+/// The layers this `ap` pins for the image of `os`, lowest first.
+pub fn pinned(os: Os) -> Vec<Image> {
+    OsLayer::of(os).iter().copied().map(Image::pinned).collect()
+}
 
 /// An image's version, `<Debian release>-ap.<n>`, as numbers to compare.
 fn release(version: &str) -> Option<(u64, u64)> {
@@ -282,26 +347,34 @@ impl Lock {
                         }
                     }
                 }
-                "OS" if lock.os.is_some() => {
-                    return Err(fail("a second `OS`".to_string()));
+                "OS" => {
+                    let layer = arguments.first().and_then(|name| {
+                        OsLayer::ALL.into_iter().find(|layer| layer.name() == name)
+                    });
+                    let image = match (layer, arguments.as_slice()) {
+                        (Some(layer), [_, version, sha256])
+                            if check_version(version).is_ok() && is_digest(sha256) =>
+                        {
+                            Image {
+                                layer,
+                                version: version.clone(),
+                                sha256: sha256.clone(),
+                            }
+                        }
+                        _ => {
+                            return Err(fail(
+                                "`OS` takes a layer, `minimal`, `standard`, `desktop`, or \
+                                 `compositor`, a version, and a SHA-256 digest"
+                                    .to_string(),
+                            ));
+                        }
+                    };
+                    if lock.os.iter().any(|locked| locked.layer == image.layer) {
+                        return Err(fail(format!("a second `OS {}`", image.layer.name())));
+                    }
+                    lock.os.push(image);
+                    lock.os.sort_by_key(|image| image.layer);
                 }
-                "OS" => match arguments.as_slice() {
-                    [tier, version, sha256]
-                        if tier == "minimal"
-                            && check_version(version).is_ok()
-                            && is_digest(sha256) =>
-                    {
-                        lock.os = Some(Image {
-                            version: version.clone(),
-                            sha256: sha256.clone(),
-                        });
-                    }
-                    _ => {
-                        return Err(fail(
-                            "`OS` takes `minimal`, a version, and a SHA-256 digest".to_string(),
-                        ));
-                    }
-                },
                 "SOURCE" => {
                     let (fields, credentials) = match arguments.as_slice() {
                         [fields @ .., last] if last == "credentials" => (fields, true),
@@ -354,10 +427,15 @@ impl Lock {
             .find(|source| source.repository == repository && source.reference == reference)
     }
 
-    /// The OS image a build uses: the one the lock records, or else the one
-    /// `ap` pins.
-    pub fn image(&self) -> Image {
-        self.os.clone().unwrap_or_else(Image::pinned)
+    /// The layers of the OS image of `os` that a build uses: the ones the
+    /// lock records, when they are that image's layers, or else the ones
+    /// `ap` pins for it.
+    pub fn image(&self, os: Os) -> Vec<Image> {
+        let locked: Vec<OsLayer> = self.os.iter().map(|image| image.layer).collect();
+        match locked == OsLayer::of(os) {
+            true => self.os.clone(),
+            false => pinned(os),
+        }
     }
 
     /// Forgets what `ap update` resolves again: every source, and the
@@ -379,8 +457,13 @@ impl Lock {
     /// The text of the lockfile.
     pub fn text(&self) -> String {
         let mut text = self.harness_text();
-        if let Some(image) = &self.os {
-            text.push_str(&format!("OS minimal {} {}\n", image.version, image.sha256));
+        for image in &self.os {
+            text.push_str(&format!(
+                "OS {} {} {}\n",
+                image.layer.name(),
+                image.version,
+                image.sha256
+            ));
         }
         for source in &self.sources {
             let name = source.resolved.name.as_deref().unwrap_or("-");

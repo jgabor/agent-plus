@@ -11,6 +11,7 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use agentfile::Os;
 use ap::lock::Companion;
 use common::git_server::Access;
 use store::{Agent, Agents, Declared, Layers};
@@ -833,7 +834,7 @@ fn an_image_stores_a_share_as_a_request() {
     }
     // The OS layer is a stand-in that holds nothing of yours.
     let layers = Layers::new(scratch.store());
-    let os = ap::fetch::os().sha256;
+    let os = ap::fetch::os("minimal").sha256;
     for layer in agent.layers.iter().filter(|layer| layer.digest != os) {
         let image = layers.get(&layer.digest).unwrap();
         for (path, text) in yours {
@@ -961,7 +962,7 @@ fn a_layer_that_can_not_be_made_writes_nothing() {
     assert_eq!(output.status.code(), Some(1));
     let message = stderr(&output);
     assert!(message.starts_with("Agentfile:4: "), "{message}");
-    assert_eq!(scratch.layer_files(), [ap::fetch::os().sha256]);
+    assert_eq!(scratch.layer_files(), [ap::fetch::os("minimal").sha256]);
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
@@ -993,7 +994,7 @@ fn strict_turns_a_warning_into_an_error() {
     assert!(!message.contains("warning"), "{message}");
     assert!(message.contains("socket"), "{message}");
     assert!(scratch.agents().list().unwrap().is_empty());
-    assert_eq!(scratch.layer_files(), [ap::fetch::os().sha256]);
+    assert_eq!(scratch.layer_files(), [ap::fetch::os("minimal").sha256]);
 
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -1141,7 +1142,7 @@ fn a_cached_harness_with_the_wrong_digest_is_refused() {
         message.contains(&common::digest(common::HARNESS)),
         "{message}"
     );
-    assert_eq!(scratch.layer_files(), [ap::fetch::os().sha256]);
+    assert_eq!(scratch.layer_files(), [ap::fetch::os("minimal").sha256]);
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
@@ -1172,39 +1173,44 @@ fn a_bad_lockfile_fails() {
     .unwrap();
     let message = stderr(&scratch.ap(&dir, &["build"]));
     assert!(message.starts_with("Agentfile.lock:2: "), "{message}");
-    assert_eq!(scratch.layer_files(), [ap::fetch::os().sha256]);
+    assert_eq!(scratch.layer_files(), [ap::fetch::os("minimal").sha256]);
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
-/// Only `OS minimal` is built. Any other tier fails before anything is
-/// downloaded, and the error names the tier.
+/// An agent's bottom layers are its tier's OS image, lowest first, and the
+/// lockfile records each one. An Agentfile with no `OS` line gets the
+/// `desktop` tier's. A lock that records another tier's image gets the one
+/// `ap` pins for this tier.
+// spec(OS): `OS` chooses one of three curated operating system images.
+// spec(OS): The default is `desktop`.
+// spec(Build): A lockfile that records another tier's OS image, because `OS` changed, gets the image `ap` pins for the new tier.
 #[test]
-fn other_os_tiers_fail_before_any_download() {
+fn each_tier_builds_on_the_layers_of_its_image() {
     let scratch = Scratch::new("os-tiers");
-    // With no OS layer in the store, a build that got as far as the OS
-    // would download it.
-    fs::remove_dir_all(scratch.store()).unwrap();
-    for (agentfile, error) in [
-        (
-            "AGENT claude\nOS standard\n",
-            "Agentfile:2: `OS standard` is not built yet\n",
-        ),
-        (
-            "AGENT claude\nOS desktop\n",
-            "Agentfile:2: `OS desktop` is not built yet\n",
-        ),
-        (
-            "AGENT claude\n",
-            "Agentfile:1: `OS desktop`, the default, is not built yet\n",
-        ),
+    common::seed_os_layers(&scratch.store());
+    for (agentfile, os) in [
+        ("AGENT claude\nOS standard\n", Os::Standard),
+        ("AGENT claude\nOS desktop\n", Os::Desktop),
+        ("AGENT claude\n", Os::Desktop),
+        ("AGENT claude\nOS minimal\n", Os::Minimal),
     ] {
         let dir = scratch.project("notes", agentfile);
-        let output = scratch.ap(&dir, &["build"]);
-        assert_eq!(output.status.code(), Some(1), "{agentfile}");
-        assert_eq!(stderr(&output), error);
-        assert_eq!(stdout(&output), "");
-        assert!(!scratch.store().join("zstd-layers").exists());
-        assert!(scratch.agents().list().unwrap().is_empty());
+        let out = scratch.build(&dir, &[]);
+        let lines = layer_lines(&out);
+        let agent = scratch.agent("notes");
+        let images = ap::lock::pinned(os);
+        assert_eq!(images.len(), ap::lock::OsLayer::of(os).len());
+        for (index, image) in images.iter().enumerate() {
+            let label = format!("OS {}", image.layer.name());
+            assert_eq!(lines[index], ("hit".to_string(), label.clone()), "{out}");
+            assert_eq!(agent.layers[index].digest, image.sha256);
+            assert_eq!(agent.layers[index].instruction, label);
+        }
+        assert!(lines[images.len()].1.starts_with("AGENT "), "{out}");
+        let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
+        let (harness, os_lines) = lock.split_once('\n').unwrap();
+        assert!(harness.starts_with("HARNESS claude "), "{lock}");
+        assert_eq!(os_lines, common::os_lines(os), "{agentfile}");
     }
 }
 
@@ -1218,7 +1224,7 @@ fn the_os_layer_is_the_bottom_layer() {
     let lines = layer_lines(&scratch.build(&dir, &[]));
     assert_eq!(lines[0], ("hit".to_string(), "OS minimal".to_string()));
     let bottom = &scratch.agent("notes").layers[0];
-    assert_eq!(bottom.digest, ap::fetch::os().sha256);
+    assert_eq!(bottom.digest, ap::fetch::os("minimal").sha256);
     assert_eq!(bottom.instruction, "OS minimal");
 }
 
@@ -1257,7 +1263,7 @@ fn a_cached_harness_that_is_not_a_file_fails_without_waiting() {
     let mut message = String::new();
     std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut message).unwrap();
     assert!(message.contains("isn't a file"), "{message}");
-    assert_eq!(scratch.layer_files(), [ap::fetch::os().sha256]);
+    assert_eq!(scratch.layer_files(), [ap::fetch::os("minimal").sha256]);
 }
 
 /// The path under which [`anthropic`] serves Claude Code's releases.
@@ -2313,7 +2319,7 @@ fn a_cached_codex_file_that_is_not_zstd_fails_the_build() {
         message.contains("unpacking `AGENT codex:0.169.0`"),
         "{message}"
     );
-    assert_eq!(scratch.layer_files(), [ap::fetch::os().sha256]);
+    assert_eq!(scratch.layer_files(), [ap::fetch::os("minimal").sha256]);
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
@@ -3013,14 +3019,14 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
         fs::read_to_string(&path).unwrap(),
         format!("{harness}\n{}", common::os_line())
     );
-    assert_eq!(os_layer(), ap::fetch::os().sha256);
+    assert_eq!(os_layer(), ap::fetch::os("minimal").sha256);
 
     // A build reuses the image the lockfile records, not the one `ap` pins.
     let older = common::digest(b"an older OS image");
     common::seed_layer(&scratch.store(), &older);
     let locked = format!(
         "{harness}\nOS minimal {} {older}\n",
-        ap::fetch::os_version()
+        ap::fetch::os_version("minimal")
     );
     fs::write(&path, &locked).unwrap();
     let out = scratch.build(&dir, &[]);
@@ -3061,7 +3067,7 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
         fs::read_to_string(&path).unwrap(),
         format!("{harness}\n{}{source}\n", common::os_line())
     );
-    assert_eq!(os_layer(), ap::fetch::os().sha256);
+    assert_eq!(os_layer(), ap::fetch::os("minimal").sha256);
 }
 
 // spec(Build): A build refuses a lockfile that records an OS image older than the oldest one `ap` builds with, and says to run `ap update`.
@@ -3085,7 +3091,7 @@ fn a_locked_os_image_older_than_ap_builds_with_fails() {
             format!(
                 "Agentfile.lock: OS minimal {version} is older than {}, the oldest image \
                  `ap` builds with. Run `ap update` to lock the image `ap` pins\n",
-                ap::lock::OLDEST_OS
+                ap::lock::OsLayer::Minimal.oldest()
             )
         );
         assert!(scratch.agents().get("notes").unwrap().is_none());
@@ -3101,17 +3107,25 @@ fn a_locked_os_image_older_than_ap_builds_with_fails() {
     );
 }
 
-/// An `OS` line holds the tier, the version of the image, and its digest.
-/// The image is downloaded from the release its version names.
+/// An `OS` line holds a layer of the OS image, its version, and its digest.
+/// A lock holds each layer once, and writes them lowest first. A layer is
+/// downloaded from the release its version names, and one older than `ap`
+/// builds with is refused.
 #[test]
 fn a_lock_reads_and_writes_the_os_image() {
-    let text = common::os_line();
+    let text = common::os_lines(Os::Desktop);
     let lock = ap::lock::Lock::read(&text).unwrap();
     assert_eq!(lock.text(), text);
-    let image = lock.os.unwrap();
-    assert_eq!(image.url(), ap::fetch::os().url);
-    assert_eq!(image.sha256, ap::fetch::os().sha256);
-    let sha256 = ap::fetch::os().sha256;
+    assert_eq!(lock.os.len(), 4);
+    for image in &lock.os {
+        let pin = ap::fetch::os(image.layer.name());
+        assert_eq!(image.url(), pin.url);
+        assert_eq!(image.sha256, pin.sha256);
+        assert_eq!(image.unsupported(), None);
+    }
+    let reversed: String = text.lines().rev().map(|line| format!("{line}\n")).collect();
+    assert_eq!(ap::lock::Lock::read(&reversed).unwrap().text(), text);
+    let sha256 = ap::fetch::os("minimal").sha256;
     for bad in [
         "OS minimal 13-ap.2\n".to_string(),
         "OS minimal 13-ap.2 abc\n".to_string(),
@@ -3119,9 +3133,16 @@ fn a_lock_reads_and_writes_the_os_image() {
         format!("OS minimal ../13 {sha256}\n"),
         format!("OS minimal 13-ap.2 {sha256} more\n"),
         format!("{text}{text}"),
+        format!("OS standard 13-ap.1 {sha256}\nOS standard 13-ap.2 {sha256}\n"),
     ] {
         assert!(ap::lock::Lock::read(&bad).is_err(), "{bad}");
     }
+    let old = ap::lock::Lock::read(&format!("OS compositor 13-ap.1 {sha256}\n")).unwrap();
+    assert_eq!(
+        old.os[0].unsupported().unwrap(),
+        "OS compositor 13-ap.1 is older than 13-ap.2, the oldest image `ap` builds with. \
+         Run `ap update` to lock the image `ap` pins"
+    );
 }
 
 /// A commit the lockfile locks, which neither the store nor the download

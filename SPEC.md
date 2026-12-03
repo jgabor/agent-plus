@@ -408,8 +408,10 @@ directory) and writes an image into the local store.
   records the resolved harness version and digest, the OS image digest, the
   commit for every source, and the digest of every file `ap` downloads. A
   lockfile from before `ap` recorded the OS image gets the one `ap` pins.
-  A build refuses a lockfile that records an OS image older than the oldest
-  one `ap` builds with, and says to run `ap update`.
+  A lockfile that records another tier's OS image, because `OS` changed,
+  gets the image `ap` pins for the new tier. A build refuses a lockfile that
+  records an OS image older than the oldest one `ap` builds with, and says to
+  run `ap update`.
   Builds reuse locked resolutions; `ap update` resolves them again and
   rebuilds the agent. An `AGENT` that names an exact version keeps the
   digest the lockfile records for it. Commit the lockfile for reproducible
@@ -560,7 +562,8 @@ directory) and writes an image into the local store.
   `ap` draws it through Wayland alone. On a session with no Wayland socket,
   `--gui` fails with status 125 before the run starts, and says that it needs
   one. With any tier but `desktop`, `--gui` fails with status 125 before the run
-  starts, and names the agent's tier. The window's title is the agent's name and
+  starts, and names the agent's tier. If the window can't open, `ap` says why,
+  and the run goes on without it. The window's title is the agent's name and
   the run's name, as in `try-context7 k3x9q2mf`, and nothing the guest chose.
   The window scales the screen to its own size. Your pointer and keys in the
   window reach the desktop, which uses your keyboard layout. `ap` draws no title
@@ -960,6 +963,9 @@ with a default version installed. A project that asks for another version
 (for example, through `rust-toolchain.toml` or `.python-version`) gets it
 downloaded at run time, where `NETWORK` allows. Those downloads are not in
 the lockfile. Demand decides which toolchains ship.
+
+In the `standard` and `desktop` tiers, each toolchain's directory comes first
+on the `PATH` of the harness and of each command that `ap exec` runs.
 
 The `desktop` tier starts lazily: when a program in the guest first opens
 the display, on the first computer-use call, or when a window opens with

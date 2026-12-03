@@ -23,7 +23,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
@@ -168,7 +168,10 @@ impl Settling {
 /// waits, merged into one rectangle, for the next flush.
 pub struct Shared {
     pixels: Mapping,
-    damage: UnixStream,
+    /// The stream, written with `write(2)`, which the confined VMM may make.
+    /// A `UnixStream` writes with `sendto`. Rust programs ignore `SIGPIPE`,
+    /// so a window that is gone fails the write instead.
+    damage: File,
     /// What changed that the stream hasn't taken yet.
     waiting: Option<Rect>,
     /// The end of a message that the stream took only part of.
@@ -191,7 +194,7 @@ impl Shared {
         damage.set_nonblocking(true)?;
         Ok(Self {
             pixels: Mapping::shared(file.as_fd(), SHARED_BYTES)?,
-            damage,
+            damage: File::from(OwnedFd::from(damage)),
             waiting: None,
             unsent: Vec::new(),
             gone: false,

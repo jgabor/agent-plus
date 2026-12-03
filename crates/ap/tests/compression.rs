@@ -206,7 +206,7 @@ fn compression_leaves_the_os_layer_as_it_is() {
     let os = scratch
         .store()
         .join("zstd-layers")
-        .join(ap::fetch::os().sha256);
+        .join(ap::fetch::os("minimal").sha256);
     let before = fs::read(&os).unwrap();
     let dir = scratch.project("AGENT claude\nOS minimal\nCOMPRESSION 19\nADD ./data\n");
 
@@ -214,7 +214,7 @@ fn compression_leaves_the_os_layer_as_it_is() {
 
     assert!(out.starts_with("hit OS minimal\n"), "{out}");
     let agent = Agents::new(scratch.store()).get("notes").unwrap().unwrap();
-    assert_eq!(agent.layers[0].digest, ap::fetch::os().sha256);
+    assert_eq!(agent.layers[0].digest, ap::fetch::os("minimal").sha256);
     assert_eq!(fs::read(&os).unwrap(), before);
 }
 

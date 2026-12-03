@@ -1231,6 +1231,37 @@ fn the_desktop_layer_holds_chromium_xwayland_keymaps_and_fonts() {
         !has_glyph(emoji, '𠀀'),
         "{path} draws no Han beyond the BMP"
     );
+    // fontconfig's install logs the font directories in the order the build
+    // host's filesystem lists them, so another host would build other bytes.
+    let log = "var/log/fontconfig.log";
+    assert!(resolve(&root, log).is_none(), "the layer leaves out {log}");
+}
+
+/// `guest/os/build.sh` runs this on the compositor's layer, alone. It holds
+/// the compositor, where `ap` tells the init to find it, and nothing else, as
+/// directories that the root owns and anyone can read.
+#[test]
+#[ignore = "needs AP_OS_IMAGE, which guest/os/build.sh sets"]
+fn the_compositor_layer_holds_only_the_compositor() {
+    let (root, owners) = os_layers();
+    let program = "usr/lib/ap/compositor";
+    let Some(Tree::File(0o755, data)) = resolve(&root, program) else {
+        panic!("{program} is a program that runs");
+    };
+    assert_eq!(&data[..4], b"\x7fELF", "{program} is an ELF file");
+    let mut tree = &root;
+    for name in ["usr", "lib", "ap"] {
+        let Tree::Dir(0o755, entries) = tree else {
+            panic!("{name}'s directory has mode 755, and holds only {name}");
+        };
+        assert_eq!(entries.len(), 1, "{name}'s directory holds only {name}");
+        tree = &entries[name.as_bytes()];
+    }
+    let Tree::Dir(0o755, entries) = tree else {
+        panic!("usr/lib/ap has mode 755");
+    };
+    assert_eq!(entries.len(), 1, "usr/lib/ap holds only the compositor");
+    assert!(owners.values().all(|owner| *owner == (0, 0)), "{owners:?}");
 }
 
 /// Whether the font, or the first font of a collection, maps `letter` to a

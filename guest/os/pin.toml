@@ -1,3 +1,20 @@
+# The OS layers `ap` pins. The top-level keys pin the `OS minimal` layer, and
+# each table pins a layer above it, in the order the guest stacks them.
 version = "13-ap.2"
 url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-minimal-13-ap.2/minimal.erofs"
 sha256 = "92bc91d0540c500b92d2054b9f315ed426c500ec068445b79e94978c8aa5efdc"
+
+[standard]
+version = "13-ap.1"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-standard-13-ap.1/standard.erofs"
+sha256 = "2f49eb18701663a56d90dde51d38d2673a587ce1d249f142124dc25b206499a7"
+
+[desktop]
+version = "13-ap.1"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-desktop-13-ap.1/desktop.erofs"
+sha256 = "13e192ebdd51673e57cbe5715b9b8239bf0eef592b3ca09f86087520b39218ed"
+
+[compositor]
+version = "13-ap.2"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-compositor-13-ap.2/compositor.erofs"
+sha256 = "282d31abe43254d05e0aeaa4608094bdb64df68264f7192e9a98706a85dd93a3"

@@ -414,6 +414,7 @@ pub fn boot_bare(timeout: Duration, command: &[Vec<u8>]) -> Result<u8, Error> {
         layers: Vec::new(),
         shares: None,
         link: None,
+        desktop: None,
     };
     relayed(timeout, devices, request, None, print)
 }
@@ -454,15 +455,18 @@ fn bare_output(
 }
 
 /// A run's machine: the agent's layers and `shares`, and a network device
-/// on `link`, as [`boot_linked`] takes it, with its harness started as
-/// `start` says, and sent `input` while it runs. It hands the harness's
-/// output to `output`, unfiltered, on a thread of its own, and returns the
-/// harness's status.
+/// on `link`, as [`boot_linked`] takes it, and a desktop if it has
+/// `desktop`, as [`boot_desktop`] does, with its harness started as `start`
+/// says, and sent `input` while it runs. It hands the harness's output to
+/// `output`, unfiltered, on a thread of its own, and returns the harness's
+/// status.
+#[expect(clippy::too_many_arguments, reason = "each is one part of the run")]
 pub fn boot_agent(
     timeout: Duration,
     layers: Vec<Layer>,
     shares: Option<Shares>,
     link: OwnedFd,
+    desktop: Option<Desktop>,
     start: Start,
     input: Option<&Input>,
     output: impl FnMut(Report) + Send + 'static,
@@ -472,8 +476,15 @@ pub fn boot_agent(
         layers,
         shares,
         link: Some(link),
+        desktop,
     };
     relayed(timeout, devices, request, input, output)
+}
+
+/// A run's desktop, which shares its screen through `shared`, if it has
+/// one, for a window to show.
+pub struct Desktop {
+    pub shared: Option<Shared>,
 }
 
 /// What a machine gets beside its kernel and init.
@@ -481,6 +492,7 @@ struct Devices {
     layers: Vec<Layer>,
     shares: Option<Shares>,
     link: Option<OwnedFd>,
+    desktop: Option<Desktop>,
 }
 
 /// Boots the pinned kernel with this program as its init, and relays what
@@ -519,14 +531,23 @@ fn relayed(
         input,
     };
     let mut relay = Relay::start(deadline, output);
-    let result = boot_linked(guest, devices.shares, devices.link, |report| match report {
-        Report::Ready(release) => relay.send(Piece::Release(release.to_owned())),
-        Report::Stdout(bytes) => relay.send(Piece::Stdout(bytes.to_vec())),
-        Report::Stderr(bytes) => relay.send(Piece::Stderr(bytes.to_vec())),
-        Report::Exec(id, message) => relay.send(Piece::Exec(id, message.clone())),
-        Report::ExecTook(id) => relay.send(Piece::ExecTook(id)),
-        Report::Open(url) => relay.send(Piece::Open(url.to_vec())),
-    });
+    // A run reads nothing of the screen once it ends.
+    let mut screen = None;
+    let desktop = (devices.desktop).map(|desktop| (&mut screen, desktop.shared));
+    let result = boot_machine(
+        guest,
+        devices.shares,
+        devices.link,
+        desktop,
+        |report| match report {
+            Report::Ready(release) => relay.send(Piece::Release(release.to_owned())),
+            Report::Stdout(bytes) => relay.send(Piece::Stdout(bytes.to_vec())),
+            Report::Stderr(bytes) => relay.send(Piece::Stderr(bytes.to_vec())),
+            Report::Exec(id, message) => relay.send(Piece::Exec(id, message.clone())),
+            Report::ExecTook(id) => relay.send(Piece::ExecTook(id)),
+            Report::Open(url) => relay.send(Piece::Open(url.to_vec())),
+        },
+    );
     relay.finish();
     result.map(|status| status.unwrap_or(0))
 }
@@ -648,15 +669,14 @@ pub fn boot_linked(
     boot_machine(guest, shares, link, None, on_report)
 }
 
-/// Boots `guest` as [`boot`] does, with a desktop, which no run has yet: a
-/// display device, a keyboard, a pointer, memory past what it boots with
-/// that the init can add, and the init is told that its compositor is at
-/// [`COMPOSITOR`]. [`Input::send_events`] reaches
-/// the keyboard and the pointer. The display shares its screen through
-/// `shared`, if there is one, which a window shows. Once the machine ends,
-/// `screen` holds the VMM's copy of the guest's screen, as [`Gpu::screen`]
-/// gives it, or `None` if the guest never flushed it, and `shared` is
-/// closed, which closes the window.
+/// Boots `guest` as [`boot`] does, with a desktop: a display device, a
+/// keyboard, a pointer, memory past what it boots with that the init can add,
+/// and the init is told that its compositor is at [`COMPOSITOR`].
+/// [`Input::send_events`] reaches the keyboard and the pointer. The display
+/// shares its screen through `shared`, if there is one, which a window shows.
+/// Once the machine ends, `screen` holds the VMM's copy of the guest's
+/// screen, as [`Gpu::screen`] gives it, or `None` if the guest never flushed
+/// it, and `shared` is closed, which closes the window.
 pub fn boot_desktop(
     guest: Guest,
     shared: Option<Shared>,

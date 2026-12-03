@@ -1,0 +1,29 @@
+#!/bin/sh
+# Runs in the container that build.sh starts, once debian.sh has set up apt
+# at the snapshot, and writes the compositor's layer to stdout as a tar: the
+# compositor at /usr/lib/ap/compositor, and the directories above it.
+#
+# It builds the compositor from the Agent+ checkout at /src, which it only
+# reads, with the Rust toolchain of the standard tier in that checkout's
+# target/guest-os/standard. It links the libxkbcommon of the same snapshot,
+# which the desktop tier holds. Every path the build sees is the same on
+# every machine, so two builds give the same binary.
+set -eu
+
+apt-get -qq -y --no-install-recommends \
+  install ca-certificates gcc libc6-dev libxkbcommon-dev > /dev/null
+
+toolchain=$(echo /src/target/guest-os/standard/home/agent/.rustup/toolchains/*)
+if [ ! -x "$toolchain/bin/cargo" ]; then
+  echo "build.sh: the standard tier has no Rust toolchain at $toolchain" >&2
+  exit 1
+fi
+export PATH=$toolchain/bin:$PATH CARGO_HOME=/cargo CARGO_TARGET_DIR=/target
+cd /src
+cargo build --quiet --locked --release --package compositor --bin compositor >&2
+
+mkdir -p /layer/usr/lib/ap
+install -m 755 /target/release/compositor /layer/usr/lib/ap/compositor
+chmod 755 /layer/usr /layer/usr/lib /layer/usr/lib/ap
+tar -C /layer -c --sort=name --numeric-owner --owner=0 --group=0 \
+  --mtime="@$SOURCE_DATE_EPOCH" .

@@ -12,10 +12,11 @@ libc = "0.2"
 store = { path = "../store" }
 vmm = { path = "../vmm" }
 
-# The compositor check's test client, which runs in the guest.
+# The compositor checks' test clients, which run in the guest.
 [target.'cfg(target_os = "linux")'.dependencies]
 wayrs-client = "1.3.1"
 wayrs-protocols = { version = "0.14.11", features = ["xdg-shell"] }
+x11rb = "0.13.2"
 
 [dev-dependencies]
 agentfile = { path = "../agentfile" }

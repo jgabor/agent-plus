@@ -36,6 +36,7 @@ fn boot(with_compositor: bool, args: &[&str], input: &Input) -> Booted {
     let init = fs::read(guest_binary::ap()).unwrap();
     let probe = fs::read(guest_binary::build("desktop-probe")).unwrap();
     let client = fs::read(guest_binary::build("window-client")).unwrap();
+    let x11_client = fs::read(guest_binary::build("x11-client")).unwrap();
     let compositor = match with_compositor {
         true => desktop::compositor(COMPOSITOR),
         false => Vec::new(),
@@ -50,6 +51,11 @@ fn boot(with_compositor: bool, args: &[&str], input: &Input) -> Booted {
             path: "window-client",
             mode: 0o755,
             contents: &client,
+        },
+        Entry::File {
+            path: "x11-client",
+            mode: 0o755,
+            contents: &x11_client,
         },
     ];
     files.extend(compositor.iter().map(desktop::File::entry));
@@ -104,6 +110,7 @@ fn decoded(png: &[u8]) -> Vec<u8> {
 }
 
 // spec(OS): In the `desktop` tier, `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` name the display's socket, for the harness and for each command that `ap exec` runs.
+// spec(OS): XWayland starts with the compositor, at display `:0`, which `DISPLAY` names for the harness and for each command that `ap exec` runs.
 // spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
 // spec(OS): When the compositor ends, the next program that opens the display starts it again.
 // spec(OS): **Settled results.** An action returns once the screen has stopped changing, which the compositor knows from its damage tracking.
@@ -135,7 +142,7 @@ fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
     let lines: Vec<&str> = said.lines().collect();
 
     // The harness, and a command beside it, find the desktop's socket.
-    let variables = "WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000";
+    let variables = "WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 DISPLAY=:0";
     assert_eq!(lines[0], format!("harness {variables}"), "{said}\n{stderr}");
     assert_eq!(lines[1], format!("exec {variables}"), "{said}\n{stderr}");
     let lines = &lines[2..];
@@ -196,4 +203,29 @@ fn a_program_that_opens_the_display_is_refused_when_the_compositor_fails_to_star
     // on it. It says "the compositor's socket" only when it can't connect.
     assert!(!stderr.contains("the compositor's socket"), "{stderr}");
     assert_eq!(said, "client 101\n", "{stderr}");
+}
+
+// spec(OS): **Compositor.** The desktop runs our own Wayland compositor, built on Smithay, with XWayland for X11 apps.
+// spec(OS): An X11 app finds no display until the desktop has started.
+#[test]
+fn an_x11_app_opens_a_window_through_xwayland_once_the_desktop_has_started() {
+    let booted = boot(true, &["x11"], &Input::new([-1, -1]));
+    let said = String::from_utf8_lossy(&booted.stdout);
+    let (status, stderr) = (booted.status, booted.stderr);
+    assert!(
+        matches!(status, Ok(Some(0))),
+        "{status:?}\n{said}\n{stderr}"
+    );
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            // The client panics when it can't connect.
+            "early 101",
+            "before 0",
+            "opened 1",
+            "window 1 x11-client x11-client 0 0 300 200",
+        ],
+        "{stderr}"
+    );
 }

@@ -20,6 +20,13 @@
 //!
 //! A window stays wholly on the screen. One that grows, or that is moved
 //! where it wouldn't fit, goes as far left and up as it must.
+//!
+//! On the guest's devices, the compositor starts XWayland as it starts, at
+//! display [`X11_DISPLAY`], which the init names in `DISPLAY`, and manages its windows as it does a Wayland
+//! client's, through Smithay. Smithay binds XWayland's socket itself, so
+//! the socket exists only while the compositor runs. Override-redirect
+//! windows, such as an X11 app's menus, aren't shown, as no Wayland popup
+//! is.
 #![cfg(target_os = "linux")]
 
 pub mod atspi;
@@ -28,6 +35,7 @@ pub mod input;
 pub mod screen;
 
 use blit::{Canvas, Format, Image, Rect};
+use guest::agent::X11_DISPLAY;
 use guest::protocol::{
     FromCompositor, LAUNCH_WAIT, MAX_OUTPUT, MAX_TEXT, Point as Pixel, ToCompositor,
     Window as Listed,
@@ -59,13 +67,18 @@ use smithay::wayland::compositor::{
     self, CompositorClientState, CompositorHandler, CompositorState, Damage, SurfaceAttributes,
 };
 use smithay::wayland::output::OutputHandler;
+use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
     XdgToplevelSurfaceData,
 };
 use smithay::wayland::shm::{self, ShmHandler, ShmState};
+use smithay::wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState};
+use smithay::xwayland::xwm::{Reorder, ResizeEdge, X11Window, XwmId};
+use smithay::xwayland::{X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler};
 use smithay::{
     delegate_compositor, delegate_output, delegate_seat, delegate_shm, delegate_xdg_shell,
+    delegate_xwayland_shell,
 };
 use std::cell::Cell;
 use std::fs::File;
@@ -73,6 +86,7 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::process::Stdio;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
@@ -86,6 +100,10 @@ const INIT_WAIT: Duration = Duration::from_secs(10);
 
 /// A window's ID, which its [`Window`]'s user data holds.
 struct Id(u32);
+
+/// Whether a window had a buffer when the compositor last looked, which
+/// its [`Window`]'s user data holds.
+struct Shown(Cell<bool>);
 
 /// Where a window was last asked to have its top left corner, which its
 /// [`Window`]'s user data holds. It is there whenever it fits.
@@ -339,31 +357,37 @@ impl Socket {
         devices: Option<Devices>,
         first: Option<UnixStream>,
     ) -> io::Result<()> {
-        let mut event_loop: EventLoop<Running> = EventLoop::try_new().map_err(io::Error::other)?;
+        let mut event_loop: EventLoop<State> = EventLoop::try_new().map_err(io::Error::other)?;
         let mut display: Display<State> = Display::new().map_err(io::Error::other)?;
+        let on_devices = devices.is_some();
         let (screen, inputs) = match devices {
             Some(devices) => (Some(devices.screen), devices.input),
             None => (None, Vec::new()),
         };
-        let state = State::new(&display, event_loop.get_signal(), screen, drawn)?;
+        let mut state = State::new(&display, event_loop.get_signal(), screen, drawn, init)?;
         if let Some(first) = first {
-            take(&mut display, init.as_ref(), first)?;
+            take(&mut state.display, state.init.as_ref(), first)?;
         }
         let handle = event_loop.handle();
+        // Before any request is answered, so XWayland's socket exists once
+        // the compositor has answered one.
+        if on_devices && let Err(error) = start_xwayland(&handle, &state.display) {
+            eprintln!("compositor: can't start XWayland: {error}");
+        }
         let clients = display.backend().poll_fd().try_clone_to_owned()?;
         handle
-            .insert_source(readable(clients), |_, _, running: &mut Running| {
-                running.display.dispatch_clients(&mut running.state)?;
+            .insert_source(readable(clients), move |_, _, state: &mut State| {
+                display.dispatch_clients(state)?;
                 Ok(PostAction::Continue)
             })
             .map_err(not_inserted)?;
         self.0.set_nonblocking(true)?;
         handle
-            .insert_source(readable(self.0), |_, socket, running: &mut Running| {
+            .insert_source(readable(self.0), |_, socket, state: &mut State| {
                 loop {
                     match socket.accept() {
                         Ok((stream, _)) => {
-                            take(&mut running.display, running.init.as_ref(), stream)?;
+                            take(&mut state.display, state.init.as_ref(), stream)?;
                         }
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                         Err(error) => return Err(error),
@@ -374,11 +398,12 @@ impl Socket {
             .map_err(not_inserted)?;
         for device in inputs {
             handle
-                .insert_source(readable(device), |_, device, running: &mut Running| {
-                    match input::read(device) {
+                .insert_source(
+                    readable(device),
+                    |_, device, state: &mut State| match input::read(device) {
                         Ok(events) => {
                             for event in events {
-                                running.state.input(event);
+                                state.input(event);
                             }
                             Ok(PostAction::Continue)
                         }
@@ -386,47 +411,74 @@ impl Socket {
                             eprintln!("compositor: an input device stopped: {error}");
                             Ok(PostAction::Remove)
                         }
-                    }
-                })
+                    },
+                )
                 .map_err(not_inserted)?;
         }
         handle
-            .insert_source(requests, |event, _, running| match event {
+            .insert_source(requests, |event, _, state| match event {
                 // The caller may have stopped waiting for an answer, which
                 // isn't ours to report.
                 channel::Event::Msg(Request::Windows(reply)) => {
-                    let _ = reply.send(running.state.windows());
+                    let _ = reply.send(state.windows());
                 }
                 channel::Event::Msg(Request::Pixels(id, reply)) => {
-                    let _ = reply.send(running.state.pixels(id));
+                    let _ = reply.send(state.pixels(id));
                 }
                 channel::Event::Msg(Request::Input(events)) => {
                     for event in events {
-                        running.state.input(event);
+                        state.input(event);
                     }
                 }
                 channel::Event::Msg(Request::Change(change, reply)) => {
-                    let _ = reply.send(change(&mut running.state));
+                    let _ = reply.send(change(state));
                 }
                 channel::Event::Msg(Request::Launched(group, reply)) => {
-                    running.state.launched(group, reply);
+                    state.launched(group, reply);
                 }
-                channel::Event::Closed => running.state.stop.stop(),
+                channel::Event::Closed => state.stop.stop(),
             })
             .map_err(not_inserted)?;
-        let mut running = Running {
-            display,
-            state,
-            init,
-        };
-        event_loop.run(None, &mut running, |running| {
-            running.state.draw();
+        event_loop.run(None, &mut state, |state| {
+            state.draw();
             // Smithay's Rust backend drops a client it can't write to, and
             // reports no error here.
-            let _ = running.display.flush_clients();
+            let _ = state.display.flush_clients();
         })?;
         Ok(())
     }
+}
+
+/// Starts XWayland at display [`X11_DISPLAY`], and manages its windows once it is
+/// ready. Smithay runs it by the name `Xwayland`, which the loader's
+/// default search finds in `/usr/bin`, because the compositor has no
+/// `PATH`.
+fn start_xwayland(
+    handle: &calloop::LoopHandle<'static, State>,
+    display: &DisplayHandle,
+) -> io::Result<()> {
+    let (xwayland, client) = XWayland::spawn(
+        display,
+        X11_DISPLAY,
+        std::iter::empty::<(&str, &str)>(),
+        true,
+        Stdio::null(),
+        Stdio::inherit(),
+        |_| (),
+    )?;
+    let windows = handle.clone();
+    handle
+        .insert_source(xwayland, move |event, (), state| match event {
+            XWaylandEvent::Ready { x11_socket, .. } => {
+                match X11Wm::start_wm(windows.clone(), x11_socket, client.clone()) {
+                    Ok(wm) => state.xwm = Some(wm),
+                    Err(error) => eprintln!("compositor: can't manage XWayland's windows: {error}"),
+                }
+            }
+            XWaylandEvent::Error => eprintln!("compositor: XWayland ended as it started"),
+        })
+        .map_err(not_inserted)?;
+    Ok(())
 }
 
 impl From<UnixListener> for Socket {
@@ -448,7 +500,7 @@ fn not_inserted<T>(error: InsertError<T>) -> io::Error {
 /// Takes a connection to the socket: the init's, which asks through `init`,
 /// when `init` is given and it comes from root, and the compositor doesn't
 /// run as root, or else a client's.
-fn take(display: &mut Display<State>, init: Option<&Handle>, stream: UnixStream) -> io::Result<()> {
+fn take(display: &mut DisplayHandle, init: Option<&Handle>, stream: UnixStream) -> io::Result<()> {
     match init {
         // SAFETY: `geteuid` takes nothing, and can't fail.
         Some(init) if peer_uid(&stream)? == 0 && unsafe { libc::geteuid() } != 0 => {
@@ -456,9 +508,7 @@ fn take(display: &mut Display<State>, init: Option<&Handle>, stream: UnixStream)
             thread::spawn(move || answer_init(stream, &init));
         }
         _ => {
-            display
-                .handle()
-                .insert_client(stream, Arc::new(ClientState::default()))?;
+            display.insert_client(stream, Arc::new(ClientState::default()))?;
         }
     }
     Ok(())
@@ -579,17 +629,12 @@ fn missing(id: u32) -> String {
 }
 
 /// What the event loop's callbacks reach.
-struct Running {
-    display: Display<State>,
-    state: State,
-    /// What a connection from the init asks through, when the compositor
-    /// takes one.
-    init: Option<Handle>,
-}
-
 struct State {
     compositor: CompositorState,
     xdg_shell: XdgShellState,
+    xwayland_shell: XWaylandShellState,
+    /// What manages XWayland's windows, once XWayland is ready.
+    xwm: Option<X11Wm>,
     shm: ShmState,
     seat_state: SeatState<Self>,
     keyboard: KeyboardHandle<Self>,
@@ -618,6 +663,9 @@ struct State {
     display: DisplayHandle,
     /// What to tell each time the compositor draws something new.
     drawn: Arc<Drawn>,
+    /// What a connection from the init asks through, when the compositor
+    /// takes one.
+    init: Option<Handle>,
     /// The process groups whose first window something waits for, until
     /// when, and where its ID goes.
     launches: Vec<(u32, Instant, mpsc::Sender<u32>)>,
@@ -629,6 +677,7 @@ impl State {
         stop: LoopSignal,
         screen: Option<Screen>,
         drawn: Arc<Drawn>,
+        init: Option<Handle>,
     ) -> io::Result<Self> {
         let handle = display.handle();
         let mut seat_state = SeatState::new();
@@ -663,6 +712,8 @@ impl State {
         Ok(Self {
             compositor: CompositorState::new::<Self>(&handle),
             xdg_shell: XdgShellState::new::<Self>(&handle),
+            xwayland_shell: XWaylandShellState::new::<Self>(&handle),
+            xwm: None,
             shm: ShmState::new::<Self>(&handle, []),
             seat_state,
             keyboard,
@@ -680,6 +731,7 @@ impl State {
             next_id: 1,
             display: handle,
             drawn,
+            init,
             launches: Vec::new(),
         })
     }
@@ -690,15 +742,19 @@ impl State {
         let focus = self.keyboard.current_focus();
         let mut windows: Vec<Listed> = (self.mapped())
             .filter_map(|(id, window)| {
-                let surface = window.toplevel()?.wl_surface();
+                let surface = surface_of(window)?;
                 let at = self.space.element_location(window)?;
                 let (width, height) = size(window);
-                let (title, app_id) = compositor::with_states(surface, |states| {
-                    let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
-                    let data = data.lock().ok()?;
-                    Some((data.title.clone(), data.app_id.clone()))
-                })
-                .unwrap_or_default();
+                // An X11 window's class stands for its app ID.
+                let (title, app_id) = match window.x11_surface() {
+                    Some(x11) => (Some(x11.title()), Some(x11.class())),
+                    None => compositor::with_states(&surface, |states| {
+                        let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
+                        let data = data.lock().ok()?;
+                        Some((data.title.clone(), data.app_id.clone()))
+                    })
+                    .unwrap_or_default(),
+                };
                 Some(Listed {
                     id,
                     title: bounded(title),
@@ -707,7 +763,7 @@ impl State {
                     y: at.y,
                     width: width.unsigned_abs(),
                     height: height.unsigned_abs(),
-                    focused: focus.as_ref() == Some(surface),
+                    focused: focus.as_ref() == Some(&surface),
                 })
             })
             .collect();
@@ -718,7 +774,7 @@ impl State {
     /// The mapped windows that have a buffer, with their IDs.
     fn mapped(&self) -> impl Iterator<Item = (u32, &Window)> {
         (self.space.elements()).filter_map(|window| {
-            buffer_size(window.toplevel()?.wl_surface())?;
+            buffer_size(&surface_of(window)?)?;
             Some((window.user_data().get::<Id>()?.0, window))
         })
     }
@@ -734,7 +790,7 @@ impl State {
     /// black.
     fn pixels(&self, id: u32) -> Option<Pixels> {
         let window = self.window(id)?;
-        let surface = window.toplevel()?.wl_surface();
+        let surface = surface_of(window)?;
         let geometry = window.geometry();
         let (width, height) = size(window);
         if width <= 0 || height <= 0 {
@@ -758,7 +814,7 @@ impl State {
             geometry.loc.x.saturating_neg(),
             geometry.loc.y.saturating_neg(),
         );
-        draw_surface(&mut canvas, surface, origin.into(), whole);
+        draw_surface(&mut canvas, &surface, origin.into(), whole);
         Some(Pixels {
             width: width.unsigned_abs(),
             height: height.unsigned_abs(),
@@ -773,17 +829,30 @@ impl State {
 
     /// Asks the window with the ID `id` to close.
     fn close(&mut self, id: u32) -> Result<(), String> {
-        if let Some(toplevel) = self.found(id)?.toplevel() {
+        let window = self.found(id)?;
+        if let Some(toplevel) = window.toplevel() {
             toplevel.send_close();
+        }
+        if let Some(x11) = window.x11_surface() {
+            (x11.close()).map_err(|error| format!("can't ask the window to close: {error}"))?;
         }
         Ok(())
     }
 
     /// Asks the window with the ID `id` to take `size`.
     fn resize(&mut self, id: u32, size: (i32, i32)) -> Result<(), String> {
-        if let Some(toplevel) = self.found(id)?.toplevel() {
+        let window = self.found(id)?;
+        if let Some(toplevel) = window.toplevel() {
             toplevel.with_pending_state(|state| state.size = Some(size.into()));
             toplevel.send_configure();
+        }
+        // An X11 window takes its size at once, and draws at it later.
+        if let Some(x11) = window.x11_surface() {
+            self.damage_window(&window);
+            (x11.configure(Rectangle::new(x11.geometry().loc, size.into())))
+                .map_err(|error| format!("can't resize the window: {error}"))?;
+            self.place(&window);
+            self.damage_window(&window);
         }
         Ok(())
     }
@@ -846,6 +915,11 @@ impl State {
         for other in &over {
             self.space.raise_element(other, false);
         }
+        // X11 apps place what they open from where X says the window is.
+        // An error means XWayland has gone, and the window with it.
+        if let Some(x11) = window.x11_surface() {
+            let _ = x11.configure(Rectangle::new(to, x11.geometry().size));
+        }
         self.damage_window(window);
     }
 
@@ -882,9 +956,16 @@ impl State {
     }
 
     /// The process group of the process that opened `window`.
+    /// For an X11 window, XWayland draws it, and the process is the one
+    /// that its `_NET_WM_PID` names.
     fn group(&self, window: &Window) -> Option<u32> {
-        let client = window.toplevel()?.wl_surface().client()?;
-        let pid = client.get_credentials(&self.display).ok()?.pid;
+        let pid = match window.x11_surface() {
+            Some(x11) => i32::try_from(x11.pid()?).ok()?,
+            None => {
+                let client = surface_of(window)?.client()?;
+                client.get_credentials(&self.display).ok()?.pid
+            }
+        };
         // SAFETY: `getpgid` takes no pointer.
         let group = unsafe { libc::getpgid(pid) };
         u32::try_from(group).ok()
@@ -913,10 +994,7 @@ impl State {
         }
         // Bottom first, so that each window covers the ones under it.
         let windows: Vec<(WlSurface, Point<i32, Logical>)> = (self.space.elements())
-            .filter_map(|window| {
-                let surface = window.toplevel()?.wl_surface().clone();
-                Some((surface, self.origin(window)?))
-            })
+            .filter_map(|window| Some((surface_of(window)?, self.origin(window)?)))
             .collect();
         if let Some(screen) = &mut self.screen {
             let stride = screen.stride();
@@ -1063,13 +1141,68 @@ impl State {
     fn focus_window(&mut self, window: &Window) {
         self.space.raise_element(window, false);
         self.damage_window(window);
-        if let Some(toplevel) = window.toplevel() {
-            let surface = toplevel.wl_surface().clone();
+        if let Some(surface) = surface_of(window) {
             self.keyboard
                 .clone()
                 .set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
         }
     }
+
+    /// Gives a new window an ID, and opens it at the screen's top left
+    /// corner.
+    fn add(&mut self, window: Window) {
+        window.user_data().insert_if_missing(|| Id(self.next_id));
+        (window.user_data()).insert_if_missing(|| At(Cell::new((0, 0).into())));
+        (window.user_data()).insert_if_missing(|| Shown(Cell::new(false)));
+        self.next_id = self.next_id.saturating_add(1);
+        self.space.map_element(window, (0, 0), false);
+    }
+
+    /// Gives `window` the keyboard, and answers each wait for its process
+    /// group, when it has a buffer and had none when the compositor last
+    /// looked.
+    fn show(&mut self, window: &Window) {
+        let surface = surface_of(window);
+        let has = surface.as_ref().and_then(buffer_size).is_some();
+        let Some(shown) = window.user_data().get::<Shown>() else {
+            return;
+        };
+        if shown.0.replace(has) || !has {
+            return;
+        }
+        self.keyboard
+            .clone()
+            .set_focus(self, surface, SERIAL_COUNTER.next_serial());
+        self.opened(window);
+    }
+
+    /// The mapped window, Wayland or X11, that draws on `surface`.
+    fn window_on(&self, surface: &WlSurface) -> Option<Window> {
+        (self.space.elements())
+            .find(|window| window.wl_surface().as_deref() == Some(surface))
+            .cloned()
+    }
+
+    /// The mapped window of the X11 window `x11`.
+    fn x11_window(&self, x11: &X11Surface) -> Option<Window> {
+        (self.space.elements())
+            .find(|window| window.x11_surface() == Some(x11))
+            .cloned()
+    }
+
+    /// Takes `x11` off the screen.
+    fn unmap_x11(&mut self, x11: &X11Surface) {
+        if let Some(window) = self.x11_window(x11) {
+            self.damage_window(&window);
+            self.space.unmap_elem(&window);
+        }
+    }
+}
+
+/// The surface that `window` draws on, which an X11 window has once
+/// XWayland has associated one with it.
+fn surface_of(window: &Window) -> Option<WlSurface> {
+    window.wl_surface().map(std::borrow::Cow::into_owned)
 }
 
 /// Draws `surface`'s shared-memory buffer, if it has one, with its top
@@ -1172,12 +1305,7 @@ impl CompositorHandler for State {
         // The buffer handler takes the damage, so it's read first.
         let reported = reported_damage(surface);
         on_commit_buffer_handler::<Self>(surface);
-        let window = self
-            .space
-            .elements()
-            .find(|window| window.toplevel().is_some_and(|t| t.wl_surface() == surface))
-            .cloned();
-        let Some(window) = window else {
+        let Some(window) = self.window_on(surface) else {
             return;
         };
         let before = self.space.element_bbox(&window);
@@ -1199,8 +1327,6 @@ impl CompositorHandler for State {
                 }
             }
         }
-        let mapped = before.is_some_and(|before| before.is_empty())
-            && after.is_some_and(|after| !after.is_empty());
         if before == after {
             if let Some(origin) = self.origin(&window) {
                 self.damage.extend(reported.into_iter().map(|area| Rect {
@@ -1216,14 +1342,7 @@ impl CompositorHandler for State {
         if before != after {
             self.place(&window);
         }
-        if mapped {
-            self.keyboard.clone().set_focus(
-                self,
-                Some(surface.clone()),
-                SERIAL_COUNTER.next_serial(),
-            );
-            self.opened(&window);
-        }
+        self.show(&window);
         self.committed = true;
     }
 }
@@ -1247,11 +1366,7 @@ impl XdgShellHandler for State {
         // A new window opens at the screen's top left corner, and learns the
         // largest size it can have.
         surface.with_pending_state(|state| state.bounds = Some(SIZE.into()));
-        let window = Window::new_wayland_window(surface);
-        window.user_data().insert_if_missing(|| Id(self.next_id));
-        (window.user_data()).insert_if_missing(|| At(Cell::new((0, 0).into())));
-        self.next_id = self.next_id.saturating_add(1);
-        self.space.map_element(window, (0, 0), false);
+        self.add(Window::new_wayland_window(surface));
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
@@ -1285,11 +1400,110 @@ impl SeatHandler for State {
 
 impl OutputHandler for State {}
 
+impl XWaylandShellHandler for State {
+    fn xwayland_shell_state(&mut self) -> &mut XWaylandShellState {
+        &mut self.xwayland_shell
+    }
+
+    /// XWayland may commit the surface's buffer before it says which X11
+    /// window the surface is, so the window may show now.
+    fn surface_associated(&mut self, _: XwmId, _: WlSurface, x11: X11Surface) {
+        if let Some(window) = self.x11_window(&x11) {
+            self.damage_window(&window);
+            self.show(&window);
+        }
+    }
+}
+
+/// X11 windows open as Wayland windows do: at the screen's top left corner,
+/// at the size they ask for, with no side longer than the screen's. The
+/// compositor keeps where each is, as it does a Wayland window's, so a
+/// request to move one is refused.
+impl XwmHandler for State {
+    fn xwm_state(&mut self, _: XwmId) -> &mut X11Wm {
+        (self.xwm.as_mut()).expect("only a running window manager sends events")
+    }
+
+    fn new_window(&mut self, _: XwmId, _: X11Surface) {}
+
+    fn new_override_redirect_window(&mut self, _: XwmId, _: X11Surface) {}
+
+    fn map_window_request(&mut self, _: XwmId, x11: X11Surface) {
+        let size = x11.geometry().size;
+        let size = (size.w.min(SIZE.0), size.h.min(SIZE.1));
+        // An error means XWayland has gone, and the window with it.
+        if x11.set_mapped(true).is_err()
+            || (x11.configure(Rectangle::new((0, 0).into(), size.into()))).is_err()
+        {
+            return;
+        }
+        self.add(Window::new_x11_window(x11));
+    }
+
+    fn mapped_override_redirect_window(&mut self, _: XwmId, _: X11Surface) {}
+
+    fn unmapped_window(&mut self, _: XwmId, x11: X11Surface) {
+        self.unmap_x11(&x11);
+        if !x11.is_override_redirect() {
+            let _ = x11.set_mapped(false);
+        }
+    }
+
+    fn destroyed_window(&mut self, _: XwmId, x11: X11Surface) {
+        self.unmap_x11(&x11);
+    }
+
+    fn configure_request(
+        &mut self,
+        _: XwmId,
+        x11: X11Surface,
+        _: Option<i32>,
+        _: Option<i32>,
+        width: Option<u32>,
+        height: Option<u32>,
+        _: Option<Reorder>,
+    ) {
+        let mut geometry = x11.geometry();
+        let side = |asked: Option<u32>, had: i32, screen: i32| {
+            asked.map_or(had, |asked| {
+                i32::try_from(asked).unwrap_or(screen).min(screen)
+            })
+        };
+        geometry.size.w = side(width, geometry.size.w, SIZE.0);
+        geometry.size.h = side(height, geometry.size.h, SIZE.1);
+        let window = self.x11_window(&x11);
+        if let Some(window) = &window {
+            self.damage_window(window);
+        }
+        if x11.configure(geometry).is_err() {
+            return;
+        }
+        if let Some(window) = &window {
+            self.place(window);
+            self.damage_window(window);
+        }
+    }
+
+    fn configure_notify(
+        &mut self,
+        _: XwmId,
+        _: X11Surface,
+        _: Rectangle<i32, Logical>,
+        _: Option<X11Window>,
+    ) {
+    }
+
+    fn resize_request(&mut self, _: XwmId, _: X11Surface, _: u32, _: ResizeEdge) {}
+
+    fn move_request(&mut self, _: XwmId, _: X11Surface, _: u32) {}
+}
+
 delegate_compositor!(State);
 delegate_output!(State);
 delegate_seat!(State);
 delegate_shm!(State);
 delegate_xdg_shell!(State);
+delegate_xwayland_shell!(State);
 
 #[cfg(test)]
 mod tests {

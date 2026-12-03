@@ -1389,6 +1389,7 @@ dependencies = [
  "vmm",
  "wayrs-client",
  "wayrs-protocols",
+ "x11rb",
 ]
 
 [[package]]

@@ -978,8 +978,11 @@ again. A program that opens the display while the compositor fails to start
 is refused.
 
 **Compositor.** The desktop runs our own Wayland compositor, built on
-Smithay, with XWayland for X11 apps. X11-only tools, such as `xdotool`,
-can't see native Wayland windows, so agents use the tools below.
+Smithay, with XWayland for X11 apps. XWayland starts with the compositor,
+at display `:0`, which `DISPLAY` names for the harness and for each command
+that `ap exec` runs. An X11 app finds no display until the desktop has
+started. X11-only tools, such as `xdotool`, can't see native Wayland
+windows, so agents use the tools below.
 
 **Computer use.** In the `desktop` tier, the guest's built-in MCP server
 (see [Agents calling agents](#agents-calling-agents)) gives every harness

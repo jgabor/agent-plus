@@ -159,7 +159,7 @@ impl Guest {
 pub struct Copies {
     copies: Vec<(PathBuf, String)>,
     /// The files a store keeps of each guest file that the tree pins, and
-    /// whether it is the OS layer.
+    /// whether it is an OS layer.
     pinned: Vec<(bool, Vec<String>)>,
     /// Each home whose store this watches, with the pinned OS layers and other
     /// guest files that it held as the watch began.

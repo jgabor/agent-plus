@@ -891,11 +891,8 @@ impl<'a> Arguments<'a> {
         };
         (items.iter())
             .map(|item| {
-                let step = match item {
-                    Value::Object(_) => Arguments::read("step", &["name", "arguments"], Some(item)),
-                    _ => Err(wrong()),
-                };
-                let step = step.map_err(|_| wrong())?;
+                let step = Arguments::read("step", &["name", "arguments"], Some(item))
+                    .map_err(|_| wrong())?;
                 match step.get("name") {
                     Some(Value::String(name)) => Ok((name.as_str(), step.get("arguments"))),
                     _ => Err(wrong()),
@@ -1358,7 +1355,7 @@ mod tests {
     // spec(OS): | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |
     // spec(OS): **Batched actions.** A sequence of clicks and keys runs in one call with one result, instead of a model round trip for each step.
     // spec(OS): `batch` takes from 1 to 32 steps, each an object with a tool's `name`, and its `arguments` if it has any.
-    // spec(OS): The result starts with a text that says how many steps ran, the one that failed included, and how many were given.
+    // spec(OS): The result of a batch that ran starts with a text that says how many steps ran, the one that failed included, and how many were given.
     // spec(OS): The last step's result follows, as that tool's own call returns it, and the batch fails when that step fails.
     #[test]
     fn a_batch_runs_its_steps_in_order_and_returns_the_count_and_the_last_step_s_result() {
@@ -1425,12 +1422,17 @@ mod tests {
         }
         let one = &results(&batch(3, &[step("windows", "{}")]), &FakeHost::default())[0];
         assert_eq!(text(one, &["content", "0", "text"]), "Ran 1 of 1 step.");
+
+        // The most steps a batch takes all run.
+        let host = FakeHost::default();
+        let most = &results(&batch(4, &vec![step("windows", "{}"); MAX_STEPS]), &host)[0];
+        assert_eq!(host.0.borrow().len(), MAX_STEPS);
+        assert_eq!(text(most, &["content", "0", "text"]), "Ran 32 of 32 steps.");
     }
 
     // spec(OS): | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |
-    // spec(OS): A step can't be `batch`.
-    // spec(OS): A step that names no tool, or has a bad argument, fails like a step that the host refuses.
-    // spec(OS): The result starts with a text that says how many steps ran, the one that failed included, and how many were given.
+    // spec(OS): A step that names no tool, names `batch`, or has a bad argument, fails like a step that the host refuses.
+    // spec(OS): The result of a batch that ran starts with a text that says how many steps ran, the one that failed included, and how many were given.
     // spec(OS): The last step's result follows, as that tool's own call returns it, and the batch fails when that step fails.
     #[test]
     fn a_batch_stops_at_the_first_step_that_fails() {
@@ -1776,6 +1778,7 @@ mod tests {
 
     // spec(OS): `move` takes `width` and `height` together, or neither.
     // spec(OS): `batch` takes from 1 to 32 steps, each an object with a tool's `name`, and its `arguments` if it has any.
+    // spec(OS): Steps that don't fit this are a bad argument, and none of them runs.
     #[test]
     fn a_bad_argument_is_a_tool_error_and_asks_the_host_nothing() {
         let host = FakeHost::default();

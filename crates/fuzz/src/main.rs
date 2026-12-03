@@ -1615,6 +1615,7 @@ const TARGETS: [Target; 30] = [
             "\"steps\":[",
             "{\"name\":\"click\",\"arguments\":{\"x\":1,\"y\":2}},",
             "{\"name\":\"batch\"}",
+            "1280",
             "-1",
             "65536",
             "1.5",
@@ -2524,6 +2525,8 @@ fn server_input(input: &str) -> bool {
                 Ok(Carried::Png(b"\x89PNG".to_vec()))
             }
             Tool::Host(Computer::Type(_)) => Ok(Carried::Unsettled),
+            // A refusal, which stops a batch.
+            Tool::Host(Computer::PointerMove(at)) if at.x >= 1280 => Err("off the screen".into()),
             Tool::Compositor(ToCompositor::Windows) => Ok(Carried::Windows(Vec::new())),
             Tool::Host(_) | Tool::Compositor(_) => Ok(Carried::Settled),
             Tool::Launch(_) => Ok(Carried::Opened {

@@ -33,7 +33,9 @@
 //! until the left button is released again, and ends.
 //!
 //! With `layout`, it starts `/window-client`, which starts the compositor,
-//! and prints each line the client prints, until the client is done.
+//! and prints each line the client prints, until the client is done. With
+//! `window-layout`, it waits for the compositor first, as `window` does,
+//! which a window on the host starts once it has sent your keymap.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -140,14 +142,28 @@ fn read_until(devices: &Devices, last: &[&str]) {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn window() {
-    let devices = Devices::open().unwrap();
+/// Waits until a compositor runs, which nothing in the guest starts.
+fn wait_for_compositor() {
     let compositor = linux::compositor().unwrap().expect("a desktop");
     let compositor = compositor.to_str().unwrap();
     while compositors(compositor).is_empty() {
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Starts `/window-client`, and says each line it says, until it is done.
+fn layout() {
+    let (_client, said, shown) = show(&[]);
+    say(&shown);
+    for line in said.lines() {
+        say(&line.unwrap());
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn window() {
+    let devices = Devices::open().unwrap();
+    wait_for_compositor();
     say("compositor started");
     let (_client, _said, shown) = show(&[]);
     say(&shown);
@@ -172,12 +188,11 @@ fn main() {
         return window();
     }
     if std::env::args().nth(1).as_deref() == Some("layout") {
-        let (_client, said, shown) = show(&[]);
-        say(&shown);
-        for line in said.lines() {
-            say(&line.unwrap());
-        }
-        return;
+        return layout();
+    }
+    if std::env::args().nth(1).as_deref() == Some("window-layout") {
+        wait_for_compositor();
+        return layout();
     }
     make_fifo();
     if std::env::args().nth(1).as_deref() == Some("variables") {

@@ -448,7 +448,9 @@ impl Socket {
             None => (None, Vec::new()),
         };
         let mut state = State::new(&display, event_loop.get_signal(), screen, drawn)?;
-        if let Some(keymap) = init.as_ref().and_then(|init| init.keymap.as_ref())
+        // With none there, the keyboard has the default layout already.
+        let keymap = init.as_ref().and_then(|init| init.keymap.as_ref());
+        if let Some(keymap) = keymap.filter(|keymap| keymap.exists())
             && let Err(reason) = state.take_keymap(keymap)
         {
             eprintln!("compositor: {reason}");
@@ -1026,8 +1028,8 @@ impl State {
     }
 
     /// Gives the keyboard the keymap at `path`, as XKB text, or the default
-    /// layout when there is none there, or when the keymap doesn't compile,
-    /// which it says.
+    /// layout when there is none there. It gives the default layout too,
+    /// and says why, when the keymap can't be read or doesn't compile.
     fn take_keymap(&mut self, path: &Path) -> Result<(), String> {
         let keyboard = self.keyboard.clone();
         let taken = match fs::read_to_string(path) {

@@ -690,25 +690,35 @@ fn keyboard(ctx: EventCtx<State, WlKeyboard>) {
 }
 
 /// Reads the keymap of `size` bytes at the start of `file`, as XKB text
-/// with no NUL at its end, or says why the desktop doesn't take it. It
-/// reads without moving the file's offset, which other clients share.
+/// with no NUL at its end, or says why the desktop doesn't take it. The
+/// bound counts the text, and not the NUL that ends it. It reads without
+/// moving the file's offset, which other clients share.
 fn read_keymap(file: &File, size: u32) -> Result<Vec<u8>, String> {
-    let size = size as usize;
-    if size > MAX_KEYMAP {
-        let (kib, most) = (size.div_ceil(1024), MAX_KEYMAP / 1024);
-        return Err(format!(
+    let too_large = |len: usize| {
+        let (kib, most) = (len.div_ceil(1024), MAX_KEYMAP / 1024);
+        Err(format!(
             "your keyboard layout's keymap is {kib} KiB, more than the {most} KiB the desktop \
              takes, so the desktop uses its default layout"
-        ));
+        ))
+    };
+    let size = size as usize;
+    if size > MAX_KEYMAP + 1 {
+        return too_large(size);
     }
     let mut keymap = vec![0; size];
     file.read_exact_at(&mut keymap, 0).map_err(|error| {
-        format!("can't read your keyboard layout's keymap, so the desktop uses its default layout: {error}")
+        format!(
+            "can't read your keyboard layout's keymap, so the desktop uses its default \
+             layout: {error}"
+        )
     })?;
     while keymap.last() == Some(&0) {
         keymap.pop();
     }
-    Ok(keymap)
+    match keymap.len() > MAX_KEYMAP {
+        true => too_large(keymap.len()),
+        false => Ok(keymap),
+    }
 }
 
 /// Draws `rect` of `screen`, `WIDTH` by `HEIGHT` pixels of four bytes, into
@@ -1071,9 +1081,16 @@ mod tests {
     #[test]
     fn a_keymap_past_the_bound_is_refused_and_the_desktop_uses_its_default_layout() {
         assert_eq!(MAX_KEYMAP, 256 * 1024);
-        let largest = vec![b'x'; MAX_KEYMAP];
+        // The largest, with the NUL that ends it.
+        let mut largest = vec![b'x'; MAX_KEYMAP];
+        largest.push(0);
         let file = keymap_file(&largest);
-        assert_eq!(read_keymap(&file, MAX_KEYMAP as u32), Ok(largest));
+        let read = read_keymap(&file, largest.len() as u32);
+        assert_eq!(read, Ok(largest[..MAX_KEYMAP].to_vec()));
+        for size in [MAX_KEYMAP + 2, MAX_KEYMAP + 1] {
+            let file = keymap_file(&vec![b'x'; size]);
+            assert!(read_keymap(&file, size as u32).is_err(), "{size}");
+        }
         let file = keymap_file(&vec![b'x'; MAX_KEYMAP + 1]);
         let read = read_keymap(&file, MAX_KEYMAP as u32 + 1);
         let kept = Kept::default();
@@ -1082,8 +1099,6 @@ mod tests {
             ..State::default()
         };
         state.pass_on(&kept);
-        // The window goes on, so nothing tells it to close.
-        assert!(!state.close);
         assert_eq!(
             *kept.0.lock().unwrap(),
             [

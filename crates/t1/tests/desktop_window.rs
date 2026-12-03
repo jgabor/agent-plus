@@ -95,10 +95,12 @@ fn again(name: &str, check: fn()) {
     }
     // A socket address holds about 104 bytes, fewer than a deep checkout's
     // target directory needs, so the socket's directory has a short link.
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("desktop-window");
+    // Each test has its own, because the tests of this program run at once.
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = fs::remove_dir_all(&directory);
     fs::create_dir_all(&directory).unwrap();
-    let link = PathBuf::from(format!("/tmp/t1-desktop-window-{}", process::id()));
+    let short = name.split('_').map(|word| &word[..1]).collect::<String>();
+    let link = PathBuf::from(format!("/tmp/t1-{short}-{}", process::id()));
     let _ = fs::remove_file(&link);
     symlink(&directory, &link).unwrap();
     let status = Command::new(env::current_exe().unwrap())
@@ -338,7 +340,7 @@ fn check_layout() {
     thread::scope(|scope| {
         let machine = scope.spawn(|| {
             let shared = Shared::new(&sharing.file, sharing.damage).unwrap();
-            machine.boot("layout", &input, Some(shared), &said)
+            machine.boot("window-layout", &input, Some(shared), &said)
         });
         let next = || {
             lines
@@ -366,6 +368,14 @@ fn check_layout() {
         compositor.input(pressed(KEY_A));
         assert_eq!(next(), "key 30 1 q");
         assert_eq!(next(), "key 30 0 q");
+
+        // An empty keymap, as the window sends for one it refuses, gives
+        // the desktop its default layout again.
+        input.keymap(&[]).unwrap();
+        assert_eq!(next(), "keymap English (US)");
+        compositor.input(pressed(KEY_A));
+        assert_eq!(next(), "key 30 1 a");
+        assert_eq!(next(), "key 30 0 a");
 
         // A click ends the client, and with it the run, which closes the
         // window.

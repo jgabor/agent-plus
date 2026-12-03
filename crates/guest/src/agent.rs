@@ -858,7 +858,10 @@ fn keep_keymap(keymap: &[u8]) {
         false => {
             // A compositor that reads it meanwhile reads it whole.
             let new = format!("{KEYMAP}.new");
-            fs::write(&new, keymap).and_then(|()| fs::rename(&new, KEYMAP))
+            let mut options = File::options();
+            let written = open_in(Path::new("/"), &new, options.write(true).truncate(true));
+            (written.and_then(|mut file| file.write_all(keymap)))
+                .and_then(|()| fs::rename(&new, KEYMAP))
         }
     };
     if let Err(error) = kept {

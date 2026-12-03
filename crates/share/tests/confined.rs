@@ -210,16 +210,27 @@ fn launch(
         }
         args.push(fd.as_raw_fd().to_string());
     }
-    // A process group of its own under the test, as a shell gives `ap`'s
-    // job, so that job control can stop it wherever the tests run. Linux
-    // discards a stop sent to an orphaned process group, which is where a
-    // runner can start the tests.
+    // Linux discards `SIGTSTP` when it would stop a process in an orphaned
+    // process group, and a runner can start the tests in one. So the server
+    // has a process group of its own, which the test, its parent, is outside
+    // of in the same session, as a shell is outside `ap`'s job. That puts it
+    // out of reach of a kill of the test's process group, so it dies with
+    // the thread that starts it.
     command
         .env(ARGS, args.join("\n"))
         .stdin(OwnedFd::from(theirs))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
+    // SAFETY: `prctl` takes and returns plain integers.
+    unsafe {
+        command.pre_exec(|| {
+            match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        })
+    };
     if let Some((index, rest)) = aim {
         command.env(AIM, format!("{}\n{rest}", inherited[index].as_raw_fd()));
     }

@@ -785,15 +785,15 @@ fn interleaved(
             }
         }
         let differences: Vec<f64> = after.iter().zip(&before).map(|(a, b)| a - b).collect();
-        let late = median(after.clone());
-        let early = median(differences.iter().map(|d| late - d).collect());
+        let candidate_value = median(after.clone());
+        let base_value = median(differences.iter().map(|d| candidate_value - d).collect());
         let Some(band) = budget.band else {
-            return Ok((early, late));
+            return Ok((base_value, candidate_value));
         };
-        let width = band.abs.max(early * band.pct / 100.0);
+        let width = band.abs.max(base_value * band.pct / 100.0);
         let (low, high) = interval(differences);
         if high - low <= width {
-            return Ok((early, late));
+            return Ok((base_value, candidate_value));
         }
         let (key, pairs) = (&budget.key, before.len());
         let between = format!(

@@ -246,10 +246,10 @@ pairs at a time, up to 45, until the range that holds the median difference
 99 times in 100 is no wider than the band. Work outside the activity lock can
 load the machine so unevenly that 45 pairs don't get there. Then the bench
 stops with a problem that says the machine was too busy to measure the
-budget, and doesn't fail. A change that worsens a budget by
-more than its band fails, unless its ledger record has a reason, taken from
-a `Budget reason: <text>` line in the PR body. The reviewer confirms the
-reason. The nightly report lists every reason given that day.
+budget, and doesn't fail. A change that worsens a budget by more than its
+band fails, unless its ledger record has a reason, taken from a `Budget
+reason: <text>` line in the PR body. The reviewer confirms the reason. The
+nightly report lists every reason given that day.
 
 Boot time runs from spawning `ap boot` until its ready line appears, by the
 host's clock. Each build gets one warm-up run first, and all runs share one

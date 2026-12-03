@@ -1,7 +1,10 @@
 //! A Wayland client for `t1`'s compositor checks, run in the guest. It opens
 //! one window, asking for 1600 by 300 pixels, or for the width and the
 //! height its two arguments give, and fills it with
-//! `t1::pattern`, at whatever size the compositor configures. It speaks
+//! `t1::pattern`, at whatever size the compositor configures. With
+//! `inverted` as a third argument, it fills it with the pattern's inverse.
+//! Its app ID is `window-client`, and its title is `pattern`, or `inverted`
+//! for the inverse. It speaks
 //! Wayland through `wayrs-client`, as `ap`'s window does, which is Rust all
 //! the way down. It prints:
 //!
@@ -44,15 +47,18 @@ mod client {
     /// screen.
     const ASKED: (i32, i32) = (1600, 300);
 
-    /// The size the window asks for.
-    fn asked() -> (i32, i32) {
-        let args: Vec<i32> = (std::env::args().skip(1))
-            .map(|arg| arg.parse().expect("a width and a height"))
-            .collect();
-        match args[..] {
-            [] => ASKED,
-            [width, height] => (width, height),
-            _ => panic!("usage: window-client [width height]"),
+    /// The size the window asks for, and whether it fills it with the
+    /// pattern's inverse.
+    fn asked() -> ((i32, i32), bool) {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let number = |arg: &String| arg.parse().expect("a width and a height");
+        match &args[..] {
+            [] => (ASKED, false),
+            [width, height] => ((number(width), number(height)), false),
+            [width, height, inverted] if inverted == "inverted" => {
+                ((number(width), number(height)), true)
+            }
+            _ => panic!("usage: window-client [width height [inverted]]"),
         }
     }
 
@@ -109,10 +115,12 @@ mod client {
                 ctx.state.size = (configure.width, configure.height);
             }
         });
-        toplevel.set_title(&mut connection, c"pattern".into());
+        let (asked, inverted) = asked();
+        let title = if inverted { c"inverted" } else { c"pattern" };
+        toplevel.set_title(&mut connection, title.into());
+        toplevel.set_app_id(&mut connection, c"window-client".into());
         surface.commit(&mut connection);
 
-        let asked = asked();
         let mut client = Client::default();
         let (mut drawn, mut said_shown) = ((0, 0), false);
         while !(client.key_released && client.button_released) {
@@ -131,7 +139,7 @@ mod client {
                 } else {
                     asked.1
                 };
-                let buffer = draw(&mut connection, shm, width, height);
+                let buffer = draw(&mut connection, shm, width, height, inverted);
                 surface.attach(&mut connection, Some(buffer), 0, 0);
                 surface.damage_buffer(&mut connection, 0, 0, width, height);
                 surface.frame_with_cb(&mut connection, move |ctx| {
@@ -155,14 +163,21 @@ mod client {
         unsafe { libc::raise(libc::SIGSTOP) };
     }
 
-    /// A buffer of `width` by `height` that holds the pattern. It stays the
-    /// client's until the client ends.
-    fn draw(connection: &mut Connection<Client>, shm: WlShm, width: i32, height: i32) -> WlBuffer {
+    /// A buffer of `width` by `height` that holds the pattern, or its
+    /// inverse. It stays the client's until the client ends.
+    fn draw(
+        connection: &mut Connection<Client>,
+        shm: WlShm,
+        width: i32,
+        height: i32,
+        inverted: bool,
+    ) -> WlBuffer {
         let stride = width * 4;
+        let mask = if inverted { 0x00ff_ffff } else { 0 };
         let mut pixels = Vec::new();
         for y in 0..height.unsigned_abs() {
             for x in 0..width.unsigned_abs() {
-                pixels.extend(t1::pattern(x, y).to_le_bytes());
+                pixels.extend((t1::pattern(x, y) ^ mask).to_le_bytes());
             }
         }
         // The compositor maps the pool to read it, which needs a file opened
@@ -171,7 +186,7 @@ mod client {
             .read(true)
             .write(true)
             .create_new(true)
-            .open(format!("/tmp/pool-{width}x{height}"))
+            .open(format!("/tmp/pool-{width}x{height}-{inverted}"))
             .unwrap();
         pool_file.write_all(&pixels).unwrap();
         let pool = shm.create_pool(connection, OwnedFd::from(pool_file), stride * height);

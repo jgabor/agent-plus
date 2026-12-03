@@ -15,6 +15,14 @@
 //! With `absent` as its argument, it only connects to the server's port,
 //! and prints `absent <error kind>`, or `present` if it can.
 //!
+//! With `windows` as its argument, it calls `windows`, which starts the
+//! compositor. Then it starts `/window-client` asking for 640 by 200, and
+//! once it shows, `/window-client` asking for 300 by 500 with its pattern
+//! inverted, which opens over the first. Once that shows too, it calls
+//! `windows`, `capture` for windows 1, 2, and 99, and prints each answer as
+//! above, with the first `windows`'s first. The clients keep their windows
+//! until the machine powers off.
+//!
 //! With `settle` as its argument, it calls tools while it draws, and
 //! prints each answer as above, then `times`, its length, a newline, and
 //! two lines of times, each in nanoseconds from the probe's start:
@@ -35,8 +43,9 @@
 
 use guest::mcp::PORT;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -157,6 +166,35 @@ fn settle() -> Vec<u8> {
     stdout
 }
 
+/// Calls the compositor's tools, as the module says, and returns what it
+/// prints.
+fn windows() -> Vec<u8> {
+    let mut stdout = framed("answer", &ask(&call("windows", "{}")));
+    let mut clients = Vec::new();
+    for args in [&["640", "200"][..], &["300", "500", "inverted"]] {
+        let mut client = Command::new("/window-client")
+            .args(args)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut shown = String::new();
+        BufReader::new(client.stdout.take().unwrap())
+            .read_line(&mut shown)
+            .unwrap();
+        assert_eq!(shown, format!("shown {} {}\n", args[0], args[1]));
+        clients.push(client);
+    }
+    for (tool, arguments) in [
+        ("windows", "{}"),
+        ("capture", r#"{"window":1}"#),
+        ("capture", r#"{"window":2}"#),
+        ("capture", r#"{"window":99}"#),
+    ] {
+        stdout.extend(framed("answer", &ask(&call(tool, arguments))));
+    }
+    stdout
+}
+
 /// This runs only in the Linux guest.
 #[cfg(not(target_os = "linux"))]
 fn main() {}
@@ -174,6 +212,10 @@ fn main() {
     }
     if argument == "settle" {
         io::stdout().write_all(&settle()).unwrap();
+        return;
+    }
+    if argument == "windows" {
+        io::stdout().write_all(&windows()).unwrap();
         return;
     }
     let reports: usize = argument.parse().unwrap();

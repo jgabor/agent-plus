@@ -1,11 +1,11 @@
 //! The guest's built-in MCP server, on a real guest. No tier has a desktop
 //! yet, so the machine comes from `boot::boot_desktop`, with `ap`'s own init,
-//! and no compositor, which nothing here starts. The harness is
-//! `mcp-probe`, which says what it does.
+//! and no compositor, unless a check adds it, as `t1::desktop` gives it. The
+//! harness is `mcp-probe`, which says what it does.
 
 #![cfg(target_os = "linux")]
 
-use ap::boot::{self, Guest, Input, Report};
+use ap::boot::{self, COMPOSITOR, Guest, Input, Report};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use extensions::json::{self, Value};
@@ -13,7 +13,7 @@ use guest::mcp::MAX_BODY;
 use guest::protocol::{Start, ToGuest};
 use std::fs;
 use std::time::Duration;
-use t1::{first_difference, guest_binary, kernel, pattern};
+use t1::{desktop, first_difference, guest_binary, kernel, pattern};
 use vmm::deadline::Deadline;
 use vmm::gpu::{HEIGHT, LIMIT, QUIET, WIDTH};
 use vmm::initramfs::Entry;
@@ -202,7 +202,7 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
     );
     let answers: Vec<(u16, Value)> = answers.into_iter().map(answer).collect();
 
-    // It answers `initialize` with its name, and lists the seven tools.
+    // It answers `initialize` with its name, and lists the nine tools.
     assert_eq!(answers[0].0, 200);
     assert_eq!(text(&answers[0].1, &["result", "serverInfo", "name"]), "ap");
     assert_eq!(
@@ -221,7 +221,9 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
             "drag",
             "scroll",
             "key",
-            "type"
+            "type",
+            "windows",
+            "capture"
         ]
     );
 
@@ -382,6 +384,122 @@ fn a_pixel_tool_returns_once_the_screen_settles_or_at_the_limit_and_says_which()
 
     // A screenshot as the screen goes on changing comes back too.
     assert_eq!(text(&results[2], &["content", "0", "type"]), "image");
+}
+
+/// The pixels of `png`, as red, green, and blue, and its width and height.
+fn decoded(png: &[u8]) -> (Vec<u8>, u32, u32) {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+    pixels.truncate(info.buffer_size());
+    (pixels, info.width, info.height)
+}
+
+/// `t1::pattern` in a window of `width` by `height`, as red, green, and
+/// blue, each pixel's bits flipped with `mask`.
+fn window_pattern(width: u32, height: u32, mask: u32) -> Vec<u8> {
+    let mut pixels = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let [blue, green, red, _] = (pattern(x, y) ^ mask).to_le_bytes();
+            pixels.extend([red, green, blue]);
+        }
+    }
+    pixels
+}
+
+// spec(OS): | `windows` | none | Lists the windows, each with its ID, title, app ID, position, size, and whether it has the keyboard |
+// spec(OS): | `capture` | `window` | Returns the window as a PNG |
+// spec(OS): `screenshot`, `capture`, `windows`, and `ui_tree` don't wait, and return what is there.
+// spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
+#[test]
+fn a_program_in_the_guest_lists_the_windows_and_captures_each_through_the_built_in_server() {
+    let compositor = desktop::compositor(COMPOSITOR);
+    let client = fs::read(guest_binary::build("window-client")).unwrap();
+    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
+    files.push(Entry::File {
+        path: "window-client",
+        mode: 0o755,
+        contents: &client,
+    });
+    let (status, stdout, stderr) = boot(true, "windows", &files);
+    let (answers, rest) = frames(&stdout, "answer");
+    assert_eq!(
+        (status, answers.len(), rest),
+        (Some(0), 5, &b""[..]),
+        "{}\n{stderr}",
+        String::from_utf8_lossy(&stdout)
+    );
+    let results: Vec<Value> = (answers.into_iter())
+        .map(|bytes| {
+            let (status, body) = answer(bytes);
+            assert_eq!(status, 200, "{body:?}");
+            at(&body, &["result"]).clone()
+        })
+        .collect();
+    let listed = |result: &Value| -> Value {
+        assert_eq!(result.get("isError"), None, "{result:?}");
+        json::parse(text(result, &["content", "0", "text"])).unwrap()
+    };
+
+    // The first call started the compositor, which had no window yet. Each
+    // answer is only what is there, with no word of the screen settling.
+    assert_eq!(listed(&results[0]), Value::Array(Vec::new()));
+
+    // Each window, with the second over the first, and with the keyboard.
+    let windows = listed(&results[1]);
+    let windows = windows.as_array().unwrap();
+    let each: Vec<String> = (windows.iter())
+        .map(|window| {
+            let field = |name| match at(window, &[name]) {
+                Value::String(text) | Value::Number(text) => text.clone(),
+                Value::Bool(value) => value.to_string(),
+                other => panic!("{other:?}"),
+            };
+            [
+                "id", "title", "app_id", "x", "y", "width", "height", "focused",
+            ]
+            .map(field)
+            .join(" ")
+        })
+        .collect();
+    assert_eq!(
+        each,
+        [
+            "1 pattern window-client 0 0 640 200 false",
+            "2 inverted window-client 0 0 300 500 true",
+        ]
+    );
+
+    // Each capture is the window's own pattern, and none of the other's,
+    // though the second covers part of the first.
+    for (result, (width, height, mask)) in results[2..4]
+        .iter()
+        .zip([(640, 200, 0), (300, 500, 0x00ff_ffff)])
+    {
+        assert_eq!(result.get("isError"), None, "{result:?}");
+        assert_eq!(text(result, &["content", "0", "type"]), "image");
+        assert_eq!(text(result, &["content", "0", "mimeType"]), "image/png");
+        let png = STANDARD
+            .decode(text(result, &["content", "0", "data"]))
+            .unwrap();
+        let (pixels, seen_width, seen_height) = decoded(&png);
+        assert_eq!((seen_width, seen_height), (width, height));
+        let expected = window_pattern(width, height, mask);
+        let differs = (pixels.iter().zip(&expected)).position(|(seen, drawn)| seen != drawn);
+        let differs = differs.map(|at| (at / 3 % width as usize, at / 3 / width as usize));
+        assert_eq!(differs, None, "the first pixel that differs, as x and y");
+    }
+
+    // A window that isn't there is a tool error that says so.
+    assert_eq!(at(&results[4], &["isError"]), &Value::Bool(true));
+    assert_eq!(
+        text(&results[4], &["content", "0", "text"]),
+        "no window has the ID 99"
+    );
 }
 
 /// SPEC.md's `Agents calling agents` serves the server in every guest. Only

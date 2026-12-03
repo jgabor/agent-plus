@@ -3,9 +3,11 @@
 //! of an app's elements, and asks an element to take one of its actions.
 //!
 //! The app chose every byte that comes back, so a reply that doesn't parse,
-//! a tree past [`MAX_ELEMENTS`] or [`MAX_DEPTH`], an element with more than
-//! [`MAX_ACTIONS`], a message larger than [`MAX_MESSAGE`], and an app that
-//! doesn't finish answering within [`TIME_LIMIT`] are each an error.
+//! a tree past [`MAX_ELEMENTS`], [`MAX_DEPTH`], or [`MAX_TEXT`], an element
+//! with more than [`MAX_ACTIONS`], a message larger than [`MAX_MESSAGE`], and
+//! an app that doesn't finish answering within [`TIME_LIMIT`] are each an
+//! error. After an error, what the app sends next may not parse, so the
+//! connection is dropped, and a new one made.
 //!
 //! `zbus` writes and parses the messages and the lines of the handshake, and
 //! this module does its own I/O on a blocking socket, so no async runtime
@@ -30,11 +32,17 @@ pub const MAX_ELEMENTS: usize = 2000;
 /// The most levels of elements under the one that a tree starts at.
 pub const MAX_DEPTH: usize = 64;
 
+/// The most bytes that a tree's IDs, names, and action names hold together.
+pub const MAX_TEXT: usize = 1 << 20;
+
 /// The most actions that an element takes.
 pub const MAX_ACTIONS: usize = 32;
 
 /// The longest message that the app may send.
 pub const MAX_MESSAGE: usize = 1 << 20;
+
+/// The most bytes of an error's text from the app that an error keeps.
+const MAX_ERROR: usize = 256;
 
 /// The longest line that the app may send in the handshake.
 const MAX_LINE: usize = 1024;
@@ -207,6 +215,26 @@ pub struct Element {
     pub children: Vec<Element>,
 }
 
+/// What a tree has found so far.
+struct Found {
+    elements: usize,
+    /// The bytes of its IDs, names, and action names.
+    text: usize,
+}
+
+impl Found {
+    /// Counts `bytes` more text, which may take the tree past [`MAX_TEXT`].
+    fn text(&mut self, bytes: usize) -> io::Result<()> {
+        self.text += bytes;
+        if self.text > MAX_TEXT {
+            return Err(too_many(format!(
+                "the tree holds more than {MAX_TEXT} bytes of text"
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// A connection to one app.
 pub struct App {
     stream: UnixStream,
@@ -239,8 +267,11 @@ impl App {
     /// Reads the tree of elements that starts at `id`.
     pub fn tree(&mut self, id: &str) -> io::Result<Element> {
         self.deadline = Instant::now() + TIME_LIMIT;
-        let mut count = 1;
-        self.element(id.to_owned(), 0, &mut count)
+        let mut found = Found {
+            elements: 1,
+            text: id.len(),
+        };
+        self.element(id.to_owned(), 0, &mut found)
     }
 
     /// Asks the element `id` to take the action named `action`.
@@ -264,22 +295,27 @@ impl App {
     }
 
     /// Reads the element `id`, `depth` levels under the one the tree starts
-    /// at, and the elements under it. `count` is the number of elements found
-    /// so far, this one among them.
-    fn element(&mut self, id: String, depth: usize, count: &mut usize) -> io::Result<Element> {
-        let [interfaces, role, name, children] = self.calls([
+    /// at, and the elements under it. `found` counts this one, and its ID.
+    fn element(&mut self, id: String, depth: usize, found: &mut Found) -> io::Result<Element> {
+        // The calls for the `Component` and `Action` interfaces go too, so
+        // that most elements take one round trip. An element without one of
+        // them answers its call with an error, which is passed over.
+        let [interfaces, role, name, children, extents, count] = self.calls([
             call(&id, ACCESSIBLE, "GetInterfaces", &())?,
             call(&id, ACCESSIBLE, "GetRole", &())?,
             call(&id, PROPERTIES, "Get", &(ACCESSIBLE, "Name"))?,
             call(&id, ACCESSIBLE, "GetChildren", &())?,
+            call(&id, COMPONENT, "GetExtents", &IN_WINDOW)?,
+            call(&id, PROPERTIES, "Get", &(ACTION, "NActions"))?,
         ])?;
         let interfaces = body::<Vec<String>>(&interfaces)?;
         let role = body::<u32>(&role)?;
         let role = ROLES.get(role as usize).copied().unwrap_or("unknown");
         let name = property::<String>(&name)?;
+        found.text(name.len())?;
         let children = body::<Vec<(String, OwnedObjectPath)>>(&children)?;
-        *count += children.len();
-        if *count > MAX_ELEMENTS {
+        found.elements += children.len();
+        if found.elements > MAX_ELEMENTS {
             return Err(too_many(format!(
                 "the tree holds more than {MAX_ELEMENTS} elements"
             )));
@@ -289,23 +325,24 @@ impl App {
                 "the tree is more than {MAX_DEPTH} levels deep"
             )));
         }
+        found.text(children.iter().map(|(_, path)| path.len()).sum())?;
         let (position, size) = if interfaces.iter().any(|i| i == COMPONENT) {
-            let [extents] = self.calls([call(&id, COMPONENT, "GetExtents", &IN_WINDOW)?])?;
             let (x, y, width, height) = body::<(i32, i32, i32, i32)>(&extents)?;
             (Some((x, y)), Some((width, height)))
         } else {
             (None, None)
         };
         let actions = if interfaces.iter().any(|i| i == ACTION) {
-            self.actions(&id)?
+            self.action_names(&id, &count)?
         } else {
             Vec::new()
         };
+        found.text(actions.iter().map(String::len).sum())?;
         // A reference also names the app's connection to a bus, and there is
         // none here.
         let children = children
             .into_iter()
-            .map(|(_, path)| self.element(path.to_string(), depth + 1, count))
+            .map(|(_, path)| self.element(path.to_string(), depth + 1, found))
             .collect::<io::Result<_>>()?;
         Ok(Element {
             id,
@@ -322,7 +359,13 @@ impl App {
     /// indexes.
     fn actions(&mut self, id: &str) -> io::Result<Vec<String>> {
         let [count] = self.calls([call(id, PROPERTIES, "Get", &(ACTION, "NActions"))?])?;
-        let count = property::<i32>(&count)?;
+        self.action_names(id, &count)
+    }
+
+    /// The names of the actions that the element `id` takes, given `count`,
+    /// the reply that counts them.
+    fn action_names(&mut self, id: &str, count: &Message) -> io::Result<Vec<String>> {
+        let count = property::<i32>(count)?;
         let count = usize::try_from(count)
             .map_err(|_| malformed(format!("the element takes {count} actions")))?;
         if count > MAX_ACTIONS {
@@ -414,8 +457,16 @@ impl App {
                 self.buffer.extend_from_slice(&chunk[..read]);
                 Ok(())
             }
-            Err(error) if error.kind() == ErrorKind::Interrupted => Ok(()),
-            Err(error) => Err(timed_out(error)),
+            // A timeout that ends early leaves the deadline to `left`.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::Interrupted | ErrorKind::WouldBlock | ErrorKind::TimedOut
+                ) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error),
         }
     }
 
@@ -446,7 +497,11 @@ fn body<T: for<'d> DynamicDeserialize<'d>>(reply: &Message) -> io::Result<T> {
     if reply.message_type() == Type::Error {
         let header = reply.header();
         let name = header.error_name().map_or("an error", |name| name.as_str());
-        let text = reply.body().deserialize::<String>().unwrap_or_default();
+        let mut text = reply.body().deserialize::<String>().unwrap_or_default();
+        if text.len() > MAX_ERROR {
+            text.truncate(text.floor_char_boundary(MAX_ERROR));
+            text.push('…');
+        }
         return Err(io::Error::other(format!("the app answered {name}: {text}")));
     }
     reply.body().deserialize().map_err(malformed)
@@ -545,11 +600,13 @@ mod tests {
     impl Component {
         /// The extents in the window, and elsewhere somewhere else, so that
         /// the reader is seen to ask for the window's.
-        fn get_extents(&self, coord_type: u32) -> (i32, i32, i32, i32) {
+        /// A tuple of one tuple, so that the reply is one structure,
+        /// `(iiii)`, as at-spi2-core has it, and not four integers.
+        fn get_extents(&self, coord_type: u32) -> ((i32, i32, i32, i32),) {
             let (x, y, width, height) = self.0;
             match coord_type {
-                IN_WINDOW => (x, y, width, height),
-                _ => (x + 1000, y + 1000, width, height),
+                IN_WINDOW => ((x, y, width, height),),
+                _ => ((x + 1000, y + 1000, width, height),),
             }
         }
     }
@@ -692,6 +749,51 @@ mod tests {
         let error = app.tree(ROOT).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
         assert!(error.to_string().contains("levels deep"), "{error}");
+    }
+
+    #[test]
+    fn a_tree_with_more_text_than_the_limit_is_an_error() {
+        // Each name fits in a message, but not both in a tree.
+        let name = "x".repeat(MAX_TEXT / 2 + 1).leak();
+        let root = Node {
+            name,
+            children: vec![BUTTON],
+            ..Node::default()
+        };
+        let button = Node {
+            name,
+            ..Node::default()
+        };
+        let (mut app, _served, _) = serve(&[(ROOT, root), (BUTTON, button)]);
+        let error = app.tree(ROOT).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
+        assert!(error.to_string().contains("text"), "{error}");
+    }
+
+    #[test]
+    fn an_element_with_more_actions_than_the_limit_is_an_error() {
+        let root = Node {
+            actions: vec!["click"; MAX_ACTIONS + 1],
+            ..Node::default()
+        };
+        let (mut app, _served, acted) = serve(&[(ROOT, root)]);
+        let error = app.tree(ROOT).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
+        let error = app.act(ROOT, "click").unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
+        assert!(acted.try_recv().is_err());
+    }
+
+    #[test]
+    fn an_error_that_the_app_answers_is_an_error() {
+        let (mut app, _served, _) = serve(&window());
+        // The panel has no `Action` interface.
+        let error = app.act(PANEL, "click").unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Other, "{error}");
+        assert!(
+            error.to_string().contains("org.freedesktop.DBus.Error"),
+            "{error}"
+        );
     }
 
     /// Takes the client's side of the handshake on `stream`, as an app

@@ -228,16 +228,22 @@ pub fn serve(
                 run(command, channel, FromHost::Nothing, exec_refused)?;
             }
             ToGuest::Start(mut start) => {
-                let command = trusted(&mut start)
-                    .and_then(|()| desktop(&mut start.env, &start.directory))
-                    .and_then(|()| harness(&start, resolved));
-                if let (Ok(_), Some(connect)) = (&command, connect) {
-                    let context = Context {
-                        env: start.env.clone(),
-                        directory: start.directory.clone(),
-                    };
-                    offer_exec(Arc::new(context), connect);
+                let started = trusted(&mut start)
+                    .and_then(|()| desktop(&mut start.env))
+                    .and_then(|desktop| {
+                        let context = Arc::new(Context {
+                            env: start.env.clone(),
+                            directory: start.directory.clone(),
+                        });
+                        if desktop {
+                            serve_mcp(Arc::clone(&context))?;
+                        }
+                        Ok((harness(&start, resolved)?, context))
+                    });
+                if let (Ok((_, context)), Some(connect)) = (&started, connect) {
+                    offer_exec(Arc::clone(context), connect);
                 }
+                let command = started.map(|(command, _)| command);
                 match (command, start.terminal) {
                     (Ok(command), None) => {
                         let from_host = FromHost::Stop(channel.split_reader()?);
@@ -661,23 +667,25 @@ fn set(env: &mut Vec<(Vec<u8>, Vec<u8>)>, variables: &[(&str, &str)]) {
 }
 
 /// In a boot with a desktop, makes its Wayland socket, names it in `env`,
-/// starts the compositor on the socket's first connection, and serves the
-/// built-in MCP server, as the module says, which launches each program
-/// with `env` and `directory`. A boot with no desktop changes nothing.
-fn desktop(env: &mut Vec<(Vec<u8>, Vec<u8>)>, directory: &[u8]) -> Result<(), String> {
+/// and starts the compositor on the socket's first connection, as the
+/// module says. Returns whether the boot has a desktop. A boot with no
+/// desktop changes nothing.
+fn desktop(env: &mut Vec<(Vec<u8>, Vec<u8>)>) -> Result<bool, String> {
     let compositor = linux::compositor()
         .map_err(|error| format!("can't read the kernel command line: {error}"))?;
     let Some(compositor) = compositor else {
-        return Ok(());
+        return Ok(false);
     };
     let socket =
         display_socket().map_err(|error| format!("can't make the desktop's socket: {error}"))?;
     name_display(env);
     thread::spawn(move || start_on_connection(&socket, &compositor));
-    let context = Context {
-        env: env.clone(),
-        directory: directory.to_vec(),
-    };
+    Ok(true)
+}
+
+/// Serves the built-in MCP server, as [`mcp`] says, which launches each
+/// program as `context` says, as a command beside the harness.
+fn serve_mcp(context: Arc<Context>) -> Result<(), String> {
     mcp::start(move |tool| mcp::carry_out(tool, &|command| launch(command, &context)))
         .map_err(|error| format!("can't serve the built-in MCP server: {error}"))
 }

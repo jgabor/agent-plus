@@ -1307,9 +1307,6 @@ mod tests {
             Drawn::at(&waits, wait, after(310)),
             Settle::Until(after(300) + QUIET)
         );
-        assert_eq!(
-            Drawn::at(&waits, wait, after(300) + QUIET),
-            Settle::Settled
-        );
+        assert_eq!(Drawn::at(&waits, wait, after(300) + QUIET), Settle::Settled);
     }
 }

@@ -1483,6 +1483,7 @@ mod tests {
         );
     }
 
+    // spec(OS): `move` takes `width` and `height` together, or neither.
     #[test]
     fn a_bad_argument_is_a_tool_error_and_asks_the_host_nothing() {
         let host = FakeHost::default();

@@ -357,17 +357,7 @@ impl Computer {
     /// Reads what [`Computer::payload`] writes, and nothing else.
     fn read(payload: &[u8]) -> Result<Computer, ProtocolError> {
         let (tool, rest) = payload.split_first().ok_or(ProtocolError::Malformed)?;
-        let numbers = |count: usize| -> Result<Vec<u16>, ProtocolError> {
-            match rest.len() == 2 * count {
-                true => Ok(rest
-                    .as_chunks()
-                    .0
-                    .iter()
-                    .map(|pair| u16::from_le_bytes(*pair))
-                    .collect()),
-                false => Err(ProtocolError::Malformed),
-            }
-        };
+        let numbers = |count: usize| read_numbers(rest, &[count]);
         let text = || match rest.len() <= MAX_TEXT {
             true => String::from_utf8(rest.to_vec()).map_err(|_| ProtocolError::Malformed),
             false => Err(ProtocolError::Malformed),
@@ -552,10 +542,7 @@ impl ToCompositor {
             return Ok(None);
         };
         let (tag, payload) = body.split_first().ok_or(ProtocolError::Malformed)?;
-        let id = || match payload.try_into() {
-            Ok(id) => Ok(u32::from_le_bytes(id)),
-            Err(_) => Err(ProtocolError::Malformed),
-        };
+        let id = || read_id(payload);
         Ok(Some(match *tag {
             WINDOWS if payload.is_empty() => ToCompositor::Windows,
             WINDOWS => return Err(ProtocolError::Malformed),
@@ -592,18 +579,32 @@ impl ToCompositor {
     }
 }
 
+/// A window's ID, a little-endian 32-bit number that is all of `payload`.
+fn read_id(payload: &[u8]) -> Result<u32, ProtocolError> {
+    match payload.try_into() {
+        Ok(id) => Ok(u32::from_le_bytes(id)),
+        Err(_) => Err(ProtocolError::Malformed),
+    }
+}
+
+/// The little-endian 16-bit numbers that are all of `payload`, when it
+/// holds one of the `counts`.
+fn read_numbers(payload: &[u8], counts: &[usize]) -> Result<Vec<u16>, ProtocolError> {
+    match counts.contains(&(payload.len() / 2)) && payload.len().is_multiple_of(2) {
+        true => Ok((payload.as_chunks().0.iter())
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect()),
+        false => Err(ProtocolError::Malformed),
+    }
+}
+
 /// Reads a [`ToCompositor::Move`]'s payload: the window's ID as a
 /// little-endian 32-bit number, then the point, and the size if it has
 /// one, each side a little-endian 16-bit number. Neither side of a size is
 /// 0.
 fn read_move(payload: &[u8]) -> Result<ToCompositor, ProtocolError> {
-    let (window, sides) = (payload.split_first_chunk::<4>()).ok_or(ProtocolError::Malformed)?;
-    let sides: Vec<u16> = match sides.len() {
-        4 | 8 => (sides.as_chunks().0.iter())
-            .map(|side| u16::from_le_bytes(*side))
-            .collect(),
-        _ => return Err(ProtocolError::Malformed),
-    };
+    let (window, rest) = (payload.split_first_chunk::<4>()).ok_or(ProtocolError::Malformed)?;
+    let sides = read_numbers(rest, &[2, 4])?;
     let size = match sides[2..] {
         [] => None,
         [width, height] if width > 0 && height > 0 => Some((width, height)),
@@ -629,10 +630,7 @@ impl FromCompositor {
         match (*tag, payload) {
             (WINDOW, window) => Ok(Some(FromCompositor::Window(Window::read(window)?))),
             (PNG, part) => Ok(Some(FromCompositor::Png(part.to_vec()))),
-            (OPENED, id) => match id.try_into() {
-                Ok(id) => Ok(Some(FromCompositor::Opened(u32::from_le_bytes(id)))),
-                Err(_) => Err(ProtocolError::Malformed),
-            },
+            (OPENED, id) => Ok(Some(FromCompositor::Opened(read_id(id)?))),
             (DONE, []) => Ok(Some(FromCompositor::Done)),
             (UNSETTLED, []) => Ok(Some(FromCompositor::Unsettled)),
             (DONE | UNSETTLED, _) => Err(ProtocolError::Malformed),

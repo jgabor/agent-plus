@@ -30,7 +30,7 @@
 //! each of these, and prints each answer as above:
 //!
 //! 1. `windows`.
-//! 2. `launch` for `/nope`, which opens no window.
+//! 2. `launch` for `/mcp-probe absent`, which opens no window.
 //! 3. `launch` for `/window-client` asking for 300 by 500, inverted.
 //! 4. `focus` for window 1, then `windows`.
 //! 5. `move` for window 1 to 1279 and 799, then for window 2 to 1100 and
@@ -233,7 +233,7 @@ fn launch() -> Vec<u8> {
     let resized = r#""id":2,"title":"inverted","app_id":"window-client","x":1080,"y":700,"width":200,"height":100"#;
     for answer in [
         windows(),
-        ask(&call("launch", &command(&["/nope"]))),
+        ask(&call("launch", &command(&["/mcp-probe", "absent"]))),
         ask(&call(
             "launch",
             &command(&["/window-client", "300", "500", "inverted"]),
@@ -267,11 +267,10 @@ fn launched(argv: &[&str]) -> String {
         .iter()
         .flat_map(|arg| [arg.as_bytes(), b"\0"].concat())
         .collect();
-    let process = fs::read_dir("/proc")
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| fs::read(path.join("cmdline")).is_ok_and(|read| read == cmdline))
-        .unwrap_or_else(|| panic!("no process runs {argv:?}"));
+    let [pid] = t1::processes(|line| line == cmdline)[..] else {
+        panic!("no one process runs {argv:?}");
+    };
+    let process = PathBuf::from(format!("/proc/{pid}"));
     let status = fs::read_to_string(process.join("status")).unwrap();
     let field = |name: &str| {
         (status.lines())
@@ -286,8 +285,11 @@ fn launched(argv: &[&str]) -> String {
     let after: Vec<&str> = stat[stat.rfind(')').unwrap() + 1..]
         .split_whitespace()
         .collect();
-    let pid = process.file_name().unwrap().to_str().unwrap();
-    let group = if after[2] == pid { "own" } else { "other" };
+    let group = if after[2] == pid.to_string() {
+        "own"
+    } else {
+        "other"
+    };
     let same = |left: PathBuf, right: PathBuf| {
         if left == right { "same" } else { "other" }
     };

@@ -78,21 +78,7 @@ fn say(line: &str) {
 
 /// The processes that run `compositor`, by their command lines.
 fn compositors(compositor: &str) -> Vec<i32> {
-    let mut found = Vec::new();
-    for entry in fs::read_dir("/proc").unwrap() {
-        let entry = entry.unwrap();
-        let Some(pid) = entry.file_name().to_str().and_then(|pid| pid.parse().ok()) else {
-            continue;
-        };
-        // A process that ended meanwhile has no command line.
-        let Ok(line) = fs::read(entry.path().join("cmdline")) else {
-            continue;
-        };
-        if line.split(|byte| *byte == 0).next() == Some(compositor.as_bytes()) {
-            found.push(pid);
-        }
-    }
-    found
+    t1::processes(|line| line.split(|byte| *byte == 0).next() == Some(compositor.as_bytes()))
 }
 
 fn state(compositor: &str) -> String {

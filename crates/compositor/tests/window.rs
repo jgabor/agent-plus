@@ -251,7 +251,7 @@ fn click(compositor: &Compositor, x: i32, y: i32) {
 // spec(OS): | `move` | `window`, `x`, and `y`, and optionally `width` and `height` | Moves the window, and resizes it when given a size |
 // spec(OS): | `close` | `window` | Asks the window to close, as its own close button would |
 // spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.
-// spec(OS): `move` keeps the window's place among the windows over and under it.
+// spec(OS): It keeps the window's place among the windows over and under it.
 // spec(OS): `move` refuses a point off the screen, and cuts a size larger than the screen's to the screen's.
 // spec(OS): A window stays wholly on the screen, so one that is moved or grows where it wouldn't fit goes as far left and up as it must.
 #[test]

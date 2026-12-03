@@ -222,10 +222,11 @@ fn launch() -> Vec<u8> {
     let mut stdout = framed("answer", &ask(&call("launch", &command(&titled))));
     stdout.extend(framed("launched", launched(&titled).as_bytes()));
     let windows = || ask(&call("windows", "{}"));
-    // Lists the windows until `until` holds for what the answer says.
+    // Lists the windows until `until` holds for what the answer says, with
+    // the JSON's escapes taken out.
     let windows_until = |until: &dyn Fn(&str) -> bool| loop {
         let answer = windows();
-        if until(&String::from_utf8_lossy(&answer)) {
+        if until(&String::from_utf8_lossy(&answer).replace('\\', "")) {
             return answer;
         }
     };

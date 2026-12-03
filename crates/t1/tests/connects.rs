@@ -471,7 +471,7 @@ fn greeter(listener: TcpListener) -> Received {
     received
 }
 
-/// What a receiver received, once `want` connections ended or a few
+/// What a receiver received, once it noted `want` connections or a few
 /// seconds passed, by the label of each of `known`, in order.
 fn received(received: &Received, want: usize, known: &[(&str, &[u8])]) -> Vec<String> {
     for _ in 0..200 {

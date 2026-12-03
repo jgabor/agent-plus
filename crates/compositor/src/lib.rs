@@ -607,12 +607,9 @@ struct State {
     started: Instant,
     /// Where the pointer is.
     cursor: Point<f64, Logical>,
-    /// Where the pointer was, and the surface it was over with that
-    /// surface's top left corner, when clients last heard.
-    told: (
-        Point<f64, Logical>,
-        Option<(WlSurface, Point<f64, Logical>)>,
-    ),
+    /// The surface that was under the pointer, and where its top left
+    /// corner was, when the compositor last told the pointer where it is.
+    under: Option<(WlSurface, Point<f64, Logical>)>,
     /// Whether the pointer told clients something since its last frame.
     in_frame: bool,
     /// The ID the next window gets.
@@ -678,7 +675,7 @@ impl State {
             committed: false,
             started: Instant::now(),
             cursor: (0.0, 0.0).into(),
-            told: ((0.0, 0.0).into(), None),
+            under: None,
             in_frame: false,
             next_id: 1,
             display: handle,
@@ -1039,8 +1036,8 @@ impl State {
     /// Tells clients where the pointer is, if it moved since they last
     /// heard, or a window opened, closed, or moved under it.
     fn move_pointer(&mut self, time: u32) {
-        let now = (self.cursor, self.surface_under(self.cursor));
-        if now == self.told {
+        let under = self.surface_under(self.cursor);
+        if self.cursor == self.pointer.current_location() && under == self.under {
             return;
         }
         let event = MotionEvent {
@@ -1048,8 +1045,8 @@ impl State {
             serial: SERIAL_COUNTER.next_serial(),
             time,
         };
-        self.told = now.clone();
-        self.pointer.clone().motion(self, now.1, &event);
+        self.under.clone_from(&under);
+        self.pointer.clone().motion(self, under, &event);
         self.in_frame = true;
     }
 

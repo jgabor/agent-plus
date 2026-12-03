@@ -212,10 +212,9 @@ fn alive(stat: &str) -> bool {
         .is_some_and(|state| !matches!(state, 'Z' | 'X'))
 }
 
-/// The network process ends before its `ap run`, which never reaps it, so
-/// the process that `ap run` leaves it to can reap it while the floor reads
-/// it. The floor then reads it as a zombie and then as dead, and each
-/// reading says it ended.
+/// `ap run` never reaps the network process, so another process does, and
+/// the floor can read it while that happens: first as a zombie, and then as
+/// dead. Each of those readings says it ended.
 #[test]
 fn a_process_that_its_reaper_is_reaping_has_ended() {
     assert!(running(process::id()));

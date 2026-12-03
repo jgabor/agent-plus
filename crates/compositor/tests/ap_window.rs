@@ -56,16 +56,18 @@ fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_ru
     }
     let compositor = Compositor::start("ap-window-open");
     compositor.layout("de").unwrap();
-    // The window's session offers a title bar and the selections too, which
-    // the window takes none of.
+    // The window's session offers a title bar and the selections too, and
+    // an X server, which the window takes none of.
     let offering = Offering::start(&compositor, OFFERING);
+    let x11 = X11::listen();
     let mut window = Started::new(
         "ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_run",
         "open",
         |command| {
             command
                 .env("XDG_RUNTIME_DIR", &compositor.directory.link)
-                .env("WAYLAND_DISPLAY", OFFERING);
+                .env("WAYLAND_DISPLAY", OFFERING)
+                .env("DISPLAY", &x11.display);
         },
     );
     // Each step answers only once the compositor has handled it, so it has
@@ -187,6 +189,7 @@ fn ap_s_window_shows_the_screen_passes_on_input_and_closes_by_you_or_with_the_ru
     for (interface, _) in OFFERED {
         assert!(!bound.contains(interface), "{bound:?}");
     }
+    x11.assert_unused();
     compositor.stop();
 }
 
@@ -197,24 +200,20 @@ fn ap_says_a_window_needs_a_wayland_socket_when_there_is_none() {
         return play(&role);
     }
     let directory = Directory::new("ap-window-none");
-    // An X server, as `DISPLAY` names it: display N listens on TCP port
-    // 6000 + N.
-    let x11 = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = x11.local_addr().unwrap().port();
-    let display = format!("127.0.0.1:{}", port.checked_sub(6000).unwrap());
+    let x11 = X11::listen();
     let name = "ap_says_a_window_needs_a_wayland_socket_when_there_is_none";
     let missing = Started::new(name, "fail", |command| {
         command
             .env("XDG_RUNTIME_DIR", &directory.link)
             .env("WAYLAND_DISPLAY", SOCKET)
-            .env("DISPLAY", &display);
+            .env("DISPLAY", &x11.display);
     });
     // With no `WAYLAND_DISPLAY`, the client tries no socket, so it can't
     // reach this machine's own session through `XDG_RUNTIME_DIR`.
     let unset = Started::new(name, "fail", |command| {
         command
             .env_remove("WAYLAND_DISPLAY")
-            .env("DISPLAY", &display);
+            .env("DISPLAY", &x11.display);
     });
     for mut started in [missing, unset] {
         let line = started.next();
@@ -224,12 +223,35 @@ fn ap_says_a_window_needs_a_wayland_socket_when_there_is_none() {
         );
         started.finish();
     }
-    x11.set_nonblocking(true).unwrap();
-    let connected = x11.accept().map(|(_, from)| from);
-    assert!(
-        matches!(&connected, Err(error) if error.kind() == io::ErrorKind::WouldBlock),
-        "{connected:?}"
-    );
+    x11.assert_unused();
+}
+
+/// An X server, as far as a client can tell before it speaks, which
+/// `display` names.
+struct X11 {
+    listener: TcpListener,
+    display: String,
+}
+
+impl X11 {
+    fn listen() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // Display N listens on TCP port 6000 + N.
+        let display = format!("127.0.0.1:{}", port.checked_sub(6000).unwrap());
+        Self { listener, display }
+    }
+
+    /// Asserts that nothing connected, once each client it was named to
+    /// has ended.
+    fn assert_unused(self) {
+        self.listener.set_nonblocking(true).unwrap();
+        let connected = self.listener.accept().map(|(_, from)| from);
+        assert!(
+            matches!(&connected, Err(error) if error.kind() == io::ErrorKind::WouldBlock),
+            "{connected:?}"
+        );
+    }
 }
 
 /// What this program does when a test started it again, if one did.

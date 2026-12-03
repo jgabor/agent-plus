@@ -251,7 +251,8 @@ fn receive(from: &UnixStream, bytes: &mut Vec<u8>, fds: &mut Vec<OwnedFd>) -> bo
     message.msg_control = control.as_mut_ptr().cast();
     message.msg_controllen = size_of_val(&control) as _;
     // SAFETY: `message` and everything it points to outlive the call.
-    let length = unsafe { libc::recvmsg(from.as_raw_fd(), &mut message, libc::MSG_CMSG_CLOEXEC) };
+    let length =
+        again(|| unsafe { libc::recvmsg(from.as_raw_fd(), &mut message, libc::MSG_CMSG_CLOEXEC) });
     let Ok(length @ 1..) = usize::try_from(length) else {
         return false;
     };
@@ -307,11 +308,21 @@ fn send(to: &UnixStream, mut bytes: &[u8], mut fds: Vec<OwnedFd>) -> io::Result<
             }
         }
         // SAFETY: `message` and everything it points to outlive the call.
-        let sent = unsafe { libc::sendmsg(to.as_raw_fd(), &message, libc::MSG_NOSIGNAL) };
+        let sent = again(|| unsafe { libc::sendmsg(to.as_raw_fd(), &message, libc::MSG_NOSIGNAL) });
         let sent = usize::try_from(sent).map_err(|_| io::Error::last_os_error())?;
         // The descriptors went with the first bytes, and close here.
         fds.clear();
         bytes = &bytes[sent..];
     }
     Ok(())
+}
+
+/// Makes `call` again while a signal interrupts it.
+fn again(mut call: impl FnMut() -> isize) -> isize {
+    loop {
+        let result = call();
+        if result >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return result;
+        }
+    }
 }

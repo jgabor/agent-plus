@@ -1035,6 +1035,13 @@ usual loop of screenshot, guess, click, and sleep.
 | `ui_act` | `window`, `element`, and `action` | Performs one of the element's actions, such as pressing a button |
 | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |
 
+`windows` returns a JSON array, with an object for each window, whose
+fields are `id`, `title`, `app_id`, `x`, `y`, `width`, `height`, and
+`focused`. The compositor numbers windows from 1 as they open, and never
+reuses a number while it runs. `capture` draws the window from its own
+pixels, so a window under another comes back whole. A window's size in both
+is no larger than the screen's.
+
 Chromium that `launch` starts listens for DevTools on `127.0.0.1:9222` in
 the guest, where MCP browser tools in the guest can use it.
 

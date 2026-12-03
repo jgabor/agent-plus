@@ -149,10 +149,7 @@ fn check() {
         let expected = screen_with_window(1280, 300);
         let guard = Instant::now() + TIMEOUT;
         loop {
-            let pixels = compositor.pixels(1).expect("the window").pixels;
-            let shown: Vec<u8> = (pixels.as_chunks::<4>().0.iter())
-                .flat_map(|[blue, green, red, _]| [*red, *green, *blue])
-                .collect();
+            let shown = compositor.pixels(1).expect("the window").rgb();
             if first_difference(&shown, &expected).is_none() {
                 break;
             }

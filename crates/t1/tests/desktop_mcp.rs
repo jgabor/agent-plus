@@ -13,7 +13,7 @@ use guest::mcp::MAX_BODY;
 use guest::protocol::{Start, ToGuest};
 use std::fs;
 use std::time::Duration;
-use t1::{desktop, first_difference, guest_binary, kernel, pattern};
+use t1::{desktop, first_difference, first_difference_in, guest_binary, kernel, pattern};
 use vmm::deadline::Deadline;
 use vmm::gpu::{HEIGHT, LIMIT, QUIET, WIDTH};
 use vmm::initramfs::Entry;
@@ -250,13 +250,8 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
     let png = STANDARD
         .decode(text(screenshot, &["result", "content", "0", "data"]))
         .unwrap();
-    let mut reader = png::Decoder::new(std::io::Cursor::new(png))
-        .read_info()
-        .unwrap();
-    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
-    let info = reader.next_frame(&mut pixels).unwrap();
-    assert_eq!((info.width, info.height), (WIDTH, HEIGHT));
-    assert_eq!(info.color_type, png::ColorType::Rgb);
+    let (pixels, width, height) = decoded(&png);
+    assert_eq!((width, height), (WIDTH, HEIGHT));
     assert_eq!(
         first_difference(&pixels, &expected_screen),
         None,
@@ -413,6 +408,8 @@ fn window_pattern(width: u32, height: u32, mask: u32) -> Vec<u8> {
 
 // spec(OS): | `windows` | none | Lists the windows, each with its ID, title, app ID, position, size, and whether it has the keyboard |
 // spec(OS): | `capture` | `window` | Returns the window as a PNG |
+// spec(OS): `windows` returns a JSON array, with an object for each window, whose fields are `id`, `title`, `app_id`, `x`, `y`, `width`, `height`, and `focused`.
+// spec(OS): `capture` draws the window from its own pixels, so a window under another comes back whole.
 // spec(OS): `screenshot`, `capture`, `windows`, and `ui_tree` don't wait, and return what is there.
 // spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
 #[test]
@@ -489,9 +486,11 @@ fn a_program_in_the_guest_lists_the_windows_and_captures_each_through_the_built_
         let (pixels, seen_width, seen_height) = decoded(&png);
         assert_eq!((seen_width, seen_height), (width, height));
         let expected = window_pattern(width, height, mask);
-        let differs = (pixels.iter().zip(&expected)).position(|(seen, drawn)| seen != drawn);
-        let differs = differs.map(|at| (at / 3 % width as usize, at / 3 / width as usize));
-        assert_eq!(differs, None, "the first pixel that differs, as x and y");
+        assert_eq!(
+            first_difference_in(&pixels, &expected, width),
+            None,
+            "the first pixel that differs, as x and y"
+        );
     }
 
     // A window that isn't there is a tool error that says so.

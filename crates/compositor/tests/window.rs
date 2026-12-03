@@ -163,6 +163,9 @@ fn decoded(png: &[u8]) -> (Vec<u8>, u32, u32) {
 
 // spec(OS): | `windows` | none | Lists the windows, each with its ID, title, app ID, position, size, and whether it has the keyboard |
 // spec(OS): | `capture` | `window` | Returns the window as a PNG |
+// spec(OS): The compositor numbers windows from 1 as they open, and never reuses a number while it runs.
+// spec(OS): `capture` draws the window from its own pixels, so a window under another comes back whole.
+// spec(OS): A window's size in both is no larger than the screen's.
 #[test]
 fn the_init_lists_the_windows_and_captures_one_from_its_own_buffer() {
     let compositor = Compositor::start("compositor-init");
@@ -172,7 +175,9 @@ fn the_init_lists_the_windows_and_captures_one_from_its_own_buffer() {
         Ok(Carried::Windows(Vec::new()))
     );
     let mut wide = Opened::new(&compositor, "wide", Some("org.example.wide"));
-    wide.show(&directory.join("wide"), 64, 16, 0x0011_2233);
+    // The first ignores the size the compositor gives it, and stays wider
+    // than the screen.
+    wide.show(&directory.join("wide"), 1400, 16, 0x0011_2233);
     // The second opens at the same corner, over the first, and takes the
     // keyboard.
     let mut tall = Opened::new(&compositor, "tall", None);
@@ -190,15 +195,15 @@ fn the_init_lists_the_windows_and_captures_one_from_its_own_buffer() {
     assert_eq!(
         ask(&compositor, ToCompositor::Windows),
         Ok(Carried::Windows(vec![
-            window(1, "wide", "org.example.wide", 64, 16, false),
+            window(1, "wide", "org.example.wide", 1280, 16, false),
             window(2, "tall", "", 8, 32, true),
         ]))
     );
 
     // Each capture is the window's own pixels, though the second covers
-    // part of the first.
+    // part of the first, at the size the list gives.
     for (id, (width, height), rgb) in [
-        (1, (64, 16), [0x11, 0x22, 0x33]),
+        (1, (1280, 16), [0x11, 0x22, 0x33]),
         (2, (8, 32), [0xaa, 0xbb, 0xcc]),
     ] {
         let Ok(Carried::Png(png)) = ask(&compositor, ToCompositor::Capture(id)) else {

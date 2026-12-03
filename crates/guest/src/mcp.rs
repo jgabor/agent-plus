@@ -37,7 +37,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The port of the guest's loopback that the server listens on. It is below
 /// 1024, so only root can bind it, and no program of the agent's can take
@@ -66,8 +66,8 @@ pub const MAX_WINDOWS: usize = 1024;
 /// compositor. A window is no larger than the screen, whose PNG is at most
 /// about 3 MiB even when nothing in it compresses.
 pub const MAX_PNG: usize = 8 << 20;
-/// How long the server waits for the compositor, which may first have to
-/// start, to answer.
+/// How long the server waits for the compositor's whole answer, which may
+/// first have to start.
 const COMPOSITOR_ANSWER: Duration = Duration::from_secs(10);
 /// The most header fields a request may have.
 const HEADERS: usize = 32;
@@ -762,15 +762,28 @@ fn ask_host(request: &Computer) -> Result<Carried, String> {
 /// socket starts a compositor that isn't running, as [`crate::agent`] says.
 fn ask_compositor(request: ToCompositor) -> Result<Carried, String> {
     let failed = |error: io::Error| format!("can't ask the compositor: {error}");
+    let deadline = Instant::now() + COMPOSITOR_ANSWER;
     let mut compositor =
         UnixStream::connect(Path::new(RUNTIME_DIRECTORY).join(DISPLAY)).map_err(failed)?;
-    (compositor.set_read_timeout(Some(COMPOSITOR_ANSWER)))
-        .and_then(|()| compositor.set_write_timeout(Some(COMPOSITOR_ANSWER)))
-        .map_err(failed)?;
+    (compositor.set_write_timeout(Some(COMPOSITOR_ANSWER))).map_err(failed)?;
     request
         .write(&mut compositor)
         .map_err(|error| format!("can't ask the compositor: {error:?}"))?;
-    compositor_answer(&mut compositor, request)
+    compositor_answer(&mut Until(&compositor, deadline), request)
+}
+
+/// A stream that reads nothing past a deadline.
+struct Until<'a>(&'a UnixStream, Instant);
+
+impl Read for Until<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let left = self.1.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.0.set_read_timeout(Some(left))?;
+        self.0.read(buffer)
+    }
 }
 
 /// Reads the compositor's answer to `request` from `answer`. The compositor
@@ -1123,6 +1136,7 @@ mod tests {
         }
     }
 
+    // spec(OS): `windows` returns a JSON array, with an object for each window, whose fields are `id`, `title`, `app_id`, `x`, `y`, `width`, `height`, and `focused`.
     #[test]
     fn windows_lists_each_window_as_json_and_capture_returns_one_as_a_png() {
         let host = FakeHost::default();

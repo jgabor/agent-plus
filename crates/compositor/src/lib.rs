@@ -82,6 +82,16 @@ pub struct Pixels {
     pub pixels: Vec<u8>,
 }
 
+impl Pixels {
+    /// The pixels as red, green, and blue, a byte each, as a PNG and the
+    /// VMM's copy of the screen hold them.
+    pub fn rgb(&self) -> Vec<u8> {
+        (self.pixels.as_chunks::<4>().0.iter())
+            .flat_map(|[blue, green, red, _]| [*red, *green, *blue])
+            .collect()
+    }
+}
+
 /// What a caller can ask of a running compositor.
 enum Request {
     /// Answers with the mapped windows, as [`Headless::windows`] gives them.
@@ -400,10 +410,7 @@ fn answer_init(mut stream: UnixStream, requests: &channel::Sender<Request>) {
                     format!("no window has the ID {id}").into_bytes(),
                 )],
                 Some(pixels) => {
-                    let rgb: Vec<u8> = (pixels.pixels.as_chunks::<4>().0.iter())
-                        .flat_map(|[blue, green, red, _]| [*red, *green, *blue])
-                        .collect();
-                    let png = vmm::gpu::png(&rgb, pixels.width, pixels.height);
+                    let png = vmm::gpu::png(&pixels.rgb(), pixels.width, pixels.height);
                     (png.chunks(MAX_OUTPUT))
                         .map(|part| FromCompositor::Png(part.to_vec()))
                         .chain([FromCompositor::Done])
@@ -509,15 +516,14 @@ impl State {
     }
 
     /// The mapped windows, each with a buffer, by their IDs: where each is,
-    /// its size, which its client's geometry gives, leaving out the shadows
-    /// a client draws around it, and whether it has the keyboard.
+    /// its [`size`], and whether it has the keyboard.
     fn windows(&self) -> Vec<Listed> {
         let focus = self.keyboard.current_focus();
         let mut windows: Vec<Listed> = (self.mapped())
             .filter_map(|(id, window)| {
                 let surface = window.toplevel()?.wl_surface();
                 let at = self.space.element_location(window)?;
-                let size = window.geometry().size;
+                let (width, height) = size(window);
                 let (title, app_id) = compositor::with_states(surface, |states| {
                     let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
                     let data = data.lock().ok()?;
@@ -530,8 +536,8 @@ impl State {
                     app_id: bounded(app_id),
                     x: at.x,
                     y: at.y,
-                    width: size.w.unsigned_abs(),
-                    height: size.h.unsigned_abs(),
+                    width: width.unsigned_abs(),
+                    height: height.unsigned_abs(),
                     focused: focus.as_ref() == Some(surface),
                 })
             })
@@ -555,13 +561,13 @@ impl State {
     }
 
     /// What the window with the ID `id` shows, as [`Headless::pixels`]
-    /// says: its geometry, drawn from its own buffer over black, and no
-    /// larger than the screen.
+    /// says: its geometry, at its [`size`], drawn from its own buffer over
+    /// black.
     fn pixels(&self, id: u32) -> Option<Pixels> {
         let window = self.window(id)?;
         let surface = window.toplevel()?.wl_surface();
         let geometry = window.geometry();
-        let (width, height) = (geometry.size.w.min(SIZE.0), geometry.size.h.min(SIZE.1));
+        let (width, height) = size(window);
         if width <= 0 || height <= 0 {
             return None;
         }
@@ -818,6 +824,13 @@ fn rect<Kind>(rectangle: Rectangle<i32, Kind>) -> Rect {
         width: rectangle.size.w,
         height: rectangle.size.h,
     }
+}
+
+/// A window's size, as its client's geometry gives it, which leaves out the
+/// shadows a client draws around it, with no side longer than the screen's.
+fn size(window: &Window) -> (i32, i32) {
+    let size = window.geometry().size;
+    (size.w.min(SIZE.0), size.h.min(SIZE.1))
 }
 
 /// `text`, or nothing, cut to at most [`MAX_TEXT`] bytes, as the init

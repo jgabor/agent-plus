@@ -125,9 +125,15 @@ pub fn screen_with_window(width: u32, height: u32) -> Vec<u8> {
 
 /// Where the screen `seen` first differs from `expected`, as x and y.
 pub fn first_difference(seen: &[u8], expected: &[u8]) -> Option<(usize, usize)> {
+    first_difference_in(seen, expected, vmm::gpu::WIDTH)
+}
+
+/// Where `seen` first differs from `expected`, as x and y, each red, green,
+/// and blue, in rows of `width` pixels.
+pub fn first_difference_in(seen: &[u8], expected: &[u8], width: u32) -> Option<(usize, usize)> {
     assert_eq!(seen.len(), expected.len());
     let at = (seen.iter().zip(expected)).position(|(seen, drawn)| seen != drawn)?;
-    let width = vmm::gpu::WIDTH as usize;
+    let width = width as usize;
     Some((at / 3 % width, at / 3 / width))
 }
 

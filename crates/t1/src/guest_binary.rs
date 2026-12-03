@@ -28,6 +28,11 @@ pub fn fake_harness() -> PathBuf {
     build_in("fake-harness", "fake-harness")
 }
 
+/// Builds the fake upstream, which stands in for a server on your host.
+pub fn fake_upstream() -> PathBuf {
+    build_in("fake-upstream", "fake-upstream")
+}
+
 /// Builds the compositor, which runs with the host's dynamic loader and the
 /// libraries it finds.
 pub fn compositor() -> PathBuf {

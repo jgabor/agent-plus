@@ -12,6 +12,8 @@
 //! one the agent was built with. Before any share is mounted, the run's
 //! certificate authority joins the end of the root's [`BUNDLE`], and each of
 //! [`BUNDLE_VARIABLES`] names the bundle, in place of any value `ENV` gave.
+//! A root with Chromium's [`CHROMIUM`] directory gets the authority in
+//! Chromium's [`POLICY`] too, because Chromium ignores the bundle.
 //! Each file the host gives is written in the root then too, once `agent`
 //! has its home, in place of what was there, and belongs to `agent`.
 //!
@@ -125,6 +127,11 @@ const PROMPT: &str = "/etc/ap/prompt";
 /// The bundle of certificate authorities that Debian's `ca-certificates`
 /// keeps, which the run's authority joins.
 pub const BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
+/// The directory where Debian's `chromium` keeps its settings.
+pub const CHROMIUM: &str = "/etc/chromium";
+/// The policy, in [`CHROMIUM`], that has Chromium trust the run's
+/// authority, through its `CACertificates` policy.
+pub const POLICY: &str = "/etc/chromium/policies/managed/ap-authority.json";
 /// The variables that SPEC.md's SECRET section names, which each name
 /// [`BUNDLE`], because many tools ignore the system store. Every adapter
 /// keeps them, so no `ENV` or `SECRET` sets one.
@@ -427,8 +434,9 @@ fn harness_refused(error: &io::Error) -> ToHost {
     ToHost::Failed(format!("can't start the harness: {error}").into_bytes())
 }
 
-/// Adds the run's authority, if `start` has one, to the guest's bundle, and
-/// names the bundle in the harness's environment. It runs before any share
+/// Adds the run's authority, if `start` has one, to the guest's bundle and
+/// Chromium's policy, as [`trust`] says, and names the bundle in the
+/// harness's environment. It runs before any share
 /// is mounted, so the bundle can only be in the run's own root.
 fn trusted(start: &mut Start) -> Result<(), String> {
     if start.authority.is_empty() {
@@ -441,27 +449,46 @@ fn trusted(start: &mut Start) -> Result<(), String> {
 }
 
 /// Adds `authority`, a certificate in PEM, to the end of [`BUNDLE`] in the
-/// root at `root`, and makes the bundle if it has none. A bundle that is a
-/// symlink is refused.
+/// root at `root`, and makes the bundle if it has none. When the root has
+/// [`CHROMIUM`], it also writes [`POLICY`] there, with the authority as
+/// Chromium's only `CACertificates`, in place of what it held. A bundle or a
+/// policy that is a symlink is refused.
 pub fn trust(root: &Path, authority: &[u8]) -> io::Result<()> {
-    let path = root.join(BUNDLE.trim_start_matches('/'));
-    if let Some(directory) = path.parent() {
-        fs::create_dir_all(directory)?;
-    }
-    let bundle = File::options()
-        .read(true)
-        .append(true)
-        .create(true)
-        .mode(0o644)
-        .custom_flags(O_NOFOLLOW)
-        .open(&path)?;
+    let bundle = open_in(root, BUNDLE, File::options().read(true).append(true))?;
     let len = bundle.metadata()?.len();
     let mut last = *b"\n";
     if len > 0 {
         bundle.read_exact_at(&mut last, len - 1)?;
     }
     let newline: &[u8] = if last[0] == b'\n' { b"" } else { b"\n" };
-    (&bundle).write_all(&[newline, authority].concat())
+    (&bundle).write_all(&[newline, authority].concat())?;
+    if !root.join(CHROMIUM.trim_start_matches('/')).is_dir() {
+        return Ok(());
+    }
+    // The policy takes the certificate's DER in base64, which is the PEM's
+    // lines between its first and last.
+    let der: Vec<u8> = (authority.split(|byte| *byte == b'\n'))
+        .filter(|line| !line.starts_with(b"-----"))
+        .flat_map(|line| line.trim_ascii())
+        .copied()
+        .collect();
+    let policy = [&br#"{"CACertificates":[""#[..], &der, b"\"]}\n"].concat();
+    open_in(root, POLICY, File::options().write(true).truncate(true))?.write_all(&policy)
+}
+
+/// Opens `path` in the root at `root` as `options` say, and makes it, and
+/// the directories above it, if it has none. A new file has mode 644, and a
+/// path that is a symlink is refused.
+fn open_in(root: &Path, path: &str, options: &mut fs::OpenOptions) -> io::Result<File> {
+    let path = root.join(path.trim_start_matches('/'));
+    if let Some(directory) = path.parent() {
+        fs::create_dir_all(directory)?;
+    }
+    options
+        .create(true)
+        .mode(0o644)
+        .custom_flags(O_NOFOLLOW)
+        .open(&path)
 }
 
 /// Writes `file` in the root at `root`, in place of what its path held, and

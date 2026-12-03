@@ -1,8 +1,9 @@
 //! Checks the arguments of `NETWORK` and `POLICY`, and reads them into a
 //! typed [`Network`] and [`Policy`].
 //!
-//! A rule parses into its sign and its destination. Matching a connection
-//! against the rules belongs to the network proxy.
+//! A rule parses into its sign and its destination. [`name_rule`] and
+//! [`address_rule`] decide which rule matches a connection, for the network
+//! proxy and for the checks here alike.
 
 use std::net::IpAddr;
 

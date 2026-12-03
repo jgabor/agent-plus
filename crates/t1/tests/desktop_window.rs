@@ -49,10 +49,36 @@ fn a_window_shows_the_guest_s_screen_sends_it_input_and_closes_with_the_run() {
 
 // spec(Run): Your pointer and keys in the window reach the desktop, which uses your keyboard layout.
 #[test]
-fn the_desktop_uses_your_keyboard_layout_once_a_window_opens() {
+fn the_desktop_uses_your_keyboard_layout_and_takes_a_new_one() {
     again(
-        "the_desktop_uses_your_keyboard_layout_once_a_window_opens",
+        "the_desktop_uses_your_keyboard_layout_and_takes_a_new_one",
         check_layout,
+    );
+}
+
+#[test]
+fn a_run_with_no_window_keeps_the_desktop_s_default_layout() {
+    let input = Input::new([-1, -1]);
+    let (said, lines) = mpsc::channel();
+    let (status, stderr) = thread::scope(|scope| {
+        let machine = scope.spawn(|| Machine::new().boot("layout", &input, None, &said));
+        let next = || lines.recv_timeout(TIMEOUT).expect("the probe said nothing more");
+        assert_eq!(next(), "shown 1280 300");
+        // The default layout is a US one.
+        let sent = |kind, code, value| Sent { kind, code, value };
+        input.send_events(Kind::Keyboard, &[sent(EV_KEY, KEY_Y, 1)]);
+        input.send_events(Kind::Keyboard, &[sent(EV_KEY, KEY_Y, 0)]);
+        assert_eq!(next(), "key 21 1 y");
+        assert_eq!(next(), "key 21 0 y");
+        // A click ends the client, and with it the run.
+        input.send_events(Kind::Pointer, &[sent(EV_KEY, BTN_LEFT, 1)]);
+        input.send_events(Kind::Pointer, &[sent(EV_KEY, BTN_LEFT, 0)]);
+        machine.join().unwrap()
+    });
+    let rest: Vec<String> = lines.try_iter().collect();
+    assert!(
+        matches!(status, Ok(Some(0))),
+        "{status:?}\n{rest:#?}\n{stderr}"
     );
 }
 
@@ -292,15 +318,18 @@ fn check() {
 }
 
 /// The check of the layout, with the compositor's socket in the
-/// environment. Your session's layout is German, and a key reaches the
-/// guest's client as the keysym it types, under the keymap the client last
-/// got.
+/// environment. A key reaches the guest's client as the keysym it types,
+/// under the keymap the client last got.
 fn check_layout() {
     let compositor = host_compositor();
+    // Your session's layout is German.
     compositor.layout("de").unwrap();
     let machine = Machine::new();
     let input = Arc::new(Input::new([-1, -1]));
     let (screen, sharing) = Screen::new().unwrap();
+    // The window opens before the machine boots, so the desktop starts
+    // with your keymap.
+    let window = Window::open(TITLE, &screen, Arc::clone(&input)).unwrap();
     let (said, lines) = mpsc::channel();
     thread::scope(|scope| {
         let machine = scope.spawn(|| {
@@ -312,33 +341,27 @@ fn check_layout() {
                 .recv_timeout(TIMEOUT)
                 .unwrap_or_else(|error| panic!("the probe said nothing more: {error}"))
         };
-
-        // No window has opened, as in a run with no `--gui`, so the desktop
-        // uses its default layout, a US one.
-        assert_eq!(next(), "shown 1280 300");
-        let key = |value| Sent {
-            kind: EV_KEY,
-            code: KEY_Y,
-            value,
-        };
-        input.send_events(Kind::Keyboard, &[key(1)]);
-        input.send_events(Kind::Keyboard, &[key(0)]);
-        assert_eq!(next(), "key 21 1 y");
-        assert_eq!(next(), "key 21 0 y");
-
-        // Once the window opens, the desktop uses your layout, and the same
-        // key, pressed in the window, types what it types for you.
-        let window = Window::open(TITLE, &screen, Arc::clone(&input)).unwrap();
-        assert_eq!(next(), "keymap German");
         let event = |kind, code, value| Event {
             kind,
             code,
             value,
             time: 0,
         };
-        compositor.input(vec![event(EV_KEY, KEY_Y, 1), event(EV_KEY, KEY_Y, 0)]);
+        let pressed = |code| vec![event(EV_KEY, code, 1), event(EV_KEY, code, 0)];
+
+        // The key that types `y` in a US layout types `z` in yours.
+        assert_eq!(next(), "shown 1280 300");
+        compositor.input(pressed(KEY_Y));
         assert_eq!(next(), "key 21 1 z");
         assert_eq!(next(), "key 21 0 z");
+
+        // A new layout while the window is open replaces it. In a French
+        // one, the key that types `a` in a US layout types `q`.
+        compositor.layout("fr").unwrap();
+        assert_eq!(next(), "keymap French");
+        compositor.input(pressed(KEY_A));
+        assert_eq!(next(), "key 30 1 q");
+        assert_eq!(next(), "key 30 0 q");
 
         // A click ends the client, and with it the run, which closes the
         // window.

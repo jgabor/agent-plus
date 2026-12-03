@@ -422,7 +422,10 @@ fn an_ip_rule_can_t_reach_your_host_s_loopback() {
 /// What a listener received on each connection, once the connection ended.
 type Received = Arc<Mutex<Vec<Vec<u8>>>>;
 
-/// Reads each TCP connection to its end, and notes what came.
+/// Reads each TCP connection to its end, and notes what came. It leaves out
+/// a connection that carried nothing, because the proxy connects one that
+/// a name decided once the guest has been silent a while, and only then
+/// checks the guest's first bytes.
 fn receiver(listener: TcpListener) -> Received {
     let received = Received::default();
     let noted = Arc::clone(&received);
@@ -436,7 +439,9 @@ fn receiver(listener: TcpListener) -> Received {
                     .unwrap();
                 let mut bytes = Vec::new();
                 let _ = stream.read_to_end(&mut bytes);
-                noted.lock().unwrap().push(bytes);
+                if !bytes.is_empty() {
+                    noted.lock().unwrap().push(bytes);
+                }
             });
         }
     });
@@ -558,6 +563,9 @@ fn a_host_rule_s_connection_reaches_its_destination_only_when_its_name_agrees() 
     let script = [
         send(host, port, &[&other]),
         send(host, port, &[DISAGREES]),
+        // Sends nothing for a second first, so the proxy connects before
+        // it reads the request.
+        send(host, port, &[b"", DISAGREES]),
         send(host, port, &[AGREES, DISAGREES]),
         send(host, port, &[&mine]),
         send(host, port, &[AGREES]),

@@ -1911,10 +1911,11 @@ fn guest_files(files: Vec<(&str, Vec<u8>)>) -> Vec<GuestFile> {
 /// locked and the guest paths of the run's shares and repositories, each
 /// with whether it is a directory. SPEC.md's MODE section: each of them
 /// joins the harness's workspace. SPEC.md's MCP section: when the agent has
-/// an `MCP` line, the first of `extensions`, Claude Code is pointed at the
-/// file the adapter wrote its servers in. SPEC.md's PLUGIN section: Claude
-/// Code is pointed at each of the agent's plugins, which the second counts.
-/// Codex reads both from its own configuration on every start. SPEC.md's
+/// an `MCP` line (the first of `extensions`), or is in the `desktop` tier,
+/// Claude Code is pointed at the file the adapter wrote its servers in.
+/// SPEC.md's PLUGIN section: Claude Code is pointed at each of the agent's
+/// plugins, which the second counts. Codex reads both from its own
+/// configuration on every start. SPEC.md's
 /// PERSIST: the session `resumed` is resumed, after every other option.
 fn harness_argv<'a>(
     settings: &Settings,
@@ -1938,7 +1939,8 @@ fn harness_argv<'a>(
                 settings.effort,
                 settings.mode,
             ));
-            if mcp {
+            // The `desktop` tier's file holds `ap`'s own server.
+            if mcp || settings.os == Os::Desktop {
                 argv.extend(ap::adapter::claude::mcp_arguments());
             }
             argv.extend(ap::adapter::claude::plugin_arguments(plugins));
@@ -2375,16 +2377,28 @@ mod tests {
 
     // spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages and points the harness at it (`--mcp-config` for Claude Code), so a rebuild's changes reach a persisted home.
     #[test]
-    fn a_run_points_claude_code_at_the_mcp_file_of_an_agent_with_mcp() {
+    fn a_run_points_claude_code_at_the_mcp_file_of_an_agent_with_servers() {
         let pointer = ["--mcp-config", "/etc/ap/mcp.json"];
-        for agent in ["claude", "codex"] {
-            let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
+        // With no `OS` line, the tier is `desktop`, whose file holds `ap`'s
+        // own server.
+        let tiers = [
+            ("", true),
+            ("OS desktop\n", true),
+            ("OS standard\n", false),
+            ("OS minimal\n", false),
+        ];
+        for (agent, (os, own)) in ["claude", "codex"]
+            .into_iter()
+            .flat_map(|agent| tiers.map(|tier| (agent, tier)))
+        {
+            let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n{os}")).unwrap();
             let settings = Settings::read(&instructions).unwrap();
             for (mcp, interactive) in [(false, false), (true, false), (true, true)] {
                 let argv = harness_argv(&settings, "0.0.0", interactive, (mcp, 0), [], None);
                 let pointed = (argv.windows(2)).any(|pair| pair == pointer);
                 // Codex reads `/etc/codex/config.toml` on its own.
-                assert_eq!(pointed, mcp && agent == "claude", "{agent} {mcp}: {argv:?}");
+                let expected = (mcp || own) && agent == "claude";
+                assert_eq!(pointed, expected, "{agent} {os:?} {mcp}: {argv:?}");
             }
         }
     }

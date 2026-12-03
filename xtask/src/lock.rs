@@ -12,7 +12,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, Sender, channel, sync_channel};
+use std::sync::mpsc::{RecvTimeoutError, SendError, Sender, channel, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -106,17 +106,25 @@ impl Drop for Waiting {
     }
 }
 
-/// Locks `file`, shared or alone, and starts a wait for `what` if it has to.
-fn take(file: &File, shared: bool, what: Wait, waiting: &mut Option<Waiting>) -> io::Result<()> {
+/// Locks `file`, shared or alone, if the lock is free, and says whether it
+/// did.
+fn try_take(file: &File, shared: bool) -> io::Result<bool> {
     let tried = if shared {
         file.try_lock_shared()
     } else {
         file.try_lock()
     };
     match tried {
-        Ok(()) => return Ok(()),
-        Err(TryLockError::WouldBlock) => {}
-        Err(TryLockError::Error(e)) => return Err(e),
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Locks `file`, shared or alone, and starts a wait for `what` if it has to.
+fn take(file: &File, shared: bool, what: Wait, waiting: &mut Option<Waiting>) -> io::Result<()> {
+    if try_take(file, shared)? {
+        return Ok(());
     }
     Waiting::start(waiting, what);
     if shared {
@@ -534,7 +542,7 @@ impl Bench {
 
     fn ask_for(&mut self, limit: Duration) -> Result<(), Problem> {
         let turnstile = Unlocking(open(&self.directory, TURNSTILE)?);
-        if !free(&turnstile.0, false).map_err(failed)? {
+        if !try_take(&turnstile.0, false).map_err(failed)? {
             return Ok(());
         }
         let (taking, taken) = channel();
@@ -589,11 +597,10 @@ impl Drop for Bench {
 /// keeps the turnstile, and the lock is held, but only shared. So a process
 /// that is only told a bench waits can see for itself that it does. A bench
 /// that holds the lock, or waits behind another bench, doesn't count. Each
-/// try lets go once this returns. `directory` is the lock directory.
+/// try lets go at once. `directory` is the lock directory.
 pub fn bench_waits(directory: &Path) -> Result<bool, Problem> {
     let free = |file: &File, shared: bool| free(file, shared).map_err(failed);
-    let turnstile = Unlocking(open(directory, TURNSTILE)?);
-    if free(&turnstile.0, false)? {
+    if free(&open(directory, TURNSTILE)?, false)? {
         return Ok(false);
     }
     let activity = open(directory, "activity.lock")?;
@@ -790,10 +797,10 @@ fn slot(directory: &Path, name: &str, waiting: impl FnOnce()) -> Result<Hold, Pr
 /// The lock on `name` if it is free, or else its file, to wait on.
 fn try_slot(directory: &Path, name: &str) -> Result<Result<Hold, File>, Problem> {
     let file = open(directory, name)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Ok(holding(directory, file))),
-        Err(TryLockError::WouldBlock) => Ok(Err(file)),
-        Err(TryLockError::Error(e)) => Err(couldnt_take(name, e)),
+    if try_take(&file, false).map_err(|e| couldnt_take(name, e))? {
+        Ok(Ok(holding(directory, file)))
+    } else {
+        Ok(Err(file))
     }
 }
 
@@ -964,8 +971,8 @@ impl Drop for Unlocking {
 fn take_place(directory: &Path, count: usize, ahead: bool) -> Result<(File, bool), Problem> {
     let couldnt = |e: std::io::Error| Problem(format!("couldn't take a place: {e}"));
     let mut waiting = None;
-    let turn = open(directory, if ahead { AHEAD } else { "places.lock" })?;
-    take(&turn, false, Wait::Place, &mut waiting).map_err(couldnt)?;
+    let turn = Unlocking(open(directory, if ahead { AHEAD } else { "places.lock" })?);
+    take(&turn.0, false, Wait::Place, &mut waiting).map_err(couldnt)?;
     let last = |at: usize| count > 1 && at == count - 1;
     loop {
         let reserving = !ahead && count > 1 && reserved(directory)?;
@@ -979,12 +986,14 @@ fn take_place(directory: &Path, count: usize, ahead: bool) -> Result<(File, bool
         if ahead {
             return Ok((place, last(at)));
         }
-        if kept(directory, AHEAD)? {
-            drop(place);
-            let behind = open(directory, AHEAD)?;
-            take(&behind, true, Wait::Place, &mut waiting).map_err(couldnt)?;
-        } else if !last(at) || !reserved(directory)? {
+        let behind = kept(directory, AHEAD)?;
+        if !behind && (!last(at) || !reserved(directory)?) {
             return Ok((place, last(at)));
+        }
+        drop(Unlocking(place));
+        if behind {
+            let behind = Unlocking(open(directory, AHEAD)?);
+            take(&behind.0, true, Wait::Place, &mut waiting).map_err(couldnt)?;
         }
     }
 }
@@ -992,9 +1001,9 @@ fn take_place(directory: &Path, count: usize, ahead: bool) -> Result<(File, bool
 /// The first of the places at `order` that is free, or that frees, and where
 /// it is. `flock` can't wait for any one of several files, so this waits on
 /// each place in a thread of its own, and keeps the first it gets. A thread
-/// that gets one later finds nobody to hand it to, and frees it at once. With
-/// `until_unreserved`, this also ends with `None` once no merge reserves the
-/// last place, so the caller can look again.
+/// that gets one later finds nobody to hand it to, and frees it at once, as
+/// `Unlocking` says. With `until_unreserved`, this also ends with `None` once
+/// no merge reserves the last place, so the caller can look again.
 fn free_place(
     directory: &Path,
     order: &[usize],
@@ -1005,10 +1014,8 @@ fn free_place(
     let name = |at: usize| format!("place-{at}.lock");
     for &at in order {
         let file = open(directory, &name(at))?;
-        match file.try_lock() {
-            Ok(()) => return Ok(Some((file, at))),
-            Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(e)) => return Err(couldnt(e)),
+        if try_take(&file, false).map_err(couldnt)? {
+            return Ok(Some((file, at)));
         }
     }
     Waiting::start(waiting, Wait::Place);
@@ -1023,8 +1030,16 @@ fn free_place(
     for (file, at) in files {
         let taken = taken.clone();
         thread::spawn(move || {
-            if file.lock().is_ok() {
-                let _ = taken.send(at.map(|at| (file, at)));
+            if file.lock().is_err() {
+                return;
+            }
+            let Some(at) = at else {
+                drop(Unlocking(file));
+                let _ = taken.send(None);
+                return;
+            };
+            if let Err(SendError(Some((file, _)))) = taken.send(Some((file, at))) {
+                drop(Unlocking(file));
             }
         });
     }
@@ -1049,18 +1064,13 @@ fn kept(directory: &Path, name: &str) -> Result<bool, Problem> {
 }
 
 /// Whether the lock on `file` is free, to share or to hold alone. A lock this
-/// takes lasts until `file` closes.
+/// takes, it lets go before it returns, as `Unlocking` says.
 fn free(file: &File, shared: bool) -> io::Result<bool> {
-    let tried = if shared {
-        file.try_lock_shared()
-    } else {
-        file.try_lock()
-    };
-    match tried {
-        Ok(()) => Ok(true),
-        Err(TryLockError::WouldBlock) => Ok(false),
-        Err(TryLockError::Error(e)) => Err(e),
+    let free = try_take(file, shared)?;
+    if free {
+        file.unlock()?;
     }
+    Ok(free)
 }
 
 fn failed(error: std::io::Error) -> Problem {
@@ -1105,8 +1115,8 @@ pub fn directory(root: &Path) -> Result<PathBuf, Problem> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bench, Held, Hold, Ticket, Unlocking, bench_waits, merge_slot, merge_turn, open, reserved,
-        take_exclusive, take_place, take_shared,
+        Bench, Held, Hold, Ticket, Unlocking, bench_waits, free, merge_slot, merge_turn, open,
+        reserved, take_exclusive, take_place, take_shared,
     };
     use std::fs::{self, TryLockError};
     #[cfg(target_os = "linux")]
@@ -1475,6 +1485,34 @@ mod tests {
         drop(child.stdin.take());
         assert!(child.wait().unwrap().success());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A child that another test starts keeps a copy of each open file until
+    /// it runs its program, as this one does until its input closes. A look
+    /// at a lock, to share it or to hold it alone, lets it go all the same,
+    /// so the next look finds it free.
+    #[test]
+    fn a_look_lets_the_lock_go_while_a_child_keeps_it_open() {
+        let path = directory("look-forked");
+        for shared in [false, true] {
+            let probe = open(&path, "probe.lock").map_err(|e| e.0).unwrap();
+            let mut child = Command::new("cat")
+                .stdin(Stdio::piped())
+                .stdout(probe.try_clone().unwrap())
+                .spawn()
+                .unwrap();
+            assert!(free(&probe, shared).unwrap(), "nothing holds the lock");
+            drop(probe);
+            let next = open(&path, "probe.lock").map_err(|e| e.0).unwrap();
+            assert!(
+                free(&next, false).unwrap(),
+                "a look that shares: {shared}, kept the lock"
+            );
+            drop(next);
+            drop(child.stdin.take());
+            assert!(child.wait().unwrap().success());
+        }
+        fs::remove_dir_all(&path).unwrap();
     }
 
     /// A number that no waiter keeps, as a killed waiter leaves, holds no one

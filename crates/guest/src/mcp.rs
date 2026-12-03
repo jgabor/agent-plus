@@ -5,7 +5,8 @@
 //! out each pixel-level one through the host, and asks the compositor for
 //! the rest, as [`carry_out`] says. `launch` starts its program as the
 //! [`Launch`] it is given says, before it asks the compositor for the
-//! program's first window.
+//! program's first window. `batch` calls the other tools in turn, as
+//! [`batch`] says.
 //!
 //! Any program in the guest can send it anything, so the reader is strict
 //! and bounded. A request is an HTTP/1.1 `POST` to [`PATH`], with a head of
@@ -68,6 +69,8 @@ pub const MAX_WINDOWS: usize = 1024;
 /// compositor. A window is no larger than the screen, whose PNG is at most
 /// about 3 MiB even when nothing in it compresses.
 pub const MAX_PNG: usize = 8 << 20;
+/// The most steps a batch takes.
+pub const MAX_STEPS: usize = 32;
 /// How long the server waits for the compositor's whole answer, which may
 /// first have to start, past the [`LAUNCH_WAIT`] that `launch` waits.
 const COMPOSITOR_ANSWER: Duration = Duration::from_secs(10);
@@ -157,7 +160,18 @@ const TOOLS: &str = concat!(
     r#"{"name":"capture","description":"Returns the window as a PNG.","#,
     r#""inputSchema":{"type":"object","properties":{"window":{"type":"integer","#,
     r#""minimum":1,"maximum":4294967295,"description":"The window's ID, as windows "#,
-    r#"gives it."}},"required":["window"],"additionalProperties":false}}"#,
+    r#"gives it."}},"required":["window"],"additionalProperties":false}},"#,
+    r#"{"name":"batch","description":"Runs the steps in order as one call, each as "#,
+    r#"its own call would, and stops at the first that fails. Each step that sends "#,
+    r#"input or changes a window waits for the screen to settle before the next "#,
+    r#"starts. Returns how many steps ran, then the last one's result. A step "#,
+    r#"can't be batch.","#,
+    r#""inputSchema":{"type":"object","properties":{"steps":{"type":"array","#,
+    r#""minItems":1,"maxItems":32,"items":{"type":"object","properties":{"#,
+    r#""name":{"type":"string","description":"The tool's name."},"#,
+    r#""arguments":{"type":"object","description":"The tool's arguments."}},"#,
+    r#""required":["name"],"additionalProperties":false}}},"#,
+    r#""required":["steps"],"additionalProperties":false}}"#,
     r#"]}"#,
 );
 
@@ -573,20 +587,58 @@ fn call(params: Option<&Value>, host: Host) -> Result<String, (i32, String)> {
         ));
     };
     let arguments = params.and_then(|params| params.get("arguments"));
+    let result = match name {
+        "batch" => batch(arguments, host),
+        _ => carried(name, arguments, host).map_err(|reason| (INVALID_PARAMS, reason))?,
+    };
+    Ok(result.json())
+}
+
+/// What a tool's call returns: the items of its content, as JSON, and
+/// whether it failed.
+struct Outcome {
+    content: String,
+    failed: bool,
+}
+
+impl Outcome {
+    /// A result that says `text`, and fails if `failed`.
+    fn text(text: &str, failed: bool) -> Outcome {
+        let text = json::string(text);
+        Outcome {
+            content: format!(r#"{{"type":"text","text":{text}}}"#),
+            failed,
+        }
+    }
+
+    /// The result as JSON, with `isError` when it failed.
+    fn json(&self) -> String {
+        let failed = if self.failed {
+            r#","isError":true"#
+        } else {
+            ""
+        };
+        format!(r#"{{"content":[{}]{failed}}}"#, self.content)
+    }
+}
+
+/// Carries out the tool `name` with `arguments`, and returns its result, a
+/// tool error for a bad argument or a refusal, or why no tool has that name.
+fn carried(name: &str, arguments: Option<&Value>, host: Host) -> Result<Outcome, String> {
     let request = match tool(name, arguments) {
-        None => return Err((INVALID_PARAMS, format!("no tool is named {name:?}"))),
-        Some(Err(reason)) => return Ok(tool_error(&reason)),
+        None => return Err(format!("no tool is named {name:?}")),
+        Some(Err(reason)) => return Ok(Outcome::text(&reason, true)),
         Some(Ok(request)) => request,
     };
-    let done = |text: &str| {
-        let text = json::string(text);
-        format!(r#"{{"content":[{{"type":"text","text":{text}}}]}}"#)
-    };
+    let done = |text: &str| Outcome::text(text, false);
     Ok(match host(&request) {
-        Ok(Carried::Png(png)) => format!(
-            r#"{{"content":[{{"type":"image","data":"{}","mimeType":"image/png"}}]}}"#,
-            STANDARD.encode(png)
-        ),
+        Ok(Carried::Png(png)) => Outcome {
+            content: format!(
+                r#"{{"type":"image","data":"{}","mimeType":"image/png"}}"#,
+                STANDARD.encode(png)
+            ),
+            failed: false,
+        },
         Ok(Carried::Windows(windows)) => done(&windows_json(&windows)),
         Ok(Carried::Settled) => done(&format!("Done. {SETTLED}")),
         Ok(Carried::Unsettled) => done(&format!("Done. {UNSETTLED}")),
@@ -594,19 +646,51 @@ fn call(params: Option<&Value>, host: Host) -> Result<String, (i32, String)> {
             "Opened window {window}. {}",
             if settled { SETTLED } else { UNSETTLED }
         )),
-        Err(reason) => tool_error(&reason),
+        Err(reason) => Outcome::text(&reason, true),
     })
+}
+
+/// What `batch` returns. It carries out each step in turn, as its own call
+/// would, so a step that sends input waits for the screen before the next
+/// starts, until a step fails. A step that names no tool, or names `batch`,
+/// fails. The result is a text that says how many steps ran, the failed one
+/// included, and how many there are, and then the last step's result, and
+/// fails when that step failed. Steps that aren't a list of steps are a bad
+/// argument, and run nothing.
+fn batch(arguments: Option<&Value>, host: Host) -> Outcome {
+    let steps = Arguments::read("batch", &["steps"], arguments).and_then(|read| read.steps());
+    let steps = match steps {
+        Ok(steps) => steps,
+        Err(reason) => return Outcome::text(&reason, true),
+    };
+    let mut ran = 0;
+    let last = loop {
+        let (name, arguments) = steps[ran];
+        ran += 1;
+        let outcome = match name {
+            "batch" => Outcome::text("a step can't be batch", true),
+            _ => {
+                carried(name, arguments, host).unwrap_or_else(|reason| Outcome::text(&reason, true))
+            }
+        };
+        if outcome.failed || ran == steps.len() {
+            break outcome;
+        }
+    };
+    let plural = if steps.len() == 1 { "" } else { "s" };
+    let count = Outcome::text(
+        &format!("Ran {ran} of {} step{plural}.", steps.len()),
+        false,
+    );
+    Outcome {
+        content: format!("{},{}", count.content, last.content),
+        failed: last.failed,
+    }
 }
 
 /// What a tool that waits says when the screen settled, and when it didn't.
 const SETTLED: &str = "The screen settled.";
 const UNSETTLED: &str = "The screen was still changing when the time limit passed.";
-
-/// A tool's result that says it failed, and why.
-fn tool_error(reason: &str) -> String {
-    let reason = json::string(reason);
-    format!(r#"{{"content":[{{"type":"text","text":{reason}}}],"isError":true}}"#)
-}
 
 /// `windows` as JSON: an array of objects, each with a window's `id`,
 /// `title`, `app_id`, `x`, `y`, `width`, `height`, and `focused`.
@@ -788,6 +872,33 @@ impl<'a> Arguments<'a> {
                 .collect(),
             Some(_) => Err(wrong()),
         }
+    }
+
+    /// A batch's `steps`: from 1 to [`MAX_STEPS`], each an object with a
+    /// tool's `name`, and its `arguments` if it has any, as `tools/call`
+    /// gives them.
+    fn steps(&self) -> Result<Vec<(&'a str, Option<&'a Value>)>, String> {
+        let wrong = || {
+            format!(
+                "steps is a list of 1 to {MAX_STEPS} steps, each an object with a tool's name, \
+                 and its arguments if it has any"
+            )
+        };
+        let items = match self.get("steps") {
+            None => return Err(format!("{} needs steps", self.tool)),
+            Some(Value::Array(items)) if (1..=MAX_STEPS).contains(&items.len()) => items,
+            Some(_) => return Err(wrong()),
+        };
+        (items.iter())
+            .map(|item| {
+                let step = Arguments::read("step", &["name", "arguments"], Some(item))
+                    .map_err(|_| wrong())?;
+                match step.get("name") {
+                    Some(Value::String(name)) => Ok((name.as_str(), step.get("arguments"))),
+                    _ => Err(wrong()),
+                }
+            })
+            .collect()
     }
 
     /// The size that `width` and `height` give, each from 1 to 65535, or
@@ -1203,8 +1314,190 @@ mod tests {
                 ),
                 tool("close", &["window"], &["window"]),
                 tool("capture", &["window"], &["window"]),
+                tool("batch", &["steps"], &["steps"]),
             ]
         );
+    }
+
+    /// A step of a batch that calls `tool` with `arguments`.
+    fn step(tool: &str, arguments: &str) -> String {
+        format!(r#"{{"name":"{tool}","arguments":{arguments}}}"#)
+    }
+
+    /// A call of `batch` with `steps`.
+    fn batch(id: u32, steps: &[String]) -> String {
+        call(
+            id,
+            "batch",
+            &format!(r#"{{"steps":[{}]}}"#, steps.join(",")),
+        )
+    }
+
+    /// The result of each call in `sent`, which `host` carries out.
+    fn results(sent: &str, host: &FakeHost) -> Vec<Value> {
+        (exchange(sent, host).iter())
+            .map(|(status, body)| {
+                assert_eq!(*status, 200, "{body}");
+                let answer = json::parse(body).unwrap();
+                answer
+                    .get("result")
+                    .unwrap_or_else(|| panic!("{body}"))
+                    .clone()
+            })
+            .collect()
+    }
+
+    /// The items of a result's content.
+    fn content(result: &Value) -> &[Value] {
+        result.get("content").unwrap().as_array().unwrap()
+    }
+
+    // spec(OS): | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |
+    // spec(OS): **Batched actions.** A sequence of clicks and keys runs in one call with one result, instead of a model round trip for each step.
+    // spec(OS): `batch` takes from 1 to 32 steps, each an object with a tool's `name`, and its `arguments` if it has any.
+    // spec(OS): The result of a batch that ran starts with a text that says how many steps ran, the one that failed included, and how many were given.
+    // spec(OS): The last step's result follows, as that tool's own call returns it, and the batch fails when that step fails.
+    #[test]
+    fn a_batch_runs_its_steps_in_order_and_returns_the_count_and_the_last_step_s_result() {
+        let host = FakeHost::default();
+        let steps = [
+            step("pointer_move", r#"{"x":100,"y":200}"#),
+            step("click", r#"{"x":1,"y":2}"#),
+            step("type", r#"{"text":"Hi"}"#),
+            step("key", r#"{"keys":"Return"}"#),
+            r#"{"name":"screenshot"}"#.to_owned(),
+        ];
+        let answered = results(&batch(1, &steps), &host);
+        let at = |x, y| Point { x, y };
+        assert_eq!(
+            *host.0.borrow(),
+            [
+                Tool::Host(Computer::PointerMove(at(100, 200))),
+                Tool::Host(Computer::Click {
+                    at: at(1, 2),
+                    button: Button::Left,
+                    count: 1
+                }),
+                Tool::Host(Computer::Type("Hi".to_owned())),
+                Tool::Host(Computer::Key("Return".to_owned())),
+                Tool::Host(Computer::Screenshot),
+            ]
+        );
+        let result = &answered[0];
+        assert_eq!(result.get("isError"), None, "{result:?}");
+        assert_eq!(text(result, &["content", "0", "type"]), "text");
+        assert_eq!(text(result, &["content", "0", "text"]), "Ran 5 of 5 steps.");
+        assert_eq!(text(result, &["content", "1", "type"]), "image");
+        assert_eq!(text(result, &["content", "1", "mimeType"]), "image/png");
+        assert_eq!(
+            text(result, &["content", "1", "data"]),
+            STANDARD.encode(b"\x89PNG")
+        );
+        assert_eq!(content(result).len(), 2, "{result:?}");
+
+        // After the count, the last step's result is what that tool's own
+        // call returns, whichever tool it is, and only one step says so.
+        let lasts = [
+            ("screenshot", "{}"),
+            ("capture", r#"{"window":2}"#),
+            ("windows", "{}"),
+            ("launch", r#"{"command":["/spins"]}"#),
+            ("type", r#"{"text":"spin"}"#),
+            ("move", r#"{"window":1,"x":0,"y":0}"#),
+        ];
+        for (tool, arguments) in lasts {
+            let alone = &results(&call(1, tool, arguments), &FakeHost::default())[0];
+            let sent = batch(
+                2,
+                &[step("click", r#"{"x":1,"y":2}"#), step(tool, arguments)],
+            );
+            let batched = &results(&sent, &FakeHost::default())[0];
+            assert_eq!(
+                text(batched, &["content", "0", "text"]),
+                "Ran 2 of 2 steps.",
+                "{tool}"
+            );
+            assert_eq!(&content(batched)[1..], content(alone), "{tool}");
+            assert_eq!(batched.get("isError"), None, "{tool}");
+        }
+        let one = &results(&batch(3, &[step("windows", "{}")]), &FakeHost::default())[0];
+        assert_eq!(text(one, &["content", "0", "text"]), "Ran 1 of 1 step.");
+
+        // The most steps a batch takes all run.
+        let host = FakeHost::default();
+        let most = &results(&batch(4, &vec![step("windows", "{}"); MAX_STEPS]), &host)[0];
+        assert_eq!(host.0.borrow().len(), MAX_STEPS);
+        assert_eq!(text(most, &["content", "0", "text"]), "Ran 32 of 32 steps.");
+    }
+
+    // spec(OS): | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |
+    // spec(OS): A step that names no tool, names `batch`, or has a bad argument, fails like a step that the host refuses.
+    // spec(OS): The result of a batch that ran starts with a text that says how many steps ran, the one that failed included, and how many were given.
+    // spec(OS): The last step's result follows, as that tool's own call returns it, and the batch fails when that step fails.
+    #[test]
+    fn a_batch_stops_at_the_first_step_that_fails() {
+        let click = || step("click", r#"{"x":1,"y":2}"#);
+        let clicked = Tool::Host(Computer::Click {
+            at: Point { x: 1, y: 2 },
+            button: Button::Left,
+            count: 1,
+        });
+        let typing = step("type", r#"{"text":"never"}"#);
+        let inner = format!(r#"{{"steps":[{}]}}"#, click());
+        let failing = [
+            (
+                r#"{"name":"ui_tree"}"#.to_owned(),
+                "no tool is named \"ui_tree\"",
+                1,
+            ),
+            (
+                step("pointer_move", r#"{"x":1}"#),
+                "pointer_move needs y",
+                1,
+            ),
+            (step("click", "[1]"), "click's arguments are an object", 1),
+            (step("batch", &inner), "a step can't be batch", 1),
+            (
+                step("pointer_move", r#"{"x":1280,"y":0}"#),
+                "(1280, 0) is outside the 1280 by 800 screen",
+                2,
+            ),
+            (
+                step("focus", r#"{"window":99}"#),
+                "no window has the ID 99",
+                2,
+            ),
+        ];
+        for (failing, reason, asked) in failing {
+            let host = FakeHost::default();
+            let sent = batch(1, &[click(), failing.clone(), typing.clone()]);
+            let result = &results(&sent, &host)[0];
+            // The host was asked for the click, and for the failing step if
+            // the host refused it, and never for what came after.
+            let seen = host.0.borrow();
+            assert_eq!(seen.len(), asked, "{failing}: {seen:?}");
+            assert_eq!(seen[0], clicked, "{failing}");
+            assert_eq!(text(result, &["isError"]), "true", "{failing}");
+            assert_eq!(content(result).len(), 2, "{failing}: {result:?}");
+            assert_eq!(text(result, &["content", "0", "text"]), "Ran 2 of 3 steps.");
+            assert_eq!(text(result, &["content", "1", "text"]), reason, "{failing}");
+        }
+
+        // A first step that fails runs nothing after it.
+        let host = FakeHost::default();
+        let sent = batch(1, &[step("focus", r#"{"window":99}"#), typing]);
+        let result = &results(&sent, &host)[0];
+        assert_eq!(host.0.borrow().len(), 1);
+        assert_eq!(text(result, &["content", "0", "text"]), "Ran 1 of 2 steps.");
+        assert_eq!(text(result, &["isError"]), "true");
+
+        // A step whose screen is still changing hasn't failed.
+        let host = FakeHost::default();
+        let sent = batch(1, &[step("type", r#"{"text":"spin"}"#), click()]);
+        let result = &results(&sent, &host)[0];
+        assert_eq!(host.0.borrow().len(), 2);
+        assert_eq!(text(result, &["content", "0", "text"]), "Ran 2 of 2 steps.");
+        assert_eq!(result.get("isError"), None);
     }
 
     #[test]
@@ -1484,6 +1777,8 @@ mod tests {
     }
 
     // spec(OS): `move` takes `width` and `height` together, or neither.
+    // spec(OS): `batch` takes from 1 to 32 steps, each an object with a tool's `name`, and its `arguments` if it has any.
+    // spec(OS): Steps that don't fit this are a bad argument, and none of them runs.
     #[test]
     fn a_bad_argument_is_a_tool_error_and_asks_the_host_nothing() {
         let host = FakeHost::default();
@@ -1593,6 +1888,30 @@ mod tests {
             ("launch", r#"{"command":"ls -l"}"#, COMMAND),
             ("launch", r#"{"command":["ls",1]}"#, COMMAND),
             ("launch", r#"{"command":["a\u0000b"]}"#, COMMAND),
+            ("batch", "{}", "batch needs steps"),
+            (
+                "batch",
+                r#"{"steps":[],"all":1}"#,
+                "batch takes no argument named \"all\"",
+            ),
+            ("batch", r#"{"steps":[]}"#, STEPS),
+            ("batch", r#"{"steps":{"name":"windows"}}"#, STEPS),
+            ("batch", r#"{"steps":["windows"]}"#, STEPS),
+            ("batch", r#"{"steps":[{"arguments":{}}]}"#, STEPS),
+            ("batch", r#"{"steps":[{"name":1}]}"#, STEPS),
+            (
+                "batch",
+                r#"{"steps":[{"name":"windows","after":1}]}"#,
+                STEPS,
+            ),
+            (
+                "batch",
+                r#"{"steps":[{"name":"windows","name":"windows"}]}"#,
+                STEPS,
+            ),
+            // A bad step after a good one: the steps are read before any
+            // runs.
+            ("batch", r#"{"steps":[{"name":"windows"},2]}"#, STEPS),
         ];
         let mut sent: String = (calls.iter().zip(1..))
             .map(|((tool, arguments, _), id)| call(id, tool, arguments))
@@ -1607,11 +1926,14 @@ mod tests {
             "launch",
             &format!(r#"{{"command":["{}"]}}"#, "a".repeat(MAX_TEXT + 1)),
         );
+        let windows = vec![r#"{"name":"windows"}"#; MAX_STEPS + 1].join(",");
+        sent += &call(101, "batch", &format!(r#"{{"steps":[{windows}]}}"#));
         let answers = exchange(&sent, &host);
         assert_eq!(*host.0.borrow(), []);
         let mut reasons = calls.map(|(_, _, reason)| reason.to_owned()).to_vec();
         reasons.push(format!("text is at most {MAX_TEXT} bytes"));
         reasons.push(COMMAND.to_owned());
+        reasons.push(STEPS.to_owned());
         let seen: Vec<String> = (answers.iter())
             .map(|(status, body)| {
                 assert_eq!(*status, 200, "{body}");
@@ -1627,6 +1949,10 @@ mod tests {
     /// arguments.
     const COMMAND: &str =
         "command is a list of one or more texts, each of at most 4096 bytes with no NUL";
+
+    /// Why `batch` refuses steps that aren't a list of steps.
+    const STEPS: &str = "steps is a list of 1 to 32 steps, each an object with a tool's name, \
+         and its arguments if it has any";
 
     // spec(OS): | `launch` | `command`, a program and its arguments | Starts the program as `agent`, with no shell, and returns the ID of the first window it opens, or says that none opened within the time limit |
     // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |

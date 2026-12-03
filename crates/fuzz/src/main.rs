@@ -1574,6 +1574,10 @@ const TARGETS: [Target; 30] = [
                 "POST /mcp HTTP/1.1\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 129\r\n\r\n",
                 r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"move","arguments":{"window":1,"x":5,"y":6,"width":7,"height":8}}}"#,
             ),
+            concat!(
+                "POST /mcp HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 202\r\n\r\n",
+                r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"batch","arguments":{"steps":[{"name":"click","arguments":{"x":1,"y":2}},{"name":"type","arguments":{"text":"h"}},{"name":"screenshot"}]}}}"#,
+            ),
         ],
         words: &[
             "POST",
@@ -1607,6 +1611,11 @@ const TARGETS: [Target; 30] = [
             "\"move\"",
             "\"width\":",
             "\"window\":",
+            "\"batch\"",
+            "\"steps\":[",
+            "{\"name\":\"click\",\"arguments\":{\"x\":1,\"y\":2}},",
+            "{\"name\":\"batch\"}",
+            "1280",
             "-1",
             "65536",
             "1.5",
@@ -2516,6 +2525,8 @@ fn server_input(input: &str) -> bool {
                 Ok(Carried::Png(b"\x89PNG".to_vec()))
             }
             Tool::Host(Computer::Type(_)) => Ok(Carried::Unsettled),
+            // A refusal, which stops a batch.
+            Tool::Host(Computer::PointerMove(at)) if at.x >= 1280 => Err("off the screen".into()),
             Tool::Compositor(ToCompositor::Windows) => Ok(Carried::Windows(Vec::new())),
             Tool::Host(_) | Tool::Compositor(_) => Ok(Carried::Settled),
             Tool::Launch(_) => Ok(Carried::Opened {
@@ -5073,7 +5084,7 @@ mod tests {
     fn the_mcp_server_corpus_gets_a_result_but_for_the_empty_input_and_the_refused_one() {
         let target = TARGETS.iter().find(|t| t.name == "mcp-server").unwrap();
         let results: Vec<bool> = target.corpus.iter().map(|i| server_input(i)).collect();
-        assert_eq!(results, [false, true, true, true, false, true]);
+        assert_eq!(results, [false, true, true, true, false, true, true]);
     }
 
     #[test]

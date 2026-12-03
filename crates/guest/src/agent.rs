@@ -869,7 +869,8 @@ fn keep_keymap(keymap: &[u8]) {
         return;
     }
     if COMPOSITOR_RUNS.load(Ordering::SeqCst) {
-        // The compositor's answer says nothing the init needs.
+        // The compositor says itself why it can't take the keymap, so its
+        // answer says nothing the init needs.
         drop(thread::spawn(|| {
             let socket = UnixStream::connect(Path::new(RUNTIME_DIRECTORY).join(DISPLAY));
             if let Ok(mut socket) = socket {
@@ -1261,7 +1262,6 @@ fn run(
 /// dropped, so the host is never held back.
 fn feed(mut from_host: Box<dyn Read + Send>, mut stdin: Option<ChildStdin>, pid: u32) {
     thread::spawn(move || {
-        // The keymap's parts so far, or `None` once they pass the bound.
         let mut keymap = Some(Vec::new());
         while let Ok(Some(message)) = ToGuest::read(&mut from_host) {
             match message {
@@ -1281,21 +1281,31 @@ fn feed(mut from_host: Box<dyn Read + Send>, mut stdin: Option<ChildStdin>, pid:
                 // A connection the compositor never takes holds up nothing
                 // that follows.
                 ToGuest::OpenDisplay => drop(thread::spawn(open_display)),
-                ToGuest::Keymap(part) if part.is_empty() => {
-                    if let Some(whole) = keymap.replace(Vec::new()) {
-                        keep_keymap(&whole);
-                    }
-                }
                 ToGuest::Keymap(part) => {
-                    keymap = keymap.filter(|so_far| so_far.len() + part.len() <= MAX_KEYMAP);
-                    if let Some(so_far) = &mut keymap {
-                        so_far.extend_from_slice(&part);
+                    if let Some(whole) = keymap_part(&mut keymap, &part) {
+                        keep_keymap(&whole);
                     }
                 }
                 _ => return,
             }
         }
     });
+}
+
+/// Adds `part` of a keymap to `so_far`, the parts before it, which is `None`
+/// once they pass [`MAX_KEYMAP`] bytes. Returns the whole keymap at the
+/// empty part that ends it, unless it passed the bound, and starts the next.
+fn keymap_part(so_far: &mut Option<Vec<u8>>, part: &[u8]) -> Option<Vec<u8>> {
+    if part.is_empty() {
+        return so_far.replace(Vec::new());
+    }
+    *so_far = so_far
+        .take()
+        .filter(|before| before.len() + part.len() <= MAX_KEYMAP);
+    if let Some(before) = so_far {
+        before.extend_from_slice(part);
+    }
+    None
 }
 
 /// Runs `command` in a new terminal of this size, and streams back what the
@@ -1489,6 +1499,30 @@ fn status_of_exit(status: ExitStatus) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_keymap_comes_whole_at_its_end_unless_it_passes_the_bound() {
+        let mut so_far = Some(Vec::new());
+        assert_eq!(keymap_part(&mut so_far, b"ab"), None);
+        assert_eq!(keymap_part(&mut so_far, b"c"), None);
+        assert_eq!(keymap_part(&mut so_far, b""), Some(b"abc".to_vec()));
+        // An empty keymap is the end alone.
+        assert_eq!(keymap_part(&mut so_far, b""), Some(Vec::new()));
+        // The largest, in two parts.
+        let half = vec![b'k'; MAX_KEYMAP / 2];
+        assert_eq!(keymap_part(&mut so_far, &half), None);
+        assert_eq!(keymap_part(&mut so_far, &half), None);
+        let whole = keymap_part(&mut so_far, b"");
+        assert_eq!(whole.map(|whole| whole.len()), Some(MAX_KEYMAP));
+        // One byte more is dropped, and the next keymap starts afresh.
+        assert_eq!(keymap_part(&mut so_far, &half), None);
+        assert_eq!(keymap_part(&mut so_far, &half), None);
+        assert_eq!(keymap_part(&mut so_far, b"k"), None);
+        assert_eq!(keymap_part(&mut so_far, b"k"), None);
+        assert_eq!(keymap_part(&mut so_far, b""), None);
+        assert_eq!(keymap_part(&mut so_far, b"next"), None);
+        assert_eq!(keymap_part(&mut so_far, b""), Some(b"next".to_vec()));
+    }
+
     use super::*;
 
     #[test]

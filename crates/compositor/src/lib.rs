@@ -450,10 +450,9 @@ impl Socket {
         let mut state = State::new(&display, event_loop.get_signal(), screen, drawn)?;
         // With none there, the keyboard has the default layout already.
         let keymap = init.as_ref().and_then(|init| init.keymap.as_ref());
-        if let Some(keymap) = keymap.filter(|keymap| keymap.exists())
-            && let Err(reason) = state.take_keymap(keymap)
-        {
-            eprintln!("compositor: {reason}");
+        if let Some(keymap) = keymap.filter(|keymap| keymap.exists()) {
+            // It says why on standard error.
+            let _ = state.take_keymap(keymap);
         }
         if let Some(first) = first {
             take(&mut display, init.as_ref(), first)?;
@@ -761,15 +760,7 @@ fn answer(request: ToCompositor, handle: &Handle) -> Option<Vec<FromCompositor>>
                 let reason = "this compositor keeps no keymap";
                 return Some(vec![FromCompositor::Refused(reason.into())]);
             };
-            let (reply, answer) = mpsc::channel();
-            ask(Request::Change(
-                Box::new(move |state| state.take_keymap(&keymap)),
-                reply,
-            ))?;
-            Some(match answer.recv().ok()? {
-                Ok(()) => vec![FromCompositor::Done],
-                Err(reason) => vec![FromCompositor::Refused(reason.into_bytes())],
-            })
+            changed(Box::new(move |state| state.take_keymap(&keymap)))
         }
         ToCompositor::UiAct {
             window,
@@ -1029,7 +1020,8 @@ impl State {
 
     /// Gives the keyboard the keymap at `path`, as XKB text, or the default
     /// layout when there is none there. It gives the default layout too,
-    /// and says why, when the keymap can't be read or doesn't compile.
+    /// and says why on standard error, when the keymap can't be read or
+    /// doesn't compile.
     fn take_keymap(&mut self, path: &Path) -> Result<(), String> {
         let keyboard = self.keyboard.clone();
         let taken = match fs::read_to_string(path) {
@@ -1042,8 +1034,9 @@ impl State {
                 )),
             },
         };
-        (keyboard.set_xkb_config(self, XkbConfig::default())).map_err(|error| error.to_string())?;
-        taken
+        let default = keyboard.set_xkb_config(self, XkbConfig::default());
+        (default.map_err(|error| error.to_string()).and(taken))
+            .inspect_err(|reason| eprintln!("compositor: {reason}"))
     }
 
     /// Raises the window with the ID `id`, and gives it the keyboard.

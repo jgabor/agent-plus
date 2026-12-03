@@ -17,7 +17,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 
@@ -210,11 +210,27 @@ fn launch(
         }
         args.push(fd.as_raw_fd().to_string());
     }
+    // Linux discards `SIGTSTP` when it would stop a process in an orphaned
+    // process group, and a runner can start the tests in one. So the server
+    // has a process group of its own, which the test, its parent, is outside
+    // of in the same session, as a shell is outside `ap`'s job. That puts it
+    // out of reach of a kill of the test's process group, so it dies with
+    // the thread that starts it.
     command
         .env(ARGS, args.join("\n"))
         .stdin(OwnedFd::from(theirs))
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        .process_group(0);
+    // SAFETY: `prctl` takes and returns plain integers.
+    unsafe {
+        command.pre_exec(|| {
+            match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        })
+    };
     if let Some((index, rest)) = aim {
         command.env(AIM, format!("{}\n{rest}", inherited[index].as_raw_fd()));
     }

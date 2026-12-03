@@ -51,7 +51,9 @@ apt-get -qq -y --no-install-recommends install mmdebstrap > /dev/null
 # Chinese, Japanese, and Korean, and Noto Color Emoji draws emoji. Chromium's
 # sandbox runs on user namespaces, so its setuid helper is left out. dconf,
 # which keeps GTK's settings, depends on a session bus, and dbus-x11 is one
-# that doesn't bring systemd, as apt's first choice would.
+# that doesn't bring systemd, as apt's first choice would. fontconfig's install
+# logs the font directories in the order this machine's filesystem lists them,
+# so the log is left out, or another machine would build other bytes.
 include=git,ca-certificates
 set --
 if [ "$tier" = standard ] || [ "$tier" = desktop ]; then
@@ -64,6 +66,7 @@ if [ "$tier" = desktop ]; then
   include=$include,chromium,xwayland,libxkbcommon0,xkb-data
   include=$include,fonts-liberation,fonts-noto-cjk,fonts-noto-color-emoji
   include=$include,dbus-x11
+  set -- "$@" --customize-hook='rm -f "$1/var/log/fontconfig.log"'
 fi
 
 # The essential packages hold a shell and coreutils. ca-certificates gives

@@ -444,8 +444,9 @@ fn a_head_longer_than_64_kib_is_refused_without_a_retry() {
 #[test]
 fn a_body_of_exactly_the_most_a_download_may_hold_is_accepted() {
     // The server sends less than it says, so the download ends early, after
-    // the length was accepted.
-    let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 1073741824\r\n\r\nbody".to_vec();
+    // the length was accepted. The most is 4 GiB, since the `standard` OS
+    // layer alone holds more than 1 GiB.
+    let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 4294967296\r\n\r\nbody".to_vec();
     let server = Server::start(|_| vec![("/vmlinux", reply)]);
     fails_and_stores_nothing(&server, "most", "/vmlinux", BODY_SHA256, "ended early");
 }

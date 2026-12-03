@@ -1231,6 +1231,10 @@ fn the_desktop_layer_holds_chromium_xwayland_keymaps_and_fonts() {
         !has_glyph(emoji, '𠀀'),
         "{path} draws no Han beyond the BMP"
     );
+    // fontconfig's install logs the font directories in the order the build
+    // host's filesystem lists them, so another host would build other bytes.
+    let log = "var/log/fontconfig.log";
+    assert!(resolve(&root, log).is_none(), "the layer leaves out {log}");
 }
 
 /// `guest/os/build.sh` runs this on the compositor's layer, alone. It holds

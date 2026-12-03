@@ -186,7 +186,8 @@ while True:
         break
 "#;
 
-// spec(OS): `OS` chooses one of three curated operating system images. The default is `desktop`.
+// spec(OS): `OS` chooses one of three curated operating system images.
+// spec(OS): The default is `desktop`.
 // spec(OS): | `standard` | `minimal`, plus curated toolchains |
 // spec(OS): | `desktop` | `standard`, plus our Wayland compositor, Chromium, and computer-use tools |
 // spec(OS): Images are read-only, versioned with `ap` releases, pinned by the lockfile, and updated with `ap update`.
@@ -276,7 +277,7 @@ fn an_agent_with_no_os_line_runs_on_the_desktop_tier_s_layers() {
     }
 }
 
-// spec(Run): With `OS desktop`, `ap run --gui <agent>` opens the agent's desktop in a native window.
+// spec(Run): **Desktop.** With `OS desktop`, `ap run --gui <agent>` opens the agent's desktop in a native window.
 // spec(Run): The window's title is the agent's name and the run's name, as in `try-context7 k3x9q2mf`, and nothing the guest chose.
 #[test]
 fn ap_run_gui_opens_the_desktop_of_a_desktop_run_in_a_window() {

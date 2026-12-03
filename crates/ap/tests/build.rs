@@ -1181,7 +1181,8 @@ fn a_bad_lockfile_fails() {
 /// lockfile records each one. An Agentfile with no `OS` line gets the
 /// `desktop` tier's. A lock that records another tier's image gets the one
 /// `ap` pins for this tier.
-// spec(OS): `OS` chooses one of three curated operating system images. The default is `desktop`.
+// spec(OS): `OS` chooses one of three curated operating system images.
+// spec(OS): The default is `desktop`.
 #[test]
 fn each_tier_builds_on_the_layers_of_its_image() {
     let scratch = Scratch::new("os-tiers");

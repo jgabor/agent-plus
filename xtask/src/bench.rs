@@ -775,11 +775,11 @@ fn interleaved(
         }
         let (key, pairs) = (&budget.key, before.len());
         let between = format!(
-            "over {pairs} pairs, the difference lies between {low:.2} and {high:.2}, either side of its band of {allowance:.2}, and wider than it"
+            "over {pairs} pairs, the median difference lies between {low:.2} and {high:.2} 99 times in 100, either side of its band of {allowance:.2}, and wider than it"
         );
         if pairs >= MOST_PAIRS {
             return Err(Problem(format!(
-                "the machine was too busy to measure `{key}`: {between}. Run the bench again when work outside the activity lock has eased"
+                "the machine was too busy to measure `{key}`: {between}. Try again when work outside the activity lock has eased"
             )));
         }
         eprintln!("bench: {key} {between}, so {PAIRS} more pairs run");
@@ -1051,7 +1051,11 @@ fn runs(
     type Once = fn(&Path, &str, &Path) -> Result<Option<f64>, Problem>;
     let (directory, agentfile, once): (_, _, Once) = match measure_of(&budget.key) {
         Some(Measure::Idle) => (directory.join("idle"), IDLE_AGENTFILE, idle_once),
-        _ => (directory.join("run"), RUN_AGENTFILE, run_once_headless),
+        Some(Measure::Run) => (directory.join("run"), RUN_AGENTFILE, run_once_headless),
+        _ => unreachable!(
+            "`runs` measures `run_ms` and `idle_mib`, not `{}`",
+            budget.key
+        ),
     };
     let directory = directory.as_path();
     let problem =
@@ -1516,7 +1520,8 @@ mod tests {
     /// Runs of one build, as either side, timed by a clock that runs as they
     /// do. Work outside the activity lock loads the machine for 3 seconds,
     /// then leaves it alone for 3, over and over. A run takes 170 to 230 ms
-    /// alone, and 170 to 600 ms under the load, as boots did on 2026-12-02.
+    /// between the loads, and 170 to 600 ms under them, as boots did on
+    /// 2026-12-02.
     /// `seed` picks the times, the same ones each time.
     fn switching_load(seed: u64) -> impl Fn(&Path) -> Result<f64, Problem> {
         let (clock, state) = (Cell::new(0.0), Cell::new(seed));

@@ -76,20 +76,20 @@ impl Scratch {
         }
     }
 
-    /// Builds the agent `name` from [`AGENTFILE`], with its grants approved
+    /// Builds the agent `name` from `agentfile`, with its grants approved
     /// and `lock` as its lockfile after the fake harness's line, and returns
     /// what the build printed.
-    fn build(&self, name: &str, lock: &str) -> String {
+    fn build(&self, name: &str, agentfile: &str, lock: &str) -> String {
         let dir = self.root.join(name);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("Agentfile"), AGENTFILE).unwrap();
+        fs::write(dir.join("Agentfile"), agentfile).unwrap();
         let harness = sha256(&guest_binary::fake_harness());
         fs::write(
             dir.join("Agentfile.lock"),
             format!("HARNESS claude 0.0.0 {harness}\n{lock}"),
         )
         .unwrap();
-        let instructions = agentfile::parse(AGENTFILE).unwrap();
+        let instructions = agentfile::parse(agentfile).unwrap();
         let grants = ap::approval::grants(&instructions, |text| {
             ap::paths::HostPath::resolve(text, &dir, &self.home)
         })
@@ -217,7 +217,7 @@ fn an_agent_with_no_os_line_runs_on_the_desktop_tier_s_layers() {
     let older: String = (pinned.iter())
         .map(|line| line.replace("13-ap.", "13-ap.9"))
         .collect();
-    let built = scratch.build("desktop", &older);
+    let built = scratch.build("desktop", AGENTFILE, &older);
     let hits: String = names
         .iter()
         .map(|name| format!("hit OS {name}\n"))
@@ -289,12 +289,41 @@ fn an_agent_with_no_os_line_runs_on_the_desktop_tier_s_layers() {
     }
 }
 
+/// Prints how many bytes of the guest's memory are online, from its memory
+/// blocks, as `t1::memory` reads them.
+const ONLINE: &str = "blocks=$(grep -lx 1 /sys/devices/system/memory/memory*/online | wc -l); \
+                      echo $((blocks * 0x$(cat /sys/devices/system/memory/block_size_bytes)))";
+/// What SPEC.md's Run section gives every run's VM at boot.
+const BOOT_MEMORY: &str = "536870912";
+
+// spec(OS): Until then it costs disk space, not memory.
+#[test]
+fn an_os_desktop_run_has_no_compositor_and_no_more_memory_until_first_use() {
+    let scratch = Scratch::new("lazy");
+    let agentfile = AGENTFILE.replace("NETWORK -\n", "NETWORK -\nOS desktop\n");
+    scratch.build("lazy", &agentfile, "");
+    let (mut run, name, _) = scratch.start(scratch.command(&["run", "lazy", "-p", "go"]));
+
+    // The harness has started, and nothing has opened the display, so no
+    // compositor runs, and the memory is what the guest booted with. A
+    // command that doesn't open the display changes neither.
+    for _ in 0..2 {
+        assert_eq!(scratch.sh(&name, COMPOSITORS).trim(), "0");
+        assert_eq!(scratch.sh(&name, ONLINE).trim(), BOOT_MEMORY);
+        assert_eq!(scratch.sh(&name, "echo here"), "here\n");
+    }
+
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    run.0.wait().unwrap();
+}
+
 // spec(Run): **Desktop.** With `OS desktop`, `ap run --gui <agent>` opens the agent's desktop in a native window.
 // spec(Run): The window's title is the agent's name and the run's name, as in `try-context7 k3x9q2mf`, and nothing the guest chose.
 #[test]
 fn ap_run_gui_opens_the_desktop_of_a_desktop_run_in_a_window() {
     let scratch = Scratch::new("gui");
-    scratch.build("watched", "");
+    scratch.build("watched", AGENTFILE, "");
     // Our compositor, headless on the host, is the session's display.
     let socket = scratch.runtime.join("wayland-0");
     let display = Headless::serve(Socket::bind(&socket).unwrap());
@@ -336,7 +365,7 @@ fn ap_run_gui_opens_the_desktop_of_a_desktop_run_in_a_window() {
 #[test]
 fn a_window_that_can_t_open_leaves_the_run_running() {
     let scratch = Scratch::new("no-window");
-    scratch.build("unwatched", "");
+    scratch.build("unwatched", AGENTFILE, "");
     // A socket where the session's display should be, which closes each
     // connection before it says anything.
     let listener = UnixListener::bind(scratch.runtime.join("wayland-0")).unwrap();

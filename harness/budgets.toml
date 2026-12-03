@@ -30,6 +30,12 @@ band_pct = 10.0
 band_abs = 5.0
 
 [[budget]]
+key = "desktop_idle_mib"
+name = "Desktop cost until first use"
+target = 2.0
+band_abs = 2.0
+
+[[budget]]
 key = "binary_bytes"
 name = "Stripped release binary"
 band_pct = 5.0

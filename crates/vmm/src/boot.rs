@@ -34,6 +34,18 @@ const PAGE_SIZE: u64 = 4096;
 const LOW_MEMORY_END: u64 = 0x9_fc00;
 const HIGH_MEMORY: u64 = 0x10_0000;
 
+/// Where the MP table goes: the last KiB of conventional memory, one of the
+/// places a kernel looks for one, and outside its RAM.
+const MP_TABLE_ADDRESS: u64 = LOW_MEMORY_END;
+/// The interrupt lines the MP table routes, which are the pins of KVM's
+/// IOAPIC. Without the table, a kernel without ACPI uses the legacy PIC,
+/// whose lines end at 15.
+pub const LINES: u8 = 24;
+const LOCAL_APIC_ADDRESS: u32 = 0xfee0_0000;
+const IOAPIC_ADDRESS: u32 = 0xfec0_0000;
+/// The IOAPIC's id, after the vCPU's local APIC, whose id is 0.
+const IOAPIC_ID: u8 = 1;
+
 /// What the PVH start info begins with.
 pub const START_INFO_MAGIC: u32 = 0x336e_c578;
 const START_INFO_VERSION: u32 = 1;
@@ -242,7 +254,76 @@ fn write_boot_data(memory: &GuestMemory, command_line: &str) -> Result<(), Error
     for (index, descriptor) in GDT.iter().enumerate() {
         memory.write(GDT_ADDRESS + 8 * index as u64, &descriptor.to_le_bytes())?;
     }
+    memory.write(MP_TABLE_ADDRESS, &mp_table())?;
     Ok(())
+}
+
+/// The MP floating pointer, then the MP configuration table it points to:
+/// the one vCPU, an ISA bus, KVM's IOAPIC, each of its [`LINES`] from the
+/// bus line of the same number, edge-triggered, and the PIC and NMI on the
+/// local APIC. The guest routes its interrupts through the IOAPIC once it
+/// finds this, as MultiProcessor Specification 1.4 describes it.
+fn mp_table() -> Vec<u8> {
+    const FLOATING_SIZE: usize = 16;
+    const HEADER_SIZE: usize = 44;
+    let mut entries = Vec::new();
+    let mut count: u16 = 0;
+    let mut entry = |bytes: &[u8]| {
+        entries.extend_from_slice(bytes);
+        count += 1;
+    };
+    // The processor: local APIC 0, version 0x14, enabled and the bootstrap
+    // processor, with an FPU and an APIC.
+    let mut processor = [0; 20];
+    processor[..4].copy_from_slice(&[0, 0, 0x14, 0b11]);
+    processor[4..8].copy_from_slice(&0x600_u32.to_le_bytes());
+    processor[8..12].copy_from_slice(&0x201_u32.to_le_bytes());
+    entry(&processor);
+    entry(&[1, 0, b'I', b'S', b'A', b' ', b' ', b' ']);
+    let mut ioapic = [2, IOAPIC_ID, 0x11, 1, 0, 0, 0, 0];
+    ioapic[4..].copy_from_slice(&IOAPIC_ADDRESS.to_le_bytes());
+    entry(&ioapic);
+    for line in 0..LINES {
+        // A vectored interrupt, conforming to the bus, from ISA line `line`
+        // to the IOAPIC's pin `line`.
+        entry(&[3, 0, 0, 0, 0, line, IOAPIC_ID, line]);
+    }
+    // The PIC to every local APIC's LINT0, and NMI to LINT1.
+    entry(&[4, 3, 0, 0, 0, 0, 0xff, 0]);
+    entry(&[4, 1, 0, 0, 0, 0, 0xff, 1]);
+
+    let table_address = MP_TABLE_ADDRESS as u32 + FLOATING_SIZE as u32;
+    let mut floating = [0; FLOATING_SIZE];
+    floating[..4].copy_from_slice(b"_MP_");
+    floating[4..8].copy_from_slice(&table_address.to_le_bytes());
+    // Its length in 16-byte units, and the specification's revision.
+    floating[8] = 1;
+    floating[9] = 4;
+    floating[10] = checksum(&floating);
+
+    let mut header = [0; HEADER_SIZE];
+    header[..4].copy_from_slice(b"PCMP");
+    header[4..6].copy_from_slice(&((HEADER_SIZE + entries.len()) as u16).to_le_bytes());
+    header[6] = 4;
+    header[8..16].copy_from_slice(b"AGENT+  ");
+    header[16..28].copy_from_slice(b"VM          ");
+    header[34..36].copy_from_slice(&count.to_le_bytes());
+    header[36..40].copy_from_slice(&LOCAL_APIC_ADDRESS.to_le_bytes());
+
+    let mut table = floating.to_vec();
+    table.extend_from_slice(&header);
+    table.extend_from_slice(&entries);
+    table[FLOATING_SIZE + 7] = checksum(&table[FLOATING_SIZE..]);
+    table
+}
+
+/// The byte that makes `bytes` sum to 0, modulo 256, with it in place of a
+/// 0 among them.
+fn checksum(bytes: &[u8]) -> u8 {
+    bytes
+        .iter()
+        .fold(0_u8, |sum, byte| sum.wrapping_add(*byte))
+        .wrapping_neg()
 }
 
 /// Loads the ELF `file` and its boot data into `memory`, which must be
@@ -557,6 +638,49 @@ mod tests {
             SIZE as u64 - HIGH_MEMORY
         );
         assert_eq!(read_u32(&memory, MEMORY_MAP_ADDRESS + 40), E820_RAM);
+    }
+
+    #[test]
+    fn the_mp_table_routes_each_line_to_the_ioapic_pin_of_its_number() {
+        let memory = memory();
+        load(&memory, &valid(), "").unwrap();
+        let sum = |bytes: &[u8]| bytes.iter().fold(0_u8, |sum, byte| sum.wrapping_add(*byte));
+
+        let mut floating = [0; 16];
+        memory.read(MP_TABLE_ADDRESS, &mut floating).unwrap();
+        assert_eq!(&floating[..4], b"_MP_");
+        assert_eq!((floating[8], floating[9], sum(&floating)), (1, 4, 0));
+        let address = u64::from(read_u32(&memory, MP_TABLE_ADDRESS + 4));
+
+        let mut header = [0; 44];
+        memory.read(address, &mut header).unwrap();
+        assert_eq!(&header[..4], b"PCMP");
+        assert_eq!(header[6], 4);
+        assert_eq!(u32_at(&header, 36), LOCAL_APIC_ADDRESS);
+        let mut table = vec![0; usize::from(u16_at(&header, 4))];
+        memory.read(address, &mut table).unwrap();
+        assert_eq!(sum(&table), 0);
+        // The table ends in conventional memory, where the guest looks.
+        assert!(address + table.len() as u64 <= 0xa_0000);
+
+        // Each entry's size follows from its type.
+        let mut entries = Vec::new();
+        let mut rest = &table[44..];
+        while let Some(kind) = rest.first() {
+            let (entry, after) = rest.split_at(if *kind == 0 { 20 } else { 8 });
+            entries.push(entry);
+            rest = after;
+        }
+        assert_eq!(entries.len(), usize::from(u16_at(&header, 34)));
+        let ioapic = entries.iter().find(|entry| entry[0] == 2).unwrap();
+        assert_eq!(ioapic[1], IOAPIC_ID);
+        assert_eq!(u32_at(ioapic, 4), IOAPIC_ADDRESS);
+        let routed: Vec<(u8, u8, u8)> = (entries.iter())
+            .filter(|entry| entry[0] == 3)
+            .map(|entry| (entry[5], entry[6], entry[7]))
+            .collect();
+        let expected: Vec<(u8, u8, u8)> = (0..LINES).map(|line| (line, IOAPIC_ID, line)).collect();
+        assert_eq!(routed, expected);
     }
 
     #[test]

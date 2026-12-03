@@ -63,9 +63,8 @@ const LINE: u32 = 5;
 /// The vsock device has the first slot, each layer's disk one after it, each
 /// share's device after those, then the network device and the desktop's
 /// display, keyboard, and pointer, if there are any, each with the next
-/// interrupt line. The guest has no MP table, so its interrupts are the
-/// legacy PIC's, which end at 15.
-const LAST_LINE: u32 = 15;
+/// interrupt line, up to the last that the loader's MP table routes.
+const LAST_LINE: u32 = loader::LINES as u32 - 1;
 const MAX_DEVICES: usize = (LAST_LINE - LINE) as usize;
 const COMMAND_LINE: &str = "console=ttyS0 reboot=t virtio_mmio.device=4K@0xd0000000:5";
 const GUEST_CID: u64 = 3;
@@ -1898,43 +1897,47 @@ mod tests {
     }
 
     #[test]
-    fn the_last_line_is_the_pic_s_last() {
+    fn the_last_line_is_the_ioapic_s_last() {
         let most: Vec<Layer> = (0..MAX_DEVICES).map(|_| layer("ab")).collect();
+        let stack = |count: usize| vec!["ab"; count].join(",");
         assert!(
             command_line(&most, 0, false, false)
                 .unwrap()
-                .ends_with(":15 ap.layers=ab,ab,ab,ab,ab,ab,ab,ab,ab,ab")
+                .ends_with(&format!(":23 ap.layers={}", stack(18)))
         );
         let too_many: Vec<Layer> = (0..=MAX_DEVICES).map(|_| layer("ab")).collect();
         let error = command_line(&too_many, 0, false, false)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("at most 10 layers and shares"), "{error}");
+        assert!(error.contains("at most 18 layers and shares"), "{error}");
         let error = command_line(&most, 1, false, false)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("this one has 11"), "{error}");
+        assert!(error.contains("this one has 19"), "{error}");
         // The network device takes the last slot.
         let error = command_line(&most, 0, true, false).unwrap_err().to_string();
         assert!(
-            error.contains("at most 9 layers and shares for now, and this one has 10"),
+            error.contains("at most 17 layers and shares for now, and this one has 18"),
             "{error}"
         );
         assert!(
             command_line(&most[1..], 0, true, false)
                 .unwrap()
-                .ends_with(":15 ap.layers=ab,ab,ab,ab,ab,ab,ab,ab,ab")
+                .ends_with(&format!(":23 ap.layers={}", stack(17)))
         );
         // So do the desktop's three devices, after the network device.
         let error = command_line(&most[3..], 0, true, true)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("at most 6 layers and shares"), "{error}");
+        assert!(error.contains("at most 14 layers and shares"), "{error}");
         assert!(
             command_line(&most[4..], 0, true, true)
                 .unwrap()
-                .ends_with(":14 virtio_mmio.device=4K@0xd000a000:15 ap.layers=ab,ab,ab,ab,ab,ab ap.memory=2147483648 \
-                 ap.compositor=/usr/lib/ap/compositor")
+                .ends_with(&format!(
+                    ":22 virtio_mmio.device=4K@0xd0012000:23 ap.layers={} ap.memory=2147483648 \
+                 ap.compositor=/usr/lib/ap/compositor",
+                    stack(14)
+                ))
         );
     }
 

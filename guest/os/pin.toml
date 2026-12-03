@@ -15,6 +15,6 @@ url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-desktop-1
 sha256 = "977da138f70d9e44e303e8fae9709d44507f3325f7f5794a32449361193e21c2"
 
 [compositor]
-version = "13-ap.5"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-compositor-13-ap.5/compositor.erofs"
-sha256 = "c650e540aaaef3fe9a6ccc915657da4c770ef546eb6a90e17fa0ee850fb97835"
+version = "13-ap.6"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-compositor-13-ap.6/compositor.erofs"
+sha256 = "e4530d4d74ed3df7a370c86e35158df1cada988d65ec7373d2cadedb4d4962f0"

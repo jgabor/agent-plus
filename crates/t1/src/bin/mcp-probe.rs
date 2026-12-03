@@ -247,6 +247,9 @@ fn batch() -> Vec<u8> {
     }
     let mut rest = Vec::new();
     said.read_to_end(&mut rest).unwrap();
+    // The client stops itself, and keeps its window until the machine
+    // powers off, so nothing waits for it.
+    drop(client);
     stdout.extend(framed("client", &rest));
     stdout
 }

@@ -59,6 +59,14 @@ const RUN_PROMPT: &str = "Say what you can see.";
 /// after it reports, longer than `RUN_TIMEOUT` lets a run last.
 const IDLE_AGENTFILE: &str =
     "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
+/// The agents that `desktop_idle_mib` runs: `idle_mib`'s with `OS minimal`,
+/// and with `OS desktop`. Each starts in an empty directory, because the fake
+/// harness lists every file under its working directory, and the desktop
+/// tier's `/home/agent` holds the standard tier's toolchains.
+const DESKTOP_IDLE_AGENTFILES: [&str; 2] = [
+    "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nWORKDIR /tmp\nENV FAKE_HARNESS_SLEEP 300\n",
+    "AGENT claude:0.0.0\nOS desktop\nNETWORK -\nWORKDIR /tmp\nENV FAKE_HARNESS_SLEEP 300\n",
+];
 /// `timeout`'s arguments for every `ap run`. It stops a run that hangs, and
 /// with it the VM that its `ap run` holds.
 const RUN_TIMEOUT: [&str; 3] = ["-k", "10", "120"];
@@ -71,9 +79,19 @@ enum Measure {
     Build,
     Run,
     Idle,
+    /// `Idle` of an `OS desktop` agent, less `Idle` of the same agent with
+    /// `OS minimal`.
+    DesktopIdle,
     /// The size of a guest file that `guest/` pins. The file is the same on
     /// every machine, so every record reads it, and the bench doesn't.
     Pinned(Guest),
+}
+
+impl Measure {
+    /// Whether it runs an agent, whose harness is the fake one.
+    fn runs(self) -> bool {
+        matches!(self, Measure::Run | Measure::Idle | Measure::DesktopIdle)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -88,6 +106,26 @@ impl Guest {
             Guest::Os => "guest/os/pin.toml",
             Guest::Kernel => "guest/kernel/pin.toml",
         }
+    }
+
+    /// The digests of the files that the pin, which holds `text`, names: the
+    /// kernel's, or the `OS minimal` layer's, then each layer's above it. A
+    /// pin with no digest names none.
+    fn digests(self, text: &str) -> Vec<String> {
+        let Ok(document) = toml::document(text) else {
+            return Vec::new();
+        };
+        let Some(first) = document.str("sha256") else {
+            return Vec::new();
+        };
+        let above = document.entries().filter_map(|(_, value)| match value {
+            Value::Table(table) if self == Guest::Os => table.str("sha256"),
+            _ => None,
+        });
+        std::iter::once(first)
+            .chain(above)
+            .map(str::to_string)
+            .collect()
     }
 
     /// Where the T1 tests keep the file with this digest.
@@ -121,7 +159,7 @@ impl Guest {
 pub struct Copies {
     copies: Vec<(PathBuf, String)>,
     /// The files a store keeps of each guest file that the tree pins, and
-    /// whether it is the OS layer.
+    /// whether it is an OS layer.
     pinned: Vec<(bool, Vec<String>)>,
     /// Each home whose store this watches, with the pinned OS layers and other
     /// guest files that it held as the watch began.
@@ -143,27 +181,33 @@ impl Copies {
     /// digest isn't its pin's is left out, and that file is downloaded, as
     /// it is when the tree holds no copy or names no digest. The T1 tests
     /// move an OS layer's directory into place only once both of its files
-    /// are checked.
+    /// are checked. Of the OS layers, only `OS minimal`'s copy is found.
     pub fn find(root: &Path) -> Result<Copies, Problem> {
+        Copies::find_layers(root, false)
+    }
+
+    /// `find`, with the copy of each OS layer above `OS minimal` too, when
+    /// `upper`. Those take seconds to check, so only a bench that runs them
+    /// finds them.
+    fn find_layers(root: &Path, upper: bool) -> Result<Copies, Problem> {
         let mut copies = Vec::new();
         let mut pinned = Vec::new();
         for guest in [Guest::Os, Guest::Kernel] {
-            let pin = guest.pin();
-            let text = fs::read_to_string(root.join(pin)).unwrap_or_default();
-            let Ok(digest) = pinned_digest(pin, &text) else {
-                continue;
-            };
-            let stored = guest.stored(&digest);
-            let in_store = stored.iter().map(|(_, store)| store.clone()).collect();
-            pinned.push((guest == Guest::Os, in_store));
-            if stored.iter().all(|(tree, _)| root.join(tree).is_file())
-                && is_copy(&root.join(guest.copy(&digest)), &digest)?
-            {
-                copies.extend(
-                    stored
-                        .into_iter()
-                        .map(|(tree, store)| (root.join(tree), store)),
-                );
+            let text = fs::read_to_string(root.join(guest.pin())).unwrap_or_default();
+            for (index, digest) in guest.digests(&text).into_iter().enumerate() {
+                let stored = guest.stored(&digest);
+                let in_store = stored.iter().map(|(_, store)| store.clone()).collect();
+                pinned.push((guest == Guest::Os, in_store));
+                if (index == 0 || upper)
+                    && stored.iter().all(|(tree, _)| root.join(tree).is_file())
+                    && is_copy(&root.join(guest.copy(&digest)), &digest)?
+                {
+                    copies.extend(
+                        stored
+                            .into_iter()
+                            .map(|(tree, store)| (root.join(tree), store)),
+                    );
+                }
             }
         }
         Ok(Copies {
@@ -181,13 +225,12 @@ impl Copies {
             let Ok(text) = base::git_text(root, &["show", &at]) else {
                 continue;
             };
-            let Ok(digest) = pinned_digest(guest.pin(), &text) else {
-                continue;
-            };
-            let stored = guest.stored(&digest).into_iter();
-            let in_store: Vec<String> = stored.map(|(_, store)| store).collect();
-            if !self.pinned.iter().any(|(_, files)| *files == in_store) {
-                self.pinned.push((guest == Guest::Os, in_store));
+            for digest in guest.digests(&text) {
+                let stored = guest.stored(&digest).into_iter();
+                let in_store: Vec<String> = stored.map(|(_, store)| store).collect();
+                if !self.pinned.iter().any(|(_, files)| *files == in_store) {
+                    self.pinned.push((guest == Guest::Os, in_store));
+                }
             }
         }
     }
@@ -271,6 +314,7 @@ fn measure_of(key: &str) -> Option<Measure> {
         "noop_build_ms" => Some(Measure::Build),
         "run_ms" => Some(Measure::Run),
         "idle_mib" => Some(Measure::Idle),
+        "desktop_idle_mib" => Some(Measure::DesktopIdle),
         "os_bytes" => Some(Measure::Pinned(Guest::Os)),
         "kernel_bytes" => Some(Measure::Pinned(Guest::Kernel)),
         _ => None,
@@ -408,16 +452,16 @@ pub fn compare_with(
     let hold = bench.builds()?;
     let candidate = build_candidate(root, &directory)?;
     let baseline = build_base(root, &directory, &commit)?;
-    let harness = if budgets
-        .iter()
-        .any(|budget| matches!(measure_of(&budget.key), Some(Measure::Run | Measure::Idle)))
-    {
-        Some(build_harness(root)?)
-    } else {
-        None
-    };
+    let harness =
+        if (budgets.iter()).any(|budget| measure_of(&budget.key).is_some_and(Measure::runs)) {
+            Some(build_harness(root)?)
+        } else {
+            None
+        };
     drop(hold);
-    let mut copies = Copies::find(root)?;
+    let desktop = (budgets.iter())
+        .any(|budget| matches!(measure_of(&budget.key), Some(Measure::DesktopIdle)));
+    let mut copies = Copies::find_layers(root, desktop)?;
     // The base's `ap` fetches what the base pins.
     copies.count_pins_of(root, &commit);
 
@@ -494,14 +538,14 @@ fn clean_head(root: &Path) -> Result<Option<String>, Problem> {
     Ok(Some(head.trim().to_string()))
 }
 
-/// The candidate's fake harness, which both builds of `ap` run for `run_ms`
-/// and `idle_mib`.
+/// The candidate's fake harness, which both builds of `ap` run for the
+/// budgets that run an agent.
 fn build_harness(root: &Path) -> Result<PathBuf, Problem> {
     journey::build_fake_harness(root, &root.join("target"))
         .map_err(|Problem(e)| Problem(format!("the fake harness build: {e}")))?
         .ok_or_else(|| {
             Problem(
-                "`run_ms` and `idle_mib` run the fake harness, and the workspace has no `fake-harness` package"
+                "`run_ms`, `idle_mib`, and `desktop_idle_mib` run the fake harness, and the workspace has no `fake-harness` package"
                     .to_string(),
             )
         })
@@ -713,9 +757,8 @@ fn measure<'a>(
             Some(Measure::Build) => {
                 noop_builds(base, candidate, budget, &directory.join("noop"), copies)?
             }
-            Some(Measure::Run | Measure::Idle) => {
-                let harness =
-                    harness.expect("the fake harness is built for `run_ms` and `idle_mib`");
+            Some(Measure::Run | Measure::Idle | Measure::DesktopIdle) => {
+                let harness = harness.expect("the fake harness is built for the runs");
                 runs(base, candidate, budget, harness, directory, copies)?
             }
             Some(Measure::Pinned(_)) | None => continue,
@@ -1033,13 +1076,13 @@ fn build_once(
     Ok(Some(elapsed))
 }
 
-/// What `once` measures of running the agent `agentfile` headless, for both
-/// builds as `interleaved` compares them, or the candidate's median alone when
-/// the base has no `ap run`. Each
-/// build of `ap` builds an agent of its own, named for it, so each runs what
-/// it built. All of them share one `HOME`, so they share one store, and the
-/// download cache holds the fake harness that the lockfiles pin. Each builds
-/// its agent and runs it once first, so no build or download is measured.
+/// What `once` measures of running the agents `agentfiles` headless, for
+/// both builds as `interleaved` compares them, or the candidate's median alone
+/// when the base has no `ap run`. Each build of `ap` builds agents of its own,
+/// named for it, so each runs what it built. All of them share one `HOME`, so
+/// they share one store, and the download cache holds the fake harness that
+/// the lockfiles pin. Each builds its agents and measures them once first, so
+/// no build or download is measured.
 fn runs(
     base: &Path,
     candidate: &Path,
@@ -1049,13 +1092,15 @@ fn runs(
     copies: &Copies,
 ) -> Result<(Option<f64>, f64), Problem> {
     type Once = fn(&Path, &str, &Path) -> Result<Option<f64>, Problem>;
-    let (directory, agentfile, once): (_, _, Once) = match measure_of(&budget.key) {
-        Some(Measure::Idle) => (directory.join("idle"), IDLE_AGENTFILE, idle_once),
-        Some(Measure::Run) => (directory.join("run"), RUN_AGENTFILE, run_once_headless),
-        _ => unreachable!(
-            "`runs` measures `run_ms` and `idle_mib`, not `{}`",
-            budget.key
+    let (directory, agentfiles, once): (_, &[&str], Once) = match measure_of(&budget.key) {
+        Some(Measure::Idle) => (directory.join("idle"), &[IDLE_AGENTFILE], idle_once),
+        Some(Measure::Run) => (directory.join("run"), &[RUN_AGENTFILE], run_once_headless),
+        Some(Measure::DesktopIdle) => (
+            directory.join("desktop-idle"),
+            &DESKTOP_IDLE_AGENTFILES,
+            desktop_idle_once,
         ),
+        _ => unreachable!("`runs` measures runs, not `{}`", budget.key),
     };
     let directory = directory.as_path();
     let problem =
@@ -1069,22 +1114,33 @@ fn runs(
     fs::create_dir_all(&cache).map_err(problem)?;
     fs::copy(harness, cache.join(&digest)).map_err(problem)?;
     copies.put(&home)?;
-    let agents = SIDES.map(|name| directory.join(name));
-    for agent in &agents {
+    // The agents of each side: the first is named for the side, and each
+    // after it adds `-desktop`, which `desktop_idle_once` runs.
+    let agents = SIDES.map(|name| {
+        let names = [name.to_string(), format!("{name}-desktop")];
+        names
+            .into_iter()
+            .zip(agentfiles)
+            .map(|(name, agentfile)| (directory.join(name), *agentfile))
+            .collect::<Vec<_>>()
+    });
+    for (agent, agentfile) in agents.iter().flatten() {
         fs::create_dir_all(agent).map_err(problem)?;
         fs::write(agent.join("Agentfile"), agentfile).map_err(problem)?;
         let lock = format!("HARNESS claude 0.0.0 {digest}\n");
         fs::write(agent.join("Agentfile.lock"), lock).map_err(problem)?;
     }
-    let agent_of = |binary: &Path| &agents[side(binary, base)];
     let name_of = |binary: &Path| SIDES[side(binary, base)];
     let timed = |binary: &Path| once(binary, name_of(binary), &home)?.ok_or_else(|| no_run(binary));
     let warm = |binary: &Path| {
-        let grants = directory.join("grants").join(name_of(binary));
-        if !ask(binary, agent_of(binary), &home, &grants)? {
-            return Err(no_build(binary));
+        for (agent, _) in &agents[side(binary, base)] {
+            let name = agent.file_name().expect("an agent's directory has a name");
+            let grants = directory.join("grants").join(name);
+            if !ask(binary, agent, &home, &grants)? {
+                return Err(no_build(binary));
+            }
+            build_once(binary, &grants, agent, &home)?.ok_or_else(|| no_build(binary))?;
         }
-        build_once(binary, &grants, agent_of(binary), &home)?.ok_or_else(|| no_build(binary))?;
         timed(binary)
     };
     let base_runs = has_run(base, name_of(base), &home)?;
@@ -1232,6 +1288,24 @@ fn idle_once(binary: &Path, name: &str, home: &Path) -> Result<Option<f64>, Prob
         )));
     }
     Err(Problem(format!("`{shown} run` printed nothing")))
+}
+
+/// MiB that the `OS desktop` agent `<name>-desktop` holds idle past the `OS
+/// minimal` agent `name`, or `None` if this build exits with its usage
+/// status. Each is the lesser of two runs, as `idle_once` measures them,
+/// because the guest of a run now and then touches 2 to 3 MiB more, whatever
+/// its OS image, which is as much as the budget's target.
+fn desktop_idle_once(binary: &Path, name: &str, home: &Path) -> Result<Option<f64>, Problem> {
+    let lesser = |name: &str| -> Result<Option<f64>, Problem> {
+        let Some(first) = idle_once(binary, name, home)? else {
+            return Ok(None);
+        };
+        Ok(idle_once(binary, name, home)?.map(|second| first.min(second)))
+    };
+    let Some(desktop) = lesser(&format!("{name}-desktop"))? else {
+        return Ok(None);
+    };
+    Ok(lesser(name)?.map(|minimal| desktop - minimal))
 }
 
 /// The sum of the proportional set sizes of `processes`, in MiB.
@@ -1433,6 +1507,53 @@ mod tests {
         assert_eq!(copies.fetched(), (1, 1));
         write(store(&put, "layers/0b0b"), "the base's kernel\n");
         assert_eq!(copies.fetched(), (1, 2));
+    }
+
+    #[test]
+    fn a_store_starts_with_the_copy_of_each_pinned_os_layer_above_the_first() {
+        // A layer above `OS minimal` that the tree holds a copy of, and one it
+        // holds none of.
+        const DESKTOP: &str = "a desktop layer\n";
+        const DESKTOP_SHA256: &str =
+            "9d4bf7a1b9a948c89fb28a970842173fde2d9cef0df8cdb15c0a3399fd023b8e";
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/unit/copies-layers");
+        if root.exists() {
+            fs::remove_dir_all(&root).unwrap();
+        }
+        let write = |path: PathBuf, content: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        };
+        let pin = format!(
+            "sha256 = \"0a0a\"\n\n[desktop]\nsha256 = \"{DESKTOP_SHA256}\"\n\n[compositor]\nsha256 = \"0c0c\"\n"
+        );
+        write(root.join("guest/os/pin.toml"), &pin);
+        for kind in ["plain-layers", "zstd-layers"] {
+            let copy = format!("target/guest/os-{DESKTOP_SHA256}/{kind}/{DESKTOP_SHA256}");
+            write(root.join(copy), DESKTOP);
+        }
+
+        let copies = Copies::find_layers(&root, true).unwrap();
+        let home = root.join("home");
+        copies.put(&home).unwrap();
+        let store = |file: &str| home.join(".local/share/ap").join(file);
+        for kind in ["plain-layers", "zstd-layers"] {
+            let file = store(&format!("{kind}/{DESKTOP_SHA256}"));
+            assert_eq!(fs::read_to_string(file).unwrap(), DESKTOP);
+        }
+        assert_eq!(copies.fetched(), (0, 0));
+        write(store("plain-layers/0c0c"), "a compositor layer\n");
+        assert_eq!(copies.fetched(), (1, 0));
+
+        // `find` leaves the layers above out of the store, and counts one
+        // that a store gains.
+        let copies = Copies::find(&root).unwrap();
+        let home = root.join("only-minimal");
+        copies.put(&home).unwrap();
+        let file = home.join(format!(".local/share/ap/plain-layers/{DESKTOP_SHA256}"));
+        assert!(!file.exists());
+        write(file, DESKTOP);
+        assert_eq!(copies.fetched(), (1, 0));
     }
 
     #[test]

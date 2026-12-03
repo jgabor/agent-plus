@@ -280,10 +280,10 @@ Desktop cost until first use is the idle overhead of that agent with `OS
 desktop`, less its idle overhead with `OS minimal`, in each run of a pair.
 Each overhead is the lesser of two runs, because a guest now and then touches
 2 to 3 MiB more, whatever its OS image. Nothing opens the display, so it is
-what a desktop costs before its first use. Both agents start in `/tmp` with
-`WORKDIR`, because the fake harness lists every file in its working
-directory, and the desktop tier's `/home/agent` holds the standard tier's
-toolchains. The bench's stores start with the tree's copy of each pinned OS
+what a desktop costs before its first use. It reads about 0.1 MiB, and its
+target leaves room for noise. Both agents start in `/tmp` with `WORKDIR`,
+because the fake harness lists every file under its working directory, and
+the desktop tier's `/home/agent` holds the standard tier's toolchains. The bench's stores start with the tree's copy of each pinned OS
 layer that T1 fetched, so the desktop agent downloads none of them again.
 
 ## Floors

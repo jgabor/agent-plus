@@ -246,7 +246,8 @@ pub struct App {
 
 impl App {
     /// Authenticates to the app at the other end of `stream`, as D-Bus's
-    /// `EXTERNAL` mechanism does, with the user this process runs as.
+    /// `EXTERNAL` mechanism does, with the user this process runs as. The
+    /// stream is made blocking.
     pub fn connect(stream: UnixStream) -> io::Result<App> {
         stream.set_nonblocking(false)?;
         let mut app = App {

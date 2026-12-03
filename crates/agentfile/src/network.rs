@@ -260,7 +260,9 @@ impl Network {
     /// Every decision the IP rules give on `port` to some address that the
     /// proxy doesn't refuse, with `None` where no IP rule matches. It splits
     /// the address space only where a rule or a refused block starts inside
-    /// a block.
+    /// a block. A rule starts in each form that [`address_rule`] matches: an
+    /// IPv4 rule also in the IPv4-mapped block, and an IPv6 rule inside that
+    /// block also as IPv4.
     fn address_decisions(&self, port: u16) -> Vec<Option<Sign>> {
         let starts: Vec<(IpAddr, u8)> = self
             .rules
@@ -270,6 +272,16 @@ impl Network {
                     network, prefix, ..
                 } => Some((network, prefix)),
                 _ => None,
+            })
+            .flat_map(|(network, prefix)| {
+                let other = match network {
+                    IpAddr::V4(v4) => Some((IpAddr::V6(v4.to_ipv6_mapped()), prefix + 96)),
+                    IpAddr::V6(v6) if prefix >= 96 => {
+                        v6.to_ipv4_mapped().map(|v4| (IpAddr::V4(v4), prefix - 96))
+                    }
+                    IpAddr::V6(_) => None,
+                };
+                std::iter::once((network, prefix)).chain(other)
             })
             .chain(
                 REFUSED

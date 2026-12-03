@@ -235,6 +235,22 @@ fn denies_agrees_with_the_proxy_on_an_ipv4_mapped_address() {
     }
 }
 
+/// `Network::allows` and `Network::denies` on a name count every address it
+/// could have, where IPv4 rules and IPv4-mapped rules meet.
+#[test]
+fn allows_and_denies_on_a_name_agree_with_the_proxy_where_ipv4_rules_meet_mapped_ones() {
+    let lines = "NETWORK +\nNETWORK -[::fffe:0:0]/95\nNETWORK +[::fffe:0:0]/96\n\
+                 NETWORK +0.0.0.0/1\nNETWORK +128.0.0.0/2\n";
+    let at = connection(Some("example.com"), "::ffff:192.0.0.1", 443);
+    decides(lines, at, DENY, "-[::fffe:0:0]/95");
+    assert!(!network(lines).allows("example.com"), "{lines:?}");
+    let lines = "NETWORK -\nNETWORK +example.com\nNETWORK -[::]/0\nNETWORK -0.0.0.0/1\n\
+                 NETWORK -[::ffff:128.0.0.0]/98\n";
+    let at = connection(Some("example.com"), "192.0.0.1", 443);
+    decides(lines, at, ALLOW, "+example.com");
+    assert!(!network(lines).denies("example.com"), "{lines:?}");
+}
+
 // spec(NETWORK): | URL prefix | `+https://github.com/jgabor/agent-plus` | That scheme and exact host, and paths under that prefix |
 #[test]
 fn a_url_rule_matches_its_scheme_host_and_paths() {

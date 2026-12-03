@@ -466,7 +466,8 @@ pub fn trust(root: &Path, authority: &[u8]) -> io::Result<()> {
         return Ok(());
     }
     // The policy takes the certificate's DER in base64, which is the PEM's
-    // lines between its first and last.
+    // lines between its first and last. The authority is one certificate,
+    // which the host made, so its base64 needs no escape in JSON.
     let der: Vec<u8> = (authority.split(|byte| *byte == b'\n'))
         .filter(|line| !line.starts_with(b"-----"))
         .flat_map(|line| line.trim_ascii())

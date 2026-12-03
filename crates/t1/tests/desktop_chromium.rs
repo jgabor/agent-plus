@@ -129,7 +129,7 @@ impl Drop for Scratch {
 fn script(url: &str) -> String {
     format!(
         r#"
-set -eu
+set -euo pipefail
 curl -sS --max-time 60 http://127.0.0.1:999/mcp -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
   -d '{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"launch","arguments":{{"command":["chromium","about:blank"]}}}}}}' >&2

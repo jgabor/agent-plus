@@ -683,7 +683,8 @@ when a run it lists forwards one.
 
 A session (see [ap api](#ap-api)) is listed as any run is. A run that another
 agent called shows the name of the run that called it, in a column `CALLER`
-before `PORTS`, which appears only when a run it lists was called.
+before `PORTS`, which appears only when a run it lists was called. A run that
+no agent called shows `-` there.
 
 `ap ps -a` also lists the finished runs whose logs are kept. It adds each
 run's status: `running`, or `exited` and the run's exit status.
@@ -865,14 +866,14 @@ ACP agent.
 
 The control API is the [Agent Client Protocol](https://agentclientprotocol.com)
 (ACP), at its stable version 1, with methods of `ap`'s own for what ACP lacks.
-`ap api` and `ap acp` are one server, and `ap acp` has one agent fixed.
 Building, `ap diff`, `ap apply`, `ap discard`, and `ap secret` aren't part of
 it, and stay commands.
 
 #### The socket
 
-- `ap api` binds a Unix socket, `api.sock`, in the directory that holds the
-  runs' sockets: `ap` in `$XDG_RUNTIME_DIR`, or else `runtime` in the store.
+- `ap api` binds a Unix socket, `ap-api.sock`, in the directory that holds
+  the runs' sockets: `ap` in `$XDG_RUNTIME_DIR`, or else `runtime` in the
+  store. No run name has a `-`, so no run's socket has that name.
 - Only you can read and write the socket.
 - It prints the socket's path on standard output, and runs in the foreground
   until you end it.
@@ -920,10 +921,10 @@ it, and stay commands.
   harness that its `AGENT` names.
 - `_ap/runs` answers with `runs`, an array with an object for each active
   run, newest first, as `ap ps` lists them. Its fields are `run`, the run's
-  name, `agent`, `started`, the time it started in RFC 3339 format, and
-  `caller`, the run that called it, or `null`.
-- ACP says that an extension's names SHOULD start with a domain that its
-  author controls, and `_ap/` and `ap/` name none, which departs from that.
+  name, `agent`, its agent's name, `started`, the time it started in RFC 3339
+  format, and `caller`, the name of the run that called it, or `null`.
+- ACP asks that an extension's names start with a domain that its author
+  controls, and `_ap/` and `ap/` name none, which departs from that.
 - Only `ap` answers on its socket and on `ap acp`, so another extension's
   name can't meet one of `ap`'s there.
 
@@ -932,9 +933,9 @@ it, and stay commands.
 - A session is a run, and its ACP session ID is its run name. `ap ps`,
   `ap logs`, `ap exec`, `ap stop`, `ap attach`, `ap diff`, `ap apply`, and
   `ap discard` take it as they take any run.
-- A session is neither headless nor interactive. Its harness starts in its
-  own structured mode, takes one prompt after another, and stays open between
-  turns.
+- A session is neither headless nor interactive, even for an agent with a
+  `PROMPT`. Its harness starts in its own structured mode, takes one prompt
+  after another, and stays open between turns.
 - `session/new` names the agent in its `_meta`, as `ap/agent`. It is required
   on `ap api`.
 - `ap/network` in the same `_meta` is an array of rules, each as
@@ -969,8 +970,9 @@ it, and stay commands.
   that dies leaves no VM running.
 - A session also ends with `session/close`, with `ap stop`, and after the 24
   hours of [Run](#run), as any run does.
-- When the agent isn't signed in, `session/prompt` answers with an error that
-  says so, and names `ap run <agent>`, where you sign in.
+- When the agent isn't signed in, its run ends with the harness's error, and
+  `session/prompt` answers with an error that says so, and names
+  `ap run <agent> -p ""`, where you sign in.
 
 #### Turns
 
@@ -978,10 +980,15 @@ it, and stay commands.
   `plan`, `tool_call`, and `tool_call_update`, and `ap` sends no other kind.
 - A turn ends with the answer to `session/prompt`, which holds ACP's stop
   reason.
-- `session/cancel` ends the turn, and its stop reason is `cancelled`.
-- A file's location in an update is its host path, when the file is inside a
-  share. A guest path outside every share is never given as a location,
-  because a client would open your host's file of that name.
+- `session/cancel` ends the turn, and its stop reason is `cancelled`, even
+  when the cancel also ends the run.
+- When a session's run ends during a turn, for any other reason,
+  `session/prompt` answers with an error that says the run ended. A later
+  request with its session ID is an error.
+- A file's path in an update, as a tool call's location or as a diff's
+  `path`, is its host path, when the file is inside a share. A guest path
+  outside every share is never given as either, because a client would open
+  your host's file of that name.
 
 #### Questions
 
@@ -996,8 +1003,10 @@ Three questions reach the client as ACP's `session/request_permission`.
 - A harness's request names the harness's own tool call. For a grant or a
   URL, `ap` names a tool call of its own, whose title shows what is asked,
   escaped as approval prompts are.
-- `ap`'s own questions offer `allow_once` and `reject_once`, and a harness's
-  offers what the harness does.
+- A grant's question offers `allow_always` and `reject_once`, because a grant
+  approved at a run's start is added to the Agentfile's approval. A URL's
+  question offers `allow_once` and `reject_once`. A harness's offers what the
+  harness does.
 - When nothing needs approval, the VM starts with `session/new`.
 - A no to a grant's question ends the session's run, and `session/prompt`
   answers with an error that names the grant.
@@ -2972,8 +2981,9 @@ the guest's browser can't use it.
   title names the called agent and its run (see [Questions](#questions)).
 - When the first run is an interactive `ap run`, a called run's questions are
   asked on the bottom line of its terminal, as the question to open a URL is
-  (see [Run](#run)). A headless `ap run` reads none of your keys, so a called
-  run's questions are denied there.
+  (see [Run](#run)). One question is open at a time, and a called run's
+  question that arrives while one is open is denied. A headless `ap run`
+  reads none of your keys, so a called run's questions are denied there.
 - Any code in the agent, including plugin code, can use this server, and
   whatever `POLICY` allows, it allows to all of that code. An agent it may
   call acts with that agent's own grants, including its network, so

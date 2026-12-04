@@ -10,8 +10,9 @@
 //! Each file in `messages/` is one message. Its name starts with the method
 //! that it is, or that it answers, with the `/` as a `-`.
 
+mod theirs;
+
 use acp::{Answer, Message, Method};
-use agent_client_protocol::v1::schema as theirs;
 use serde_json::{Value as Json, json};
 use std::fs;
 use std::path::Path;
@@ -50,11 +51,6 @@ fn schema(file: &str) -> Json {
     serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// Whether `method` is one that a client sends, and an agent answers.
-fn from_client(method: Method) -> bool {
-    !matches!(method, Method::Update | Method::RequestPermission)
-}
-
 /// Our reading of `text`, a message of `method`. A result is read as its
 /// answer, and its JSON left out, because the answer holds what ours reads.
 fn ours(method: Method, text: &str) -> (Message, Option<Answer>) {
@@ -74,61 +70,9 @@ fn ours(method: Method, text: &str) -> (Message, Option<Answer>) {
     }
 }
 
-/// Their reading of `text`, a message of `method`, as their writer writes
-/// it back: the whole message, with its payload in their types.
+/// Their reading of `text`, which they have to take.
 fn theirs(method: Method, text: &str) -> Json {
-    let message: Json = serde_json::from_str(text).unwrap();
-    let name = method.name();
-    let mut written = json!({"jsonrpc": "2.0"});
-    if let Some(id) = message.get("id") {
-        let id: theirs::RequestId = serde_json::from_value(id.clone()).unwrap();
-        written["id"] = serde_json::to_value(id).unwrap();
-    }
-    if message.get("method").is_some() {
-        written["method"] = json!(name);
-        let params = message.get("params").cloned().unwrap_or(Json::Null);
-        written["params"] = match (message.get("id").is_some(), from_client(method)) {
-            (true, true) => serde_json::to_value(taken(
-                theirs::ClientRequest::from_method_and_params(name, &params),
-                text,
-            )),
-            (true, false) => serde_json::to_value(taken(
-                theirs::AgentRequest::from_method_and_params(name, &params),
-                text,
-            )),
-            (false, true) => serde_json::to_value(taken(
-                theirs::ClientNotification::from_method_and_params(name, &params),
-                text,
-            )),
-            (false, false) => serde_json::to_value(taken(
-                theirs::AgentNotification::from_method_and_params(name, &params),
-                text,
-            )),
-        }
-        .unwrap();
-    } else if let Some(result) = message.get("result") {
-        let result = result.clone();
-        written["result"] = match from_client(method) {
-            true => serde_json::to_value(taken(
-                theirs::AgentResponse::from_method_and_result(name, result),
-                text,
-            )),
-            false => serde_json::to_value(taken(
-                theirs::ClientResponse::from_method_and_result(name, result),
-                text,
-            )),
-        }
-        .unwrap();
-    } else {
-        let error: theirs::Error = serde_json::from_value(message["error"].clone()).unwrap();
-        written["error"] = serde_json::to_value(error).unwrap();
-    }
-    written
-}
-
-/// The value in `result`, which their reading of `text` returned.
-fn taken<T, E: std::fmt::Display>(result: Result<T, E>, text: &str) -> T {
-    result.unwrap_or_else(|error| panic!("theirs refuses {text}: {error}"))
+    theirs::written(method, text).unwrap_or_else(|error| panic!("theirs refuses {text}: {error}"))
 }
 
 /// What ours writes of `message`, with `answer` as its result.

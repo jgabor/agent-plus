@@ -153,17 +153,17 @@ pub enum Answer {
 /// A JSON-RPC error.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Error {
-    pub code: i64,
+    pub code: i32,
     pub message: String,
     pub data: Option<Value>,
 }
 
 impl Error {
-    pub const PARSE: i64 = -32700;
-    pub const INVALID_REQUEST: i64 = -32600;
-    pub const METHOD_NOT_FOUND: i64 = -32601;
-    pub const INVALID_PARAMS: i64 = -32602;
-    pub const INTERNAL: i64 = -32603;
+    pub const PARSE: i32 = -32700;
+    pub const INVALID_REQUEST: i32 = -32600;
+    pub const METHOD_NOT_FOUND: i32 = -32601;
+    pub const INVALID_PARAMS: i32 = -32602;
+    pub const INTERNAL: i32 = -32603;
 }
 
 /// Why bytes aren't a message that `ap` takes.
@@ -191,7 +191,7 @@ pub enum Refusal {
 
 impl Refusal {
     /// The JSON-RPC error code that answers a request refused this way.
-    pub fn code(&self) -> i64 {
+    pub fn code(&self) -> i32 {
         match self {
             Refusal::NotJson => Error::PARSE,
             Refusal::TooLong | Refusal::Repeated(_) | Refusal::NotMessage => Error::INVALID_REQUEST,
@@ -258,7 +258,7 @@ fn response(message: &Value, id: Id) -> Result<Message, Refusal> {
             let error = Object::new(error, "error").map_err(|_| Refusal::NotMessage)?;
             let read = || {
                 Ok::<_, Invalid>(Error {
-                    code: error.integer("code", i64::MIN, i64::MAX)?,
+                    code: error.integer("code", i32::MIN.into(), i32::MAX.into())? as i32,
                     message: error.string("message")?,
                     data: error.get("data").cloned(),
                 })
@@ -460,7 +460,7 @@ impl Message {
                     Err(error) => message.with(
                         "error",
                         Members::new()
-                            .with("code", number(error.code))
+                            .with("code", number(error.code.into()))
                             .with("message", string(&error.message))
                             .maybe("data", error.data.clone()),
                     ),

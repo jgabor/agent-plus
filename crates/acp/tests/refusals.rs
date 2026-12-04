@@ -106,6 +106,54 @@ fn members_a_method_does_not_take_are_refused_with_the_request_s_id() {
 }
 
 #[test]
+fn a_member_of_the_wrong_type_or_out_of_range_is_refused() {
+    for (params, why) in [
+        (
+            r#""session/prompt","params":{"sessionId":7,"prompt":[]}"#,
+            "params.sessionId is not a string",
+        ),
+        (
+            r#""session/prompt","params":{"sessionId":"s","prompt":{}}"#,
+            "params.prompt is not an array",
+        ),
+        (
+            r#""session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":null}]}"#,
+            "params.prompt[0].text is missing",
+        ),
+        (
+            r#""initialize","params":{"protocolVersion":65536}"#,
+            "params.protocolVersion is not a whole number from 0 to 65535",
+        ),
+        (
+            r#""initialize","params":{"protocolVersion":1.0}"#,
+            "params.protocolVersion is not a whole number from 0 to 65535",
+        ),
+        (
+            r#""session/new","params":{"cwd":"/","mcpServers":[],"_meta":{"ap/share":"no"}}"#,
+            "params._meta.ap/share is not true or false",
+        ),
+        (
+            r#""session/new","params":{"cwd":"/","mcpServers":[{"command":"x"}]}"#,
+            "params.mcpServers[0].name is missing",
+        ),
+        (
+            r#""session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c","locations":[{"path":"/a","line":-1}]},"options":[]}"#,
+            "params.toolCall.locations[0].line is not a whole number from 0 to 4294967295",
+        ),
+        (
+            r#""session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c"},"options":[{"optionId":"o","name":"n","kind":"maybe"}]}"#,
+            r#"params.options[0].kind can't be "maybe""#,
+        ),
+    ] {
+        let message = format!(r#"{{"jsonrpc":"2.0","id":1,"method":{params}}}"#);
+        match read(message.as_bytes()) {
+            Err(Refusal::Invalid { why: found, .. }) => assert_eq!(found.0, why, "{message}"),
+            other => panic!("{message} read as {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn what_is_not_a_json_rpc_message_is_refused() {
     for message in [
         "[]",
@@ -117,6 +165,7 @@ fn what_is_not_a_json_rpc_message_is_refused() {
         r#"{"jsonrpc":"2.0","id":1}"#,
         r#"{"jsonrpc":"2.0","id":1,"result":{},"error":{"code":1,"message":"m"}}"#,
         r#"{"jsonrpc":"2.0","id":1,"error":{"code":"1","message":"m"}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"error":{"code":2147483648,"message":"m"}}"#,
     ] {
         assert_eq!(
             read(message.as_bytes()),

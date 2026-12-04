@@ -733,6 +733,8 @@ dependencies = [
 name = "fuzz"
 version = "0.0.0"
 dependencies = [
+ "acp",
+ "agent-client-protocol",
  "agentfile",
  "ap",
  "compositor",

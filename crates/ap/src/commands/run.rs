@@ -489,7 +489,12 @@ fn run_agent(
     let writer = stream.try_clone().map_err(fail("can't start the run"))?;
     let writer = Arc::new(Mutex::new(writer));
     let window = screen.and_then(|screen| open_window(name, &run.name, &screen, &writer));
-    let execs = runs::Execs::serve(listener, Arc::clone(&writer));
+    let keys = Arc::new(Mutex::new(keys));
+    let execs = runs::Execs::serve(
+        listener,
+        Arc::clone(&writer),
+        interactive.then(|| Arc::clone(&keys)),
+    );
     // SPEC.md's PORT: each one is forwarded for as long as the run lasts,
     // and its URL is printed before your terminal is in raw mode.
     for (listener, forward) in ports {
@@ -508,9 +513,8 @@ fn run_agent(
             // Raw mode comes first, so a signal taken from here on finds the
             // modes to put back, and nothing changes them after.
             let raw = RawMode::start().map_err(fail("can't set up your terminal"))?;
-            let keys = Arc::new(Mutex::new(keys));
             pass_keys(Arc::clone(&keys), false, asking.clone());
-            take_signals(keys);
+            take_signals(Some(keys));
             Some(raw)
         }
         false => None,
@@ -531,6 +535,8 @@ fn run_agent(
     for server in &mut servers {
         wait_or_kill(server, deadline);
     }
+    // The run's record holds its status now.
+    execs.finish(runs::ATTACH_WAIT);
     // No server writes in them now.
     drop(run_states);
     drop(held);
@@ -847,20 +853,23 @@ pub(super) fn pass_keys(writer: Arc<Mutex<UnixStream>>, end: bool, asking: Optio
 /// Takes the signals of [`taken_signals`], which are blocked already, so
 /// this thread is the one that gets them. A signal that ends `ap run` puts
 /// your terminal back first, then ends it as it would have. A resize goes to
-/// a thread of its own, because sending it can wait behind your keys, and
-/// this thread must stay free to take the next signal.
-pub(super) fn take_signals(writer: Arc<Mutex<UnixStream>>) {
+/// `writer`, if there is one, from a thread of its own, because sending it
+/// can wait behind your keys, and this thread must stay free to take the
+/// next signal.
+pub(super) fn take_signals(writer: Option<Arc<Mutex<UnixStream>>>) {
     let (resizes, resized) = mpsc::channel();
-    thread::spawn(move || {
-        while resized.recv().is_ok() {
-            // Only the latest size matters.
-            while resized.try_recv().is_ok() {}
-            let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
-            if runs::send_resize(&mut *writer, terminal_size()).is_err() {
-                return;
+    if let Some(writer) = writer {
+        thread::spawn(move || {
+            while resized.recv().is_ok() {
+                // Only the latest size matters.
+                while resized.try_recv().is_ok() {}
+                let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
+                if runs::send_resize(&mut *writer, terminal_size()).is_err() {
+                    return;
+                }
             }
-        }
-    });
+        });
+    }
     thread::spawn(move || {
         let set = taken_signals();
         loop {
@@ -955,6 +964,13 @@ fn relay(
                 continue;
             }
             Some(FromRun::End(end)) => return Ok(end),
+            // Only `ap attach` reads this, from `ap run`.
+            Some(FromRun::Attached(_)) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "a message from the run is malformed",
+                ));
+            }
             None => {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -962,6 +978,7 @@ fn relay(
                 ));
             }
         };
+        execs.show(stderr, &shown);
         match (asking, stderr) {
             (Some(asking), _) => {
                 let _ = runs::write_log(log, stderr, &shown);

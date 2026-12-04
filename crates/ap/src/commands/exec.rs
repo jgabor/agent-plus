@@ -23,9 +23,6 @@ use store::Runs;
 
 use super::run::{RawMode, pass_keys, take_signals, taken_signals, terminal_size};
 
-/// The status `ap exec` exits with when `ap` fails.
-const FAILED: u8 = 125;
-
 /// The arguments of `ap exec`.
 pub struct Args {
     run: OsString,
@@ -52,31 +49,38 @@ pub fn run(args: &Args) -> u8 {
         Ok(status) => status,
         Err(message) => {
             eprintln!("ap: {message}");
-            FAILED
+            runs::FAILED_STATUS
         }
     }
 }
 
-fn exec(args: &Args) -> Result<u8, String> {
-    let name = args.run.to_string_lossy();
+/// Connects to the socket of the active run `name`, and returns the runs in
+/// the store too. It says so if the run has finished or doesn't exist.
+pub(super) fn connect(name: &str) -> Result<(Runs, UnixStream), String> {
     let root = ap::store::default_root(
         std::env::var_os("XDG_DATA_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
     )
     .ok_or("HOME isn't an absolute path, so there's no place for the store")?;
     let runs = Runs::new(&root);
-    let gone = || match runs.get(&name) {
+    let gone = || match runs.get(name) {
         Ok(Some(_)) => format!("run {name} has finished"),
         _ => format!("no run is named {name}"),
     };
-    if !store::valid_run_name(&name) || !runs.active(&name).map_err(|error| error.to_string())? {
+    if !store::valid_run_name(name) || !runs.active(name).map_err(|error| error.to_string())? {
         return Err(gone());
     }
     let dir = runs::runtime_dir(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), &root);
     // The run can end at any moment, and take its socket with it.
     let opened = File::open(&dir).map_err(|_| gone())?;
-    let socket = runs::short_path(&opened, &runs::socket_name(&name));
-    let mut stream = UnixStream::connect(socket).map_err(|_| gone())?;
+    let socket = runs::short_path(&opened, &runs::socket_name(name));
+    let stream = UnixStream::connect(socket).map_err(|_| gone())?;
+    Ok((runs, stream))
+}
+
+fn exec(args: &Args) -> Result<u8, String> {
+    let name = args.run.to_string_lossy();
+    let (_, mut stream) = connect(&name)?;
 
     let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
     let size = terminal.then(|| {
@@ -101,7 +105,7 @@ fn exec(args: &Args) -> Result<u8, String> {
             let raw =
                 RawMode::start().map_err(|error| format!("can't set up your terminal: {error}"))?;
             pass_keys(Arc::clone(&writer), false, None);
-            take_signals(writer);
+            take_signals(Some(writer));
             Some(raw)
         }
         false => {
@@ -137,7 +141,7 @@ fn relay(stream: &mut UnixStream) -> io::Result<End> {
                 let _ = io::stderr().write_all(&stderr_filter.push(&bytes));
             }
             Some(FromRun::End(end)) => return Ok(end),
-            Some(FromRun::ForExec(..) | FromRun::Open(_)) | None => {
+            Some(FromRun::ForExec(..) | FromRun::Open(_) | FromRun::Attached(_)) | None => {
                 return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
             }
         }

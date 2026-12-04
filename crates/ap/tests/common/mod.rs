@@ -4,6 +4,7 @@
 #![allow(dead_code, reason = "each test binary uses only some of this module")]
 
 pub mod erofs;
+pub mod fake_run;
 pub mod git_server;
 pub mod repo;
 

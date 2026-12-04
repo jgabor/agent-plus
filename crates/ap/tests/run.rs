@@ -71,13 +71,7 @@ impl Scratch {
     /// Builds the agent from this Agentfile in `dir`, with the lockfile
     /// there, approving what it asks.
     fn build_locked(&self, dir: &Path, agentfile: &str) {
-        let instructions = agentfile::parse(agentfile).unwrap();
-        let grants = ap::approval::grants(&instructions, |text| {
-            ap::paths::HostPath::resolve(text, dir, &self.home)
-        })
-        .unwrap();
-        let approved = self.root.join("approved-grants");
-        fs::write(&approved, grants.to_string()).unwrap();
+        let approved = self.grants(dir, agentfile, "approved-grants");
         let output = self.ap(
             &[
                 "build",
@@ -87,6 +81,19 @@ impl Scratch {
             &[],
         );
         assert_eq!(output.status.code(), Some(0), "{output:?}");
+    }
+
+    /// Writes the grants that this Agentfile in `dir` asks for, as its
+    /// paths resolve now, to the file `name`, and returns its path.
+    fn grants(&self, dir: &Path, agentfile: &str, name: &str) -> PathBuf {
+        let instructions = agentfile::parse(agentfile).unwrap();
+        let grants = ap::approval::grants(&instructions, |text| {
+            ap::paths::HostPath::resolve(text, dir, &self.home)
+        })
+        .unwrap();
+        let file = self.root.join(name);
+        fs::write(&file, grants.to_string()).unwrap();
+        file
     }
 
     /// Runs `ap` with only `HOME`, and these variables, in its environment.
@@ -180,6 +187,10 @@ fn bad_arguments_print_usage_and_exit_2() {
         &["run", "a", "-t", "b"],
         &["run", "./a", "-t"],
         &["run", "./a", "-t", "b", "-t", "c"],
+        // `--approve` names a file, and only once.
+        &["run", "a", "--approve="],
+        &["run", "a", "--approve"],
+        &["run", "a", "--approve=x", "--approve=y"],
     ] {
         let output = scratch.ap(args, &[]);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
@@ -357,20 +368,117 @@ fn a_run_without_a_prompt_or_with_i_is_interactive_and_needs_a_terminal() {
     }
 }
 
+// No window opens on macOS yet.
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn a_flag_that_isnt_built_yet_is_named() {
     let scratch = Scratch::new("flags");
     scratch.build("runnable", RUNNABLE);
-    let mut flags = vec!["--approve=grants"];
-    // No window opens on macOS yet.
-    if cfg!(not(target_os = "linux")) {
-        flags.push("--gui");
-    }
-    for flag in flags {
-        let output = scratch.ap(&["run", "runnable", flag, "-p", "hi"], &[]);
-        let name = flag.split('=').next().unwrap();
-        refused(&output, &format!("`ap run {name}` is not built yet"));
-    }
+    let output = scratch.ap(&["run", "runnable", "--gui", "-p", "hi"], &[]);
+    refused(&output, "`ap run --gui` is not built yet");
+}
+
+// spec(Grants): `--approve=<file>`, on `ap build` and `ap run`, approves exactly the grants listed in `<file>`, in the format that `ap inspect --grants` prints, and fails if the Agentfile asks for more.
+#[cfg(target_os = "linux")]
+#[test]
+fn approve_with_a_file_approves_a_rebuild_with_no_terminal() {
+    let scratch = Scratch::new("approve-rebuild");
+    scratch.build("runnable", RUNNABLE);
+    let dir = scratch.root.join("runnable");
+    let before = scratch.grants(&dir, RUNNABLE, "before");
+    let built = record(&scratch, "runnable");
+    let changed = format!("{RUNNABLE}ENV GREETING \"hi $WHO\"\n");
+    fs::write(dir.join("Agentfile"), &changed).unwrap();
+    let after = scratch.grants(&dir, &changed, "after");
+    let run = |file: &Path| {
+        let approve = format!("--approve={}", file.display());
+        scratch.ap(
+            &["run", "./runnable", &approve, "-p", "hi"],
+            &[("WHO", "you")],
+        )
+    };
+
+    // A file that lists less than the rebuild asks for builds and runs
+    // nothing.
+    refused(
+        &run(&before),
+        &format!(
+            "Agentfile asks for more than {} approves:\n  VARIABLE WHO\n",
+            before.display()
+        ),
+    );
+    assert_eq!(record(&scratch, "runnable"), built);
+
+    let output = run(&after);
+    past_checks(&output);
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_ne!(record(&scratch, "runnable"), built);
+
+    // A run by name, which rebuilds nothing and has no shares, needs a file
+    // that lists every grant all the same.
+    let by_name = |file: &Path| {
+        let approve = format!("--approve={}", file.display());
+        scratch.ap(
+            &["run", "runnable", &approve, "-p", "hi"],
+            &[("WHO", "you")],
+        )
+    };
+    refused(
+        &by_name(&before),
+        &format!(
+            "asks for more than {} approves:\n  VARIABLE WHO\n",
+            before.display()
+        ),
+    );
+    past_checks(&by_name(&after));
+}
+
+// spec(Grants): `--approve=<file>`, on `ap build` and `ap run`, approves exactly the grants listed in `<file>`, in the format that `ap inspect --grants` prints, and fails if the Agentfile asks for more.
+#[cfg(target_os = "linux")]
+#[test]
+fn approve_with_a_file_approves_a_share_that_resolves_somewhere_new() {
+    let scratch = Scratch::new("approve-share");
+    let agentfile = format!("{RUNNABLE}NETWORK +github.com\nSHARE ./data\n");
+    let dir = scratch.root.join("shared");
+    fs::create_dir_all(dir.join("data")).unwrap();
+    scratch.build("shared", &agentfile);
+    let before = scratch.grants(&dir, &agentfile, "before");
+    let approve = |file: &Path| format!("--approve={}", file.display());
+    let run = |file: &Path| scratch.ap(&["run", "shared", &approve(file), "-p", "hi"], &[]);
+    past_checks(&run(&before));
+    // A file approves exactly what it lists, so one that leaves out a grant
+    // the agent was built with fails the run.
+    let fewer = scratch.root.join("fewer");
+    let listed = fs::read_to_string(&before).unwrap();
+    fs::write(&fewer, listed.replace("NETWORK +github.com\n", "")).unwrap();
+    refused(
+        &run(&fewer),
+        &format!(
+            "asks for more than {} approves:\n  NETWORK +github.com\n",
+            fewer.display()
+        ),
+    );
+
+    // `data` becomes a link to a directory outside the build context.
+    let secret = scratch.home.join(".ssh");
+    fs::create_dir_all(&secret).unwrap();
+    fs::remove_dir(dir.join("data")).unwrap();
+    std::os::unix::fs::symlink(&secret, dir.join("data")).unwrap();
+    let after = scratch.grants(&dir, &agentfile, "after");
+    let asked = format!("PATH {}\n", secret.display());
+    assert!(fs::read_to_string(&after).unwrap().contains(&asked));
+
+    refused(
+        &run(&before),
+        &format!(
+            "asks for more than {} approves:\n  {asked}",
+            before.display()
+        ),
+    );
+    past_checks(&run(&after));
+    // What the file approved is added to the approval, so the next run
+    // needs no file.
+    past_checks(&scratch.ap(&["run", "shared", "-p", "hi"], &[]));
 }
 
 // spec(Run): On a session with no Wayland socket, `--gui` fails with status 125 before the run starts, and says that it needs one.

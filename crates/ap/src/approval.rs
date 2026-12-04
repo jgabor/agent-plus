@@ -3,17 +3,20 @@
 //! Agentfile's canonical path.
 //!
 //! A build asks for every grant. A run asks again only for its shares, which
-//! resolve again at every run. The promises that need a pulled image, or
-//! another agent, aren't kept yet.
+//! resolve again at every run. With `--approve=<file>`, on either, the file
+//! approves instead, and nothing asks. The promises that need a pulled image,
+//! or another agent, aren't kept yet.
 //!
 //! A run also asks you before it opens a URL that the guest asks it to, by
 //! **Sign-in** under SPEC.md's Run section. [`Opening`] decides what to ask,
 //! and [`open`] opens what you said yes to, and binds the callback it names.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::mem::MaybeUninit;
 use std::net::{Ipv4Addr, TcpListener};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -54,6 +57,19 @@ pub enum Approver<'a> {
     Terminal,
 }
 
+impl<'a> From<Option<&'a Path>> for Approver<'a> {
+    /// The file from `--approve=<file>`, if one was given, or else you.
+    fn from(file: Option<&'a Path>) -> Self {
+        file.map_or(Approver::Terminal, Approver::File)
+    }
+}
+
+/// The file that `arg` names, when it is `--approve=<file>` with a file.
+pub fn file_flag(arg: &OsStr) -> Option<&Path> {
+    let file = arg.as_bytes().strip_prefix(b"--approve=")?;
+    (!file.is_empty()).then(|| Path::new(OsStr::from_bytes(file)))
+}
+
 /// Makes sure you approved `grants` for the Agentfile at the canonical path
 /// `agentfile`, which errors call `shown`. A first build lists every grant,
 /// and a later one only what widened. It returns an error message when the
@@ -74,15 +90,7 @@ pub fn approve(
         false => approvals.put(agentfile, grants).map_err(store),
     };
     if let Approver::File(file) = approver {
-        let listed = listed(file)?;
-        let wider = grants.widening(&listed, crate::adapter::reserved);
-        if !wider.is_empty() {
-            return Err(format!(
-                "ap: {shown} asks for more than {} approves:\n{}",
-                print_argument(&file.display().to_string()),
-                indented(wider.iter().map(ToString::to_string))
-            ));
-        }
+        covered(file, &shown, grants)?;
         return keep();
     }
     let asking = match &approved {
@@ -101,25 +109,38 @@ pub fn approve(
             )
         }
     };
-    ask(
-        &asking,
-        "on a terminal, or with `--approve=<file>`",
-        "nothing was built",
-    )
-    .map_err(|message| format!("ap: {message}"))?;
+    ask(&asking, "nothing was built").map_err(|message| format!("ap: {message}"))?;
     keep()
+}
+
+/// Fails unless the grants that `file` lists cover `grants`, which the
+/// escaped `shown` asks for.
+fn covered(file: &Path, shown: &str, grants: &Grants) -> Result<(), String> {
+    let listed = listed(file)?;
+    let wider = grants.widening(&listed, crate::adapter::reserved);
+    if wider.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "ap: {shown} asks for more than {} approves:\n{}",
+        print_argument(&file.display().to_string()),
+        indented(wider.iter().map(ToString::to_string))
+    ))
 }
 
 /// Makes sure you approved `paths`, the grants of a run's shares as they
 /// resolve now, for the Agentfile at the canonical path `agentfile`, which
-/// errors call `shown`. It asks only for what you haven't approved, and adds
-/// that to the approval. It returns an error message when the paths aren't
-/// approved.
+/// errors call `shown`. On a terminal, it asks only for what you haven't
+/// approved. A file must list every grant of the run: the approved ones,
+/// with `paths` in place of the approved paths. What wasn't approved before
+/// is added to the approval. It returns an error message when the paths
+/// aren't approved.
 pub fn approve_shares(
     approvals: &Approvals,
     agentfile: &Path,
     shown: &str,
     paths: Vec<PathGrant>,
+    approver: Approver,
 ) -> Result<(), String> {
     let shown = print_argument(shown);
     let approved = approvals
@@ -132,14 +153,18 @@ pub fn approve_shares(
         ..approved.clone()
     };
     let wider = now.widening(&approved, crate::adapter::reserved);
+    if let Approver::File(file) = approver {
+        covered(file, &shown, &now)?;
+    } else if !wider.is_empty() {
+        let asking = format!(
+            "{shown} asks for more than you approved:\n{}",
+            indented(wider.iter().map(ToString::to_string))
+        );
+        ask(&asking, "the run didn't start")?;
+    }
     if wider.is_empty() {
         return Ok(());
     }
-    let asking = format!(
-        "{shown} asks for more than you approved:\n{}",
-        indented(wider.iter().map(ToString::to_string))
-    );
-    ask(&asking, "on a terminal", "the run didn't start")?;
     let mut kept = approved;
     for path in now.paths {
         match kept.paths.iter_mut().find(|old| old.path == path.path) {
@@ -154,12 +179,14 @@ pub fn approve_shares(
 }
 
 /// Asks you, on the terminal that standard input is, to approve what
-/// `asking` lists. Without a terminal it fails, and says to approve them
-/// `elsewhere`. A refusal says `refused`.
-fn ask(asking: &str, elsewhere: &str, refused: &str) -> Result<(), String> {
+/// `asking` lists. Without a terminal it fails, and says how else to approve
+/// them. A refusal says `refused`.
+fn ask(asking: &str, refused: &str) -> Result<(), String> {
     let stdin = io::stdin();
     if !stdin.is_terminal() {
-        return Err(format!("{asking}\nap: approve them {elsewhere}"));
+        return Err(format!(
+            "{asking}\nap: approve them on a terminal, or with `--approve=<file>`"
+        ));
     }
     let mut stderr = io::stderr();
     let _ = write!(stderr, "{asking}\nApprove them? [y/N] ");

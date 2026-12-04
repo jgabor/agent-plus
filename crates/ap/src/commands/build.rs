@@ -44,10 +44,9 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Cursor, Read};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -113,11 +112,10 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
             strict = true;
         } else if arg == "--replace" && !replace {
             replace = true;
-        } else if let Some(file) = arg.as_encoded_bytes().strip_prefix(b"--approve=")
-            && !file.is_empty()
+        } else if let Some(file) = ap::approval::file_flag(arg)
             && approve.is_none()
         {
-            approve = Some(PathBuf::from(OsStr::from_bytes(file)));
+            approve = Some(file.to_owned());
         } else if arg == "-t" && name.is_none() {
             name = Some(args.next()?.to_str()?.to_string());
         } else if arg.as_encoded_bytes().starts_with(b"-") || dir.is_some() {
@@ -162,14 +160,19 @@ pub fn run(args: &Args) -> u8 {
 }
 
 /// Builds the agent in `dir` for `ap run <path>`, named `name` or else
-/// after the directory, as `ap build` does, and returns its name. What
-/// `ap build` prints on standard output, it leaves out.
-pub fn rebuild(dir: PathBuf, name: Option<String>) -> Result<String, String> {
+/// after the directory, and approved by the file `approve` or else on your
+/// terminal, as `ap build` does, and returns its name. What `ap build`
+/// prints on standard output, it leaves out.
+pub fn rebuild(
+    dir: PathBuf,
+    name: Option<String>,
+    approve: Option<PathBuf>,
+) -> Result<String, String> {
     let args = Args {
         update: false,
         strict: false,
         replace: false,
-        approve: None,
+        approve,
         name,
         dir: Some(dir),
     };
@@ -348,10 +351,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             grants.credential(&locked.repository);
         }
     }
-    let approver = match &args.approve {
-        Some(file) => ap::approval::Approver::File(file),
-        None => ap::approval::Approver::Terminal,
-    };
+    let approver = ap::approval::Approver::from(args.approve.as_deref());
     let approvals = ::store::Approvals::new(&root);
     let mut approving = Approving {
         approvals: &approvals,

@@ -2404,10 +2404,37 @@ fn same_acp(message: &acp::Message) -> String {
     written
 }
 
+/// `value`, with each number written as a whole number when it is one, and
+/// otherwise as serde_json writes a float. Ours keeps a number's text in a
+/// raw value, such as a tool's input, and ACP's types write some numbers
+/// anew, as `0` for `-0`.
+fn canonical(value: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Number(number) => match (number.as_i64(), number.as_f64()) {
+            (Some(whole), _) => Value::from(whole),
+            (None, Some(0.0)) => Value::from(0),
+            (None, Some(float)) => {
+                serde_json::Number::from_f64(float).map_or(Value::Null, Value::Number)
+            }
+            (None, None) => Value::Number(number),
+        },
+        Value::Array(values) => Value::Array(values.into_iter().map(canonical).collect()),
+        Value::Object(members) => Value::Object(
+            members
+                .into_iter()
+                .map(|(name, value)| (name, canonical(value)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 /// ACP's own types take `written`, a message that ours wrote, and ours reads
-/// what they write of it as it reads `written`. A client's MCP servers and
-/// system prompt are left out, because ours keeps them as the client sent
-/// them, and checks only that each is an object.
+/// what they write of it as it reads `written`, but for the text of a number
+/// in a raw value. A client's MCP servers and system prompt are left out,
+/// because ours keeps them as the client sent them, and checks only that
+/// each is an object.
 fn same_as_theirs(method: acp::Method, written: &str) {
     if let Ok(acp::Message::Request {
         request: acp::Request::NewSession(new),
@@ -2419,7 +2446,7 @@ fn same_as_theirs(method: acp::Method, written: &str) {
     }
     let theirs = theirs::written(method, written)
         .unwrap_or_else(|error| panic!("ACP's types refuse what ours wrote: {written}: {error}"));
-    let rewritten = theirs.to_string();
+    let rewritten = canonical(theirs).to_string();
     let read = |text: &str| match acp::read(text.as_bytes()) {
         Ok(acp::Message::Response {
             id,
@@ -2433,9 +2460,10 @@ fn same_as_theirs(method: acp::Method, written: &str) {
         ),
         message => (message, None),
     };
+    let json = canonical(serde_json::from_str(written).unwrap());
     assert_eq!(
         read(&rewritten),
-        read(written),
+        read(&json.to_string()),
         "ours reads ACP's {rewritten} unlike {written}"
     );
 }
@@ -5695,6 +5723,14 @@ mod tests {
         same_as_theirs(
             acp::Method::Update,
             r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"a"}}}}"#,
+        );
+    }
+
+    #[test]
+    fn a_number_serde_json_writes_anew_reads_the_same() {
+        same_as_theirs(
+            acp::Method::Update,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"c","title":"t","rawInput":[-0,1E2]}}}"#,
         );
     }
 

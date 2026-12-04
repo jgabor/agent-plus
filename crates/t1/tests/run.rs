@@ -820,7 +820,8 @@ fn the_harness_starts_in_the_workdir_which_must_be_a_directory() {
 /// How long an interactive run may take to show what a check waits for.
 const SHOWN_WITHIN: Duration = Duration::from_secs(60);
 
-/// `ap run` in a terminal of its own, which this test uses as you would.
+/// `ap run`, or `ap attach`, in a terminal of its own, which this test uses
+/// as you would.
 struct Interactive {
     run: Started,
     controller: File,
@@ -831,7 +832,7 @@ struct Interactive {
     stop_reading: PipeWriter,
     reader: thread::JoinHandle<()>,
     /// The other side, kept open so the terminal outlasts `ap run`.
-    _terminal: File,
+    terminal: File,
 }
 
 impl Interactive {
@@ -847,10 +848,28 @@ impl Interactive {
         size: Size,
         env: &[(&str, &OsStr)],
     ) -> Interactive {
+        Interactive::spawn(scratch, &[&["run"], args].concat(), size, env)
+    }
+
+    /// Starts `ap attach` to the run `name`, in a terminal of its own, and
+    /// waits until it has attached, which it shows by putting the terminal
+    /// in raw mode.
+    fn attach(scratch: &Scratch, name: &str, size: Size) -> Interactive {
+        let attached = Interactive::spawn(scratch, &["attach", name], size, &[]);
+        let deadline = Instant::now() + SHOWN_WITHIN;
+        while !attached.raw() {
+            assert!(Instant::now() < deadline, "{:?}", attached.screen());
+            thread::sleep(Duration::from_millis(10));
+        }
+        attached
+    }
+
+    /// Starts `ap` with `args` as [`Interactive::start_with`] starts `ap
+    /// run`.
+    fn spawn(scratch: &Scratch, args: &[&str], size: Size, env: &[(&str, &OsStr)]) -> Interactive {
         let (controller, terminal) = open_terminal(size).unwrap();
         let mut command = Command::new(guest_binary::ap());
         command
-            .arg("run")
             .args(args)
             .env_clear()
             .env("HOME", &scratch.home)
@@ -883,7 +902,7 @@ impl Interactive {
             shown,
             stop_reading,
             reader,
-            _terminal: terminal,
+            terminal,
         }
     }
 
@@ -903,6 +922,23 @@ impl Interactive {
 
     fn screen(&self) -> String {
         String::from_utf8_lossy(&self.shown.lock().unwrap()).into_owned()
+    }
+
+    /// Whether the terminal is in raw mode, as `ap` puts it while every key
+    /// goes to the run.
+    fn raw(&self) -> bool {
+        let mut modes = std::mem::MaybeUninit::uninit();
+        // SAFETY: `tcgetattr` fills the whole struct when it returns 0.
+        let modes = unsafe {
+            assert_eq!(
+                libc::tcgetattr(self.terminal.as_raw_fd(), modes.as_mut_ptr()),
+                0,
+                "{}",
+                io::Error::last_os_error()
+            );
+            modes.assume_init()
+        };
+        modes.c_lflag & libc::ICANON == 0
     }
 
     /// Waits until the terminal has shown `text`, and returns all it showed.
@@ -1007,6 +1043,118 @@ fn a_signal_that_ends_an_interactive_run_puts_the_terminal_back() {
     // Raw mode echoes nothing. Put back, the terminal echoes what is typed.
     run.type_line("echoed");
     run.wait_for("echoed");
+}
+
+/// The name of the one active run, as `ap ps` lists it.
+fn only_run(scratch: &Scratch) -> String {
+    let rows = scratch.ps();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    rows[0].split_whitespace().next().unwrap().to_owned()
+}
+
+// spec(ap attach): `ap attach <run>` connects your terminal to an active run.
+// spec(ap attach): For an interactive run, both terminals show the same screen, and keys from either reach the harness.
+// spec(ap attach): Ending `ap attach`, for example by closing its terminal, leaves the run running.
+// spec(ap attach): When the run ends, `ap attach` exits with the run's exit status.
+#[test]
+fn ap_attach_shares_an_interactive_run_with_a_second_terminal() {
+    let scratch = Scratch::new("attach");
+    scratch.build("open", &fake(""));
+    let mut run = Interactive::start(&scratch, &["open"], size(24, 80));
+    run.wait_for_report();
+    let name = only_run(&scratch);
+
+    // Keys from either terminal reach the harness, and both show what it
+    // draws.
+    let mut attached = Interactive::attach(&scratch, &name, size(24, 80));
+    attached.type_line("from attach");
+    run.wait_for("typed from attach");
+    attached.wait_for("typed from attach");
+    run.type_line("from run");
+    run.wait_for("typed from run");
+    attached.wait_for("typed from run");
+
+    // Closing its terminal ends `ap attach`, and the run goes on.
+    let mut closed = attached.close();
+    wait_within(&mut closed, SHOWN_WITHIN);
+    run.type_line("still here");
+    run.wait_for("typed still here");
+    assert_eq!(only_run(&scratch), name);
+
+    // The run's end ends `ap attach`, with the run's status.
+    let mut last = Interactive::attach(&scratch, &name, size(24, 80));
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+    assert_eq!(last.exit_status().code(), Some(STATUS));
+}
+
+/// How often [`ap_attach_streams_a_headless_run_s_output_from_then_on`]
+/// asks the harness for output, and how many times the harness answers.
+const ASK_EVERY: Duration = Duration::from_millis(100);
+const ANSWERS: u32 = (SHOWN_WITHIN.as_millis() / ASK_EVERY.as_millis()) as u32 + 10;
+
+/// Sends a request to `port` on the host's loopback, and reads the answer,
+/// if there is one. Nothing may listen in the guest yet, so a failure is
+/// passed over.
+fn request(port: u16) {
+    let ask = || -> io::Result<()> {
+        let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+        connection.set_read_timeout(Some(SHOWN_WITHIN))?;
+        connection.write_all(b"GET / HTTP/1.0\r\n\r\n")?;
+        io::copy(&mut connection, &mut io::sink()).map(drop)
+    };
+    let _ = ask();
+}
+
+// spec(ap attach): For a headless run, it streams the output from then on, and sends no input.
+#[test]
+fn ap_attach_streams_a_headless_run_s_output_from_then_on() {
+    let scratch = Scratch::new("attach-headless");
+    // Held until the run ends, so that nothing else takes it.
+    let (held, port) = reserve(0, true).unwrap();
+    scratch.build("web", &fake(&format!("PORT {port}\n")));
+    // The harness answers one request for each line, and prints a line for
+    // each. Nothing says when `ap attach` has attached, so the test asks
+    // until it shows an answer, for longer than a check waits.
+    let prompt = format!("serve {port} hi\n").repeat(ANSWERS as usize);
+    let (mut run, name, _) = start_run(&scratch, run_command(&scratch, "web", &prompt, &[]));
+
+    let mut attach = Started(
+        Command::new(guest_binary::ap())
+            .args(["attach", &name])
+            .env_clear()
+            .env("HOME", &scratch.home)
+            .env("XDG_RUNTIME_DIR", &scratch.runtime)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let mut stdout = attach.0.stdout.take().unwrap();
+    let reading = Arc::clone(&shown);
+    let reader = thread::spawn(move || {
+        let mut buffer = [0; 4096];
+        while let Ok(count @ 1..) = stdout.read(&mut buffer) {
+            reading.lock().unwrap().extend_from_slice(&buffer[..count]);
+        }
+    });
+    let output = || String::from_utf8_lossy(&shown.lock().unwrap()).into_owned();
+    let deadline = Instant::now() + SHOWN_WITHIN;
+    while !output().contains(&format!("answered http://127.0.0.1:{port}/")) {
+        assert!(Instant::now() < deadline, "{:?}", output());
+        request(port);
+        thread::sleep(ASK_EVERY);
+    }
+    // The report came before `ap attach` did.
+    assert!(!output().contains("{\"arguments\":"), "{:?}", output());
+
+    printed(&scratch.ap(&["stop", &name]), "");
+    let status = wait_within(&mut run, SHOWN_WITHIN);
+    assert_eq!(status.code(), Some(128 + 15), "{status:?}");
+    assert_eq!(wait_within(&mut attach, SHOWN_WITHIN).code(), status.code());
+    reader.join().unwrap();
+    drop(held);
 }
 
 /// A directory with a stand-in for your host's `xdg-open`, which adds the

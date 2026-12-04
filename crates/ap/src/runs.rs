@@ -1636,6 +1636,62 @@ mod tests {
         assert_eq!(TIMEOUT, Duration::from_secs(24 * 60 * 60));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_gets_the_output_from_then_on_and_its_keys_reach_the_harness() {
+        let (keys, mut harness) = UnixStream::pair().unwrap();
+        let (execs, _run) = execs_with(Some(keys));
+        execs.show(false, b"before");
+        let (theirs, mut attach) = UnixStream::pair().unwrap();
+        let taking = Arc::clone(&execs);
+        thread::spawn(move || taking.attach(theirs));
+        let mut read = || read_from_run(&mut attach).unwrap();
+        assert_eq!(read(), Some(FromRun::Attached(true)));
+        execs.show(false, b"out");
+        execs.show(true, b"err");
+        assert_eq!(read(), Some(FromRun::Stdout(b"out".to_vec())));
+        assert_eq!(read(), Some(FromRun::Stderr(b"err".to_vec())));
+        send_input(&mut attach, b"typed").unwrap();
+        assert_eq!(
+            read_frame(&mut harness).unwrap(),
+            Some((INPUT, b"typed".to_vec()))
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_that_falls_behind_is_cut_off_and_the_run_goes_on() {
+        let (execs, _run) = execs();
+        let (theirs, mut attach) = UnixStream::pair().unwrap();
+        // A headless run reads nothing from it, so this returns at once.
+        execs.attach(theirs);
+        // Nothing reads `attach` until it is cut off, which never waits.
+        let chunk = vec![b'x'; MAX_OUTPUT];
+        let mut shown = 0;
+        while !execs.attached().is_empty() {
+            execs.show(false, &chunk);
+            shown += 1;
+        }
+        let mut read = || read_from_run(&mut attach).unwrap();
+        assert_eq!(read(), Some(FromRun::Attached(false)));
+        let mut written = 0;
+        loop {
+            match read() {
+                Some(FromRun::Stdout(bytes)) if bytes == chunk => written += 1,
+                Some(FromRun::End(End::Failed(status, reason))) => {
+                    assert_eq!(status, FAILED_STATUS);
+                    assert_eq!(reason, "fell too far behind the run's output");
+                    break;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(read(), None);
+        // Everything before the message that found it full.
+        assert_eq!(written, shown - 1);
+        assert!(written >= ATTACH_WINDOW, "{written}");
+    }
+
     #[test]
     fn the_runtime_directory_is_xdg_s_or_the_store_s() {
         let store = Path::new("/home/me/.local/share/ap");
@@ -1760,14 +1816,24 @@ mod tests {
         }
     }
 
-    /// `Execs` with no `ap exec`, and the run process's end of its stream.
+    /// `Execs` with no `ap exec`, for a headless run, and the run process's
+    /// end of its stream.
     #[cfg(target_os = "linux")]
     fn execs() -> (Arc<Execs>, UnixStream) {
+        execs_with(None)
+    }
+
+    /// `Execs` as [`execs`] makes them, for an interactive run if it has
+    /// `keys`.
+    #[cfg(target_os = "linux")]
+    fn execs_with(keys: Option<UnixStream>) -> (Arc<Execs>, UnixStream) {
         let (to_run, run) = UnixStream::pair().unwrap();
         let execs = Arc::new(Execs {
             to_run: Arc::new(Mutex::new(to_run)),
             clients: Mutex::new(BTreeMap::new()),
             next: AtomicU32::new(1),
+            keys: keys.map(|keys| Arc::new(Mutex::new(keys))),
+            attached: Mutex::new(Vec::new()),
         });
         (execs, run)
     }

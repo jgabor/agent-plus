@@ -27,3 +27,4 @@ thiserror 2.0.21 Writes a module into OUT_DIR, and runs rustc on its own Rust pr
 zerocopy 0.8.66 Reads its own Cargo.toml, runs only `rustc --version`, and sets cfgs from it. Compiles nothing.
 crc32fast 1.5.6 Runs only `rustc --version`, and sets cfgs for intrinsics from it. Compiles nothing.
 serde 1.0.229 Writes a module that re-exports serde_core's private items into OUT_DIR, runs only `rustc --version`, and sets cfgs from it. Compiles nothing.
+anyhow 1.0.105 Runs rustc on its own Rust probe for a nightly feature, runs `rustc --version`, and sets cfgs from both. Compiles no C. Only agent-client-protocol, a test oracle, needs it.

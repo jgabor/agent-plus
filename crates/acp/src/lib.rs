@@ -1,0 +1,472 @@
+//! The Agent Client Protocol (ACP) messages that `ap`'s control API uses, at
+//! ACP's stable version 1, with a strict and bounded reader and a writer for
+//! them.
+//!
+//! [`read`] takes the bytes of one JSON-RPC message, and refuses a message
+//! longer than [`MAX_MESSAGE`], one that nests deeper than the JSON reader's
+//! limit, one that names a member twice, and a method that `ap` doesn't
+//! know. A member that no method reads is ignored, as a newer minor version
+//! of ACP may add one. [`Message::write`] writes a message as JSON on one
+//! line, as ACP's transport carries it.
+//!
+//! The types hold what `ap` reads or writes of each message, and no more.
+//! A response carries no method, so [`Answer::read`] reads one's result by
+//! the method of the request it answers.
+
+#![forbid(unsafe_code)]
+
+mod fields;
+mod types;
+
+pub use extensions::json::Value;
+pub use fields::Invalid;
+pub use types::*;
+
+use fields::{Members, Object, integer, number, string};
+use types::names;
+
+/// The version of ACP that `ap` speaks.
+pub const VERSION: u16 = 1;
+
+/// The most bytes that one message takes. A prompt can carry a file that the
+/// client put in it, and an update a file's text before and after a change,
+/// so this is far more than a turn's text needs. A message is read whole, at
+/// a few dozen bytes of memory for each byte at worst.
+pub const MAX_MESSAGE: usize = 4 << 20;
+
+names! {
+    /// The methods that `ap` uses: ACP's own, and two of `ap`'s.
+    Method {
+        Initialize = "initialize",
+        NewSession = "session/new",
+        Prompt = "session/prompt",
+        Cancel = "session/cancel",
+        ListSessions = "session/list",
+        CloseSession = "session/close",
+        Update = "session/update",
+        RequestPermission = "session/request_permission",
+        Agents = "_ap/agents",
+        Runs = "_ap/runs",
+    }
+}
+
+/// The ID of a JSON-RPC request. A response has a `null` ID when the
+/// request's couldn't be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Id {
+    Null,
+    Number(i64),
+    String(String),
+}
+
+impl Id {
+    fn read(value: &Value) -> Option<Id> {
+        match value {
+            Value::Null => Some(Id::Null),
+            Value::String(text) => Some(Id::String(text.clone())),
+            number => integer(number).map(Id::Number),
+        }
+    }
+
+    fn value(&self) -> Value {
+        match self {
+            Id::Null => Value::Null,
+            Id::Number(id) => number(*id),
+            Id::String(id) => string(id),
+        }
+    }
+}
+
+/// One JSON-RPC message of ACP's.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Message {
+    Request {
+        id: Id,
+        request: Request,
+    },
+    Notification(Notification),
+    /// A result, which [`Answer::read`] reads, or an error.
+    Response {
+        id: Id,
+        result: Result<Value, Error>,
+    },
+}
+
+/// A request, by its method.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Request {
+    /// `initialize`, with the protocol version that the client asks for.
+    Initialize {
+        protocol_version: u16,
+    },
+    NewSession(NewSession),
+    Prompt {
+        session_id: String,
+        prompt: Vec<Content>,
+    },
+    ListSessions {
+        cwd: Option<String>,
+        cursor: Option<String>,
+    },
+    CloseSession {
+        session_id: String,
+    },
+    RequestPermission(RequestPermission),
+    Agents,
+    Runs,
+}
+
+/// A notification, by its method.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Notification {
+    Cancel {
+        session_id: String,
+    },
+    Update {
+        session_id: String,
+        update: SessionUpdate,
+    },
+}
+
+/// The result of a request that succeeded, by the request's method.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    Initialize {
+        protocol_version: u16,
+        capabilities: AgentCapabilities,
+    },
+    NewSession {
+        session_id: String,
+    },
+    Prompt {
+        stop_reason: StopReason,
+    },
+    ListSessions {
+        sessions: Vec<SessionInfo>,
+    },
+    CloseSession,
+    RequestPermission(Outcome),
+    Agents(Vec<AgentInfo>),
+    Runs(Vec<RunInfo>),
+}
+
+/// A JSON-RPC error.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Error {
+    pub code: i64,
+    pub message: String,
+    pub data: Option<Value>,
+}
+
+impl Error {
+    pub const PARSE: i64 = -32700;
+    pub const INVALID_REQUEST: i64 = -32600;
+    pub const METHOD_NOT_FOUND: i64 = -32601;
+    pub const INVALID_PARAMS: i64 = -32602;
+    pub const INTERNAL: i64 = -32603;
+}
+
+/// Why bytes aren't a message that `ap` takes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refusal {
+    /// It is longer than [`MAX_MESSAGE`].
+    TooLong,
+    /// It isn't JSON, or it nests deeper than the JSON reader allows.
+    NotJson,
+    /// It names this member twice in one object, after the members it is
+    /// in, joined by `.`.
+    Repeated(String),
+    /// It is JSON, but not a JSON-RPC 2.0 message.
+    NotMessage,
+    /// Its method isn't one that `ap` knows. A request keeps its ID, so it
+    /// can be answered.
+    UnknownMethod { id: Option<Id>, method: String },
+    /// Its method's members aren't what the method takes.
+    Invalid {
+        id: Option<Id>,
+        method: Method,
+        why: Invalid,
+    },
+}
+
+impl Refusal {
+    /// The JSON-RPC error code that answers a request refused this way.
+    pub fn code(&self) -> i64 {
+        match self {
+            Refusal::NotJson => Error::PARSE,
+            Refusal::TooLong | Refusal::Repeated(_) | Refusal::NotMessage => Error::INVALID_REQUEST,
+            Refusal::UnknownMethod { .. } => Error::METHOD_NOT_FOUND,
+            Refusal::Invalid { .. } => Error::INVALID_PARAMS,
+        }
+    }
+}
+
+/// Reads `bytes` as one message.
+pub fn read(bytes: &[u8]) -> Result<Message, Refusal> {
+    use extensions::json::{self, Refusal as Json};
+    let message = json::object(bytes, MAX_MESSAGE).map_err(|refusal| match refusal {
+        Json::TooLong => Refusal::TooLong,
+        Json::NotJson => Refusal::NotJson,
+        Json::NotObject => Refusal::NotMessage,
+    })?;
+    if let Some(member) = message.repeated() {
+        return Err(Refusal::Repeated(member));
+    }
+    if message.get("jsonrpc") != Some(&string("2.0")) {
+        return Err(Refusal::NotMessage);
+    }
+    let id = match message.get("id") {
+        Some(id) => Some(Id::read(id).ok_or(Refusal::NotMessage)?),
+        None => None,
+    };
+    let Some(method) = message.get("method") else {
+        return response(&message, id.ok_or(Refusal::NotMessage)?);
+    };
+    let method = method.as_str().ok_or(Refusal::NotMessage)?;
+    let Some(known) = Method::from_name(method) else {
+        return Err(Refusal::UnknownMethod {
+            id,
+            method: method.to_string(),
+        });
+    };
+    let empty = Value::Object(Vec::new());
+    let params = match message.get("params") {
+        None | Some(Value::Null) => &empty,
+        Some(params) => params,
+    };
+    let invalid = |why| Refusal::Invalid {
+        id: id.clone(),
+        method: known,
+        why,
+    };
+    let params = Object::new(params, "params").map_err(invalid)?;
+    match id.clone() {
+        Some(id) => Ok(Message::Request {
+            request: request(known, &params).map_err(invalid)?,
+            id,
+        }),
+        None => Ok(Message::Notification(
+            notification(known, &params).map_err(invalid)?,
+        )),
+    }
+}
+
+fn response(message: &Value, id: Id) -> Result<Message, Refusal> {
+    let result = match (message.get("result"), message.get("error")) {
+        (Some(result), None) => Ok(result.clone()),
+        (None, Some(error)) => {
+            let error = Object::new(error, "error").map_err(|_| Refusal::NotMessage)?;
+            let read = || {
+                Ok::<_, Invalid>(Error {
+                    code: error.integer("code", i64::MIN, i64::MAX)?,
+                    message: error.string("message")?,
+                    data: error.get("data").cloned(),
+                })
+            };
+            Err(read().map_err(|_| Refusal::NotMessage)?)
+        }
+        _ => return Err(Refusal::NotMessage),
+    };
+    Ok(Message::Response { id, result })
+}
+
+fn request(method: Method, params: &Object) -> Result<Request, Invalid> {
+    let session_id = || params.string("sessionId");
+    Ok(match method {
+        Method::Initialize => Request::Initialize {
+            protocol_version: params.integer("protocolVersion", 0, u16::MAX.into())? as u16,
+        },
+        Method::NewSession => Request::NewSession(NewSession::read(params)?),
+        Method::Prompt => Request::Prompt {
+            session_id: session_id()?,
+            prompt: params.each("prompt", Content::read)?,
+        },
+        Method::ListSessions => Request::ListSessions {
+            cwd: params.optional_string("cwd")?,
+            cursor: params.optional_string("cursor")?,
+        },
+        Method::CloseSession => Request::CloseSession {
+            session_id: session_id()?,
+        },
+        Method::RequestPermission => Request::RequestPermission(RequestPermission::read(params)?),
+        Method::Agents => Request::Agents,
+        Method::Runs => Request::Runs,
+        Method::Cancel | Method::Update => {
+            return Err(Invalid(format!("{} is a notification", method.name())));
+        }
+    })
+}
+
+fn notification(method: Method, params: &Object) -> Result<Notification, Invalid> {
+    match method {
+        Method::Cancel => Ok(Notification::Cancel {
+            session_id: params.string("sessionId")?,
+        }),
+        Method::Update => Ok(Notification::Update {
+            session_id: params.string("sessionId")?,
+            update: SessionUpdate::read(&params.object("update")?)?,
+        }),
+        _ => Err(Invalid(format!("{} is a request", method.name()))),
+    }
+}
+
+impl Request {
+    pub fn method(&self) -> Method {
+        match self {
+            Request::Initialize { .. } => Method::Initialize,
+            Request::NewSession(_) => Method::NewSession,
+            Request::Prompt { .. } => Method::Prompt,
+            Request::ListSessions { .. } => Method::ListSessions,
+            Request::CloseSession { .. } => Method::CloseSession,
+            Request::RequestPermission(_) => Method::RequestPermission,
+            Request::Agents => Method::Agents,
+            Request::Runs => Method::Runs,
+        }
+    }
+
+    fn params(&self) -> Option<Value> {
+        let session = |session_id: &str| Members::new().with("sessionId", string(session_id));
+        Some(match self {
+            Request::Initialize { protocol_version } => Members::new()
+                .with("protocolVersion", number((*protocol_version).into()))
+                .into(),
+            Request::NewSession(new) => new.value(),
+            Request::Prompt { session_id, prompt } => session(session_id)
+                .with(
+                    "prompt",
+                    Value::Array(prompt.iter().map(Content::value).collect()),
+                )
+                .into(),
+            Request::ListSessions { cwd, cursor } => Members::new()
+                .maybe("cwd", cwd.as_deref().map(string))
+                .maybe("cursor", cursor.as_deref().map(string))
+                .into(),
+            Request::CloseSession { session_id } => session(session_id).into(),
+            Request::RequestPermission(request) => request.value(),
+            Request::Agents | Request::Runs => return None,
+        })
+    }
+}
+
+impl Notification {
+    pub fn method(&self) -> Method {
+        match self {
+            Notification::Cancel { .. } => Method::Cancel,
+            Notification::Update { .. } => Method::Update,
+        }
+    }
+
+    fn params(&self) -> Value {
+        match self {
+            Notification::Cancel { session_id } => {
+                Members::new().with("sessionId", string(session_id))
+            }
+            Notification::Update { session_id, update } => Members::new()
+                .with("sessionId", string(session_id))
+                .with("update", update.value()),
+        }
+        .into()
+    }
+}
+
+impl Answer {
+    /// Reads `result`, the result of a request whose method was `method`.
+    pub fn read(method: Method, result: &Value) -> Result<Answer, Invalid> {
+        let result = Object::new(result, "result")?;
+        Ok(match method {
+            Method::Initialize => Answer::Initialize {
+                protocol_version: result.integer("protocolVersion", 0, u16::MAX.into())? as u16,
+                capabilities: AgentCapabilities::read(
+                    result.optional_object("agentCapabilities")?,
+                )?,
+            },
+            Method::NewSession => Answer::NewSession {
+                session_id: result.string("sessionId")?,
+            },
+            Method::Prompt => Answer::Prompt {
+                stop_reason: result.name("stopReason", StopReason::from_name)?,
+            },
+            Method::ListSessions => Answer::ListSessions {
+                sessions: result.each("sessions", SessionInfo::read)?,
+            },
+            Method::CloseSession => Answer::CloseSession,
+            Method::RequestPermission => Answer::RequestPermission(Outcome::read(&result)?),
+            Method::Agents => Answer::Agents(result.each("agents", AgentInfo::read)?),
+            Method::Runs => Answer::Runs(result.each("runs", RunInfo::read)?),
+            Method::Cancel | Method::Update => {
+                return Err(Invalid(format!("{} has no answer", method.name())));
+            }
+        })
+    }
+
+    pub fn method(&self) -> Method {
+        match self {
+            Answer::Initialize { .. } => Method::Initialize,
+            Answer::NewSession { .. } => Method::NewSession,
+            Answer::Prompt { .. } => Method::Prompt,
+            Answer::ListSessions { .. } => Method::ListSessions,
+            Answer::CloseSession => Method::CloseSession,
+            Answer::RequestPermission(_) => Method::RequestPermission,
+            Answer::Agents(_) => Method::Agents,
+            Answer::Runs(_) => Method::Runs,
+        }
+    }
+
+    /// The result, as a [`Message::Response`] holds it. The answer to
+    /// `initialize` offers no sign-in method.
+    pub fn value(&self) -> Value {
+        let list = |name, items: Vec<Value>| Members::new().with(name, Value::Array(items));
+        match self {
+            Answer::Initialize {
+                protocol_version,
+                capabilities,
+            } => Members::new()
+                .with("protocolVersion", number((*protocol_version).into()))
+                .with("agentCapabilities", capabilities.value())
+                .with("authMethods", Value::Array(Vec::new())),
+            Answer::NewSession { session_id } => {
+                Members::new().with("sessionId", string(session_id))
+            }
+            Answer::Prompt { stop_reason } => Members::new().with("stopReason", *stop_reason),
+            Answer::ListSessions { sessions } => list(
+                "sessions",
+                sessions.iter().map(SessionInfo::value).collect(),
+            ),
+            Answer::CloseSession => Members::new(),
+            Answer::RequestPermission(outcome) => return outcome.value(),
+            Answer::Agents(agents) => list("agents", agents.iter().map(AgentInfo::value).collect()),
+            Answer::Runs(runs) => list("runs", runs.iter().map(RunInfo::value).collect()),
+        }
+        .into()
+    }
+}
+
+impl Message {
+    /// The message as JSON on one line, with no line feed at its end.
+    pub fn write(&self) -> String {
+        let message = Members::new().with("jsonrpc", string("2.0"));
+        let message = match self {
+            Message::Request { id, request } => message
+                .with("id", id.value())
+                .with("method", string(request.method().name()))
+                .maybe("params", request.params()),
+            Message::Notification(notification) => message
+                .with("method", string(notification.method().name()))
+                .with("params", notification.params()),
+            Message::Response { id, result } => {
+                let message = message.with("id", id.value());
+                match result {
+                    Ok(result) => message.with("result", result.clone()),
+                    Err(error) => message.with(
+                        "error",
+                        Members::new()
+                            .with("code", number(error.code))
+                            .with("message", string(&error.message))
+                            .maybe("data", error.data.clone()),
+                    ),
+                }
+            }
+        };
+        fields::write(&message.into())
+    }
+}

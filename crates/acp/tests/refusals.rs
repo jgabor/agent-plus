@@ -1,0 +1,154 @@
+//! The reader refuses what is too long, too deep, ambiguous, or unknown, and
+//! keeps a request's ID where the refusal can be answered.
+
+use acp::{Content, Error, Id, Message, Method, Notification, Refusal, Request, read};
+
+/// A prompt whose text is `text`, which the reader takes.
+fn prompt(text: &str) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{{"sessionId":"s","prompt":[{{"type":"text","text":"{text}"}}]}}}}"#
+    )
+}
+
+#[test]
+fn a_message_longer_than_the_limit_is_refused() {
+    let shell = prompt("").len();
+    let longest = prompt(&"a".repeat(acp::MAX_MESSAGE - shell));
+    assert_eq!(longest.len(), acp::MAX_MESSAGE);
+    let Ok(Message::Request { request, .. }) = read(longest.as_bytes()) else {
+        panic!("the longest message is refused");
+    };
+    let Request::Prompt { prompt: blocks, .. } = request else {
+        panic!("{request:?}");
+    };
+    assert_eq!(
+        blocks,
+        [Content::Text("a".repeat(acp::MAX_MESSAGE - shell))]
+    );
+    let longer = prompt(&"a".repeat(acp::MAX_MESSAGE - shell + 1));
+    assert_eq!(read(longer.as_bytes()), Err(Refusal::TooLong));
+}
+
+/// The update of a tool call whose input is `depth` arrays, one inside the
+/// next, inside the message's three objects.
+fn nested(depth: usize) -> String {
+    let input = "[".repeat(depth) + &"]".repeat(depth);
+    format!(
+        r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":{{"sessionUpdate":"tool_call","toolCallId":"c","title":"t","rawInput":{input}}}}}}}"#
+    )
+}
+
+/// The JSON reader takes 64 arrays and objects, one inside the next.
+#[test]
+fn a_message_nested_past_the_limit_is_refused() {
+    let Ok(Message::Notification(Notification::Update { .. })) = read(nested(61).as_bytes()) else {
+        panic!("a message 64 deep is refused");
+    };
+    assert_eq!(read(nested(62).as_bytes()), Err(Refusal::NotJson));
+}
+
+#[test]
+fn a_member_named_twice_is_refused_wherever_it_is() {
+    for (message, repeated) in [
+        (
+            r#"{"jsonrpc":"2.0","id":1,"id":2,"method":"_ap/runs"}"#,
+            "id",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"a","sessionId":"b"}}"#,
+            "params.sessionId",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":1,"result":{"outcome":{"outcome":"selected","optionId":"yes","optionId":"no"}}}"#,
+            "result.outcome.optionId",
+        ),
+    ] {
+        assert_eq!(
+            read(message.as_bytes()),
+            Err(Refusal::Repeated(repeated.to_string())),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn a_method_ap_does_not_know_is_refused_with_the_request_s_id() {
+    let load = r#"{"jsonrpc":"2.0","id":"load","method":"session/load","params":{"sessionId":"s","cwd":"/","mcpServers":[]}}"#;
+    let refusal = read(load.as_bytes()).unwrap_err();
+    assert_eq!(
+        refusal,
+        Refusal::UnknownMethod {
+            id: Some(Id::String("load".to_string())),
+            method: "session/load".to_string(),
+        }
+    );
+    assert_eq!(refusal.code(), Error::METHOD_NOT_FOUND);
+    let cancel = r#"{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":1}}"#;
+    assert_eq!(
+        read(cancel.as_bytes()),
+        Err(Refusal::UnknownMethod {
+            id: None,
+            method: "$/cancel_request".to_string(),
+        })
+    );
+}
+
+#[test]
+fn members_a_method_does_not_take_are_refused_with_the_request_s_id() {
+    let image = r#"{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"image","data":"AA==","mimeType":"image/png"}]}}"#;
+    let refusal = read(image.as_bytes()).unwrap_err();
+    let Refusal::Invalid { id, method, why } = &refusal else {
+        panic!("{refusal:?}");
+    };
+    assert_eq!((id, method), (&Some(Id::Number(4)), &Method::Prompt));
+    assert_eq!(why.0, r#"params.prompt[0].type can't be "image""#);
+    assert_eq!(refusal.code(), Error::INVALID_PARAMS);
+}
+
+#[test]
+fn what_is_not_a_json_rpc_message_is_refused() {
+    for message in [
+        "[]",
+        r#"{"jsonrpc":"1.0","id":1,"method":"_ap/runs"}"#,
+        r#"{"id":1,"method":"_ap/runs"}"#,
+        r#"{"jsonrpc":"2.0","id":1.5,"method":"_ap/runs"}"#,
+        r#"{"jsonrpc":"2.0","id":{},"method":"_ap/runs"}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":7}"#,
+        r#"{"jsonrpc":"2.0","id":1}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{},"error":{"code":1,"message":"m"}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"error":{"code":"1","message":"m"}}"#,
+    ] {
+        assert_eq!(
+            read(message.as_bytes()),
+            Err(Refusal::NotMessage),
+            "{message}"
+        );
+    }
+    let Err(Refusal::Invalid {
+        id: None, method, ..
+    }) = read(br#"{"jsonrpc":"2.0","method":"_ap/runs"}"#)
+    else {
+        panic!("a request with no ID is read");
+    };
+    assert_eq!(method, Method::Runs);
+    assert_eq!(read(b"{"), Err(Refusal::NotJson));
+    assert_eq!(read(b"{\"a\":\xff}"), Err(Refusal::NotJson));
+}
+
+/// ACP's transport ends a message at a line feed, so a message written with
+/// one in its text, or a character that some readers take as a line's end,
+/// stays on one line.
+#[test]
+fn a_message_is_written_on_one_line() {
+    let text = "one\ntwo\r\u{85}\u{2028}three";
+    let message = Message::Request {
+        id: Id::Number(1),
+        request: Request::Prompt {
+            session_id: "s".to_string(),
+            prompt: vec![Content::Text(text.to_string())],
+        },
+    };
+    let written = message.write();
+    assert!(!written.contains(['\n', '\r', '\u{85}']), "{written}");
+    assert_eq!(read(written.as_bytes()), Ok(message));
+}

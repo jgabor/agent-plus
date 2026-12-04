@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/work/project","mcpServers":[{"name":"files","command":"/usr/bin/files-mcp","args":["--root","/work"],"env":[{"name":"LOG","value":"1"}]}],"_meta":{"ap/agent":"reviewer","ap/network":["github.com","!*.example.com"],"ap/share":false}}}

@@ -1,0 +1,277 @@
+//! Reads the members of a JSON object strictly, and writes a [`Value`] back
+//! as JSON text.
+//!
+//! A member that is absent or `null` is missing, because ACP writes an
+//! optional member either way. A member of the wrong type is refused, and a
+//! member that no reader asks for is ignored, so a newer minor version of ACP
+//! reads.
+
+use extensions::json::{self, Value};
+
+/// Why a message's members aren't what its method takes, naming the member.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Invalid(pub String);
+
+/// The members of one JSON object, with the path that names it in an error.
+#[derive(Clone)]
+pub(crate) struct Object<'a> {
+    members: &'a [(String, Value)],
+    path: String,
+}
+
+impl<'a> Object<'a> {
+    /// `value` as an object, which `path` names.
+    pub(crate) fn new(value: &'a Value, path: &str) -> Result<Self, Invalid> {
+        match value {
+            Value::Object(members) => Ok(Object {
+                members,
+                path: path.to_string(),
+            }),
+            _ => Err(Invalid(format!("{path} is not an object"))),
+        }
+    }
+
+    /// The path of the member `name`.
+    pub(crate) fn path(&self, name: &str) -> String {
+        match self.path.as_str() {
+            "" => name.to_string(),
+            path => format!("{path}.{name}"),
+        }
+    }
+
+    /// The member `name`, unless it is absent or `null`.
+    pub(crate) fn get(&self, name: &str) -> Option<&'a Value> {
+        let (_, value) = self.members.iter().find(|(key, _)| key == name)?;
+        (*value != Value::Null).then_some(value)
+    }
+
+    fn missing(&self, name: &str) -> Invalid {
+        Invalid(format!("{} is missing", self.path(name)))
+    }
+
+    fn wrong(&self, name: &str, kind: &str) -> Invalid {
+        Invalid(format!("{} is not {kind}", self.path(name)))
+    }
+
+    pub(crate) fn string(&self, name: &str) -> Result<String, Invalid> {
+        self.optional_string(name)?
+            .ok_or_else(|| self.missing(name))
+    }
+
+    pub(crate) fn optional_string(&self, name: &str) -> Result<Option<String>, Invalid> {
+        match self.get(name) {
+            None => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.clone())),
+            Some(_) => Err(self.wrong(name, "a string")),
+        }
+    }
+
+    pub(crate) fn optional_bool(&self, name: &str) -> Result<Option<bool>, Invalid> {
+        match self.get(name) {
+            None => Ok(None),
+            Some(Value::Bool(value)) => Ok(Some(*value)),
+            Some(_) => Err(self.wrong(name, "true or false")),
+        }
+    }
+
+    /// A whole number from `min` to `max`, written with no fraction and no
+    /// exponent.
+    pub(crate) fn optional_integer(
+        &self,
+        name: &str,
+        min: i64,
+        max: i64,
+    ) -> Result<Option<i64>, Invalid> {
+        match self.get(name) {
+            None => Ok(None),
+            Some(value) => integer(value)
+                .filter(|number| (min..=max).contains(number))
+                .map(Some)
+                .ok_or_else(|| self.wrong(name, &format!("a whole number from {min} to {max}"))),
+        }
+    }
+
+    pub(crate) fn integer(&self, name: &str, min: i64, max: i64) -> Result<i64, Invalid> {
+        self.optional_integer(name, min, max)?
+            .ok_or_else(|| self.missing(name))
+    }
+
+    pub(crate) fn object(&self, name: &str) -> Result<Object<'a>, Invalid> {
+        self.optional_object(name)?
+            .ok_or_else(|| self.missing(name))
+    }
+
+    pub(crate) fn optional_object(&self, name: &str) -> Result<Option<Object<'a>>, Invalid> {
+        match self.get(name) {
+            None => Ok(None),
+            Some(Value::Object(members)) => Ok(Some(Object {
+                members,
+                path: self.path(name),
+            })),
+            Some(_) => Err(self.wrong(name, "an object")),
+        }
+    }
+
+    pub(crate) fn optional_array(&self, name: &str) -> Result<Option<&'a [Value]>, Invalid> {
+        match self.get(name) {
+            None => Ok(None),
+            Some(Value::Array(values)) => Ok(Some(values)),
+            Some(_) => Err(self.wrong(name, "an array")),
+        }
+    }
+
+    /// The array `name` of strings, or an empty one if it is missing.
+    pub(crate) fn strings(&self, name: &str) -> Result<Vec<String>, Invalid> {
+        let values = self.optional_array(name)?.unwrap_or_default();
+        values
+            .iter()
+            .map(|value| value.as_str().map(str::to_string))
+            .collect::<Option<_>>()
+            .ok_or_else(|| self.wrong(name, "an array of strings"))
+    }
+
+    /// Each item of the array `name`, read by `read` with its path.
+    pub(crate) fn each<T>(
+        &self,
+        name: &str,
+        read: impl Fn(&Value, &str) -> Result<T, Invalid>,
+    ) -> Result<Vec<T>, Invalid> {
+        self.optional_each(name, read)?
+            .ok_or_else(|| self.missing(name))
+    }
+
+    pub(crate) fn optional_each<T>(
+        &self,
+        name: &str,
+        read: impl Fn(&Value, &str) -> Result<T, Invalid>,
+    ) -> Result<Option<Vec<T>>, Invalid> {
+        let Some(values) = self.optional_array(name)? else {
+            return Ok(None);
+        };
+        let path = self.path(name);
+        (values.iter().enumerate())
+            .map(|(at, value)| read(value, &format!("{path}[{at}]")))
+            .collect::<Result<_, _>>()
+            .map(Some)
+    }
+
+    /// The member `name` as a name that `from_name` knows.
+    pub(crate) fn optional_name<T>(
+        &self,
+        name: &str,
+        from_name: fn(&str) -> Option<T>,
+    ) -> Result<Option<T>, Invalid> {
+        match self.optional_string(name)? {
+            None => Ok(None),
+            Some(text) => from_name(&text)
+                .map(Some)
+                .ok_or_else(|| Invalid(format!("{} can't be {text:?}", self.path(name)))),
+        }
+    }
+
+    pub(crate) fn name<T>(
+        &self,
+        name: &str,
+        from_name: fn(&str) -> Option<T>,
+    ) -> Result<T, Invalid> {
+        self.optional_name(name, from_name)?
+            .ok_or_else(|| self.missing(name))
+    }
+}
+
+/// A JSON number that is a whole number, written as one.
+pub(crate) fn integer(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(text) if !text.contains(['.', 'e', 'E']) => text.parse().ok(),
+        _ => None,
+    }
+}
+
+/// Builds the members of an object in order, leaving out each one that is
+/// `None`.
+#[derive(Default)]
+pub(crate) struct Members(Vec<(String, Value)>);
+
+impl Members {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn with(mut self, name: &str, value: impl Into<Value>) -> Self {
+        self.0.push((name.to_string(), value.into()));
+        self
+    }
+
+    pub(crate) fn maybe(self, name: &str, value: Option<impl Into<Value>>) -> Self {
+        match value {
+            Some(value) => self.with(name, value),
+            None => self,
+        }
+    }
+
+    pub(crate) fn extend(mut self, more: Members) -> Self {
+        self.0.extend(more.0);
+        self
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<Members> for Value {
+    fn from(members: Members) -> Value {
+        Value::Object(members.0)
+    }
+}
+
+pub(crate) fn string(text: &str) -> Value {
+    Value::String(text.to_string())
+}
+
+pub(crate) fn number(number: i64) -> Value {
+    Value::Number(number.to_string())
+}
+
+pub(crate) fn strings(texts: &[String]) -> Value {
+    Value::Array(texts.iter().map(|text| string(text)).collect())
+}
+
+/// `value` as JSON text on one line: a string escapes every control
+/// character, so no line feed is written.
+pub fn write(value: &Value) -> String {
+    let mut text = String::new();
+    write_into(value, &mut text);
+    text
+}
+
+fn write_into(value: &Value, text: &mut String) {
+    match value {
+        Value::Null => text.push_str("null"),
+        Value::Bool(value) => text.push_str(if *value { "true" } else { "false" }),
+        Value::Number(number) => text.push_str(number),
+        Value::String(string) => text.push_str(&json::string(string)),
+        Value::Array(values) => {
+            text.push('[');
+            for (at, value) in values.iter().enumerate() {
+                if at > 0 {
+                    text.push(',');
+                }
+                write_into(value, text);
+            }
+            text.push(']');
+        }
+        Value::Object(members) => {
+            text.push('{');
+            for (at, (name, value)) in members.iter().enumerate() {
+                if at > 0 {
+                    text.push(',');
+                }
+                text.push_str(&json::string(name));
+                text.push(':');
+                write_into(value, text);
+            }
+            text.push('}');
+        }
+    }
+}

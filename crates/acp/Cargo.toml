@@ -1,0 +1,17 @@
+[package]
+name = "acp"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+extensions = { path = "../extensions" }
+
+# The oracle: the ACP project's own types, which its runtime crate re-exports.
+[dev-dependencies]
+agent-client-protocol = { version = "=5.6.1", default-features = false }
+serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

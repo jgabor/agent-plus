@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":7,"result":{"agents":[{"name":"coder","harness":"codex"},{"name":"reviewer","harness":"claude-code"}]}}

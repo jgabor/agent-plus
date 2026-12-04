@@ -2,9 +2,9 @@
 //! [--approve=<file>]`, from SPEC.md's Run section. An agent given as a path
 //! is built first, as [`super::build::rebuild`] says, and then run by the
 //! name the build gives it. With `--approve=<file>`, the file approves that
-//! build and the run's shares, as [`ap::approval`] says. It names the run, and starts a run process
-//! that boots the agent's layers in a new microVM and starts the harness
-//! there as the user `agent`, as [`ap::runs`] says. It streams the harness's
+//! build and the run's shares, as [`ap::approval`] says. It names the run,
+//! and starts a run process that boots the agent's layers in a new microVM
+//! and starts the harness there as the user `agent`, as [`ap::runs`] says. It streams the harness's
 //! output and exits with its status, or with 125 if the harness never
 //! started. What it shows of the output, it also writes to the run's log.
 //!
@@ -197,10 +197,10 @@ pub struct Args {
 
 /// Reads `ap run`'s arguments: the agent, `-i`, `--resume`, `--gui`, and
 /// `--approve=<file>` each at most once, `-p <prompt>` or `--prompt <prompt>`
-/// at most once, `--share <path>`, and `--network=<rule>`, in any order. A second `--share` fails the run, not the reading. A flag
-/// that isn't built yet stops the reading, because `ap run` fails on it
-/// anyway. `-t <name>` comes at most once, and only with a path. Any other
-/// flag is bad usage.
+/// at most once, `--share <path>`, and `--network=<rule>`, in any order. A
+/// second `--share` fails the run, not the reading. A flag that isn't built
+/// yet stops the reading, because `ap run` fails on it anyway. `-t <name>`
+/// comes at most once, and only with a path. Any other flag is bad usage.
 pub fn parse(args: &[OsString]) -> Option<Args> {
     let mut agent = None;
     let mut tagged = None;
@@ -1339,12 +1339,12 @@ fn random_placeholder() -> io::Result<Vec<u8>> {
 /// Builds the agent in `dir` for the run, as `ap build` does, and returns
 /// its name.
 fn rebuild(dir: PathBuf, args: &Args) -> Result<String, Error> {
-    super::build::rebuild(dir, args.name.clone(), args.approve.clone()).map_err(approval_failed)
+    super::build::rebuild(dir, args.name.clone(), args.approve.clone()).map_err(failed_with_prefix)
 }
 
 /// The run's error for `message`, from the build or the approval. The run
 /// says `ap: ` before its errors, as most of theirs do.
-fn approval_failed(message: String) -> Error {
+fn failed_with_prefix(message: String) -> Error {
     let message = message.strip_prefix("ap: ").unwrap_or(&message);
     Error::Failed(message.to_owned())
 }
@@ -2145,7 +2145,7 @@ fn check_shares(
         grants.paths,
         approver,
     )
-    .map_err(approval_failed)?;
+    .map_err(failed_with_prefix)?;
     Ok(checked)
 }
 

@@ -1181,6 +1181,7 @@ fn a_bad_lockfile_fails() {
 /// lockfile records each one. An Agentfile with no `OS` line gets the
 /// `desktop` tier's. A lock that records another tier's image gets the one
 /// `ap` pins for this tier.
+// spec(Overview): | [`OS`](#os) | build | no | Choose the OS tier: `minimal`, `standard`, or `desktop`. |
 // spec(OS): `OS` chooses one of three curated operating system images.
 // spec(OS): The default is `desktop`.
 // spec(Build): A lockfile that records another tier's OS image, because `OS` changed, gets the image `ap` pins for the new tier.
@@ -1211,6 +1212,58 @@ fn each_tier_builds_on_the_layers_of_its_image() {
         let (harness, os_lines) = lock.split_once('\n').unwrap();
         assert!(harness.starts_with("HARNESS claude "), "{lock}");
         assert_eq!(os_lines, common::os_lines(os), "{agentfile}");
+    }
+}
+
+/// The `OS` layers of the agent `name`, each with its digest, lowest first.
+fn os_layers(scratch: &Scratch, name: &str) -> Vec<(String, String)> {
+    (scratch.agent(name).layers.into_iter())
+        .filter(|layer| layer.instruction.starts_with("OS "))
+        .map(|layer| (layer.instruction, layer.digest))
+        .collect()
+}
+
+/// Whatever else an Agentfile says, its agent stands on the OS layers `ap`
+/// pins for its tier, and a file it adds over the OS's own goes in a layer
+/// of its own.
+// spec(OS): The OS images are not customizable.
+// spec(OS): Every harness gets the same filesystem, toolchains, and browser.
+#[test]
+fn every_agent_on_a_tier_stands_on_the_same_os_layers() {
+    let scratch = Scratch::new("os-same");
+    common::seed_os_layers(&scratch.store());
+    for (word, os) in [
+        ("minimal", Os::Minimal),
+        ("standard", Os::Standard),
+        ("desktop", Os::Desktop),
+    ] {
+        let pinned: Vec<(String, String)> = (ap::lock::pinned(os).into_iter())
+            .map(|image| (format!("OS {}", image.layer.name()), image.sha256))
+            .collect();
+        let stored = |digest: &str| fs::read(scratch.store().join("zstd-layers").join(digest));
+        let before: Vec<Vec<u8>> = (pinned.iter())
+            .map(|(_, digest)| stored(digest).unwrap())
+            .collect();
+        let claude = scratch.project(
+            "claude",
+            &format!("AGENT claude\nOS {word}\nSYSTEM Be careful.\nADD ./chromium /opt/chromium\n"),
+        );
+        fs::write(claude.join("chromium"), "not Chromium").unwrap();
+        let codex = scratch.project(
+            "codex",
+            &format!("AGENT codex:0.169.0\nOS {word}\nMODEL o3\n"),
+        );
+        scratch.build(&claude, &[]);
+        scratch.build(&codex, &[]);
+
+        assert_eq!(os_layers(&scratch, "claude"), pinned, "{word}");
+        assert_eq!(os_layers(&scratch, "codex"), pinned, "{word}");
+        let after: Vec<Vec<u8>> = (pinned.iter())
+            .map(|(_, digest)| stored(digest).unwrap())
+            .collect();
+        assert_eq!(after, before, "{word}");
+        let added = layer_image(&scratch, "claude", "ADD ./chromium /opt/chromium");
+        assert!(holds(&added, "not Chromium"));
     }
 }
 
@@ -2995,6 +3048,7 @@ fn a_rebuild_reuses_the_locked_commit_and_update_resolves_it_again() {
 // spec(Build): It records the resolved harness version and digest, the OS image digest, the commit for every source, and the digest of every file `ap` downloads.
 // spec(Build): A lockfile from before `ap` recorded the OS image gets the one `ap` pins.
 // spec(Build): Builds reuse locked resolutions; `ap update` resolves them again and rebuilds the agent.
+// spec(OS): Security fixes, including Chromium's, reach an agent when you update it to an image that has them.
 #[test]
 fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     let scratch = Scratch::new("os-locked");

@@ -535,6 +535,8 @@ fn run_agent(
     for server in &mut servers {
         wait_or_kill(server, deadline);
     }
+    // The run's record holds its status now.
+    execs.finish(runs::ATTACH_WAIT);
     // No server writes in them now.
     drop(run_states);
     drop(held);

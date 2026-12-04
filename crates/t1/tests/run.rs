@@ -1093,6 +1093,40 @@ fn ap_attach_shares_an_interactive_run_with_a_second_terminal() {
     assert_eq!(last.exit_status().code(), Some(STATUS));
 }
 
+// spec(ap attach): Only `ap run`'s terminal asks you about a URL that the guest asks to open, and keys from `ap attach` reach the harness while it does.
+#[test]
+fn only_ap_run_s_terminal_asks_about_a_url_and_an_attach_s_keys_reach_the_harness() {
+    let scratch = Scratch::new("attach-url");
+    scratch.build("open", &fake(""));
+    let (_, path) = fake_opener(&scratch);
+    let mut run = Interactive::start_with(&scratch, &["open"], size(24, 80), &[("PATH", &path)]);
+    run.wait_for_report();
+    let name = only_run(&scratch);
+    let mut attached = Interactive::attach(&scratch, &name, size(24, 80));
+
+    printed(
+        &scratch.exec(&name, &["xdg-open", "https://example.com/"], b""),
+        "",
+    );
+    let question = "ap: open in your browser? [y/N] ";
+    run.wait_for(question);
+    // The question holds back `ap run`'s output, not the attached
+    // terminal's, and only `ap run`'s terminal shows it.
+    attached.type_line("meanwhile");
+    attached.wait_for("typed meanwhile");
+    assert!(
+        !attached.screen().contains(question),
+        "{:?}",
+        attached.screen()
+    );
+    run.controller.write_all(b"n").unwrap();
+    run.wait_for("typed meanwhile");
+
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+    assert_eq!(attached.exit_status().code(), Some(STATUS));
+}
+
 /// How often [`ap_attach_streams_a_headless_run_s_output_from_then_on`]
 /// asks the harness for output, and how many times the harness answers.
 const ASK_EVERY: Duration = Duration::from_millis(100);

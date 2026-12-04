@@ -10,9 +10,9 @@
 //! terminal keeps the size of `ap run`'s. For a headless run, `ap attach`
 //! reads none of your input.
 //!
-//! `ap run` hangs up only when it exits, so `ap attach` then exits with the
-//! status the run process added to the run's record, as `ap ps -a` shows
-//! it, or with 125 if there is none. An `ap attach` that falls too far
+//! `ap run` hangs up once the run has ended, and the run process has added
+//! its status to the run's record, so `ap attach` then exits with that
+//! status, as `ap ps -a` shows it, or with 125 if there is none. An `ap attach` that falls too far
 //! behind the run's output is cut off, and exits with 125.
 
 use std::ffi::OsString;

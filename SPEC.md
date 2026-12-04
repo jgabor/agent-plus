@@ -695,6 +695,8 @@ and sends no input.
   running.
 - The harness's terminal keeps the size of `ap run`'s terminal, whatever
   the size of yours.
+- Only `ap run`'s terminal asks you about a URL that the guest asks to
+  open, and keys from `ap attach` reach the harness while it does.
 - If `ap attach` falls too far behind the run's output, it says so on
   standard error and exits with status 125, and the run goes on.
 - If the run has finished or doesn't exist, `ap attach` says so on

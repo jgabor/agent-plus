@@ -15,6 +15,7 @@ use common::fake_run::Scratch;
 mod common;
 
 /// The status `ap attach` exits with when `ap` fails.
+#[cfg(target_os = "linux")]
 const FAILED: u8 = 125;
 
 // spec(ap attach): For a headless run, it streams the output from then on, and sends no input.

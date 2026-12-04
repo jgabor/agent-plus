@@ -84,7 +84,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -494,8 +494,20 @@ pub struct Execs {
     /// The stream your keys go to the run process on, which `ap run` writes
     /// to as well, for an interactive run, and `None` for a headless one.
     keys: Option<Arc<Mutex<UnixStream>>>,
-    /// Output for the thread that writes to each `ap attach`.
-    attached: Mutex<Vec<SyncSender<FromRun>>>,
+    /// Each `ap attach` that still gets the run's output.
+    attached: Mutex<Vec<Attached>>,
+    /// A copy goes to the thread that writes to each `ap attach`, until the
+    /// run has ended, and [`Execs::finish`] waits for them all to go.
+    writing: Mutex<Option<mpsc::Sender<()>>>,
+    written: Mutex<Receiver<()>>,
+}
+
+/// One `ap attach`.
+struct Attached {
+    /// Output for the thread that writes to it.
+    output: SyncSender<FromRun>,
+    /// Whether it fell [`ATTACH_WINDOW`] messages behind, and was cut off.
+    behind: Arc<AtomicBool>,
 }
 
 /// One `ap exec`.
@@ -508,6 +520,10 @@ struct Client {
 /// How many messages of the run's output an `ap attach` may fall behind
 /// before it is cut off, so that it never holds back the run.
 const ATTACH_WINDOW: usize = 256;
+
+/// How long `ap run` waits, once the run has ended, for each `ap attach` to
+/// take the output it hasn't yet.
+pub const ATTACH_WAIT: Duration = Duration::from_secs(5);
 
 /// How many of an `ap exec`'s messages the guest hasn't taken.
 #[derive(Default)]
@@ -555,12 +571,15 @@ impl Execs {
         to_run: Arc<Mutex<UnixStream>>,
         keys: Option<Arc<Mutex<UnixStream>>>,
     ) -> Arc<Execs> {
+        let (writing, written) = mpsc::channel();
         let execs = Arc::new(Execs {
             to_run,
             clients: Mutex::new(BTreeMap::new()),
             next: AtomicU32::new(1),
             keys,
             attached: Mutex::new(Vec::new()),
+            writing: Mutex::new(Some(writing)),
+            written: Mutex::new(written),
         });
         let serving = Arc::clone(&execs);
         thread::spawn(move || {
@@ -608,46 +627,87 @@ impl Execs {
         if attached.is_empty() {
             return;
         }
-        attached.retain(|output| {
+        attached.retain(|attached| {
             let bytes = bytes.to_vec();
             let message = match stderr {
                 true => FromRun::Stderr(bytes),
                 false => FromRun::Stdout(bytes),
             };
-            output.try_send(message).is_ok()
+            match attached.output.try_send(message) {
+                Ok(()) => true,
+                Err(TrySendError::Full(_)) => {
+                    attached.behind.store(true, Ordering::Relaxed);
+                    false
+                }
+                Err(TrySendError::Disconnected(_)) => false,
+            }
         });
     }
 
-    fn attached(&self) -> MutexGuard<'_, Vec<SyncSender<FromRun>>> {
+    /// Lets each `ap attach` take the output it hasn't yet, then hangs up on
+    /// it, and waits for that for at most `wait`. `ap run` calls this once
+    /// the run has ended and its record holds its status, so an `ap attach`
+    /// that reads the end of its stream finds the status there. One that
+    /// attaches later gets no output.
+    pub fn finish(&self, wait: Duration) {
+        {
+            let mut attached = self.attached();
+            self.writing().take();
+            attached.clear();
+        }
+        let written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        // Nothing is sent: it ends once each writer has let go of its copy.
+        let _ = written.recv_timeout(wait);
+    }
+
+    fn attached(&self) -> MutexGuard<'_, Vec<Attached>> {
         self.attached.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn writing(&self) -> MutexGuard<'_, Option<mpsc::Sender<()>>> {
+        self.writing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Takes one `ap attach`: tells it whether the run is interactive, then
     /// sends it the run's output from then on, and passes the keys it sends
-    /// to the harness if the run is interactive. It is never hung up on
-    /// while it keeps up, so it reads the end of its stream only once this
-    /// process exits.
+    /// to the harness if the run is interactive. It is hung up on once it
+    /// falls behind, with the reason, or once [`Execs::finish`] says the
+    /// run has ended.
     fn attach(&self, stream: UnixStream) {
         let Ok(mut writer) = stream.try_clone() else {
             return;
         };
         let (output, shown) = mpsc::sync_channel(ATTACH_WINDOW);
         let interactive = FromRun::Attached(self.keys.is_some());
-        // Taken before it hears that it is, so it misses nothing after.
-        self.attached().push(output);
+        let behind = Arc::new(AtomicBool::new(false));
+        let writing = {
+            let mut attached = self.attached();
+            let writing = self.writing().clone();
+            // Taken before it hears that it is, so it misses nothing after,
+            // unless the run has ended.
+            if writing.is_some() {
+                attached.push(Attached {
+                    output,
+                    behind: Arc::clone(&behind),
+                });
+            }
+            writing
+        };
         thread::spawn(move || {
+            let _writing = writing;
             for message in [interactive].into_iter().chain(shown) {
                 if send_to_exec(&mut writer, &message).is_err() {
                     return;
                 }
             }
-            // Only [`Execs::show`] lets go of the other end, and only of
-            // one that fell behind. The run goes on without it.
-            let behind = "fell too far behind the run's output".to_owned();
-            let _ = send_to_exec(
-                &mut writer,
-                &FromRun::End(End::Failed(FAILED_STATUS, behind)),
-            );
+            if behind.load(Ordering::Relaxed) {
+                // The run goes on without it.
+                let reason = "fell too far behind the run's output".to_owned();
+                let _ = send_to_exec(
+                    &mut writer,
+                    &FromRun::End(End::Failed(FAILED_STATUS, reason)),
+                );
+            }
             let _ = writer.shutdown(Shutdown::Both);
         });
         let Some(keys) = &self.keys else {
@@ -1663,6 +1723,34 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_gets_the_output_it_has_not_taken_once_the_run_ends() {
+        let (execs, _run) = execs();
+        let (theirs, mut attach) = UnixStream::pair().unwrap();
+        execs.attach(theirs);
+        // Nothing reads `attach` yet, so the output waits for it.
+        let chunk = vec![b'x'; MAX_OUTPUT];
+        for _ in 0..ATTACH_WINDOW {
+            execs.show(false, &chunk);
+        }
+        let reading = thread::spawn(move || {
+            let mut read = || read_from_run(&mut attach).unwrap();
+            assert_eq!(read(), Some(FromRun::Attached(false)));
+            let mut written = 0;
+            loop {
+                match read() {
+                    Some(FromRun::Stdout(bytes)) if bytes == chunk => written += 1,
+                    None => return written,
+                    other => panic!("{other:?}"),
+                }
+            }
+        });
+        // A guard against a hang, far past what writing it takes.
+        execs.finish(Duration::from_secs(60));
+        assert_eq!(reading.join().unwrap(), ATTACH_WINDOW);
+    }
+
     // spec(ap attach): If `ap attach` falls too far behind the run's output, it says so on standard error and exits with status 125, and the run goes on.
     #[cfg(target_os = "linux")]
     #[test]
@@ -1834,12 +1922,15 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn execs_with(keys: Option<UnixStream>) -> (Arc<Execs>, UnixStream) {
         let (to_run, run) = UnixStream::pair().unwrap();
+        let (writing, written) = mpsc::channel();
         let execs = Arc::new(Execs {
             to_run: Arc::new(Mutex::new(to_run)),
             clients: Mutex::new(BTreeMap::new()),
             next: AtomicU32::new(1),
             keys: keys.map(|keys| Arc::new(Mutex::new(keys))),
             attached: Mutex::new(Vec::new()),
+            writing: Mutex::new(Some(writing)),
+            written: Mutex::new(written),
         });
         (execs, run)
     }

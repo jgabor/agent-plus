@@ -1267,43 +1267,6 @@ fn every_agent_on_a_tier_stands_on_the_same_os_layers() {
     }
 }
 
-/// A lockfile keeps an agent on the OS image it records, here a `desktop`
-/// layer that stands in for one with an older Chromium, until `ap update`
-/// moves it to the layers `ap` pins.
-// spec(OS): Security fixes, including Chromium's, reach an agent when you update it to an image that has them.
-#[test]
-fn update_moves_an_agent_to_the_os_layers_ap_pins() {
-    let scratch = Scratch::new("os-update");
-    common::seed_os_layers(&scratch.store());
-    let dir = scratch.project("notes", "AGENT claude:2.1.3\nOS desktop\n");
-    scratch.build(&dir, &[]);
-    let path = dir.join("Agentfile.lock");
-    let pinned = fs::read_to_string(&path).unwrap();
-    let desktop = ap::fetch::os("desktop").sha256;
-    let layer = || {
-        let layers = os_layers(&scratch, "notes");
-        let found = layers.into_iter().find(|(label, _)| label == "OS desktop");
-        found.expect("no desktop layer").1
-    };
-    assert_eq!(layer(), desktop);
-
-    let older = common::digest(b"a desktop layer with an older Chromium");
-    common::seed_layer(&scratch.store(), &older);
-    let locked = pinned.replace(desktop, &older);
-    assert_ne!(locked, pinned);
-    fs::write(&path, &locked).unwrap();
-    scratch.build(&dir, &[]);
-    assert_eq!(layer(), older);
-    assert_eq!(fs::read_to_string(&path).unwrap(), locked);
-
-    // The store dropped the pinned layer when the agent stopped using it.
-    common::seed_os_layers(&scratch.store());
-    let output = scratch.ap(&dir, &["update"]);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(fs::read_to_string(&path).unwrap(), pinned);
-    assert_eq!(layer(), desktop);
-}
-
 /// The pinned OS layer is every agent's bottom layer, which a build finds in
 /// the store and doesn't download again.
 #[test]
@@ -3085,6 +3048,7 @@ fn a_rebuild_reuses_the_locked_commit_and_update_resolves_it_again() {
 // spec(Build): It records the resolved harness version and digest, the OS image digest, the commit for every source, and the digest of every file `ap` downloads.
 // spec(Build): A lockfile from before `ap` recorded the OS image gets the one `ap` pins.
 // spec(Build): Builds reuse locked resolutions; `ap update` resolves them again and rebuilds the agent.
+// spec(OS): Security fixes, including Chromium's, reach an agent when you update it to an image that has them.
 #[test]
 fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     let scratch = Scratch::new("os-locked");

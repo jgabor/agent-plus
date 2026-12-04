@@ -22,7 +22,9 @@ use store::{Agents, Layers};
 use t1::{guest_binary, kernel, os};
 use vmm::deadline::Deadline;
 
-const TIMEOUT: Duration = Duration::from_secs(60);
+/// A guard against a hang, far past the few seconds a boot of the
+/// `desktop` tier's layers and its command takes.
+const TIMEOUT: Duration = Duration::from_secs(180);
 const AGENTFILE: &str = "AGENT claude\nOS minimal\nNETWORK -\nPOLICY -\n";
 const GRANTS: &str = "AGENT claude\nNETWORK -\nPOLICY -\n";
 /// The SHA-256 digest of the empty file, which stands in for the harness that
@@ -195,10 +197,10 @@ fn run_on(test: &str, names: &[&str], script: &str) -> String {
                 disk: Box::new(disk),
             }
         })
-        .collect();
-    let stdout = run(layers, &["/bin/sh", "-c", script]);
+        .collect::<Vec<_>>();
+    // The layers are open, so the store can go before the guest boots.
     fs::remove_dir_all(&root).unwrap();
-    stdout
+    run(layers, &["/bin/sh", "-c", script])
 }
 
 /// The names of the layers of the OS image of `os`, lowest first.

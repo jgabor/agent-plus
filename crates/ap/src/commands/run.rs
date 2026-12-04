@@ -856,19 +856,18 @@ pub(super) fn pass_keys(writer: Arc<Mutex<UnixStream>>, end: bool, asking: Optio
 /// next signal.
 pub(super) fn take_signals(writer: Option<Arc<Mutex<UnixStream>>>) {
     let (resizes, resized) = mpsc::channel();
-    thread::spawn(move || {
-        let Some(writer) = writer else {
-            return;
-        };
-        while resized.recv().is_ok() {
-            // Only the latest size matters.
-            while resized.try_recv().is_ok() {}
-            let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
-            if runs::send_resize(&mut *writer, terminal_size()).is_err() {
-                return;
+    if let Some(writer) = writer {
+        thread::spawn(move || {
+            while resized.recv().is_ok() {
+                // Only the latest size matters.
+                while resized.try_recv().is_ok() {}
+                let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
+                if runs::send_resize(&mut *writer, terminal_size()).is_err() {
+                    return;
+                }
             }
-        }
-    });
+        });
+    }
     thread::spawn(move || {
         let set = taken_signals();
         loop {

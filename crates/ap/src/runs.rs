@@ -169,8 +169,8 @@ const GRACE: Duration = Duration::from_secs(10);
 /// way out of the run process exits with it without reporting the end.
 pub const KILLED: u8 = 128 + 9;
 
-/// The status `ap exec` exits with when `ap` fails.
-const FAILED_STATUS: u8 = 125;
+/// The status `ap exec` and `ap attach` exit with when `ap` fails.
+pub const FAILED_STATUS: u8 = 125;
 
 /// The directory that holds the sockets of active runs: `ap` in
 /// `XDG_RUNTIME_DIR`, or, if that isn't an absolute path, `runtime` in the
@@ -1663,6 +1663,7 @@ mod tests {
         );
     }
 
+    // spec(ap attach): If `ap attach` falls too far behind the run's output, it says so on standard error and exits with status 125, and the run goes on.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_that_falls_behind_is_cut_off_and_the_run_goes_on() {

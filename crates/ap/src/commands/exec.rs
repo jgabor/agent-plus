@@ -23,9 +23,6 @@ use store::Runs;
 
 use super::run::{RawMode, pass_keys, take_signals, taken_signals, terminal_size};
 
-/// The status `ap exec` exits with when `ap` fails.
-const FAILED: u8 = 125;
-
 /// The arguments of `ap exec`.
 pub struct Args {
     run: OsString,
@@ -52,7 +49,7 @@ pub fn run(args: &Args) -> u8 {
         Ok(status) => status,
         Err(message) => {
             eprintln!("ap: {message}");
-            FAILED
+            runs::FAILED_STATUS
         }
     }
 }

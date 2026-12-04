@@ -8,78 +8,21 @@
     expect(dead_code, reason = "the tests that use them need Linux")
 )]
 
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Stdio;
 use std::thread::{self, JoinHandle};
 
 use ap::runs::{End, FromExec, FromRun, read_from_exec, send_to_exec};
+use common::fake_run::Scratch;
 use guest::linux::{open_terminal, take_terminal};
 use guest::protocol::{Exec, Size};
-use store::{Held, Runs};
+
+mod common;
 
 /// The status `ap exec` exits with when `ap` fails.
 const FAILED: i32 = 125;
-
-/// A test's own home, and the runtime directory `ap` uses without
-/// `XDG_RUNTIME_DIR`.
-struct Scratch {
-    home: PathBuf,
-    store: PathBuf,
-    runtime: PathBuf,
-}
-
-impl Scratch {
-    fn new(name: &str) -> Scratch {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join("exec")
-            .join(name);
-        let _ = fs::remove_dir_all(&root);
-        let home = root.join("home");
-        let store = home.join(".local/share/ap");
-        let runtime = store.join("runtime");
-        fs::create_dir_all(&runtime).unwrap();
-        Scratch {
-            home,
-            store,
-            runtime,
-        }
-    }
-
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ap"));
-        command.args(args).env_clear().env("HOME", &self.home);
-        command
-    }
-
-    /// Runs `ap` with only `HOME` in its environment, and `input` as its
-    /// standard input.
-    fn ap(&self, args: &[&str], input: &[u8]) -> Output {
-        let mut child = self
-            .command(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(input).unwrap();
-        child.wait_with_output().unwrap()
-    }
-
-    /// Records a run, and makes it active, with its socket. The run is
-    /// active until the returned hold drops.
-    fn run(&self) -> (String, Held, UnixListener) {
-        let runs = Runs::new(&self.store);
-        let run = runs.create("notes", 1_794_567_729_000_000_000).unwrap();
-        let record = runs.hold(&run.name).unwrap();
-        let dir = File::open(&self.runtime).unwrap();
-        let socket = ap::runs::short_path(&dir, &ap::runs::socket_name(&run.name));
-        (run.name, record, UnixListener::bind(socket).unwrap())
-    }
-}
 
 /// Plays `ap run` for one `ap exec`: takes its connection, and hands it to
 /// `serve`, which returns what it saw.

@@ -693,6 +693,10 @@ and sends no input.
 - When the run ends, `ap attach` exits with the run's exit status.
 - Ending `ap attach`, for example by closing its terminal, leaves the run
   running.
+- The harness's terminal keeps the size of `ap run`'s terminal, whatever
+  the size of yours.
+- If `ap attach` falls too far behind the run's output, it says so on
+  standard error and exits with status 125, and the run goes on.
 - If the run has finished or doesn't exist, `ap attach` says so on
   standard error and exits with status 125.
 - With `--gui`, `ap attach` also opens the run's desktop in a window, as

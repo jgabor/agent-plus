@@ -1056,6 +1056,7 @@ fn only_run(scratch: &Scratch) -> String {
 // spec(ap attach): For an interactive run, both terminals show the same screen, and keys from either reach the harness.
 // spec(ap attach): Ending `ap attach`, for example by closing its terminal, leaves the run running.
 // spec(ap attach): When the run ends, `ap attach` exits with the run's exit status.
+// spec(ap attach): The harness's terminal keeps the size of `ap run`'s terminal, whatever the size of yours.
 #[test]
 fn ap_attach_shares_an_interactive_run_with_a_second_terminal() {
     let scratch = Scratch::new("attach");
@@ -1066,7 +1067,11 @@ fn ap_attach_shares_an_interactive_run_with_a_second_terminal() {
 
     // Keys from either terminal reach the harness, and both show what it
     // draws.
-    let mut attached = Interactive::attach(&scratch, &name, size(24, 80));
+    // The harness's terminal keeps `ap run`'s size.
+    let mut attached = Interactive::attach(&scratch, &name, size(30, 100));
+    attached.type_line("size");
+    run.wait_for("size 24x80");
+    attached.wait_for("size 24x80");
     attached.type_line("from attach");
     run.wait_for("typed from attach");
     attached.wait_for("typed from attach");

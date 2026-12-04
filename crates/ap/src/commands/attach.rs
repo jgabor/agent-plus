@@ -24,9 +24,6 @@ use ap::runs::{self, End, FromRun};
 
 use super::run::{RawMode, pass_keys, take_signals, taken_signals};
 
-/// The status `ap attach` exits with when `ap` fails.
-const FAILED: u8 = 125;
-
 /// Reads `ap attach`'s arguments: one run's name. Anything else is bad
 /// usage.
 pub fn parse(args: &[OsString]) -> Option<String> {
@@ -42,7 +39,7 @@ pub fn run(name: &str) -> u8 {
         Ok(status) => status,
         Err(message) => {
             eprintln!("ap: {message}");
-            FAILED
+            runs::FAILED_STATUS
         }
     }
 }

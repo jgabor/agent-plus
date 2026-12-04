@@ -176,6 +176,10 @@ fn bad_arguments_print_usage_and_exit_2() {
         &["run", "a", "-i", "-i"],
         &["run", "--nope", "a"],
         &["run", "a", "--network", "+"],
+        // `-t` names the agent built from a path, and only once.
+        &["run", "a", "-t", "b"],
+        &["run", "./a", "-t"],
+        &["run", "./a", "-t", "b", "-t", "c"],
     ] {
         let output = scratch.ap(args, &[]);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
@@ -199,14 +203,88 @@ fn an_argument_that_isnt_a_path_names_a_built_agent() {
     assert_eq!(built.status.code(), Some(FAILED), "{built:?}");
     let stderr = String::from_utf8_lossy(&built.stderr);
     assert!(stderr.contains(PAST_CHECKS), "{stderr}");
+}
 
-    for path in ["./runnable", "../runnable", "/runnable", "~/runnable"] {
+/// The identity of the agent's record in the store, which a build that
+/// changes the agent replaces.
+#[cfg(target_os = "linux")]
+fn record(scratch: &Scratch, name: &str) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let path = scratch.home.join(".local/share/ap/agents").join(name);
+    fs::metadata(path).unwrap().ino()
+}
+
+// spec(Run): An argument that starts with `./`, `../`, `/`, or `~/` is a path to a directory with an Agentfile; `ap` rebuilds it if anything changed, then runs it.
+// spec(Run): The rebuild prints nothing on standard output.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_path_rebuilds_the_agent_if_anything_changed_then_runs_it() {
+    let scratch = Scratch::new("path");
+    scratch.build("runnable", RUNNABLE);
+    let built = record(&scratch, "runnable");
+    // Each names the directory the agent was built from, which is unchanged.
+    let absolute = scratch.root.join("runnable");
+    for path in [
+        "./runnable",
+        "../path/runnable",
+        absolute.to_str().unwrap(),
+        "~/../runnable",
+    ] {
         let output = scratch.ap(&["run", path, "-p", "hi"], &[]);
-        refused(
-            &output,
-            "running an agent from its directory is not built yet",
-        );
+        past_checks(&output);
+        assert!(output.stdout.is_empty(), "{path}: {output:?}");
+        assert_eq!(record(&scratch, "runnable"), built, "{path} rebuilt it");
     }
+
+    // A change is built before the run, which then has it: with a
+    // `PROMPT`, the run is headless, and needs no terminal.
+    refused(
+        &scratch.ap(&["run", "./runnable"], &[]),
+        "an interactive run needs a terminal on standard input",
+    );
+    let changed = format!("{RUNNABLE}PROMPT Look around.\n");
+    fs::write(absolute.join("Agentfile"), &changed).unwrap();
+    let output = scratch.ap(&["run", "./runnable"], &[]);
+    past_checks(&output);
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let rebuilt = record(&scratch, "runnable");
+    assert_ne!(rebuilt, built);
+
+    // A rebuild that widens a grant asks, as `ap build` does, and with no
+    // terminal to ask on, neither builds nor runs.
+    fs::write(
+        absolute.join("Agentfile"),
+        format!("{changed}ENV GREETING \"hi $WHO\"\n"),
+    )
+    .unwrap();
+    refused(
+        &scratch.ap(&["run", "./runnable"], &[("WHO", "you")]),
+        "asks for more than you approved:\n  VARIABLE WHO",
+    );
+    assert_eq!(record(&scratch, "runnable"), rebuilt);
+
+    refused(
+        &scratch.ap(&["run", "./missing", "-p", "hi"], &[]),
+        "missing isn't a directory",
+    );
+}
+
+// spec(Run): With a path, `ap run` takes `-t <name>`, like `ap build`.
+#[cfg(target_os = "linux")]
+#[test]
+fn with_a_path_t_names_the_agent() {
+    let scratch = Scratch::new("named");
+    scratch.build("runnable", RUNNABLE);
+    let output = scratch.ap(&["run", "-t", "other", "./runnable", "-p", "hi"], &[]);
+    past_checks(&output);
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let other = record(&scratch, "other");
+    past_checks(&scratch.ap(&["run", "other", "-p", "hi"], &[]));
+    assert_eq!(record(&scratch, "other"), other);
+    refused(
+        &scratch.ap(&["run", "./runnable", "-t", "No", "-p", "hi"], &[]),
+        "`No` isn't a name",
+    );
 }
 
 // spec(Run): **Exit status.** If `ap` fails before the harness starts, for example on a missing secret or a refused approval, it exits with status 125.
@@ -270,7 +348,7 @@ fn a_run_without_a_prompt_or_with_i_is_interactive_and_needs_a_terminal() {
 fn a_flag_that_isnt_built_yet_is_named() {
     let scratch = Scratch::new("flags");
     scratch.build("runnable", RUNNABLE);
-    let mut flags = vec!["-t", "--approve=grants"];
+    let mut flags = vec!["--approve=grants"];
     // No window opens on macOS yet.
     if cfg!(not(target_os = "linux")) {
         flags.push("--gui");

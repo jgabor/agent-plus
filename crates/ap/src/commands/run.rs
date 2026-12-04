@@ -1,5 +1,7 @@
 //! `ap run <agent> [-i] [-p <prompt>] [--share <path>] [--network=<rule>]...`,
-//! from SPEC.md's Run section. It names the run, and starts a run process
+//! from SPEC.md's Run section. An agent given as a path is built first, as
+//! [`super::build::rebuild`] says, and then run by the name the build gives
+//! it. It names the run, and starts a run process
 //! that boots the agent's layers in a new microVM and starts the harness
 //! there as the user `agent`, as [`ap::runs`] says. It streams the harness's
 //! output and exits with its status, or with 125 if the harness never
@@ -104,7 +106,7 @@
 //! reads nothing, and keeps the sign-in as above.
 
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::{CString, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::mem::MaybeUninit;
@@ -161,16 +163,19 @@ const HELD: usize = 1 << 20;
 
 /// The flags SPEC.md gives `ap run` that aren't built yet.
 #[cfg(target_os = "linux")]
-const FLAGS_NOT_BUILT: &[&str] = &["-t", "--approve"];
+const FLAGS_NOT_BUILT: &[&str] = &["--approve"];
 
 /// The flags SPEC.md gives `ap run` that aren't built yet. No window opens
 /// on macOS yet.
 #[cfg(not(target_os = "linux"))]
-const FLAGS_NOT_BUILT: &[&str] = &["-t", "--approve", "--gui"];
+const FLAGS_NOT_BUILT: &[&str] = &["--approve", "--gui"];
 
 /// The arguments of `ap run`.
 pub struct Args {
+    /// The agent's name, or the path to its directory.
     agent: OsString,
+    /// The name from `-t`, for the agent built from a path.
+    name: Option<String>,
     /// The prompt from `-p` or `--prompt`.
     prompt: Option<Vec<u8>>,
     /// Whether `-i` forces an interactive run.
@@ -191,9 +196,11 @@ pub struct Args {
 /// each at most once, `-p <prompt>` or `--prompt <prompt>` at most once, `--share
 /// <path>`, and `--network=<rule>`, in any order. A second `--share` fails the run, not the reading. A flag
 /// that isn't built yet stops the reading, because `ap run` fails on it
-/// anyway. Any other flag is bad usage.
+/// anyway. `-t <name>` comes at most once, and only with a path. Any other
+/// flag is bad usage.
 pub fn parse(args: &[OsString]) -> Option<Args> {
     let mut agent = None;
+    let mut tagged = None;
     let mut prompt = None;
     let mut interactive = false;
     let mut resume = false;
@@ -210,6 +217,7 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
         {
             return Some(Args {
                 agent: agent.unwrap_or_default(),
+                name: tagged,
                 prompt,
                 interactive,
                 resume,
@@ -231,14 +239,21 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
             resume = true;
         } else if arg == "--gui" && !gui {
             gui = true;
+        } else if arg == "-t" && tagged.is_none() {
+            tagged = Some(args.next()?.to_str()?.to_owned());
         } else if flag.starts_with(b"-") || agent.is_some() {
             return None;
         } else {
             agent = Some(arg.clone());
         }
     }
+    let agent = agent?;
+    if tagged.is_some() && !is_path(&agent) {
+        return None;
+    }
     Some(Args {
-        agent: agent?,
+        agent,
+        name: tagged,
         prompt,
         interactive,
         resume,
@@ -249,12 +264,22 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
     })
 }
 
+/// Whether `agent`, as typed, is a path to a directory with an Agentfile,
+/// and not an agent's name.
+fn is_path(agent: &OsStr) -> bool {
+    let agent = agent.as_bytes();
+    [&b"./"[..], b"../", b"/", b"~/"]
+        .iter()
+        .any(|prefix| agent.starts_with(prefix))
+}
+
 /// Runs the agent, and returns the harness's status, or `ap`'s own.
 pub fn run(args: &Args) -> u8 {
     let started = start(args).and_then(|prepared| {
-        let (root, layers, shares, start, network, injection, active, ports, desktop) = prepared;
+        let (name, root, layers, shares, start, network, injection, active, ports, desktop) =
+            prepared;
         let ran = run_agent(
-            &root, args, &layers, shares, start, &network, injection, ports, desktop,
+            &name, &root, args, &layers, shares, start, &network, injection, ports, desktop,
         );
         // The run is active in its history and its home until it has ended.
         if let Some(home) = &active.home
@@ -274,12 +299,13 @@ pub fn run(args: &Args) -> u8 {
     }
 }
 
-/// Names the run, starts its processes, and relays its output, filtered,
-/// until it ends. `shares` are its shares, opened, in share order, and
-/// `ports` its forwards, bound. A run with a `desktop` shows it in a window
+/// Names the run of the agent `name`, starts its processes, and relays its
+/// output, filtered, until it ends. `shares` are its shares, opened, in
+/// share order, and `ports` its forwards, bound. A run with a `desktop` shows it in a window
 /// with `--gui`, from once the request is sent until the run ends.
 #[expect(clippy::too_many_arguments, reason = "each is one part of the run")]
 fn run_agent(
+    name: &str,
     root: &Path,
     args: &Args,
     layers: &[LayerName],
@@ -293,13 +319,12 @@ fn run_agent(
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
-    let name = args.agent.to_string_lossy();
     // Held from before the run is recorded until its record is locked and
     // its run process has opened the layers, so `ap rm` and rebuilds wait,
     // and never find the run finished or free a layer it is about to read.
     let digests: Vec<&str> = layers.iter().map(|layer| layer.digest.as_str()).collect();
     let held_layers = ::store::Agents::new(root)
-        .hold_layers(&name, &digests)
+        .hold_layers(name, &digests)
         .map_err(fail("can't read the agent"))?
         .ok_or_else(|| {
             Error::Failed(format!(
@@ -308,7 +333,7 @@ fn run_agent(
         })?;
     let runs = ::store::Runs::new(root);
     let run = runs
-        .create(&name, started)
+        .create(name, started)
         .map_err(fail("can't record the run"))?;
     // Recorded before the run is active, so `ap ps` shows them with it.
     if !ports.is_empty() {
@@ -317,7 +342,7 @@ fn run_agent(
             .and_then(|record| ::store::record_ports(&record, &forwards))
             .map_err(fail("can't record the run"))?;
     }
-    let (shares, run_states) = keep_pending(root, &name, &runs, &run.name, shares)?;
+    let (shares, run_states) = keep_pending(root, name, &runs, &run.name, shares)?;
     // No process this one starts gets a hidden value, not even through the
     // environment it would inherit.
     let names: Vec<String> = (injection.secrets.iter())
@@ -463,7 +488,7 @@ fn run_agent(
     runs::send_request(&mut stream, layers, start).map_err(fail("lost the run"))?;
     let writer = stream.try_clone().map_err(fail("can't start the run"))?;
     let writer = Arc::new(Mutex::new(writer));
-    let window = screen.and_then(|screen| open_window(&name, &run.name, &screen, &writer));
+    let window = screen.and_then(|screen| open_window(name, &run.name, &screen, &writer));
     let execs = runs::Execs::serve(listener, Arc::clone(&writer));
     // SPEC.md's PORT: each one is forwarded for as long as the run lasts,
     // and its URL is printed before your terminal is in raw mode.
@@ -1178,10 +1203,11 @@ fn keep_pending(
     Ok((roots, run_states))
 }
 
-/// The store's root, the agent's layers, its shares' roots, how to start
+/// The agent's name, the store's root, the agent's layers, its shares' roots, how to start
 /// its harness, the network process's arguments, what it puts in requests,
 /// what the run holds while it is active, and its ports, bound.
 type Prepared = (
+    String,
     PathBuf,
     Vec<LayerName>,
     Vec<Opened>,
@@ -1283,6 +1309,16 @@ fn random_placeholder() -> io::Result<Vec<u8>> {
     Err(ap::not_on_macos())
 }
 
+/// Builds the agent in `dir` for the run, as `ap build` does, and returns
+/// its name.
+fn rebuild(dir: PathBuf, args: &Args) -> Result<String, Error> {
+    super::build::rebuild(dir, args.name.clone()).map_err(|message| {
+        // The run says `ap: ` before its errors, as most of the build's do.
+        let message = message.strip_prefix("ap: ").unwrap_or(&message);
+        Error::Failed(message.to_owned())
+    })
+}
+
 /// Everything the run needs before its VM starts.
 fn start(args: &Args) -> Result<Prepared, Error> {
     let fail = |message: String| Error::Failed(message);
@@ -1304,16 +1340,6 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             return Err(fail("`ap run --share` can appear only once".to_owned()));
         }
     };
-    let agent = args.agent.as_bytes();
-    if [&b"./"[..], b"../", b"/", b"~/"]
-        .iter()
-        .any(|prefix| agent.starts_with(prefix))
-    {
-        return Err(fail(
-            "running an agent from its directory is not built yet. Build it with `ap build`, then run it by name".to_owned(),
-        ));
-    }
-    let name = args.agent.to_string_lossy();
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let root = ap::store::default_root(
         std::env::var_os("XDG_DATA_HOME").as_deref(),
@@ -1322,6 +1348,14 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     .ok_or_else(|| {
         fail("HOME isn't an absolute path, so there's no place for the store".to_owned())
     })?;
+    // SPEC.md's Run: a path is built as `ap build` builds it, then run by
+    // the name the build gives it. The store's root needs an absolute
+    // `HOME`, so `~/` has one.
+    let name = match (args.agent.as_bytes().strip_prefix(b"~/"), &home) {
+        _ if !is_path(&args.agent) => args.agent.to_string_lossy().into_owned(),
+        (Some(rest), Some(home)) => rebuild(home.join(OsStr::from_bytes(rest)), args)?,
+        _ => rebuild(PathBuf::from(&args.agent), args)?,
+    };
     let missing = || {
         fail(format!(
             "no agent is named {name}. Build one with `ap build`"
@@ -1812,7 +1846,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     .map_err(fail)?;
     let desktop = settings.os == Os::Desktop;
     Ok((
-        root, layers, roots, start, network, injection, active, ports, desktop,
+        name, root, layers, roots, start, network, injection, active, ports, desktop,
     ))
 }
 

@@ -147,12 +147,33 @@ pub fn parse_update(args: &[OsString]) -> Option<Args> {
 /// to standard output, and warnings and errors to standard error.
 pub fn run(args: &Args) -> u8 {
     match build(args) {
-        Ok(()) => 0,
+        Ok((name, lines)) => {
+            for line in lines {
+                println!("{line}");
+            }
+            println!("agent {name}");
+            0
+        }
         Err(message) => {
             eprintln!("{message}");
             1
         }
     }
+}
+
+/// Builds the agent in `dir` for `ap run <path>`, named `name` or else
+/// after the directory, as `ap build` does, and returns its name. What
+/// `ap build` prints on standard output, it leaves out.
+pub fn rebuild(dir: PathBuf, name: Option<String>) -> Result<String, String> {
+    let args = Args {
+        update: false,
+        strict: false,
+        replace: false,
+        approve: None,
+        name,
+        dir: Some(dir),
+    };
+    build(&args).map(|(name, _)| name)
 }
 
 /// One layer the agent needs.
@@ -181,7 +202,8 @@ enum Content {
     Repo(source::Repo, PathBuf),
 }
 
-fn build(args: &Args) -> Result<(), String> {
+/// Builds the agent, and returns its name and what each layer did.
+fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     let (path, context) = match &args.dir {
         Some(dir) => {
             if !fs::metadata(dir).is_ok_and(|metadata| metadata.is_dir()) {
@@ -507,11 +529,7 @@ fn build(args: &Args) -> Result<(), String> {
         lock.write(&lock_path)
             .map_err(|error| format!("ap: {error}"))?;
     }
-    for line in lines {
-        println!("{line}");
-    }
-    println!("agent {name}");
-    Ok(())
+    Ok((name, lines))
 }
 
 const NAME_RULE: &str = "A name is 1 to 63 lowercase letters, digits, and `-`, starting and ending with a letter or digit";

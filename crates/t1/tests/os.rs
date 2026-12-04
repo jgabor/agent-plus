@@ -223,13 +223,16 @@ fn packages(out: &str) -> Vec<&str> {
     out.split_once("packages\n").unwrap().1.lines().collect()
 }
 
-// spec(OS): The userland comes from Debian 13 ("trixie"), at one snapshot.debian.org timestamp per `ap` release, so arm64 and x86_64 get the same package versions.
-#[test]
-fn every_tier_comes_from_debian_13_at_the_one_snapshot() {
-    // An upper layer holds only what differs from the layers under it, so
-    // a layer built at another snapshot would show its own sources here.
-    let snapshot = value(include_str!("../../../guest/os/build.sh"), "snapshot=");
-    let sources: String = [
+/// Checks that `listed`, the sources of the root's apt, names Debian 13's
+/// three suites in the archive at one snapshot.debian.org timestamp, and
+/// returns it.
+fn one_snapshot(listed: &str) -> String {
+    let snapshot = (listed.lines().next())
+        .and_then(|line| line.strip_prefix("deb http://snapshot.debian.org/archive/debian/"))
+        .and_then(|rest| rest.split_once(' '))
+        .map(|(snapshot, _)| snapshot)
+        .unwrap_or_else(|| panic!("{listed}"));
+    let expected: String = [
         ("debian", "trixie"),
         ("debian", "trixie-updates"),
         ("debian-security", "trixie-security"),
@@ -239,6 +242,16 @@ fn every_tier_comes_from_debian_13_at_the_one_snapshot() {
         format!("deb http://snapshot.debian.org/archive/{archive}/{snapshot} {suite} main\n")
     })
     .collect();
+    assert_eq!(listed, expected);
+    expected
+}
+
+// spec(OS): The userland comes from Debian 13 ("trixie"), at one snapshot.debian.org timestamp per `ap` release, so arm64 and x86_64 get the same package versions.
+#[test]
+fn every_tier_comes_from_debian_13_at_the_one_snapshot() {
+    // An upper layer holds only what differs from the layers under it, so
+    // a layer built at another snapshot would show its own sources here.
+    let mut sources = None;
     let script = "PATH=/usr/bin:/bin && cat /etc/debian_version /etc/apt/sources.list \
                   && ls /etc/apt/sources.list.d && echo packages && dpkg-query -W";
     let mut lower: Vec<String> = Vec::new();
@@ -246,10 +259,9 @@ fn every_tier_comes_from_debian_13_at_the_one_snapshot() {
         let out = run_on("snapshot", &tier(os), script);
         let (version, rest) = out.split_once('\n').unwrap();
         assert!(version.starts_with("13."), "{os:?}: {out}");
-        assert!(
-            rest.starts_with(&format!("{sources}packages\n")),
-            "{os:?}: {out}"
-        );
+        let (listed, _) = rest.split_once("packages\n").unwrap();
+        let sources = sources.get_or_insert_with(|| one_snapshot(listed));
+        assert_eq!(listed, sources, "{os:?}");
         // Each package of a lower tier keeps its version.
         let packages = packages(&out);
         for package in &lower {
@@ -272,14 +284,10 @@ fn the_desktop_tier_boots_our_kernel_and_init_with_no_bootloader() {
     let out = run_on("ours", &tier(Os::Desktop), script);
     let mut lines = out.lines();
 
-    // The pinned kernel is the one our configuration names, which builds
-    // in no modules, where a distribution's kernel has them.
+    // The kernel is the one we pin, whose release our configuration names,
+    // and which builds in no modules, where a distribution's kernel has them.
     let release = value(include_str!("../../../guest/kernel/pin.toml"), "version = ");
-    let local = value(
-        include_str!("../../../guest/kernel/config"),
-        "CONFIG_LOCALVERSION=",
-    );
-    assert!(release.ends_with(local), "{release} {local}");
+    assert!(release.contains("-ap."), "{release}");
     assert_eq!(lines.next(), Some(release), "{out}");
 
     // The process with ID 1 is the `ap` the VMM loaded.

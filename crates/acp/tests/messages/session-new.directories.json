@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":9,"method":"session/new","params":{"cwd":"/work/project","mcpServers":[],"additionalDirectories":["/work/shared"],"systemPrompt":{"mode":"append","content":[{"type":"text","text":"Be brief."}]}}}

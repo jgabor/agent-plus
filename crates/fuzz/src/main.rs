@@ -2,10 +2,10 @@
 //! the first panic. It needs no fuzzing engine, so it builds on stable. Where
 //! httparse, hyper, h2, iri-string, smoltcp, yaml-rust2's loader,
 //! serde_json, png, tiny-skia, agent-client-protocol, `git`, or `sha1sum`
-//! does the same job, a
-//! target compares the two. miniz_oxide compresses the loose objects that
-//! `crates/git` and `git` both read. Those crates are pure Rust, so the
-//! fuzzer adds no C to the tree. A run is reproduced by passing its seed again.
+//! does the same job, a target compares the two. miniz_oxide compresses the
+//! loose objects that `crates/git` and `git` both read. Those crates are pure
+//! Rust, so the fuzzer adds no C to the tree. A run is reproduced by passing
+//! its seed again.
 
 #![forbid(unsafe_code)]
 
@@ -2394,7 +2394,8 @@ fn acp_input(input: &str) -> bool {
 /// What ours writes of `message`, which is on one line, and which ours
 /// reads back as `message`.
 fn same_acp(message: &acp::Message) -> String {
-    let written = message.write();
+    let written = (message.write())
+        .unwrap_or_else(|refusal| panic!("ours refuses to write what it read: {refusal:?}"));
     assert!(!written.contains('\n'), "{written}");
     assert_eq!(
         acp::read(written.as_bytes()).as_ref(),

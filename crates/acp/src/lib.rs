@@ -7,7 +7,8 @@
 //! limit, one that names a member twice, and a method that `ap` doesn't
 //! know. A member that no method reads is ignored, as a newer minor version
 //! of ACP may add one. [`Message::write`] writes a message as JSON on one
-//! line, as ACP's transport carries it.
+//! line, as ACP's transport carries it, and refuses one that [`read`] would
+//! refuse for its length or its depth.
 //!
 //! The types hold what `ap` reads or writes of each message, and no more.
 //! A response carries no method, so [`Answer::read`] reads one's result by
@@ -220,7 +221,7 @@ pub fn read(bytes: &[u8]) -> Result<Message, Refusal> {
         None => None,
     };
     let Some(method) = message.get("method") else {
-        return response(&message, id.ok_or(Refusal::NotMessage)?);
+        return response(message, id.ok_or(Refusal::NotMessage)?);
     };
     let method = method.as_str().ok_or(Refusal::NotMessage)?;
     let Some(known) = Method::from_name(method) else {
@@ -251,11 +252,24 @@ pub fn read(bytes: &[u8]) -> Result<Message, Refusal> {
     }
 }
 
-fn response(message: &Value, id: Id) -> Result<Message, Refusal> {
-    let result = match (message.get("result"), message.get("error")) {
-        (Some(result), None) => Ok(result.clone()),
+/// A response, which takes the result out of `message`, a JSON-RPC message
+/// with no member named twice.
+fn response(message: Value, id: Id) -> Result<Message, Refusal> {
+    let Value::Object(members) = message else {
+        return Err(Refusal::NotMessage);
+    };
+    let (mut result, mut error) = (None, None);
+    for (name, value) in members {
+        match name.as_str() {
+            "result" => result = Some(value),
+            "error" => error = Some(value),
+            _ => {}
+        }
+    }
+    let result = match (result, error) {
+        (Some(result), None) => Ok(result),
         (None, Some(error)) => {
-            let error = Object::new(error, "error").map_err(|_| Refusal::NotMessage)?;
+            let error = Object::new(&error, "error").map_err(|_| Refusal::NotMessage)?;
             let read = || {
                 Ok::<_, Invalid>(Error {
                     code: error.integer("code", i32::MIN.into(), i32::MAX.into())? as i32,
@@ -442,8 +456,11 @@ impl Answer {
 }
 
 impl Message {
-    /// The message as JSON on one line, with no line feed at its end.
-    pub fn write(&self) -> String {
+    /// The message as JSON on one line, with no line feed at its end. It is
+    /// refused as [`read`] would refuse it, if it is longer than
+    /// [`MAX_MESSAGE`], or nests deeper than the JSON reader allows, as a
+    /// tool's input can.
+    pub fn write(&self) -> Result<String, Refusal> {
         let message = Members::new().with("jsonrpc", string("2.0"));
         let message = match self {
             Message::Request { id, request } => message
@@ -467,6 +484,10 @@ impl Message {
                 }
             }
         };
-        fields::write(&message.into())
+        let text = fields::write(&message.into()).ok_or(Refusal::NotJson)?;
+        match text.len() {
+            0..=MAX_MESSAGE => Ok(text),
+            _ => Err(Refusal::TooLong),
+        }
     }
 }

@@ -179,10 +179,11 @@ impl<'a> Object<'a> {
     }
 }
 
-/// A JSON number that is a whole number, written as one.
+/// A JSON number that is a whole number, written as one: `i64`'s parser
+/// refuses a fraction and an exponent.
 pub(crate) fn integer(value: &Value) -> Option<i64> {
     match value {
-        Value::Number(text) if !text.contains(['.', 'e', 'E']) => text.parse().ok(),
+        Value::Number(text) => text.parse().ok(),
         _ => None,
     }
 }
@@ -237,27 +238,37 @@ pub(crate) fn strings(texts: &[String]) -> Value {
     Value::Array(texts.iter().map(|text| string(text)).collect())
 }
 
+/// How deeply arrays and objects may nest, as the JSON reader in
+/// `extensions::json` allows. A test holds the two to the same limit.
+pub(crate) const MAX_DEPTH: usize = 64;
+
 /// `value` as JSON text on one line: a string escapes every control
-/// character, so no line feed is written.
-pub fn write(value: &Value) -> String {
+/// character, so no line feed is written. `None` if arrays and objects nest
+/// deeper than [`MAX_DEPTH`], which the reader would refuse. A number is
+/// written as its text, as the reader keeps it.
+pub(crate) fn write(value: &Value) -> Option<String> {
     let mut text = String::new();
-    write_into(value, &mut text);
-    text
+    write_into(value, &mut text, 0).then_some(text)
 }
 
-fn write_into(value: &Value, text: &mut String) {
+/// Writes `value`, which `depth` arrays and objects hold, and returns
+/// whether it nests within [`MAX_DEPTH`].
+fn write_into(value: &Value, text: &mut String, depth: usize) -> bool {
     match value {
         Value::Null => text.push_str("null"),
         Value::Bool(value) => text.push_str(if *value { "true" } else { "false" }),
         Value::Number(number) => text.push_str(number),
         Value::String(string) => text.push_str(&json::string(string)),
+        Value::Array(_) | Value::Object(_) if depth >= MAX_DEPTH => return false,
         Value::Array(values) => {
             text.push('[');
             for (at, value) in values.iter().enumerate() {
                 if at > 0 {
                     text.push(',');
                 }
-                write_into(value, text);
+                if !write_into(value, text, depth + 1) {
+                    return false;
+                }
             }
             text.push(']');
         }
@@ -269,9 +280,12 @@ fn write_into(value: &Value, text: &mut String) {
                 }
                 text.push_str(&json::string(name));
                 text.push(':');
-                write_into(value, text);
+                if !write_into(value, text, depth + 1) {
+                    return false;
+                }
             }
             text.push('}');
         }
     }
+    true
 }

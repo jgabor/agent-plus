@@ -145,6 +145,7 @@ fn text<'a>(value: &'a Value, path: &[&str]) -> &'a str {
 
 // spec(OS): **Computer use.** In the `desktop` tier, the guest's built-in MCP server (see [Agents calling agents](#agents-calling-agents)) gives every harness computer-use tools for the agent's own desktop.
 // spec(Agents calling agents): The server is named `ap`, and serves MCP's streamable HTTP transport at `http://127.0.0.1:999/mcp` in the guest.
+// spec(Agents calling agents): In the `desktop` tier, the same server provides the computer-use tools (see [OS](#os)).
 // spec(OS): | `screenshot` | none | Returns the whole screen as a PNG |
 // spec(OS): | `pointer_move` | `x` and `y` | Moves the pointer |
 // spec(OS): | `click` | `x`, `y`, and optionally `button` (`left`, `middle`, or `right`, `left` by default) and `count` (1 by default, 2 for a double click) | Moves the pointer there and clicks |
@@ -224,7 +225,7 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
     );
     let answers: Vec<(u16, Value)> = answers.into_iter().map(answer).collect();
 
-    // It answers `initialize` with its name, and lists the nine tools.
+    // It answers `initialize` with its name, and lists every tool.
     assert_eq!(answers[0].0, 200);
     assert_eq!(text(&answers[0].1, &["result", "serverInfo", "name"]), "ap");
     assert_eq!(

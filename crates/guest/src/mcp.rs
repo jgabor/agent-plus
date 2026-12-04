@@ -1324,6 +1324,28 @@ mod tests {
         );
     }
 
+    /// The tool names in each of the tool tables under SPEC.md's `OS`, in
+    /// order: the pixel-level tools first, then the compositor's. It reads
+    /// SPEC.md when it runs, because the journey counts each `include_str!`
+    /// in a crate it builds as an input of its binaries.
+    fn os_tables() -> Vec<Vec<String>> {
+        let spec =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../SPEC.md")).unwrap();
+        let os = spec.split("\n### OS\n").nth(1).unwrap();
+        let os = os.split("\n### ").next().unwrap();
+        let tables = os.split("| Tool | Arguments | What it does |\n").skip(1);
+        let names = |table: &str| -> Vec<String> {
+            (table.lines())
+                .skip(1)
+                .take_while(|row| row.starts_with('|'))
+                .map(|row| row.split('`').nth(1).unwrap().to_owned())
+                .collect()
+        };
+        tables.map(names).collect()
+    }
+
+    // spec(Agents calling agents): In the `desktop` tier, the same server provides the computer-use tools (see [OS](#os)).
+    // spec(OS): The compositor knows more than pixels, so it adds tools that replace the usual loop of screenshot, guess, click, and sleep.
     #[test]
     fn tools_list_names_each_computer_use_tool_and_its_arguments() {
         let answer = result(&post(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#));
@@ -1386,6 +1408,20 @@ mod tests {
                     &["window", "element", "action"]
                 ),
                 tool("batch", &["steps"], &["steps"]),
+            ]
+        );
+
+        // They are every tool in SPEC.md's two tables, and the compositor's
+        // table adds its nine beside the pixel-level ones.
+        let tables = os_tables();
+        let listed: Vec<&String> = tools.iter().map(|(name, ..)| name).collect();
+        assert_eq!(listed, tables.iter().flatten().collect::<Vec<_>>());
+        assert_eq!(tables.len(), 2);
+        assert_eq!(
+            tables[1],
+            [
+                "windows", "launch", "focus", "move", "close", "capture", "ui_tree", "ui_act",
+                "batch"
             ]
         );
     }

@@ -439,7 +439,8 @@ directory) and writes an image into the local store.
 - **Name or path.** An argument that starts with `./`, `../`, `/`, or `~/`
   is a path to a directory with an Agentfile; `ap` rebuilds it if anything
   changed, then runs it. With a path, `ap run` takes `-t <name>`, like
-  `ap build`. Anything else is an agent name.
+  `ap build`. The rebuild prints nothing on standard output. Anything else
+  is an agent name.
 - **Run name.** Every run has a name of 8 characters from
   `0123456789abcdefghijklmnopqrstuvwxyz`, such as `k3x9q2mf`. `ap` picks the
   name at random, and picks again if the store already has a run with that

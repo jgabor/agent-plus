@@ -77,14 +77,15 @@ fn theirs(method: Method, text: &str) -> Json {
 
 /// What ours writes of `message`, with `answer` as its result.
 fn write(message: &Message, answer: Option<&Answer>) -> String {
-    match (message, answer) {
+    let written = match (message, answer) {
         (Message::Response { id, .. }, Some(answer)) => Message::Response {
             id: id.clone(),
             result: Ok(answer.value()),
         }
         .write(),
         _ => message.write(),
-    }
+    };
+    written.unwrap_or_else(|refusal| panic!("ours refuses to write {message:?}: {refusal:?}"))
 }
 
 #[test]
@@ -149,6 +150,20 @@ fn each_method_of_acp_s_is_in_its_schema_and_each_of_ap_s_is_an_extension() {
     }
 }
 
+#[test]
+fn each_error_code_is_acp_s() {
+    use agent_client_protocol::v1::schema::ErrorCode;
+    for (ours, theirs) in [
+        (acp::Error::PARSE, ErrorCode::ParseError),
+        (acp::Error::INVALID_REQUEST, ErrorCode::InvalidRequest),
+        (acp::Error::METHOD_NOT_FOUND, ErrorCode::MethodNotFound),
+        (acp::Error::INVALID_PARAMS, ErrorCode::InvalidParams),
+        (acp::Error::INTERNAL, ErrorCode::InternalError),
+    ] {
+        assert_eq!(ours, i32::from(theirs));
+    }
+}
+
 /// The values that the schema's definition `name` lists, one in each branch
 /// of its `oneOf`.
 fn listed(definitions: &Json, name: &str) -> Vec<String> {
@@ -207,7 +222,7 @@ fn each_set_of_names_is_the_one_the_schema_lists() {
 
 /// Where each object in a fixture is, the schema's definition of it, and
 /// the member that picks that definition from the ones its parent allows.
-const OBJECTS: [(&str, &str, &str, Option<&str>); 29] = [
+const OBJECTS: [(&str, &str, &str, Option<&str>); 30] = [
     (
         "initialize.request.json",
         "/params",
@@ -228,6 +243,12 @@ const OBJECTS: [(&str, &str, &str, Option<&str>); 29] = [
     ),
     (
         "session-new.request.json",
+        "/params",
+        "NewSessionRequest",
+        None,
+    ),
+    (
+        "session-new.directories.json",
         "/params",
         "NewSessionRequest",
         None,

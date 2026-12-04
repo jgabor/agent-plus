@@ -1,7 +1,10 @@
 //! The reader refuses what is too long, too deep, ambiguous, or unknown, and
 //! keeps a request's ID where the refusal can be answered.
 
-use acp::{Content, Error, Id, Message, Method, Notification, Refusal, Request, read};
+use acp::{
+    Content, Error, Id, Message, Method, Notification, Refusal, Request, SessionUpdate,
+    ToolCallUpdate, ToolContent, Value, read,
+};
 
 /// A prompt whose text is `text`, which the reader takes.
 fn prompt(text: &str) -> String {
@@ -197,7 +200,45 @@ fn a_message_is_written_on_one_line() {
             prompt: vec![Content::Text(text.to_string())],
         },
     };
-    let written = message.write();
+    let written = message.write().unwrap();
     assert!(!written.contains(['\n', '\r', '\u{85}']), "{written}");
     assert_eq!(read(written.as_bytes()), Ok(message));
+}
+
+/// An update of a tool call, whose input is `depth` arrays, one inside the
+/// next, and whose new text is `text`.
+fn update(depth: usize, text: &str) -> Message {
+    let mut input = Value::Array(Vec::new());
+    for _ in 1..depth {
+        input = Value::Array(vec![input]);
+    }
+    Message::Notification(Notification::Update {
+        session_id: "s".to_string(),
+        update: SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+            id: "c".to_string(),
+            content: Some(vec![ToolContent::Diff {
+                path: "/a".to_string(),
+                old_text: None,
+                new_text: text.to_string(),
+            }]),
+            raw_input: Some(input),
+            ..ToolCallUpdate::default()
+        }),
+    })
+}
+
+/// The writer refuses what the reader would, so that the other end of a
+/// connection never gets a message that it refuses.
+#[test]
+fn a_message_the_reader_would_refuse_is_not_written() {
+    let written = update(61, "").write().unwrap();
+    assert_eq!(read(written.as_bytes()), Ok(update(61, "")));
+    assert_eq!(update(62, "").write(), Err(Refusal::NotJson));
+    let shell = written.len();
+    let longest = update(61, &"a".repeat(acp::MAX_MESSAGE - shell));
+    let written = longest.write().unwrap();
+    assert_eq!(written.len(), acp::MAX_MESSAGE);
+    assert_eq!(read(written.as_bytes()), Ok(longest));
+    let longer = update(61, &"a".repeat(acp::MAX_MESSAGE - shell + 1));
+    assert_eq!(longer.write(), Err(Refusal::TooLong));
 }

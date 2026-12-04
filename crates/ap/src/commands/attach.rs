@@ -12,8 +12,9 @@
 //!
 //! `ap run` hangs up once the run has ended, and the run process has added
 //! its status to the run's record, so `ap attach` then exits with that
-//! status, as `ap ps -a` shows it, or with 125 if there is none. An `ap attach` that falls too far
-//! behind the run's output is cut off, and exits with 125.
+//! status, as `ap ps -a` shows it, or with 125 if there is none. An `ap
+//! attach` that falls too far behind the run's output is cut off, and exits
+//! with 125.
 
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};

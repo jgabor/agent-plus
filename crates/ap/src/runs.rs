@@ -685,11 +685,12 @@ impl Execs {
             let writing = self.writing().clone();
             // Taken before it hears that it is, so it misses nothing after,
             // unless the run has ended.
-            if writing.is_some() {
-                attached.push(Attached {
+            match writing {
+                Some(_) => attached.push(Attached {
                     output,
                     behind: Arc::clone(&behind),
-                });
+                }),
+                None => drop(output),
             }
             writing
         };
@@ -1734,21 +1735,30 @@ mod tests {
         for _ in 0..ATTACH_WINDOW {
             execs.show(false, &chunk);
         }
-        let reading = thread::spawn(move || {
-            let mut read = || read_from_run(&mut attach).unwrap();
-            assert_eq!(read(), Some(FromRun::Attached(false)));
-            let mut written = 0;
-            loop {
-                match read() {
-                    Some(FromRun::Stdout(bytes)) if bytes == chunk => written += 1,
-                    None => return written,
-                    other => panic!("{other:?}"),
-                }
-            }
+        // The run ends while the output still waits. Once `finish` returns,
+        // no writer is left, so `ap run` can exit. The limit is a guard
+        // against a hang, far past what writing it takes.
+        let finishing = Arc::clone(&execs);
+        let finished = thread::spawn(move || {
+            finishing.finish(Duration::from_secs(60));
+            let written = finishing.written.lock().unwrap();
+            written.try_recv()
         });
-        // A guard against a hang, far past what writing it takes.
-        execs.finish(Duration::from_secs(60));
-        assert_eq!(reading.join().unwrap(), ATTACH_WINDOW);
+        let mut read = || read_from_run(&mut attach).unwrap();
+        assert_eq!(read(), Some(FromRun::Attached(false)));
+        let mut written = 0;
+        loop {
+            match read() {
+                Some(FromRun::Stdout(bytes)) if bytes == chunk => written += 1,
+                None => break,
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(written, ATTACH_WINDOW);
+        assert_eq!(
+            finished.join().unwrap(),
+            Err(mpsc::TryRecvError::Disconnected)
+        );
     }
 
     // spec(ap attach): If `ap attach` falls too far behind the run's output, it says so on standard error and exits with status 125, and the run goes on.

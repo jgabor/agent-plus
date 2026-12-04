@@ -1325,9 +1325,11 @@ mod tests {
     }
 
     /// The tool names in each of the tool tables under SPEC.md's `OS`, in
-    /// order: the pixel-level tools first, then the compositor's.
+    /// order: the pixel-level tools first, then the compositor's. It reads
+    /// SPEC.md when it runs, so that no binary of the guest's includes it.
     fn os_tables() -> Vec<Vec<String>> {
-        let spec = include_str!("../../../SPEC.md");
+        let spec =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../SPEC.md")).unwrap();
         let os = spec.split("\n### OS\n").nth(1).unwrap();
         let os = os.split("\n### ").next().unwrap();
         let tables = os.split("| Tool | Arguments | What it does |\n").skip(1);

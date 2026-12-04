@@ -84,7 +84,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -141,6 +141,11 @@ const EVENTS: u8 = 19;
 /// The keymap of your keyboard layout, from `ap run`'s window, for the
 /// desktop.
 const KEYMAP: u8 = 20;
+/// `ap attach` asks for the run's output, and an interactive run's keys.
+const ATTACH: u8 = 21;
+/// `ap run` has taken an `ap attach`, and says whether the run is
+/// interactive.
+const ATTACHED: u8 = 22;
 
 /// How long `ap run` waits for the one connection to a sign-in's callback,
 /// by **Sign-in** under SPEC.md's Run section.
@@ -214,6 +219,9 @@ pub enum FromRun {
     ForExec(u32, u8, Vec<u8>),
     /// A program in the guest asks to open this URL, which `ap run` checks.
     Open(Vec<u8>),
+    /// `ap run` has taken an `ap attach`, and says whether the run is
+    /// interactive. Only `ap attach` reads it, first.
+    Attached(bool),
 }
 
 /// What a run's log holds.
@@ -372,6 +380,13 @@ pub fn send_stop(stream: &mut impl Write) -> io::Result<()> {
     stream.write_all(&message)
 }
 
+/// Sends `ap run` a request to attach to the run.
+pub fn send_attach(stream: &mut impl Write) -> io::Result<()> {
+    let mut message = Vec::new();
+    push_frame(&mut message, ATTACH, &[]);
+    stream.write_all(&message)
+}
+
 /// Sends `ap run` the end of the command's input.
 pub fn send_end_of_input(stream: &mut impl Write) -> io::Result<()> {
     let mut message = Vec::new();
@@ -388,6 +403,8 @@ pub enum FromExec {
     Resize(Size),
     /// From `ap stop`, not `ap exec`.
     Stop,
+    /// From `ap attach`, which sends only [`FromExec::Input`] after it.
+    Attach,
 }
 
 /// Reads what `ap exec` sends next. The end of the stream is `None`.
@@ -408,11 +425,12 @@ pub fn read_from_exec(stream: &mut impl Read) -> io::Result<Option<FromExec>> {
             columns: u16::from_le_bytes([*c, *d]),
         }),
         (STOP, []) => FromExec::Stop,
+        (ATTACH, []) => FromExec::Attach,
         _ => return Err(bad_message()),
     }))
 }
 
-/// Sends `ap exec` what its command did.
+/// Sends `ap exec` what its command did, or `ap attach` what the run does.
 pub fn send_to_exec(stream: &mut impl Write, message: &FromRun) -> io::Result<()> {
     let mut frame = Vec::new();
     match message {
@@ -426,6 +444,7 @@ pub fn send_to_exec(stream: &mut impl Write, message: &FromRun) -> io::Result<()
                 &[&[*status], reason.as_bytes()].concat(),
             );
         }
+        FromRun::Attached(interactive) => push_frame(&mut frame, ATTACHED, &[(*interactive).into()]),
         FromRun::ForExec(..) | FromRun::Open(_) => return Err(bad_message()),
     }
     stream.write_all(&frame)
@@ -449,6 +468,7 @@ pub fn read_from_run(stream: &mut impl Read) -> io::Result<Option<FromRun>> {
             FromRun::ForExec(u32::from_le_bytes([*a, *b, *c, *d]), *tag, rest.to_vec())
         }
         (OPEN, _) => FromRun::Open(body),
+        (ATTACHED, [interactive @ (0 | 1)]) => FromRun::Attached(*interactive == 1),
         _ => return Err(bad_message()),
     }))
 }
@@ -463,12 +483,17 @@ fn push_exec_frame(message: &mut Vec<u8>, id: u32, tag: u8, body: &[u8]) {
 }
 
 /// The `ap exec`s of a run, which `ap run` takes from the run's socket and
-/// relays to the run process, and the `ap stop`s.
+/// relays to the run process, and the `ap stop`s and `ap attach`es.
 pub struct Execs {
     /// The stream to the run process, which `ap run` writes to as well.
     to_run: Arc<Mutex<UnixStream>>,
     clients: Mutex<BTreeMap<u32, Client>>,
     next: AtomicU32,
+    /// The stream your keys go to the run process on, which `ap run` writes
+    /// to as well, for an interactive run, and `None` for a headless one.
+    keys: Option<Arc<Mutex<UnixStream>>>,
+    /// Output for the thread that writes to each `ap attach`.
+    attached: Mutex<Vec<SyncSender<FromRun>>>,
 }
 
 /// One `ap exec`.
@@ -477,6 +502,10 @@ struct Client {
     output: mpsc::Sender<FromRun>,
     window: Arc<Window>,
 }
+
+/// How many messages of the run's output an `ap attach` may fall behind
+/// before it is cut off, so that it never holds back the run.
+const ATTACH_WINDOW: usize = 256;
 
 /// How many of an `ap exec`'s messages the guest hasn't taken.
 #[derive(Default)]
@@ -517,12 +546,19 @@ impl Window {
 
 impl Execs {
     /// Takes each `ap exec` that connects to `listener`, on a thread of its
-    /// own, for as long as this process lives.
-    pub fn serve(listener: UnixListener, to_run: Arc<Mutex<UnixStream>>) -> Arc<Execs> {
+    /// own, for as long as this process lives. An interactive run passes
+    /// the stream for its `keys`, which an `ap attach`'s keys go to as well.
+    pub fn serve(
+        listener: UnixListener,
+        to_run: Arc<Mutex<UnixStream>>,
+        keys: Option<Arc<Mutex<UnixStream>>>,
+    ) -> Arc<Execs> {
         let execs = Arc::new(Execs {
             to_run,
             clients: Mutex::new(BTreeMap::new()),
             next: AtomicU32::new(1),
+            keys,
+            attached: Mutex::new(Vec::new()),
         });
         let serving = Arc::clone(&execs);
         thread::spawn(move || {
@@ -562,6 +598,65 @@ impl Execs {
         }
     }
 
+    /// Hands output that `ap run` shows, on standard error if `stderr`, to
+    /// each `ap attach`. One that is [`ATTACH_WINDOW`] messages behind is
+    /// cut off, and one that hung up is let go.
+    pub fn show(&self, stderr: bool, bytes: &[u8]) {
+        let mut attached = self.attached();
+        if attached.is_empty() {
+            return;
+        }
+        attached.retain(|output| {
+            let bytes = bytes.to_vec();
+            let message = match stderr {
+                true => FromRun::Stderr(bytes),
+                false => FromRun::Stdout(bytes),
+            };
+            output.try_send(message).is_ok()
+        });
+    }
+
+    fn attached(&self) -> MutexGuard<'_, Vec<SyncSender<FromRun>>> {
+        self.attached.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes one `ap attach`: tells it whether the run is interactive, then
+    /// sends it the run's output from then on, and passes the keys it sends
+    /// to the harness if the run is interactive. It is never hung up on
+    /// while it keeps up, so it reads the end of its stream only once this
+    /// process exits.
+    fn attach(&self, stream: UnixStream) {
+        let Ok(mut writer) = stream.try_clone() else {
+            return;
+        };
+        let (output, shown) = mpsc::sync_channel(ATTACH_WINDOW);
+        let interactive = FromRun::Attached(self.keys.is_some());
+        // Taken before it hears that it is, so it misses nothing after.
+        self.attached().push(output);
+        thread::spawn(move || {
+            for message in [interactive].into_iter().chain(shown) {
+                if send_to_exec(&mut writer, &message).is_err() {
+                    return;
+                }
+            }
+            // Only [`Execs::show`] lets go of the other end, and only of
+            // one that fell behind. The run goes on without it.
+            let behind = "fell too far behind the run's output".to_owned();
+            let _ = send_to_exec(&mut writer, &FromRun::End(End::Failed(FAILED_STATUS, behind)));
+            let _ = writer.shutdown(Shutdown::Both);
+        });
+        let Some(keys) = &self.keys else {
+            return;
+        };
+        let mut reader = &stream;
+        while let Ok(Some(FromExec::Input(bytes))) = read_from_exec(&mut reader) {
+            let mut keys = keys.lock().unwrap_or_else(PoisonError::into_inner);
+            if send_input(&mut *keys, &bytes).is_err() {
+                return;
+            }
+        }
+    }
+
     fn clients(&self) -> MutexGuard<'_, BTreeMap<u32, Client>> {
         self.clients.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -597,6 +692,7 @@ impl Execs {
                 }
                 return;
             }
+            Ok(Some(FromExec::Attach)) => return self.attach(stream),
             _ => return,
         };
         let Ok(mut writer) = stream.try_clone() else {

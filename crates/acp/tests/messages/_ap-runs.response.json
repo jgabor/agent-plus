@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":8,"result":{"runs":[{"run":"quietotter","agent":"reviewer","started":"2026-12-04T09:30:00Z","caller":null},{"run":"boldheron","agent":"coder","started":"2026-12-04T09:29:00Z","caller":"quietotter"}]}}

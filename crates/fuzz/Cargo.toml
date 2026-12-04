@@ -6,6 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+acp = { path = "../acp" }
+agent-client-protocol = { version = "=5.6.1", default-features = false }
 agentfile = { path = "../agentfile" }
 ap = { path = "../ap" }
 extensions = { path = "../extensions" }

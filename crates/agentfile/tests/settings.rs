@@ -1,7 +1,9 @@
 //! The arguments of `AGENT`, `OS`, `MODEL`, `EFFORT`, `MODE`, and
 //! `COMPRESSION`, and the typed settings they parse into.
 
-use agentfile::{Agent, Compression, Effort, Error, Harness, Mode, Os, Settings, parse};
+use agentfile::{
+    Agent, Compression, Effort, Error, Harness, INSTRUCTIONS, Mode, Os, Phase, Settings, parse,
+};
 
 /// Parses a whole Agentfile, and returns its settings.
 fn settings(source: &str) -> Settings {
@@ -126,6 +128,7 @@ fn agent_is_first_and_appears_once() {
     assert_eq!(lines_of(&errors("OS minimal\n")), [1]);
 }
 
+// spec(Overview): | [`OS`](#os) | build | no | Choose the OS tier: `minimal`, `standard`, or `desktop`. |
 // spec(OS): `OS` chooses one of three curated operating system images.
 #[test]
 fn os_chooses_one_of_three_tiers() {
@@ -152,6 +155,20 @@ fn os_chooses_one_of_three_tiers() {
 #[test]
 fn the_default_os_is_desktop() {
     assert_eq!(settings("AGENT claude\n").os, Os::Desktop);
+}
+
+// spec(Overview): | [`OS`](#os) | build | no | Choose the OS tier: `minimal`, `standard`, or `desktop`. |
+#[test]
+fn os_is_a_build_instruction_that_appears_once() {
+    let definition = INSTRUCTIONS.iter().find(|d| d.name == "OS").unwrap();
+    assert_eq!(definition.phase, Phase::Build);
+    assert!(!definition.repeatable);
+    let repeated = errors("AGENT claude\nOS minimal\nMODEL opus\nOS desktop\n");
+    assert_eq!(lines_of(&repeated), [4], "{repeated:?}");
+    assert_eq!(
+        repeated[0].message,
+        "`OS` can appear only once, and line 2 already has it"
+    );
 }
 
 #[test]

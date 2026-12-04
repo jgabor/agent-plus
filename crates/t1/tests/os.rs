@@ -2,6 +2,10 @@
 //! build` downloads from its release once. The gate's test starts from the
 //! layer the tree keeps, so it makes no request. Only the nightly job runs the
 //! test that downloads it from the real release.
+//!
+//! Each tier's pinned layers also boot straight from the store, to check in
+//! the guest how the images are made: from Debian 13 at one snapshot, on our
+//! kernel and init, with no bootloader.
 
 #![cfg(target_os = "linux")]
 
@@ -10,8 +14,9 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::time::Duration;
 
+use agentfile::Os;
 use ap::boot::{self, Guest, Layer, Report};
-use ap::fetch;
+use ap::{fetch, lock};
 use guest::protocol::ToGuest;
 use store::{Agents, Layers};
 use t1::{guest_binary, kernel, os};
@@ -134,15 +139,24 @@ fn an_os_minimal_agent_boots_with_a_shell_git_and_coreutils() {
         .collect();
     fs::remove_dir_all(&root).unwrap();
 
+    let stdout = run(disks, COMMAND);
+    assert!(stdout.starts_with("git version 2."), "{stdout}");
+    assert!(stdout.contains("ls (GNU coreutils) "), "{stdout}");
+    assert!(stdout.ends_with("\nbundle\n"), "{stdout}");
+}
+
+/// Boots `layers` with the pinned kernel and `ap` as the init, runs `argv`
+/// in the guest, checks that it succeeded, and returns what it printed.
+fn run(layers: Vec<Layer>, argv: &[&str]) -> String {
     let kernel = fs::read(kernel::vmlinux()).unwrap();
     let init = fs::read(guest_binary::ap()).unwrap();
     let guest = Guest {
         kernel: (&kernel).into(),
         init: (&init).into(),
         files: &[],
-        layers: disks,
+        layers,
         request: Some(ToGuest::Run {
-            argv: COMMAND.iter().map(|arg| arg.as_bytes().to_vec()).collect(),
+            argv: argv.iter().map(|arg| arg.as_bytes().to_vec()).collect(),
         }),
         deadline: Deadline::after(TIMEOUT),
         confine: false,
@@ -154,14 +168,150 @@ fn an_os_minimal_agent_boots_with_a_shell_git_and_coreutils() {
         Report::Stdout(bytes) => stdout.extend_from_slice(bytes),
         Report::Stderr(bytes) => stderr.extend_from_slice(bytes),
     });
-    let stdout = String::from_utf8_lossy(&stdout);
+    let stdout = String::from_utf8_lossy(&stdout).into_owned();
     let stderr = String::from_utf8_lossy(&stderr);
     assert_eq!(
         status.unwrap(),
         Some(0),
         "stdout:\n{stdout}\nstderr:\n{stderr}"
     );
-    assert!(stdout.starts_with("git version 2."), "{stdout}");
-    assert!(stdout.contains("ls (GNU coreutils) "), "{stdout}");
-    assert!(stdout.ends_with("\nbundle\n"), "{stdout}");
+    stdout
+}
+
+/// Boots the pinned OS layers `names`, lowest first, runs `script` in the
+/// guest's shell, and returns what it printed.
+fn run_on(test: &str, names: &[&str], script: &str) -> String {
+    let (root, home, _) = scratch(test);
+    let store = home.join(".local/share/ap");
+    os::put_desktop(&store);
+    let stored = Layers::new(&store);
+    let layers = names
+        .iter()
+        .map(|name| {
+            let digest = fetch::os(name).sha256.to_owned();
+            let disk = stored.open(&digest).unwrap();
+            Layer {
+                digest,
+                disk: Box::new(disk),
+            }
+        })
+        .collect();
+    let stdout = run(layers, &["/bin/sh", "-c", script]);
+    fs::remove_dir_all(&root).unwrap();
+    stdout
+}
+
+/// The names of the layers of the OS image of `os`, lowest first.
+fn tier(os: Os) -> Vec<&'static str> {
+    lock::pinned(os)
+        .iter()
+        .map(|image| image.layer.name())
+        .collect()
+}
+
+/// The value of the line that starts with `key` in `text`, unquoted.
+fn value<'a>(text: &'a str, key: &str) -> &'a str {
+    text.lines()
+        .find_map(|line| line.strip_prefix(key))
+        .unwrap_or_else(|| panic!("no {key}"))
+        .trim_matches('"')
+}
+
+/// The package lines that `dpkg-query -W` printed in `out`, after the line
+/// `packages`.
+fn packages(out: &str) -> Vec<&str> {
+    out.split_once("packages\n").unwrap().1.lines().collect()
+}
+
+// spec(OS): The userland comes from Debian 13 ("trixie"), at one snapshot.debian.org timestamp per `ap` release, so arm64 and x86_64 get the same package versions.
+#[test]
+fn every_tier_comes_from_debian_13_at_the_one_snapshot() {
+    // An upper layer holds only what differs from the layers under it, so
+    // a layer built at another snapshot would show its own sources here.
+    let snapshot = value(include_str!("../../../guest/os/build.sh"), "snapshot=");
+    let sources: String = [
+        ("debian", "trixie"),
+        ("debian", "trixie-updates"),
+        ("debian-security", "trixie-security"),
+    ]
+    .iter()
+    .map(|(archive, suite)| {
+        format!("deb http://snapshot.debian.org/archive/{archive}/{snapshot} {suite} main\n")
+    })
+    .collect();
+    let script = "PATH=/usr/bin:/bin && cat /etc/debian_version /etc/apt/sources.list \
+                  && ls /etc/apt/sources.list.d && echo packages && dpkg-query -W";
+    let mut lower: Vec<String> = Vec::new();
+    for os in [Os::Minimal, Os::Standard, Os::Desktop] {
+        let out = run_on("snapshot", &tier(os), script);
+        let (version, rest) = out.split_once('\n').unwrap();
+        assert!(version.starts_with("13."), "{os:?}: {out}");
+        assert!(
+            rest.starts_with(&format!("{sources}packages\n")),
+            "{os:?}: {out}"
+        );
+        // Each package of a lower tier keeps its version.
+        let packages = packages(&out);
+        for package in &lower {
+            assert!(packages.contains(&package.as_str()), "{os:?}: {package}");
+        }
+        lower = packages.into_iter().map(str::to_owned).collect();
+    }
+}
+
+// spec(OS): The kernel (built with our own configuration) and the init (part of `ap`, written in Rust; there is no systemd) are ours.
+// spec(OS): The VMM boots them directly; there is no installer or bootloader.
+#[test]
+fn the_desktop_tier_boots_our_kernel_and_init_with_no_bootloader() {
+    let script = "PATH=/usr/bin:/bin && uname -r && sha256sum /proc/1/exe \
+                  && cat /proc/cmdline && (ls -A /boot 2>/dev/null || true) && echo boot \
+                  && for path in /proc/modules /sbin/init /lib/systemd/systemd \
+                  /usr/lib/systemd/systemd /usr/bin/systemctl; do \
+                  if test -e $path; then echo $path; fi; done \
+                  && echo packages && dpkg-query -W -f '${Package}\\n'";
+    let out = run_on("ours", &tier(Os::Desktop), script);
+    let mut lines = out.lines();
+
+    // The pinned kernel is the one our configuration names, which builds
+    // in no modules, where a distribution's kernel has them.
+    let release = value(include_str!("../../../guest/kernel/pin.toml"), "version = ");
+    let local = value(
+        include_str!("../../../guest/kernel/config"),
+        "CONFIG_LOCALVERSION=",
+    );
+    assert!(release.ends_with(local), "{release} {local}");
+    assert_eq!(lines.next(), Some(release), "{out}");
+
+    // The process with ID 1 is the `ap` the VMM loaded.
+    let ap = store::sha256(&fs::read(guest_binary::ap()).unwrap());
+    assert_eq!(
+        lines.next(),
+        Some(format!("{ap}  /proc/1/exe").as_str()),
+        "{out}"
+    );
+
+    // A bootloader would have added `BOOT_IMAGE` to the command line, and
+    // the VMM's comes first.
+    let command_line = lines.next().unwrap();
+    assert!(command_line.starts_with("console=ttyS0 "), "{out}");
+    assert!(!command_line.contains("BOOT_IMAGE"), "{out}");
+
+    // There is nothing to boot from, no init but ours, and no package that
+    // installs or boots a system.
+    assert_eq!(lines.next(), Some("boot"), "{out}");
+    assert_eq!(lines.next(), Some("packages"), "{out}");
+    for package in lines {
+        for bootish in [
+            "systemd",
+            "grub",
+            "shim",
+            "syslinux",
+            "extlinux",
+            "linux-image",
+            "debian-installer",
+            "installation-",
+        ] {
+            assert!(!package.starts_with(bootish), "{package}");
+        }
+    }
 }

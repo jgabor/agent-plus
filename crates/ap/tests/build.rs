@@ -1181,6 +1181,7 @@ fn a_bad_lockfile_fails() {
 /// lockfile records each one. An Agentfile with no `OS` line gets the
 /// `desktop` tier's. A lock that records another tier's image gets the one
 /// `ap` pins for this tier.
+// spec(Overview): | [`OS`](#os) | build | no | Choose the OS tier: `minimal`, `standard`, or `desktop`. |
 // spec(OS): `OS` chooses one of three curated operating system images.
 // spec(OS): The default is `desktop`.
 // spec(Build): A lockfile that records another tier's OS image, because `OS` changed, gets the image `ap` pins for the new tier.
@@ -1212,6 +1213,95 @@ fn each_tier_builds_on_the_layers_of_its_image() {
         assert!(harness.starts_with("HARNESS claude "), "{lock}");
         assert_eq!(os_lines, common::os_lines(os), "{agentfile}");
     }
+}
+
+/// The `OS` layers of the agent `name`, each with its digest, lowest first.
+fn os_layers(scratch: &Scratch, name: &str) -> Vec<(String, String)> {
+    (scratch.agent(name).layers.into_iter())
+        .filter(|layer| layer.instruction.starts_with("OS "))
+        .map(|layer| (layer.instruction, layer.digest))
+        .collect()
+}
+
+/// Whatever else an Agentfile says, its agent stands on the OS layers `ap`
+/// pins for its tier, and a file it adds over the OS's own goes in a layer
+/// of its own.
+// spec(OS): The OS images are not customizable.
+// spec(OS): Every harness gets the same filesystem, toolchains, and browser.
+#[test]
+fn every_agent_on_a_tier_stands_on_the_same_os_layers() {
+    let scratch = Scratch::new("os-same");
+    common::seed_os_layers(&scratch.store());
+    for (word, os) in [
+        ("minimal", Os::Minimal),
+        ("standard", Os::Standard),
+        ("desktop", Os::Desktop),
+    ] {
+        let pinned: Vec<(String, String)> = (ap::lock::pinned(os).into_iter())
+            .map(|image| (format!("OS {}", image.layer.name()), image.sha256))
+            .collect();
+        let stored = |digest: &str| fs::read(scratch.store().join("zstd-layers").join(digest));
+        let before: Vec<Vec<u8>> = (pinned.iter())
+            .map(|(_, digest)| stored(digest).unwrap())
+            .collect();
+        let claude = scratch.project(
+            "claude",
+            &format!("AGENT claude\nOS {word}\nSYSTEM Be careful.\nADD ./chromium /opt/chromium\n"),
+        );
+        fs::write(claude.join("chromium"), "not Chromium").unwrap();
+        let codex = scratch.project(
+            "codex",
+            &format!("AGENT codex:0.169.0\nOS {word}\nMODEL o3\n"),
+        );
+        scratch.build(&claude, &[]);
+        scratch.build(&codex, &[]);
+
+        assert_eq!(os_layers(&scratch, "claude"), pinned, "{word}");
+        assert_eq!(os_layers(&scratch, "codex"), pinned, "{word}");
+        let after: Vec<Vec<u8>> = (pinned.iter())
+            .map(|(_, digest)| stored(digest).unwrap())
+            .collect();
+        assert_eq!(after, before, "{word}");
+        let added = layer_image(&scratch, "claude", "ADD ./chromium /opt/chromium");
+        assert!(holds(&added, "not Chromium"));
+    }
+}
+
+/// A lockfile keeps an agent on the OS image it records, here a `desktop`
+/// layer that stands in for one with an older Chromium, until `ap update`
+/// moves it to the layers `ap` pins.
+// spec(OS): Security fixes, including Chromium's, reach an agent when you update it to an image that has them.
+#[test]
+fn update_moves_an_agent_to_the_os_layers_ap_pins() {
+    let scratch = Scratch::new("os-update");
+    common::seed_os_layers(&scratch.store());
+    let dir = scratch.project("notes", "AGENT claude:2.1.3\nOS desktop\n");
+    scratch.build(&dir, &[]);
+    let path = dir.join("Agentfile.lock");
+    let pinned = fs::read_to_string(&path).unwrap();
+    let desktop = ap::fetch::os("desktop").sha256;
+    let layer = || {
+        let layers = os_layers(&scratch, "notes");
+        let found = layers.into_iter().find(|(label, _)| label == "OS desktop");
+        found.expect("no desktop layer").1
+    };
+    assert_eq!(layer(), desktop);
+
+    let older = common::digest(b"a desktop layer with an older Chromium");
+    common::seed_layer(&scratch.store(), &older);
+    let locked = pinned.replace(desktop, &older);
+    assert_ne!(locked, pinned);
+    fs::write(&path, &locked).unwrap();
+    scratch.build(&dir, &[]);
+    assert_eq!(layer(), older);
+    assert_eq!(fs::read_to_string(&path).unwrap(), locked);
+
+    // The store dropped the pinned layer when the agent stopped using it.
+    common::seed_os_layers(&scratch.store());
+    let output = scratch.ap(&dir, &["update"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(fs::read_to_string(&path).unwrap(), pinned);
+    assert_eq!(layer(), desktop);
 }
 
 /// The pinned OS layer is every agent's bottom layer, which a build finds in

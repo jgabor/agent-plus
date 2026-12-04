@@ -49,3 +49,7 @@ Host requirements	A Raspberry Pi 4 does not.	Names one board that misses the arm
 NETWORK	For untrusted code, start from `NETWORK -` and allow what it needs.	Advises when to choose `NETWORK -`; the default and its rules are stated in the units before it.
 NETWORK	Use `NETWORK -` with allow rules when the boundary matters, and URL rules where a server's other names matter, because URL rules turn on decryption.	Advises which rules to choose; that URL rules cause decryption is stated under Decryption.
 AUTH	In CI, use `AUTH key`.	Advises CI users which sign-in to choose, and claims nothing about ap.
+The socket	ACP lets an implementation add a transport of its own, and asks that it be documented, which this list does.	Says why the socket's transport is written down, and claims no behavior beyond the transport sentence above it.
+Messages	ACP says that an extension's names SHOULD start with a domain that its author controls, and `_ap/` and `ap/` name none, which departs from that.	Records where ap's names depart from a SHOULD in ACP; the names themselves are proven where they are listed.
+Messages	Only `ap` answers on its socket and on `ap acp`, so another extension's name can't meet one of `ap`'s there.	Gives the reason the departure is safe, and claims no behavior.
+What `ap` leaves out of ACP	ACP says that every agent MUST be able to connect to a client's MCP servers over standard input and output, so this departs from ACP.	Records where ap departs from a MUST in ACP; the behavior is the sentence above it.

@@ -214,7 +214,7 @@ fn record(scratch: &Scratch, name: &str) -> u64 {
     fs::metadata(path).unwrap().ino()
 }
 
-// spec(Run): An argument that starts with `./`, `../`, `/`, or `~/` is a path to a directory with an Agentfile; `ap` rebuilds it if anything changed, then runs it.
+// spec(Run): **Name or path.** An argument that starts with `./`, `../`, `/`, or `~/` is a path to a directory with an Agentfile; `ap` rebuilds it if anything changed, then runs it.
 // spec(Run): The rebuild prints nothing on standard output.
 #[cfg(target_os = "linux")]
 #[test]
@@ -229,6 +229,7 @@ fn a_path_rebuilds_the_agent_if_anything_changed_then_runs_it() {
         "../path/runnable",
         absolute.to_str().unwrap(),
         "~/../runnable",
+        "~//../runnable",
     ] {
         let output = scratch.ap(&["run", path, "-p", "hi"], &[]);
         past_checks(&output);
@@ -278,9 +279,21 @@ fn with_a_path_t_names_the_agent() {
     let output = scratch.ap(&["run", "-t", "other", "./runnable", "-p", "hi"], &[]);
     past_checks(&output);
     assert!(output.stdout.is_empty(), "{output:?}");
+    // The run is of `other`: its prompt makes it headless, and `runnable`
+    // has none, so it needs a terminal.
     let other = record(&scratch, "other");
-    past_checks(&scratch.ap(&["run", "other", "-p", "hi"], &[]));
-    assert_eq!(record(&scratch, "other"), other);
+    let dir = scratch.root.join("runnable");
+    fs::write(
+        dir.join("Agentfile"),
+        format!("{RUNNABLE}PROMPT Look around.\n"),
+    )
+    .unwrap();
+    past_checks(&scratch.ap(&["run", "-t", "other", "./runnable"], &[]));
+    assert_ne!(record(&scratch, "other"), other);
+    refused(
+        &scratch.ap(&["run", "runnable"], &[]),
+        "an interactive run needs a terminal on standard input",
+    );
     refused(
         &scratch.ap(&["run", "./runnable", "-t", "No", "-p", "hi"], &[]),
         "`No` isn't a name",

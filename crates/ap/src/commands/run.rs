@@ -1349,12 +1349,22 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         fail("HOME isn't an absolute path, so there's no place for the store".to_owned())
     })?;
     // SPEC.md's Run: a path is built as `ap build` builds it, then run by
-    // the name the build gives it. The store's root needs an absolute
-    // `HOME`, so `~/` has one.
-    let name = match (args.agent.as_bytes().strip_prefix(b"~/"), &home) {
+    // the name the build gives it.
+    let name = match args.agent.as_bytes().strip_prefix(b"~/") {
         _ if !is_path(&args.agent) => args.agent.to_string_lossy().into_owned(),
-        (Some(rest), Some(home)) => rebuild(home.join(OsStr::from_bytes(rest)), args)?,
-        _ => rebuild(PathBuf::from(&args.agent), args)?,
+        None => rebuild(PathBuf::from(&args.agent), args)?,
+        Some(rest) => {
+            let home = (home.as_deref().filter(|home| home.is_absolute())).ok_or_else(|| {
+                fail(format!(
+                    "HOME isn't an absolute path, so there's no {}",
+                    args.agent.to_string_lossy()
+                ))
+            })?;
+            // `~//dir` stays under the home, as in `HostPath::resolve`.
+            let start = rest.iter().position(|byte| *byte != b'/');
+            let rest = OsStr::from_bytes(&rest[start.unwrap_or(rest.len())..]);
+            rebuild(home.join(rest), args)?
+        }
     };
     let missing = || {
         fail(format!(

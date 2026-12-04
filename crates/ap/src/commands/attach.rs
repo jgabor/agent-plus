@@ -61,7 +61,9 @@ fn attach(name: &str) -> Result<u8, String> {
             // them gets them, and a signal that ends `ap attach` puts your
             // terminal back.
             // SAFETY: the set is valid, and a null old set is allowed.
-            unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &taken_signals(), std::ptr::null_mut()) };
+            unsafe {
+                libc::pthread_sigmask(libc::SIG_BLOCK, &taken_signals(), std::ptr::null_mut())
+            };
             let raw =
                 RawMode::start().map_err(|error| format!("can't set up your terminal: {error}"))?;
             take_signals(None);

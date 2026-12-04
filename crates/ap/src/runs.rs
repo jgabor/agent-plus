@@ -444,7 +444,9 @@ pub fn send_to_exec(stream: &mut impl Write, message: &FromRun) -> io::Result<()
                 &[&[*status], reason.as_bytes()].concat(),
             );
         }
-        FromRun::Attached(interactive) => push_frame(&mut frame, ATTACHED, &[(*interactive).into()]),
+        FromRun::Attached(interactive) => {
+            push_frame(&mut frame, ATTACHED, &[(*interactive).into()])
+        }
         FromRun::ForExec(..) | FromRun::Open(_) => return Err(bad_message()),
     }
     stream.write_all(&frame)
@@ -642,7 +644,10 @@ impl Execs {
             // Only [`Execs::show`] lets go of the other end, and only of
             // one that fell behind. The run goes on without it.
             let behind = "fell too far behind the run's output".to_owned();
-            let _ = send_to_exec(&mut writer, &FromRun::End(End::Failed(FAILED_STATUS, behind)));
+            let _ = send_to_exec(
+                &mut writer,
+                &FromRun::End(End::Failed(FAILED_STATUS, behind)),
+            );
             let _ = writer.shutdown(Shutdown::Both);
         });
         let Some(keys) = &self.keys else {

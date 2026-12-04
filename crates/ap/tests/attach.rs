@@ -10,12 +10,15 @@
 
 use std::fs::{self, File};
 use std::io::Write;
+#[cfg(target_os = "linux")]
 use std::net::Shutdown;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+#[cfg(target_os = "linux")]
 use std::thread;
 
+#[cfg(target_os = "linux")]
 use ap::runs::{FromExec, FromRun, read_from_exec, send_to_exec};
 use store::{Held, Runs};
 
@@ -116,7 +119,7 @@ fn ap_attach_streams_a_headless_run_s_output_and_exits_with_its_status() {
 // spec(ap attach): If the run has finished or doesn't exist, `ap attach` says so on standard error and exits with status 125.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_run_that_has_finished_or_does_not_exist_fails_with_125() {
+fn attaching_to_a_run_that_has_finished_or_does_not_exist_fails_with_125() {
     let scratch = Scratch::new("gone");
     let (finished, record, listener) = scratch.run();
     drop(record);
@@ -136,7 +139,7 @@ fn a_run_that_has_finished_or_does_not_exist_fails_with_125() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_run_whose_ap_run_hangs_up_with_no_status_fails_with_125() {
+fn attaching_to_a_run_whose_ap_run_hangs_up_with_no_status_fails_with_125() {
     let scratch = Scratch::new("lost");
     let (name, record, listener) = scratch.run();
     let run = thread::spawn(move || {

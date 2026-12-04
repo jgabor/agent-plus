@@ -25,7 +25,8 @@ printf 'AGENT claude\nNETWORK -\nPOLICY +\n' >grants
 
 # The page's button fills most of the window, so a click at (640, 300) of
 # the screen finds it under Chromium's own bar. Pressing it counts, and
-# moves the keyboard to the field. The title says both.
+# moves the keyboard to the field. The title says both. The script in the
+# head listens before the button exists, so a press can't come too early.
 cat >desk/page.html <<'EOF'
 <!doctype html>
 <meta charset="utf-8">
@@ -35,20 +36,23 @@ cat >desk/page.html <<'EOF'
   button { position: fixed; left: 0; top: 0; width: 100%; height: 80%; }
   input { position: fixed; left: 0; bottom: 0; width: 100%; height: 20%; }
 </style>
-<button id="press">Press</button>
-<input id="field" aria-label="Field">
 <script>
   let pressed = 0;
+  const field = () => document.getElementById("field");
   const show = () => {
-    document.title = `pressed ${pressed} typed ${field.value}`;
+    document.title = `pressed ${pressed} typed ${field().value}`;
   };
-  press.onclick = () => {
-    pressed += 1;
-    show();
-    field.focus();
-  };
-  field.oninput = show;
+  document.addEventListener("click", (event) => {
+    if (event.target.id === "press") {
+      pressed += 1;
+      show();
+      field().focus();
+    }
+  });
+  document.addEventListener("input", show);
 </script>
+<button id="press">Press</button>
+<input id="field" aria-label="Field">
 EOF
 cat >desk/Agentfile <<'EOF'
 AGENT claude:0.0.0
@@ -180,7 +184,7 @@ compositors 0 'because nothing has used the desktop yet'
 answer
 # Chromium starts twice, which takes the longest.
 serving 2 200
-compositors 1 'because the first call started it'
+compositors 1 'because launching Chromium started it'
 answer
 status=0
 wait "$held" || status=$?

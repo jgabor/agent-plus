@@ -209,14 +209,6 @@ fn tier(os: Os) -> Vec<&'static str> {
         .collect()
 }
 
-/// The value of the line that starts with `key` in `text`, unquoted.
-fn value<'a>(text: &'a str, key: &str) -> &'a str {
-    text.lines()
-        .find_map(|line| line.strip_prefix(key))
-        .unwrap_or_else(|| panic!("no {key}"))
-        .trim_matches('"')
-}
-
 /// The package lines that `dpkg-query -W` printed in `out`, after the line
 /// `packages`.
 fn packages(out: &str) -> Vec<&str> {
@@ -286,7 +278,7 @@ fn the_desktop_tier_boots_our_kernel_and_init_with_no_bootloader() {
 
     // The kernel is the one we pin, whose release our configuration names,
     // and which builds in no modules, where a distribution's kernel has them.
-    let release = value(include_str!("../../../guest/kernel/pin.toml"), "version = ");
+    let release = kernel::release();
     assert!(release.contains("-ap."), "{release}");
     assert_eq!(lines.next(), Some(release), "{out}");
 

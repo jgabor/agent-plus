@@ -1,7 +1,8 @@
-//! `ap run <agent> [-i] [-p <prompt>] [--share <path>] [--network=<rule>]...`,
-//! from SPEC.md's Run section. An agent given as a path is built first, as
-//! [`super::build::rebuild`] says, and then run by the name the build gives
-//! it. It names the run, and starts a run process
+//! `ap run <agent> [-i] [-p <prompt>] [--share <path>] [--network=<rule>]...
+//! [--approve=<file>]`, from SPEC.md's Run section. An agent given as a path
+//! is built first, as [`super::build::rebuild`] says, and then run by the
+//! name the build gives it. With `--approve=<file>`, the file approves that
+//! build and the run's shares, as [`ap::approval`] says. It names the run, and starts a run process
 //! that boots the agent's layers in a new microVM and starts the harness
 //! there as the user `agent`, as [`ap::runs`] says. It streams the harness's
 //! output and exits with its status, or with 125 if the harness never
@@ -163,12 +164,12 @@ const HELD: usize = 1 << 20;
 
 /// The flags SPEC.md gives `ap run` that aren't built yet.
 #[cfg(target_os = "linux")]
-const FLAGS_NOT_BUILT: &[&str] = &["--approve"];
+const FLAGS_NOT_BUILT: &[&str] = &[];
 
 /// The flags SPEC.md gives `ap run` that aren't built yet. No window opens
 /// on macOS yet.
 #[cfg(not(target_os = "linux"))]
-const FLAGS_NOT_BUILT: &[&str] = &["--approve", "--gui"];
+const FLAGS_NOT_BUILT: &[&str] = &["--gui"];
 
 /// The arguments of `ap run`.
 pub struct Args {
@@ -188,13 +189,15 @@ pub struct Args {
     shares: Vec<OsString>,
     /// Each rule from `--network=<rule>`, in order.
     network: Vec<OsString>,
+    /// The file from `--approve=<file>`.
+    approve: Option<PathBuf>,
     /// The first flag that isn't built yet.
     not_built: Option<&'static str>,
 }
 
-/// Reads `ap run`'s arguments: the agent, `-i`, `--resume`, and `--gui`
-/// each at most once, `-p <prompt>` or `--prompt <prompt>` at most once, `--share
-/// <path>`, and `--network=<rule>`, in any order. A second `--share` fails the run, not the reading. A flag
+/// Reads `ap run`'s arguments: the agent, `-i`, `--resume`, `--gui`, and
+/// `--approve=<file>` each at most once, `-p <prompt>` or `--prompt <prompt>`
+/// at most once, `--share <path>`, and `--network=<rule>`, in any order. A second `--share` fails the run, not the reading. A flag
 /// that isn't built yet stops the reading, because `ap run` fails on it
 /// anyway. `-t <name>` comes at most once, and only with a path. Any other
 /// flag is bad usage.
@@ -207,6 +210,7 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
     let mut gui = false;
     let mut shares = Vec::new();
     let mut network = Vec::new();
+    let mut approve = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let flag = arg.as_bytes();
@@ -224,6 +228,7 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
                 gui,
                 shares,
                 network,
+                approve,
                 not_built: Some(not_built),
             });
         }
@@ -233,6 +238,10 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
             shares.push(args.next()?.clone());
         } else if let Some(rule) = flag.strip_prefix(b"--network=") {
             network.push(OsString::from_vec(rule.to_vec()));
+        } else if let Some(file) = approval::file_flag(arg)
+            && approve.is_none()
+        {
+            approve = Some(file.to_owned());
         } else if arg == "-i" && !interactive {
             interactive = true;
         } else if arg == "--resume" && !resume {
@@ -260,6 +269,7 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
         gui,
         shares,
         network,
+        approve,
         not_built: None,
     })
 }
@@ -1329,11 +1339,14 @@ fn random_placeholder() -> io::Result<Vec<u8>> {
 /// Builds the agent in `dir` for the run, as `ap build` does, and returns
 /// its name.
 fn rebuild(dir: PathBuf, args: &Args) -> Result<String, Error> {
-    super::build::rebuild(dir, args.name.clone()).map_err(|message| {
-        // The run says `ap: ` before its errors, as most of the build's do.
-        let message = message.strip_prefix("ap: ").unwrap_or(&message);
-        Error::Failed(message.to_owned())
-    })
+    super::build::rebuild(dir, args.name.clone(), args.approve.clone()).map_err(approval_failed)
+}
+
+/// The run's error for `message`, from the build or the approval. The run
+/// says `ap: ` before its errors, as most of theirs do.
+fn approval_failed(message: String) -> Error {
+    let message = message.strip_prefix("ap: ").unwrap_or(&message);
+    Error::Failed(message.to_owned())
 }
 
 /// Everything the run needs before its VM starts.
@@ -1475,7 +1488,15 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         )));
     }
     let home_dir = home.clone().unwrap_or_default();
-    let checked = check_shares(&root, &record, &instructions, &files.share, &home_dir)?;
+    let approver = approval::Approver::from(args.approve.as_deref());
+    let checked = check_shares(
+        &root,
+        &record,
+        &instructions,
+        &files.share,
+        &home_dir,
+        approver,
+    )?;
     let mut roots = Vec::new();
     for (share, (host, directory)) in files.share.iter().zip(&checked) {
         let shown = format!("`SHARE {}`", agentfile::print_argument(&share.source));
@@ -2034,18 +2055,20 @@ fn harness_argv<'a>(
 /// Checks each `SHARE` again, as SPEC.md's SHARE and Grants sections say a
 /// run does: a relative source needs the build context to be where it was,
 /// every source must still exist and be the kind it was at build time, and
-/// what it resolves to now must be approved, or you are asked again. It
-/// returns each source as it resolves now, and whether it is a directory,
-/// in share order.
+/// what it resolves to now must be approved by `approver`. It returns each
+/// source as it resolves now, and whether it is a directory, in share order.
 fn check_shares(
     root: &Path,
     record: &::store::Agent,
     instructions: &[Instruction],
     shares: &[Share],
     home: &Path,
+    approver: approval::Approver,
 ) -> Result<Vec<(HostPath, bool)>, Error> {
     let fail = |message: String| Error::Failed(message);
-    if shares.is_empty() {
+    // With no shares, nothing widens, but a file must still list the run's
+    // grants.
+    if shares.is_empty() && matches!(approver, approval::Approver::Terminal) {
         return Ok(Vec::new());
     }
     let context = Path::new(&record.directory);
@@ -2120,8 +2143,9 @@ fn check_shares(
         Path::new(&record.agentfile),
         &record.agentfile,
         grants.paths,
+        approver,
     )
-    .map_err(fail)?;
+    .map_err(approval_failed)?;
     Ok(checked)
 }
 

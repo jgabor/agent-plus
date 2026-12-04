@@ -545,7 +545,7 @@ fn a_share_that_now_resolves_outside_asks_again_at_run() {
     assert_eq!(output.status.code(), Some(125), "{}", stderr(&output));
     assert!(stderr(&output).contains(&asked), "{}", stderr(&output));
     assert!(
-        stderr(&output).contains("ap: approve them on a terminal\n"),
+        stderr(&output).contains("ap: approve them on a terminal, or with `--approve=<file>`\n"),
         "{}",
         stderr(&output)
     );

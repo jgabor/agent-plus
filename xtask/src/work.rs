@@ -330,8 +330,8 @@ impl Host {
 
     fn worker_slots(self) -> usize {
         match self {
-            Host::Linux => 10,
-            Host::Macos => 1,
+            Host::Linux => 15,
+            Host::Macos => 2,
         }
     }
 

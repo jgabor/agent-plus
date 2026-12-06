@@ -920,7 +920,7 @@ that issue as a sub-issue, with the parent's label, if it has no sub-issues of
 its own, and its definition of done names checks and not a decision of the
 owner's. An adopted issue counts as a filed one. The planner files none if the
 issues in progress and the issues `cargo xtask next` lists already fill the
-worker slots on Linux. It also keeps a parent to at most 3 open sub-issues
+worker slots on Linux. It also keeps a parent to at most 5 open sub-issues
 without `land-needed`, whether they are blocked or not, because a sub-issue
 filed far ahead is written before the work it builds on exists. A prepared PR
 waiting for the owner doesn't count.
@@ -1571,14 +1571,14 @@ GitHub.
 
 | Setting | Initial value |
 |---|---|
-| Worker slots on Linux | 10 |
-| Worker slots on a Mac | 1 |
+| Worker slots on Linux | 15 |
+| Worker slots on a Mac | 2 |
 | Measuring slots | 1 |
 | Merge slots | 1 |
 | Places for test runs | 2 per repository |
 | Dispatch period | 10 minutes |
 | Refresh period | 5 minutes |
-| Planning period | 1 hour |
+| Planning period | 30 minutes |
 | Nightly time | 03:00 local |
 | Triage time | 06:00 local |
 | Mac check time | 04:00 local |
@@ -1598,7 +1598,7 @@ alone. macOS has no systemd, and nothing there limits a whole process tree, so
 `cargo xtask run` and a test run there have no memory limit. A job with a time
 limit doesn't start there, so fuzzing and mutation run only on Linux.
 
-The places stay at 2, below the 10 worker slots on Linux, because three test
+The places stay at 2, below the 15 worker slots on Linux, because three test
 runs at once failed on timing in 13 of 18 runs on the owner's host. If gates
 start to fail on timing, lower the worker slots on Linux, first back to 5.
 

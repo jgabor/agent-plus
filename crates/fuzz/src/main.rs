@@ -1,10 +1,11 @@
 //! Feeds generated text to the code that reads untrusted input, and stops at
 //! the first panic. It needs no fuzzing engine, so it builds on stable. Where
 //! httparse, hyper, h2, iri-string, smoltcp, yaml-rust2's loader,
-//! serde_json, png, tiny-skia, `git`, or `sha1sum` does the same job, a
-//! target compares the two. miniz_oxide compresses the loose objects that
-//! `crates/git` and `git` both read. Those crates are pure Rust, so the
-//! fuzzer adds no C to the tree. A run is reproduced by passing its seed again.
+//! serde_json, png, tiny-skia, agent-client-protocol, `git`, or `sha1sum`
+//! does the same job, a target compares the two. miniz_oxide compresses the
+//! loose objects that `crates/git` and `git` both read. Those crates are pure
+//! Rust, so the fuzzer adds no C to the tree. A run is reproduced by passing
+//! its seed again.
 
 #![forbid(unsafe_code)]
 
@@ -39,6 +40,9 @@ use vmm::virtio::Transport;
 #[cfg(target_os = "linux")]
 #[path = "../../compositor/tests/oracle/mod.rs"]
 mod oracle;
+
+#[path = "../../acp/tests/theirs/mod.rs"]
+mod theirs;
 
 const USAGE: &str = "usage: fuzz <seconds> [seed]";
 /// Inputs between looks at the clock.
@@ -123,7 +127,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 30] = [
+const TARGETS: [Target; 31] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -1700,6 +1704,61 @@ const TARGETS: [Target; 30] = [
             "\u{ff}",
         ],
     },
+    Target {
+        name: "acp",
+        check: |input| {
+            acp_input(input);
+        },
+        corpus: &[
+            "",
+            include_str!("../../acp/tests/messages/initialize.request.json"),
+            include_str!("../../acp/tests/messages/initialize.response.json"),
+            include_str!("../../acp/tests/messages/session-new.request.json"),
+            include_str!("../../acp/tests/messages/session-prompt.request.json"),
+            include_str!("../../acp/tests/messages/session-prompt.error.json"),
+            include_str!("../../acp/tests/messages/session-update.plan.json"),
+            include_str!("../../acp/tests/messages/session-update.tool_call.json"),
+            include_str!("../../acp/tests/messages/session-request_permission.request.json"),
+            include_str!("../../acp/tests/messages/session-request_permission.response.json"),
+            include_str!("../../acp/tests/messages/_ap-runs.response.json"),
+        ],
+        words: &[
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            ":",
+            "\"",
+            "null",
+            "-1",
+            "65536",
+            "2147483648",
+            "1.5",
+            "\"jsonrpc\":\"2.0\",",
+            "\"id\":",
+            "\"method\":",
+            "\"params\":",
+            "\"result\":",
+            "\"error\":",
+            "\"_meta\":",
+            "\"sessionId\":",
+            "\"type\":",
+            "\"text\":",
+            "\"blob\":",
+            "\"sessionUpdate\":",
+            "\"toolCallId\":",
+            "\"title\":",
+            "\"content\":",
+            "\"outcome\":",
+            "\"session/update\"",
+            "\"session/new\"",
+            "\"_ap/agents\"",
+            "\"tool_call\"",
+            "\"resource\"",
+            "\"selected\"",
+        ],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -2279,6 +2338,135 @@ fn same_value(ours: &extensions::json::Value, theirs: &serde_json::Value) {
         }
         _ => panic!("the JSON readers differ: {ours:?} and {theirs}"),
     }
+}
+
+/// Reads `input` as an ACP message. What ours takes, ours writes on one line
+/// and reads back the same, and ACP's own types read what ours wrote as ours
+/// reads it. A result is read as the answer to each method it can be, and
+/// each answer is checked the same way. Returns whether ours took it.
+fn acp_input(input: &str) -> bool {
+    let Ok(message) = acp::read(input.as_bytes()) else {
+        return false;
+    };
+    let (method, answers) = match &message {
+        acp::Message::Request { request, .. } => (Some(request.method()), Vec::new()),
+        acp::Message::Notification(notification) => (Some(notification.method()), Vec::new()),
+        acp::Message::Response { id, result } => {
+            let answers = (acp::Method::ALL.iter())
+                .filter_map(|method| {
+                    let answer = acp::Answer::read(*method, result.as_ref().ok()?).ok()?;
+                    assert_eq!(answer.method(), *method);
+                    let result = Ok(answer.value());
+                    Some((
+                        *method,
+                        acp::Message::Response {
+                            id: id.clone(),
+                            result,
+                        },
+                    ))
+                })
+                .collect();
+            // An error answers any method, and ACP's types read it alike.
+            (result.is_err().then_some(acp::Method::Initialize), answers)
+        }
+    };
+    let written = same_acp(&message);
+    if let Some(method) = method {
+        same_as_theirs(method, &written);
+    }
+    for (method, answered) in answers {
+        let written = same_acp(&answered);
+        let acp::Message::Response {
+            result: Ok(result), ..
+        } = acp::read(written.as_bytes()).unwrap()
+        else {
+            unreachable!("an answer is a result");
+        };
+        let Ok(answer) = acp::Answer::read(method, &result) else {
+            panic!("ours refuses the answer it wrote: {written}");
+        };
+        assert_eq!(answer.value(), result, "{written}");
+        same_as_theirs(method, &written);
+    }
+    true
+}
+
+/// What ours writes of `message`, which is on one line, and which ours
+/// reads back as `message`.
+fn same_acp(message: &acp::Message) -> String {
+    let written = (message.write())
+        .unwrap_or_else(|refusal| panic!("ours refuses to write what it read: {refusal:?}"));
+    assert!(!written.contains('\n'), "{written}");
+    assert_eq!(
+        acp::read(written.as_bytes()).as_ref(),
+        Ok(message),
+        "{written}"
+    );
+    written
+}
+
+/// `value`, with each number written as a whole number when it is one, and
+/// otherwise as serde_json writes a float. Ours keeps a number's text in a
+/// raw value, such as a tool's input, and ACP's types write some numbers
+/// anew, as `0` for `-0`.
+fn canonical(value: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Number(number) => match (number.as_i64(), number.as_f64()) {
+            (Some(whole), _) => Value::from(whole),
+            (None, Some(0.0)) => Value::from(0),
+            (None, Some(float)) => {
+                serde_json::Number::from_f64(float).map_or(Value::Null, Value::Number)
+            }
+            (None, None) => Value::Number(number),
+        },
+        Value::Array(values) => Value::Array(values.into_iter().map(canonical).collect()),
+        Value::Object(members) => Value::Object(
+            members
+                .into_iter()
+                .map(|(name, value)| (name, canonical(value)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// ACP's own types take `written`, a message that ours wrote, and ours reads
+/// what they write of it as it reads `written`, but for the text of a number
+/// in a raw value. A client's MCP servers and system prompt are left out,
+/// because ours keeps them as the client sent them, and checks only that
+/// each is an object.
+fn same_as_theirs(method: acp::Method, written: &str) {
+    if let Ok(acp::Message::Request {
+        request: acp::Request::NewSession(new),
+        ..
+    }) = acp::read(written.as_bytes())
+        && (!new.mcp_servers.is_empty() || new.system_prompt.is_some())
+    {
+        return;
+    }
+    let theirs = theirs::written(method, written)
+        .unwrap_or_else(|error| panic!("ACP's types refuse what ours wrote: {written}: {error}"));
+    let rewritten = canonical(theirs).to_string();
+    let read = |text: &str| match acp::read(text.as_bytes()) {
+        Ok(acp::Message::Response {
+            id,
+            result: Ok(result),
+        }) => (
+            Ok(acp::Message::Response {
+                id,
+                result: Ok(acp::Value::Null),
+            }),
+            acp::Answer::read(method, &result).ok(),
+        ),
+        message => (message, None),
+    };
+    let json = canonical(serde_json::from_str(written).unwrap());
+    assert_eq!(
+        read(&rewritten),
+        read(&json.to_string()),
+        "ours reads ACP's {rewritten} unlike {written}"
+    );
 }
 
 const DEVICE_MEMORY: usize = 1 << 16;
@@ -5516,6 +5704,44 @@ mod tests {
         for input in &corpus[1..] {
             assert!(json_input(input), "{input:?}");
         }
+    }
+
+    #[test]
+    fn the_acp_corpus_reads_writes_and_reads_as_acp_s_types_read_it() {
+        let corpus = TARGETS[30].corpus;
+        assert_eq!(TARGETS[30].name, "acp");
+        assert!(!acp_input(corpus[0]));
+        for input in &corpus[1..] {
+            assert!(acp_input(input), "{input:?}");
+        }
+    }
+
+    /// ACP's types read the message by the method given, and ours by the
+    /// one it names.
+    #[test]
+    #[should_panic(expected = "ours reads ACP's")]
+    fn a_message_acp_s_types_read_differently_is_found() {
+        same_as_theirs(
+            acp::Method::Update,
+            r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"a"}}}}"#,
+        );
+    }
+
+    #[test]
+    fn a_number_serde_json_writes_anew_reads_the_same() {
+        same_as_theirs(
+            acp::Method::Update,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"c","title":"t","rawInput":[-0,1E2]}}}"#,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "ACP's types refuse what ours wrote")]
+    fn a_message_acp_s_types_refuse_is_found() {
+        same_as_theirs(
+            acp::Method::Prompt,
+            r#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s"}}"#,
+        );
     }
 
     #[test]

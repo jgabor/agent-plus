@@ -344,7 +344,8 @@ How approval works:
   Otherwise, an agent that can write to the directory above it could
   replace the build context with a link to `~`, and `SHARE .` would share
   your home without asking.
-- Without a terminal, a build or run that needs approval fails.
+- Without a terminal, a build or run that needs approval fails. A session
+  asks its control API client instead (see [Questions](#questions)).
   `--approve=<file>`, on `ap build` and `ap run`, approves exactly the
   grants listed in `<file>`, in the format that `ap inspect --grants`
   prints, and fails if the Agentfile asks for more. In CI, keep that file
@@ -680,6 +681,11 @@ them. They show in a last column, `PORTS`, as
 `127.0.0.1:<host port>-><guest port>` for each, and the column appears only
 when a run it lists forwards one.
 
+A session (see [ap api](#ap-api)) is listed as any run is. A run that another
+agent called shows the name of the run that called it, in a column `CALLER`
+before `PORTS`, which appears only when a run it lists was called. A run that
+no agent called shows `-` there.
+
 `ap ps -a` also lists the finished runs whose logs are kept. It adds each
 run's status: `running`, or `exited` and the run's exit status.
 
@@ -688,7 +694,8 @@ run's status: `running`, or `exited` and the run's exit status.
 `ap attach <run>` connects your terminal to an active run. For an
 interactive run, both terminals show the same screen, and keys from either
 reach the harness. For a headless run, it streams the output from then on,
-and sends no input.
+and sends no input. For a session (see [ap api](#ap-api)), it prints the
+session's log from then on, as `ap logs` prints it, and sends no input.
 
 - When the run ends, `ap attach` exits with the run's exit status.
 - Ending `ap attach`, for example by closing its terminal, leaves the run
@@ -716,6 +723,10 @@ and sends no input.
   `ap logs` writes each to the same stream.
 - An interactive run's log holds what the run showed in your terminal,
   filtered as [Run](#run) says.
+- A session's log holds each turn's prompt, with each of its lines started by
+  `> `, then the agent's text, and a line for each tool call, which reads
+  `tool: <title> (<status>)` with the call's last status in ACP's words, such
+  as `completed`. `ap logs` writes it to standard output.
 - A finished run's log is kept until `ap rm <agent>` or `ap reset <agent>`
   deletes it.
 - If the run doesn't exist, or its log was deleted, `ap logs` says so on
@@ -834,9 +845,190 @@ ap secret set GITHUB_TOKEN --command 'pass show github/token'
 
 `ap acp <agent>` exposes an agent over the Agent Client Protocol.
 
+It is the server of [`ap api`](#ap-api), on its standard input and output,
+with `<agent>` fixed, so an editor that speaks ACP starts it as it starts any
+ACP agent.
+
+- It reads and writes one JSON-RPC message per line, in UTF-8, as ACP's
+  transport on standard input and output says, and writes nothing else to
+  standard output.
+- It writes its own messages, such as a warning, to standard error.
+- Each session that the editor opens is a new run of `<agent>`.
+- A `session/new` whose `_meta` names another agent is an error.
+- When its standard input closes, `ap acp` ends, and every run it started
+  ends with it.
+- If the store has no such agent, `ap acp` says so on standard error and
+  exits with status 125, before it reads a message.
+
 ### ap api
 
 `ap api` serves the control API on a local socket.
+
+The control API is the [Agent Client Protocol](https://agentclientprotocol.com)
+(ACP), at its stable version 1, with methods of `ap`'s own for what ACP lacks.
+Building, `ap diff`, `ap apply`, `ap discard`, and `ap secret` aren't part of
+it, and stay commands.
+
+#### The socket
+
+- `ap api` binds a Unix socket, `ap-api.sock`, in the directory that holds
+  the runs' sockets: `ap` in `$XDG_RUNTIME_DIR`, or else `runtime` in the
+  store. No run name has a `-`, so no run's socket has that name.
+- Only you can read and write the socket.
+- It prints the socket's path on standard output, and runs in the foreground
+  until you end it.
+- A client connects to the socket and speaks ACP on it as on the standard
+  input and output of `ap acp`: one JSON-RPC message per line, in UTF-8.
+- ACP lets an implementation add a transport of its own, and asks that it be
+  documented, which this list does.
+- Any process of yours can connect, as any can start `ap run`.
+- While one `ap api` runs, a second one fails with status 125, and names the
+  first one's process ID.
+- A socket that no running `ap api` holds, as after a crash, is replaced.
+- `ap api` with no session starts no VM.
+
+#### Messages
+
+`ap` uses these of ACP's messages, and two of its own:
+
+| Message | Sent by | What it does |
+|---|---|---|
+| `initialize` | the client | Settles the version, and names what `ap` offers |
+| `session/new` | the client | Starts a session, which is a new run of an agent |
+| `session/prompt` | the client | Sends a prompt, and is answered when the turn ends |
+| `session/cancel` | the client | Cancels the session's turn |
+| `session/list` | the client | Lists the sessions that this connection started |
+| `session/close` | the client | Stops a session's run |
+| `_ap/agents` | the client | Lists the agents in your store |
+| `_ap/runs` | the client | Lists every active run |
+| `session/update` | `ap` | Reports a turn as it happens |
+| `session/request_permission` | `ap` | Asks a question, as [Questions](#questions) says |
+
+- `ap` answers `initialize` with protocol version 1, whatever version the
+  client asks for, as ACP says an agent does.
+- A request before `initialize` is an error.
+- Its capabilities hold `loadSession` set to false, `promptCapabilities`
+  with `embeddedContext` set to true and `image` and `audio` set to false,
+  `mcpCapabilities` with `http` and `sse` set to false, and
+  `sessionCapabilities` with `list` and `close`.
+- Their `_meta` holds `ap/agents` and `ap/runs`, each set to true, which name
+  `ap`'s own methods.
+- Its `authMethods` is empty.
+- Any other request is answered with ACP's `Method not found` error, and any
+  other notification is ignored, as ACP asks.
+- `_ap/agents` answers with `agents`, an array with an object for each agent
+  in your store, sorted by name, whose fields are `name` and `harness`, the
+  harness that its `AGENT` names.
+- `_ap/runs` answers with `runs`, an array with an object for each active
+  run, newest first, as `ap ps` lists them. Its fields are `run`, the run's
+  name, `agent`, its agent's name, `started`, the time it started in RFC 3339
+  format, and `caller`, the name of the run that called it, or `null`.
+- ACP asks that an extension's names start with a domain that its author
+  controls, and `_ap/` and `ap/` name none, which departs from that.
+- Only `ap` answers on its socket and on `ap acp`, so another extension's
+  name can't meet one of `ap`'s there.
+
+#### Sessions
+
+- A session is a run, and its ACP session ID is its run name. `ap ps`,
+  `ap logs`, `ap exec`, `ap stop`, `ap attach`, `ap diff`, `ap apply`, and
+  `ap discard` take it as they take any run.
+- A session is neither headless nor interactive, even for an agent with a
+  `PROMPT`. Its harness starts in its own structured mode, takes one prompt
+  after another, and stays open between turns.
+- `session/new` names the agent in its `_meta`, as `ap/agent`. It is required
+  on `ap api`.
+- `ap/network` in the same `_meta` is an array of rules, each as
+  `ap run --network` takes one, and does for the session what that option
+  does for a run.
+- A session's `cwd` is what `--share <cwd>` is to `ap run`: a copy-on-write
+  share that becomes the harness's working directory, and needs no approval,
+  because your client sent it for you, as your shell would (see
+  [SHARE](#share)).
+- Where the Agentfile already shares `cwd`, its own share and mode stand, and
+  the harness starts in that share.
+- `ap/share` set to false in the `_meta` of `session/new` leaves `cwd`
+  unshared, and then the Agentfile's shares alone decide, as with `ap run`
+  and no `--share`.
+- A `session/new` that `ap run` would refuse, such as one that names an agent
+  that isn't in your store, or a `cwd` that isn't a directory, is an error,
+  and starts nothing.
+- A `session/new` with `additionalDirectories` or a `systemPrompt` is an
+  error.
+- A session never sends the agent's `PROMPT`. Each turn's prompt is the one
+  that its client sent, as `-p` replaces `PROMPT`.
+- A prompt takes text, links to files, and files that the client put in it,
+  which reach the harness as text.
+- A link to a file inside a share reaches the harness as the file's guest
+  path, and any other link as the client sent it.
+- A session's `$NAME` values and secrets come from the environment of the
+  `ap api` or `ap acp` that started it (see [Variables](#variables)).
+- A connection can prompt, cancel, and close only the sessions that it
+  started. Any other session ID is an error.
+- A session that a connection started ends when that connection closes, when
+  `ap api` ends, or when the standard input of `ap acp` closes, so a client
+  that dies leaves no VM running.
+- A session also ends with `session/close`, with `ap stop`, and after the 24
+  hours of [Run](#run), as any run does.
+- When the agent isn't signed in, its run ends with the harness's error, and
+  `session/prompt` answers with an error that says so, and names
+  `ap run <agent> -p ""`, where you sign in.
+
+#### Turns
+
+- A turn's updates are ACP's `agent_message_chunk`, `agent_thought_chunk`,
+  `plan`, `tool_call`, and `tool_call_update`, and `ap` sends no other kind.
+- A turn ends with the answer to `session/prompt`, which holds ACP's stop
+  reason.
+- `session/cancel` ends the turn, and its stop reason is `cancelled`, even
+  when the cancel also ends the run.
+- When a session's run ends during a turn, for any other reason,
+  `session/prompt` answers with an error that says the run ended. A later
+  request with its session ID is an error.
+- A file's path in an update, as a tool call's location or as a diff's
+  `path`, is its host path, when the file is inside a share. A guest path
+  outside every share is never given as either, because a client would open
+  your host's file of that name.
+
+#### Questions
+
+Three questions reach the client as ACP's `session/request_permission`.
+
+| Question | When it is asked |
+|---|---|
+| A grant that needs approval at a run's start, such as a share that now resolves somewhere new (see [Grants](#grants)) | In the session's first turn, before the VM starts |
+| A request by the harness under [`MODE`](#mode) | When the harness asks |
+| The guest's request to open a URL (see [Run](#run)) | When the guest asks |
+
+- A harness's request names the harness's own tool call. For a grant or a
+  URL, `ap` names a tool call of its own, whose title shows what is asked,
+  escaped as approval prompts are.
+- A grant's question offers `allow_always` and `reject_once`, because a grant
+  approved at a run's start is added to the Agentfile's approval. A URL's
+  question offers `allow_once` and `reject_once`. A harness's offers what the
+  harness does.
+- When nothing needs approval, the VM starts with `session/new`.
+- A no to a grant's question ends the session's run, and `session/prompt`
+  answers with an error that names the grant.
+- On yes to a URL, `ap` opens it and relays its callback, as `ap run` does.
+- A cancelled turn answers every open question of its session as no, and so
+  does an answer whose outcome is `cancelled`.
+
+#### What `ap` leaves out of ACP
+
+An agent's files and commands stay in its VM.
+
+- `ap` starts none of the MCP servers that a client sends in `session/new`,
+  and says so on standard error, because an agent's MCP servers come from its
+  Agentfile and run in the guest (see [MCP](#mcp)).
+- ACP says that every agent MUST be able to connect to a client's MCP servers
+  over standard input and output, so this departs from ACP.
+- `ap` never sends ACP's requests to read a file, write a file, start a
+  terminal, or ask you for input, whatever the client offers.
+- It offers no session loading, no session modes, no configuration options,
+  and no sign-in method. `session/load`, `session/resume`, `session/set_mode`,
+  `session/set_config_option`, and `authenticate` are answered with ACP's
+  `Method not found` error.
 
 ### ap push
 
@@ -1289,6 +1481,10 @@ another agent started sends its requests to whoever started the first run
 in the chain, never to the calling agent. When there is no one to ask,
 requests are denied.
 
+In a session (see [ap api](#ap-api)), the adapter sets the mode as it does
+for any run, and what the harness would ask you in its own interface, it asks
+the client (see [Questions](#questions)).
+
 `MODE` governs the harness's own tools. Hooks, MCP servers, and other code
 that runs outside those tools aren't bound by it. With Claude Code, the tools
 that a command or skill allows (`allowed-tools`) also run without asking
@@ -1591,6 +1787,8 @@ Rules:
   [Agents calling agents](#agents-calling-agents)), into a file it manages
   and points the harness at it (`--mcp-config` for Claude Code), so a
   rebuild's changes reach a persisted home.
+- When `ap`'s own server would offer no tool, the adapter leaves it out of
+  that file.
 - A server from `MCP` named `ap` fails the build in every tier, and the
   error names the server and its line, because `ap`'s own server has that
   name.
@@ -2697,6 +2895,8 @@ POLICY +tester
 - `POLICY` is a [grant](#grants). `ap build` lists who the agent may call,
   even when that is every agent.
 - Plugins can't add rules.
+- `ap` decides each call from the `POLICY` you approved for the calling
+  agent's image, never from anything the guest sends.
 - A called agent can call the agents its own `POLICY` allows, so a chain can
   reach further than this agent's own list.
 
@@ -2725,6 +2925,30 @@ transport at `http://127.0.0.1:999/mcp` in the guest. It refuses a request
 that carries an `Origin` header, as a web page's request does, so a page in
 the guest's browser can't use it.
 
+| Tool | Arguments | What it does |
+|---|---|---|
+| `list_agents` | none | Returns the names of the agents it may call, as a JSON array, sorted |
+| `start_agent` | `agent` and `prompt` | Starts a run of the agent, with the prompt as its first turn, and returns when that turn ends |
+| `message_agent` | `run` and `prompt` | Sends the prompt to a run that this agent started, and returns when that turn ends |
+| `wait_agent` | `run` | Returns when the turn of a run that this agent started ends |
+| `stop_agent` | `run` | Stops a run that this agent started, as `ap stop` does |
+
+- `start_agent`, `message_agent`, and `wait_agent` return a JSON object whose
+  fields are `run`, the called run's name, `stop`, ACP's stop reason for the
+  turn, or `null` while the turn goes on, and `text`, what the agent wrote in
+  the turn so far.
+- The adapter raises the harness's time limit for this server's tools. Where
+  the harness still ends a tool call at a time limit, `start_agent`,
+  `message_agent`, and `wait_agent` return before it, with `stop` set to
+  `null`, and `wait_agent` waits for the rest.
+- `message_agent` to a run whose turn goes on is an error.
+- `list_agents` lists the agents that are in your store and that `POLICY`
+  allows. It leaves out the caller, and every agent in the chain that started
+  it.
+- `start_agent` with any other name is an error that doesn't say whether that
+  agent exists.
+- When `POLICY` allows no agent, as with `POLICY -`, the server offers none of
+  these tools, so a model's context holds no tool that can only fail.
 - A called agent runs from its stored image, with its own approved grants.
   A called run never rebuilds it. The caller can send prompts and read
   results, but this server gives it no way to change the called agent's
@@ -2740,9 +2964,26 @@ the guest's browser can't use it.
   so its `$NAME` values and secrets come from that process's environment.
 - `ap` labels a prompt from a calling agent as coming from that agent, so
   the called agent doesn't treat it as your instruction.
+- The label is a first line, `[Message from agent <agent>, run <run>. It
+  comes from another agent, not from your user.]`, where `<agent>` and `<run>`
+  name the caller, then a blank line, then the prompt. A prompt from you,
+  through the control API or an editor, has no label.
+- A called run's first turn is the caller's prompt, never its own `PROMPT`, as
+  in any session (see [Sessions](#sessions)).
+- A called run is at most 3 calls below the first run of its chain, and a
+  chain holds at most 8 called runs open at once. A call past either limit is
+  an error that names the limit.
 - Approvals for a called run, such as a share that now resolves somewhere
   new or a request under `MODE ask`, go to you, never to the calling agent
   (see [Grants](#grants) and [MODE](#mode)).
+- When the chain's first run is a session, its client gets a called run's
+  questions, in the first run's session, with a tool call of `ap`'s own whose
+  title names the called agent and its run (see [Questions](#questions)).
+- When the first run is an interactive `ap run`, a called run's questions are
+  asked on the bottom line of its terminal, as the question to open a URL is
+  (see [Run](#run)). One question is open at a time, and a called run's
+  question that arrives while one is open is denied. A headless `ap run`
+  reads none of your keys, so a called run's questions are denied there.
 - Any code in the agent, including plugin code, can use this server, and
   whatever `POLICY` allows, it allows to all of that code. An agent it may
   call acts with that agent's own grants, including its network, so

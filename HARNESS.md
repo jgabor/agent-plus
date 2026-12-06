@@ -1600,7 +1600,7 @@ limit doesn't start there, so fuzzing and mutation run only on Linux.
 
 The places stay at 2, below the 15 worker slots on Linux, because three test
 runs at once failed on timing in 13 of 18 runs on the owner's host. If gates
-start to fail on timing, lower the worker slots on Linux, first back to 5.
+start to fail on timing, lower the worker slots on Linux, first back to 10.
 
 ## Failure handling
 

@@ -654,19 +654,22 @@ fn an_abandoned_issue_does_not_hold_its_paths() {
 
 #[test]
 fn entries_are_in_number_order_up_to_the_free_slots() {
-    let issues: Vec<String> = (5..17)
+    let issues: Vec<String> = (5..22)
         .rev()
         .map(|number| open(number, &["auto:merge"], &format!("`p{number}`")))
         .collect();
-    assert_eq!(listed("slots-free", &issues), (5..15).collect::<Vec<_>>());
+    assert_eq!(listed("slots-free", &issues), (5..20).collect::<Vec<_>>());
 
     let mut one_held = issues.clone();
     one_held.push(claimed(2, "`z`"));
-    assert_eq!(listed("slots-one", &one_held), (5..14).collect::<Vec<_>>());
+    assert_eq!(listed("slots-one", &one_held), (5..19).collect::<Vec<_>>());
 
     let mut full = issues;
     full.extend(
-        [1, 2, 3, 4, 17, 18, 19, 20, 21, 22].map(|number| claimed(number, &format!("`q{number}`"))),
+        [1, 2, 3, 4]
+            .into_iter()
+            .chain(22..33)
+            .map(|number| claimed(number, &format!("`q{number}`"))),
     );
     assert_eq!(listed("slots-full", &full), Vec::<u64>::new());
 }
@@ -913,27 +916,35 @@ fn an_issue_for_a_mac_is_named_only_on_a_mac() {
 }
 
 #[test]
-fn a_mac_has_one_worker_slot() {
-    let issues = [open(7, MAC, "`a`"), open(8, MAC, "`b`")];
-    assert_eq!(on_each_host("host-mac-slot", &issues), (vec![], vec![7]));
-    let full = [claimed_on_a_mac(2, "`z`"), open(7, MAC, "`a`")];
+fn a_mac_has_two_worker_slots() {
+    let issues = [
+        open(7, MAC, "`a`"),
+        open(8, MAC, "`b`"),
+        open(9, MAC, "`c`"),
+    ];
+    assert_eq!(on_each_host("host-mac-slot", &issues), (vec![], vec![7, 8]));
+    let full = [
+        claimed_on_a_mac(2, "`y`"),
+        claimed_on_a_mac(3, "`z`"),
+        open(7, MAC, "`a`"),
+    ];
     assert_eq!(on_each_host("host-mac-full", &full), (vec![], vec![]));
 }
 
 #[test]
 fn a_claim_takes_a_slot_only_on_its_own_host() {
-    let mut issues: Vec<String> = (5..15)
+    let mut issues: Vec<String> = (5..20)
         .map(|number| open(number, &["auto:merge"], &format!("`p{number}`")))
         .collect();
     issues.push(claimed_on_a_mac(2, "`z`"));
     assert_eq!(
         on_each_host("host-mac-held", &issues),
-        ((5..15).collect(), vec![])
+        ((5..20).collect(), vec![])
     );
-    let linux_held = [claimed(2, "`z`"), open(7, MAC, "`a`")];
+    let linux_held = [claimed(2, "`z`"), open(7, MAC, "`a`"), open(8, MAC, "`b`")];
     assert_eq!(
         on_each_host("host-linux-held", &linux_held),
-        (vec![], vec![7])
+        (vec![], vec![7, 8])
     );
 }
 

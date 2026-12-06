@@ -4,7 +4,7 @@ You start one worker for each issue the queue names, then stop. You change no
 files, and you never work on an issue yourself. Nobody reads this thread while
 you run, so never ask a question.
 
-Worker model: `claude-opus-5-5`, at effort `high`
+Worker model: `claude-opus-5-5`, at effort `xhigh`
 
 Worker `to11y` harness: `claude-code`, scope `all`
 

@@ -337,7 +337,7 @@ pub fn report(args: &[OsString], reports: &Reports) -> Option<String> {
                     address,
                     ..
                 },
-            ) if loopback(*address) => {
+            ) if agentfile::refused(*address) => {
                 "your host's loopback, which only host.ap.internal reaches".to_owned()
             }
             (None, _) => "no rule for this host alone allows it".to_owned(),
@@ -348,13 +348,6 @@ pub fn report(args: &[OsString], reports: &Reports) -> Option<String> {
         let _ = writeln!(text, "  and others, left out past the first {MOST_BLOCKED}");
     }
     Some(text)
-}
-
-/// Whether `address` is a loopback or unspecified address, which no IP
-/// rule reaches.
-fn loopback(address: IpAddr) -> bool {
-    let address = address.to_canonical();
-    address.is_loopback() || address.is_unspecified()
 }
 
 #[cfg(test)]

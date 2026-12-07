@@ -468,6 +468,14 @@ pub struct Band {
     pub abs: f64,
 }
 
+impl Band {
+    /// How far a value may rise past `base`: the larger of the band's
+    /// percentage of the base and its absolute amount.
+    pub fn allowance(self, base: f64) -> f64 {
+        self.abs.max(base * self.pct / 100.0)
+    }
+}
+
 const BUDGET_FIELDS: &[&str] = &["key", "name", "target", "band_pct", "band_abs"];
 
 /// The budgets in `text`, the budget file, in its order. Which keys `bench.rs`
@@ -627,10 +635,9 @@ pub fn judge(root: &Path, pr_body: Option<&str>, rows: &[Row]) -> Result<Judged,
     })
 }
 
-/// Whether the candidate is worse than the base by more than the band, which
-/// is the larger of its percentage of the base and its absolute amount.
+/// Whether the candidate is worse than the base by more than the band allows.
 fn over_band(base: f64, candidate: f64, band: Band) -> bool {
-    candidate - base > band.abs.max(base * band.pct / 100.0)
+    candidate - base > band.allowance(base)
 }
 
 pub struct Scoring<'a> {

@@ -14,7 +14,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 mod common;
 
@@ -2005,14 +2005,9 @@ fn a_mutant_over_the_memory_limit_takes_only_its_own_processes() {
         .unwrap();
     let child = ids(&repo, "child");
     let _reap = Reap(child[0], child[1]);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while is_alive(child[0], child[1]) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert!(
-        !is_alive(child[0], child[1]),
-        "process {} outlived the test that started it",
-        child[0]
+    common::wait_until(
+        &format!("process {} outlived the test that started it", child[0]),
+        || !is_alive(child[0], child[1]),
     );
     assert_mutation_ran(&repo, &output, 0, "pass");
     assert_eq!(repo.read_bin("tested"), "101", "the test failed");
@@ -2264,14 +2259,9 @@ echo $$ $(ps -o pgid=,sid= -p $$) > "$d/job"
     let job = ids(&repo, "job");
     assert_ne!(escaped[1], job[1], "it left the job's group");
     assert_ne!(escaped[2], job[2], "it left the job's session");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while is_alive(escaped[0], escaped[3]) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert!(
-        !is_alive(escaped[0], escaped[3]),
-        "process {} outlived the job's limit",
-        escaped[0]
+    common::wait_until(
+        &format!("process {} outlived the job's limit", escaped[0]),
+        || !is_alive(escaped[0], escaped[3]),
     );
 }
 
@@ -2340,14 +2330,9 @@ while [ ! -e "$d/inner" ]; do sleep 0.1; done
         "{outer}"
     );
     assert_eq!(parent(cgroup), parent(&outer), "{cgroup}");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while is_alive(ids[0], ids[1]) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert!(
-        !is_alive(ids[0], ids[1]),
-        "process {} outlived its outer job",
-        ids[0]
+    common::wait_until(
+        &format!("process {} outlived its outer job", ids[0]),
+        || !is_alive(ids[0], ids[1]),
     );
 }
 

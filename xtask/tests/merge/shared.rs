@@ -971,23 +971,34 @@ fn stray_pid(repo: &Repo) -> Option<String> {
 }
 
 /// Whether process `pid` runs, as `ps` says on Linux and macOS alike. `ps`
-/// exits 1 when the process is gone. A zombie counts as stopped, because only
-/// its reaping is left.
+/// exits 1 and says nothing when the process is gone, and says why when it
+/// can't look. A zombie counts as stopped, because only its reaping is left.
 fn running(pid: &str) -> bool {
     let ps = Command::new("ps")
         .args(["-o", "stat=", "-p", pid])
         .output()
         .unwrap();
-    ps.status.success() && !String::from_utf8_lossy(&ps.stdout).trim_start().starts_with('Z')
+    if !ps.status.success() {
+        let said = String::from_utf8_lossy(&ps.stderr);
+        assert!(
+            ps.status.code() == Some(1) && said.is_empty(),
+            "`ps` couldn't look for process {pid:?}, {}: {said}",
+            ps.status
+        );
+        return false;
+    }
+    !String::from_utf8_lossy(&ps.stdout).trim_start().starts_with('Z')
 }
 
 /// Each program of the merge tests runs this, because it includes this file.
+/// `cat` reads its open stdin until it's killed, so it can't end on its own.
 #[test]
 fn running_sees_a_live_process_and_counts_a_zombie_as_stopped() {
-    let mut sleep = common::Ends(Command::new("sleep").arg("30").spawn().unwrap());
-    let pid = sleep.0.id().to_string();
+    let cat = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+    let mut cat = common::Ends(cat);
+    let pid = cat.0.id().to_string();
     assert!(running(&pid), "process {pid} runs, but reads as stopped");
-    sleep.0.kill().unwrap();
+    cat.0.kill().unwrap();
     // Nothing reaps the process until `Ends` drops, so it stays a zombie.
     common::wait_until("a zombie reads as running", || !running(&pid));
 }

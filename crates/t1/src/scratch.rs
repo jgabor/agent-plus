@@ -2,15 +2,17 @@
 //! none of the owner's files and fetches nothing.
 
 use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, Output, Stdio};
+use std::process::{self, ChildStdout, Command, Output, Stdio};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use ap::fetch;
 use ap::store::Store;
 
+use crate::started::Started;
 use crate::{guest_binary, kernel, sha256};
 
 /// The file in the scratch that `SSL_CERT_FILE` names, once it exists.
@@ -175,6 +177,47 @@ impl Scratch {
     /// `SSL_CERT_FILE` names.
     pub fn trust(&self, pem: &str) {
         fs::write(self.root.join(ROOTS), pem).unwrap();
+    }
+}
+
+/// An `ap run` of the fake harness, once its harness has reported.
+pub struct Run {
+    /// The `ap run` process.
+    pub process: Started,
+    /// The harness's report, the first line the run printed.
+    pub report: String,
+    /// What the run prints after the report.
+    pub stdout: BufReader<ChildStdout>,
+    /// The run's name, which `ap ps` lists.
+    pub name: String,
+}
+
+impl Run {
+    /// Starts `command`, an `ap run` that [`Scratch::command`] made in
+    /// `scratch`, with its standard output piped. Returns once the harness
+    /// has reported, and fails if the run printed something else first,
+    /// with what it printed on a piped standard error.
+    pub fn start(scratch: &Scratch, command: &mut Command) -> Run {
+        let mut process = Started(command.stdout(Stdio::piped()).spawn().unwrap());
+        let mut stdout = BufReader::new(process.0.stdout.take().unwrap());
+        let mut report = String::new();
+        stdout.read_line(&mut report).unwrap();
+        if !report.starts_with("{\"arguments\":") {
+            let mut errors = String::new();
+            if let Some(stderr) = process.0.stderr.as_mut() {
+                stderr.read_to_string(&mut errors).unwrap();
+            }
+            panic!("no report: {report}{errors}");
+        }
+        let listed = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
+        let row = listed.lines().nth(1).expect("ap ps lists the run");
+        let name = row.split_whitespace().next().unwrap().to_owned();
+        Run {
+            process,
+            report,
+            stdout,
+            name,
+        }
     }
 }
 

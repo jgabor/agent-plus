@@ -16,11 +16,9 @@ use extensions::json::{self, Value};
 use guest::mcp::MAX_BODY;
 use guest::protocol::{Start, ToGuest};
 use std::fs;
-use std::io::{BufRead, BufReader};
-use std::process::{ChildStdout, Stdio};
+use std::io::BufRead;
 use std::time::Duration;
-use t1::scratch::Scratch;
-use t1::started::Started;
+use t1::scratch::{Run, Scratch};
 use t1::{desktop, first_difference, first_difference_in, guest_binary, kernel, os, pattern};
 use vmm::deadline::Deadline;
 use vmm::gpu::{HEIGHT, LIMIT, QUIET, WIDTH};
@@ -791,33 +789,6 @@ fn scratch(test: &str) -> Scratch {
     )
 }
 
-/// How these checks run the agents a [`Scratch`] builds.
-trait Runs {
-    /// Starts a run of the agent `name` with `prompt`, and reads its
-    /// report. Returns the run, what it prints after the report, and the
-    /// run's name, which `ap ps` lists.
-    fn start(&self, name: &str, prompt: &str) -> (Started, BufReader<ChildStdout>, String);
-}
-
-impl Runs for Scratch {
-    fn start(&self, name: &str, prompt: &str) -> (Started, BufReader<ChildStdout>, String) {
-        let mut run = Started(
-            (self.command(&["run", name, "-p", prompt]))
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
-        let mut stdout = BufReader::new(run.0.stdout.take().unwrap());
-        let mut report = String::new();
-        stdout.read_line(&mut report).unwrap();
-        assert!(report.starts_with("{\"arguments\":"), "{report}");
-        let listed = String::from_utf8(self.ap(&["ps"]).stdout).unwrap();
-        let row = listed.lines().nth(1).expect("ap ps lists the run");
-        let name = row.split_whitespace().next().unwrap().to_owned();
-        (run, stdout, name)
-    }
-}
-
 /// The fake harness's prompt: it lists the windows, takes a screenshot, and
 /// captures a window that isn't there, on the server named `ap`.
 const PROMPT: &str = "call ap windows {}\ncall ap screenshot {}\ncall ap capture {\"window\":99}";
@@ -948,7 +919,14 @@ fn a_program_in_the_guest_presses_chromium_s_button_by_its_name_in_the_ui_tree()
     let scratch = scratch("browser");
     let agentfile = "AGENT claude:0.0.0\nOS desktop\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
     scratch.build("browser", agentfile);
-    let (mut run, _, name) = scratch.start("browser", "Browse.");
+    let Run {
+        process: mut run,
+        name,
+        ..
+    } = Run::start(
+        &scratch,
+        &mut scratch.command(&["run", "browser", "-p", "Browse."]),
+    );
 
     let script = format!("{CALLS}{BROWSE}");
     let args = [
@@ -1015,7 +993,15 @@ fn the_fake_harness_presses_chromium_s_button_by_its_name_from_its_prompt() {
     // isn't in the tree as soon as the window opens, so `act` waits for it.
     let launch = format!(r#"{{"command":["chromium",{}]}}"#, json::string(PAGE));
     let prompt = format!("call ap launch {launch}\nact ap 1 Go press");
-    let (mut run, mut stdout, name) = scratch.start("presser", &prompt);
+    let Run {
+        process: mut run,
+        mut stdout,
+        name,
+        ..
+    } = Run::start(
+        &scratch,
+        &mut scratch.command(&["run", "presser", "-p", &prompt]),
+    );
     let mut lines = [String::new(), String::new()];
     for line in &mut lines {
         stdout.read_line(line).unwrap();

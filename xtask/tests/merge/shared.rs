@@ -970,12 +970,26 @@ fn stray_pid(repo: &Repo) -> Option<String> {
     text.ends_with('\n').then(|| text.trim().to_string())
 }
 
-/// A zombie counts as stopped, because only its reaping is left.
+/// Whether process `pid` runs, as `ps` says on Linux and macOS alike. `ps`
+/// exits 1 when the process is gone. A zombie counts as stopped, because only
+/// its reaping is left.
 fn running(pid: &str) -> bool {
-    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        stat.rsplit_once(')')
-            .is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z'))
-    })
+    let ps = Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .unwrap();
+    ps.status.success() && !String::from_utf8_lossy(&ps.stdout).trim_start().starts_with('Z')
+}
+
+/// Each program of the merge tests runs this, because it includes this file.
+#[test]
+fn running_sees_a_live_process_and_counts_a_zombie_as_stopped() {
+    let mut sleep = common::Ends(Command::new("sleep").arg("30").spawn().unwrap());
+    let pid = sleep.0.id().to_string();
+    assert!(running(&pid), "process {pid} runs, but reads as stopped");
+    sleep.0.kill().unwrap();
+    // Nothing reaps the process until `Ends` drops, so it stays a zombie.
+    common::wait_until("a zombie reads as running", || !running(&pid));
 }
 
 /// A killed process needs a moment to die, so this waits a little for it.

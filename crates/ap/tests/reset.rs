@@ -20,9 +20,8 @@ mod common;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
 
+use common::{wait_until, waits_for_a_lock};
 use store::{Agents, Runs};
 
 /// A test's own directory, with a home directory in it.
@@ -123,26 +122,6 @@ impl Scratch {
         fs::write(pending.join("records"), "DELETE \"data\"\n").unwrap();
         run.name
     }
-}
-
-/// Waits until `done` is true, and fails the test after a minute.
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !done() {
-        assert!(Instant::now() < deadline, "{what} took over a minute");
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// Whether the process `pid` waits for a lock on a file, as `/proc/locks`
-/// lists a waiter: `1: -> FLOCK  ADVISORY  WRITE <pid> ...`.
-fn waits_for_a_lock(pid: u32) -> bool {
-    let locks = fs::read_to_string("/proc/locks").unwrap();
-    let pid = pid.to_string();
-    locks.lines().any(|line| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        fields.get(1) == Some(&"->") && fields.get(5) == Some(&pid.as_str())
-    })
 }
 
 /// An `ap` the test started, killed if the test ends before it does.
@@ -351,7 +330,7 @@ fn reset_finds_a_run_that_started_before_it_took_the_lock() {
         .unwrap();
     let pid = child.id();
     let mut reset = Started(Some(child));
-    wait_until("ap reset", || reset.exited() || waits_for_a_lock(pid));
+    wait_until("ap reset", || reset.exited() || waits_for_a_lock(pid, None));
 
     let run = runs.create("notes", 1).unwrap().name;
     let _held = runs.hold(&run).unwrap();

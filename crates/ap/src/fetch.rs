@@ -167,6 +167,12 @@ pub fn layer(layers: &Layers, client: &Client, pin: &Pin, level: i8) -> io::Resu
     if layers.level(pin.sha256)?.is_some() {
         return Ok(false);
     }
+    // Another fetch may be downloading the layer, so look again once it has
+    // let go.
+    let _lock = layers.lock(pin.sha256)?;
+    if layers.level(pin.sha256)?.is_some() {
+        return Ok(false);
+    }
     let data = again(|| {
         let mut data = Vec::new();
         download(client, pin.url)?.read_to_end(&mut data)?;

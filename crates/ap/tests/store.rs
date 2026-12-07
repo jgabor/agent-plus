@@ -368,6 +368,51 @@ fn a_layer_is_downloaded_once_and_kept_by_its_digest() {
     assert_eq!(layers.level(BODY_SHA256).unwrap(), Some(3));
 }
 
+// spec(Build): A kernel, OS, or harness layer is downloaded once, however many agents use it.
+#[cfg(target_os = "linux")]
+#[test]
+fn two_fetches_that_miss_a_layer_at_once_download_it_once() {
+    let server = Server::held(|_| vec![("/minimal.erofs", ok(BODY))]);
+    let root = empty_root("layer-at-once");
+    let lock = root
+        .join("zstd-layers")
+        .join(format!(".{BODY_SHA256}.lock"));
+    let url = server.url("/minimal.erofs");
+    let fetch = || {
+        let pin = Pin {
+            url: &url,
+            sha256: BODY_SHA256,
+        };
+        fetch::layer(&::store::Layers::new(&root), &trusting_client(), &pin, 3).unwrap()
+    };
+
+    let downloaded = std::thread::scope(|scope| {
+        let first = scope.spawn(fetch);
+        common::wait_until("the first download", || server.requests() == 1);
+        // The server holds the first download until the second fetch has
+        // missed the layer too, and waits for the first or downloads it.
+        let second = scope.spawn(fetch);
+        common::wait_until("the second fetch", || {
+            common::waits_for_a_lock(std::process::id(), Some(&lock)) || server.requests() == 2
+        });
+        server.release();
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+
+    assert_eq!(
+        server.requests(),
+        1,
+        "two fetches that miss a layer at once must download it once"
+    );
+    assert_eq!(downloaded, [true, false]);
+    assert_eq!(::store::Layers::new(&root).get(BODY_SHA256).unwrap(), BODY);
+    assert_eq!(
+        files(&root),
+        [root.join("zstd-layers").join(BODY_SHA256)],
+        "no lock or temporary file may remain"
+    );
+}
+
 #[test]
 fn a_layer_whose_digest_is_not_the_pin_is_refused_and_not_stored() {
     let server = Server::start(|_| vec![("/minimal.erofs", ok(BODY))]);

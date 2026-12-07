@@ -25,9 +25,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
 
+use common::{wait_until, waits_for_a_lock};
 use store::{Agents, Approvals, Runs};
 
 /// A test's own directory, with a home directory in it.
@@ -148,26 +147,6 @@ impl Drop for Started {
             let _ = child.wait();
         }
     }
-}
-
-/// Waits until `done` is true, and fails the test after a minute.
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !done() {
-        assert!(Instant::now() < deadline, "{what} took over a minute");
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// Whether the process `pid` waits for a lock on a file, as `/proc/locks`
-/// lists a waiter: `1: -> FLOCK  ADVISORY  WRITE <pid> ...`.
-fn waits_for_a_lock(pid: u32) -> bool {
-    let locks = fs::read_to_string("/proc/locks").unwrap();
-    let pid = pid.to_string();
-    locks.lines().any(|line| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        fields.get(1) == Some(&"->") && fields.get(5) == Some(&pid.as_str())
-    })
 }
 
 fn mkfifo(path: &Path) {
@@ -380,7 +359,7 @@ fn rm_waits_for_a_starting_run_to_open_its_layers() {
     });
 
     let mut rm = scratch.spawn(&["rm", "notes"]);
-    wait_until("ap rm", || rm.exited() || waits_for_a_lock(rm.id()));
+    wait_until("ap rm", || rm.exited() || waits_for_a_lock(rm.id(), None));
     // Opened once the run waits at the layer, or never if it ended first.
     let mut opened = None;
     wait_until("the run's first layer", || {
@@ -425,7 +404,7 @@ fn a_run_whose_agent_is_removed_while_it_starts_fails_with_no_record() {
     lock.lock().unwrap();
     let mut run = scratch.spawn(&["run", "notes", "-p", "hi"]);
     wait_until("the run's start", || {
-        run.exited() || waits_for_a_lock(run.id())
+        run.exited() || waits_for_a_lock(run.id(), None)
     });
     fs::remove_file(scratch.store().join("agents/notes")).unwrap();
     drop(lock);
@@ -535,7 +514,7 @@ fn rm_keeps_a_run_that_gains_pending_changes_while_it_removes_the_agent() {
     let lock = File::open(scratch.store().join("agents/.lock")).unwrap();
     lock.lock().unwrap();
     let mut rm = scratch.spawn(&["rm", "notes"]);
-    wait_until("ap rm", || rm.exited() || waits_for_a_lock(rm.id()));
+    wait_until("ap rm", || rm.exited() || waits_for_a_lock(rm.id(), None));
 
     // Meanwhile the run changes a file, and finishes.
     fs::write(pending.join("records"), "DELETE \"data\"\n").unwrap();

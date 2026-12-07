@@ -180,6 +180,10 @@ fn a_name_that_isnt_a_digest_is_refused() {
     ] {
         let error = layers.get(name).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{name:?}");
+        let Err(error) = layers.lock(name) else {
+            panic!("{name:?} was locked");
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{name:?}");
     }
 }
 
@@ -232,6 +236,73 @@ fn two_writers_of_the_same_layer_both_succeed() {
         std::slice::from_ref(&digest)
     );
     assert_eq!(Layers::new(&root).get(&digest).unwrap(), data);
+}
+
+/// A holder lets go of the lock on a layer by removing its file. One that
+/// waited takes the lock on a file that the next one finds, so the next
+/// waits too, and the last to let go leaves no file.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_lock_on_a_layer_passes_from_holder_to_holder() {
+    let dir = empty_root("lock");
+    let stored = store_root(&dir).join("zstd-layers");
+    let layers = Layers::new(store_root(&dir));
+    let file = stored.join(format!(".{DATA_SHA256}.lock"));
+    let lock = || layers.lock(DATA_SHA256).unwrap();
+    let waits = || waits_for_a_lock_on(&file);
+
+    let first = lock();
+    thread::scope(|scope| {
+        let second = scope.spawn(lock);
+        wait_until("the second lock", waits);
+        drop(first);
+        let second = second.join().unwrap();
+        let third = scope.spawn(lock);
+        wait_until("the third lock", || third.is_finished() || waits());
+        assert!(
+            !third.is_finished(),
+            "the third lock must wait for the second"
+        );
+        drop(second);
+        drop(third.join().unwrap());
+    });
+
+    assert_eq!(
+        files(&stored),
+        Vec::<String>::new(),
+        "no lock file may remain"
+    );
+}
+
+/// Waits until `done` is true, and fails the test after a minute.
+#[cfg(target_os = "linux")]
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what} took over a minute");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether this process waits for a lock on the file at `path`, as
+/// `/proc/locks` lists a waiter: `1: -> FLOCK  ADVISORY  WRITE <pid>
+/// <device>:<inode> ...`. None does while the path names no file.
+#[cfg(target_os = "linux")]
+fn waits_for_a_lock_on(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let inode = match fs::metadata(path) {
+        Ok(file) => format!(":{}", file.ino()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(error) => panic!("{error}"),
+    };
+    let locks = fs::read_to_string("/proc/locks").unwrap();
+    let pid = std::process::id().to_string();
+    locks.lines().any(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        fields.get(1) == Some(&"->")
+            && fields.get(5) == Some(&pid.as_str())
+            && fields.get(6).is_some_and(|file| file.ends_with(&inode))
+    })
 }
 
 /// Run by `a_writer_killed_midway_leaves_no_partial_layer`, in a child process:

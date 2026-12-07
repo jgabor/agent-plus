@@ -151,6 +151,31 @@ kill -KILL "-$job" 2>/dev/null
 exit "$status"
 "#;
 
+/// A `systemd-run` that runs the job in a real scope, with the options it is
+/// given, and holds the scope's time limit itself. A real scope counts its
+/// limit from its start, can't wait for the job, and can't be given a limit
+/// once it runs. So this gives the scope none, and stops it once the limit
+/// has passed and the job has opened `limit-waits`, as [`SYSTEMD_RUN`] kills
+/// its group. A stop kills every process in the scope, as the limit does.
+const REAL_SCOPE: &str = r#"#!/bin/sh
+d="$(dirname "$0")"
+real="$(PATH="${PATH#*:}" command -v systemd-run)"
+unit="xtask-test-$$.scope"
+limit=
+for a do
+    shift
+    case "$a" in RuntimeMaxSec=*) limit="${a#RuntimeMaxSec=}"; a=RuntimeMaxSec=infinity;; esac
+    set -- "$@" "$a"
+done
+[ -n "$limit" ] || exec "$real" "$@"
+setsid sh -c 'sleep "$1"; cat "$2"; systemctl --user stop "$3"' sh "$limit" "$d/limit-waits" "$unit" </dev/null >/dev/null 2>&1 &
+timer=$!
+"$real" --unit="$unit" "$@"
+status=$?
+kill -KILL "-$timer" 2>/dev/null
+exit "$status"
+"#;
+
 struct Repo {
     root: PathBuf,
     bin: PathBuf,
@@ -2222,18 +2247,21 @@ impl Drop for Reap {
 
 /// The fake `systemd-run` kills a process group, which a process can leave.
 /// `cargo mutants` starts its workers in groups of their own, so only a real
-/// scope contains them. This job starts one in a new session and group.
+/// scope contains them. This job starts one in a new session and group, and
+/// the scope stops once the job has recorded it, however long that takes.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_real_scope_stops_a_process_that_left_the_job_group() {
     let repo = Repo::new("real-scope");
-    fs::remove_file(repo.bin.join("systemd-run")).unwrap();
+    common::write_tool(&repo.bin.join("systemd-run"), REAL_SCOPE);
+    common::fifo(&repo.bin.join("limit-waits"));
     repo.set_mutants(&format!(
         r#"setsid sh -c 'echo $$ $(ps -o pgid=,sid= -p $$) $(cut -d")" -f2 /proc/$$/stat | cut -d" " -f21) > "$1/escaped.new"
 mv "$1/escaped.new" "$1/escaped"
 exec sleep 3607' sh "$d" </dev/null >/dev/null 2>&1 &
 while [ ! -e "$d/escaped" ]; do sleep 0.1; done
 echo $$ $(ps -o pgid=,sid= -p $$) > "$d/job"
+(: > "$d/limit-waits") </dev/null >/dev/null 2>&1 &
 {}"#,
         hang()
     ));

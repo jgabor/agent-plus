@@ -91,11 +91,11 @@ edit those issues.
 
    GitHub refuses a body over 65,536 characters, so keep the file at
    60,000 bytes or fewer, as `wc -c` counts them. While it is longer, cut the
-   longest line to its first 1,000 characters, or, when no line is longer
-   than that, leave out the last line that is left. Then name the paths again
-   from the lines that are left. If you cut or left out anything, end the
-   body with a line that says what, and count that line too. Examples are
-   `Left out: the end of 2 lines.`, and
+   longest quoted line over 1,000 characters to its first 1,000. When none is
+   that long, leave out the last quoted line instead. Each time, name the
+   paths again from the lines that are left. If you cut or left out anything,
+   end the body with a line that says what, and count that line too.
+   Examples are `Left out: the end of 2 lines.`, and
    `Left out: the end of 15 lines, and the last 25 lines.`
 
 8. File each issue with `gh issue create --title <title> --body-file <file>`.

@@ -48,7 +48,10 @@ pub fn create_beneath(
 }
 
 /// The most directories that [`above`] and [`stat_above`] go up at once.
-pub const MOST_LEVELS: usize = 32;
+/// Each call looks up every `..` in its path again, so a walk further up
+/// opens the directory it reached and goes on from there. Measured, a walk
+/// that does so every 8 to 12 directories is the cheapest.
+pub const MOST_LEVELS: usize = 12;
 
 /// The directory `levels` above `directory`, opened with `O_PATH`, so it
 /// reads nothing. Above the top of the tree is the top itself.
@@ -85,8 +88,8 @@ fn up<T>(levels: usize, call: impl FnOnce(&CStr) -> io::Result<T>) -> io::Result
         return Err(io::Error::from_raw_os_error(libc::EINVAL));
     }
     let mut path = [0; 3 * MOST_LEVELS];
-    for name in path.chunks_exact_mut(3).take(levels) {
-        name.copy_from_slice(b"../");
+    for name in path.as_chunks_mut::<3>().0.iter_mut().take(levels) {
+        *name = *b"../";
     }
     path[3 * levels - 1] = 0;
     // It holds a NUL, where the last name ends.

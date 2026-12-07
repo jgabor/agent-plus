@@ -10,6 +10,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -74,24 +75,42 @@ impl Layers {
     /// The level that the layer with this digest is kept at, or `None` if
     /// there is no such layer, or it was kept without its level.
     pub fn level(&self, digest: &str) -> io::Result<Option<i8>> {
-        if !is_digest(digest) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{digest:?} isn't a SHA-256 digest"),
-            ));
-        }
+        check_digest(digest)?;
         stored_level(&self.dir.join(digest))
+    }
+
+    /// Takes the lock on the layer with this digest, which lasts until the
+    /// returned value drops. A caller that would download the layer holds it
+    /// from looking for the layer until it has put it, so that callers that
+    /// miss the layer at once download it once between them.
+    pub fn lock(&self, digest: &str) -> io::Result<LayerLock> {
+        check_digest(digest)?;
+        fs::create_dir_all(&self.dir)?;
+        let path = self.dir.join(format!(".{digest}.lock"));
+        loop {
+            let file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&path)?;
+            file.lock()?;
+            // A holder removes the file before it lets go, so a lock on a
+            // file that has lost its name keeps no one out.
+            let held = file.metadata()?;
+            match fs::metadata(&path) {
+                Ok(named) if (named.dev(), named.ino()) == (held.dev(), held.ino()) => {
+                    return Ok(LayerLock { path, _file: file });
+                }
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
     }
 
     /// The uncompressed bytes of the layer with this digest. A stored file
     /// whose bytes no longer hash to its name is an error.
     pub fn get(&self, digest: &str) -> io::Result<Vec<u8>> {
-        if !is_digest(digest) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{digest:?} isn't a SHA-256 digest"),
-            ));
-        }
+        check_digest(digest)?;
         let path = self.dir.join(digest);
         let frame = fs::read(&path)?;
         let data = crate::decompress(&frame).map_err(|error| {
@@ -114,12 +133,7 @@ impl Layers {
     /// The first open makes that copy from the layer's frame, and checks it
     /// against the digest. Later opens read the copy as it is.
     pub fn open(&self, digest: &str) -> io::Result<File> {
-        if !is_digest(digest) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{digest:?} isn't a SHA-256 digest"),
-            ));
-        }
+        check_digest(digest)?;
         let path = self.plain.join(digest);
         match File::open(&path) {
             Ok(file) => return Ok(file),
@@ -196,6 +210,32 @@ impl Layers {
 pub(crate) fn is_digest(text: &str) -> bool {
     let lowercase_hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
     text.len() == 64 && text.bytes().all(lowercase_hex)
+}
+
+/// Fails unless `digest` is a SHA-256 digest in lowercase hex.
+fn check_digest(digest: &str) -> io::Result<()> {
+    match is_digest(digest) {
+        true => Ok(()),
+        false => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{digest:?} isn't a SHA-256 digest"),
+        )),
+    }
+}
+
+/// The lock on one layer, which [`Layers::lock`] takes. Dropping it removes
+/// its file, so the store keeps no lock files.
+pub struct LayerLock {
+    path: PathBuf,
+    _file: File,
+}
+
+impl Drop for LayerLock {
+    fn drop(&mut self) {
+        // While the lock is still held. The file closes after this, which
+        // lets go.
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 /// Creates a file in `dir` for `stem`, with a name no other writer holds and

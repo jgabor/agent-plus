@@ -19,7 +19,7 @@ mod runs;
 
 pub use agents::{Agent, Agents, Declared, Kind, Layer, valid_name};
 pub use approvals::Approvals;
-pub use layers::{Layers, hex, sha256};
+pub use layers::{LayerLock, Layers, hex, sha256};
 pub use runs::{
     Forward, Held, NAME_ALPHABET, NAME_LEN, PendingShare, Run, Runs, random_name, record_exit,
     record_ports, valid_run_name,

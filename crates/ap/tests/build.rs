@@ -4637,6 +4637,19 @@ fn a_codex_skill_inside_a_skill_from_a_remote_source_is_checked_as_one() {
     assert!(message.starts_with("Agentfile:3: "), "{message}");
     assert!(message.contains("bad/a/b/c/d/e/SKILL.md"), "{message}");
     assert!(message.contains("`Broken`"), "{message}");
+
+    // A source whose root is the skill shows that directory as `.`.
+    let root = Remote::serve_at(&scratch, "skillful/tools", Access::Public, |work| {
+        skill(work);
+        skill(&work.join("y/tools"));
+        common::repo::run(work, &["add", "."]);
+    });
+    scratch.write_agentfile(&dir, &codex(&format!("SKILL {}\n", root.url)));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    assert!(message.contains("in `.` and `y/tools`"), "{message}");
 }
 
 // spec(Build): Anything it cannot translate is a build warning.
@@ -5015,6 +5028,7 @@ fn a_remote_skill_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it
 /// installs those two. A name that none has fails as it would with fewer.
 /// Under Codex, the 256 skills inside `s001` are skills of their own too.
 // spec(SKILL): It fails the same way when it would install more than 256 skills.
+// spec(SKILL): From a remote source, each such `SKILL.md` counts toward the 256 skills it may install.
 #[test]
 fn a_remote_skill_source_installs_at_most_256_skills() {
     let scratch = Scratch::new("skill-remote-many");

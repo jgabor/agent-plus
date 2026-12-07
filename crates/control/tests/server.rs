@@ -4,11 +4,12 @@
 mod fake;
 
 use acp::{AgentInfo, RunInfo};
-use control::{NOT_FOUND, Share};
+use control::{Connection, Effect, NOT_FOUND, Share, Started};
 use fake::{Client, Fake, MISSING, error_code, result, said, update};
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
+const PARSE: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
@@ -137,6 +138,20 @@ fn any_other_request_is_method_not_found_and_any_other_notification_is_ignored()
     let asked = question(json!(20), &session_id, json!({"toolCallId": "c"}));
     client.send(asked);
     assert_eq!(error_code(&client.read(), json!(20)), METHOD_NOT_FOUND);
+    // Nor ask it with params that `ap` can't read, nor send a notification
+    // as a request.
+    let not_requests = [
+        ("session/request_permission", json!({})),
+        (
+            "session/update",
+            json!({"sessionId": session_id, "update": said("hi")}),
+        ),
+        ("session/cancel", json!({"sessionId": session_id})),
+    ];
+    for (id, (method, params)) in (21..).zip(not_requests) {
+        let answer = client.request(id, method, params);
+        assert_eq!(error_code(&answer, json!(id)), METHOD_NOT_FOUND, "{method}");
+    }
     for method in ["$/cancel_request", "session/set_mode", "_ap/agents", "x"] {
         client.notify(method, json!({"sessionId": session_id, "requestId": 1}));
     }
@@ -608,6 +623,7 @@ fn session_list_lists_the_sessions_this_connection_started() {
 }
 
 // spec(Messages): | `session/close` | the client | Stops a session's run |
+// spec(Turns): `session/close` ends the turn as `session/cancel` does.
 #[test]
 fn session_close_stops_the_run_and_answers_once_it_has_ended() {
     let fake = Fake::shared();
@@ -711,23 +727,75 @@ fn a_question_after_a_cancel_and_one_open_at_a_close_are_answered_as_cancelled()
         run.sent(2),
         json!({"jsonrpc": "2.0", "id": "late", "result": cancelled})
     );
+    // A turn that the client starts before the cancelled one ends asks its
+    // own questions.
+    client.send(prompt(3, &session_id, "more"));
+    run.sent(3);
+    run.guest(question(json!("next"), &session_id, call));
+    assert_eq!(client.read()["method"], "session/request_permission");
     run.guest(turn_ends(&turn, "end_turn"));
     assert_eq!(client.read(), result(2, json!({"stopReason": "cancelled"})));
     // `session/close` cancels the turn, and so answers its open question.
-    client.send(prompt(3, &session_id, "more"));
-    run.sent(3);
-    run.guest(question(json!("open"), &session_id, call));
-    assert_eq!(client.read()["method"], "session/request_permission");
     let close = json!({"sessionId": session_id});
     client.send(json!({"jsonrpc": "2.0", "id": 4, "method": "session/close", "params": close}));
     assert_eq!(run.sent(4)["method"], "session/cancel");
     assert_eq!(
         run.sent(5),
-        json!({"jsonrpc": "2.0", "id": "open", "result": cancelled})
+        json!({"jsonrpc": "2.0", "id": "next", "result": cancelled})
     );
     run.wait_stopped();
     assert_eq!(client.read(), result(3, json!({"stopReason": "cancelled"})));
     assert_eq!(client.read(), result(4, json!({})));
+}
+
+/// What `effects` write to the client, as JSON, and how many send a run a
+/// message.
+fn written(effects: Vec<Effect<()>>) -> (Vec<Json>, usize) {
+    let mut lines = Vec::new();
+    let mut sent = 0;
+    for effect in effects {
+        match effect {
+            Effect::Write(line) => lines.push(serde_json::from_str(&line).unwrap()),
+            Effect::Send(..) => sent += 1,
+            _ => {}
+        }
+    }
+    (lines, sent)
+}
+
+// spec(Turns): A prompt that comes after it ends as cancelled too, and never reaches the run.
+#[test]
+fn a_prompt_after_session_close_ends_as_cancelled_and_never_reaches_the_run() {
+    // The connection alone, so that the run ends only once the test says.
+    let mut connection = Connection::new(None);
+    let client = |connection: &mut Connection<()>, message: Json| {
+        connection.from_client(acp::read(message.to_string().as_bytes()))
+    };
+    let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": 1}});
+    client(&mut connection, init);
+    let params = json!({"cwd": "/work", "mcpServers": [], "_meta": {"ap/agent": "coder"}});
+    let new = json!({"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": params});
+    let Some(Effect::Start(id, start)) = client(&mut connection, new).pop() else {
+        panic!("session/new starts no run");
+    };
+    assert_eq!(start.agent, "coder");
+    let run = Started {
+        name: "coder1".into(),
+        shares: Vec::new(),
+        run: (),
+    };
+    connection.started(id, start, Ok(run));
+    let close = json!({"jsonrpc": "2.0", "id": 2, "method": "session/close", "params": {"sessionId": "coder1"}});
+    let effects = client(&mut connection, close);
+    assert!(matches!(effects.last(), Some(Effect::Stop(_))));
+    let (lines, sent) = written(client(&mut connection, prompt(3, "coder1", "more")));
+    assert_eq!((lines, sent), (Vec::new(), 0));
+    let (lines, sent) = written(connection.ended("coder1", "stopped"));
+    let expected = [
+        result(3, json!({"stopReason": "cancelled"})),
+        result(2, json!({})),
+    ];
+    assert_eq!((lines, sent), (expected.to_vec(), 0));
 }
 
 // spec(Turns): When a session's run ends during a turn, for any other reason, `session/prompt` answers with an error that says the run ended.
@@ -1003,6 +1071,8 @@ fn a_message_that_ap_would_write_too_long_is_refused_cancelled_or_dropped() {
     );
 }
 
+// spec(Messages): A message is at most 4 MiB.
+// spec(Messages): A longer one from the client is answered with ACP's `Invalid request` error, and so is a prompt that would be longer once `ap` passes it on.
 #[test]
 fn a_line_longer_than_a_message_is_refused_and_the_next_one_is_read() {
     let fake = Fake::shared();
@@ -1023,8 +1093,8 @@ fn a_message_ap_cannot_read_is_answered_with_why() {
     let fake = Fake::shared();
     let mut client = Client::initialized(&fake);
     let refused = [
-        ("{", Json::Null, -32700),
-        ("", Json::Null, -32700),
+        ("{", Json::Null, PARSE),
+        ("", Json::Null, PARSE),
         ("[]", Json::Null, INVALID_REQUEST),
         (
             r#"{"jsonrpc":"1.0","id":1,"method":"_ap/agents"}"#,
@@ -1039,12 +1109,12 @@ fn a_message_ap_cannot_read_is_answered_with_why() {
         (
             r#"{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{}}"#,
             json!(4),
-            -32602,
+            INVALID_PARAMS,
         ),
         (
             r#"{"jsonrpc":"2.0","id":"s","method":"session/new","params":{"cwd":1}}"#,
             json!("s"),
-            -32602,
+            INVALID_PARAMS,
         ),
         (
             r#"{"jsonrpc":"2.0","id":null,"method":"nope"}"#,

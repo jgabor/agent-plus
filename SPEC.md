@@ -1022,6 +1022,8 @@ it, and stay commands.
   reason.
 - `session/cancel` ends the turn, and its stop reason is `cancelled`, even
   when the cancel also ends the run.
+- `session/close` ends the turn as `session/cancel` does. A prompt that comes
+  after it ends as cancelled too, and never reaches the run.
 - When a session's run ends during a turn, for any other reason,
   `session/prompt` answers with an error that says the run ended. A later
   request with its session ID is an error.

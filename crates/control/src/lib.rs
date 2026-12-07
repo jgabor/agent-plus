@@ -328,6 +328,13 @@ impl<'a, R> Connection<'a, R> {
             | Err(Refusal::UnknownMethod { id: None, .. } | Refusal::Invalid { id: None, .. }) => {
                 Vec::new()
             }
+            // A client can't send these as requests, however `acp::read`
+            // reads their params.
+            Err(Refusal::Invalid {
+                id: Some(id),
+                method: method @ (Method::Cancel | Method::Update | Method::RequestPermission),
+                ..
+            }) => vec![not_taken(id, method)],
             Err(refusal) => {
                 let id = match &refusal {
                     Refusal::UnknownMethod { id: Some(id), .. }
@@ -349,10 +356,9 @@ impl<'a, R> Connection<'a, R> {
                 })
             }
             // `ap` asks this of a client, and answers it for no one.
-            Request::RequestPermission(_) => Err(error(
-                Error::METHOD_NOT_FOUND,
-                "`ap` doesn't answer session/request_permission",
-            )),
+            Request::RequestPermission(_) => {
+                return vec![not_taken(id, Method::RequestPermission)];
+            }
             _ if !self.initialized => Err(error(
                 Error::INVALID_REQUEST,
                 "a connection starts with initialize",
@@ -447,6 +453,16 @@ impl<'a, R> Connection<'a, R> {
             return vec![not_found(id, session_id)];
         };
         let sent = next(&mut self.sent);
+        // A prompt to a session that is closing ends as cancelled, once its
+        // run has ended.
+        if !session.closes.is_empty() {
+            let prompt = Prompt {
+                id,
+                cancelled: true,
+            };
+            session.prompts.insert(sent, prompt);
+            return Vec::new();
+        }
         let request = Request::Prompt {
             session_id: session_id.to_string(),
             prompt,
@@ -527,8 +543,8 @@ impl<'a, R> Connection<'a, R> {
     /// What a message from the run of the session with this ID does: it is
     /// passed on to the client if it is an update, a question, or the answer
     /// to a prompt, and dropped otherwise. A question is answered as
-    /// cancelled instead while the turn is cancelled, when the session has
-    /// as many open as it can, and when it is too long to write.
+    /// cancelled instead while the newest turn is cancelled, when the session
+    /// has as many open as it can, and when it is too long to write.
     pub fn from_run(&mut self, session_id: &str, bytes: &[u8]) -> Vec<Effect<R>> {
         let Some(session) = self.sessions.get_mut(session_id) else {
             return Vec::new();
@@ -548,8 +564,10 @@ impl<'a, R> Connection<'a, R> {
                 id,
                 request: Request::RequestPermission(asked),
             } => {
-                let cancelled = !session.closes.is_empty()
-                    || session.prompts.values().any(|prompt| prompt.cancelled);
+                // A question is about the newest turn.
+                let newest = session.prompts.values().next_back();
+                let cancelled =
+                    !session.closes.is_empty() || newest.is_some_and(|prompt| prompt.cancelled);
                 if cancelled || session.questions.len() >= MAX_QUESTIONS {
                     return outcome(&session.run, id, Outcome::Cancelled)
                         .into_iter()
@@ -678,6 +696,14 @@ fn response(id: Id, answered: Result<Answer, Error>) -> String {
         .write()
     });
     line.expect("an error with no ID is short")
+}
+
+/// The answer to a request for a method that `ap` sends a client, or takes
+/// only as a notification, which is the same as for one it doesn't know.
+fn not_taken<R>(id: Id, method: Method) -> Effect<R> {
+    let method = method.name().to_string();
+    let refusal = Refusal::UnknownMethod { id: None, method };
+    answer(id, Err(error(refusal.code(), refused(refusal))))
 }
 
 fn not_found<R>(id: Id, session_id: &str) -> Effect<R> {

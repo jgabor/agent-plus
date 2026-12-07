@@ -2788,14 +2788,14 @@ fn on_host(
     }
 }
 
-/// Checks that a run gets only a prompt, a cancel, or an answer to its
-/// question.
 /// The message on `line`, which a client or a run gets.
 fn read_line(line: &str) -> acp::Message {
     assert!(!line.contains('\n'), "{line}");
     acp::read(line.as_bytes()).unwrap_or_else(|refusal| panic!("{refusal:?}: {line}"))
 }
 
+/// Checks that a run gets only a prompt, a cancel, or an answer to its
+/// question.
 fn run_gets(written: &str) {
     match read_line(written) {
         acp::Message::Request {

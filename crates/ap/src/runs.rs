@@ -1477,16 +1477,30 @@ pub fn pauses_with(pid: u32) {
 /// while job control holds `child` still resumes it.
 pub fn reap(child: &mut Child) -> io::Result<ExitStatus> {
     // If this fails, `wait` still reaps `child`.
-    let _ = wait_without_reaping(child.id(), libc::WEXITED);
+    let _ = wait_for_exit(child.id());
     let mut paused = PAUSED_WITH.lock().unwrap_or_else(PoisonError::into_inner);
     paused.retain(|listed| *listed != child.id());
     drop(paused);
     child.wait()
 }
 
-/// Waits for the child `pid` to change as `flags` asks, and leaves it
-/// unreaped, so its id stays its own.
+/// Waits for the child `pid` to exit, and leaves it unreaped, so its id
+/// stays its own.
 #[cfg(target_os = "linux")]
+fn wait_for_exit(pid: u32) -> io::Result<()> {
+    wait_without_reaping(pid, libc::WEXITED)
+}
+
+/// macOS has no stand-in yet, so this returns at once (#1335).
+#[cfg(target_os = "macos")]
+fn wait_for_exit(_pid: u32) -> io::Result<()> {
+    Ok(())
+}
+
+/// Waits for the child `pid` to change as `flags` asks, and leaves it
+/// unreaped, so its id stays its own. Darwin's `waitid` returns for a
+/// stopped child too, even when `flags` asks for an exit alone.
+#[cfg(any(target_os = "linux", test))]
 fn wait_without_reaping(pid: u32, flags: libc::c_int) -> io::Result<()> {
     loop {
         // SAFETY: all zeroes is a valid `siginfo_t`.
@@ -1501,13 +1515,6 @@ fn wait_without_reaping(pid: u32, flags: libc::c_int) -> io::Result<()> {
             _ => return Err(error),
         }
     }
-}
-
-/// Darwin's `waitid` returns for a stopped child too, even with `WEXITED`,
-/// and macOS has no stand-in for it yet, so this returns at once (#1335).
-#[cfg(target_os = "macos")]
-fn wait_without_reaping(_pid: u32, _flags: libc::c_int) -> io::Result<()> {
-    Ok(())
 }
 
 /// Stops the run, as `ap stop` asked: the harness gets `SIGTERM`, and if the
@@ -2151,6 +2158,20 @@ mod tests {
         assert_eq!(for_exec(&mut run), (id, HUNG_UP, Vec::new()));
     }
 
+    /// This thread, as [`waits_for_a_child`] names it.
+    #[cfg(target_os = "linux")]
+    fn this_thread() -> libc::pid_t {
+        // SAFETY: `gettid` takes nothing, and returns an integer.
+        unsafe { libc::gettid() }
+    }
+
+    /// This thread, as [`waits_for_a_child`] names it.
+    #[cfg(target_os = "macos")]
+    fn this_thread() -> libc::mach_port_t {
+        // SAFETY: `pthread_self` names this thread, which is running.
+        unsafe { libc::pthread_mach_thread_np(libc::pthread_self()) }
+    }
+
     /// Whether thread `tid` of this process waits in the kernel for a child
     /// to exit.
     #[cfg(target_os = "linux")]
@@ -2163,7 +2184,58 @@ mod tests {
         matches!(number, Some(libc::SYS_waitid | libc::SYS_wait4))
     }
 
-    #[cfg(target_os = "linux")]
+    /// Whether `thread` of this process waits in the kernel for a child to
+    /// exit.
+    #[cfg(target_os = "macos")]
+    fn waits_for_a_child(thread: libc::mach_port_t) -> bool {
+        unsafe extern "C" {
+            fn thread_get_state(
+                thread: libc::mach_port_t,
+                flavor: libc::c_int,
+                state: *mut libc::natural_t,
+                count: *mut libc::mach_msg_type_number_t,
+            ) -> libc::kern_return_t;
+        }
+        // From the SDK's `mach/arm/thread_status.h`: x0 to x28, fp, lr, sp,
+        // pc, and cpsr with its padding, in 32-bit words.
+        const ARM_THREAD_STATE64: libc::c_int = 6;
+        let mut registers = [0u64; 34];
+        let mut words = 68;
+        // From the SDK's `sys/syscall.h`.
+        const SYS_WAIT4: u64 = 7;
+        const SYS_KEVENT: u64 = 363;
+
+        // SAFETY: all zeroes is a valid `thread_basic_info`.
+        let mut info: libc::thread_basic_info = unsafe { std::mem::zeroed() };
+        let mut count = libc::THREAD_BASIC_INFO_COUNT;
+        // SAFETY: the kernel writes at most `count` words of `info`, which
+        // outlives the call.
+        let read = unsafe {
+            libc::thread_info(
+                thread,
+                libc::THREAD_BASIC_INFO as libc::thread_flavor_t,
+                (&raw mut info).cast(),
+                &mut count,
+            )
+        };
+        if read != libc::KERN_SUCCESS || info.run_state != libc::TH_STATE_WAITING {
+            return false;
+        }
+        // SAFETY: the kernel writes at most `words` words of `registers`,
+        // which outlives the call.
+        let read = unsafe {
+            thread_get_state(
+                thread,
+                ARM_THREAD_STATE64,
+                registers.as_mut_ptr().cast(),
+                &mut words,
+            )
+        };
+        // A system call takes its number in x16, which keeps it while the
+        // call waits.
+        read == libc::KERN_SUCCESS && matches!(registers[16], SYS_WAIT4 | SYS_KEVENT)
+    }
+
     #[test]
     fn a_stop_resumes_a_run_process_that_ap_run_waits_for() {
         // The run process has reported its end, and job control stopped it
@@ -2182,17 +2254,16 @@ mod tests {
         if let Err(error) = wait_without_reaping(pid, libc::WSTOPPED) {
             fail(&error.to_string());
         }
-        let (tids, tid) = mpsc::channel();
+        let (threads, reaping) = mpsc::channel();
         let (ends, ended) = mpsc::channel();
         thread::spawn(move || {
-            // SAFETY: `gettid` takes nothing, and returns an integer.
-            tids.send(unsafe { libc::gettid() }).unwrap();
+            threads.send(this_thread()).unwrap();
             ends.send(reap(&mut child).unwrap()).unwrap();
         });
         // `ap run` waits for the run process when the stop reaches it.
-        let tid = tid.recv().unwrap();
+        let reaping = reaping.recv().unwrap();
         let limit = Instant::now() + Duration::from_secs(60);
-        while !waits_for_a_child(tid) {
+        while !waits_for_a_child(reaping) {
             if Instant::now() > limit {
                 fail("the thread never waited");
             }

@@ -323,17 +323,30 @@ fn it_starts_the_mcp_server_its_configuration_names() {
 }
 
 /// A stand-in for an MCP server at an `http://` URL, which answers each
-/// request in turn with the next of `results`, a tool's result in JSON, and
-/// then hangs up. After the last, it answers each request with the last
+/// request in turn with the next of `results`, a tool's result in JSON, as
+/// [`mcp_server_answering`] does.
+fn mcp_server(results: Vec<&'static str>) -> (String, mpsc::Receiver<String>) {
+    let answers = (results.into_iter())
+        .map(|result| {
+            let message = format!(r#"{{"jsonrpc":"2.0","id":1,"result":{result}}}"#);
+            ("200 OK", message)
+        })
+        .collect();
+    mcp_server_answering(answers)
+}
+
+/// A stand-in for an MCP server at an `http://` URL, which answers each
+/// request in turn with the next of `answers`, a status and a body in JSON,
+/// and then hangs up. After the last, it answers each request with the last
 /// again. Returns its URL, and the body of each request, which it sends
 /// before it answers.
-fn mcp_server(results: Vec<&'static str>) -> (String, mpsc::Receiver<String>) {
+fn mcp_server_answering(answers: Vec<(&'static str, String)>) -> (String, mpsc::Receiver<String>) {
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let (sent, received) = mpsc::channel();
-    let last = *results.last().unwrap();
+    let last = answers.last().unwrap().clone();
     std::thread::spawn(move || {
-        for result in results.into_iter().chain(std::iter::repeat(last)) {
+        for (status, message) in answers.into_iter().chain(std::iter::repeat(last)) {
             let (mut connection, _) = listener.accept().unwrap();
             let mut request = BufReader::new(&connection);
             let mut length = 0;
@@ -348,11 +361,10 @@ fn mcp_server(results: Vec<&'static str>) -> (String, mpsc::Receiver<String>) {
             request.read_exact(&mut body).unwrap();
             // The test may have stopped listening, once it has what it needs.
             let _ = sent.send(String::from_utf8(body).unwrap());
-            let body = format!(r#"{{"jsonrpc":"2.0","id":1,"result":{result}}}"#);
             let answer = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
-                 Content-Length: {}\r\n\r\n{body}",
-                body.len()
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\n\r\n{message}",
+                message.len()
             );
             connection.write_all(answer.as_bytes()).unwrap();
         }
@@ -374,6 +386,93 @@ fn tool_call(tool: &str, arguments: &str) -> String {
     format!(
         r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments}}}}}"#
     )
+}
+
+#[test]
+fn it_fails_a_call_it_cant_make_and_says_why() {
+    let directory = empty_directory("call-cant");
+    let (url, received) = mcp_server(vec![r#"{"content":[]}"#]);
+    let config = directory.join("mcp.json");
+    fs::write(
+        &config,
+        format!(
+            r#"{{"mcpServers":{{"notes":{{"type":"http","url":"{url}"}},"local":{{"type":"stdio","command":"/bin/true"}},"secure":{{"type":"http","url":"https://localhost/mcp"}}}}}}"#
+        ),
+    )
+    .unwrap();
+    for (prompt, says) in [
+        ("call", "`call` needs a server, a tool, and its arguments"),
+        (
+            "call notes",
+            "`call notes` needs a server, a tool, and its arguments",
+        ),
+        (
+            "call notes windows",
+            "`call notes windows` needs a server, a tool, and its arguments",
+        ),
+        (
+            "call notes windows []",
+            "`call notes windows []` needs its arguments as a JSON object",
+        ),
+        (
+            r#"call notes windows {"all":"#,
+            r#"`call notes windows {"all":` needs its arguments as a JSON object"#,
+        ),
+        ("call local windows {}", "the MCP server local has no url"),
+        (
+            "call secure windows {}",
+            "the MCP server secure isn't at an http:// URL: https://localhost/mcp",
+        ),
+    ] {
+        let output = harness_with_mcp(&directory, &config, prompt);
+        assert_eq!(output.status.code(), Some(1), "{prompt}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("fake-harness: {says}\n")
+        );
+    }
+    // Each failed before it called the server that `notes` names.
+    assert_eq!(received.try_iter().count(), 0);
+}
+
+#[test]
+fn it_fails_a_call_the_server_refuses_and_says_why() {
+    let directory = empty_directory("call-refused");
+    let refused =
+        r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Not Acceptable"}}"#;
+    for (status, message, says) in [
+        // An answer that isn't 200 fails, with its status and its body,
+        // whatever the body says.
+        (
+            "406 Not Acceptable",
+            refused,
+            format!("HTTP/1.1 406 Not Acceptable: {refused}"),
+        ),
+        // A JSON-RPC error fails with its message.
+        (
+            "200 OK",
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Unknown tool: nothing"}}"#,
+            "Unknown tool: nothing".to_owned(),
+        ),
+        // One with no message fails with the whole answer.
+        (
+            "200 OK",
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603}}"#.to_owned(),
+        ),
+    ] {
+        let (url, received) = mcp_server_answering(vec![(status, message.to_owned())]);
+        let config = notes_config(&directory, &url);
+        let output = harness_with_mcp(&directory, &config, r#"call notes nothing {"all":true}"#);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("fake-harness: couldn't call the MCP server notes: {says}\n")
+        );
+        // The harness has read the answer, so its request has been received.
+        let sent: Vec<String> = received.try_iter().collect();
+        assert_eq!(sent, [tool_call("nothing", r#"{"all":true}"#)]);
+    }
 }
 
 #[test]

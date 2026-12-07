@@ -291,14 +291,21 @@ impl<'a> Agent<'a> {
     /// git-ignored file in it, and each directory in the share that would
     /// replace a git-ignored file. Git can't hold both, and that file stays.
     /// It also puts there each git-ignored file of that `HEAD` the agent
-    /// deleted, which stays too. The agent deleted `path`, or a directory
-    /// above it, if `removed`, and git ignores one of them if `ignored`.
-    /// Says whether `tree` holds a git-ignored file, or submodule.
+    /// deleted, which stays too. `above` is what `path`, and the
+    /// directories above it, say of each path in `path`, as the records
+    /// show them. The agent deleted `path`, or a directory above it, if
+    /// `removed`, and git ignores one of them if `ignored`. Says whether
+    /// `tree` holds a git-ignored file, or submodule.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each but `found` is what the walk carries down"
+    )]
     fn replacing(
         &self,
         ignore: &Gitignore,
         path: &[u8],
         tree: Id,
+        above: Above,
         removed: bool,
         ignored: bool,
         found: &mut Replacing,
@@ -311,6 +318,7 @@ impl<'a> Agent<'a> {
             // costs time in its length, not its depth squared. As `verdict`
             // and `left_at` read it, a submodule is a file.
             let ignored = ignored || ignore.is_ignored_below(&inner, entry.mode == TREE);
+            let (view, within) = self.records.view_under(above, &inner);
             if entry.mode != TREE {
                 holds |= ignored;
                 // A submodule is as that `HEAD` holds it already, whatever
@@ -321,7 +329,7 @@ impl<'a> Agent<'a> {
                 if entry.mode == GITLINK {
                     continue;
                 }
-                let stays = match self.records.view(&inner) {
+                let stays = match view {
                     View::Agent(Entry::Dir { .. }) => Some(&mut found.dirs),
                     View::Yours if self.recorded_beneath(&inner).next().is_some() => {
                         Some(&mut found.dirs)
@@ -337,11 +345,12 @@ impl<'a> Agent<'a> {
                 }
                 continue;
             }
-            holds |= match self.records.view(&inner) {
+            holds |= match view {
                 // What that `HEAD` holds beneath the agent's file is gone
                 // from the share.
                 View::Agent(Entry::File { .. } | Entry::Symlink { .. }) => {
-                    let holds = self.replacing(ignore, &inner, entry.id, true, ignored, found)?;
+                    let holds =
+                        self.replacing(ignore, &inner, entry.id, within, true, ignored, found)?;
                     if holds {
                         found.files.insert(inner);
                     }
@@ -351,12 +360,12 @@ impl<'a> Agent<'a> {
                 // hides what that `HEAD` holds in it, with nothing recorded
                 // beneath it.
                 View::Absent | View::Agent(Entry::Dir { opaque: true, .. }) => {
-                    self.replacing(ignore, &inner, entry.id, removed, ignored, found)?
+                    self.replacing(ignore, &inner, entry.id, within, removed, ignored, found)?
                 }
                 View::Yours | View::Agent(Entry::Dir { opaque: false, .. })
                     if removed || self.recorded_beneath(&inner).next().is_some() =>
                 {
-                    self.replacing(ignore, &inner, entry.id, removed, ignored, found)?
+                    self.replacing(ignore, &inner, entry.id, within, removed, ignored, found)?
                 }
                 _ => false,
             };
@@ -369,7 +378,7 @@ impl<'a> Agent<'a> {
     fn replacing_in(&self, ignore: &Gitignore, tree: Option<Id>) -> Result<Replacing, git::Error> {
         let mut found = Replacing::default();
         if let Some(tree) = tree {
-            self.replacing(ignore, b"", tree, false, false, &mut found)?;
+            self.replacing(ignore, b"", tree, Above::Open, false, false, &mut found)?;
         }
         Ok(found)
     }
@@ -377,7 +386,8 @@ impl<'a> Agent<'a> {
     /// The tree of the files as the agent left them: the tree of its `HEAD`,
     /// `tree`, with every file put in, changed, or removed that lands.
     fn left(&self, host: &Host, ignore: &Gitignore, tree: Option<Id>) -> Result<Id, git::Error> {
-        match self.left_at(host, ignore, b"", tree.map(|tree| (TREE, tree)), false)? {
+        let head = tree.map(|tree| (TREE, tree));
+        match self.left_at(host, ignore, b"", Above::Open, head, false)? {
             Some((_, tree)) => Ok(tree),
             None => Ok(self.make(Object::tree(Vec::new()))),
         }
@@ -397,19 +407,21 @@ impl<'a> Agent<'a> {
     /// holds there. A file that doesn't land is as `head` holds it, and so
     /// is one of yours the agent never changed. One the agent deleted, or
     /// deleted a directory above, is there only if you have it now, as the
-    /// agent sees it. That is `removed`.
+    /// agent sees it. That is `removed`. `above` is what the records say of
+    /// `path`, as the directories above it show them.
     fn left_at(
         &self,
         host: &Host,
         ignore: &Gitignore,
         path: &[u8],
+        above: Above,
         head: Option<(u32, Id)>,
         removed: bool,
     ) -> Result<Option<(u32, Id)>, git::Error> {
         let root = path.is_empty();
-        let view = match root {
-            true => View::Yours,
-            false => self.records.view(path),
+        let (view, within) = match root {
+            true => (View::Yours, Above::Open),
+            false => self.records.view_under(above, path),
         };
         let removed = removed || self.records.deleted.contains(path);
         let yours = matches!(view, View::Yours);
@@ -509,7 +521,7 @@ impl<'a> Agent<'a> {
             // Git keeps no `.git`, and the agent's history comes as commits.
             let left = match name.eq_ignore_ascii_case(b".git") {
                 true => head,
-                false => self.left_at(host, ignore, &inner, head, removed)?,
+                false => self.left_at(host, ignore, &inner, within, head, removed)?,
             };
             if let Some((mode, id)) = left {
                 tree.push(git::TreeEntry { mode, name, id });

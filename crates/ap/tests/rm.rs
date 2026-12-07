@@ -427,6 +427,8 @@ fn a_run_whose_state_is_removed_while_it_starts_keeps_its_sessions_in_the_store(
     let agentfile = format!("{SIMPLE}PERSIST sessions\n");
     let dir = scratch.project("notes", &agentfile, "notes");
     scratch.build(&dir, SIMPLE_GRANTS);
+    // An earlier run's sessions.
+    ap::store::sessions(&scratch.store(), "notes", "claude", None).unwrap();
     // The test stands in for an `ap rm` that holds the lock on the store's
     // agents, and for a rebuild after it that records the same layers, so
     // the agent stays.
@@ -437,7 +439,7 @@ fn a_run_whose_state_is_removed_while_it_starts_keeps_its_sessions_in_the_store(
         run.exited() || waits_for_a_lock(run.id())
     });
     // No run of the agent is active yet, so `ap rm` removes its state.
-    ap::store::remove_state(&scratch.store(), "notes").unwrap();
+    assert!(ap::store::remove_state(&scratch.store(), "notes").unwrap());
     drop(lock);
 
     let run = run.output();

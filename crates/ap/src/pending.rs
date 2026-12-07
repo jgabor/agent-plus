@@ -100,6 +100,20 @@ enum View<'a> {
     Absent,
 }
 
+/// What the directories above a path say of it, as the share server shows
+/// it.
+#[derive(Clone, Copy, PartialEq)]
+enum Above {
+    /// Nothing, so the path is as its own entry says, or yours.
+    Open,
+    /// One is a directory the agent made in place of yours, so the path is
+    /// as its own entry says, or nothing.
+    Opaque,
+    /// One is an entry of the agent's that isn't a directory, so the path
+    /// is nothing.
+    Gone,
+}
+
 impl Records {
     /// Reads `text`, a share's `records`. A last line with no newline is
     /// one the share server is still writing, so it is left out.
@@ -186,19 +200,25 @@ impl Records {
 
     /// What the agent sees at `path`, as the share server shows it.
     fn view(&self, path: &[u8]) -> View<'_> {
-        let mut hidden = false;
-        for parent in parents(path) {
-            match self.entries.get(parent) {
-                None => {}
-                Some(Entry::Dir { opaque, .. }) => hidden |= opaque,
-                Some(_) => return View::Absent,
-            }
+        let above = parents(path).fold(Above::Open, |above, dir| self.view_under(above, dir).1);
+        self.view_under(above, path).0
+    }
+
+    /// What the agent sees at `path`, where `above` is what the directories
+    /// above it say of it, and what they and `path` say of each path in it.
+    /// A walk down from the root carries that down, so that it looks up
+    /// each path once, and not each directory above it again.
+    fn view_under(&self, above: Above, path: &[u8]) -> (View<'_>, Above) {
+        if above == Above::Gone {
+            return (View::Absent, above);
         }
         match self.entries.get(path) {
-            Some(Entry::Deleted) => View::Absent,
-            Some(entry) => View::Agent(entry),
-            None if hidden => View::Absent,
-            None => View::Yours,
+            None if above == Above::Opaque => (View::Absent, above),
+            None => (View::Yours, above),
+            Some(Entry::Deleted) => (View::Absent, Above::Gone),
+            Some(entry @ Entry::Dir { opaque: true, .. }) => (View::Agent(entry), Above::Opaque),
+            Some(entry @ Entry::Dir { .. }) => (View::Agent(entry), above),
+            Some(entry) => (View::Agent(entry), Above::Gone),
         }
     }
 }

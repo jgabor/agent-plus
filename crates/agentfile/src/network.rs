@@ -2,8 +2,10 @@
 //! typed [`Network`] and [`Policy`].
 //!
 //! A rule parses into its sign and its destination. [`name_rule`] and
-//! [`address_rule`] decide which rule matches a connection, for the network
-//! proxy and for the checks here alike.
+//! [`address_rule`] decide which rule matches a connection, [`url_rules`]
+//! whether the proxy reads each request to a host, and [`refused`] which
+//! addresses it refuses, for the network proxy and for the checks here
+//! alike.
 
 use std::net::IpAddr;
 
@@ -205,9 +207,7 @@ impl Network {
     /// a final dot.
     pub fn allows(&self, host: &str) -> bool {
         let host = normal(host);
-        let url = (self.rules.iter()).any(
-            |rule| matches!(&rule.destination, Destination::Url { host: name, .. } if *name == host),
-        );
+        let url = url_rules(&self.rules, &host);
         let split = (self.rules.iter()).any(|broad| match &broad.destination {
             Destination::Host { name, .. } if broad.sign == Sign::Allow => {
                 (host == *name || under(&host, name))
@@ -447,7 +447,7 @@ pub(crate) fn decrypting(
     // on the `-` rule, so it is found once.
     let covered: Vec<(String, u16, usize)> = (hosts.iter())
         .map(|own| own.to_ascii_lowercase())
-        .filter(|own| !url_host(&network, own))
+        .filter(|own| !url_rules(&network.rules, own))
         .flat_map(|own| {
             (ports.iter().copied())
                 .filter(|&port| {
@@ -495,9 +495,11 @@ pub(crate) fn decrypting(
     errors
 }
 
-/// Whether `network` has a URL rule for the name `host`.
-fn url_host(network: &Network, host: &str) -> bool {
-    (network.rules.iter()).any(
+/// Whether `rules` has a URL rule for the name `host`, so that the proxy
+/// reads each HTTP request on a connection to it. `host` is
+/// [`crate::normal_host`].
+pub fn url_rules(rules: &[NetworkRule], host: &str) -> bool {
+    (rules.iter()).any(
         |rule| matches!(&rule.destination, Destination::Url { host: name, .. } if name == host),
     )
 }
@@ -513,17 +515,12 @@ const REFUSED: [(&str, u8); 6] = [
     ("::ffff:0.0.0.0", 128),
 ];
 
-/// Whether the proxy refuses a connection to `address`.
-fn refused(address: IpAddr) -> bool {
-    let v4 = |address: std::net::Ipv4Addr| address.is_loopback() || address.is_unspecified();
-    match address {
-        IpAddr::V4(address) => v4(address),
-        IpAddr::V6(address) => {
-            address.is_loopback()
-                || address.is_unspecified()
-                || address.to_ipv4_mapped().is_some_and(v4)
-        }
-    }
+/// Whether the proxy refuses a connection to `address`, whatever the IP
+/// rules say: a loopback or unspecified address, in either family or
+/// IPv4-mapped.
+pub fn refused(address: IpAddr) -> bool {
+    let address = address.to_canonical();
+    address.is_loopback() || address.is_unspecified()
 }
 
 /// The match with the highest key. Among equally specific matches with

@@ -1491,10 +1491,46 @@ fn wait_for_exit(pid: u32) -> io::Result<()> {
     wait_without_reaping(pid, libc::WEXITED)
 }
 
-/// macOS has no stand-in yet, so this returns at once (#1335).
+/// Waits for the child `pid` to exit, and leaves it unreaped, so its id
+/// stays its own. Darwin's `waitid` returns for a stop too, so this asks
+/// kqueue, which tells of an exit alone.
 #[cfg(target_os = "macos")]
-fn wait_for_exit(_pid: u32) -> io::Result<()> {
-    Ok(())
+fn wait_for_exit(pid: u32) -> io::Result<()> {
+    // SAFETY: `kqueue` takes nothing, and returns a new descriptor or -1.
+    let queue = unsafe { libc::kqueue() };
+    if queue < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the kernel just returned this descriptor, and nothing else
+    // owns it.
+    let queue = unsafe { OwnedFd::from_raw_fd(queue) };
+    let exit = libc::kevent {
+        ident: pid as libc::uintptr_t,
+        filter: libc::EVFILT_PROC,
+        flags: libc::EV_ADD,
+        fflags: libc::NOTE_EXIT,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
+    // SAFETY: all zeroes is a valid `kevent`.
+    let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+    loop {
+        // SAFETY: the kernel reads `exit` and writes `event`, which both
+        // outlive the call.
+        let got =
+            unsafe { libc::kevent(queue.as_raw_fd(), &exit, 1, &mut event, 1, std::ptr::null()) };
+        let error = io::Error::last_os_error();
+        match got {
+            // A child that has exited already is gone from kqueue's view,
+            // which says so with `ESRCH`.
+            1 if event.flags & libc::EV_ERROR == 0 || { event.data } == libc::ESRCH as isize => {
+                return Ok(());
+            }
+            1 => return Err(io::Error::from_raw_os_error(event.data as i32)),
+            _ if error.kind() == io::ErrorKind::Interrupted => {}
+            _ => return Err(error),
+        }
+    }
 }
 
 /// Waits for the child `pid` to change as `flags` asks, and leaves it

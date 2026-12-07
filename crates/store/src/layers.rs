@@ -65,8 +65,8 @@ impl Layers {
         Ok(LayerWriter {
             dir: self.dir.clone(),
             level,
-            partial,
             encoder: crate::encoder(file, level),
+            partial,
             hash: Sha256Context::new(),
         })
     }
@@ -209,8 +209,10 @@ impl Layers {
 pub struct LayerWriter {
     dir: PathBuf,
     level: i8,
-    partial: Partial,
+    // Before `partial`, so that a writer dropped unfinished closes its file
+    // before removing it.
     encoder: StreamingEncoder<File>,
+    partial: Partial,
     hash: Sha256Context,
 }
 
@@ -221,8 +223,8 @@ impl LayerWriter {
         let LayerWriter {
             dir,
             level,
-            partial,
             encoder,
+            partial,
             hash,
         } = self;
         let mut file = encoder.finish()?;

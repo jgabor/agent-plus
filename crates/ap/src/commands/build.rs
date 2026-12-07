@@ -627,24 +627,19 @@ fn store_layers(
             made.push((key, label, Made::Hit(digest)));
             continue;
         }
+        // Once a layer has failed, the rest are made only for their errors.
+        let write = |image: Vec<u8>| match errors.is_empty() {
+            true => layers.write(&image, level).map(Some),
+            false => Ok(None),
+        };
         // The layer's own error, or else what writing it into the store
         // gave, which ends the build at once.
         let written = match content {
-            Content::Add(add) => add.image().map(|image| layers.write(&image, level)),
-            Content::Skills(skills) => skills.image().map(|image| layers.write(&image, level)),
-            Content::Image(image) => Ok(layers.write(&image, level)),
-            // Its image is hundreds of megabytes, so it goes into the store as
-            // it is made.
+            Content::Add(add) => add.image().map(write),
+            Content::Skills(skills) => skills.image().map(write),
+            Content::Image(image) => Ok(write(image)),
             Content::Harness(locked, path) => {
-                let mut writer = layers.writer(level).map_err(io)?;
-                let mut out = Noting {
-                    out: &mut writer,
-                    failed: false,
-                };
-                match harness(&locked, &path, &mut out) {
-                    Err(error) if out.failed => Ok(Err(error)),
-                    made => made.map(|()| writer.finish()),
-                }
+                harness(&locked, &path, layers, level).map(|written| written.map(Some))
             }
             Content::Repo(mut repo, cache) => {
                 let commit = &repo.resolved.commit;
@@ -659,12 +654,16 @@ fn store_layers(
                 fetched
                     .and_then(|fetched| repo.image(&fetched, &cache))
                     .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", repo.url)))
-                    .map(|image| layers.write(&image, level))
+                    .map(write)
             }
             Content::Fetch(_) => unreachable!("a fetch was made above"),
         };
         match written {
-            Ok(written) => made.push((key, label, Made::Written(written.map_err(io)?))),
+            Ok(written) => {
+                if let Some(written) = written.map_err(io)? {
+                    made.push((key, label, Made::Written(written)));
+                }
+            }
             Err(error) => errors.push(Error {
                 line,
                 message: error.to_string(),
@@ -1612,15 +1611,20 @@ pub fn harness_path(harness: Harness) -> String {
     format!("/usr/local/bin/{}", lock::name(harness))
 }
 
-/// Writes the harness layer to `out` as an uncompressed EROFS image: the
-/// binary in the locked file in the download cache `cache`, as an executable
-/// at [`harness_path`], and for Codex its code-mode host and bubblewrap, if it
-/// has them, at [`ap::adapter::codex::CODE_MODE_HOST`] and
-/// [`ap::adapter::codex::BWRAP`]. Claude Code's file is the binary, and each of
-/// Codex's holds one in one zstd frame. Each file is hashed as it is read,
-/// and a digest that isn't the locked one is an error. An error writing to
-/// `out`, which `out` notes, is returned as it is.
-fn harness(locked: &Locked, cache: &Path, out: &mut Noting) -> io::Result<()> {
+/// Writes the harness layer into `layers` at `level` as an uncompressed EROFS
+/// image, as it is made: the binary in the locked file in the download cache
+/// `cache`, as an executable at [`harness_path`], and for Codex its code-mode
+/// host and bubblewrap, if it has them, at
+/// [`ap::adapter::codex::CODE_MODE_HOST`] and [`ap::adapter::codex::BWRAP`].
+/// Claude Code's file is the binary, and each of Codex's holds one in one zstd
+/// frame. Each file is hashed as it is read, and a digest that isn't the
+/// locked one is an error. The store's error comes back inside the layer's.
+fn harness(
+    locked: &Locked,
+    cache: &Path,
+    layers: &::store::Layers,
+    level: i8,
+) -> io::Result<io::Result<::store::WrittenLayer>> {
     let path = cache.join(&locked.sha256);
     let shown = path.display();
     let mut root = erofs::Dir {
@@ -1667,15 +1671,31 @@ fn harness(locked: &Locked, cache: &Path, out: &mut Noting) -> io::Result<()> {
             }
         }
     }
-    erofs::write(root, out).map_err(|error| match error {
-        erofs::Error::Io(error) if out.failed => error,
-        erofs::Error::Io(error) => io::Error::new(error.kind(), format!("{shown}: {error}")),
-        error => io::Error::new(io::ErrorKind::InvalidData, format!("{shown}: {error}")),
-    })?;
+    let mut writer = match layers.writer(level) {
+        Ok(writer) => writer,
+        Err(error) => return Ok(Err(error)),
+    };
+    let mut out = Noting {
+        out: &mut writer,
+        failed: false,
+    };
+    match erofs::write(root, &mut out) {
+        Ok(()) => {}
+        Err(erofs::Error::Io(error)) if out.failed => return Ok(Err(error)),
+        Err(erofs::Error::Io(error)) => {
+            return Err(io::Error::new(error.kind(), format!("{shown}: {error}")));
+        }
+        Err(error) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{shown}: {error}"),
+            ));
+        }
+    }
     if locked.harness == Harness::Claude {
         check_digest(&locked.sha256, &path, &hash)?;
     }
-    Ok(())
+    Ok(writer.finish())
 }
 
 /// An executable file of `size` bytes, which `content` reads.

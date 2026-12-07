@@ -330,7 +330,7 @@ fn reset_finds_a_run_that_started_before_it_took_the_lock() {
         .unwrap();
     let pid = child.id();
     let mut reset = Started(Some(child));
-    wait_until("ap reset", || reset.exited() || waits_for_a_lock(pid));
+    wait_until("ap reset", || reset.exited() || waits_for_a_lock(pid, None));
 
     let run = runs.create("notes", 1).unwrap().name;
     let _held = runs.hold(&run).unwrap();

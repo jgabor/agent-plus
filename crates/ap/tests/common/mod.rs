@@ -219,12 +219,12 @@ impl Server {
                         return;
                     };
                     let path = head.split(' ').nth(1).unwrap().to_owned();
-                    requests.fetch_add(1, Ordering::SeqCst);
                     let earlier = {
                         let mut paths = paths.lock().unwrap();
                         paths.push(path.clone());
                         paths.iter().filter(|earlier| **earlier == path).count() - 1
                     };
+                    requests.fetch_add(1, Ordering::SeqCst);
                     let (lock, changed) = &*released;
                     drop(changed.wait_while(lock.lock().unwrap(), |released| !*released));
                     let matching: Vec<_> =
@@ -327,12 +327,24 @@ pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// Whether the process `pid` waits for a lock on a file, as `/proc/locks`
-/// lists a waiter: `1: -> FLOCK  ADVISORY  WRITE <pid> ...`.
-pub fn waits_for_a_lock(pid: u32) -> bool {
+/// lists a waiter: `1: -> FLOCK  ADVISORY  WRITE <pid> <device>:<inode> ...`.
+/// With `on`, only a wait for the file at that path counts, and none does
+/// while the path names no file.
+pub fn waits_for_a_lock(pid: u32, on: Option<&Path>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let inode = match on.map(fs::metadata) {
+        None => None,
+        Some(Ok(file)) => Some(format!(":{}", file.ino())),
+        Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => return false,
+        Some(Err(error)) => panic!("{error}"),
+    };
     let locks = fs::read_to_string("/proc/locks").unwrap();
     let pid = pid.to_string();
     locks.lines().any(|line| {
         let fields: Vec<&str> = line.split_whitespace().collect();
-        fields.get(1) == Some(&"->") && fields.get(5) == Some(&pid.as_str())
+        fields.get(1) == Some(&"->")
+            && fields.get(5) == Some(&pid.as_str())
+            && (inode.as_ref())
+                .is_none_or(|inode| fields.get(6).is_some_and(|file| file.ends_with(inode)))
     })
 }

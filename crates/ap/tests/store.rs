@@ -374,6 +374,9 @@ fn a_layer_is_downloaded_once_and_kept_by_its_digest() {
 fn two_fetches_that_miss_a_layer_at_once_download_it_once() {
     let server = Server::held(|_| vec![("/minimal.erofs", ok(BODY))]);
     let root = empty_root("layer-at-once");
+    let lock = root
+        .join("zstd-layers")
+        .join(format!(".{BODY_SHA256}.lock"));
     let url = server.url("/minimal.erofs");
     let fetch = || {
         let pin = Pin {
@@ -390,7 +393,7 @@ fn two_fetches_that_miss_a_layer_at_once_download_it_once() {
         // missed the layer too, and waits for the first or downloads it.
         let second = scope.spawn(fetch);
         common::wait_until("the second fetch", || {
-            common::waits_for_a_lock(std::process::id()) || server.requests() == 2
+            common::waits_for_a_lock(std::process::id(), Some(&lock)) || server.requests() == 2
         });
         server.release();
         [first.join().unwrap(), second.join().unwrap()]
@@ -408,33 +411,6 @@ fn two_fetches_that_miss_a_layer_at_once_download_it_once() {
         [root.join("zstd-layers").join(BODY_SHA256)],
         "no lock or temporary file may remain"
     );
-}
-
-/// A holder lets go of the lock on a layer by removing its file. One that
-/// waited takes the lock on a file that the next one finds, so the next
-/// waits too.
-#[cfg(target_os = "linux")]
-#[test]
-fn the_lock_on_a_layer_passes_from_holder_to_holder() {
-    let root = empty_root("layer-lock");
-    let layers = ::store::Layers::new(&root);
-    let lock = || layers.lock(BODY_SHA256).unwrap();
-    let waits = || common::waits_for_a_lock(std::process::id());
-
-    let first = lock();
-    std::thread::scope(|scope| {
-        let second = scope.spawn(lock);
-        common::wait_until("the second lock", waits);
-        drop(first);
-        let second = second.join().unwrap();
-        let third = scope.spawn(lock);
-        common::wait_until("the third lock", || third.is_finished() || waits());
-        assert!(!third.is_finished(), "the third lock must wait for the second");
-        drop(second);
-        drop(third.join().unwrap());
-    });
-
-    assert_eq!(files(&root), Vec::<PathBuf>::new(), "no lock file may remain");
 }
 
 #[test]

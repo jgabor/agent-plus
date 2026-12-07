@@ -359,7 +359,7 @@ fn rm_waits_for_a_starting_run_to_open_its_layers() {
     });
 
     let mut rm = scratch.spawn(&["rm", "notes"]);
-    wait_until("ap rm", || rm.exited() || waits_for_a_lock(rm.id()));
+    wait_until("ap rm", || rm.exited() || waits_for_a_lock(rm.id(), None));
     // Opened once the run waits at the layer, or never if it ended first.
     let mut opened = None;
     wait_until("the run's first layer", || {
@@ -404,7 +404,7 @@ fn a_run_whose_agent_is_removed_while_it_starts_fails_with_no_record() {
     lock.lock().unwrap();
     let mut run = scratch.spawn(&["run", "notes", "-p", "hi"]);
     wait_until("the run's start", || {
-        run.exited() || waits_for_a_lock(run.id())
+        run.exited() || waits_for_a_lock(run.id(), None)
     });
     fs::remove_file(scratch.store().join("agents/notes")).unwrap();
     drop(lock);
@@ -514,7 +514,7 @@ fn rm_keeps_a_run_that_gains_pending_changes_while_it_removes_the_agent() {
     let lock = File::open(scratch.store().join("agents/.lock")).unwrap();
     lock.lock().unwrap();
     let mut rm = scratch.spawn(&["rm", "notes"]);
-    wait_until("ap rm", || rm.exited() || waits_for_a_lock(rm.id()));
+    wait_until("ap rm", || rm.exited() || waits_for_a_lock(rm.id(), None));
 
     // Meanwhile the run changes a file, and finishes.
     fs::write(pending.join("records"), "DELETE \"data\"\n").unwrap();

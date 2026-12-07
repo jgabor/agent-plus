@@ -5,7 +5,6 @@ use crate::accepts::{self, Armed};
 use crate::json::{self, Json};
 use crate::lock::Hold;
 use crate::work;
-use std::collections::HashMap;
 use std::io::{ErrorKind, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -18,7 +17,7 @@ pub const LISTED_COMMENTS: usize = 100;
 const PR_LIMIT: usize = 1000;
 /// GitHub gives at most this many items in one GraphQL page.
 const LINKED_LIMIT: usize = 100;
-const ISSUES: &str = "repos/{owner}/{repo}/issues";
+pub const ISSUES: &str = "repos/{owner}/{repo}/issues";
 /// How much of a status's description GitHub takes, in characters.
 const DESCRIPTION_LIMIT: usize = 140;
 
@@ -367,14 +366,12 @@ impl Gh {
 
     /// The bodies of every comment on an issue or a PR, one after another.
     pub fn comment_bodies(&self, number: u64) -> Result<String, Problem> {
-        self.comments_through(number, ".[].body")
+        accepts::comments_through(self, number, ".[].body")
     }
 
-    /// What the `jq` filter `filter` prints of the comments on an issue or a
-    /// PR, oldest first.
-    pub fn comments_through(&self, number: u64, filter: &str) -> Result<String, Problem> {
-        let path = format!("{ISSUES}/{number}/comments");
-        self.text(&["api", &path, "--paginate", "--jq", filter], None)
+    /// What `gh api` prints with `args`.
+    pub fn api(&self, args: &[&str]) -> Result<String, Problem> {
+        self.text(&[&["api"], args].concat(), None)
     }
 
     /// Turns auto-merge off, which `gh` does before it reads any branch.
@@ -534,13 +531,8 @@ impl Gh {
 
 impl Forge for Gh {
     fn owner(&self) -> Result<String, Problem> {
-        let value = self.json(&["repo", "view", "--json", "owner"])?;
-        value
-            .get("owner")
-            .and_then(|owner| owner.get("login"))
-            .and_then(Json::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| unexpected("gh repo view"))
+        let value = self.json(&["repo", "view", "--json", accepts::OWNER_FIELDS])?;
+        accepts::read_owner(&value).ok_or_else(|| unexpected("gh repo view"))
     }
 
     fn issues(&self) -> Result<Vec<Issue>, Problem> {
@@ -721,28 +713,8 @@ fn read_pull_request(value: &Json) -> Option<PullRequest> {
         base_ref: text("baseRefName")?,
         body: text("body")?,
         closing_issues: closing_here(value)?,
-        changes_requested: has_standing_request(value.get("reviews")?.as_arr()?)?,
+        changes_requested: accepts::has_standing_request(value)?,
     })
-}
-
-/// Whether a reviewer's latest decision is a change request. GitHub's own
-/// summary of this is empty on a repository with no required reviews. A comment
-/// decides nothing, so it leaves an earlier request standing.
-fn has_standing_request(reviews: &[Json]) -> Option<bool> {
-    let mut latest = HashMap::new();
-    for review in reviews {
-        // A deleted account has no author.
-        let author = review
-            .get("author")
-            .and_then(|author| author.get("login"))
-            .and_then(Json::as_str)
-            .unwrap_or_default();
-        let state = review.get("state")?.as_str()?;
-        if state != "COMMENTED" && state != "PENDING" {
-            latest.insert(author, state);
-        }
-    }
-    Some(latest.values().any(|state| *state == "CHANGES_REQUESTED"))
 }
 
 fn read_comment(value: &Json) -> Option<Comment> {

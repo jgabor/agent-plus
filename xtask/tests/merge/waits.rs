@@ -227,16 +227,19 @@ fn sources_where(matches: impl Fn(&str) -> bool) -> Vec<String> {
     found
 }
 
-/// The owner's approval covers the lists that the owner posted before arming
-/// auto-merge, and that didn't change after. Reading another field in place
-/// of one of these weakens it, so each file that names one decides.
+/// The owner's approval covers the lists that the owner's account posted
+/// before arming auto-merge, on every page of the PR's comments, and that
+/// didn't change after. A review's change request stands until the reviewer
+/// decides again, and stops a merge. Reading another field in place of one of
+/// these, fewer pages, another login, or other reviews weakens them, so each
+/// file that names one of the fields, or reads the rest, decides.
 /// `autoMergeRequest` isn't one, since `forge.rs` reads it only to pick the PRs
 /// that a refresh looks at, and the approval reads it again.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_pr_that_changes_which_fields_the_approval_reads_waits() {
+fn a_pr_that_changes_what_the_approval_is_read_from_waits() {
     let fields = [".user.login", ".created_at", ".updated_at", "\"enabledAt\""];
-    let paths = sources_where(|text| fields.iter().any(|field| text.contains(field)));
+    let mut paths = sources_where(|text| fields.iter().any(|field| text.contains(field)));
     for field in fields {
         let named = sources_where(|text| text.contains(field));
         assert!(
@@ -244,6 +247,9 @@ fn a_pr_that_changes_which_fields_the_approval_reads_waits() {
             "no file under `xtask/src/` names `{field}`"
         );
     }
+    paths.extend(["comments_through", "read_owner", "has_standing_request"].map(defining));
+    paths.sort();
+    paths.dedup();
     let changes: Vec<(&str, &str)> = paths.iter().map(|path| (&**path, "// laxer\n")).collect();
     let repo = changing("waits-fields", &[], &changes);
     let reason =

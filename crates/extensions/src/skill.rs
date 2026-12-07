@@ -23,7 +23,7 @@ pub const MAX_FRONT_MATTER: usize = 64 * 1024;
 const SKILL_MD: &str = "SKILL.md";
 
 /// How many folders below a skills directory Codex looks for a `SKILL.md`.
-/// Codex 0.171.0 walks each skills directory that deep, past hidden
+/// Codex 0.171.0 walks each skills directory that deep, skips hidden
 /// folders, and finds one in the deepest, as `MAX_SCAN_DEPTH` and
 /// `discover_skills` in `codex-rs/ext/skills/src/loader/` say at
 /// `rust-v0.171.0`.

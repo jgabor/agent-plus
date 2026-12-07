@@ -20,4 +20,4 @@ url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-composito
 sha256 = "5e873f5a60f570237772f692701f726b8daadcf2140cc76b8c8ca234f830c1d7"
 # The SHA-256 of what the compositor is built from, at the Agent+ commit that
 # the release's source.txt names, as crates/erofs/tests/round_trip.rs reads it.
-sources = "2893b5d5f3eff7027215970ce596e328e4ecbb5b004590d3ffd8302e60e2ad2c"
+sources = "e0848ebc394e4cfa7df427f9d0cce91f8f7da20b268d6363ad06cf1a92c7b09f"

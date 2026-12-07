@@ -15,7 +15,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::mem::MaybeUninit;
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::TcpListener;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -344,20 +344,25 @@ fn decoded(text: &str) -> Vec<u8> {
 /// `ap run` to forward. A port that can't be bound is left alone, and the
 /// URL opens all the same.
 pub fn open(url: &str) -> io::Result<Option<(TcpListener, u16)>> {
+    open_with(OPENER, url)
+}
+
+/// [`open`], with `opener` as your host's opener.
+fn open_with(opener: &str, url: &str) -> io::Result<Option<(TcpListener, u16)>> {
     let bound = callback(url).and_then(|port| {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()?;
+        let listener = crate::listen_on_loopback(port).ok()?;
         Some((listener, port))
     });
-    start_opener(url)?;
+    start_opener(opener, url)?;
     Ok(bound)
 }
 
-/// Starts your host's opener with `url` as its one argument, and no shell.
-/// It gets none of your terminal, so it can't draw over the harness, and a
-/// thread waits for it, so that it leaves nothing behind. It blocks none of
-/// the signals that `ap run` blocks for itself, and is a job of its own.
-fn start_opener(url: &str) -> io::Result<()> {
-    let mut command = Command::new(OPENER);
+/// Starts `opener` with `url` as its one argument, and no shell. It gets
+/// none of your terminal, so it can't draw over the harness, and a thread
+/// waits for it, so that it leaves nothing behind. It blocks none of the
+/// signals that `ap run` blocks for itself, and is a job of its own.
+fn start_opener(opener: &str, url: &str) -> io::Result<()> {
+    let mut command = Command::new(opener);
     command
         .arg(url)
         .stdin(Stdio::null())
@@ -393,7 +398,20 @@ fn indented(lines: impl Iterator<Item = String>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
     use super::*;
+
+    // spec(Run): When another program on your host holds that port, `ap` forwards nothing, and opens the page all the same.
+    #[test]
+    fn a_callback_port_held_on_every_address_forwards_nothing() {
+        let every = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = every.local_addr().unwrap().port();
+        let url = format!("https://sign-in.example/?redirect_uri=http://localhost:{port}/");
+        assert_eq!(callback(&url), Some(port));
+        // The opener starts, and nothing is bound for `ap run` to forward.
+        assert!(open_with("true", &url).unwrap().is_none());
+    }
 
     // spec(Run): It asks only for a URL that starts with `https://` and a host, and refuses any other URL without asking.
     // spec(Run): A URL with a character that RFC 3986 doesn't allow, such as a space, a control character, or a backslash, is refused too, and so is one that names a user before its host.

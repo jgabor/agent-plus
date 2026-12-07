@@ -22,6 +22,13 @@ pub const MAX_FRONT_MATTER: usize = 64 * 1024;
 /// The file that makes a directory a skill.
 const SKILL_MD: &str = "SKILL.md";
 
+/// How many folders below a skills directory Codex looks for a `SKILL.md`.
+/// Codex 0.171.0 walks each skills directory that deep, past hidden
+/// folders, and finds one in the deepest, as `MAX_SCAN_DEPTH` and
+/// `discover_skills` in `codex-rs/ext/skills/src/loader/` say at
+/// `rust-v0.171.0`.
+const CODEX_DEPTH: usize = 6;
+
 /// The most characters each value may have, by the specification.
 const MAX_NAME: usize = 64;
 const MAX_DESCRIPTION: usize = 1024;
@@ -161,13 +168,7 @@ pub fn find<'a, R: io::Read>(
     names: &[&str],
     mut open: impl FnMut(&str) -> io::Result<R>,
 ) -> Result<Vec<Skill>, Error> {
-    let directories: BTreeSet<&str> = paths
-        .into_iter()
-        .filter_map(|path| match path.strip_suffix(SKILL_MD)? {
-            "" => Some(""),
-            parent => parent.strip_suffix('/'),
-        })
-        .collect();
+    let directories: BTreeSet<&str> = paths.into_iter().filter_map(holder).collect();
     let skills: Vec<&str> = match directories.contains("") {
         true => vec![""],
         false => directories
@@ -210,6 +211,53 @@ pub fn find<'a, R: io::Read>(
             }
         })
         .collect()
+}
+
+/// The skills that Codex lists when it reads the directory `dir`, which is
+/// `level` folders below a skills directory, in a tree whose root is named
+/// `root` and whose files are `paths`, relative to the root. Each
+/// `SKILL.md` in a directory that [`codex_lists`] says is read as a skill
+/// of its own, even one inside another, as [`find`] reads one. Skills come
+/// in the order of `paths`.
+pub fn codex_find<'a, R: io::Read>(
+    root: &str,
+    paths: impl IntoIterator<Item = &'a str>,
+    dir: &str,
+    level: usize,
+    mut open: impl FnMut(&str) -> io::Result<R>,
+) -> Result<Vec<Skill>, Error> {
+    let mut skills = Vec::new();
+    for path in paths {
+        if holder(path).is_some_and(|directory| codex_lists(directory, dir, level)) {
+            skills.extend(find(root, [path], &[], &mut open)?);
+        }
+    }
+    Ok(skills)
+}
+
+/// Whether Codex lists the skill in the directory `inner` when it reads the
+/// directory `dir`, which is `level` folders below a skills directory:
+/// `inner` is `dir` or inside it, in no hidden folder below `dir`, and no
+/// more than [`CODEX_DEPTH`] folders below the skills directory. Both are
+/// relative to one tree, whose root is empty.
+pub fn codex_lists(inner: &str, dir: &str, level: usize) -> bool {
+    let below = match inner.strip_prefix(dir) {
+        Some(rest) if dir.is_empty() || rest.is_empty() => Some(rest),
+        rest => rest.and_then(|rest| rest.strip_prefix('/')),
+    };
+    below.is_some_and(|below| {
+        let mut folders = below.split('/').filter(|folder| !folder.is_empty());
+        level + folders.clone().count() <= CODEX_DEPTH
+            && !folders.any(|folder| folder.starts_with('.'))
+    })
+}
+
+/// The directory that holds the `SKILL.md` at `path`, if it is one.
+fn holder(path: &str) -> Option<&str> {
+    match path.strip_suffix(SKILL_MD)? {
+        "" => Some(""),
+        parent => parent.strip_suffix('/'),
+    }
 }
 
 /// The directories that hold `directory`, but not the root.

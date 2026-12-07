@@ -15,7 +15,7 @@ use base64::engine::general_purpose::STANDARD;
 use extensions::json::{self, Value};
 use guest::mcp::MAX_BODY;
 use guest::protocol::{Start, ToGuest};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{BufRead, BufReader};
 use std::process::{ChildStdout, Stdio};
 use std::time::Duration;

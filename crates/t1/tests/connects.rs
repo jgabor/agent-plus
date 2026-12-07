@@ -897,10 +897,8 @@ fn a_hidden_secret_s_value_reaches_its_bound_host_from_the_network_process_alone
     );
     let mut run = Started(
         scratch
-            .command()
+            .command(&["run", "secret", "-p", "Use the secret."])
             .env("API_TOKEN", SECRET_VALUE)
-            .args(["run", "secret", "-p", "Use the secret."])
-            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap(),

@@ -25,7 +25,7 @@ use guest::linux::{open_terminal, program_has_ended, resize, take_terminal};
 use guest::protocol::Size;
 use t1::report::{array, seen, sessions, shown, string};
 use t1::started::{Started, stopped};
-use t1::{guest_binary, kernel, os};
+use t1::{guest_binary, kernel, os, running};
 
 /// The status `ap run` exits with when it fails before the harness starts.
 const FAILED: i32 = 125;
@@ -221,26 +221,6 @@ fn descendants(pid: u32) -> Vec<u32> {
         }
     }
     found
-}
-
-/// Whether the process `pid` is running: whether it exists and any of its
-/// threads isn't a zombie. Its first thread reads as a zombie as soon as it
-/// exits, while the others can still be exiting, and holding the process's
-/// files and their locks.
-fn running(pid: u32) -> bool {
-    fs::read_dir(format!("/proc/{pid}/task"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|task| {
-            fs::read_to_string(task.path().join("stat"))
-                .ok()
-                .and_then(|stat| {
-                    let state = stat.rsplit_once(") ")?.1.chars().next()?;
-                    Some(state != 'Z')
-                })
-                .unwrap_or(false)
-        })
 }
 
 /// How long a failed [`ended`] watches the processes that outlived it.

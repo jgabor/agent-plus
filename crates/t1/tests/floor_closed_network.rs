@@ -28,7 +28,7 @@ use ap::fetch;
 use ap::store::Store;
 use guest::net;
 use t1::started::Started;
-use t1::{guest_binary, kernel, one_port, os};
+use t1::{guest_binary, kernel, one_port, os, running};
 
 /// How long `ap` may take, in seconds, before `timeout` stops it, and the VM
 /// it holds with it.
@@ -198,50 +198,6 @@ fn started_as(root: u32, program: &[u8]) -> u32 {
     found[0]
 }
 
-/// Whether the process `pid` exists and hasn't exited.
-fn running(pid: u32) -> bool {
-    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| alive(&stat))
-}
-
-/// Whether a process whose `/proc/<pid>/stat` reads `stat` hasn't exited.
-/// One that has is a zombie, `Z`, until it is reaped, and then dead, `X`,
-/// until the kernel releases it.
-fn alive(stat: &str) -> bool {
-    stat.rsplit_once(") ")
-        .and_then(|(_, rest)| rest.chars().next())
-        .is_some_and(|state| !matches!(state, 'Z' | 'X'))
-}
-
-/// `ap run` never reaps the network process, so another process does, and
-/// the floor can read it while that happens: first as a zombie, and then as
-/// dead. Each of those readings says it ended.
-#[test]
-fn a_process_that_its_reaper_is_reaping_has_ended() {
-    assert!(running(process::id()));
-    let mut child = Started(Command::new("true").spawn().unwrap());
-    // SAFETY: all zeroes is a valid `siginfo_t`.
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    // Until it has exited, and without reaping it.
-    // SAFETY: `info` outlives the call, and `waitid` writes nothing else.
-    let waited = unsafe {
-        libc::waitid(
-            libc::P_PID,
-            child.0.id(),
-            &mut info,
-            libc::WEXITED | libc::WNOWAIT,
-        )
-    };
-    assert_eq!(waited, 0, "{}", io::Error::last_os_error());
-    let zombie = fs::read_to_string(format!("/proc/{}/stat", child.0.id())).unwrap();
-    assert!(!alive(&zombie), "{zombie}");
-    // A reaper's wait marks it dead, before the kernel releases it.
-    let (command, rest) = zombie.rsplit_once(") ").unwrap();
-    assert!(rest.starts_with('Z'), "{zombie}");
-    let dead = format!("{command}) X{}", &rest[1..]);
-    assert!(!alive(&dead), "{dead}");
-    child.0.wait().unwrap();
-}
-
 fn status_field(status: &str, field: &str) -> Option<u32> {
     status
         .lines()
@@ -405,6 +361,8 @@ fn floor_closed_network() {
     let stopped = scratch.ap(&["stop", &name]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     let _ = run.0.wait();
+    // `ap run` never reaps the network process, so another process does,
+    // and `running` can read it while that happens.
     let deadline = Instant::now() + Duration::from_secs(5);
     while running(network) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));

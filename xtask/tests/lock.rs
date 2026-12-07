@@ -734,16 +734,15 @@ fn places_sums_each_commands_holds() {
             "{printed}"
         );
     }
-    let open = row(&printed, "xtask run cargo test");
-    assert!(open.starts_with("1 0 2m "), "{printed}");
-    assert!(open.ends_with(" 1m 00s xtask run cargo test"), "{printed}");
-    let [gate, reserving, merge, sleep] = rows.map(|(command, _)| command);
-    let order: Vec<usize> = [gate, reserving, merge, "xtask run cargo test", sleep]
-        .iter()
-        .map(|command| printed.find(&format!("  {command}\n")).unwrap())
+    let order: Vec<usize> = (rows.iter())
+        .map(|(command, _)| printed.find(&format!("  {command}\n")).unwrap())
         .collect();
     assert!(order.is_sorted(), "{printed}");
-    let held = format!("\nHeld now:\n\npid {me} holds place 1, for 2m ");
+    // It counts up to when `places` runs.
+    let open = row(&printed, "xtask run cargo test");
+    assert!(open.starts_with("1 0 "), "{printed}");
+    assert!(open.ends_with(" 1m 00s xtask run cargo test"), "{printed}");
+    let held = format!("\nHeld now:\n\npid {me} holds place 1, for ");
     assert!(printed.contains(&held), "{printed}");
     assert!(
         printed.ends_with(": xtask run cargo test, in /w, on b\n"),

@@ -432,11 +432,12 @@ fn a_run_whose_state_is_removed_while_it_starts_keeps_its_sessions_in_the_store(
     // The test stands in for an `ap rm` that holds the lock on the store's
     // agents, and for a rebuild after it that records the same layers, so
     // the agent stays.
-    let lock = File::open(scratch.store().join("agents/.lock")).unwrap();
+    let agents = scratch.store().join("agents/.lock");
+    let lock = File::open(&agents).unwrap();
     lock.lock().unwrap();
     let mut run = scratch.spawn(&["run", "notes", "-p", "hi"]);
     wait_until("the run's start", || {
-        run.exited() || waits_for_a_lock(run.id())
+        run.exited() || waits_for_a_lock(run.id(), Some(&agents))
     });
     // No run of the agent is active yet, so `ap rm` removes its state.
     assert!(ap::store::remove_state(&scratch.store(), "notes").unwrap());

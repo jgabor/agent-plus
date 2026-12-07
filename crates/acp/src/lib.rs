@@ -113,9 +113,10 @@ pub enum Envelope {
 
 impl Envelope {
     /// Reads `message` as a JSON-RPC 2.0 message. It refuses a member that
-    /// the message's object names twice, but leaves one in its members, such
-    /// as its params, to the protocol. Unless it is a response, with an ID,
-    /// and a result or an error but not both, it has a method.
+    /// the message's own object names twice, and no other: [`read`] refuses
+    /// one at any depth first, and a protocol can read its params as it
+    /// likes. Unless it is a response, with an ID, and a result or an error
+    /// but not both, it has a method.
     pub fn read(message: Value) -> Result<Envelope, Refusal> {
         let Value::Object(mut members) = message else {
             return Err(Refusal::NotMessage);

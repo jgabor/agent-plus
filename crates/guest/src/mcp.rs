@@ -2330,7 +2330,8 @@ mod tests {
 
     /// JSON-RPC 2.0 answers a message that isn't a request with a `null`
     /// ID, even one whose ID it read. A client's answer with both a result
-    /// and an error, or an error that isn't one, isn't a message.
+    /// and an error, or an error that isn't one, isn't a message, and MCP's
+    /// IDs are never null.
     #[test]
     fn a_refused_message_is_answered_with_a_null_id() {
         for sent in [
@@ -2338,6 +2339,7 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":"a"}"#,
             r#"{"jsonrpc":"2.0","id":2,"result":{},"error":{"code":1,"message":"no"}}"#,
             r#"{"jsonrpc":"2.0","id":3,"error":{"code":1.5,"message":"no"}}"#,
+            r#"{"jsonrpc":"2.0","id":null,"result":{}}"#,
         ] {
             let (status, answer) = answer_to(&post(sent));
             assert_eq!(status, 400, "{sent}");

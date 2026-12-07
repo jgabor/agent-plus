@@ -876,7 +876,7 @@ result. What else each reports differs:
 | A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages |
 | A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` |
 | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` |
-| The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session |
+| The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule |
 
 - The adapter turns on neither harness's plan tool.
 - Each entry of a plan has the `priority` `medium`, because neither harness
@@ -886,10 +886,13 @@ result. What else each reports differs:
 - When the harness ends a turn with an error and goes on running,
   `session/prompt` answers with an error that holds the harness's message,
   and the session takes the next prompt.
-- A harness's question that wants an answer other than yes or no, such as
-  one from Claude Code's `AskUserQuestion` tool, or a form that an MCP
-  server sends, is declined, because `ap` asks a client for a yes or a no
-  and nothing else.
+- When a client answers a harness's question with `reject_once`, the
+  harness refuses that one tool call, and the turn goes on.
+- A harness's question that wants an answer other than yes or no is
+  declined, because `ap` asks a client for a yes or a no and nothing else.
+  Such questions include those of Claude Code's `AskUserQuestion` tool and
+  Codex's `request_user_input` tool, and an MCP server's form with fields to
+  fill in, or a link it asks you to open.
 
 ### ap api
 

@@ -137,30 +137,20 @@ impl Net {
 
     /// Sends every frame the guest queued, as far as one ring's worth.
     fn transmit(&mut self, memory: &GuestMemory) -> bool {
-        let mut used = false;
-        // As in the block device, a guest that queues more as it goes waits
-        // for its next notification, so the vCPU always gets back to it.
-        for _ in 0..QUEUE_SIZE {
-            let Some(queue) = self.transport.queue(TRANSMIT) else {
-                break;
-            };
-            let Ok(Some(chain)) = queue.pop(memory) else {
-                break;
-            };
-            if let Some(frame) = frame(memory, &chain) {
-                // A frame the socket has no room for is dropped, as a full
-                // link drops it.
-                let _ = (&self.link.socket).write(&frame);
-            }
-            if queue.add_used(memory, chain.head, 0).is_err() {
-                break;
-            }
-            used = true;
-        }
-        if used {
-            self.transport.signal_used();
-        }
-        used
+        Transport::drain(
+            self,
+            |net| &mut net.transport,
+            memory,
+            TRANSMIT,
+            |net, chain| {
+                if let Some(frame) = frame(memory, chain) {
+                    // A frame the socket has no room for is dropped, as a
+                    // full link drops it.
+                    let _ = (&net.link.socket).write(&frame);
+                }
+                0
+            },
+        )
     }
 }
 
@@ -209,50 +199,31 @@ fn waited(error: &io::Error) -> bool {
 }
 
 /// The frame in a chain the guest queued, after its header, if it is one
-/// the link can carry and it lies in guest memory.
+/// the link can carry.
 fn frame(memory: &GuestMemory, chain: &Chain) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    for buffer in chain.buffers.iter().filter(|buffer| !buffer.writable) {
-        let start = bytes.len();
-        let end = start.checked_add(buffer.len as usize)?;
-        if end > HEADER + MAX_FRAME {
-            return None;
-        }
-        bytes.resize(end, 0);
-        memory.read(buffer.address, &mut bytes[start..]).ok()?;
+    let len = chain.readable_len();
+    if len <= HEADER || len > HEADER + MAX_FRAME {
+        return None;
     }
-    let frame = bytes.get(HEADER..).filter(|frame| !frame.is_empty())?;
-    Some(frame.to_vec())
+    let mut frame = vec![0; len - HEADER];
+    chain.read(memory, HEADER, &mut frame).then_some(frame)
 }
 
 /// Writes a header and `frame` into a chain the guest posted, and returns
 /// the used length. A chain with too little room gets nothing, and the
 /// frame is dropped.
 fn deliver(memory: &GuestMemory, chain: &Chain, frame: &[u8]) -> u32 {
-    let mut bytes = [0; HEADER + MAX_FRAME];
+    let mut header = [0; HEADER];
     // `num_buffers`, which is always 1 without merged buffers.
-    bytes[10..HEADER].copy_from_slice(&1_u16.to_le_bytes());
-    bytes[HEADER..HEADER + frame.len()].copy_from_slice(frame);
-    let mut rest = &bytes[..HEADER + frame.len()];
-    let room: usize = chain
-        .buffers
-        .iter()
-        .filter(|buffer| buffer.writable)
-        .map(|buffer| buffer.len as usize)
-        .sum();
-    if room < rest.len() {
+    header[10..].copy_from_slice(&1_u16.to_le_bytes());
+    let len = HEADER + frame.len();
+    if chain.writable_len() < len
+        || !chain.write(memory, 0, &header)
+        || !chain.write(memory, HEADER, frame)
+    {
         return 0;
     }
-    let len = rest.len() as u32;
-    for buffer in chain.buffers.iter().filter(|buffer| buffer.writable) {
-        let take = (buffer.len as usize).min(rest.len());
-        let (now, later) = rest.split_at(take);
-        if memory.write(buffer.address, now).is_err() {
-            return 0;
-        }
-        rest = later;
-    }
-    len
+    len as u32
 }
 
 #[cfg(test)]

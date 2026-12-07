@@ -360,7 +360,7 @@ impl Gpu {
     /// an interrupt.
     pub fn write(&mut self, memory: &GuestMemory, offset: u64, data: &[u8]) -> bool {
         let notified = self.transport.write(offset, data);
-        if offset == STATUS && self.status() == 0 {
+        if offset == STATUS && self.transport.status() == 0 {
             // A reset forgets what the driver made, but not what it showed.
             self.resources.clear();
             self.bytes = 0;
@@ -370,38 +370,16 @@ impl Gpu {
         let Some(index) = notified.map(usize::from) else {
             return false;
         };
-        let mut used = false;
-        // As in the block device, a guest whose answers publish more
-        // commands waits for its next notification.
-        for _ in 0..QUEUE_SIZE {
-            let Some(queue) = self.transport.queue(index) else {
-                break;
-            };
-            let Ok(Some(chain)) = queue.pop(memory) else {
-                break;
-            };
-            let len = match index {
-                CONTROL => self.serve(memory, &chain),
+        Transport::drain(
+            self,
+            |gpu| &mut gpu.transport,
+            memory,
+            index,
+            |gpu, chain| match index {
+                CONTROL => gpu.serve(memory, chain),
                 _ => 0,
-            };
-            let Some(queue) = self.transport.queue(index) else {
-                break;
-            };
-            if queue.add_used(memory, chain.head, len).is_err() {
-                break;
-            }
-            used = true;
-        }
-        if used {
-            self.transport.signal_used();
-        }
-        used
-    }
-
-    fn status(&self) -> u32 {
-        let mut status = [0; 4];
-        self.transport.read(STATUS, &mut status);
-        u32::from_le_bytes(status)
+            },
+        )
     }
 
     /// Carries out one command, and answers it. Returns how many bytes of
@@ -409,16 +387,16 @@ impl Gpu {
     /// chain with no room for a header gets none.
     fn serve(&mut self, memory: &GuestMemory, chain: &Chain) -> u32 {
         let mut header = [0; HEADER];
-        let answer = match read(memory, chain, 0, &mut header) {
+        let answer = match chain.read(memory, 0, &mut header) {
             true => self.command(memory, chain, &header),
             false => Answer::Error(ERR_UNSPEC),
         };
         let mut bytes = answered(&header, answer);
-        let room = writable_len(chain);
+        let room = chain.writable_len();
         if bytes.len() > room {
             bytes = answered(&header, Answer::Error(ERR_UNSPEC));
         }
-        match room >= HEADER && write(memory, chain, &bytes) {
+        match room >= HEADER && chain.write(memory, 0, &bytes) {
             true => bytes.len() as u32,
             false => 0,
         }
@@ -428,7 +406,7 @@ impl Gpu {
         let kind = u32_at(header, 0);
         let body = |len: usize| {
             let mut body = vec![0; len];
-            read(memory, chain, HEADER, &mut body).then_some(body)
+            chain.read(memory, HEADER, &mut body).then_some(body)
         };
         let len = match kind {
             GET_DISPLAY_INFO => 0,
@@ -625,7 +603,7 @@ impl Gpu {
             return Err(ERR_UNSPEC);
         }
         let mut entries = vec![0; count as usize * PIECE];
-        if !read(memory, chain, HEADER + 8, &mut entries) {
+        if !chain.read(memory, HEADER + 8, &mut entries) {
             return Err(ERR_UNSPEC);
         }
         let mut pieces = Vec::with_capacity(count as usize);
@@ -764,55 +742,6 @@ fn rect_at(body: &[u8]) -> Rect {
         width: u32_at(body, 8),
         height: u32_at(body, 12),
     }
-}
-
-/// Fills `bytes` from the chain's readable buffers, starting `skip` bytes
-/// in. Returns false if they hold too few.
-fn read(memory: &GuestMemory, chain: &Chain, mut skip: usize, mut bytes: &mut [u8]) -> bool {
-    for buffer in chain.buffers.iter().filter(|buffer| !buffer.writable) {
-        if bytes.is_empty() {
-            break;
-        }
-        let len = buffer.len as usize;
-        if skip >= len {
-            skip -= len;
-            continue;
-        }
-        let take = (len - skip).min(bytes.len());
-        let (now, later) = bytes.split_at_mut(take);
-        if memory.read(buffer.address + skip as u64, now).is_err() {
-            return false;
-        }
-        bytes = later;
-        skip = 0;
-    }
-    bytes.is_empty()
-}
-
-fn writable_len(chain: &Chain) -> usize {
-    chain
-        .buffers
-        .iter()
-        .filter(|buffer| buffer.writable)
-        .map(|buffer| buffer.len as usize)
-        .sum()
-}
-
-/// Writes `bytes` across the chain's writable buffers. Returns false if a
-/// buffer couldn't be written.
-fn write(memory: &GuestMemory, chain: &Chain, mut bytes: &[u8]) -> bool {
-    for buffer in chain.buffers.iter().filter(|buffer| buffer.writable) {
-        if bytes.is_empty() {
-            break;
-        }
-        let take = (buffer.len as usize).min(bytes.len());
-        let (now, later) = bytes.split_at(take);
-        if memory.write(buffer.address, now).is_err() {
-            return false;
-        }
-        bytes = later;
-    }
-    bytes.is_empty()
 }
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";

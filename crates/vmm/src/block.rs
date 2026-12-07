@@ -142,31 +142,13 @@ impl Block {
         if self.transport.write(offset, data).is_none() {
             return false;
         }
-        let mut used = false;
-        // A ring holds at most a queue's worth of requests. A guest whose
-        // answers publish more requests waits for its next notification, so
-        // the vCPU thread always gets back to the guest.
-        for _ in 0..QUEUE_SIZE {
-            let Some(queue) = self.transport.queue(REQUESTS) else {
-                break;
-            };
-            // A broken ring has already stopped the queue.
-            let Ok(Some(chain)) = queue.pop(memory) else {
-                break;
-            };
-            let len = self.serve(memory, &chain);
-            let Some(queue) = self.transport.queue(REQUESTS) else {
-                break;
-            };
-            if queue.add_used(memory, chain.head, len).is_err() {
-                break;
-            }
-            used = true;
-        }
-        if used {
-            self.transport.signal_used();
-        }
-        used
+        Transport::drain(
+            self,
+            |block| &mut block.transport,
+            memory,
+            REQUESTS,
+            |block, chain| block.serve(memory, chain),
+        )
     }
 
     /// Serves one request, and returns how many bytes it wrote. The status
@@ -174,14 +156,14 @@ impl Block {
     /// used length counts from the first writable byte, so every byte before
     /// the status is written, with zeros where the answer is shorter.
     fn serve(&mut self, memory: &GuestMemory, chain: &Chain) -> u32 {
-        let Some(room) = writable_len(chain).checked_sub(1) else {
+        let Some(room) = chain.writable_len().checked_sub(1) else {
             return 0;
         };
         let (status, written) = match header(memory, chain) {
             Some((TYPE_IN, sector)) => self.read_disk(memory, chain, sector, room),
             Some((TYPE_GET_ID, _)) => {
                 let len = room.min(ID_LEN);
-                match write_at(memory, chain, 0, &self.id[..len]) {
+                match chain.write(memory, 0, &self.id[..len]) {
                     true => (STATUS_OK, len),
                     false => (STATUS_IOERR, 0),
                 }
@@ -192,12 +174,12 @@ impl Block {
         let mut at = written;
         while at < room {
             let len = (room - at).min(ZEROS.len());
-            if !write_at(memory, chain, at, &ZEROS[..len]) {
+            if !chain.write(memory, at, &ZEROS[..len]) {
                 return 0;
             }
             at += len;
         }
-        if !write_at(memory, chain, room, &[status]) {
+        if !chain.write(memory, room, &[status]) {
             return 0;
         }
         // The queue refuses a chain of more than `u32::MAX` bytes.
@@ -227,7 +209,7 @@ impl Block {
             let buffer = &mut self.buffer[..piece];
             let (from_disk, past_end) = buffer.split_at_mut(held);
             past_end.fill(0);
-            if self.disk.read_at(from_disk, at).is_err() || !write_at(memory, chain, done, buffer) {
+            if self.disk.read_at(from_disk, at).is_err() || !chain.write(memory, done, buffer) {
                 return (STATUS_IOERR, 0);
             }
             done += piece;
@@ -239,52 +221,12 @@ impl Block {
 /// The request's type and sector, from the first 16 readable bytes.
 fn header(memory: &GuestMemory, chain: &Chain) -> Option<(u32, u64)> {
     let mut raw = [0; HEADER];
-    let mut filled = 0;
-    for buffer in chain.buffers.iter().filter(|buffer| !buffer.writable) {
-        let take = (buffer.len as usize).min(HEADER - filled);
-        memory
-            .read(buffer.address, &mut raw[filled..filled + take])
-            .ok()?;
-        filled += take;
-        if filled == HEADER {
-            let kind = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
-            let sector = u64::from_le_bytes(std::array::from_fn(|i| raw[8 + i]));
-            return Some((kind, sector));
-        }
+    if !chain.read(memory, 0, &mut raw) {
+        return None;
     }
-    None
-}
-
-fn writable_len(chain: &Chain) -> usize {
-    chain
-        .buffers
-        .iter()
-        .filter(|buffer| buffer.writable)
-        .map(|buffer| buffer.len as usize)
-        .sum()
-}
-
-/// Writes `bytes` across the chain's writable buffers, starting `skip` bytes
-/// in. Returns false if they don't all fit.
-fn write_at(memory: &GuestMemory, chain: &Chain, mut skip: usize, mut bytes: &[u8]) -> bool {
-    for buffer in chain.buffers.iter().filter(|buffer| buffer.writable) {
-        let len = buffer.len as usize;
-        if skip >= len {
-            skip -= len;
-            continue;
-        }
-        let take = (len - skip).min(bytes.len());
-        let (now, later) = bytes.split_at(take);
-        if memory.write(buffer.address + skip as u64, now).is_err() {
-            return false;
-        }
-        bytes = later;
-        skip = 0;
-        if bytes.is_empty() {
-            break;
-        }
-    }
-    bytes.is_empty()
+    let kind = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+    let sector = u64::from_le_bytes(std::array::from_fn(|i| raw[8 + i]));
+    Some((kind, sector))
 }
 
 #[cfg(test)]

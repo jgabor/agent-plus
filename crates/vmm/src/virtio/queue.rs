@@ -3,6 +3,7 @@
 
 use crate::memory::{GuestMemory, OutOfBounds};
 use std::fmt;
+use std::ops::Range;
 use std::sync::atomic::{Ordering, fence};
 
 const NEXT: u16 = 1;
@@ -22,6 +23,80 @@ pub struct Buffer {
 pub struct Chain {
     pub head: u16,
     pub buffers: Vec<Buffer>,
+}
+
+impl Chain {
+    /// How many bytes the readable buffers hold.
+    pub fn readable_len(&self) -> usize {
+        self.len(false)
+    }
+
+    /// How many bytes the writable buffers hold, which is the most an answer
+    /// can take.
+    pub fn writable_len(&self) -> usize {
+        self.len(true)
+    }
+
+    /// Fills `bytes` from the readable buffers, starting `skip` bytes in.
+    /// Returns false if they hold too few.
+    pub fn read(&self, memory: &GuestMemory, skip: usize, bytes: &mut [u8]) -> bool {
+        self.copy(false, skip, bytes.len(), |address, range| {
+            memory.read(address, &mut bytes[range])
+        })
+    }
+
+    /// Writes `bytes` across the writable buffers, starting `skip` bytes in.
+    /// Returns false if they hold too few, after writing what they hold.
+    pub fn write(&self, memory: &GuestMemory, skip: usize, bytes: &[u8]) -> bool {
+        self.copy(true, skip, bytes.len(), |address, range| {
+            memory.write(address, &bytes[range])
+        })
+    }
+
+    fn len(&self, writable: bool) -> usize {
+        self.buffers
+            .iter()
+            .filter(|buffer| buffer.writable == writable)
+            .map(|buffer| buffer.len as usize)
+            .sum()
+    }
+
+    /// Lays `len` bytes across the readable or the writable buffers, from
+    /// `skip` bytes in, and gives `each` every piece: where it lies in guest
+    /// memory, and which of the bytes it holds. Returns false if the buffers
+    /// hold too few.
+    fn copy(
+        &self,
+        writable: bool,
+        mut skip: usize,
+        len: usize,
+        mut each: impl FnMut(u64, Range<usize>) -> Result<(), OutOfBounds>,
+    ) -> bool {
+        let mut done = 0;
+        for buffer in self
+            .buffers
+            .iter()
+            .filter(|buffer| buffer.writable == writable)
+        {
+            if done == len {
+                break;
+            }
+            let held = buffer.len as usize;
+            if skip >= held {
+                skip -= held;
+                continue;
+            }
+            let take = (held - skip).min(len - done);
+            // The queue proved the buffer lies in guest memory, so this can't
+            // fail, or wrap.
+            if each(buffer.address + skip as u64, done..done + take).is_err() {
+                return false;
+            }
+            done += take;
+            skip = 0;
+        }
+        done == len
+    }
 }
 
 /// How a guest broke the rules of a queue.
@@ -586,6 +661,81 @@ mod tests {
         queue.used = USED;
         queue.add_used(&memory, 1, 1).unwrap();
         assert_eq!(read_u16(&memory, USED + 2), 0);
+    }
+
+    /// Readable buffers of 3, 0, and 5 bytes, then writable ones of 4 and 6.
+    fn chain() -> Chain {
+        let buffer = |offset, len, writable| Buffer {
+            address: DATA + offset,
+            len,
+            writable,
+        };
+        Chain {
+            head: 0,
+            buffers: vec![
+                buffer(0, 3, false),
+                buffer(16, 0, false),
+                buffer(32, 5, false),
+                buffer(48, 4, true),
+                buffer(64, 6, true),
+            ],
+        }
+    }
+
+    fn bytes(memory: &GuestMemory, address: u64, len: usize) -> Vec<u8> {
+        let mut bytes = vec![0; len];
+        memory.read(address, &mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_chain_counts_its_readable_and_writable_bytes_apart() {
+        assert_eq!(chain().readable_len(), 8);
+        assert_eq!(chain().writable_len(), 10);
+    }
+
+    #[test]
+    fn a_read_starts_its_skip_into_the_readable_bytes_and_crosses_buffers() {
+        let memory = memory();
+        memory.write(DATA, &[1, 2, 3]).unwrap();
+        memory.write(DATA + 32, &[4, 5, 6, 7, 8]).unwrap();
+        memory.write(DATA + 48, &[9; 16]).unwrap();
+        let chain = chain();
+        let mut all = [0; 8];
+        assert!(chain.read(&memory, 0, &mut all));
+        assert_eq!(all, [1, 2, 3, 4, 5, 6, 7, 8]);
+        let mut middle = [0; 4];
+        assert!(chain.read(&memory, 2, &mut middle));
+        assert_eq!(middle, [3, 4, 5, 6]);
+        let mut end = [0; 2];
+        assert!(chain.read(&memory, 6, &mut end));
+        assert_eq!(end, [7, 8]);
+    }
+
+    #[test]
+    fn a_read_past_the_readable_bytes_fails() {
+        let memory = memory();
+        assert!(!chain().read(&memory, 0, &mut [0; 9]));
+        assert!(!chain().read(&memory, 7, &mut [0; 2]));
+    }
+
+    #[test]
+    fn a_write_starts_its_skip_into_the_writable_bytes_and_crosses_buffers() {
+        let memory = memory();
+        let chain = chain();
+        assert!(chain.write(&memory, 2, &[1, 2, 3, 4, 5]));
+        assert_eq!(bytes(&memory, DATA + 48, 4), [0, 0, 1, 2]);
+        assert_eq!(bytes(&memory, DATA + 64, 6), [3, 4, 5, 0, 0, 0]);
+        assert!(chain.write(&memory, 0, &[7; 10]));
+        assert_eq!(bytes(&memory, DATA + 64, 6), [7; 6]);
+        assert_eq!(bytes(&memory, DATA, 40), [0; 40]);
+    }
+
+    #[test]
+    fn a_write_past_the_writable_bytes_fails() {
+        let memory = memory();
+        assert!(!chain().write(&memory, 0, &[0; 11]));
+        assert!(!chain().write(&memory, 9, &[0; 2]));
     }
 
     #[test]

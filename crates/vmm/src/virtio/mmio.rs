@@ -1,7 +1,8 @@
 //! The virtio-MMIO transport, version 2. The guest picks every offset, width,
 //! and value, so an access that means nothing is ignored.
 
-use super::queue::Queue;
+use super::queue::{Chain, Queue};
+use crate::memory::GuestMemory;
 
 const MAGIC: u32 = 0x7472_6976;
 const VERSION: u32 = 2;
@@ -63,6 +64,53 @@ impl Transport {
         if self.status & DRIVER_OK != 0 {
             self.interrupt_status |= USED_INTERRUPT;
         }
+    }
+
+    /// The device status, as the driver last wrote it. It is zero after a
+    /// reset.
+    pub fn status(&self) -> u32 {
+        self.status
+    }
+
+    /// Serves the chains on queue `index` of `device`, whose transport
+    /// `transport` reaches, and hands each back with the length that `serve`
+    /// wrote. It serves at most a queue's worth, so a guest whose answers
+    /// make more chains available waits for its next notification, and the
+    /// vCPU thread always gets back to the guest. Returns true if the guest
+    /// should get an interrupt.
+    pub fn drain<D>(
+        device: &mut D,
+        transport: fn(&mut D) -> &mut Transport,
+        memory: &GuestMemory,
+        index: usize,
+        mut serve: impl FnMut(&mut D, &Chain) -> u32,
+    ) -> bool {
+        let worth = transport(device)
+            .queues
+            .get(index)
+            .map_or(0, |queue| queue.max_size);
+        let mut used = false;
+        for _ in 0..worth {
+            let Some(queue) = transport(device).queue(index) else {
+                break;
+            };
+            // A broken ring has already stopped the queue.
+            let Ok(Some(chain)) = queue.pop(memory) else {
+                break;
+            };
+            let len = serve(device, &chain);
+            let Some(queue) = transport(device).queue(index) else {
+                break;
+            };
+            if queue.add_used(memory, chain.head, len).is_err() {
+                break;
+            }
+            used = true;
+        }
+        if used {
+            transport(device).signal_used();
+        }
+        used
     }
 
     /// Handles a guest read. `data` is zero unless the access means something.
@@ -245,6 +293,9 @@ mod tests {
     const DRIVER_OK: u32 = 4;
     const FEATURE: u64 = 1 << 3;
     const VERSION_1_HIGH: u32 = 1;
+    const TABLE: u64 = 0x1000;
+    const AVAILABLE: u64 = 0x2000;
+    const USED: u64 = 0x3000;
 
     fn device() -> Transport {
         Transport::new(19, FEATURE, vec![1, 2, 3, 4, 5, 6, 7, 8], 2, 8)
@@ -489,6 +540,121 @@ mod tests {
         assert!(device.queue(0).unwrap().pop(&memory).unwrap().is_some());
         set(&mut device, QUEUE_READY, 1);
         assert_eq!(device.queue(0).unwrap().pop(&memory), Ok(None));
+    }
+
+    #[test]
+    fn the_status_reads_back_as_the_driver_wrote_it() {
+        let mut device = device();
+        assert_eq!(device.status(), 0);
+        set(&mut device, STATUS, DRIVER_OK | 1);
+        assert_eq!(device.status(), DRIVER_OK | 1);
+        set(&mut device, STATUS, 0);
+        assert_eq!(device.status(), 0);
+    }
+
+    /// A device whose queue 1 runs on rings at `TABLE`, `AVAILABLE`, and
+    /// `USED`, with each descriptor a buffer of one byte.
+    fn running(memory: &GuestMemory) -> Transport {
+        let mut device = device();
+        set(&mut device, QUEUE_SELECT, 1);
+        set(&mut device, QUEUE_DESC_LOW, TABLE as u32);
+        set(&mut device, QUEUE_DRIVER_LOW, AVAILABLE as u32);
+        set(&mut device, QUEUE_DEVICE_LOW, USED as u32);
+        ready(&mut device);
+        for index in 0..8 {
+            let at = TABLE + index * 16;
+            memory.write(at, &0x4000u64.to_le_bytes()).unwrap();
+            memory.write(at + 8, &1u32.to_le_bytes()).unwrap();
+        }
+        device
+    }
+
+    /// Makes descriptor `head` available in the next slot, as the
+    /// `published`th chain.
+    fn publish(memory: &GuestMemory, head: u16, published: u16) {
+        let slot = u64::from(published % 8);
+        memory
+            .write(AVAILABLE + 4 + slot * 2, &head.to_le_bytes())
+            .unwrap();
+        memory
+            .write(AVAILABLE + 2, &(published + 1).to_le_bytes())
+            .unwrap();
+    }
+
+    fn read_u32(memory: &GuestMemory, address: u64) -> u32 {
+        let mut bytes = [0; 4];
+        memory.read(address, &mut bytes).unwrap();
+        u32::from_le_bytes(bytes)
+    }
+
+    #[test]
+    fn a_drain_hands_each_chain_back_with_what_serve_wrote_and_interrupts() {
+        let memory = GuestMemory::new(1 << 16).unwrap();
+        let mut device = running(&memory);
+        set(&mut device, STATUS, DRIVER_OK);
+        publish(&memory, 5, 0);
+        publish(&memory, 2, 1);
+        let mut served = Vec::new();
+        let used = Transport::drain(
+            &mut device,
+            |device| device,
+            &memory,
+            1,
+            |_, chain| {
+                served.push(chain.head);
+                u32::from(chain.head) * 10
+            },
+        );
+        assert!(used);
+        assert_eq!(served, [5, 2]);
+        assert_eq!(read_u32(&memory, USED) >> 16, 2);
+        assert_eq!(read_u32(&memory, USED + 4), 5);
+        assert_eq!(read_u32(&memory, USED + 8), 50);
+        assert_eq!(read_u32(&memory, USED + 12), 2);
+        assert_eq!(read_u32(&memory, USED + 16), 20);
+        assert_eq!(get(&device, INTERRUPT_STATUS), 1);
+    }
+
+    #[test]
+    fn a_drain_with_nothing_to_serve_doesnt_interrupt() {
+        let memory = GuestMemory::new(1 << 16).unwrap();
+        let mut device = running(&memory);
+        let drain = |device: &mut Transport, index| {
+            Transport::drain(device, |device| device, &memory, index, |_, _| 0)
+        };
+        publish(&memory, 0, 0);
+        assert!(!drain(&mut device, 1), "nothing is served before driver ok");
+        set(&mut device, STATUS, DRIVER_OK);
+        assert!(!drain(&mut device, 0), "queue 0 isn't ready");
+        assert!(!drain(&mut device, 2), "there is no queue 2");
+        assert_eq!(get(&device, INTERRUPT_STATUS), 0);
+        assert!(drain(&mut device, 1), "the chain waited for driver ok");
+        assert!(!drain(&mut device, 1));
+    }
+
+    #[test]
+    fn a_drain_serves_no_more_than_a_queue_s_worth() {
+        let memory = GuestMemory::new(1 << 16).unwrap();
+        let mut device = running(&memory);
+        set(&mut device, STATUS, DRIVER_OK);
+        publish(&memory, 0, 0);
+        // Each chain served makes another available, as a guest's answers
+        // can.
+        let mut published = 1;
+        let used = Transport::drain(
+            &mut device,
+            |device| device,
+            &memory,
+            1,
+            |_, _| {
+                publish(&memory, 0, published);
+                published += 1;
+                0
+            },
+        );
+        assert!(used);
+        assert_eq!(read_u32(&memory, USED) >> 16, 8);
+        assert_eq!(published, 9);
     }
 
     #[test]

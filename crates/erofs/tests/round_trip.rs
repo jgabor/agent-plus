@@ -1488,7 +1488,8 @@ fn without_test_items(text: &str) -> syn::Result<String> {
     }
 
     let mut items = TestItems(Vec::new());
-    items.visit_file(&syn::parse_file(text)?);
+    items.visit_file(&syn::parse_str(text)?);
+    items.0.sort_by_key(|item| item.start);
     let mut kept = String::new();
     let mut at = 0;
     for item in items.0 {
@@ -1566,6 +1567,16 @@ impl Vm {
 
 const D: u8 = 4;";
     assert_eq!(without_test_items(source).unwrap(), kept);
+
+    // `syn` reaches a `where` clause before the parameters ahead of it.
+    let source = "fn f(_: [u8; { #[cfg(test)] const A: usize = 1; 1 }]) \
+                  where [u8; { #[cfg(test)] const B: usize = 1; 1 }]: Sized {}";
+    let kept = "fn f(_: [u8; {  1 }]) where [u8; {  1 }]: Sized {}";
+    assert_eq!(without_test_items(source).unwrap(), kept);
+
+    // `syn::parse_file` would leave out the first line, and so move each
+    // item's bytes.
+    assert!(without_test_items("#!/usr/bin/env run\nfn a() {}\n").is_err());
 }
 
 /// Whether the font, or the first font of a collection, maps `letter` to a

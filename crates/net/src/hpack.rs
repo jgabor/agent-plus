@@ -5,6 +5,7 @@
 //! agree with the encoder's.
 
 use std::collections::VecDeque;
+use std::fmt;
 
 /// What an entry takes beyond its name and value, by section 4.1. A header
 /// list's size counts it too, as SETTINGS_MAX_HEADER_LIST_SIZE does.
@@ -13,13 +14,28 @@ const OVERHEAD: usize = 32;
 const CONTINUATIONS: u32 = 5;
 
 /// A header field.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Header {
     pub name: Vec<u8>,
     pub value: Vec<u8>,
     /// It came as a literal never indexed, which an intermediary must keep,
     /// by section 7.1.3.
     pub never_indexed: bool,
+}
+
+/// Leaves a never-indexed field's value out, so that a `{:?}` in a log or a
+/// panic can't print a secret, such as an `authorization` value.
+impl fmt::Debug for Header {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut header = f.debug_struct("Header");
+        header.field("name", &self.name);
+        if self.never_indexed {
+            return header.field("never_indexed", &true).finish_non_exhaustive();
+        }
+        (header.field("value", &self.value))
+            .field("never_indexed", &false)
+            .finish()
+    }
 }
 
 /// Why the decoder refused a block.

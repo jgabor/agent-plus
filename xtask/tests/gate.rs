@@ -625,10 +625,14 @@ fn read_os(layer: Layer, plain: &str) -> String {
     )
 }
 
-/// The layer that the gate keeps in the shared git directory: its frame,
-/// then its uncompressed copy.
+/// The layer that the gate keeps in the shared git directory, at `os` for
+/// `minimal` and at `os-<name>` for a layer above it: its frame, then its
+/// uncompressed copy.
 fn os_store(root: &Path, (layer, digest): Layer) -> [PathBuf; 2] {
-    let store = root.join(".git/xtask/os").join(layer);
+    let store = match layer {
+        "minimal" => root.join(".git/xtask/os"),
+        above => root.join(format!(".git/xtask/os-{above}")),
+    };
     ["zstd-layers", "plain-layers"].map(|directory| store.join(directory).join(digest))
 }
 

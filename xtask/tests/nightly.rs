@@ -172,7 +172,7 @@ setsid sh -c 'sleep "$1"; cat "$2"; systemctl --user stop "$3"' sh "$limit" "$d/
 timer=$!
 "$real" --unit="$unit" "$@"
 status=$?
-kill -KILL "-$timer" 2>/dev/null
+kill -KILL "$timer" "-$timer" 2>/dev/null
 exit "$status"
 "#;
 

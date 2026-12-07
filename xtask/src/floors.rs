@@ -759,7 +759,7 @@ mod tests {
             "smithay/x.C",
         ];
         // A library's or an object's extension counts only in lower case.
-        let not_found = ["dep/A.sample.A", "dep/x.O", "dep/x.SO", "dep/libx.SO.1"];
+        let not_found = ["dep/A.sample.A", "dep/x.O", "dep/x.SO", "dep/liby.SO.1"];
         let mut files = found.to_vec();
         files.extend(not_found);
         files.push("cc/detect_cpp_stdlib.cpp");

@@ -9,20 +9,19 @@
 #![cfg(target_os = "linux")]
 
 use ap::boot::{self, Guest, Layer, Report, Shares};
-use ap::fetch;
-use ap::store::Store;
 use guest::protocol::{GuestFile, Share, Start, ToGuest};
 use share::{Mode, Root};
 use std::fs::{self, File};
 use std::os::fd::AsFd;
-use std::path::{Path, PathBuf};
-use std::process::{self, Command, Stdio};
 use std::time::Duration;
+use t1::scratch::Scratch;
 use t1::{guest_binary, kernel, os};
 use vmm::deadline::Deadline;
 
 /// How long the machine may run before the VMM stops it.
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// How long `ap build` may take before `timeout` stops it.
+const BUILD: Duration = Duration::from_secs(120);
 const AGENT: &str = "names";
 /// Where the share is mounted, over the image's directory.
 const CONFIG: &str = "/home/agent/config";
@@ -46,51 +45,20 @@ echo new > skills/new.md
 echo made > made.txt
 ";
 
-/// A home of its own, with the kernel and the OS layer in its store and the
-/// fake harness in its download cache, so that `ap` reads none of the
-/// owner's files and fetches nothing. It holds the agent's build context,
-/// and the directory the share serves.
-struct Scratch {
-    root: PathBuf,
-    home: PathBuf,
-}
-
-impl Scratch {
-    fn new() -> Scratch {
-        let root =
-            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("image-names-{}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        // Build contexts are canonical, so the test's paths are too.
-        let root = root.canonicalize().unwrap();
-        let home = root.join("home");
-        let data = home.join(".local/share/ap");
-        Store::new(&data)
-            .put(
-                fetch::kernel().sha256,
-                File::open(kernel::vmlinux()).unwrap(),
-            )
-            .unwrap();
-        os::put(&data);
-        Scratch { root, home }
-    }
-
-    fn data(&self) -> PathBuf {
-        self.home.join(".local/share/ap")
-    }
-
-    fn shared(&self) -> PathBuf {
-        self.root.join("shared")
-    }
-
+/// How these checks boot the agent a [`Scratch`] builds.
+trait Boots {
     /// Builds the agent, whose image holds `config` in `/home/agent`, and
     /// returns its layers.
-    fn build(&self) -> Vec<String> {
-        let fake = guest_binary::fake_harness();
-        let digest = sha256(&fake);
-        let cache = self.home.join(".cache/ap");
-        fs::create_dir_all(&cache).unwrap();
-        fs::copy(&fake, cache.join(&digest)).unwrap();
+    fn build_layers(&self) -> Vec<String>;
+
+    /// Boots the agent's layers with the shared directory mounted at
+    /// [`CONFIG`], starts [`SCRIPT`] as the harness, and returns what it
+    /// printed, once the share server has ended too, or why it failed.
+    fn boot(&self, layers: &[String]) -> Result<String, String>;
+}
+
+impl Boots for Scratch {
+    fn build_layers(&self) -> Vec<String> {
         let dir = self.root.join(AGENT);
         fs::create_dir_all(dir.join("config/skills")).unwrap();
         fs::create_dir_all(dir.join("config/hooks")).unwrap();
@@ -106,35 +74,14 @@ impl Scratch {
         }
         let agentfile =
             format!("AGENT claude:0.0.0\nOS minimal\nNETWORK -\nADD ./config {CONFIG}\n");
-        fs::write(dir.join("Agentfile"), &agentfile).unwrap();
-        let lock = format!("HARNESS claude 0.0.0 {digest}\n");
-        fs::write(dir.join("Agentfile.lock"), lock).unwrap();
-        let instructions = agentfile::parse(&agentfile).unwrap();
-        let grants = ap::approval::grants(&instructions, |text| {
-            ap::paths::HostPath::resolve(text, &dir, &self.home)
-        })
-        .unwrap();
-        let approved = self.root.join("approved-grants");
-        fs::write(&approved, grants.to_string()).unwrap();
-        let built = Command::new(guest_binary::ap())
-            .arg("build")
-            .arg(format!("--approve={}", approved.display()))
-            .arg(&dir)
-            .env_clear()
-            .env("HOME", &self.home)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert_eq!(built.status.code(), Some(0), "{built:?}");
-        let agent = store::Agents::new(self.data()).get(AGENT).unwrap().unwrap();
+        self.build(AGENT, &agentfile);
+        let data = self.home.join(".local/share/ap");
+        let agent = store::Agents::new(data).get(AGENT).unwrap().unwrap();
         agent.layers.into_iter().map(|layer| layer.digest).collect()
     }
 
-    /// Boots the agent's layers with the shared directory mounted at
-    /// [`CONFIG`], starts [`SCRIPT`] as the harness, and returns what it
-    /// printed, once the share server has ended too, or why it failed.
     fn boot(&self, layers: &[String]) -> Result<String, String> {
-        let stored = store::Layers::new(self.data());
+        let stored = store::Layers::new(self.home.join(".local/share/ap"));
         let layers = layers
             .iter()
             .map(|digest| Layer {
@@ -143,7 +90,7 @@ impl Scratch {
             })
             .collect();
         let ap = guest_binary::ap();
-        let shared = File::open(self.shared()).unwrap();
+        let shared = File::open(self.root.join("shared")).unwrap();
         let root = Root::new(shared.as_fd(), Mode::ReadWrite);
         let servers = share::start(&ap, &[root], &[], None).unwrap();
         drop(shared);
@@ -223,26 +170,14 @@ impl Scratch {
     }
 }
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-fn sha256(path: &Path) -> String {
-    let output = Command::new("sha256sum").arg(path).output().unwrap();
-    assert!(output.status.success(), "sha256sum failed on {path:?}");
-    String::from_utf8(output.stdout).unwrap()[..64].to_owned()
-}
-
 #[test]
 fn a_share_over_the_image_shows_the_image_at_listed_names_and_takes_a_file_only_when_absent() {
-    let scratch = Scratch::new();
-    let layers = scratch.build();
+    let scratch = Scratch::new(env!("CARGO_TARGET_TMPDIR"), "image-names", os::put, BUILD);
+    let layers = scratch.build_layers();
     // The share has its own file and directory at two of the listed names,
     // and nothing at the third or the fourth. The image has nothing at the
     // fifth.
-    let shared = scratch.shared();
+    let shared = scratch.root.join("shared");
     fs::create_dir_all(shared.join("skills")).unwrap();
     for name in ["CLAUDE.md", "skills/share.md", "other.txt", "unlisted.txt"] {
         fs::write(shared.join(name), format!("{name} from the share")).unwrap();

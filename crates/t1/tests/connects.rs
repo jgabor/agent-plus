@@ -20,151 +20,64 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, ExitStatus, Output, Stdio};
+use std::process::{self, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use ap::fetch;
-use ap::store::Store;
 use guest::net;
+use t1::scratch::Scratch;
 use t1::started::Started;
-use t1::{guest_binary, kernel, one_port, os, outward_address, running};
+use t1::{guest_binary, one_port, os, outward_address, running};
 
-/// How long `ap` may take, in seconds, before `timeout` stops it, and the VM
-/// it holds with it.
-const TIMEOUT: &str = "240";
+/// How long `ap` may take before `timeout` stops it, and the VM it holds
+/// with it.
+const TIMEOUT: Duration = Duration::from_secs(240);
 /// Set in the namespace, where the check of upstream names runs, to the
 /// scratch directory that its agent was built in.
 const INSIDE_VARIABLE: &str = "AP_CONNECTS_INSIDE";
 const NAMES_TEST: &str = "a_run_keeps_resolving_after_the_host_s_resolver_configuration_changes";
-/// The file in the scratch that `SSL_CERT_FILE` names, once it exists.
-const ROOTS: &str = "roots.pem";
 
-/// A home of its own, with the kernel and the OS layer in its store and the
-/// fake harness in its download cache, so that `ap` reads none of the owner's
-/// files and fetches nothing.
-struct Scratch {
-    root: PathBuf,
-    ap: PathBuf,
-    /// Whether this process made it, and removes it.
-    owned: bool,
+/// A scratch home for the test `test`.
+fn scratch(test: &str) -> Scratch {
+    Scratch::new(
+        env!("CARGO_TARGET_TMPDIR"),
+        &format!("connects-{test}"),
+        os::put,
+        TIMEOUT,
+    )
 }
 
-impl Scratch {
-    fn new(test: &str) -> Scratch {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("connects-{test}-{}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        Store::new(root.join("home/.local/share/ap"))
-            .put(
-                fetch::kernel().sha256,
-                File::open(kernel::vmlinux()).unwrap(),
-            )
-            .unwrap();
-        os::put(&root.join("home/.local/share/ap"));
-        fs::create_dir_all(root.join("runtime")).unwrap();
-        Scratch {
-            root,
-            ap: guest_binary::ap(),
-            owned: true,
-        }
-    }
+/// A Claude Code agent with the `NETWORK` lines of `network`, whose fake
+/// harness reports, then sleeps.
+fn agentfile(network: &str) -> String {
+    format!("AGENT claude:0.0.0\nOS minimal\n{network}ENV FAKE_HARNESS_SLEEP 300\n")
+}
 
-    /// The scratch that another process made at `root`.
-    fn open(root: &Path) -> Scratch {
-        Scratch {
-            root: root.to_owned(),
-            ap: root.join("ap"),
-            owned: false,
-        }
-    }
-
-    fn home(&self) -> PathBuf {
-        self.root.join("home")
-    }
-
-    /// Builds `name`, a Claude Code agent with the `NETWORK` lines of
-    /// `network`, whose fake harness reports, then sleeps. The static `ap`
-    /// goes in the scratch too, for [`Scratch::open`].
-    fn build(&self, name: &str, network: &str) {
-        fs::copy(&self.ap, self.root.join("ap")).unwrap();
-        let fake = guest_binary::fake_harness();
-        let sum = Command::new("sha256sum").arg(&fake).output().unwrap();
-        let digest = String::from_utf8(sum.stdout).unwrap()[..64].to_owned();
-        let cache = self.home().join(".cache/ap");
-        fs::create_dir_all(&cache).unwrap();
-        fs::copy(&fake, cache.join(&digest)).unwrap();
-        let dir = self.root.join(name);
-        fs::create_dir_all(&dir).unwrap();
-        let agentfile =
-            format!("AGENT claude:0.0.0\nOS minimal\n{network}ENV FAKE_HARNESS_SLEEP 300\n");
-        fs::write(dir.join("Agentfile"), &agentfile).unwrap();
-        fs::write(
-            dir.join("Agentfile.lock"),
-            format!("HARNESS claude 0.0.0 {digest}\n"),
-        )
-        .unwrap();
-        let instructions = agentfile::parse(&agentfile).unwrap();
-        let grants = ap::approval::grants(&instructions, |text| {
-            ap::paths::HostPath::resolve(text, &dir, &self.home())
-        })
-        .unwrap();
-        let approved = self.root.join("approved-grants");
-        fs::write(&approved, grants.to_string()).unwrap();
-        let approve = format!("--approve={}", approved.display());
-        let built = self.ap(&["build", &approve, dir.to_str().unwrap()]);
-        assert_eq!(built.status.code(), Some(0), "{built:?}");
-        // The store starts with the pinned layer, so no build downloads it.
-        let stdout = String::from_utf8_lossy(&built.stdout);
-        assert!(stdout.starts_with("hit OS minimal\n"), "{built:?}");
-    }
-
-    /// The static `ap`, with only `HOME` and `XDG_RUNTIME_DIR` in its
-    /// environment, and `SSL_CERT_FILE` once [`Scratch::trust`] wrote its
-    /// file, under a timeout.
-    fn command(&self) -> Command {
-        let mut command = Command::new("timeout");
-        command
-            .args(["-k", "10", TIMEOUT])
-            .arg(&self.ap)
-            .env_clear()
-            .env("HOME", self.home())
-            .env("XDG_RUNTIME_DIR", self.root.join("runtime"));
-        let roots = self.root.join(ROOTS);
-        if roots.exists() {
-            command.env("SSL_CERT_FILE", roots);
-        }
-        command
-    }
-
-    /// Makes `ap` trust `pem` too, as roots in the file that
-    /// `SSL_CERT_FILE` names.
-    fn trust(&self, pem: &str) {
-        fs::write(self.root.join(ROOTS), pem).unwrap();
-    }
-
-    fn ap(&self, args: &[&str]) -> Output {
-        self.command()
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
-    }
-
+/// How these checks run the agents a [`Scratch`] builds.
+trait Runs {
     /// Runs `name` headless, and returns the run once its harness reported,
     /// with the run's name.
+    fn run(&self, name: &str) -> (Started, String);
+
+    /// Runs `name` as [`Runs::run`] does, with `flags` too.
+    fn run_with(&self, name: &str, flags: &[&str]) -> (Started, String);
+
+    /// Runs `script` in the guest of the run `name`, and returns its lines.
+    fn try_network(&self, name: &str, script: &str) -> Vec<String>;
+
+    fn stop(&self, name: &str, run: Started);
+}
+
+impl Runs for Scratch {
     fn run(&self, name: &str) -> (Started, String) {
         self.run_with(name, &[])
     }
 
-    /// Runs `name` as [`Scratch::run`] does, with `flags` too.
     fn run_with(&self, name: &str, flags: &[&str]) -> (Started, String) {
         let mut run = Started(
-            self.command()
-                .args(["run", name, "-p", "Try the network."])
+            self.command(&["run", name, "-p", "Try the network."])
                 .args(flags)
-                .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap(),
@@ -179,7 +92,6 @@ impl Scratch {
         (run, row.split_whitespace().next().unwrap().to_owned())
     }
 
-    /// Runs `script` in the guest of the run `name`, and returns its lines.
     fn try_network(&self, name: &str, script: &str) -> Vec<String> {
         let script = format!("{TRY}{script}");
         let tried = self.ap(&["exec", name, "bash", "-c", &script]);
@@ -193,14 +105,6 @@ impl Scratch {
         let stopped = self.ap(&["stop", name]);
         assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
         let _ = run.0.wait();
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        if self.owned {
-            let _ = fs::remove_dir_all(&self.root);
-        }
     }
 }
 
@@ -303,8 +207,11 @@ fn settled(seen: &Seen, want: usize) -> Vec<String> {
 // spec(NETWORK): **UDP** follows the same rules, with names attributed through the resolver.
 #[test]
 fn a_rule_for_your_host_reaches_its_loopback_over_tcp_and_udp() {
-    let scratch = Scratch::new("your-host");
-    scratch.build("reaching", "NETWORK -\nNETWORK +host.ap.internal\n");
+    let scratch = scratch("your-host");
+    scratch.build(
+        "reaching",
+        &agentfile("NETWORK -\nNETWORK +host.ap.internal\n"),
+    );
     let (tcp, _, udp) = one_port();
     let port = tcp.local_addr().unwrap().port();
     let tcp_seen = tcp_echo(tcp, "host");
@@ -330,8 +237,8 @@ fn a_rule_for_your_host_reaches_its_loopback_over_tcp_and_udp() {
 // spec(Run): Of these, only `-p`, `--share`, and `--network` change what the Agentfile says, and only for that run.
 #[test]
 fn a_rule_from_the_command_line_reaches_your_host_for_that_run_only() {
-    let scratch = Scratch::new("typed");
-    scratch.build("closed", "NETWORK -\n");
+    let scratch = scratch("typed");
+    scratch.build("closed", &agentfile("NETWORK -\n"));
     let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = tcp.local_addr().unwrap().port();
     let seen = tcp_echo(tcp, "host");
@@ -354,8 +261,8 @@ fn a_rule_from_the_command_line_reaches_your_host_for_that_run_only() {
 /// tries it as `host.ap.internal` and by literal loopback addresses, and
 /// fails if a listener there saw anything.
 fn unreachable(test: &str, network: &str) {
-    let scratch = Scratch::new(test);
-    scratch.build(test, network);
+    let scratch = scratch(test);
+    scratch.build(test, &agentfile(network));
     let (tcp4, tcp6, udp4) = one_port();
     let port = tcp4.local_addr().unwrap().port();
     let seen = [
@@ -536,8 +443,11 @@ const DISAGREES: &[u8] = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
 // spec(NETWORK): When the guest sends nothing first, as in protocols where the server speaks first, the proxy connects after a quarter of a second, and checks the guest's first bytes when they come.
 #[test]
 fn a_host_rule_s_connection_reaches_its_destination_only_when_its_name_agrees() {
-    let scratch = Scratch::new("agrees");
-    scratch.build("agrees", "NETWORK -\nNETWORK +host.ap.internal\n");
+    let scratch = scratch("agrees");
+    scratch.build(
+        "agrees",
+        &agentfile("NETWORK -\nNETWORK +host.ap.internal\n"),
+    );
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = receiver(listener);
@@ -581,8 +491,8 @@ fn a_host_rule_s_connection_reaches_its_destination_only_when_its_name_agrees() 
 // spec(NETWORK): A connection that no name rule decides skips this check, so under `NETWORK +`, clients that resolve names on their own (DNS over HTTPS, hard-coded addresses) keep working.
 #[test]
 fn a_connection_no_name_rule_decides_skips_the_name_check() {
-    let scratch = Scratch::new("unnamed");
-    scratch.build("unnamed", "NETWORK +\n");
+    let scratch = scratch("unnamed");
+    scratch.build("unnamed", &agentfile("NETWORK +\n"));
     let address = outward_address();
     let listener = TcpListener::bind((address, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -630,11 +540,13 @@ fn network_process_runs(root: u32) -> bool {
 
 #[test]
 fn a_network_that_reaches_nothing_still_answers_the_guest() {
-    let scratch = Scratch::new("nothing");
+    let scratch = scratch("nothing");
     scratch.build(
         "nothing",
-        "NETWORK -\nNETWORK -api.anthropic.com\nNETWORK -claude.ai\n\
+        &agentfile(
+            "NETWORK -\nNETWORK -api.anthropic.com\nNETWORK -claude.ai\n\
          NETWORK -console.anthropic.com\nNETWORK -platform.claude.com\n",
+        ),
     );
     let (run, name) = scratch.run("nothing");
     let lines = scratch.try_network(
@@ -651,7 +563,7 @@ fn a_network_that_reaches_nothing_still_answers_the_guest() {
     scratch.stop(&name, run);
 }
 
-/// Runs `agent` headless, as [`Scratch::run`] does, tries `script` in its
+/// Runs `agent` headless, as [`Runs::run`] does, tries `script` in its
 /// guest, and stops it. Returns the lines the script printed, the run's
 /// standard output after its harness's report, its standard error, and
 /// the run's name.
@@ -662,9 +574,7 @@ fn run_to_end(
 ) -> (Vec<String>, String, String, String) {
     let mut run = Started(
         scratch
-            .command()
-            .args(["run", agent, "-p", "Try the network."])
-            .stdin(Stdio::null())
+            .command(&["run", agent, "-p", "Try the network."])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -712,9 +622,12 @@ fn listed(stderr: &str) -> Vec<(String, String)> {
 // spec(Run): It never asks during the run, and it never adds a rule itself.
 #[test]
 fn a_run_that_ends_lists_the_hosts_it_blocked() {
-    let scratch = Scratch::new("blocked");
-    scratch.build("closed", "NETWORK -\n");
-    scratch.build("opened", "NETWORK -\nNETWORK +host.ap.internal\n");
+    let scratch = scratch("blocked");
+    scratch.build("closed", &agentfile("NETWORK -\n"));
+    scratch.build(
+        "opened",
+        &agentfile("NETWORK -\nNETWORK +host.ap.internal\n"),
+    );
     let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = tcp.local_addr().unwrap().port();
     let seen = tcp_echo(tcp, "host");
@@ -781,8 +694,11 @@ fn a_run_that_ends_lists_the_hosts_it_blocked() {
 // spec(ap logs): Each line has the time, `allow` or `deny`, the destination, and the rule that decided.
 #[test]
 fn ap_logs_shows_the_run_s_network_decisions() {
-    let scratch = Scratch::new("logs");
-    scratch.build("logged", "NETWORK -\nNETWORK +host.ap.internal\n");
+    let scratch = scratch("logs");
+    scratch.build(
+        "logged",
+        &agentfile("NETWORK -\nNETWORK +host.ap.internal\n"),
+    );
     let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = tcp.local_addr().unwrap().port();
     let seen = tcp_echo(tcp, "host");
@@ -896,12 +812,12 @@ fn https_listener(listener: TcpListener) -> (String, Seen) {
 // spec(ap logs): On a host with URL rules, the rule can also be the request path, or, for traffic that isn't HTTP, the host's URL rules.
 #[test]
 fn a_url_rule_decides_each_https_request_to_your_host() {
-    let scratch = Scratch::new("url");
+    let scratch = scratch("url");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (pem, seen) = https_listener(listener);
     let rule = format!("+https://host.ap.internal:{port}/allowed");
-    scratch.build("url", &format!("NETWORK -\nNETWORK {rule}\n"));
+    scratch.build("url", &agentfile(&format!("NETWORK -\nNETWORK {rule}\n")));
     let url = format!("https://host.ap.internal:{port}");
     // git's client trusts the guest's bundle, which holds the run's
     // authority.
@@ -970,21 +886,19 @@ const SECRET_VALUE: &str = "real-secret-0c4e7f";
 // spec(SECRET): Injection requires decrypting TLS to the bound hosts (see [Enforcement](#network)).
 #[test]
 fn a_hidden_secret_s_value_reaches_its_bound_host_from_the_network_process_alone() {
-    let scratch = Scratch::new("secret");
+    let scratch = scratch("secret");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (pem, seen) = https_listener(listener);
     scratch.trust(&pem);
     scratch.build(
         "secret",
-        "NETWORK -\nNETWORK +host.ap.internal\nSECRET API_TOKEN @host.ap.internal\n",
+        &agentfile("NETWORK -\nNETWORK +host.ap.internal\nSECRET API_TOKEN @host.ap.internal\n"),
     );
     let mut run = Started(
         scratch
-            .command()
+            .command(&["run", "secret", "-p", "Use the secret."])
             .env("API_TOKEN", SECRET_VALUE)
-            .args(["run", "secret", "-p", "Use the secret."])
-            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap(),
@@ -1057,16 +971,18 @@ const DENIED: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 12);
 #[test]
 fn a_run_keeps_resolving_after_the_host_s_resolver_configuration_changes() {
     if let Some(root) = env::var_os(INSIDE_VARIABLE) {
-        inside(&Scratch::open(Path::new(&root)));
+        inside(&Scratch::open(Path::new(&root), TIMEOUT));
         return;
     }
-    let scratch = Scratch::new("names");
+    let scratch = scratch("names");
     scratch.build(
         "resolving",
-        &format!(
+        &agentfile(&format!(
             "NETWORK -\nNETWORK +svc.test\nNETWORK +loop.test\nNETWORK +deny.test\nNETWORK -{DENIED}\n"
-        ),
+        )),
     );
+    // The namespace can't build `ap`, so it runs this copy.
+    fs::copy(guest_binary::ap(), scratch.root.join("ap")).unwrap();
     let output = Command::new("unshare")
         .args(["--user", "--map-root-user", "--net", "--mount"])
         .arg(env::current_exe().unwrap())

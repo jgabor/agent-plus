@@ -7,117 +7,21 @@
 
 #![cfg(target_os = "linux")]
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{BufRead, BufReader};
-use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
-use std::process::{self, Command, Output, Stdio};
+use std::process::Stdio;
+use std::time::Duration;
 
-use ap::fetch;
-use ap::store::Store;
+use t1::scratch::Scratch;
 use t1::started::Started;
-use t1::{guest_binary, kernel, os, upstream};
+use t1::{os, upstream};
 
-/// How long one command may take, in seconds, before `timeout` stops it,
-/// and any VM it holds with it. A guard against a hang, far past the
-/// seconds Chromium takes to start.
-const TIMEOUT: &str = "240";
+/// How long one command may take before `timeout` stops it, and any VM it
+/// holds with it. A guard against a hang, far past the seconds Chromium
+/// takes to start.
+const TIMEOUT: Duration = Duration::from_secs(240);
 /// The value, which the guest never holds.
 const VALUE: &str = "desktop-chromium-value-3f9c27e1b4";
-
-/// A home of its own, with the kernel and the desktop tier's OS layers in
-/// its store and the fake harness in its download cache, so that `ap` reads
-/// none of the owner's files and fetches nothing.
-struct Scratch {
-    root: PathBuf,
-    home: PathBuf,
-    /// `XDG_RUNTIME_DIR`, where `ap` keeps the sockets of active runs. It
-    /// is a short link, because a socket's address holds about 104 bytes,
-    /// fewer than a deep checkout's target directory needs.
-    runtime: PathBuf,
-}
-
-impl Scratch {
-    fn new() -> Scratch {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("ap-desktop-chromium-{}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let home = root.join("home");
-        Store::new(home.join(".local/share/ap"))
-            .put(
-                fetch::kernel().sha256,
-                File::open(kernel::vmlinux()).unwrap(),
-            )
-            .unwrap();
-        os::put_desktop(&home.join(".local/share/ap"));
-        fs::create_dir_all(root.join("runtime")).unwrap();
-        let runtime = PathBuf::from(format!("/tmp/t1-desktop-chromium-{}", process::id()));
-        let _ = fs::remove_file(&runtime);
-        symlink(root.join("runtime"), &runtime).unwrap();
-        Scratch {
-            root,
-            home,
-            runtime,
-        }
-    }
-
-    /// Builds the agent `name`, a Claude Code agent with no `OS` line and
-    /// `lines` too, whose fake harness reports, then sleeps.
-    fn build(&self, name: &str, lines: &str) {
-        let fake = guest_binary::fake_harness();
-        let sum = Command::new("sha256sum").arg(&fake).output().unwrap();
-        let digest = String::from_utf8(sum.stdout).unwrap()[..64].to_owned();
-        let cache = self.home.join(".cache/ap");
-        fs::create_dir_all(&cache).unwrap();
-        fs::copy(&fake, cache.join(&digest)).unwrap();
-        let dir = self.root.join(name);
-        fs::create_dir_all(&dir).unwrap();
-        let agentfile = format!("AGENT claude:0.0.0\n{lines}ENV FAKE_HARNESS_SLEEP 300\n");
-        fs::write(dir.join("Agentfile"), &agentfile).unwrap();
-        fs::write(
-            dir.join("Agentfile.lock"),
-            format!("HARNESS claude 0.0.0 {digest}\n"),
-        )
-        .unwrap();
-        let instructions = agentfile::parse(&agentfile).unwrap();
-        let grants = ap::approval::grants(&instructions, |text| {
-            ap::paths::HostPath::resolve(text, &dir, &self.home)
-        })
-        .unwrap();
-        let approved = self.root.join("approved-grants");
-        fs::write(&approved, grants.to_string()).unwrap();
-        let approve = format!("--approve={}", approved.display());
-        let built = self.ap(&["build", &approve, dir.to_str().unwrap()]);
-        assert_eq!(built.status.code(), Some(0), "{built:?}");
-    }
-
-    /// The static `ap`, with only `HOME`, `XDG_RUNTIME_DIR`, and
-    /// `SSL_CERT_FILE` in its environment, which names the upstream's
-    /// authority, under a timeout.
-    fn command(&self) -> Command {
-        let mut command = Command::new("timeout");
-        command
-            .args(["-k", "10", TIMEOUT])
-            .arg(guest_binary::ap())
-            .env_clear()
-            .env("HOME", &self.home)
-            .env("XDG_RUNTIME_DIR", &self.runtime)
-            .env("SSL_CERT_FILE", self.root.join("upstream/ca.pem"))
-            .stdin(Stdio::null());
-        command
-    }
-
-    fn ap(&self, args: &[&str]) -> Output {
-        self.command().args(args).output().unwrap()
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.runtime);
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
 
 /// What the guest runs, as `agent`, with `bash`. It asks the built-in MCP
 /// server to launch Chromium, waits for DevTools on its port, and prints
@@ -176,20 +80,29 @@ process.exit(0);
 // spec(OS): Chromium that `launch` starts listens for DevTools on `127.0.0.1:9222` in the guest, where MCP browser tools in the guest can use it.
 #[test]
 fn chromium_trusts_the_run_s_authority_and_serves_devtools() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new(
+        env!("CARGO_TARGET_TMPDIR"),
+        "desktop-chromium",
+        os::put_desktop,
+        TIMEOUT,
+    );
     let directory = scratch.root.join("upstream");
     let (_upstream, port) = upstream::start(&directory);
+    scratch.trust(&fs::read_to_string(directory.join("ca.pem")).unwrap());
     let rule = format!("+https://host.ap.internal:{port}/allowed");
+    // An agent with no `OS` line, whose fake harness reports, then sleeps.
     scratch.build(
         "browser",
-        &format!("NETWORK -\nNETWORK {rule}\nSECRET SECRET @host.ap.internal\n"),
+        &format!(
+            "AGENT claude:0.0.0\nNETWORK -\nNETWORK {rule}\nSECRET SECRET @host.ap.internal\n\
+             ENV FAKE_HARNESS_SLEEP 300\n"
+        ),
     );
 
     let mut run = Started(
         scratch
-            .command()
+            .command(&["run", "browser", "-p", "Browse."])
             .env("SECRET", VALUE)
-            .args(["run", "browser", "-p", "Browse."])
             .stdout(Stdio::piped())
             .spawn()
             .unwrap(),

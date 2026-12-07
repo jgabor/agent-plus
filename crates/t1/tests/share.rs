@@ -4,121 +4,49 @@
 
 #![cfg(target_os = "linux")]
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
-use std::process::{self, Command, Output, Stdio};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
-use ap::fetch;
-use ap::store::Store;
+use t1::os;
 use t1::report::{array, string};
+use t1::scratch::Scratch;
 use t1::started::Started;
-use t1::{guest_binary, kernel, os};
 
-/// How long one run may take, in seconds, before `timeout` stops `ap run`,
-/// and the VM it holds with it.
-const TIMEOUT: &str = "120";
+/// How long one run may take before `timeout` stops `ap run`, and the VM it
+/// holds with it.
+const TIMEOUT: Duration = Duration::from_secs(120);
 const PROMPT: &str = "Look at the shares.";
 /// The fake harness exits with this, so that a run's status is the harness's.
 const STATUS: i32 = 3;
 
-/// A home of its own, with the kernel and the OS layer in its store and the
-/// fake harness in its download cache, so that `ap` reads none of the owner's
-/// files and fetches nothing.
-struct Scratch {
-    root: PathBuf,
-    home: PathBuf,
-    runtime: PathBuf,
-    harness: String,
+/// A scratch home for the test `test`.
+fn scratch(test: &str) -> Scratch {
+    let name = format!("share-{test}");
+    Scratch::new(env!("CARGO_TARGET_TMPDIR"), &name, os::put, TIMEOUT)
 }
 
-impl Scratch {
-    fn new(test: &str) -> Scratch {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("ap-share-{test}-{}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        // Share sources are canonical, so the test's paths are too.
-        let root = root.canonicalize().unwrap();
-        let home = root.join("home");
-        let store = Store::new(home.join(".local/share/ap"));
-        store
-            .put(
-                fetch::kernel().sha256,
-                File::open(kernel::vmlinux()).unwrap(),
-            )
-            .unwrap();
-        os::put(&home.join(".local/share/ap"));
-        let fake = guest_binary::fake_harness();
-        let harness = sha256(&fake);
-        let cache = home.join(".cache/ap");
-        fs::create_dir_all(&cache).unwrap();
-        fs::copy(&fake, cache.join(&harness)).unwrap();
-        let runtime = root.join("runtime");
-        fs::create_dir_all(&runtime).unwrap();
-        Scratch {
-            root,
-            home,
-            runtime,
-            harness,
-        }
-    }
+/// An agent of the fake harness, with `more` too.
+fn agentfile(more: &str) -> String {
+    format!("AGENT claude:0.0.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_STATUS {STATUS}\n{more}")
+}
 
-    /// The build context of the agent `name`.
-    fn dir(&self, name: &str) -> PathBuf {
-        self.root.join(name)
-    }
-
-    /// Builds the agent `name` from the fake harness and `more`, approving
-    /// what it asks.
-    fn build(&self, name: &str, more: &str) {
-        let agentfile = format!(
-            "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_STATUS {STATUS}\n{more}"
-        );
-        let dir = self.dir(name);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("Agentfile"), &agentfile).unwrap();
-        fs::write(
-            dir.join("Agentfile.lock"),
-            format!("HARNESS claude 0.0.0 {}\n", self.harness),
-        )
-        .unwrap();
-        let instructions = agentfile::parse(&agentfile).unwrap();
-        let grants = ap::approval::grants(&instructions, |text| {
-            ap::paths::HostPath::resolve(text, &dir, &self.home)
-        })
-        .unwrap();
-        let approved = self.root.join("approved-grants");
-        fs::write(&approved, grants.to_string()).unwrap();
-        let built = self.ap(&[
-            "build",
-            &format!("--approve={}", approved.display()),
-            dir.to_str().unwrap(),
-        ]);
-        assert_eq!(built.status.code(), Some(0), "{built:?}");
-        // The store starts with the pinned layer, so no build downloads it.
-        let stdout = String::from_utf8_lossy(&built.stdout);
-        assert!(stdout.starts_with("hit OS minimal\n"), "{built:?}");
-    }
-
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new("timeout");
-        command
-            .args(["-k", "10", TIMEOUT])
-            .arg(guest_binary::ap())
-            .args(args)
-            .env_clear()
-            .env("HOME", &self.home)
-            .env("XDG_RUNTIME_DIR", &self.runtime)
-            .stdin(Stdio::null());
-        command
-    }
-
-    fn ap(&self, args: &[&str]) -> Output {
-        self.command(args).output().unwrap()
-    }
-
+/// How these checks run the agents a [`Scratch`] builds.
+trait Runs {
     /// Runs the agent headless, and returns the fake harness's report.
+    fn run(&self, name: &str) -> String;
+
+    /// Starts a headless run of the agent `name` that lasts, and returns it,
+    /// the fake harness's report, and the run's name.
+    fn start(&self, name: &str) -> (Started, String, String);
+
+    /// Runs `sh -c script` in the run `name`.
+    fn sh(&self, name: &str, script: &str) -> Output;
+}
+
+impl Runs for Scratch {
     fn run(&self, name: &str) -> String {
         let output = self.ap(&["run", name, "-p", PROMPT]);
         assert_eq!(output.status.code(), Some(STATUS), "{output:?}");
@@ -127,8 +55,6 @@ impl Scratch {
         stdout
     }
 
-    /// Starts a headless run of the agent `name` that lasts, and returns it,
-    /// the fake harness's report, and the run's name.
     fn start(&self, name: &str) -> (Started, String, String) {
         let mut run = Started(
             self.command(&["run", name, "-p", PROMPT])
@@ -146,22 +72,9 @@ impl Scratch {
         (run, report, name.to_owned())
     }
 
-    /// Runs `sh -c script` in the run `name`.
     fn sh(&self, name: &str, script: &str) -> Output {
         self.ap(&["exec", name, "sh", "-c", script])
     }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-fn sha256(path: &Path) -> String {
-    let output = Command::new("sha256sum").arg(path).output().unwrap();
-    assert!(output.status.success(), "sha256sum failed on {path:?}");
-    String::from_utf8(output.stdout).unwrap()[..64].to_owned()
 }
 
 fn printed(output: &Output, stdout: &str) {
@@ -188,8 +101,8 @@ fn failed(output: &Output, says: &str) {
 // spec(SHARE): Anything else the agent changes in an `rw` share, it changes for real, including files your tools run later, such as build scripts and hooks kept in the working tree.
 #[test]
 fn a_run_mounts_its_ro_and_rw_shares_at_their_places() {
-    let scratch = Scratch::new("modes");
-    let dir = scratch.dir("modes");
+    let scratch = scratch("modes");
+    let dir = scratch.root.join("modes");
     fs::create_dir_all(dir.join("notes")).unwrap();
     fs::create_dir_all(dir.join("work/.git")).unwrap();
     fs::write(dir.join("notes/read.txt"), "from ro\n").unwrap();
@@ -202,7 +115,7 @@ fn a_run_mounts_its_ro_and_rw_shares_at_their_places() {
     fs::write(dir.join("site/Agentfile"), "keep\n").unwrap();
     scratch.build(
         "modes",
-        "ENV FAKE_HARNESS_SLEEP 300\nSHARE ./notes /srv/notes ro\nSHARE ./work rw\nSHARE ./site rw\nSHARE ./site /srv/edit\n",
+        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nSHARE ./notes /srv/notes ro\nSHARE ./work rw\nSHARE ./site rw\nSHARE ./site /srv/edit\n"),
     );
     let (run, report, name) = scratch.start("modes");
     let name = name.as_str();
@@ -305,12 +218,12 @@ fn a_run_mounts_its_ro_and_rw_shares_at_their_places() {
 // spec(Run): the Agentfile's only directory `SHARE` or `REPO`
 #[test]
 fn a_run_starts_in_its_workdir_or_its_only_directory_share() {
-    let scratch = Scratch::new("workdir");
+    let scratch = scratch("workdir");
     for name in ["only", "deeper"] {
-        fs::create_dir_all(scratch.dir(name).join("project/sub")).unwrap();
-        fs::write(scratch.dir(name).join("project/sub/inner.txt"), "").unwrap();
+        fs::create_dir_all(scratch.root.join(name).join("project/sub")).unwrap();
+        fs::write(scratch.root.join(name).join("project/sub/inner.txt"), "").unwrap();
     }
-    scratch.build("only", "SHARE ./project ro\n");
+    scratch.build("only", &agentfile("SHARE ./project ro\n"));
     let report = scratch.run("only");
     assert_eq!(
         string(&report, &["directory"]),
@@ -319,7 +232,10 @@ fn a_run_starts_in_its_workdir_or_its_only_directory_share() {
     );
     assert_eq!(array(&report, &["files"]), ["sub/inner.txt"], "{report}");
 
-    scratch.build("deeper", "SHARE ./project ro\nWORKDIR ~/project/sub\n");
+    scratch.build(
+        "deeper",
+        &agentfile("SHARE ./project ro\nWORKDIR ~/project/sub\n"),
+    );
     let report = scratch.run("deeper");
     assert_eq!(
         string(&report, &["directory"]),
@@ -336,15 +252,15 @@ fn a_run_starts_in_its_workdir_or_its_only_directory_share() {
 // spec(SHARE): The agent can't remove or rename a shared file, which fails with a `Device or resource busy` error.
 #[test]
 fn a_run_shows_a_shared_file_and_nothing_beside_it() {
-    let scratch = Scratch::new("file");
-    let dir = scratch.dir("file");
+    let scratch = scratch("file");
+    let dir = scratch.root.join("file");
     fs::create_dir_all(dir.join("notes")).unwrap();
     fs::write(dir.join("notes/read.txt"), "from ro\n").unwrap();
     fs::write(dir.join("notes/beside.txt"), "beside\n").unwrap();
     fs::write(dir.join("work.txt"), "from rw\n").unwrap();
     scratch.build(
         "file",
-        "ENV FAKE_HARNESS_SLEEP 300\nSHARE ./notes/read.txt /srv/read.txt ro\nSHARE ./work.txt rw\n",
+        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nSHARE ./notes/read.txt /srv/read.txt ro\nSHARE ./work.txt rw\n"),
     );
     let (_run, report, name) = scratch.start("file");
     let name = name.as_str();
@@ -396,8 +312,8 @@ fn a_run_shows_a_shared_file_and_nothing_beside_it() {
 // spec(PERMISSIONS): A denied access fails with a permission error.
 #[test]
 fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
-    let scratch = Scratch::new("permissions");
-    let dir = scratch.dir("permissions");
+    let scratch = scratch("permissions");
+    let dir = scratch.root.join("permissions");
     for path in ["project/.husky", "project/src", "notes/locked"] {
         fs::create_dir_all(dir.join(path)).unwrap();
     }
@@ -413,7 +329,7 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
     std::os::unix::fs::symlink(".env", dir.join("project/alias")).unwrap();
     scratch.build(
         "permissions",
-        "ENV FAKE_HARNESS_SLEEP 300\nSHARE ./project rw\nSHARE ./notes /srv/notes\nSHARE ./todo.md /srv/todo.md rw\nWORKDIR ~/project\nPERMISSIONS -read:.env\nPERMISSIONS -write:.husky\nPERMISSIONS -write:/srv/notes/locked\nPERMISSIONS -write:/srv/todo.md\n",
+        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nSHARE ./project rw\nSHARE ./notes /srv/notes\nSHARE ./todo.md /srv/todo.md rw\nWORKDIR ~/project\nPERMISSIONS -read:.env\nPERMISSIONS -write:.husky\nPERMISSIONS -write:/srv/notes/locked\nPERMISSIONS -write:/srv/todo.md\n"),
     );
     let (run, report, name) = scratch.start("permissions");
     let name = name.as_str();
@@ -460,15 +376,18 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
 // spec(Run): Three things outlast it: the state that `AUTH login` and `PERSIST` keep (see [PERSIST](#persist)), unapplied copy-on-write changes in shares (see [SHARE](#share)), and the run's log (see [`ap logs`](#ap-logs)).
 #[test]
 fn a_copy_on_write_share_keeps_the_agent_s_changes_until_they_are_discarded() {
-    let scratch = Scratch::new("cow");
-    let dir = scratch.dir("cow");
+    let scratch = scratch("cow");
+    let dir = scratch.root.join("cow");
     let project = dir.join("project");
     fs::create_dir_all(&project).unwrap();
     for name in ["keep", "change", "gone"] {
         fs::write(project.join(format!("{name}.txt")), format!("{name}\n")).unwrap();
     }
     let yours = |name: &str| fs::read_to_string(project.join(name)).ok();
-    scratch.build("cow", "ENV FAKE_HARNESS_SLEEP 300\nSHARE ./project\n");
+    scratch.build(
+        "cow",
+        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nSHARE ./project\n"),
+    );
 
     let (run, report, first) = scratch.start("cow");
     let first = first.as_str();
@@ -527,12 +446,12 @@ fn a_copy_on_write_share_keeps_the_agent_s_changes_until_they_are_discarded() {
 // spec(MODE): The harness's workspace is the working directory plus every `SHARE` and `REPO`.
 #[test]
 fn a_run_with_share_starts_in_it_and_keeps_its_changes_pending() {
-    let scratch = Scratch::new("run-share");
-    let dir = scratch.dir("plain");
+    let scratch = scratch("run-share");
+    let dir = scratch.root.join("plain");
     fs::create_dir_all(dir.join("work")).unwrap();
     scratch.build(
         "plain",
-        "ENV FAKE_HARNESS_SLEEP 300\nSHARE ./work ro\nWORKDIR ~/work\n",
+        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nSHARE ./work ro\nWORKDIR ~/work\n"),
     );
     let yours = scratch.root.join("yours");
     let project = yours.join("project");
@@ -628,8 +547,8 @@ fn git(scratch: &Scratch, dir: &Path, args: &[&str]) -> String {
 // spec(SHARE): Share the main working tree if the agent needs git.
 #[test]
 fn a_linked_worktree_gets_files_and_the_main_working_tree_a_branch() {
-    let scratch = Scratch::new("worktree");
-    let dir = scratch.dir("worktree");
+    let scratch = scratch("worktree");
+    let dir = scratch.root.join("worktree");
     let (main, linked) = (dir.join("main"), dir.join("linked"));
     fs::create_dir_all(&main).unwrap();
     git(&scratch, &main, &["init", "-q", "-b", "main"]);
@@ -643,7 +562,7 @@ fn a_linked_worktree_gets_files_and_the_main_working_tree_a_branch() {
     );
     scratch.build(
         "worktree",
-        "ENV FAKE_HARNESS_SLEEP 300\nSHARE ./main\nSHARE ./linked\n",
+        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nSHARE ./main\nSHARE ./linked\n"),
     );
     let (run, _, name) = scratch.start("worktree");
     let name = name.as_str();

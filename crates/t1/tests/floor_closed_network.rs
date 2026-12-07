@@ -20,19 +20,20 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, ExitStatus, Output, Stdio};
+use std::process::{self, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ap::fetch;
-use ap::store::Store;
 use guest::net;
+use t1::scratch::Scratch;
 use t1::started::Started;
-use t1::{guest_binary, kernel, one_port, os, running};
+use t1::{one_port, os, running};
 
-/// How long `ap` may take, in seconds, before `timeout` stops it, and the VM
-/// it holds with it.
-const TIMEOUT: &str = "240";
+/// How long `ap` may take before `timeout` stops it, and the VM it holds
+/// with it.
+const TIMEOUT: Duration = Duration::from_secs(240);
+/// An agent with a closed network, whose fake harness reports, then sleeps.
+const AGENTFILE: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
 const SIGSYS: i32 = 31;
 const ATTEMPT_VARIABLE: &str = "AP_FLOOR_ATTEMPT";
 const CONFINE_VARIABLE: &str = "AP_FLOOR_CONFINE";
@@ -72,98 +73,6 @@ fn link() -> (UnixDatagram, UnixDatagram) {
             UnixDatagram::from_raw_fd(fds[0]),
             UnixDatagram::from_raw_fd(fds[1]),
         )
-    }
-}
-
-/// A home of its own, with the kernel and the OS layer in its store and the
-/// fake harness in its download cache, so that `ap` reads none of the owner's
-/// files and fetches nothing.
-struct Scratch {
-    root: PathBuf,
-    home: PathBuf,
-    runtime: PathBuf,
-}
-
-impl Scratch {
-    fn new(test: &str) -> Scratch {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("floor-closed-network-{test}-{}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let home = root.join("home");
-        Store::new(home.join(".local/share/ap"))
-            .put(
-                fetch::kernel().sha256,
-                File::open(kernel::vmlinux()).unwrap(),
-            )
-            .unwrap();
-        os::put(&home.join(".local/share/ap"));
-        let runtime = root.join("runtime");
-        fs::create_dir_all(&runtime).unwrap();
-        Scratch {
-            root,
-            home,
-            runtime,
-        }
-    }
-
-    /// Builds `name`, an agent with a closed network whose fake harness
-    /// reports, then sleeps.
-    fn build(&self, name: &str) {
-        let fake = guest_binary::fake_harness();
-        let sum = Command::new("sha256sum").arg(&fake).output().unwrap();
-        let digest = String::from_utf8(sum.stdout).unwrap()[..64].to_owned();
-        let cache = self.home.join(".cache/ap");
-        fs::create_dir_all(&cache).unwrap();
-        fs::copy(&fake, cache.join(&digest)).unwrap();
-        let dir = self.root.join(name);
-        fs::create_dir_all(&dir).unwrap();
-        let agentfile = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
-        fs::write(dir.join("Agentfile"), agentfile).unwrap();
-        fs::write(
-            dir.join("Agentfile.lock"),
-            format!("HARNESS claude 0.0.0 {digest}\n"),
-        )
-        .unwrap();
-        let instructions = agentfile::parse(agentfile).unwrap();
-        let grants = ap::approval::grants(&instructions, |text| {
-            ap::paths::HostPath::resolve(text, &dir, &self.home)
-        })
-        .unwrap();
-        let approved = self.root.join("approved-grants");
-        fs::write(&approved, grants.to_string()).unwrap();
-        let approve = format!("--approve={}", approved.display());
-        let built = self.ap(&["build", &approve, dir.to_str().unwrap()]);
-        assert_eq!(built.status.code(), Some(0), "{built:?}");
-        // The store starts with the pinned layer, so no build downloads it.
-        let stdout = String::from_utf8_lossy(&built.stdout);
-        assert!(stdout.starts_with("hit OS minimal\n"), "{built:?}");
-    }
-
-    /// The static `ap`, with only `HOME` and `XDG_RUNTIME_DIR` in its
-    /// environment, under a timeout.
-    fn command(&self) -> Command {
-        let mut command = Command::new("timeout");
-        command
-            .args(["-k", "10", TIMEOUT])
-            .arg(guest_binary::ap())
-            .env_clear()
-            .env("HOME", &self.home)
-            .env("XDG_RUNTIME_DIR", &self.runtime);
-        command
-    }
-
-    fn ap(&self, args: &[&str]) -> Output {
-        self.command()
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -266,8 +175,13 @@ echo "lookup $?"
 // spec(NETWORK): A bare `NETWORK -` denies every destination that no rule allows.
 #[test]
 fn floor_closed_network() {
-    let scratch = Scratch::new("floor");
-    scratch.build("closed");
+    let scratch = Scratch::new(
+        env!("CARGO_TARGET_TMPDIR"),
+        "floor-closed-network",
+        os::put,
+        TIMEOUT,
+    );
+    scratch.build("closed", AGENTFILE);
     // The host's loopback listens, on both families, for anything the run
     // sends it.
     let (tcp4, tcp6, udp4) = one_port();
@@ -279,9 +193,7 @@ fn floor_closed_network() {
 
     let mut run = Started(
         scratch
-            .command()
-            .args(["run", "closed", "-p", "Try the network."])
-            .stdin(Stdio::null())
+            .command(&["run", "closed", "-p", "Try the network."])
             .stdout(Stdio::piped())
             .spawn()
             .unwrap(),

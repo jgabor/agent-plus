@@ -10,134 +10,29 @@
 #![cfg(target_os = "linux")]
 
 use std::env;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
-use std::path::{Path, PathBuf};
-use std::process::{self, Command, Output, Stdio};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
-use ap::fetch;
-use ap::store::Store;
 use guest::net;
+use t1::scratch::Scratch;
 use t1::started::Started;
-use t1::{guest_binary, kernel, os};
+use t1::{guest_binary, os};
 
-/// How long `ap` may take, in seconds, before `timeout` stops it, and the VM
-/// it holds with it.
-const TIMEOUT: &str = "240";
+/// How long `ap` may take before `timeout` stops it, and the VM it holds
+/// with it.
+const TIMEOUT: Duration = Duration::from_secs(240);
 /// Set in the namespace, where the check runs, to the scratch directory
 /// that the agent was built in. The namespace can't fetch what a build
 /// needs.
 const INSIDE_VARIABLE: &str = "AP_RESOLVER_INSIDE";
 const TEST: &str = "the_guest_s_only_resolver_is_ap";
-
-/// A home of its own, with the kernel and the OS layer in its store and the
-/// fake harness in its download cache, so that `ap` reads none of the owner's
-/// files and fetches nothing.
-struct Scratch {
-    root: PathBuf,
-    ap: PathBuf,
-    /// Whether this process made it, and removes it.
-    owned: bool,
-}
-
-impl Scratch {
-    fn new() -> Scratch {
-        let root =
-            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("resolver-{}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        Store::new(root.join("home/.local/share/ap"))
-            .put(
-                fetch::kernel().sha256,
-                File::open(kernel::vmlinux()).unwrap(),
-            )
-            .unwrap();
-        os::put(&root.join("home/.local/share/ap"));
-        fs::create_dir_all(root.join("runtime")).unwrap();
-        Scratch {
-            root,
-            ap: guest_binary::ap(),
-            owned: true,
-        }
-    }
-
-    /// The scratch that another process made at `root`.
-    fn open(root: &Path) -> Scratch {
-        Scratch {
-            root: root.to_owned(),
-            ap: root.join("ap"),
-            owned: false,
-        }
-    }
-
-    fn home(&self) -> PathBuf {
-        self.root.join("home")
-    }
-
-    /// Builds `name`, a Claude Code agent with a closed network, whose fake
-    /// harness reports, then sleeps. The static `ap` goes in the scratch
-    /// too, for [`Scratch::open`].
-    fn build(&self, name: &str) {
-        fs::copy(&self.ap, self.root.join("ap")).unwrap();
-        let fake = guest_binary::fake_harness();
-        let sum = Command::new("sha256sum").arg(&fake).output().unwrap();
-        let digest = String::from_utf8(sum.stdout).unwrap()[..64].to_owned();
-        let cache = self.home().join(".cache/ap");
-        fs::create_dir_all(&cache).unwrap();
-        fs::copy(&fake, cache.join(&digest)).unwrap();
-        let dir = self.root.join(name);
-        fs::create_dir_all(&dir).unwrap();
-        let agentfile = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
-        fs::write(dir.join("Agentfile"), agentfile).unwrap();
-        fs::write(
-            dir.join("Agentfile.lock"),
-            format!("HARNESS claude 0.0.0 {digest}\n"),
-        )
-        .unwrap();
-        let instructions = agentfile::parse(agentfile).unwrap();
-        let grants = ap::approval::grants(&instructions, |text| {
-            ap::paths::HostPath::resolve(text, &dir, &self.home())
-        })
-        .unwrap();
-        let approved = self.root.join("approved-grants");
-        fs::write(&approved, grants.to_string()).unwrap();
-        let approve = format!("--approve={}", approved.display());
-        let built = self.ap(&["build", &approve, dir.to_str().unwrap()]);
-        assert_eq!(built.status.code(), Some(0), "{built:?}");
-        // The store starts with the pinned layer, so no build downloads it.
-        let stdout = String::from_utf8_lossy(&built.stdout);
-        assert!(stdout.starts_with("hit OS minimal\n"), "{built:?}");
-    }
-
-    /// The static `ap`, with only `HOME` and `XDG_RUNTIME_DIR` in its
-    /// environment, under a timeout.
-    fn command(&self) -> Command {
-        let mut command = Command::new("timeout");
-        command
-            .args(["-k", "10", TIMEOUT])
-            .arg(&self.ap)
-            .env_clear()
-            .env("HOME", self.home())
-            .env("XDG_RUNTIME_DIR", self.root.join("runtime"));
-        command
-    }
-
-    fn ap(&self, args: &[&str]) -> Output {
-        self.command()
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        if self.owned {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
-}
+/// A Claude Code agent with a closed network, whose fake harness reports,
+/// then sleeps.
+const AGENTFILE: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
 
 /// What the guest tries: its resolver configuration, and each name looked
 /// up, as the name and the first address, or the name and `getent`'s
@@ -164,11 +59,13 @@ look ahostsv4 anthropic.com
 #[test]
 fn the_guest_s_only_resolver_is_ap() {
     if let Some(root) = env::var_os(INSIDE_VARIABLE) {
-        inside(&Scratch::open(Path::new(&root)));
+        inside(&Scratch::open(Path::new(&root), TIMEOUT));
         return;
     }
-    let scratch = Scratch::new();
-    scratch.build("resolving");
+    let scratch = Scratch::new(env!("CARGO_TARGET_TMPDIR"), "resolver", os::put, TIMEOUT);
+    scratch.build("resolving", AGENTFILE);
+    // The namespace can't build `ap`, so it runs this copy.
+    fs::copy(guest_binary::ap(), scratch.root.join("ap")).unwrap();
     let output = Command::new("unshare")
         .args(["--user", "--map-root-user", "--net"])
         .arg(env::current_exe().unwrap())
@@ -211,9 +108,7 @@ fn inside(scratch: &Scratch) {
 
     let mut run = Started(
         scratch
-            .command()
-            .args(["run", "resolving", "-p", "Look names up."])
-            .stdin(Stdio::null())
+            .command(&["run", "resolving", "-p", "Look names up."])
             .stdout(Stdio::piped())
             .spawn()
             .unwrap(),

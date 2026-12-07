@@ -19,138 +19,58 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ap::fetch;
-use ap::store::Store;
 use guest::linux::{open_terminal, program_has_ended, resize, take_terminal};
 use guest::protocol::Size;
 use t1::report::{array, seen, sessions, shown, string};
+use t1::scratch::Scratch;
 use t1::started::{Started, stopped};
-use t1::{guest_binary, kernel, os, running};
+use t1::{guest_binary, os, running, sha256};
 
 /// The status `ap run` exits with when it fails before the harness starts.
 const FAILED: i32 = 125;
-/// How long one run may take, in seconds, before `timeout` stops `ap run`,
-/// and the VM it holds with it.
-const TIMEOUT: &str = "120";
+/// How long one run may take before `timeout` stops `ap run`, and the VM it
+/// holds with it.
+const TIMEOUT: Duration = Duration::from_secs(120);
 const PROMPT: &str = "Say what you can see.";
 const BUILT_PROMPT: &str = "What is here?";
 /// The fake harness exits with this, so that a run's status is the harness's.
 const STATUS: i32 = 3;
 
-/// A home of its own, with the kernel and the OS layer in its store and the
-/// fake harness in its download cache, so that `ap` reads none of the owner's
-/// files and fetches nothing.
-struct Scratch {
-    root: PathBuf,
-    home: PathBuf,
-    /// `XDG_RUNTIME_DIR`, where `ap` keeps the sockets of active runs.
-    runtime: PathBuf,
-    /// The fake harness's SHA-256 digest.
-    harness: String,
+/// A scratch home for the test `test`.
+fn scratch(test: &str) -> Scratch {
+    Scratch::new(
+        env!("CARGO_TARGET_TMPDIR"),
+        &format!("run-{test}"),
+        os::put,
+        TIMEOUT,
+    )
 }
 
-impl Scratch {
-    fn new(test: &str) -> Scratch {
-        let root =
-            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ap-run-{test}-{}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let home = root.join("home");
-        let store = Store::new(home.join(".local/share/ap"));
-        store
-            .put(
-                fetch::kernel().sha256,
-                File::open(kernel::vmlinux()).unwrap(),
-            )
-            .unwrap();
-        os::put(&home.join(".local/share/ap"));
-        let fake = guest_binary::fake_harness();
-        let harness = sha256(&fake);
-        let cache = home.join(".cache/ap");
-        fs::create_dir_all(&cache).unwrap();
-        fs::copy(&fake, cache.join(&harness)).unwrap();
-        let runtime = root.join("runtime");
-        fs::create_dir_all(&runtime).unwrap();
-        Scratch {
-            root,
-            home,
-            runtime,
-            harness,
-        }
-    }
-
-    /// Builds the agent `name`, whose harness is the fake one, approving
-    /// what this Agentfile asks. The lock gives the fake harness the version
-    /// that `AGENT claude:<version>` or `AGENT codex:<version>` names.
-    fn build(&self, name: &str, agentfile: &str) {
-        self.build_locked(name, agentfile, "");
-    }
-
-    /// Builds the agent `name` as [`Scratch::build`] does, with `sources`
-    /// after the harness's line in its lockfile.
-    fn build_locked(&self, name: &str, agentfile: &str, sources: &str) {
-        let dir = self.root.join(name);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("Agentfile"), agentfile).unwrap();
-        let (harness, version) = agentfile
-            .lines()
-            .find_map(|line| line.strip_prefix("AGENT ")?.split_once(':'))
-            .expect("no `AGENT <harness>:<version>`");
-        let locked = match harness {
-            "codex" => format!("{} - -", self.codex()),
-            _ => self.harness.clone(),
-        };
-        fs::write(
-            dir.join("Agentfile.lock"),
-            format!("HARNESS {harness} {version} {locked}\n{sources}"),
-        )
-        .unwrap();
-        let instructions = agentfile::parse(agentfile).unwrap();
-        let grants = ap::approval::grants(&instructions, |text| {
-            ap::paths::HostPath::resolve(text, &dir, &self.home)
-        })
-        .unwrap();
-        let approved = self.root.join("approved-grants");
-        fs::write(&approved, grants.to_string()).unwrap();
-        let built = self.ap(&[
-            "build",
-            &format!("--approve={}", approved.display()),
-            dir.to_str().unwrap(),
-        ]);
-        assert_eq!(built.status.code(), Some(0), "{built:?}");
-        // The store starts with the pinned layer, so no build downloads it.
-        let stdout = String::from_utf8_lossy(&built.stdout);
-        assert!(stdout.starts_with("hit OS minimal\n"), "{built:?}");
-    }
-
-    /// Puts the fake harness in the download cache as Codex publishes it, in
-    /// one zstd frame, and returns that file's SHA-256 digest.
-    fn codex(&self) -> String {
-        let packed = self.root.join("codex.zst");
-        let fake = fs::read(guest_binary::fake_harness()).unwrap();
-        fs::write(&packed, store::compress(&fake, 1)).unwrap();
-        let digest = sha256(&packed);
-        fs::rename(&packed, self.home.join(".cache/ap").join(&digest)).unwrap();
-        digest
-    }
-
-    /// Runs the static `ap` with these arguments and only `HOME`,
-    /// `XDG_RUNTIME_DIR`, and `GREETED` in its environment, under a timeout.
-    fn ap(&self, args: &[&str]) -> Output {
-        Command::new("timeout")
-            .args(["-k", "10", TIMEOUT])
-            .arg(guest_binary::ap())
-            .args(args)
-            .env_clear()
-            .env("HOME", &self.home)
-            .env("XDG_RUNTIME_DIR", &self.runtime)
-            .env("GREETED", "the host")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
-    }
-
+/// How these checks run the agents a [`Scratch`] builds.
+trait Runs {
     /// Runs `ap exec` in the run `name` with these arguments, as `ap` does,
     /// with `input` as its standard input.
+    fn exec(&self, name: &str, args: &[&str], input: &[u8]) -> Output;
+
+    /// `ap exec` in the run `name` with these arguments.
+    fn exec_command(&self, name: &str, args: &[&str]) -> Command;
+
+    /// The rows `ap ps` prints after its header.
+    fn ps(&self) -> Vec<String>;
+
+    /// The rows `ap ps -a` prints after its header, split into columns.
+    fn ps_all(&self) -> Vec<Vec<String>>;
+
+    /// The status `ap ps -a` shows for the run `name`, if it lists it.
+    fn status_of(&self, name: &str) -> Option<String>;
+
+    /// Runs the agent headless, with `GREETED` in its environment too, and
+    /// returns the fake harness's one line of output, which describes what
+    /// it saw.
+    fn run(&self, args: &[&str]) -> String;
+}
+
+impl Runs for Scratch {
     fn exec(&self, name: &str, args: &[&str], input: &[u8]) -> Output {
         let mut child = self
             .exec_command(name, args)
@@ -163,22 +83,12 @@ impl Scratch {
         child.wait_with_output().unwrap()
     }
 
-    /// `ap exec` in the run `name`, with only `HOME` and `XDG_RUNTIME_DIR`
-    /// in its environment, under a timeout.
     fn exec_command(&self, name: &str, args: &[&str]) -> Command {
-        let mut command = Command::new("timeout");
-        command
-            .args(["-k", "10", TIMEOUT])
-            .arg(guest_binary::ap())
-            .args(["exec", name])
-            .args(args)
-            .env_clear()
-            .env("HOME", &self.home)
-            .env("XDG_RUNTIME_DIR", &self.runtime);
+        let mut command = self.command(&["exec", name]);
+        command.args(args);
         command
     }
 
-    /// The rows `ap ps` prints after its header.
     fn ps(&self) -> Vec<String> {
         let output = self.ap(&["ps"]);
         assert_eq!(output.status.code(), Some(0), "{output:?}");
@@ -189,12 +99,33 @@ impl Scratch {
         lines.collect()
     }
 
-    /// Runs the agent headless, and returns the fake harness's one line of
-    /// output, which describes what it saw.
+    fn ps_all(&self) -> Vec<Vec<String>> {
+        let output = self.ap(&["ps", "-a"]);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let mut lines = stdout.lines();
+        let header: Vec<&str> = lines
+            .next()
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect();
+        assert_eq!(header, ["NAME", "AGENT", "STARTED", "STATUS"], "{stdout}");
+        lines
+            .map(|line| line.split_whitespace().map(str::to_owned).collect())
+            .collect()
+    }
+
+    fn status_of(&self, name: &str) -> Option<String> {
+        self.ps_all()
+            .into_iter()
+            .find(|row| row[0] == name)
+            .map(|row| row[3..].join(" "))
+    }
+
     fn run(&self, args: &[&str]) -> String {
         let mut all = vec!["run"];
         all.extend_from_slice(args);
-        let output = self.ap(&all);
+        let output = (self.command(&all).env("GREETED", "the host").output()).unwrap();
         let stdout = String::from_utf8(output.stdout.clone()).unwrap();
         assert_eq!(output.status.code(), Some(STATUS), "{output:?}");
         assert_eq!(stdout.lines().count(), 1, "{output:?}");
@@ -531,18 +462,6 @@ fn a_process_that_outlives_its_check_names_what_holds_its_socket() {
     assert!(message.contains("it ended "), "{message}");
 }
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-fn sha256(path: &Path) -> String {
-    let output = Command::new("sha256sum").arg(path).output().unwrap();
-    assert!(output.status.success(), "sha256sum failed on {path:?}");
-    String::from_utf8(output.stdout).unwrap()[..64].to_owned()
-}
-
 fn fake(more: &str) -> String {
     format!(
         "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_WRITE ran\nENV FAKE_HARNESS_STATUS {STATUS}\n{more}"
@@ -558,7 +477,7 @@ fn fake(more: &str) -> String {
 // spec(Guest environment): The agent runs as `agent`, a non-root user.
 #[test]
 fn a_headless_run_starts_the_harness_as_agent_and_exits_with_its_status() {
-    let scratch = Scratch::new("headless");
+    let scratch = scratch("headless");
     scratch.build(
         "fake",
         &fake(&format!(
@@ -616,7 +535,7 @@ fn a_headless_run_starts_the_harness_as_agent_and_exits_with_its_status() {
 // spec(Run): The adapter also sets `CLAUDE_CODE_SANDBOXED`, so an interactive run whose working directory goes through a symlink doesn't ask whether to trust it.
 #[test]
 fn claude_code_starts_with_its_adapters_configuration() {
-    let scratch = Scratch::new("adapter");
+    let scratch = scratch("adapter");
     scratch.build(
         "configured",
         &format!(
@@ -667,7 +586,7 @@ fn claude_code_starts_with_its_adapters_configuration() {
 // spec(ENV): So is a key the adapter sets, such as `CLAUDE_CONFIG_DIR` or the certificate variables under [SECRET](#secret), and a name the harness reads for sign-in, because only [`AUTH`](#auth) signs the harness in.
 #[test]
 fn codex_starts_with_the_codex_home_its_adapter_sets() {
-    let scratch = Scratch::new("codex-home");
+    let scratch = scratch("codex-home");
     scratch.build(
         "codex",
         &format!("AGENT codex:0.172.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_STATUS {STATUS}\n"),
@@ -685,7 +604,7 @@ fn codex_starts_with_the_codex_home_its_adapter_sets() {
 // there.
 #[test]
 fn the_agent_can_write_in_the_directories_its_adapter_makes() {
-    let scratch = Scratch::new("adapter-directories");
+    let scratch = scratch("adapter-directories");
     scratch.build(
         "writes",
         &format!(
@@ -717,7 +636,7 @@ fn private_source(scratch: &Scratch, name: &str) {
 // spec(ADD): In the guest, what `ADD` copies belongs to the user `agent`, with its read, write, and execute bits from the host.
 #[test]
 fn the_harness_changes_what_add_and_its_adapter_put_in_the_home() {
-    let scratch = Scratch::new("owned");
+    let scratch = scratch("owned");
     let add = "ADD ./src ~/src\nWORKDIR ~/src\n";
     private_source(&scratch, "edits");
     scratch.build(
@@ -775,7 +694,7 @@ fn the_harness_changes_what_add_and_its_adapter_put_in_the_home() {
 
 #[test]
 fn the_harness_starts_in_the_workdir_which_must_be_a_directory() {
-    let scratch = Scratch::new("workdir");
+    let scratch = scratch("workdir");
     scratch.build("tmp", &fake("WORKDIR /tmp\n"));
     // A prompt that looks like a flag is still the prompt.
     let report = scratch.run(&["tmp", "--prompt", "--help"]);
@@ -977,7 +896,7 @@ fn size(rows: u16, columns: u16) -> Size {
 // spec(Run): Escape sequences that write or read your clipboard (OSC 52), or that make your terminal reply with text the guest chose, such as a window title report, are removed.
 #[test]
 fn a_run_without_a_prompt_opens_the_harness_in_a_terminal_that_follows_yours() {
-    let scratch = Scratch::new("interactive");
+    let scratch = scratch("interactive");
     scratch.build("open", &fake(""));
     let mut run = Interactive::start(&scratch, &["open"], size(30, 100));
 
@@ -1013,7 +932,7 @@ fn a_run_without_a_prompt_opens_the_harness_in_a_terminal_that_follows_yours() {
 
 #[test]
 fn a_signal_that_ends_an_interactive_run_puts_the_terminal_back() {
-    let scratch = Scratch::new("terminated");
+    let scratch = scratch("terminated");
     scratch.build("open", &fake(""));
     let mut run = Interactive::start(&scratch, &["open"], size(24, 80));
     run.wait_for_report();
@@ -1039,7 +958,7 @@ fn only_run(scratch: &Scratch) -> String {
 // spec(ap attach): The harness's terminal keeps the size of `ap run`'s terminal, whatever the size of yours.
 #[test]
 fn ap_attach_shares_an_interactive_run_with_a_second_terminal() {
-    let scratch = Scratch::new("attach");
+    let scratch = scratch("attach");
     scratch.build("open", &fake(""));
     let mut run = Interactive::start(&scratch, &["open"], size(24, 80));
     run.wait_for_report();
@@ -1076,7 +995,7 @@ fn ap_attach_shares_an_interactive_run_with_a_second_terminal() {
 // spec(ap attach): Only `ap run`'s terminal asks you about a URL that the guest asks to open, and keys from `ap attach` reach the harness while it does.
 #[test]
 fn only_ap_run_s_terminal_asks_about_a_url_and_an_attach_s_keys_reach_the_harness() {
-    let scratch = Scratch::new("attach-url");
+    let scratch = scratch("attach-url");
     scratch.build("open", &fake(""));
     let (_, path) = fake_opener(&scratch);
     let mut run = Interactive::start_with(&scratch, &["open"], size(24, 80), &[("PATH", &path)]);
@@ -1128,7 +1047,7 @@ fn request(port: u16) {
 // spec(ap attach): For a headless run, it streams the output from then on, and sends no input.
 #[test]
 fn ap_attach_streams_a_headless_run_s_output_from_then_on() {
-    let scratch = Scratch::new("attach-headless");
+    let scratch = scratch("attach-headless");
     // Held until the run ends, so that nothing else takes it.
     let (held, port) = reserve(0, true).unwrap();
     scratch.build("web", &fake(&format!("PORT {port}\n")));
@@ -1218,7 +1137,7 @@ fn opened_once(opened: &Path, lines: usize) -> String {
 // spec(Run): The first key you type answers it, and reaches nothing else.
 #[test]
 fn ap_run_asks_you_before_it_opens_a_url_that_the_guest_asks_it_to() {
-    let scratch = Scratch::new("open-url");
+    let scratch = scratch("open-url");
     scratch.build("open", &fake(""));
     let (opened, path) = fake_opener(&scratch);
     let mut run = Interactive::start_with(&scratch, &["open"], size(24, 80), &[("PATH", &path)]);
@@ -1452,7 +1371,7 @@ fn ask(scratch: &Scratch, run: &mut Interactive, name: &str, url: &str, asked: u
 // spec(Run): This needs no grant, because it happens only for a page you confirmed, and only once.
 #[test]
 fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
-    let scratch = Scratch::new("callback");
+    let scratch = scratch("callback");
     scratch.build("callback", &fake(""));
     let (opened, path) = fake_opener(&scratch);
     let mut run =
@@ -1611,7 +1530,7 @@ fn echoed(port: u16, line: &str) -> String {
 // spec(ap ps): A run with forwarded ports also shows them.
 #[test]
 fn port_forwards_a_server_on_the_guest_s_loopback_for_the_whole_run() {
-    let scratch = Scratch::new("port");
+    let scratch = scratch("port");
     // A port held for `ap`, and the port below it, which is taken: `held`
     // doesn't share it, so `ap` can't bind it, and moves to the held one.
     // Neither port was held when this test took it, so neither is another
@@ -1691,7 +1610,7 @@ fn port_forwards_a_server_on_the_guest_s_loopback_for_the_whole_run() {
 // spec(PORT): With `<host port>`, a taken port is an error.
 #[test]
 fn port_with_a_host_port_that_is_taken_fails_the_run() {
-    let scratch = Scratch::new("port-taken");
+    let scratch = scratch("port-taken");
     let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let taken = held.local_addr().unwrap().port();
     scratch.build("web", &fake(&format!("PORT 5173 {taken}\n")));
@@ -1713,7 +1632,7 @@ fn port_with_a_host_port_that_is_taken_fails_the_run() {
 // spec(Run): A headless run opens nothing either, because it reads none of your keys.
 #[test]
 fn a_headless_run_opens_nothing() {
-    let scratch = Scratch::new("open-headless");
+    let scratch = scratch("open-headless");
     scratch.build("sleepy", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
     let (opened, path) = fake_opener(&scratch);
     let path = path.into_string().unwrap();
@@ -1733,7 +1652,7 @@ fn a_headless_run_opens_nothing() {
 // spec(Run): `ap run -i` forces interactive and submits the prompt as the first message.
 #[test]
 fn ap_run_i_submits_the_prompt_as_the_first_message() {
-    let scratch = Scratch::new("forced");
+    let scratch = scratch("forced");
     scratch.build("prompted", &fake(&format!("PROMPT {BUILT_PROMPT}\n")));
     for (args, prompt) in [
         (&["prompted", "-i"][..], BUILT_PROMPT),
@@ -1756,7 +1675,7 @@ fn ap_run_i_submits_the_prompt_as_the_first_message() {
 // spec(Run): **End.** A run that `ap run` started ends when that `ap run` exits, for any reason, including a closed terminal or a killed `ap run` process, and its VM stops with it.
 #[test]
 fn closing_the_terminal_of_an_interactive_run_ends_it_and_leaves_nothing() {
-    let scratch = Scratch::new("closed");
+    let scratch = scratch("closed");
     scratch.build("open", &fake(""));
     let run = Interactive::start(&scratch, &["open"], size(24, 80));
     run.wait_for_report();
@@ -1783,7 +1702,7 @@ fn closing_the_terminal_of_an_interactive_run_ends_it_and_leaves_nothing() {
 // spec(ap ps): `ap ps` lists the active runs.
 #[test]
 fn killing_ap_run_ends_its_run_and_leaves_no_process_or_socket() {
-    let scratch = Scratch::new("killed");
+    let scratch = scratch("killed");
     scratch.build("sleepy", &fake("ENV FAKE_HARNESS_SLEEP 60\n"));
     assert_eq!(scratch.ps(), Vec::<String>::new());
 
@@ -1839,7 +1758,7 @@ fn killing_ap_run_ends_its_run_and_leaves_no_process_or_socket() {
 // spec(Run): **End.** A run that `ap run` started ends when that `ap run` exits, for any reason, including a closed terminal or a killed `ap run` process, and its VM stops with it.
 #[test]
 fn killing_ap_run_removes_the_run_s_directory_beside_the_sign_in() {
-    let scratch = Scratch::new("killed-login");
+    let scratch = scratch("killed-login");
     scratch.build("signed", &fake("AUTH login\nENV FAKE_HARNESS_SLEEP 60\n"));
     let (mut run, name, _) = start_reporting(&scratch, "signed", &[]);
     assert_eq!(run_states(&scratch, "signed"), [name]);
@@ -1862,19 +1781,13 @@ fn killing_ap_run_removes_the_run_s_directory_beside_the_sign_in() {
 #[test]
 fn a_failed_test_stops_the_ap_run_it_started_under_timeout() {
     const ON_PURPOSE: &str = "this test fails on purpose, before `ap stop`";
-    let scratch = Scratch::new("failed");
+    let scratch = scratch("failed");
     scratch.build("sleepy", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
     let started = Mutex::new(Vec::new());
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut run = Started(
-            Command::new("timeout")
-                .args(["-k", "10", TIMEOUT])
-                .arg(guest_binary::ap())
-                .args(["run", "sleepy", "-p", PROMPT])
-                .env_clear()
-                .env("HOME", &scratch.home)
-                .env("XDG_RUNTIME_DIR", &scratch.runtime)
-                .stdin(Stdio::null())
+            scratch
+                .command(&["run", "sleepy", "-p", PROMPT])
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap(),
@@ -2011,7 +1924,7 @@ fn all_started_as(ap_run: u32, program: &[u8]) -> Vec<u32> {
 // spec(ap stop): If the run doesn't exist, `ap stop` says so on standard error and exits 1.
 #[test]
 fn ap_stop_sends_the_harness_sigterm_and_returns_once_the_vm_has_stopped() {
-    let scratch = Scratch::new("stop");
+    let scratch = scratch("stop");
     scratch.build("sleepy", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
 
     // A headless harness. The fake one ends by `SIGTERM`, so its status is
@@ -2063,7 +1976,7 @@ fn ap_stop_sends_the_harness_sigterm_and_returns_once_the_vm_has_stopped() {
 // spec(ap stop): If `ap stop` powers the VM off, `ap run` exits with status 137.
 #[test]
 fn ap_stop_powers_the_vm_off_when_the_harness_ignores_sigterm() {
-    let scratch = Scratch::new("stubborn");
+    let scratch = scratch("stubborn");
     scratch.build(
         "stubborn",
         &fake("ENV FAKE_HARNESS_SLEEP 300\nENV FAKE_HARNESS_IGNORE_TERM 1\n"),
@@ -2093,7 +2006,7 @@ fn ap_stop_powers_the_vm_off_when_the_harness_ignores_sigterm() {
 // spec(Run): When `ap run` resumes, the run goes on from where it was.
 #[test]
 fn job_control_pauses_the_whole_run_until_ap_run_resumes() {
-    let scratch = Scratch::new("paused");
+    let scratch = scratch("paused");
     let out = scratch.root.join("paused/out");
     fs::create_dir_all(&out).unwrap();
     scratch.build(
@@ -2136,7 +2049,7 @@ fn job_control_pauses_the_whole_run_until_ap_run_resumes() {
 // spec(ap stop): It resumes nothing else in the job of that `ap run`.
 #[test]
 fn ap_stop_resumes_a_suspended_ap_run_and_stops_the_run() {
-    let scratch = Scratch::new("suspended");
+    let scratch = scratch("suspended");
     // The harness ignores `SIGTERM`, so the run takes 10 seconds to end once
     // `ap stop` reaches it, and its network and its copy-on-write share must
     // work meanwhile.
@@ -2154,7 +2067,7 @@ fn ap_stop_resumes_a_suspended_ap_run_and_stops_the_run() {
     // Another part of the job, as `less` is in `ap run ... | less`.
     let other = Started(
         Command::new("sleep")
-            .arg(TIMEOUT)
+            .arg(TIMEOUT.as_secs().to_string())
             .process_group(run.0.id() as i32)
             .spawn()
             .unwrap(),
@@ -2229,7 +2142,7 @@ fn ap_stop_resumes_a_suspended_ap_run_and_stops_the_run() {
 /// processes go on until their part of the run is done.
 #[test]
 fn the_terminals_signals_end_no_process_of_the_run_but_ap_run() {
-    let scratch = Scratch::new("interrupted");
+    let scratch = scratch("interrupted");
     let out = scratch.root.join("interrupted/out");
     fs::create_dir_all(&out).unwrap();
     fs::create_dir_all(scratch.root.join("interrupted/src")).unwrap();
@@ -2338,7 +2251,7 @@ fn paused_within(processes: &[u32], limit: Duration) {
 // spec(ap stop): An interactive run that `ap stop` reaches before its `ap run` has set your terminal's modes leaves them as they are.
 #[test]
 fn ap_stop_stops_a_run_whose_ap_run_its_terminal_suspends_again() {
-    let scratch = Scratch::new("background");
+    let scratch = scratch("background");
     scratch.build("open", &fake(""));
     let (_controller, terminal) = open_terminal(size(24, 80)).unwrap();
     // Raw mode can't be set from the background, so `ap run` stops on
@@ -2406,7 +2319,7 @@ fn ap_runs(shell: &Started) -> Vec<u32> {
 // spec(ap stop): An interactive run that `ap stop` reaches leaves your terminal's modes as they are if it ends while its `ap run` is in the background of your terminal.
 #[test]
 fn ap_stop_leaves_the_shells_modes_when_it_stops_a_run_from_the_background() {
-    let scratch = Scratch::new("stopped-job");
+    let scratch = scratch("stopped-job");
     scratch.build("open", &fake(""));
     let (_controller, terminal) = open_terminal(size(24, 80)).unwrap();
     let before = stty(&terminal, &["-g"]);
@@ -2470,16 +2383,17 @@ fn stat(pid: u32, index: usize) -> Option<String> {
 /// Once the shell gets `SIGTERM`, as from its guard, or `SIGHUP`, as when the
 /// terminal closes, it kills the run's process group, and waits for it.
 fn as_job(scratch: &Scratch, terminal: &File, wrapper: &str, then: &str) -> Started {
+    let timeout = TIMEOUT.as_secs();
     let mut command = Command::new("sh");
     command
         .arg("-c")
         .arg(format!(
             "set -m
-            timeout -k 10 {TIMEOUT} {wrapper} \"$0\" run open &
+            timeout -k 10 {timeout} {wrapper} \"$0\" run open &
             run=$!
             trap 'kill -KILL -$run $sleeper; wait $run; exit 0' TERM HUP
             {then}
-            sleep {TIMEOUT} &
+            sleep {timeout} &
             sleeper=$!
             wait $sleeper"
         ))
@@ -2501,7 +2415,7 @@ fn as_job(scratch: &Scratch, terminal: &File, wrapper: &str, then: &str) -> Star
 /// goes on there, as it did before it waited for the foreground.
 #[test]
 fn an_interactive_run_that_ignores_job_control_goes_on_in_the_background() {
-    let scratch = Scratch::new("ignoring");
+    let scratch = scratch("ignoring");
     scratch.build("open", &fake(""));
     let (controller, terminal) = open_terminal(size(24, 80)).unwrap();
     // `timeout` gives its command the default actions for both, so they
@@ -2579,7 +2493,7 @@ fn signal(signal: &str, target: impl std::fmt::Display) {
 
 #[test]
 fn a_run_whose_run_process_ended_is_not_listed_while_ap_run_is_stopped() {
-    let scratch = Scratch::new("stopped");
+    let scratch = scratch("stopped");
     scratch.build("brief", &fake("ENV FAKE_HARNESS_SLEEP 1\n"));
     let mut run = Started(
         Command::new(guest_binary::ap())
@@ -2661,17 +2575,11 @@ fn exec_in_terminal(scratch: &Scratch, name: &str, args: &[&str], size: Size) ->
 // spec(Run): **Memory.** Every run's VM boots with 512 MiB of memory.
 #[test]
 fn a_run_has_512_mib_of_memory() {
-    let scratch = Scratch::new("memory");
+    let scratch = scratch("memory");
     scratch.build("roomy", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
     let mut run = Started(
-        Command::new("timeout")
-            .args(["-k", "10", TIMEOUT])
-            .arg(guest_binary::ap())
-            .args(["run", "roomy", "-p", PROMPT])
-            .env_clear()
-            .env("HOME", &scratch.home)
-            .env("XDG_RUNTIME_DIR", &scratch.runtime)
-            .stdin(Stdio::null())
+        scratch
+            .command(&["run", "roomy", "-p", PROMPT])
             .stdout(Stdio::piped())
             .spawn()
             .unwrap(),
@@ -2706,21 +2614,15 @@ fn a_run_has_512_mib_of_memory() {
 // spec(ap exec): If the run ends while the command runs, `ap exec` exits with status 125.
 #[test]
 fn ap_exec_runs_a_command_beside_the_harness_as_the_harness_does() {
-    let scratch = Scratch::new("exec");
+    let scratch = scratch("exec");
     scratch.build(
         "busy",
         &fake("ENV FAKE_HARNESS_SLEEP 300\nENV GREETING \"hello, $GREETED\"\nWORKDIR /tmp\n"),
     );
     let mut run = Started(
-        Command::new("timeout")
-            .args(["-k", "10", TIMEOUT])
-            .arg(guest_binary::ap())
-            .args(["run", "busy", "-p", PROMPT])
-            .env_clear()
-            .env("HOME", &scratch.home)
-            .env("XDG_RUNTIME_DIR", &scratch.runtime)
+        scratch
+            .command(&["run", "busy", "-p", PROMPT])
             .env("GREETED", "the host")
-            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap(),
@@ -2823,7 +2725,7 @@ fn ap_exec_runs_a_command_beside_the_harness_as_the_harness_does() {
 /// How long an `ap exec` that nothing holds back may take to answer.
 const ANSWERED_WITHIN: Duration = Duration::from_secs(30);
 
-/// Runs `ap exec` in the run `name` with no input, as [`Scratch::exec`]
+/// Runs `ap exec` in the run `name` with no input, as [`Runs::exec`]
 /// does, and fails unless it exits within [`ANSWERED_WITHIN`].
 #[track_caller]
 fn exec_within(scratch: &Scratch, name: &str, args: &[&str]) -> Output {
@@ -2885,7 +2787,7 @@ const UNREAD: usize = 64 << 10;
 
 #[test]
 fn ap_exec_answers_while_an_interactive_harness_leaves_your_keys_unread() {
-    let scratch = Scratch::new("unread-keys");
+    let scratch = scratch("unread-keys");
     scratch.build("deaf", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
     let mut run = Interactive::start(&scratch, &["deaf"], size(30, 100));
     run.wait_for_report();
@@ -2903,7 +2805,7 @@ fn ap_exec_answers_while_an_interactive_harness_leaves_your_keys_unread() {
 // spec(ap stop): It sends the harness `SIGTERM`, and powers the VM off if the harness hasn't exited 10 seconds later.
 #[test]
 fn ap_stop_reaches_an_interactive_harness_that_leaves_your_keys_unread() {
-    let scratch = Scratch::new("stop-unread");
+    let scratch = scratch("stop-unread");
     scratch.build("deaf", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
     let mut run = Interactive::start(&scratch, &["deaf"], size(30, 100));
     run.wait_for_report();
@@ -2931,7 +2833,7 @@ const MOST_EXECS: usize = 63;
 
 #[test]
 fn ap_exec_works_again_once_as_many_commands_as_can_run_at_once_have_ended() {
-    let scratch = Scratch::new("most-execs");
+    let scratch = scratch("most-execs");
     scratch.build("busy", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
     let (_run, name) = start_headless(&scratch, "busy");
 
@@ -2967,7 +2869,7 @@ fn ap_exec_works_again_once_as_many_commands_as_can_run_at_once_have_ended() {
 
 #[test]
 fn a_killed_ap_exec_whose_command_never_reads_input_lets_go_of_its_guest_connection() {
-    let scratch = Scratch::new("unread-input");
+    let scratch = scratch("unread-input");
     scratch.build("busy", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
     let (_run, name) = start_headless(&scratch, "busy");
 
@@ -3007,33 +2909,6 @@ fn a_killed_ap_exec_whose_command_never_reads_input_lets_go_of_its_guest_connect
     drop(output);
 }
 
-impl Scratch {
-    /// The rows `ap ps -a` prints after its header, split into columns.
-    fn ps_all(&self) -> Vec<Vec<String>> {
-        let output = self.ap(&["ps", "-a"]);
-        assert_eq!(output.status.code(), Some(0), "{output:?}");
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        let mut lines = stdout.lines();
-        let header: Vec<&str> = lines
-            .next()
-            .unwrap_or_default()
-            .split_whitespace()
-            .collect();
-        assert_eq!(header, ["NAME", "AGENT", "STARTED", "STATUS"], "{stdout}");
-        lines
-            .map(|line| line.split_whitespace().map(str::to_owned).collect())
-            .collect()
-    }
-
-    /// The status `ap ps -a` shows for the run `name`, if it lists it.
-    fn status_of(&self, name: &str) -> Option<String> {
-        self.ps_all()
-            .into_iter()
-            .find(|row| row[0] == name)
-            .map(|row| row[3..].join(" "))
-    }
-}
-
 /// Fails unless `ap logs` failed as SPEC.md says for a run it has no log of.
 fn no_log(output: &Output, name: &str) {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -3051,7 +2926,7 @@ fn no_log(output: &Output, name: &str) {
 // spec(ap stop): The stopped run's log is kept.
 #[test]
 fn a_run_keeps_its_log_until_its_agent_is_removed() {
-    let scratch = Scratch::new("logs");
+    let scratch = scratch("logs");
     // The fake harness reports on standard output, then fails on standard
     // error.
     scratch.build("noisy", &fake("ENV FAKE_HARNESS_SLEEP oops\n"));
@@ -3097,7 +2972,7 @@ fn a_run_keeps_its_log_until_its_agent_is_removed() {
 // spec(ap logs): An interactive run's log holds what the run showed in your terminal, filtered as [Run](#run) says.
 #[test]
 fn an_interactive_run_s_log_holds_what_your_terminal_showed() {
-    let scratch = Scratch::new("shown");
+    let scratch = scratch("shown");
     scratch.build("open", &fake(""));
     let mut run = Interactive::start(&scratch, &["open"], size(24, 80));
     run.wait_for_report();
@@ -3192,7 +3067,7 @@ fn layers(scratch: &Scratch) -> Vec<(PathBuf, String)> {
 // spec(SECRET): The guest trusts a certificate authority generated for each run.
 #[test]
 fn every_run_trusts_a_certificate_authority_of_its_own() {
-    let scratch = Scratch::new("trust");
+    let scratch = scratch("trust");
     scratch.build("trusting", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
     let image = layers(&scratch);
     assert!(!image.is_empty());
@@ -3289,7 +3164,7 @@ fn placeholder(scratch: &Scratch) -> String {
 // spec(SECRET): A placeholder is 32 random hexadecimal characters, new on each run.
 #[test]
 fn a_run_gives_the_guest_a_placeholder_for_a_hidden_secret_and_the_value_for_a_visible_one() {
-    let scratch = Scratch::new("secrets");
+    let scratch = scratch("secrets");
     scratch.build("secretive", &fake(SECRETS));
     let first = placeholder(&scratch);
     let second = placeholder(&scratch);
@@ -3319,7 +3194,7 @@ fn holds_hidden_value(pid: u32) -> bool {
 // like the run process, start without a hidden secret's variable.
 #[test]
 fn a_run_starts_its_share_servers_and_cleanup_without_a_hidden_secret_s_variable() {
-    let scratch = Scratch::new("secret-share");
+    let scratch = scratch("secret-share");
     for dir in ["notes", "refs", "work"] {
         fs::create_dir_all(scratch.root.join("shared").join(dir)).unwrap();
     }
@@ -3356,7 +3231,7 @@ fn a_run_starts_its_share_servers_and_cleanup_without_a_hidden_secret_s_variable
 // spec(AUTH): With Claude Code, `AUTH token` works too.
 #[test]
 fn auth_token_hands_the_harness_its_token() {
-    let scratch = Scratch::new("auth-token");
+    let scratch = scratch("auth-token");
     scratch.build("tokened", &fake("ENV FAKE_HARNESS_SLEEP 300\nAUTH token\n"));
     let token = "sk-ant-oat01-token-3f9e";
     let (run, _, report) =
@@ -3377,7 +3252,7 @@ fn auth_token_hands_the_harness_its_token() {
 // spec(AUTH): Under `NETWORK +`, it is anywhere.
 #[test]
 fn under_network_plus_code_in_the_agent_can_send_the_token_anywhere() {
-    let scratch = Scratch::new("auth-token-anywhere");
+    let scratch = scratch("auth-token-anywhere");
     scratch.build(
         "open",
         "AGENT claude:0.0.0\nOS minimal\nNETWORK +\nENV FAKE_HARNESS_SLEEP 300\nAUTH token\n",
@@ -3413,7 +3288,7 @@ fn under_network_plus_code_in_the_agent_can_send_the_token_anywhere() {
 // spec(AUTH): With Claude Code, the run's `~/.claude.json` approves the placeholder, so an interactive run doesn't ask whether to use the key.
 #[test]
 fn auth_key_approves_only_the_runs_placeholder() {
-    let scratch = Scratch::new("auth-key-approved");
+    let scratch = scratch("auth-key-approved");
     scratch.build("keyed", &fake("ENV FAKE_HARNESS_SLEEP 300\nAUTH key\n"));
     let (run, name, report) = start_reporting(
         &scratch,
@@ -3447,7 +3322,7 @@ fn auth_key_approves_only_the_runs_placeholder() {
 // spec(Run): Each run also marks the directory its working directory resolves to, and every directory above it, as trusted, so Claude Code loads the MCP servers and hooks that a project's agent definitions in `.claude/agents` declare even when the working directory goes through a symlink.
 #[test]
 fn claude_codes_state_trusts_the_directory_a_symlinked_working_directory_resolves_to() {
-    let scratch = Scratch::new("trust-resolved");
+    let scratch = scratch("trust-resolved");
     let work = scratch.root.join("linked/work");
     fs::create_dir_all(work.join("repos/app")).unwrap();
     std::os::unix::fs::symlink("repos/app", work.join("current")).unwrap();
@@ -3474,7 +3349,7 @@ fn claude_codes_state_trusts_the_directory_a_symlinked_working_directory_resolve
 // spec(Run): **Exit status.** If `ap` fails before the harness starts, for example on a missing secret or a refused approval, it exits with status 125.
 #[test]
 fn a_run_with_a_secret_it_has_no_value_for_fails_before_its_vm_starts() {
-    let scratch = Scratch::new("missing-secret");
+    let scratch = scratch("missing-secret");
     scratch.build("secretive", &fake(SECRETS));
     let output = scratch.ap(&["run", "secretive", "-p", PROMPT]);
     assert_eq!(output.status.code(), Some(FAILED), "{output:?}");
@@ -3506,7 +3381,7 @@ fn credentials(scratch: &Scratch, name: &str, variable: &str, host: &str) -> (St
 #[test]
 fn git_uses_a_github_token_bound_to_github_com_and_no_other() {
     const VALUE: &str = "git-token-value-3f9c1e";
-    let scratch = Scratch::new("git-token");
+    let scratch = scratch("git-token");
     let github = "NETWORK +github.com\nNETWORK +api.github.com\nENV FAKE_HARNESS_SLEEP 300\n";
     // The agent, its lines, the variable git uses, and whether the guest
     // holds a placeholder in it.
@@ -3656,7 +3531,7 @@ fn cached_repo(scratch: &Scratch, url: &str) -> (String, String) {
 // spec(REPO): Changes the agent makes disappear when the run ends, unless `PERSIST home` keeps them.
 #[test]
 fn a_repo_is_clean_at_its_commit_in_every_run() {
-    let scratch = Scratch::new("repo");
+    let scratch = scratch("repo");
     // Nothing listens there, so the build has to use what is cached.
     let url = "https://localhost:1/tools.git";
     let (commit, source) = cached_repo(&scratch, url);
@@ -3701,7 +3576,7 @@ fn a_repo_is_clean_at_its_commit_in_every_run() {
 // spec(MCP): MCP servers run inside the guest, never on your host.
 #[test]
 fn an_mcp_server_starts_in_the_guest_when_the_harness_asks() {
-    let scratch = Scratch::new("mcp");
+    let scratch = scratch("mcp");
     // If the server ran on your host, it would make this file.
     let marker = scratch.root.join("server-ran-on-the-host");
     let source = scratch.root.join("served/mcp");
@@ -3749,7 +3624,7 @@ fn kept(path: &str, text: &str) -> (String, String) {
 // spec(PERSIST): Persisted state is readable by everything in the guest.
 #[test]
 fn persist_sessions_keeps_the_harness_s_history_between_runs() {
-    let scratch = Scratch::new("persist-sessions");
+    let scratch = scratch("persist-sessions");
     let agentfile = fake("PERSIST sessions\n");
     scratch.build("kept", &agentfile);
     let first = scratch.run(&["kept", "-p", "session s1 first"]);
@@ -3802,7 +3677,7 @@ fn persist_sessions_keeps_the_harness_s_history_between_runs() {
 // spec(PERSIST): A working directory inside a directory share, such as a `WORKDIR` in a subdirectory of one, uses that share's history.
 #[test]
 fn persist_sessions_keeps_a_history_for_each_host_directory() {
-    let scratch = Scratch::new("persist-directories");
+    let scratch = scratch("persist-directories");
     scratch.build("kept", &fake("PERSIST sessions\n"));
     let [a, b] = ["a", "b"].map(|parent| {
         let dir = scratch.root.join(parent).join("project");
@@ -3856,7 +3731,7 @@ fn persist_sessions_keeps_a_history_for_each_host_directory() {
 // spec(PERSIST): File locks pass through to the host, so a harness's own locks work across runs.
 #[test]
 fn concurrent_runs_share_the_sessions_and_their_locks() {
-    let scratch = Scratch::new("persist-concurrent");
+    let scratch = scratch("persist-concurrent");
     scratch.build(
         "kept",
         &fake("PERSIST sessions\nENV FAKE_HARNESS_SLEEP 300\n"),
@@ -3904,7 +3779,7 @@ fn concurrent_runs_share_the_sessions_and_their_locks() {
 // spec(PERSIST): That database is discarded when the run ends, so Codex's goals, memory state, and conversation index don't carry over to later runs.
 #[test]
 fn persist_sessions_keeps_each_harness_s_own_history() {
-    let scratch = Scratch::new("persist-harnesses");
+    let scratch = scratch("persist-harnesses");
     let claude = fake("PERSIST sessions\n");
     scratch.build("switched", &claude);
     scratch.run(&["switched", "-p", "session s1 claude"]);
@@ -3970,7 +3845,7 @@ fn session_holding(report: &str, text: &str) -> String {
 // spec(MODE): The adapter sets the mode on the harness's command line, with flags or Codex's `-c` overrides, every time it starts the harness, including on `--resume`, so a project's settings or an earlier session can't pick a different one.
 #[test]
 fn ap_run_resume_continues_the_latest_session_in_the_directory() {
-    let scratch = Scratch::new("resume");
+    let scratch = scratch("resume");
     let agentfile = fake(&format!("PERSIST sessions\nPROMPT {BUILT_PROMPT}\n"));
     scratch.build("kept", &agentfile);
     // Two headless sessions, of which the second is the latest.
@@ -4033,7 +3908,7 @@ fn ap_run_resume_continues_the_latest_session_in_the_directory() {
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
 #[test]
 fn ap_run_resume_starts_codex_with_its_latest_session() {
-    let scratch = Scratch::new("resume-codex");
+    let scratch = scratch("resume-codex");
     scratch.build(
         "kept",
         &format!(
@@ -4062,7 +3937,7 @@ fn ap_run_resume_starts_codex_with_its_latest_session() {
 // spec(PERSIST): It fails if that directory has no session, or if another run of the agent is active in it.
 #[test]
 fn ap_run_resume_fails_while_another_run_is_active_in_the_directory() {
-    let scratch = Scratch::new("resume-active");
+    let scratch = scratch("resume-active");
     scratch.build("kept", &fake("PERSIST sessions\n"));
     let project = scratch.root.join("project");
     fs::create_dir_all(&project).unwrap();
@@ -4176,7 +4051,7 @@ fn not_signed_in(scratch: &Scratch, agent: &str) -> String {
 // spec(PERSIST): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
 #[test]
 fn auth_login_keeps_claude_code_s_sign_in_between_runs() {
-    let scratch = Scratch::new("login-claude");
+    let scratch = scratch("login-claude");
     scratch.build("signed", &fake("AUTH login\nSYSTEM Be careful.\n"));
 
     // A run that isn't signed in ends as the harness does.
@@ -4247,7 +4122,7 @@ fn auth_login_keeps_claude_code_s_sign_in_between_runs() {
 // spec(Run): Each run also marks the directory its working directory resolves to, and every directory above it, as trusted, so Claude Code loads the MCP servers and hooks that a project's agent definitions in `.claude/agents` declare even when the working directory goes through a symlink.
 #[test]
 fn auth_login_trusts_the_working_directory_in_a_kept_claude_json() {
-    let scratch = Scratch::new("login-trust");
+    let scratch = scratch("login-trust");
     let work = scratch.root.join("kept/work");
     fs::create_dir_all(work.join("repos/app")).unwrap();
     std::os::unix::fs::symlink("repos/app", work.join("current")).unwrap();
@@ -4342,7 +4217,7 @@ fn auth_login_trusts_the_working_directory_in_a_kept_claude_json() {
 // spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run |
 #[test]
 fn auth_login_keeps_codex_s_sign_in_and_its_locks() {
-    let scratch = Scratch::new("login-codex");
+    let scratch = scratch("login-codex");
     let codex = format!(
         "AGENT codex:0.172.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_STATUS {STATUS}\n\
          AUTH login\nSYSTEM Be careful.\n"
@@ -4382,7 +4257,7 @@ fn auth_login_keeps_codex_s_sign_in_and_its_locks() {
 // spec(PERSIST): Concurrent runs of the same agent share the sign-in and its sessions.
 #[test]
 fn auth_login_keeps_the_sign_in_beside_the_sessions_and_only_those() {
-    let scratch = Scratch::new("login-sessions");
+    let scratch = scratch("login-sessions");
     // Without `AUTH login`, the sessions are kept and the sign-in isn't.
     scratch.build("sessions", &fake("PERSIST sessions\n"));
     scratch.run(&["sessions", "-p", "sign-in lost\nsession s1 kept"]);
@@ -4460,7 +4335,7 @@ fn found(dir: &Path, name: &str) -> Vec<PathBuf> {
 // spec(PERSIST): `ap run` removes them when the run ends, and the next run removes what a killed run left.
 #[test]
 fn persist_home_keeps_the_agent_s_home_between_runs() {
-    let scratch = Scratch::new("persist-home");
+    let scratch = scratch("persist-home");
     seed(&scratch, "home", "the image");
     let agentfile = fake("PERSIST home\nADD ./seed /home/agent/seed\n");
     scratch.build("home", &agentfile);
@@ -4541,7 +4416,7 @@ fn persist_home_keeps_the_agent_s_home_between_runs() {
 // spec(PERSIST): With `PERSIST home`, a run fails, and names the path, when the home has a symlink on the way to a share's destination or to a file the adapter manages, or a file above one.
 #[test]
 fn persist_home_runs_one_at_a_time_and_shows_a_share_over_the_home() {
-    let scratch = Scratch::new("persist-home-share");
+    let scratch = scratch("persist-home-share");
     scratch.build("home", &fake("PERSIST home\n"));
     let project = scratch.root.join("project");
     fs::create_dir_all(&project).unwrap();
@@ -4590,7 +4465,7 @@ fn persist_home_runs_one_at_a_time_and_shows_a_share_over_the_home() {
 // spec(PERSIST): Removing `AUTH login` deletes the sign-in from the home, and the rest of the home stays.
 #[test]
 fn persist_home_keeps_the_sign_in_from_auth_login_and_the_rest_of_its_directory() {
-    let scratch = Scratch::new("persist-home-login");
+    let scratch = scratch("persist-home-login");
     scratch.build("both", &fake("AUTH login\n"));
     scratch.run(&["both", "-p", "sign-in before the home"]);
 

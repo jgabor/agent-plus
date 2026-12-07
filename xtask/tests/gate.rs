@@ -552,49 +552,90 @@ fn only_the_pinned_kernel_moves_between_the_store_and_a_tree() {
     assert_eq!(fs::read_to_string(kernel_store(&root)).unwrap(), "wrong\n");
 }
 
-/// The digest of `os\n`, the uncompressed layer in an OS workspace.
-const OS_DIGEST: &str = "6adc3cbcc7923c4ff9cbe6a1dd13e7f4cf99dd072363ce88feca9fdbf55c9f24";
+/// An OS layer that a workspace's pin names: its name, and the digest of its
+/// uncompressed copy.
+type Layer = (&'static str, &'static str);
 
-/// A repository whose OS pin names the digest of `os\n`, and whose test runs
+/// The `minimal` layer, at the top level of an OS workspace's pin, whose
+/// uncompressed copy is `os\n`.
+const MINIMAL: Layer = (
+    "minimal",
+    "6adc3cbcc7923c4ff9cbe6a1dd13e7f4cf99dd072363ce88feca9fdbf55c9f24",
+);
+
+/// The `desktop` layer, in a table of a layered workspace's pin, whose
+/// uncompressed copy is `desktop\n`.
+const DESKTOP: Layer = (
+    "desktop",
+    "e1eb72e080d8498fb7988921455ab4e66cc25cefd4b1a802446ed9e798e18b8b",
+);
+
+/// A repository whose OS pin names the `minimal` layer, and whose test runs
 /// `body` with `tree`, the store in `target/guest` that t1 fetches the layer
 /// into.
 fn os_workspace(name: &str, body: &str) -> PathBuf {
-    guest_workspace(
-        name,
-        "guest/os",
-        OS_DIGEST,
-        &format!("os-{OS_DIGEST}"),
-        body,
+    let (_, digest) = MINIMAL;
+    guest_workspace(name, "guest/os", digest, &format!("os-{digest}"), body)
+}
+
+/// An OS workspace whose pin names the `desktop` layer too, in a table, as
+/// `guest/os/pin.toml` names each layer above `minimal`.
+fn layered_workspace(name: &str, body: &str) -> PathBuf {
+    let root = os_workspace(name, body);
+    let (layer, digest) = DESKTOP;
+    let pin = root.join("guest/os/pin.toml");
+    let text = fs::read_to_string(&pin).unwrap();
+    fs::write(
+        pin,
+        format!("{text}\n[{layer}]\nversion = \"1\"\nurl = \"https://example.com/{layer}\"\nsha256 = \"{digest}\"\n"),
     )
+    .unwrap();
+    root
+}
+
+/// A test body for a layered workspace, which runs `minimal` with `tree` at
+/// the `minimal` layer's store, then `desktop` with `tree` at the `desktop`
+/// layer's, beside it.
+fn each_layer(minimal: &str, desktop: &str) -> String {
+    let (_, digest) = DESKTOP;
+    format!("{minimal}\n    let tree = tree.with_file_name(\"os-{digest}\");\n    {desktop}")
 }
 
 /// The layer's two files in `tree`, as a test body names them: its frame in
 /// `zstd-layers`, and its uncompressed copy in `plain-layers`.
-fn os_tree() -> [String; 2] {
-    ["zstd-layers", "plain-layers"]
-        .map(|directory| format!("tree.join(\"{directory}/{OS_DIGEST}\")"))
+fn os_tree((_, digest): Layer) -> [String; 2] {
+    ["zstd-layers", "plain-layers"].map(|directory| format!("tree.join(\"{directory}/{digest}\")"))
 }
 
 /// A test body that writes the layer into `tree` as t1 fetches it, with a
 /// frame of `frame\n` and an uncompressed copy of `plain\n`.
-fn write_os(plain: &str) -> String {
-    let [zstd, uncompressed] = os_tree();
+fn write_os(layer: Layer, plain: &str) -> String {
+    let [zstd, uncompressed] = os_tree(layer);
     format!(
         "for directory in [\"zstd-layers\", \"plain-layers\"] {{\n        std::fs::create_dir_all(tree.join(directory)).unwrap();\n    }}\n    std::fs::write({zstd}, \"frame\\n\").unwrap();\n    std::fs::write({uncompressed}, \"{plain}\\n\").unwrap();"
     )
 }
 
-/// The OS layer that the gate keeps in the shared git directory: its frame,
-/// then its uncompressed copy.
-fn os_store(root: &Path) -> [PathBuf; 2] {
-    ["zstd-layers", "plain-layers"]
-        .map(|directory| root.join(".git/xtask/os").join(directory).join(OS_DIGEST))
+/// A test body that checks that `tree` holds the layer, with a frame of
+/// `frame\n` and an uncompressed copy of `plain\n`.
+fn read_os(layer: Layer, plain: &str) -> String {
+    let [zstd, uncompressed] = os_tree(layer);
+    format!(
+        "assert_eq!(std::fs::read_to_string({zstd}).unwrap(), \"frame\\n\");\n    assert_eq!(std::fs::read_to_string({uncompressed}).unwrap(), \"{plain}\\n\");"
+    )
 }
 
-/// Keeps a layer in the store with a frame of `frame\n` and an uncompressed
+/// The layer that the gate keeps in the shared git directory: its frame,
+/// then its uncompressed copy.
+fn os_store(root: &Path, (layer, digest): Layer) -> [PathBuf; 2] {
+    let store = root.join(".git/xtask/os").join(layer);
+    ["zstd-layers", "plain-layers"].map(|directory| store.join(directory).join(digest))
+}
+
+/// Keeps the layer in the store with a frame of `frame\n` and an uncompressed
 /// copy of `plain`.
-fn store_os(root: &Path, plain: &str) {
-    let [zstd, plain_file] = os_store(root);
+fn store_os(root: &Path, layer: Layer, plain: &str) {
+    let [zstd, plain_file] = os_store(root, layer);
     for file in [&zstd, &plain_file] {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
     }
@@ -604,34 +645,56 @@ fn store_os(root: &Path, plain: &str) {
 
 #[test]
 fn a_tree_without_the_os_layer_gets_it_from_the_store() {
-    let [zstd, plain] = os_tree();
-    let body = format!(
-        "assert_eq!(std::fs::read_to_string({zstd}).unwrap(), \"frame\\n\");\n    assert_eq!(std::fs::read_to_string({plain}).unwrap(), \"os\\n\");"
-    );
-    let root = os_workspace("os-out", &body);
-    store_os(&root, "os\n");
+    let root = os_workspace("os-out", &read_os(MINIMAL, "os"));
+    store_os(&root, MINIMAL, "os\n");
     let output = xtask(&root, &["gate"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }
 
 #[test]
 fn the_gate_keeps_the_os_layer_that_the_tests_fetched() {
-    let root = os_workspace("os-in", &write_os("os"));
+    let root = os_workspace("os-in", &write_os(MINIMAL, "os"));
     let output = xtask(&root, &["gate"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let [zstd, plain] = os_store(&root);
+    let [zstd, plain] = os_store(&root, MINIMAL);
     assert_eq!(fs::read_to_string(zstd).unwrap(), "frame\n");
     assert_eq!(fs::read_to_string(plain).unwrap(), "os\n");
 }
 
 #[test]
-fn only_the_pinned_os_layer_moves_between_the_store_and_a_tree() {
-    let body = format!("assert!(!tree.exists());\n    {}", write_os("other"));
-    let root = os_workspace("os-wrong", &body);
-    store_os(&root, "wrong\n");
+fn a_tree_without_the_os_layers_gets_each_from_the_store() {
+    let body = each_layer(&read_os(MINIMAL, "os"), &read_os(DESKTOP, "desktop"));
+    let root = layered_workspace("layers-out", &body);
+    store_os(&root, MINIMAL, "os\n");
+    store_os(&root, DESKTOP, "desktop\n");
     let output = xtask(&root, &["gate"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let [_, plain] = os_store(&root);
+}
+
+#[test]
+fn the_gate_keeps_each_os_layer_that_the_tests_fetched() {
+    let body = each_layer(&write_os(MINIMAL, "os"), &write_os(DESKTOP, "desktop"));
+    let root = layered_workspace("layers-in", &body);
+    let output = xtask(&root, &["gate"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    for (layer, plain) in [(MINIMAL, "os\n"), (DESKTOP, "desktop\n")] {
+        let [zstd, uncompressed] = os_store(&root, layer);
+        assert_eq!(fs::read_to_string(zstd).unwrap(), "frame\n");
+        assert_eq!(fs::read_to_string(uncompressed).unwrap(), plain);
+    }
+}
+
+#[test]
+fn only_the_pinned_os_layer_moves_between_the_store_and_a_tree() {
+    let body = format!(
+        "assert!(!tree.exists());\n    {}",
+        write_os(MINIMAL, "other")
+    );
+    let root = os_workspace("os-wrong", &body);
+    store_os(&root, MINIMAL, "wrong\n");
+    let output = xtask(&root, &["gate"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let [_, plain] = os_store(&root, MINIMAL);
     assert_eq!(fs::read_to_string(plain).unwrap(), "wrong\n");
 }
 
@@ -639,10 +702,10 @@ fn only_the_pinned_os_layer_moves_between_the_store_and_a_tree() {
 fn a_whole_os_layer_replaces_part_of_one_in_the_store() {
     // The store's uncompressed copy matches the pin, but its frame is gone,
     // so the tree doesn't get it, and the layer the tests fetch replaces it.
-    let body = format!("assert!(!tree.exists());\n    {}", write_os("os"));
+    let body = format!("assert!(!tree.exists());\n    {}", write_os(MINIMAL, "os"));
     let root = os_workspace("os-part", &body);
-    store_os(&root, "os\n");
-    let [zstd, plain] = os_store(&root);
+    store_os(&root, MINIMAL, "os\n");
+    let [zstd, plain] = os_store(&root, MINIMAL);
     fs::remove_file(&zstd).unwrap();
     let output = xtask(&root, &["gate"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));

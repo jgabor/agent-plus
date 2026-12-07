@@ -1487,7 +1487,11 @@ has left before the report's share, whichever comes first. It ends as it does at
 its own limit, and a step with no time left fails.
 
 The command's result is final. If it fails, the agent files an issue describing
-the failure, with no `auto:*` label.
+the failure, with no `auto:*` label. The body stays at 60,000 bytes or fewer,
+under GitHub's limit of 65,536 characters. When it would be longer, the agent
+cuts the longest lines to 1,000 characters, then leaves out the last lines,
+and says what it left out. It writes `~` in place of the home directory, and
+takes out anything that looks like a secret.
 
 ### Roadmap
 

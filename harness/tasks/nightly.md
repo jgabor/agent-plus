@@ -47,10 +47,11 @@ edit those issues.
    --json number,title` and look for that exact title. If it is open, don't
    file it.
 
-7. File each remaining issue with `gh issue create --title <title> --body-file
-   <file>`. Add no label. The body is this, with the commit from `git rev-parse
-   --short HEAD`, and the lines of `target/nightly.log` that explain the
-   failure, at most 40. Take out anything that looks like a secret.
+7. Write each remaining issue's body to a file. It is this, with the commit
+   from `git rev-parse --short HEAD`, and the lines of `target/nightly.log`
+   that explain the failure, at most 40. Take out anything that looks like a
+   secret. Write `~` in place of the home directory, the value of `$HOME`,
+   wherever one of those lines names it.
 
    ````markdown
    ## Goal
@@ -88,5 +89,17 @@ edit those issues.
    job finishes on `main`, and the check is that `cargo xtask nightly` exits 0.
    Its own code is `xtask/src/nightly.rs`.
 
-8. Reply with `nightly: fail`, the steps that failed, and each issue's number.
+   GitHub refuses a body over 65,536 characters, so keep the file at
+   60,000 bytes or fewer, as `wc -c` counts them. While it is longer, cut the
+   longest line to its first 1,000 characters, or, when no line is longer
+   than that, leave out the last line that is left. Then name the paths again
+   from the lines that are left. If you cut or left out anything, end the
+   body with a line that says what, and count that line too. Examples are
+   `Left out: the end of 2 lines.`, and
+   `Left out: the end of 15 lines, and the last 25 lines.`
+
+8. File each issue with `gh issue create --title <title> --body-file <file>`.
+   Add no label.
+
+9. Reply with `nightly: fail`, the steps that failed, and each issue's number.
    Then stop.

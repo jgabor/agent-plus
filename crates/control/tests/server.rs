@@ -748,19 +748,17 @@ fn a_question_after_a_cancel_and_one_open_at_a_close_are_answered_as_cancelled()
     assert_eq!(client.read(), result(4, json!({})));
 }
 
-/// What `effects` write to the client, as JSON, and how many send a run a
-/// message.
-fn written(effects: Vec<Effect<()>>) -> (Vec<Json>, usize) {
-    let mut lines = Vec::new();
-    let mut sent = 0;
+/// What `effects` write to the client, and send the run, as JSON.
+fn written(effects: Vec<Effect<()>>) -> (Vec<Json>, Vec<Json>) {
+    let (mut to_client, mut to_run) = (Vec::new(), Vec::new());
     for effect in effects {
         match effect {
-            Effect::Write(line) => lines.push(serde_json::from_str(&line).unwrap()),
-            Effect::Send(..) => sent += 1,
+            Effect::Write(line) => to_client.push(serde_json::from_str(&line).unwrap()),
+            Effect::Send(_, line) => to_run.push(serde_json::from_str(&line).unwrap()),
             _ => {}
         }
     }
-    (lines, sent)
+    (to_client, to_run)
 }
 
 // spec(Turns): A prompt that comes after it ends as cancelled too, and never reaches the run.
@@ -788,14 +786,18 @@ fn a_prompt_after_session_close_ends_as_cancelled_and_never_reaches_the_run() {
     let close = json!({"jsonrpc": "2.0", "id": 2, "method": "session/close", "params": {"sessionId": "coder1"}});
     let effects = client(&mut connection, close);
     assert!(matches!(effects.last(), Some(Effect::Stop(_))));
-    let (lines, sent) = written(client(&mut connection, prompt(3, "coder1", "more")));
-    assert_eq!((lines, sent), (Vec::new(), 0));
-    let (lines, sent) = written(connection.ended("coder1", "stopped"));
-    let expected = [
-        result(3, json!({"stopReason": "cancelled"})),
-        result(2, json!({})),
-    ];
-    assert_eq!((lines, sent), (expected.to_vec(), 0));
+    // While the run stops, its question is answered as cancelled, and a
+    // prompt ends as cancelled, and neither reaches the other side.
+    let asked = question(json!("q"), "coder1", json!({"toolCallId": "c"}));
+    let cancelled =
+        json!({"jsonrpc": "2.0", "id": "q", "result": {"outcome": {"outcome": "cancelled"}}});
+    let effects = connection.from_run("coder1", asked.to_string().as_bytes());
+    assert_eq!(written(effects), (Vec::new(), vec![cancelled]));
+    let effects = client(&mut connection, prompt(3, "coder1", "more"));
+    let ended = result(3, json!({"stopReason": "cancelled"}));
+    assert_eq!(written(effects), (vec![ended], Vec::new()));
+    let effects = connection.ended("coder1", "stopped");
+    assert_eq!(written(effects), (vec![result(2, json!({}))], Vec::new()));
 }
 
 // spec(Turns): When a session's run ends during a turn, for any other reason, `session/prompt` answers with an error that says the run ended.

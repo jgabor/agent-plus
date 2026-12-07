@@ -452,17 +452,14 @@ impl<'a, R> Connection<'a, R> {
         let Some(session) = self.sessions.get_mut(session_id) else {
             return vec![not_found(id, session_id)];
         };
-        let sent = next(&mut self.sent);
-        // A prompt to a session that is closing ends as cancelled, once its
-        // run has ended.
+        // A prompt to a session that is closing ends as cancelled at once.
         if !session.closes.is_empty() {
-            let prompt = Prompt {
-                id,
-                cancelled: true,
+            let cancelled = Answer::Prompt {
+                stop_reason: StopReason::Cancelled,
             };
-            session.prompts.insert(sent, prompt);
-            return Vec::new();
+            return vec![answer(id, Ok(cancelled))];
         }
+        let sent = next(&mut self.sent);
         let request = Request::Prompt {
             session_id: session_id.to_string(),
             prompt,

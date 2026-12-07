@@ -43,6 +43,11 @@ summary = "Drive an agent from your editor or your own tools, and let agents cal
 commands = ["ap api", "ap acp"]
 
 [[milestone]]
+name = "Model lock"
+summary = "Record which model an agent runs, and see when it changes"
+commands = []
+
+[[milestone]]
 name = "Release"
 summary = "Install it on Linux or macOS, and follow the quick start"
 commands = []
@@ -176,14 +181,21 @@ script = "harness/journey/17-control.sh"
 
 [[step]]
 id = 18
-name = "Every other v0.1.0 host passes the steps above"
-milestone = "Release"
-needs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
-script = "harness/journey/18-hosts.sh"
+name = "The lockfile records the model that a session's harness reports, and `ap` says when it changes"
+milestone = "Model lock"
+needs = [17]
+script = "harness/journey/18-model-lock.sh"
 
 [[step]]
 id = 19
+name = "Every other v0.1.0 host passes the steps above"
+milestone = "Release"
+needs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+script = "harness/journey/19-hosts.sh"
+
+[[step]]
+id = 20
 name = "Installed from a release, the README's quick start works as written"
 milestone = "Release"
-needs = [18]
-script = "harness/journey/19-quick-start.sh"
+needs = [19]
+script = "harness/journey/20-quick-start.sh"

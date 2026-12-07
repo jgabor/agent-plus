@@ -1655,7 +1655,7 @@ binary and runs the journey, which is what the clean-machine requirement in
 [Release criteria](#release-criteria) needs. Such an x86_64 runner boots our
 guest once the `runner-setup` action readies it, as the
 [runner gate](#runner-gate) shows, so the release check uses that action
-first. It is built once journey step 18 passes. No scheduled work runs on
+first. It is built once journey step 19 passes. No scheduled work runs on
 GitHub.
 
 ## Isolation and limits

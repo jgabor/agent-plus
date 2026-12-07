@@ -108,30 +108,29 @@ fn a_command_the_proof_runs_cannot_pause_the_timeout() {
 }
 
 /// A PR that changes xtask is proven twice, and each proof gets the whole
-/// timeout, so the two together may take longer. The doc tests of the second
-/// proof end more than the timeout after the first proof's first cargo call,
-/// which comes after the first proof's timeout starts. So a timeout that both
-/// proofs shared would stop the merge. The doc tests of the first proof hold
-/// it for 10 seconds, which leaves it the rest of its timeout for its other
-/// work. The second proof starts after that hold and the first proof's work,
-/// so it has at least 8 seconds more than that work took for what comes after
-/// its own hang: the rest of its proof, and the merge. Even load slows both
-/// alike, so it fails only a proof that takes most of the timeout alone, or a
-/// stall of about 8 seconds after the second hang.
+/// timeout, so the two together may take longer. Each proof's doc tests end 24
+/// seconds after its `cargo fmt --version`, give or take a second, because the
+/// fake counts whole seconds. That call comes after the proof's timeout starts,
+/// so the two proofs take more than 46 seconds, and a timeout that both shared
+/// would stop the merge. A proof's work between that call and its doc tests
+/// adds nothing unless it takes most of those 24 seconds. That leaves each
+/// proof 20 seconds for what comes before the call and after its doc tests,
+/// the rest of the merge included. The PR changes a file that no budget reads,
+/// so no bench runs then. Only a stall of about 20 seconds there, or a proof
+/// whose work alone takes most of the timeout, stops the merge.
 #[test]
 fn each_proof_of_a_pr_that_changes_xtask_gets_the_timeout() {
     let repo = changing(
         "timeout-twice",
         &[],
-        &[("xtask/src/bench.rs", "// a better measurer\n")],
+        &[("xtask/src/report.rs", "// a clearer report\n")],
     );
     let hang = "--no-fail-fast --doc";
     let output = repo.output(
         timed_merge(&repo)
             .env("HANG_FROM", "cargo fmt --version")
             .env("HANG_ON", hang)
-            .env("HANG_FOR", "10")
-            .env("HANG_UNTIL", (TIMEOUT + 1).to_string()),
+            .env("HANG_UNTIL", (TIMEOUT / 2 + 2).to_string()),
     );
     assert_eq!(
         repo.calls().matches(hang).count(),

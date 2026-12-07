@@ -749,16 +749,16 @@ impl Repo {
     /// `KILL_ON` kills `xtask` at the first call containing it, and
     /// `KILL_WHEN` says whether before or after doing the call. `HANG_ON` makes
     /// a matching call sleep for `HANG_FOR` seconds, or 3, in place of the
-    /// call. With `HANG_UNTIL`, which needs `HANG_FROM`, a later matching call
-    /// sleeps until that many seconds after the first call matching
-    /// `HANG_FROM` started. `RUN_ON` runs `RUN_COMMAND` just before
-    /// the first matching call, even one that then hangs. `PAUSE_ON` makes
-    /// each matching call that shares the merge's pipe to its supervisor write
-    /// `w` to it, which would pause the timeout. The fake `gh` keeps the newest state posted on each
-    /// commit, and gives it back when asked for that commit's status. It
-    /// posts a comment with `post_comment`, at the next minute of `clock`.
-    /// `STAND_IN_PROOF` stands in for the proof's cargo work, as its own
-    /// comment says.
+    /// call. With `HANG_UNTIL`, which needs `HANG_FROM`, it sleeps until that
+    /// many seconds after the newest call matching `HANG_FROM` started, in
+    /// whole seconds. `RUN_ON` runs `RUN_COMMAND` just before the first
+    /// matching call, even one that then hangs. `PAUSE_ON` makes each matching
+    /// call that shares the merge's pipe to its supervisor write `w` to it,
+    /// which would pause the timeout. The fake `gh` keeps the newest state
+    /// posted on each commit, and gives it back when asked for that commit's
+    /// status. It posts a comment with `post_comment`, at the next minute of
+    /// `clock`. `STAND_IN_PROOF` stands in for the proof's cargo work, as its
+    /// own comment says.
     fn write_tools(&self) {
         let bin = self.bin.display();
         let prelude = format!(
@@ -784,16 +784,17 @@ fi
 if [ -n "$PAUSE_ON" ] && [ -p /dev/fd/0 ]; then
   case "$call" in *"$PAUSE_ON"*) echo "$call" >> '{bin}/paused'; printf w >&0 ;; esac
 fi
-if [ -n "$HANG_FROM" ] && [ ! -f '{bin}/from' ]; then
+if [ -n "$HANG_FROM" ]; then
   case "$call" in *"$HANG_FROM"*) date +%s > '{bin}/from' ;; esac
 fi
 if [ -n "$HANG_ON" ]; then
   case "$call" in *"$HANG_ON"*)
-    if [ -n "$HANG_UNTIL" ] && [ -f '{bin}/hung' ]; then
+    : > '{bin}/hung'
+    if [ -n "$HANG_UNTIL" ]; then
       left=$(( $(cat '{bin}/from') + HANG_UNTIL - $(date +%s) ))
       exec sleep $(( left > 0 ? left : 0 ))
     fi
-    : > '{bin}/hung'; exec sleep "${{HANG_FOR:-3}}" ;;
+    exec sleep "${{HANG_FOR:-3}}" ;;
   esac
 fi
 maybe_kill before

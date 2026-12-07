@@ -1,0 +1,35 @@
+issue = 1604
+pr = 1795
+commit = "ddf14b0f1dc4c6d280aaa441b0be4ec05e729f4e"
+base = "b8b66bf67032143e02e8049a1c41eb1ed4519980"
+date = "2026-12-07"
+host = "linux-x86_64"
+spec = { proven = 1036, promises = 1412 }
+journey = { passing = 14, steps = 19, walked = false }
+reason = ""
+
+[budgets]
+binary_bytes = 9937872
+boot_ms = 103.86
+desktop_idle_mib = 0.12
+idle_mib = 56.18
+kernel_bytes = 15654944
+noop_build_ms = 1.45
+os_bytes = 183574528
+run_ms = 128.36
+version_ms = 0.28
+
+[seconds]
+slot = 1804.0
+place = 0.0
+activity_lock = 0.0
+handoff = 19.6
+start = 6.0
+lint = 19.1
+tests = 487.1
+steps = {  }
+programs = [{ package = "t1", name = "tests/desktop_mcp.rs", seconds = 293.5, tests = 10, longest = { name = "a_program_in_the_guest_presses_chromium_s_button_by_its_name_in_the_ui_tree", seconds = 293.5 }, sum = 952.5 }, { package = "t1", name = "tests/desktop_tier.rs", seconds = 290.8, tests = 6, longest = { name = "an_agent_with_no_os_line_runs_on_the_desktop_tier_s_layers", seconds = 290.8 }, sum = 1734.8 }, { package = "t1", name = "tests/desktop_chromium.rs", seconds = 289.7, tests = 1, longest = { name = "chromium_trusts_the_run_s_authority_and_serves_devtools", seconds = 289.7 }, sum = 289.7 }, { package = "t1", name = "tests/os.rs", seconds = 272.4, tests = 3, longest = { name = "every_tier_comes_from_debian_13_at_the_one_snapshot", seconds = 272.3 }, sum = 546.3 }, { package = "xtask", name = "tests/merge_refresh.rs", seconds = 74.8, tests = 78, longest = { name = "refresh::a_refresh_keeps_a_pr_that_github_fails_after_its_proof", seconds = 39.7 }, sum = 1124.7 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 74.3, tests = 58, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 53.0 }, sum = 974.5 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 69.5, tests = 23, longest = { name = "timeout::a_benchs_wait_for_the_activity_lock_in_its_own_xtask_does_not_count_either", seconds = 68.4 }, sum = 819.1 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 68.8, tests = 36, longest = { name = "slot::a_label_the_checks_do_not_read_can_change_during_the_proof", seconds = 63.1 }, sum = 700.3 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 64.4, tests = 38, longest = { name = "mains_xtask::a_checkout_of_main_proves_a_pr_with_the_xtask_of_main", seconds = 49.5 }, sum = 687.0 }, { package = "xtask", name = "tests/nightly.rs", seconds = 59.5, tests = 98, longest = { name = "a_channel_check_that_locks_nothing_fails", seconds = 23.1 }, sum = 889.9 }]
+
+[downloads]
+layers = 0
+files = 0

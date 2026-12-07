@@ -1879,21 +1879,23 @@ mod tests {
     }
 
     /// A pipe that holds what a file counts, then what a background job wrote
-    /// after the program ended, which the file doesn't count.
+    /// after the program ended, which the file doesn't count. As a pipe's
+    /// would, a read takes from both.
     #[cfg(target_os = "linux")]
-    struct Late(io::Chain<File, &'static [u8]>);
+    struct Late(File, &'static [u8]);
 
     #[cfg(target_os = "linux")]
     impl Read for Late {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            self.0.read(buffer)
+            let counted = self.0.read(buffer)?;
+            Ok(counted + self.1.read(&mut buffer[counted..])?)
         }
     }
 
     #[cfg(target_os = "linux")]
     impl AsFd for Late {
         fn as_fd(&self) -> BorrowedFd<'_> {
-            self.0.get_ref().0.as_fd()
+            self.0.as_fd()
         }
     }
 
@@ -1915,7 +1917,7 @@ mod tests {
         let (updates, received) = sync_channel(QUEUE);
         let (ended, program_ended) = pipe().unwrap();
         drop(program_ended);
-        let stdout = Late(queued.chain(b"late".as_slice()));
+        let stdout = Late(queued, b"late");
         forward(stdout, ToHost::Stdout, Left::Counted, updates, ended);
 
         assert_eq!(delivered(&received), QUEUED);

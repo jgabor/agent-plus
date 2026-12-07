@@ -1304,7 +1304,8 @@ fn the_pinned_compositor_layer_holds_the_compositor_built_here() {
 /// The SHA-256 of what `guest/os/compositor.sh` builds the compositor from:
 /// each package that Cargo builds it from, by name, version, and features,
 /// and each file of the packages that the workspace at `root` holds, apart
-/// from their tests, by path and contents.
+/// from their tests, by path and contents. A Rust file's contents leave out
+/// its `#[cfg(test)]` items, as `without_test_items` finds them.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn compositor_sources(root: &Path) -> String {
     use std::io::Write;
@@ -1367,7 +1368,11 @@ fn compositor_sources(root: &Path) -> String {
     }
     files.sort();
     for path in files {
-        let data = fs::read(root.join(&path)).expect("read a source");
+        let mut data = fs::read(root.join(&path)).expect("read a source");
+        if path.extension() == Some(OsStr::new("rs")) {
+            let text = String::from_utf8(data).expect("a Rust source is UTF-8");
+            data = without_test_items(&text).into_bytes();
+        }
         sources.extend_from_slice(path.as_os_str().as_bytes());
         sources.extend_from_slice(format!("\n{}\n", data.len()).as_bytes());
         sources.extend_from_slice(&data);
@@ -1386,6 +1391,130 @@ fn compositor_sources(root: &Path) -> String {
     assert!(output.status.success(), "sha256sum fails");
     let text = String::from_utf8_lossy(&output.stdout);
     text.split(' ').next().unwrap_or_default().to_string()
+}
+
+/// The Rust source `text` without the items that `#[cfg(test)]` leaves out
+/// of the build. It reads lines, as rustfmt lays them out, and not Rust. An
+/// item goes with its attribute when its first line ends in `{`, its last is
+/// the `}` that rustfmt puts under its start, and each line between them is
+/// blank, further in, or the end of a string, such as `}"#;`, because no
+/// block's `}` comes before a `"`. Any other item stays whole, as does one
+/// that holds a string with another line further out.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn without_test_items(text: &str) -> String {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut kept = String::new();
+    let mut at = 0;
+    while let Some(line) = lines.get(at) {
+        match test_item_end(&lines, at) {
+            Some(end) => at = end + 1,
+            None => {
+                kept.push_str(line);
+                at += 1;
+            }
+        }
+    }
+    kept
+}
+
+/// The index of the last line of the `#[cfg(test)]` item whose attribute is
+/// `lines[at]`, when the item is laid out as `without_test_items` says.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn test_item_end(lines: &[&str], at: usize) -> Option<usize> {
+    let attribute = lines[at].trim_end();
+    let indent = &attribute[..attribute.len() - attribute.trim_start().len()];
+    let first = lines.get(at + 1)?.trim_end().strip_prefix(indent)?;
+    if attribute.trim_start() != "#[cfg(test)]"
+        || first.starts_with(char::is_whitespace)
+        || !first.ends_with('{')
+    {
+        return None;
+    }
+    let close = format!("{indent}}}");
+    for (end, line) in lines.iter().enumerate().skip(at + 2) {
+        let line = line.trim_end();
+        if line == close {
+            return Some(end);
+        }
+        let further_in =
+            (line.strip_prefix(indent)).is_some_and(|rest| rest.starts_with(char::is_whitespace));
+        let string_end = line.trim_start().starts_with("}\"");
+        if !line.is_empty() && !further_in && !string_end {
+            return None;
+        }
+    }
+    None
+}
+
+/// A change to a `#[cfg(test)]` module leaves the compositor's binary as it
+/// is, so `compositor_sources` reads a Rust file without such an item. It
+/// leaves out only an item in rustfmt's layout, and keeps any other whole,
+/// so that a change to what the build compiles still changes the digest.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn the_compositor_sources_leave_out_only_the_test_items() {
+    let source = "\
+fn run() {
+    #[cfg(test)]
+    {
+        check();
+    }
+}
+
+impl Vm {
+    #[cfg(test)]
+    fn peek(&self) -> u8 {
+        self.0
+    }
+
+    #[cfg(test)]
+    const LIMIT: Limit = Limit {
+        pages: 1,
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn checks() {
+        let x = \"two
+lines\";
+    }
+}
+
+#[cfg(test)]
+mod more {
+    #[test]
+    fn reads() {
+        let text = r#\"{
+  \"name\": \"a\"
+}\"#;
+    }
+}
+";
+    let kept = "\
+fn run() {
+}
+
+impl Vm {
+
+    #[cfg(test)]
+    const LIMIT: Limit = Limit {
+        pages: 1,
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn checks() {
+        let x = \"two
+lines\";
+    }
+}
+
+";
+    assert_eq!(without_test_items(source), kept);
 }
 
 /// Whether the font, or the first font of a collection, maps `letter` to a

@@ -1,7 +1,8 @@
 //! What a merge accepts: whether a PR may merge, which checks its proof runs,
 //! each budget's target and band, what the budgets count is and whether the
 //! bench passes, which counts fell, and what the owner's approval covers, in a
-//! merge and in a refresh, with the fields of GitHub it is read from.
+//! merge and in a refresh, with what of GitHub they are read from: the fields,
+//! every page of a PR's comments, the owner's login, and the reviews.
 //! `merge.rs` runs the sequence around it: the timeout, the slot, the trees,
 //! and the statuses. `bench.rs` measures the budgets, `refresh.rs` runs the
 //! refresh, and `forge.rs` runs `gh`. A change to this file waits for the
@@ -16,7 +17,7 @@ use crate::lock::Hold;
 use crate::merge::{GOING, SLOT, WAITING};
 use crate::toml::{self, Table};
 use crate::{Problem, Verdict, base, bench, journey, lock, waits, work};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 const AUTO_MERGE: &str = "auto:merge";
@@ -91,6 +92,27 @@ pub fn decide(gh: &Gh, number: u64, mode: Mode, thread: Option<&str>) -> Result<
     Ok(Decision::Ready { pr, issue, actions })
 }
 
+/// Whether a reviewer's latest decision on a PR, from its `reviews`, is a
+/// change request. GitHub's own summary of this is empty on a repository with
+/// no required reviews. A comment decides nothing, so it leaves an earlier
+/// request standing.
+pub fn has_standing_request(pr: &Json) -> Option<bool> {
+    let mut latest = HashMap::new();
+    for review in pr.get("reviews")?.as_arr()? {
+        // A deleted account has no author.
+        let author = review
+            .get("author")
+            .and_then(|author| author.get("login"))
+            .and_then(Json::as_str)
+            .unwrap_or_default();
+        let state = review.get("state")?.as_str()?;
+        if state != "COMMENTED" && state != "PENDING" {
+            latest.insert(author, state);
+        }
+    }
+    Some(latest.values().any(|state| *state == "CHANGES_REQUESTED"))
+}
+
 /// Whose rules the sequence follows, and how far it goes.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Mode {
@@ -162,12 +184,20 @@ pub fn posted_lists(gh: &Gh, number: u64) -> Result<Vec<Listed>, Problem> {
             body: body.as_str()?.to_string(),
         })
     };
-    let comments = gh
-        .comments_through(number, &filter)?
+    let comments = comments_through(gh, number, &filter)?
         .lines()
         .map(|line| read(line).ok_or_else(|| forge::unexpected("gh api comments")))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(acceptances(&comments, &gh.owner()?))
+}
+
+/// What the `jq` filter `filter` prints of every comment on an issue or a PR,
+/// oldest first. GitHub gives 30 comments a page. Reading the first page alone
+/// leaves out the newest list, and a refresh would then squash what that list
+/// accepts without the owner's approval.
+pub fn comments_through(gh: &Gh, number: u64, filter: &str) -> Result<String, Problem> {
+    let path = format!("{}/{number}/comments", forge::ISSUES);
+    gh.api(&[&path, "--paginate", "--jq", filter])
 }
 
 /// Each list that `acceptance` wrote, oldest first, from the comments that
@@ -188,6 +218,16 @@ fn acceptances(comments: &[Posted], owner: &str) -> Vec<Listed> {
         );
     }
     listed
+}
+
+/// The fields of the repository that `read_owner` reads.
+pub const OWNER_FIELDS: &str = "owner";
+
+/// The login of the repository's owner, from its `OWNER_FIELDS`. Only the
+/// lists that this account posted count as approved, and only its status
+/// comments hold an issue.
+pub fn read_owner(value: &Json) -> Option<String> {
+    Some(value.get("owner")?.get("login")?.as_str()?.to_string())
 }
 
 fn lists(body: &str) -> Vec<(String, Vec<String>)> {

@@ -1,7 +1,8 @@
 //! The system calls the share server makes on files, each one exactly the
 //! call its filter allows. None takes a path that can leave a descriptor,
-//! but [`above`] and [`stat_above`], which only go up and read nothing, and
-//! [`open_held`], which leads only to a file the process holds already.
+//! but [`above`] and [`stat_above`], which only go up and read no more than
+//! a directory's attributes, and [`open_held`], which leads only to a file
+//! the process holds already.
 
 use std::ffi::{CStr, CString, c_long};
 use std::io;

@@ -704,13 +704,22 @@ impl Share {
     /// root, as if it were gone. The identity of each directory above it is
     /// read in turn, by a path of `..` names, until the root, or the top of
     /// the host's tree. Every so many directories, the walk opens the one it
-    /// reached, with `O_PATH`, and goes on from there. A directory with no
-    /// search permission can't be walked up from, so for one the guest
-    /// knows, its name shows where it is, once in each walk.
+    /// reached, with `O_PATH`, and goes on from there. While the host moves
+    /// a directory the walk has passed, a path can lead past the root, so a
+    /// walk that fails is made again, opening each directory it reaches. A
+    /// directory with no search permission can't be walked up from, so for
+    /// one the guest knows, its name shows where it is, once in each walk.
     fn served(&self, directory: &OwnedFd) -> Result<(), i32> {
         if directory.as_raw_fd() == self.root.as_raw_fd() {
             return Ok(());
         }
+        self.walk_up(directory, sys::MOST_LEVELS)
+            .or_else(|_| self.walk_up(directory, 1))
+    }
+
+    /// The walk that `served` makes from `directory`, which opens the
+    /// directory it reached every `most` directories.
+    fn walk_up(&self, directory: &OwnedFd, most: usize) -> Result<(), i32> {
         let root = self.node(ROOT)?;
         let root = (root.device, root.inode);
         let mut here = file_id(directory.as_fd())?;
@@ -721,7 +730,7 @@ impl Share {
         let mut named = Vec::new();
         while here != root {
             let from = above.as_deref().map_or(directory.as_fd(), AsFd::as_fd);
-            if levels == sys::MOST_LEVELS {
+            if levels == most {
                 let up = Rc::new(sys::above(from, levels).map_err(errno)?);
                 (here, above, levels) = (file_id(up.as_fd())?, Some(up), 0);
                 continue;

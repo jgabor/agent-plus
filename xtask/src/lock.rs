@@ -1,21 +1,24 @@
 //! The activity lock: builds and tests share it, and a bench holds it alone.
 //! A run of the tests also takes one of a set number of places, so that only
-//! that many run at once, and holds its target directory alone.
+//! that many run at once, and holds its target directory alone. A record
+//! beside the places says who held each, and for how long.
 
+use crate::json::{self, Json, quoted};
 use crate::{Problem, Verdict, limit, refresh, workspace};
+use std::collections::HashMap;
 use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{self, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, SendError, Sender, channel, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Set to the lock directory on a command that runs under a hold, so a nested
 /// `xtask` doesn't wait behind a pending bench for a lock its parent has.
@@ -153,6 +156,9 @@ pub struct Hold {
     directory: PathBuf,
     /// The target directory, which a place of this process's own comes with.
     target: Option<File>,
+    /// The record's take of a place of this process's own. It drops before
+    /// the place, so the record has the release before the place frees.
+    taken: Option<Recorded>,
     place: Held,
     /// The place of this process's own is the last, which a merge reserves.
     last: bool,
@@ -167,7 +173,7 @@ pub struct Hold {
     /// A bench's turnstile.
     turnstile: Option<Unlocking>,
     /// A merge's reservation of the last place, as `RESERVED` says.
-    reservation: Option<Unlocking>,
+    reservation: Option<Reservation>,
     /// A slot.
     files: Vec<File>,
     /// The merge slot's holder took the place, and never gives it up.
@@ -179,6 +185,7 @@ impl Hold {
         Hold {
             directory: directory.to_path_buf(),
             target: None,
+            taken: None,
             place: Held::No,
             last: false,
             activity: Held::No,
@@ -241,9 +248,10 @@ impl Hold {
             activity.unlock().map_err(failed)?;
         }
         if waiting == Wait::Place {
+            // The take drops with the closure, and the record has its release.
+            let who = self.taken.take().map(|taken| taken.who.clone());
             self.place = Held::No;
-            let (place, last) = take_place(&self.directory, places()?, false)?;
-            (self.place, self.last) = (Held::Own(place), last);
+            self.take_own(who.unwrap_or_default(), now())?;
         }
         if let Held::Own(activity) = &self.activity {
             share(&self.directory, activity)?;
@@ -301,6 +309,16 @@ impl Hold {
             stop,
             thread: Some(thread),
         })
+    }
+
+    /// Takes a place of this process's own, which `who` asked for at
+    /// `asked`, and records the take.
+    fn take_own(&mut self, who: Who, asked: u64) -> Result<(), Problem> {
+        let count = places()?;
+        let (place, at) = take_place(&self.directory, count, self.ahead)?;
+        self.taken = Some(Recorded::take(&self.directory, who, Some(at), asked));
+        (self.place, self.last) = (Held::Own(place), count > 1 && at == count - 1);
+        Ok(())
     }
 
     /// Whether `between` would let something go now, or wait for a pause
@@ -437,7 +455,8 @@ pub fn testing(root: &Path) -> Result<Hold, Problem> {
 ///
 /// The place comes with the target directory, held alone and taken first, so
 /// a run never holds a place while it waits for the directory. A nested run
-/// that inherits its parent's place inherits the directory too.
+/// that inherits its parent's place inherits the directory too, and the
+/// record has only the parent's take.
 pub fn place(root: &Path, slot: Option<&Hold>) -> Result<Hold, Problem> {
     let directory = directory(root)?;
     let mut hold = Hold::new(&directory);
@@ -451,9 +470,10 @@ pub fn place(root: &Path, slot: Option<&Hold>) -> Result<Hold, Problem> {
             "the tests can't wait for a place under a hold without one, because a pending bench would wait for them".to_string(),
         ));
     }
+    let who = Who::of(root);
+    let asked = now();
     hold.target = Some(take_target(root)?);
-    let (place, last) = take_place(&directory, places()?, hold.ahead)?;
-    (hold.place, hold.last) = (Held::Own(place), last);
+    hold.take_own(who, asked)?;
     Ok(hold)
 }
 
@@ -627,7 +647,7 @@ pub fn claim_slot(root: &Path) -> Result<Hold, Problem> {
 /// merge reserves the last place from before it waits, as `RESERVED` says.
 pub fn merge_slot(root: &Path, ahead: bool, waiting: impl FnOnce()) -> Result<Hold, Problem> {
     let directory = directory(root)?;
-    let reserving = reserve(&directory)?;
+    let reserving = reserve(root, &directory)?;
     let mut waiting = Some(waiting);
     let mut wait = || waiting.take().map_or((), |waiting| waiting());
     // Given back once this holds the slot, so the next in the queue waits on
@@ -741,15 +761,28 @@ fn numbers(queue: &Path) -> Result<Vec<u64>, Problem> {
 pub fn merge_turn(root: &Path) -> Result<Hold, Problem> {
     let directory = directory(root)?;
     let mut turn = slot(&directory, TURN, || {})?;
-    turn.reservation = Some(reserve(&directory)?);
+    turn.reservation = Some(reserve(root, &directory)?);
     Ok(turn)
 }
 
+/// A merge's reservation of the last place, which the record has as a hold
+/// of that place.
+struct Reservation {
+    /// Drops first, so the record has the release before the lock frees.
+    _taken: Recorded,
+    _file: Unlocking,
+}
+
 /// Reserves the last place until what it returns drops, as `RESERVED` says.
-fn reserve(directory: &Path) -> Result<Unlocking, Problem> {
+fn reserve(root: &Path, directory: &Path) -> Result<Reservation, Problem> {
+    let who = Who::of(root);
+    let asked = now();
     let file = open(directory, RESERVED)?;
     file.lock_shared().map_err(|e| couldnt_take(RESERVED, e))?;
-    Ok(Unlocking(file))
+    Ok(Reservation {
+        _taken: Recorded::take(directory, who, None, asked),
+        _file: Unlocking(file),
+    })
 }
 
 /// Whether a merge reserves the last place. To tell, this takes the lock alone
@@ -967,8 +1000,8 @@ impl Drop for Unlocking {
 /// while the holder waits gives it up, and waits until the holder has one.
 /// While a merge reserves the last place, a waiter takes only the others, and
 /// gives the last up if a merge reserved it as the waiter took it. The holder
-/// tries the last first. Says whether the place is the last of several.
-fn take_place(directory: &Path, count: usize, ahead: bool) -> Result<(File, bool), Problem> {
+/// tries the last first. Says which place it took, from 0.
+fn take_place(directory: &Path, count: usize, ahead: bool) -> Result<(File, usize), Problem> {
     let couldnt = |e: std::io::Error| Problem(format!("couldn't take a place: {e}"));
     let mut waiting = None;
     let turn = Unlocking(open(directory, if ahead { AHEAD } else { "places.lock" })?);
@@ -984,11 +1017,11 @@ fn take_place(directory: &Path, count: usize, ahead: bool) -> Result<(File, bool
             continue;
         };
         if ahead {
-            return Ok((place, last(at)));
+            return Ok((place, at));
         }
         let behind = kept(directory, AHEAD)?;
         if !behind && (!last(at) || !reserved(directory)?) {
-            return Ok((place, last(at)));
+            return Ok((place, at));
         }
         drop(Unlocking(place));
         if behind {
@@ -1112,12 +1145,446 @@ pub fn directory(root: &Path) -> Result<PathBuf, Problem> {
         .map_err(|e| Problem(format!("couldn't resolve {}: {e}", directory.display())))
 }
 
+/// The record of the places, beside them: a line of JSON as a run takes a
+/// place of its own, or a merge reserves the last place, and another as it
+/// lets it go. HARNESS.md says what each line holds.
+const RECORD: &str = "places.log";
+/// Held alone while a line goes into the record, and shared while `places`
+/// reads it, so that a write never meets another, or a read.
+const RECORDING: &str = "places-log.lock";
+const HOUR: u64 = 3_600_000;
+const DAY: u64 = 24 * HOUR;
+/// How long the record keeps a line.
+const KEPT: u64 = 7 * DAY;
+
+/// Milliseconds since 1970, as the record writes a time.
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| {
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    })
+}
+
+/// Who takes a place, as the record names them: the command line after the
+/// program, the worktree, and its branch.
+#[derive(Clone, Default)]
+struct Who {
+    command: Vec<String>,
+    worktree: PathBuf,
+    branch: Option<String>,
+}
+
+impl Who {
+    /// A worktree that isn't a repository has no branch, as `directory` says.
+    fn of(root: &Path) -> Who {
+        let branch = root.join(".git").exists().then(|| {
+            Command::new("git")
+                .args(["symbolic-ref", "--short", "-q", "HEAD"])
+                .current_dir(root)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        });
+        Who {
+            command: (env::args_os().skip(1))
+                .map(|word| word.to_string_lossy().into_owned())
+                .collect(),
+            worktree: root.to_path_buf(),
+            branch: branch.flatten(),
+        }
+    }
+}
+
+/// A take that the record has, whose release it writes as it drops. Each take
+/// in a process has a number of its own, which its release names.
+struct Recorded {
+    directory: PathBuf,
+    who: Who,
+    number: u64,
+}
+
+impl Recorded {
+    /// Records that `who`, which asked at `asked`, got `place` now, or the
+    /// merge's reservation of the last place, for `None`.
+    fn take(directory: &Path, who: Who, place: Option<usize>, asked: u64) -> Recorded {
+        static TAKES: AtomicU64 = AtomicU64::new(0);
+        let number = TAKES.fetch_add(1, Ordering::Relaxed);
+        let got = now();
+        let command: Vec<String> = who.command.iter().map(|word| quoted(word)).collect();
+        let line = format!(
+            "{{\"take\":{number},\"pid\":{},\"place\":{},\"command\":[{}],\"worktree\":{},\"branch\":{},\"asked\":{asked},\"got\":{got}}}",
+            process::id(),
+            place.map_or_else(|| quoted("reserved"), |at| at.to_string()),
+            command.join(","),
+            quoted(&who.worktree.to_string_lossy()),
+            who.branch
+                .as_deref()
+                .map_or_else(|| "null".to_string(), quoted),
+        );
+        append(directory, &line, got);
+        Recorded {
+            directory: directory.to_path_buf(),
+            who,
+            number,
+        }
+    }
+}
+
+impl Drop for Recorded {
+    fn drop(&mut self) {
+        let released = now();
+        let line = format!(
+            "{{\"release\":{},\"pid\":{},\"released\":{released}}}",
+            self.number,
+            process::id()
+        );
+        append(&self.directory, &line, released);
+    }
+}
+
+/// Adds `line`, written at `time`, to the record. Once the first line is a
+/// day older than the record keeps, this drops each line older than that,
+/// and a new file takes the record's place whole, so a run that stops partway
+/// loses nothing. A failure is said on stderr, and the run goes on.
+fn append(directory: &Path, line: &str, time: u64) {
+    if let Err(e) = append_to(directory, line, time) {
+        eprintln!(
+            "note: couldn't write to the record of the places, {}: {e}",
+            directory.join(RECORD).display()
+        );
+    }
+}
+
+fn append_to(directory: &Path, line: &str, time: u64) -> io::Result<()> {
+    let recording = open(directory, RECORDING).map_err(|Problem(e)| io::Error::other(e))?;
+    let recording = Unlocking(recording);
+    recording.0.lock()?;
+    let path = directory.join(RECORD);
+    let mut record = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(&path)?;
+    let mut first = Vec::new();
+    BufReader::new(&record).read_until(b'\n', &mut first)?;
+    record.write_all(format!("{line}\n").as_bytes())?;
+    let first = String::from_utf8_lossy(&first);
+    let stale = !first.is_empty()
+        && written(&first).is_none_or(|first| time.saturating_sub(first) > KEPT + DAY);
+    if stale {
+        let kept: String = (String::from_utf8_lossy(&fs::read(&path)?).lines())
+            .filter(|line| written(line).is_some_and(|at| time.saturating_sub(at) <= KEPT))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let new = directory.join(format!("{RECORD}.new"));
+        fs::write(&new, kept)?;
+        fs::rename(&new, &path)?;
+    }
+    Ok(())
+}
+
+/// When `line` of the record was written: as its take got the place, or as
+/// its release let it go.
+fn written(line: &str) -> Option<u64> {
+    let line = json::parse(line.trim_end()).ok()?;
+    line.get("got").or_else(|| line.get("released"))?.as_u64()
+}
+
+/// A take of a place, or a merge's reservation, as the record has it.
+struct Taken {
+    pid: u32,
+    /// The place, from 0, or `None` for a merge's reservation of the last.
+    place: Option<u64>,
+    command: Vec<String>,
+    worktree: String,
+    branch: Option<String>,
+    asked: u64,
+    got: u64,
+    released: Option<u64>,
+    /// It has no release, and its process still runs.
+    open: bool,
+}
+
+impl Taken {
+    fn read(line: &Json) -> Option<Taken> {
+        let words = line.get("command")?.as_arr()?;
+        let place = match line.get("place")? {
+            Json::Str(reserved) if reserved == "reserved" => None,
+            place => Some(place.as_u64()?),
+        };
+        Some(Taken {
+            pid: u32::try_from(line.get("pid")?.as_u64()?).ok()?,
+            place,
+            command: (words.iter())
+                .map(|word| word.as_str().map(str::to_string))
+                .collect::<Option<_>>()?,
+            worktree: line.get("worktree")?.as_str()?.to_string(),
+            branch: line
+                .get("branch")
+                .and_then(Json::as_str)
+                .map(str::to_string),
+            asked: line.get("asked")?.as_u64()?,
+            got: line.get("got")?.as_u64()?,
+            released: None,
+            open: false,
+        })
+    }
+
+    /// The command that `places` counts this take under: `xtask` and its
+    /// command, and for `run`, the command that runs. A merge's reservations
+    /// count apart from the places that its proofs take.
+    fn counted_as(&self) -> String {
+        let words = match self.command.first().map(String::as_str) {
+            Some("run") => &self.command[..],
+            _ => &self.command[..self.command.len().min(1)],
+        };
+        let mut command = shown(words);
+        if self.place.is_none() {
+            command.push_str(", reserving the last place");
+        }
+        command
+    }
+}
+
+/// `words` as a command line after `xtask`. A word that is empty, or holds a
+/// space, a control character, or a quote, is quoted as JSON writes it.
+fn shown(words: &[String]) -> String {
+    let mut line = "xtask".to_string();
+    for word in words {
+        let plain = !word.is_empty()
+            && !word.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"');
+        line.push(' ');
+        line.push_str(&if plain { word.clone() } else { quoted(word) });
+    }
+    line
+}
+
+/// The takes in `text`, the record, in the order they were written. A release
+/// ends the latest take that has its PID and number, and no release, so a
+/// process that has the PID of one that died ends only its own. A line that
+/// can't be read is left out.
+fn takes(text: &str) -> Vec<Taken> {
+    let mut takes: Vec<Taken> = Vec::new();
+    let mut unreleased: HashMap<(u64, u64), usize> = HashMap::new();
+    for line in text.lines() {
+        let Ok(line) = json::parse(line) else {
+            continue;
+        };
+        let number = |key| line.get(key).and_then(Json::as_u64);
+        if let (Some(release), Some(pid), Some(released)) =
+            (number("release"), number("pid"), number("released"))
+        {
+            if let Some(at) = unreleased.remove(&(pid, release)) {
+                takes[at].released = Some(released);
+            }
+        } else if let (Some(take), Some(taken)) = (number("take"), Taken::read(&line)) {
+            unreleased.insert((u64::from(taken.pid), take), takes.len());
+            takes.push(taken);
+        }
+    }
+    takes
+}
+
+/// Whether the process `pid` runs, and isn't a zombie. Only Linux lists the
+/// processes in `/proc`.
+fn runs(pid: u32) -> bool {
+    let state = if cfg!(target_os = "linux") {
+        limit::state(pid)
+    } else {
+        Command::new("ps")
+            .args(["-o", "state=", "-p", &pid.to_string()])
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .trim()
+                    .chars()
+                    .next()
+            })
+    };
+    state.is_some_and(|state| state != 'Z')
+}
+
+/// Prints, from the record, each command's use of the places over the last
+/// `since` hours, or 24, and then each take that is still open.
+pub fn run_places(since: Option<&str>) -> Result<Verdict, Problem> {
+    let hours = match since {
+        None => 24,
+        Some(text) => text
+            .parse()
+            .ok()
+            .filter(|&hours| hours > 0)
+            .ok_or_else(|| {
+                Problem(format!(
+                    "`--since` takes a whole number of hours above 0, but got `{text}`"
+                ))
+            })?,
+    };
+    let directory = directory(&workspace::root()?)?;
+    let path = directory.join(RECORD);
+    let couldnt = |e: io::Error| Problem(format!("couldn't read {}: {e}", path.display()));
+    let recording = Unlocking(open(&directory, RECORDING)?);
+    recording.0.lock_shared().map_err(couldnt)?;
+    let text = match fs::read(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(couldnt(e)),
+    };
+    drop(recording);
+    let mut takes = takes(&String::from_utf8_lossy(&text));
+    for taken in takes.iter_mut().filter(|taken| taken.released.is_none()) {
+        taken.open = runs(taken.pid);
+    }
+    print!("{}", summary(&takes, now(), hours));
+    Ok(Verdict::Pass)
+}
+
+/// What `places` says of a command's holds. A length is in milliseconds.
+#[derive(Default)]
+struct Use {
+    holds: usize,
+    unreleased: usize,
+    held: u64,
+    longest: u64,
+    waited: u64,
+}
+
+impl Use {
+    fn add(&mut self, length: u64) {
+        self.holds += 1;
+        self.held = self.held.saturating_add(length);
+        self.longest = self.longest.max(length);
+    }
+}
+
+/// For the takes that got their place in the `hours` before `now`, each
+/// command's use of the places, most held first, and then each take that is
+/// still open. An open take counts up to `now`. A take that ended without a
+/// release counts, but its length isn't known, so it adds nothing to how long
+/// the command held a place.
+fn summary(takes: &[Taken], now: u64, hours: u64) -> String {
+    let since = now.saturating_sub(hours.saturating_mul(HOUR));
+    let mut uses: HashMap<String, Use> = HashMap::new();
+    // A merge reserves the last place again as it takes the slot, and its
+    // turn, and as the xtask of `main` takes the slot, so a command's
+    // reservations that overlap count as one.
+    let mut reserved: HashMap<String, Vec<(u64, u64)>> = HashMap::new();
+    for taken in takes.iter().filter(|taken| taken.got >= since) {
+        let command = taken.counted_as();
+        let counted = uses.entry(command.clone()).or_default();
+        let waited = taken.got.saturating_sub(taken.asked);
+        counted.waited = counted.waited.saturating_add(waited);
+        match taken.released.or(taken.open.then_some(now)) {
+            None => {
+                counted.holds += 1;
+                counted.unreleased += 1;
+            }
+            Some(end) if taken.place.is_none() => {
+                let span = (taken.got, end.max(taken.got));
+                reserved.entry(command).or_default().push(span);
+            }
+            Some(end) => counted.add(end.saturating_sub(taken.got)),
+        }
+    }
+    for (command, mut spans) in reserved {
+        spans.sort_unstable();
+        let counted = uses.entry(command).or_default();
+        let mut joined: Option<(u64, u64)> = None;
+        for (from, to) in spans {
+            joined = match joined {
+                Some((start, end)) if from <= end => Some((start, end.max(to))),
+                _ => {
+                    if let Some((start, end)) = joined {
+                        counted.add(end.saturating_sub(start));
+                    }
+                    Some((from, to))
+                }
+            };
+        }
+        if let Some((start, end)) = joined {
+            counted.add(end.saturating_sub(start));
+        }
+    }
+    let mut uses: Vec<(String, Use)> = uses.into_iter().collect();
+    uses.sort_by(|(a, x), (b, y)| y.held.cmp(&x.held).then_with(|| a.cmp(b)));
+    let took = |length: u64| refresh::took(Duration::from_millis(length));
+    let hours = match hours {
+        1 => "hour".to_string(),
+        hours => format!("{hours} hours"),
+    };
+    let mut said = if uses.is_empty() {
+        format!("No run took a place in the last {hours}.\n")
+    } else {
+        format!("What took a place in the last {hours}, most held first:\n\n")
+    };
+    let header = (
+        ["holds", "unreleased", "held", "longest", "waited"].map(str::to_string),
+        "command",
+    );
+    let rows: Vec<([String; 5], &str)> = (uses.iter())
+        .map(|(command, counted)| {
+            let lengths = [counted.held, counted.longest, counted.waited].map(took);
+            let [held, longest, waited] = lengths;
+            let counts = [counted.holds, counted.unreleased].map(|count| count.to_string());
+            let [holds, unreleased] = counts;
+            ([holds, unreleased, held, longest, waited], command.as_str())
+        })
+        .collect();
+    let widths: [usize; 5] = std::array::from_fn(|at| {
+        (rows.iter().chain([&header]))
+            .map(|(cells, _)| cells[at].len())
+            .max()
+            .unwrap_or(0)
+    });
+    for (cells, command) in (!rows.is_empty())
+        .then_some(&header)
+        .into_iter()
+        .chain(&rows)
+    {
+        for (cell, width) in cells.iter().zip(widths) {
+            said.push_str(&format!("{cell:>width$}  "));
+        }
+        said.push_str(command);
+        said.push('\n');
+    }
+    let open: Vec<&Taken> = takes.iter().filter(|taken| taken.open).collect();
+    if open.is_empty() {
+        said.push_str("\nNothing holds a place now.\n");
+        return said;
+    }
+    said.push_str("\nHeld now:\n\n");
+    for taken in open {
+        let what = match taken.place {
+            Some(at) => format!("holds place {at}"),
+            None => "reserves the last place".to_string(),
+        };
+        said.push_str(&format!(
+            "pid {} {what}, for {}: {}, in {}",
+            taken.pid,
+            took(now.saturating_sub(taken.got)),
+            shown(&taken.command),
+            taken.worktree,
+        ));
+        if let Some(branch) = &taken.branch {
+            said.push_str(&format!(", on {branch}"));
+        }
+        said.push('\n');
+    }
+    said
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        Bench, Held, Hold, Ticket, Unlocking, bench_waits, free, merge_slot, merge_turn, open,
-        reserved, take_exclusive, take_place, take_shared,
+        Bench, Held, Hold, Ticket, Unlocking, Who, bench_waits, free, merge_slot, merge_turn, now,
+        open, places, reserved, take_exclusive, take_place, take_shared,
     };
+    use crate::json::{self, Json};
     use std::fs::{self, TryLockError};
     #[cfg(target_os = "linux")]
     use std::os::unix::fs::MetadataExt;
@@ -1445,10 +1912,10 @@ mod tests {
         drop(slot);
         assert!(reserved(), "a merge keeps its turn");
 
-        let (proof, last) = take_place(&path, 2, true).map_err(|e| e.0).unwrap();
-        assert!(last, "the proof took another place");
-        let (place, last) = take_place(&path, 2, false).map_err(|e| e.0).unwrap();
-        assert!(!last, "a run took the last place");
+        let (proof, at) = take_place(&path, 2, true).map_err(|e| e.0).unwrap();
+        assert_eq!(at, 1, "the proof took another place");
+        let (place, at) = take_place(&path, 2, false).map_err(|e| e.0).unwrap();
+        assert_eq!(at, 0, "a run took the last place");
         let mut run = Hold::new(&path);
         run.place = Held::Own(place);
         assert!(
@@ -1472,7 +1939,10 @@ mod tests {
         let reserved = || reserved(&path).map_err(|e| e.0).unwrap();
         let slot = merge_slot(&root, true, || {}).map_err(|e| e.0).unwrap();
         let turn = merge_turn(&root).map_err(|e| e.0).unwrap();
-        let reservation = |hold: &Hold| hold.reservation.as_ref().unwrap().0.try_clone().unwrap();
+        let reservation = |hold: &Hold| {
+            let reservation = hold.reservation.as_ref().unwrap();
+            reservation._file.0.try_clone().unwrap()
+        };
         let mut child = Command::new("cat")
             .stdin(Stdio::piped())
             .stdout(reservation(&slot))
@@ -1484,6 +1954,38 @@ mod tests {
         assert!(!reserved(), "the merge ended");
         drop(child.stdin.take());
         assert!(child.wait().unwrap().success());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The record has a merge's reservation of the last place as a take of
+    /// it, from before the merge waits for the slot, and then the place that
+    /// its proof takes under the slot. Each has its release once it ends.
+    #[test]
+    fn the_record_has_a_merges_reservation_and_the_place_of_its_proof() {
+        let root = directory("record-merge");
+        let path = super::directory(&root).map_err(|e| e.0).unwrap();
+        let slot = merge_slot(&root, false, || {}).map_err(|e| e.0).unwrap();
+        let mut proof = Hold::new(&path);
+        proof.ahead = true;
+        proof
+            .take_own(Who::default(), now())
+            .map_err(|e| e.0)
+            .unwrap();
+        let last = u64::try_from(places().map_err(|e| e.0).unwrap() - 1).unwrap();
+        drop(proof);
+        drop(slot);
+        let record = fs::read_to_string(path.join("places.log")).unwrap();
+        let lines: Vec<Json> = (record.lines())
+            .map(|line| json::parse(line).unwrap())
+            .collect();
+        let field = |at: usize, key: &str| lines.get(at).and_then(|line| line.get(key)).cloned();
+        assert_eq!(lines.len(), 4, "{record}");
+        let reserved = Some(Json::Str("reserved".to_string()));
+        assert_eq!(field(0, "place"), reserved, "{record}");
+        let place = field(1, "place").as_ref().and_then(Json::as_u64);
+        assert_eq!(place, Some(last), "{record}");
+        assert_eq!(field(2, "release"), field(1, "take"), "{record}");
+        assert_eq!(field(3, "release"), field(0, "take"), "{record}");
         fs::remove_dir_all(&root).unwrap();
     }
 

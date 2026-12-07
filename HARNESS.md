@@ -530,6 +530,36 @@ the run starts no more until they have ended, so it lets nothing go while one
 runs. The nightly job does the same between its checks. A proof under the
 slot keeps both, and so does a run whose parent passed its place down.
 
+**The record of the places.** `places.log`, beside the places, has a line
+for each take of a place and each release. A run with a place of its own,
+the proof under the merge slot among them, adds one as it takes the place,
+and one as it lets it go, and does so again when it gives its place up and
+takes it back. A merge records its reservation of the last place as a hold
+of that place, from its wait for the slot to its end. A nested `xtask` that
+inherits its parent's place adds nothing. Each line is JSON. A take has its
+number in its process, `take`, and its `pid`, the `place` from 0, or
+`"reserved"`, the `command` line after the program, the `worktree`, its
+`branch`, and when the run `asked` for the place and when it `got` it. A
+release has the take's number, `release`, its `pid`, and when it was
+`released`. Times are milliseconds since 1970. A write that fails says so on
+stderr, and the run goes on. Once the first line is 8 days old, the next
+write drops each line older than 7 days, and puts a new file in the
+record's place, so a run that stops partway loses nothing.
+
+`cargo xtask places` reads the record. For the holds that got a place in the
+last 24 hours, or in the hours that `--since` gives, it prints each
+command's number of holds, how many ended without a release, how long they
+held a place in all and at most, and how long they waited, most held first.
+A command is `xtask` and its command, and for `run`, the command that runs.
+A merge's reservations count apart from its proofs, and a command's
+reservations that overlap count as one, because a merge reserves the place
+again as it takes the slot and its turn. Then `places` names each hold that
+is still open, with its place, PID, command line, worktree, and branch, and
+how long it has held the place. An open hold counts up to now in the sums
+too. A run that dies writes no release. Once its
+PID no longer runs, its hold ended without a release, and isn't open. It
+counts as a hold, but its length isn't known, so it adds no time.
+
 **Test programs side by side.** A run of the tests builds each package's
 tests in a `cargo test --package --no-run` of its own, one package after
 another, so no package is built with another's features. Then it runs up to
@@ -822,6 +852,7 @@ is a failure, and 2 is bad usage or an environment error.
 | `cargo xtask land <pr>` | Runs the [merge sequence](#merge-sequence) through the squash, under the rules for the owner |
 | `cargo xtask prove <pr> <merge\|prepare\|land> [--keep <file>]` | Proves a PR that changes `xtask/` outside `xtask/tests/` with its own xtask, in its rebased tree, for the [merge sequence](#merge-sequence) |
 | `cargo xtask run <command>` | Runs a build or test command in a place, with its target directory held alone, under a shared hold of the activity lock and a memory limit. It refuses a command that it can't start before it waits for any of them. When it has to wait for one, it says so on stderr once as the wait starts, and when it starts the command, it says how long it waited. On macOS it runs with no memory limit, and says so on stderr |
+| `cargo xtask places [--since <hours>]` | Prints, from the [record of the places](#check-tiers), what took a place in the last 24 hours, or the hours given, by command, and then what holds one now |
 | `cargo xtask nightly` | Runs the [nightly sequence](#nightly-job) |
 | `cargo xtask report` | Builds the nightly report from the ledger |
 | `cargo xtask roadmap [--details]` | Prints the [roadmap](#roadmap), or its details, and writes nothing |

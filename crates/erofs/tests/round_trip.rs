@@ -1264,6 +1264,129 @@ fn the_compositor_layer_holds_only_the_compositor() {
     assert!(owners.values().all(|owner| *owner == (0, 0)), "{owners:?}");
 }
 
+/// The guest runs the compositor from its own OS layer, not the one this
+/// workspace builds. The layer's `sources` in `guest/os/pin.toml` is what
+/// `compositor_sources` gives at the Agent+ commit that the layer's
+/// `source.txt` names, so a change to what the compositor is built from fails
+/// here until the layer is published again with it. It runs only on Linux,
+/// where the layer is built, because Cargo picks the packages that build
+/// scripts and proc macros use for the machine it runs on.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_pinned_compositor_layer_holds_the_compositor_built_here() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = root.canonicalize().expect("find the workspace");
+    let pin = fs::read_to_string(root.join("guest/os/pin.toml")).expect("read the pin");
+    let (_, table) = pin
+        .split_once("\n[compositor]\n")
+        .expect("guest/os/pin.toml has a compositor table");
+    let table = table.split("\n[").next().unwrap_or_default();
+    let pinned = |key: &str| {
+        table
+            .lines()
+            .find_map(|line| {
+                let value = line.strip_prefix(key)?.strip_prefix(" = \"")?;
+                value.strip_suffix('"')
+            })
+            .unwrap_or_else(|| panic!("the compositor's pin has a {key}"))
+    };
+    let here = compositor_sources(&root);
+    let version = pinned("version");
+    assert!(
+        here == pinned("sources"),
+        "the compositor, or a package it is built from, differs from the one that \
+         the compositor's OS layer {version} holds. Publish that layer again from a \
+         commit that has this change, and pin it in guest/os/pin.toml, with \
+         `sources = \"{here}\"`"
+    );
+}
+
+/// The SHA-256 of what `guest/os/compositor.sh` builds the compositor from:
+/// each package that Cargo builds it from, by name and version, and each file
+/// of the packages that the workspace at `root` holds, apart from their tests,
+/// by path and contents.
+#[cfg(target_os = "linux")]
+fn compositor_sources(root: &Path) -> String {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let tree = Command::new(var("CARGO"))
+        .current_dir(root)
+        .args(["tree", "--frozen", "--package", "compositor"])
+        .args([
+            "--edges",
+            "normal,build",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+        ])
+        .args(["--prefix", "none", "--format", "{p}"])
+        .output()
+        .expect("run cargo tree");
+    assert!(
+        tree.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tree.stderr)
+    );
+    // A package of the workspace is printed with its directory.
+    let ours = format!(" ({}/", root.display());
+    let mut packages = std::collections::BTreeSet::new();
+    let mut dirs = std::collections::BTreeSet::new();
+    for line in String::from_utf8_lossy(&tree.stdout).lines() {
+        let line = line.trim_end_matches(" (*)").replace(" (proc-macro)", "");
+        match line.split_once(&ours) {
+            Some((package, dir)) => {
+                let dir = dir.strip_suffix(')').expect("a directory in brackets");
+                packages.insert(format!("{package} ({dir})"));
+                dirs.insert(PathBuf::from(dir));
+            }
+            None => {
+                packages.insert(line);
+            }
+        }
+    }
+    let mut sources: Vec<u8> = (packages.into_iter())
+        .flat_map(|p| (p + "\n").into_bytes())
+        .collect();
+    let mut files = Vec::new();
+    for package in dirs {
+        let mut todo = vec![package.clone()];
+        while let Some(dir) = todo.pop() {
+            for entry in fs::read_dir(root.join(&dir)).expect("read a package") {
+                let path = dir.join(entry.expect("read a package").file_name());
+                if path == package.join("tests") {
+                    continue;
+                }
+                if root.join(&path).is_dir() {
+                    todo.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
+    }
+    files.sort();
+    for path in files {
+        let data = fs::read(root.join(&path)).expect("read a source");
+        sources.extend_from_slice(path.as_os_str().as_bytes());
+        sources.extend_from_slice(format!("\n{}\n", data.len()).as_bytes());
+        sources.extend_from_slice(&data);
+    }
+    let mut sha256sum = Command::new("sha256sum")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("run sha256sum");
+    let mut stdin = sha256sum.stdin.take().expect("sha256sum's input");
+    stdin
+        .write_all(&sources)
+        .expect("give sha256sum the sources");
+    drop(stdin);
+    let output = sha256sum.wait_with_output().expect("read sha256sum");
+    assert!(output.status.success(), "sha256sum fails");
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.split(' ').next().unwrap_or_default().to_string()
+}
+
 /// Whether the font, or the first font of a collection, maps `letter` to a
 /// glyph, read from its `cmap` table's format 4 or 12 subtable for Unicode.
 /// The layout is in the OpenType specification's `cmap` chapter.

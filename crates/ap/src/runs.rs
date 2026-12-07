@@ -1535,7 +1535,8 @@ fn wait_for_exit(pid: u32) -> io::Result<()> {
 
 /// Waits for the child `pid` to change as `flags` asks, and leaves it
 /// unreaped, so its id stays its own. Darwin's `waitid` returns for a
-/// stopped child too, even when `flags` asks for an exit alone.
+/// stopped child too, even when `flags` asks for an exit alone, so on macOS
+/// only the tests use it, to wait for a stop.
 #[cfg(any(target_os = "linux", test))]
 fn wait_without_reaping(pid: u32, flags: libc::c_int) -> io::Result<()> {
     loop {
@@ -2232,11 +2233,8 @@ mod tests {
                 count: *mut libc::mach_msg_type_number_t,
             ) -> libc::kern_return_t;
         }
-        // From the SDK's `mach/arm/thread_status.h`: x0 to x28, fp, lr, sp,
-        // pc, and cpsr with its padding, in 32-bit words.
+        // From the SDK's `mach/arm/thread_status.h`.
         const ARM_THREAD_STATE64: libc::c_int = 6;
-        let mut registers = [0u64; 34];
-        let mut words = 68;
         // From the SDK's `sys/syscall.h`.
         const SYS_WAIT4: u64 = 7;
         const SYS_KEVENT: u64 = 363;
@@ -2257,6 +2255,10 @@ mod tests {
         if read != libc::KERN_SUCCESS || info.run_state != libc::TH_STATE_WAITING {
             return false;
         }
+        // x0 to x28, fp, lr, sp, pc, and cpsr with its padding, in 32-bit
+        // words.
+        let mut registers = [0u64; 34];
+        let mut words = 68;
         // SAFETY: the kernel writes at most `words` words of `registers`,
         // which outlives the call.
         let read = unsafe {

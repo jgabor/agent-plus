@@ -1436,8 +1436,9 @@ fn test_item_end(lines: &[&str], at: usize) -> Option<usize> {
         if line == close {
             return Some(end);
         }
-        let further_in =
-            (line.strip_prefix(indent)).is_some_and(|rest| rest.starts_with(char::is_whitespace));
+        let further_in = line
+            .strip_prefix(indent)
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace));
         let string_end = line.trim_start().starts_with("}\"");
         if !line.is_empty() && !further_in && !string_end {
             return None;

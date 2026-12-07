@@ -249,21 +249,26 @@ fn codex_works_in_a_share_in_each_sandboxed_mode() {
         }
     }
     // An interactive Codex starts in `read` and `ask`, with two shares, and
-    // the model gets its tool's output. Whether the tool ran isn't checked,
-    // because an interactive Codex 0.171.0 doesn't always give code mode
-    // `exec_command` (#1371). This shares the run above, so that the T2
-    // checks don't start one more VM at once. The command writes nothing,
-    // so that `ask` never waits for an approval.
-    fs::write(upstream.join("command"), "true").unwrap();
+    // its tool reads a file in the share that isn't its working directory.
+    // This shares the run above, so that the T2 checks don't start one more
+    // VM at once. The command writes nothing, so that `ask` never waits for
+    // an approval.
     for mode in [Mode::Read, Mode::Ask] {
         let [project, other] = [false, true].map(|rule| format!("/home/agent/{mode:?}-{rule}"));
+        let note = format!("{mode:?} read the other share");
+        let set_up = "printf %s \"$1\" > \"$0/note\"";
+        let made = scratch.ap(&["exec", &name, "sh", "-c", set_up, &other, &note]);
+        assert_eq!(made.status.code(), Some(0), "{made:?}");
+        fs::write(upstream.join("command"), format!("cat {other}/note")).unwrap();
         let mut arguments =
             ap::adapter::codex::arguments(pin("codex").version, None, None, mode, true);
         arguments.extend(["--cd".to_owned(), project.clone()]);
         arguments.extend(ap::adapter::codex::workspace(&[&project, &other], mode));
         let case = format!("interactive {mode:?}");
-        interactive_codex(&case, &scratch, &name, &upstream, port, &arguments, runs);
+        let shown = interactive_codex(&case, &scratch, &name, &upstream, port, &arguments, runs);
         runs += 1;
+        let answers = tool_outputs(&upstream).concat();
+        assert!(answers.contains(&note), "{case}: {shown}{answers}");
     }
 }
 
@@ -605,11 +610,14 @@ fn codex_runs_a_hook_from_its_working_directory_and_a_plugin_outside_its_sandbox
     for (runs, interactive) in [false, true].into_iter().enumerate() {
         let case = format!("interactive {interactive}");
         // A hook of its own each time, which writes outside the workspace.
-        // The model's command writes beside it, and the sandbox refuses it.
+        // The model's command writes in the workspace, which shows that it
+        // ran, and then beside the hook's file, where the sandbox refuses it.
         let ran = format!("{project}-hook-ran-{interactive}");
         let hook = HOOK.replace("$0", &ran);
+        let wrote = format!("{project}/tool-ran-{interactive}");
         let refused = format!("{project}-tool-ran-{interactive}");
-        fs::write(upstream.join("command"), format!("echo ran > {refused}")).unwrap();
+        let command = format!("echo ran > {wrote}; echo ran > {refused}");
+        fs::write(upstream.join("command"), command).unwrap();
         let set_up = "mkdir -p \"$0/.codex\" && printf %s \"$1\" > \"$0/.codex/hooks.json\"";
         let made = scratch.ap(&["exec", &name, "sh", "-c", set_up, project, &hook]);
         assert_eq!(made.status.code(), Some(0), "{made:?}");
@@ -633,8 +641,11 @@ fn codex_runs_a_hook_from_its_working_directory_and_a_plugin_outside_its_sandbox
         // makes each run prove its own.
         let plugin_hooked = scratch.ap(&["exec", &name, "rm", plugin_ran]);
         assert_eq!(plugin_hooked.status.code(), Some(0), "{case}: {shown}");
-        let tool = scratch.ap(&["exec", &name, "test", "-e", &refused]);
-        assert_eq!(tool.status.code(), Some(1), "{case}: {shown}");
+        let answers = tool_outputs(&upstream).concat();
+        for (file, code) in [(&wrote, 0), (&refused, 1)] {
+            let tool = scratch.ap(&["exec", &name, "test", "-e", file]);
+            assert_eq!(tool.status.code(), Some(code), "{case}: {shown}{answers}");
+        }
         // An interactive Codex 0.171.0 shows only how many warnings it has.
         assert!(interactive || shown.contains(WARNING), "{shown}");
     }

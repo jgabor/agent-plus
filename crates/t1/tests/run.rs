@@ -1531,18 +1531,28 @@ fn echoed(port: u16, line: &str) -> String {
 #[test]
 fn port_forwards_a_server_on_the_guest_s_loopback_for_the_whole_run() {
     let scratch = scratch("port");
-    // A port held for `ap`, and the port below it, which is taken: `held`
-    // doesn't share it, so `ap` can't bind it, and moves to the held one.
-    // Neither port was held when this test took it, so neither is another
-    // run's.
-    let (moved, next, held) = (0..100)
-        .find_map(|_| {
-            let (moved, next) = reserve(0, true).unwrap();
-            let (held, _) = reserve(next.checked_sub(1)?, false).ok()?;
-            Some((moved, next, held))
+    // A port that is taken, and the port above it, held for `ap`: `held`
+    // doesn't share `taken`, so `ap` can't bind it, and moves to the held
+    // one. Both lie outside the range that a bind to port 0, or a
+    // connection out, takes a port from, so no connection holds either.
+    // Only this run holds `taken`, so the port above it is no other run's.
+    let range: Vec<u16> = fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .unwrap()
+        .split_whitespace()
+        .map(|port| port.parse().unwrap())
+        .collect();
+    let &[low, high] = range.as_slice() else {
+        panic!("{range:?}");
+    };
+    let (held, taken, moved) = (high.saturating_add(1)..u16::MAX)
+        .chain(1024..low.saturating_sub(1))
+        .find_map(|taken| {
+            let (held, _) = reserve(taken, false).ok()?;
+            let (moved, _) = reserve(taken + 1, true).ok()?;
+            Some((held, taken, moved))
         })
-        .expect("a free port below a held one");
-    let taken = next - 1;
+        .expect("two free ports outside the ephemeral range");
+    let next = taken + 1;
     // Each is a port of its own, held until the run ends, so that nothing
     // takes it before `ap` binds it. `ap` binds no host port for `guest`,
     // which is held only to keep it apart from the others.

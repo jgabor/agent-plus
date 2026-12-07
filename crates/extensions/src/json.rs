@@ -433,21 +433,22 @@ mod tests {
         }
     }
 
-    /// Node's `JSON.stringify` wrote the compact and indented texts, but for
-    /// the second `"a"`, which a JavaScript object can't hold.
+    /// Node's `JSON.stringify` writes the compact and indented texts of the
+    /// value without its last member, whose name repeats one before it.
     #[test]
     fn writes_a_value_in_each_layout() {
-        let read = r#"{"a": [1, "x\"y", null], "b": {}, "c": [], "d": {"e": true}, "a": -0.5e3}"#;
+        let read =
+            r#"{"a": [1, "x\"y", null, false], "b": {}, "c": [], "d": {"e": true}, "a": -0.5e3}"#;
         let value = parse(read).unwrap();
         assert_eq!(
             text(&value, Layout::Compact),
-            r#"{"a":[1,"x\"y",null],"b":{},"c":[],"d":{"e":true},"a":-0.5e3}"#
+            r#"{"a":[1,"x\"y",null,false],"b":{},"c":[],"d":{"e":true},"a":-0.5e3}"#
         );
         assert_eq!(text(&value, Layout::Spaced), read);
         assert_eq!(
             text(&value, Layout::Indented),
-            "{\n  \"a\": [\n    1,\n    \"x\\\"y\",\n    null\n  ],\n  \"b\": {},\n  \
-             \"c\": [],\n  \"d\": {\n    \"e\": true\n  },\n  \"a\": -0.5e3\n}"
+            "{\n  \"a\": [\n    1,\n    \"x\\\"y\",\n    null,\n    false\n  ],\n  \
+             \"b\": {},\n  \"c\": [],\n  \"d\": {\n    \"e\": true\n  },\n  \"a\": -0.5e3\n}"
         );
     }
 

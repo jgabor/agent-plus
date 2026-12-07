@@ -92,9 +92,28 @@ impl Scratch {
     fn project(&self, name: &str, agentfile: &str) -> PathBuf {
         let dir = self.root.join(name);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("Agentfile"), agentfile).unwrap();
-        common::pin_harness(&self.home, &dir);
+        self.write_agentfile(&dir, agentfile);
         dir
+    }
+
+    /// Writes `agentfile` as the Agentfile in `dir`, and pins the harness it
+    /// names, as [`common::pin_harness`] does, so that no build resolves it
+    /// over the network. A lockfile that is already there keeps its other
+    /// lines.
+    fn write_agentfile(&self, dir: &Path, agentfile: &str) {
+        let path = dir.join("Agentfile.lock");
+        let earlier = fs::read_to_string(&path);
+        fs::write(dir.join("Agentfile"), agentfile).unwrap();
+        common::pin_harness(&self.home, dir);
+        if let Ok(earlier) = earlier {
+            let pinned = fs::read_to_string(&path).unwrap();
+            let harness = pinned.lines().next().unwrap();
+            let others = earlier.lines().filter(|line| !line.starts_with("HARNESS "));
+            let lock: String = (std::iter::once(harness).chain(others))
+                .map(|line| format!("{line}\n"))
+                .collect();
+            fs::write(&path, lock).unwrap();
+        }
     }
 
     /// Runs `ap` in `dir`, as [`Scratch::ap_command`] does. A build
@@ -406,11 +425,7 @@ fn replace_takes_over_a_name_from_a_moved_directory() {
     let before = scratch.agent("agent");
     let moved = scratch.root.join("moved");
     fs::rename(&old, &moved).unwrap();
-    fs::write(
-        moved.join("Agentfile"),
-        "AGENT claude\nOS minimal\nSYSTEM \"after\"\n",
-    )
-    .unwrap();
+    scratch.write_agentfile(&moved, "AGENT claude\nOS minimal\nSYSTEM \"after\"\n");
 
     let output = scratch.ap(&moved, &["build", "-t", "agent"]);
     assert_eq!(output.status.code(), Some(1));
@@ -666,12 +681,7 @@ fn an_effort_the_locked_version_doesnt_take_is_a_warning() {
     );
 
     // A version that takes the level builds without a word.
-    fs::write(
-        dir.join("Agentfile"),
-        "AGENT claude:2.1.111\nOS minimal\nEFFORT xhigh\n",
-    )
-    .unwrap();
-    common::pin_harness(&scratch.home, &dir);
+    scratch.write_agentfile(&dir, "AGENT claude:2.1.111\nOS minimal\nEFFORT xhigh\n");
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(stderr(&output), "");
@@ -683,11 +693,7 @@ fn literal_text_is_captured_too() {
     let dir = scratch.project("notes", "AGENT claude\nOS minimal\nSYSTEM Be careful.\n");
     scratch.build(&dir, &[]);
     let before = scratch.agent("notes").layers;
-    fs::write(
-        dir.join("Agentfile"),
-        "AGENT claude\nOS minimal\nSYSTEM Be bold.\n",
-    )
-    .unwrap();
+    scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nSYSTEM Be bold.\n");
     scratch.build(&dir, &[]);
     assert_ne!(scratch.agent("notes").layers, before);
 }
@@ -757,7 +763,7 @@ fn a_permissions_rule_outside_every_share_fails_the_build() {
         "-read:../work2",
     ];
     let rules: String = outside.map(|rule| format!("PERMISSIONS {rule}\n")).concat();
-    fs::write(dir.join("Agentfile"), format!("{shares}{rules}")).unwrap();
+    scratch.write_agentfile(&dir, &format!("{shares}{rules}"));
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));
     let paths = [
@@ -908,11 +914,10 @@ fn build_reports_every_error() {
     assert!(lines[1].starts_with("Agentfile:5: "), "{message}");
 
     // Errors that need the host are reported together, in line order.
-    fs::write(
-        dir.join("Agentfile"),
+    scratch.write_agentfile(
+        &dir,
         "AGENT claude\nOS minimal\nSHARE ./gone\nSYSTEM ./missing.md\nADD ./absent\nREPO ./local\n",
-    )
-    .unwrap();
+    );
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));
     let message = stderr(&output);
@@ -3039,7 +3044,7 @@ fn a_rebuild_reuses_the_locked_commit_and_update_resolves_it_again() {
     assert_ne!(moved, locked);
 
     // A source the Agentfile no longer names leaves the lock.
-    fs::write(dir.join("Agentfile"), with_repo("")).unwrap();
+    scratch.write_agentfile(&dir, &with_repo(""));
     let output = scratch.ap(&dir, &["update"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(source_lines(&dir).is_empty());
@@ -3096,11 +3101,10 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
     // again.
     let mut remote = Remote::new(&scratch, "tools");
     let repo = format!("REPO {}\n", remote.url);
-    let agentfile = dir.join("Agentfile");
-    fs::write(&agentfile, with_repo(&repo)).unwrap();
+    scratch.write_agentfile(&dir, &with_repo(&repo));
     scratch.build(&dir, &[]);
     let moved = remote.advance("three\n");
-    fs::write(&agentfile, with_repo(&format!("EFFORT xhigh\n{repo}"))).unwrap();
+    scratch.write_agentfile(&dir, &with_repo(&format!("EFFORT xhigh\n{repo}")));
     let output = scratch.ap(&dir, &["update", "--strict"]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let source = format!("SOURCE {} HEAD refs/heads/main {moved}", remote.url);
@@ -3110,7 +3114,7 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
         format!("{locked}{source}\n")
     );
     assert_eq!(os_layer(), older);
-    fs::write(&agentfile, with_repo(&repo)).unwrap();
+    scratch.write_agentfile(&dir, &with_repo(&repo));
 
     // `ap update` takes the image `ap` pins, which the store dropped when
     // the agent stopped using it.
@@ -3444,7 +3448,7 @@ fn a_private_source_uses_your_credential_helper_once_you_approve_it() {
     // nothing with credentials until you approve them for it.
     let other = Remote::serve(&scratch, "hidden", Access::Password(SIGNED_IN));
     let both = with_repo(&format!("REPO {url}\nREPO {}\n", other.url));
-    fs::write(dir.join("Agentfile"), both).unwrap();
+    scratch.write_agentfile(&dir, &both);
     let output = build_unattended(&scratch, &dir);
     assert_eq!(output.status.code(), Some(1));
     let message = stderr(&output);
@@ -3983,11 +3987,7 @@ fn a_repo_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it() {
         scratch.build(&dir, &[]);
 
         let why = oversize_pack_indexes(&scratch, &remote, case == "indexes");
-        fs::write(
-            dir.join("Agentfile"),
-            with_repo(&format!("REPO {} ~/tools\n", remote.url)),
-        )
-        .unwrap();
+        scratch.write_agentfile(&dir, &with_repo(&format!("REPO {} ~/tools\n", remote.url)));
 
         let mut command = scratch.command(&dir, &["build"], &[], "");
         common::repo::limit_memory(&mut command, 1 << 30);
@@ -4446,11 +4446,10 @@ fn a_skill_name_no_skill_has_and_an_invalid_skill_md_fail() {
     assert!(scratch.agents().list().unwrap().is_empty());
 
     // A source that holds no skill fails too, and so does a file.
-    fs::write(
-        dir.join("Agentfile"),
+    scratch.write_agentfile(
+        &dir,
         "AGENT claude\nOS minimal\nSKILL ./empty\nSKILL ./skills/review/SKILL.md\n",
-    )
-    .unwrap();
+    );
     fs::create_dir_all(dir.join("empty")).unwrap();
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));
@@ -4483,11 +4482,7 @@ fn two_skills_with_one_name_fail_and_the_error_names_both_lines() {
     assert!(scratch.agents().list().unwrap().is_empty());
 
     // Two in one source name its line, and both directories.
-    fs::write(
-        dir.join("Agentfile"),
-        "AGENT claude\nOS minimal\nSKILL ./both\n",
-    )
-    .unwrap();
+    scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nSKILL ./both\n");
     skill(&dir.join("both/a/pdf"));
     skill(&dir.join("both/b/pdf"));
     let output = scratch.ap(&dir, &["build"]);
@@ -4504,11 +4499,6 @@ fn a_codex_skill_inside_a_skill_is_checked_as_one() {
     let scratch = Scratch::new("skill-nested");
     let codex = |lines: &str| format!("AGENT codex:0.171.0\nOS minimal\n{lines}");
     let dir = scratch.project("notes", &codex("SKILL ./review\nSKILL ./inner\n"));
-    // Each Agentfile is pinned, so no build downloads a harness.
-    let write = |agentfile: String| {
-        fs::write(dir.join("Agentfile"), agentfile).unwrap();
-        common::pin_harness(&scratch.home, &dir);
-    };
     skill(&dir.join("review"));
     skill(&dir.join("review/inner"));
     skill(&dir.join("inner"));
@@ -4522,13 +4512,16 @@ fn a_codex_skill_inside_a_skill_is_checked_as_one() {
     assert!(scratch.agents().list().unwrap().is_empty());
 
     // Claude Code reads no skill inside another, so it is part of `review`.
-    write("AGENT claude\nOS minimal\nSKILL ./review\nSKILL ./inner\n".to_string());
+    scratch.write_agentfile(
+        &dir,
+        "AGENT claude\nOS minimal\nSKILL ./review\nSKILL ./inner\n",
+    );
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 
     // Two in one source name its line, and both directories, where the
     // source's own skill is `.`.
-    write(codex("SKILL ./both\n"));
+    scratch.write_agentfile(&dir, &codex("SKILL ./both\n"));
     skill(&dir.join("both/review"));
     skill(&dir.join("both/review/x/inner"));
     skill(&dir.join("both/inner"));
@@ -4538,7 +4531,7 @@ fn a_codex_skill_inside_a_skill_is_checked_as_one() {
     assert!(message.starts_with("Agentfile:3: "), "{message}");
     assert!(message.contains("`inner`"), "{message}");
     assert!(message.contains("`review/x/inner`"), "{message}");
-    write(codex("SKILL ./both/review\n"));
+    scratch.write_agentfile(&dir, &codex("SKILL ./both/review\n"));
     skill(&dir.join("both/review/y/review"));
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));
@@ -4560,7 +4553,7 @@ fn a_codex_skill_inside_a_skill_is_checked_as_one() {
     broken("deep/a/.b/broken");
     fs::create_dir_all(dir.join("deep/linked")).unwrap();
     symlink("../a/b/c/d/e/f/SKILL.md", dir.join("deep/linked/SKILL.md")).unwrap();
-    write(codex("SKILL ./deep\n"));
+    scratch.write_agentfile(&dir, &codex("SKILL ./deep\n"));
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     broken("deep/a/b/c/d/e");
@@ -4599,12 +4592,7 @@ fn a_claude_code_skill_named_synced_is_a_warning() {
     assert_eq!(skill_names(&image, CLAUDE_SKILLS), ["synced"]);
 
     // Codex has no such name.
-    fs::write(
-        dir.join("Agentfile"),
-        "AGENT codex:0.171.0\nOS minimal\nSKILL ./synced\n",
-    )
-    .unwrap();
-    common::pin_harness(&scratch.home, &dir);
+    scratch.write_agentfile(&dir, "AGENT codex:0.171.0\nOS minimal\nSKILL ./synced\n");
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(stderr(&output), "");
@@ -4751,7 +4739,7 @@ fn a_remote_skill_source_installs_its_skills_at_the_locked_commit() {
 
     // Names limit the set, and a ref resolves to the commit it names.
     let picked = format!("SKILL {url}@main beta");
-    fs::write(dir.join("Agentfile"), with_repo(&format!("{picked}\n"))).unwrap();
+    scratch.write_agentfile(&dir, &with_repo(&format!("{picked}\n")));
     scratch.build(&dir, &[]);
     assert_eq!(
         source_lines(&dir),
@@ -4807,11 +4795,10 @@ fn a_remote_skill_source_with_a_subdirectory_installs_only_its_files() {
 
     // A subdirectory that the commit doesn't have fails, and the error
     // names it.
-    fs::write(
-        dir.join("Agentfile"),
-        with_repo("SKILL skillful/skills/skills/gamma@main\n"),
-    )
-    .unwrap();
+    scratch.write_agentfile(
+        &dir,
+        &with_repo("SKILL skillful/skills/skills/gamma@main\n"),
+    );
     let output = scratch.ap_with(&dir, &["build"], &[("https_proxy", &via)]);
     assert_eq!(output.status.code(), Some(1));
     let message = stderr(&output);
@@ -4975,17 +4962,13 @@ fn a_remote_skill_source_installs_at_most_256_skills() {
     );
 
     let picked = format!("SKILL {url} s000 s256");
-    fs::write(dir.join("Agentfile"), with_repo(&format!("{picked}\n"))).unwrap();
+    scratch.write_agentfile(&dir, &with_repo(&format!("{picked}\n")));
     scratch.build(&dir, &[]);
     let image = layer_image(&scratch, "notes", &picked);
     assert_eq!(skill_names(&image, CLAUDE_SKILLS), ["s000", "s256"]);
 
     // A name that no skill has is still the error.
-    fs::write(
-        dir.join("Agentfile"),
-        with_repo(&format!("SKILL {url} nope\n")),
-    )
-    .unwrap();
+    scratch.write_agentfile(&dir, &with_repo(&format!("SKILL {url} nope\n")));
     let output = scratch.ap(&dir, &["build"]);
     let message = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{message}");
@@ -5112,11 +5095,7 @@ fn a_skill_fetched_before_its_repository_needed_credentials_is_kept() {
     .unwrap();
     let alpha = format!("SKILL {url} alpha");
     let beta = format!("SKILL {url}@{first} beta");
-    fs::write(
-        dir.join("Agentfile"),
-        with_repo(&format!("{alpha}\n{beta}\n")),
-    )
-    .unwrap();
+    scratch.write_agentfile(&dir, &with_repo(&format!("{alpha}\n{beta}\n")));
     let grant = format!("CREDENTIALS {url}\n");
     let output = scratch.ap_granting(&dir, &["build"], &[], &grant);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -5166,11 +5145,10 @@ fn a_skill_takes_its_credentials_from_a_repo_that_finds_it_needs_them() {
         format!("{harness}\nSOURCE {url} HEAD refs/heads/main {head}\n"),
     )
     .unwrap();
-    fs::write(
-        dir.join("Agentfile"),
-        with_repo(&format!("REPO {url} /opt/full history\nSKILL {url}\n")),
-    )
-    .unwrap();
+    scratch.write_agentfile(
+        &dir,
+        &with_repo(&format!("REPO {url} /opt/full history\nSKILL {url}\n")),
+    );
     let grant = format!("CREDENTIALS {url}\n");
     let output = scratch.ap_granting(&dir, &["build"], &[], &grant);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -5546,12 +5524,7 @@ fn a_transport_codex_doesnt_have_is_a_warning() {
     );
 
     // Claude Code has both.
-    fs::write(
-        dir.join("Agentfile"),
-        "AGENT claude\nOS minimal\nMCP ./servers\n",
-    )
-    .unwrap();
-    common::pin_harness(&scratch.home, &dir);
+    scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nMCP ./servers\n");
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let file = configured(&scratch, "notes", CLAUDE_MCP).expect("no MCP file");
@@ -5593,12 +5566,7 @@ fn a_name_codex_wont_start_fails_the_build() {
     // Codex 0.151.0 starts no name with `:`, `@`, `/`, or `.`.
     let names = ["a.b", "a:b", "a/b", "a@b", "Ab_9-x"];
     mcp_source(&dir.join("servers"), ".mcp.json", &manifest(&names));
-    fs::write(
-        dir.join("Agentfile"),
-        "AGENT codex:0.151.0\nOS minimal\nMCP ./servers\n",
-    )
-    .unwrap();
-    common::pin_harness(&scratch.home, &dir);
+    scratch.write_agentfile(&dir, "AGENT codex:0.151.0\nOS minimal\nMCP ./servers\n");
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let message = stderr(&output);
@@ -5613,12 +5581,7 @@ fn a_name_codex_wont_start_fails_the_build() {
     }
 
     // Codex 0.171.0 starts them all, so they build.
-    fs::write(
-        dir.join("Agentfile"),
-        "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\n",
-    )
-    .unwrap();
-    common::pin_harness(&scratch.home, &dir);
+    scratch.write_agentfile(&dir, "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\n");
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let file = configured(&scratch, "notes", CODEX_MCP).expect("no MCP file");
@@ -5910,12 +5873,7 @@ fn a_variable_codex_wont_expand_is_a_warning() {
     );
 
     // Claude Code expands it.
-    fs::write(
-        dir.join("Agentfile"),
-        "AGENT claude\nOS minimal\nMCP ./servers\n",
-    )
-    .unwrap();
-    common::pin_harness(&scratch.home, &dir);
+    scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nMCP ./servers\n");
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }
@@ -6229,11 +6187,7 @@ fn names_select_plugins_from_a_marketplace_in_the_harness_s_own_format() {
     .unwrap();
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    fs::write(
-        dir.join("Agentfile"),
-        "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./market\n",
-    )
-    .unwrap();
+    scratch.write_agentfile(&dir, "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./market\n");
     let message = stderr(&scratch.ap(&dir, &["build"]));
     assert!(
         message.contains("it lists `tools`, `tidy`, `remote`, `lsp`"),
@@ -6563,10 +6517,6 @@ fn a_skill_inside_a_skill_of_a_codex_plugin_is_checked_as_one() {
     let scratch = Scratch::new("plugin-codex-nested");
     let codex = |lines: &str| format!("AGENT codex:0.171.0\nOS minimal\n{lines}");
     let dir = scratch.project("notes", &codex("PLUGIN ./tools\nSKILL ./inner\n"));
-    let write = |agentfile: String| {
-        fs::write(dir.join("Agentfile"), agentfile).unwrap();
-        common::pin_harness(&scratch.home, &dir);
-    };
     let tools = dir.join("tools");
     claude_plugin(&tools, Some("tools"));
     fs::remove_dir_all(tools.join("commands")).unwrap();
@@ -6589,7 +6539,7 @@ fn a_skill_inside_a_skill_of_a_codex_plugin_is_checked_as_one() {
     // An invalid one fails, and the error names its file, down to the sixth
     // folder below `skills/`. Below that, in a hidden folder, or behind a
     // symlink, Codex doesn't look.
-    write(codex("PLUGIN ./tools\n"));
+    scratch.write_agentfile(&dir, &codex("PLUGIN ./tools\n"));
     let broken = |at: &str| {
         let dir = tools.join(at);
         fs::create_dir_all(&dir).unwrap();
@@ -6832,12 +6782,7 @@ fn a_plugin_s_servers_get_the_variables_and_commands_of_the_harness() {
     assert_eq!(String::from_utf8_lossy(mcp), expected);
 
     // And the other way around, for Claude Code.
-    fs::write(
-        dir.join("Agentfile"),
-        "AGENT claude\nOS minimal\nPLUGIN ./other\n",
-    )
-    .unwrap();
-    common::pin_harness(&scratch.home, &dir);
+    scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nPLUGIN ./other\n");
     let other = dir.join("other");
     agent_plugin(&other, "other");
     fs::write(
@@ -6885,12 +6830,7 @@ fn a_plugin_whose_name_codex_can_t_take_fails_for_codex() {
     assert!(message.contains("root `plugin.json`"), "{message}");
     assert!(scratch.agents().list().unwrap().is_empty());
     // Claude Code takes the name.
-    fs::write(
-        dir.join("Agentfile"),
-        "AGENT claude\nOS minimal\nPLUGIN ./tools\n",
-    )
-    .unwrap();
-    common::pin_harness(&scratch.home, &dir);
+    scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nPLUGIN ./tools\n");
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }
@@ -6954,8 +6894,7 @@ fn a_plugin_with_several_manifests_is_read_from_the_harness_s_own_first() {
     )
     .unwrap();
     let manifest = |agentfile: &str, at: &str, path: &str| {
-        fs::write(dir.join("Agentfile"), agentfile).unwrap();
-        common::pin_harness(&scratch.home, &dir);
+        scratch.write_agentfile(&dir, agentfile);
         let output = scratch.ap(&dir, &["build"]);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", at);
@@ -7019,11 +6958,10 @@ fn a_plugin_s_skill_or_server_and_another_line_s_with_one_name_fail() {
     assert!(scratch.agents().list().unwrap().is_empty());
 
     // Two plugins with one name, whatever their components, fail too.
-    fs::write(
-        dir.join("Agentfile"),
+    scratch.write_agentfile(
+        &dir,
         "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./one\nPLUGIN ./two\n",
-    )
-    .unwrap();
+    );
     agent_plugin(&dir.join("one"), "tools");
     agent_plugin(&dir.join("two"), "tools");
     rename_components(&dir.join("two"));
@@ -7038,11 +6976,10 @@ fn a_plugin_s_skill_or_server_and_another_line_s_with_one_name_fail() {
     assert!(message.contains("line 3"), "{message}");
 
     // So do two from one line.
-    fs::write(
-        dir.join("Agentfile"),
+    scratch.write_agentfile(
+        &dir,
         "AGENT claude\nOS minimal\nPLUGIN ./market tools tools\n",
-    )
-    .unwrap();
+    );
     marketplace(&dir.join("market"), "claude");
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));

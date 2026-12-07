@@ -14,17 +14,21 @@
 
 pub use std::env;
 pub use std::fs;
-pub use std::io::{BufRead, BufReader, Read};
-pub use std::path::{Path, PathBuf};
+pub use std::io::{BufRead, BufReader};
+pub use std::path::Path;
 pub use std::process::{Child, Command, Output, Stdio};
-pub use std::sync::{OnceLock, mpsc};
+pub use std::sync::mpsc;
 pub use std::thread;
 pub use std::time::{Duration, Instant};
+
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::OnceLock;
 
 #[path = "../common/mod.rs"]
 pub mod common;
 
-pub const SPEC: &str = "# A\n\nOne. Two.\n";
+const SPEC: &str = "# A\n\nOne. Two.\n";
 pub const CHECK_ONE: &str = "// spec(A): One.\n#[test]\nfn one() {}\n";
 const NO_CHECK: &str = "pub fn f() {}\n";
 pub const FAST: &str = "fn main() {}\n";
@@ -253,7 +257,7 @@ fn copy_tree(from: &Path, to: &Path) {
 
 /// This xtask with one edit, built once per run of a program of these tests.
 /// It judges a PR differently from the xtask that `main` holds in a test.
-pub fn variant(name: &str, file: &str, from: &str, to: &str) -> PathBuf {
+fn variant(name: &str, file: &str, from: &str, to: &str) -> PathBuf {
     let directory = variant_directory(name);
     if directory.exists() {
         fs::remove_dir_all(&directory).unwrap();
@@ -333,7 +337,7 @@ pub fn failing() -> &'static Path {
 
 pub struct Repo {
     pub root: PathBuf,
-    pub origin: PathBuf,
+    origin: PathBuf,
     pub bin: PathBuf,
     pub temp: PathBuf,
 }
@@ -893,7 +897,7 @@ fi
 /// at once, and each release build leaves a program that exits 0. A test that
 /// isn't about what cargo does sets it, so that its proof's work takes about
 /// 2 seconds, where the real commands take up to 40 on a loaded machine.
-pub const STAND_IN_PROOF: &str = r#"if [ -n "$STAND_IN_PROOF" ]; then
+const STAND_IN_PROOF: &str = r#"if [ -n "$STAND_IN_PROOF" ]; then
   case "$1 $2" in
     "fmt --all" | "clippy --workspace" | "test --package") maybe_kill after; exit 0 ;;
     "build --release")
@@ -1148,8 +1152,8 @@ pub fn bounded(pids: Vec<u32>) -> mpsc::Sender<()> {
 /// A run of `xtask` that has said it waits, as for the merge slot.
 pub struct Waiter {
     pub child: std::process::Child,
-    pub heard: Vec<String>,
-    pub lines: mpsc::Receiver<String>,
+    heard: Vec<String>,
+    lines: mpsc::Receiver<String>,
 }
 
 impl Waiter {

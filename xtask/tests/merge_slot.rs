@@ -3,7 +3,7 @@
 
 #![cfg_attr(
     not(target_os = "linux"),
-    allow(
+    expect(
         dead_code,
         unused_imports,
         reason = "the tests that use them need Linux"

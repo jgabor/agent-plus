@@ -83,6 +83,10 @@
 //! other program of the agent's, which can keep the compositor from the
 //! display. When the compositor ends, the next connection starts it again.
 //! A compositor that fails takes the connection that started it along.
+//! The compositor starts XWayland, which serves X11 programs at
+//! [`X11_DISPLAY`], and the init names that display in the harness's
+//! environment too. XWayland binds its socket in [`X11_SOCKETS`], which the
+//! init makes, so the socket exists only while the compositor runs.
 //! Before the harness starts, the init also serves the built-in MCP server,
 //! as [`mcp`] says, and writes a random machine id at [`MACHINE_ID`], in
 //! place of what the root had there, so that a program can start a D-Bus
@@ -181,6 +185,12 @@ pub const ACCESSIBILITY_BUS: &str = "at-spi-bus";
 const MACHINE_ID: &str = "/etc/machine-id";
 /// Where the kernel gives a new random version 4 UUID on each read.
 const RANDOM_UUID: &str = "/proc/sys/kernel/random/uuid";
+/// The number of the X11 display that the compositor's XWayland serves,
+/// which `DISPLAY` names.
+pub const X11_DISPLAY: u32 = 0;
+/// Where XWayland binds its socket. Anyone may add a socket there, and only
+/// its owner may remove it, as on any system with X11.
+const X11_SOCKETS: &str = "/tmp/.X11-unix";
 /// The display device that the compositor draws on.
 const DISPLAY_DEVICE: &str = "/dev/dri/card0";
 /// Where the keyboard and the pointer that the compositor reads are.
@@ -812,16 +822,13 @@ fn launch(command: &[String], context: &Context) -> io::Result<u32> {
 }
 
 /// Makes [`RUNTIME_DIRECTORY`] and the socket in it, and gives both, the
-/// display device, and the input devices to `agent`.
+/// display device, and the input devices to `agent`. Makes
+/// [`X11_SOCKETS`] too.
 fn display_socket() -> io::Result<UnixListener> {
+    make_directory(Path::new(X11_SOCKETS))?;
+    fs::set_permissions(X11_SOCKETS, fs::Permissions::from_mode(0o1777))?;
     let directory = Path::new(RUNTIME_DIRECTORY);
-    fs::create_dir_all(directory)?;
-    // A symlink here would hand its target to the agent.
-    if !fs::symlink_metadata(directory)?.is_dir() {
-        return Err(io::Error::other(format!(
-            "{RUNTIME_DIRECTORY} isn't a directory"
-        )));
-    }
+    make_directory(directory)?;
     chown(directory, Some(ID), Some(ID))?;
     fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
     let path = directory.join(DISPLAY);
@@ -836,6 +843,18 @@ fn display_socket() -> io::Result<UnixListener> {
         chown(device?.path(), Some(ID), Some(ID))?;
     }
     Ok(socket)
+}
+
+/// Makes the directory `path`, and the ones it is in, unless it is there,
+/// and refuses one that is a symlink, which would hand its target to the
+/// agent.
+fn make_directory(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path)?;
+    if !fs::symlink_metadata(path)?.is_dir() {
+        let path = path.display();
+        return Err(io::Error::other(format!("{path} isn't a directory")));
+    }
+    Ok(())
 }
 
 /// Connects to the desktop's Wayland socket, and closes the connection. The
@@ -881,13 +900,15 @@ fn keep_keymap(keymap: &[u8]) {
 }
 
 /// Sets `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` in `env` to name the
-/// desktop's socket, in place of any value they had.
+/// desktop's socket, and `DISPLAY` to name XWayland's display, in place of
+/// any value they had.
 pub fn name_display(env: &mut Vec<(Vec<u8>, Vec<u8>)>) {
     set(
         env,
         &[
             ("WAYLAND_DISPLAY", DISPLAY),
             ("XDG_RUNTIME_DIR", RUNTIME_DIRECTORY),
+            ("DISPLAY", &format!(":{X11_DISPLAY}")),
         ],
     );
 }
@@ -1152,11 +1173,7 @@ pub fn add_account(root: &Path) -> io::Result<()> {
         }
     }
     let home = root.join(HOME.trim_start_matches('/'));
-    fs::create_dir_all(&home)?;
-    // A symlink here would hand its target to the agent.
-    if !fs::symlink_metadata(&home)?.is_dir() {
-        return Err(io::Error::other(format!("{HOME} isn't a directory")));
-    }
+    make_directory(&home)?;
     chown(&home, Some(ID), Some(ID))?;
     for entry in fs::read_dir(&home)? {
         let entry = entry?;

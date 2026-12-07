@@ -1,8 +1,8 @@
 //! The harness for `t1`'s check of the desktop's start, run in the guest by
 //! `ap`'s init, as `agent`. It prints, a line each:
 //!
-//! - `harness <variables>`, with `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` as
-//!   `name=value` words.
+//! - `harness <variables>`, with `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and
+//!   `DISPLAY` as `name=value` words.
 //! - `exec <variables>`, as a command beside the harness has them, once
 //!   `desktop-probe variables` runs there, which writes them to [`FIFO`].
 //! - `before compositors=<count> online=<bytes> total=<bytes>`, before any
@@ -58,7 +58,7 @@ const FIFO: &str = "/tmp/variables";
 /// The desktop's variables, as `name=value` words.
 fn variables() -> String {
     let value = |name| std::env::var(name).unwrap_or_default();
-    let names = ["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"];
+    let names = ["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DISPLAY"];
     names
         .map(|name| format!("{name}={}", value(name)))
         .join(" ")

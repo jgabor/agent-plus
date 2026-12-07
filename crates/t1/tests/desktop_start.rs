@@ -104,6 +104,7 @@ fn decoded(png: &[u8]) -> Vec<u8> {
 }
 
 // spec(OS): In the `desktop` tier, `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` name the display's socket, for the harness and for each command that `ap exec` runs.
+// spec(OS): XWayland starts with the compositor, at display `:0`, which `DISPLAY` names for the harness and for each command that `ap exec` runs.
 // spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
 // spec(OS): When the compositor ends, the next program that opens the display starts it again.
 // spec(OS): **Settled results.** An action returns once the screen has stopped changing, which the compositor knows from its damage tracking.
@@ -135,7 +136,7 @@ fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
     let lines: Vec<&str> = said.lines().collect();
 
     // The harness, and a command beside it, find the desktop's socket.
-    let variables = "WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000";
+    let variables = "WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 DISPLAY=:0";
     assert_eq!(lines[0], format!("harness {variables}"), "{said}\n{stderr}");
     assert_eq!(lines[1], format!("exec {variables}"), "{said}\n{stderr}");
     let lines = &lines[2..];

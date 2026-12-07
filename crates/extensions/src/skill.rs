@@ -253,7 +253,7 @@ pub fn codex_lists(inner: &str, dir: &str, level: usize) -> bool {
 }
 
 /// The directory that holds the `SKILL.md` at `path`, if it is one.
-fn holder(path: &str) -> Option<&str> {
+pub fn holder(path: &str) -> Option<&str> {
     match path.strip_suffix(SKILL_MD)? {
         "" => Some(""),
         parent => parent.strip_suffix('/'),

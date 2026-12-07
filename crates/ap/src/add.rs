@@ -552,12 +552,8 @@ fn nested_skills(
     shown: &str,
     at: impl Fn(&str) -> String,
 ) -> io::Result<Vec<extensions::skill::Skill>> {
-    let own = match directory {
-        "" => "SKILL.md".to_string(),
-        directory => format!("{directory}/SKILL.md"),
-    };
     let inside = (files.iter())
-        .filter(|(path, data)| data.is_some() && **path != own)
+        .filter(|(path, data)| data.is_some() && extensions::skill::holder(path) != Some(directory))
         .map(|(path, _)| path.as_str());
     let found =
         extensions::skill::codex_find(root, inside, directory, 1, |path| read_listed(files, path));

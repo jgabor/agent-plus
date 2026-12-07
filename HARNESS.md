@@ -1711,6 +1711,6 @@ The harness is built before product features.
 |---|---|
 | Whether the nightly job may merge a pure revert | It opens the PR, and the owner merges |
 | Limit on model spend for workers | Workers run no step marked `spend` |
-| The binary size target, and bands for every budget except boot, idle overhead, a build with nothing changed, `ap --version`, and the binary | Those budgets are recorded, and don't fail |
+| The binary size target | The binary is left out of the budgets score, and only its band can fail it |
 | Whether agents get their own GitHub account. Everyone acts as the owner's account today, so no program can tell an agent from the owner | The guards stop mistakes, not an agent that ignores its rules |
 | Running workers inside `ap` agents once step 12 passes, which needs nested KVM | Workers run on the host |

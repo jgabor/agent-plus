@@ -492,21 +492,18 @@ impl Socket {
             .map_err(not_inserted)?;
         self.display.set_nonblocking(true)?;
         handle
-            .insert_source(
-                readable(self.display),
-                |_, socket, state: &mut State| {
-                    loop {
-                        match socket.accept() {
-                            Ok((stream, _)) => {
-                                take(&mut state.display, state.init.as_ref(), stream)?;
-                            }
-                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                            Err(error) => return Err(error),
+            .insert_source(readable(self.display), |_, socket, state: &mut State| {
+                loop {
+                    match socket.accept() {
+                        Ok((stream, _)) => {
+                            take(&mut state.display, state.init.as_ref(), stream)?;
                         }
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(error) => return Err(error),
                     }
-                    Ok(PostAction::Continue)
-                },
-            )
+                }
+                Ok(PostAction::Continue)
+            })
             .map_err(not_inserted)?;
         handle
             .insert_source(readable(self.bus), move |_, bus, _| {

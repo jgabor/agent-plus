@@ -5013,7 +5013,7 @@ fn a_remote_skill_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it
 /// From #1225: the remote holds 257 skills. Without names, `ap build`
 /// fails before it reads any `SKILL.md`, and with two of them named, it
 /// installs those two. A name that none has fails as it would with fewer.
-/// Under Codex, the 256 skills inside `s000` are skills of their own too.
+/// Under Codex, the 256 skills inside `s001` are skills of their own too.
 // spec(SKILL): It fails the same way when it would install more than 256 skills.
 #[test]
 fn a_remote_skill_source_installs_at_most_256_skills() {
@@ -5023,7 +5023,7 @@ fn a_remote_skill_source_installs_at_most_256_skills() {
             skill(&work.join(format!("skills/s{at:03}")));
         }
         for at in 0..256 {
-            skill(&work.join(format!("skills/s000/n{at:03}")));
+            skill(&work.join(format!("skills/s001/n{at:03}")));
         }
         common::repo::run(work, &["add", "."]);
     });
@@ -5050,7 +5050,7 @@ fn a_remote_skill_source_installs_at_most_256_skills() {
     assert_eq!(output.status.code(), Some(1), "{message}");
     assert!(message.contains("no skill is named `nope`"), "{message}");
 
-    let codex = format!("AGENT codex:0.171.0\nOS minimal\nSKILL {url} s000\n");
+    let codex = format!("AGENT codex:0.171.0\nOS minimal\nSKILL {url} s001\n");
     scratch.write_agentfile(&dir, &codex);
     let output = scratch.ap(&dir, &["build"]);
     let message = stderr(&output);

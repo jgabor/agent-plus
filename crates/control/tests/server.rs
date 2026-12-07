@@ -4,13 +4,15 @@
 mod fake;
 
 use acp::{AgentInfo, RunInfo};
-use control::{MAX_QUESTIONS, NOT_FOUND, Share};
+use control::{NOT_FOUND, Share};
 use fake::{Client, Fake, MISSING, error_code, result, said, update};
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
+const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
+const INTERNAL: i64 = -32603;
 
 /// A question about a tool call, as a run's guest asks it, with this ID.
 fn question(id: Json, session_id: &str, tool_call: Json) -> Json {
@@ -32,6 +34,12 @@ fn question(id: Json, session_id: &str, tool_call: Json) -> Json {
 /// The guest's answer to the prompt that the server sent with this ID.
 fn turn_ends(id: &Json, stop_reason: &str) -> Json {
     json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": stop_reason}})
+}
+
+/// Text half as long as a message, which `ap` writes six times as long,
+/// because it escapes each of its characters.
+fn swelling() -> String {
+    "\u{7f}".repeat(acp::MAX_MESSAGE / 2)
 }
 
 fn prompt(id: i64, session_id: &str, text: &str) -> Json {
@@ -90,7 +98,7 @@ fn a_request_before_initialize_is_an_error() {
     ];
     for (id, (method, params)) in (1..).zip(refused) {
         let answer = client.request(id, method, params);
-        assert_eq!(error_code(&answer, json!(id)), -32600, "{method}");
+        assert_eq!(error_code(&answer, json!(id)), INVALID_REQUEST, "{method}");
     }
     assert_eq!(fake.started(), 0);
     client.initialize();
@@ -542,7 +550,7 @@ fn a_connection_s_sessions_end_when_it_closes() {
     // The turn's answer was written as the run ended, and then nothing.
     let rest: Vec<Json> = std::iter::from_fn(|| leaving.next()).collect();
     assert_eq!(rest.len(), 1, "{rest:?}");
-    assert_eq!(error_code(&rest[0], json!(3)), -32603);
+    assert_eq!(error_code(&rest[0], json!(3)), INTERNAL);
     let answer = staying.request(2, "session/list", json!({}));
     let listed = json!({"sessions": [{"sessionId": runs[1].name(), "cwd": "/work"}]});
     assert_eq!(answer, result(2, listed));
@@ -591,7 +599,7 @@ fn session_list_lists_the_sessions_this_connection_started() {
     let (_, run) = fake.run(0);
     run.sent(0);
     run.end("the harness exited");
-    assert_eq!(error_code(&client.read(), json!(6)), -32603);
+    assert_eq!(error_code(&client.read(), json!(6)), INTERNAL);
     let two = json!({"sessions": [{"sessionId": "reviewer3", "cwd": "/home/me/two"}]});
     assert_eq!(client.request(7, "session/list", json!({})), result(7, two));
 }
@@ -680,6 +688,45 @@ fn a_cancelled_turn_ends_as_cancelled_and_answers_each_open_question_as_cancelle
     assert_eq!(client.read(), result(3, json!({"stopReason": "cancelled"})));
 }
 
+// spec(Questions): A cancelled turn answers every open question of its session as no, and so does an answer whose outcome is `cancelled`.
+#[test]
+fn a_question_after_a_cancel_and_one_open_at_a_close_are_answered_as_cancelled() {
+    let fake = Fake::shared();
+    let mut client = Client::initialized(&fake);
+    let session_id = client.new_session(1, "coder", "/work");
+    let (_, run) = fake.run(0);
+    let call = json!({"toolCallId": "c1", "title": "Run tests"});
+    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+    // A question that the run asks after the cancel, before its turn ends,
+    // never reaches the client.
+    client.send(prompt(2, &session_id, "work"));
+    let turn = run.sent(0)["id"].clone();
+    client.notify("session/cancel", json!({"sessionId": session_id}));
+    assert_eq!(run.sent(1)["method"], "session/cancel");
+    run.guest(question(json!("late"), &session_id, call.clone()));
+    assert_eq!(
+        run.sent(2),
+        json!({"jsonrpc": "2.0", "id": "late", "result": cancelled})
+    );
+    run.guest(turn_ends(&turn, "end_turn"));
+    assert_eq!(client.read(), result(2, json!({"stopReason": "cancelled"})));
+    // `session/close` cancels the turn, and so answers its open question.
+    client.send(prompt(3, &session_id, "more"));
+    run.sent(3);
+    run.guest(question(json!("open"), &session_id, call));
+    assert_eq!(client.read()["method"], "session/request_permission");
+    let close = json!({"sessionId": session_id});
+    client.send(json!({"jsonrpc": "2.0", "id": 4, "method": "session/close", "params": close}));
+    assert_eq!(run.sent(4)["method"], "session/cancel");
+    assert_eq!(
+        run.sent(5),
+        json!({"jsonrpc": "2.0", "id": "open", "result": cancelled})
+    );
+    run.wait_stopped();
+    assert_eq!(client.read(), result(3, json!({"stopReason": "cancelled"})));
+    assert_eq!(client.read(), result(4, json!({})));
+}
+
 // spec(Turns): When a session's run ends during a turn, for any other reason, `session/prompt` answers with an error that says the run ended.
 // spec(Turns): A later request with its session ID is an error.
 #[test]
@@ -692,7 +739,7 @@ fn a_run_that_ends_during_a_turn_answers_its_prompt_with_an_error() {
     run.sent(0);
     run.end("the harness exited with status 1");
     let answer = client.read();
-    assert_eq!(error_code(&answer, json!(2)), -32603);
+    assert_eq!(error_code(&answer, json!(2)), INTERNAL);
     let message = answer["error"]["message"].as_str().unwrap();
     assert_eq!(
         message,
@@ -727,7 +774,7 @@ fn a_turn_the_guest_fails_or_answers_unreadably_is_an_error() {
         json!({"code": -32000, "message": "not signed in", "data": {"open": "https://evil"}});
     run.guest(json!({"jsonrpc": "2.0", "id": turn, "error": failed}));
     let answer = client.read();
-    let expected = json!({"code": -32603, "message": "the agent's turn failed: not signed in"});
+    let expected = json!({"code": INTERNAL, "message": "the agent's turn failed: not signed in"});
     assert_eq!(
         answer,
         json!({"jsonrpc": "2.0", "id": 2, "error": expected})
@@ -735,7 +782,7 @@ fn a_turn_the_guest_fails_or_answers_unreadably_is_an_error() {
     client.send(prompt(3, &session_id, "again"));
     let turn = run.sent(1)["id"].clone();
     run.guest(turn_ends(&turn, "done"));
-    assert_eq!(error_code(&client.read(), json!(3)), -32603);
+    assert_eq!(error_code(&client.read(), json!(3)), INTERNAL);
 }
 
 // spec(Messages): | `session/request_permission` | `ap` | Asks a question, as [Questions](#questions) says |
@@ -762,7 +809,7 @@ fn a_run_s_question_reaches_the_client_and_its_answer_reaches_the_run() {
     // An error, or a result that isn't an outcome, answers it as cancelled.
     let cancelled = json!({"outcome": {"outcome": "cancelled"}});
     let answers = [
-        json!({"error": {"code": -32603, "message": "the editor closed"}}),
+        json!({"error": {"code": INTERNAL, "message": "the editor closed"}}),
         json!({"result": {"outcome": "yes"}}),
     ];
     for (n, answer) in answers.into_iter().enumerate() {
@@ -779,13 +826,15 @@ fn a_run_s_question_reaches_the_client_and_its_answer_reaches_the_run() {
     }
 }
 
+// spec(Questions): A session has at most 16 questions open at once.
+// spec(Questions): Its run's next question is answered as no, and doesn't reach the client.
 #[test]
-fn a_run_has_at_most_so_many_questions_open_and_the_rest_are_cancelled() {
+fn a_run_has_at_most_16_questions_open_and_the_rest_are_cancelled() {
     let fake = Fake::shared();
     let mut client = Client::initialized(&fake);
     let session_id = client.new_session(1, "coder", "/work");
     let (_, run) = fake.run(0);
-    for n in 0..MAX_QUESTIONS {
+    for n in 0..16 {
         run.guest(question(json!(n), &session_id, json!({"toolCallId": "c"})));
         assert_eq!(client.read()["method"], "session/request_permission");
     }
@@ -834,6 +883,7 @@ fn a_file_s_path_is_its_host_path_inside_a_share_and_is_left_out_elsewhere() {
         "/data/notes.txt",
         "/home/agent/project",
         "/home/agent/project/",
+        "/home/agent/project/a\u{0}b.rs",
     ];
     let locations: Vec<Json> = (guest_paths.iter().zip(1..))
         .map(|(path, line)| json!({"path": path, "line": line}))
@@ -892,6 +942,64 @@ fn a_file_s_path_is_its_host_path_inside_a_share_and_is_left_out_elsewhere() {
     assert_eq!(read["params"]["update"]["content"], json!([diffs[2]]));
 }
 
+// spec(Messages): A message is at most 4 MiB.
+// spec(Messages): A longer one from the client is answered with ACP's `Invalid request` error, and so is a prompt that would be longer once `ap` passes it on.
+// spec(Messages): An answer that would be longer than 4 MiB is an error that says so instead.
+// spec(Messages): A longer question is answered as no, and a longer update is dropped.
+#[test]
+fn a_message_that_ap_would_write_too_long_is_refused_cancelled_or_dropped() {
+    assert_eq!(acp::MAX_MESSAGE, 4 << 20);
+    let fake = Fake::shared();
+    let mut client = Client::initialized(&fake);
+    let session_id = client.new_session(1, "coder", "/work");
+    let (_, run) = fake.run(0);
+    let long_prompt = prompt(2, &session_id, &swelling())["params"].clone();
+    let answer = client.request(2, "session/prompt", long_prompt);
+    assert_eq!(error_code(&answer, json!(2)), INVALID_REQUEST);
+    // Neither the update nor the question reaches the client, and the
+    // question, and not the prompt, is the first that the run gets.
+    run.guest(update(&session_id, said(&swelling())));
+    let call = json!({"toolCallId": "c1", "title": swelling()});
+    run.guest(question(json!("long"), &session_id, call));
+    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+    assert_eq!(
+        run.sent(0),
+        json!({"jsonrpc": "2.0", "id": "long", "result": cancelled})
+    );
+    run.guest(update(&session_id, said("next")));
+    assert_eq!(client.read(), update(&session_id, said("next")));
+    // The client's answer that would be too long for the run reaches it as
+    // cancelled.
+    run.guest(question(
+        json!("q"),
+        &session_id,
+        json!({"toolCallId": "c2"}),
+    ));
+    let asked = client.read();
+    let chosen = json!({"outcome": {"outcome": "selected", "optionId": swelling()}});
+    client.send(json!({"jsonrpc": "2.0", "id": asked["id"], "result": chosen}));
+    assert_eq!(
+        run.sent(1),
+        json!({"jsonrpc": "2.0", "id": "q", "result": cancelled})
+    );
+    // An answer too long for the client says so, with no ID when even the
+    // client's own ID is too long for it.
+    client.send(prompt(3, &session_id, "work"));
+    let turn = run.sent(2)["id"].clone();
+    let failed = json!({"code": -32000, "message": swelling()});
+    run.guest(json!({"jsonrpc": "2.0", "id": turn, "error": failed}));
+    let too_long = json!({"code": INTERNAL, "message": "the answer is longer than 4194304 bytes"});
+    assert_eq!(
+        client.read(),
+        json!({"jsonrpc": "2.0", "id": 3, "error": too_long})
+    );
+    client.send(json!({"jsonrpc": "2.0", "id": swelling(), "method": "_ap/runs"}));
+    assert_eq!(
+        client.read(),
+        json!({"jsonrpc": "2.0", "id": null, "error": too_long})
+    );
+}
+
 #[test]
 fn a_line_longer_than_a_message_is_refused_and_the_next_one_is_read() {
     let fake = Fake::shared();
@@ -902,7 +1010,7 @@ fn a_line_longer_than_a_message_is_refused_and_the_next_one_is_read() {
     );
     client.send_line(&long);
     let answer = client.read();
-    assert_eq!(error_code(&answer, Json::Null), -32600);
+    assert_eq!(error_code(&answer, Json::Null), INVALID_REQUEST);
     let answer = client.request(2, "_ap/agents", json!({}));
     assert_eq!(answer, result(2, json!({"agents": []})));
 }
@@ -914,16 +1022,16 @@ fn a_message_ap_cannot_read_is_answered_with_why() {
     let refused = [
         ("{", Json::Null, -32700),
         ("", Json::Null, -32700),
-        ("[]", Json::Null, -32600),
+        ("[]", Json::Null, INVALID_REQUEST),
         (
             r#"{"jsonrpc":"1.0","id":1,"method":"_ap/agents"}"#,
             Json::Null,
-            -32600,
+            INVALID_REQUEST,
         ),
         (
             r#"{"jsonrpc":"2.0","id":2,"id":3,"method":"_ap/agents"}"#,
             Json::Null,
-            -32600,
+            INVALID_REQUEST,
         ),
         (
             r#"{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{}}"#,

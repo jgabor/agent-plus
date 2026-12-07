@@ -13,8 +13,12 @@
 //! outside every share is never given as a file's location.
 //!
 //! [`Connection`] decides what each message does, and does no I/O. It returns
-//! [`Effect`]s, which `serve` carries out. The connection has a thread that
-//! reads the client, and each session has one that reads its run.
+//! [`Effect`]s, which `serve` carries out with no lock held, and it writes
+//! each message that it passes on as a line once. A message too long to
+//! write is never cut: an answer becomes an error that says so, a question
+//! is answered as cancelled, and an update is dropped. The connection has a
+//! thread that reads the client, and each session has one that reads its
+//! run.
 
 #![forbid(unsafe_code)]
 
@@ -36,7 +40,7 @@ pub const NOT_FOUND: i32 = -32002;
 /// The most questions that one session's run can have open with the client.
 /// A question past it is answered as cancelled, so a guest that asks without
 /// end holds a bounded amount of your host's memory.
-pub const MAX_QUESTIONS: usize = 16;
+const MAX_QUESTIONS: usize = 16;
 
 /// What `ap` offers, in its answer to `initialize`.
 const CAPABILITIES: AgentCapabilities = AgentCapabilities {
@@ -73,9 +77,9 @@ pub trait Host: Sync {
 
 /// A session's run, which one thread reads while another sends it messages.
 pub trait Run: Send + Sync {
-    /// Sends `message` to the run's guest. It doesn't wait for the guest to
-    /// read it, and a run that ended drops it.
-    fn send(&self, message: &Message);
+    /// Sends `line`, one message with no line feed, to the run's guest. It
+    /// doesn't wait for the guest to read it, and a run that ended drops it.
+    fn send(&self, line: &str);
 
     /// The bytes of the next message that the run's guest sends, or why the
     /// run ended, in your host's words. It waits for one or the other.
@@ -115,12 +119,19 @@ pub struct Share {
     pub host: PathBuf,
 }
 
-/// What the server does, in the order that a [`Connection`] gives.
+/// What the server does, in the order that a [`Connection`] gives. A line is
+/// one message, at most [`acp::MAX_MESSAGE`] bytes, with no line feed.
 pub enum Effect<R> {
-    /// Writes a message to the client.
-    Write(Message),
-    /// Sends a message to a session's run.
-    Send(Arc<R>, Message),
+    /// Writes a line to the client.
+    Write(String),
+    /// Sends a line to a session's run.
+    Send(Arc<R>, String),
+    /// Answers the `_ap/agents` request with this ID with the host's agents.
+    Agents(Id),
+    /// Answers the `_ap/runs` request with this ID with the host's runs.
+    Runs(Id),
+    /// Has the host tell you something.
+    Warn(String),
     /// Asks the host to start the run that the `session/new` with this ID
     /// asks for, and gives what the host did to [`Connection::started`].
     Start(Id, Start),
@@ -139,7 +150,7 @@ pub enum Effect<R> {
 pub fn serve<H: Host>(host: &H, agent: Option<&str>, input: impl Read, output: impl Write + Send) {
     let server = Server {
         host,
-        connection: Mutex::new(Connection::new(host, agent)),
+        connection: Mutex::new(Connection::new(agent)),
         output: Mutex::new(output),
     };
     thread::scope(|scope| {
@@ -157,7 +168,7 @@ pub fn serve<H: Host>(host: &H, agent: Option<&str>, input: impl Read, output: i
 /// What the threads of one connection share.
 struct Server<'a, H: Host, W> {
     host: &'a H,
-    connection: Mutex<Connection<'a, H>>,
+    connection: Mutex<Connection<'a, H::Run>>,
     output: Mutex<W>,
 }
 
@@ -171,8 +182,15 @@ impl<H: Host, W: Write + Send> Server<'_, H, W> {
     ) {
         for effect in effects {
             match effect {
-                Effect::Write(message) => self.write(&message),
-                Effect::Send(run, message) => run.send(&message),
+                Effect::Write(line) => self.write(&line),
+                Effect::Send(run, line) => run.send(&line),
+                Effect::Agents(id) => {
+                    let mut agents = self.host.agents();
+                    agents.sort_by(|one, other| one.name.cmp(&other.name));
+                    self.write(&response(id, Ok(Answer::Agents(agents))));
+                }
+                Effect::Runs(id) => self.write(&response(id, Ok(Answer::Runs(self.host.runs())))),
+                Effect::Warn(warning) => self.host.warn(&warning),
                 Effect::Start(id, start) => {
                     let started = self.host.start(&start);
                     let effects = lock(&self.connection).started(id, start, started);
@@ -200,16 +218,12 @@ impl<H: Host, W: Write + Send> Server<'_, H, W> {
         }
     }
 
-    /// Writes `message` to the client on a line of its own. A message too
-    /// long to write, as an update that host paths made longer, is dropped,
-    /// and so is one that the client can no longer read.
-    fn write(&self, message: &Message) {
-        let Ok(mut line) = message.write() else {
-            return;
-        };
-        line.push('\n');
+    /// Writes `line` to the client, with its line feed, or nothing once the
+    /// client can no longer read.
+    fn write(&self, line: &str) {
         let mut output = lock(&self.output);
-        if output.write_all(line.as_bytes()).is_ok() {
+        let written = (output.write_all(line.as_bytes())).and_then(|()| output.write_all(b"\n"));
+        if written.is_ok() {
             output.flush().ok();
         }
     }
@@ -255,14 +269,13 @@ fn read_line(input: &mut impl BufRead) -> Option<Result<Vec<u8>, Refusal>> {
 /// One client's connection: the sessions it started, and what their runs
 /// have asked and been asked. It decides what each message does, and does no
 /// I/O.
-pub struct Connection<'a, H: Host> {
-    host: &'a H,
+pub struct Connection<'a, R> {
     /// The agent that `ap acp` runs, or `None` for `ap api`.
     agent: Option<&'a str>,
     initialized: bool,
     /// The sessions that this connection started, by ID, until each one's
     /// run ends.
-    sessions: BTreeMap<String, Session<H::Run>>,
+    sessions: BTreeMap<String, Session<R>>,
     /// The ID of the last request that the server sent, to the client or to
     /// a run.
     sent: i64,
@@ -288,12 +301,11 @@ struct Prompt {
     cancelled: bool,
 }
 
-impl<'a, H: Host> Connection<'a, H> {
+impl<'a, R> Connection<'a, R> {
     /// A connection of `ap acp` when `agent` is given, and of `ap api` when
     /// it isn't.
-    pub fn new(host: &'a H, agent: Option<&'a str>) -> Self {
+    pub fn new(agent: Option<&'a str>) -> Self {
         Connection {
-            host,
             agent,
             initialized: false,
             sessions: BTreeMap::new(),
@@ -303,7 +315,7 @@ impl<'a, H: Host> Connection<'a, H> {
 
     /// What a message from the client does, or what answers one that
     /// `acp::read` refused.
-    pub fn from_client(&mut self, message: Result<Message, Refusal>) -> Vec<Effect<H::Run>> {
+    pub fn from_client(&mut self, message: Result<Message, Refusal>) -> Vec<Effect<R>> {
         match message {
             Ok(Message::Request { id, request }) => self.request(id, request),
             Ok(Message::Notification(Notification::Cancel { session_id })) => {
@@ -327,7 +339,7 @@ impl<'a, H: Host> Connection<'a, H> {
         }
     }
 
-    fn request(&mut self, id: Id, request: Request) -> Vec<Effect<H::Run>> {
+    fn request(&mut self, id: Id, request: Request) -> Vec<Effect<R>> {
         let answered = match request {
             Request::Initialize { .. } => {
                 self.initialized = true;
@@ -357,17 +369,13 @@ impl<'a, H: Host> Connection<'a, H> {
                     })
                     .collect(),
             }),
-            Request::Agents => {
-                let mut agents = self.host.agents();
-                agents.sort_by(|one, other| one.name.cmp(&other.name));
-                Ok(Answer::Agents(agents))
-            }
-            Request::Runs => Ok(Answer::Runs(self.host.runs())),
+            Request::Agents => return vec![Effect::Agents(id)],
+            Request::Runs => return vec![Effect::Runs(id)],
         };
         vec![answer(id, answered)]
     }
 
-    fn new_session(&mut self, id: Id, new: NewSession) -> Vec<Effect<H::Run>> {
+    fn new_session(&mut self, id: Id, new: NewSession) -> Vec<Effect<R>> {
         let refuse = |why: String| vec![answer(id.clone(), Err(error(Error::INVALID_PARAMS, why)))];
         if !new.additional_directories.is_empty() {
             return refuse("a session takes no additionalDirectories".into());
@@ -387,11 +395,12 @@ impl<'a, H: Host> Connection<'a, H> {
                 return refuse("session/new names its agent in _meta, as ap/agent".into());
             }
         };
+        let mut effects = Vec::new();
         if !new.mcp_servers.is_empty() {
-            self.host.warn(&format!(
+            effects.push(Effect::Warn(format!(
                 "ap starts none of the {} MCP servers that the client sent, because an agent's MCP servers come from its Agentfile",
                 new.mcp_servers.len()
-            ));
+            )));
         }
         let start = Start {
             agent,
@@ -399,7 +408,8 @@ impl<'a, H: Host> Connection<'a, H> {
             network: new.network,
             share: new.share,
         };
-        vec![Effect::Start(id, start)]
+        effects.push(Effect::Start(id, start));
+        effects
     }
 
     /// What the server does once the host started the run that the
@@ -408,8 +418,8 @@ impl<'a, H: Host> Connection<'a, H> {
         &mut self,
         id: Id,
         start: Start,
-        started: Result<Started<H::Run>, Error>,
-    ) -> Vec<Effect<H::Run>> {
+        started: Result<Started<R>, Error>,
+    ) -> Vec<Effect<R>> {
         let started = match started {
             Ok(started) => started,
             Err(failed) => return vec![answer(id, Err(failed))],
@@ -432,11 +442,26 @@ impl<'a, H: Host> Connection<'a, H> {
         ]
     }
 
-    fn prompt(&mut self, id: Id, session_id: &str, prompt: Vec<Content>) -> Vec<Effect<H::Run>> {
+    fn prompt(&mut self, id: Id, session_id: &str, prompt: Vec<Content>) -> Vec<Effect<R>> {
         let Some(session) = self.sessions.get_mut(session_id) else {
             return vec![not_found(id, session_id)];
         };
         let sent = next(&mut self.sent);
+        let request = Request::Prompt {
+            session_id: session_id.to_string(),
+            prompt,
+        };
+        let Ok(line) = (Message::Request {
+            id: Id::Number(sent),
+            request,
+        })
+        .write() else {
+            let why = format!(
+                "the prompt is longer than {} bytes once ap passes it on",
+                acp::MAX_MESSAGE
+            );
+            return vec![answer(id, Err(error(Error::INVALID_REQUEST, why)))];
+        };
         session.prompts.insert(
             sent,
             Prompt {
@@ -444,22 +469,12 @@ impl<'a, H: Host> Connection<'a, H> {
                 cancelled: false,
             },
         );
-        let request = Request::Prompt {
-            session_id: session_id.to_string(),
-            prompt,
-        };
-        vec![Effect::Send(
-            session.run.clone(),
-            Message::Request {
-                id: Id::Number(sent),
-                request,
-            },
-        )]
+        vec![Effect::Send(session.run.clone(), line)]
     }
 
     /// Cancels the session's turn, and answers each question that its run
     /// asked as cancelled, as ACP asks a client to.
-    fn cancel(&mut self, session_id: &str) -> Vec<Effect<H::Run>> {
+    fn cancel(&mut self, session_id: &str) -> Vec<Effect<R>> {
         let Some(session) = self.sessions.get_mut(session_id) else {
             return Vec::new();
         };
@@ -470,30 +485,29 @@ impl<'a, H: Host> Connection<'a, H> {
             session_id: session_id.to_string(),
         };
         let questions = mem::take(&mut session.questions).into_values();
-        let mut effects = vec![Effect::Send(
-            session.run.clone(),
-            Message::Notification(cancel),
-        )];
-        effects.extend(questions.map(|asked| outcome(&session.run, asked, Outcome::Cancelled)));
-        effects
+        let cancel = Message::Notification(cancel).write().ok();
+        let run = &session.run;
+        let cancel = cancel.map(|line| Effect::Send(run.clone(), line));
+        let answers = questions.filter_map(|asked| outcome(run, asked, Outcome::Cancelled));
+        cancel.into_iter().chain(answers).collect()
     }
 
-    /// Stops the session's run, and answers once it has ended, after its turn
-    /// ends as cancelled, as ACP asks of `session/close`.
-    fn close(&mut self, id: Id, session_id: &str) -> Vec<Effect<H::Run>> {
+    /// Cancels the session's turn, stops its run, and answers once the run
+    /// has ended, after the turn ends as cancelled, as ACP asks of
+    /// `session/close`.
+    fn close(&mut self, id: Id, session_id: &str) -> Vec<Effect<R>> {
+        let mut effects = self.cancel(session_id);
         let Some(session) = self.sessions.get_mut(session_id) else {
             return vec![not_found(id, session_id)];
         };
-        for prompt in session.prompts.values_mut() {
-            prompt.cancelled = true;
-        }
         session.closes.push(id);
-        vec![Effect::Stop(session.run.clone())]
+        effects.push(Effect::Stop(session.run.clone()));
+        effects
     }
 
     /// Passes the client's answer to a question on to the run that asked it.
     /// An answer that isn't an outcome is taken as cancelled.
-    fn answered(&mut self, id: &Id, result: Result<Value, Error>) -> Vec<Effect<H::Run>> {
+    fn answered(&mut self, id: &Id, result: Result<Value, Error>) -> Vec<Effect<R>> {
         let Id::Number(id) = id else {
             return Vec::new();
         };
@@ -507,13 +521,15 @@ impl<'a, H: Host> Connection<'a, H> {
             Ok(Ok(Answer::RequestPermission(chosen))) => chosen,
             _ => Outcome::Cancelled,
         };
-        vec![outcome(run, asked, chosen)]
+        outcome(run, asked, chosen).into_iter().collect()
     }
 
     /// What a message from the run of the session with this ID does: it is
     /// passed on to the client if it is an update, a question, or the answer
-    /// to a prompt, and dropped otherwise.
-    pub fn from_run(&mut self, session_id: &str, bytes: &[u8]) -> Vec<Effect<H::Run>> {
+    /// to a prompt, and dropped otherwise. A question is answered as
+    /// cancelled instead while the turn is cancelled, when the session has
+    /// as many open as it can, and when it is too long to write.
+    pub fn from_run(&mut self, session_id: &str, bytes: &[u8]) -> Vec<Effect<R>> {
         let Some(session) = self.sessions.get_mut(session_id) else {
             return Vec::new();
         };
@@ -525,26 +541,37 @@ impl<'a, H: Host> Connection<'a, H> {
             Message::Notification(Notification::Update { update, .. }) => {
                 let update = on_host(update, &session.shares);
                 let update = Notification::Update { session_id, update };
-                vec![Effect::Write(Message::Notification(update))]
+                let line = Message::Notification(update).write().ok();
+                line.map(Effect::Write).into_iter().collect()
             }
             Message::Request {
                 id,
                 request: Request::RequestPermission(asked),
             } => {
-                if session.questions.len() >= MAX_QUESTIONS {
-                    return vec![outcome(&session.run, id, Outcome::Cancelled)];
+                let cancelled = !session.closes.is_empty()
+                    || session.prompts.values().any(|prompt| prompt.cancelled);
+                if cancelled || session.questions.len() >= MAX_QUESTIONS {
+                    return outcome(&session.run, id, Outcome::Cancelled)
+                        .into_iter()
+                        .collect();
                 }
                 let sent = next(&mut self.sent);
-                session.questions.insert(sent, id);
                 let asked = RequestPermission {
                     session_id,
                     tool_call: call_on_host(asked.tool_call, &session.shares),
                     options: asked.options,
                 };
-                vec![Effect::Write(Message::Request {
+                let Ok(line) = (Message::Request {
                     id: Id::Number(sent),
                     request: Request::RequestPermission(asked),
-                })]
+                })
+                .write() else {
+                    return outcome(&session.run, id, Outcome::Cancelled)
+                        .into_iter()
+                        .collect();
+                };
+                session.questions.insert(sent, id);
+                vec![Effect::Write(line)]
             }
             Message::Response {
                 id: Id::Number(sent),
@@ -575,7 +602,7 @@ impl<'a, H: Host> Connection<'a, H> {
     /// What the end of the run of the session with this ID does. Its turn
     /// ends, as cancelled if the client cancelled it, and otherwise with an
     /// error that says why the run ended.
-    pub fn ended(&mut self, session_id: &str, why: &str) -> Vec<Effect<H::Run>> {
+    pub fn ended(&mut self, session_id: &str, why: &str) -> Vec<Effect<R>> {
         let Some(session) = self.sessions.remove(session_id) else {
             return Vec::new();
         };
@@ -597,7 +624,7 @@ impl<'a, H: Host> Connection<'a, H> {
 
     /// What the client's hanging up does: it stops the run of each session
     /// that the connection started.
-    pub fn hang_up(&mut self) -> Vec<Effect<H::Run>> {
+    pub fn hang_up(&mut self) -> Vec<Effect<R>> {
         let sessions = self.sessions.values();
         sessions
             .map(|session| Effect::Stop(session.run.clone()))
@@ -621,8 +648,36 @@ fn error(code: i32, message: impl Into<String>) -> Error {
 
 /// The answer to the client's request with this ID.
 fn answer<R>(id: Id, answered: Result<Answer, Error>) -> Effect<R> {
+    Effect::Write(response(id, answered))
+}
+
+/// The line that answers the client's request with this ID. One too long to
+/// write is an error that says so, which has no ID if the client's own ID is
+/// too long for it.
+fn response(id: Id, answered: Result<Answer, Error>) -> String {
+    let too_long = || {
+        let why = format!("the answer is longer than {} bytes", acp::MAX_MESSAGE);
+        Err(error(Error::INTERNAL, why))
+    };
     let result = answered.map(|answer| answer.value());
-    Effect::Write(Message::Response { id, result })
+    let line = (Message::Response {
+        id: id.clone(),
+        result,
+    })
+    .write()
+    .or_else(|_| {
+        let result = too_long();
+        Message::Response { id, result }.write()
+    })
+    .or_else(|_| {
+        let result = too_long();
+        Message::Response {
+            id: Id::Null,
+            result,
+        }
+        .write()
+    });
+    line.expect("an error with no ID is short")
 }
 
 fn not_found<R>(id: Id, session_id: &str) -> Effect<R> {
@@ -630,10 +685,17 @@ fn not_found<R>(id: Id, session_id: &str) -> Effect<R> {
     answer(id, Err(error(NOT_FOUND, why)))
 }
 
-/// The answer to the question that a run asked with this ID.
-fn outcome<R>(run: &Arc<R>, asked: Id, chosen: Outcome) -> Effect<R> {
-    let result = Ok(Answer::RequestPermission(chosen).value());
-    Effect::Send(run.clone(), Message::Response { id: asked, result })
+/// The answer to the question that a run asked with this ID, as cancelled if
+/// the chosen outcome makes it too long to write. None if the run's own ID
+/// is too long for any answer.
+fn outcome<R>(run: &Arc<R>, asked: Id, chosen: Outcome) -> Option<Effect<R>> {
+    let answer = |chosen| {
+        let result = Ok(Answer::RequestPermission(chosen).value());
+        let id = asked.clone();
+        Message::Response { id, result }.write().ok()
+    };
+    let line = answer(chosen).or_else(|| answer(Outcome::Cancelled))?;
+    Some(Effect::Send(run.clone(), line))
 }
 
 /// Why `acp::read` refused a message from the client, as its error says.
@@ -698,10 +760,10 @@ fn contents(content: Vec<ToolContent>, shares: &[Share]) -> Vec<ToolContent> {
 }
 
 /// The host path of `path`, a guest path, if it is absolute, has no `.`,
-/// `..`, or empty name in it, and is inside a share.
+/// `..`, or empty name in it, nor a NUL, and is inside a share.
 fn host_path(path: &str, shares: &[Share]) -> Option<String> {
     let mut names = path.strip_prefix('/')?.split('/');
-    if names.any(|name| matches!(name, "" | "." | "..")) {
+    if names.any(|name| matches!(name, "" | "." | "..") || name.contains('\0')) {
         return None;
     }
     shares.iter().find_map(|share| {

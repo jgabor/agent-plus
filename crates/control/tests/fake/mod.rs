@@ -4,7 +4,7 @@
 
 #![allow(dead_code, reason = "each test file uses its own part of the fake")]
 
-use acp::{AgentInfo, Error, Message, RunInfo};
+use acp::{AgentInfo, Error, RunInfo};
 use control::{Host, Run, Share, Start, Started};
 use serde_json::{Value as Json, json};
 use std::io::{BufRead, BufReader, Write};
@@ -149,7 +149,7 @@ struct Inner {
     name: String,
     guest: Sender<Result<Vec<u8>, String>>,
     from_guest: Mutex<Receiver<Result<Vec<u8>, String>>>,
-    sent: Watched<Vec<Message>>,
+    sent: Watched<Vec<String>>,
     stopped: Watched<bool>,
 }
 
@@ -186,8 +186,8 @@ impl FakeRun {
 
     /// The `n`th message that the server sent the run, once it has, as JSON.
     pub fn sent(&self, n: usize) -> Json {
-        let message = self.0.sent.wait(|sent| sent.get(n).cloned());
-        serde_json::from_str(&message.write().unwrap()).unwrap()
+        let line = self.0.sent.wait(|sent| sent.get(n).cloned());
+        serde_json::from_str(&line).unwrap()
     }
 
     /// How many messages the server has sent the run.
@@ -207,8 +207,8 @@ impl FakeRun {
 }
 
 impl Run for FakeRun {
-    fn send(&self, message: &Message) {
-        self.0.sent.change(|sent| sent.push(message.clone()));
+    fn send(&self, line: &str) {
+        self.0.sent.change(|sent| sent.push(line.to_string()));
     }
 
     fn receive(&self) -> Result<Vec<u8>, String> {
@@ -251,7 +251,8 @@ impl Client {
         thread::spawn(move || {
             let input = theirs.try_clone().unwrap();
             control::serve(&*fake, agent.as_deref(), input, theirs);
-            done.send(()).unwrap();
+            // A test that is done with the client no longer waits.
+            done.send(()).ok();
         });
         Client {
             to_server: ours.try_clone().unwrap(),

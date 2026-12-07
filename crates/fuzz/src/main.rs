@@ -2622,7 +2622,7 @@ impl control::Host for ControlHost {
 struct ControlRun;
 
 impl control::Run for ControlRun {
-    fn send(&self, _: &acp::Message) {}
+    fn send(&self, _: &str) {}
 
     fn receive(&self) -> Result<Vec<u8>, String> {
         Err("the target ends each run itself".into())
@@ -2648,8 +2648,9 @@ struct Connected {
 /// line comes from the client, but one that starts with `>`, which the
 /// newest session's run sends, and one that starts with `!`, which ends the
 /// oldest session's run. An input that starts with `@` is a connection of
-/// `ap acp`, which runs `coder`. The client gets only updates and questions
-/// about sessions it started, with each file inside the share, and answers.
+/// `ap acp`, which runs `coder`. The client and each run get lines that
+/// `acp::read` takes. The client gets only updates and questions about
+/// sessions it started, with each file inside the share, and answers.
 /// Once it hangs up and each run has ended, each request it sent has been
 /// answered once. A run gets only prompts, cancels, and answers to its
 /// questions. Returns how many sessions started.
@@ -2659,7 +2660,7 @@ fn control_input(input: &str) -> usize {
         Some(input) => (Some("coder"), input),
         None => (None, input),
     };
-    let mut connection = control::Connection::new(&host, agent);
+    let mut connection = control::Connection::new(agent);
     let mut served = Connected::default();
     for line in input.split('\n') {
         let effects = if let Some(sent) = line.strip_prefix('>') {
@@ -2704,13 +2705,15 @@ impl Connected {
     fn perform(
         &mut self,
         host: &ControlHost,
-        connection: &mut control::Connection<ControlHost>,
+        connection: &mut control::Connection<ControlRun>,
         effects: Vec<control::Effect<ControlRun>>,
     ) {
         for effect in effects {
             match effect {
-                control::Effect::Write(message) => self.client_gets(&message),
-                control::Effect::Send(_, message) => run_gets(&message),
+                control::Effect::Write(line) => self.client_gets(&line),
+                control::Effect::Send(_, line) => run_gets(&line),
+                control::Effect::Agents(id) | control::Effect::Runs(id) => self.answers(&id),
+                control::Effect::Warn(_) => {}
                 control::Effect::Start(id, start) => {
                     let started = control::Host::start(host, &start);
                     let effects = connection.started(id, start, started);
@@ -2725,9 +2728,14 @@ impl Connected {
         }
     }
 
-    fn client_gets(&mut self, message: &acp::Message) {
-        let written = (message.write())
-            .unwrap_or_else(|refusal| panic!("the client gets what can't be written: {refusal:?}"));
+    fn answers(&mut self, id: &acp::Id) {
+        if *id != acp::Id::Null {
+            *self.answered.entry(format!("{id:?}")).or_default() += 1;
+        }
+    }
+
+    fn client_gets(&mut self, written: &str) {
+        let message = &read_line(written);
         let session = |session_id: &String| {
             assert!(self.started.contains(session_id), "{written}");
         };
@@ -2735,10 +2743,10 @@ impl Connected {
             acp::Message::Notification(acp::Notification::Update { session_id, update }) => {
                 session(session_id);
                 if let acp::SessionUpdate::ToolCall(call) = update {
-                    on_host(Some(&call.locations), Some(&call.content), &written);
+                    on_host(Some(&call.locations), Some(&call.content), written);
                 }
                 if let acp::SessionUpdate::ToolCallUpdate(call) = update {
-                    on_host(call.locations.as_ref(), call.content.as_ref(), &written);
+                    on_host(call.locations.as_ref(), call.content.as_ref(), written);
                 }
             }
             acp::Message::Request {
@@ -2747,13 +2755,9 @@ impl Connected {
             } => {
                 session(&asked.session_id);
                 let call = &asked.tool_call;
-                on_host(call.locations.as_ref(), call.content.as_ref(), &written);
+                on_host(call.locations.as_ref(), call.content.as_ref(), written);
             }
-            acp::Message::Response { id, .. } => {
-                if *id != acp::Id::Null {
-                    *self.answered.entry(format!("{id:?}")).or_default() += 1;
-                }
-            }
+            acp::Message::Response { id, .. } => self.answers(id),
             _ => panic!("the client gets {written}"),
         }
     }
@@ -2786,10 +2790,14 @@ fn on_host(
 
 /// Checks that a run gets only a prompt, a cancel, or an answer to its
 /// question.
-fn run_gets(message: &acp::Message) {
-    let written = (message.write())
-        .unwrap_or_else(|refusal| panic!("a run gets what can't be written: {refusal:?}"));
-    match message {
+/// The message on `line`, which a client or a run gets.
+fn read_line(line: &str) -> acp::Message {
+    assert!(!line.contains('\n'), "{line}");
+    acp::read(line.as_bytes()).unwrap_or_else(|refusal| panic!("{refusal:?}: {line}"))
+}
+
+fn run_gets(written: &str) {
+    match read_line(written) {
         acp::Message::Request {
             request: acp::Request::Prompt { .. },
             ..
@@ -2798,7 +2806,7 @@ fn run_gets(message: &acp::Message) {
         acp::Message::Response {
             result: Ok(result), ..
         } => {
-            let answer = acp::Answer::read(acp::Method::RequestPermission, result);
+            let answer = acp::Answer::read(acp::Method::RequestPermission, &result);
             assert!(answer.is_ok(), "{written}");
         }
         _ => panic!("a run gets {written}"),
@@ -6072,7 +6080,7 @@ mod tests {
         });
         let mut served = Connected::default();
         served.started.insert("run1".into());
-        served.client_gets(&update);
+        served.client_gets(&update.write().unwrap());
     }
 
     #[test]

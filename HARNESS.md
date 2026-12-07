@@ -1038,6 +1038,64 @@ takes it over, runs the gate, and merges or prepares the PR. That worker keeps
 the Mac's proof, as AGENTS.md says. Only the gate on Linux decides a merge, so
 no merge slot spans machines.
 
+A worker can run its gate, and its focused test runs, in a disposable sandbox
+on boat.dev, so that it doesn't wait for a place. The sandbox belongs to the
+account that `boat`, the service's CLI, is signed in to on the Linux machine.
+`cargo xtask gate --sandbox` runs the gate there, and `cargo xtask run
+--sandbox <command>` runs `cargo xtask run <command>` there. Neither takes a
+place, a lock, or a target directory on the Linux machine. The sub-issues of
+#1788 build what this part says, and until they do, a worker runs its gate on
+the Linux machine.
+
+- The sandbox tests the commit at `HEAD`. The command refuses a worktree with
+  changes, or a `HEAD` that GitHub doesn't have, with exit 2, so the worker
+  pushes first. The sandbox fetches the commits of `HEAD` and `origin/main`
+  from GitHub. The repository is public, so the fetch needs no secret.
+- The sandbox is a fork of the warm sandbox, a stopped one that holds the
+  toolchain, a clone of the repository, and the target directory of a gate
+  that passed on `main`. A fork is ready in seconds, whatever its disk holds, so the gate
+  there builds only what changed since. A fork that fails is tried again, up
+  to the [tries](#isolation-and-limits), and each try looks for the warm
+  sandbox again, because the nightly job may have replaced it.
+- The fork gets none of the account's stored secrets. It takes no snapshots,
+  so it is erased when it stops, and it stops at the end of its
+  [lifetime](#isolation-and-limits).
+- The command prints what the command in the sandbox prints, as it prints
+  it, each line on its own stream, and exits with its status. So `gate
+  --sandbox` prints the gate's own result lines. The command there gets the
+  merge timeout, as the [runner gate](#runner-gate) does, and fails when it
+  runs out.
+- The command deletes the sandbox when the command there ends. When the
+  command is stopped, however it is stopped, a guard in a session of its own,
+  as a merge's supervisor is, deletes the sandbox. If the machine stops as
+  well, the sandbox's lifetime ends it.
+- When no sandbox gives an exit status, the command says why on stderr, and
+  runs on the Linux machine as it would without `--sandbox`, so the worker
+  waits for a place as before. That happens when `boat` is missing or isn't
+  signed in, when there is no warm sandbox, when every try to fork fails, or
+  when the sandbox is lost before its command ends.
+- `xtask` runs `boat` with its automatic update turned off, because a worker
+  installs nothing on the machine.
+
+The nightly job makes the warm sandbox again each night, from a fresh
+sandbox, so that the target directory doesn't grow from fork to fork. It sets
+the sandbox up with the script in `harness/sandbox/`, and runs the gate there
+on `main`. Once that gate passes, it stops the sandbox, makes it the warm
+sandbox, and deletes the one before, and what an earlier run left. When the
+gate fails, the warm sandbox from before stays, and the report names the
+failure. A stopped sandbox keeps its disk for at least 14 days, so a missed
+night costs only a colder target. The warm sandbox is a cache, as a target
+directory is, so losing it costs time and nothing else.
+
+A gate in a sandbox is the worker's own check before it opens a PR. It is
+never proof for `merge`, `prepare`, or `land`, which run their own gate on
+the Linux machine as before, so the merge gate doesn't change. The sandbox
+holds no GitHub token, so nothing in it can push, post a status, or merge, and
+nothing it prints reaches the ledger. A bench never runs there, because the
+budgets are measured on the Linux machine. A PR whose proof ran in a sandbox
+says so, because that is another host: Ubuntu 24.04, on ext4, under nested
+KVM.
+
 Model selection escalates in a fixed order: improve the brief, raise the
 effort, then change the model. Reviewers use a different provider from the
 worker when one is available. Before it asks a reviewer, a worker on Linux
@@ -1576,6 +1634,8 @@ GitHub.
 | VMs | Each has a timeout and a recorded PID |
 | Builds and VM runs | Shared hold of the activity lock, through `xtask` |
 | Test runs and `cargo xtask run` | Their target directory alone, a place, then a shared hold of the activity lock |
+| A gate or a run with `--sandbox` | A [fork](#worker) of the warm sandbox each, deleted when it ends, and no place, lock, or target directory here |
+| Warm sandbox | Forked by workers, and made again only by the nightly job |
 | Bench | Exclusive hold of the activity lock |
 | Merge | Exclusive merge slot |
 | Refresh | One run at a time, and the merge slot from each PR's proof to its squash |
@@ -1603,6 +1663,9 @@ GitHub.
 | Time limit on an issue | Twice its estimate |
 | Review rounds | 3, or 5 for security, data loss, or concurrency |
 | Minimum free disk | 50 GiB |
+| Sandbox size | boat.dev's `default`: 4 vCPUs, 8 GB, and KVM |
+| Sandbox lifetime | The merge timeout and 5 minutes for a fork, and the nightly limit for the warm sandbox's build |
+| Tries to fork a sandbox | 3 |
 
 A job's memory limit is a systemd scope, because `ulimit` counts each process
 alone. macOS has no systemd, and nothing there limits a whole process tree, so
@@ -1611,7 +1674,9 @@ limit doesn't start there, so fuzzing and mutation run only on Linux.
 
 The places stay at 2, below the 15 worker slots on Linux, because three test
 runs at once failed on timing in 13 of 18 runs on the owner's host. If gates
-start to fail on timing, lower the worker slots on Linux, first back to 10.
+start to fail on timing, lower the worker slots on Linux, first back to 10. A
+gate in a [sandbox](#worker) takes no place, so a worker that runs its gate
+there doesn't wait for one.
 
 ## Failure handling
 

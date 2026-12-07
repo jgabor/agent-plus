@@ -20,16 +20,22 @@ const TIMEOUT: u64 = 45;
 /// A wait that outlasts the timeout.
 const PAST_THE_TIMEOUT: Duration = Duration::from_secs(TIMEOUT + 2);
 
-/// A merge of the PR with `TIMEOUT`, whose proof stands in for cargo's work.
-/// Its cargo gets a home of its own. Other tests share `common::cargo_home`,
-/// and their cargo can hold the package cache there for longer than the
-/// timeout, while the proof's `cargo metadata` and `cargo tree` wait for it.
+/// A cargo home for the merge in `repo` alone. Other tests share
+/// `common::cargo_home`, and their cargo can hold the package cache there for
+/// longer than `TIMEOUT`, while the proof's `cargo metadata` and `cargo tree`
+/// wait for it.
+fn own_cargo_home(repo: &Repo) -> std::path::PathBuf {
+    repo.temp.join("cargo-home")
+}
+
+/// A merge of the PR with `TIMEOUT`, whose proof stands in for cargo's work,
+/// and whose cargo has a home of its own.
 fn timed_merge(repo: &Repo) -> Command {
     let mut command = standing_in(repo);
     command
         .args(["merge", "9"])
         .env("XTASK_MERGE_TIMEOUT_SECONDS", TIMEOUT.to_string())
-        .env("CARGO_HOME", repo.temp.join("cargo-home"));
+        .env("CARGO_HOME", own_cargo_home(repo));
     command
 }
 
@@ -688,12 +694,14 @@ fn a_merge_whose_caller_is_killed_stops_what_it_started() {
 }
 
 /// A merge as a worker runs it, with its supervisor in a session of its own,
-/// whose proof stands in for cargo's work.
+/// whose proof stands in for cargo's work, and whose cargo has a home of its
+/// own.
 fn detached(repo: &Repo, program: &str) -> Command {
     let mut command = repo.command(program);
     command
         .env_remove("XTASK_MERGE_WORKER_OF")
-        .env("STAND_IN_PROOF", "1");
+        .env("STAND_IN_PROOF", "1")
+        .env("CARGO_HOME", own_cargo_home(repo));
     command
 }
 

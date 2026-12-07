@@ -860,6 +860,37 @@ ACP agent.
 - If the store has no such agent, `ap acp` says so on standard error and
   exits with status 125, before it reads a message.
 
+In a session (see [Sessions](#sessions)), the adapter drives its harness
+through the harness's own structured mode, and translates what the harness
+writes into ACP's messages. For Claude Code, that is `claude -p` with
+`stream-json` for its input and its output. For Codex, it is
+`codex app-server`.
+
+Both harnesses report the agent's text, a tool call's start, and its
+result. What else each reports differs:
+
+| What a turn reports | `claude` | `codex` |
+|---|---|---|
+| The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it |
+| A plan, as `plan` | From `TodoWrite`, `TaskCreate`, and `TaskUpdate`, which Claude Code gives only some models | From `update_plan`, which Codex gives a model only when a setting turns it on |
+| A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages |
+| A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` |
+| A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` |
+| The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session |
+
+- The adapter turns on neither harness's plan tool.
+- Each entry of a plan has the `priority` `medium`, because neither harness
+  gives one.
+- A file that a shell command changes, such as with `sed -i`, is in no
+  `diff`.
+- When the harness ends a turn with an error and goes on running,
+  `session/prompt` answers with an error that holds the harness's message,
+  and the session takes the next prompt.
+- A harness's question that wants an answer other than yes or no, such as
+  one from Claude Code's `AskUserQuestion` tool, or a form that an MCP
+  server sends, is declined, because `ap` asks a client for a yes or a no
+  and nothing else.
+
 ### ap api
 
 `ap api` serves the control API on a local socket.
@@ -2944,6 +2975,15 @@ the guest's browser can't use it.
   the harness still ends a tool call at a time limit, `start_agent`,
   `message_agent`, and `wait_agent` return before it, with `stop` set to
   `null`, and `wait_agent` waits for the rest.
+
+Each harness's own limits on an MCP tool call, and what the adapter sets
+for this server, are these:
+
+| Harness | Its own limits on an MCP tool call | What the adapter sets |
+|---|---|---|
+| `claude` | About 28 hours in all, 60 seconds to the first byte of an HTTP server's answer, and 5 minutes in which an HTTP server sends neither its answer nor a progress notification | 24 hours for each, the time limit of a run, as the server's `timeout` |
+| `codex` | 300 seconds | 24 hours, the time limit of a run, as the server's `tool_timeout_sec` |
+
 - `message_agent` to a run whose turn goes on is an error.
 - `list_agents` lists the agents that are in your store and that `POLICY`
   allows. It leaves out the caller, and every agent in the chain that started

@@ -22,10 +22,16 @@ const TARGETS: [&str; 4] = [
 
 const C_BUILDERS: [&str; 4] = ["cc", "cmake", "bindgen", "pkg-config"];
 
+/// Matched whatever their case, so `x.CPP` is C++ too.
 const FOREIGN_EXTENSIONS: &[&str] = &[
-    "c", "C", "h", "H", "cc", "cp", "cpp", "cxx", "c++", "hh", "hpp", "hxx", "h++", "m", "mm", "S",
-    "s", "sx", "asm", "a", "o", "obj", "so", "dylib", "lib", "dll",
+    "c", "h", "cc", "cp", "cpp", "cxx", "c++", "hh", "hpp", "hxx", "h++", "m", "mm", "s", "sx",
+    "asm", "obj", "dylib", "lib", "dll",
 ];
+
+/// Matched only in lower case, as toolchains write them, like a shared
+/// library's versioned `.so.` name. In upper case, they name data, such as
+/// simple-dns's `A.sample.A`.
+const LOWER_CASE_EXTENSIONS: [&str; 3] = ["a", "o", "so"];
 
 const AUDIT_FILE: &str = "harness/build-scripts.txt";
 
@@ -499,10 +505,16 @@ fn inspect_package(
 }
 
 /// Whether a file is C, assembly, or a prebuilt library, unless its extension
-/// is `allowed`. A shared library's versioned name is never allowed.
+/// is `allowed` in the case given there. A shared library's versioned name is
+/// never allowed.
 fn is_foreign(name: &str, allowed: &[&str]) -> bool {
     let extension = name.rsplit_once('.').map(|(_, extension)| extension);
-    let foreign = extension.is_some_and(|e| FOREIGN_EXTENSIONS.contains(&e));
+    let foreign = extension.is_some_and(|e| {
+        LOWER_CASE_EXTENSIONS.contains(&e)
+            || FOREIGN_EXTENSIONS
+                .iter()
+                .any(|foreign| foreign.eq_ignore_ascii_case(e))
+    });
     name.contains(".so.") || foreign && !extension.is_some_and(|e| allowed.contains(&e))
 }
 
@@ -731,6 +743,39 @@ mod tests {
             ],
             "{findings:?}"
         );
+    }
+
+    #[test]
+    fn a_foreign_extension_counts_in_any_case_but_a_o_and_so() {
+        let mut tree = COMPOSITOR_TREE.to_vec();
+        tree.push(("vmm", "dep", "normal"));
+        let found = [
+            "dep/x.CPP",
+            "dep/x.ASM",
+            "dep/X.DLL",
+            "dep/libx.so.1",
+            // The exception allows an extension only in the case it names.
+            "cc/x.CPP",
+            "smithay/x.C",
+        ];
+        // A library's or an object's extension counts only in lower case.
+        let not_found = ["dep/A.sample.A", "dep/x.O", "dep/x.SO", "dep/liby.SO.1"];
+        let mut files = found.to_vec();
+        files.extend(not_found);
+        files.push("cc/detect_cpp_stdlib.cpp");
+        let findings = findings_for("case", &tree, &files);
+        let contains: Vec<&String> = findings
+            .iter()
+            .filter(|f| f.contains(": contains "))
+            .collect();
+        assert_eq!(contains.len(), found.len(), "{findings:?}");
+        for file in found {
+            let end = format!("/{file}, which is C, assembly, or a prebuilt library");
+            assert!(
+                contains.iter().any(|f| f.ends_with(&end)),
+                "{file}: {findings:?}"
+            );
+        }
     }
 
     #[test]

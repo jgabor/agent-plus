@@ -1031,6 +1031,7 @@ fn plan(
                     locked.credentials,
                     &fetched,
                     skills,
+                    nested,
                 );
                 match read {
                     Ok(read) => {

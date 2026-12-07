@@ -603,6 +603,8 @@ pub struct Skills {
     /// The name of each skill it installs, and the tree of its directory,
     /// in the order of their directories.
     found: Vec<(String, Id)>,
+    /// The name of each skill the harness lists inside them.
+    inner: Vec<String>,
     /// The bare repository the fetch wrote.
     fetched: PathBuf,
     /// The harness's skills directory, where the layer puts them.
@@ -619,10 +621,14 @@ impl Skills {
     /// `credentials`. They go in `skills`, the harness's skills directory.
     /// Only the tree below the source's subdirectory is read, and a
     /// subdirectory the commit doesn't have is an error that names it. The
-    /// skills are found as SPEC.md's `SKILL` says, and two with one name are
-    /// an error. It reads no object larger than [`MAX_OBJECT`], and fails
-    /// when finding the skills would read more than [`MAX_BLOCKS`] of the
-    /// tree, or before it reads more than [`MAX_SKILLS`] of them.
+    /// skills are found as SPEC.md's `SKILL` says. With `nested`, which
+    /// [`crate::adapter::nested_skills`] gives, each `SKILL.md` file inside
+    /// one, no more than `nested` folders below `skills` and in no hidden
+    /// folder, is read as a skill too, after the ones it installs. Two
+    /// skills with one name are an error. It reads no object larger than
+    /// [`MAX_OBJECT`], and fails when finding the skills would read more
+    /// than [`MAX_BLOCKS`] of the tree, or before it reads more than
+    /// [`MAX_SKILLS`] of them.
     pub fn read(
         remote: &agentfile::Remote,
         commit: &Id,
@@ -630,6 +636,7 @@ impl Skills {
         credentials: bool,
         fetched: &Path,
         skills: &str,
+        nested: Option<usize>,
     ) -> io::Result<Skills> {
         let repository = Repository::at(fetched).with_limit(MAX_OBJECT);
         let mut tree = (repository.object(commit).map_err(read_failed)?)
@@ -669,11 +676,14 @@ impl Skills {
                 || names.iter().any(|asked| asked == name)
                 || !std::mem::replace(&mut other, true)
         });
-        if files.len() - usize::from(other) > MAX_SKILLS {
-            return Err(io::Error::new(
+        let too_many = || {
+            io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("it would install more than {MAX_SKILLS} skills"),
-            ));
+            )
+        };
+        if files.len() - usize::from(other) > MAX_SKILLS {
+            return Err(too_many());
         }
         let asked: Vec<&str> = names.iter().map(String::as_str).collect();
         let at = |path: &str| match subdirectory {
@@ -688,15 +698,48 @@ impl Skills {
                     None => Err(io::ErrorKind::NotFound.into()),
                 }
             });
-        let found = crate::add::found_skills(found, &format!("{commit}"), at)?;
+        let shown = commit.to_string();
+        let mut found = crate::add::read_skills(found, &shown, at)?;
+        let tree = |directory: &str| match directory {
+            "" => files[SKILL_MD].2,
+            directory => files[&format!("{directory}/{SKILL_MD}")].2,
+        };
+        let installed = found.len();
+        if let Some(depth) = nested {
+            // The harness lists each one as a skill, so each counts toward
+            // `MAX_SKILLS`.
+            let mut inner = Vec::new();
+            for one in &found {
+                let skill = &one.directory;
+                let mut listed = BTreeMap::new();
+                let rel = &mut skill.clone();
+                inside(
+                    &repository,
+                    &tree(skill),
+                    rel,
+                    skill,
+                    depth,
+                    &mut read,
+                    &mut listed,
+                )?;
+                inner.extend(listed);
+            }
+            if installed + inner.len() > MAX_SKILLS {
+                return Err(too_many());
+            }
+            for (path, id) in &inner {
+                let one = extensions::skill::find(root, [path.as_str()], &[], |_| {
+                    blob(&repository, id).map(io::Cursor::new)
+                });
+                found.extend(crate::add::read_skills(one, &shown, at)?);
+            }
+        }
+        crate::add::one_name_each(&found, &shown)?;
+        let inner = (found.split_off(installed).into_iter())
+            .map(|one| one.name)
+            .collect();
         let found = (found.into_iter())
-            .map(|one| {
-                let tree = match one.directory.as_str() {
-                    "" => files[SKILL_MD].2,
-                    directory => files[&format!("{directory}/{SKILL_MD}")].2,
-                };
-                (one.name, tree)
-            })
+            .map(|one| (one.name, tree(&one.directory)))
             .collect();
         let credentials = [u8::from(credentials)];
         let count = (names.len() as u64).to_le_bytes();
@@ -713,6 +756,7 @@ impl Skills {
         Ok(Skills {
             repository: remote.repository.clone(),
             found,
+            inner,
             fetched: fetched.to_path_buf(),
             skills: skills.to_string(),
             key: key(fields),
@@ -725,9 +769,10 @@ impl Skills {
     }
 
     /// The name of each skill it installs, in the order of their
-    /// directories.
+    /// directories, and then of each one the harness lists inside them.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.found.iter().map(|(name, _)| name.as_str())
+        let found = self.found.iter().map(|(name, _)| name.as_str());
+        found.chain(self.inner.iter().map(String::as_str))
     }
 
     /// The layer as an uncompressed EROFS image: each skill's directory, as
@@ -805,11 +850,7 @@ fn list(
     if depth > MAX_DEPTH {
         return Err(too_deep());
     }
-    let entries = entries(repository, id)?;
-    let prefix = rel.len() + usize::from(!rel.is_empty());
-    for entry in &entries {
-        read.take((prefix + entry.name.len()) as u64)?;
-    }
+    let entries = read_tree(repository, id, rel, read)?;
     let skill = (entries.iter()).find(|entry| {
         entry.name == SKILL_MD.as_bytes() && !matches!(entry.mode, 0o40000 | 0o160000)
     });
@@ -838,6 +879,63 @@ fn list(
         rel.truncate(at);
     }
     Ok(())
+}
+
+/// Adds each `SKILL.md` file that a harness lists inside the skill in
+/// `skill`, no more than `depth` folders below its skills directory, as
+/// [`crate::adapter::listed_inside`] says, to `files` by its path, with its
+/// blob. The tree `id` is the skill's directory, or one listed inside it,
+/// which is `rel` below the top. A symlink is no `SKILL.md` to the harness.
+/// `read` takes the length of each entry's path, as [`list`] says.
+fn inside(
+    repository: &Repository,
+    id: &Id,
+    rel: &mut String,
+    skill: &str,
+    depth: usize,
+    read: &mut Layer,
+    files: &mut BTreeMap<String, Id>,
+) -> io::Result<()> {
+    let entries = read_tree(repository, id, rel, read)?;
+    let own = rel.as_str() == skill;
+    let at = rel.len();
+    for entry in entries {
+        let Ok(name) = std::str::from_utf8(&entry.name) else {
+            continue;
+        };
+        if !rel.is_empty() {
+            rel.push('/');
+        }
+        rel.push_str(name);
+        match entry.mode {
+            0o40000 if crate::adapter::listed_inside(rel, skill, depth) => {
+                inside(repository, &entry.id, rel, skill, depth, read, files)?;
+            }
+            0o40000 | 0o120000 | 0o160000 => {}
+            _ if name == SKILL_MD && !own => {
+                files.insert(rel.clone(), entry.id);
+            }
+            _ => {}
+        }
+        rel.truncate(at);
+    }
+    Ok(())
+}
+
+/// The entries of the tree `id`, which is `rel` below the top, once `read`
+/// has taken the length of each one's path.
+fn read_tree(
+    repository: &Repository,
+    id: &Id,
+    rel: &str,
+    read: &mut Layer,
+) -> io::Result<Vec<git::TreeEntry>> {
+    let entries = entries(repository, id)?;
+    let prefix = rel.len() + usize::from(!rel.is_empty());
+    for entry in &entries {
+        read.take((prefix + entry.name.len()) as u64)?;
+    }
+    Ok(entries)
 }
 
 fn too_deep() -> io::Error {

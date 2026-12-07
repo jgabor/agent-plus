@@ -492,21 +492,8 @@ fn read_listed<'a>(files: &BTreeMap<String, Option<&'a [u8]>>, path: &str) -> io
 }
 
 /// The skills that [`extensions::skill::find`] found in the tree shown as
-/// `shown`, or its error, with each path in the tree as `at` shows it. Two
-/// skills with one name are an error too.
-pub fn found_skills(
-    found: Result<Vec<extensions::skill::Skill>, extensions::skill::Error>,
-    shown: &str,
-    at: impl Fn(&str) -> String,
-) -> io::Result<Vec<extensions::skill::Skill>> {
-    let found = read_skills(found, shown, at)?;
-    one_name_each(&found, shown)?;
-    Ok(found)
-}
-
-/// The skills that [`extensions::skill::find`] found in the tree shown as
 /// `shown`, or its error, with each path in the tree as `at` shows it.
-fn read_skills(
+pub fn read_skills(
     found: Result<Vec<extensions::skill::Skill>, extensions::skill::Error>,
     shown: &str,
     at: impl Fn(&str) -> String,
@@ -523,7 +510,7 @@ fn read_skills(
 
 /// An error when two of the skills `found` in the tree shown as `shown`
 /// have one name.
-fn one_name_each(found: &[extensions::skill::Skill], shown: &str) -> io::Result<()> {
+pub fn one_name_each(found: &[extensions::skill::Skill], shown: &str) -> io::Result<()> {
     let directory = |one: &extensions::skill::Skill| match one.directory.as_str() {
         "" => ".".to_string(),
         directory => directory.to_string(),

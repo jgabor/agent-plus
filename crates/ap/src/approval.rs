@@ -15,7 +15,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::mem::MaybeUninit;
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::TcpListener;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -345,7 +345,7 @@ fn decoded(text: &str) -> Vec<u8> {
 /// URL opens all the same.
 pub fn open(url: &str) -> io::Result<Option<(TcpListener, u16)>> {
     let bound = callback(url).and_then(|port| {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()?;
+        let listener = crate::listen_on_loopback(port).ok()?;
         Some((listener, port))
     });
     start_opener(url)?;

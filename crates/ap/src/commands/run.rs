@@ -1888,10 +1888,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             .collect(),
         secrets: hidden,
     };
-    let ports = bind_ports(&files.port, |host| {
-        TcpListener::bind((Ipv4Addr::LOCALHOST, host))
-    })
-    .map_err(fail)?;
+    let ports = bind_ports(&files.port, ap::listen_on_loopback).map_err(fail)?;
     let desktop = settings.os == Os::Desktop;
     Ok((
         name, root, layers, roots, start, network, injection, active, ports, desktop,
@@ -2387,6 +2384,18 @@ mod tests {
         assert_eq!(
             error.err().unwrap(),
             format!("`PORT 79`: can't bind port 80 on 127.0.0.1: {refused}")
+        );
+    }
+
+    // spec(PORT): With `<host port>`, a taken port is an error.
+    #[test]
+    fn a_port_another_program_holds_on_every_address_is_taken() {
+        let every = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let taken = every.local_addr().unwrap().port();
+        let error = bind_ports(&[port(80, Some(taken))], ap::listen_on_loopback);
+        assert_eq!(
+            error.err().unwrap(),
+            format!("`PORT 80 {taken}`: port {taken} on 127.0.0.1 is taken")
         );
     }
 

@@ -18,7 +18,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use agentfile::{
     Destination, Instruction, Network, NetworkRule, Scheme, Sign, address_rule, name_rule,
-    name_under, normal_host, unescape_unreserved,
+    name_under, normal_host, refused, unescape_unreserved,
 };
 
 /// A connection the agent makes.
@@ -116,19 +116,16 @@ pub fn decide_by_name<'a>(
 fn decision<'a>(rules: &'a [NetworkRule], default: Sign, connection: &Asked) -> Decision<'a> {
     let name = connection.name.map(normal_host);
     let mut path = None;
-    if let (Some(name), Some(request)) = (&name, &connection.request) {
-        let has_url_rules = rules
-            .iter()
-            .any(|rule| matches!(&rule.destination, Destination::Url { host, .. } if host == name));
-        if has_url_rules {
-            match request_path(request.target) {
-                Some(found) => path = Some(found),
-                None => {
-                    return Decision {
-                        sign: Sign::Deny,
-                        by: By::Path,
-                    };
-                }
+    if let (Some(name), Some(request)) = (&name, &connection.request)
+        && agentfile::url_rules(rules, name)
+    {
+        match request_path(request.target) {
+            Some(found) => path = Some(found),
+            None => {
+                return Decision {
+                    sign: Sign::Deny,
+                    by: By::Path,
+                };
             }
         }
     }
@@ -265,9 +262,7 @@ fn proxied_at<'a>(network: &'a Network, harness: &[&str], connection: &Asked) ->
 /// Whether `network` has URL rules for `name`, so that the proxy reads
 /// each HTTP request on a connection to it.
 pub fn url_rules(network: &Network, name: &str) -> bool {
-    let name = &normal_host(name);
-    (network.rules.iter())
-        .any(|rule| matches!(&rule.destination, Destination::Url { host, .. } if host == name))
+    agentfile::url_rules(&network.rules, &normal_host(name))
 }
 
 /// Whether a `+` host rule of `network` covers a connection to `name` on
@@ -318,15 +313,6 @@ pub fn could_request(network: &Network, harness: &[&str], connection: &Connectio
         }
         _ => false,
     })
-}
-
-/// Whether `address` is a loopback or unspecified address, in either family
-/// or IPv4-mapped.
-fn refused(address: IpAddr) -> bool {
-    match address.to_canonical() {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
-        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
-    }
 }
 
 /// Whether `network`, with `harness` as the harness's hosts, could allow a

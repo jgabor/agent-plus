@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use ap::fetch;
@@ -24,9 +25,9 @@ pub struct Scratch {
     /// `HOME`.
     pub home: PathBuf,
     /// `XDG_RUNTIME_DIR`, where `ap` keeps the sockets of active runs, and
-    /// a compositor on the host its own. It is a short link, because a
-    /// socket's address holds about 104 bytes, fewer than a deep checkout's
-    /// target directory needs.
+    /// a compositor on the host its own. In a scratch that this process
+    /// made, it is a short link, because a socket's address holds about 104
+    /// bytes, fewer than a deep checkout's target directory needs.
     pub runtime: PathBuf,
     ap: PathBuf,
     /// How long each `ap` may take before `timeout` stops it, and any VM it
@@ -59,10 +60,9 @@ impl Scratch {
             .put(fetch::kernel().sha256, kernel)
             .unwrap();
         os(&data);
-        let fake = guest_binary::fake_harness();
         let cache = home.join(".cache/ap");
         fs::create_dir_all(&cache).unwrap();
-        fs::copy(&fake, cache.join(sha256(&fake))).unwrap();
+        fs::copy(guest_binary::fake_harness(), cache.join(fake_digest())).unwrap();
         fs::create_dir_all(root.join("runtime")).unwrap();
         let runtime = PathBuf::from(format!("/tmp/t1-{name}-{}", process::id()));
         let _ = fs::remove_file(&runtime);
@@ -111,7 +111,7 @@ impl Scratch {
             .expect("no `AGENT <harness>:<version>`");
         let locked = match harness {
             "codex" => format!("{} - -", self.codex()),
-            _ => sha256(&guest_binary::fake_harness()),
+            _ => fake_digest().to_owned(),
         };
         fs::write(
             dir.join("Agentfile.lock"),
@@ -176,6 +176,12 @@ impl Scratch {
     pub fn trust(&self, pem: &str) {
         fs::write(self.root.join(ROOTS), pem).unwrap();
     }
+}
+
+/// The fake harness's SHA-256 digest, which every build's lockfile pins.
+fn fake_digest() -> &'static str {
+    static DIGEST: OnceLock<String> = OnceLock::new();
+    DIGEST.get_or_init(|| sha256(&guest_binary::fake_harness()))
 }
 
 impl Drop for Scratch {

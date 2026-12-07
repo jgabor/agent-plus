@@ -635,3 +635,17 @@ fn the_encoder_signals_the_lowest_limit_and_then_the_last() {
     encoder.encode(&[header(":method", "GET")], &mut block);
     assert_eq!(block, [0x82]);
 }
+
+// What a header shows.
+
+#[test]
+fn the_debug_output_of_a_never_indexed_field_leaves_its_value_out() {
+    let plain = header("authorization", "secret");
+    let value = format!("{:?}", plain.value);
+    assert!(format!("{plain:?}").contains(&value));
+    let secret = Header {
+        never_indexed: true,
+        ..plain
+    };
+    assert!(!format!("{secret:?}").contains(&value), "{secret:?}");
+}

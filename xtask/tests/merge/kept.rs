@@ -15,6 +15,8 @@ fn with_outside(name: &str) -> Repo {
     common::write(&outside, "src/lib.rs", "pub fn one() -> u32 {\n    1\n}\n");
     let git = |args: &[&str]| {
         let output = Command::new(real("git"))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
             .args(args)
             .current_dir(&outside)

@@ -2,12 +2,25 @@
 //! only some of it.
 
 #![allow(dead_code, reason = "each test binary uses only some of this module")]
+#![forbid(unsafe_code)]
 
 use compositor::{Headless, Socket};
+// Smithay's copy, which has `net`. A dev-dependency of our own would change
+// the compositor's manifest, and so the digest that pins its guest layer.
+use smithay::reexports::rustix::{
+    self,
+    io::retry_on_intr,
+    net::{
+        RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendAncillaryBuffer,
+        SendAncillaryMessage, SendFlags,
+    },
+};
 use std::collections::BTreeSet;
+use std::io::{IoSlice, IoSliceMut};
+use std::mem::MaybeUninit;
 use std::net::Shutdown;
 use std::ops::Deref;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::symlink;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -129,8 +142,7 @@ impl Offering {
     /// Stops taking clients, waits for each one's connection to end, and
     /// returns the interfaces they bound.
     pub fn stop(self) -> BTreeSet<String> {
-        // SAFETY: this takes no pointer, and the socket is open.
-        unsafe { libc::shutdown(self.listener.as_raw_fd(), libc::SHUT_RDWR) };
+        rustix::net::shutdown(&self.listener, rustix::net::Shutdown::Both).unwrap();
         for passing in self.accepting.join().unwrap() {
             passing.join().unwrap();
         }
@@ -238,91 +250,45 @@ const MAX_FDS: usize = 28;
 /// it into `fds`, and says whether it said anything.
 fn receive(from: &UnixStream, bytes: &mut Vec<u8>, fds: &mut Vec<OwnedFd>) -> bool {
     let mut read = [0u8; 4096];
-    let mut iov = libc::iovec {
-        iov_base: read.as_mut_ptr().cast(),
-        iov_len: read.len(),
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_FDS))];
+    let mut control = RecvAncillaryBuffer::new(&mut space);
+    let received = retry_on_intr(|| {
+        let mut iov = [IoSliceMut::new(&mut read)];
+        rustix::net::recvmsg(from, &mut iov, &mut control, RecvFlags::CMSG_CLOEXEC)
+    });
+    let received = match received {
+        Ok(received) if received.bytes > 0 => received,
+        _ => return false,
     };
-    // Room for a `struct cmsghdr` and the descriptors, aligned as one.
-    let mut control = [0u64; 2 + MAX_FDS / 2];
-    // SAFETY: an all-zero `struct msghdr` names nothing.
-    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
-    message.msg_iov = &raw mut iov;
-    message.msg_iovlen = 1;
-    message.msg_control = control.as_mut_ptr().cast();
-    message.msg_controllen = size_of_val(&control) as _;
-    // SAFETY: `message` and everything it points to outlive the call.
-    let length =
-        again(|| unsafe { libc::recvmsg(from.as_raw_fd(), &mut message, libc::MSG_CMSG_CLOEXEC) });
-    let Ok(length @ 1..) = usize::try_from(length) else {
-        return false;
-    };
-    assert_eq!(message.msg_flags & libc::MSG_CTRUNC, 0, "descriptors lost");
-    bytes.extend(&read[..length]);
-    // SAFETY: the kernel filled `control` as far as `msg_controllen` says,
-    // and these macros walk only that.
-    unsafe {
-        let mut header = libc::CMSG_FIRSTHDR(&message);
-        while !header.is_null() {
-            if (*header).cmsg_level == libc::SOL_SOCKET && (*header).cmsg_type == libc::SCM_RIGHTS {
-                let data = libc::CMSG_DATA(header).cast::<RawFd>();
-                let room = (*header).cmsg_len as usize - libc::CMSG_LEN(0) as usize;
-                for at in 0..room / size_of::<RawFd>() {
-                    // SAFETY: the kernel made this descriptor for this
-                    // process, and nothing else owns it.
-                    fds.push(OwnedFd::from_raw_fd(data.add(at).read_unaligned()));
-                }
-            }
-            header = libc::CMSG_NXTHDR(&message, header);
+    assert!(
+        !received.flags.contains(ReturnFlags::CTRUNC),
+        "descriptors lost"
+    );
+    bytes.extend(&read[..received.bytes]);
+    for message in control.drain() {
+        if let RecvAncillaryMessage::ScmRights(passed) = message {
+            fds.extend(passed);
         }
     }
     true
 }
 
 /// Writes all of `bytes` to `to`, with `fds` alongside the first of them.
-fn send(to: &UnixStream, mut bytes: &[u8], mut fds: Vec<OwnedFd>) -> io::Result<()> {
+fn send(to: &UnixStream, mut bytes: &[u8], fds: Vec<OwnedFd>) -> io::Result<()> {
+    let fds: Vec<_> = fds.iter().map(AsFd::as_fd).collect();
+    let mut space = vec![MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(fds.len()))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    if !fds.is_empty() {
+        let room = control.push(SendAncillaryMessage::ScmRights(&fds));
+        assert!(room, "no room for {} descriptors", fds.len());
+    }
     while !bytes.is_empty() {
-        let mut iov = libc::iovec {
-            iov_base: bytes.as_ptr().cast_mut().cast(),
-            iov_len: bytes.len(),
-        };
-        let mut control = vec![0u64; 2 + fds.len().div_ceil(2)];
-        // SAFETY: an all-zero `struct msghdr` names nothing.
-        let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
-        message.msg_iov = &raw mut iov;
-        message.msg_iovlen = 1;
-        if !fds.is_empty() {
-            let size = (fds.len() * size_of::<RawFd>()) as u32;
-            message.msg_control = control.as_mut_ptr().cast();
-            // SAFETY: `control` has room for the header and the
-            // descriptors, and these macros only compute where they go.
-            unsafe {
-                message.msg_controllen = libc::CMSG_SPACE(size) as _;
-                let header = libc::CMSG_FIRSTHDR(&message);
-                (*header).cmsg_level = libc::SOL_SOCKET;
-                (*header).cmsg_type = libc::SCM_RIGHTS;
-                (*header).cmsg_len = libc::CMSG_LEN(size) as _;
-                let data = libc::CMSG_DATA(header).cast::<RawFd>();
-                for (at, fd) in fds.iter().enumerate() {
-                    data.add(at).write_unaligned(fd.as_raw_fd());
-                }
-            }
-        }
-        // SAFETY: `message` and everything it points to outlive the call.
-        let sent = again(|| unsafe { libc::sendmsg(to.as_raw_fd(), &message, libc::MSG_NOSIGNAL) });
-        let sent = usize::try_from(sent).map_err(|_| io::Error::last_os_error())?;
-        // The descriptors went with the first bytes, and close here.
-        fds.clear();
+        let iov = [IoSlice::new(bytes)];
+        let sent =
+            retry_on_intr(|| rustix::net::sendmsg(to, &iov, &mut control, SendFlags::NOSIGNAL))?;
+        // The descriptors went with the first bytes.
+        control.clear();
         bytes = &bytes[sent..];
     }
     Ok(())
-}
-
-/// Makes `call` again while a signal interrupts it.
-fn again(mut call: impl FnMut() -> isize) -> isize {
-    loop {
-        let result = call();
-        if result >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-            return result;
-        }
-    }
 }

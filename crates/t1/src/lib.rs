@@ -175,7 +175,7 @@ pub fn running(pid: u32) -> bool {
 fn alive(stat: &str) -> bool {
     stat.rsplit_once(") ")
         .and_then(|(_, rest)| rest.chars().next())
-        .is_some_and(|state| state != 'Z')
+        .is_some_and(|state| !matches!(state, 'Z' | 'X'))
 }
 
 /// `online=<bytes> total=<bytes>`: the memory in the guest's blocks that

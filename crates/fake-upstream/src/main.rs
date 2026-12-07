@@ -20,8 +20,9 @@
 //! HTTPS answers every request with a 404, except a `POST` to a path that
 //! ends in `/responses`, which it answers as a fake model on OpenAI's
 //! Responses API: a call of Codex's code-mode `exec` tool while the request
-//! holds no tool's output, and then a message. The tool runs [`COMMAND`], or
-//! the text of `<directory>/command` when that file exists as the request
+//! holds no tool's output, and then a message, or the message alone when
+//! the tool offers no `exec_command`. The tool runs [`COMMAND`], or the
+//! text of `<directory>/command` when that file exists as the request
 //! arrives. When `<directory>/spawn` exists, the model starts a subagent
 //! instead: a call of `spawn_agent` with the file's text as its arguments,
 //! then, if the subagent started, a call of `wait_agent`, and then a
@@ -263,11 +264,15 @@ fn outputs(body: &[u8]) -> usize {
 }
 
 /// The fake model's answer to a request with this body: a call of Codex's
-/// code-mode `exec` tool that runs `command`, until the body holds the
-/// output of a tool's call, and then a message.
+/// code-mode `exec` tool that runs `command` with `exec_command`, until the
+/// body holds the output of a tool's call, and then a message. A request
+/// whose `exec` offers no `exec_command` gets the message at once. One is
+/// the request in which an interactive Codex 0.171.0 asks for a title for
+/// its session.
 fn exec_item(body: &[u8], command: &str) -> String {
-    match outputs(body) {
-        0 => format!(
+    let offered = String::from_utf8_lossy(body).contains("declare const tools: { exec_command(");
+    match (outputs(body), offered) {
+        (0, true) => format!(
             r#"{{"type":"custom_tool_call","id":"ctc_1","call_id":"call_1","namespace":"functions","name":"exec","status":"completed","input":{}}}"#,
             quoted(&format!(
                 "text(JSON.stringify(await tools.exec_command({{cmd: {}}})));",

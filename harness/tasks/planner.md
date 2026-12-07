@@ -106,9 +106,9 @@ Draft model: `claude-fable-5-2`, at effort `high`
    If the count is 5 or more, say that the parent has that many sub-issues
    ahead of what is prepared, and stop.
 8. Run `cargo xtask gaps`, unless an earlier run of it still holds this
-   checkout's `target/tests.lock`. If `flock --nonblock target/tests.lock
-   true` fails, say that a scan still runs, and stop. Otherwise start this as
-   a background command, with a timeout of 7200000 milliseconds:
+   checkout's `target/tests.lock`. If `flock -n target/tests.lock true`
+   fails, say that a scan still runs, and stop. Otherwise start this as a
+   background command, with a timeout of 7200000 milliseconds:
 
    ```sh
    cargo xtask gaps --json > target/gaps.json; echo "exit $?"

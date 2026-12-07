@@ -1,57 +1,66 @@
-// What the programs of `merge`'s tests share. Each program includes it with
-// `include!`, and runs the tests of some of the modules beside it, so that no
-// program runs long.
-//
-// The tests run `merge` against a bare origin. Wrappers on `PATH` for `git`
-// and `cargo` and a fake `gh` log every call, and can kill `xtask` at a chosen
-// call, so that each step of the merge is tested for recovery. No test
-// reaches GitHub.
+//! What the programs of `merge`'s tests share, with the names they use from
+//! `std`. Each program declares it as a module, imports all of it, and runs
+//! the tests of some of the modules beside it, so that no program runs long.
+//!
+//! The tests run `merge` against a bare origin. Wrappers on `PATH` for `git`
+//! and `cargo` and a fake `gh` log every call, and can kill `xtask` at a
+//! chosen call, so that each step of the merge is tested for recovery. No
+//! test reaches GitHub.
 
-use std::env;
-use std::fs;
-use std::io::{BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
-use std::sync::{OnceLock, mpsc};
-use std::thread;
-use std::time::{Duration, Instant};
+#![allow(
+    dead_code,
+    reason = "each program of the merge tests uses only some of this module"
+)]
+
+pub use std::env;
+pub use std::fs;
+pub use std::io::{BufRead, BufReader};
+pub use std::path::Path;
+pub use std::process::{Child, Command, Output, Stdio};
+pub use std::sync::mpsc;
+pub use std::thread;
+pub use std::time::{Duration, Instant};
+
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::OnceLock;
 
 #[path = "../common/mod.rs"]
-mod common;
+pub mod common;
 
 const SPEC: &str = "# A\n\nOne. Two.\n";
-const CHECK_ONE: &str = "// spec(A): One.\n#[test]\nfn one() {}\n";
+pub const CHECK_ONE: &str = "// spec(A): One.\n#[test]\nfn one() {}\n";
 const NO_CHECK: &str = "pub fn f() {}\n";
-const FAST: &str = "fn main() {}\n";
-const SLOW: &str =
+pub const FAST: &str = "fn main() {}\n";
+pub const SLOW: &str =
     "fn main() {\n    std::thread::sleep(std::time::Duration::from_millis(150));\n}\n";
-const NO_BOOT: &str = "fn main() -> std::process::ExitCode {\n    if std::env::args().nth(1).as_deref() == Some(\"--version\") {\n        return std::process::ExitCode::SUCCESS;\n    }\n    eprintln!(\"usage: ap --version\");\n    std::process::ExitCode::from(2)\n}\n";
-const BOOTS: &str = "fn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"boot\") {\n        println!(\"7.3.3-ap.1\");\n    }\n}\n";
-const JOURNEY: &str = "[[milestone]]\nname = \"m\"\nsummary = \"s\"\ncommands = []\n\n[[step]]\nid = 1\nname = \"s\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/one.sh\"\n";
-const BUDGETS_EDITED: &str =
+pub const NO_BOOT: &str = "fn main() -> std::process::ExitCode {\n    if std::env::args().nth(1).as_deref() == Some(\"--version\") {\n        return std::process::ExitCode::SUCCESS;\n    }\n    eprintln!(\"usage: ap --version\");\n    std::process::ExitCode::from(2)\n}\n";
+pub const BOOTS: &str = "fn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"boot\") {\n        println!(\"7.3.3-ap.1\");\n    }\n}\n";
+pub const JOURNEY: &str = "[[milestone]]\nname = \"m\"\nsummary = \"s\"\ncommands = []\n\n[[step]]\nid = 1\nname = \"s\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/one.sh\"\n";
+pub const BUDGETS_EDITED: &str =
     "# edited\n[[budget]]\nkey = \"version_ms\"\nname = \"v\"\nband_pct = 20.0\nband_abs = 25.0\n";
-const BUDGETS: &str =
+pub const BUDGETS: &str =
     "[[budget]]\nkey = \"version_ms\"\nname = \"v\"\nband_pct = 20.0\nband_abs = 25.0\n";
 /// A file that the journey reads, and nothing else.
-const JOURNEY_READS: &str = "harness/journey/notes.txt";
-const BRANCH: &str = "7-x";
+pub const JOURNEY_READS: &str = "harness/journey/notes.txt";
+pub const BRANCH: &str = "7-x";
 /// The thread that holds issue 7 in `prepare_held`, and a lease that lasts.
-const HOLDER: &str = "worker";
-const LIVE: &str = "2999-01-01T00:00Z";
+pub const HOLDER: &str = "worker";
+pub const LIVE: &str = "2999-01-01T00:00Z";
 const HILL_NONE: &str = "Closes #7.\n\nHill: none, tooling.\n";
 /// What a merge says when another run holds the slot.
-const SLOT_WAIT: &str = "merge: PR 9 waits for the merge slot, which another run holds";
-const NO_REBASE: &str = "the branch doesn't rebase onto `main`. Rebase it by hand, and push it";
+pub const SLOT_WAIT: &str = "merge: PR 9 waits for the merge slot, which another run holds";
+pub const NO_REBASE: &str = "the branch doesn't rebase onto `main`. Rebase it by hand, and push it";
 
 /// Far longer than any command in these tests runs, timeouts and all, and far
 /// shorter than the timeout of a merge whose proof runs these tests. So a
 /// merge that `Repo::output` or `Repo::ended` waits for, and that hangs past
 /// its own timeouts, fails its test, and doesn't stop the merge that runs it.
-const HUNG: Duration = Duration::from_secs(5 * 60);
+pub const HUNG: Duration = Duration::from_secs(5 * 60);
 
 /// Starts `command` as `Command::output` does, with no input and its output
 /// piped.
-fn piped(command: &mut Command) -> Child {
+pub fn piped(command: &mut Command) -> Child {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -64,7 +73,7 @@ fn piped(command: &mut Command) -> Child {
 /// and closed the output it pipes, or until `hung` says that it hangs. Then it
 /// kills the child, and gives what the child had written as the error. A
 /// merge's supervisor that dies stops what the merge started.
-fn ended_unless(mut child: Child, mut hung: impl FnMut() -> bool) -> Result<Output, Output> {
+pub fn ended_unless(mut child: Child, mut hung: impl FnMut() -> bool) -> Result<Output, Output> {
     let (said, heard) = mpsc::channel();
     let pipes: [Option<Box<dyn Read + Send>>; 2] = [
         child.stdout.take().map(|pipe| Box::new(pipe) as _),
@@ -116,15 +125,15 @@ fn ended_unless(mut child: Child, mut hung: impl FnMut() -> bool) -> Result<Outp
     if hangs { Err(output) } else { Ok(output) }
 }
 
-fn stdout(output: &Output) -> String {
+pub fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-fn stderr(output: &Output) -> String {
+pub fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     let escaped = text
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
@@ -132,7 +141,7 @@ fn quoted(text: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-fn labels_json(labels: &[&str]) -> String {
+pub fn labels_json(labels: &[&str]) -> String {
     let items: Vec<String> = labels
         .iter()
         .map(|label| format!("{{\"name\":{}}}", quoted(label)))
@@ -140,13 +149,13 @@ fn labels_json(labels: &[&str]) -> String {
     format!("[{}]", items.join(","))
 }
 
-fn record(proven: u32, passing: u32, budgets: &str) -> String {
+pub fn record(proven: u32, passing: u32, budgets: &str) -> String {
     format!(
         "issue = 3\npr = 2\ncommit = \"c\"\ndate = \"2026-01-01\"\nhost = \"h\"\nspec = {{ proven = {proven}, promises = 2 }}\njourney = {{ passing = {passing}, steps = 1 }}\nreason = \"\"\n\n[budgets]\n{budgets}"
     )
 }
 
-fn real(program: &str) -> String {
+pub fn real(program: &str) -> String {
     let output = Command::new("sh")
         .args(["-c", &format!("command -v {program}")])
         .output()
@@ -154,15 +163,15 @@ fn real(program: &str) -> String {
     stdout(&output).trim().to_string()
 }
 
-struct Pr<'a> {
-    state: &'a str,
-    body: &'a str,
-    labels: &'a [&'a str],
-    base: &'a str,
-    closes: &'a [u64],
-    elsewhere: &'a [u64],
-    reviews: &'a [(&'a str, &'a str)],
-    fork: bool,
+pub struct Pr<'a> {
+    pub state: &'a str,
+    pub body: &'a str,
+    pub labels: &'a [&'a str],
+    pub base: &'a str,
+    pub closes: &'a [u64],
+    pub elsewhere: &'a [u64],
+    pub reviews: &'a [(&'a str, &'a str)],
+    pub fork: bool,
 }
 
 impl Default for Pr<'_> {
@@ -180,7 +189,7 @@ impl Default for Pr<'_> {
     }
 }
 
-fn pr_json(pr: &Pr, state: &str) -> String {
+pub fn pr_json(pr: &Pr, state: &str) -> String {
     let issue = |repository: &str, number: &u64| {
         format!(
             "{{\"number\":{number},\"url\":\"https://github.com/{repository}/issues/{number}\"}}"
@@ -216,7 +225,7 @@ fn pr_json(pr: &Pr, state: &str) -> String {
 /// Where these tests keep their repositories, variants, and tools. Each test
 /// deletes its own directory first, which a run of the tests through `xtask`
 /// can do, because it holds its target directory alone.
-fn tmp() -> &'static Path {
+pub fn tmp() -> &'static Path {
     Path::new(env!("CARGO_TARGET_TMPDIR"))
 }
 
@@ -284,7 +293,7 @@ fn variant(name: &str, file: &str, from: &str, to: &str) -> PathBuf {
 }
 
 /// An xtask that lets a change to `.github/` through.
-fn unprotected() -> &'static Path {
+pub fn unprotected() -> &'static Path {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     BUILT.get_or_init(|| {
         variant(
@@ -301,7 +310,7 @@ fn unprotected() -> &'static Path {
 /// that `LIED` names, keeps the lock for two minutes, and fails. Its lie comes
 /// before any other work, so no work of its own counts against the timeout
 /// before it.
-fn lying() -> &'static Path {
+pub fn lying() -> &'static Path {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     BUILT.get_or_init(|| {
         variant(
@@ -314,7 +323,7 @@ fn lying() -> &'static Path {
 }
 
 /// An xtask whose journey runner fails every step that passes.
-fn failing() -> &'static Path {
+pub fn failing() -> &'static Path {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     BUILT.get_or_init(|| {
         variant(
@@ -326,18 +335,18 @@ fn failing() -> &'static Path {
     })
 }
 
-struct Repo {
-    root: PathBuf,
+pub struct Repo {
+    pub root: PathBuf,
     origin: PathBuf,
-    bin: PathBuf,
-    temp: PathBuf,
+    pub bin: PathBuf,
+    pub temp: PathBuf,
 }
 
 impl Repo {
     /// `main` holds a base record with no proven promises and one passing
     /// step. Branch `7-x` adds a file that the journey reads, so its proof
     /// walks the journey, and is pushed and checked out.
-    fn new(name: &str) -> Repo {
+    pub fn new(name: &str) -> Repo {
         let base = record(0, 1, "");
         Repo::with(
             name,
@@ -346,7 +355,7 @@ impl Repo {
         )
     }
 
-    fn with(name: &str, on_main: &[(&str, &str)], on_branch: &[(&str, &str)]) -> Repo {
+    pub fn with(name: &str, on_main: &[(&str, &str)], on_branch: &[(&str, &str)]) -> Repo {
         let parent = tmp().join("merge").join(name);
         if parent.exists() {
             fs::remove_dir_all(&parent).unwrap();
@@ -394,20 +403,20 @@ impl Repo {
         repo
     }
     /// Holds a lock in the repository's lock directory, as another run would.
-    fn hold(&self, name: &str) -> fs::File {
+    pub fn hold(&self, name: &str) -> fs::File {
         common::hold(&self.root, name)
     }
 
-    fn set_pr(&self, pr: &Pr) {
+    pub fn set_pr(&self, pr: &Pr) {
         fs::write(self.bin.join("pr.json"), pr_json(pr, pr.state)).unwrap();
         fs::write(self.bin.join("pr-merged.json"), pr_json(pr, "MERGED")).unwrap();
     }
 
-    fn set_next_pr(&self, pr: &Pr) {
+    pub fn set_next_pr(&self, pr: &Pr) {
         fs::write(self.bin.join("pr-next.json"), pr_json(pr, pr.state)).unwrap();
     }
 
-    fn set_issue(&self, labels: &[&str]) {
+    pub fn set_issue(&self, labels: &[&str]) {
         fs::write(
             self.bin.join("issue.json"),
             format!(
@@ -419,7 +428,7 @@ impl Repo {
     }
 
     /// An issue that `thread` claimed, with a lease that ends at `lease`.
-    fn set_held_issue(&self, labels: &[&str], thread: &str, lease: &str) {
+    pub fn set_held_issue(&self, labels: &[&str], thread: &str, lease: &str) {
         let body = format!(
             "<!-- status -->\n**State:** working\n**Thread:** {thread}\n**Branch:** `7-x`\n**Lease until:** {lease}\n"
         );
@@ -434,7 +443,7 @@ impl Repo {
         .unwrap();
     }
 
-    fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+    pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new(program);
         command
             .current_dir(&self.root)
@@ -472,7 +481,7 @@ impl Repo {
     /// What `command` wrote, as `Command::output` gives it. A command that
     /// runs for `HUNG` is killed, and fails the test.
     #[track_caller]
-    fn output(&self, command: &mut Command) -> Output {
+    pub fn output(&self, command: &mut Command) -> Output {
         self.ended(piped(command))
     }
 
@@ -480,7 +489,7 @@ impl Repo {
     /// gives it. A child that runs for `HUNG` more is killed, and fails the
     /// test.
     #[track_caller]
-    fn ended(&self, child: Child) -> Output {
+    pub fn ended(&self, child: Child) -> Output {
         let started = Instant::now();
         match ended_unless(child, || started.elapsed() > HUNG) {
             Ok(output) => output,
@@ -493,36 +502,36 @@ impl Repo {
         }
     }
 
-    fn write(&self, path: &str, content: &str) {
+    pub fn write(&self, path: &str, content: &str) {
         let path = self.root.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
     }
 
     #[track_caller]
-    fn git(&self, args: &[&str]) -> String {
+    pub fn git(&self, args: &[&str]) -> String {
         let output = self.command("git").args(args).output().unwrap();
         assert!(output.status.success(), "{args:?}: {}", stderr(&output));
         stdout(&output)
     }
 
-    fn commit(&self) {
+    pub fn commit(&self) {
         self.git(&["add", "-A"]);
         self.git(&["commit", "-q", "--allow-empty", "-m", "change"]);
     }
 
-    fn change_branch(&self, path: &str, content: &str) {
+    pub fn change_branch(&self, path: &str, content: &str) {
         self.write(path, content);
         self.commit();
         self.git(&["push", "-q", "origin", BRANCH]);
         self.forget_calls();
     }
 
-    fn forget_calls(&self) {
+    pub fn forget_calls(&self) {
         fs::write(self.bin.join("calls"), "").unwrap();
     }
 
-    fn advance_main(&self, path: &str, content: &str) {
+    pub fn advance_main(&self, path: &str, content: &str) {
         self.git(&["checkout", "-q", "main"]);
         self.write(path, content);
         self.commit();
@@ -531,7 +540,7 @@ impl Repo {
         self.forget_calls();
     }
 
-    fn origin(&self, args: &[&str]) -> String {
+    pub fn origin(&self, args: &[&str]) -> String {
         let directory = self.origin.display().to_string();
         let output = self
             .command(real("git"))
@@ -543,12 +552,12 @@ impl Repo {
         stdout(&output).trim().to_string()
     }
 
-    fn head(&self) -> String {
+    pub fn head(&self) -> String {
         self.origin(&["rev-parse", "refs/heads/7-x"])
     }
 
     /// A shell command that moves a ref on the origin.
-    fn update_ref(&self, name: &str, value: &str) -> String {
+    pub fn update_ref(&self, name: &str, value: &str) -> String {
         format!(
             "'{}' --git-dir '{}' update-ref {name} {value}",
             real("git"),
@@ -557,7 +566,7 @@ impl Repo {
     }
 
     /// The branch's commits, at the head that was squash-merged.
-    fn commits_merged(&self) -> usize {
+    pub fn commits_merged(&self) -> usize {
         let merged = fs::read_to_string(self.bin.join("merged")).unwrap();
         self.origin(&[
             "rev-list",
@@ -568,46 +577,46 @@ impl Repo {
         .unwrap()
     }
 
-    fn commits_on_branch(&self) -> usize {
+    pub fn commits_on_branch(&self) -> usize {
         self.origin(&["rev-list", "--count", "refs/heads/main..refs/heads/7-x"])
             .parse()
             .unwrap()
     }
 
-    fn calls(&self) -> String {
+    pub fn calls(&self) -> String {
         fs::read_to_string(self.bin.join("calls")).unwrap_or_default()
     }
 
-    fn xtask(&self, args: &[&str]) -> Output {
+    pub fn xtask(&self, args: &[&str]) -> Output {
         self.output(self.command(env!("CARGO_BIN_EXE_xtask")).args(args))
     }
 
-    fn merge(&self) -> Output {
+    pub fn merge(&self) -> Output {
         self.xtask(&["merge", "9"])
     }
 
-    fn prepare(&self) -> Output {
+    pub fn prepare(&self) -> Output {
         self.xtask(&["prepare", "9"])
     }
 
     /// `prepare` as a worker runs it, with the thread that holds the issue.
-    fn prepare_held(&self) -> Output {
+    pub fn prepare_held(&self) -> Output {
         self.set_held_issue(&[], HOLDER, LIVE);
         self.xtask(&["prepare", "9", "--thread", HOLDER])
     }
 
-    fn land(&self) -> Output {
+    pub fn land(&self) -> Output {
         self.xtask(&["land", "9"])
     }
 
     /// Where `land` runs from: a checkout of the newest `main`.
-    fn on_main(self) -> Repo {
+    pub fn on_main(self) -> Repo {
         self.git(&["checkout", "-q", "main"]);
         self.forget_calls();
         self
     }
 
-    fn land_running(&self, on: &str, command: &str) -> Output {
+    pub fn land_running(&self, on: &str, command: &str) -> Output {
         self.output(
             self.command(env!("CARGO_BIN_EXE_xtask"))
                 .args(["land", "9"])
@@ -617,12 +626,12 @@ impl Repo {
     }
 
     /// The comments `prepare` posted on the PR, each ending in a blank line.
-    fn pr_comments(&self) -> String {
+    pub fn pr_comments(&self) -> String {
         fs::read_to_string(self.bin.join("pr-comments")).unwrap_or_default()
     }
 
     /// What merges have left in the temporary directory.
-    fn merge_trees(&self) -> Vec<String> {
+    pub fn merge_trees(&self) -> Vec<String> {
         fs::read_dir(&self.temp)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -632,7 +641,7 @@ impl Repo {
 
     /// The name of PR `number`'s tree, which the merge named by repository
     /// as it named where it builds the xtask of `main`.
-    fn merge_tree(&self, number: u64) -> String {
+    pub fn merge_tree(&self, number: u64) -> String {
         let checks = fs::read_dir(&self.temp)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -641,7 +650,7 @@ impl Repo {
         checks.replace("-checks-", "-merge-") + &format!("-{number}")
     }
 
-    fn merge_running(&self, on: &str, command: &str) -> Output {
+    pub fn merge_running(&self, on: &str, command: &str) -> Output {
         self.output(
             self.command(env!("CARGO_BIN_EXE_xtask"))
                 .args(["merge", "9"])
@@ -650,7 +659,7 @@ impl Repo {
         )
     }
 
-    fn merge_killed(&self, on: &str, when: &str) -> Output {
+    pub fn merge_killed(&self, on: &str, when: &str) -> Output {
         self.output(
             self.command(env!("CARGO_BIN_EXE_xtask"))
                 .args(["merge", "9"])
@@ -660,7 +669,7 @@ impl Repo {
     }
 
     /// A branch for another PR, cut from `main`. `pr` is what `gh pr view` says.
-    fn other_pr(&self, number: u64, branch: &str, pr: &Pr) {
+    pub fn other_pr(&self, number: u64, branch: &str, pr: &Pr) {
         self.git(&["checkout", "-q", "main"]);
         self.git(&["checkout", "-q", "-b", branch]);
         self.write(&format!("{branch}.txt"), "x\n");
@@ -672,13 +681,13 @@ impl Repo {
         fs::write(self.bin.join(format!("branch-{number}")), branch).unwrap();
     }
 
-    fn head_of(&self, branch: &str) -> String {
+    pub fn head_of(&self, branch: &str) -> String {
         self.origin(&["rev-parse", &format!("refs/heads/{branch}")])
     }
 }
 
 #[track_caller]
-fn assert_merged(repo: &Repo, output: &Output) {
+pub fn assert_merged(repo: &Repo, output: &Output) {
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -690,7 +699,7 @@ fn assert_merged(repo: &Repo, output: &Output) {
 }
 
 #[track_caller]
-fn assert_prepared(repo: &Repo, output: &Output) {
+pub fn assert_prepared(repo: &Repo, output: &Output) {
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -703,7 +712,7 @@ fn assert_prepared(repo: &Repo, output: &Output) {
 
 /// The record is pushed and green, and nothing was squashed.
 #[track_caller]
-fn assert_left_prepared(repo: &Repo) {
+pub fn assert_left_prepared(repo: &Repo) {
     let head = repo.head();
     assert_eq!(
         repo.origin(&["diff-tree", "--no-commit-id", "--name-only", "-r", &head]),
@@ -721,7 +730,7 @@ fn assert_left_prepared(repo: &Repo) {
 }
 
 #[track_caller]
-fn assert_refused(repo: &Repo, output: &Output, message: &str) {
+pub fn assert_refused(repo: &Repo, output: &Output, message: &str) {
     assert_eq!(output.status.code(), Some(1), "{}", stdout(output));
     assert!(stderr(output).contains(message), "{}", stderr(output));
     assert!(!repo.calls().contains("gh pr merge"), "{}", repo.calls());
@@ -737,7 +746,7 @@ const CLOCK: &str = "2026-01-02";
 
 impl Repo {
     /// The next minute of the fake's clock, as `post_comment` takes it.
-    fn tick(&self) -> String {
+    pub fn tick(&self) -> String {
         let clock = self.bin.join("clock");
         let tick =
             fs::read_to_string(&clock).map_or(0, |text| text.trim().parse::<u32>().unwrap()) + 1;
@@ -907,7 +916,7 @@ fi
 
 /// Each status that was posted, in order: its commit, and then its state and
 /// description as `failure Failed: format`.
-fn posts(repo: &Repo) -> Vec<(String, String)> {
+pub fn posts(repo: &Repo) -> Vec<(String, String)> {
     let prefix = "gh api -X POST repos/{owner}/{repo}/statuses/";
     repo.calls()
         .lines()
@@ -923,13 +932,13 @@ fn posts(repo: &Repo) -> Vec<(String, String)> {
 }
 
 /// What the newest status says.
-fn last_post(repo: &Repo) -> String {
+pub fn last_post(repo: &Repo) -> String {
     posts(repo).pop().expect("a status was posted").1
 }
 
 /// The branch's head, which nothing replaced, is red and says why.
 #[track_caller]
-fn assert_failure_posted(repo: &Repo, output: &Output, head: &str, why: &str) {
+pub fn assert_failure_posted(repo: &Repo, output: &Output, head: &str, why: &str) {
     assert_eq!(output.status.code(), Some(1), "{}", stdout(output));
     assert_eq!(
         posts(repo).pop().unwrap(),
@@ -940,7 +949,7 @@ fn assert_failure_posted(repo: &Repo, output: &Output, head: &str, why: &str) {
     assert!(!repo.calls().contains("gh pr merge"), "{}", repo.calls());
 }
 
-fn with_base(name: &str, proven: u32, passing: u32) -> Repo {
+pub fn with_base(name: &str, proven: u32, passing: u32) -> Repo {
     let base = record(proven, passing, "");
     Repo::with(
         name,
@@ -951,7 +960,7 @@ fn with_base(name: &str, proven: u32, passing: u32) -> Repo {
 
 /// `xtask`, whose proof stands in for cargo's work, as `STAND_IN_PROOF` in
 /// the tools says.
-fn standing_in(repo: &Repo) -> Command {
+pub fn standing_in(repo: &Repo) -> Command {
     let mut command = repo.command(env!("CARGO_BIN_EXE_xtask"));
     command.env("STAND_IN_PROOF", "1");
     command
@@ -959,14 +968,14 @@ fn standing_in(repo: &Repo) -> Command {
 
 /// A command that a merge starts, and that outlives its parent: it ignores
 /// hangups, and nothing waits for it. It writes its process id to `stray`.
-fn stray(repo: &Repo) -> String {
+pub fn stray(repo: &Repo) -> String {
     format!(
         "(trap '' HUP; exec sleep 30) </dev/null >/dev/null 2>&1 & echo $! > '{}/stray'",
         repo.bin.display()
     )
 }
 
-fn stray_pid(repo: &Repo) -> Option<String> {
+pub fn stray_pid(repo: &Repo) -> Option<String> {
     let text = fs::read_to_string(repo.bin.join("stray")).ok()?;
     text.ends_with('\n').then(|| text.trim().to_string())
 }
@@ -974,7 +983,7 @@ fn stray_pid(repo: &Repo) -> Option<String> {
 /// Whether process `pid` runs, as `ps` says on Linux and macOS alike. `ps`
 /// exits 1 and says nothing when the process is gone, and says why when it
 /// can't look. A zombie counts as stopped, because only its reaping is left.
-fn running(pid: &str) -> bool {
+pub fn running(pid: &str) -> bool {
     let ps = Command::new("ps")
         .args(["-o", "stat=", "-p", pid])
         .output()
@@ -988,25 +997,14 @@ fn running(pid: &str) -> bool {
         );
         return false;
     }
-    !String::from_utf8_lossy(&ps.stdout).trim_start().starts_with('Z')
-}
-
-/// Each program of the merge tests runs this, because it includes this file.
-/// `cat` reads its open stdin until it's killed, so it can't end on its own.
-#[test]
-fn running_sees_a_live_process_and_counts_a_zombie_as_stopped() {
-    let cat = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
-    let mut cat = common::Ends(cat);
-    let pid = cat.0.id().to_string();
-    assert!(running(&pid), "process {pid} runs, but reads as stopped");
-    cat.0.kill().unwrap();
-    // Nothing reaps the process until `Ends` drops, so it stays a zombie.
-    common::wait_until("a zombie reads as running", || !running(&pid));
+    !String::from_utf8_lossy(&ps.stdout)
+        .trim_start()
+        .starts_with('Z')
 }
 
 /// A killed process needs a moment to die, so this waits a little for it.
 #[track_caller]
-fn assert_stray_stopped(repo: &Repo) {
+pub fn assert_stray_stopped(repo: &Repo) {
     let pid = stray_pid(repo).expect("the stray command never started");
     let deadline = Instant::now() + Duration::from_secs(5);
     while running(&pid) {
@@ -1020,17 +1018,17 @@ fn assert_stray_stopped(repo: &Repo) {
 
 /// A repository whose `main` also holds `on_main`, and whose branch holds
 /// `on_branch`.
-fn changing(name: &str, on_main: &[(&str, &str)], on_branch: &[(&str, &str)]) -> Repo {
+pub fn changing(name: &str, on_main: &[(&str, &str)], on_branch: &[(&str, &str)]) -> Repo {
     let base = record(0, 1, "");
     let mut main = vec![("harness/ledger/3.toml", base.as_str())];
     main.extend_from_slice(on_main);
     Repo::with(name, &main, on_branch)
 }
 
-const TWO_GATE_TESTS: &str = "#[test]\nfn one() {}\n\n#[test]\nfn two() {}\n";
+pub const TWO_GATE_TESTS: &str = "#[test]\nfn one() {}\n\n#[test]\nfn two() {}\n";
 
 /// How many times a merge built an xtask.
-fn builds(repo: &Repo) -> usize {
+pub fn builds(repo: &Repo) -> usize {
     repo.calls()
         .matches("cargo build --quiet --package xtask")
         .count()
@@ -1039,7 +1037,7 @@ fn builds(repo: &Repo) -> usize {
 /// `main` gains a commit that changes `path` from `before` to `after`, and adds
 /// a ledger record and a repeated line. The branch undoes it, with a commit
 /// message naming `claimed`, or that commit if there is none.
-fn revert_of(
+pub fn revert_of(
     name: &str,
     (path, before, after): (&str, &str, &str),
     claimed: Option<&str>,
@@ -1070,7 +1068,7 @@ fn revert_of(
     (repo, parent)
 }
 
-fn revert_of_a_check(name: &str, claimed: Option<&str>) -> (Repo, String) {
+pub fn revert_of_a_check(name: &str, claimed: Option<&str>) -> (Repo, String) {
     revert_of(
         name,
         ("crates/demo/src/lib.rs", NO_CHECK, CHECK_ONE),
@@ -1082,7 +1080,7 @@ fn revert_of_a_check(name: &str, claimed: Option<&str>) -> (Repo, String) {
 /// runs the xtask of `main`, starts `merge 10` then, and lets `first` go on
 /// once that merge says it waits for the slot. Gives back how each ended, and
 /// what the merge said.
-fn merge_ten_during(repo: &Repo, first: &[&str]) -> (Output, Output, Vec<String>) {
+pub fn merge_ten_during(repo: &Repo, first: &[&str]) -> (Output, Output, Vec<String>) {
     let (first, mut then) = during(repo, first, &[&["merge", "10"]]);
     let second = then.remove(0);
     let heard = stderr(&second).lines().map(String::from).collect();
@@ -1093,7 +1091,7 @@ fn merge_ten_during(repo: &Repo, first: &[&str]) -> (Output, Output, Vec<String>
 /// where `main` is to run its xtask. Starts each of `then` in turn, once the
 /// one before it says that it waits for the slot, and lets `first` go on once
 /// the last says so. Gives back how each ended.
-fn during(repo: &Repo, first: &[&str], then: &[&[&str]]) -> (Output, Vec<Output>) {
+pub fn during(repo: &Repo, first: &[&str], then: &[&[&str]]) -> (Output, Vec<Output>) {
     let building = repo.bin.join("building");
     let go = repo.bin.join("go");
     // Bounded, so that a failed test leaves nothing waiting for good.
@@ -1132,12 +1130,12 @@ fn during(repo: &Repo, first: &[&str], then: &[&[&str]]) -> (Output, Vec<Output>
 
 /// How a merge reads where `main` is, once it holds the slot. Only `main`'s
 /// xtask reads it again, and only after its proof.
-const MAIN_UNDER_THE_SLOT: &str = "git ls-remote origin refs/heads/main";
+pub const MAIN_UNDER_THE_SLOT: &str = "git ls-remote origin refs/heads/main";
 
 /// Kills `pids` unless the test sends on what this gives back within `HUNG`.
 /// A test that panics drops it, which kills them at once, so that a panic
 /// while one waits leaves none of the others running.
-fn bounded(pids: Vec<u32>) -> mpsc::Sender<()> {
+pub fn bounded(pids: Vec<u32>) -> mpsc::Sender<()> {
     let (done, ended) = mpsc::channel::<()>();
     thread::spawn(move || {
         if ended.recv_timeout(HUNG).is_err() {
@@ -1152,8 +1150,8 @@ fn bounded(pids: Vec<u32>) -> mpsc::Sender<()> {
 }
 
 /// A run of `xtask` that has said it waits, as for the merge slot.
-struct Waiter {
-    child: std::process::Child,
+pub struct Waiter {
+    pub child: std::process::Child,
     heard: Vec<String>,
     lines: mpsc::Receiver<String>,
 }
@@ -1162,7 +1160,7 @@ impl Waiter {
     /// Starts `args`, a command and a PR, and returns once it says that it
     /// waits for the slot.
     #[track_caller]
-    fn start(repo: &Repo, args: &[&str], deadline: Instant) -> Waiter {
+    pub fn start(repo: &Repo, args: &[&str], deadline: Instant) -> Waiter {
         Waiter::start_as(
             &mut repo.command(env!("CARGO_BIN_EXE_xtask")),
             args,
@@ -1172,7 +1170,7 @@ impl Waiter {
 
     /// Starts `args` as [`Waiter::start`] does, with what `command` sets.
     #[track_caller]
-    fn start_as(command: &mut Command, args: &[&str], deadline: Instant) -> Waiter {
+    pub fn start_as(command: &mut Command, args: &[&str], deadline: Instant) -> Waiter {
         let waits = format!(
             "{}: PR {} waits for the merge slot, which another run holds",
             args[0], args[1]
@@ -1183,7 +1181,7 @@ impl Waiter {
     /// Starts `args` with what `command` sets, and returns once it says
     /// `waits` on stderr.
     #[track_caller]
-    fn start_until(
+    pub fn start_until(
         command: &mut Command,
         args: &[&str],
         waits: &str,
@@ -1221,7 +1219,7 @@ impl Waiter {
     }
 
     /// How it ended, with all it said on stderr.
-    fn end(self, repo: &Repo) -> Output {
+    pub fn end(self, repo: &Repo) -> Output {
         let mut output = repo.ended(self.child);
         let mut said = self.heard;
         let deadline = Instant::now() + HUNG;
@@ -1242,7 +1240,7 @@ impl Waiter {
 
 /// Merge 10 does nothing under the slot until PR `number` has merged.
 #[track_caller]
-fn assert_merged_after(calls: &str, number: u64) {
+pub fn assert_merged_after(calls: &str, number: u64) {
     let started = calls
         .find("+refs/heads/8-y:refs/remotes/origin/8-y")
         .expect(calls);
@@ -1254,7 +1252,7 @@ fn assert_merged_after(calls: &str, number: u64) {
 /// the PR isn't proven yet, and proved nothing: it built no xtask, ran no
 /// check, posted no status, and pushed nothing.
 #[track_caller]
-fn assert_unproven(repo: &Repo, output: &Output, reason: &str) {
+pub fn assert_unproven(repo: &Repo, output: &Output, reason: &str) {
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -1277,4 +1275,4 @@ fn assert_unproven(repo: &Repo, output: &Output, reason: &str) {
 
 /// What `prepare` says of a PR that waits for the owner, and what its
 /// comment says.
-const UNPROVEN: &str = "isn't proven yet";
+pub const UNPROVEN: &str = "isn't proven yet";

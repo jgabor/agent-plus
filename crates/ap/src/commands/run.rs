@@ -2400,15 +2400,37 @@ mod tests {
         );
     }
 
+    // spec(PORT): A port that `ap` can't bind for another reason, such as one below 1024 that your user may not bind, is an error, with or without `<host port>`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_port_below_1024_held_on_every_address_is_refused_and_not_taken() {
+        // macOS lets your user bind a port below 1024 on every address only.
+        let below = (1..1024).find_map(|low| TcpListener::bind((Ipv4Addr::UNSPECIFIED, low)).ok());
+        let every = below.expect("a free port below 1024 on every address");
+        let low = every.local_addr().unwrap().port();
+        let refused = io::Error::from_raw_os_error(libc::EACCES);
+        for (line, shown) in [
+            (port(low, None), format!("`PORT {low}`")),
+            (port(8080, Some(low)), format!("`PORT 8080 {low}`")),
+        ] {
+            let error = bind_ports(&[line], ap::listen_on_loopback);
+            assert_eq!(
+                error.err().unwrap(),
+                format!("{shown}: can't bind port {low} on 127.0.0.1: {refused}")
+            );
+        }
+    }
+
     /// A run that stops leaves its connections waiting on its ports, and the
     /// next run can bind them all the same.
     #[test]
     fn a_port_that_a_closed_connection_waits_on_is_free() {
         let listener = ap::listen_on_loopback(0).unwrap();
         let free = listener.local_addr().unwrap().port();
-        let browser = TcpStream::connect((Ipv4Addr::LOCALHOST, free)).unwrap();
+        let mut browser = TcpStream::connect((Ipv4Addr::LOCALHOST, free)).unwrap();
         // The listener's side closes first, so its side waits.
         drop(listener.accept().unwrap());
+        assert_eq!(browser.read(&mut [0]).unwrap(), 0);
         drop(browser);
         drop(listener);
         let bound = bind_ports(&[port(80, Some(free))], ap::listen_on_loopback).unwrap();

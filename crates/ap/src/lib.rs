@@ -44,15 +44,25 @@ pub fn listen_on_loopback(port: u16) -> io::Result<TcpListener> {
     // refused that port. Dropping the option would refuse it as well, but
     // also a port that a closed connection still waits on.
     #[cfg(target_os = "macos")]
-    let _every = bind_every_address(port)?;
+    let _every = match bind_only(Ipv4Addr::UNSPECIFIED, port, true) {
+        // Every address lets your user bind a port below 1024 that
+        // `127.0.0.1` doesn't, and Linux refuses that first. Without the
+        // option, `127.0.0.1` says so too, and otherwise refuses the port
+        // as taken, before the socket can take a connection.
+        Err(taken) if taken.kind() == io::ErrorKind::AddrInUse => {
+            let alone = bind_only(Ipv4Addr::LOCALHOST, port, false);
+            return Err(alone.err().unwrap_or(taken));
+        }
+        every => every?,
+    };
     TcpListener::bind((Ipv4Addr::LOCALHOST, port))
 }
 
-/// A socket bound to `port` on every IPv4 address, with `SO_REUSEADDR` as
-/// [`TcpListener::bind`] sets it. It never listens, so it takes no
-/// connection.
+/// A socket bound to `port` on `address`, which never listens, so it takes
+/// no connection. With `reuse`, it sets `SO_REUSEADDR`, as
+/// [`TcpListener::bind`] does.
 #[cfg(target_os = "macos")]
-fn bind_every_address(port: u16) -> io::Result<OwnedFd> {
+fn bind_only(address: Ipv4Addr, port: u16, reuse: bool) -> io::Result<OwnedFd> {
     // SAFETY: a plain call, whose result is checked.
     let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
     if fd < 0 {
@@ -66,7 +76,7 @@ fn bind_every_address(port: u16) -> io::Result<OwnedFd> {
     if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let on: libc::c_int = 1;
+    let on = libc::c_int::from(reuse);
     let size = size_of::<libc::c_int>() as libc::socklen_t;
     // SAFETY: `on` holds `size` bytes.
     let set = unsafe {
@@ -86,7 +96,7 @@ fn bind_every_address(port: u16) -> io::Result<OwnedFd> {
         sin_family: libc::AF_INET as libc::sa_family_t,
         sin_port: port.to_be(),
         sin_addr: libc::in_addr {
-            s_addr: libc::INADDR_ANY,
+            s_addr: u32::from(address).to_be(),
         },
         sin_zero: [0; 8],
     };

@@ -1310,11 +1310,12 @@ mod tests {
         if !panics_with(PANIC) {
             return;
         }
-        let threads = std::fs::read_dir("/proc/self/task").unwrap().count();
-        assert_eq!(threads, 1, "the network process has threads it doesn't own");
-        confine_network(0).unwrap();
-        // SAFETY: `_exit` ends the process at once.
-        unsafe { _exit(panic_status(PANIC)) };
+        own_process(|| {
+            let threads = std::fs::read_dir("/proc/self/task").unwrap().count();
+            assert_eq!(threads, 1, "the network process has threads it doesn't own");
+            confine_network(0).unwrap();
+            panic_status(PANIC)
+        });
     }
 
     /// A panic says which thread panicked, which takes the thread's id. The
@@ -1388,19 +1389,21 @@ mod tests {
         if std::env::var_os(WAITING_VARIABLE).is_none() {
             return;
         }
-        confine_network(0).unwrap();
-        let mut link = PollFd {
-            fd: 0,
-            events: POLLIN,
-            revents: 0,
-        };
-        // SAFETY: the byte and `link` outlive the calls, which take plain
-        // integers besides, and `_exit` ends the process at once.
-        unsafe {
-            assert_eq!(syscall(WRITE as c_long, STDOUT, c"w".as_ptr(), 1), 1);
-            let polled = syscall(POLL as c_long, &raw mut link, 1, 60_000);
-            _exit(if polled == 1 { 0 } else { 2 });
-        }
+        own_process(|| {
+            confine_network(0).unwrap();
+            let mut link = PollFd {
+                fd: 0,
+                events: POLLIN,
+                revents: 0,
+            };
+            // SAFETY: the byte and `link` outlive the calls, which take
+            // plain integers besides.
+            unsafe {
+                assert_eq!(syscall(WRITE as c_long, STDOUT, c"w".as_ptr(), 1), 1);
+                let polled = syscall(POLL as c_long, &raw mut link, 1, 60_000);
+                if polled == 1 { 0 } else { 2 }
+            }
+        });
     }
 
     /// The state that `/proc/<pid>/stat` gives a process, or none once it

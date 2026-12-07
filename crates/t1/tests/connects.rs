@@ -1094,11 +1094,8 @@ const AF_UNIX: c_int = 1;
 const SOCK_STREAM: c_int = 1;
 const SOCK_SEQPACKET: c_int = 5;
 const SOCK_CLOEXEC: c_int = 0o2_000_000;
-const SIGPIPE: c_int = 13;
-const SIG_IGN: usize = 1;
 
 unsafe extern "C" {
-    fn signal(signal: c_int, handler: usize) -> usize;
     fn fork() -> c_int;
     fn _exit(status: c_int) -> !;
     fn prctl(option: c_int, ...) -> c_int;
@@ -1214,37 +1211,34 @@ extern "C" fn connecting_network_process() {
     let Some(fd) = env::var_os(LINK_VARIABLE) else {
         return;
     };
-    // As the Rust runtime does before `main`, which hasn't run.
-    // SAFETY: ignoring a signal changes no memory.
-    unsafe { signal(SIGPIPE, SIG_IGN) };
-    // The filter kills this process on purpose, so it doesn't dump core.
-    // SAFETY: the call matches the prctl signature for this option.
-    assert_eq!(unsafe { prctl(PR_SET_DUMPABLE, 0 as c_ulong) }, 0);
-    let attempt = Attempt::from_name(&env::var(ATTEMPT_VARIABLE).unwrap());
-    let target = PathBuf::from(env::var_os(TARGET_VARIABLE).unwrap());
-    let peer: SocketAddr = env::var(PEER_VARIABLE).unwrap().parse().unwrap();
-    let fd: i32 = fd.to_str().unwrap().parse().unwrap();
-    // SAFETY: the parent passed this descriptor for this process alone.
-    let link = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-    let mut stack = ap::network::stack();
-    assert!(
-        t1::alone(),
-        "the network process has threads it doesn't own"
-    );
-    ap::network::confine_connecting(link.as_fd()).unwrap();
-    let attempting = format!("attempting {}", attempt.name());
-    (&link).write_all(attempting.as_bytes()).unwrap();
-    let outcome = attempt.make(&target, peer);
-    (&link).write_all(outcome.as_bytes()).unwrap();
-    // Four megabytes held in small blocks grow the heap, as serving a busy
-    // guest does.
-    let pages: Vec<Vec<u8>> = (0..1024).map(|_| vec![1; 4096]).collect();
-    std::hint::black_box(&pages);
-    let mut resolver = ap::network::resolver(&["--".into(), "+".into()]).unwrap();
-    ap::network::serve(&link, &mut stack, &mut resolver).unwrap();
-    // The process ends here, before the test harness starts.
-    // SAFETY: `_exit` ends the process at once.
-    unsafe { _exit(0) };
+    vmm::confine::own_process(|| {
+        // The filter kills this process on purpose, so it doesn't dump core.
+        // SAFETY: the call matches the prctl signature for this option.
+        assert_eq!(unsafe { prctl(PR_SET_DUMPABLE, 0 as c_ulong) }, 0);
+        let attempt = Attempt::from_name(&env::var(ATTEMPT_VARIABLE).unwrap());
+        let target = PathBuf::from(env::var_os(TARGET_VARIABLE).unwrap());
+        let peer: SocketAddr = env::var(PEER_VARIABLE).unwrap().parse().unwrap();
+        let fd: i32 = fd.to_str().unwrap().parse().unwrap();
+        // SAFETY: the parent passed this descriptor for this process alone.
+        let link = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        let mut stack = ap::network::stack();
+        assert!(
+            t1::alone(),
+            "the network process has threads it doesn't own"
+        );
+        ap::network::confine_connecting(link.as_fd()).unwrap();
+        let attempting = format!("attempting {}", attempt.name());
+        (&link).write_all(attempting.as_bytes()).unwrap();
+        let outcome = attempt.make(&target, peer);
+        (&link).write_all(outcome.as_bytes()).unwrap();
+        // Four megabytes held in small blocks grow the heap, as serving a busy
+        // guest does.
+        let pages: Vec<Vec<u8>> = (0..1024).map(|_| vec![1; 4096]).collect();
+        std::hint::black_box(&pages);
+        let mut resolver = ap::network::resolver(&["--".into(), "+".into()]).unwrap();
+        ap::network::serve(&link, &mut stack, &mut resolver).unwrap();
+        0
+    });
 }
 
 /// Makes one attempt in its own process, and returns how that process

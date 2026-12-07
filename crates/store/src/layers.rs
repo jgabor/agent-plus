@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use graviola::hashing::sha2::Sha256Context;
+use structured_zstd::encoding::StreamingEncoder;
 
 /// The layers in a store. Creating one touches nothing.
 pub struct Layers {
@@ -33,43 +34,28 @@ impl Layers {
         }
     }
 
-    /// Stores `data` at a zstd level, unless a layer with its digest is
-    /// already there at that level, and returns the digest. A layer at
-    /// another level is compressed again. The layer appears under its final
-    /// name complete and synced, or not at all.
+    /// Stores `data` at a zstd level, as [`Layers::writer`] does, and
+    /// returns its digest.
     pub fn put(&self, data: &[u8], level: i8) -> io::Result<String> {
-        let digest = sha256(data);
-        let path = self.dir.join(&digest);
-        if stored_level(&path)? == Some(level) {
-            // Another writer may have renamed it, or made a directory above
-            // it, and been killed before syncing.
-            sync_up_from(&self.dir)?;
-            return Ok(digest);
-        }
-        let frame = crate::compress(data, level);
-        // The encoder and the decoder are different crates. A frame that
-        // doesn't read back never reaches the store. Its bytes are hashed as
-        // they are read, so that no second copy of the layer is held.
-        let mut hash = Sha256Context::new();
-        crate::decompress_to(&frame[..], |piece| {
-            hash.update(piece);
-            Ok(())
-        })?;
-        if hex(hash.finish()) != digest {
-            return Err(io::Error::other(format!(
-                "layer {digest} doesn't read back after compressing it at level {level}"
-            )));
-        }
+        let mut writer = self.writer(level)?;
+        writer.write_all(data)?;
+        writer.finish()?.keep()
+    }
+
+    /// A layer to write at a zstd level, which is compressed into a file of
+    /// its own as it is written, so that no copy of it or of its frame is
+    /// held. It isn't in the store until it is finished and kept, and
+    /// dropping it first leaves the store as it was.
+    pub fn writer(&self, level: i8) -> io::Result<LayerWriter> {
         fs::create_dir_all(&self.dir)?;
-        let (partial, mut file) = create_partial(&self.dir, &digest)?;
-        file.write_all(&frame)?;
-        file.write_all(&level_frame(level))?;
-        file.sync_all()?;
-        // Another writer may have finished first. Its file holds the same
-        // bytes, so replacing it is harmless.
-        fs::rename(&partial.0, &path)?;
-        sync_up_from(&self.dir)?;
-        Ok(digest)
+        let (partial, file) = create_partial(&self.dir, "layer")?;
+        Ok(LayerWriter {
+            dir: self.dir.clone(),
+            level,
+            partial,
+            encoder: crate::encoder(file, level),
+            hash: Sha256Context::new(),
+        })
     }
 
     /// The level that the layer with this digest is kept at, or `None` if
@@ -203,6 +189,95 @@ impl Layers {
     /// The file that holds the layer with this digest, which may not exist.
     pub(crate) fn path(&self, digest: &str) -> PathBuf {
         self.dir.join(digest)
+    }
+}
+
+/// A layer being written, which [`Layers::writer`] makes.
+pub struct LayerWriter {
+    dir: PathBuf,
+    level: i8,
+    partial: Partial,
+    encoder: StreamingEncoder<File>,
+    hash: Sha256Context,
+}
+
+impl LayerWriter {
+    /// Ends the layer's frame, records its level, syncs its file, and checks
+    /// that the frame reads back as the bytes that were written.
+    pub fn finish(self) -> io::Result<WrittenLayer> {
+        let LayerWriter {
+            dir,
+            level,
+            partial,
+            encoder,
+            hash,
+        } = self;
+        let mut file = encoder.finish()?;
+        file.write_all(&level_frame(level))?;
+        file.sync_all()?;
+        let digest = hex(hash.finish());
+        // The encoder and the decoder are different crates. A frame that
+        // doesn't read back never reaches the store. Its bytes are hashed as
+        // they are read, so that no copy of the layer is held.
+        let mut hash = Sha256Context::new();
+        crate::decompress_to(BufReader::new(File::open(&partial.0)?), |piece| {
+            hash.update(piece);
+            Ok(())
+        })?;
+        if hex(hash.finish()) != digest {
+            return Err(io::Error::other(format!(
+                "layer {digest} doesn't read back after compressing it at level {level}"
+            )));
+        }
+        Ok(WrittenLayer {
+            dir,
+            level,
+            partial,
+            digest,
+        })
+    }
+}
+
+impl Write for LayerWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let written = self.encoder.write(buf)?;
+        self.hash.update(&buf[..written]);
+        Ok(written)
+    }
+
+    /// Does nothing, because the layer is written out when it is finished.
+    /// The encoder would end a block early, so the frame would depend on
+    /// when the writer was flushed.
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A layer that [`LayerWriter::finish`] wrote and checked, which isn't in
+/// the store until it is kept. Dropping it removes its file.
+pub struct WrittenLayer {
+    dir: PathBuf,
+    level: i8,
+    partial: Partial,
+    digest: String,
+}
+
+impl WrittenLayer {
+    /// Puts the layer in the store under its digest, unless a layer with its
+    /// digest is already there at its level, and returns the digest. A layer
+    /// at another level is replaced. The layer appears under its final name
+    /// complete and synced, or not at all.
+    pub fn keep(self) -> io::Result<String> {
+        let path = self.dir.join(&self.digest);
+        // Another writer may finish between the look and the rename. Its
+        // file holds the same bytes, so replacing it is harmless.
+        if stored_level(&path)? != Some(self.level) {
+            fs::rename(&self.partial.0, &path)?;
+        }
+        // Another writer may have renamed it, or made a directory above it,
+        // and been killed before syncing.
+        sync_up_from(&self.dir)?;
+        Ok(self.digest)
     }
 }
 

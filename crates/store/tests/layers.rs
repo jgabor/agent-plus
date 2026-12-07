@@ -2,7 +2,7 @@
 //! uncompressed bytes.
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -107,6 +107,47 @@ fn putting_the_same_bytes_at_another_level_recompresses_them() {
 }
 
 #[test]
+fn a_layer_written_in_pieces_is_kept_under_its_digest() {
+    let dir = empty_root("writer");
+    let root = store_root(&dir);
+    let layers = Layers::new(&root);
+    let data = sample();
+    let mut writer = layers.writer(3).unwrap();
+    for piece in data.chunks(1000) {
+        writer.write_all(piece).unwrap();
+    }
+    let written = writer.finish().unwrap();
+    let stored = root.join("zstd-layers");
+    assert!(files(&stored).iter().all(|name| name.starts_with('.')));
+
+    let digest = written.keep().unwrap();
+
+    assert_eq!(digest, sha256_of(&data));
+    assert_eq!(files(&stored), std::slice::from_ref(&digest));
+    // The frame is the one the whole of it makes at once.
+    let file = fs::read(stored.join(&digest)).unwrap();
+    assert!(file.starts_with(&store::compress(&data, 3)));
+    assert_eq!(layers.level(&digest).unwrap(), Some(3));
+    assert_eq!(layers.get(&digest).unwrap(), data);
+}
+
+#[test]
+fn a_layer_that_is_never_kept_leaves_the_store_as_it_was() {
+    let dir = empty_root("never-kept");
+    let root = store_root(&dir);
+    let layers = Layers::new(&root);
+
+    let mut writer = layers.writer(3).unwrap();
+    writer.write_all(DATA).unwrap();
+    drop(writer);
+    let mut writer = layers.writer(3).unwrap();
+    writer.write_all(DATA).unwrap();
+    drop(writer.finish().unwrap());
+
+    assert_eq!(files(&root.join("zstd-layers")), Vec::<String>::new());
+}
+
+#[test]
 fn a_layer_reads_back_as_the_same_bytes() {
     let dir = empty_root("read");
     let layers = Layers::new(store_root(&dir));
@@ -198,7 +239,7 @@ fn an_unfinished_file_is_never_taken_for_a_layer() {
     // Every name this process could pick next, as a writer with the same
     // process id would have left them when it was killed.
     let stale: Vec<PathBuf> = (0..1000)
-        .map(|id| stored.join(format!(".{digest}.{}.{id}", std::process::id())))
+        .map(|id| stored.join(format!(".layer.{}.{id}", std::process::id())))
         .collect();
     for path in &stale {
         fs::write(path, &store::compress(DATA, 3)[..8]).unwrap();
@@ -385,7 +426,6 @@ fn sha256_of(data: &[u8]) -> String {
         .stdout(Stdio::piped())
         .spawn()
         .and_then(|mut child| {
-            use std::io::Write;
             child.stdin.take().unwrap().write_all(data)?;
             child.wait_with_output()
         })

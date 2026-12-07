@@ -111,7 +111,7 @@ use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::mem::MaybeUninit;
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::TcpListener;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -2302,6 +2302,7 @@ fn place_rule(
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::net::{Ipv4Addr, TcpStream};
     use std::rc::Rc;
 
     use super::*;
@@ -2333,7 +2334,7 @@ mod tests {
         }
     }
 
-    fn forwards(bound: &[(u16, Forward)]) -> Vec<(u16, u16)> {
+    fn forwards<L>(bound: &[(L, Forward)]) -> Vec<(u16, u16)> {
         let forwards = bound
             .iter()
             .map(|(_, forward)| (forward.guest, forward.host));
@@ -2397,6 +2398,21 @@ mod tests {
             error.err().unwrap(),
             format!("`PORT 80 {taken}`: port {taken} on 127.0.0.1 is taken")
         );
+    }
+
+    /// A run that stops leaves its connections waiting on its ports, and the
+    /// next run can bind them all the same.
+    #[test]
+    fn a_port_that_a_closed_connection_waits_on_is_free() {
+        let listener = ap::listen_on_loopback(0).unwrap();
+        let free = listener.local_addr().unwrap().port();
+        let browser = TcpStream::connect((Ipv4Addr::LOCALHOST, free)).unwrap();
+        // The listener's side closes first, so its side waits.
+        drop(listener.accept().unwrap());
+        drop(browser);
+        drop(listener);
+        let bound = bind_ports(&[port(80, Some(free))], ap::listen_on_loopback).unwrap();
+        assert_eq!(forwards(&bound), [(80, free)]);
     }
 
     #[cfg(target_os = "linux")]

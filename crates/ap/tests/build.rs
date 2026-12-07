@@ -88,10 +88,12 @@ impl Scratch {
         command
     }
 
-    /// Makes the directory `name` with an Agentfile, and returns its path.
+    /// Makes the directory `name` with an Agentfile and a lockfile of its
+    /// own, in place of any it had, and returns its path.
     fn project(&self, name: &str, agentfile: &str) -> PathBuf {
         let dir = self.root.join(name);
         fs::create_dir_all(&dir).unwrap();
+        let _ = fs::remove_file(dir.join("Agentfile.lock"));
         self.write_agentfile(&dir, agentfile);
         dir
     }

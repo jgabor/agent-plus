@@ -291,11 +291,11 @@ impl<'a> Agent<'a> {
     /// git-ignored file in it, and each directory in the share that would
     /// replace a git-ignored file. Git can't hold both, and that file stays.
     /// It also puts there each git-ignored file of that `HEAD` the agent
-    /// deleted, which stays too. `above` is what the records say of each
-    /// path in `path`, as the directories above it show them. The agent
-    /// deleted `path`, or a directory above it, if `removed`, and git
-    /// ignores one of them if `ignored`. Says whether `tree` holds a
-    /// git-ignored file, or submodule.
+    /// deleted, which stays too. `above` is what `path`, and the
+    /// directories above it, say of each path in `path`, as the records
+    /// show them. The agent deleted `path`, or a directory above it, if
+    /// `removed`, and git ignores one of them if `ignored`. Says whether
+    /// `tree` holds a git-ignored file, or submodule.
     #[expect(
         clippy::too_many_arguments,
         reason = "each but `found` is what the walk carries down"

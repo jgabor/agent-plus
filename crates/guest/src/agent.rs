@@ -465,6 +465,7 @@ fn relay(port: u16, channel: &mut impl Split, relays: &Relays) -> Result<(), Pro
     let mut from_host = channel.split_reader()?;
     let mut to_guest = Some(connection.try_clone()?);
     let ending = connection.try_clone()?;
+    let ended = relays.ended.try_clone()?;
     thread::spawn(move || {
         let _running = running;
         while let Ok(Some(message)) = ToGuest::read(&mut from_host) {
@@ -489,7 +490,6 @@ fn relay(port: u16, channel: &mut impl Split, relays: &Relays) -> Result<(), Pro
         let _ = ending.shutdown(Shutdown::Both);
     });
     let (updates, received) = sync_channel(QUEUE);
-    let ended = relays.ended.try_clone()?;
     // `RELAY_WAIT` bounds what is left, so no answer is cut short.
     let left = Left::UntilQuiet(usize::MAX);
     forward(connection, ToHost::Stdout, left, updates, ended);
@@ -1474,8 +1474,8 @@ fn type_into(mut from_host: impl Read + Send + 'static, mut terminal: File) {
     });
 }
 
-/// Sends the program's output as it arrives, then its status, once each of
-/// `relays` has sent what is left, as [`Relays`] says.
+/// Sends the program's output as it arrives, then its status, once the host
+/// has taken what each of `relays` has left, as [`Relays`] says.
 fn report(
     received: &Receiver<Update>,
     channel: &mut impl Write,

@@ -66,7 +66,13 @@ const LINE: u32 = 5;
 /// interrupt line, up to the last that the loader's MP table routes.
 const LAST_LINE: u32 = loader::LINES as u32 - 1;
 const MAX_DEVICES: usize = (LAST_LINE - LINE) as usize;
-const COMMAND_LINE: &str = "console=ttyS0 reboot=t virtio_mmio.device=4K@0xd0000000:5";
+/// The kernel's command line. `initramfs_async=0` has the kernel unpack the
+/// initramfs, and free it, before it probes the devices. When the two
+/// overlap, what the probes allocate reuses the freed initramfs in some runs,
+/// and touches fresh pages in others, which the host then holds too. So one
+/// idle run held 1.8 MiB more than another of the same build.
+const COMMAND_LINE: &str =
+    "console=ttyS0 reboot=t initramfs_async=0 virtio_mmio.device=4K@0xd0000000:5";
 const GUEST_CID: u64 = 3;
 #[cfg(target_os = "linux")]
 const RELEASE_FILE: &str = "/proc/sys/kernel/osrelease";
@@ -1901,6 +1907,18 @@ mod tests {
     #[test]
     fn a_machine_without_layers_keeps_its_command_line() {
         assert_eq!(command_line(&[], 0, false, false).unwrap(), COMMAND_LINE);
+    }
+
+    #[test]
+    fn the_kernel_unpacks_the_initramfs_before_it_probes_devices() {
+        for desktop in [false, true] {
+            let line = command_line(&[], 0, true, desktop).unwrap();
+            assert!(
+                line.split(' ')
+                    .any(|parameter| parameter == "initramfs_async=0"),
+                "{line}"
+            );
+        }
     }
 
     #[test]

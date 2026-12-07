@@ -1571,20 +1571,7 @@ mod tests {
         fs::remove_dir_all(&home).unwrap();
     }
     #[cfg(target_os = "linux")]
-    use std::{
-        ffi::c_int,
-        io::pipe,
-        os::fd::{AsRawFd, BorrowedFd},
-        time::Duration,
-    };
-
-    #[cfg(target_os = "linux")]
-    const F_SETPIPE_SZ: c_int = 1031;
-
-    #[cfg(target_os = "linux")]
-    unsafe extern "C" {
-        fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
-    }
+    use std::{io::pipe, os::fd::BorrowedFd, time::Duration};
 
     /// A forwarding thread that the scheduler keeps off the CPU before every
     /// read, for longer than a drain could reasonably wait.
@@ -1892,25 +1879,25 @@ mod tests {
     }
 
     /// Splicing lets a pipe hold far more than its nominal size, so a program
-    /// can exit with a megabyte still queued. A background job may hold the
-    /// pipe open as well, and neither may cost the program its output.
+    /// can exit with a megabyte still queued, and none of it may be lost. A
+    /// file stands in for that pipe, because it counts what it holds the same
+    /// way. Enlarging a real pipe takes from an allowance that every process
+    /// of the user shares, and other work can use it up.
     #[cfg(target_os = "linux")]
     #[test]
     fn everything_queued_when_the_program_ends_is_delivered() {
         const QUEUED: usize = 400 * 1024;
-        let (reader, mut writer) = pipe().unwrap();
-        // SAFETY: this call takes no pointers, and the descriptor is open.
-        let size = unsafe { fcntl(writer.as_raw_fd(), F_SETPIPE_SZ, 2 * QUEUED as c_int) };
-        assert!(size >= QUEUED as c_int, "the pipe could not be enlarged");
-        writer.write_all(&vec![b'o'; QUEUED]).unwrap();
+        let path = std::env::temp_dir().join(format!("ap-queued-{}", std::process::id()));
+        fs::write(&path, vec![b'o'; QUEUED]).unwrap();
+        let queued = File::open(&path).unwrap();
+        fs::remove_file(&path).unwrap();
 
         let (updates, received) = sync_channel(QUEUE);
         let (ended, program_ended) = pipe().unwrap();
         drop(program_ended);
-        forward(reader, ToHost::Stdout, Left::Counted, updates, ended);
+        forward(queued, ToHost::Stdout, Left::Counted, updates, ended);
 
         assert_eq!(delivered(&received), QUEUED);
-        drop(writer);
     }
 
     /// Fails each read with the next of these errors, then reads one byte.

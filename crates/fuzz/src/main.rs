@@ -127,7 +127,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 31] = [
+const TARGETS: [Target; 32] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -1759,6 +1759,110 @@ const TARGETS: [Target; 31] = [
             "\"selected\"",
         ],
     },
+    Target {
+        name: "control",
+        check: |input| {
+            control_input(input);
+        },
+        corpus: &[
+            "",
+            concat!(
+                r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/home/me","mcpServers":[],"_meta":{"ap/agent":"coder"}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"run1","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n>",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"x","update":{"sessionUpdate":"tool_call","toolCallId":"c","title":"t","locations":[{"path":"/home/agent/work/a.rs"},{"path":"/etc/passwd"}],"content":[{"type":"diff","path":"/home/agent/work/../b","newText":"b"}]}}}"#,
+                "\n>",
+                r#"{"jsonrpc":"2.0","id":"q","method":"session/request_permission","params":{"sessionId":"x","toolCall":{"toolCallId":"c","locations":[{"path":"/home/agent/work"}]},"options":[{"optionId":"y","name":"Yes","kind":"allow_once"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"result":{"outcome":{"outcome":"selected","optionId":"y"}}}"#,
+                "\n>",
+                r#"{"jsonrpc":"2.0","id":"t","method":"fs/read_text_file","params":{"sessionId":"x","path":"/etc/passwd"}}"#,
+                "\n>",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":3,"method":"session/list","params":{}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":4,"method":"session/close","params":{"sessionId":"run1"}}"#,
+            ),
+            concat!(
+                "@",
+                r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/w","mcpServers":[{"name":"m","command":"x","args":[],"env":[]}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/w","mcpServers":[],"_meta":{"ap/agent":"other"}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":"/w","mcpServers":[],"_meta":{"ap/agent":"coder"}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"run2","prompt":[]}}"#,
+                "\n>",
+                r#"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"x","toolCall":{"toolCallId":"c"},"options":[]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"run2"}}"#,
+                "\n!the harness exited\n",
+                r#"{"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"run1","prompt":[]}}"#,
+            ),
+            concat!(
+                ">{}\n!\n",
+                r#"{"jsonrpc":"2.0","id":1,"method":"_ap/agents"}"#,
+                "\n{\n",
+                r#"{"jsonrpc":"2.0","id":"a","method":"session/load","params":{}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":9}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/w","mcpServers":[],"_meta":{"ap/agent":"missing"}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"method":"_ap/runs"}"#,
+            ),
+        ],
+        words: &[
+            "\n",
+            "\n>",
+            "\n!",
+            "@",
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            "\"",
+            "null",
+            "1",
+            "2",
+            "\"jsonrpc\":\"2.0\",",
+            "\"id\":1,",
+            "\"id\":2,",
+            "\"method\":",
+            "\"params\":",
+            "\"result\":",
+            "\"error\":{\"code\":1,\"message\":\"m\"}",
+            "\"sessionId\":\"run1\"",
+            "\"sessionId\":\"run2\"",
+            "\"session/new\"",
+            "\"session/prompt\"",
+            "\"session/cancel\"",
+            "\"session/close\"",
+            "\"session/list\"",
+            "\"session/update\"",
+            "\"session/request_permission\"",
+            "\"initialize\"",
+            "\"_ap/agents\"",
+            "\"_ap/runs\"",
+            "\"fs/write_text_file\"",
+            "\"terminal/create\"",
+            "\"_meta\":{\"ap/agent\":\"coder\"}",
+            "\"stopReason\":\"end_turn\"",
+            "\"outcome\":{\"outcome\":\"cancelled\"}",
+            "\"locations\":[{\"path\":\"/home/agent/work/x\"}]",
+            "/home/agent/work",
+            "/../",
+            "//",
+            "/./",
+        ],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -2467,6 +2571,246 @@ fn same_as_theirs(method: acp::Method, written: &str) {
         read(&json.to_string()),
         "ours reads ACP's {rewritten} unlike {written}"
     );
+}
+
+/// The host of the `control` target. Its store holds `coder`, it has no run,
+/// it can't start `missing`, and each run it starts shares `/home/agent/work`
+/// from `/srv/work`.
+struct ControlHost(AtomicU64);
+
+impl control::Host for ControlHost {
+    type Run = ControlRun;
+
+    fn agents(&self) -> Vec<acp::AgentInfo> {
+        let coder = acp::AgentInfo {
+            name: "coder".into(),
+            harness: "fake".into(),
+        };
+        vec![coder]
+    }
+
+    fn runs(&self) -> Vec<acp::RunInfo> {
+        Vec::new()
+    }
+
+    fn start(&self, start: &control::Start) -> Result<control::Started<ControlRun>, acp::Error> {
+        if start.agent == "missing" {
+            let message = "no agent missing".into();
+            let code = acp::Error::INVALID_PARAMS;
+            return Err(acp::Error {
+                code,
+                message,
+                data: None,
+            });
+        }
+        let share = control::Share {
+            guest: "/home/agent/work".into(),
+            host: "/srv/work".into(),
+        };
+        Ok(control::Started {
+            name: format!("run{}", self.0.fetch_add(1, Ordering::Relaxed) + 1),
+            shares: vec![share],
+            run: ControlRun,
+        })
+    }
+
+    fn warn(&self, _: &str) {}
+}
+
+/// A run of the `control` target, which the target drives itself, so the
+/// connection's effects on it need do nothing.
+struct ControlRun;
+
+impl control::Run for ControlRun {
+    fn send(&self, _: &str) {}
+
+    fn receive(&self) -> Result<Vec<u8>, String> {
+        Err("the target ends each run itself".into())
+    }
+
+    fn stop(&self) {}
+}
+
+/// What the `control` target has seen of a connection.
+#[derive(Default)]
+struct Connected {
+    /// Every session the connection started, and those whose runs go on, the
+    /// oldest first.
+    started: BTreeSet<String>,
+    live: Vec<String>,
+    /// How many requests the client sent with each ID but `null`, and how
+    /// many answers the server wrote.
+    asked: BTreeMap<String, usize>,
+    answered: BTreeMap<String, usize>,
+}
+
+/// Feeds a connection of the control API's server the lines of `input`. Each
+/// line comes from the client, but one that starts with `>`, which the
+/// newest session's run sends, and one that starts with `!`, which ends the
+/// oldest session's run. An input that starts with `@` is a connection of
+/// `ap acp`, which runs `coder`. The client and each run get lines that
+/// `acp::read` takes. The client gets only updates and questions about
+/// sessions it started, with each file inside the share, and answers.
+/// Once it hangs up and each run has ended, each request it sent has been
+/// answered once. A run gets only prompts, cancels, and answers to its
+/// questions. Returns how many sessions started.
+fn control_input(input: &str) -> usize {
+    let host = ControlHost(AtomicU64::new(0));
+    let (agent, input) = match input.strip_prefix('@') {
+        Some(input) => (Some("coder"), input),
+        None => (None, input),
+    };
+    let mut connection = control::Connection::new(agent);
+    let mut served = Connected::default();
+    for line in input.split('\n') {
+        let effects = if let Some(sent) = line.strip_prefix('>') {
+            let Some(session) = served.live.last() else {
+                continue;
+            };
+            connection.from_run(&session.clone(), sent.as_bytes())
+        } else if let Some(why) = line.strip_prefix('!') {
+            if served.live.is_empty() {
+                continue;
+            }
+            let session = served.live.remove(0);
+            connection.ended(&session, why)
+        } else {
+            let message = acp::read(line.as_bytes());
+            let id = match &message {
+                Ok(acp::Message::Request { id, .. })
+                | Err(
+                    acp::Refusal::UnknownMethod { id: Some(id), .. }
+                    | acp::Refusal::Invalid { id: Some(id), .. },
+                ) => Some(id),
+                _ => None,
+            };
+            if let Some(id) = id.filter(|id| **id != acp::Id::Null) {
+                *served.asked.entry(format!("{id:?}")).or_default() += 1;
+            }
+            connection.from_client(message)
+        };
+        served.perform(&host, &mut connection, effects);
+    }
+    let effects = connection.hang_up();
+    served.perform(&host, &mut connection, effects);
+    for session in std::mem::take(&mut served.live) {
+        let effects = connection.ended(&session, "stopped");
+        served.perform(&host, &mut connection, effects);
+    }
+    assert_eq!(served.answered, served.asked, "{input:?}");
+    served.started.len()
+}
+
+impl Connected {
+    fn perform(
+        &mut self,
+        host: &ControlHost,
+        connection: &mut control::Connection<ControlRun>,
+        effects: Vec<control::Effect<ControlRun>>,
+    ) {
+        for effect in effects {
+            match effect {
+                control::Effect::Write(line) => self.client_gets(&line),
+                control::Effect::Send(_, line) => run_gets(&line),
+                control::Effect::Agents(id) | control::Effect::Runs(id) => self.answers(&id),
+                control::Effect::Warn(_) => {}
+                control::Effect::Start(id, start) => {
+                    let started = control::Host::start(host, &start);
+                    let effects = connection.started(id, start, started);
+                    self.perform(host, connection, effects);
+                }
+                control::Effect::Relay(session, _) => {
+                    assert!(self.started.insert(session.clone()), "{session} again");
+                    self.live.push(session);
+                }
+                control::Effect::Stop(_) => {}
+            }
+        }
+    }
+
+    fn answers(&mut self, id: &acp::Id) {
+        if *id != acp::Id::Null {
+            *self.answered.entry(format!("{id:?}")).or_default() += 1;
+        }
+    }
+
+    fn client_gets(&mut self, written: &str) {
+        let message = &read_line(written);
+        let session = |session_id: &String| {
+            assert!(self.started.contains(session_id), "{written}");
+        };
+        match message {
+            acp::Message::Notification(acp::Notification::Update { session_id, update }) => {
+                session(session_id);
+                if let acp::SessionUpdate::ToolCall(call) = update {
+                    on_host(Some(&call.locations), Some(&call.content), written);
+                }
+                if let acp::SessionUpdate::ToolCallUpdate(call) = update {
+                    on_host(call.locations.as_ref(), call.content.as_ref(), written);
+                }
+            }
+            acp::Message::Request {
+                request: acp::Request::RequestPermission(asked),
+                ..
+            } => {
+                session(&asked.session_id);
+                let call = &asked.tool_call;
+                on_host(call.locations.as_ref(), call.content.as_ref(), written);
+            }
+            acp::Message::Response { id, .. } => self.answers(id),
+            _ => panic!("the client gets {written}"),
+        }
+    }
+}
+
+/// Checks that each file that a tool call names is inside the share, at its
+/// host path.
+fn on_host(
+    locations: Option<&Vec<acp::Location>>,
+    content: Option<&Vec<acp::ToolContent>>,
+    written: &str,
+) {
+    let diffs = content.into_iter().flatten().filter_map(|item| match item {
+        acp::ToolContent::Diff { path, .. } => Some(path),
+        acp::ToolContent::Content(_) => None,
+    });
+    let found = locations
+        .into_iter()
+        .flatten()
+        .map(|location| &location.path);
+    for path in found.chain(diffs) {
+        let inside = path == "/srv/work" || path.starts_with("/srv/work/");
+        let normal = !path
+            .split('/')
+            .skip(1)
+            .any(|name| matches!(name, "" | "." | ".."));
+        assert!(inside && normal, "{path} in {written}");
+    }
+}
+
+/// The message on `line`, which a client or a run gets.
+fn read_line(line: &str) -> acp::Message {
+    assert!(!line.contains('\n'), "{line}");
+    acp::read(line.as_bytes()).unwrap_or_else(|refusal| panic!("{refusal:?}: {line}"))
+}
+
+/// Checks that a run gets only a prompt, a cancel, or an answer to its
+/// question.
+fn run_gets(written: &str) {
+    match read_line(written) {
+        acp::Message::Request {
+            request: acp::Request::Prompt { .. },
+            ..
+        }
+        | acp::Message::Notification(acp::Notification::Cancel { .. }) => {}
+        acp::Message::Response {
+            result: Ok(result), ..
+        } => {
+            let answer = acp::Answer::read(acp::Method::RequestPermission, &result);
+            assert!(answer.is_ok(), "{written}");
+        }
+        _ => panic!("a run gets {written}"),
+    }
 }
 
 const DEVICE_MEMORY: usize = 1 << 16;
@@ -5704,6 +6048,39 @@ mod tests {
         for input in &corpus[1..] {
             assert!(json_input(input), "{input:?}");
         }
+    }
+
+    #[test]
+    fn the_control_corpus_starts_a_session_and_ap_acp_starts_two() {
+        let corpus = TARGETS[31].corpus;
+        assert_eq!(TARGETS[31].name, "control");
+        let started: Vec<usize> = corpus.iter().map(|input| control_input(input)).collect();
+        assert_eq!(started, [0, 1, 2, 0]);
+    }
+
+    /// The target finds a server that writes a host path outside the share.
+    #[test]
+    #[should_panic(expected = "/srv/other in")]
+    fn a_path_outside_the_share_is_found() {
+        let update = acp::Message::Notification(acp::Notification::Update {
+            session_id: "run1".into(),
+            update: acp::SessionUpdate::ToolCall(acp::ToolCall {
+                id: "c".into(),
+                title: "t".into(),
+                kind: acp::ToolKind::Other,
+                status: acp::ToolStatus::Pending,
+                content: Vec::new(),
+                locations: vec![acp::Location {
+                    path: "/srv/other".into(),
+                    line: None,
+                }],
+                raw_input: None,
+                raw_output: None,
+            }),
+        });
+        let mut served = Connected::default();
+        served.started.insert("run1".into());
+        served.client_gets(&update.write().unwrap());
     }
 
     #[test]

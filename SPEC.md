@@ -950,6 +950,12 @@ it, and stay commands.
 - Its `authMethods` is empty.
 - Any other request is answered with ACP's `Method not found` error, and any
   other notification is ignored, as ACP asks.
+- A message is at most 4 MiB. A longer one from the client is answered with
+  ACP's `Invalid request` error, and so is a prompt that would be longer
+  once `ap` passes it on.
+- An answer that would be longer than 4 MiB is an error that says so
+  instead. A longer question is answered as no, and a longer update is
+  dropped.
 - `_ap/agents` answers with `agents`, an array with an object for each agent
   in your store, sorted by name, whose fields are `name` and `harness`, the
   harness that its `AGENT` names.
@@ -1016,6 +1022,8 @@ it, and stay commands.
   reason.
 - `session/cancel` ends the turn, and its stop reason is `cancelled`, even
   when the cancel also ends the run.
+- `session/close` ends the turn as `session/cancel` does. A prompt that comes
+  after it ends as cancelled too, and never reaches the run.
 - When a session's run ends during a turn, for any other reason,
   `session/prompt` answers with an error that says the run ended. A later
   request with its session ID is an error.
@@ -1047,6 +1055,8 @@ Three questions reach the client as ACP's `session/request_permission`.
 - On yes to a URL, `ap` opens it and relays its callback, as `ap run` does.
 - A cancelled turn answers every open question of its session as no, and so
   does an answer whose outcome is `cancelled`.
+- A session has at most 16 questions open at once. Its run's next question
+  is answered as no, and doesn't reach the client.
 
 #### What `ap` leaves out of ACP
 

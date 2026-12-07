@@ -319,6 +319,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "control"
+version = "0.0.0"
+dependencies = [
+ "acp",
+ "agent-client-protocol",
+ "futures",
+ "serde_json",
+]
+
+[[package]]
 name = "convert_case"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -742,6 +752,7 @@ dependencies = [
  "agentfile",
  "ap",
  "compositor",
+ "control",
  "extensions",
  "git",
  "guest",

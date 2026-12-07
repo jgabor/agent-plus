@@ -93,7 +93,7 @@ fn make_seed(name: &str) -> PathBuf {
         "curl couldn't fetch the OS layer"
     );
     assert!(
-        crate::digest_matches(&download, digest),
+        crate::sha256(&download) == digest,
         "the downloaded OS layer doesn't match pin.toml"
     );
     let layers = Layers::new(&partial);
@@ -126,5 +126,5 @@ fn complete(seed: &Path, digest: &str) -> bool {
     layers.level(digest).ok().flatten() == Some(LEVEL)
         && layers.get(digest).is_ok()
         && plain.is_file()
-        && crate::digest_matches(&plain, digest)
+        && crate::sha256(&plain) == digest
 }

@@ -24,7 +24,9 @@ use std::path::{Path, PathBuf};
 use std::process::{self, ChildStdout, Command, Stdio};
 use std::time::Duration;
 use t1::started::Started;
-use t1::{desktop, first_difference, first_difference_in, guest_binary, kernel, os, pattern};
+use t1::{
+    desktop, first_difference, first_difference_in, guest_binary, kernel, os, pattern, sha256,
+};
 use vmm::deadline::Deadline;
 use vmm::gpu::{HEIGHT, LIMIT, QUIET, WIDTH};
 use vmm::initramfs::Entry;
@@ -891,12 +893,6 @@ impl Drop for Scratch {
         let _ = fs::remove_file(&self.runtime);
         let _ = fs::remove_dir_all(&self.root);
     }
-}
-
-fn sha256(path: &Path) -> String {
-    let output = Command::new("sha256sum").arg(path).output().unwrap();
-    assert!(output.status.success(), "sha256sum failed on {path:?}");
-    String::from_utf8(output.stdout).unwrap()[..64].to_owned()
 }
 
 /// The fake harness's prompt: it lists the windows, takes a screenshot, and

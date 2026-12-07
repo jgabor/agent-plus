@@ -4,16 +4,14 @@
 
 #![cfg(target_os = "linux")]
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output, Stdio};
 
-use ap::fetch;
-use ap::store::Store;
 use t1::report::{array, string};
 use t1::started::Started;
-use t1::{guest_binary, kernel, os};
+use t1::{agent, guest_binary};
 
 /// How long one run may take, in seconds, before `timeout` stops `ap run`,
 /// and the VM it holds with it.
@@ -22,9 +20,7 @@ const PROMPT: &str = "Look at the shares.";
 /// The fake harness exits with this, so that a run's status is the harness's.
 const STATUS: i32 = 3;
 
-/// A home of its own, with the kernel and the OS layer in its store and the
-/// fake harness in its download cache, so that `ap` reads none of the owner's
-/// files and fetches nothing.
+/// A home of its own, which [`agent::prepare`] prepares.
 struct Scratch {
     root: PathBuf,
     home: PathBuf,
@@ -41,19 +37,7 @@ impl Scratch {
         // Share sources are canonical, so the test's paths are too.
         let root = root.canonicalize().unwrap();
         let home = root.join("home");
-        let store = Store::new(home.join(".local/share/ap"));
-        store
-            .put(
-                fetch::kernel().sha256,
-                File::open(kernel::vmlinux()).unwrap(),
-            )
-            .unwrap();
-        os::put(&home.join(".local/share/ap"));
-        let fake = guest_binary::fake_harness();
-        let harness = sha256(&fake);
-        let cache = home.join(".cache/ap");
-        fs::create_dir_all(&cache).unwrap();
-        fs::copy(&fake, cache.join(&harness)).unwrap();
+        let harness = agent::prepare(&home);
         let runtime = root.join("runtime");
         fs::create_dir_all(&runtime).unwrap();
         Scratch {
@@ -75,30 +59,8 @@ impl Scratch {
         let agentfile = format!(
             "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_STATUS {STATUS}\n{more}"
         );
-        let dir = self.dir(name);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("Agentfile"), &agentfile).unwrap();
-        fs::write(
-            dir.join("Agentfile.lock"),
-            format!("HARNESS claude 0.0.0 {}\n", self.harness),
-        )
-        .unwrap();
-        let instructions = agentfile::parse(&agentfile).unwrap();
-        let grants = ap::approval::grants(&instructions, |text| {
-            ap::paths::HostPath::resolve(text, &dir, &self.home)
-        })
-        .unwrap();
-        let approved = self.root.join("approved-grants");
-        fs::write(&approved, grants.to_string()).unwrap();
-        let built = self.ap(&[
-            "build",
-            &format!("--approve={}", approved.display()),
-            dir.to_str().unwrap(),
-        ]);
-        assert_eq!(built.status.code(), Some(0), "{built:?}");
-        // The store starts with the pinned layer, so no build downloads it.
-        let stdout = String::from_utf8_lossy(&built.stdout);
-        assert!(stdout.starts_with("hit OS minimal\n"), "{built:?}");
+        let lock = format!("HARNESS claude 0.0.0 {}\n", self.harness);
+        agent::build(&self.home, &self.dir(name), &agentfile, &lock);
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -156,12 +118,6 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
-}
-
-fn sha256(path: &Path) -> String {
-    let output = Command::new("sha256sum").arg(path).output().unwrap();
-    assert!(output.status.success(), "sha256sum failed on {path:?}");
-    String::from_utf8(output.stdout).unwrap()[..64].to_owned()
 }
 
 fn printed(output: &Output, stdout: &str) {

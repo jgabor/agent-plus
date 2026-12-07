@@ -6,6 +6,9 @@ use std::net::{TcpListener, UdpSocket};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+// The guest's programs build for musl, and need nothing of `ap`'s.
+#[cfg(not(target_env = "musl"))]
+pub mod agent;
 pub mod desktop;
 pub mod devices;
 pub mod guest_binary;
@@ -225,14 +228,15 @@ fn pinned_in(pin: &'static str, table: Option<&str>, key: &str) -> &'static str 
         .unwrap_or_else(|| panic!("pin.toml has no {key} in {table:?}"))
 }
 
-/// Whether the file at `path` has the SHA-256 digest `digest`.
-fn digest_matches(path: &Path, digest: &str) -> bool {
+/// The SHA-256 digest of the file at `path`, in lowercase hex, as
+/// `sha256sum` prints it.
+pub fn sha256(path: &Path) -> String {
     let output = Command::new("sha256sum")
         .arg(path)
         .output()
         .expect("sha256sum should run");
     assert!(output.status.success(), "sha256sum failed on {path:?}");
-    output.stdout.starts_with(digest.as_bytes())
+    String::from_utf8_lossy(&output.stdout[..64]).into_owned()
 }
 
 /// Downloads `url` to `output` with `curl`, which holds a fixture's own

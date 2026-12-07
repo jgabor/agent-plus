@@ -11,7 +11,7 @@ fn pinned(key: &str) -> &'static str {
 }
 
 fn digest_matches(path: &Path) -> bool {
-    crate::digest_matches(path, pinned("sha256"))
+    crate::sha256(path) == pinned("sha256")
 }
 
 /// The release the pinned kernel reports.

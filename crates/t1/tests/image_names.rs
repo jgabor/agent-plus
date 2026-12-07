@@ -9,16 +9,14 @@
 #![cfg(target_os = "linux")]
 
 use ap::boot::{self, Guest, Layer, Report, Shares};
-use ap::fetch;
-use ap::store::Store;
 use guest::protocol::{GuestFile, Share, Start, ToGuest};
 use share::{Mode, Root};
 use std::fs::{self, File};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, Stdio};
+use std::process;
 use std::time::Duration;
-use t1::{guest_binary, kernel, os};
+use t1::{agent, guest_binary, kernel};
 use vmm::deadline::Deadline;
 
 /// How long the machine may run before the VMM stops it.
@@ -46,13 +44,13 @@ echo new > skills/new.md
 echo made > made.txt
 ";
 
-/// A home of its own, with the kernel and the OS layer in its store and the
-/// fake harness in its download cache, so that `ap` reads none of the
-/// owner's files and fetches nothing. It holds the agent's build context,
-/// and the directory the share serves.
+/// A home of its own, which [`agent::prepare`] prepares. It holds the
+/// agent's build context, and the directory the share serves.
 struct Scratch {
     root: PathBuf,
     home: PathBuf,
+    /// The fake harness's SHA-256 digest.
+    harness: String,
 }
 
 impl Scratch {
@@ -64,15 +62,12 @@ impl Scratch {
         // Build contexts are canonical, so the test's paths are too.
         let root = root.canonicalize().unwrap();
         let home = root.join("home");
-        let data = home.join(".local/share/ap");
-        Store::new(&data)
-            .put(
-                fetch::kernel().sha256,
-                File::open(kernel::vmlinux()).unwrap(),
-            )
-            .unwrap();
-        os::put(&data);
-        Scratch { root, home }
+        let harness = agent::prepare(&home);
+        Scratch {
+            root,
+            home,
+            harness,
+        }
     }
 
     fn data(&self) -> PathBuf {
@@ -86,11 +81,6 @@ impl Scratch {
     /// Builds the agent, whose image holds `config` in `/home/agent`, and
     /// returns its layers.
     fn build(&self) -> Vec<String> {
-        let fake = guest_binary::fake_harness();
-        let digest = sha256(&fake);
-        let cache = self.home.join(".cache/ap");
-        fs::create_dir_all(&cache).unwrap();
-        fs::copy(&fake, cache.join(&digest)).unwrap();
         let dir = self.root.join(AGENT);
         fs::create_dir_all(dir.join("config/skills")).unwrap();
         fs::create_dir_all(dir.join("config/hooks")).unwrap();
@@ -106,26 +96,8 @@ impl Scratch {
         }
         let agentfile =
             format!("AGENT claude:0.0.0\nOS minimal\nNETWORK -\nADD ./config {CONFIG}\n");
-        fs::write(dir.join("Agentfile"), &agentfile).unwrap();
-        let lock = format!("HARNESS claude 0.0.0 {digest}\n");
-        fs::write(dir.join("Agentfile.lock"), lock).unwrap();
-        let instructions = agentfile::parse(&agentfile).unwrap();
-        let grants = ap::approval::grants(&instructions, |text| {
-            ap::paths::HostPath::resolve(text, &dir, &self.home)
-        })
-        .unwrap();
-        let approved = self.root.join("approved-grants");
-        fs::write(&approved, grants.to_string()).unwrap();
-        let built = Command::new(guest_binary::ap())
-            .arg("build")
-            .arg(format!("--approve={}", approved.display()))
-            .arg(&dir)
-            .env_clear()
-            .env("HOME", &self.home)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert_eq!(built.status.code(), Some(0), "{built:?}");
+        let lock = format!("HARNESS claude 0.0.0 {}\n", self.harness);
+        agent::build(&self.home, &dir, &agentfile, &lock);
         let agent = store::Agents::new(self.data()).get(AGENT).unwrap().unwrap();
         agent.layers.into_iter().map(|layer| layer.digest).collect()
     }
@@ -227,12 +199,6 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
-}
-
-fn sha256(path: &Path) -> String {
-    let output = Command::new("sha256sum").arg(path).output().unwrap();
-    assert!(output.status.success(), "sha256sum failed on {path:?}");
-    String::from_utf8(output.stdout).unwrap()[..64].to_owned()
 }
 
 #[test]

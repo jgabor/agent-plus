@@ -18,7 +18,7 @@ use ap::fetch;
 use ap::store::Store;
 use compositor::{Headless, Socket};
 use t1::started::Started;
-use t1::{guest_binary, kernel, os};
+use t1::{guest_binary, kernel, os, sha256};
 
 /// How long one command may take, in seconds, before `timeout` stops it,
 /// and any VM it holds with it. A guard against a hang, far past the
@@ -157,12 +157,6 @@ impl Drop for Scratch {
         let _ = fs::remove_file(&self.runtime);
         let _ = fs::remove_dir_all(&self.root);
     }
-}
-
-fn sha256(path: &Path) -> String {
-    let output = Command::new("sha256sum").arg(path).output().unwrap();
-    assert!(output.status.success(), "sha256sum failed on {path:?}");
-    String::from_utf8(output.stdout).unwrap()[..64].to_owned()
 }
 
 /// Prints how many processes in the guest run the compositor. The pattern

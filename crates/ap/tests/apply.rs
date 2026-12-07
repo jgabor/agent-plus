@@ -1398,15 +1398,21 @@ impl Repository {
     /// Runs `ap apply`, and returns what it printed, and the seconds since
     /// the epoch before and after it ran.
     fn apply_timed(&self) -> (Output, (u64, u64)) {
-        let now = || {
-            (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
-                .unwrap()
-                .as_secs()
-        };
-        let from = now();
-        let output = self.apply();
-        (output, (from, now()))
+        timed(|| self.apply())
     }
+}
+
+/// Runs `apply`, and returns what it returns, and the seconds since the
+/// epoch before and after it ran.
+fn timed(apply: impl FnOnce() -> Output) -> (Output, (u64, u64)) {
+    let now = || {
+        (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+            .unwrap()
+            .as_secs()
+    };
+    let from = now();
+    let output = apply();
+    (output, (from, now()))
 }
 
 // spec(SHARE): When the share's root on your host holds a `.git` directory, the agent's commits, and the files it wrote but didn't commit, land as a new branch, `ap/<agent>/<run>`, imported as git objects and checked with `git fsck`.
@@ -2952,19 +2958,37 @@ fn a_deep_tree_within_the_limits_lands_within_a_fixed_time() {
         }
         let tree = repository.tree_after(&change);
 
-        let from = std::time::SystemTime::now();
-        let output = repository.apply_within(20);
-        let to = std::time::SystemTime::now();
+        let (output, during) = timed(|| repository.apply_within(20));
 
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         assert_eq!(stdout(&output), "");
-        let seconds = |time: std::time::SystemTime| {
-            time.duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs()
-        };
-        repository.assert_last_commit(&tree, (seconds(from), seconds(to)));
+        repository.assert_last_commit(&tree, during);
     }
+}
+
+/// From #819: the agent's `HEAD` holds `d`, a chain of 400 trees above 14
+/// that each name the one below twice, so that it holds 2^14 files, each
+/// path 831 bytes long. The agent deleted `d/a/.../a`, the directory 400
+/// below `d` that holds them. A walk beneath it looks up each path in the
+/// records once, and not each directory above it again, so it lands within
+/// a fixed time.
+// spec(SHARE): `ap apply` reads it there, and then reads it again, there and beneath each directory the agent deleted.
+#[test]
+fn a_deep_directory_the_agent_deleted_lands_within_a_fixed_time() {
+    let repository = Repository::new("deep-deleted", true, &[]);
+    let twice = std::iter::repeat_n(true, 14).chain(std::iter::repeat_n(false, 400));
+    repo::commit_stacked(&repository.guest, "d", twice);
+    repository.land();
+    let deep = format!("d{}", "/a".repeat(400));
+    record(&repository.pending, &format!("DELETE \"{deep}\""));
+    // The agent's index never held `d`.
+    let tree = repository.tree_after(&[]);
+
+    let (output, during) = timed(|| repository.apply_within(2));
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    repository.assert_last_commit(&tree, during);
 }
 
 /// From #714, from review: the agent's `HEAD` holds `d`, as in
@@ -3005,9 +3029,7 @@ fn each_read_of_the_head_has_the_limit_to_itself() {
     let kept = format!("100644,{readme},{last}");
     let tree = repository.tree_after(&[&["update-index", "--add", "--cacheinfo", &kept]]);
 
-    let from = std::time::SystemTime::now();
-    let output = repository.apply_within(20);
-    let to = std::time::SystemTime::now();
+    let (output, during) = timed(|| repository.apply_within(20));
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let why = "it would replace a directory that holds a git-ignored file";
@@ -3015,12 +3037,7 @@ fn each_read_of_the_head_has_the_limit_to_itself() {
         stdout(&output),
         format!("skipped d: {why}\nskipped 1 git-ignored file\n")
     );
-    let seconds = |time: std::time::SystemTime| {
-        time.duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
-    };
-    repository.assert_last_commit(&tree, (seconds(from), seconds(to)));
+    repository.assert_last_commit(&tree, during);
 }
 
 /// From #714, from review: your `.gitignore` names `logs/`, a directory,

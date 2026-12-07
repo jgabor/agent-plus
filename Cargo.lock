@@ -857,6 +857,7 @@ dependencies = [
 name = "guest"
 version = "0.0.0"
 dependencies = [
+ "acp",
  "base64",
  "extensions",
  "httparse",

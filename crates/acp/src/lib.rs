@@ -13,6 +13,10 @@
 //! The types hold what `ap` reads or writes of each message, and no more.
 //! A response carries no method, so [`Answer::read`] reads one's result by
 //! the method of the request it answers.
+//!
+//! [`Envelope::read`] reads what JSON-RPC 2.0 itself says of a message, for
+//! [`read`], and for the guest's built-in MCP server, which reads its own
+//! methods.
 
 #![forbid(unsafe_code)]
 
@@ -20,10 +24,12 @@ mod fields;
 mod types;
 
 pub use extensions::json::Value;
-pub use fields::Invalid;
+pub use fields::{Invalid, integer};
 pub use types::*;
 
-use fields::{Members, Object, integer, number, string};
+use extensions::json;
+use fields::{Members, Object, number, string};
+use std::fmt;
 use types::names;
 
 /// The version of ACP that `ap` speaks.
@@ -74,6 +80,69 @@ impl Id {
             Id::Null => Value::Null,
             Id::Number(id) => number(*id),
             Id::String(id) => string(id),
+        }
+    }
+}
+
+/// An ID displays as the JSON that a message carries it as.
+impl fmt::Display for Id {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str(&fields::write(&self.value()).ok_or(fmt::Error)?)
+    }
+}
+
+/// A JSON-RPC 2.0 message, read as far as JSON-RPC itself says. What a
+/// method's params or a request's result hold is the protocol's to read.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Envelope {
+    Request {
+        id: Id,
+        method: String,
+        /// The params, unless they are absent or `null`.
+        params: Option<Value>,
+    },
+    Notification {
+        method: String,
+        params: Option<Value>,
+    },
+    Response {
+        id: Id,
+        result: Result<Value, Error>,
+    },
+}
+
+impl Envelope {
+    /// Reads `message` as a JSON-RPC 2.0 message. It refuses a member that
+    /// the message's object names twice, but leaves one in its members, such
+    /// as its params, to the protocol. Unless it is a response, with an ID,
+    /// and a result or an error but not both, it has a method.
+    pub fn read(message: Value) -> Result<Envelope, Refusal> {
+        let Value::Object(mut members) = message else {
+            return Err(Refusal::NotMessage);
+        };
+        if let Some(member) = json::repeated(&members) {
+            return Err(Refusal::Repeated(member.to_string()));
+        }
+        let mut take = |name: &str| {
+            let at = members.iter().position(|(key, _)| key == name)?;
+            Some(members.swap_remove(at).1)
+        };
+        if take("jsonrpc") != Some(string("2.0")) {
+            return Err(Refusal::NotMessage);
+        }
+        let id = match take("id") {
+            Some(id) => Some(Id::read(&id).ok_or(Refusal::NotMessage)?),
+            None => None,
+        };
+        let params = take("params").filter(|params| *params != Value::Null);
+        match (take("method"), id) {
+            (Some(Value::String(method)), Some(id)) => Ok(Envelope::Request { id, method, params }),
+            (Some(Value::String(method)), None) => Ok(Envelope::Notification { method, params }),
+            (None, Some(id)) => Ok(Envelope::Response {
+                id,
+                result: response(take("result"), take("error"))?,
+            }),
+            _ => Err(Refusal::NotMessage),
         }
     }
 }
@@ -204,7 +273,7 @@ impl Refusal {
 
 /// Reads `bytes` as one message.
 pub fn read(bytes: &[u8]) -> Result<Message, Refusal> {
-    use extensions::json::{self, Refusal as Json};
+    use extensions::json::Refusal as Json;
     let message = json::object(bytes, MAX_MESSAGE).map_err(|refusal| match refusal {
         Json::TooLong => Refusal::TooLong,
         Json::NotJson => Refusal::NotJson,
@@ -213,34 +282,21 @@ pub fn read(bytes: &[u8]) -> Result<Message, Refusal> {
     if let Some(member) = message.repeated() {
         return Err(Refusal::Repeated(member));
     }
-    if message.get("jsonrpc") != Some(&string("2.0")) {
-        return Err(Refusal::NotMessage);
-    }
-    let id = match message.get("id") {
-        Some(id) => Some(Id::read(id).ok_or(Refusal::NotMessage)?),
-        None => None,
+    let (id, method, params) = match Envelope::read(message)? {
+        Envelope::Request { id, method, params } => (Some(id), method, params),
+        Envelope::Notification { method, params } => (None, method, params),
+        Envelope::Response { id, result } => return Ok(Message::Response { id, result }),
     };
-    let Some(method) = message.get("method") else {
-        return response(message, id.ok_or(Refusal::NotMessage)?);
+    let Some(known) = Method::from_name(&method) else {
+        return Err(Refusal::UnknownMethod { id, method });
     };
-    let method = method.as_str().ok_or(Refusal::NotMessage)?;
-    let Some(known) = Method::from_name(method) else {
-        return Err(Refusal::UnknownMethod {
-            id,
-            method: method.to_string(),
-        });
-    };
-    let empty = Value::Object(Vec::new());
-    let params = match message.get("params") {
-        None | Some(Value::Null) => &empty,
-        Some(params) => params,
-    };
+    let params = params.unwrap_or(Value::Object(Vec::new()));
     let invalid = |why| Refusal::Invalid {
         id: id.clone(),
         method: known,
         why,
     };
-    let params = Object::new(params, "params").map_err(invalid)?;
+    let params = Object::new(&params, "params").map_err(invalid)?;
     match id.clone() {
         Some(id) => Ok(Message::Request {
             request: request(known, &params).map_err(invalid)?,
@@ -252,22 +308,10 @@ pub fn read(bytes: &[u8]) -> Result<Message, Refusal> {
     }
 }
 
-/// A response, which takes the result out of `message`, a JSON-RPC message
-/// with no member named twice.
-fn response(message: Value, id: Id) -> Result<Message, Refusal> {
-    let Value::Object(members) = message else {
-        return Err(Refusal::NotMessage);
-    };
-    let (mut result, mut error) = (None, None);
-    for (name, value) in members {
-        match name.as_str() {
-            "result" => result = Some(value),
-            "error" => error = Some(value),
-            _ => {}
-        }
-    }
-    let result = match (result, error) {
-        (Some(result), None) => Ok(result),
+/// A response's result, or its error, of which it has one.
+fn response(result: Option<Value>, error: Option<Value>) -> Result<Result<Value, Error>, Refusal> {
+    match (result, error) {
+        (Some(result), None) => Ok(Ok(result)),
         (None, Some(error)) => {
             let error = Object::new(&error, "error").map_err(|_| Refusal::NotMessage)?;
             let read = || {
@@ -277,11 +321,10 @@ fn response(message: Value, id: Id) -> Result<Message, Refusal> {
                     data: error.get("data").cloned(),
                 })
             };
-            Err(read().map_err(|_| Refusal::NotMessage)?)
+            Ok(Err(read().map_err(|_| Refusal::NotMessage)?))
         }
-        _ => return Err(Refusal::NotMessage),
-    };
-    Ok(Message::Response { id, result })
+        _ => Err(Refusal::NotMessage),
+    }
 }
 
 fn request(method: Method, params: &Object) -> Result<Request, Invalid> {

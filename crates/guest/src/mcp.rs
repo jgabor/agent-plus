@@ -31,6 +31,7 @@ use crate::protocol::{
     Button, COMPUTER_PORT, Computer, FromCompositor, LAUNCH_WAIT, MAX_TEXT, Point, ToCompositor,
     ToGuest, ToHost, Window,
 };
+use acp::{Envelope, Error, Id};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use extensions::json::{self, Value};
@@ -92,11 +93,6 @@ const HEADERS: usize = 32;
 /// The versions of MCP the server speaks, newest first. A client that asks
 /// for another gets the newest.
 const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
-
-const PARSE_ERROR: i32 = -32700;
-const INVALID_REQUEST: i32 = -32600;
-const METHOD_NOT_FOUND: i32 = -32601;
-const INVALID_PARAMS: i32 = -32602;
 
 /// What `tools/list` answers: each computer-use tool in SPEC.md's `OS`
 /// tables that the server has, with its arguments.
@@ -529,7 +525,8 @@ fn respond(body: &[u8], host: Host) -> Vec<u8> {
 enum Answer {
     /// A result or an error, for a request the server read.
     Result(String),
-    /// An error for a message that isn't a request.
+    /// An error for a message that isn't a request, with a `null` ID, as
+    /// JSON-RPC 2.0 answers one.
     Refused(String),
 }
 
@@ -538,49 +535,41 @@ enum Answer {
 fn answer(body: &[u8], host: Host) -> Option<Answer> {
     let message = std::str::from_utf8(body).ok().and_then(json::parse);
     let Some(message) = message else {
-        let error = error("null", PARSE_ERROR, "the body isn't JSON");
+        let error = error(&Id::Null, Error::PARSE, "the body isn't JSON");
         return Some(Answer::Refused(error));
     };
-    let invalid = |id: &str| {
-        let error = error(id, INVALID_REQUEST, "the body isn't a JSON-RPC 2.0 message");
-        Some(Answer::Refused(error))
-    };
-    match message.as_object() {
-        Some(members) if json::repeated(members).is_none() => {}
-        _ => return invalid("null"),
-    }
-    let id = match message.get("id") {
-        None => None,
-        Some(Value::String(id)) => Some(json::string(id)),
-        Some(Value::Number(id)) if whole(id).is_some() => Some(id.clone()),
-        Some(_) => return invalid("null"),
-    };
-    let named = id.as_deref().unwrap_or("null");
-    if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return invalid(named);
-    }
-    let method = match message.get("method") {
-        Some(Value::String(method)) => method,
-        None if id.is_some() && (message.get("result").or(message.get("error"))).is_some() => {
-            return None;
+    // MCP's IDs are never null.
+    let (id, method, params) = match Envelope::read(message) {
+        Ok(Envelope::Request { id, method, params }) if id != Id::Null => (id, method, params),
+        Ok(Envelope::Notification { .. }) => return None,
+        Ok(Envelope::Response { id, .. }) if id != Id::Null => return None,
+        _ => {
+            let message = "the body isn't a JSON-RPC 2.0 message";
+            return Some(Answer::Refused(error(
+                &Id::Null,
+                Error::INVALID_REQUEST,
+                message,
+            )));
         }
-        _ => return invalid(named),
     };
-    let id = id?;
-    let params = match message.get("params") {
-        None | Some(Value::Null) => None,
-        Some(params @ Value::Object(members)) if json::repeated(members).is_none() => Some(params),
+    match &params {
+        None => {}
+        Some(Value::Object(members)) if json::repeated(members).is_none() => {}
         Some(_) => {
-            let error = error(&id, INVALID_PARAMS, "params is an object");
+            let error = error(&id, Error::INVALID_PARAMS, "params is an object");
             return Some(Answer::Result(error));
         }
-    };
+    }
+    let params = params.as_ref();
     let result = match method.as_str() {
         "initialize" => Ok(initialize(params)),
         "ping" => Ok("{}".to_owned()),
         "tools/list" => Ok(TOOLS.to_owned()),
         "tools/call" => call(params, host),
-        _ => Err((METHOD_NOT_FOUND, format!("no method is named {method:?}"))),
+        _ => Err((
+            Error::METHOD_NOT_FOUND,
+            format!("no method is named {method:?}"),
+        )),
     };
     Some(Answer::Result(match result {
         Ok(result) => format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#),
@@ -589,7 +578,7 @@ fn answer(body: &[u8], host: Host) -> Option<Answer> {
 }
 
 /// A JSON-RPC error, for the request `id`, as JSON.
-fn error(id: &str, code: i32, message: &str) -> String {
+fn error(id: &Id, code: i32, message: &str) -> String {
     let message = json::string(message);
     format!(r#"{{"jsonrpc":"2.0","id":{id},"error":{{"code":{code},"message":{message}}}}}"#)
 }
@@ -614,14 +603,14 @@ fn call(params: Option<&Value>, host: Host) -> Result<String, (i32, String)> {
     let name = params.and_then(|params| params.get("name"));
     let Some(name) = name.and_then(Value::as_str) else {
         return Err((
-            INVALID_PARAMS,
+            Error::INVALID_PARAMS,
             "tools/call needs the tool's name".to_owned(),
         ));
     };
     let arguments = params.and_then(|params| params.get("arguments"));
     let result = match name {
         "batch" => batch(arguments, host),
-        _ => carried(name, arguments, host).map_err(|reason| (INVALID_PARAMS, reason))?,
+        _ => carried(name, arguments, host).map_err(|reason| (Error::INVALID_PARAMS, reason))?,
     };
     Ok(result.json())
 }
@@ -832,11 +821,6 @@ fn point(x: i64, y: i64) -> Point {
     }
 }
 
-/// A JSON number's text as a whole number, if it is one.
-fn whole(number: &str) -> Option<i64> {
-    number.parse().ok()
-}
-
 /// A tool's arguments, each of a name the tool takes.
 struct Arguments<'a> {
     tool: &'a str,
@@ -877,10 +861,9 @@ impl<'a> Arguments<'a> {
         let wrong = || format!("{name} is a whole number from {min} to {max}");
         match self.get(name) {
             None => default.ok_or_else(|| format!("{} needs {name}", self.tool)),
-            Some(Value::Number(number)) => (whole(number))
+            Some(value) => (acp::integer(value))
                 .filter(|number| (min..=max).contains(number))
                 .ok_or_else(wrong),
-            Some(_) => Err(wrong()),
         }
     }
 
@@ -2345,30 +2328,50 @@ mod tests {
         assert_eq!(answers, vec![(202, String::new()); 3]);
     }
 
+    /// JSON-RPC 2.0 answers a message that isn't a request with a `null`
+    /// ID, even one whose ID it read. A client's answer with both a result
+    /// and an error, or an error that isn't one, isn't a message.
+    #[test]
+    fn a_refused_message_is_answered_with_a_null_id() {
+        for sent in [
+            r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":"a"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"result":{},"error":{"code":1,"message":"no"}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"error":{"code":1.5,"message":"no"}}"#,
+        ] {
+            let (status, answer) = answer_to(&post(sent));
+            assert_eq!(status, 400, "{sent}");
+            assert_eq!(answer.get("id"), Some(&Value::Null), "{sent}");
+        }
+    }
+
     #[test]
     fn a_message_that_is_not_a_request_gets_400_and_the_connection_goes_on() {
         let refused = [
-            ("{", PARSE_ERROR),
-            ("\u{ff}", PARSE_ERROR),
-            ("[]", INVALID_REQUEST),
+            ("{", Error::PARSE),
+            ("\u{ff}", Error::PARSE),
+            ("[]", Error::INVALID_REQUEST),
             (
                 r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#,
-                INVALID_REQUEST,
+                Error::INVALID_REQUEST,
             ),
-            (r#"{"id":1,"method":"ping"}"#, INVALID_REQUEST),
+            (r#"{"id":1,"method":"ping"}"#, Error::INVALID_REQUEST),
             (
                 r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#,
-                INVALID_REQUEST,
+                Error::INVALID_REQUEST,
             ),
             (
                 r#"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#,
-                INVALID_REQUEST,
+                Error::INVALID_REQUEST,
             ),
-            (r#"{"jsonrpc":"2.0","id":1,"method":7}"#, INVALID_REQUEST),
-            (r#"{"jsonrpc":"2.0","id":1}"#, INVALID_REQUEST),
+            (
+                r#"{"jsonrpc":"2.0","id":1,"method":7}"#,
+                Error::INVALID_REQUEST,
+            ),
+            (r#"{"jsonrpc":"2.0","id":1}"#, Error::INVALID_REQUEST),
             (
                 r#"{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}"#,
-                INVALID_REQUEST,
+                Error::INVALID_REQUEST,
             ),
         ];
         let mut sent: String = refused.iter().map(|(body, _)| post(body)).collect();

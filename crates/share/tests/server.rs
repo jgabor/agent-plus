@@ -595,6 +595,32 @@ fn a_directory_far_below_the_root_shows_no_attributes_once_moved_outside() {
     }
 }
 
+#[test]
+fn a_directory_the_host_moves_up_during_a_walk_is_still_served() {
+    let tree = Tree::new("moved-up");
+    fs::create_dir_all(tree.root.join("a/b/c/d")).unwrap();
+    let moving = Arc::new(AtomicBool::new(false));
+    let root = OwnedFd::from(File::open(&tree.root).unwrap());
+    let (from, to) = (tree.root.join("a/b/c/d"), tree.root.join("d"));
+    let armed = Arc::clone(&moving);
+    let mut guest = Guest::made(move || {
+        // The host moves `d` up to the root once a walk from it has read
+        // the directory above it, so a path that goes up further from `d`
+        // leads past the root.
+        share::when_a_walk_goes_up(Some(Box::new(move || {
+            if armed.swap(false, Ordering::Relaxed) {
+                fs::rename(&from, &to).unwrap();
+            }
+        })));
+        Server::new(vec![Root::new(root, Mode::ReadOnly)]).unwrap()
+    });
+    let d = guest.walk("a/b/c/d").unwrap();
+    moving.store(true, Ordering::Relaxed);
+    assert_eq!(guest.call(GETATTR, d, &[0; 16]).0, 0);
+    assert!(!moving.load(Ordering::Relaxed));
+    assert!(tree.root.join("d").is_dir());
+}
+
 /// The file size that `GETATTR` on `node` answers with, or its error.
 fn size_of(guest: &mut Guest, node: u64) -> Result<u64, i32> {
     match guest.call(GETATTR, node, &[0; 16]) {

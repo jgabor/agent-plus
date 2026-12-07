@@ -42,6 +42,21 @@ mod rules;
 #[doc(hidden)]
 pub use cow::{when_a_copy_moves, when_a_descriptor_syncs, when_a_write_opens, when_git_is_listed};
 
+thread_local! {
+    /// What runs each time a walk up the tree on this thread has read the
+    /// identity of a directory above the one it started from.
+    static GOING_UP: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `hook` each time a walk up the tree on this thread has read the
+/// identity of a directory above the one it started from, until it is set
+/// again. A test moves a directory during a walk with it.
+#[doc(hidden)]
+pub fn when_a_walk_goes_up(hook: Option<Box<dyn FnMut()>>) {
+    GOING_UP.with(|going_up| *going_up.borrow_mut() = hook);
+}
+
 const IN_HEADER: usize = 40;
 const OUT_HEADER: usize = 16;
 const ROOT: u64 = 1;
@@ -714,6 +729,7 @@ impl Share {
             let next = match sys::stat_above(from, levels + 1).map_err(errno) {
                 Ok(up) => {
                     levels += 1;
+                    GOING_UP.with(|going_up| going_up.borrow_mut().as_mut().map(|hook| hook()));
                     (up.st_dev, up.st_ino)
                 }
                 Err(libc::EACCES) if !named.contains(&here) => {

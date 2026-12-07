@@ -438,7 +438,12 @@ builds `claude:stable` and `codex:latest` with the real download, and checks
 what step 8 checks of the pin, apart from the line itself. That check is
 `harnesses` in the report, and isn't a journey step. Nothing moves a pin by
 itself. Moving one is a PR of its own, which changes `crates/t2/`, so its
-gate runs T2 at the new version, and its journey runs step 8 there.
+gate runs T2 at the new version, and its journey runs step 8 there. The gate
+keeps each file that a pin names at `xtask/harnesses/<digest>` in the shared
+git directory. Before T2 runs, it gives each one to T2's download cache, and
+after T2, it takes each one it lacks from the cache. Only a file whose digest
+matches the pin moves either way. So a gate in a fresh tree makes no request
+for a file that an earlier gate fetched.
 
 **Fake harness.** A guest program that implements the adapter contract and
 records its arguments, environment, files, and network view.

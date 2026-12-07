@@ -112,20 +112,12 @@ impl Guest {
     /// kernel's, or the `OS minimal` layer's, then each layer's above it. A
     /// pin with no digest names none.
     fn digests(self, text: &str) -> Vec<String> {
-        let Ok(document) = toml::document(text) else {
-            return Vec::new();
-        };
-        let Some(first) = document.str("sha256") else {
-            return Vec::new();
-        };
-        let above = document.entries().filter_map(|(_, value)| match value {
-            Value::Table(table) if self == Guest::Os => table.str("sha256"),
-            _ => None,
-        });
-        std::iter::once(first)
-            .chain(above)
-            .map(str::to_string)
-            .collect()
+        let digests = os_layers(text).into_iter().map(|(_, digest)| digest);
+        match self {
+            Guest::Os => digests.collect(),
+            // The kernel's pin names one file, at its top level.
+            Guest::Kernel => digests.take(1).collect(),
+        }
     }
 
     /// Where the T1 tests keep the file with this digest.
@@ -151,6 +143,27 @@ impl Guest {
             Guest::Kernel => vec![(self.copy(digest), format!("layers/{digest}"))],
         }
     }
+}
+
+/// The OS layers that `guest/os/pin.toml`, which holds `text`, names, each
+/// as its name and its digest: `minimal` at the top level, then each layer
+/// above it, in a table of its name. A pin with no digest at its top level
+/// names none.
+pub fn os_layers(text: &str) -> Vec<(String, String)> {
+    let Ok(document) = toml::document(text) else {
+        return Vec::new();
+    };
+    let Some(minimal) = document.str("sha256") else {
+        return Vec::new();
+    };
+    let above = document.entries().filter_map(|(name, value)| match value {
+        Value::Table(table) => Some((name, table.str("sha256")?)),
+        _ => None,
+    });
+    std::iter::once(("minimal", minimal))
+        .chain(above)
+        .map(|(name, digest)| (name.to_string(), digest.to_string()))
+        .collect()
 }
 
 /// The guest files that the tree holds copies of, as paths in the tree and in

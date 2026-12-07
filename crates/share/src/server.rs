@@ -686,11 +686,12 @@ impl Share {
     }
 
     /// Refuses a directory that the host has moved out from under the
-    /// root, as if it were gone. Each directory above it is opened in turn,
-    /// with `O_PATH`, and only its identity is read, until the root, or the
-    /// top of the host's tree. A directory with no search permission can't
-    /// be walked up from, so for one the guest knows, its name shows where
-    /// it is, once in each walk.
+    /// root, as if it were gone. The identity of each directory above it is
+    /// read in turn, by a path of `..` names, until the root, or the top of
+    /// the host's tree. Every so many directories, the walk opens the one it
+    /// reached, with `O_PATH`, and goes on from there. A directory with no
+    /// search permission can't be walked up from, so for one the guest
+    /// knows, its name shows where it is, once in each walk.
     fn served(&self, directory: &OwnedFd) -> Result<(), i32> {
         if directory.as_raw_fd() == self.root.as_raw_fd() {
             return Ok(());
@@ -698,12 +699,23 @@ impl Share {
         let root = self.node(ROOT)?;
         let root = (root.device, root.inode);
         let mut here = file_id(directory.as_fd())?;
+        // What the walk goes up from, if not `directory`, and how far above
+        // it `here` is.
         let mut above: Option<Rc<OwnedFd>> = None;
+        let mut levels = 0;
         let mut named = Vec::new();
         while here != root {
             let from = above.as_deref().map_or(directory.as_fd(), AsFd::as_fd);
-            let up = match sys::parent(from).map_err(errno) {
-                Ok(up) => Rc::new(up),
+            if levels == sys::MOST_LEVELS {
+                let up = Rc::new(sys::above(from, levels).map_err(errno)?);
+                (here, above, levels) = (file_id(up.as_fd())?, Some(up), 0);
+                continue;
+            }
+            let next = match sys::stat_above(from, levels + 1).map_err(errno) {
+                Ok(up) => {
+                    levels += 1;
+                    (up.st_dev, up.st_ino)
+                }
                 Err(libc::EACCES) if !named.contains(&here) => {
                     named.push(here);
                     let found = self.known.get(&here).and_then(|node| self.nodes.get(node));
@@ -713,15 +725,15 @@ impl Share {
                     if file_id(fd.map_err(errno)?.as_fd())? != here {
                         return Err(libc::ENOENT);
                     }
-                    Rc::clone(&found.parent)
+                    (above, levels) = (Some(Rc::clone(&found.parent)), 0);
+                    file_id(found.parent.as_fd())?
                 }
                 Err(error) => return Err(error),
             };
-            let next = file_id(up.as_fd())?;
             if next == here {
                 return Err(libc::ENOENT);
             }
-            (here, above) = (next, Some(up));
+            here = next;
         }
         Ok(())
     }

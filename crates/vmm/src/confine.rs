@@ -93,6 +93,7 @@ const FSTATFS: u32 = 138;
 const GETDENTS64: u32 = 217;
 const READLINKAT: u32 = 267;
 const OPENAT: u32 = 257;
+const NEWFSTATAT: u32 = 262;
 const PWRITE64: u32 = 18;
 const FLOCK: u32 = 73;
 const FSYNC: u32 = 74;
@@ -1086,6 +1087,7 @@ mod tests {
             assert_eq!(share_call(OPENAT, args), RET_ALLOW, "{flags:#o}");
         }
         assert_eq!(share_call(READLINKAT, [4, 0, 0, 0, 0, 0]), RET_ALLOW);
+        assert_eq!(share_call(NEWFSTATAT, [4, 0, 0, 0, 0, 0]), RET_ALLOW);
         assert_eq!(share_call(READ, [SOCKET, 0, 0, 0, 0, 0]), RET_ALLOW);
         assert_eq!(share_call(WRITE, [SOCKET, 0, 0, 0, 0, 0]), RET_ALLOW);
         assert_eq!(share_call(WRITE, [STDERR, 0, 0, 0, 0, 0]), RET_ALLOW);
@@ -1110,10 +1112,13 @@ mod tests {
             let args = [4, 0, flags, 0, 0, 0];
             assert_eq!(share_call(OPENAT, args), RET_KILL_PROCESS, "{flags:#o}");
         }
-        assert_eq!(
-            share_call(READLINKAT, [AT_FDCWD, 0, 0, 0, 0, 0]),
-            RET_KILL_PROCESS
-        );
+        for number in [READLINKAT, NEWFSTATAT] {
+            assert_eq!(
+                share_call(number, [AT_FDCWD, 0, 0, 0, 0, 0]),
+                RET_KILL_PROCESS,
+                "{number}"
+            );
+        }
         assert_eq!(share_call(READ, [4, 0, 0, 0, 0, 0]), RET_KILL_PROCESS);
         assert_eq!(share_call(WRITE, [4, 0, 0, 0, 0, 0]), RET_KILL_PROCESS);
         assert_eq!(

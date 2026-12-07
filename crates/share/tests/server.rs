@@ -569,6 +569,32 @@ fn a_known_node_the_host_moves_outside_the_root_shows_no_attributes() {
     fs::set_permissions(away, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+// spec(SHARE): The agent sees only what is under the share's root.
+#[test]
+fn a_directory_far_below_the_root_shows_no_attributes_once_moved_outside() {
+    let tree = Tree::new("far-below");
+    // Deeper than the server's walk up the tree reads at once.
+    let path = ["d"; 40].join("/");
+    fs::create_dir_all(tree.root.join(&path)).unwrap();
+    fs::write(tree.root.join(&path).join("file.txt"), INSIDE).unwrap();
+    let mut guest = Guest::new(&tree.root);
+    let dir = guest.walk(&path).unwrap();
+    let file = guest.walk(&format!("{path}/file.txt")).unwrap();
+    let getattr = |guest: &mut Guest, node| guest.call(GETATTR, node, &[0; 16]).0;
+    for node in [dir, file] {
+        assert_eq!(getattr(&mut guest, node), 0, "{node}");
+    }
+    let away = tree.base.join("outside/d");
+    fs::rename(tree.root.join("d"), &away).unwrap();
+    for node in [dir, file] {
+        assert_eq!(getattr(&mut guest, node), ENOENT, "{node}");
+    }
+    fs::rename(&away, tree.root.join("d")).unwrap();
+    for node in [dir, file] {
+        assert_eq!(getattr(&mut guest, node), 0, "{node}");
+    }
+}
+
 /// The file size that `GETATTR` on `node` answers with, or its error.
 fn size_of(guest: &mut Guest, node: u64) -> Result<u64, i32> {
     match guest.call(GETATTR, node, &[0; 16]) {

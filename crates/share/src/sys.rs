@@ -1,6 +1,6 @@
 //! The system calls the share server makes on files, each one exactly the
 //! call its filter allows. None takes a path that can leave a descriptor,
-//! but [`parent`], which goes one directory up and reads nothing, and
+//! but [`above`] and [`stat_above`], which only go up and read nothing, and
 //! [`open_held`], which leads only to a file the process holds already.
 
 use std::ffi::{CStr, CString, c_long};
@@ -47,10 +47,50 @@ pub fn create_beneath(
     openat(from, last.as_c_str(), flags | libc::O_CREAT, mode)
 }
 
-/// The directory above `directory`, opened with `O_PATH`, so it reads
-/// nothing. Above the top of the tree is the top itself.
-pub fn parent(directory: BorrowedFd) -> io::Result<OwnedFd> {
-    openat(directory, c"..", libc::O_PATH | libc::O_DIRECTORY, 0)
+/// The most directories that [`above`] and [`stat_above`] go up at once.
+pub const MOST_LEVELS: usize = 32;
+
+/// The directory `levels` above `directory`, opened with `O_PATH`, so it
+/// reads nothing. Above the top of the tree is the top itself.
+pub fn above(directory: BorrowedFd, levels: usize) -> io::Result<OwnedFd> {
+    up(levels, |path| {
+        openat(directory, path, libc::O_PATH | libc::O_DIRECTORY, 0)
+    })
+}
+
+/// What `fstat` says of the directory that [`above`] opens, read without
+/// opening it.
+pub fn stat_above(directory: BorrowedFd, levels: usize) -> io::Result<libc::stat> {
+    up(levels, |path| {
+        let mut stat = MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `path` is NUL-terminated, and the kernel fills `stat`,
+        // which is its `struct stat` on x86_64.
+        check(unsafe {
+            libc::syscall(
+                libc::SYS_newfstatat,
+                directory.as_raw_fd(),
+                path.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        })?;
+        // SAFETY: the call succeeded, so it wrote the whole struct.
+        Ok(unsafe { stat.assume_init() })
+    })
+}
+
+/// Calls `call` with a path of `levels` names, each `..`.
+fn up<T>(levels: usize, call: impl FnOnce(&CStr) -> io::Result<T>) -> io::Result<T> {
+    if !(1..=MOST_LEVELS).contains(&levels) {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    let mut path = [0; 3 * MOST_LEVELS];
+    for name in path.chunks_exact_mut(3).take(levels) {
+        name.copy_from_slice(b"../");
+    }
+    path[3 * levels - 1] = 0;
+    // It holds a NUL, where the last name ends.
+    call(CStr::from_bytes_until_nul(&path).unwrap_or_default())
 }
 
 /// Opens each directory on the way to `name`'s last component, one at a

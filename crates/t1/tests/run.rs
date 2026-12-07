@@ -1531,11 +1531,11 @@ fn echoed(port: u16, line: &str) -> String {
 #[test]
 fn port_forwards_a_server_on_the_guest_s_loopback_for_the_whole_run() {
     let scratch = scratch("port");
-    // A port that is taken, and the port above it, held for `ap`: `held`
-    // doesn't share `taken`, so `ap` can't bind it, and moves to the held
-    // one. Both lie outside the range that a bind to port 0, or a
-    // connection out, takes a port from, so no connection holds either.
-    // Only this run holds `taken`, so the port above it is no other run's.
+    // `ap` can't bind `taken`, because `held` doesn't share it, so `ap`
+    // moves to `next`, the port above it, which `moved` holds and shares.
+    // Both lie outside the range that a bind to port 0, or a connection
+    // out, takes a port from, so no connection holds either. Only this run
+    // holds `taken`, so `next` is no other run's.
     let range: Vec<u16> = fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
         .unwrap()
         .split_whitespace()

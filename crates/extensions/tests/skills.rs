@@ -123,6 +123,38 @@ fn names_skip_a_broken_skill_they_leave_out() {
 }
 
 #[test]
+fn codex_reads_each_skill_md_six_folders_down_in_no_hidden_folder() {
+    let files = tree(&[
+        ("SKILL.md", &front("top")),
+        (".agents/skills-x/SKILL.md", &front("skills-x")),
+        (".agents/skills/1/2/3/4/5/6/7/SKILL.md", &front("7")),
+        (".agents/skills/1/2/3/4/5/6/SKILL.md", &front("6")),
+        (".agents/skills/1/2/3/4/5/SKILL.md", &front("5")),
+        (".agents/skills/SKILL.md", &front("skills")),
+        (".agents/skills/a/.c/SKILL.md", &front("c")),
+        (".agents/skills/a/SKILL.md", &front("a")),
+        (".agents/skills/a/b/SKILL.md", &front("b")),
+    ]);
+    let codex = |dir: &str, level: usize| {
+        let paths = files.keys().map(String::as_str);
+        skill::codex_find("top", paths, dir, level, |path| Ok(&files[path][..])).unwrap()
+    };
+    // The directory's own `SKILL.md` counts, and a skill inside another is
+    // one of its own. A hidden folder counts only below the directory.
+    let deep = [
+        (".agents/skills/1/2/3/4/5/6", "6"),
+        (".agents/skills/1/2/3/4/5", "5"),
+        (".agents/skills", "skills"),
+        (".agents/skills/a", "a"),
+        (".agents/skills/a/b", "b"),
+    ];
+    assert_eq!(names(&codex(".agents/skills", 0)), deep);
+    // One folder below the skills directory, one folder less is left.
+    assert_eq!(names(&codex(".agents/skills", 1)), deep[1..]);
+    assert_eq!(names(&codex("", 0)), [("", "top")]);
+}
+
+#[test]
 fn a_name_that_matches_no_skill_is_an_error_that_names_it() {
     let files = tree(&[
         ("skills/pdf/SKILL.md", &front("pdf")),

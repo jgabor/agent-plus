@@ -56,10 +56,6 @@ const MAX_NAME: usize = 64;
 /// with a longer `name` after its file.
 const MAX_AGENT_NAME: usize = 256;
 
-/// How many folders down from a skills directory Codex reads, where it
-/// looks for skills at any depth. It finds a `SKILL.md` in the deepest.
-const MAX_SKILL_DEPTH: usize = 6;
-
 /// The files Claude Code reads hooks and MCP servers from by default.
 const HOOKS: &str = "hooks/hooks.json";
 const CLAUDE_MCP: &str = ".mcp.json";
@@ -370,9 +366,9 @@ enum Scan {
     /// The directory's own, or else one in each child, as a Claude Code
     /// manifest's `skills` has them.
     Itself,
-    /// Each one no more than [`MAX_SKILL_DEPTH`] folders down, with no
-    /// hidden folder, as Codex finds them for its compatibility manifest.
-    /// Each is a skill, even one inside another.
+    /// Each one that Codex lists in a skills directory, as
+    /// [`skill::codex_find`] finds them for its compatibility manifest. Each
+    /// is a skill, even one inside another.
     Deep,
 }
 
@@ -708,8 +704,8 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         }
     }
 
-    /// The skills in `dir`, found as `scan` says, as `skill::find` reads
-    /// them. A `SKILL.md` read before adds nothing.
+    /// The skills in `dir`, found as `scan` says. A `SKILL.md` read before
+    /// adds nothing.
     fn skills(&mut self, dir: &str, scan: Scan) -> Result<(), Error> {
         let inside: Vec<&str> = (self.under(dir).into_iter())
             .filter(|path| {
@@ -721,22 +717,15 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
                         Scan::Children => parts == 2,
                         Scan::Portable => parts == 2 && !hidden,
                         Scan::Itself => parts <= 2,
-                        Scan::Deep => parts <= MAX_SKILL_DEPTH + 1 && !hidden,
+                        // `skill::codex_find` picks the ones Codex lists.
+                        Scan::Deep => true,
                     }
             })
             .filter(|path| !self.read_before(&join(dir, path), scan))
             .collect();
-        match scan {
-            // Codex reads each `SKILL.md` as a skill, even one inside
-            // another.
-            Scan::Deep => {
-                for path in inside {
-                    self.find(dir, vec![path])?;
-                }
-                Ok(())
-            }
-            _ if inside.is_empty() => Ok(()),
-            _ => self.find(dir, inside),
+        match inside.is_empty() {
+            true => Ok(()),
+            false => self.find(dir, inside, scan),
         }
     }
 
@@ -752,18 +741,21 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         self.taken.contains(file)
     }
 
-    /// The skills that `skill::find` finds in `inside`, the paths of
-    /// `SKILL.md` files relative to `dir`.
-    fn find(&mut self, dir: &str, inside: Vec<&str>) -> Result<(), Error> {
+    /// The skills found as `scan` says in `inside`, the paths of `SKILL.md`
+    /// files relative to `dir`: by `skill::codex_find` for [`Scan::Deep`],
+    /// and by `skill::find` for the others.
+    fn find(&mut self, dir: &str, inside: Vec<&str>, scan: Scan) -> Result<(), Error> {
         let name = match dir.rsplit_once('/') {
             Some((_, last)) => last,
             None if dir.is_empty() => self.directory,
             None => dir,
         };
         let read = &mut self.read;
-        let found = skill::find(name, inside, &[], |path| {
-            read(&join(dir, path)).map(io::Cursor::new)
-        });
+        let open = |path: &str| read(&join(dir, path)).map(io::Cursor::new);
+        let found = match scan {
+            Scan::Deep => skill::codex_find(name, inside, "", 0, open),
+            _ => skill::find(name, inside, &[], open),
+        };
         let within = |path: String| join(dir, &path);
         let skills = found.map_err(|error| {
             Error::Skill(match error {

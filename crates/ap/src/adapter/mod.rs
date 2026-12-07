@@ -69,31 +69,14 @@ pub fn skills(harness: Harness) -> &'static str {
     }
 }
 
-/// How many folders below its skills directory `harness` lists a skill
-/// inside another, from SPEC.md's SKILL section, or `None` when such a
-/// skill belongs to the one that holds it.
-pub fn nested_skills(harness: Harness) -> Option<usize> {
+/// Whether `harness` lists a skill inside another as one of its own, as
+/// [`extensions::skill::codex_find`] finds them, from SPEC.md's SKILL
+/// section. Otherwise such a skill belongs to the one that holds it.
+pub fn nested_skills(harness: Harness) -> bool {
     match harness {
-        Harness::Claude => None,
-        Harness::Codex => Some(codex::SKILL_DEPTH),
+        Harness::Claude => false,
+        Harness::Codex => true,
     }
-}
-
-/// Whether a harness that lists a skill inside another, no more than
-/// `depth` folders below its skills directory, lists the skill in the
-/// directory `inner` when the one in `outer` is in that directory: `inner`
-/// is below `outer` in no hidden folder, and no more than `depth` folders
-/// below the skills directory, where `outer` is the first. Both are
-/// relative to one tree, whose root is empty.
-pub fn listed_inside(inner: &str, outer: &str, depth: usize) -> bool {
-    let below = match outer {
-        "" => Some(inner).filter(|inner| !inner.is_empty()),
-        outer => (inner.strip_prefix(outer)).and_then(|rest| rest.strip_prefix('/')),
-    };
-    below.is_some_and(|below| {
-        let mut folders = below.split('/');
-        folders.clone().count() < depth && !folders.any(|folder| folder.starts_with('.'))
-    })
 }
 
 /// The warning for a skill named `name` when `harness` won't load it:

@@ -169,10 +169,10 @@ pub struct Rendering {
     /// Each component the harness has no equivalent for, and each value the
     /// harness won't expand.
     pub warnings: Vec<String>,
-    /// How many folders below `skills/` the harness lists a `SKILL.md`
-    /// inside a copied skill as a skill of its own, when it does: in a
-    /// plugin rendered with `.codex-plugin/plugin.json`.
-    pub nested: Option<usize>,
+    /// Whether the harness lists a `SKILL.md` inside a copied skill as a
+    /// skill of its own, as [`extensions::skill::codex_find`] finds them:
+    /// in a plugin rendered with `.codex-plugin/plugin.json`.
+    pub nested: bool,
 }
 
 /// Renders `plugin`, read in another harness's format, for `harness`, or
@@ -209,15 +209,16 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
         }
     }
     // Codex loads hooks only from `.codex-plugin/plugin.json`, which lists
-    // each `SKILL.md` below `skills/` as a skill, so a skill inside another
-    // that Codex lists there comes with it.
+    // each `SKILL.md` below `skills/` as a skill, so a skill that Codex lists
+    // inside another, copied one folder below `skills/`, comes with it.
     let codex_plugin = harness == Harness::Codex && !events.is_empty();
-    let depth = super::codex::SKILL_DEPTH;
     rendering.copied = (plugin.skills.iter())
         .filter(|skill| {
             !codex_plugin
-                || !(plugin.skills.iter())
-                    .any(|other| super::listed_inside(&skill.directory, &other.directory, depth))
+                || !(plugin.skills.iter()).any(|other| {
+                    other.directory != skill.directory
+                        && extensions::skill::codex_lists(&skill.directory, &other.directory, 1)
+                })
         })
         .map(|skill| (skill.directory.clone(), format!("skills/{}", skill.name)))
         .collect();
@@ -278,7 +279,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             }
             if codex_plugin {
                 rendering.removed = CODEX_PLUGIN_LOCATIONS.to_vec();
-                rendering.nested = Some(depth);
+                rendering.nested = true;
                 let manifest = format!("{{\n  \"name\": {}\n}}\n", json(name));
                 (rendering.written).push((plugin::CODEX, manifest.into_bytes()));
                 if !servers.is_empty() {

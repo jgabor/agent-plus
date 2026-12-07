@@ -449,9 +449,9 @@ fn a_run_whose_state_is_removed_while_it_starts_keeps_its_sessions_in_the_store(
         "{}",
         stderr(&run)
     );
-    // Its share server, which writes to the run's standard error, has ended,
-    // and kept the sessions in the store, where the next run finds them, and
-    // not in the directory that `ap rm` removed.
+    // `ap run` waited for its share server, which made the records of the
+    // sessions it served in the directory it was handed: the one in the
+    // store, where the next run finds them, and not the one `ap rm` removed.
     let kept = scratch.store().join("state/notes/sessions/claude/agent");
     assert!(kept.join("records").is_file(), "{}", stderr(&run));
 }

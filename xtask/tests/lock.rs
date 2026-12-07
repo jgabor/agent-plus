@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod common;
 
@@ -376,6 +376,7 @@ fn a_killed_holder_frees_its_place() {
     });
 }
 
+/// The record has only the parent's take of the place, and its release.
 #[test]
 fn a_nested_xtask_shares_its_parents_place() {
     let root = workspace("place-nested");
@@ -385,6 +386,12 @@ fn a_nested_xtask_shares_its_parents_place() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let lines = record(&root.join("target/xtask"));
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].contains("\"command\":[\"run\",\"sh\""),
+        "{lines:?}"
+    );
 }
 
 /// Takes the lock within a while, or says that it couldn't.
@@ -513,23 +520,302 @@ fn gate_waits_for_a_running_bench() {
     assert_blocked_until_released(child, || bench.unlock().unwrap());
 }
 
+/// Makes `root` a repository on `branch`, with no commit.
+fn git_init(root: &Path, branch: &str) {
+    let status = Command::new("git")
+        .args(["init", "-q", "-b", branch])
+        .current_dir(root)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 #[test]
 fn a_repository_keeps_the_lock_in_its_shared_git_directory() {
     let root = workspace("in-git");
-    let git = |args: &[&str]| {
-        let status = Command::new("git")
-            .args(args)
-            .current_dir(&root)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .status()
-            .unwrap();
-        assert!(status.success());
-    };
-    git(&["init", "-q", "-b", "main"]);
+    git_init(&root, "main");
     assert_eq!(run(&root, &["true"]).status.code(), Some(0));
     assert!(root.join(".git/xtask/activity.lock").exists());
     assert!(root.join(".git/xtask/turnstile.lock").exists());
+}
+
+/// The lines of the record of the places in the lock directory `directory`.
+fn record(directory: &Path) -> Vec<String> {
+    fs::read_to_string(directory.join("places.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The number that `line` of the record gives for `key`.
+fn number(line: &str, key: &str) -> u64 {
+    let name = format!("\"{key}\":");
+    let at = line
+        .find(&name)
+        .unwrap_or_else(|| panic!("no {key}: {line}"))
+        + name.len();
+    let digits: String = line[at..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits
+        .parse()
+        .unwrap_or_else(|_| panic!("{key} isn't a number: {line}"))
+}
+
+/// Milliseconds since 1970, as the record writes a time.
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    u64::try_from(since.as_millis()).unwrap()
+}
+
+/// A run that takes a place adds a line to the record as it takes it, and
+/// another as it lets it go. They name its command, its worktree, its branch,
+/// and its PID, and when it asked for the place, got it, and let it go.
+#[test]
+fn a_run_records_when_it_takes_its_place_and_lets_it_go() {
+    let root = workspace("record");
+    git_init(&root, "topic");
+    let before = now();
+    let mut child = xtask(&root, &["run", "true"]).spawn().unwrap();
+    let pid = u64::from(child.id());
+    assert!(child.wait().unwrap().success());
+    let after = now();
+    let lines = record(&root.join(".git/xtask"));
+    let [take, release] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    let worktree = fs::canonicalize(&root).unwrap();
+    for named in [
+        "\"place\":0".to_string(),
+        "\"command\":[\"run\",\"true\"]".to_string(),
+        format!("\"worktree\":\"{}\"", worktree.display()),
+        "\"branch\":\"topic\"".to_string(),
+    ] {
+        assert!(take.contains(&named), "{named} isn't in {take}");
+    }
+    assert_eq!(number(take, "pid"), pid, "{take}");
+    assert_eq!(number(release, "pid"), pid, "{release}");
+    assert_eq!(
+        number(take, "take"),
+        number(release, "release"),
+        "{lines:?}"
+    );
+    let times = [
+        before,
+        number(take, "asked"),
+        number(take, "got"),
+        number(release, "released"),
+        after,
+    ];
+    assert!(times.is_sorted(), "{times:?}: {lines:?}");
+}
+
+/// What `xtask places` prints in `root`, given `args`.
+fn places(root: &Path, args: &[&str]) -> String {
+    let output = xtask(root, &[&["places"][..], args].concat())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// The row of `command` in what `places` printed, its words one space apart.
+fn row(printed: &str, command: &str) -> String {
+    let row = (printed.lines())
+        .find(|line| line.ends_with(&format!("  {command}")))
+        .unwrap_or_else(|| panic!("no row for {command}: {printed}"));
+    row.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A holder that dies writes no release. While its PID runs, `places` names
+/// it as a holder now. Once it doesn't, its hold ended without a release.
+#[test]
+fn a_holder_that_dies_ends_its_hold_without_a_release() {
+    let root = workspace("record-killed");
+    let mut holder = start_holder_in(&root, 1, "target");
+    let held = format!("pid {} holds place 0, for ", holder.child.id());
+    let before = places(&root, &[]);
+    assert!(before.contains(&held), "{before}");
+    holder.child.kill().unwrap();
+    holder.child.wait().unwrap();
+    let after = places(&root, &[]);
+    assert!(!after.contains(&held), "{after}");
+    assert!(after.contains("\nNothing holds a place now.\n"), "{after}");
+    let killed = row(&after, "xtask run sh -c \"echo held; read line\"");
+    assert!(killed.starts_with("1 1 0s 0s "), "{after}");
+}
+
+/// `places` counts the holds that got a place in the last 24 hours, or as
+/// many as `--since` says, by command: how many, how many ended without a
+/// release, how long they held it in all and at most, and how long they
+/// waited. The command that held most comes first. A merge's reservations of
+/// the last place count apart, and those that overlap count as one. Then
+/// `places` names each hold that is open.
+#[test]
+fn places_sums_each_commands_holds() {
+    let root = workspace("places");
+    let (now, minute) = (now(), 60_000);
+    let hour = 60 * minute;
+    let take = |number: u8, pid: u32, place: &str, command: &str, asked: u64, got: u64| {
+        format!(
+            "{{\"take\":{number},\"pid\":{pid},\"place\":{place},\"command\":[{command}],\"worktree\":\"/w\",\"branch\":\"b\",\"asked\":{},\"got\":{}}}",
+            now - asked,
+            now - got
+        )
+    };
+    let release = |number: u8, pid: u32, released: u64| {
+        format!(
+            "{{\"release\":{number},\"pid\":{pid},\"released\":{}}}",
+            now - released
+        )
+    };
+    let (gate, merge, me) = ("\"gate\"", "\"merge\",\"9\"", std::process::id());
+    let reserved = "\"reserved\"";
+    let lines = [
+        take(0, 1, "0", gate, 30 * hour + 4 * minute, 30 * hour),
+        release(0, 1, 30 * hour - 10 * minute),
+        take(0, 2, "0", gate, 3 * hour + minute, 3 * hour),
+        release(0, 2, 3 * hour - 10 * minute),
+        take(0, 3, "1", gate, 2 * hour, 2 * hour),
+        release(0, 3, 2 * hour - 20 * minute),
+        // A merge reserves the place for 15 minutes, twice over, and its
+        // proof takes it.
+        take(0, 4, reserved, merge, hour, hour),
+        take(1, 4, reserved, merge, 55 * minute, 55 * minute),
+        take(2, 4, "1", merge, 54 * minute, 53 * minute),
+        release(2, 4, 46 * minute),
+        release(0, 4, 50 * minute),
+        release(1, 4, 45 * minute),
+        take(0, 5, reserved, "\"merge\",\"10\"", 40 * minute, 40 * minute),
+        release(0, 5, 35 * minute),
+        // No process has this PID.
+        take(
+            0,
+            999_999_999,
+            "0",
+            "\"run\",\"sleep\",\"9\"",
+            30 * minute,
+            30 * minute,
+        ),
+        take(
+            0,
+            me,
+            "1",
+            "\"run\",\"cargo\",\"test\"",
+            3 * minute,
+            2 * minute,
+        ),
+    ];
+    let record = lines.join("\n") + "\n";
+    fs::write(root.join("target/xtask/places.log"), record).unwrap();
+
+    let printed = places(&root, &[]);
+    assert!(
+        printed.starts_with("What took a place in the last 24 hours"),
+        "{printed}"
+    );
+    let rows = [
+        ("xtask gate", "2 0 30m 00s 20m 00s 1m 00s"),
+        (
+            "xtask merge, reserving the last place",
+            "2 0 20m 00s 15m 00s 0s",
+        ),
+        ("xtask merge", "1 0 7m 00s 7m 00s 1m 00s"),
+        ("xtask run sleep 9", "1 1 0s 0s 0s"),
+    ];
+    for (command, counts) in rows {
+        assert_eq!(
+            row(&printed, command),
+            format!("{counts} {command}"),
+            "{printed}"
+        );
+    }
+    let open = row(&printed, "xtask run cargo test");
+    assert!(open.starts_with("1 0 2m "), "{printed}");
+    assert!(open.ends_with(" 1m 00s xtask run cargo test"), "{printed}");
+    let [gate, reserving, merge, sleep] = rows.map(|(command, _)| command);
+    let order: Vec<usize> = [gate, reserving, merge, "xtask run cargo test", sleep]
+        .iter()
+        .map(|command| printed.find(&format!("  {command}\n")).unwrap())
+        .collect();
+    assert!(order.is_sorted(), "{printed}");
+    let held = format!("\nHeld now:\n\npid {me} holds place 1, for 2m ");
+    assert!(printed.contains(&held), "{printed}");
+    assert!(
+        printed.ends_with(": xtask run cargo test, in /w, on b\n"),
+        "{printed}"
+    );
+    assert!(!printed.contains("pid 999999999"), "{printed}");
+
+    let printed = places(&root, &["--since", "48"]);
+    assert!(
+        printed.starts_with("What took a place in the last 48 hours"),
+        "{printed}"
+    );
+    let gates = row(&printed, "xtask gate");
+    assert_eq!(gates, "3 0 40m 00s 20m 00s 5m 00s xtask gate", "{printed}");
+}
+
+#[test]
+fn places_takes_only_a_whole_number_of_hours_above_0() {
+    let root = workspace("places-usage");
+    for args in [
+        &["--since", "0"][..],
+        &["--since", "1.5"],
+        &["--since"],
+        &["x"],
+    ] {
+        let output = xtask(&root, &[&["places"][..], args].concat())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+    }
+}
+
+/// A run that can't write to the record says so on stderr, as it takes its
+/// place and as it lets it go, and its command runs all the same.
+#[test]
+fn a_run_that_cannot_write_the_record_says_so_and_goes_on() {
+    let root = workspace("record-unwritable");
+    fs::create_dir(root.join("target/xtask/places.log")).unwrap();
+    let output = run(&root, &["sh", "-c", "echo ran"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ran\n");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let said = stderr.matches("note: couldn't write to the record of the places");
+    assert_eq!(said.count(), 2, "{stderr}");
+}
+
+/// Once the record's first line is 8 days old, the next line written drops
+/// each line older than 7 days. Until then, the record keeps them.
+#[test]
+fn the_record_drops_lines_older_than_7_days() {
+    let root = workspace("record-old");
+    let (now, hour) = (now(), 3_600_000);
+    let day = 24 * hour;
+    let line =
+        |pid: u32, ago: u64| format!("{{\"release\":0,\"pid\":{pid},\"released\":{}}}", now - ago);
+    let (old, older, kept) = (
+        line(1, 8 * day + hour),
+        line(2, 7 * day + hour),
+        line(3, 7 * day - hour),
+    );
+    let path = root.join("target/xtask/places.log");
+    fs::write(&path, format!("{older}\n{kept}\n")).unwrap();
+    assert_eq!(run(&root, &["true"]).status.code(), Some(0));
+    let lines = record(&root.join("target/xtask"));
+    assert_eq!(lines[..2], [older.clone(), kept.clone()], "{lines:?}");
+    assert_eq!(lines.len(), 4, "{lines:?}");
+
+    fs::write(&path, format!("{old}\n{older}\n{kept}\n")).unwrap();
+    assert_eq!(run(&root, &["true"]).status.code(), Some(0));
+    let lines = record(&root.join("target/xtask"));
+    assert_eq!(lines[0], kept, "{lines:?}");
+    assert_eq!(lines.len(), 3, "{lines:?}");
 }
 
 #[test]
@@ -676,7 +962,8 @@ fn a_test_run_gives_its_place_to_the_merge_slots_holder_between_packages() {
 /// A merge keeps `reserved.lock` shared while it waits for the merge slot or
 /// holds it, as the test does here. A run that holds the last place gives it
 /// up before its next package, and waits for the first, which another run
-/// holds.
+/// holds. The record has the release of the place it gave up, and its take
+/// back.
 #[test]
 fn a_test_run_gives_the_last_place_up_between_packages_while_a_merge_waits() {
     let root = two_packages("reserved-between");
@@ -699,6 +986,19 @@ fn a_test_run_gives_the_last_place_up_between_packages_while_a_merge_waits() {
     assert!(run.wait().unwrap().success());
     assert!(root.join("second").exists());
     drop(other);
+    let lines = record(&root.join("target/xtask"));
+    let said: Vec<&str> = (lines.iter())
+        .map(|line| line.split(",\"pid\"").next().unwrap())
+        .collect();
+    let taken_back = [
+        "{\"take\":0",
+        "{\"release\":0",
+        "{\"take\":1",
+        "{\"release\":1",
+    ];
+    assert_eq!(said, taken_back, "{lines:?}");
+    assert!(lines[0].contains("\"place\":1"), "{lines:?}");
+    assert!(lines[2].contains("\"place\":1"), "{lines:?}");
 }
 
 /// While a merge waits for the merge slot or holds it, which it shows by

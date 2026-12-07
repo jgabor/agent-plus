@@ -45,6 +45,9 @@ commands:
   score [--json]   run the tests, and print the scores
   gaps [--json]    list the failing steps, missed budgets, and unproven promises
   run <command>    run a command under a shared hold of the activity lock
+  places [--since <hours>]
+                   print what held the test places in the last day, or hours,
+                   and what holds them now
   journey [<step>] run the journey against a release build, or one step
                    and the steps it needs
   bench            compare the budgets with the base build
@@ -96,6 +99,11 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
         ["gaps", "--json"] => gaps::run(true),
         ["gaps", ..] => Err(Problem(format!("`gaps` takes only `--json`\n\n{USAGE}"))),
         ["run", command @ ..] => lock::run(command),
+        ["places"] => lock::run_places(None),
+        ["places", "--since", hours] => lock::run_places(Some(hours)),
+        ["places", ..] => Err(Problem(format!(
+            "`places` takes `[--since <hours>]`\n\n{USAGE}"
+        ))),
         ["journey"] => journey::run(None),
         ["journey", step] => journey::run(Some(step)),
         ["journey", ..] => Err(Problem(format!("`journey` takes `[<step>]`\n\n{USAGE}"))),

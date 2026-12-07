@@ -2432,6 +2432,15 @@ mod tests {
         drop(listener.accept().unwrap());
         assert_eq!(browser.read(&mut [0]).unwrap(), 0);
         drop(browser);
+        // On Linux, a child that another test forks holds a copy of every
+        // descriptor until it execs, and a copy keeps the listener listening.
+        // A shutdown stops it, whoever holds a copy.
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: this takes no pointer, and the socket is open.
+            let stopped = unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
+            assert_eq!(stopped, 0);
+        }
         drop(listener);
         let bound = bind_ports(&[port(80, Some(free))], ap::listen_on_loopback).unwrap();
         assert_eq!(forwards(&bound), [(80, free)]);

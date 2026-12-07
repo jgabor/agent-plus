@@ -10,8 +10,6 @@
 #![cfg(target_os = "linux")]
 
 use ap::boot::{self, COMPOSITOR, Guest, Input, Report};
-use ap::fetch;
-use ap::store::Store;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use extensions::json::{self, Value};
@@ -19,10 +17,9 @@ use guest::mcp::MAX_BODY;
 use guest::protocol::{Start, ToGuest};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
-use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
-use std::process::{self, ChildStdout, Command, Stdio};
+use std::process::{ChildStdout, Stdio};
 use std::time::Duration;
+use t1::scratch::Scratch;
 use t1::started::Started;
 use t1::{desktop, first_difference, first_difference_in, guest_binary, kernel, os, pattern};
 use vmm::deadline::Deadline;
@@ -778,96 +775,31 @@ fn a_run_with_no_desktop_serves_nothing_on_the_server_s_port() {
     assert_eq!(said, "absent ConnectionRefused\n", "{stderr}");
 }
 
-/// How long `ap build` or `ap run` may take, in seconds, before `timeout`
-/// stops it, and the VM it holds with it. A guard against a hang, far past
-/// the seconds a run takes.
-const RUN_TIMEOUT: &str = "180";
+/// How long `ap build` or `ap run` may take before `timeout` stops it, and
+/// the VM it holds with it. A guard against a hang, far past the seconds a
+/// run takes.
+const RUN_TIMEOUT: Duration = Duration::from_secs(180);
 
-/// A home of its own, with the kernel and the `desktop` tier's OS layers in
-/// its store and the fake harness in its download cache, so that `ap` reads
-/// none of the owner's files and fetches nothing.
-struct Scratch {
-    root: PathBuf,
-    home: PathBuf,
-    /// `XDG_RUNTIME_DIR`, where `ap` keeps the sockets of active runs. It
-    /// is a short link, because a socket's address holds about 104 bytes,
-    /// fewer than a deep checkout's target directory needs.
-    runtime: PathBuf,
+/// A scratch home for the test `test`.
+fn scratch(test: &str) -> Scratch {
+    let name = format!("desktop-mcp-{test}");
+    Scratch::new(
+        env!("CARGO_TARGET_TMPDIR"),
+        &name,
+        os::put_desktop,
+        RUN_TIMEOUT,
+    )
 }
 
-impl Scratch {
-    /// A scratch named `name`, so each check that runs at once has its own.
-    fn new(name: &str) -> Scratch {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("desktop-mcp-{name}-{}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let home = root.join("home");
-        let data = home.join(".local/share/ap");
-        Store::new(&data)
-            .put(
-                fetch::kernel().sha256,
-                File::open(kernel::vmlinux()).unwrap(),
-            )
-            .unwrap();
-        os::put_desktop(&data);
-        fs::create_dir_all(root.join("runtime")).unwrap();
-        let runtime = PathBuf::from(format!("/tmp/t1-mcp-{name}-{}", process::id()));
-        let _ = fs::remove_file(&runtime);
-        symlink(root.join("runtime"), &runtime).unwrap();
-        Scratch {
-            root,
-            home,
-            runtime,
-        }
-    }
-
-    /// Builds the agent `name` of the fake harness from `agentfile`, with
-    /// its grants approved.
-    fn build(&self, name: &str, agentfile: &str) {
-        let fake = guest_binary::fake_harness();
-        let digest = sha256(&fake);
-        let cache = self.home.join(".cache/ap");
-        fs::create_dir_all(&cache).unwrap();
-        fs::copy(&fake, cache.join(&digest)).unwrap();
-        let dir = self.root.join(name);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("Agentfile"), agentfile).unwrap();
-        let lock = format!("HARNESS claude 0.0.0 {digest}\n");
-        fs::write(dir.join("Agentfile.lock"), lock).unwrap();
-        let instructions = agentfile::parse(agentfile).unwrap();
-        let grants = ap::approval::grants(&instructions, |text| {
-            ap::paths::HostPath::resolve(text, &dir, &self.home)
-        })
-        .unwrap();
-        let approved = self.root.join("approved-grants");
-        fs::write(&approved, grants.to_string()).unwrap();
-        let approve = format!("--approve={}", approved.display());
-        let built = self.ap(&["build", &approve, dir.to_str().unwrap()]);
-        assert_eq!(built.status.code(), Some(0), "{built:?}");
-    }
-
-    /// `ap` with these arguments and only `HOME` and `XDG_RUNTIME_DIR` in its
-    /// environment, under a timeout.
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new("timeout");
-        command
-            .args(["-k", "10", RUN_TIMEOUT])
-            .arg(guest_binary::ap())
-            .args(args)
-            .env_clear()
-            .env("HOME", &self.home)
-            .env("XDG_RUNTIME_DIR", &self.runtime)
-            .stdin(Stdio::null());
-        command
-    }
-
-    fn ap(&self, args: &[&str]) -> process::Output {
-        self.command(args).output().unwrap()
-    }
-
+/// How these checks run the agents a [`Scratch`] builds.
+trait Runs {
     /// Starts a run of the agent `name` with `prompt`, and reads its
     /// report. Returns the run, what it prints after the report, and the
     /// run's name, which `ap ps` lists.
+    fn start(&self, name: &str, prompt: &str) -> (Started, BufReader<ChildStdout>, String);
+}
+
+impl Runs for Scratch {
     fn start(&self, name: &str, prompt: &str) -> (Started, BufReader<ChildStdout>, String) {
         let mut run = Started(
             (self.command(&["run", name, "-p", prompt]))
@@ -886,26 +818,13 @@ impl Scratch {
     }
 }
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.runtime);
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-fn sha256(path: &Path) -> String {
-    let output = Command::new("sha256sum").arg(path).output().unwrap();
-    assert!(output.status.success(), "sha256sum failed on {path:?}");
-    String::from_utf8(output.stdout).unwrap()[..64].to_owned()
-}
-
 /// The fake harness's prompt: it lists the windows, takes a screenshot, and
 /// captures a window that isn't there, on the server named `ap`.
 const PROMPT: &str = "call ap windows {}\ncall ap screenshot {}\ncall ap capture {\"window\":99}";
 
 #[test]
 fn the_fake_harness_calls_the_built_in_server_from_its_prompt_in_a_desktop_run() {
-    let scratch = Scratch::new("caller");
+    let scratch = scratch("caller");
     scratch.build("caller", "AGENT claude:0.0.0\nOS desktop\nNETWORK -\n");
     // The run ends with the harness, which the failed capture stops.
     let run = scratch.ap(&["run", "caller", "-p", PROMPT]);
@@ -1026,7 +945,7 @@ console.log(`no element ${said(await call("ui_act", stranger))}`);
 // spec(OS): Chromium that `launch` starts puts its pages' elements in its tree.
 #[test]
 fn a_program_in_the_guest_presses_chromium_s_button_by_its_name_in_the_ui_tree() {
-    let scratch = Scratch::new("browser");
+    let scratch = scratch("browser");
     let agentfile = "AGENT claude:0.0.0\nOS desktop\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
     scratch.build("browser", agentfile);
     let (mut run, _, name) = scratch.start("browser", "Browse.");
@@ -1089,7 +1008,7 @@ console.log(`title ${await title(Number(window), want)}`);
 
 #[test]
 fn the_fake_harness_presses_chromium_s_button_by_its_name_from_its_prompt() {
-    let scratch = Scratch::new("presser");
+    let scratch = scratch("presser");
     let agentfile = "AGENT claude:0.0.0\nOS desktop\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
     scratch.build("presser", agentfile);
     // The compositor numbers windows from 1, so Chromium's is 1. The button

@@ -18,9 +18,13 @@ wayrs-client = "1.3.1"
 wayrs-protocols = { version = "0.14.11", features = ["xdg-shell"] }
 x11rb = "0.13.2"
 
-[dev-dependencies]
+# The checks' scratch home, which the programs that run in a guest, built for
+# musl, don't need.
+[target.'cfg(not(target_env = "musl"))'.dependencies]
 agentfile = { path = "../agentfile" }
 ap = { path = "../ap" }
+
+[dev-dependencies]
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 erofs = { path = "../erofs" }
 png = "0.18.1"

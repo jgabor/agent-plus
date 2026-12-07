@@ -5,25 +5,23 @@
 
 #![cfg(target_os = "linux")]
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{BufRead, BufReader, Read};
-use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
-use std::process::{self, Command, Output, Stdio};
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use ap::fetch;
-use ap::store::Store;
 use compositor::{Headless, Socket};
+use t1::scratch::Scratch;
 use t1::started::Started;
-use t1::{guest_binary, kernel, os};
+use t1::{os, sha256};
 
-/// How long one command may take, in seconds, before `timeout` stops it,
-/// and any VM it holds with it. A guard against a hang, far past the
-/// seconds a run takes to start.
-const TIMEOUT: &str = "180";
+/// How long one command may take before `timeout` stops it, and any VM it
+/// holds with it. A guard against a hang, far past the seconds a run takes
+/// to start.
+const TIMEOUT: Duration = Duration::from_secs(180);
 /// A guard against a hang, as [`TIMEOUT`] is, for what the test waits for.
 const WAIT: Duration = Duration::from_secs(120);
 /// The agent, with no `OS` line, so its tier is `desktop`.
@@ -34,100 +32,31 @@ const COMPOSITOR: &str = "/usr/lib/ap/compositor";
 const TOOLCHAINS: &str = "/home/agent/.cargo/bin:/home/agent/.local/bin:\
                           /home/agent/.local/share/vite-plus/bin:/usr/local/go/bin";
 
-/// A home of its own, with the kernel and the desktop tier's OS layers in
-/// its store and the fake harness in its download cache, so that `ap` reads
-/// none of the owner's files and fetches nothing.
-struct Scratch {
-    root: PathBuf,
-    home: PathBuf,
-    /// `XDG_RUNTIME_DIR`, where `ap` keeps the sockets of active runs, and
-    /// the host's compositor its own. It is a short link, because a
-    /// socket's address holds about 104 bytes, fewer than a deep checkout's
-    /// target directory needs.
-    runtime: PathBuf,
+/// A scratch home for the test `test`.
+fn scratch(test: &str) -> Scratch {
+    let name = format!("desktop-tier-{test}");
+    Scratch::new(env!("CARGO_TARGET_TMPDIR"), &name, os::put_desktop, TIMEOUT)
 }
 
-impl Scratch {
-    fn new(test: &str) -> Scratch {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("ap-desktop-tier-{test}-{}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let home = root.join("home");
-        let store = Store::new(home.join(".local/share/ap"));
-        store
-            .put(
-                fetch::kernel().sha256,
-                File::open(kernel::vmlinux()).unwrap(),
-            )
-            .unwrap();
-        os::put_desktop(&home.join(".local/share/ap"));
-        let cache = home.join(".cache/ap");
-        fs::create_dir_all(&cache).unwrap();
-        let fake = guest_binary::fake_harness();
-        fs::copy(&fake, cache.join(sha256(&fake))).unwrap();
-        fs::create_dir_all(root.join("runtime")).unwrap();
-        let runtime = PathBuf::from(format!("/tmp/t1-desktop-tier-{test}-{}", process::id()));
-        let _ = fs::remove_file(&runtime);
-        symlink(root.join("runtime"), &runtime).unwrap();
-        Scratch {
-            root,
-            home,
-            runtime,
-        }
-    }
-
-    /// Builds the agent `name` from `agentfile`, with its grants approved
-    /// and `lock` as its lockfile after the fake harness's line, and returns
-    /// what the build printed.
-    fn build(&self, name: &str, agentfile: &str, lock: &str) -> String {
-        let dir = self.root.join(name);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("Agentfile"), agentfile).unwrap();
-        let harness = sha256(&guest_binary::fake_harness());
-        fs::write(
-            dir.join("Agentfile.lock"),
-            format!("HARNESS claude 0.0.0 {harness}\n{lock}"),
-        )
-        .unwrap();
-        let instructions = agentfile::parse(agentfile).unwrap();
-        let grants = ap::approval::grants(&instructions, |text| {
-            ap::paths::HostPath::resolve(text, &dir, &self.home)
-        })
-        .unwrap();
-        let approved = self.root.join("approved-grants");
-        fs::write(&approved, grants.to_string()).unwrap();
-        let approve = format!("--approve={}", approved.display());
-        let built = self.ap(&["build", &approve, dir.to_str().unwrap()]);
-        assert_eq!(built.status.code(), Some(0), "{built:?}");
-        String::from_utf8(built.stdout).unwrap()
-    }
-
+/// How these checks run the agents a [`Scratch`] builds.
+trait Runs {
     /// The lockfile of the agent `name`.
+    fn lock(&self, name: &str) -> String;
+
+    /// Starts `command`, a headless `ap run`, and returns it, the run's
+    /// name, and the harness's report, once the harness has reported.
+    fn start(&self, command: Command) -> (Started, String, String);
+
+    /// Runs `script` with `sh` in the run `name`, as `agent`, and returns
+    /// what it printed, once it has exited 0.
+    fn sh(&self, name: &str, script: &str) -> String;
+}
+
+impl Runs for Scratch {
     fn lock(&self, name: &str) -> String {
         fs::read_to_string(self.root.join(name).join("Agentfile.lock")).unwrap()
     }
 
-    /// `ap` with these arguments and only `HOME` and `XDG_RUNTIME_DIR` in its
-    /// environment, under a timeout.
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new("timeout");
-        command
-            .args(["-k", "10", TIMEOUT])
-            .arg(guest_binary::ap())
-            .args(args)
-            .env_clear()
-            .env("HOME", &self.home)
-            .env("XDG_RUNTIME_DIR", &self.runtime)
-            .stdin(Stdio::null());
-        command
-    }
-
-    fn ap(&self, args: &[&str]) -> Output {
-        self.command(args).output().unwrap()
-    }
-
-    /// Starts `command`, a headless `ap run`, and returns it, the run's
-    /// name, and the harness's report, once the harness has reported.
     fn start(&self, mut command: Command) -> (Started, String, String) {
         let mut run = Started(command.stdout(Stdio::piped()).spawn().unwrap());
         let mut report = String::new();
@@ -143,26 +72,11 @@ impl Scratch {
         (run, name, report)
     }
 
-    /// Runs `script` with `sh` in the run `name`, as `agent`, and returns
-    /// what it printed, once it has exited 0.
     fn sh(&self, name: &str, script: &str) -> String {
         let output = self.ap(&["exec", name, "sh", "-c", script]);
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         String::from_utf8(output.stdout).unwrap()
     }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.runtime);
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-fn sha256(path: &Path) -> String {
-    let output = Command::new("sha256sum").arg(path).output().unwrap();
-    assert!(output.status.success(), "sha256sum failed on {path:?}");
-    String::from_utf8(output.stdout).unwrap()[..64].to_owned()
 }
 
 /// Prints how many processes in the guest run the compositor. The pattern
@@ -203,7 +117,7 @@ while True:
 // spec(OS): In the `standard` and `desktop` tiers, each toolchain's directory comes first on the `PATH` of the harness and of each command that `ap exec` runs.
 #[test]
 fn an_agent_with_no_os_line_runs_on_the_desktop_tier_s_layers() {
-    let scratch = Scratch::new("default");
+    let scratch = scratch("default");
     let names = os::DESKTOP;
     let pinned: Vec<String> = (names.iter())
         .map(|name| {
@@ -217,7 +131,7 @@ fn an_agent_with_no_os_line_runs_on_the_desktop_tier_s_layers() {
     let older: String = (pinned.iter())
         .map(|line| line.replace("13-ap.", "13-ap.9"))
         .collect();
-    let built = scratch.build("desktop", AGENTFILE, &older);
+    let built = scratch.build_locked("desktop", AGENTFILE, &older);
     let hits: String = names
         .iter()
         .map(|name| format!("hit OS {name}\n"))
@@ -299,9 +213,9 @@ const BOOT_MEMORY: &str = "536870912";
 // spec(OS): Until then it costs disk space, not memory.
 #[test]
 fn an_os_desktop_run_has_no_compositor_and_no_more_memory_until_first_use() {
-    let scratch = Scratch::new("lazy");
+    let scratch = scratch("lazy");
     let agentfile = "AGENT claude:0.0.0\nOS desktop\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
-    scratch.build("lazy", agentfile, "");
+    scratch.build("lazy", agentfile);
     let (mut run, name, _) = scratch.start(scratch.command(&["run", "lazy", "-p", "go"]));
 
     // The harness has started, and nothing has opened the display, so no
@@ -322,8 +236,8 @@ fn an_os_desktop_run_has_no_compositor_and_no_more_memory_until_first_use() {
 // spec(Run): The window's title is the agent's name and the run's name, as in `try-context7 k3x9q2mf`, and nothing the guest chose.
 #[test]
 fn ap_run_gui_opens_the_desktop_of_a_desktop_run_in_a_window() {
-    let scratch = Scratch::new("gui");
-    scratch.build("watched", AGENTFILE, "");
+    let scratch = scratch("gui");
+    scratch.build("watched", AGENTFILE);
     // Our compositor, headless on the host, is the session's display.
     let socket = scratch.runtime.join("wayland-0");
     let display = Headless::serve(Socket::bind(&socket).unwrap());
@@ -364,8 +278,8 @@ fn ap_run_gui_opens_the_desktop_of_a_desktop_run_in_a_window() {
 // spec(Run): If the window can't open, `ap` says why, and the run goes on without it.
 #[test]
 fn a_window_that_can_t_open_leaves_the_run_running() {
-    let scratch = Scratch::new("no-window");
-    scratch.build("unwatched", AGENTFILE, "");
+    let scratch = scratch("no-window");
+    scratch.build("unwatched", AGENTFILE);
     // A socket where the session's display should be, which closes each
     // connection before it says anything.
     let listener = UnixListener::bind(scratch.runtime.join("wayland-0")).unwrap();
@@ -398,7 +312,7 @@ fn a_window_that_can_t_open_leaves_the_run_running() {
 // spec(SHARE): `ap run --share <directory>` adds a copy-on-write share for a single run.
 #[test]
 fn a_desktop_run_takes_shares_beside_its_os_layers() {
-    let scratch = Scratch::new("shares");
+    let scratch = scratch("shares");
     // After the desktop tier's six layers, five shares put the last one's
     // device past line 15, the legacy PIC's last, so its interrupts reach
     // the guest through the IOAPIC.
@@ -409,7 +323,7 @@ fn a_desktop_run_takes_shares_beside_its_os_layers() {
         fs::write(dir.join("file"), format!("{share}\n")).unwrap();
         agentfile.push_str(&format!("SHARE ./{share} ro\n"));
     }
-    scratch.build("shared", &agentfile, "");
+    scratch.build("shared", &agentfile);
     let yours = scratch.root.join("yours");
     let project = yours.join("project");
     fs::create_dir_all(&project).unwrap();
@@ -441,8 +355,8 @@ const SESSION_BUS: &str = "bus=$(dbus-launch --sh-syntax) && eval \"$bus\" && \
 // spec(OS): In the `desktop` tier, each run has a machine id of its own in `/etc/machine-id`, so a program in it can start a D-Bus session bus.
 #[test]
 fn each_desktop_run_has_its_own_machine_id_and_can_start_a_session_bus() {
-    let scratch = Scratch::new("machine-id");
-    scratch.build("bus", AGENTFILE, "");
+    let scratch = scratch("machine-id");
+    scratch.build("bus", AGENTFILE);
     let mut ids = Vec::new();
     for _ in 0..2 {
         let (mut run, name, _) = scratch.start(scratch.command(&["run", "bus", "-p", "go"]));

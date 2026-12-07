@@ -12,8 +12,6 @@
 #![cfg(target_os = "linux")]
 
 use ap::boot::{self, Guest, Layer, Report, Shares};
-use ap::fetch;
-use ap::store::Store;
 use guest::protocol::ToGuest;
 use share::{Mode, Root};
 use std::collections::BTreeMap;
@@ -22,13 +20,15 @@ use std::fs::{self, File};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, Stdio};
 use std::time::Duration;
+use t1::scratch::Scratch;
 use t1::{guest_binary, kernel, os};
 use vmm::deadline::Deadline;
 
 /// How long one machine may run before the VMM stops it.
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// How long `ap build` may take before `timeout` stops it.
+const BUILD: Duration = Duration::from_secs(120);
 const AGENT: &str = "home";
 const LEVEL: i8 = 3;
 
@@ -55,48 +55,20 @@ done
 echo \"replaced=$(ls -A replaced)\"
 ";
 
-/// A home of its own, with the kernel and the OS layer in its store and the
-/// fake harness in its download cache, so that `ap` reads none of the
-/// owner's files and fetches nothing. It holds the agent's build context,
-/// and the directory the share keeps the home's upper layer in.
-struct Scratch {
-    root: PathBuf,
-    home: PathBuf,
-}
-
-impl Scratch {
-    fn new() -> Scratch {
-        let root =
-            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("home-overlay-{}", process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        // Build contexts are canonical, so the test's paths are too.
-        let root = root.canonicalize().unwrap();
-        let home = root.join("home");
-        let data = home.join(".local/share/ap");
-        Store::new(&data)
-            .put(
-                fetch::kernel().sha256,
-                File::open(kernel::vmlinux()).unwrap(),
-            )
-            .unwrap();
-        os::put(&data);
-        fs::create_dir_all(root.join("state")).unwrap();
-        Scratch { root, home }
-    }
-
-    fn data(&self) -> PathBuf {
-        self.home.join(".local/share/ap")
-    }
-
+/// How these checks boot the agent a [`Scratch`] builds.
+trait Boots {
     /// Builds the agent, whose image holds `seed` in `/home/agent`, and
     /// returns its layers, with one more on top that holds the probe.
-    fn build(&self) -> Vec<String> {
-        let fake = guest_binary::fake_harness();
-        let digest = sha256(&fake);
-        let cache = self.home.join(".cache/ap");
-        fs::create_dir_all(&cache).unwrap();
-        fs::copy(&fake, cache.join(&digest)).unwrap();
+    fn build_layers(&self) -> Vec<String>;
+
+    /// Boots the agent's layers with the state directory shared, runs
+    /// `script` in the probe's home, and returns what it printed, once the
+    /// share server has ended too.
+    fn boot(&self, layers: &[String], script: &str) -> String;
+}
+
+impl Boots for Scratch {
+    fn build_layers(&self) -> Vec<String> {
         let dir = self.root.join(AGENT);
         fs::create_dir_all(dir.join("seed/replaced")).unwrap();
         for name in ["changed.txt", "deleted.txt", "kept.txt", "replaced/old.txt"] {
@@ -107,27 +79,9 @@ impl Scratch {
             .unwrap();
         }
         let agentfile = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nADD ./seed /home/agent/seed\n";
-        fs::write(dir.join("Agentfile"), agentfile).unwrap();
-        let lock = format!("HARNESS claude 0.0.0 {digest}\n");
-        fs::write(dir.join("Agentfile.lock"), lock).unwrap();
-        let instructions = agentfile::parse(agentfile).unwrap();
-        let grants = ap::approval::grants(&instructions, |text| {
-            ap::paths::HostPath::resolve(text, &dir, &self.home)
-        })
-        .unwrap();
-        let approved = self.root.join("approved-grants");
-        fs::write(&approved, grants.to_string()).unwrap();
-        let built = Command::new(guest_binary::ap())
-            .arg("build")
-            .arg(format!("--approve={}", approved.display()))
-            .arg(&dir)
-            .env_clear()
-            .env("HOME", &self.home)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert_eq!(built.status.code(), Some(0), "{built:?}");
-        let agent = store::Agents::new(self.data()).get(AGENT).unwrap().unwrap();
+        self.build(AGENT, agentfile);
+        let data = self.home.join(".local/share/ap");
+        let agent = store::Agents::new(&data).get(AGENT).unwrap().unwrap();
         let mut layers: Vec<String> = agent.layers.into_iter().map(|layer| layer.digest).collect();
         let probe = fs::read(guest_binary::build("home-probe")).unwrap();
         let top = erofs::Dir {
@@ -143,15 +97,12 @@ impl Scratch {
         };
         let mut image = Vec::new();
         erofs::write(top, &mut image).unwrap();
-        layers.push(store::Layers::new(self.data()).put(&image, LEVEL).unwrap());
+        layers.push(store::Layers::new(&data).put(&image, LEVEL).unwrap());
         layers
     }
 
-    /// Boots the agent's layers with the state directory shared, runs
-    /// `script` in the probe's home, and returns what it printed, once the
-    /// share server has ended too.
     fn boot(&self, layers: &[String], script: &str) -> String {
-        let stored = store::Layers::new(self.data());
+        let stored = store::Layers::new(self.home.join(".local/share/ap"));
         let layers = layers
             .iter()
             .map(|digest| Layer {
@@ -208,18 +159,6 @@ impl Scratch {
     }
 }
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-fn sha256(path: &Path) -> String {
-    let output = Command::new("sha256sum").arg(path).output().unwrap();
-    assert!(output.status.success(), "sha256sum failed on {path:?}");
-    String::from_utf8(output.stdout).unwrap()[..64].to_owned()
-}
-
 /// The names of the extended attributes of the file at `path`, which this
 /// doesn't follow if it is a symlink.
 fn xattrs(path: &Path) -> Vec<String> {
@@ -250,8 +189,10 @@ fn walk(dir: &Path, out: &mut Vec<(PathBuf, fs::Metadata)>) {
 
 #[test]
 fn the_home_overlay_keeps_its_upper_layer_on_a_share_of_kept_state() {
-    let scratch = Scratch::new();
-    let layers = scratch.build();
+    let scratch = Scratch::new(env!("CARGO_TARGET_TMPDIR"), "home-overlay", os::put, BUILD);
+    // The directory the share keeps the home's upper layer in.
+    fs::create_dir_all(scratch.root.join("state")).unwrap();
+    let layers = scratch.build_layers();
     // Before anything changes, the home is the image's.
     let image = scratch.boot(&layers, LOOK);
     assert!(

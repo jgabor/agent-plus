@@ -12,6 +12,8 @@ pub mod guest_binary;
 pub mod kernel;
 pub mod os;
 pub mod report;
+#[cfg(not(target_env = "musl"))]
+pub mod scratch;
 pub mod started;
 pub mod upstream;
 
@@ -227,12 +229,17 @@ fn pinned_in(pin: &'static str, table: Option<&str>, key: &str) -> &'static str 
 
 /// Whether the file at `path` has the SHA-256 digest `digest`.
 fn digest_matches(path: &Path, digest: &str) -> bool {
+    sha256(path) == digest
+}
+
+/// The SHA-256 digest of the file at `path`, in hex.
+pub fn sha256(path: &Path) -> String {
     let output = Command::new("sha256sum")
         .arg(path)
         .output()
         .expect("sha256sum should run");
     assert!(output.status.success(), "sha256sum failed on {path:?}");
-    output.stdout.starts_with(digest.as_bytes())
+    String::from_utf8(output.stdout).unwrap()[..64].to_owned()
 }
 
 /// Downloads `url` to `output` with `curl`, which holds a fixture's own

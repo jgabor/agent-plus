@@ -1,0 +1,188 @@
+//! A home of its own for a check that runs a real `ap`, so that `ap` reads
+//! none of the owner's files and fetches nothing.
+
+use std::fs::{self, File};
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::{self, Command, Output, Stdio};
+use std::time::Duration;
+
+use ap::fetch;
+use ap::store::Store;
+
+use crate::{guest_binary, kernel, sha256};
+
+/// The file in the scratch that `SSL_CERT_FILE` names, once it exists.
+const ROOTS: &str = "roots.pem";
+
+/// A home with the kernel and OS layers in its store and the fake harness in
+/// its download cache, and the static `ap` to run in it.
+pub struct Scratch {
+    /// Where the scratch keeps all it holds, each agent's build context
+    /// among it.
+    pub root: PathBuf,
+    /// `HOME`.
+    pub home: PathBuf,
+    /// `XDG_RUNTIME_DIR`, where `ap` keeps the sockets of active runs, and
+    /// a compositor on the host its own. It is a short link, because a
+    /// socket's address holds about 104 bytes, fewer than a deep checkout's
+    /// target directory needs.
+    pub runtime: PathBuf,
+    ap: PathBuf,
+    /// How long each `ap` may take before `timeout` stops it, and any VM it
+    /// holds with it. A guard against a hang.
+    timeout: Duration,
+    /// Whether this process made it, and so removes it.
+    owned: bool,
+}
+
+impl Scratch {
+    /// A scratch named `name` in `directory`, which this process's other
+    /// scratches don't share, with the OS layers that `os` puts in a store,
+    /// such as [`crate::os::put`]. Each `ap` may take `timeout`.
+    pub fn new(
+        directory: impl AsRef<Path>,
+        name: &str,
+        os: fn(&Path),
+        timeout: Duration,
+    ) -> Scratch {
+        let root = directory.as_ref().join(format!("{name}-{}", process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        // Share sources and build contexts are canonical, so the check's
+        // paths are too.
+        let root = root.canonicalize().unwrap();
+        let home = root.join("home");
+        let data = home.join(".local/share/ap");
+        let kernel = File::open(kernel::vmlinux()).unwrap();
+        Store::new(&data)
+            .put(fetch::kernel().sha256, kernel)
+            .unwrap();
+        os(&data);
+        let fake = guest_binary::fake_harness();
+        let cache = home.join(".cache/ap");
+        fs::create_dir_all(&cache).unwrap();
+        fs::copy(&fake, cache.join(sha256(&fake))).unwrap();
+        fs::create_dir_all(root.join("runtime")).unwrap();
+        let runtime = PathBuf::from(format!("/tmp/t1-{name}-{}", process::id()));
+        let _ = fs::remove_file(&runtime);
+        symlink(root.join("runtime"), &runtime).unwrap();
+        Scratch {
+            root,
+            home,
+            runtime,
+            ap: guest_binary::ap(),
+            timeout,
+            owned: true,
+        }
+    }
+
+    /// The scratch that another process made at `root`, which also copied
+    /// the static `ap` to `root/ap`, since this process may be unable to
+    /// build it. Each `ap` may take `timeout`.
+    pub fn open(root: &Path, timeout: Duration) -> Scratch {
+        Scratch {
+            root: root.to_owned(),
+            home: root.join("home"),
+            runtime: root.join("runtime"),
+            ap: root.join("ap"),
+            timeout,
+            owned: false,
+        }
+    }
+
+    /// Builds the agent `name` from `agentfile`, approving the grants it
+    /// asks for, and returns what the build printed. Its harness is the
+    /// fake one, at the version that `AGENT claude:<version>` or `AGENT
+    /// codex:<version>` names.
+    pub fn build(&self, name: &str, agentfile: &str) -> String {
+        self.build_locked(name, agentfile, "")
+    }
+
+    /// Builds the agent `name` as [`Scratch::build`] does, with `lock` after
+    /// the harness's line in its lockfile.
+    pub fn build_locked(&self, name: &str, agentfile: &str, lock: &str) -> String {
+        let dir = self.root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Agentfile"), agentfile).unwrap();
+        let (harness, version) = agentfile
+            .lines()
+            .find_map(|line| line.strip_prefix("AGENT ")?.split_once(':'))
+            .expect("no `AGENT <harness>:<version>`");
+        let locked = match harness {
+            "codex" => format!("{} - -", self.codex()),
+            _ => sha256(&guest_binary::fake_harness()),
+        };
+        fs::write(
+            dir.join("Agentfile.lock"),
+            format!("HARNESS {harness} {version} {locked}\n{lock}"),
+        )
+        .unwrap();
+        let instructions = agentfile::parse(agentfile).unwrap();
+        let grants = ap::approval::grants(&instructions, |text| {
+            ap::paths::HostPath::resolve(text, &dir, &self.home)
+        })
+        .unwrap();
+        let approved = self.root.join("approved-grants");
+        fs::write(&approved, grants.to_string()).unwrap();
+        let approve = format!("--approve={}", approved.display());
+        let built = self.ap(&["build", &approve, dir.to_str().unwrap()]);
+        assert_eq!(built.status.code(), Some(0), "{built:?}");
+        let stdout = String::from_utf8(built.stdout.clone()).unwrap();
+        // The store starts with the OS layers, so no build downloads one.
+        let fetched = stdout.lines().any(|line| line.starts_with("fetched "));
+        assert!(!fetched, "{built:?}");
+        stdout
+    }
+
+    /// Puts the fake harness in the download cache as Codex publishes it, in
+    /// one zstd frame, and returns that file's SHA-256 digest.
+    fn codex(&self) -> String {
+        let packed = self.root.join("codex.zst");
+        let fake = fs::read(guest_binary::fake_harness()).unwrap();
+        fs::write(&packed, store::compress(&fake, 1)).unwrap();
+        let digest = sha256(&packed);
+        fs::rename(&packed, self.home.join(".cache/ap").join(&digest)).unwrap();
+        digest
+    }
+
+    /// The static `ap` with `args`, under a timeout, with no input. Its
+    /// environment holds only `HOME` and `XDG_RUNTIME_DIR`, and
+    /// `SSL_CERT_FILE` once [`Scratch::trust`] wrote its file.
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("timeout");
+        command
+            .args(["-k", "10", &self.timeout.as_secs().to_string()])
+            .arg(&self.ap)
+            .args(args)
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("XDG_RUNTIME_DIR", &self.runtime)
+            .stdin(Stdio::null());
+        let roots = self.root.join(ROOTS);
+        if roots.exists() {
+            command.env("SSL_CERT_FILE", roots);
+        }
+        command
+    }
+
+    /// Runs [`Scratch::command`] with `args`, and returns what it did.
+    pub fn ap(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    /// Makes `ap` trust `pem` too, as roots in the file that
+    /// `SSL_CERT_FILE` names.
+    pub fn trust(&self, pem: &str) {
+        fs::write(self.root.join(ROOTS), pem).unwrap();
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if self.owned {
+            let _ = fs::remove_file(&self.runtime);
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+}

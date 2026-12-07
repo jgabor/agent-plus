@@ -34,12 +34,25 @@ impl Layers {
         }
     }
 
-    /// Stores `data` at a zstd level, as [`Layers::writer`] does, and
-    /// returns its digest.
+    /// Stores `data` at a zstd level, unless a layer with its digest is
+    /// already there at that level, and returns the digest. A layer at
+    /// another level is compressed again.
     pub fn put(&self, data: &[u8], level: i8) -> io::Result<String> {
+        let digest = sha256(data);
+        if stored_level(&self.dir.join(&digest))? == Some(level) {
+            // Another writer may have renamed it, or made a directory above
+            // it, and been killed before syncing.
+            sync_up_from(&self.dir)?;
+            return Ok(digest);
+        }
+        self.write(data, level)?.keep()
+    }
+
+    /// Writes `data` at a zstd level, as [`Layers::writer`] does.
+    pub fn write(&self, data: &[u8], level: i8) -> io::Result<WrittenLayer> {
         let mut writer = self.writer(level)?;
         writer.write_all(data)?;
-        writer.finish()?.keep()
+        writer.finish()
     }
 
     /// A layer to write at a zstd level, which is compressed into a file of
@@ -215,6 +228,7 @@ impl LayerWriter {
         let mut file = encoder.finish()?;
         file.write_all(&level_frame(level))?;
         file.sync_all()?;
+        drop(file);
         let digest = hex(hash.finish());
         // The encoder and the decoder are different crates. A frame that
         // doesn't read back never reaches the store. Its bytes are hashed as

@@ -627,12 +627,25 @@ fn store_layers(
             made.push((key, label, Made::Hit(digest)));
             continue;
         }
-        let mut writer = layers.writer(level).map_err(io)?;
+        // The layer's own error, or else what writing it into the store
+        // gave, which ends the build at once.
         let written = match content {
-            Content::Add(add) => add.image().and_then(|image| writer.write_all(&image)),
-            Content::Skills(skills) => skills.image().and_then(|image| writer.write_all(&image)),
-            Content::Image(image) => writer.write_all(&image),
-            Content::Harness(locked, path) => harness(&locked, &path, &mut writer),
+            Content::Add(add) => add.image().map(|image| layers.write(&image, level)),
+            Content::Skills(skills) => skills.image().map(|image| layers.write(&image, level)),
+            Content::Image(image) => Ok(layers.write(&image, level)),
+            // Its image is hundreds of megabytes, so it goes into the store as
+            // it is made.
+            Content::Harness(locked, path) => {
+                let mut writer = layers.writer(level).map_err(io)?;
+                let mut out = Noting {
+                    out: &mut writer,
+                    failed: false,
+                };
+                match harness(&locked, &path, &mut out) {
+                    Err(error) if out.failed => Ok(Err(error)),
+                    made => made.map(|()| writer.finish()),
+                }
+            }
             Content::Repo(mut repo, cache) => {
                 let commit = &repo.resolved.commit;
                 let fetched = approving.anonymous_first(&repo.url, |credentials| {
@@ -646,12 +659,12 @@ fn store_layers(
                 fetched
                     .and_then(|fetched| repo.image(&fetched, &cache))
                     .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", repo.url)))
-                    .and_then(|image| writer.write_all(&image))
+                    .map(|image| layers.write(&image, level))
             }
             Content::Fetch(_) => unreachable!("a fetch was made above"),
         };
-        match written.and_then(|()| writer.finish()) {
-            Ok(written) => made.push((key, label, Made::Written(written))),
+        match written {
+            Ok(written) => made.push((key, label, Made::Written(written.map_err(io)?))),
             Err(error) => errors.push(Error {
                 line,
                 message: error.to_string(),
@@ -1605,8 +1618,9 @@ pub fn harness_path(harness: Harness) -> String {
 /// has them, at [`ap::adapter::codex::CODE_MODE_HOST`] and
 /// [`ap::adapter::codex::BWRAP`]. Claude Code's file is the binary, and each of
 /// Codex's holds one in one zstd frame. Each file is hashed as it is read,
-/// and a digest that isn't the locked one is an error.
-fn harness(locked: &Locked, cache: &Path, out: &mut dyn Write) -> io::Result<()> {
+/// and a digest that isn't the locked one is an error. An error writing to
+/// `out`, which `out` notes, is returned as it is.
+fn harness(locked: &Locked, cache: &Path, out: &mut Noting) -> io::Result<()> {
     let path = cache.join(&locked.sha256);
     let shown = path.display();
     let mut root = erofs::Dir {
@@ -1653,9 +1667,7 @@ fn harness(locked: &Locked, cache: &Path, out: &mut dyn Write) -> io::Result<()>
             }
         }
     }
-    let mut out = Noting { out, failed: false };
-    erofs::write(root, &mut out).map_err(|error| match error {
-        // The store's error, which isn't the cache file's.
+    erofs::write(root, out).map_err(|error| match error {
         erofs::Error::Io(error) if out.failed => error,
         erofs::Error::Io(error) => io::Error::new(error.kind(), format!("{shown}: {error}")),
         error => io::Error::new(io::ErrorKind::InvalidData, format!("{shown}: {error}")),
@@ -1765,7 +1777,8 @@ impl Read for Hashing {
     }
 }
 
-/// A writer that notes whether a write to `out` failed.
+/// A writer that notes whether a write to `out` failed, so that an error of
+/// the store isn't taken for one of what is written to it.
 struct Noting<'a> {
     out: &'a mut dyn Write,
     failed: bool,

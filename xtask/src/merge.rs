@@ -2402,26 +2402,22 @@ mod tests {
         let _ = fs::remove_dir_all(&directory);
         let checks = Checks::at(directory.clone());
         let keep = |main: &str| checks.keep(Path::new("/bin/sh"), main).unwrap();
-        let running = keep("running");
-        let spawn = || {
-            Command::new(&running)
-                .args(["-c", "echo; read line"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-        };
-        // Another test that forks while the copy is open for writing makes
-        // it busy until that child runs its program.
-        let mut tries = 0;
-        let mut child = loop {
-            match spawn() {
-                Err(e) if e.raw_os_error() == Some(26) && tries < 1000 => {
-                    tries += 1;
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                spawned => break spawned.unwrap(),
-            }
-        };
+        let idle = keep("idle");
+        // The merge in the slot runs this one next.
+        let next = keep("next");
+        // No program runs while a process holds it open for writing, and a
+        // child that another test forks while this process writes a copy
+        // holds it until its own exec. So `cp` writes the copy that runs,
+        // and once `cp` ends, nothing holds it.
+        let running = checks.bin.join("running");
+        let copied = Command::new("cp").arg("/bin/sh").arg(&running).status();
+        assert!(copied.unwrap().success(), "cp copies the shell");
+        let mut child = Command::new(&running)
+            .args(["-c", "echo; read line"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
         // A spawn returns once the child lets go of this process's memory,
         // which is before its exec puts the copy in its place. The child
         // says it runs only once it does.
@@ -2430,9 +2426,6 @@ mod tests {
             .read_line(&mut said)
             .unwrap();
         assert_eq!(said, "\n", "the child runs the copy");
-        let idle = keep("idle");
-        // The merge in the slot runs this one next.
-        let next = keep("next");
         checks.sweep("next");
         drop(child.stdin.take());
         child.wait().unwrap();

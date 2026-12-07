@@ -182,7 +182,8 @@ fn count(text: &str, wanted: &str) -> usize {
 /// for it shows that each search can find what it looks for. `send` sends one
 /// request over TLS to your host, holding the placeholder in the query,
 /// in `Authorization`, `X-Api-Key`, and `X-Other`, and in the body, and
-/// prints its label and the answer's status line.
+/// prints its label and the answer's status line. It waits for that line,
+/// however late it comes, and closes the connection then.
 /// The secret is in the variable `variable`.
 fn script(port: u16, variable: &str) -> String {
     let pattern = pattern();
@@ -205,10 +206,17 @@ search() {{
 send() {{
   request=$(printf 'POST /%s?key=%s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nX-Api-Key: %s\r\nX-Other: %s\r\nContent-Length: %s\r\n\r\n%s' \
     "$1" "$SECRET" "$2" "$SECRET" "$SECRET" "$SECRET" "${{#SECRET}}" "$SECRET")
-  answer=$({{ printf '%s' "$request"; sleep 3; }} |
-    timeout 20 openssl s_client -quiet -no_ign_eof -servername host.ap.internal \
-      -connect host.ap.internal:{port} 2>/dev/null | head -1 | tr -d '\r')
-  echo "$1 $answer"
+  answer=
+  coproc tls {{
+    timeout 60 openssl s_client -quiet -no_ign_eof -servername host.ap.internal \
+      -connect host.ap.internal:{port} 2>/dev/null
+  }}
+  pid=$tls_PID
+  printf '%s' "$request" >&"${{tls[1]}}"
+  IFS= read -r answer <&"${{tls[0]}}"
+  exec {{tls[1]}}>&-
+  wait "$pid"
+  echo "$1 ${{answer%$'\r'}}"
 }}
 echo "held ${{#SECRET}}"
 printf '%s' "$SECRET" >"$(mktemp)"

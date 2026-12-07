@@ -1053,10 +1053,11 @@ the Linux machine.
   from GitHub. The repository is public, so the fetch needs no secret.
 - The sandbox is a fork of the warm sandbox, a stopped one that holds the
   toolchain, a clone of the repository, and the target directory of a gate
-  that passed on `main`. A fork is ready in seconds, whatever its disk holds, so the gate
-  there builds only what changed since. A fork that fails is tried again, up
-  to the [tries](#isolation-and-limits), and each try looks for the warm
-  sandbox again, because the nightly job may have replaced it.
+  that passed on `main`. A fork is ready in seconds, whatever its disk
+  holds, so the gate there builds only what changed since. A fork that fails
+  is tried again, up to the [tries](#isolation-and-limits), and each try
+  looks for the warm sandbox again, because the nightly job may have
+  replaced it.
 - The fork gets none of the account's stored secrets. It takes no snapshots,
   so it is erased when it stops, and it stops at the end of its
   [lifetime](#isolation-and-limits).
@@ -1078,13 +1079,15 @@ the Linux machine.
   installs nothing on the machine.
 
 The nightly job makes the warm sandbox again each night, from a fresh
-sandbox, so that the target directory doesn't grow from fork to fork. It sets
-the sandbox up with the script in `harness/sandbox/`, and runs the gate there
-on `main`. Once that gate passes, it stops the sandbox, makes it the warm
-sandbox, and deletes the one before, and what an earlier run left. When the
-gate fails, the warm sandbox from before stays, and the report names the
-failure. A stopped sandbox keeps its disk for at least 14 days, so a missed
-night costs only a colder target. The warm sandbox is a cache, as a target
+sandbox, so that the target directory doesn't grow from fork to fork. That
+sandbox gets none of the account's stored secrets either, so the warm sandbox
+holds none. The job sets it up with the script in `harness/sandbox/`, and
+runs the gate there on `main`. Once that gate passes, it stops the sandbox,
+and once the stop has finished its snapshot, it makes it the warm sandbox,
+and deletes the one before, and what an earlier run left. When the gate
+fails, the warm sandbox from before stays, and the report names the failure.
+A stopped sandbox keeps its disk for at least 14 days, so a missed night
+costs only a colder target. The warm sandbox is a cache, as a target
 directory is, so losing it costs time and nothing else.
 
 A gate in a sandbox is the worker's own check before it opens a PR. It is
@@ -1674,9 +1677,7 @@ limit doesn't start there, so fuzzing and mutation run only on Linux.
 
 The places stay at 2, below the 15 worker slots on Linux, because three test
 runs at once failed on timing in 13 of 18 runs on the owner's host. If gates
-start to fail on timing, lower the worker slots on Linux, first back to 10. A
-gate in a [sandbox](#worker) takes no place, so a worker that runs its gate
-there doesn't wait for one.
+start to fail on timing, lower the worker slots on Linux, first back to 10.
 
 ## Failure handling
 

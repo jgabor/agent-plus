@@ -595,7 +595,6 @@ fn start_xwayland(
     // ready yet, and wakes the loop without end, so the compositor waits
     // for the pipe itself, once.
     let ready = xwayland.poll_fd().try_clone_to_owned()?;
-    state.xwayland = Some(xwayland);
     let windows = handle.clone();
     handle
         .insert_source(readable(ready), move |_, pipe, state: &mut State| {
@@ -621,6 +620,9 @@ fn start_xwayland(
             Ok(PostAction::Remove)
         })
         .map_err(not_inserted)?;
+    // Only once its pipe is watched, so an XWayland that no window manager
+    // will take ends here.
+    state.xwayland = Some(xwayland);
     Ok(())
 }
 
@@ -1263,7 +1265,8 @@ impl State {
     /// says made it, whether or not the client says so itself.
     fn pid(&self, window: &Window) -> Option<u32> {
         if let Some(x11) = window.x11_surface() {
-            return x11.get_client_pid().ok();
+            // Smithay gives 0 when it can't ask XWayland.
+            return x11.get_client_pid().ok().filter(|&pid| pid != 0);
         }
         let client = surface_of(window)?.client()?;
         let pid = client.get_credentials(&self.display).ok()?.pid;
@@ -1493,10 +1496,12 @@ impl State {
             .cloned()
     }
 
-    /// The mapped window of the X11 window `x11`.
+    /// The mapped window of the X11 window `x11`, found by its IDs, because
+    /// Smithay takes no X11 window that X destroyed as equal to any.
     fn x11_window(&self, x11: &X11Surface) -> Option<Window> {
+        let ids = |x11: &X11Surface| (x11.xwm_id(), x11.window_id());
         (self.space.elements())
-            .find(|window| window.x11_surface() == Some(x11))
+            .find(|window| window.x11_surface().map(ids) == Some(ids(x11)))
             .cloned()
     }
 
@@ -1737,11 +1742,13 @@ impl XWaylandShellHandler for State {
     }
 
     /// XWayland may commit the surface's buffer before it says which X11
-    /// window the surface is, so the window may show now.
+    /// window the surface is, so the window may show now, and wait to be
+    /// told it can draw again, as for a commit.
     fn surface_associated(&mut self, _: XwmId, _: WlSurface, x11: X11Surface) {
         if let Some(window) = self.x11_window(&x11) {
             self.damage_window(&window);
             self.show(&window);
+            self.committed = true;
         }
     }
 }

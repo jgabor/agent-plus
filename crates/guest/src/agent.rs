@@ -825,20 +825,10 @@ fn launch(command: &[String], context: &Context) -> io::Result<u32> {
 /// display device, and the input devices to `agent`. Makes
 /// [`X11_SOCKETS`] too.
 fn display_socket() -> io::Result<UnixListener> {
-    fs::create_dir_all(X11_SOCKETS)?;
-    // A symlink here would hand its target to the agent.
-    if !fs::symlink_metadata(X11_SOCKETS)?.is_dir() {
-        return Err(io::Error::other(format!("{X11_SOCKETS} isn't a directory")));
-    }
+    make_directory(Path::new(X11_SOCKETS))?;
     fs::set_permissions(X11_SOCKETS, fs::Permissions::from_mode(0o1777))?;
     let directory = Path::new(RUNTIME_DIRECTORY);
-    fs::create_dir_all(directory)?;
-    // A symlink here would hand its target to the agent.
-    if !fs::symlink_metadata(directory)?.is_dir() {
-        return Err(io::Error::other(format!(
-            "{RUNTIME_DIRECTORY} isn't a directory"
-        )));
-    }
+    make_directory(directory)?;
     chown(directory, Some(ID), Some(ID))?;
     fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
     let path = directory.join(DISPLAY);
@@ -853,6 +843,18 @@ fn display_socket() -> io::Result<UnixListener> {
         chown(device?.path(), Some(ID), Some(ID))?;
     }
     Ok(socket)
+}
+
+/// Makes the directory `path`, and the ones it is in, unless it is there,
+/// and refuses one that is a symlink, which would hand its target to the
+/// agent.
+fn make_directory(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path)?;
+    if !fs::symlink_metadata(path)?.is_dir() {
+        let path = path.display();
+        return Err(io::Error::other(format!("{path} isn't a directory")));
+    }
+    Ok(())
 }
 
 /// Connects to the desktop's Wayland socket, and closes the connection. The
@@ -1171,11 +1173,7 @@ pub fn add_account(root: &Path) -> io::Result<()> {
         }
     }
     let home = root.join(HOME.trim_start_matches('/'));
-    fs::create_dir_all(&home)?;
-    // A symlink here would hand its target to the agent.
-    if !fs::symlink_metadata(&home)?.is_dir() {
-        return Err(io::Error::other(format!("{HOME} isn't a directory")));
-    }
+    make_directory(&home)?;
     chown(&home, Some(ID), Some(ID))?;
     for entry in fs::read_dir(&home)? {
         let entry = entry?;

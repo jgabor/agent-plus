@@ -263,7 +263,8 @@ fn batch() -> Vec<u8> {
 }
 
 /// Starts an X11 client before and after the desktop starts, as the module
-/// says, and returns what it prints.
+/// says, and returns what it prints. `x11rb` is a dependency on Linux only.
+#[cfg(target_os = "linux")]
 fn x11() -> Vec<u8> {
     let early = Command::new("/x11-client").status().unwrap();
     let mut stdout = format!("early {}\n", early.code().unwrap_or(-1)).into_bytes();

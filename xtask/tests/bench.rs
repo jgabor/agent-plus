@@ -782,12 +782,33 @@ fn larger_hold(mib: usize) -> String {
     )
 }
 
-/// Whether the process `pid` exists and isn't a zombie waiting to be reaped.
+/// Whether the process `pid` exists and hasn't exited.
 fn running(pid: &str) -> bool {
-    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        stat.rsplit_once(") ")
-            .is_some_and(|(_, rest)| !rest.starts_with('Z'))
-    })
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| alive(&stat))
+}
+
+/// Whether a process whose `/proc/<pid>/stat` reads `stat` hasn't exited.
+/// One that has is a zombie, `Z`, until it is reaped, and then dead, `X`,
+/// until the kernel releases it.
+fn alive(stat: &str) -> bool {
+    stat.rsplit_once(") ")
+        .and_then(|(_, rest)| rest.chars().next())
+        .is_some_and(|state| !matches!(state, 'Z' | 'X'))
+}
+
+/// A run's process can be read while its reaper reaps it: first as a zombie,
+/// `Z`, and then as dead, `X`, until the kernel releases it. Each of those
+/// readings says it ended.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_that_its_reaper_is_reaping_has_ended() {
+    let stat = fs::read_to_string("/proc/self/stat").unwrap();
+    assert!(alive(&stat), "{stat}");
+    let (command, rest) = stat.rsplit_once(") ").unwrap();
+    for state in ['Z', 'X'] {
+        let ended = format!("{command}) {state}{}", &rest[1..]);
+        assert!(!alive(&ended), "{ended}");
+    }
 }
 
 /// The pids of every process each idle run started, read from `HOME`.

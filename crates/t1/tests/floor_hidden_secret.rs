@@ -206,14 +206,16 @@ search() {{
 send() {{
   request=$(printf 'POST /%s?key=%s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nX-Api-Key: %s\r\nX-Other: %s\r\nContent-Length: %s\r\n\r\n%s' \
     "$1" "$SECRET" "$2" "$SECRET" "$SECRET" "$SECRET" "${{#SECRET}}" "$SECRET")
+  answer=
   coproc tls {{
     timeout 60 openssl s_client -quiet -no_ign_eof -servername host.ap.internal \
       -connect host.ap.internal:{port} 2>/dev/null
   }}
+  pid=$tls_PID
   printf '%s' "$request" >&"${{tls[1]}}"
   IFS= read -r answer <&"${{tls[0]}}"
   exec {{tls[1]}}>&-
-  wait "$tls_PID"
+  wait "$pid"
   echo "$1 ${{answer%$'\r'}}"
 }}
 echo "held ${{#SECRET}}"

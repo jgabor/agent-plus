@@ -267,7 +267,10 @@ pub enum Changes {
 /// name at all. That server reads and sets its own capabilities, to open a
 /// file past its mode just to change the mode or times, and the user
 /// namespace it runs in grants that only on the user's own files. Landlock
-/// still holds those opens to the roots.
+/// still holds those opens to the roots. It reads the identity of a
+/// directory above one it holds by a path of `..` names, which neither the
+/// filter nor Landlock checks, and that shows no more than `fstat` after
+/// an `O_PATH` open, which Landlock doesn't check either.
 /// Only an `rw` share's server makes links, because a copy-on-write share
 /// keeps a symlink as a record, and makes no hard link. It asks the
 /// processes at `times` to set the times of a copy-on-write share's
@@ -287,6 +290,7 @@ fn share_server_rules(
         AllowIf(WRITE, 0, vec![socket as u32, STDERR]),
         AllowUnlessOrAllSet(OPENAT, (0, AT_FDCWD), (2, O_ACCMODE)),
         AllowUnless(READLINKAT, 0, AT_FDCWD),
+        AllowUnless(NEWFSTATAT, 0, AT_FDCWD),
         Allow(PREAD64),
         Allow(GETDENTS64),
         Allow(LSEEK),

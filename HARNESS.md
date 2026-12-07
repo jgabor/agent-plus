@@ -543,7 +543,8 @@ number in its process, `take`, and its `pid`, the `place` from 0, or
 release has the take's number, `release`, its `pid`, and when it was
 `released`. Times are milliseconds since 1970. A write that fails says so on
 stderr, and the run goes on. Once the first line is 8 days old, the next
-write that can have the file alone drops each line older than 7 days.
+write drops each line older than 7 days, and puts a new file in the
+record's place, so a run that stops partway loses nothing.
 
 `cargo xtask places` reads the record. For the holds that got a place in the
 last 24 hours, or in the hours that `--since` gives, it prints each
@@ -554,7 +555,8 @@ A merge's reservations count apart from its proofs, and a command's
 reservations that overlap count as one, because a merge reserves the place
 again as it takes the slot and its turn. Then `places` names each hold that
 is still open, with its place, PID, command line, worktree, and branch, and
-how long it has held the place. A run that dies writes no release. Once its
+how long it has held the place. An open hold counts up to now in the sums
+too. A run that dies writes no release. Once its
 PID no longer runs, its hold ended without a release, and isn't open. It
 counts as a hold, but its length isn't known, so it adds no time.
 

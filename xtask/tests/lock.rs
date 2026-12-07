@@ -658,6 +658,9 @@ fn a_holder_that_dies_ends_its_hold_without_a_release() {
 #[test]
 fn places_sums_each_commands_holds() {
     let root = workspace("places");
+    let empty = places(&root, &[]);
+    let none = "No run took a place in the last 24 hours.\n\nNothing holds a place now.\n";
+    assert_eq!(empty, none);
     let (now, minute) = (now(), 60_000);
     let hour = 60 * minute;
     let take = |number: u8, pid: u32, place: &str, command: &str, asked: u64, got: u64| {

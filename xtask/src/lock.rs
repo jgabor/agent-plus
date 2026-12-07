@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -470,8 +470,8 @@ pub fn place(root: &Path, slot: Option<&Hold>) -> Result<Hold, Problem> {
             "the tests can't wait for a place under a hold without one, because a pending bench would wait for them".to_string(),
         ));
     }
-    let asked = now();
     let who = Who::of(root);
+    let asked = now();
     hold.target = Some(take_target(root)?);
     hold.take_own(who, asked)?;
     Ok(hold)
@@ -775,8 +775,8 @@ struct Reservation {
 
 /// Reserves the last place until what it returns drops, as `RESERVED` says.
 fn reserve(root: &Path, directory: &Path) -> Result<Reservation, Problem> {
-    let asked = now();
     let who = Who::of(root);
+    let asked = now();
     let file = open(directory, RESERVED)?;
     file.lock_shared().map_err(|e| couldnt_take(RESERVED, e))?;
     Ok(Reservation {
@@ -1149,6 +1149,9 @@ pub fn directory(root: &Path) -> Result<PathBuf, Problem> {
 /// place of its own, or a merge reserves the last place, and another as it
 /// lets it go. HARNESS.md says what each line holds.
 const RECORD: &str = "places.log";
+/// Held alone while a line goes into the record, and shared while `places`
+/// reads it, so that a write never meets another, or a read.
+const RECORDING: &str = "places-log.lock";
 const HOUR: u64 = 3_600_000;
 const DAY: u64 = 24 * HOUR;
 /// How long the record keeps a line.
@@ -1242,48 +1245,43 @@ impl Drop for Recorded {
     }
 }
 
-/// Adds `line`, written at `time`, to the record. Each write shares a lock on
-/// the record, and appends the line whole. Once the first line is a day older
-/// than the record keeps, a write that can have the lock alone drops each line
-/// older than that. A failure is said on stderr, and the run goes on.
+/// Adds `line`, written at `time`, to the record. Once the first line is a
+/// day older than the record keeps, this drops each line older than that,
+/// and a new file takes the record's place whole, so a run that stops partway
+/// loses nothing. A failure is said on stderr, and the run goes on.
 fn append(directory: &Path, line: &str, time: u64) {
-    let path = directory.join(RECORD);
-    if let Err(e) = append_to(&path, line, time) {
+    if let Err(e) = append_to(directory, line, time) {
         eprintln!(
             "note: couldn't write to the record of the places, {}: {e}",
-            path.display()
+            directory.join(RECORD).display()
         );
     }
 }
 
-fn append_to(path: &Path, line: &str, time: u64) -> io::Result<()> {
-    let record = Unlocking(
-        OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(path)?,
-    );
-    let mut file = &record.0;
-    file.lock_shared()?;
+fn append_to(directory: &Path, line: &str, time: u64) -> io::Result<()> {
+    let recording = open(directory, RECORDING).map_err(|Problem(e)| io::Error::other(e))?;
+    let recording = Unlocking(recording);
+    recording.0.lock()?;
+    let path = directory.join(RECORD);
+    let mut record = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(&path)?;
     let mut first = Vec::new();
-    BufReader::new(file).read_until(b'\n', &mut first)?;
-    file.write_all(format!("{line}\n").as_bytes())?;
+    BufReader::new(&record).read_until(b'\n', &mut first)?;
+    record.write_all(format!("{line}\n").as_bytes())?;
     let first = String::from_utf8_lossy(&first);
     let stale = !first.is_empty()
         && written(&first).is_none_or(|first| time.saturating_sub(first) > KEPT + DAY);
-    // A shared lock that can't become one held alone is let go, which is
-    // fine once the line is in.
-    if stale && try_take(file, false)? {
-        let mut text = Vec::new();
-        file.seek(SeekFrom::Start(0))?;
-        file.read_to_end(&mut text)?;
-        let kept: String = (String::from_utf8_lossy(&text).lines())
+    if stale {
+        let kept: String = (String::from_utf8_lossy(&fs::read(&path)?).lines())
             .filter(|line| written(line).is_some_and(|at| time.saturating_sub(at) <= KEPT))
             .map(|line| format!("{line}\n"))
             .collect();
-        file.set_len(0)?;
-        file.write_all(kept.as_bytes())?;
+        let new = directory.join(format!("{RECORD}.new"));
+        fs::write(&new, kept)?;
+        fs::rename(&new, &path)?;
     }
     Ok(())
 }
@@ -1313,9 +1311,13 @@ struct Taken {
 impl Taken {
     fn read(line: &Json) -> Option<Taken> {
         let words = line.get("command")?.as_arr()?;
+        let place = match line.get("place")? {
+            Json::Str(reserved) if reserved == "reserved" => None,
+            place => Some(place.as_u64()?),
+        };
         Some(Taken {
             pid: u32::try_from(line.get("pid")?.as_u64()?).ok()?,
-            place: line.get("place")?.as_u64(),
+            place,
             command: (words.iter())
                 .map(|word| word.as_str().map(str::to_string))
                 .collect::<Option<_>>()?,
@@ -1386,17 +1388,26 @@ fn takes(text: &str) -> Vec<Taken> {
     takes
 }
 
-/// Whether the process `pid` runs. Only Linux lists them in `/proc`.
+/// Whether the process `pid` runs, and isn't a zombie. Only Linux lists the
+/// processes in `/proc`.
 fn runs(pid: u32) -> bool {
-    if cfg!(target_os = "linux") {
-        return limit::state(pid).is_some_and(|state| state != 'Z');
-    }
-    Command::new("ps")
-        .args(["-p", &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    let state = if cfg!(target_os = "linux") {
+        limit::state(pid)
+    } else {
+        Command::new("ps")
+            .args(["-o", "state=", "-p", &pid.to_string()])
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .trim()
+                    .chars()
+                    .next()
+            })
+    };
+    state.is_some_and(|state| state != 'Z')
 }
 
 /// Prints, from the record, each command's use of the places over the last
@@ -1414,18 +1425,17 @@ pub fn run_places(since: Option<&str>) -> Result<Verdict, Problem> {
                 ))
             })?,
     };
-    let path = directory(&workspace::root()?)?.join(RECORD);
+    let directory = directory(&workspace::root()?)?;
+    let path = directory.join(RECORD);
     let couldnt = |e: io::Error| Problem(format!("couldn't read {}: {e}", path.display()));
-    let mut text = Vec::new();
-    match File::open(&path) {
-        Ok(file) => {
-            let record = Unlocking(file);
-            record.0.lock_shared().map_err(couldnt)?;
-            (&record.0).read_to_end(&mut text).map_err(couldnt)?;
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+    let recording = Unlocking(open(&directory, RECORDING)?);
+    recording.0.lock_shared().map_err(couldnt)?;
+    let text = match fs::read(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(couldnt(e)),
-    }
+    };
+    drop(recording);
     let mut takes = takes(&String::from_utf8_lossy(&text));
     for taken in takes.iter_mut().filter(|taken| taken.released.is_none()) {
         taken.open = runs(taken.pid);
@@ -1447,7 +1457,7 @@ struct Use {
 impl Use {
     fn add(&mut self, length: u64) {
         self.holds += 1;
-        self.held += length;
+        self.held = self.held.saturating_add(length);
         self.longest = self.longest.max(length);
     }
 }
@@ -1467,14 +1477,16 @@ fn summary(takes: &[Taken], now: u64, hours: u64) -> String {
     for taken in takes.iter().filter(|taken| taken.got >= since) {
         let command = taken.counted_as();
         let counted = uses.entry(command.clone()).or_default();
-        counted.waited += taken.got.saturating_sub(taken.asked);
+        let waited = taken.got.saturating_sub(taken.asked);
+        counted.waited = counted.waited.saturating_add(waited);
         match taken.released.or(taken.open.then_some(now)) {
             None => {
                 counted.holds += 1;
                 counted.unreleased += 1;
             }
             Some(end) if taken.place.is_none() => {
-                reserved.entry(command).or_default().push((taken.got, end));
+                let span = (taken.got, end.max(taken.got));
+                reserved.entry(command).or_default().push(span);
             }
             Some(end) => counted.add(end.saturating_sub(taken.got)),
         }

@@ -1,6 +1,5 @@
-//! The steps a prompt asks of the fake harness: putting in, changing, and
-//! deleting files, and committing. The `git` on the host is the oracle for
-//! every commit.
+//! The steps a prompt asks of the fake harness, and how each fails. The
+//! `git` on the host is the oracle for every commit.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};

@@ -83,6 +83,10 @@
 //! other program of the agent's, which can keep the compositor from the
 //! display. When the compositor ends, the next connection starts it again.
 //! A compositor that fails takes the connection that started it along.
+//! The compositor starts XWayland, which serves X11 programs at
+//! [`X11_DISPLAY`], and the init names that display in the harness's
+//! environment too. XWayland binds its socket in [`X11_SOCKETS`], which the
+//! init makes, so the socket exists only while the compositor runs.
 //! Before the harness starts, the init also serves the built-in MCP server,
 //! as [`mcp`] says, and writes a random machine id at [`MACHINE_ID`], in
 //! place of what the root had there, so that a program can start a D-Bus
@@ -181,6 +185,12 @@ pub const ACCESSIBILITY_BUS: &str = "at-spi-bus";
 const MACHINE_ID: &str = "/etc/machine-id";
 /// Where the kernel gives a new random version 4 UUID on each read.
 const RANDOM_UUID: &str = "/proc/sys/kernel/random/uuid";
+/// The number of the X11 display that the compositor's XWayland serves,
+/// which `DISPLAY` names.
+pub const X11_DISPLAY: u32 = 0;
+/// Where XWayland binds its socket. Anyone may add a socket there, and only
+/// its owner may remove it, as on any system with X11.
+const X11_SOCKETS: &str = "/tmp/.X11-unix";
 /// The display device that the compositor draws on.
 const DISPLAY_DEVICE: &str = "/dev/dri/card0";
 /// Where the keyboard and the pointer that the compositor reads are.
@@ -812,8 +822,15 @@ fn launch(command: &[String], context: &Context) -> io::Result<u32> {
 }
 
 /// Makes [`RUNTIME_DIRECTORY`] and the socket in it, and gives both, the
-/// display device, and the input devices to `agent`.
+/// display device, and the input devices to `agent`. Makes
+/// [`X11_SOCKETS`] too.
 fn display_socket() -> io::Result<UnixListener> {
+    fs::create_dir_all(X11_SOCKETS)?;
+    // A symlink here would hand its target to the agent.
+    if !fs::symlink_metadata(X11_SOCKETS)?.is_dir() {
+        return Err(io::Error::other(format!("{X11_SOCKETS} isn't a directory")));
+    }
+    fs::set_permissions(X11_SOCKETS, fs::Permissions::from_mode(0o1777))?;
     let directory = Path::new(RUNTIME_DIRECTORY);
     fs::create_dir_all(directory)?;
     // A symlink here would hand its target to the agent.
@@ -881,13 +898,15 @@ fn keep_keymap(keymap: &[u8]) {
 }
 
 /// Sets `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` in `env` to name the
-/// desktop's socket, in place of any value they had.
+/// desktop's socket, and `DISPLAY` to name XWayland's display, in place of
+/// any value they had.
 pub fn name_display(env: &mut Vec<(Vec<u8>, Vec<u8>)>) {
     set(
         env,
         &[
             ("WAYLAND_DISPLAY", DISPLAY),
             ("XDG_RUNTIME_DIR", RUNTIME_DIRECTORY),
+            ("DISPLAY", &format!(":{X11_DISPLAY}")),
         ],
     );
 }

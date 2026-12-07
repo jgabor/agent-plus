@@ -458,6 +458,7 @@ fn the_display_variables_name_the_desktop_s_socket_and_win_over_env() {
     assert_eq!(
         env,
         [
+            (b"DISPLAY".to_vec(), b":0".to_vec()),
             (b"KEPT".to_vec(), b"yes".to_vec()),
             (b"WAYLAND_DISPLAY".to_vec(), b"wayland-0".to_vec()),
             (b"XDG_RUNTIME_DIR".to_vec(), b"/run/user/1000".to_vec()),

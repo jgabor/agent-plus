@@ -158,6 +158,26 @@ pub fn processes(matches: impl Fn(&[u8]) -> bool) -> Vec<i32> {
     found
 }
 
+/// Whether the process `pid` runs: whether it exists, and any of its
+/// threads hasn't exited. Its first thread reads as exited as soon as it
+/// exits, while the others can still be exiting, and holding the process's
+/// files and their locks.
+pub fn running(pid: u32) -> bool {
+    let tasks = std::fs::read_dir(format!("/proc/{pid}/task"));
+    tasks.into_iter().flatten().flatten().any(|task| {
+        std::fs::read_to_string(task.path().join("stat")).is_ok_and(|stat| alive(&stat))
+    })
+}
+
+/// Whether a thread whose `/proc` stat line reads `stat` hasn't exited.
+/// One that has is a zombie, `Z`, until it is reaped, and then dead, `X`,
+/// until the kernel releases it.
+fn alive(stat: &str) -> bool {
+    stat.rsplit_once(") ")
+        .and_then(|(_, rest)| rest.chars().next())
+        .is_some_and(|state| state != 'Z')
+}
+
 /// `online=<bytes> total=<bytes>`: the memory in the guest's blocks that
 /// are online, and the kernel's `MemTotal`. A probe in the guest reads it.
 pub fn memory() -> io::Result<String> {
@@ -260,5 +280,36 @@ mod tests {
         assert_ne!(chosen, port);
         assert_eq!(tcp6.local_addr().unwrap().port(), chosen);
         assert_eq!(udp4.local_addr().unwrap().port(), chosen);
+    }
+
+    /// A check can read a process while another process reaps it: first as
+    /// a zombie, and then as dead. Each of those readings says it ended.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_that_its_reaper_is_reaping_has_ended() {
+        assert!(running(std::process::id()));
+        let mut child = started::Started(Command::new("true").spawn().unwrap());
+        // SAFETY: all zeroes is a valid `siginfo_t`.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // Until it has exited, and without reaping it.
+        // SAFETY: `info` outlives the call, and `waitid` writes nothing else.
+        let waited = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                child.0.id(),
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        assert_eq!(waited, 0, "{}", io::Error::last_os_error());
+        assert!(!running(child.0.id()));
+        let zombie = std::fs::read_to_string(format!("/proc/{}/stat", child.0.id())).unwrap();
+        assert!(!alive(&zombie), "{zombie}");
+        // A reaper's wait marks it dead, before the kernel releases it.
+        let (command, rest) = zombie.rsplit_once(") ").unwrap();
+        assert!(rest.starts_with('Z'), "{zombie}");
+        let dead = format!("{command}) X{}", &rest[1..]);
+        assert!(!alive(&dead), "{dead}");
+        child.0.wait().unwrap();
     }
 }

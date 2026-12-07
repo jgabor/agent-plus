@@ -29,7 +29,7 @@ use ap::fetch;
 use ap::store::Store;
 use guest::net;
 use t1::started::Started;
-use t1::{guest_binary, kernel, one_port, os, outward_address};
+use t1::{guest_binary, kernel, one_port, os, outward_address, running};
 
 /// How long `ap` may take, in seconds, before `timeout` stops it, and the VM
 /// it holds with it.
@@ -619,16 +619,12 @@ fn descendants(pid: u32) -> Vec<u32> {
 }
 
 /// Whether a process under `root` that started as the network process
-/// still runs, and isn't a zombie.
+/// still runs.
 fn network_process_runs(root: u32) -> bool {
     descendants(root).into_iter().any(|pid| {
         let started = fs::read(format!("/proc/{pid}/cmdline"))
             .is_ok_and(|cmdline| cmdline.starts_with(b"ap-network\0"));
-        let state = fs::read_to_string(format!("/proc/{pid}/stat")).ok();
-        let alive = state
-            .and_then(|stat| Some(stat.rsplit_once(") ")?.1.chars().next()? != 'Z'))
-            .unwrap_or(false);
-        started && alive
+        started && running(pid)
     })
 }
 

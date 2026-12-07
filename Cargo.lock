@@ -340,6 +340,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
+name = "counting-alloc"
+version = "0.0.0"
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -816,6 +820,7 @@ dependencies = [
 name = "git"
 version = "0.0.0"
 dependencies = [
+ "counting-alloc",
  "miniz_oxide 0.9.1",
  "sha1_smol",
 ]
@@ -1865,6 +1870,7 @@ name = "store"
 version = "0.0.0"
 dependencies = [
  "agentfile",
+ "counting-alloc",
  "getrandom 0.4.3",
  "graviola",
  "ruzstd",

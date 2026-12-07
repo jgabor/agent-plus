@@ -12,5 +12,8 @@ getrandom = "0.4"
 ruzstd = "0.9"
 structured-zstd = { version = "0.3", default-features = false, features = ["std", "hash"] }
 
+[dev-dependencies]
+counting-alloc = { path = "../counting-alloc" }
+
 [lints]
 workspace = true

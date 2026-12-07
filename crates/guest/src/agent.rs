@@ -1571,7 +1571,7 @@ mod tests {
         fs::remove_dir_all(&home).unwrap();
     }
     #[cfg(target_os = "linux")]
-    use std::{io::pipe, os::fd::BorrowedFd, time::Duration};
+    use std::{io::pipe, os::fd::BorrowedFd};
 
     /// A forwarding thread that the scheduler keeps off the CPU before every
     /// read, for longer than a drain could reasonably wait.
@@ -1878,9 +1878,29 @@ mod tests {
         assert_eq!(delivered(&received), written.len());
     }
 
+    /// A pipe that holds what a file counts, then what a background job wrote
+    /// after the program ended, which the file doesn't count.
+    #[cfg(target_os = "linux")]
+    struct Late(io::Chain<File, &'static [u8]>);
+
+    #[cfg(target_os = "linux")]
+    impl Read for Late {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.0.read(buffer)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl AsFd for Late {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            self.0.get_ref().0.as_fd()
+        }
+    }
+
     /// Splicing lets a pipe hold far more than its nominal size, so a program
     /// can exit with a megabyte still queued, and none of it may be lost. A
-    /// file stands in for that pipe, because it counts what it holds the same
+    /// background job may write on afterwards, and none of that is sent. A
+    /// file stands in for the pipe, because it counts what it holds the same
     /// way. Enlarging a real pipe takes from an allowance that every process
     /// of the user shares, and other work can use it up.
     #[cfg(target_os = "linux")]
@@ -1895,7 +1915,8 @@ mod tests {
         let (updates, received) = sync_channel(QUEUE);
         let (ended, program_ended) = pipe().unwrap();
         drop(program_ended);
-        forward(queued, ToHost::Stdout, Left::Counted, updates, ended);
+        let stdout = Late(queued.chain(b"late".as_slice()));
+        forward(stdout, ToHost::Stdout, Left::Counted, updates, ended);
 
         assert_eq!(delivered(&received), QUEUED);
     }

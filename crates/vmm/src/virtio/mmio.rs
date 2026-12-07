@@ -633,6 +633,34 @@ mod tests {
     }
 
     #[test]
+    fn a_drain_that_cant_hand_a_chain_back_stops_without_an_interrupt() {
+        let memory = GuestMemory::new(1 << 16).unwrap();
+        let mut device = running(&memory);
+        // The guest moves the used ring past the end of guest memory.
+        set(&mut device, QUEUE_READY, 0);
+        set(&mut device, QUEUE_DEVICE_HIGH, 1);
+        set(&mut device, QUEUE_READY, 1);
+        set(&mut device, STATUS, DRIVER_OK);
+        publish(&memory, 0, 0);
+        publish(&memory, 1, 1);
+        let mut served = 0;
+        let used = Transport::drain(
+            &mut device,
+            |device| device,
+            &memory,
+            1,
+            |_, _| {
+                served += 1;
+                0
+            },
+        );
+        assert!(!used);
+        assert_eq!(served, 1);
+        assert_eq!(get(&device, QUEUE_READY), 0, "the broken queue stopped");
+        assert_eq!(get(&device, INTERRUPT_STATUS), 0);
+    }
+
+    #[test]
     fn a_drain_serves_no_more_than_a_queue_s_worth() {
         let memory = GuestMemory::new(1 << 16).unwrap();
         let mut device = running(&memory);

@@ -710,6 +710,7 @@ mod tests {
         let mut end = [0; 2];
         assert!(chain.read(&memory, 6, &mut end));
         assert_eq!(end, [7, 8]);
+        assert!(chain.read(&memory, 8, &mut []));
     }
 
     #[test]
@@ -727,8 +728,10 @@ mod tests {
         assert_eq!(bytes(&memory, DATA + 48, 4), [0, 0, 1, 2]);
         assert_eq!(bytes(&memory, DATA + 64, 6), [3, 4, 5, 0, 0, 0]);
         assert!(chain.write(&memory, 0, &[7; 10]));
+        assert_eq!(bytes(&memory, DATA + 48, 4), [7; 4]);
         assert_eq!(bytes(&memory, DATA + 64, 6), [7; 6]);
         assert_eq!(bytes(&memory, DATA, 40), [0; 40]);
+        assert!(chain.write(&memory, 10, &[]));
     }
 
     #[test]
@@ -736,6 +739,32 @@ mod tests {
         let memory = memory();
         assert!(!chain().write(&memory, 0, &[0; 11]));
         assert!(!chain().write(&memory, 9, &[0; 2]));
+    }
+
+    #[test]
+    fn a_copy_stops_at_its_last_byte_and_fails_where_memory_ends() {
+        let memory = memory();
+        // No popped chain has such a buffer, so only this can show where a
+        // copy stops.
+        let past = memory.size() as u64 + 1;
+        let buffer = |address, writable| Buffer {
+            address,
+            len: 4,
+            writable,
+        };
+        let chain = Chain {
+            head: 0,
+            buffers: vec![
+                buffer(DATA, false),
+                buffer(past, false),
+                buffer(DATA, true),
+                buffer(past, true),
+            ],
+        };
+        assert!(chain.read(&memory, 0, &mut [0; 4]));
+        assert!(!chain.read(&memory, 0, &mut [0; 5]));
+        assert!(chain.write(&memory, 0, &[0; 4]));
+        assert!(!chain.write(&memory, 0, &[0; 5]));
     }
 
     #[test]

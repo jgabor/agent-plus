@@ -849,6 +849,7 @@ fn one_owner_s_locks_through_readers_of_two_files_at_one_path_land_on_each_file(
     let tree = Tree::new("cow-lock-two-files");
     let path = tree.root.join("hello.txt");
     let mut guest = Guest::cow(&tree.root, &pending(&tree));
+    let _quiet = no_server_starts();
     let hello = guest.walk("hello.txt").unwrap();
     let first = guest.open(hello, 0).unwrap();
     // You keep the file it opened under another name, and replace it.

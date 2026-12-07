@@ -1268,10 +1268,10 @@ fn the_compositor_layer_holds_only_the_compositor() {
 /// workspace builds. The layer's `sources` in `guest/os/pin.toml` is what
 /// `compositor_sources` gives at the Agent+ commit that the layer's
 /// `source.txt` names, so a change to what the compositor is built from fails
-/// here until the layer is published again with it. It runs only on Linux,
-/// where the layer is built, because Cargo picks the packages that build
-/// scripts and proc macros use for the machine it runs on.
-#[cfg(target_os = "linux")]
+/// here until the layer is published again with it. It runs only on x86-64
+/// Linux, where the layer is built, because Cargo picks the packages that
+/// build scripts and proc macros use for the machine it runs on.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn the_pinned_compositor_layer_holds_the_compositor_built_here() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1294,18 +1294,18 @@ fn the_pinned_compositor_layer_holds_the_compositor_built_here() {
     let version = pinned("version");
     assert!(
         here == pinned("sources"),
-        "the compositor, or a package it is built from, differs from the one that \
-         the compositor's OS layer {version} holds. Publish that layer again from a \
+        "the compositor, or a package it is built from, differs from the one in the \
+         OS layer os-compositor-{version}. Publish the compositor's layer again from a \
          commit that has this change, and pin it in guest/os/pin.toml, with \
          `sources = \"{here}\"`"
     );
 }
 
 /// The SHA-256 of what `guest/os/compositor.sh` builds the compositor from:
-/// each package that Cargo builds it from, by name and version, and each file
-/// of the packages that the workspace at `root` holds, apart from their tests,
-/// by path and contents.
-#[cfg(target_os = "linux")]
+/// each package that Cargo builds it from, by name, version, and features,
+/// and each file of the packages that the workspace at `root` holds, apart
+/// from their tests, by path and contents.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn compositor_sources(root: &Path) -> String {
     use std::io::Write;
     use std::process::Stdio;
@@ -1319,7 +1319,7 @@ fn compositor_sources(root: &Path) -> String {
             "--target",
             "x86_64-unknown-linux-gnu",
         ])
-        .args(["--prefix", "none", "--format", "{p}"])
+        .args(["--prefix", "none", "--format", "{p} [{f}]"])
         .output()
         .expect("run cargo tree");
     assert!(
@@ -1334,9 +1334,9 @@ fn compositor_sources(root: &Path) -> String {
     for line in String::from_utf8_lossy(&tree.stdout).lines() {
         let line = line.trim_end_matches(" (*)").replace(" (proc-macro)", "");
         match line.split_once(&ours) {
-            Some((package, dir)) => {
-                let dir = dir.strip_suffix(')').expect("a directory in brackets");
-                packages.insert(format!("{package} ({dir})"));
+            Some((package, rest)) => {
+                let (dir, features) = rest.split_once(')').expect("a directory in brackets");
+                packages.insert(format!("{package} ({dir}){features}"));
                 dirs.insert(PathBuf::from(dir));
             }
             None => {
@@ -1352,11 +1352,12 @@ fn compositor_sources(root: &Path) -> String {
         let mut todo = vec![package.clone()];
         while let Some(dir) = todo.pop() {
             for entry in fs::read_dir(root.join(&dir)).expect("read a package") {
-                let path = dir.join(entry.expect("read a package").file_name());
+                let entry = entry.expect("read a package");
+                let path = dir.join(entry.file_name());
                 if path == package.join("tests") {
                     continue;
                 }
-                if root.join(&path).is_dir() {
+                if entry.file_type().expect("read a package").is_dir() {
                     todo.push(path);
                 } else {
                     files.push(path);

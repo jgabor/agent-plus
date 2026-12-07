@@ -238,7 +238,7 @@ pub fn codex_find<'a, R: io::Read>(
 /// Whether Codex lists the skill in the directory `inner` when it reads the
 /// directory `dir`, which is `level` folders below a skills directory:
 /// `inner` is `dir` or inside it, in no hidden folder below `dir`, and no
-/// more than [`CODEX_DEPTH`] folders below the skills directory. Both are
+/// more than `CODEX_DEPTH`, 6, folders below the skills directory. Both are
 /// relative to one tree, whose root is empty.
 pub fn codex_lists(inner: &str, dir: &str, level: usize) -> bool {
     let below = match inner.strip_prefix(dir) {

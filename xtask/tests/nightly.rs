@@ -223,12 +223,8 @@ impl Repo {
 
     /// Puts a key where the nightly looks for `provider`'s paid-check key.
     fn set_paid_key(&self, provider: &str, key: &str) {
-        let path = self
-            .home()
-            .join(PAID_KEYS)
-            .join(format!("{provider}-api-key"));
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, key).unwrap();
+        let path = format!("{PAID_KEYS}/{provider}-api-key");
+        common::write(&self.home(), &path, key);
     }
 
     /// What a step running [`KEY_SCRIPT`] saw of the Anthropic key, then of
@@ -238,9 +234,7 @@ impl Repo {
     }
 
     fn write(&self, path: &str, content: &str) {
-        let path = self.root.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
+        common::write(&self.root, path, content);
     }
 
     #[track_caller]
@@ -1351,21 +1345,26 @@ echo "HARNESS claude 2.1.330 $(printf '%064d' 1)" > claude/Agentfile.lock
 echo "HARNESS codex 0.171.0 $(printf '%064d' 2) - -" > codex/Agentfile.lock
 "#;
 
-/// A `t2` package, so that the workspace can hold the pins.
-const T2: [(&str, &str); 3] = [
-    (
-        "crates/t2/Cargo.toml",
-        "[package]\nname = \"t2\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
-    ),
-    ("crates/t2/src/lib.rs", "//! Holds the pins.\n"),
-    ("crates/t2/harnesses.lock", PINS),
-];
+/// A repository whose journey step 8 is `step`, with a `t2` package, so that
+/// the workspace can hold the pins.
+fn channels_repo(name: &str, ap: &str, step: &str) -> Repo {
+    let manifest = common::manifest("t2");
+    Repo::with(
+        name,
+        ap,
+        &[
+            ("crates/t2/Cargo.toml", &manifest),
+            ("crates/t2/src/lib.rs", "//! Holds the pins.\n"),
+            ("crates/t2/harnesses.lock", PINS),
+            ("harness/journey/08-harnesses.sh", step),
+        ],
+    )
+}
 
 #[cfg(target_os = "linux")]
 #[test]
 fn the_nightly_builds_each_harness_from_its_channel_and_names_its_version() {
-    let files = [&T2[..], &[("harness/journey/08-harnesses.sh", CHANNELS)]].concat();
-    let repo = Repo::with("channels", "fn main() {}\n", &files);
+    let repo = channels_repo("channels", "fn main() {}\n", CHANNELS);
     repo.set_paid_key("openai", "sk-test");
     let output = repo.xtask(&["nightly"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -1399,8 +1398,7 @@ fn a_harness_channel_that_fails_its_check_fails_the_nightly() {
     let fails = CHANNELS
         .replace("2.1.330", "2.1.300")
         .replace("> codex/Agentfile.lock", "> /dev/null; exit 1");
-    let files = [&T2[..], &[("harness/journey/08-harnesses.sh", &*fails)]].concat();
-    let repo = Repo::with("channels-fail", "fn main() {}\n", &files);
+    let repo = channels_repo("channels-fail", "fn main() {}\n", &fails);
     let output = repo.xtask(&["nightly"]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let comment = repo.comment();
@@ -1418,11 +1416,10 @@ fn a_harness_channel_that_fails_its_check_fails_the_nightly() {
 
 #[test]
 fn a_night_whose_ap_doesnt_build_reports_no_earlier_channel() {
-    let files = [&T2[..], &[("harness/journey/08-harnesses.sh", CHANNELS)]].concat();
-    let repo = Repo::with(
+    let repo = channels_repo(
         "channels-stale",
         "fn main() {\n    compile_error!(\"broken\");\n}\n",
-        &files,
+        CHANNELS,
     );
     // An earlier night's check left its lockfiles.
     repo.write(
@@ -1442,12 +1439,7 @@ fn a_night_whose_ap_doesnt_build_reports_no_earlier_channel() {
 #[test]
 fn a_channel_check_that_locks_nothing_fails() {
     let locks_nothing = CHANNELS.replace("> codex/Agentfile.lock", "> /dev/null");
-    let files = [
-        &T2[..],
-        &[("harness/journey/08-harnesses.sh", &*locks_nothing)],
-    ]
-    .concat();
-    let repo = Repo::with("channels-unlocked", "fn main() {}\n", &files);
+    let repo = channels_repo("channels-unlocked", "fn main() {}\n", &locks_nothing);
     let output = repo.xtask(&["nightly"]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let comment = repo.comment();

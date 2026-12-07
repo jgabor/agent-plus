@@ -404,12 +404,15 @@ fn a_turn_s_updates_reach_the_client_and_no_other_kind_does() {
         json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "data": "AA==", "mimeType": "image/png"}}),
         json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "content": [{"type": "terminal", "terminalId": "t1"}]}),
     ];
+    // The guest names its session as the harness does, and the client gets
+    // the session's own ID.
+    let guest_id = "the harness's session";
     for (passed, dropped) in passed.iter().zip(&dropped) {
-        run.guest(update(&session_id, dropped.clone()));
-        run.guest(update(&session_id, passed.clone()));
+        run.guest(update(guest_id, dropped.clone()));
+        run.guest(update(guest_id, passed.clone()));
     }
     for dropped in &dropped[passed.len()..] {
-        run.guest(update(&session_id, dropped.clone()));
+        run.guest(update(guest_id, dropped.clone()));
     }
     let tool_call = json!({
         "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Read a file",
@@ -420,7 +423,7 @@ fn a_turn_s_updates_reach_the_client_and_no_other_kind_does() {
         assert_eq!(client.read(), update(&session_id, update_passed));
     }
     // The run's messages are read in order, so each one before this is read.
-    run.guest(update(&session_id, said("done")));
+    run.guest(update(guest_id, said("done")));
     assert_eq!(client.read(), update(&session_id, said("done")));
 }
 

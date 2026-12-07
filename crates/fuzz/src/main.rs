@@ -1990,7 +1990,7 @@ fn mcp_input(input: &str) -> (bool, bool) {
 /// `http_headers`, and there is no `null`, which Codex reads as no value.
 /// Other keys stay, because both readers skip them.
 fn as_claude_code(input: &str, codex: Vec<extensions::mcp::Server>) {
-    use extensions::json::{self, Value};
+    use extensions::json::{self, Layout, Value};
     use extensions::mcp::{self, Format};
     let value = json::parse(input).expect("Codex took it");
     let wrapper = value.get("mcpServers");
@@ -2021,32 +2021,9 @@ fn as_claude_code(input: &str, codex: Vec<extensions::mcp::Server>) {
     if wrapper.is_some() {
         file = Value::Object(vec![("mcpServers".to_string(), file)]);
     }
-    let text = json_text(&file);
+    let text = json::text(&file, Layout::Compact);
     let claude = mcp::find([".mcp.json"], Format::ClaudeCode, |_| Ok(text.as_bytes()));
     same_servers(claude.map(|(_, servers)| servers), codex);
-}
-
-/// `value` written as JSON.
-fn json_text(value: &extensions::json::Value) -> String {
-    use extensions::json::Value;
-    let quoted = |text: &str| serde_json::to_string(text).expect("text writes as JSON");
-    match value {
-        Value::Null => "null".to_string(),
-        Value::Bool(value) => value.to_string(),
-        Value::Number(number) => number.clone(),
-        Value::String(text) => quoted(text),
-        Value::Array(values) => {
-            let values: Vec<_> = values.iter().map(json_text).collect();
-            format!("[{}]", values.join(","))
-        }
-        Value::Object(members) => {
-            let members: Vec<_> = members
-                .iter()
-                .map(|(name, value)| format!("{}:{}", quoted(name), json_text(value)))
-                .collect();
-            format!("{{{}}}", members.join(","))
-        }
-    }
 }
 
 /// Each server that Agent Plugins or Codex takes is one that Claude Code
@@ -2348,15 +2325,27 @@ fn same_session(input: &str, claude: bool, codex: bool) {
     }
 }
 
-/// Reads `input` with our JSON reader and with serde_json. Returns whether
-/// ours took it.
+/// Reads `input` with our JSON reader and with serde_json, and what ours
+/// read, written in each layout, with both. Returns whether ours took it.
 fn json_input(input: &str) -> bool {
-    let ours = extensions::json::parse(input);
+    use extensions::json::{self, Layout};
+    let ours = json::parse(input);
     same_json(ours.as_ref(), input);
-    let written = extensions::json::string(input);
+    let written = json::string(input);
     let read: String = serde_json::from_str(&written).unwrap();
     assert_eq!(read, input, "{written}");
-    ours.is_some()
+    let Some(ours) = ours else {
+        return false;
+    };
+    for layout in [Layout::Compact, Layout::Spaced, Layout::Indented] {
+        let written = json::text(&ours, layout);
+        assert_eq!(json::parse(&written).as_ref(), Some(&ours), "{written}");
+        let theirs = serde_json::from_str(&written).unwrap_or_else(|error| {
+            panic!("serde_json refuses what the writer wrote: {written}: {error}")
+        });
+        same_value(&ours, &theirs);
+    }
+    true
 }
 
 /// serde_json takes `theirs` as the JSON our reader read as `ours`, and reads

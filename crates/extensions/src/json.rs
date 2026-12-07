@@ -2,8 +2,8 @@
 //! GitHub release, for what an extension declares, such as its MCP servers,
 //! and for what a program in the guest sends the built-in MCP server. It
 //! reads RFC 8259 JSON into a [`Value`], and keeps a number as its text,
-//! because nothing `ap` reads needs its value. [`string`] writes a JSON
-//! string.
+//! because nothing `ap` reads needs its value. [`text`] writes a [`Value`]
+//! as JSON, and [`string`] writes a JSON string.
 
 /// A JSON value. An object keeps each of its members in order, even one
 /// whose name came before, so that a reader can refuse it.
@@ -103,6 +103,70 @@ pub fn repeated(members: &[(String, Value)]) -> Option<&str> {
         .iter()
         .map(|(name, _)| name.as_str())
         .find(|name| !seen.insert(*name))
+}
+
+/// How [`text`] lays out JSON.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// On one line, with no space, as JavaScript's `JSON.stringify(value)`
+    /// writes it.
+    Compact,
+    /// On one line, with a space after each `:` and `,`.
+    Spaced,
+    /// With each element and member on a line of its own, two spaces further
+    /// in than the array or object it is in, as JavaScript's
+    /// `JSON.stringify(value, null, 2)` writes it.
+    Indented,
+}
+
+/// `value` as JSON, laid out as `layout` says, with each string written as
+/// [`string`] writes it, and each number as its text.
+pub fn text(value: &Value, layout: Layout) -> String {
+    let mut text = String::new();
+    write(&mut text, value, layout, 0);
+    text
+}
+
+/// Writes `value`, which is `depth` levels in, at the end of `text`, as
+/// [`text`] says.
+fn write(text: &mut String, value: &Value, layout: Layout, depth: usize) {
+    let (open, close, items): (_, _, Vec<(Option<&str>, &Value)>) = match value {
+        Value::Null => return text.push_str("null"),
+        Value::Bool(true) => return text.push_str("true"),
+        Value::Bool(false) => return text.push_str("false"),
+        Value::Number(number) => return text.push_str(number),
+        Value::String(value) => return text.push_str(&string(value)),
+        Value::Array(values) => ('[', ']', values.iter().map(|value| (None, value)).collect()),
+        Value::Object(members) => (
+            '{',
+            '}',
+            (members.iter())
+                .map(|(name, value)| (Some(name.as_str()), value))
+                .collect(),
+        ),
+    };
+    let line = |text: &mut String, depth| {
+        if layout == Layout::Indented {
+            text.push('\n');
+            text.extend(std::iter::repeat_n("  ", depth));
+        }
+    };
+    text.push(open);
+    for (at, (name, value)) in items.iter().enumerate() {
+        if at > 0 {
+            text.push_str(if layout == Layout::Spaced { ", " } else { "," });
+        }
+        line(text, depth + 1);
+        if let Some(name) = name {
+            text.push_str(&string(name));
+            text.push_str(if layout == Layout::Compact { ":" } else { ": " });
+        }
+        write(text, value, layout, depth + 1);
+    }
+    if !items.is_empty() {
+        line(text, depth);
+    }
+    text.push(close);
 }
 
 /// `text` as a JSON string.
@@ -367,6 +431,24 @@ mod tests {
         ] {
             assert_eq!(parse(text), None, "{text:?}");
         }
+    }
+
+    /// Node's `JSON.stringify` wrote the compact and indented texts, but for
+    /// the second `"a"`, which a JavaScript object can't hold.
+    #[test]
+    fn writes_a_value_in_each_layout() {
+        let read = r#"{"a": [1, "x\"y", null], "b": {}, "c": [], "d": {"e": true}, "a": -0.5e3}"#;
+        let value = parse(read).unwrap();
+        assert_eq!(
+            text(&value, Layout::Compact),
+            r#"{"a":[1,"x\"y",null],"b":{},"c":[],"d":{"e":true},"a":-0.5e3}"#
+        );
+        assert_eq!(text(&value, Layout::Spaced), read);
+        assert_eq!(
+            text(&value, Layout::Indented),
+            "{\n  \"a\": [\n    1,\n    \"x\\\"y\",\n    null\n  ],\n  \"b\": {},\n  \
+             \"c\": [],\n  \"d\": {\n    \"e\": true\n  },\n  \"a\": -0.5e3\n}"
+        );
     }
 
     #[test]

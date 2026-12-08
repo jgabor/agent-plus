@@ -1,0 +1,180 @@
+---
+title: PLUGIN
+description: Install a plugin, translated for the agent's harness.
+weight: 13
+params:
+  spec: [sources, grants, build, run, plugin]
+---
+
+```
+PLUGIN <source> [<name>...]
+```
+
+`PLUGIN` installs a harness plugin. `ap` translates it for the harness
+that `AGENT` names, whatever format the plugin was written in.
+
+| Phase | Repeatable |
+|---|---|
+| build | yes |
+
+## Example
+
+```
+PLUGIN https://github.com/anthropics/claude-plugins-official/tree/main/external_plugins/context7
+PLUGIN anthropics/claude-plugins-official context7 github
+```
+
+The first line installs one plugin from its page on GitHub. The second
+installs two plugins, `context7` and `github`, from a marketplace.
+
+## Plugins and marketplaces
+
+`<source>` is a [source](sources.md).
+
+- With `<name>` arguments, `<source>` must be a marketplace, and the names
+  pick the plugins to install from it.
+- Without names, `<source>` must be a plugin.
+
+## Formats
+
+`ap` reads these formats:
+
+| Format | Plugin manifest | Marketplace manifest |
+|---|---|---|
+| Claude Code | `.claude-plugin/plugin.json` | `.claude-plugin/marketplace.json` |
+| Agent Plugins 1.0 | `plugin.json` at the plugin's root, with `$schema` set to `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json` | none |
+| Codex | The Agent Plugins 1.0 `plugin.json` at the plugin's root, or else `.codex-plugin/plugin.json` | `.agents/plugins/marketplace.json` |
+
+- A plugin with several manifests is read from the one native to the
+  harness, then from Agent Plugins 1.0, then from the others in the
+  table's order.
+- Without names, a source with no plugin manifest and no marketplace
+  manifest is read as a Claude Code plugin, from Claude Code's default
+  locations, and is named after its directory.
+- A root `plugin.json` is read as Codex reads it, whatever the harness.
+  The plugin's name comes from `plugin.json`, its skills from `skills/`,
+  and its MCP servers from `mcp.json`. It has no hooks, because Codex
+  loads none from it. When the plugin names hooks anyway, `ap build` warns
+  and names where: the `hooks` key of its `extensions.com.openai` object,
+  or of `.codex-plugin/plugin.json` when that object is absent, or else
+  `hooks/hooks.json`. `ap` reads none of those hooks.
+
+## How ap translates a plugin
+
+`ap` reads the plugin into a neutral model with five kinds of components:
+skills, commands, subagents, hooks, and MCP servers. It then writes the
+model as a plugin in the harness's own format, for the harness version in
+the lockfile.
+
+| Component | `claude` | `codex` |
+|---|---|---|
+| Skills | `skills/` | `skills/` |
+| Commands | `commands/` | none |
+| Subagents | `agents/` | none |
+| Hooks | `hooks/hooks.json` | `hooks/hooks.json` |
+| MCP servers | `.mcp.json` | `mcp.json`, or `.mcp.json` with `.codex-plugin/plugin.json` |
+
+- Claude Code gets `.claude-plugin/plugin.json`. Codex gets a root
+  `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a
+  hook on an event Codex fires. Then Codex gets
+  `.codex-plugin/plugin.json`, because Codex loads no hooks from a root
+  `plugin.json`.
+- A component with no equivalent in the harness, such as a command or a
+  subagent for Codex, or a hook on an event the harness never fires, gets
+  a build warning that names it.
+- For Codex, a hook handler of a type Codex doesn't have, such as Claude
+  Code's `http`, is left out with a warning that names it. A hook left
+  with no handler is left out too.
+- A plugin that `ap` translates keeps its other files, so a script that a
+  server or a hook runs is still there. `ap` replaces only the files and
+  folders the harness reads components from.
+- `ap` writes each component's own settings as the plugin sets them, such
+  as a command's model and allowed tools, or an MCP server's `env`.
+  `MODEL`, `EFFORT`, `MODE`, `ENV`, and `SECRET` don't change them.
+- In an MCP server, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}`
+  become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` for Codex, and the other
+  way around for Claude Code. A `${VAR}` in a server resolves as
+  [`MCP`](mcp.md) says.
+- Codex starts a plugin's stdio server only by a bare command or a path
+  in the plugin. A server with another command gets a warning, and isn't
+  installed. A server with a `${VAR}` that Codex doesn't set gets a
+  warning, and keeps the text as it is.
+
+In a Codex agent, a plugin's hooks run without asking you to review them,
+in a headless and an interactive run, and outside Codex's sandbox. The
+adapter passes `--dangerously-bypass-hook-trust` to Codex.
+
+## Names
+
+Two components that the harness shows by the same name are an error,
+whether they come from `PLUGIN`, `SKILL`, or `MCP`. These don't count as
+the same name:
+
+- a skill, command, or subagent of a plugin, and one with its name from
+  another plugin or from `SKILL`, because the harness shows it as
+  `<plugin>:<name>`
+- with `AGENT claude`, a plugin's MCP server and one with its name from
+  another plugin or from `MCP`, because Claude Code shows it as
+  `plugin:<plugin>:<name>`. With `AGENT codex`, that is an error, because
+  Codex shows a server by its name alone.
+- a subagent, or an MCP server, and a component of another kind, because
+  subagents and MCP servers each have names of their own. A skill and a
+  command with one name do collide, because Claude Code runs both as
+  `/<plugin>:<name>`.
+
+## Defaults
+
+Without names, the source is one plugin. A plugin with no manifest is
+read as a Claude Code plugin.
+
+## Errors
+
+The error names the file, key, path, or component at fault.
+
+- a source that is only a marketplace, with no names. The error lists its
+  plugins.
+- a source with nothing where Claude Code would look, and no manifest
+- a root `plugin.json` without the Agent Plugins 1.0 `$schema`, in a
+  plugin with no other manifest
+- a broken component, such as a skill that breaks the Agent Skills
+  specification, a hooks file that isn't one, or an MCP server that breaks
+  its file's format
+- a manifest, hooks file, or MCP file with a key twice in one object
+- a manifest's `name`, or a key that `ap` reads components from, that is
+  `null` or of a kind the format doesn't take
+- a path to a component that doesn't start with `./`, has a `..` part, or
+  names nothing in the plugin. The plugin's root, `./` or `.`, is a path
+  only in a Claude Code manifest's `skills`.
+- a `hooks` list that Codex loads, which mixes paths and hooks objects
+- in a plugin in the harness's own format, a symlink at or above a place
+  where the format keeps a component, such as `hooks -> elsewhere`, or in
+  such a folder. A symlink inside a skill's folder is a file of the skill,
+  and is fine.
+- two components with one name, as [Names](#names) says
+- an MCP server in both `.mcp.json` and a Claude Code manifest's
+  `mcpServers`
+- two plugins with the same name
+- a plugin for Codex whose name a root `plugin.json` can't have
+- for Codex, with `.codex-plugin/plugin.json`, an invalid `SKILL.md` inside
+  a skill, no more than 6 folders below `skills/` and in no hidden folder,
+  because Codex lists it as a skill of its own. Its name counts toward
+  two components with one name too.
+- with `ap build --strict`, any of the warnings above
+
+A file that a manifest reaches twice is read once, as the first component
+that reached it. Except in `.codex-plugin/plugin.json`, a skill inside a
+skill read before it belongs to that skill. So in a Claude Code manifest,
+`"skills": ["./extra/a", "./extra/a/sub"]` gives the skill `a`, and
+`["./extra/a/sub", "./extra/a"]` gives `sub` and `a`.
+
+## Grant
+
+`PLUGIN` asks for no grant of its own, so adding one doesn't make a build
+ask again, unless its source needs a grant. A private source needs your
+git credentials, and a local source outside the Agentfile's directory
+needs your approval, as [Sources](sources.md) says. Both are
+[grants](../../get-started/concepts.md#grants).
+
+`ap build` lists the hosts that plugins and MCP servers declare. For each
+one the network policy would deny, it suggests a rule for that host, such
+as `NETWORK +mcp.context7.com`. It never adds a rule itself.

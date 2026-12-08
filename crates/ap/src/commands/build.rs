@@ -439,7 +439,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     let sources = settle(&lock, &mut approving)?;
     let sources_changed = sources != on_disk;
     // The first plan used the lock's sources, which `ap update` forgot.
-    let planned_sources = sources == lock.sources;
+    let plan_stale = sources != lock.sources;
     lock.sources = sources;
     let changed = lock::settle(
         &lock_path,
@@ -458,7 +458,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         lock.write(&lock_path)
             .map_err(|error| format!("ap: {error}"))?;
     }
-    let changed = changed || !planned_sources;
+    let changed = changed || plan_stale;
     let codex = (lock.harness.as_ref()).filter(|locked| locked.harness == Harness::Codex);
     if let Some(error) = codex.and_then(|locked| ap::adapter::codex::unsupported(&locked.version)) {
         return Err(at(agent_line, &error));

@@ -9,14 +9,15 @@ use compositor::input::{ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_SYN, Event, SYN_REPORT}
 use guest::mcp::{self, Carried};
 use guest::protocol::{Point, ToCompositor, Window};
 use std::fs::File;
-use std::io::{self, Write};
-use std::mem;
-use std::os::fd::AsFd;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::process::Command;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use std::{env, mem};
 use vmm::gpu::{LIMIT, QUIET};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::WlBuffer;
@@ -699,6 +700,81 @@ fn the_compositor_serves_the_accessibility_bus_and_a_window_with_no_app_on_it_ha
     assert_eq!(ask(&compositor, ToCompositor::UiTree(2)), missing);
     assert_eq!(ask(&compositor, act(2)), missing);
     compositor.stop();
+}
+
+/// Set when this program runs again for one test alone, because the test
+/// lowers the limit on open files, which belongs to the whole process.
+const ALONE: &str = "COMPOSITOR_WINDOW_TEST_ALONE";
+
+#[test]
+fn the_compositor_drops_a_connection_it_has_no_file_for_and_serves_the_rest() {
+    if env::var_os(ALONE).is_none() {
+        let name = "the_compositor_drops_a_connection_it_has_no_file_for_and_serves_the_rest";
+        let alone = (Command::new(env::current_exe().unwrap()))
+            .args(["--exact", name])
+            .env(ALONE, "")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&alone.stdout);
+        assert!(
+            alone.status.success() && said.contains(" 1 passed"),
+            "{said}"
+        );
+        return;
+    }
+    let compositor = Compositor::start("compositor-no-file");
+    let directory = &compositor.directory.link;
+    let mut first = Opened::new(&compositor, "first", None);
+    first.show(&directory.join("first"), 4, 4, 0);
+    // Each title, once the compositor has handled what it already has.
+    let titles = || -> Vec<String> {
+        let windows = compositor.windows().into_iter();
+        windows.map(|window| window.title).collect()
+    };
+    assert_eq!(titles(), ["first"]);
+    for socket in [SOCKET, guest::agent::ACCESSIBILITY_BUS] {
+        let limit = one_more_file();
+        let mut dropped = UnixStream::connect(directory.join(socket)).unwrap();
+        // The client took the last file, so the compositor has none for
+        // its end of the connection.
+        let read = dropped.read(&mut [0]);
+        assert!(matches!(read, Ok(0)), "{socket}: {read:?}");
+        // It has finished with the connection, and opens files again.
+        assert_eq!(titles(), ["first"], "{socket}");
+        set_file_limit(limit);
+    }
+    let mut second = Opened::new(&compositor, "second", None);
+    second.show(&directory.join("second"), 4, 4, 0);
+    assert_eq!(titles(), ["first", "second"]);
+    compositor.stop();
+}
+
+/// Lowers this process's limit on open files, so that it can open one
+/// more and no others, and returns the limit as it was.
+fn one_more_file() -> libc::rlimit {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: it writes only to `limit`, which outlives the call.
+    let got = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+    assert_eq!(got, 0);
+    let one_more = File::open("/dev/null").unwrap();
+    // A process opens a file at the lowest number that is free, and only
+    // below its limit.
+    let lowest = File::open("/dev/null").unwrap().as_raw_fd();
+    set_file_limit(libc::rlimit {
+        rlim_cur: libc::rlim_t::try_from(lowest).unwrap(),
+        ..limit
+    });
+    drop(one_more);
+    limit
+}
+
+fn set_file_limit(limit: libc::rlimit) {
+    // SAFETY: it reads only `limit`, which outlives the call.
+    let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
+    assert_eq!(set, 0);
 }
 
 #[derive(Default)]

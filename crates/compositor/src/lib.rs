@@ -97,7 +97,7 @@ use smithay::{
 use std::cell::Cell;
 use std::fs::{self, File};
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -491,29 +491,22 @@ impl Socket {
             })
             .map_err(not_inserted)?;
         self.display.set_nonblocking(true)?;
+        let mut spare = spare_file(&self.display);
         handle
-            .insert_source(readable(self.display), |_, socket, state: &mut State| {
-                loop {
-                    match socket.accept() {
-                        Ok((stream, _)) => {
-                            take(&mut state.display, state.init.as_ref(), stream)?;
-                        }
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                        Err(error) => return Err(error),
-                    }
-                }
+            .insert_source(readable(self.display), move |_, socket, state| {
+                accept_each(socket, &mut spare, |stream| {
+                    take(&mut state.display, state.init.as_ref(), stream)
+                });
                 Ok(PostAction::Continue)
             })
             .map_err(not_inserted)?;
+        let mut spare = spare_file(&self.bus);
         handle
             .insert_source(readable(self.bus), move |_, bus, _| {
-                loop {
-                    match bus.accept() {
-                        Ok((stream, _)) => connected(stream, &apps),
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                        Err(error) => return Err(error),
-                    }
-                }
+                accept_each(bus, &mut spare, |stream| {
+                    connected(stream, &apps);
+                    Ok(())
+                });
                 Ok(PostAction::Continue)
             })
             .map_err(not_inserted)?;
@@ -692,6 +685,46 @@ fn connected(stream: UnixStream, apps: &Arc<Apps>) {
 /// A source that wakes the event loop while `fd` has something to read.
 fn readable<F: AsFd>(fd: F) -> Generic<F> {
     Generic::new(fd, Interest::READ, calloop::Mode::Level)
+}
+
+/// Hands each connection waiting on `listener` to `take`, until none is
+/// left. It drops a connection that it can't accept, or that `take` can't
+/// take, and says why on standard error, so the others are served. A
+/// connection it can't accept, as when the process has no file free, waits,
+/// and wakes the event loop again at once. So it closes `spare`, which it
+/// keeps open for this, accepts that connection and closes it, and opens
+/// `spare` again.
+fn accept_each(
+    listener: &UnixListener,
+    spare: &mut Option<OwnedFd>,
+    mut take: impl FnMut(UnixStream) -> io::Result<()>,
+) {
+    loop {
+        let taken = match listener.accept() {
+            Ok((stream, _)) => take(stream),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
+            Err(error) => {
+                *spare = None;
+                let dropped = listener.accept().is_ok();
+                *spare = spare_file(listener);
+                // The connection still waits, and the event loop comes
+                // back to it.
+                if !dropped {
+                    return;
+                }
+                Err(error)
+            }
+        };
+        if let Err(error) = taken {
+            eprintln!("compositor: dropped a connection: {error}");
+        }
+    }
+}
+
+/// A file to keep open beside `listener`, for [`accept_each`] to close when
+/// the process has no other free.
+fn spare_file(listener: &UnixListener) -> Option<OwnedFd> {
+    listener.as_fd().try_clone_to_owned().ok()
 }
 
 fn not_inserted<T>(error: InsertError<T>) -> io::Error {

@@ -388,11 +388,14 @@ the [Mac check](#mac-check) runs them there each night.
 
 **Documents.** The gate's `docs` check holds SPEC.md, README.md, HARNESS.md,
 AGENTS.md, and the Markdown files in `harness/tasks/` to the rules that
-AGENTS.md sets for them. It fails a line over 80 columns outside fenced and
-indented code and table rows, unless the line is one link or URL that can't
-be broken: past its indentation and any list marker, it has no space but in
-a link's text. It fails an em dash anywhere. Outside code, it fails a link
-to a relative path that doesn't exist, and a link to an `#anchor` that no
+AGENTS.md sets for them, and skips one that the tree lacks. It fails a line
+over 80 columns outside fenced code, indented code, and table rows. A line
+that is one link or URL passes, because it can't be broken: past its
+indentation and any list marker, it has no space but in a link's text. It
+fails an em dash anywhere. Outside code, it fails a link to a path that
+isn't in the repository: one that doesn't exist, is outside the root, or
+that git ignores, such as `notes/`. A path is relative to the document, or
+to the root after a `/`. It also fails a link to an `#anchor` that no
 heading in its Markdown file makes, with anchors made as GitHub makes them.
 A link with a scheme, such as `https:`, leaves the repository, so it isn't
 checked. It prints each finding on stderr, then `pass docs` or `fail docs`.
@@ -1300,12 +1303,12 @@ to be staged: teach the reader first, and change the file in a later PR.
    affected. The gate runs no test when only paths that no test reads differ
    between the commit that holds the base's record and the rebased head:
    `AGENTS.md`, `harness/tasks/`, and `.github/`, which `UNTESTED` in
-   `accepts.rs` lists. It still runs the floors, the lint, and the spec checks
-   that need no test result, and says why on stderr. The record then keeps
-   that record's spec counts, and says `tested = false`. If the PR changes
-   `xtask/` outside `xtask/tests/`, its own xtask then runs them too. A
-   lowered count fails `merge`, and passes `prepare`. So does a PR that
-   [waits for the owner](#what-waits-for-the-owner), and `merge` fails it
+   `accepts.rs` lists. It still runs the floors, the `docs` check, the lint,
+   and the spec checks that need no test result, and says why on stderr. The
+   record then keeps that record's spec counts, and says `tested = false`. If
+   the PR changes `xtask/` outside `xtask/tests/`, its own xtask then runs
+   them too. A lowered count fails `merge`, and passes `prepare`. So does a PR
+   that [waits for the owner](#what-waits-for-the-owner), and `merge` fails it
    before the gate runs. A PR with no `Hill: none, <reason>` line fails before
    the gate runs too, if its `Hill:` line gives no reason, or if it changes
    only paths that no count comes from: those that no test reads,

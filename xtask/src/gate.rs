@@ -424,7 +424,8 @@ fn prose(lines: &[&str], code: &[bool]) -> Vec<String> {
 }
 
 /// The lines of a paragraph, with each code span's backticks and text made
-/// spaces.
+/// spaces. A backslash escapes the character after it, so an escaped
+/// backtick opens no span.
 fn without_code_spans(lines: &[&str]) -> Vec<String> {
     if lines.is_empty() {
         return Vec::new();
@@ -434,6 +435,10 @@ fn without_code_spans(lines: &[&str]) -> Vec<String> {
     let mut kept = bytes.to_vec();
     let mut at = 0;
     while at < bytes.len() {
+        if bytes[at] == b'\\' {
+            at += 2;
+            continue;
+        }
         if bytes[at] != b'`' {
             at += 1;
             continue;
@@ -473,7 +478,7 @@ fn unbreakable(line: &str) -> bool {
 fn destinations(line: &str) -> Vec<&str> {
     line.match_indices("](")
         .map(|(at, _)| {
-            let rest = &line[at + 2..];
+            let rest = line[at + 2..].trim_start();
             match rest.strip_prefix('<') {
                 Some(inside) => inside.split('>').next().unwrap_or(""),
                 None => rest
@@ -487,8 +492,8 @@ fn destinations(line: &str) -> Vec<&str> {
 }
 
 /// Why a link from `file`, whose anchors are `own`, to `target` is broken, if
-/// it is: its path doesn't exist, or no heading in the Markdown file it names
-/// makes its anchor. A path is relative to `file`'s directory, or to the root
+/// it is: its path isn't in the repository, or no heading in the Markdown file
+/// it names makes its anchor. A path is relative to `file`'s directory, or to the root
 /// when it starts with `/`, as on GitHub. A link with a scheme, such as
 /// `https:`, leaves the repository, so it isn't checked.
 fn broken(
@@ -518,8 +523,8 @@ fn broken(
         Some(from_root) => root.join(from_root),
         None => root.join(file).parent().unwrap_or(root).join(path),
     };
-    if !linked.exists() {
-        return Ok(Some("which doesn't exist".to_string()));
+    if !in_repository(root, &linked)? {
+        return Ok(Some("which isn't in the repository".to_string()));
     }
     if anchor.is_empty() || !path.ends_with(".md") {
         return Ok(None);
@@ -529,8 +534,37 @@ fn broken(
     Ok(unmade(&anchors(&text), path))
 }
 
+/// Whether `path` is in the repository at `root`, as GitHub would have it: it
+/// exists, it is under the root once symlinks are followed, and git doesn't
+/// ignore it, as it ignores `notes/`, when the root is a repository.
+fn in_repository(root: &Path, path: &Path) -> Result<bool, Problem> {
+    let (Ok(path), Ok(root)) = (path.canonicalize(), root.canonicalize()) else {
+        return Ok(false);
+    };
+    let Ok(inside) = path.strip_prefix(&root) else {
+        return Ok(false);
+    };
+    if inside.as_os_str().is_empty() || !root.join(".git").exists() {
+        return Ok(true);
+    }
+    let inside = inside.to_string_lossy();
+    let args = ["check-ignore", "--quiet", "--", &inside];
+    let output = base::git(&root, &args)?;
+    match output.status.code() {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => Err(Problem(format!(
+            "`git {}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))),
+    }
+}
+
 /// The anchor that GitHub makes for each heading of a Markdown document, from
-/// the heading's text less any closing `#`s.
+/// the heading's text less any closing `#`s. Other markup than code reads as
+/// text, so a heading with a link or with emphasis by `_` gets an anchor
+/// other than GitHub's. No document has one.
 fn anchors(text: &str) -> HashSet<String> {
     let lines: Vec<&str> = text.lines().collect();
     let headings = spec::headings_of(&lines, &spec::fenced(&lines));
@@ -903,7 +937,10 @@ mod tests {
             ("foxtrot", "foxtrot"),
             ("foxtrot", "foxtrot-2"),
             ("heading with a - dash", "heading-with-a---dash"),
-            ("heading with an _ underscore", "heading-with-an-_-underscore"),
+            (
+                "heading with an _ underscore",
+                "heading-with-an-_-underscore",
+            ),
             ("heading with a period.txt", "heading-with-a-periodtxt"),
             (
                 "exchange.bind_headers(exchange, routing [, bindCallback])",
@@ -940,7 +977,12 @@ mod tests {
     #[test]
     fn a_documents_anchors_are_those_github_makes_for_its_headings() {
         let text = "#### What `ap` leaves out of ACP\n\n### Budgets\n\n```\n# Fenced\n```\n\n### Budgets\n\n### Closing hashes ##\n";
-        let made = ["what-ap-leaves-out-of-acp", "budgets", "budgets-1", "closing-hashes"];
+        let made = [
+            "what-ap-leaves-out-of-acp",
+            "budgets",
+            "budgets-1",
+            "closing-hashes",
+        ];
         assert_eq!(anchors(text), HashSet::from(made.map(String::from)));
     }
 
@@ -972,6 +1014,59 @@ mod tests {
         let (lines, expected): (Vec<&str>, Vec<bool>) = lines.into_iter().unzip();
         assert_eq!(code(&lines), expected);
     }
+
+    /// GitHub's Markdown API renders `RENDERED` with each line that holds
+    /// `CODE` in a code block, each that holds `TEXT` out of one, and links to
+    /// `LINKED`, in order.
+    #[test]
+    fn code_and_links_are_what_github_renders() {
+        let lines: Vec<&str> = RENDERED.lines().collect();
+        let code = code(&lines);
+        for (line, code) in lines.iter().zip(&code) {
+            assert!(!line.contains("CODE") || *code, "{line}");
+            assert!(!line.contains("TEXT") || !*code, "{line}");
+        }
+        let prose = prose(&lines, &code);
+        let linked: Vec<&str> = prose.iter().flat_map(|line| destinations(line)).collect();
+        assert_eq!(linked, LINKED);
+    }
+
+    const LINKED: [&str; 9] = [
+        "h.md", "a.md", "b.md", "i.png", "c.md#d", "f.md", "#g", "j.md", "h2.md",
+    ];
+
+    const RENDERED: &str = r#"# Heading with [a link](h.md)
+
+10. An item, TEXT1, with [a](a.md "a title").
+
+    Its text, TEXT2, with `code that runs
+    across lines, [no](x1.md)` and [b](<b.md>).
+
+        CODE1 in the item, [no](x2.md).
+    - A nested item, TEXT3, with ![an image](i.png).
+
+          CODE2 in the nested item.
+
+Prose, TEXT4, which ends both items, with ``a ` tick [no](x3.md)``.
+
+    CODE3 after a blank line.
+    CODE4 that goes on.
+Prose, TEXT5, with a lone \` tick, [c](c.md#d), and `e`.
+    TEXT6 goes on, with [`f`](f.md), [g](#g), and [j]( j.md ).
+
+```text
+CODE5 in a fence, [no](x4.md).
+```
+
+- An item, TEXT7.
+
+  ```sh
+  CODE6 in a fenced block in the item.
+  ```
+
+| TEXT8 | [h](h2.md) |
+|---|---|
+"#;
 
     #[test]
     fn a_git_of_the_version_a_test_needs_or_later_is_new_enough() {

@@ -91,7 +91,8 @@ fn long(start: &str, columns: usize) -> String {
 /// Each document that the `docs` check reads breaks one of its rules or
 /// more, on lines beside those that keep them. A line of code, a table row,
 /// and a link or URL alone on its line can't be broken, so they pass however
-/// long they are, and so do links in code and to what exists.
+/// long they are, and so do links in code and to what the repository has. A
+/// path that git ignores, or one outside the repository, isn't on GitHub.
 #[test]
 fn the_gate_fails_each_break_of_the_documents_rules() {
     let root = workspace("docs", GOOD);
@@ -109,6 +110,7 @@ fn the_gate_fails_each_break_of_the_documents_rules() {
         "See [the first](#kept-heading), [the second](#kept-heading-1), and [the",
         "other](HARNESS.md#other-heading), [a directory](harness/tasks/), [a",
         "brief](harness/tasks/brief.md#brief), and [a site](https://example.com/x).",
+        "See [a note](notes/x.md), which git ignores, and [the parent](../).",
         "Code isn't read, as in `[a file](gone.md)` and ``[an anchor](#nowhere)``.",
         "",
         "```text",
@@ -139,13 +141,19 @@ fn the_gate_fails_each_break_of_the_documents_rules() {
     let documents = [
         ("SPEC.md", format!("# A\n\nOne {DASH} two.\n")),
         ("README.md", format!("# Readme\n\n{}\n", long("Prose", 85))),
-        ("HARNESS.md", "# Harness\n\n## Other heading\n\nKept.\n".into()),
+        (
+            "HARNESS.md",
+            "# Harness\n\n## Other heading\n\nKept.\n".into(),
+        ),
         ("AGENTS.md", agents),
         ("harness/tasks/brief.md", brief),
     ];
     for (file, text) in &documents {
         common::write(&root, file, text);
     }
+    common::write(&root, ".gitignore", "notes/\n");
+    common::write(&root, "notes/x.md", "# Note\n");
+    formatted_repository(&root);
     let output = xtask(&root, &["gate"]);
     let (out, err) = (stdout(&output), stderr(&output));
     assert_eq!(output.status.code(), Some(1), "{err}");
@@ -161,10 +169,12 @@ fn the_gate_fails_each_break_of_the_documents_rules() {
             "README.md:3: a line of 85 columns, over 80",
             "AGENTS.md:7: a line of 81 columns, over 80",
             "AGENTS.md:8: an em dash",
-            "AGENTS.md:9: a link to `gone.md`, which doesn't exist",
+            "AGENTS.md:9: a link to `gone.md`, which isn't in the repository",
             "AGENTS.md:9: a link to `#nowhere`, which no heading in AGENTS.md makes",
             "AGENTS.md:9: a link to `HARNESS.md#gone`, which no heading in HARNESS.md makes",
-            "harness/tasks/brief.md:3: a link to `../AGENTS.md`, which doesn't exist",
+            "AGENTS.md:13: a link to `notes/x.md`, which isn't in the repository",
+            "AGENTS.md:13: a link to `../`, which isn't in the repository",
+            "harness/tasks/brief.md:3: a link to `../AGENTS.md`, which isn't in the repository",
         ],
         "{err}"
     );

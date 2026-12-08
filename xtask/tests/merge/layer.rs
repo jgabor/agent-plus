@@ -99,7 +99,7 @@ fn racing(name: &str) -> (Repo, [(String, String); 3]) {
         &[
             ("harness/ledger/3.toml", base.as_str()),
             ("crates/erofs/Cargo.toml", erofs.as_str()),
-            ("crates/erofs/src/lib.rs", ""),
+            ("crates/erofs/src/lib.rs", "pub fn f() {}\n"),
             ("crates/erofs/tests/round_trip.rs", PIN_CHECK),
             ("compositor.txt", "aa\n00\nff\n"),
             ("guest/os/pin.toml", first.as_str()),

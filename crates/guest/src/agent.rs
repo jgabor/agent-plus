@@ -1944,12 +1944,15 @@ mod tests {
     // spec(PORT): When the harness exits, the run's end waits for what the server sent on each forwarded connection to reach your client, for 5 seconds at most.
     #[test]
     fn a_relay_the_host_takes_nothing_from_holds_the_harness_s_status_only_for_its_wait() {
+        let started = Instant::now();
         let relays = Relays::new(RELAY_WAIT).unwrap();
         let status = status_beside_a_full_host(relays, HANG);
         assert_eq!(status, Some(ToHost::Exited(0)));
+        // The host takes nothing, so the status waited all 5 seconds.
+        assert!(started.elapsed() >= Duration::from_secs(5));
     }
 
-    // spec(PORT): If you stop the run, those 5 seconds count from `ap stop`.
+    // spec(PORT): If you stop the run before the harness exits, those 5 seconds count from `ap stop`.
     #[test]
     fn a_stop_a_wait_before_the_harness_ends_leaves_its_status_no_wait() {
         // Far past how long the status takes when a stop leaves it no wait.
@@ -1963,7 +1966,7 @@ mod tests {
         assert_eq!(status, Some(ToHost::Exited(0)));
     }
 
-    // spec(PORT): If you stop the run, those 5 seconds count from `ap stop`.
+    // spec(PORT): If you stop the run before the harness exits, those 5 seconds count from `ap stop`.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_stop_from_the_host_reaches_the_relays_with_or_without_a_terminal() {

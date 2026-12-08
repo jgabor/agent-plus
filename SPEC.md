@@ -2804,7 +2804,8 @@ PORT 8080 9000
   Vite does by default, works.
 - When the harness exits, the run's end waits for what the server sent on
   each forwarded connection to reach your client, for 5 seconds at most. If
-  you stop the run, those 5 seconds count from `ap stop`.
+  you stop the run before the harness exits, those 5 seconds count from
+  `ap stop`.
 - Without `<host port>`, `ap` uses the same number, or the next free port
   if it is taken, and prints the URL.
 - With `<host port>`, a taken port is an error.

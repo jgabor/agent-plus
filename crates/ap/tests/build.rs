@@ -6614,8 +6614,8 @@ fn a_plugin_with_only_hooks_codex_never_fires_keeps_a_root_plugin_json() {
 /// A hook handler of Claude Code's that Codex doesn't have.
 const HTTP_HANDLER: &str = "{\"type\": \"http\", \"url\": \"http://localhost:8080/hook\"}";
 
-// spec(PLUGIN): In a plugin rendered for Codex, a hook handler whose `type` Codex doesn't have, such as Claude Code's `http`, is left out with a build warning that names it, because Codex loads no hooks from a hooks file that has one.
-// spec(PLUGIN): A hook left with no handlers is left out too, so a plugin with no other hook on an event Codex fires gets a root `plugin.json`.
+// spec(PLUGIN): In a plugin rendered for Codex, a hook handler whose `type` names a type Codex doesn't have, such as Claude Code's `http`, is left out with a build warning that names it, because Codex loads no hooks from a hooks file that has one.
+// spec(PLUGIN): A hook left with no handlers is left out too, and doesn't count as a hook on an event Codex fires.
 #[test]
 fn a_hook_handler_codex_doesn_t_have_is_left_out_for_codex() {
     let scratch = Scratch::new("plugin-codex-handler");
@@ -6637,6 +6637,8 @@ fn a_hook_handler_codex_doesn_t_have_is_left_out_for_codex() {
     fs::write(tools.join("hooks/hooks.json"), hooks).unwrap();
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.contains("Codex has no `http` hooks"), "{message}");
     assert!(scratch.agents().list().unwrap().is_empty());
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -6659,7 +6661,7 @@ fn a_hook_handler_codex_doesn_t_have_is_left_out_for_codex() {
     );
 }
 
-// spec(PLUGIN): A hook left with no handlers is left out too, so a plugin with no other hook on an event Codex fires gets a root `plugin.json`.
+// spec(PLUGIN): A hook left with no handlers is left out too, and doesn't count as a hook on an event Codex fires.
 #[test]
 fn a_plugin_whose_only_handlers_codex_doesn_t_have_gets_a_root_plugin_json() {
     let scratch = Scratch::new("plugin-codex-unread");

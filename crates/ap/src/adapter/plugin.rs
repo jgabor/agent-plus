@@ -214,7 +214,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
         }
         let mut group = hook.group.clone();
         if harness == Harness::Codex {
-            let kinds = unread(&mut group);
+            let kinds = take_unknown(&mut group);
             for kind in &kinds {
                 warn(format!(
                     "{shown} has no `{kind}` hooks, so `ap` leaves out the plugin `{name}`'s \
@@ -333,7 +333,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
 
 /// Takes out of `group` each handler whose `type` Codex doesn't have, and
 /// gives each such type, in order. The rest of the group stays as written.
-fn unread(group: &mut Value) -> Vec<String> {
+fn take_unknown(group: &mut Value) -> Vec<String> {
     let mut kinds = Vec::new();
     let Value::Object(members) = group else {
         return kinds;
@@ -344,9 +344,9 @@ fn unread(group: &mut Value) -> Vec<String> {
         };
         handlers.retain(|handler| {
             let kind = handler.get("type").and_then(Value::as_str);
-            let unread = kind.filter(|kind| !CODEX_HANDLERS.contains(kind));
-            kinds.extend(unread.map(str::to_string));
-            unread.is_none()
+            let unknown = kind.filter(|kind| !CODEX_HANDLERS.contains(kind));
+            kinds.extend(unknown.map(str::to_string));
+            unknown.is_none()
         });
     }
     kinds

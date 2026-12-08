@@ -622,10 +622,10 @@ impl Skills {
     /// Only the tree below the source's subdirectory is read, and a
     /// subdirectory the commit doesn't have is an error that names it. The
     /// skills are found as SPEC.md's `SKILL` says. With `nested`, which
-    /// [`crate::adapter::nested_skills`] gives, each `SKILL.md` file inside
-    /// one, no more than `nested` folders below `skills` and in no hidden
-    /// folder, is read as a skill too, after the ones it installs. Two
-    /// skills with one name are an error. It reads no object larger than
+    /// [`crate::adapter::nested_skills`] gives, each `SKILL.md` file that
+    /// Codex lists inside one is read as a skill too, after the ones it
+    /// installs. Two skills with one name are an error. It reads no object
+    /// larger than
     /// [`MAX_OBJECT`], and fails when finding the skills would read more
     /// than [`MAX_BLOCKS`] of the tree, or before it reads more than
     /// [`MAX_SKILLS`] of them.
@@ -636,7 +636,7 @@ impl Skills {
         credentials: bool,
         fetched: &Path,
         skills: &str,
-        nested: Option<usize>,
+        nested: bool,
     ) -> io::Result<Skills> {
         let repository = Repository::at(fetched).with_limit(MAX_OBJECT);
         let mut tree = (repository.object(commit).map_err(read_failed)?)
@@ -705,31 +705,32 @@ impl Skills {
             directory => files[&format!("{directory}/{SKILL_MD}")].2,
         };
         let installed = found.len();
-        if let Some(depth) = nested {
-            // The harness lists each one as a skill, so each counts toward
+        if nested {
+            // Codex lists each one as a skill, so each counts toward
             // `MAX_SKILLS`.
             let mut inner = Vec::new();
             for one in &found {
-                let skill = &one.directory;
+                let skill = one.directory.clone();
                 let mut listed = BTreeMap::new();
                 let rel = &mut skill.clone();
                 inside(
                     &repository,
-                    &tree(skill),
+                    &tree(&skill),
                     rel,
-                    skill,
-                    depth,
+                    &skill,
                     &mut read,
                     &mut listed,
                 )?;
-                inner.extend(listed);
+                inner.push((skill, listed));
             }
-            if installed + inner.len() > MAX_SKILLS {
+            let count: usize = inner.iter().map(|(_, listed)| listed.len()).sum();
+            if installed + count > MAX_SKILLS {
                 return Err(too_many());
             }
-            for (path, id) in &inner {
-                let one = extensions::skill::find(root, [path.as_str()], &[], |_| {
-                    blob(&repository, id).map(io::Cursor::new)
+            for (skill, listed) in &inner {
+                let paths = listed.keys().map(String::as_str);
+                let one = extensions::skill::codex_find(root, paths, skill, 1, |path| {
+                    blob(&repository, &listed[path]).map(io::Cursor::new)
                 });
                 found.extend(crate::add::read_skills(one, &shown, at)?);
             }
@@ -881,18 +882,18 @@ fn list(
     Ok(())
 }
 
-/// Adds each `SKILL.md` file that a harness lists inside the skill in
-/// `skill`, no more than `depth` folders below its skills directory, as
-/// [`crate::adapter::listed_inside`] says, to `files` by its path, with its
-/// blob. The tree `id` is the skill's directory, or one listed inside it,
-/// which is `rel` below the top. A symlink is no `SKILL.md` to the harness.
-/// `read` takes the length of each entry's path, as [`list`] says.
+/// Adds each `SKILL.md` file inside the skill in `skill`, one folder below
+/// the skills directory, in a directory that
+/// [`extensions::skill::codex_lists`] says Codex lists, to `files` by its
+/// path, with its blob. The tree `id` is the skill's directory, or one
+/// listed inside it, which is `rel` below the top. A symlink is no
+/// `SKILL.md` to the harness. `read` takes the length of each entry's path,
+/// as [`list`] says.
 fn inside(
     repository: &Repository,
     id: &Id,
     rel: &mut String,
     skill: &str,
-    depth: usize,
     read: &mut Layer,
     files: &mut BTreeMap<String, Id>,
 ) -> io::Result<()> {
@@ -908,8 +909,8 @@ fn inside(
         }
         rel.push_str(name);
         match entry.mode {
-            0o40000 if crate::adapter::listed_inside(rel, skill, depth) => {
-                inside(repository, &entry.id, rel, skill, depth, read, files)?;
+            0o40000 if extensions::skill::codex_lists(rel, skill, 1) => {
+                inside(repository, &entry.id, rel, skill, read, files)?;
             }
             0o40000 | 0o120000 | 0o160000 => {}
             _ if name == SKILL_MD && !own => {

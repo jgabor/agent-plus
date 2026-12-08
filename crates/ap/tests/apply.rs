@@ -1987,6 +1987,105 @@ fn an_interrupted_write_leaves_your_file_as_it_was() {
     assert!(!scratch.store().join("pending").join(&run).exists());
 }
 
+/// From #1801: `ap apply` empties and removes your directory before it
+/// writes the agent's file in its place. One killed between the two, while
+/// it writes another file, leaves neither, and the next one lands the
+/// agent's file, and finds no change on your side.
+#[test]
+fn an_interrupted_apply_lands_a_file_where_it_removed_your_directory() {
+    use std::os::unix::process::ExitStatusExt;
+    let scratch = Scratch::new("interrupted-replace");
+    let share = &scratch.share;
+    fs::create_dir(share.join("d")).unwrap();
+    fs::write(share.join("d/x"), "yours\n").unwrap();
+    fs::write(share.join("big"), "yours\n").unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    let large = vec![b'x'; 1 << 20];
+    // The agent empties `d` before it replaces it, and `big` lands first.
+    delete(share, &pending, "d/x");
+    change(share, &pending, "d", 0o644, b"the agent's\n");
+    change(share, &pending, "big", 0o644, &large);
+
+    let mut command = scratch.command(&["apply", &run]);
+    limit_file_size(&mut command, libc::SIG_DFL);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.signal(), Some(libc::SIGXFSZ));
+    assert!(!scratch.exists("d"));
+    assert_eq!(scratch.read("big"), "yours\n");
+    // What the killed write left beside your file was never your file.
+    for name in scratch.names("") {
+        if name != "big" {
+            fs::remove_file(share.join(name)).unwrap();
+        }
+    }
+    let output = scratch.ap(&["apply", &run]);
+    assert_eq!(stdout(&output), "");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(scratch.read("d"), "the agent's\n");
+    assert_eq!(fs::read(share.join("big")).unwrap(), large);
+    assert!(!scratch.store().join("pending").join(&run).exists());
+}
+
+/// From #1801: an `ap apply` killed once it emptied your directories only
+/// in part, here because a file in a read-only directory in each stays,
+/// leaves each one as it was then. Once you can remove the file, the next
+/// one lands the agent's file in place of the directory you left as it
+/// was, and keeps it pending where you changed a file in it since.
+#[test]
+fn an_interrupted_apply_that_emptied_your_directory_in_part_goes_on() {
+    use std::os::unix::process::ExitStatusExt;
+    let scratch = Scratch::new("interrupted-emptied");
+    let share = &scratch.share;
+    for dir in ["d", "e"] {
+        fs::create_dir_all(share.join(dir).join("sub")).unwrap();
+        fs::write(share.join(dir).join("x"), "yours\n").unwrap();
+        fs::write(share.join(dir).join("sub/y"), "yours\n").unwrap();
+        let sub = share.join(dir).join("sub");
+        fs::set_permissions(sub, fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    fs::write(share.join("big"), "yours\n").unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    let large = vec![b'x'; 1 << 20];
+    // The agent empties each directory before it replaces it, and `big`
+    // lands first.
+    for dir in ["d", "e"] {
+        for path in ["sub/y", "sub", "x"] {
+            delete(share, &pending, &format!("{dir}/{path}"));
+        }
+        change(share, &pending, dir, 0o644, b"the agent's\n");
+    }
+    change(share, &pending, "big", 0o644, &large);
+
+    let mut command = scratch.command(&["apply", &run]);
+    limit_file_size(&mut command, libc::SIG_DFL);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.signal(), Some(libc::SIGXFSZ));
+    for dir in ["d", "e"] {
+        assert_eq!(scratch.names(dir), ["sub"]);
+        let sub = share.join(dir).join("sub");
+        fs::set_permissions(sub, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(share.join("e/sub/y"), "yours, again\n").unwrap();
+    // What the killed write left beside your file was never your file.
+    for name in scratch.names("") {
+        if !["big", "d", "e"].contains(&name.as_str()) {
+            fs::remove_file(share.join(name)).unwrap();
+        }
+    }
+    let output = scratch.ap(&["apply", &run]);
+    let why = "it changed on your side after the agent first changed it";
+    assert_eq!(
+        stdout(&output),
+        format!("skipped e: {why}\nskipped e/sub/y: {why}\n")
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(scratch.read("d"), "the agent's\n");
+    assert_eq!(scratch.read("e/sub/y"), "yours, again\n");
+    assert_eq!(fs::read(share.join("big")).unwrap(), large);
+}
+
 /// Writes `text` as a commit object in the agent's repository, without the
 /// checks git makes, and points its `main` at it.
 fn plant_commit(guest: &Path, text: &str) -> String {

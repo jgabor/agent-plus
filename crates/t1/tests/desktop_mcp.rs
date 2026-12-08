@@ -448,6 +448,36 @@ fn window_pattern(width: u32, height: u32, mask: u32) -> Vec<u8> {
     pixels
 }
 
+// spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
+#[test]
+fn a_screenshot_as_the_first_computer_use_call_starts_the_compositor() {
+    let compositor = desktop::compositor(COMPOSITOR);
+    let files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
+    let (status, stdout, stderr) = boot(true, "screenshot", &files);
+    let (before, rest) = frames(&stdout, "compositors");
+    let (answers, rest) = frames(rest, "answer");
+    let (after, rest) = frames(rest, "compositors");
+    assert_eq!(
+        (status, answers.len(), rest),
+        (Some(0), 1, &b""[..]),
+        "{}\n{stderr}",
+        String::from_utf8_lossy(&stdout)
+    );
+    // Nothing ran the compositor until the screenshot, which is the whole
+    // screen, and it runs once the screenshot returns.
+    assert_eq!(before, [&b"0"[..]], "{stderr}");
+    let (status, body) = answer(answers[0]);
+    assert_eq!(status, 200, "{body:?}");
+    let result = at(&body, &["result"]);
+    assert_eq!(result.get("isError"), None, "{result:?}");
+    let png = STANDARD
+        .decode(text(result, &["content", "0", "data"]))
+        .unwrap();
+    let (_, width, height) = decoded(&png);
+    assert_eq!((width, height), (WIDTH, HEIGHT));
+    assert_eq!(after, [&b"1"[..]], "{stderr}");
+}
+
 // spec(OS): | `windows` | none | Lists the windows, each with its ID, title, app ID, position, size, and whether it has the keyboard |
 // spec(OS): | `capture` | `window` | Returns the window as a PNG |
 // spec(OS): `windows` returns a JSON array, with an object for each window, whose fields are `id`, `title`, `app_id`, `x`, `y`, `width`, `height`, and `focused`.

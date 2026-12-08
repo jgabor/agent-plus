@@ -959,12 +959,21 @@ impl<'a> Arguments<'a> {
 }
 
 /// Carries out `tool`: through the host, for a pixel-level tool, and
-/// through the compositor, for one of its own. `launch` starts the program
-/// that `launch` the tool names, and the compositor says which window it
-/// opened first.
+/// through the compositor, for one of its own. A pixel-level tool asks the
+/// compositor for the windows first, and goes on whatever it answers, so
+/// the first computer-use call starts the desktop, whichever tool it is.
+/// The compositor answers once it runs, so it runs when the tool goes on.
+/// `launch` starts the program that `launch` the tool names, and the
+/// compositor says which window it opened first. It runs as root, as the
+/// init does, because the compositor answers only root.
 pub fn carry_out(tool: &Tool, launch: Launch) -> Result<Carried, String> {
     match tool {
-        Tool::Host(request) => ask_host(request),
+        Tool::Host(request) => {
+            // A compositor that can't start says why itself, and the host
+            // carries out the tool without it.
+            let _ = ask_compositor(&ToCompositor::Windows);
+            ask_host(request)
+        }
         Tool::Compositor(request) => ask_compositor(request),
         Tool::Launch(command) => {
             let group = launch(command)
@@ -978,7 +987,7 @@ pub fn carry_out(tool: &Tool, launch: Launch) -> Result<Carried, String> {
 /// [`COMPUTER_PORT`], and returns what it did, or its reason for refusing.
 /// The host answers a tool that sends input once the screen settles, or
 /// once the time limit passes.
-fn ask_host(request: &Computer) -> Result<Carried, String> {
+pub fn ask_host(request: &Computer) -> Result<Carried, String> {
     let failed = |error: io::Error| format!("can't ask the host: {error}");
     let mut host = linux::connect_to_host(COMPUTER_PORT).map_err(failed)?;
     ToHost::Computer(request.clone())

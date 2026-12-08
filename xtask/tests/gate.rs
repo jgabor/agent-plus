@@ -299,6 +299,65 @@ fn a_stale_quote_fails_the_gate_before_the_tests() {
     assert!(!root.join("finished").exists(), "{err}");
 }
 
+/// The check that the gate runs first, by its name, as it runs the one that
+/// says the compositor's layer holds the compositor built here. It holds
+/// while the workspace's `sources` match its `pin`, and adds a line to `ran`
+/// each time it runs.
+const PIN_CHECK: &str = r#"#[test]
+fn the_pinned_compositor_layer_holds_the_compositor_built_here() {
+    use std::io::Write;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut ran = std::fs::OpenOptions::new().create(true).append(true).open(root.join("ran")).unwrap();
+    ran.write_all(b"ran\n").unwrap();
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+    assert_eq!(read("sources"), read("pin"));
+}
+"#;
+
+/// A repository whose `erofs` package has the pin check, and beside it in
+/// its program a test that marks that it finished, as a test in the `demo`
+/// package does. Its `pin` and `sources` hold what they're given.
+fn pin_workspace(name: &str, pin: &str, sources: &str) -> PathBuf {
+    let root = packages(name, &[("erofs", GOOD), ("demo", FINISHES)]);
+    let program = format!("{PIN_CHECK}\n{FINISHES}");
+    common::write(&root, "erofs/tests/round_trip.rs", &program);
+    fs::write(root.join("pin"), pin).unwrap();
+    fs::write(root.join("sources"), sources).unwrap();
+    formatted_repository(&root);
+    root
+}
+
+#[test]
+fn a_stale_pin_fails_the_gate_before_any_other_test_starts() {
+    let root = pin_workspace("stale-pin", "old\n", "new\n");
+    let output = xtask(&root, &["gate"]);
+    let (out, err) = (stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(out.contains("pass lint\n"), "{out:?}");
+    assert!(out.contains("fail pins\n"), "{out:?}");
+    assert!(out.ends_with("gate: fail\n"), "{out:?}");
+    assert!(!out.contains(" tests\n"), "{out:?}");
+    assert_eq!(fs::read_to_string(root.join("ran")).unwrap(), "ran\n");
+    assert!(!root.join("finished").exists(), "{err}");
+}
+
+/// The rest of the tests run the pin check again, so they alone would still
+/// fail a stale pin.
+#[test]
+fn a_pin_that_holds_goes_on_to_the_tests_which_check_it_again() {
+    let root = pin_workspace("fresh-pin", "same\n", "same\n");
+    let output = xtask(&root, &["gate"]);
+    let (out, err) = (stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    let pins = out.find("pass pins\n").unwrap_or_else(|| panic!("{out:?}"));
+    let tests = out
+        .find("pass tests\n")
+        .unwrap_or_else(|| panic!("{out:?}"));
+    assert!(pins < tests, "{out:?}");
+    assert_eq!(fs::read_to_string(root.join("ran")).unwrap(), "ran\nran\n");
+    assert!(root.join("finished").exists(), "{err}");
+}
+
 #[test]
 fn check_output_stays_off_stdout() {
     let root = workspace("streams", GOOD);

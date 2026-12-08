@@ -38,10 +38,13 @@
 //!
 //! On the guest's devices, the compositor starts XWayland as it starts, at
 //! display [`X11_DISPLAY`], which the init names in `DISPLAY`, and manages
-//! its windows as it does a Wayland client's, through Smithay. Smithay
-//! binds XWayland's socket itself, at a path and with no abstract name, so
-//! the socket exists only while the compositor runs, and an XWayland that
-//! hasn't yet seen its compositor end holds nothing the next one needs.
+//! its windows as it does a Wayland client's, through Smithay. An X11
+//! window that has the keyboard has X's input focus too, and is activated,
+//! and one that the compositor raises goes on top in X's stacking order
+//! too. Smithay binds XWayland's socket itself, at a path and with no
+//! abstract name, so the socket exists only while the compositor runs, and
+//! an XWayland that hasn't yet seen its compositor end holds nothing the
+//! next one needs.
 //! Override-redirect windows, such as an X11 app's menus, aren't shown.
 #![cfg(target_os = "linux")]
 
@@ -68,9 +71,12 @@ use smithay::backend::renderer::utils::{
     RendererSurfaceStateUserData, on_commit_buffer_handler, with_renderer_surface_state,
 };
 use smithay::desktop::{
-    PopupKind, PopupManager, Space, Window, WindowSurfaceType, find_popup_root_surface,
+    PopupKind, PopupManager, Space, Window, WindowSurface, WindowSurfaceType,
+    find_popup_root_surface,
 };
-use smithay::input::keyboard::{FilterResult, KeyboardHandle, Keycode, XkbConfig};
+use smithay::input::keyboard::{
+    FilterResult, KeyboardHandle, KeyboardTarget, Keycode, KeysymHandle, ModifiersState, XkbConfig,
+};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
@@ -83,7 +89,7 @@ use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
-use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform};
+use smithay::utils::{IsAlive, Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     self, CompositorClientState, CompositorHandler, CompositorState, Damage, SurfaceAttributes,
@@ -103,6 +109,7 @@ use smithay::{
     delegate_compositor, delegate_output, delegate_seat, delegate_shm, delegate_xdg_shell,
     delegate_xwayland_shell,
 };
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::fs::{self, File};
 use std::io;
@@ -1082,7 +1089,6 @@ impl State {
         let focus = self.keyboard.current_focus();
         let mut windows: Vec<Listed> = (self.mapped())
             .filter_map(|(id, window)| {
-                let surface = surface_of(window)?;
                 let at = self.space.element_location(window)?;
                 let (width, height) = size(window);
                 let (title, app_id) = names(window);
@@ -1094,7 +1100,7 @@ impl State {
                     y: at.y,
                     width: width.unsigned_abs(),
                     height: height.unsigned_abs(),
-                    focused: focus.as_ref() == Some(&surface),
+                    focused: focus.as_ref().is_some_and(|Focus(focus)| focus == window),
                 })
             })
             .collect();
@@ -1541,13 +1547,22 @@ impl State {
         self.focus_window(&window);
     }
 
-    /// Raises `window`, and gives it the keyboard.
+    /// Raises `window`, in X's order too for an X11 window, and gives it
+    /// the keyboard.
     fn focus_window(&mut self, window: &Window) {
         self.space.raise_element(window, false);
-        if let Some(surface) = surface_of(window) {
-            self.keyboard
-                .clone()
-                .set_focus(self, Some(surface), SERIAL_COUNTER.next_serial());
+        if let (Some(x11), Some(xwm)) = (window.x11_surface(), self.xwm.as_mut()) {
+            // An error means XWayland has gone, and the window with it.
+            let _ = xwm.raise_window(x11);
+        }
+        self.give_keyboard(window);
+    }
+
+    /// Gives `window` the keyboard, once it has a surface.
+    fn give_keyboard(&mut self, window: &Window) {
+        if surface_of(window).is_some() {
+            let focus = Some(Focus(window.clone()));
+            (self.keyboard.clone()).set_focus(self, focus, SERIAL_COUNTER.next_serial());
         }
     }
 
@@ -1565,17 +1580,14 @@ impl State {
     /// group, when it has a buffer and had none when the compositor last
     /// looked.
     fn show(&mut self, window: &Window) {
-        let surface = surface_of(window);
-        let has = surface.as_ref().and_then(buffer_size).is_some();
+        let has = surface_of(window).as_ref().and_then(buffer_size).is_some();
         let Some(shown) = window.user_data().get::<Shown>() else {
             return;
         };
         if shown.0.replace(has) || !has {
             return;
         }
-        self.keyboard
-            .clone()
-            .set_focus(self, surface, SERIAL_COUNTER.next_serial());
+        self.give_keyboard(window);
         self.opened(window);
     }
 
@@ -1930,8 +1942,98 @@ impl XdgShellHandler for State {
     }
 }
 
+/// The window that has the keyboard, Wayland or X11. An X11 window has X's
+/// input focus while it has the keyboard, which Smithay gives it as its
+/// surface takes the keyboard, so X sends it the keys wherever the pointer
+/// is, and it is activated.
+#[derive(Clone, Debug, PartialEq)]
+struct Focus(Window);
+
+impl IsAlive for Focus {
+    fn alive(&self) -> bool {
+        self.0.alive()
+    }
+}
+
+impl WaylandFocus for Focus {
+    fn wl_surface(&self) -> Option<Cow<'_, WlSurface>> {
+        self.0.wl_surface()
+    }
+}
+
+// An error from `set_activated` means XWayland has gone, and the window
+// with it.
+impl KeyboardTarget<State> for Focus {
+    fn enter(
+        &self,
+        seat: &Seat<State>,
+        state: &mut State,
+        keys: Vec<KeysymHandle<'_>>,
+        serial: Serial,
+    ) {
+        match self.0.underlying_surface() {
+            WindowSurface::Wayland(toplevel) => {
+                KeyboardTarget::enter(toplevel.wl_surface(), seat, state, keys, serial);
+            }
+            WindowSurface::X11(x11) => {
+                let _ = x11.set_activated(true);
+                KeyboardTarget::enter(x11, seat, state, keys, serial);
+            }
+        }
+    }
+
+    fn leave(&self, seat: &Seat<State>, state: &mut State, serial: Serial) {
+        match self.0.underlying_surface() {
+            WindowSurface::Wayland(toplevel) => {
+                KeyboardTarget::leave(toplevel.wl_surface(), seat, state, serial);
+            }
+            WindowSurface::X11(x11) => {
+                let _ = x11.set_activated(false);
+                KeyboardTarget::leave(x11, seat, state, serial);
+            }
+        }
+    }
+
+    fn key(
+        &self,
+        seat: &Seat<State>,
+        state: &mut State,
+        key: KeysymHandle<'_>,
+        pressed: KeyState,
+        serial: Serial,
+        time: u32,
+    ) {
+        match self.0.underlying_surface() {
+            WindowSurface::Wayland(toplevel) => {
+                let surface = toplevel.wl_surface();
+                KeyboardTarget::key(surface, seat, state, key, pressed, serial, time);
+            }
+            WindowSurface::X11(x11) => {
+                KeyboardTarget::key(x11, seat, state, key, pressed, serial, time);
+            }
+        }
+    }
+
+    fn modifiers(
+        &self,
+        seat: &Seat<State>,
+        state: &mut State,
+        modifiers: ModifiersState,
+        serial: Serial,
+    ) {
+        match self.0.underlying_surface() {
+            WindowSurface::Wayland(toplevel) => {
+                KeyboardTarget::modifiers(toplevel.wl_surface(), seat, state, modifiers, serial);
+            }
+            WindowSurface::X11(x11) => {
+                KeyboardTarget::modifiers(x11, seat, state, modifiers, serial)
+            }
+        }
+    }
+}
+
 impl SeatHandler for State {
-    type KeyboardFocus = WlSurface;
+    type KeyboardFocus = Focus;
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;
 

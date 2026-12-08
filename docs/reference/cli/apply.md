@@ -1,7 +1,7 @@
 ---
 title: ap apply
 description: Bring a run's pending changes back to your files.
-weight: 15
+weight: 16
 params:
   spec: [ap-apply, share]
 ---
@@ -45,16 +45,17 @@ a new branch, `ap/<agent>/<run>`.
   stands.
 - When the agent made no commit and left nothing uncommitted, there is no
   branch.
-- A file the agent never changed is in the last commit as the agent's
-  `HEAD` holds it. So a change you made to it during the run isn't part
-  of the branch.
+- A file the agent never changed or removed is in the last commit as the
+  agent's `HEAD` holds it. So a change you made to it during the run isn't
+  part of the branch.
 - Your working tree, `HEAD`, index, hooks, and config stay as they were.
   Review the branch, and merge it if you want it.
 
 Before anything moves into your repository, `ap apply` writes the agent's
 objects to a quarantine directory, and runs your host's
 `git fsck --strict` on them. It never runs `git` on anything else the agent
-wrote, and never runs the repository's hooks or uses its config.
+wrote. It reads the agent's repository with its own code, and never runs
+that repository's hooks or uses its config.
 
 The import fails, `ap apply` says why, and everything stays pending, when:
 
@@ -72,7 +73,9 @@ whose `.git` is a file, and a share with a repository above or below it.
 
 - A file that you changed after the agent first wrote it isn't applied.
   `ap apply` reports it, and it stays pending. So does a file you changed
-  or added beneath a directory that the agent removed or replaced.
+  or added beneath a directory that the agent removed or replaced, and a
+  file the agent wrote in place of your directory, when you changed or
+  added a file in that directory after the agent emptied it.
 - Symlinks are never followed. A symlink is applied only when its target
   stays inside the share. Special files, such as devices, are never
   applied.
@@ -92,9 +95,8 @@ Some files stay out in both cases:
   skipped, and why.
 - A file larger than 512 MiB. `ap apply` says why, and reads none of it.
 - A file the agent wrote in place of your directory, when that directory
-  holds a git-ignored file or a repository, or when you changed something
-  in it after the agent emptied it. `ap apply` says why it skipped the
-  file.
+  holds a git-ignored file or a repository. The directory stays, with what
+  it holds, and `ap apply` says why it skipped the file.
 
 ## Afterwards
 

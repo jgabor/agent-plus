@@ -3,7 +3,7 @@ title: ap secret
 description: Keep the commands that print your secrets' values.
 weight: 18
 params:
-  spec: [ap-secret, secret, auth]
+  spec: [ap-secret, secret, seal, auth]
 ---
 
 `ap secret` keeps, for each secret's name, a command that prints its
@@ -68,6 +68,9 @@ A command that fails, or prints nothing, fails the run with status 125.
 The error names the secret and how the command ended, and never shows what
 it printed. With neither a variable nor a command, the run fails, and the
 error names the secret.
+
+`ap build` reads a `SEAL` value from the same places, once, to encrypt it
+into the image.
 
 ## Output
 

@@ -1,7 +1,7 @@
 ---
 title: ap build
 description: Build an agent's image from its Agentfile.
-weight: 2
+weight: 3
 params:
   spec: [sources, grants, build, ap-build, agent, seal]
 ---
@@ -141,7 +141,7 @@ ap inspect reviewer --grants > reviewer.grants
 Then the CI job builds with exactly those:
 
 ```sh
-ap build --approve=reviewer.grants ./agents/review
+ap build --approve=reviewer.grants -t reviewer ./agents/review
 ```
 
 ## See also

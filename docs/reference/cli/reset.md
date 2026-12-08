@@ -1,7 +1,7 @@
 ---
 title: ap reset
 description: Delete an agent's persisted state, and keep the agent.
-weight: 17
+weight: 7
 params:
   spec: [grants, ap-logs, ap-reset, share, persist]
 ---
@@ -66,7 +66,7 @@ changes, newest first.
 
 ## Examples
 
-Sign an agent in again from scratch:
+Start an agent over, so that its next run signs in again:
 
 ```sh
 ap reset reviewer

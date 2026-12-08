@@ -57,14 +57,12 @@ its arguments and options, what it prints, its exit status, and examples.
 | [`ap boot`](boot.md) | Boot a bare machine with no agent |
 | [`ap --version`](version.md) | Print the version of `ap` |
 
-## Planned
+## Not in v0.1.0
 
-These commands come after v0.1.0:
-
-- `ap push` will share an agent through a registry, and `ap pull` will
-  fetch one from a registry.
-- `ap mcp` is a proposal: it would let apps on your host drive an agent's
-  desktop.
+- `ap push` and `ap pull` are planned. `ap push` will share an agent
+  through a registry, and `ap pull` will fetch one from a registry.
+- `ap mcp` is only proposed. It would let apps on your host drive an
+  agent's desktop.
 
 ## Reading a synopsis
 

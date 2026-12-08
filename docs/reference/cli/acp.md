@@ -82,18 +82,18 @@ such as a warning, go to standard error.
 
 ## Examples
 
-Most editors take an ACP agent as a command and its arguments. Give yours
-this command, for an agent named `reviewer`:
+An editor that speaks ACP starts `ap acp` as it starts any ACP agent.
+Give it this command, for an agent named `reviewer`:
 
 ```sh
 ap acp reviewer
 ```
 
-Each session the editor opens then runs `reviewer` in a new VM. The
-session's working directory, which is usually your project, is shared
-with the run copy-on-write, as `ap run --share` shares one. Review and
-apply what the agent changed with [`ap diff`](diff.md) and
-[`ap apply`](apply.md).
+Each session the editor opens then runs `reviewer` in a new VM. Unless
+the Agentfile already shares it, the session's working directory, which is
+usually your project, is shared with the run copy-on-write, as
+`ap run --share` shares one. Review and apply what the agent changed with
+[`ap diff`](diff.md) and [`ap apply`](apply.md).
 
 ## See also
 

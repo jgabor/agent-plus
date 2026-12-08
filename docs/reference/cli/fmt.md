@@ -1,7 +1,7 @@
 ---
 title: ap fmt
 description: Rewrite an Agentfile in its standard layout.
-weight: 4
+weight: 2
 params:
   spec: [text-values, ap-fmt]
 ---

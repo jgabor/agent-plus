@@ -1,7 +1,7 @@
 ---
 title: ap run
 description: Start an agent in a new microVM.
-weight: 8
+weight: 9
 params:
   spec: [grants, run, ap-run, ap-stop, os, auth, share, persist, network]
 ---
@@ -75,9 +75,12 @@ The harness starts in the first of these that applies:
 4. `/home/agent`
 
 Harnesses read a project's instructions and settings from their working
-directory. The adapters mark the projects you share as trusted, so the
-harness loads them without asking. Codex also runs a shared project's hooks
-without asking you to review them, outside Codex's own sandbox.
+directory. The Claude Code adapter marks the working directory as trusted,
+so Claude Code doesn't ask whether to trust it. The Codex adapter marks
+every share as trusted, so Codex loads a shared repository's own
+configuration, hooks, and rules. Codex runs a hook from the share that is
+its working directory without asking you to review it, outside Codex's own
+sandbox.
 
 ## `--share`
 

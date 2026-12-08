@@ -1,7 +1,7 @@
 ---
 title: ap ps
 description: List the active runs, and with -a the finished ones too.
-weight: 9
+weight: 10
 params:
   spec: [ap-ps, ap-api, port, agents-calling-agents]
 ---

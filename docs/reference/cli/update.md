@@ -1,9 +1,9 @@
 ---
 title: ap update
 description: Resolve an agent's versions and sources again, and rebuild it.
-weight: 3
+weight: 4
 params:
-  spec: [build, ap-update, agent, os, model]
+  spec: [sources, build, ap-update, agent, os, model]
 ---
 
 `ap update` builds an agent as [`ap build`](build.md) does, but resolves
@@ -13,10 +13,8 @@ records.
 ## Synopsis
 
 ```
-ap update [options] [path]
+ap update
 ```
-
-`ap update` takes the arguments and options of [`ap build`](build.md).
 
 ## What it does
 
@@ -38,7 +36,7 @@ session used, so the next session records the model again.
 
 ## Output
 
-`ap update` prints what `ap build` prints.
+`ap update` rebuilds the agent, so it prints what `ap build` prints.
 
 ## Exit status
 
@@ -49,16 +47,11 @@ session used, so the next session records the model again.
 
 ## Examples
 
-Update the agent whose Agentfile is in the current directory:
+Move an agent to what its harness channel and its sources' refs name
+now:
 
 ```sh
 ap update
-```
-
-Update an agent in another directory:
-
-```sh
-ap update ./agents/review
 ```
 
 `ap build` says to run `ap update` when the lockfile records an OS image

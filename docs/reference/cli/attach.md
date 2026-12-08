@@ -1,7 +1,7 @@
 ---
 title: ap attach
 description: Connect your terminal to an active run.
-weight: 10
+weight: 11
 params:
   spec: [run, ap-attach, ap-logs, ap-api]
 ---

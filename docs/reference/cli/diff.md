@@ -1,7 +1,7 @@
 ---
 title: ap diff
 description: Show the pending changes that a run made in its shares.
-weight: 14
+weight: 15
 params:
   spec: [grants, ap-diff, share]
 ---
@@ -25,9 +25,9 @@ ap diff <agent | run>
 A name means an agent in your store if there is one, and a run otherwise.
 `ap` never gives a run the name of an agent in your store.
 
-Given an agent, `ap diff` needs it to have exactly one run with pending
-changes. When several runs have them, it lists those runs, newest first,
-and exits 1, so you can pass the run you mean. It never prompts.
+Given an agent, `ap diff` acts on its one run with pending changes. When
+several runs have them, it lists those runs, newest first, and exits 1, so
+you can pass the run you mean. It never prompts.
 
 ## Output
 

@@ -1,7 +1,7 @@
 ---
 title: ap rm
 description: Remove an agent, its persisted state, and its runs' logs.
-weight: 7
+weight: 8
 params:
   spec: [build, ap-rm, ap-logs, share, persist]
 ---

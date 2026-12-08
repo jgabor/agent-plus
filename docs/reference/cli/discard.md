@@ -1,7 +1,7 @@
 ---
 title: ap discard
 description: Throw away a run's pending changes.
-weight: 16
+weight: 17
 params:
   spec: [ap-discard, share]
 ---

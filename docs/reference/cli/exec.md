@@ -1,7 +1,7 @@
 ---
 title: ap exec
 description: Run a command inside an active run.
-weight: 12
+weight: 13
 params:
   spec: [ap-exec]
 ---

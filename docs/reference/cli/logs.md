@@ -1,7 +1,7 @@
 ---
 title: ap logs
 description: Show a run's output and its network decisions.
-weight: 11
+weight: 12
 params:
   spec: [grants, run, ap-logs, network]
 ---
@@ -31,7 +31,7 @@ What the log holds depends on the kind of run:
 
 | Run | Its log |
 |---|---|
-| Headless | The harness's output. Standard output and standard error stay apart, and `ap logs` writes each to the same stream |
+| Headless | The harness's output. Standard output and standard error stay apart, and `ap logs` writes each to its own stream: what the harness wrote to standard output goes to standard output, and so on |
 | Interactive | What the run showed in your terminal, filtered as `ap run` filters it |
 | A session of the control API | Each turn's prompt, with `> ` before each of its lines, then the agent's text, and a line for each tool call. `ap logs` writes it to standard output |
 
@@ -63,7 +63,8 @@ is.
 ## How long a log is kept
 
 A finished run's log is kept until [`ap rm`](rm.md) or
-[`ap reset`](reset.md) deletes it, given the run's agent.
+[`ap reset`](reset.md) deletes it, when you give either one the run's
+agent.
 [`ap stop`](stop.md) keeps the log of the run it stops.
 
 ## Exit status

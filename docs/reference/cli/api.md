@@ -3,8 +3,9 @@ title: ap api
 description: Serve the control API for agents on a local socket.
 weight: 20
 params:
-  spec: [grants, run, ap-api, the-socket, messages, sessions, turns, questions,
-    what-ap-leaves-out-of-acp, mode, share, agents-calling-agents]
+  spec: [variables, grants, run, ap-api, the-socket, messages, sessions,
+    turns, questions, what-ap-leaves-out-of-acp, mode, share,
+    agents-calling-agents]
 ---
 
 `ap api` serves the control API on a local socket. A program of yours,

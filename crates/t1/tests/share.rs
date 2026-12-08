@@ -311,8 +311,9 @@ fn a_run_shows_a_shared_file_and_nothing_beside_it() {
 // spec(PERMISSIONS): A relative path resolves against the working directory (see [Run](#run)), so `.env` follows the project the agent is working in.
 // spec(PERMISSIONS): A denied access fails with a permission error.
 // spec(PERMISSIONS): Rules apply to a file's real path, so a symlink can't get around them.
-// spec(PERMISSIONS): A rule also covers what its path leads to through symlinks in shares, as they are when the run starts, and the path after each symlink on the way.
+// spec(PERMISSIONS): A `-` rule also covers what its path leads to through symlinks in shares, as they are when the run starts, and the path after each symlink on the way.
 // spec(PERMISSIONS): So if `.github` is a symlink to `ci/github`, `-write:.github/workflows` covers `ci/github/workflows` too.
+// spec(PERMISSIONS): A `+` rule doesn't follow symlinks, so a symlink the agent made can't widen what it allows.
 #[test]
 fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
     let scratch = scratch("permissions");
@@ -321,6 +322,7 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
         "project/.husky",
         "project/src",
         "project/ci/github/workflows",
+        "project/locked/sub",
         "notes/locked",
     ] {
         fs::create_dir_all(dir.join(path)).unwrap();
@@ -337,9 +339,10 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
     }
     std::os::unix::fs::symlink(".env", dir.join("project/alias")).unwrap();
     std::os::unix::fs::symlink("ci/github", dir.join("project/.github")).unwrap();
+    std::os::unix::fs::symlink("locked/sub", dir.join("project/out")).unwrap();
     scratch.build(
         "permissions",
-        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nSHARE ./project rw\nSHARE ./notes /srv/notes\nSHARE ./todo.md /srv/todo.md rw\nWORKDIR ~/project\nPERMISSIONS -read:.env\nPERMISSIONS -write:.husky\nPERMISSIONS -write:.github/workflows\nPERMISSIONS -write:/srv/notes/locked\nPERMISSIONS -write:/srv/todo.md\n"),
+        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nSHARE ./project rw\nSHARE ./notes /srv/notes\nSHARE ./todo.md /srv/todo.md rw\nWORKDIR ~/project\nPERMISSIONS -read:.env\nPERMISSIONS -write:.husky\nPERMISSIONS -write:.github/workflows\nPERMISSIONS -write:locked\nPERMISSIONS +write:out\nPERMISSIONS -write:/srv/notes/locked\nPERMISSIONS -write:/srv/todo.md\n"),
     );
     let (run, report, name) = scratch.start("permissions");
     let name = name.as_str();
@@ -358,6 +361,7 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
         "echo agent > .github/workflows/new.yml",
         "echo agent > .github/workflows/ci.yml",
         "echo agent > ci/github/workflows/ci.yml",
+        "touch out/new",
         "touch /srv/notes/locked/new",
         "echo agent > /srv/todo.md",
     ] {
@@ -385,6 +389,7 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
     }
     assert!(!dir.join("project/.husky/new").exists());
     assert!(!dir.join("project/ci/github/workflows/new.yml").exists());
+    assert!(!dir.join("project/locked/sub/new").exists());
 }
 
 // spec(SHARE): | copy-on-write (default) | Allowed; kept on your host as the run's pending changes | Unchanged until `ap apply` |

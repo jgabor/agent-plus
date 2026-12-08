@@ -2278,22 +2278,16 @@ fn entry_at(path: &Path, mounts: &[Mount]) -> Entry {
     }
 }
 
-/// The guest path that `left` names from `real`, which holds no symlink, if
-/// no `..` in `left` comes after a name, which the guest's kernel would
-/// follow first.
-fn joined(real: &Path, left: &Path) -> Option<PathBuf> {
-    let mut path = real.to_owned();
-    let mut named = false;
+/// The guest path that `left` names beneath `path`, if `left` holds only
+/// names. A `..` in it goes up from where `path` leads, which isn't known
+/// until the guest's kernel follows it.
+fn through(path: &Path, left: &Path) -> Option<PathBuf> {
+    let mut path = path.to_owned();
     for name in left.components() {
         match name {
-            Component::ParentDir if named => return None,
-            Component::ParentDir => _ = path.pop(),
-            Component::Normal(name) => {
-                named = true;
-                path.push(name);
-            }
-            Component::RootDir => path = PathBuf::from("/"),
-            Component::CurDir | Component::Prefix(_) => {}
+            Component::Normal(name) => path.push(name),
+            Component::CurDir => {}
+            _ => return None,
         }
     }
     Some(path)
@@ -2301,10 +2295,10 @@ fn joined(real: &Path, left: &Path) -> Option<PathBuf> {
 
 /// The guest paths that the guest path `path` leads to through the
 /// symlinks that [`entry_at`] finds, as the guest's kernel follows them:
-/// after each symlink, the path with its target in its place, unless
-/// [`joined`] can't name it, and last, the path with no symlink left in it.
-/// A path leads nowhere past [`MOST_SYMLINKS`], or where a `..` follows
-/// what isn't a directory, so then it leads to nothing.
+/// the path after each symlink on the way, as it stands at the next
+/// symlink, unless [`through`] can't name it, and last, the path with no
+/// symlink left in it. A path leads nowhere past [`MOST_SYMLINKS`], or where
+/// a `..` follows what isn't a directory, so then it leads to nothing.
 fn leads_to(path: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
     let mut reached: Vec<PathBuf> = Vec::new();
     let add = |reached: &mut Vec<PathBuf>, next: PathBuf| {
@@ -2335,6 +2329,10 @@ fn leads_to(path: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
         left = names.as_path().to_owned();
         let Some(name) = name else { continue };
         real.push(name);
+        // Nothing is beneath what isn't a directory.
+        if !directory {
+            continue;
+        }
         let target = match entry_at(&real, mounts) {
             Entry::Symlink(target) => target,
             entry => {
@@ -2346,14 +2344,14 @@ fn leads_to(path: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
         if followed > MOST_SYMLINKS {
             return Vec::new();
         }
+        if let Some(next) = through(&real, &left) {
+            add(&mut reached, next);
+        }
         // The directory that holds the symlink, which an absolute target
         // leaves for the root.
         real.pop();
         directory = true;
         left = target.join(left);
-        if let Some(next) = joined(&real, &left) {
-            add(&mut reached, next);
-        }
     }
     add(&mut reached, real);
     reached
@@ -2366,9 +2364,10 @@ fn leads_to(path: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
 /// and each mount beneath that path takes it for its whole root, so that a
 /// rule covers its path and everything under it. A file share serves only
 /// its own path. Each rule ranks by how many names its guest path has.
-/// In the same way, it covers each path that [`leads_to`] finds its path
-/// leads to, ranked by that path's own names. One outside every share and
-/// persisted state holds none of your files, so it covers no mount.
+/// In the same way, a `-` rule covers each path that [`leads_to`] finds its
+/// path leads to, ranked by that path's own names. One outside every share
+/// and persisted state holds none of your files, so it covers no mount. A
+/// `+` rule follows no symlink, because the agent may have made it.
 ///
 /// A rule that covers no mount is an error that names its path. Until the
 /// share server's rules can hold there, so is one that covers persisted
@@ -2431,7 +2430,10 @@ fn place_rule(
         )));
     }
     let nul = |_| error("its path holds a NUL".to_owned());
-    let reached = leads_to(&path, mounts);
+    let reached = match rule.allow {
+        true => Vec::new(),
+        false => leads_to(&path, mounts),
+    };
     for path in std::iter::once(&path).chain(&reached) {
         let covered = covering(path, mounts);
         if covered.iter().any(|(index, _)| mounts[*index].kept) {
@@ -3015,9 +3017,10 @@ mod tests {
         assert_eq!(absolute.unwrap()[0], pairs(&[("-read:4", ".env")]));
     }
 
-    // spec(PERMISSIONS): A rule also covers what its path leads to through symlinks in shares, as they are when the run starts, and the path after each symlink on the way.
+    // spec(PERMISSIONS): A `-` rule also covers what its path leads to through symlinks in shares, as they are when the run starts, and the path after each symlink on the way.
     // spec(PERMISSIONS): So if `.github` is a symlink to `ci/github`, `-write:.github/workflows` covers `ci/github/workflows` too.
     // spec(PERMISSIONS): What a symlink leads to outside every share and persisted state holds none of your files, so it adds nothing to the rule.
+    // spec(PERMISSIONS): A `+` rule doesn't follow symlinks, so a symlink the agent made can't widen what it allows.
     #[test]
     fn a_run_s_rule_also_covers_what_its_path_leads_to_through_symlinks() {
         let root = std::env::temp_dir().join(format!("ap-run-symlinks-{}", std::process::id()));
@@ -3038,14 +3041,18 @@ mod tests {
             // A `..` after a symlink goes up from where that one leads.
             ("ci/github", "current"),
             ("current/../secret", "up"),
+            // A symlink after a `..` through a directory.
+            ("config/../chain", "back"),
             // Into another share, and out of every share.
             ("../lib/docs", "docs"),
             ("/etc", "system"),
-            // Around a loop, and up from a file, lead nowhere.
+            // Around a loop, and up from a file or a file share, lead
+            // nowhere.
             ("loop", "loop"),
             ("b", "a"),
             ("a", "b"),
             ("config/file/../env", "through"),
+            ("/srv/todo.md/x/../../../home/agent/work/secret", "past"),
             // Into persisted state.
             ("/home/agent/.claude/projects", "sessions"),
         ] {
@@ -3062,6 +3069,7 @@ mod tests {
                 ..mount("/home/agent/lib", true, false)
             },
             mount("/home/agent/.claude/projects", true, true),
+            mount("/srv/todo.md", false, false),
         ];
         let rules = [
             "-write:.github/workflows",
@@ -3073,6 +3081,9 @@ mod tests {
             "-write:loop/x",
             "-write:a/x",
             "-write:through",
+            "-write:back/github",
+            "-write:past",
+            "+write:.github/workflows",
         ];
         let placed_in = |rules: &[&str]| placed(rules, "/home/agent/work", false, &mounts);
         let in_work = [
@@ -3090,11 +3101,18 @@ mod tests {
             ("-write:5", "loop/x"),
             ("-write:5", "a/x"),
             ("-write:4", "through"),
+            ("-write:5", "back/github"),
+            ("-write:5", "chain/github"),
+            ("-write:5", "hop/github"),
+            ("-write:5", "ci/github"),
+            ("-write:4", "past"),
+            // A `+` rule covers only its own path.
+            ("+write:5", ".github/workflows"),
         ];
         let in_lib = [("-write:5", "docs/api")];
         assert_eq!(
             placed_in(&rules).unwrap(),
-            [pairs(&in_work), pairs(&in_lib), Vec::new()]
+            [pairs(&in_work), pairs(&in_lib), Vec::new(), Vec::new()]
         );
         // A rule there isn't built yet, wherever its path leads to it from.
         assert_eq!(

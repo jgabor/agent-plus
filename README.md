@@ -26,6 +26,9 @@ desktop. Your real harness configuration is never touched.
 
 ## Getting started
 
+This section is a quick tour. The [documentation](docs/_index.md) covers
+each step in more depth.
+
 ### Install
 
 Installation instructions will come with the first release. `ap` will ship

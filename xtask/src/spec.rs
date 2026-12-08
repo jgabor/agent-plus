@@ -301,7 +301,7 @@ fn is_separator(line: &str) -> bool {
 }
 
 /// Returns a list item's text, and its number if it is numbered.
-fn list_item(line: &str) -> Option<(&str, Option<&str>)> {
+pub fn list_item(line: &str) -> Option<(&str, Option<&str>)> {
     for marker in ["- ", "* ", "+ "] {
         if let Some(item) = line.strip_prefix(marker) {
             return Some((item, None));
@@ -312,13 +312,13 @@ fn list_item(line: &str) -> Option<(&str, Option<&str>)> {
     Some((item, Some(&line[..digits])))
 }
 
-fn backticks(bytes: &[u8]) -> usize {
+pub fn backticks(bytes: &[u8]) -> usize {
     bytes.iter().take_while(|b| **b == b'`').count()
 }
 
 /// Finds the end of the code span that a run of `length` backticks opens. A
 /// run with no matching close opens no span, and is literal text.
-fn closing_run(bytes: &[u8], from: usize, length: usize) -> Option<usize> {
+pub fn closing_run(bytes: &[u8], from: usize, length: usize) -> Option<usize> {
     let mut at = from;
     while at < bytes.len() {
         if bytes[at] == b'`' {

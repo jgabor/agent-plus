@@ -64,6 +64,7 @@ fn clean_workspace_passes() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let out = stdout(&output);
     for line in [
+        "pass docs",
         "pass format",
         "pass lint",
         "pass lint-macos",
@@ -72,6 +73,101 @@ fn clean_workspace_passes() {
     ] {
         assert!(out.contains(line), "missing {line:?} in {out:?}");
     }
+}
+
+/// An em dash, which AGENTS.md rules out of the documents.
+const DASH: char = '\u{2014}';
+
+/// A line of `columns` columns: `start`, then a word repeated to fill it.
+fn long(start: &str, columns: usize) -> String {
+    let mut line = start.to_string();
+    while line.len() < columns {
+        line.push_str(" word");
+    }
+    line.truncate(columns);
+    line
+}
+
+/// Each document that the `docs` check reads breaks one of its rules or
+/// more, on lines beside those that keep them. A line of code, a table row,
+/// and a link or URL alone on its line can't be broken, so they pass however
+/// long they are, and so do links in code and to what exists.
+#[test]
+fn the_gate_fails_each_break_of_the_documents_rules() {
+    let root = workspace("docs", GOOD);
+    let wide = long("Prose", 81);
+    let agents = [
+        "# Agents",
+        "",
+        "## Kept heading",
+        "",
+        "## Kept heading",
+        "",
+        &wide,
+        &format!("A dash {DASH} which AGENTS.md rules out."),
+        "See [a file](gone.md), [an anchor](#nowhere), and [one](HARNESS.md#gone).",
+        "See [the first](#kept-heading), [the second](#kept-heading-1), and [the",
+        "other](HARNESS.md#other-heading), [a directory](harness/tasks/), [a",
+        "brief](harness/tasks/brief.md#brief), and [a site](https://example.com/x).",
+        "Code isn't read, as in `[a file](gone.md)` and ``[an anchor](#nowhere)``.",
+        "",
+        "```text",
+        &long("[A fenced line](gone.md)", 90),
+        "```",
+        "",
+        &long("    An indented line", 90),
+        "",
+        &long("| A table row |", 90),
+        "|---|",
+        "",
+        &long("https://example.com/", 90).replace(' ', "/"),
+        &format!(
+            "- **[A link in a list]({})**",
+            long("https://example.com/", 90).replace(' ', "/")
+        ),
+        &long("- A list item", 80),
+        "",
+    ]
+    .join("\n");
+    let brief = [
+        "# Brief",
+        "",
+        "See [the rules](../../AGENTS.md#kept-heading), and [a file](../AGENTS.md).",
+        "",
+    ]
+    .join("\n");
+    let documents = [
+        ("SPEC.md", format!("# A\n\nOne {DASH} two.\n")),
+        ("README.md", format!("# Readme\n\n{}\n", long("Prose", 85))),
+        ("HARNESS.md", "# Harness\n\n## Other heading\n\nKept.\n".into()),
+        ("AGENTS.md", agents),
+        ("harness/tasks/brief.md", brief),
+    ];
+    for (file, text) in &documents {
+        common::write(&root, file, text);
+    }
+    let output = xtask(&root, &["gate"]);
+    let (out, err) = (stdout(&output), stderr(&output));
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(out.contains("fail docs\n"), "{out:?}");
+    let findings: Vec<&str> = err
+        .lines()
+        .filter_map(|line| line.strip_prefix("docs: "))
+        .collect();
+    assert_eq!(
+        findings,
+        [
+            "SPEC.md:3: an em dash",
+            "README.md:3: a line of 85 columns, over 80",
+            "AGENTS.md:7: a line of 81 columns, over 80",
+            "AGENTS.md:8: an em dash",
+            "AGENTS.md:9: a link to `gone.md`, which doesn't exist",
+            "AGENTS.md:9: a link to `#nowhere`, which no heading in AGENTS.md makes",
+            "AGENTS.md:9: a link to `HARNESS.md#gone`, which no heading in HARNESS.md makes",
+            "harness/tasks/brief.md:3: a link to `../AGENTS.md`, which doesn't exist",
+        ],
+        "{err}"
+    );
 }
 
 #[test]

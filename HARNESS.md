@@ -283,8 +283,9 @@ Each overhead is the lesser of two runs, because a guest now and then touches
 what a desktop costs before its first use. It reads about 0.1 MiB, and its
 target leaves room for noise. Both agents start in `/tmp` with `WORKDIR`,
 because the fake harness lists every file under its working directory, and
-the desktop tier's `/home/agent` holds the standard tier's toolchains. The bench's stores start with the tree's copy of each pinned OS
-layer that T1 fetched, so the desktop agent downloads none of them again.
+the desktop tier's `/home/agent` holds the standard tier's toolchains. The
+bench's stores start with the tree's copy of each pinned OS layer that T1
+fetched, so the desktop agent downloads none of them again.
 
 ## Floors
 
@@ -339,7 +340,7 @@ journey step names the floor it needs with its `floor` field in
 
 | Tier | Runs | Trigger | Model spend |
 |---|---|---|---|
-| T0 | Format, lint for Linux and macOS, unit tests, spec quotes, and floors | Every gate | No |
+| T0 | Format, lint for Linux and macOS, unit tests, spec quotes, floors, and the documents' rules | Every gate | No |
 | T1 | The real `ap` and a real microVM, with the fake harness | Every gate | No |
 | T2 | Real Claude Code and Codex in the guest, at their pins, with no credentials | Adapter changes, and nightly | No |
 | T3 | A real model turn, on the cheapest model | Nightly, and before a release | Yes |
@@ -384,6 +385,17 @@ gate on Linux runs them all. Of
 which the bench, the journey, the nightly job, the gate, `merge`, `gaps`,
 `record`, and `roadmap` can each do. The gate can't run a test on macOS, so
 the [Mac check](#mac-check) runs them there each night.
+
+**Documents.** The gate's `docs` check holds SPEC.md, README.md, HARNESS.md,
+AGENTS.md, and the Markdown files in `harness/tasks/` to the rules that
+AGENTS.md sets for them. It fails a line over 80 columns outside fenced and
+indented code and table rows, unless the line is one link or URL that can't
+be broken: past its indentation and any list marker, it has no space but in
+a link's text. It fails an em dash anywhere. Outside code, it fails a link
+to a relative path that doesn't exist, and a link to an `#anchor` that no
+heading in its Markdown file makes, with anchors made as GitHub makes them.
+A link with a scheme, such as `https:`, leaves the repository, so it isn't
+checked. It prints each finding on stderr, then `pass docs` or `fail docs`.
 
 **Spec findings first.** Before the tests, the gate checks what in its
 `spec` check needs no test result: a quote or a waiver that matches no
@@ -1681,7 +1693,8 @@ ends with a link to it. The details have four parts:
 
 The details show each command with how many of its promises are proven. Its
 promises are those under its own heading in SPEC.md, and under each heading
-that its entry says specifies it, as in "[Build](#build) specifies `ap build`".
+that its entry says specifies it, as in
+`` [Build](#build) specifies `ap build` ``.
 A pointer that names no heading fails the gate's `spec` check.
 
 The same inputs give the same text, and the nightly job leaves a body that

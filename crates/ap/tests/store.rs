@@ -445,6 +445,32 @@ fn a_layer_is_stored_as_it_downloads_without_holding_it() {
 }
 
 #[test]
+fn a_layer_download_that_ends_early_starts_over_in_a_file_of_its_own() {
+    let server = Server::start(|_| {
+        vec![
+            ("/minimal.erofs", ends_early(BODY)),
+            ("/minimal.erofs", ok(BODY)),
+        ]
+    });
+    let root = empty_root("layer-ends-early");
+    let layers = ::store::Layers::new(&root);
+    let url = server.url("/minimal.erofs");
+    let pin = Pin {
+        url: &url,
+        sha256: BODY_SHA256,
+    };
+
+    assert!(fetch::layer(&layers, &trusting_client(), &pin, 3).unwrap());
+    assert_eq!(server.requests(), 2);
+    assert_eq!(layers.get(BODY_SHA256).unwrap(), BODY);
+    assert_eq!(
+        files(&root),
+        [root.join("zstd-layers").join(BODY_SHA256)],
+        "no temporary file may remain"
+    );
+}
+
+#[test]
 fn a_layer_whose_digest_is_not_the_pin_is_refused_and_not_stored() {
     let server = Server::start(|_| vec![("/minimal.erofs", ok(BODY))]);
     let root = empty_root("layer-wrong-digest");

@@ -85,6 +85,10 @@ const ELF_MAGIC: &[u8] = b"\x7fELF";
 const PT_INTERP: u32 = 3;
 const PROGRAM_HEADER_MIN: usize = 56;
 
+/// How long a computer-use request may take to arrive whole, from when the
+/// guest opens its connection. The vsock device holds a whole frame until
+/// the host reads it, so only a guest that stops sending one takes longer.
+const ARRIVAL: Duration = Duration::from_secs(5);
 /// How many frames of output may wait for the user's terminal. Past this the
 /// guest waits too, so a slow reader can't fill the host's memory.
 const OUTPUT_WINDOW: usize = 16;
@@ -808,7 +812,9 @@ fn boot_machine(
     let waker = guest
         .input
         .map_or_else(Arc::default, |input| Arc::clone(&input.waker));
-    // Only a machine with a desktop waits for its screen.
+    // Only a machine with a desktop waits for its screen, and offers the
+    // pixel-level tools that a computer-use request which never arrives
+    // whole would hold up.
     let alarm = Alarm::start(Arc::clone(&waker), parts.display.is_some());
     let mut machine = Machine::new(
         vm.memory(),
@@ -975,20 +981,23 @@ struct Machine<'vm, F, I> {
     /// host has come with it. There is one at a time.
     computing: Option<(Connection, Computing)>,
     /// The connections that asked for a computer-use tool while another was
-    /// carried out, the first first. The vsock device bounds them.
-    waiting: VecDeque<Connection>,
+    /// carried out, the first first, each with the time its request has to
+    /// arrive whole by. The vsock device bounds them.
+    waiting: VecDeque<(Connection, Instant)>,
     /// What tells the time, and wakes the machine when a wait for the screen
-    /// to settle has come to an end.
+    /// to settle, or for a computer-use request to arrive whole, has come to
+    /// an end.
     clock: Box<dyn Clock + 'vm>,
 }
 
-/// The time, and an alarm, for a wait for the screen to settle, which ends
-/// on time though the guest does nothing.
+/// The time, and an alarm, for a wait for the screen to settle, or for a
+/// computer-use request to arrive whole, which ends on time though the guest
+/// does nothing.
 trait Clock {
     fn now(&self) -> Instant;
     /// Has [`Ports::woken`] run at `at`, or soon after, in place of any
-    /// time set before.
-    fn wake_at(&self, at: Instant);
+    /// time set before, or at no time for `None`.
+    fn wake_at(&self, at: Option<Instant>);
 }
 
 /// A [`Clock`] whose alarm a thread of its own rings, through a [`Waker`],
@@ -1044,9 +1053,9 @@ impl Clock for Alarm {
         Instant::now()
     }
 
-    fn wake_at(&self, time: Instant) {
+    fn wake_at(&self, time: Option<Instant>) {
         let mut at = self.0.at.lock().unwrap_or_else(PoisonError::into_inner);
-        at.0 = Some(time);
+        at.0 = time;
         self.0.set.notify_all();
     }
 }
@@ -1061,8 +1070,9 @@ impl Drop for Alarm {
 
 /// How far the host has come with a computer-use request.
 enum Computing {
-    /// What the guest has sent of its frame so far.
-    Reading(Vec<u8>),
+    /// What the guest has sent of its frame so far, and the time the frame
+    /// has to arrive whole by.
+    Reading(Vec<u8>, Instant),
     /// The reports still to hand to the keyboard or the pointer, the first
     /// first, each a sequence of events that the device ends with a report.
     Pressing(VecDeque<(Kind, Vec<InputEvent>)>),
@@ -1226,7 +1236,10 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                     self.opening = Some((connection, Vec::new()))
                 }
                 OPEN_PORT => self.vsock.reset(connection),
-                COMPUTER_PORT => self.waiting.push_back(connection),
+                COMPUTER_PORT => {
+                    let by = self.clock.now() + ARRIVAL;
+                    self.waiting.push_back((connection, by));
+                }
                 _ if self.connection.is_none() => self.connection = Some(connection),
                 _ => self.vsock.close(connection),
             }
@@ -1333,9 +1346,9 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
     fn serve_computer(&mut self) {
         loop {
             if self.computing.is_none()
-                && let Some(next) = self.waiting.pop_front()
+                && let Some((next, by)) = self.waiting.pop_front()
             {
-                self.computing = Some((next, Computing::Reading(Vec::new())));
+                self.computing = Some((next, Computing::Reading(Vec::new(), by)));
             }
             let Some((connection, computing)) = self.computing.take() else {
                 return;
@@ -1350,10 +1363,11 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
     /// it once it has all come, hands its reports to the keyboard or the
     /// pointer as they have room, waits for the screen to settle, and sends
     /// the answer, then closes the connection. One that ends before its
-    /// answer is sent, or that comes before the init's request is sent or
-    /// after the machine is finished, is reset. A guest that keeps its
-    /// connection open both ways gets its whole answer. Returns whether the
-    /// request is over, and otherwise keeps it in `computing`.
+    /// answer is sent, that hasn't arrived whole by its time, or that comes
+    /// before the init's request is sent or after the machine is finished, is
+    /// reset. A guest that keeps its connection open both ways gets its whole
+    /// answer. Returns whether the request is over, and otherwise keeps it in
+    /// `computing`.
     fn serve_request(&mut self, connection: Connection, mut computing: Computing) -> bool {
         if !self.ready || self.run_frame.is_some() || self.finished {
             self.vsock.reset(connection);
@@ -1361,19 +1375,27 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
         }
         loop {
             computing = match computing {
-                Computing::Reading(mut frame) => {
+                Computing::Reading(mut frame, by) => {
                     let mut buffer = [0; 4096];
                     let len = self.vsock.recv(connection, &mut buffer);
                     frame.extend_from_slice(&buffer[..len]);
                     match frame_is_complete(&frame) {
-                        true => self.carry_out(&frame),
-                        false if len > 0 => Computing::Reading(frame),
-                        false if self.vsock.guest_finished(connection) => {
+                        true => {
+                            self.clock.wake_at(None);
+                            self.carry_out(&frame)
+                        }
+                        false if len > 0 => Computing::Reading(frame, by),
+                        false
+                            if self.vsock.guest_finished(connection)
+                                || self.clock.now() >= by =>
+                        {
+                            self.clock.wake_at(None);
                             self.vsock.reset(connection);
                             return true;
                         }
                         false => {
-                            self.computing = Some((connection, Computing::Reading(frame)));
+                            self.clock.wake_at(Some(by));
+                            self.computing = Some((connection, Computing::Reading(frame, by)));
                             return false;
                         }
                     }
@@ -1390,7 +1412,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                     Settle::Settled => answer(&[ToGuest::Done]),
                     Settle::Unsettled => answer(&[ToGuest::Unsettled]),
                     Settle::Until(at) => {
-                        self.clock.wake_at(at);
+                        self.clock.wake_at(Some(at));
                         self.computing = Some((connection, Computing::Settling(settling)));
                         return false;
                     }
@@ -2348,6 +2370,7 @@ mod tests {
     /// The guest ports of the connections that ask for a computer-use tool.
     const COMPUTING: u32 = 5006;
     const MORE_COMPUTING: u32 = 5007;
+    const LAST_COMPUTING: u32 = 5008;
 
     fn table(queue: u16) -> u64 {
         0x1_0000 * (u64::from(queue) + 1)
@@ -2390,8 +2413,8 @@ mod tests {
             self.0.now.get()
         }
 
-        fn wake_at(&self, at: Instant) {
-            self.0.alarm.set(Some(at));
+        fn wake_at(&self, at: Option<Instant>) {
+            self.0.alarm.set(at);
         }
     }
 
@@ -3485,6 +3508,42 @@ mod tests {
         driver.ring();
         assert_eq!(driver.received(MORE_COMPUTING), frames(&[ToGuest::Done]));
         assert!(driver.shut_down(MORE_COMPUTING));
+    }
+
+    // spec(OS): A program in the guest that starts to ask for a pixel-level tool, and hasn't finished asking 5 seconds later, gets no answer, so it holds up the calls after it for 5 seconds at most.
+    #[test]
+    fn a_computer_use_request_that_never_finishes_arriving_is_reset_at_the_limit() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started_desktop(&memory, &input);
+        let started = driver.now();
+        let mut frame = Vec::new();
+        ToHost::Computer(Computer::Screenshot)
+            .write(&mut frame)
+            .unwrap();
+        // Two requests stop part of the way, and a whole one comes after.
+        for port in [COMPUTING, MORE_COMPUTING] {
+            driver.connect(port, COMPUTER_PORT);
+            driver.packet(port, COMPUTER_PORT, OP_RW, 0, &frame[..3]);
+        }
+        let answer = ask(&mut driver, LAST_COMPUTING, Computer::PointerMove(at(1, 1)));
+        assert_eq!(answer, (Vec::new(), false));
+        assert_eq!(driver.alarm(), Some(started + ARRIVAL));
+        // Waking early changes nothing.
+        driver.hands.now.set(started + ARRIVAL - Duration::from_nanos(1));
+        driver.woken();
+        assert!(!driver.was_reset(COMPUTING));
+        // Both partial requests started together, so they end together.
+        driver.ring();
+        for port in [COMPUTING, MORE_COMPUTING] {
+            assert!(driver.was_reset(port));
+            assert_eq!(driver.received(port), []);
+        }
+        // The whole one waited past its own limit, and is carried out.
+        assert_eq!(driver.alarm(), Some(started + ARRIVAL + QUIET));
+        driver.ring();
+        assert_eq!(driver.received(LAST_COMPUTING), frames(&[ToGuest::Done]));
+        assert!(driver.shut_down(LAST_COMPUTING));
     }
 
     #[test]

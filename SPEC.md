@@ -1252,7 +1252,10 @@ The VMM implements the pixel-level tools: screenshots, pointer, keyboard,
 and scrolling. Screenshots come from the guest's framebuffer, and input
 goes through virtual keyboard and pointer devices, so capture and input
 happen outside the guest. The pixel-level tools run one at a time, so a
-call that comes while another runs waits for it to return.
+call that comes while another runs waits for it to return. A program in the
+guest that starts to ask for a pixel-level tool, and hasn't finished asking
+5 seconds later, gets no answer, so it holds up the calls after it for 5
+seconds at most.
 
 | Tool | Arguments | What it does |
 |---|---|---|

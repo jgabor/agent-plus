@@ -6611,6 +6611,54 @@ fn a_plugin_with_only_hooks_codex_never_fires_keeps_a_root_plugin_json() {
     );
 }
 
+// spec(PLUGIN): In a plugin rendered for Codex, a hook handler whose `type` Codex doesn't have, such as Claude Code's `http`, is left out with a build warning that names it, because Codex loads no hooks from a hooks file that has one.
+#[test]
+fn a_hook_handler_codex_doesn_t_have_is_left_out_for_codex() {
+    let scratch = Scratch::new("plugin-codex-handler");
+    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
+    let tools = dir.join("tools");
+    claude_plugin(&tools, Some("tools"));
+    fs::remove_dir_all(tools.join("commands")).unwrap();
+    // Each group keeps the handlers of the four types Codex has.
+    let http = "{\"type\": \"http\", \"url\": \"http://localhost:8080/hook\"}";
+    let hooks = format!(
+        "{{\"hooks\": {{\"Stop\": [{{\"matcher\": \"\", \"hooks\": [{http}, {{\"type\": \
+         \"command\", \"command\": \"true\"}}, {http}]}}], \"PreToolUse\": [{{\"matcher\": \
+         \"Bash\", \"hooks\": [{http}]}}, {{\"hooks\": [{{\"type\": \"mcp_tool\", \"server\": \
+         \"notes\", \"tool\": \"note\"}}, {{\"type\": \"prompt\", \"prompt\": \"Check.\"}}, \
+         {{\"type\": \"agent\", \"prompt\": \"Check.\"}}]}}]}}}}\n"
+    );
+    fs::create_dir_all(tools.join("hooks")).unwrap();
+    fs::write(tools.join("hooks/hooks.json"), hooks).unwrap();
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(scratch.agents().list().unwrap().is_empty());
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        "Agentfile:3: warning: Codex has no `http` hooks, so `ap` leaves out the plugin \
+         `tools`'s `http` hooks on `Stop`\n\
+         Agentfile:3: warning: Codex has no `http` hooks, so `ap` leaves out the plugin \
+         `tools`'s `http` hooks on `PreToolUse`\n"
+    );
+    let at = format!("{CODEX_PLUGINS}/tools/local");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    assert!(found.contains_key(".codex-plugin/plugin.json"), "{found:?}");
+    let hooks = match &found["hooks/hooks.json"] {
+        common::erofs::Entry::File(_, bytes) => String::from_utf8(bytes.clone()).unwrap(),
+        entry => panic!("hooks/hooks.json is {entry:?}"),
+    };
+    assert_eq!(
+        hooks,
+        "{\n  \"hooks\": {\n    \"Stop\": [{\"matcher\": \"\", \"hooks\": [{\"type\": \
+         \"command\", \"command\": \"true\"}]}],\n    \"PreToolUse\": [{\"matcher\": \"Bash\", \
+         \"hooks\": []}, {\"hooks\": [{\"type\": \"mcp_tool\", \"server\": \"notes\", \"tool\": \
+         \"note\"}, {\"type\": \"prompt\", \"prompt\": \"Check.\"}, {\"type\": \"agent\", \
+         \"prompt\": \"Check.\"}]}]\n  }\n}\n"
+    );
+}
+
 // spec(PLUGIN): In a plugin rendered with `.codex-plugin/plugin.json`, each `SKILL.md` inside a skill, no more than 6 folders below `skills/` and in no hidden folder, is checked as a skill of its own, because Codex lists it as one: an invalid one fails the build, and its name joins the check for two components with one name.
 #[test]
 fn a_skill_inside_a_skill_of_a_codex_plugin_is_checked_as_one() {

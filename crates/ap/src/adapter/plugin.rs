@@ -151,6 +151,18 @@ pub fn own(harness: Harness, format: Format) -> bool {
     )
 }
 
+/// The files and folders that `harness` would read a component of a plugin
+/// in its own format from, each with how many folders below it the harness
+/// could reach one: below `skills`, only the folder of a skill, because
+/// what is inside it is the skill's own.
+pub fn own_places(harness: Harness) -> impl Iterator<Item = (&'static str, usize)> {
+    let places: &[&str] = match harness {
+        Harness::Claude => &CLAUDE_LOCATIONS,
+        Harness::Codex => &CODEX_LOCATIONS,
+    };
+    (places.iter()).map(|&place| (place, if place == "skills" { 1 } else { usize::MAX }))
+}
+
 /// The warnings for `plugin`, in `harness`'s own format: its hooks, which
 /// Codex loads none of from a root `plugin.json`.
 pub fn own_warnings(harness: Harness, plugin: &Plugin) -> Vec<String> {

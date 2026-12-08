@@ -6523,6 +6523,64 @@ fn a_plugin_the_reader_rejects_fails_and_names_its_line_and_file() {
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
+// spec(PLUGIN): In a plugin in the harness's own format, which `ap` installs as it is, a symlink at or above a file or folder that the harness would read a component from, such as `hooks -> elsewhere`, or in such a folder, such as `skills/<name> -> elsewhere`, is an error that names it, because `ap` reads no component through a symlink.
+// spec(PLUGIN): A symlink inside a skill's folder is a file of the skill, and stays.
+#[test]
+fn a_symlink_to_a_component_of_a_plugin_in_the_harness_s_own_format_fails() {
+    let scratch = Scratch::new("plugin-own-symlink");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nPLUGIN ./tools\n");
+    let tools = dir.join("tools");
+    claude_plugin(&tools, Some("tools"));
+    symlink("../../server.sh", tools.join("skills/lint/run")).unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let at = format!("{CLAUDE_PLUGINS}/1");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    assert_eq!(
+        found["skills/lint/run"],
+        common::erofs::Entry::Symlink(b"../../server.sh".to_vec())
+    );
+
+    // Claude Code would read the hooks in `evil/hooks.json` through the
+    // symlink, and so would a skill or a command through one in its folder.
+    fs::create_dir_all(tools.join("evil")).unwrap();
+    fs::write(tools.join("evil/hooks.json"), "{\"hooks\": {}}\n").unwrap();
+    let links = [
+        ("evil", "hooks"),
+        ("../evil", "skills/more"),
+        ("../../evil", "commands/sub/more"),
+    ];
+    for (target, link) in links {
+        let link = tools.join(link);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(target, &link).unwrap();
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(1));
+        let message = stderr(&output);
+        assert_eq!(message.lines().count(), 1, "{message}");
+        assert!(message.starts_with("Agentfile:3: "), "{message}");
+        let named = format!("{}: ", link.display());
+        assert!(message.contains(&named), "{message}");
+        fs::remove_file(&link).unwrap();
+    }
+    assert!(scratch.agents().list().unwrap().is_empty());
+
+    let scratch = Scratch::new("plugin-own-symlink-codex");
+    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
+    let tools = dir.join("tools");
+    agent_plugin(&tools, "tools");
+    fs::rename(tools.join("skills"), tools.join("evil")).unwrap();
+    symlink("evil", tools.join("skills")).unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    let named = format!("{}: ", tools.join("skills").display());
+    assert!(message.contains(&named), "{message}");
+    assert!(scratch.agents().list().unwrap().is_empty());
+}
+
 // spec(PLUGIN): `ap` translates it for the harness set by `AGENT`, whatever format the plugin was written in.
 // spec(Build): **Translation.** The harness adapter renders `SYSTEM`, `PLUGIN`, `SKILL`, and `MCP` into the harness's own files.
 // spec(Build): Anything it cannot translate is a build warning.

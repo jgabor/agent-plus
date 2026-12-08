@@ -199,7 +199,8 @@ impl Layer {
     /// With names, it is a marketplace, read from the harness's own manifest
     /// first, and the names pick its entries, each a directory in it. A
     /// plugin in the harness's own format is put there as it is, with the
-    /// manifest the adapter gives one that needs it, and one in another
+    /// manifest the adapter gives one that needs it, unless the harness
+    /// would read a component through a symlink in it, and one in another
     /// format as [`crate::adapter::plugin::translate`] renders it, as
     /// SPEC.md's `PLUGIN` says. The layer's warnings name each component
     /// the harness has no equivalent for.
@@ -330,6 +331,19 @@ impl Layer {
                 extensions::plugin::read(&name, paths, harness, |path| read(&inside(path)))
                     .map_err(|error| plugin_error(error, |path| at(&inside(path)), &shown))?;
             if crate::adapter::plugin::own(harness, plugin.format) {
+                // The plugin goes in as it is, so the harness would read a
+                // component through a symlink that the reader didn't follow.
+                let link = crate::adapter::plugin::own_places(harness)
+                    .find_map(|(place, depth)| symlink_at(&tree, place, depth));
+                if let Some(link) = link {
+                    return Err(io::Error::other(format!(
+                        "{}: {} would read a component of the plugin `{}` through this \
+                         symlink, and `ap` reads none through one",
+                        at(&inside(&String::from_utf8_lossy(&link))),
+                        crate::adapter::reserved(harness).harness,
+                        plugin.name
+                    )));
+                }
                 let has_one = files.contains_key(&inside(extensions::plugin::CLAUDE_CODE));
                 if let Some((path, manifest)) =
                     crate::adapter::plugin_manifest(harness, &plugin.name, has_one)
@@ -679,17 +693,51 @@ fn mcp_error(error: extensions::mcp::Error, at: impl Fn(&str) -> String, shown: 
 /// the first symlink above it, so that nothing is left that a reader of
 /// `path` could reach.
 fn clear(entries: &mut BTreeMap<Vec<u8>, Entry>, path: &str) {
-    let (name, rest) = match path.split_once('/') {
-        Some((name, rest)) => (name.as_bytes(), Some(rest)),
-        None => (path.as_bytes(), None),
-    };
-    match (entries.get_mut(name), rest) {
-        (Some(Entry::Dir(_, inside)), Some(rest)) => clear(inside, rest),
-        (Some(Entry::Symlink(_)), Some(_)) | (Some(_), None) => {
-            entries.remove(name);
+    let path = symlink_at(entries, path, 0).unwrap_or_else(|| path.as_bytes().to_vec());
+    take(entries, &path);
+}
+
+/// The path of the first symlink that a reader of `place`, relative to
+/// `entries`, would follow: one at or above it, or, when it is a folder,
+/// one no more than `depth` folders below it.
+fn symlink_at(entries: &BTreeMap<Vec<u8>, Entry>, place: &str, depth: usize) -> Option<Vec<u8>> {
+    let mut path = Vec::new();
+    let mut entries = entries;
+    for name in place.split('/') {
+        join(&mut path, name.as_bytes());
+        match entries.get(name.as_bytes())? {
+            Entry::Symlink(_) => return Some(path),
+            Entry::Dir(_, inside) => entries = inside,
+            Entry::File(..) => return None,
         }
-        _ => {}
     }
+    symlink_below(entries, &mut path, depth)
+}
+
+/// The path of the first symlink in `entries`, which are at `path`, no
+/// more than `depth` folders below it.
+fn symlink_below(
+    entries: &BTreeMap<Vec<u8>, Entry>,
+    path: &mut Vec<u8>,
+    depth: usize,
+) -> Option<Vec<u8>> {
+    if depth == 0 {
+        return None;
+    }
+    for (name, entry) in entries {
+        let len = path.len();
+        join(path, name);
+        let found = match entry {
+            Entry::Symlink(_) => Some(path.clone()),
+            Entry::Dir(_, inside) => symlink_below(inside, path, depth - 1),
+            Entry::File(..) => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+        path.truncate(len);
+    }
+    None
 }
 
 /// Takes the entry at `path`, relative to `entries`, out of the tree.

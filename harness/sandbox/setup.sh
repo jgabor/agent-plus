@@ -1,13 +1,17 @@
 #!/bin/sh
 # Readies a fresh boat.dev sandbox to run `cargo xtask gate` on a clone of this
-# repository in ~/agent-plus, as Worker in HARNESS.md says. It runs as the
-# sandbox's user, who can use sudo:
+# repository in ~/agent-plus, as Worker in HARNESS.md says. It runs from a
+# file, as the sandbox's user, who can use sudo:
 #
-#     boat ssh <sandbox> sh -s < harness/sandbox/setup.sh
+#     boat new --no-env --file /tmp/setup.sh=harness/sandbox/setup.sh ...
+#     boat ssh <sandbox> sh /tmp/setup.sh
 #
-# A stop keeps the disk but not /tmp, /var/tmp, or ~/.cache, and a resume or a
-# fork boots that disk again. So nothing here goes in those three, and each
-# setting is written where a boot reads it, as well as set now.
+# Not with `sh -s`, because a command here that reads its input would take the
+# rest of the script.
+#
+# A stop keeps the disk but not /tmp, /var/tmp, or ~/.cache, and a fork boots
+# that disk again, as a resume can. So nothing here goes in those three, and
+# each setting is written where a boot reads it, as well as set now.
 #
 # The sandbox's image holds rustup, a C linker, libxkbcommon, and XWayland.
 set -eu
@@ -22,7 +26,7 @@ sudo DEBIAN_FRONTEND=noninteractive \
 echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
   sudo tee /etc/udev/rules.d/99-agent-plus-kvm.rules >/dev/null
 sudo udevadm control --reload-rules
-sudo udevadm trigger --name-match=kvm
+sudo udevadm trigger --settle --name-match=kvm
 
 # Ubuntu's AppArmor lets a plain process make a user namespace, but not write
 # its id maps. The share owner test runs its server as another uid in one.

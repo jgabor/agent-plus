@@ -1898,10 +1898,9 @@ impl XdgShellHandler for State {
         }
     }
 
-    /// A popup goes where its positioner puts it, which it learns when it
-    /// first commits.
-    fn new_popup(&mut self, popup: PopupSurface, positioner: PositionerState) {
-        popup.with_pending_state(|state| state.geometry = positioner.get_geometry());
+    /// A popup goes where its positioner puts it, as Smithay has it, which
+    /// it learns when it first commits.
+    fn new_popup(&mut self, popup: PopupSurface, _: PositionerState) {
         // An error means that the popup's parent has gone, and the popup
         // shows nowhere.
         let _ = self.popups.track_popup(PopupKind::Xdg(popup));
@@ -1911,7 +1910,10 @@ impl XdgShellHandler for State {
     fn grab(&mut self, _: PopupSurface, _: WlSeat, _: Serial) {}
 
     fn reposition_request(&mut self, popup: PopupSurface, positioner: PositionerState, token: u32) {
-        popup.with_pending_state(|state| state.geometry = positioner.get_geometry());
+        popup.with_pending_state(|state| {
+            state.geometry = positioner.get_geometry();
+            state.positioner = positioner;
+        });
         popup.send_repositioned(token);
     }
 
@@ -2114,9 +2116,13 @@ mod tests {
         );
     }
 
+    /// A place on the screen, `width` by `height` at `x` and `y`.
+    fn place(x: i32, y: i32, width: i32, height: i32) -> Rectangle<i32, Logical> {
+        Rectangle::new((x, y).into(), (width, height).into())
+    }
+
     #[test]
     fn what_moved_is_where_each_surface_that_came_went_moved_or_grew_was_and_is() {
-        let place = |x, y, width, height| Rectangle::new((x, y).into(), (width, height).into());
         let before = [
             ('a', place(0, 0, 10, 10)),
             ('b', place(5, 5, 2, 2)),
@@ -2131,43 +2137,32 @@ mod tests {
             // Another surface where one went.
             ('f', place(20, 0, 4, 4)),
         ];
-        let rect = |x, y, width, height| Rect {
-            x,
-            y,
-            width,
-            height,
-        };
+        let expected = [
+            place(5, 5, 2, 2),
+            place(20, 0, 4, 4),
+            place(0, 30, 3, 3),
+            place(6, 5, 2, 2),
+            place(0, 30, 3, 4),
+            place(40, 0, 1, 1),
+            place(20, 0, 4, 4),
+        ];
         assert_eq!(
             moved(&before, &after).collect::<Vec<_>>(),
-            [
-                rect(5, 5, 2, 2),
-                rect(20, 0, 4, 4),
-                rect(0, 30, 3, 3),
-                rect(6, 5, 2, 2),
-                rect(0, 30, 3, 4),
-                rect(40, 0, 1, 1),
-                rect(20, 0, 4, 4),
-            ]
+            expected.map(rect)
         );
     }
 
     #[test]
     fn what_moved_is_where_two_surfaces_that_changed_which_is_on_top_overlap() {
-        let place = |x, y, width, height| Rectangle::new((x, y).into(), (width, height).into());
         let (a, b, c) = (place(0, 0, 10, 10), place(5, 5, 10, 10), place(8, 0, 4, 4));
         // `a` goes over `b` and `c`, and `c` stays over `b`.
-        let moved: Vec<_> = moved(
-            &[('a', a), ('b', b), ('c', c)],
-            &[('b', b), ('c', c), ('a', a)],
-        )
-        .collect();
-        let rect = |x, y, width, height| Rect {
-            x,
-            y,
-            width,
-            height,
-        };
-        assert_eq!(moved, [rect(5, 5, 5, 5), rect(8, 0, 2, 4)]);
+        let before = [('a', a), ('b', b), ('c', c)];
+        let after = [('b', b), ('c', c), ('a', a)];
+        let expected = [place(5, 5, 5, 5), place(8, 0, 2, 4)];
+        assert_eq!(
+            moved(&before, &after).collect::<Vec<_>>(),
+            expected.map(rect)
+        );
     }
 
     #[test]

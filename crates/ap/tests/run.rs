@@ -204,7 +204,7 @@ fn bad_arguments_print_usage_and_exit_2() {
 // spec(Run): Nothing else in an Agentfile can be overridden at run time.
 #[test]
 fn run_takes_no_flag_beyond_the_ones_it_lists() {
-    let scratch = Scratch::new("flags");
+    let scratch = Scratch::new("listed-flags");
     let usage = |args: &[&str]| scratch.ap(args, &[]).status.code() == Some(2);
     // Each flag that the Run section lists is taken, and the run fails
     // later, because no agent is built.
@@ -237,11 +237,14 @@ fn run_takes_no_flag_beyond_the_ones_it_lists() {
             assert!(usage(args), "{args:?}");
         }
     }
-    // So is every flag of one letter but the three that the Run section lists.
+    // So is every flag of one letter but the three that the Run section
+    // lists, with a value or without one.
     for letter in ('a'..='z').chain('A'..='Z') {
         let flag = format!("-{letter}");
         if !["-p", "-i", "-t"].contains(&flag.as_str()) {
-            assert!(usage(&["run", "a", &flag, "x"]), "{flag}");
+            for args in [&["run", "a", &flag][..], &["run", "a", &flag, "x"]] {
+                assert!(usage(args), "{args:?}");
+            }
         }
     }
 }
@@ -1277,15 +1280,14 @@ fn a_build_context_replaced_by_a_link_to_home_shares_nothing() {
     scratch.build("context", &format!("{RUNNABLE}SHARE .\n"));
     past_checks(&scratch.ap(&["run", "context", "-p", "hi"], &[]));
     let runs = ::store::Runs::new(scratch.home.join(".local/share/ap"));
-    // The run that got past its checks records its status after `ap run`
-    // exits, so only the counts stay the same.
     let counts = || {
         (
             runs.list().unwrap().len(),
             runs.list_pending().unwrap().len(),
         )
     };
-    let ran = counts();
+    // The run is recorded, with the share it kept changes for.
+    assert_eq!(counts(), (1, 1));
     // An agent that can write to the directory above the build context
     // replaces it with a link to your home.
     let dir = scratch.root.join("context");
@@ -1299,8 +1301,8 @@ fn a_build_context_replaced_by_a_link_to_home_shares_nothing() {
             scratch.home.display()
         ),
     );
-    // No run is recorded, so nothing was shared.
-    assert_eq!(counts(), ran);
+    // No other run is recorded, so nothing was shared.
+    assert_eq!(counts(), (1, 1));
 }
 
 // spec(SHARE): `<src>` is stored relative to the build context and resolved at run time, against the directory the agent was built from, which is pinned (see [Grants](#grants)).

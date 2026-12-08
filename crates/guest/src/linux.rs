@@ -489,25 +489,35 @@ fn poll_retrying(fds: &mut [PollFd]) -> io::Result<()> {
     }
 }
 
-/// Mounts the share whose device has `tag` at `target`, which it creates.
-/// Its files keep their modes, but the guest makes no device of a device
-/// file, and runs no program as its owner.
-pub fn mount_share(tag: &str, target: &Path) -> io::Result<()> {
-    fs::create_dir_all(target)?;
-    mount_with(tag, &text(target)?, "virtiofs", MS_NOSUID | MS_NODEV, "")
-}
-
-/// Mounts the one file `name` of the share whose device has `tag` at
-/// `target`, which it creates if it is missing, as [`mount_share`] mounts a
-/// directory. The share's root is mounted only on the way, as [`staged`]
-/// says, so nothing in the guest can reach it.
-pub fn mount_file_share(tag: &str, name: &OsStr, target: &Path) -> io::Result<()> {
+/// Makes what a share mounts on at `target`, with the directories above it,
+/// where nothing is there: a directory, or an empty file for a `file` share.
+pub fn make_mountpoint(target: &Path, file: bool) -> io::Result<()> {
+    if !file {
+        return fs::create_dir_all(target);
+    }
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
     if !target.exists() {
         File::create(target)?;
     }
+    Ok(())
+}
+
+/// Mounts the share whose device has `tag` at `target`, which it makes as
+/// [`make_mountpoint`] says. Its files keep their modes, but the guest makes
+/// no device of a device file, and runs no program as its owner.
+pub fn mount_share(tag: &str, target: &Path) -> io::Result<()> {
+    make_mountpoint(target, false)?;
+    mount_with(tag, &text(target)?, "virtiofs", MS_NOSUID | MS_NODEV, "")
+}
+
+/// Mounts the one file `name` of the share whose device has `tag` at
+/// `target`, which it makes as [`make_mountpoint`] says, as [`mount_share`]
+/// mounts a directory. The share's root is mounted only on the way, as
+/// [`staged`] says, so nothing in the guest can reach it.
+pub fn mount_file_share(tag: &str, name: &OsStr, target: &Path) -> io::Result<()> {
+    make_mountpoint(target, true)?;
     let target = text(target)?;
     staged(tag, |stage| {
         let file = text(&stage.join(name))?;

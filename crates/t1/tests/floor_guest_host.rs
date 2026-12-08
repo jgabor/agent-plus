@@ -40,16 +40,17 @@ use ap::filter::Filter;
 use ap::window::Damage;
 use guest::protocol::{Button, Computer, MAX_BODY, MAX_OUTPUT, MAX_TEXT, Point, ToGuest, ToHost};
 use std::env;
-use std::ffi::{c_int, c_ulong};
+use std::ffi::{CStr, OsStr, OsString, c_int, c_ulong};
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
-use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{mem, ptr, thread};
 use t1::{guest_binary, kernel};
 use vmm::deadline::Deadline;
 use vmm::gpu::{SHARED_BYTES, Shared};
@@ -60,6 +61,7 @@ const OWNER_VMM: &str = "AP_FLOOR_OWNER_VMM";
 const OWNER_KERNEL: &str = "AP_FLOOR_OWNER_KERNEL";
 const OWNER_PROBE: &str = "AP_FLOOR_OWNER_PROBE";
 const CANARY_VARIABLE: &str = "AP_FLOOR_CANARY";
+const USER_HOME: &str = "AP_FLOOR_USER_HOME";
 const OWNER_TEST: &str = "vm_owner_process";
 const TIMEOUT: Duration = Duration::from_secs(30);
 const SHORT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1609,13 +1611,7 @@ fn check(label: &str, vmm: Vmm) -> Result<(), String> {
         .unwrap()
         .as_nanos();
     let canary = format!("canary-{nanos:x}");
-    let mut host_strings = vec![
-        canary.clone().into_bytes(),
-        root.as_os_str().as_encoded_bytes().to_vec(),
-    ];
-    if let Some(home) = env::var_os("HOME").filter(|home| home.len() > 1) {
-        host_strings.push(home.as_encoded_bytes().to_vec());
-    }
+    let host_strings = host_strings(&canary, &root);
 
     let all = cases(&tripwire);
     let names: Vec<&str> = all.iter().map(|case| case.name.as_str()).collect();
@@ -1645,6 +1641,46 @@ fn check(label: &str, vmm: Vmm) -> Result<(), String> {
         let _ = fs::remove_dir_all(&root);
     }
     result
+}
+
+/// What the scan must not find: the canary, the cases' directory, and the
+/// home of the user who runs the tests.
+fn host_strings(canary: &str, root: &Path) -> Vec<Vec<u8>> {
+    let mut strings = vec![
+        canary.as_bytes().to_vec(),
+        root.as_os_str().as_encoded_bytes().to_vec(),
+    ];
+    if let Some(home) = user_home().filter(|home| home.len() > 1) {
+        strings.push(home.into_encoded_bytes());
+    }
+    strings
+}
+
+/// The home in the passwd entry of the user who runs the tests, which the
+/// test's `HOME` doesn't decide.
+fn user_home() -> Option<OsString> {
+    // SAFETY: a passwd is pointers and integers, and all zeros is valid.
+    let mut entry: libc::passwd = unsafe { mem::zeroed() };
+    // Far more than an entry takes. One that doesn't fit has no home here.
+    let mut buffer = [0; 16 * 1024];
+    let mut found = ptr::null_mut();
+    // SAFETY: each pointer is to a local that outlives the call, and the
+    // buffer's length is its own.
+    let error = unsafe {
+        libc::getpwuid_r(
+            libc::getuid(),
+            &mut entry,
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            &mut found,
+        )
+    };
+    if error != 0 || found.is_null() {
+        return None;
+    }
+    // SAFETY: the entry was found, so its home is a C string in the buffer.
+    let home = unsafe { CStr::from_ptr(entry.pw_dir) };
+    Some(OsStr::from_bytes(home.to_bytes()).to_owned())
 }
 
 fn check_allowed_controls(case: &Case, seen: &Observation) -> Result<(), String> {
@@ -2009,6 +2045,33 @@ fn a_clean_case_passes_the_judge() {
         judge(&sample(), &clean(), b"CANARY", &[b"/host".to_vec()]),
         Ok(())
     );
+}
+
+/// A gate gives each test a `HOME` of its own, which isn't the user's. This
+/// runs the test again with `HOME` naming another directory.
+#[test]
+fn the_scan_searches_for_the_users_home_whatever_home_names() {
+    const NAME: &str = "the_scan_searches_for_the_users_home_whatever_home_names";
+    if let Some(home) = env::var_os(USER_HOME) {
+        let home = home.into_encoded_bytes();
+        let strings = host_strings("canary", Path::new("/cases"));
+        assert!(
+            strings.contains(&home),
+            "the scan doesn't search for {}",
+            String::from_utf8_lossy(&home)
+        );
+        return;
+    }
+    let home = user_home().expect("the user has a home in passwd");
+    let elsewhere = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    assert_ne!(home, elsewhere.as_os_str());
+    let status = Command::new(env::current_exe().unwrap())
+        .args([NAME, "--exact"])
+        .env("HOME", elsewhere)
+        .env(USER_HOME, &home)
+        .status()
+        .unwrap();
+    assert!(status.success(), "{status}");
 }
 
 #[test]

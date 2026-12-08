@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use store::{Runs, random_name};
+use store::{Runs, random_name, valid_run_name};
 
 /// A fresh store root for one test.
 fn store_root(test: &str) -> PathBuf {
@@ -32,6 +32,14 @@ fn a_name_the_store_has_is_picked_again() {
     assert_eq!(runs.get("k3x9q2mf").unwrap(), Some(second));
     // Only the two records are left, with no unfinished file.
     assert_eq!(fs::read_dir(root.join("runs")).unwrap().count(), 2);
+}
+
+// spec(Run): A command that takes a run accepts a name of any length, so names can get longer later.
+#[test]
+fn a_name_shorter_or_longer_than_a_new_one_names_a_run() {
+    for name in ["k", "k3x", "k3x9q2mfa1b2c3d4e5f6g7h8"] {
+        assert!(valid_run_name(name), "{name}");
+    }
 }
 
 #[test]

@@ -810,8 +810,7 @@ fn interleaved(
         let Some(band) = budget.band else {
             return Ok((base_value, candidate_value));
         };
-        // What `accepts::over_band` allows the difference to be.
-        let allowance = band.abs.max(base_value * band.pct / 100.0);
+        let allowance = band.allowance(base_value);
         let (low, high) = interval(differences);
         if high <= allowance || low > allowance || high - low <= allowance {
             return Ok((base_value, candidate_value));

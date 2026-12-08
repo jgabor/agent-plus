@@ -46,9 +46,10 @@
 //! next one needs.
 //!
 //! An X11 app's override-redirect windows, such as its menus and tooltips,
-//! are its popups. Each shows where X puts it as it maps, over the other
-//! windows, and stays there until it unmaps. It has no ID, so the tools
-//! don't list it, and a click on it leaves the keyboard where it was.
+//! are its popups. Each shows where X puts it as it maps, over every
+//! window, even one raised or opened after it, and stays there until it
+//! unmaps. It has no ID, so the tools don't list it, and a click on it
+//! leaves the keyboard where it was.
 #![cfg(target_os = "linux")]
 
 pub mod atspi;
@@ -73,6 +74,7 @@ use smithay::backend::renderer::buffer_dimensions;
 use smithay::backend::renderer::utils::{
     RendererSurfaceStateUserData, on_commit_buffer_handler, with_renderer_surface_state,
 };
+use smithay::desktop::space::RenderZindex;
 use smithay::desktop::{
     PopupKind, PopupManager, Space, Window, WindowSurface, WindowSurfaceType,
     find_popup_root_surface,
@@ -2079,11 +2081,13 @@ impl XwmHandler for State {
         self.add(Window::new_x11_window(x11));
     }
 
-    /// An X11 app's menu or tooltip shows where X put it, over the other
-    /// windows, with no ID.
+    /// An X11 app's menu or tooltip shows where X put it, with no ID. It
+    /// stacks over every window, which the space keeps in order of their
+    /// z-index, so no window raised or opened later covers it.
     fn mapped_override_redirect_window(&mut self, _: XwmId, x11: X11Surface) {
         let at = x11.geometry().loc;
         let window = Window::new_x11_window(x11);
+        window.override_z_index(RenderZindex::Overlay.into());
         self.space.map_element(window, at, false);
     }
 

@@ -845,7 +845,7 @@ fn an_x11_app_s_menu_shows_over_its_window_and_a_click_on_it_keeps_the_keyboard(
     let (answers, rest) = frames(&stdout, "answer");
     assert_eq!(
         (status, answers.len(), rest),
-        (Some(0), 3, &b""[..]),
+        (Some(0), 4, &b""[..]),
         "{}\n{stderr}",
         String::from_utf8_lossy(&stdout)
     );
@@ -858,9 +858,11 @@ fn an_x11_app_s_menu_shows_over_its_window_and_a_click_on_it_keeps_the_keyboard(
         .collect();
 
     // The menu, an override-redirect window, shows where the client put
-    // it, over the client's window, and partly past it.
+    // it, over the client's window, and partly past it, though focus
+    // raised the window after the menu opened.
+    assert_eq!(text(&results[0], &["content", "0", "text"]), SETTLED);
     let png = STANDARD
-        .decode(text(&results[0], &["content", "0", "data"]))
+        .decode(text(&results[1], &["content", "0", "data"]))
         .unwrap();
     let (pixels, ..) = decoded(&png);
     let mut expected = vec![0; (WIDTH * HEIGHT * 3) as usize];
@@ -883,9 +885,9 @@ fn an_x11_app_s_menu_shows_over_its_window_and_a_click_on_it_keeps_the_keyboard(
 
     // A click on the menu leaves the keyboard with the client's window,
     // and the menu isn't a window the tools list.
-    assert_eq!(text(&results[1], &["content", "0", "text"]), SETTLED);
+    assert_eq!(text(&results[2], &["content", "0", "text"]), SETTLED);
     assert_eq!(
-        listed(&results[2]),
+        listed(&results[3]),
         ["1 x11-client x11-client 0 0 300 200 true"]
     );
 }

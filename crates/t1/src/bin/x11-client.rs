@@ -30,6 +30,8 @@ fn main() {
     let menu: Vec<u16> = (std::env::args().skip(1))
         .map(|number| number.parse().expect("a number"))
         .collect();
+    let menu = (!menu.is_empty())
+        .then(|| <[u16; 4]>::try_from(menu).expect("usage: x11-client [x y width height]"));
     let (connection, screen) = x11rb::connect(None).unwrap_or_else(|error| {
         eprintln!("x11-client: can't connect to the display: {error}");
         std::process::exit(2);
@@ -87,7 +89,7 @@ fn main() {
     );
     connection.map_window(window).unwrap();
     // The menu maps after the window, so X stacks it over the window.
-    let menu = <[u16; 4]>::try_from(menu).ok().map(|place| {
+    let menu = menu.map(|place| {
         let aux = CreateWindowAux::new()
             .background_pixel(0x00cc_6633)
             .override_redirect(1);

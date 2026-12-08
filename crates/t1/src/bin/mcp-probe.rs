@@ -70,9 +70,9 @@
 //! `/x11-client` with a menu at 250 and 150, of 200 by 100, and lists the
 //! windows until its window, window 1, shows. It calls `pointer_move` to
 //! 400 and 220, and to 401 and 220 by turns, until X has the pointer in the
-//! menu. Then it calls `screenshot`, `click` at 400 and 220, and `windows`,
-//! and prints each answer as above. The client keeps its windows until the
-//! machine powers off.
+//! menu. Then it calls `focus` for window 1, `screenshot`, `click` at 400
+//! and 220, and `windows`, and prints each answer as above. The client
+//! keeps its windows until the machine powers off.
 //!
 //! With `batch` as its argument, it starts `/window-client` asking for 640
 //! by 200, and once it shows, calls `batch` twice: to click at 5 and 5,
@@ -403,9 +403,10 @@ fn x11_menu() -> Vec<u8> {
     let menu = x11_id(&mut said, "menu");
     windows_until(|said| said.contains(r#""title":"x11-client""#));
     // X has the pointer in the menu only once the compositor gives the
-    // menu's surface the pointer, which it does only after it has drawn the
-    // menu there. The points are off the window, so no other surface takes
-    // the pointer to them.
+    // menu's surface the pointer, which takes a buffer the compositor has,
+    // and XWayland hears of it only after the compositor draws what it has.
+    // The points are off the window, so no other surface takes the pointer
+    // to them.
     let pointed = || display.query_pointer(root).unwrap().reply().unwrap().child == menu;
     let points = [r#"{"x":400,"y":220}"#, r#"{"x":401,"y":220}"#];
     for point in points.iter().cycle() {
@@ -416,6 +417,7 @@ fn x11_menu() -> Vec<u8> {
     }
     let mut stdout = Vec::new();
     for answer in [
+        ask(&call("focus", r#"{"window":1}"#)),
         ask(&call("screenshot", "{}")),
         ask(&call("click", points[0])),
         ask(&call("windows", "{}")),

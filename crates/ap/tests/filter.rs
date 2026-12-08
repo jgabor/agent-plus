@@ -181,6 +181,8 @@ fn kittys_commands_are_removed() {
     }
     // kitty 0.26 skipped NUL, DEL, and other controls in a DCS.
     assert_filters(b"a\x1bP\0\n\x7f@kitty-echo|MTIz\x1b\\b", b"ab");
+    // kitty doesn't read this one, but a DCS whose final byte is `@` goes,
+    // whatever comes before that byte.
     assert_filters(b"a\x1bP1$@kitty-print|aGk=\x1b\\b", b"ab");
 }
 

@@ -75,9 +75,20 @@ fn a_clipboard_sequence_of_any_length_is_removed() {
 #[test]
 fn a_control_inside_a_sequence_does_not_hide_it() {
     assert_filters(b"\x1b]5\n2;c;aGk=\x07b", b"b");
+    assert_filters(b"\x1b]\n52;c;aGk=\x07b", b"b");
     assert_filters(b"\x1b\n[21t", b"");
     assert_filters(b"\x1b[2\n1t", b"");
     assert_filters(b"\x1bP\n$qm\x1b\\b", b"b");
+}
+
+#[test]
+fn an_osc_code_that_a_control_interrupts_is_removed() {
+    // xterm skips the control and reads 521. kitty and st stop at it, and
+    // read the clipboard's 52.
+    assert_filters(b"a\x1b]52\n1;c;aGk=\x07b", b"ab");
+    assert_filters(b"a\x1b]5522\x001;type=read\x07b", b"ab");
+    // st skips the newline before the digits, so it reads 52 here too.
+    assert_filters(b"a\x1b]\n52\x7f1;c;aGk=\x07b", b"ab");
 }
 
 #[test]
@@ -171,6 +182,7 @@ fn iterm2s_clipboard_sequences_are_removed() {
 #[test]
 fn a_control_inside_iterm2s_key_does_not_hide_it() {
     assert_filters(b"a\x1b]13\n37;Co\npy=:aGk=\x07b", b"ab");
+    assert_filters(b"a\x1b]1337;Co\npy=:aGk=\x07b", b"ab");
 }
 
 #[test]

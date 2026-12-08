@@ -213,6 +213,10 @@ impl Filter {
     }
 
     fn osc(&mut self, byte: u8, out: &mut Vec<u8>) {
+        if byte.is_ascii_digit() && is_interrupted(&self.held) {
+            self.remove(out);
+            return;
+        }
         if byte != BEL && (is_ignored_inside(byte) || byte.is_ascii_digit()) {
             if !self.hold(byte) {
                 self.remove(out);
@@ -345,6 +349,15 @@ const ITERM2_CLIPBOARD_KEYS: [&[u8]; 2] = [b"Copy", b"EndCopy"];
 fn is_clipboard(held: &[u8]) -> bool {
     let digits = code(held);
     digits == b"52" || digits == b"5522" || (digits.len() > 1 && digits[0] == b'0')
+}
+
+/// Whether a control follows the code's first digit, so the next digit would
+/// come after it. Real codes have none there. xterm skips the control, and
+/// kitty and st stop reading the code at it, so any such code is removed.
+fn is_interrupted(held: &[u8]) -> bool {
+    held.iter()
+        .skip_while(|byte| !byte.is_ascii_digit())
+        .any(|byte| !byte.is_ascii_digit())
 }
 
 fn code(held: &[u8]) -> Vec<u8> {

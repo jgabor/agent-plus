@@ -145,6 +145,22 @@ fn a_write_rule_denies_creating_changing_renaming_and_removing() {
     }
 }
 
+// spec(SHARE): [`PERMISSIONS`](#permissions) can protect specific files.
+#[test]
+fn a_write_rule_keeps_one_file_of_an_rw_share_as_it_was_and_the_file_beside_it_changes() {
+    let tree = project("permissions-share");
+    fs::write(tree.root.join(".husky/pre-push"), "hook").unwrap();
+    let mut guest = ruled(
+        direct(&tree.root, Mode::ReadWrite),
+        &[("-write:4", ".husky/pre-commit")],
+    );
+    assert_eq!(guest.overwrite(".husky/pre-commit", b"agent"), Err(EACCES));
+    assert_eq!(guest.overwrite(".husky/pre-push", b"agent"), Ok(()));
+    let hooks = tree.root.join(".husky");
+    assert_eq!(fs::read(hooks.join("pre-commit")).unwrap(), b"hook");
+    assert_eq!(fs::read(hooks.join("pre-push")).unwrap(), b"agent");
+}
+
 // spec(PERMISSIONS): The most specific rule wins, as in [NETWORK](#network): a longer path beats a shorter one, and two rules for the same path and access with opposite signs resolve to deny.
 // spec(PERMISSIONS): A `+` rule only allows again what a broader `-` rule denied.
 #[test]

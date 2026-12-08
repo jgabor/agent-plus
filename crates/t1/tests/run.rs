@@ -4446,6 +4446,21 @@ fn found(dir: &Path, name: &str) -> Vec<PathBuf> {
     paths
 }
 
+/// Checks that the run `name`, whose harness reported `report`, has what the
+/// first run of `persist_home_keeps_the_agent_s_home_between_runs` left in
+/// the home: a shell startup file, which a shell runs, and which runs a
+/// program in `~/.local/bin`, a setting in `.claude.json`, and the session
+/// `held`.
+fn left_behind(scratch: &Scratch, name: &str, report: &str, held: &str) {
+    let shell = exec_in_terminal(scratch, name, &["bash", "-ic", "true"], size(24, 80));
+    assert_eq!(shell, (0, "left behind\r\n".to_owned()));
+    let state = scratch.exec(name, &["cat", "/home/agent/.claude.json"], b"");
+    assert_eq!(state.status.code(), Some(0), "{state:?}");
+    let shown = String::from_utf8_lossy(&state.stdout);
+    assert!(shown.contains("\"theme\": \"dark\""), "{shown}");
+    assert_eq!(session_holding(report, "first"), held, "{report}");
+}
+
 // spec(PERSIST): | `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` |
 // spec(PERSIST): | First-launch state | `AUTH login` and `PERSIST home` | `~/.claude.json`, replaced by rename | None. `~/.codex/config.toml` holds it, and comes from the image on every run |
 // spec(PERSIST): Only `PERSIST home` keeps the rest of what a harness writes, such as the prompts you typed (`~/.claude/history.jsonl` and `~/.codex/history.jsonl`) and Claude Code's file snapshots for rewinding.
@@ -4453,6 +4468,8 @@ fn found(dir: &Path, name: &str) -> Vec<PathBuf> {
 // spec(PERSIST): Files the adapter manages (the harness binary and its generated configuration) are regenerated from the image on every run.
 // spec(PERSIST): For other files that both the agent and a rebuild changed, the agent's version wins.
 // spec(PERSIST): A persisted home keeps whatever a run leaves in it, and later runs execute with the same grants.
+// spec(PERSIST): That includes shell startup files such as `.bashrc`, programs in `~/.local/bin`, harness settings the adapter doesn't manage (such as Claude Code's `.claude.json`), and transcripts.
+// spec(PERSIST): Code that ran once can leave something behind for every later run.
 // spec(PERSIST): It needs `PERSIST sessions` or `PERSIST home`.
 // spec(PERSIST): Without `AUTH login`, the login files are in the store while a run with `PERSIST home` lasts.
 // spec(PERSIST): `ap run` removes them when the run ends, and the next run removes what a killed run left.
@@ -4466,10 +4483,13 @@ fn persist_home_keeps_the_agent_s_home_between_runs() {
     let first = [
         "put notes.txt kept",
         "put .claude/history.jsonl typed",
-        "put .local/bin/tool left behind",
+        "put .bashrc sh ~/.local/bin/tool",
+        "put .local/bin/tool echo left behind",
         "put seed/changed.txt changed by the agent",
         "put .claude/settings.json changed by the agent",
         "sign-in token",
+        // After the sign-in, which replaces `.claude.json`.
+        "put .claude.json {\"theme\": \"dark\"}",
         "say first",
     ];
     scratch.run(&["home", "-p", &first.join("\n")]);
@@ -4478,7 +4498,12 @@ fn persist_home_keeps_the_agent_s_home_between_runs() {
     // but not its sign-in.
     let report = not_signed_in(&scratch, "home");
     let files = array(&report, &["files"]);
-    for file in ["notes.txt", ".claude/history.jsonl", ".local/bin/tool"] {
+    for file in [
+        "notes.txt",
+        ".claude/history.jsonl",
+        ".bashrc",
+        ".local/bin/tool",
+    ] {
         assert!(files.iter().any(|kept| kept == file), "{file}: {report}");
     }
     // `--resume` finds the session in the home's history.
@@ -4502,7 +4527,9 @@ fn persist_home_keeps_the_agent_s_home_between_runs() {
     seed(&scratch, "home", "the rebuild");
     let sleeping = format!("{agentfile}ENV FAKE_HARNESS_SLEEP 300\n");
     scratch.build("home", &sleeping);
-    let (mut run, name, _) = start_reporting(&scratch, "home", &[]);
+    let (mut run, name, report) = start_reporting(&scratch, "home", &[]);
+    // A shell runs the code the first run left.
+    left_behind(&scratch, &name, &report, &held);
     let cat = |path: &str| scratch.exec(&name, &["cat", path], b"");
     printed(&cat("/home/agent/notes.txt"), "kept\n");
     printed(
@@ -4531,6 +4558,12 @@ fn persist_home_keeps_the_agent_s_home_between_runs() {
     printed(&scratch.ap(&["stop", &name]), "");
     wait_within(&mut run, Duration::from_secs(60));
     assert_eq!(found(&home, ".credentials.json"), Vec::<PathBuf>::new());
+
+    // And it runs in the run after that.
+    let (mut run, name, report) = start_reporting(&scratch, "home", &[]);
+    left_behind(&scratch, &name, &report, &held);
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
 }
 
 // spec(PERSIST): With `PERSIST home`, only one run of the agent can be active at a time.

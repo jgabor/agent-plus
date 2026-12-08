@@ -117,7 +117,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
@@ -1819,10 +1819,19 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     // SPEC.md's PERMISSIONS: each share's server enforces the rules that
     // cover it.
     let mounts: Vec<Mount> = (shares.iter().zip(&roots))
-        .map(|(path, opened)| Mount {
-            path,
-            directory: opened.file.is_none(),
-            kept: matches!(opened.mode, share::Mode::State | share::Mode::Names(_)),
+        .map(|(path, opened)| {
+            let directory = opened.file.is_none();
+            let kept = matches!(opened.mode, share::Mode::State | share::Mode::Names(_));
+            // As the run starts, a directory share shows the guest what
+            // your host holds. A share of kept state shows only what the
+            // guest wrote.
+            let host = (directory && !kept).then_some(opened.host.as_path());
+            Mount {
+                path,
+                directory,
+                kept,
+                host,
+            }
         })
         .collect();
     let placed =
@@ -2224,6 +2233,10 @@ pub(super) struct Mount<'a> {
     pub path: &'a str,
     pub directory: bool,
     pub kept: bool,
+    /// The directory on your host that a directory share shows the guest,
+    /// where a run follows the symlinks a rule's path passes through. A
+    /// build has none, and follows none.
+    pub host: Option<&'a Path>,
 }
 
 /// What remains of the guest path `path` beneath `above`, if it is `above`
@@ -2236,6 +2249,106 @@ fn beneath<'a>(path: &'a str, above: &str) -> Option<&'a str> {
     }
 }
 
+/// The mount that serves the guest path `path`, the nearest directory share
+/// above it or the file share that is it, and what remains of `path`
+/// beneath it.
+fn serving<'p>(path: &'p Path, mounts: &[Mount]) -> Option<(usize, &'p Path)> {
+    (mounts.iter().enumerate())
+        .filter(|(_, mount)| mount.directory || Path::new(mount.path) == path)
+        .filter_map(|(index, mount)| Some((index, path.strip_prefix(mount.path).ok()?)))
+        .max_by_key(|(index, _)| mounts[*index].path.len())
+}
+
+/// Each mount that a rule for the guest path `path` covers, with the path
+/// beneath its root that the rule names: the mount that serves `path`, for
+/// what remains of it, and each mount beneath `path`, for its whole root.
+fn covering<'p>(path: &'p Path, mounts: &[Mount]) -> Vec<(usize, &'p Path)> {
+    let under = (mounts.iter().enumerate())
+        .filter(|(_, mount)| Path::new(mount.path) != path)
+        .filter(|(_, mount)| Path::new(mount.path).starts_with(path))
+        .map(|(index, _)| (index, Path::new("")));
+    serving(path, mounts).into_iter().chain(under).collect()
+}
+
+/// The most symlinks that the guest's kernel follows in one path, Linux's
+/// `MAXSYMLINKS`.
+const MOST_SYMLINKS: usize = 40;
+
+/// The target of the symlink at the guest path `path`, if a mount with a
+/// `host` holds one there.
+fn symlink_at(path: &Path, mounts: &[Mount]) -> Option<PathBuf> {
+    let (index, rest) = serving(path, mounts)?;
+    // The guest mounts a share's root there, so it is never a symlink.
+    if rest.as_os_str().is_empty() {
+        return None;
+    }
+    fs::read_link(mounts[index].host?.join(rest)).ok()
+}
+
+/// `path` with each `..` taking away the name before it.
+fn lexical(path: &Path) -> PathBuf {
+    let mut normal = PathBuf::from("/");
+    for name in path.components() {
+        match name {
+            Component::ParentDir => _ = normal.pop(),
+            Component::Normal(name) => normal.push(name),
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+        }
+    }
+    normal
+}
+
+/// The guest paths that the guest path `path` leads to through the
+/// symlinks that [`symlink_at`] finds, as the guest's kernel follows them:
+/// after each symlink, the path with the symlink's target in its place, and
+/// last, the path with no symlink left in it. A path past
+/// [`MOST_SYMLINKS`] leads nowhere, so this gives what it found before.
+fn leads_to(path: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
+    let mut reached: Vec<PathBuf> = Vec::new();
+    let add = |reached: &mut Vec<PathBuf>, next: PathBuf| {
+        if next != path && !reached.contains(&next) {
+            reached.push(next);
+        }
+    };
+    // The path so far, with no symlink in it, and the path left to follow.
+    let (mut real, mut left) = (PathBuf::from("/"), path.to_owned());
+    let mut followed = 0;
+    loop {
+        let mut names = left.components();
+        let Some(name) = names.next() else { break };
+        let rest = names.as_path().to_owned();
+        let named = match name {
+            Component::Normal(name) => {
+                real.push(name);
+                true
+            }
+            Component::ParentDir => {
+                real.pop();
+                false
+            }
+            Component::RootDir => {
+                real = PathBuf::from("/");
+                false
+            }
+            Component::CurDir | Component::Prefix(_) => false,
+        };
+        left = rest;
+        let Some(target) = named.then(|| symlink_at(&real, mounts)).flatten() else {
+            continue;
+        };
+        followed += 1;
+        if followed > MOST_SYMLINKS {
+            return reached;
+        }
+        real.pop();
+        // An absolute target starts again at the root.
+        left = target.join(left);
+        add(&mut reached, lexical(&real.join(&left)));
+    }
+    add(&mut reached, real);
+    reached
+}
+
 /// Gives each mount the `PERMISSIONS` rules that cover any of it, in mount
 /// order, by SPEC.md's PERMISSIONS. A rule's guest path resolves against
 /// `directory`, the working directory, unless it starts with `/` or `~`.
@@ -2243,11 +2356,15 @@ fn beneath<'a>(path: &'a str, above: &str) -> Option<&'a str> {
 /// and each mount beneath that path takes it for its whole root, so that a
 /// rule covers its path and everything under it. A file share serves only
 /// its own path. Each rule ranks by how many names its guest path has.
+/// In the same way, it covers each path that [`leads_to`] finds its path
+/// leads to, ranked by that path's own names. One outside every share and
+/// persisted state holds none of your files, so it covers no mount.
 ///
 /// A rule that covers no mount is an error that names its path. Until the
 /// share server's rules can hold there, so is one that covers persisted
-/// state, and a relative one when `typed`, because `ap run --share` moved
-/// the working directory. Every error is returned, in rule order.
+/// state, or leads to it, and a relative one when `typed`, because `ap run
+/// --share` moved the working directory. Every error is returned, in rule
+/// order.
 pub(super) fn place_rules(
     rules: &[Rule],
     directory: &str,
@@ -2293,40 +2410,37 @@ fn place_rule(
             "a relative rule in a run with `ap run --share` is not built yet. Start it with `/` or `~/`".to_owned(),
         ));
     }
-    let path = match relative {
+    let path = PathBuf::from(match relative {
         true => GuestPath::absolute(&format!("{directory}/{path}")),
         false => GuestPath::absolute(path),
-    };
-    let serving = (mounts.iter().enumerate())
-        .filter(|(_, mount)| mount.directory || mount.path == path)
-        .filter_map(|(index, mount)| Some((index, beneath(&path, mount.path)?)))
-        .max_by_key(|(index, _)| mounts[*index].path.len());
-    let under = (mounts.iter().enumerate())
-        .filter(|(_, mount)| mount.path != path && beneath(mount.path, &path).is_some())
-        .map(|(index, _)| (index, ""));
-    let covered: Vec<(usize, &str)> = serving.into_iter().chain(under).collect();
-    if covered.is_empty() {
+    });
+    if covering(&path, mounts).is_empty() {
         return Err(error(format!(
-            "`{path}` is outside every share and persisted state"
+            "`{}` is outside every share and persisted state",
+            path.display()
         )));
     }
-    if covered.iter().any(|(index, _)| mounts[*index].kept) {
-        return Err(error(format!(
-            "a rule for `{path}`, in persisted state, is not built yet"
-        )));
-    }
-    let rank = path.split('/').filter(|name| !name.is_empty()).count();
     let nul = |_| error("its path holds a NUL".to_owned());
-    let covered = (covered.into_iter())
-        .map(|(index, rest)| Ok((index, CString::new(rest).map_err(nul)?)))
-        .collect::<Result<Vec<_>, _>>()?;
-    for (index, rest) in covered {
-        placed[index].push(share::Rule {
-            allow: rule.allow,
-            write: rule.access == agentfile::Access::Write,
-            rank,
-            path: rest,
-        });
+    let reached = leads_to(&path, mounts);
+    for path in std::iter::once(&path).chain(&reached) {
+        let covered = covering(path, mounts);
+        if covered.iter().any(|(index, _)| mounts[*index].kept) {
+            return Err(error(format!(
+                "a rule for `{}`, in persisted state, is not built yet",
+                path.display()
+            )));
+        }
+        let rank = (path.components())
+            .filter(|name| matches!(name, Component::Normal(_)))
+            .count();
+        for (index, rest) in covered {
+            placed[index].push(share::Rule {
+                allow: rule.allow,
+                write: rule.access == agentfile::Access::Write,
+                rank,
+                path: CString::new(rest.as_os_str().as_bytes()).map_err(nul)?,
+            });
+        }
     }
     Ok(())
 }
@@ -2816,6 +2930,7 @@ mod tests {
             path,
             directory,
             kept,
+            host: None,
         }
     }
 
@@ -2888,5 +3003,79 @@ mod tests {
         );
         let absolute = placed(&["-read:~/work/.env"], "/home/agent/work", true, &mounts);
         assert_eq!(absolute.unwrap()[0], pairs(&[("-read:4", ".env")]));
+    }
+
+    // spec(PERMISSIONS): A rule also covers what its path leads to through symlinks in shares, as they are when the run starts.
+    // spec(PERMISSIONS): So if `.github` is a symlink to `ci/github`, `-write:.github/workflows` covers `ci/github/workflows` too.
+    #[test]
+    fn a_run_s_rule_also_covers_what_its_path_leads_to_through_symlinks() {
+        let root = std::env::temp_dir().join(format!("ap-run-symlinks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (work, lib) = (root.join("work"), root.join("lib"));
+        for dir in [work.join("ci/github/workflows"), work.join("config")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::create_dir_all(lib.join("docs")).unwrap();
+        for (target, link) in [
+            // A directory on the way, and the last name.
+            ("ci/github", ".github"),
+            ("config/env", ".env"),
+            // Two in a row, the second to a guest path.
+            ("hop", "chain"),
+            ("/home/agent/work/ci", "hop"),
+            // Into another share, out of every share, and around a loop.
+            ("../lib/docs", "docs"),
+            ("/etc", "system"),
+            ("loop", "loop"),
+            // Into persisted state.
+            ("/home/agent/.claude/projects", "sessions"),
+        ] {
+            std::os::unix::fs::symlink(target, work.join(link)).unwrap();
+        }
+        let mounts = [
+            Mount {
+                host: Some(work.as_path()),
+                ..mount("/home/agent/work", true, false)
+            },
+            Mount {
+                host: Some(lib.as_path()),
+                ..mount("/home/agent/lib", true, false)
+            },
+            mount("/home/agent/.claude/projects", true, true),
+        ];
+        let rules = [
+            "-write:.github/workflows",
+            "-read:.env",
+            "-write:chain/github",
+            "-write:docs/api",
+            "-read:system/passwd",
+            "-write:loop/x",
+        ];
+        let placed_in = |rules: &[&str]| placed(rules, "/home/agent/work", false, &mounts);
+        let in_work = [
+            ("-write:5", ".github/workflows"),
+            ("-write:6", "ci/github/workflows"),
+            ("-read:4", ".env"),
+            ("-read:5", "config/env"),
+            ("-write:5", "chain/github"),
+            ("-write:5", "hop/github"),
+            ("-write:5", "ci/github"),
+            ("-write:5", "docs/api"),
+            ("-read:5", "system/passwd"),
+            ("-write:5", "loop/x"),
+        ];
+        let in_lib = [("-write:5", "docs/api")];
+        assert_eq!(
+            placed_in(&rules).unwrap(),
+            [pairs(&in_work), pairs(&in_lib), Vec::new()]
+        );
+        // A rule there isn't built yet, wherever its path leads to it from.
+        assert_eq!(
+            placed_in(&["-read:sessions/a"]).unwrap_err(),
+            [
+                "`PERMISSIONS -read:sessions/a`: a rule for `/home/agent/.claude/projects/a`, in persisted state, is not built yet"
+            ]
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 }

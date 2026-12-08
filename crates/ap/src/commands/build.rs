@@ -771,11 +771,13 @@ fn check_rules(
         path,
         directory: *directory,
         kept: false,
+        host: None,
     });
     let persisted = persisted.iter().map(|kept| Mount {
         path: kept.path,
         directory: true,
         kept: true,
+        host: None,
     });
     let mounts: Vec<Mount> = shares.chain(persisted).collect();
     super::run::place_rules(&files.permissions, &directory, false, &mounts)

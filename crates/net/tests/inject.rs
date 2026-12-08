@@ -10,13 +10,19 @@ const VALUE: &[u8] = b"sk-real-value";
 const HEADERS: &[&str] = &["Authorization", "x-api-key"];
 
 fn injected(head: &str) -> String {
+    injecting(head).0
+}
+
+/// `head` with the value put in, and whether each header on the list held
+/// the placeholder.
+fn injecting(head: &str) -> (String, bool) {
     let swaps = [Swap {
         placeholder: PLACEHOLDER,
         value: VALUE,
     }];
     let mut out = Vec::new();
-    inject(head.as_bytes(), NAME, HEADERS, &swaps, &mut out);
-    String::from_utf8(out).unwrap()
+    let held = inject(head.as_bytes(), NAME, HEADERS, &swaps, &mut out);
+    (String::from_utf8(out).unwrap(), held)
 }
 
 fn placeholder() -> &'static str {
@@ -126,12 +132,7 @@ fn it_says_whether_each_header_on_the_allowlist_held_a_placeholder() {
 
     let p = placeholder();
     let held = |host: &str, headers: &str| {
-        let head = format!("POST / HTTP/1.1\r\nHost: {host}\r\n{headers}\r\n");
-        let swaps = [Swap {
-            placeholder: PLACEHOLDER,
-            value: VALUE,
-        }];
-        inject(head.as_bytes(), NAME, HEADERS, &swaps, &mut Vec::new())
+        injecting(&format!("POST / HTTP/1.1\r\nHost: {host}\r\n{headers}\r\n")).1
     };
     let basic = STANDARD.encode(format!("git:{p}"));
     let mine = STANDARD.encode("git:mine");

@@ -22,7 +22,7 @@
 //! On a host whose every request must carry a placeholder, as `AUTH key`'s
 //! must, anything else is refused: TLS that names another host or none,
 //! traffic that isn't TLS, a server that speaks first, and a request that
-//! didn't get the value.
+//! didn't get the value in each header that [`Injection`] allows.
 
 use std::cell::Cell;
 use std::fmt;

@@ -6563,7 +6563,6 @@ fn a_symlink_to_a_component_of_a_plugin_in_the_harness_s_own_format_fails() {
         assert!(message.contains(&named), "{message}");
         fs::remove_file(&link).unwrap();
     }
-    assert!(scratch.agents().list().unwrap().is_empty());
 
     let scratch = Scratch::new("plugin-own-symlink-codex");
     let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");

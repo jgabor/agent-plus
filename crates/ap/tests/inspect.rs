@@ -636,7 +636,7 @@ fn inspect_network_decides_an_address_by_the_ip_rules_and_loopback() {
 }
 
 // spec(ap inspect): For a name, it gives the decision by name.
-// spec(ap inspect): When that is `+`, it says on standard error that a run can still deny the connection: by an IP rule or your host's loopback, for the address the name resolves to, or by the name check.
+// spec(ap inspect): When that is `+`, it says on standard error that a run can still deny the connection: by an IP rule, your host's loopback, or cloud metadata, for the address the name resolves to, or by the name check.
 #[test]
 fn inspect_network_decides_a_name_by_name_and_says_what_a_run_still_checks() {
     let scratch = Scratch::new("network-names");
@@ -648,7 +648,7 @@ fn inspect_network_decides_a_name_by_name_and_says_what_a_run_still_checks() {
     );
     assert_eq!(
         err,
-        "ap: a run can still deny a connection to one.one.one.one: by an IP rule or your host's loopback, for the address it resolves to, or by the name check\n"
+        "ap: a run can still deny a connection to one.one.one.one: by an IP rule, your host's loopback, or cloud metadata, for the address it resolves to, or by the name check\n"
     );
     for (destination, line) in [
         ("api.evil.net", "- api.evil.net  NETWORK -evil.net"),

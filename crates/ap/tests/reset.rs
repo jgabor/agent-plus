@@ -154,7 +154,7 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-const AGENTFILE: &str = "AGENT claude\nOS minimal\nADD ./data\nNETWORK -\nPOLICY -\n";
+const AGENTFILE: &str = "AGENT claude\nOS minimal\nADD ./data\nAUTH login\nNETWORK -\nPOLICY -\n";
 const GRANTS: &str = "AGENT claude\nNETWORK -\nPOLICY -\n";
 
 // spec(ap reset): On success, `ap reset <agent>` prints nothing and exits 0.
@@ -343,6 +343,51 @@ fn reset_finds_a_run_that_started_before_it_took_the_lock() {
         format!("ap: agent notes has active runs, so nothing is reset. Stop them first:\n{run}\n")
     );
     assert!(scratch.has_state("notes"));
+}
+
+// spec(PERSIST): Persisted state lives in the store, under the agent's name, together with the sign-in from `AUTH login`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_that_starts_while_reset_deletes_the_state_keeps_its_sign_in_in_the_store() {
+    let scratch = Scratch::new("signing-in");
+    scratch.build("notes");
+    scratch.keep_state("notes");
+    // The test stands in for an `ap reset` that holds the lock on the
+    // store's agents, because a real one and the run, both waiting for the
+    // lock, would take it in no fixed order.
+    let agents = scratch.store().join("agents/.lock");
+    let lock = File::open(&agents).unwrap();
+    lock.lock().unwrap();
+    let child = scratch
+        .command(&["run", "notes", "-p", "hi"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let mut run = Started(Some(child));
+    wait_until("the run's start", || {
+        run.exited() || waits_for_a_lock(pid, Some(&agents))
+    });
+    // No run of the agent is active yet, so `ap reset` deletes its state.
+    assert!(ap::store::remove_state(&scratch.store(), "notes").unwrap());
+    drop(lock);
+
+    let run = run.output();
+    // The run got as far as its layers, and the OS layer is a stand-in that
+    // it can't read.
+    assert_eq!(run.status.code(), Some(125), "{}", stderr(&run));
+    assert!(
+        stderr(&run).contains("can't read the layer for OS minimal"),
+        "{}",
+        stderr(&run)
+    );
+    // `ap run` waited for its share server, which made the records of the
+    // sign-in it served in the directory it was handed: the one in the
+    // store, where the next run finds it, and not the one `ap reset`
+    // deleted.
+    let kept = scratch.store().join("state/notes/login/claude");
+    assert!(kept.join("records").is_file(), "{}", stderr(&run));
 }
 
 #[test]

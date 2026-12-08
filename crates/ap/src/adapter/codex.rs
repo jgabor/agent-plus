@@ -298,7 +298,10 @@ pub fn plugin_dir(name: &str) -> String {
 /// each value that is only a variable, and each other value is written as
 /// it is. Codex 0.137.0 starts a stdio server in its `cwd`. A server whose
 /// transport Codex doesn't have, which
-/// [`missing_transport`] names, is left out.
+/// [`missing_transport`] names, is left out. A server with a
+/// [`super::tool_limit`] gets it in whole seconds as `tool_timeout_sec`,
+/// which Codex 0.174.0 reads as seconds in place of its own limit on a
+/// tool call.
 pub fn mcp(servers: &[Server]) -> Vec<u8> {
     let tables: Vec<String> = (servers.iter())
         .filter_map(|server| {
@@ -340,6 +343,9 @@ pub fn mcp(servers: &[Server]) -> Vec<u8> {
                     }
                 }
                 Transport::Sse { .. } | Transport::WebSocket { .. } => return None,
+            }
+            if let Some(limit) = super::tool_limit(server) {
+                table.push_str(&format!("tool_timeout_sec = {}\n", limit.as_secs()));
             }
             Some(table)
         })

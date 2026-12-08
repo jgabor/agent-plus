@@ -104,7 +104,7 @@ pub const CLEANUP: &str = "ap-run-cleanup";
 /// How long a run may run. A headless run ends with its harness, so this
 /// only stops one that never does. Time that job control keeps the run
 /// suspended doesn't count, as [`vmm::deadline`] says.
-const TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+pub const TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The largest body either side reads.
 const MAX_BODY: usize = 1 << 20;

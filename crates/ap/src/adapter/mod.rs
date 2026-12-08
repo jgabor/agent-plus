@@ -13,7 +13,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use agentfile::{Auth, Harness, Os, Reserved};
 use extensions::json::{self, Value};
@@ -471,6 +471,17 @@ fn own_server() -> Server {
             headers: BTreeMap::new(),
         },
     }
+}
+
+/// How long the harness may wait for a call to a tool of `server`, when the
+/// adapter raises the harness's own limit, from SPEC.md's `Agents calling
+/// agents`: a run's time limit for [`own_server`], which no server from
+/// `MCP` may be named as, and none for any other. No call outlasts its run,
+/// so this covers the longest call the server takes, such as a `batch` of
+/// 32 steps that each wait out their own time limits, past either harness's
+/// own limit.
+fn tool_limit(server: &Server) -> Option<Duration> {
+    (server.name == guest::mcp::NAME).then_some(crate::runs::TIMEOUT)
 }
 
 /// The files the adapter for `harness` writes for MCP servers and plugins,

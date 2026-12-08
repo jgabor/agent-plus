@@ -363,6 +363,9 @@ pub(super) fn json(value: &Value, depth: Option<usize>) -> String {
 /// Code expands a `${VAR}` in it in the guest, as Claude Code 2.1.331 does
 /// in a file that `--mcp-config` names. Claude Code 2.1.331 ignores a stdio
 /// server's `cwd` there, so a server with one starts through [`IN_CWD`].
+/// A server with a [`super::tool_limit`] gets it in milliseconds as
+/// `timeout`, which Claude Code 2.1.337 takes as the server's limit on a
+/// tool call, in place of `MCP_TOOL_TIMEOUT` and its own.
 pub fn mcp(servers: &[Server]) -> Vec<u8> {
     if servers.is_empty() {
         return b"{\n  \"mcpServers\": {}\n}\n".to_vec();
@@ -379,7 +382,7 @@ pub fn mcp(servers: &[Server]) -> Vec<u8> {
                 }
                 fields
             };
-            let fields = match &server.transport {
+            let mut fields = match &server.transport {
                 Transport::Stdio {
                     command,
                     args,
@@ -413,6 +416,9 @@ pub fn mcp(servers: &[Server]) -> Vec<u8> {
                 Transport::Sse { url, headers } => remote("sse", url, headers),
                 Transport::WebSocket { url, headers } => remote("ws", url, headers),
             };
+            if let Some(limit) = super::tool_limit(server) {
+                fields.push(format!("\"timeout\": {}", limit.as_millis()));
+            }
             format!(
                 "    {}: {{\n      {}\n    }}",
                 json_string(&server.name),

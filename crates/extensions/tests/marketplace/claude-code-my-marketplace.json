@@ -1,0 +1,12 @@
+{
+  "name": "my-marketplace",
+  "owner": {"name": "Your Name"},
+  "metadata": {"pluginRoot": "./plugins"},
+  "plugins": [
+    {"name": "first", "source": "./plugins/my-first-plugin", "description": "A greeting"},
+    {"name": "root", "source": "."},
+    {"name": "bare", "source": "formatter"},
+    {"name": "hub", "source": {"source": "github", "repo": "your-org/formatter"}},
+    {"name": "dots", "source": "./a/./b/"}
+  ]
+}

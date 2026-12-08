@@ -40,18 +40,7 @@ fn each_format_has_its_own_file() {
 
 #[test]
 fn a_claude_code_entry_names_a_directory_in_the_marketplace() {
-    let text = r#"{
-      "name": "my-marketplace",
-      "owner": {"name": "Your Name"},
-      "metadata": {"pluginRoot": "./plugins"},
-      "plugins": [
-        {"name": "first", "source": "./plugins/my-first-plugin", "description": "A greeting"},
-        {"name": "root", "source": "."},
-        {"name": "bare", "source": "formatter"},
-        {"name": "hub", "source": {"source": "github", "repo": "your-org/formatter"}},
-        {"name": "dots", "source": "./a/./b/"}
-      ]
-    }"#;
+    let text = include_str!("marketplace/claude-code-my-marketplace.json");
     assert_eq!(
         entries(Format::ClaudeCode, text),
         [
@@ -66,19 +55,7 @@ fn a_claude_code_entry_names_a_directory_in_the_marketplace() {
 
 #[test]
 fn a_codex_entry_names_a_local_directory() {
-    let text = r#"{
-      "name": "local-repo",
-      "plugins": [
-        {
-          "name": "my-plugin",
-          "source": {"source": "local", "path": "./plugins/my-plugin"},
-          "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
-          "category": "Productivity"
-        },
-        {"name": "text", "source": "./plugins/text"},
-        {"name": "npm", "source": {"source": "npm", "package": "x"}}
-      ]
-    }"#;
+    let text = include_str!("marketplace/codex-local-repo.json");
     assert_eq!(
         entries(Format::Codex, text),
         [

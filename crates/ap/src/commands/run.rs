@@ -2919,7 +2919,7 @@ mod tests {
         assert_eq!(stdout.take(), "after");
     }
 
-    // spec(Run): The question is white on black, in exact colors that output from the guest can't change, so that the guest can't hide it.
+    // spec(Run): The question is white on black, in exact colors that output from the guest can't change.
     #[test]
     fn the_question_is_in_colors_the_guest_can_t_redefine() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
@@ -2935,18 +2935,10 @@ mod tests {
         let line = stdout.take();
         let question = format!("ap: open in your browser? [y/N] {url}");
         let (before, _) = line.split_once(&question).unwrap();
-        // The last sequence before the text sets both colors exactly, and
-        // they differ.
+        // The last sequence before the text sets white on black, as 24-bit
+        // colors.
         let (_, last) = before.rsplit_once("\x1b[").unwrap();
-        let colors: Option<Vec<u8>> = (last.strip_suffix('m'))
-            .and_then(|colors| colors.split(';').map(|n| n.parse().ok()).collect());
-        assert!(
-            matches!(
-                colors.as_deref(),
-                Some([38, 2, r, g, b, 48, 2, r2, g2, b2]) if (r, g, b) != (r2, g2, b2)
-            ),
-            "{line:?}"
-        );
+        assert_eq!(last, "38;2;255;255;255;48;2;0;0;0m", "{line:?}");
     }
 
     #[test]

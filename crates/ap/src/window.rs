@@ -22,10 +22,11 @@ use std::collections::BTreeSet;
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::{env, mem, ptr, slice};
 
@@ -55,14 +56,40 @@ const DAMAGE_READ: usize = 64 * DAMAGE;
 /// for one step of the wheel, in Wayland's units.
 const WHEEL_STEP: f64 = 15.0;
 
+/// Whether a window has taken the descriptor that `WAYLAND_SOCKET` numbers.
+/// A process has it once, because the window closes it, as libwayland
+/// does, and its number can name another file after that. libwayland
+/// unsets the variable, but `wayrs-client` leaves it set, and only a
+/// process with one thread can unset it soundly.
+static TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// The number in `WAYLAND_SOCKET`, as `wayrs-client` reads it. Whenever
+/// there is one, a connection takes that descriptor, and looks for no other
+/// socket.
+fn numbered() -> Option<RawFd> {
+    env::var("WAYLAND_SOCKET").ok()?.parse().ok()
+}
+
+/// Why a window finds no socket once an earlier one took the descriptor
+/// that `WAYLAND_SOCKET` numbers.
+fn taken() -> io::Error {
+    let why = "an earlier window took the socket that WAYLAND_SOCKET numbers";
+    let error = io::Error::new(io::ErrorKind::NotFound, why);
+    needs_socket(ConnectError::Io(error))
+}
+
 /// Finds the session's Wayland socket, as a window looks for it, and says
 /// whether something listens there. The socket is the connected descriptor
 /// that `WAYLAND_SOCKET` numbers, which is left open, or else the file that
 /// `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY` name, which takes a connection
-/// that closes at once. With no socket, the error's kind is `NotFound`.
+/// that closes at once. Once a window has taken the descriptor, there is
+/// none while the variable is set. With no socket, the error's kind is
+/// `NotFound`.
 pub fn find_socket() -> io::Result<()> {
-    let numbered = env::var("WAYLAND_SOCKET").ok();
-    if let Some(fd) = numbered.and_then(|fd| fd.parse::<i32>().ok()) {
+    if let Some(fd) = numbered() {
+        if TAKEN.load(Ordering::Relaxed) {
+            return Err(taken());
+        }
         let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
         // SAFETY: the kernel writes a `stat` to the pointer, and reads only
         // the number, which needn't be open.
@@ -209,9 +236,10 @@ impl Window {
     /// compositor has shown it, it starts the desktop, and returns.
     ///
     /// The socket is the connected descriptor that `WAYLAND_SOCKET` numbers,
-    /// which the window takes and closes, as libwayland does, or else the
-    /// file that `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY` name. With no
-    /// socket, the error's kind is `NotFound`.
+    /// which the process's first window takes and closes, as libwayland
+    /// does, or else the file that `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY`
+    /// name. A later window finds no socket while the variable is set. With
+    /// no socket, the error's kind is `NotFound`.
     ///
     /// A screen shows in one window at a time, which reads what changed
     /// on it, so a second opens once the first has closed.
@@ -346,6 +374,9 @@ impl Shown {
     /// Opens the window, and returns once the compositor has handled its
     /// first buffer.
     fn open(title: &CString, screen: Pixels) -> io::Result<Self> {
+        if numbered().is_some() && TAKEN.swap(true, Ordering::Relaxed) {
+            return Err(taken());
+        }
         let mut connection = Connection::connect().map_err(needs_socket)?;
         connection.blocking_roundtrip()?;
         let compositor: WlCompositor = bind(&mut connection, 4)?;

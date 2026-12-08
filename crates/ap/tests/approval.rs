@@ -516,6 +516,97 @@ fn a_linked_agentfile_is_approved_by_where_it_really_is() {
     assert_eq!(approvals.get(&dir.join("Agentfile")).unwrap(), None);
 }
 
+// spec(Paths): If the Agentfile is a symlink, the build context is the directory of the file it links to, and the agent is named after that directory.
+#[test]
+fn a_linked_agentfile_builds_from_where_it_really_is() {
+    let scratch = Scratch::new("linked-context");
+    let agentfile = format!("{NOTES}SYSTEM ./system.md\n");
+    let real = scratch.project("real", &agentfile);
+    fs::write(real.join("system.md"), "Real.").unwrap();
+    assert_eq!(scratch.on_terminal(&real, &["build"], "y\n").code, Some(0));
+    let agents = Agents::new(scratch.store());
+    let built = agents.get("real").unwrap();
+    // Another project links to that Agentfile, and holds its own files.
+    let dir = scratch.project("notes", &agentfile);
+    fs::remove_file(dir.join("Agentfile")).unwrap();
+    std::os::unix::fs::symlink(real.join("Agentfile"), dir.join("Agentfile")).unwrap();
+    fs::write(dir.join("data"), "two").unwrap();
+    fs::write(dir.join("system.md"), "Notes.").unwrap();
+
+    let run = scratch.on_terminal(&dir, &["build"], "n\n");
+
+    assert_eq!(run.code, Some(0), "{}", run.screen);
+    assert!(run.screen.ends_with("agent real\n"), "{}", run.screen);
+    assert!(!scratch.built("notes"));
+    assert_eq!(agents.get("real").unwrap(), built);
+}
+
+// spec(Paths): The build reads and writes the lockfile there, and where its errors and approval prompt name the Agentfile, they show the path of the file it links to.
+#[test]
+fn a_linked_agentfile_is_named_where_it_really_is() {
+    let scratch = Scratch::new("linked-named");
+    let real = scratch.project("real", NOTES);
+    let dir = scratch.root.join("notes");
+    fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(real.join("Agentfile"), dir.join("Agentfile")).unwrap();
+    // A lockfile without the OS image gets the one `ap` pins, so the build
+    // writes it.
+    let lockfile = real.join("Agentfile.lock");
+    let pinned = fs::read_to_string(&lockfile).unwrap();
+    let harness = pinned.lines().next().unwrap();
+    fs::write(&lockfile, format!("{harness}\n")).unwrap();
+
+    let run = scratch.on_terminal(&dir, &["build"], "y\n");
+
+    assert_eq!(run.code, Some(0), "{}", run.screen);
+    let asks = format!("{}/Agentfile asks for these grants:", real.display());
+    assert!(run.screen.contains(&asks), "{}", run.screen);
+    assert_eq!(fs::read_to_string(&lockfile).unwrap(), pinned);
+    assert!(!dir.join("Agentfile.lock").exists());
+
+    // A link in the same directory shows where it leads too.
+    let prod = real.join("prod.agentfile");
+    fs::write(&prod, format!("{NOTES}BOGUS\n")).unwrap();
+    fs::remove_file(real.join("Agentfile")).unwrap();
+    std::os::unix::fs::symlink("prod.agentfile", real.join("Agentfile")).unwrap();
+    for dir in [&dir, &real] {
+        let output = scratch.ap(dir, &["build"]);
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        let line = format!("{}:6: ", prod.display());
+        assert!(stderr(&output).starts_with(&line), "{}", stderr(&output));
+    }
+}
+
+// spec(Paths): A link is an error unless the `Agentfile` in that directory leads to the same file.
+#[test]
+fn a_link_to_a_file_its_directory_doesnt_build_is_an_error() {
+    let scratch = Scratch::new("linked-other");
+    let shared = scratch.project("shared", NOTES);
+    let other = shared.join("other.agentfile");
+    fs::write(&other, NOTES).unwrap();
+    let dir = scratch.root.join("notes");
+    fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(&other, dir.join("Agentfile")).unwrap();
+
+    let run = scratch.on_terminal(&dir, &["build"], "y\n");
+
+    assert_eq!(run.code, Some(1), "{}", run.screen);
+    let refused = format!(
+        "ap: Agentfile links to {}, but {} has no Agentfile that leads there, so copy it instead",
+        other.display(),
+        shared.display()
+    );
+    assert!(run.screen.contains(&refused), "{}", run.screen);
+    assert!(!scratch.built("shared"));
+
+    // Once the directory's own Agentfile leads there too, the link builds it.
+    fs::remove_file(shared.join("Agentfile")).unwrap();
+    std::os::unix::fs::symlink("other.agentfile", shared.join("Agentfile")).unwrap();
+    let run = scratch.on_terminal(&dir, &["build"], "y\n");
+    assert_eq!(run.code, Some(0), "{}", run.screen);
+    assert!(run.screen.ends_with("agent shared\n"), "{}", run.screen);
+}
+
 /// An agent that `ap run` checks as far as its shares.
 const SHARED: &str = "AGENT claude\nOS minimal\nNETWORK -\nSHARE ./data\n";
 

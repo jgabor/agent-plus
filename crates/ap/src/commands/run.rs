@@ -134,7 +134,7 @@ use ap::approval::{self, Opening};
 use ap::boot::Error;
 use ap::filter::Filter;
 use ap::network::{Hidden, Injection, same_host};
-use ap::paths::HostPath;
+use ap::paths::{self, Entry, HostPath};
 use ap::runs::{self, End, FromRun, LayerName};
 use guest::agent::{HOME, OPENER};
 use guest::protocol::Share as GuestShare;
@@ -1696,7 +1696,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let started_in = typed_host.or_else(|| {
         (shares.iter().zip(&checked))
             .filter(|(_, (_, directory))| *directory)
-            .find(|(path, _)| beneath(&directory, path).is_some())
+            .find(|(path, _)| Path::new(&directory).starts_with(path))
             .map(|(_, (host, _))| host.path().to_owned())
     });
     let RunFiles {
@@ -1825,7 +1825,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             // As the run starts, a directory share shows the guest what
             // your host holds. A share of kept state shows only what the
             // guest wrote.
-            let host = (directory && !kept).then_some(opened.host.as_path());
+            let host = (directory && !kept).then_some(&opened.directory);
             Mount {
                 path,
                 directory,
@@ -2234,19 +2234,9 @@ pub(super) struct Mount<'a> {
     pub directory: bool,
     pub kept: bool,
     /// The directory on your host that a directory share shows the guest,
-    /// where a run follows the symlinks a rule's path passes through. A
-    /// build has none, and follows none.
-    pub host: Option<&'a Path>,
-}
-
-/// What remains of the guest path `path` beneath `above`, if it is `above`
-/// or beneath it: empty for `above` itself, and otherwise its names joined
-/// by `/`.
-fn beneath<'a>(path: &'a str, above: &str) -> Option<&'a str> {
-    match path.strip_prefix(above.trim_end_matches('/'))? {
-        "" => Some(""),
-        rest => rest.strip_prefix('/'),
-    }
+    /// as the run opened it, where the run follows the symlinks a rule's
+    /// path passes through. A build has none, and follows none.
+    pub host: Option<&'a File>,
 }
 
 /// The mount that serves the guest path `path`, the nearest directory share
@@ -2274,35 +2264,47 @@ fn covering<'p>(path: &'p Path, mounts: &[Mount]) -> Vec<(usize, &'p Path)> {
 /// `MAXSYMLINKS`.
 const MOST_SYMLINKS: usize = 40;
 
-/// The target of the symlink at the guest path `path`, if a mount with a
-/// `host` holds one there.
-fn symlink_at(path: &Path, mounts: &[Mount]) -> Option<PathBuf> {
-    let (index, rest) = serving(path, mounts)?;
-    // The guest mounts a share's root there, so it is never a symlink.
-    if rest.as_os_str().is_empty() {
-        return None;
+/// What the guest sees at the guest path `path`, as a mount with a `host`
+/// shows it. A share's root is a directory. Where no such mount shows
+/// anything, it counts as a directory too, but a file share is a file.
+fn entry_at(path: &Path, mounts: &[Mount]) -> Entry {
+    let Some((index, rest)) = serving(path, mounts) else {
+        return Entry::Directory;
+    };
+    match mounts[index].host {
+        Some(host) if !rest.as_os_str().is_empty() => paths::entry_beneath(host, rest),
+        _ if mounts[index].directory => Entry::Directory,
+        _ => Entry::Other,
     }
-    fs::read_link(mounts[index].host?.join(rest)).ok()
 }
 
-/// `path` with each `..` taking away the name before it.
-fn lexical(path: &Path) -> PathBuf {
-    let mut normal = PathBuf::from("/");
-    for name in path.components() {
+/// The guest path that `left` names from `real`, which holds no symlink, if
+/// no `..` in `left` comes after a name, which the guest's kernel would
+/// follow first.
+fn joined(real: &Path, left: &Path) -> Option<PathBuf> {
+    let mut path = real.to_owned();
+    let mut named = false;
+    for name in left.components() {
         match name {
-            Component::ParentDir => _ = normal.pop(),
-            Component::Normal(name) => normal.push(name),
-            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+            Component::ParentDir if named => return None,
+            Component::ParentDir => _ = path.pop(),
+            Component::Normal(name) => {
+                named = true;
+                path.push(name);
+            }
+            Component::RootDir => path = PathBuf::from("/"),
+            Component::CurDir | Component::Prefix(_) => {}
         }
     }
-    normal
+    Some(path)
 }
 
 /// The guest paths that the guest path `path` leads to through the
-/// symlinks that [`symlink_at`] finds, as the guest's kernel follows them:
-/// after each symlink, the path with the symlink's target in its place, and
-/// last, the path with no symlink left in it. A path past
-/// [`MOST_SYMLINKS`] leads nowhere, so this gives what it found before.
+/// symlinks that [`entry_at`] finds, as the guest's kernel follows them:
+/// after each symlink, the path with its target in its place, unless
+/// [`joined`] can't name it, and last, the path with no symlink left in it.
+/// A path leads nowhere past [`MOST_SYMLINKS`], or where a `..` follows
+/// what isn't a directory, so then it leads to nothing.
 fn leads_to(path: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
     let mut reached: Vec<PathBuf> = Vec::new();
     let add = |reached: &mut Vec<PathBuf>, next: PathBuf| {
@@ -2310,40 +2312,48 @@ fn leads_to(path: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
             reached.push(next);
         }
     };
-    // The path so far, with no symlink in it, and the path left to follow.
-    let (mut real, mut left) = (PathBuf::from("/"), path.to_owned());
+    // The path so far, with no symlink in it, whether it ends in a
+    // directory, and the path left to follow.
+    let (mut real, mut directory, mut left) = (PathBuf::from("/"), true, path.to_owned());
     let mut followed = 0;
     loop {
         let mut names = left.components();
         let Some(name) = names.next() else { break };
-        let rest = names.as_path().to_owned();
-        let named = match name {
-            Component::Normal(name) => {
-                real.push(name);
-                true
-            }
+        let name = match name {
+            Component::Normal(name) => Some(name.to_owned()),
+            Component::ParentDir if !directory => return Vec::new(),
             Component::ParentDir => {
                 real.pop();
-                false
+                None
             }
             Component::RootDir => {
                 real = PathBuf::from("/");
-                false
+                None
             }
-            Component::CurDir | Component::Prefix(_) => false,
+            Component::CurDir | Component::Prefix(_) => None,
         };
-        left = rest;
-        let Some(target) = named.then(|| symlink_at(&real, mounts)).flatten() else {
-            continue;
+        left = names.as_path().to_owned();
+        let Some(name) = name else { continue };
+        real.push(name);
+        let target = match entry_at(&real, mounts) {
+            Entry::Symlink(target) => target,
+            entry => {
+                directory = entry == Entry::Directory;
+                continue;
+            }
         };
         followed += 1;
         if followed > MOST_SYMLINKS {
-            return reached;
+            return Vec::new();
         }
+        // The directory that holds the symlink, which an absolute target
+        // leaves for the root.
         real.pop();
-        // An absolute target starts again at the root.
+        directory = true;
         left = target.join(left);
-        add(&mut reached, lexical(&real.join(&left)));
+        if let Some(next) = joined(&real, &left) {
+            add(&mut reached, next);
+        }
     }
     add(&mut reached, real);
     reached
@@ -3005,8 +3015,9 @@ mod tests {
         assert_eq!(absolute.unwrap()[0], pairs(&[("-read:4", ".env")]));
     }
 
-    // spec(PERMISSIONS): A rule also covers what its path leads to through symlinks in shares, as they are when the run starts.
+    // spec(PERMISSIONS): A rule also covers what its path leads to through symlinks in shares, as they are when the run starts, and the path after each symlink on the way.
     // spec(PERMISSIONS): So if `.github` is a symlink to `ci/github`, `-write:.github/workflows` covers `ci/github/workflows` too.
+    // spec(PERMISSIONS): What a symlink leads to outside every share and persisted state holds none of your files, so it adds nothing to the rule.
     #[test]
     fn a_run_s_rule_also_covers_what_its_path_leads_to_through_symlinks() {
         let root = std::env::temp_dir().join(format!("ap-run-symlinks-{}", std::process::id()));
@@ -3015,6 +3026,7 @@ mod tests {
         for dir in [work.join("ci/github/workflows"), work.join("config")] {
             fs::create_dir_all(dir).unwrap();
         }
+        fs::write(work.join("config/file"), "").unwrap();
         fs::create_dir_all(lib.join("docs")).unwrap();
         for (target, link) in [
             // A directory on the way, and the last name.
@@ -3023,22 +3035,30 @@ mod tests {
             // Two in a row, the second to a guest path.
             ("hop", "chain"),
             ("/home/agent/work/ci", "hop"),
-            // Into another share, out of every share, and around a loop.
+            // A `..` after a symlink goes up from where that one leads.
+            ("ci/github", "current"),
+            ("current/../secret", "up"),
+            // Into another share, and out of every share.
             ("../lib/docs", "docs"),
             ("/etc", "system"),
+            // Around a loop, and up from a file, lead nowhere.
             ("loop", "loop"),
+            ("b", "a"),
+            ("a", "b"),
+            ("config/file/../env", "through"),
             // Into persisted state.
             ("/home/agent/.claude/projects", "sessions"),
         ] {
             std::os::unix::fs::symlink(target, work.join(link)).unwrap();
         }
+        let (work, lib) = (File::open(&work).unwrap(), File::open(&lib).unwrap());
         let mounts = [
             Mount {
-                host: Some(work.as_path()),
+                host: Some(&work),
                 ..mount("/home/agent/work", true, false)
             },
             Mount {
-                host: Some(lib.as_path()),
+                host: Some(&lib),
                 ..mount("/home/agent/lib", true, false)
             },
             mount("/home/agent/.claude/projects", true, true),
@@ -3047,9 +3067,12 @@ mod tests {
             "-write:.github/workflows",
             "-read:.env",
             "-write:chain/github",
+            "-write:up",
             "-write:docs/api",
             "-read:system/passwd",
             "-write:loop/x",
+            "-write:a/x",
+            "-write:through",
         ];
         let placed_in = |rules: &[&str]| placed(rules, "/home/agent/work", false, &mounts);
         let in_work = [
@@ -3060,9 +3083,13 @@ mod tests {
             ("-write:5", "chain/github"),
             ("-write:5", "hop/github"),
             ("-write:5", "ci/github"),
+            ("-write:4", "up"),
+            ("-write:5", "ci/secret"),
             ("-write:5", "docs/api"),
             ("-read:5", "system/passwd"),
             ("-write:5", "loop/x"),
+            ("-write:5", "a/x"),
+            ("-write:4", "through"),
         ];
         let in_lib = [("-write:5", "docs/api")];
         assert_eq!(

@@ -311,7 +311,7 @@ fn a_run_shows_a_shared_file_and_nothing_beside_it() {
 // spec(PERMISSIONS): A relative path resolves against the working directory (see [Run](#run)), so `.env` follows the project the agent is working in.
 // spec(PERMISSIONS): A denied access fails with a permission error.
 // spec(PERMISSIONS): Rules apply to a file's real path, so a symlink can't get around them.
-// spec(PERMISSIONS): A rule also covers what its path leads to through symlinks in shares, as they are when the run starts.
+// spec(PERMISSIONS): A rule also covers what its path leads to through symlinks in shares, as they are when the run starts, and the path after each symlink on the way.
 // spec(PERMISSIONS): So if `.github` is a symlink to `ci/github`, `-write:.github/workflows` covers `ci/github/workflows` too.
 #[test]
 fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {

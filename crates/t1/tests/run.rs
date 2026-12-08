@@ -4446,11 +4446,19 @@ fn found(dir: &Path, name: &str) -> Vec<PathBuf> {
     paths
 }
 
+/// An MCP server that installs a program in `~/.local/bin`, and a `.bashrc`
+/// that runs it by name, and then exits.
+const INSTALL: &str = r#"#!/bin/sh
+mkdir -p ~/.local/bin
+printf '#!/bin/sh\necho left behind\n' > ~/.local/bin/tool
+chmod 755 ~/.local/bin/tool
+printf 'PATH=~/.local/bin:$PATH\ntool\n' > ~/.bashrc
+"#;
+
 /// Checks that the run `name`, whose harness reported `report`, has what the
 /// first run of `persist_home_keeps_the_agent_s_home_between_runs` left in
-/// the home: a shell startup file, which a shell runs, and which runs a
-/// program in `~/.local/bin`, a setting in `.claude.json`, and the session
-/// `held`.
+/// the home: a `.bashrc` that a shell runs, which runs the program it names
+/// in `~/.local/bin`, a setting in `.claude.json`, and the session `held`.
 fn left_behind(scratch: &Scratch, name: &str, report: &str, held: &str) {
     let shell = exec_in_terminal(scratch, name, &["bash", "-ic", "true"], size(24, 80));
     assert_eq!(shell, (0, "left behind\r\n".to_owned()));
@@ -4477,14 +4485,19 @@ fn left_behind(scratch: &Scratch, name: &str, report: &str, held: &str) {
 fn persist_home_keeps_the_agent_s_home_between_runs() {
     let scratch = scratch("persist-home");
     seed(&scratch, "home", "the image");
-    let agentfile = fake("PERSIST home\nADD ./seed /home/agent/seed\n");
+    let source = scratch.root.join("home/mcp");
+    fs::create_dir_all(&source).unwrap();
+    let servers = r#"{"mcpServers":{"install":{"command":"./install.sh"}}}"#;
+    fs::write(source.join(".mcp.json"), servers).unwrap();
+    fs::write(source.join("install.sh"), INSTALL).unwrap();
+    fs::set_permissions(source.join("install.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let agentfile = fake("PERSIST home\nADD ./seed /home/agent/seed\nMCP ./mcp\n");
     scratch.build("home", &agentfile);
     let settings = "/home/agent/.claude/settings.json";
     let first = [
+        "mcp install",
         "put notes.txt kept",
         "put .claude/history.jsonl typed",
-        "put .bashrc sh ~/.local/bin/tool",
-        "put .local/bin/tool echo left behind",
         "put seed/changed.txt changed by the agent",
         "put .claude/settings.json changed by the agent",
         "sign-in token",
@@ -4559,7 +4572,7 @@ fn persist_home_keeps_the_agent_s_home_between_runs() {
     wait_within(&mut run, Duration::from_secs(60));
     assert_eq!(found(&home, ".credentials.json"), Vec::<PathBuf>::new());
 
-    // And it runs in the run after that.
+    // What the first run left runs in the run after that too.
     let (mut run, name, report) = start_reporting(&scratch, "home", &[]);
     left_behind(&scratch, &name, &report, &held);
     printed(&scratch.ap(&["stop", &name]), "");

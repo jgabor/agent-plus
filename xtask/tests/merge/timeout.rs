@@ -411,9 +411,8 @@ fn the_removal_after_the_verdict_does_not_count_against_the_timeout() {
 
 /// The merge runs again in the xtask of `main`, which takes the slot again,
 /// and another merge can take it in between. That wait doesn't count against
-/// the timeout either. The xtask of `main` waits before it tries the slot
-/// until this test holds it, which the merge lets go before it runs that
-/// xtask.
+/// the timeout either. The merge lets the slot go before it runs the xtask of
+/// `main`. That xtask waits to try the slot until this test holds it.
 #[test]
 fn the_wait_for_the_slot_in_the_xtask_of_main_does_not_count_against_the_timeout() {
     let repo = Repo::new("slot-wait-again");
@@ -422,19 +421,15 @@ fn the_wait_for_the_slot_in_the_xtask_of_main_does_not_count_against_the_timeout
     // To files, because nothing reads a pipe while this waits.
     let said = |name: &str| fs::File::create(repo.temp.join(name)).unwrap();
     // Each xtask first asks cargo where the workspace is. Only the xtask of
-    // `main` names itself in `XTASK_MERGE_WORKER_OF`, so the hook runs again
-    // until that xtask asks. Bounded, so that a failed test leaves nothing
-    // waiting for good.
+    // `main` names itself in `XTASK_MERGE_WORKER_OF`, so the hook arms itself
+    // again after every other call, and holds only that xtask.
     let mut merge = timed_merge(&repo)
         .env("RUN_ON", "cargo locate-project")
         .env(
             "RUN_COMMAND",
             format!(
-                "if [ \"$XTASK_MERGE_WORKER_OF\" = \"$PPID\" ]; then : > '{}'; n=0; \
-                 until [ -f '{}' ] || [ $n -ge 600 ]; do sleep 0.1; n=$((n+1)); done; \
-                 else rm '{}'; fi",
-                before.display(),
-                held.display(),
+                "if [ \"$XTASK_MERGE_WORKER_OF\" = \"$PPID\" ]; then {}; else rm '{}'; fi",
+                pause(&before, &held),
                 repo.bin.join("ran").display()
             ),
         )
@@ -460,14 +455,20 @@ fn the_wait_for_the_slot_in_the_xtask_of_main_does_not_count_against_the_timeout
     }
     // The merge reads `main` under the slot before it runs the xtask of `main`.
     if !repo.calls().contains(MAIN_UNDER_THE_SLOT) {
-        ended(&mut merge, "the hook held the merge, not the xtask of `main`");
+        ended(
+            &mut merge,
+            "the hook held the merge, not the xtask of `main`",
+        );
     }
     let slot = fs::OpenOptions::new()
         .write(true)
         .open(repo.root.join(".git/xtask/merge.lock"))
         .unwrap();
     if slot.try_lock().is_err() {
-        ended(&mut merge, "the merge kept the slot as it ran the xtask of `main`");
+        ended(
+            &mut merge,
+            "the merge kept the slot as it ran the xtask of `main`",
+        );
     }
     fs::write(&held, "").unwrap();
     // The wait alone now outlasts the timeout.

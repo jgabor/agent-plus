@@ -1063,6 +1063,16 @@ pub fn merge_ten_during(repo: &Repo, first: &[&str]) -> (Output, Output, Vec<Str
     (first, second, heard)
 }
 
+/// A hook's command that makes the file `paused`, then waits until the file
+/// `go` exists. Bounded, so that a failed test leaves nothing waiting for good.
+pub fn pause(paused: &Path, go: &Path) -> String {
+    format!(
+        ": > '{}'; n=0; until [ -f '{}' ] || [ $n -ge 600 ]; do sleep 0.1; n=$((n+1)); done",
+        paused.display(),
+        go.display()
+    )
+}
+
 /// Runs `xtask` with `first`, which pauses once it holds the slot, as it reads
 /// where `main` is to run its xtask. Starts each of `then` in turn, once the
 /// one before it says that it waits for the slot, and lets `first` go on once
@@ -1070,17 +1080,11 @@ pub fn merge_ten_during(repo: &Repo, first: &[&str]) -> (Output, Output, Vec<Str
 pub fn during(repo: &Repo, first: &[&str], then: &[&[&str]]) -> (Output, Vec<Output>) {
     let building = repo.bin.join("building");
     let go = repo.bin.join("go");
-    // Bounded, so that a failed test leaves nothing waiting for good.
-    let pause = format!(
-        ": > '{}'; n=0; until [ -f '{}' ] || [ $n -ge 600 ]; do sleep 0.1; n=$((n+1)); done",
-        building.display(),
-        go.display()
-    );
     let first = repo
         .command(env!("CARGO_BIN_EXE_xtask"))
         .args(first)
         .env("RUN_ON", MAIN_UNDER_THE_SLOT)
-        .env("RUN_COMMAND", pause)
+        .env("RUN_COMMAND", pause(&building, &go))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

@@ -33,6 +33,11 @@
 //! ```
 //!
 //! `root` holds the directory's absolute path, as bytes, with no newline.
+//!
+//! `ap apply` and `ap discard` hold an exclusive lock on `pending` itself
+//! while they change what it holds, which [`Runs::hold_pending`] takes. Two
+//! runs can change the same file of yours, so one command waits for the
+//! other whatever runs they name.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
@@ -135,8 +140,8 @@ pub fn record_ports(mut record: &File, ports: &[Forward]) -> io::Result<()> {
     record.write_all(lines.as_bytes())
 }
 
-/// The lock on a run's record, which [`Runs::hold`] takes. The run is active
-/// until this drops.
+/// A lock that [`Runs::hold`] or [`Runs::hold_pending`] takes, held until
+/// this drops. While the one on a run's record is held, the run is active.
 #[derive(Debug)]
 pub struct Held(File);
 
@@ -423,6 +428,25 @@ impl Runs {
         let file = self.appending(name)?;
         lock(name, &file)?;
         Ok(Held(file))
+    }
+
+    /// Takes the exclusive lock on the store's pending changes, and calls
+    /// `waiting` first if another process holds it. A store with no
+    /// `pending` directory has no pending changes, so there is nothing to
+    /// lock.
+    pub fn hold_pending(&self, waiting: impl FnOnce()) -> io::Result<Option<Held>> {
+        let dir = match File::open(&self.pending) {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        match dir.try_lock() {
+            Ok(()) => return Ok(Some(Held(dir))),
+            Err(TryLockError::WouldBlock) => waiting(),
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
+        dir.lock()?;
+        Ok(Some(Held(dir)))
     }
 
     /// Opens the record of the run with this name to add to it, as

@@ -3,7 +3,7 @@ title: ap run
 description: Start an agent in a new microVM.
 weight: 8
 params:
-  spec: [grants, run, ap-stop, os, auth, share, persist, network]
+  spec: [grants, run, ap-run, ap-stop, os, auth, share, persist, network]
 ---
 
 `ap run` starts an agent in a new Linux microVM, and runs its harness
@@ -31,7 +31,7 @@ standard output. Any other argument is an agent's name.
 
 | Option | Meaning |
 |---|---|
-| `-p <prompt>`, `--prompt <prompt>` | Run headless, with this prompt in place of the Agentfile's `PROMPT` |
+| `-p <prompt>`, `--prompt <prompt>` | Use this prompt in place of the Agentfile's `PROMPT`. A prompt that isn't empty makes the run headless |
 | `-i` | Run interactive, even with a prompt, and send the prompt as the first message |
 | `-t <name>` | With a path, name the image, as `ap build -t` does |
 | `--share <directory>` | Share a directory with this run, copy-on-write, and start the harness in it |
@@ -79,7 +79,7 @@ directory. The adapters mark the projects you share as trusted, so the
 harness loads them without asking. Codex also runs a shared project's hooks
 without asking you to review them, outside Codex's own sandbox.
 
-## --share
+## `--share`
 
 `--share <directory>` shares one directory with this run, copy-on-write:
 the agent's changes are kept apart as the run's pending changes, and your
@@ -93,7 +93,7 @@ files stay as they are until you run [`ap apply`](apply.md).
   `/`, or if its name isn't UTF-8, and when its destination overlaps
   another share's.
 
-## --network
+## `--network`
 
 `--network=<rule>` takes a rule as a `NETWORK` line writes one, such as
 `--network=+docs.rs`. Its rules join the Agentfile's for this run:
@@ -104,7 +104,7 @@ files stay as they are until you run [`ap apply`](apply.md).
 - The checks that `ap build` runs on the rules run again on the merged
   rules, and a failure fails the run.
 
-## --resume
+## `--resume`
 
 `--resume` resumes the harness's latest session for the working directory,
 by its session ID, so a headless session counts too. It needs `PERSIST
@@ -118,7 +118,7 @@ sessions` or `PERSIST home` in the Agentfile.
 - The session goes on with the agent's current image, even after a
   rebuild.
 
-## --gui
+## `--gui`
 
 `--gui` opens the agent's desktop in a native window. It needs `OS
 desktop`, and on Linux, a Wayland session.
@@ -189,7 +189,7 @@ and its network. It goes on when `ap run` resumes.
 
 | Status | When |
 |---|---|
-| the harness's | The harness exited. A headless run always ends this way |
+| the harness's | The harness exited, such as at the end of a headless run |
 | 125 | `ap` failed before the harness started, such as on a missing secret, a refused approval, or `--gui` for an agent without the `desktop` tier |
 | 137 | [`ap stop`](stop.md) powered the VM off, because the harness hadn't exited 10 seconds after `SIGTERM` |
 

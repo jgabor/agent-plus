@@ -344,6 +344,21 @@ fn harness_configuration_directories_are_reserved() {
     }
 }
 
+// spec(Guest environment): `~/.claude.json` is reserved, like the harness configuration directories (see [Paths](#paths)).
+#[test]
+fn the_claude_code_state_file_is_reserved() {
+    for line in [
+        "ADD ./x ~/.claude.json",
+        "SHARE ./a /home/agent/.claude.json ro",
+        "ADD ./.claude.json",
+        "ADD ./a ~/.claude.json/x",
+    ] {
+        let message = message_of(line);
+        assert!(message.contains("reserved"), "{line}: {message}");
+        assert!(message.contains("`~/.claude.json`"), "{line}: {message}");
+    }
+}
+
 #[test]
 fn a_reserved_harness_directory_points_to_the_instructions_that_configure_it() {
     let message = message_of("ADD ./a ~/.claude/agents");
@@ -354,6 +369,7 @@ fn a_reserved_harness_directory_points_to_the_instructions_that_configure_it() {
 fn paths_beside_harness_directories_are_free() {
     for line in [
         "ADD ./a ~/.claude-notes",
+        "ADD ./a ~/.claude.json.bak",
         "ADD ./a ~/.agents/notes",
         "ADD ./a ~/.config",
         "ADD ./a ~/claude",

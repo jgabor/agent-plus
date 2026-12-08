@@ -58,6 +58,7 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use ap::network::Authority;
+use extensions::json::{self, Value};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
 /// The name the guest reaches your host by.
@@ -293,15 +294,16 @@ fn outputs(body: &[u8]) -> usize {
 /// body holds the output of a tool's call, and then a message. A request
 /// whose `exec` offers no `exec_command` gets the message at once. One is
 /// the request in which an interactive Codex 0.171.0 asks for a title for
-/// its session.
+/// its session. The command is a JSON string in the call's JavaScript, which
+/// reads it as one of its own.
 fn exec_item(body: &[u8], command: &str) -> String {
     let offered = String::from_utf8_lossy(body).contains("declare const tools: { exec_command(");
     match (outputs(body), offered) {
         (0, true) => format!(
             r#"{{"type":"custom_tool_call","id":"ctc_1","call_id":"call_1","namespace":"functions","name":"exec","status":"completed","input":{}}}"#,
-            quoted(&format!(
+            json::string(&format!(
                 "text(JSON.stringify(await tools.exec_command({{cmd: {}}})));",
-                quoted(command)
+                json::string(command)
             ))
         ),
         _ => MESSAGE.to_owned(),
@@ -331,7 +333,7 @@ fn spawn_item(body: &[u8], arguments: &str) -> String {
         .map_or(String::new(), |name| format!(r#""namespace":{name},"#));
     format!(
         r#"{{"type":"function_call","id":"fc_1","call_id":"call_{name}",{namespace}"name":"{name}","status":"completed","arguments":{}}}"#,
-        quoted(arguments)
+        json::string(arguments)
     )
 }
 
@@ -365,26 +367,33 @@ const TEXT: &str = "done";
 /// the body holds a tool's result, and then a message. It is a stream of
 /// server-sent events when the body asks for one, and whole otherwise.
 fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
-    let body = String::from_utf8_lossy(body);
-    let result = values(&body, "type").any(|value| value.starts_with(r#""tool_result""#));
+    let request = std::str::from_utf8(body).ok().and_then(json::parse);
+    let member = |name| request.as_ref().and_then(|request| request.get(name));
+    let messages = member("messages")
+        .and_then(Value::as_array)
+        .unwrap_or_default();
+    let result = (messages.iter())
+        .filter_map(|message| message.get("content")?.as_array())
+        .flatten()
+        .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"));
     // The content block whole, as it starts in a stream, the one delta that
     // completes it there, and why the message stops.
     let (block, start, delta, stop) = match result {
         false => {
             let tool = r#""type":"tool_use","id":"toolu_1","name":"Bash""#;
-            let input = format!(r#"{{"command":{}}}"#, quoted(command));
+            let input = format!(r#"{{"command":{}}}"#, json::string(command));
             (
                 format!(r#"{{{tool},"input":{input}}}"#),
                 format!(r#"{{{tool},"input":{{}}}}"#),
                 format!(
                     r#"{{"type":"input_json_delta","partial_json":{}}}"#,
-                    quoted(&input)
+                    json::string(&input)
                 ),
                 "tool_use",
             )
         }
         true => {
-            let text = quoted(TEXT);
+            let text = json::string(TEXT);
             (
                 format!(r#"{{"type":"text","text":{text}}}"#),
                 r#"{"type":"text","text":""}"#.to_owned(),
@@ -398,7 +407,7 @@ fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
             r#"{{"id":"msg_1","type":"message","role":"assistant","model":"fake","content":[{content}],"stop_reason":{stop},"stop_sequence":null,"usage":{{"input_tokens":1,"output_tokens":1}}}}"#
         )
     };
-    if !values(&body, "stream").any(|value| value.starts_with("true")) {
+    if member("stream") != Some(&Value::Bool(true)) {
         return ok(
             "application/json",
             &message(&block, &format!(r#""{stop}""#)),
@@ -432,22 +441,6 @@ fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
     ])
 }
 
-/// The text from the value of each member named `name` in the JSON `body`
-/// to the body's end. Only a member's name is a string with a colon after
-/// it, because a string's own quotes are escaped.
-fn values<'a>(body: &'a str, name: &str) -> impl Iterator<Item = &'a str> {
-    let name = format!("\"{name}\"");
-    let mut rest = body;
-    std::iter::from_fn(move || {
-        loop {
-            rest = &rest[rest.find(&name)? + name.len()..];
-            if let Some(value) = rest.trim_start().strip_prefix(':') {
-                return Some(value.trim_start());
-            }
-        }
-    })
-}
-
 /// An answer that streams `events`, each a name and its data, as
 /// server-sent events.
 fn event_stream(events: &[(&str, String)]) -> Vec<u8> {
@@ -465,25 +458,6 @@ fn ok(kind: &str, body: &str) -> Vec<u8> {
         body.len()
     )
     .into_bytes()
-}
-
-/// `text` as a JSON string, which is also a JavaScript string.
-fn quoted(text: &str) -> String {
-    let mut quoted = String::from('"');
-    for character in text.chars() {
-        match character {
-            '"' | '\\' => {
-                quoted.push('\\');
-                quoted.push(character);
-            }
-            character if character.is_control() => {
-                quoted.push_str(&format!("\\u{:04x}", u32::from(character)));
-            }
-            character => quoted.push(character),
-        }
-    }
-    quoted.push('"');
-    quoted
 }
 
 /// This host's IPv4 address on its route out, which isn't a loopback

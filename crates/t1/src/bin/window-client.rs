@@ -517,8 +517,8 @@ xkb_symbols "(unnamed)" {
 };
 "#;
 
-        /// The same lines as libxkbcommon 1.13 writes them, with its
-        /// keysyms as numbers.
+        /// The lines of the same keys as libxkbcommon 1.13 writes them,
+        /// with its keysyms as numbers.
         const NUMBERS: &str = r#"xkb_keymap {
 xkb_keycodes "evdev_aliases(qwertz)" {
 	minimum = 8;

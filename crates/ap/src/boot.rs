@@ -30,8 +30,8 @@ use vmm::fs::{Fs, Relay as ShareRelay};
 use vmm::gpu::{Gpu, HEIGHT, Settle, Settling, Shared, WIDTH};
 use vmm::initramfs::{self, Entry};
 use vmm::input::{
-    ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, EV_ABS, EV_KEY, EV_REL,
-    Event as InputEvent, Input as InputDevice, Kind, Layout, MAX_QUEUED, REL_HWHEEL, REL_WHEEL,
+    ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, EV_ABS, EV_KEY, EV_REL, Event as InputEvent,
+    Input as InputDevice, Kind, Layout, MAX_QUEUED, REL_HWHEEL, REL_WHEEL,
 };
 use vmm::net::Net;
 use vmm::serial::Serial;
@@ -1431,10 +1431,13 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                     .map(|part| ToGuest::Png(part.to_vec()));
                 answer(&parts.chain([ToGuest::Done]).collect::<Vec<_>>())
             }
-            request => match computer_reports(&request, &self.input.map_or_else(Arc::default, Input::layout)) {
-                Ok(reports) => Computing::Pressing(reports.into()),
-                Err(reason) => refused(&reason),
-            },
+            request => {
+                let layout = self.input.map_or_else(Arc::default, Input::layout);
+                match computer_reports(&request, &layout) {
+                    Ok(reports) => Computing::Pressing(reports.into()),
+                    Err(reason) => refused(&reason),
+                }
+            }
         }
     }
 
@@ -3535,20 +3538,29 @@ mod tests {
             expected.push(pointer(&[(EV_KEY, BTN_MIDDLE, 1)]));
             expected.push(pointer(&[(EV_KEY, BTN_MIDDLE, 0)]));
         }
-        assert_eq!(computer_reports(&click, &Layout::default()).unwrap(), expected);
+        assert_eq!(
+            computer_reports(&click, &Layout::default()).unwrap(),
+            expected
+        );
         let still = Computer::Scroll {
             at: at(0, 0),
             dx: 0,
             dy: 0,
         };
-        assert_eq!(computer_reports(&still, &Layout::default()).unwrap(), [moved(0, 0)]);
+        assert_eq!(
+            computer_reports(&still, &Layout::default()).unwrap(),
+            [moved(0, 0)]
+        );
         let scroll = Computer::Scroll {
             at: at(0, 0),
             dx: i16::MIN,
             dy: i16::MIN,
         };
         let turned = pointer(&[(EV_REL, REL_HWHEEL, -32768), (EV_REL, REL_WHEEL, 32768)]);
-        assert_eq!(computer_reports(&scroll, &Layout::default()).unwrap(), [moved(0, 0), turned]);
+        assert_eq!(
+            computer_reports(&scroll, &Layout::default()).unwrap(),
+            [moved(0, 0), turned]
+        );
         let typed = computer_reports(&Computer::Type("a".to_owned()), &Layout::default()).unwrap();
         let key = |value| {
             let event = InputEvent {

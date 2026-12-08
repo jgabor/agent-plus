@@ -122,7 +122,10 @@ fn last_pressed(keymap: &xkb::Keymap, events: &[Event]) -> Keysym {
 /// `ISO_Level3_Shift` alone.
 fn given(keymap: &xkb::Keymap) -> BTreeSet<u32> {
     let alone = xkb::State::new(keymap);
-    let first = |keysym: Keysym| KEYS.map(keycode).find(|key| alone.key_get_one_sym(*key) == keysym);
+    let first = |keysym: Keysym| {
+        KEYS.map(keycode)
+            .find(|key| alone.key_get_one_sym(*key) == keysym)
+    };
     let shift = first(Keysym::Shift_L);
     let alt_gr = first(Keysym::ISO_Level3_Shift);
     let mut given = BTreeSet::new();
@@ -181,11 +184,7 @@ fn check_layout(name: &str, layout: &Layout, keymap: &xkb::Keymap) {
                 let pressed = last_pressed(keymap, &events);
                 assert_eq!(pressed, keysym, "{named} in {name}: {events:?}");
             }
-            false => assert_eq!(
-                pressed,
-                Err(format!("no key is named {named:?}")),
-                "{name}"
-            ),
+            false => assert_eq!(pressed, Err(format!("no key is named {named:?}")), "{name}"),
         }
     }
 }

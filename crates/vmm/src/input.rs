@@ -1009,7 +1009,9 @@ mod tests {
         assert_eq!(named("Return"), Some(0xff0d));
         assert_eq!(named("Page_Up"), named("Prior"));
         // Characters go by their names, as in XKB.
-        for name in ["!", "+", " ", "aa", "", "return", "RETURN", "F13", "é", "0x61"] {
+        for name in [
+            "!", "+", " ", "aa", "", "return", "RETURN", "F13", "é", "0x61",
+        ] {
             assert_eq!(named(name), None, "{name:?}");
         }
     }
@@ -1286,7 +1288,13 @@ xkb_symbols "test" {
             .replace("[ ISO_Level3_Shift ]", "[ NoSymbol ]");
         let layout = Layout::from_keymap(&without).unwrap();
         assert_eq!(layout.keys(u32::from('1')), Some(&[2][..]));
-        for keysym in [u32::from('Z'), u32::from('@'), 0xb9, SHIFT_L, ISO_LEVEL3_SHIFT] {
+        for keysym in [
+            u32::from('Z'),
+            u32::from('@'),
+            0xb9,
+            SHIFT_L,
+            ISO_LEVEL3_SHIFT,
+        ] {
             assert_eq!(layout.keys(keysym), None, "{keysym:#x}");
         }
     }

@@ -56,7 +56,7 @@ fn ap_attach_streams_a_headless_run_s_output_and_exits_with_its_status() {
     assert_eq!(output.stdout, b"to stdout", "{output:?}");
     assert_eq!(output.stderr, b"to stderr", "{output:?}");
     let (asked, after) = run.join().unwrap();
-    assert_eq!(asked, Some(FromExec::Attach), "{output:?}");
+    assert_eq!(asked, Some(FromExec::Attach(false)), "{output:?}");
     assert_eq!(after, None, "{output:?}");
 }
 
@@ -91,7 +91,7 @@ fn ctrl_close_bracket_leaves_an_interactive_run_s_attach_with_status_0() {
     // that an `ap attach` that failed at once never makes.
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let (asked, typed) = run.join().unwrap();
-    assert_eq!(asked, Some(FromExec::Attach), "{output:?}");
+    assert_eq!(asked, Some(FromExec::Attach(false)), "{output:?}");
     assert_eq!(typed, b"before", "{output:?}");
 }
 

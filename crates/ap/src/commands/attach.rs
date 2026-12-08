@@ -1,8 +1,8 @@
-//! `ap attach <run>`, from SPEC.md's `ap attach` section. It connects to the
-//! run's socket, which the run's `ap run` serves, as [`ap::runs`] says, and
-//! asks to attach. `ap run` says whether the run is interactive, then sends
-//! the output it shows from then on, filtered already, which `ap attach`
-//! writes to its own.
+//! `ap attach [--gui] <run>`, from SPEC.md's `ap attach` section. It connects
+//! to the run's socket, which the run's `ap run` serves, as [`ap::runs`]
+//! says, and asks to attach. `ap run` says whether the run is interactive,
+//! then sends the output it shows from then on, filtered already, which `ap
+//! attach` writes to its own.
 //!
 //! For an interactive run, what you type goes to the harness, as `ap run`'s
 //! keys do, and your terminal, if your input is one, is put in raw mode for
@@ -10,6 +10,15 @@
 //! terminal keeps the size of `ap run`'s. `Ctrl-]` leaves: `ap attach` hangs
 //! up, as closing its terminal would, and exits 0. For a headless run, `ap
 //! attach` reads none of your input.
+//!
+//! With `--gui`, `ap attach` fails as `ap run --gui` does on a session with
+//! no Wayland socket, before it connects. Otherwise it asks `ap run` for the
+//! run's screen too, which comes with the answer, as a screen of its own for
+//! a window, as [`ap::window::Screens`] gives it. A run with no desktop is
+//! refused, and `ap run` says why. `ap attach` opens the window before it
+//! puts your terminal in raw mode, and its pointer and keys go on the run's
+//! socket, which `ap run` passes on to the desktop. Closing the window
+//! leaves `ap attach` attached, and `ap attach` closes it as it ends.
 //!
 //! `ap run` hangs up once the run has ended, and the run process has added
 //! its status to the run's record, so `ap attach` then exits with that
@@ -25,23 +34,39 @@ use std::sync::{Arc, Mutex};
 
 use ap::runs::{self, End, FromRun};
 
-use super::run::{RawMode, pass_keys, take_signals, taken_signals};
+use super::run::{Gui, RawMode, close_window, open_window, pass_keys, take_signals, taken_signals};
 
 /// Set once you have typed the key that leaves.
 static LEFT: AtomicBool = AtomicBool::new(false);
 
-/// Reads `ap attach`'s arguments: one run's name. Anything else is bad
-/// usage.
-pub fn parse(args: &[OsString]) -> Option<String> {
-    match args {
-        [name] if !name.as_encoded_bytes().starts_with(b"-") => Some(name.to_str()?.to_owned()),
-        _ => None,
+/// The arguments of `ap attach`.
+pub struct Args {
+    /// The run's name.
+    name: String,
+    /// Whether `--gui` opens the run's desktop in a window.
+    gui: bool,
+}
+
+/// Reads `ap attach`'s arguments: one run's name, and `--gui` at most once,
+/// before or after it. Anything else is bad usage.
+pub fn parse(args: &[OsString]) -> Option<Args> {
+    let mut name = None;
+    let mut gui = false;
+    for arg in args {
+        if arg == "--gui" && !gui {
+            gui = true;
+        } else if arg.as_encoded_bytes().starts_with(b"-") || name.is_some() {
+            return None;
+        } else {
+            name = Some(arg.to_str()?.to_owned());
+        }
     }
+    Some(Args { name: name?, gui })
 }
 
 /// Attaches to the run until it ends, and returns the exit status.
-pub fn run(name: &str) -> u8 {
-    match attach(name) {
+pub fn run(args: &Args) -> u8 {
+    match attach(args) {
         Ok(status) => status,
         Err(message) => {
             eprintln!("ap: {message}");
@@ -50,13 +75,42 @@ pub fn run(name: &str) -> u8 {
     }
 }
 
-fn attach(name: &str) -> Result<u8, String> {
+fn attach(args: &Args) -> Result<u8, String> {
+    let name = args.name.as_str();
+    // SPEC.md's `ap attach`: `--gui` fails where `ap run --gui` does.
+    if args.gui {
+        find_socket()?;
+    }
     let (runs, mut stream) = super::exec::connect(name)?;
     let lost = || format!("lost run {name}");
-    runs::send_attach(&mut stream).map_err(|_| lost())?;
-    let interactive = match runs::read_from_run(&mut stream) {
+    runs::send_attach(&mut stream, args.gui).map_err(|_| lost())?;
+    let (first, screen) = match args.gui {
+        true => read_screen(&stream),
+        false => (runs::read_from_run(&mut stream), None),
+    };
+    let interactive = match first {
         Ok(Some(FromRun::Attached(interactive))) => interactive,
+        // `ap run` refused it, and the run goes on.
+        Ok(Some(FromRun::End(End::Failed(status, reason)))) => {
+            eprintln!("ap: {reason}");
+            return Ok(status);
+        }
         _ => return Err(lost()),
+    };
+    if args.gui && screen.is_none() {
+        return Err(lost());
+    }
+    let writer = Arc::new(Mutex::new(stream.try_clone().map_err(|_| lost())?));
+    // Its error shows before your terminal is in raw mode.
+    let window = match screen {
+        Some(screen) => {
+            let agent = match runs.get(name) {
+                Ok(Some(run)) => run.agent,
+                _ => return Err(lost()),
+            };
+            open_window(&agent, name, screen, &writer)
+        }
+        None => None,
     };
     let raw = match interactive {
         true if io::stdin().is_terminal() => {
@@ -67,18 +121,24 @@ fn attach(name: &str) -> Result<u8, String> {
             unsafe {
                 libc::pthread_sigmask(libc::SIG_BLOCK, &taken_signals(), std::ptr::null_mut())
             };
-            let raw =
-                RawMode::start().map_err(|error| format!("can't set up your terminal: {error}"))?;
+            let raw = match RawMode::start() {
+                Ok(raw) => raw,
+                Err(error) => {
+                    close_window(window);
+                    return Err(format!("can't set up your terminal: {error}"));
+                }
+            };
             take_signals(None);
             Some(raw)
         }
         _ => None,
     };
     if interactive {
-        let writer = stream.try_clone().map_err(|_| lost())?;
-        pass_keys(Arc::new(Mutex::new(writer)), false, None, Some(&LEFT));
+        pass_keys(Arc::clone(&writer), false, None, Some(&LEFT));
     }
     let end = relay(&mut stream);
+    // SPEC.md's `ap attach`: ending `ap attach` closes its window.
+    close_window(window);
     drop(raw);
     if let Some((status, reason)) = end {
         eprintln!("ap: {reason}");
@@ -92,6 +152,40 @@ fn attach(name: &str) -> Result<u8, String> {
         Ok(Some(run)) => run.exited.ok_or_else(lost),
         _ => Err(lost()),
     }
+}
+
+/// Fails unless the session has a Wayland socket, as `ap run --gui` does.
+#[cfg(target_os = "linux")]
+fn find_socket() -> Result<(), String> {
+    ap::window::find_socket()
+        .map_err(|_| "`ap attach --gui` needs a Wayland socket, and this session has none".into())
+}
+
+/// No window opens on macOS yet.
+#[cfg(not(target_os = "linux"))]
+fn find_socket() -> Result<(), String> {
+    Err("`ap attach --gui` is not built yet".into())
+}
+
+/// Reads `ap run`'s answer to an attach that asked for the run's screen,
+/// and the screen that came with it, if one did. A screen is the file and
+/// the stream, and anything else is none.
+#[cfg(target_os = "linux")]
+fn read_screen(stream: &UnixStream) -> (io::Result<Option<FromRun>>, Option<io::Result<Gui>>) {
+    match runs::read_attached(stream) {
+        Ok(Some((first, files))) => {
+            let screen = <[_; 2]>::try_from(files).ok().map(Gui::try_from);
+            (Ok(Some(first)), screen)
+        }
+        Ok(None) => (Ok(None), None),
+        Err(error) => (Err(error), None),
+    }
+}
+
+/// Nothing asks on macOS, where `--gui` fails before `ap attach` connects.
+#[cfg(not(target_os = "linux"))]
+fn read_screen(_stream: &UnixStream) -> (io::Result<Option<FromRun>>, Option<io::Result<Gui>>) {
+    (Err(ap::not_on_macos()), None)
 }
 
 /// Writes the run's output to this process's until `ap run` hangs up, and

@@ -387,7 +387,7 @@ far v0.1.0 is, and it updates every night.
 
 ## License
 
-MIT OR Apache-2.0, at your option.
+Apache-2.0. The full text is in [LICENSE](LICENSE).
 
 Agent+ is not affiliated with Anthropic or OpenAI. Claude, Claude Code,
 Codex, ChatGPT, and other names are trademarks of their owners.

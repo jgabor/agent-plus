@@ -2120,7 +2120,9 @@ AUTH login | key | token
 
 `AUTH` chooses how the harness signs in. It can appear once, and the adapter
 maps `AUTH key` to that harness's own API key, so an `AUTH key` line still
-works after you change `AGENT`.
+works after you change `AGENT`. The adapter maps `AUTH login` to that
+harness's own sign-in files, so an `AUTH login` line still works after you
+change `AGENT` too.
 
 ```
 AUTH login

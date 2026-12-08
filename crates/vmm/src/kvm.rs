@@ -121,6 +121,19 @@ struct Cpuid {
     entries: [CpuidEntry; MAX_CPUID_ENTRIES],
 }
 
+/// Puts the vCPU's APIC ID, 0, where KVM left the one of the host CPU that
+/// asked for `entry`. A kernel that finds another ID there logs a firmware
+/// bug.
+fn give_apic_id_0(entry: &mut CpuidEntry) {
+    match entry.function {
+        // The initial APIC ID, in bits 31 to 24.
+        0x1 => entry.ebx &= 0x00FF_FFFF,
+        // The x2APIC ID, in each subleaf.
+        0xB | 0x1F => entry.edx = 0,
+        _ => {}
+    }
+}
+
 /// `struct kvm_regs`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -483,13 +496,15 @@ impl Vm {
             padding: 0,
             entries: [CpuidEntry::default(); MAX_CPUID_ENTRIES],
         });
-        let cpuid = &raw mut *cpuid;
+        let kvm = self.kvm.as_raw_fd();
         // SAFETY: `cpuid` has room for the `nent` entries it declares, which
         // is as many as this request may write.
-        unsafe { ioctl_pointer(self.kvm.as_raw_fd(), KVM_GET_SUPPORTED_CPUID, cpuid) }?;
+        unsafe { ioctl_pointer(kvm, KVM_GET_SUPPORTED_CPUID, &raw mut *cpuid) }?;
+        let written = cpuid.nent as usize;
+        cpuid.entries[..written].iter_mut().for_each(give_apic_id_0);
         // SAFETY: the kernel wrote `nent` entries, within those that fit, and
         // this request reads only those.
-        unsafe { ioctl_pointer(vcpu.fd.as_raw_fd(), KVM_SET_CPUID2, cpuid) }
+        unsafe { ioctl_pointer(vcpu.fd.as_raw_fd(), KVM_SET_CPUID2, &raw mut *cpuid) }
     }
 
     /// Adds the VM's vCPU. A VM has only one, so a second call fails. Use it
@@ -1079,6 +1094,27 @@ mod tests {
         assert!(vm.interrupt(4).pulse().is_err());
         assert!(vm.interrupt(4).set(0).is_err());
         assert!(vm.create_vcpu().is_err());
+    }
+
+    #[test]
+    fn cpuid_gives_apic_id_0_and_keeps_every_other_bit() {
+        let given = |function| {
+            let mut entry = CpuidEntry {
+                function,
+                eax: 0x1111_1111,
+                ebx: 0x0A10_0800,
+                ecx: 0x3333_3333,
+                edx: 0x0000_000A,
+                ..CpuidEntry::default()
+            };
+            give_apic_id_0(&mut entry);
+            [entry.eax, entry.ebx, entry.ecx, entry.edx]
+        };
+        let host = [0x1111_1111, 0x0A10_0800, 0x3333_3333, 0x0000_000A];
+        assert_eq!(given(0x1), [host[0], 0x0010_0800, host[2], host[3]]);
+        assert_eq!(given(0xB), [host[0], host[1], host[2], 0]);
+        assert_eq!(given(0x1F), [host[0], host[1], host[2], 0]);
+        assert_eq!(given(0x8000_0001), host);
     }
 
     #[test]

@@ -209,25 +209,65 @@ fn a_rule_names_one_path_and_matches_no_pattern() {
     assert_eq!(guest.read_file("dir/nested.txt"), Ok(b"nested".to_vec()));
 }
 
-/// A file the guest found before a rename has the path the rename gave it.
+// spec(PERMISSIONS): Renaming or hard-linking a denied path fails too.
 #[test]
-fn a_file_keeps_the_rule_of_the_path_a_rename_gives_it() {
-    let tree = project("permissions-renamed");
-    let mut guest = ruled(direct(&tree.root, Mode::ReadWrite), &[("-read:3", "kept")]);
-    let note = guest.walk("notes/a").unwrap();
-    assert_eq!(guest.rename(1, b"notes", 1, b"kept", 0), 0);
-    assert_eq!(guest.open(note, 0), Err(EACCES));
-    assert_eq!(guest.rename(1, b"kept", 1, b"notes", 0), 0);
-    let handle = guest.open(note, 0).unwrap();
-    guest.release(handle);
-    // An exchange swaps the two paths.
-    let other = guest.walk("other.txt").unwrap();
-    fs::write(tree.root.join("kept"), "kept").unwrap();
-    assert_eq!(
-        guest.rename(1, b"other.txt", 1, b"kept", RENAME_EXCHANGE),
-        0
-    );
-    assert_eq!(guest.open(other, 0), Err(EACCES));
+fn renaming_or_hard_linking_a_denied_path_fails() {
+    let tree = project("permissions-moved");
+    for root in each_mode(&tree).skip(1) {
+        let mut guest = ruled(root, &[("-read:3", ".env"), ("-read:3", "cache")]);
+        let env = guest.walk(".env").unwrap();
+        let other = guest.walk("other.txt").unwrap();
+        assert_eq!(guest.rename(1, b".env", 1, b"x", 0), EACCES);
+        assert_eq!(guest.link(env, 1, b"x"), Err(EACCES));
+        // Nor can another file take a denied path, and be read by a name
+        // the rule doesn't cover.
+        assert_eq!(guest.rename(1, b"other.txt", 1, b".env", 0), EACCES);
+        let exchange = guest.rename(1, b"other.txt", 1, b".env", RENAME_EXCHANGE);
+        assert_eq!(exchange, EACCES);
+        assert_eq!(guest.link(other, 1, b"cache"), Err(EACCES));
+        assert_eq!(guest.lookup(1, b"x"), Err(ENOENT));
+        assert_eq!(guest.lookup(1, b"cache"), Err(ENOENT));
+        drop(guest);
+        assert_eq!(fs::read(tree.root.join(".env")).unwrap(), b"TOKEN=1");
+        assert_eq!(fs::read(tree.root.join("other.txt")).unwrap(), b"other");
+        assert!(!tree.root.join("x").exists());
+    }
+}
+
+// spec(PERMISSIONS): So does renaming a directory above it, or creating a symlink at it or above it, because the file would otherwise leave its rule behind.
+#[test]
+fn renaming_a_directory_above_a_denied_path_or_a_symlink_at_or_above_it_fails() {
+    let rules = [
+        ("-write:4", "secrets/inner"),
+        ("-write:4", "build/out"),
+        ("-read:3", "cache"),
+    ];
+    // Each mode that can change the share gets a project of its own.
+    for mode in 1..3 {
+        let tree = project(&format!("permissions-above-{mode}"));
+        let mut guest = ruled(each_mode(&tree).nth(mode).unwrap(), &rules);
+        assert_eq!(guest.rename(1, b"secrets", 1, b"s2", 0), EACCES);
+        // Neither `build` nor `cache` exists, so a symlink there could lead
+        // the denied path anywhere.
+        assert_eq!(guest.symlink(1, b"build", b"elsewhere"), Err(EACCES));
+        assert_eq!(guest.symlink(1, b"cache", b"elsewhere"), Err(EACCES));
+        let made = guest.mkdir(1, b"made").unwrap();
+        guest.mkdir(made, b"out").unwrap();
+        assert_eq!(guest.rename(1, b"made", 1, b"build", 0), EACCES);
+        assert_eq!(guest.lookup(1, b"build"), Err(ENOENT));
+        // Beside the rules, renames and symlinks work as they did.
+        let secrets = guest.walk("secrets").unwrap();
+        assert_eq!(guest.rename(secrets, b"key", secrets, b"moved", 0), 0);
+        assert_eq!(guest.rename(1, b"made", 1, b"built", 0), 0);
+        guest.symlink(1, b"latest", b"built").unwrap();
+        drop(guest);
+        assert_eq!(
+            fs::read(tree.root.join("secrets/inner/deep")).unwrap(),
+            b"deep"
+        );
+        assert!(!tree.root.join("s2").exists());
+        assert!(fs::symlink_metadata(tree.root.join("build")).is_err());
+    }
 }
 
 /// A write to an `ro` share fails with SHARE's read-only error, even where a

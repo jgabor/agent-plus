@@ -5,15 +5,21 @@
 //!
 //! A rule names a path, and a request names a node, so this keeps the path
 //! of each node the guest holds, from the entries the share answers with,
-//! and forgets it as the guest does. A rename moves the paths beneath what
-//! it renamed. The guest resolves symlinks itself, so a path here is always
-//! a file's real one. A node this doesn't know is refused, because the
-//! guest can only name one it was given.
+//! and forgets it as the guest does. The guest resolves symlinks itself, so
+//! a path here is always a file's real one. A node this doesn't know is
+//! refused, because the guest can only name one it was given.
 //!
 //! `read` covers opening a file to read or run it, reading a symlink, and
 //! listing a directory. `write` covers opening a file to change it, and
 //! creating, changing, renaming, and removing an entry. Looking a file up,
 //! and reading its attributes, are neither.
+//!
+//! Renaming, hard-linking, and making a symlink are refused, too, when the
+//! rules deny reading or changing the old path or the new one, or anything
+//! beneath either. So a file can't leave its rule behind, and no other file
+//! can take its place. Whatever a rename moves, then, the rules allow
+//! everything at its old path and at its new one, so a node can keep the
+//! path it was given.
 
 use std::collections::BTreeMap;
 
@@ -89,6 +95,20 @@ impl Rules {
         }
     }
 
+    /// Refuses `path` unless the rules allow reading and changing it, and
+    /// everything beneath it. A `-` rule that wins anywhere wins at its own
+    /// path, so beneath `path`, only those paths need checking.
+    fn check_tree(&self, path: &[u8]) -> Result<(), i32> {
+        let denied = |rule: &Rule| {
+            let at = rule.path.to_bytes();
+            !rule.allow && beneath(at, path) && !self.allow(at, rule.write)
+        };
+        match self.rules.iter().any(denied) {
+            true => Err(libc::EACCES),
+            false => self.check(path, true, true),
+        }
+    }
+
     /// Refuses a request the rules deny, before the share answers it.
     pub(super) fn refuse(&self, request: &Request) -> Result<(), i32> {
         let Request {
@@ -105,22 +125,29 @@ impl Rules {
             CREATE => {
                 let flags = u32_at(body, 0).ok_or(libc::EINVAL)? as i32;
                 let read = flags & libc::O_ACCMODE != libc::O_WRONLY;
-                let name = entry_name(body.get(16..).ok_or(libc::EINVAL)?)?;
-                let path = join(self.path(node)?, name.to_bytes());
-                self.check(&path, read, true)
+                self.check(&self.named(request)?, read, true)
             }
-            MKDIR | MKNOD | SYMLINK | UNLINK | RMDIR | LINK => {
-                let at = named_at(opcode).ok_or(libc::EINVAL)?;
-                let name = entry_name(body.get(at..).ok_or(libc::EINVAL)?)?;
-                self.check(&join(self.path(node)?, name.to_bytes()), false, true)
+            MKDIR | MKNOD | UNLINK | RMDIR => self.check(&self.named(request)?, false, true),
+            SYMLINK => self.check_tree(&self.named(request)?),
+            LINK => {
+                let linked = u64_at(body, 0).ok_or(libc::EINVAL)?;
+                self.check_tree(self.path(linked)?)?;
+                self.check_tree(&self.named(request)?)
             }
             RENAME | RENAME2 => {
                 let (old, new) = self.renamed(request)?;
-                self.check(&old, false, true)?;
-                self.check(&new, false, true)
+                self.check_tree(&old)?;
+                self.check_tree(&new)
             }
             _ => Ok(()),
         }
+    }
+
+    /// The path of the name a request makes or removes.
+    fn named(&self, request: &Request) -> Result<Vec<u8>, i32> {
+        let at = named_at(request.opcode).ok_or(libc::EINVAL)?;
+        let name = entry_name(request.body.get(at..).ok_or(libc::EINVAL)?)?;
+        Ok(join(self.path(request.node)?, name.to_bytes()))
     }
 
     /// The old path and the new one of a rename.
@@ -137,8 +164,8 @@ impl Rules {
     }
 
     /// Learns from the share's answer to `request`, or from the lack of
-    /// one: the path of each node the guest is given, the nodes it forgets,
-    /// and where a rename moved each path.
+    /// one: the path of each node the guest is given, and the nodes it
+    /// forgets.
     pub(super) fn learn(&mut self, request: &Request, answer: Option<&Answer>) {
         let Request {
             opcode, node, body, ..
@@ -148,21 +175,6 @@ impl Rules {
             (BATCH_FORGET, _) => {
                 for (node, lookups) in forgets(body) {
                     self.forget(node, lookups);
-                }
-            }
-            (RENAME | RENAME2, Some(Ok(_))) => {
-                let Ok((old, new)) = self.renamed(request) else {
-                    return;
-                };
-                let exchange = opcode == RENAME2
-                    && u32_at(body, 8).is_some_and(|flags| flags & libc::RENAME_EXCHANGE != 0);
-                // A rename never moves the root, whose path is empty.
-                for (path, _) in self.paths.values_mut() {
-                    if covers(&old, path) {
-                        *path = [&new, &path[old.len()..]].concat();
-                    } else if exchange && covers(&new, path) {
-                        *path = [&old, &path[new.len()..]].concat();
-                    }
                 }
             }
             (opcode, Some(Ok(entry))) => {

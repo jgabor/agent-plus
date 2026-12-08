@@ -101,6 +101,14 @@ fn attach(args: &Args) -> Result<u8, String> {
         return Err(lost());
     }
     let writer = Arc::new(Mutex::new(stream.try_clone().map_err(|_| lost())?));
+    let terminal = interactive && io::stdin().is_terminal();
+    if terminal {
+        // Blocked before any thread starts, the window's too, so the thread
+        // that takes them gets them, and a signal that ends `ap attach` puts
+        // your terminal back.
+        // SAFETY: the set is valid, and a null old set is allowed.
+        unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &taken_signals(), std::ptr::null_mut()) };
+    }
     // Its error shows before your terminal is in raw mode.
     let window = match screen {
         Some(screen) => {
@@ -112,27 +120,16 @@ fn attach(args: &Args) -> Result<u8, String> {
         }
         None => None,
     };
-    let raw = match interactive {
-        true if io::stdin().is_terminal() => {
-            // Blocked before any thread starts, so the thread that takes
-            // them gets them, and a signal that ends `ap attach` puts your
-            // terminal back.
-            // SAFETY: the set is valid, and a null old set is allowed.
-            unsafe {
-                libc::pthread_sigmask(libc::SIG_BLOCK, &taken_signals(), std::ptr::null_mut())
-            };
-            let raw = match RawMode::start() {
-                Ok(raw) => raw,
-                Err(error) => {
-                    close_window(window);
-                    return Err(format!("can't set up your terminal: {error}"));
-                }
-            };
-            take_signals(None);
-            Some(raw)
+    let raw = match terminal.then(RawMode::start).transpose() {
+        Ok(raw) => raw,
+        Err(error) => {
+            close_window(window);
+            return Err(format!("can't set up your terminal: {error}"));
         }
-        _ => None,
     };
+    if terminal {
+        take_signals(None);
+    }
     if interactive {
         pass_keys(Arc::clone(&writer), false, None, Some(&LEFT));
     }

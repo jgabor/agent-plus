@@ -240,7 +240,7 @@ impl Shared {
 }
 
 /// The message that says `rect` of the screen changed.
-pub fn damage_message(rect: Rect) -> [u8; DAMAGE] {
+fn damage_message(rect: Rect) -> [u8; DAMAGE] {
     let mut message = [0; DAMAGE];
     for (at, field) in [rect.x, rect.y, rect.width, rect.height]
         .into_iter()

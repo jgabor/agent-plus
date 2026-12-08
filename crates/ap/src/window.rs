@@ -37,7 +37,7 @@ use std::thread::{self, JoinHandle};
 use std::{env, mem, ptr, slice};
 
 use guest::protocol::MAX_KEYMAP;
-use vmm::gpu::{DAMAGE, HEIGHT, Rect, SHARED_BYTES, WIDTH, damage_message};
+use vmm::gpu::{DAMAGE, HEIGHT, Rect, SHARED_BYTES, WIDTH};
 use vmm::input::{
     ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, EV_ABS, EV_KEY, EV_REL, Event as InputEvent,
     KEYS, Kind, REL_HWHEEL, REL_WHEEL,
@@ -290,6 +290,21 @@ impl Screens {
         }
         Ok(Screen { file, damage })
     }
+}
+
+/// The message that says `rect` of the screen changed, as the VMM writes
+/// it, and [`Damage`] reads it. The VMM's own is private to `vmm`, which
+/// the guest's compositor is built from too, so making it public would
+/// change the compositor.
+fn damage_message(rect: Rect) -> [u8; DAMAGE] {
+    let mut message = [0; DAMAGE];
+    for (at, field) in [rect.x, rect.y, rect.width, rect.height]
+        .into_iter()
+        .enumerate()
+    {
+        message[at * 4..at * 4 + 4].copy_from_slice(&field.to_le_bytes());
+    }
+    message
 }
 
 /// Reads the stream of what changed on the screen, and adds each change to

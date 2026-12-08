@@ -285,21 +285,19 @@ pub enum Problem {
 /// its `$schema` is 1.0.0's. A source with no manifest is read from Claude
 /// Code's default locations, and is named after `directory`.
 ///
-/// `read` returns a file's bytes. It may stop after [`mcp::MAX_FILE`]` + 1`
-/// of them, but no sooner.
-pub fn read<'a, R>(
+/// `open` opens a file. No more than [`mcp::MAX_FILE`]` + 1` bytes of a JSON
+/// file are read, and no more than [`skill::MAX_FRONT_MATTER`]` + 1` of a
+/// skill's or a subagent's, so a file that is too long is never read whole.
+pub fn read<'a, R: io::Read>(
     directory: &str,
     paths: impl IntoIterator<Item = &'a str>,
     target: Harness,
-    read: R,
-) -> Result<Plugin, Error>
-where
-    R: FnMut(&str) -> io::Result<Vec<u8>>,
-{
+    open: impl FnMut(&str) -> io::Result<R>,
+) -> Result<Plugin, Error> {
     let mut source = Source {
         directory,
         files: paths.into_iter().collect(),
-        read,
+        open,
         named: BTreeSet::new(),
         taken: BTreeSet::new(),
         parts: Parts::default(),
@@ -341,10 +339,10 @@ where
 }
 
 /// What a plugin's components are read from, and what has been read.
-struct Source<'a, R> {
+struct Source<'a, O> {
     directory: &'a str,
     files: BTreeSet<&'a str>,
-    read: R,
+    open: O,
     /// The paths that manifests named. One named again adds nothing.
     named: BTreeSet<String>,
     /// The files read as components. Each is read as one at most, so no
@@ -384,7 +382,7 @@ struct Parts {
     left_out: Vec<LeftOut>,
 }
 
-impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
+impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     /// Reads a plugin with Claude Code's manifest, or with none, and returns
     /// its name. Its `skills` adds to `skills/`, `commands` and `agents`
     /// replace their folders, and `hooks` and `mcpServers` add to their
@@ -750,8 +748,8 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
             None if dir.is_empty() => self.directory,
             None => dir,
         };
-        let read = &mut self.read;
-        let open = |path: &str| read(&join(dir, path)).map(io::Cursor::new);
+        let open = &mut self.open;
+        let open = |path: &str| open(&join(dir, path));
         let found = match scan {
             Scan::Deep => skill::codex_find(name, inside, "", 0, open),
             _ => skill::find(name, inside, &[], open),
@@ -850,7 +848,7 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         if !self.taken.insert(file.to_string()) {
             return Ok(());
         }
-        let bytes = self.bytes(file)?;
+        let bytes = self.bytes(file, skill::MAX_FRONT_MATTER)?;
         let own = skill::front_matter_name(&bytes)
             .filter(|name| !name.is_empty() && name.chars().count() <= MAX_AGENT_NAME)
             .unwrap_or_else(|| stem(file).to_string());
@@ -950,7 +948,7 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         if !self.taken.insert(path.to_string()) {
             return Ok(());
         }
-        let bytes = self.bytes(path)?;
+        let bytes = self.bytes(path, mcp::MAX_FILE)?;
         let servers = mcp::read_file(format, path, &bytes).map_err(Error::Mcp)?;
         let from = |server| (server, path.to_string());
         self.parts.servers.extend(servers.into_iter().map(from));
@@ -1048,8 +1046,11 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
         Ok(self.named.insert(path.clone()).then_some(path))
     }
 
-    fn bytes(&mut self, path: &str) -> Result<Vec<u8>, Error> {
-        (self.read)(path).map_err(|error| Error::Read {
+    /// The first bytes of the file at `path`, as many as it has up to
+    /// `max + 1`.
+    fn bytes(&mut self, path: &str, max: usize) -> Result<Vec<u8>, Error> {
+        let file = (self.open)(path).and_then(|file| crate::bounded(file, max));
+        file.map_err(|error| Error::Read {
             path: path.to_string(),
             error,
         })
@@ -1057,7 +1058,7 @@ impl<'a, R: FnMut(&str) -> io::Result<Vec<u8>>> Source<'a, R> {
 
     /// The JSON object in the file at `path`.
     fn json(&mut self, path: &str) -> Result<Value, Error> {
-        let bytes = self.bytes(path)?;
+        let bytes = self.bytes(path, mcp::MAX_FILE)?;
         json::object(&bytes, mcp::MAX_FILE).map_err(|refusal| invalid(path, refusal.into()))
     }
 }

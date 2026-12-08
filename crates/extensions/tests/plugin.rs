@@ -12,6 +12,7 @@ use extensions::plugin::{
     self, Body, CLAUDE_CODE, CODEX, Error, Format, Kind, LeftOut, Origin, Part, Plugin, Problem,
     ROOT,
 };
+use extensions::skill::{self, MAX_FRONT_MATTER};
 
 const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
 const MCP_SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
@@ -42,7 +43,7 @@ impl Source {
             self.0.keys().map(String::as_str),
             target,
             |path| match self.0.get(path) {
-                Some(bytes) => Ok(bytes.clone()),
+                Some(bytes) => Ok(&bytes[..]),
                 None => panic!("read a file the source doesn't have: {path}"),
             },
         )
@@ -422,12 +423,9 @@ fn a_source_with_no_manifest_is_read_from_claude_codes_default_locations() {
 
     // The name comes from the directory, so it must be one a plugin may
     // have.
-    let result = plugin::read(
-        "a:b",
-        ["commands/c.md"],
-        Harness::Claude,
-        |_| Ok(Vec::new()),
-    );
+    let result = plugin::read("a:b", ["commands/c.md"], Harness::Claude, |_| {
+        Ok(io::empty())
+    });
     assert!(matches!(result, Err(Error::Directory(name)) if name == "a:b"));
 }
 
@@ -445,7 +443,7 @@ fn a_source_with_nothing_in_those_locations_is_an_error() {
         }
     }
     // Before its directory's name is looked at.
-    let empty = plugin::read("a b", ["README.md"], Harness::Claude, |_| Ok(Vec::new()));
+    let empty = plugin::read("a b", ["README.md"], Harness::Claude, |_| Ok(io::empty()));
     assert!(matches!(empty, Err(Error::Empty)), "{empty:?}");
 }
 
@@ -1116,7 +1114,7 @@ fn each_error_names_its_file() {
         );
     }
     let unread = plugin::read("source", [CLAUDE_CODE], Harness::Claude, |_| {
-        Err(io::Error::other("gone"))
+        Err::<io::Empty, _>(io::Error::other("gone"))
     });
     match unread {
         Err(error @ Error::Read { .. }) => {
@@ -1138,10 +1136,66 @@ fn a_file_longer_than_the_bound_is_refused_before_it_is_read_as_json() {
     // A subagent's name comes from no more than its front matter's bound.
     let far = format!(
         "---\ndescription: {}\nname: far\n---\n",
-        "a".repeat(extensions::skill::MAX_FRONT_MATTER)
+        "a".repeat(MAX_FRONT_MATTER)
     );
     let plugin = Source::new(&[("agents/near.md", &far)]).plugin(Harness::Claude);
     assert_eq!(plugin.agents[0].name, "near");
+}
+
+/// Reads a plugin whose one file, at `path`, never ends. Returns what was
+/// read, and how many bytes of the file were taken.
+fn endless(path: &str) -> (Result<Plugin, Error>, u64) {
+    let mut file = io::Read::take(io::Read::chain(&b"---\n"[..], io::repeat(b'#')), u64::MAX);
+    let mut opened = Some(&mut file);
+    let read = plugin::read("source", [path], Harness::Claude, |_| {
+        Ok(opened.take().expect("the file is opened once"))
+    });
+    (read, u64::MAX - file.limit())
+}
+
+#[test]
+fn an_endless_file_is_read_one_byte_past_its_bound() {
+    let (json, front_matter) = (MAX_FILE as u64 + 1, MAX_FRONT_MATTER as u64 + 1);
+    for path in [CLAUDE_CODE, "hooks/hooks.json"] {
+        let (read, taken) = endless(path);
+        assert!(
+            matches!(&read, Err(Error::Invalid { path: at, problem: Problem::TooLong }) if at == path),
+            "{read:?}"
+        );
+        assert_eq!(taken, json, "{path}");
+    }
+
+    let (read, taken) = endless(".mcp.json");
+    assert!(
+        matches!(
+            &read,
+            Err(Error::Mcp(mcp::Error::Invalid {
+                problem: mcp::Problem::TooLong,
+                ..
+            }))
+        ),
+        "{read:?}"
+    );
+    assert_eq!(taken, json);
+
+    let (read, taken) = endless("skills/s/SKILL.md");
+    assert!(
+        matches!(
+            &read,
+            Err(Error::Skill(skill::Error::Invalid {
+                problem: skill::Problem::TooLong,
+                ..
+            }))
+        ),
+        "{read:?}"
+    );
+    assert_eq!(taken, front_matter);
+
+    // A subagent's name comes from its front matter, so no more of its file
+    // is read.
+    let (read, taken) = endless("agents/a.md");
+    assert_eq!(read.unwrap().agents[0].name, "a");
+    assert_eq!(taken, front_matter);
 }
 
 #[test]

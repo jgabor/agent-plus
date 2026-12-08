@@ -88,6 +88,9 @@ pub struct Records {
     /// Each path the agent deleted, even one it made again since, or
     /// deleted with a directory above it.
     pub deleted: BTreeSet<Vec<u8>>,
+    /// In an `ap apply`'s journal, each path beside your file where it
+    /// made the agent's file before it renamed it into place.
+    pub temps: Vec<Vec<u8>>,
 }
 
 /// What the agent sees at a path.
@@ -154,6 +157,11 @@ impl Records {
                 };
                 words.end()?;
                 self.bases.entry(path).or_insert(base);
+                return Some(());
+            }
+            b"TEMP" => {
+                words.end()?;
+                self.temps.push(path);
                 return Some(());
             }
             b"FILE" => Entry::File {
@@ -724,6 +732,8 @@ impl Host {
     /// Puts what `make` makes at a new name beside `path` in its place, in
     /// one rename, so whatever happens, your file at `path` is either as it
     /// was or the agent's. An empty directory of yours there makes way.
+    /// The journal names the new name first, so that the next `ap apply`
+    /// removes what one stopped before the rename left there.
     fn replace(
         &self,
         records: &Records,
@@ -749,6 +759,13 @@ impl Host {
                 _ => Err(io::Error::last_os_error()),
             }
         };
+        if let Some(journal) = &self.journal {
+            let at = match parent.is_empty() {
+                true => temp.to_bytes().to_vec(),
+                false => [parent, b"/", temp.to_bytes()].concat(),
+            };
+            journal.borrow_mut().temp(&at)?;
+        }
         let made = make(&dir, &temp).and_then(|()| match rename() {
             Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {
                 unlink(&dir, name.as_bytes(), libc::AT_REMOVEDIR)?;
@@ -847,13 +864,31 @@ impl Journal {
     /// nothing there. A record it can't write whole is left out, which only
     /// costs a later `ap apply` the file's exemption.
     fn add(&mut self, path: &[u8], base: Option<&Base>) {
-        use std::os::unix::fs::FileExt;
         let mut out = Vec::new();
         base_record(&mut out, path, base);
-        match self.file.write_all_at(&out, self.len) {
-            Ok(()) => self.len += out.len() as u64,
-            Err(_) => {
+        let _ = self.append(&out);
+    }
+
+    /// Adds a record that `ap apply` makes the agent's file at `path`,
+    /// beside yours, which it does only once the record is written.
+    fn temp(&mut self, path: &[u8]) -> io::Result<()> {
+        let mut out = b"TEMP".to_vec();
+        records::quote(&mut out, path);
+        out.push(b'\n');
+        self.append(&out)
+    }
+
+    /// Adds `out`, one whole record, or nothing.
+    fn append(&mut self, out: &[u8]) -> io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        match self.file.write_all_at(out, self.len) {
+            Ok(()) => {
+                self.len += out.len() as u64;
+                Ok(())
+            }
+            Err(error) => {
                 let _ = self.file.set_len(self.len);
+                Err(error)
             }
         }
     }
@@ -913,7 +948,8 @@ fn git_mode(mode: u32) -> u32 {
 /// and the journal of what an `ap apply` changed, until it rewrites the
 /// records: a `BASE` record of each of your files once it landed it, and
 /// of what it left of your directory each time it emptied it, or removed
-/// it, to make way for the agent's file.
+/// it, to make way for the agent's file, and a `TEMP` record of each path
+/// beside your file where it makes the agent's before it renames it.
 const RECORDS: &str = "records";
 const LANDED: &str = "landed";
 
@@ -1128,6 +1164,11 @@ impl Share<'_> {
         // make way for the agent's file, so that one stopped before it
         // rewrites the records doesn't find them changed on your side.
         let mut host = host;
+        // What one stopped before it renamed the agent's file into place
+        // left beside yours.
+        for temp in self.read(LANDED)?.temps {
+            let _ = host.remove(&temp);
+        }
         host.journal = Some(Journal::open(&self.dir.join(LANDED))?.into());
         // From here on, a failure keeps its one file pending, and nothing
         // stops the rest, so the records always say what stays.

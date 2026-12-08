@@ -1097,6 +1097,27 @@ mod tests {
     }
 
     #[test]
+    fn cpuid_gives_apic_id_0_and_keeps_every_other_bit() {
+        let given = |function| {
+            let mut entry = CpuidEntry {
+                function,
+                eax: 0x1111_1111,
+                ebx: 0x0A10_0800,
+                ecx: 0x3333_3333,
+                edx: 0x0000_000A,
+                ..CpuidEntry::default()
+            };
+            give_apic_id_0(&mut entry);
+            [entry.eax, entry.ebx, entry.ecx, entry.edx]
+        };
+        let host = [0x1111_1111, 0x0A10_0800, 0x3333_3333, 0x0000_000A];
+        assert_eq!(given(0x1), [host[0], 0x0010_0800, host[2], host[3]]);
+        assert_eq!(given(0xB), [host[0], host[1], host[2], 0]);
+        assert_eq!(given(0x1F), [host[0], host[1], host[2], 0]);
+        assert_eq!(given(0x8000_0001), host);
+    }
+
+    #[test]
     fn only_the_watchdog_ends_a_run_that_a_signal_interrupted() {
         let signal = || io::Error::from_raw_os_error(EINTR);
         let kick = AtomicU8::new(1);

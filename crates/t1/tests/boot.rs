@@ -6,7 +6,7 @@ use std::fs;
 use std::mem;
 use std::time::Duration;
 use vmm::serial::Serial;
-use vmm::{GuestMemory, Vm, boot};
+use vmm::{GuestMemory, Stop, Vm, boot};
 
 const MEMORY: usize = 256 << 20;
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -14,7 +14,8 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// instead of leaving it to the timeout.
 const COMMAND_LINE: &str = "console=ttyS0 panic=-1 reboot=t";
 
-/// Boots the kernel until it panics, and returns what it printed.
+/// Boots the kernel until it panics and ends the VM, and returns what it
+/// printed.
 fn boot() -> String {
     let image = fs::read(t1::kernel::vmlinux()).unwrap();
 
@@ -27,8 +28,9 @@ fn boot() -> String {
 
     let mut serial = Serial::new();
     let stop = vcpu.run_ports(TIMEOUT, &mut serial).unwrap();
-    let output = String::from_utf8_lossy(serial.output());
-    format!("stopped with {stop:?} and printed:\n{output}")
+    let output = String::from_utf8_lossy(serial.output()).into_owned();
+    assert_eq!(stop, Stop::Shutdown, "printed:\n{output}");
+    output
 }
 
 /// Moves this thread to the last CPU it may run on. KVM reads the CPUID of
@@ -65,6 +67,5 @@ fn the_pinned_kernel_prints_its_banner_on_the_serial_port() {
 fn the_guest_finds_its_own_apic_id_in_cpuid() {
     leave_cpu_0();
     let output = boot();
-    assert!(output.contains("Linux version"), "{output}");
     assert!(!output.contains("APIC ID mismatch"), "{output}");
 }

@@ -556,10 +556,11 @@ impl Layout {
             let kind = match named {
                 Some(named) => types.get(named.trim_matches('"')).cloned(),
                 None => {
-                    // The first keysym of a level, as libxkbcommon reads it
-                    // to pick the type.
-                    let first = |level: &&[&str]| level.iter().find(|word| **word != "{").copied();
-                    let on_keypad = levels.iter().take(2).filter_map(first).any(keypad);
+                    // libxkbcommon picks the type by the first keysym of
+                    // each of the first two levels.
+                    let on_keypad = (levels.iter().take(2))
+                        .filter_map(|level| level.iter().find(|word| **word != "{"))
+                        .any(|word| keypad(word));
                     Some(Type::automatic(levels.len(), on_keypad))
                 }
             };

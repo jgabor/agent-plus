@@ -56,7 +56,11 @@ apt-get -qq -y --no-install-recommends install mmdebstrap > /dev/null
 # so the log is left out, or another machine would build other bytes. Debian's
 # `chromium` sources each file in /etc/chromium.d, and `ap` there has Chromium
 # draw on the desktop's Wayland display, where it would look for X11, and
-# listen for DevTools on port 9222 of the loopback.
+# listen for DevTools on port 9222 of the loopback. The guest has no /dev/shm,
+# so `ap` also has Chromium keep its shared memory in /tmp, which is in memory
+# too. Debian's `dev-shm` there would ask findmnt, which the tier lacks, and
+# add the same flag where /dev/shm has less than 3.8 GB, more than a desktop's
+# machine has, so it is left out.
 include=git,ca-certificates
 set --
 if [ "$tier" = standard ] || [ "$tier" = desktop ]; then
@@ -70,8 +74,10 @@ if [ "$tier" = desktop ]; then
   include=$include,fonts-liberation,fonts-noto-cjk,fonts-noto-color-emoji
   include=$include,dbus-x11
   set -- "$@" --customize-hook='rm -f "$1/var/log/fontconfig.log"' \
+    --customize-hook='rm "$1/etc/chromium.d/dev-shm"' \
     --customize-hook='echo "export CHROMIUM_FLAGS=\"\$CHROMIUM_FLAGS \
---ozone-platform=wayland --remote-debugging-port=9222\"" > "$1/etc/chromium.d/ap"'
+--ozone-platform=wayland --remote-debugging-port=9222 \
+--disable-dev-shm-usage\"" > "$1/etc/chromium.d/ap"'
 fi
 
 # The essential packages hold a shell and coreutils. ca-certificates gives

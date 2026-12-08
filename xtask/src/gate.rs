@@ -520,6 +520,7 @@ fn require_git(root: &Path) -> Result<(), Problem> {
         for file in score::rust_files(&package.directory)? {
             let source = fs::read_to_string(&file)
                 .map_err(|e| Problem(format!("couldn't read {}: {e}", file.display())))?;
+            let shown = file.strip_prefix(root).unwrap_or(&file);
             for line in source.lines().map(str::trim) {
                 let Some(text) = line.strip_prefix(NEEDS_GIT) else {
                     continue;
@@ -527,11 +528,11 @@ fn require_git(root: &Path) -> Result<(), Problem> {
                 let needs = version(text).ok_or_else(|| {
                     Problem(format!(
                         "{}: `{line}` names no version of git",
-                        file.display()
+                        shown.display()
                     ))
                 })?;
                 if needed.as_ref().is_none_or(|(most, _)| needs > *most) {
-                    needed = Some((needs, file.clone()));
+                    needed = Some((needs, shown.to_path_buf()));
                 }
             }
         }
@@ -539,18 +540,14 @@ fn require_git(root: &Path) -> Result<(), Problem> {
     let Some((needs, file)) = needed else {
         return Ok(());
     };
-    let output = Command::new("git")
-        .arg("--version")
-        .output()
-        .map_err(|e| Problem(format!("couldn't run `git`: {e}")))?;
-    let found = String::from_utf8_lossy(&output.stdout);
+    let found = base::git_text(root, &["--version"])?;
     if new_enough(&found, needs) {
         return Ok(());
     }
     let [major, minor, patch] = needs;
     Err(Problem(format!(
         "{} needs git {major}.{minor}.{patch} or later, but `git --version` says `{}`. Put a newer git first on PATH",
-        file.strip_prefix(root).unwrap_or(&file).display(),
+        file.display(),
         found.trim()
     )))
 }

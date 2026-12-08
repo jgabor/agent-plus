@@ -15,7 +15,7 @@ use t1::started::Started;
 
 mod common;
 use common::{
-    Interactive, Scratch, UPSTREAM_LINES, extensions, listed, pin, plugin, requests,
+    Interactive, MCP_SERVER, Scratch, UPSTREAM_LINES, extensions, listed, pin, plugin, requests,
     run_with_upstream, start_upstream,
 };
 
@@ -836,16 +836,31 @@ fn codex_lists_what_a_plugin_written_for_claude_code_gives_it() {
 }
 
 // spec(PLUGIN): A plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks from a root `plugin.json`.
+// spec(PLUGIN): Codex expands no `${VAR}` in the `.mcp.json` of a plugin with `.codex-plugin/plugin.json`, so there `ap` writes, in a stdio server's `args` and `env`, the plugin's directory in the guest in place of `${PLUGIN_ROOT}`, and in place of `${PLUGIN_DATA}` the data directory that Codex gives the plugin's hooks, `~/.codex/plugins/data/<plugin>-ap`.
 #[test]
 fn codex_lists_the_hook_of_a_plugin_written_for_claude_code() {
     let scratch = Scratch::new("codex-plugin-hook");
     let pin = pin("codex");
     let line = plugin(&scratch, "hooked", "claude");
-    let hooks = scratch.root.join("hooked/plugin/hooks");
+    let dir = scratch.root.join("hooked/plugin");
+    let hooks = dir.join("hooks");
     std::fs::create_dir_all(&hooks).unwrap();
     std::fs::write(
         hooks.join("hooks.json"),
         r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo stopped-by-plugin"}]}]}}"#,
+    )
+    .unwrap();
+    // A server started by a bare command, with the plugin's directories in
+    // its arguments and environment. Its tool is `keep`, and it makes its
+    // data directory, which Codex doesn't make for this plugin.
+    let kept = (MCP_SERVER.replacen('\n', "\nmkdir -p \"$DATA\" || exit 1\n", 1))
+        .replace(r#""name":"note""#, r#""name":"keep""#);
+    fs::write(dir.join("kept.sh"), kept).unwrap();
+    fs::write(
+        dir.join(".mcp.json"),
+        r#"{"mcpServers":{"jot":{"command":"${CLAUDE_PLUGIN_ROOT}/server.sh"},
+            "kept":{"command":"sh","args":["${CLAUDE_PLUGIN_ROOT}/kept.sh"],
+                "env":{"DATA":"${CLAUDE_PLUGIN_DATA}"}}}}"#,
     )
     .unwrap();
     scratch.build(
@@ -874,4 +889,11 @@ fn codex_lists_the_hook_of_a_plugin_written_for_claude_code() {
     // The server ran in the guest, in the plugin, and listed its tool.
     assert!(answers[2].contains("jot"), "{answers:?}");
     assert!(answers[2].contains(r#""note""#), "{answers:?}");
+    // So did the one that found its script by the plugin's directory, and
+    // it made the data directory that Codex gives the plugin's hooks.
+    assert!(answers[2].contains(r#""keep""#), "{answers:?}");
+    // The plugin is named `tools`, from its manifest.
+    let data = "/home/agent/.codex/plugins/data/tools-ap";
+    let made = scratch.ap(&["exec", &name, "test", "-d", data]);
+    assert_eq!(made.status.code(), Some(0), "{answers:?}");
 }

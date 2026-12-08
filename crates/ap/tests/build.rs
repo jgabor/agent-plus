@@ -7159,6 +7159,46 @@ fn a_plugin_s_servers_get_the_variables_and_commands_of_the_harness() {
     );
 }
 
+// spec(PLUGIN): Codex expands no `${VAR}` in the `.mcp.json` of a plugin with `.codex-plugin/plugin.json`, so there `ap` writes, in a stdio server's `args` and `env`, the plugin's directory in the guest in place of `${PLUGIN_ROOT}`, and in place of `${PLUGIN_DATA}` the data directory that Codex gives the plugin's hooks, `~/.codex/plugins/data/<plugin>-ap`.
+#[test]
+fn a_codex_plugin_with_a_hook_gets_its_directories_in_its_servers() {
+    let scratch = Scratch::new("plugin-codex-variables");
+    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
+    let tools = dir.join("tools");
+    claude_plugin(&tools, Some("tools"));
+    fs::remove_dir_all(tools.join("commands")).unwrap();
+    plugin_hooks(&tools, &["Stop"]);
+    fs::write(
+        tools.join(".mcp.json"),
+        r#"{"mcpServers": {"notes": {"command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/server.js", "--db=${CLAUDE_PLUGIN_DATA}/db"],
+            "env": {"ROOT": "${CLAUDE_PLUGIN_ROOT}", "DATA": "${CLAUDE_PLUGIN_DATA}",
+                "KEY": "${KEY}"}}}}"#,
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    // Only the variable that Codex doesn't set is left as it is.
+    assert_eq!(
+        stderr(&output),
+        "Agentfile:3: warning: Codex expands no `${KEY}` in a plugin's MCP server, so the \
+         plugin `tools`'s MCP server `notes` gets it as it is\n"
+    );
+    let at = format!("{CODEX_PLUGINS}/tools/local");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    assert!(found.contains_key(".codex-plugin/plugin.json"), "{found:?}");
+    let data = "/home/agent/.codex/plugins/data/tools-ap";
+    assert_eq!(
+        file_text(&found, ".mcp.json"),
+        format!(
+            "{{\n  \"mcpServers\": {{\n    \"notes\": {{\n      \"command\": \"node\",\n      \
+             \"args\": [\"{at}/server.js\", \"--db={data}/db\"],\n      \"env\": {{\"DATA\": \
+             \"{data}\", \"KEY\": \"${{KEY}}\", \"ROOT\": \"{at}\"}},\n      \"cwd\": \".\"\n    \
+             }}\n  }}\n}}\n"
+        )
+    );
+}
+
 // spec(PLUGIN): A plugin rendered for Codex whose name a root `plugin.json` can't have is an error that names it.
 #[test]
 fn a_plugin_whose_name_codex_can_t_take_fails_for_codex() {

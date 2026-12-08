@@ -18,7 +18,7 @@ use extensions::json::{Layout, Value};
 use extensions::mcp::{Server, Transport};
 use extensions::plugin::{self, Format, LeftOut, Part, Plugin};
 
-use super::{claude, reserved};
+use super::{claude, codex, reserved};
 
 /// The places Claude Code reads a plugin's components from by default,
 /// relative to the plugin, as
@@ -259,6 +259,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
         })
         .map(|skill| (skill.directory.clone(), format!("skills/{}", skill.name)))
         .collect();
+    let places = codex_plugin.then(|| codex_places(name));
     let mut servers = Vec::new();
     for server in &plugin.servers {
         let left_out = |why: String| {
@@ -269,7 +270,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
         };
         match harness {
             Harness::Claude => servers.push(for_claude(server, plugin.format)),
-            Harness::Codex => match for_codex(server, codex_plugin) {
+            Harness::Codex => match for_codex(server, places.as_ref()) {
                 Ok(server) => {
                     if let Some(variable) = unexpanded(&server.transport, codex_plugin) {
                         rendering.warnings.push(format!(
@@ -420,15 +421,17 @@ fn for_claude(server: &Server, format: Format) -> Server {
 }
 
 /// `server`, read from a Claude Code or Codex plugin, as an Agent Plugins
-/// `mcp.json` has it for Codex, or, with `codex_plugin`, as the `.mcp.json`
-/// of a plugin with `.codex-plugin/plugin.json` has it, or why Codex can't
-/// start it. Codex starts a stdio server's command only by a bare name or a
-/// `./` path in the plugin. It starts a server in the plugin's `.mcp.json`
-/// where its `cwd` says, from the plugin, or else where Codex runs, so one
-/// with none gets `.`, which starts it in the plugin, as Codex starts one in
-/// `mcp.json`.
-fn for_codex(server: &Server, codex_plugin: bool) -> Result<Server, String> {
-    if let Some(missing) = super::codex::missing_transport(&server.transport) {
+/// `mcp.json` has it for Codex, or, with `places` from [`codex_places`], as
+/// the `.mcp.json` of a plugin with `.codex-plugin/plugin.json` has it, or
+/// why Codex can't start it. Codex starts a stdio server's command only by a
+/// bare name or a `./` path in the plugin. In the plugin's `.mcp.json`, it
+/// expands no variable, so a stdio server's `args` and `env`, where Codex
+/// expands `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in `mcp.json`, get `places`
+/// in place of them. And it starts a server there where its `cwd`
+/// says, from the plugin, or else where Codex runs, so one with none gets
+/// `.`, which starts it in the plugin, as Codex starts one in `mcp.json`.
+fn for_codex(server: &Server, places: Option<&[String; 2]>) -> Result<Server, String> {
+    if let Some(missing) = codex::missing_transport(&server.transport) {
         return Err(format!("Codex has no `{missing}` transport"));
     }
     let mut transport = renamed(
@@ -454,12 +457,14 @@ fn for_codex(server: &Server, codex_plugin: bool) -> Result<Server, String> {
         }
         *command = started;
     }
-    if let Transport::Stdio {
-        cwd: cwd @ None, ..
-    } = &mut transport
-        && codex_plugin
+    if let Transport::Stdio { args, env, cwd, .. } = &mut transport
+        && let Some(places) = places
     {
-        *cwd = Some(".".to_string());
+        let places = places.each_ref().map(String::as_str);
+        for value in args.iter_mut().chain(env.values_mut()) {
+            *value = replaced(value, &AGENT_PLUGINS_VARIABLES, &places);
+        }
+        cwd.get_or_insert_with(|| ".".to_string());
     }
     Ok(Server {
         name: server.name.clone(),
@@ -484,12 +489,28 @@ fn join(root: &str, path: &str) -> String {
     }
 }
 
+/// The directory in the guest of the plugin named `name`, and the data
+/// directory that Codex 0.171.0 gives the hooks of a plugin with
+/// `.codex-plugin/plugin.json`, as `PLUGIN_ROOT` and `PLUGIN_DATA`:
+/// `plugins/data/<plugin>-<marketplace>` in its home, as `plugin_data_root`
+/// in `codex-rs/core-plugins/src/store.rs` and the hook environment in
+/// `codex-rs/hooks/src/engine/discovery.rs` say at tag `rust-v0.171.0`.
+fn codex_places(name: &str) -> [String; 2] {
+    [
+        format!("{}/{}", codex::PLUGINS, codex::plugin_dir(name)),
+        format!("{}/data/{name}-{}", codex::PLUGIN_STATE, codex::MARKETPLACE),
+    ]
+}
+
+/// `text`, with each variable in `from` as the one at its place in `to`.
+fn replaced(text: &str, from: &[&str; 2], to: &[&str; 2]) -> String {
+    (from.iter().zip(to)).fold(text.to_string(), |text, (from, to)| text.replace(from, to))
+}
+
 /// `transport`, with each variable in `from` as the one at its place in `to`,
 /// in every value it has.
 fn renamed(transport: &Transport, from: &[&str; 2], to: &[&str; 2]) -> Transport {
-    let rename = |text: &String| {
-        (from.iter().zip(to)).fold(text.clone(), |text, (from, to)| text.replace(from, to))
-    };
+    let rename = |text: &String| replaced(text, from, to);
     let table = |table: &std::collections::BTreeMap<String, String>| {
         (table.iter())
             .map(|(key, value)| (key.clone(), rename(value)))

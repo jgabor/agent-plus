@@ -740,6 +740,12 @@ session's log from then on, as `ap logs` prints it, and sends no input.
 - With `--gui`, `ap attach` also opens the run's desktop in a window, as
   `ap run --gui` does (see [Run](#run)), and fails with status 125 where
   `ap run --gui` does.
+- If its window can't open, `ap attach` says why, and stays attached.
+  Closing the window leaves the run running and `ap attach` attached.
+  Ending `ap attach` closes its window and leaves the run running.
+- The window of `ap run --gui` and the window of each `ap attach --gui` can
+  be open at once. Each shows the same screen, and your pointer and keys in
+  each reach the desktop.
 
 ### ap logs
 

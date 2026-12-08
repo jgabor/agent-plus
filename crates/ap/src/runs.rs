@@ -72,6 +72,13 @@
 //! run` that found job control not yet ignored can still suspend its whole
 //! job after the first time.
 //!
+//! `ap attach` connects too, and asks to attach. `ap run` sends it what it
+//! shows of the run's output from then on, and passes its keys to the
+//! harness. `ap attach --gui` asks for the run's screen too, which comes
+//! with the answer as descriptors, a screen of the desktop's own for one
+//! more window. `ap run` reads what that window sends as strictly as the
+//! run process would, and passes it on.
+//!
 //! `ap run` writes what it shows of the run's output to the run's log, in the
 //! same messages the run process sends it, and `ap logs` reads them back.
 //! The run's network decisions are a stream of their own in the same log,
@@ -2095,6 +2102,85 @@ mod tests {
         // Everything before the message that found it full.
         assert_eq!(written, shown - 1);
         assert!(written >= ATTACH_WINDOW, "{written}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_gui_attach_gets_the_screen_and_what_its_window_sends_reaches_the_run() {
+        let (mut execs, mut run) = execs();
+        // The screen's descriptors are a stream here, so the test can see
+        // that the same one arrives.
+        let (ours, shared) = UnixStream::pair().unwrap();
+        let shared = Mutex::new(Some(shared));
+        Arc::get_mut(&mut execs).unwrap().screens = Box::new(move || {
+            let shared = shared.lock().unwrap().take().ok_or("shared once")?;
+            Ok([shared.try_clone().unwrap().into(), shared.into()])
+        });
+        let (theirs, attach) = UnixStream::pair().unwrap();
+        let taking = Arc::clone(&execs);
+        let attached = thread::spawn(move || taking.attach(theirs, true));
+        let (answer, files) = read_attached(&attach).unwrap().unwrap();
+        assert_eq!(answer, FromRun::Attached(false));
+        assert_eq!(files.len(), 2);
+        for file in files {
+            let mut got = UnixStream::from(file);
+            (&ours).write_all(b"x").unwrap();
+            let mut byte = [0];
+            got.read_exact(&mut byte).unwrap();
+            assert_eq!(byte, *b"x");
+        }
+
+        // What its window sends goes to the run process.
+        let events = [InputEvent {
+            kind: 1,
+            code: 272,
+            value: 1,
+        }];
+        send_open_display(&mut &attach).unwrap();
+        send_keymap(&mut &attach, b"keymap").unwrap();
+        send_events(&mut &attach, Kind::Pointer, &events).unwrap();
+        assert_eq!(read_frame(&mut run).unwrap(), Some((DISPLAY, Vec::new())));
+        assert_eq!(
+            read_frame(&mut run).unwrap(),
+            Some((KEYMAP, b"keymap".to_vec()))
+        );
+        let (tag, body) = read_frame(&mut run).unwrap().unwrap();
+        assert_eq!(tag, EVENTS);
+        assert_eq!(read_events(&body), Some((Kind::Pointer, events.to_vec())));
+
+        // A keymap that the run process would refuse ends what it reads,
+        // and the run process gets nothing more from it.
+        send_keymap(&mut &attach, &vec![b'x'; MAX_KEYMAP + 1]).unwrap();
+        attached.join().unwrap();
+        let _ = send_open_display(&mut &attach);
+        run.set_nonblocking(true).unwrap();
+        let error = read_frame(&mut run).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_gui_attach_to_a_run_that_shares_no_screen_is_told_why_and_the_run_goes_on() {
+        let (execs, _run) = execs();
+        let (theirs, mut attach) = UnixStream::pair().unwrap();
+        execs.attach(theirs, true);
+        let mut read = || read_from_run(&mut attach).unwrap();
+        assert_eq!(
+            read(),
+            Some(FromRun::End(End::Failed(
+                FAILED_STATUS,
+                "no screen".to_owned()
+            )))
+        );
+        assert_eq!(read(), None);
+        assert!(execs.attached().is_empty());
+        // The run goes on, and an attach with no window still attaches.
+        let (theirs, mut attach) = UnixStream::pair().unwrap();
+        execs.attach(theirs, false);
+        assert_eq!(
+            read_from_run(&mut attach).unwrap(),
+            Some(FromRun::Attached(false))
+        );
     }
 
     #[test]

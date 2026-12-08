@@ -253,8 +253,9 @@ impl Changes {
 
 impl Screens {
     /// Reads what changed on `screen`, the one that the VMM shares, on a
-    /// thread of its own, as a window does, until the VMM's end hangs up.
-    pub fn new(screen: Screen) -> io::Result<Self> {
+    /// thread of its own, as a window does, until the VMM's end hangs up,
+    /// or until it refuses a change, and tells `refused` why.
+    pub fn new(screen: Screen, refused: impl FnOnce(String) + Send + 'static) -> io::Result<Self> {
         let Screen { file, damage } = screen;
         let windows = Arc::new(Mutex::new(Some(Vec::new())));
         let told = Arc::clone(&windows);
@@ -267,7 +268,7 @@ impl Screens {
                     window.end();
                 }
                 if let Some(reason) = bad {
-                    eprintln!("ap: the run sent the window a bad change: {reason}");
+                    refused(reason);
                 }
             })?;
         Ok(Self { file, windows })

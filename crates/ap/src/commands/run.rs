@@ -624,7 +624,10 @@ fn share_screen(command: &mut Command) -> io::Result<(Option<Screens>, String, V
     let file = share::inheritable(command, sharing.file.as_fd())?;
     let damage = share::inheritable(command, sharing.damage.as_fd())?;
     let argument = format!("{}:{}", file.as_raw_fd(), damage.as_raw_fd());
-    Ok((Some(Screens::new(screen)?), argument, vec![file, damage]))
+    let screens = Screens::new(screen, |reason| {
+        eprintln!("ap: the run sent its screen a bad change: {reason}");
+    })?;
+    Ok((Some(screens), argument, vec![file, damage]))
 }
 
 /// No window opens on macOS yet, so the desktop shares no screen.

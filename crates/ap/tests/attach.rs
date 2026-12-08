@@ -6,12 +6,16 @@
 #[cfg(target_os = "linux")]
 use std::net::Shutdown;
 #[cfg(target_os = "linux")]
-use std::thread;
+use std::os::unix::net::UnixListener;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 #[cfg(target_os = "linux")]
 use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::{fs, io, process, thread};
 
 #[cfg(target_os = "linux")]
-use ap::runs::{End, FromExec, FromRun, read_from_exec, send_to_exec};
+use ap::runs::{End, FromExec, FromRun, read_from_exec, send_attached, send_to_exec};
 use common::fake_run::Scratch;
 
 mod common;
@@ -161,14 +165,112 @@ fn an_attach_that_ap_run_cuts_off_says_why_and_fails_with_125() {
 }
 
 #[test]
-fn ap_attach_takes_one_run() {
+fn ap_attach_takes_one_run_and_gui_at_most_once() {
     let scratch = Scratch::new("usage");
-    for args in [&["attach"][..], &["attach", "a", "b"], &["attach", "-x"]] {
+    for args in [
+        &["attach"][..],
+        &["attach", "a", "b"],
+        &["attach", "-x"],
+        &["attach", "--gui"],
+        &["attach", "--gui", "a", "--gui"],
+    ] {
         let output = scratch.ap(args, b"");
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("ap attach run"),
+            String::from_utf8_lossy(&output.stderr).contains("ap attach [--gui] run"),
             "{output:?}"
         );
     }
+}
+
+/// `--gui` on a session with no Wayland socket fails before `ap attach`
+/// connects, so the run hears nothing of it. The real run's checks are in
+/// `t1`.
+#[cfg(target_os = "linux")]
+#[test]
+fn ap_attach_gui_needs_a_wayland_socket_before_it_connects() {
+    let scratch = Scratch::new("no-socket");
+    let (name, _record, listener) = scratch.run();
+    let runtime = scratch.home.join("session");
+    fs::create_dir_all(&runtime).unwrap();
+    let needs = "ap: `ap attach --gui` needs a Wayland socket, and this session has none\n";
+    for args in [["attach", "--gui", &name], ["attach", &name, "--gui"]] {
+        // No variable names a socket, or they name one that is missing.
+        for session in [
+            &[][..],
+            &[
+                ("XDG_RUNTIME_DIR", &runtime),
+                ("WAYLAND_DISPLAY", &runtime.join("wayland-0")),
+            ],
+        ] {
+            let output = scratch
+                .command(&args)
+                .envs(session.iter().copied())
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(FAILED.into()), "{output:?}");
+            assert_eq!(String::from_utf8_lossy(&output.stderr), needs);
+        }
+    }
+    listener.set_nonblocking(true).unwrap();
+    let error = listener.accept().unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+}
+
+// spec(ap attach): If its window can't open, `ap attach` says why, and stays attached.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_attach_whose_window_can_t_open_says_why_and_stays_attached() {
+    let scratch = Scratch::new("no-window");
+    let (name, record, listener) = scratch.run();
+    // The session's runtime directory holds a socket where its display
+    // should be, which closes each connection before it says anything, and
+    // `ap`'s own directory, which holds the run's socket. A socket's address
+    // holds about 104 bytes, fewer than a deep checkout's target directory
+    // needs, so the directory has a short link.
+    let runtime = scratch.home.join("session");
+    fs::create_dir_all(&runtime).unwrap();
+    let short = PathBuf::from(format!("/tmp/ap-attach-{}", process::id()));
+    let _ = fs::remove_file(&short);
+    std::os::unix::fs::symlink(&runtime, &short).unwrap();
+    std::os::unix::fs::symlink(
+        scratch.home.join(".local/share/ap/runtime"),
+        runtime.join("ap"),
+    )
+    .unwrap();
+    let display = UnixListener::bind(short.join("wayland-0")).unwrap();
+    thread::spawn(move || {
+        for connection in display.incoming() {
+            drop(connection);
+        }
+    });
+    let run = thread::spawn(move || {
+        let stream = listener.accept().unwrap().0;
+        let asked = read_from_exec(&mut &stream).unwrap();
+        let (screen, _sharing) = ap::window::Screen::new().unwrap();
+        send_attached(&stream, false, Some(screen.into())).unwrap();
+        send_to_exec(&mut &stream, &FromRun::Stdout(b"out".to_vec())).unwrap();
+        store::record_exit(&record, 7).unwrap();
+        drop(record);
+        stream.shutdown(Shutdown::Write).unwrap();
+        asked
+    });
+
+    let output = scratch
+        .command(&["attach", "--gui", &name])
+        .env("XDG_RUNTIME_DIR", &short)
+        .env("WAYLAND_DISPLAY", "wayland-0")
+        .output()
+        .unwrap();
+    fs::remove_file(&short).unwrap();
+    // Checked before the fake run is joined, which waits for a connection
+    // that an `ap attach` that failed at once never makes.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("ap: can't open the window: "),
+        "{output:?}"
+    );
+    assert_eq!(output.stdout, b"out", "{output:?}");
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    assert_eq!(run.join().unwrap(), Some(FromExec::Attach(true)));
 }

@@ -2739,7 +2739,7 @@ fn a_second_branch_that_can_t_be_written_takes_back_the_first() {
 /// it names the commit it did, and lands the rest. A branch you moved
 /// since is one that already exists.
 // spec(SHARE): An `ap apply` stopped after it wrote the branch leaves it.
-// spec(SHARE): A later `ap apply` of the run takes a branch that an earlier one wrote, as it stands, as the import while it still names the commit that the earlier one gave it.
+// spec(SHARE): A later `ap apply` of the run takes the branch, as it stands, as the import while it names the commit that the last `ap apply` to write it gave it.
 #[test]
 fn an_apply_stopped_once_it_wrote_the_branch_goes_on() {
     use std::os::unix::process::ExitStatusExt;
@@ -2837,7 +2837,7 @@ fn a_committed_file_deleted_since_is_uncommitted() {
 /// When a branch that was written can't be taken back, `ap apply` says
 /// which one stays, and once the other can be written, the next one takes
 /// it.
-// spec(SHARE): A later `ap apply` of the run takes a branch that an earlier one wrote, as it stands, as the import while it still names the commit that the earlier one gave it.
+// spec(SHARE): A later `ap apply` of the run takes the branch, as it stands, as the import while it names the commit that the last `ap apply` to write it gave it.
 #[test]
 fn a_branch_that_can_t_be_taken_back_is_named() {
     let scratch = Scratch::new("rollback-refused");

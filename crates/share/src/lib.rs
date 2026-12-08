@@ -63,8 +63,8 @@ pub use root::{Mode, Names, Root, Rule};
 pub use server::Server;
 #[doc(hidden)]
 pub use server::{
-    when_a_copy_moves, when_a_descriptor_syncs, when_a_walk_goes_up, when_a_write_opens,
-    when_git_is_listed,
+    when_a_copy_moves, when_a_descriptor_syncs, when_a_move_steps, when_a_walk_goes_up,
+    when_a_write_opens, when_git_is_listed,
 };
 
 /// The `argv[0]` that `ap` starts the share server with.

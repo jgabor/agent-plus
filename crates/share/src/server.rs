@@ -40,7 +40,10 @@ mod cow;
 mod rules;
 
 #[doc(hidden)]
-pub use cow::{when_a_copy_moves, when_a_descriptor_syncs, when_a_write_opens, when_git_is_listed};
+pub use cow::{
+    when_a_copy_moves, when_a_descriptor_syncs, when_a_move_steps, when_a_write_opens,
+    when_git_is_listed,
+};
 
 thread_local! {
     /// What runs each time a walk up the tree on this thread has read the

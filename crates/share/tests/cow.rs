@@ -7,9 +7,13 @@
 mod guest;
 
 use guest::*;
+use share::records::Words;
 use share::{Mode, Root, Server};
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -878,4 +882,77 @@ fn an_fsync_syncs_the_records_that_name_what_it_syncs() {
     let pending = pending(&tree);
     let (mut guest, synced) = Guest::syncing(cow_root(&tree.root, &pending));
     check_syncs(&mut guest, &synced, "dir", &pending);
+}
+
+/// Each path that the records in `pending` leave as the agent's regular
+/// file, read as `ap` reads them.
+fn recorded_files(pending: &Path) -> BTreeSet<Vec<u8>> {
+    let text = fs::read(pending.join("records")).unwrap();
+    let tree = pending.join("tree");
+    let counted = share::records::counted(&text, |path, ino| {
+        let copy = fs::symlink_metadata(tree.join(OsStr::from_bytes(path)));
+        copy.is_ok_and(|copy| copy.ino() == ino)
+    });
+    let mut files = BTreeSet::new();
+    for line in text[..counted].split(|&byte| byte == b'\n') {
+        let mut words = Words::new(line);
+        let (Some(word), Some(path)) = (words.bare(), words.quoted()) else {
+            continue;
+        };
+        let under = |file: &Vec<u8>| file.starts_with(&[&path[..], b"/"].concat());
+        match word {
+            b"FILE" => drop(files.insert(path)),
+            b"DELETE" => files.retain(|file| *file != path && !under(file)),
+            b"BASE" | b"MOVE" => {}
+            _ => drop(files.remove(&path)),
+        }
+    }
+    files
+}
+
+// A server that stops part way through a rename, as a kill stops `ap
+// run`'s, leaves the agent's copy in the tree of each file its records
+// name.
+#[test]
+fn a_server_stopped_inside_a_rename_leaves_a_copy_of_each_file_it_records() {
+    // An editor saves by writing a new file and renaming it over yours.
+    let saved = |guest: &mut Guest| {
+        let (_, handle) = guest.create(1, b"hello.txt.new", 0).unwrap();
+        assert_eq!(guest.write(handle, 0, b"saved"), Ok(5));
+        guest.release(handle);
+    };
+    let made = |guest: &mut Guest| {
+        let made = guest.mkdir(1, b"made").unwrap();
+        let (_, handle) = guest.create(made, b"deep.txt", 0).unwrap();
+        assert_eq!(guest.write(handle, 0, b"deep"), Ok(4));
+        guest.release(handle);
+    };
+    let moves: [(&str, &dyn Fn(&mut Guest), [&str; 2], &str); 2] = [
+        ("file", &saved, ["hello.txt.new", "hello.txt"], "hello.txt"),
+        ("directory", &made, ["made", "landed"], "landed/deep.txt"),
+    ];
+    for (label, make, [old, new], moved) in moves {
+        let ended = (1..=64).any(|step| {
+            let tree = Tree::new(&format!("cow-stop-{label}-{step}"));
+            let pending = pending(&tree);
+            let stop = Stop::default();
+            let mut guest = Guest::stopping(cow_root(&tree.root, &pending), stop.clone());
+            make(&mut guest);
+            stop.at(step);
+            let answer = guest.rename_or_stop(1, old.as_bytes(), 1, new.as_bytes(), 0);
+            drop(guest);
+            let files = recorded_files(&pending);
+            for file in &files {
+                let copy = pending.join("tree").join(OsStr::from_bytes(file));
+                let is_file = fs::symlink_metadata(&copy).is_ok_and(|meta| meta.is_file());
+                assert!(is_file, "{label} stopped at step {step}: {copy:?}");
+            }
+            if answer.is_some() {
+                assert_eq!(answer, Some(0), "{label}");
+                assert!(files.contains(moved.as_bytes()), "{label}: {files:?}");
+            }
+            answer.is_some()
+        });
+        assert!(ended, "{label} never ended");
+    }
 }

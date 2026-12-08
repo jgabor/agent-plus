@@ -765,6 +765,9 @@ thread_local! {
     /// What runs on this thread with each descriptor a sync syncs.
     static SYNCING: std::cell::RefCell<Option<Syncing>> =
         const { std::cell::RefCell::new(None) };
+    /// What runs on this thread at each step of a rename or an exchange.
+    static STEPPING: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Runs `hook` each time a capture of `.git` on this thread has listed it,
@@ -796,6 +799,19 @@ pub fn when_a_write_opens(hook: Option<Box<dyn FnMut()>>) {
 #[doc(hidden)]
 pub fn when_a_descriptor_syncs(hook: Option<Syncing>) {
     SYNCING.with(|syncing| *syncing.borrow_mut() = hook);
+}
+
+/// Runs `hook` at each step of a rename or an exchange on this thread: once
+/// it has changed the tree, and once it has made each record, until it is
+/// set again. A test stops the server there with it.
+#[doc(hidden)]
+pub fn when_a_move_steps(hook: Option<Box<dyn FnMut()>>) {
+    STEPPING.with(|stepping| *stepping.borrow_mut() = hook);
+}
+
+/// A step of a rename or an exchange, where a test can stop the server.
+fn step() {
+    STEPPING.with(|hook| hook.borrow_mut().as_mut().map(|hook| hook()));
 }
 
 /// Syncs `fd`, or with `data_only`, only what reading it back needs.
@@ -1370,6 +1386,7 @@ impl Cow {
             && len == line.len()
         {
             store.recorded.set(store.recorded.get() + len as u64);
+            step();
             return Ok(());
         }
         // A record is a whole line or none, so the next one starts on a line
@@ -2137,6 +2154,7 @@ impl Cow {
             0,
         )
         .map_err(errno)?;
+        step();
         let moved = self.take_beneath(&from);
         let xattrs = self.take_xattrs(&from);
         let replaced = target.is_some() || self.entries.keys().any(|key| beneath(key, &into));
@@ -2194,6 +2212,7 @@ impl Cow {
             libc::RENAME_EXCHANGE,
         )
         .map_err(errno)?;
+        step();
         let mut taken = Vec::new();
         for path in [from, into] {
             let mut entries = vec![(Vec::new(), self.entries.remove(path).ok_or(libc::EIO)?)];

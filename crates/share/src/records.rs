@@ -98,6 +98,14 @@ pub fn mode(word: &[u8]) -> Option<u32> {
         .filter(|mode| mode & !0o7777 == 0)
 }
 
+/// How much of `text`, a share's records, counts: each whole line. A last
+/// line with no newline is one a server stopped writing.
+pub fn counted(text: &[u8], _holds: impl Fn(&[u8], u64) -> bool) -> usize {
+    text.iter()
+        .rposition(|&byte| byte == b'\n')
+        .map_or(0, |end| end + 1)
+}
+
 /// Whether `path` names something beneath a share's root: names joined by
 /// `/`, none of them empty, `.`, or `..`.
 pub fn valid_path(path: &[u8]) -> bool {

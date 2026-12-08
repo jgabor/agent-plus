@@ -8,7 +8,7 @@
 //! answered from what the device is, so nothing it writes there is kept
 //! beyond which query it asks.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::gpu::{HEIGHT, WIDTH};
 use crate::memory::GuestMemory;
@@ -291,22 +291,22 @@ impl Input {
     }
 }
 
+/// The modifiers' names, and the XKB names of the keysyms that their left
+/// keys give, and their right keys.
+const MODIFIERS: [(&str, [&str; 2]); 4] = [
+    ("ctrl", ["Control_L", "Control_R"]),
+    ("alt", ["Alt_L", "Alt_R"]),
+    ("shift", ["Shift_L", "Shift_R"]),
+    ("super", ["Super_L", "Super_R"]),
+];
 /// The keys of a US keyboard's four rows of characters: the first key's
 /// code, what its keys type, and what they type with Shift. The guest's
-/// layout is US English.
+/// default layout is US English.
 const ROWS: [(u16, &str, &str); 4] = [
     (2, "1234567890-=", "!@#$%^&*()_+"),
     (16, "qwertyuiop[]", "QWERTYUIOP{}"),
     (30, "asdfghjkl;'`", "ASDFGHJKL:\"~"),
-    (44, "zxcvbnm,./", "ZXCVBNM<>?"),
-];
-/// The keys outside those rows that type a character.
-const OTHER_CHARACTERS: [(char, u16, bool); 5] = [
-    ('\\', 43, false),
-    ('|', 43, true),
-    (' ', 57, false),
-    ('\n', 28, false),
-    ('\t', 15, false),
+    (43, "\\zxcvbnm,./", "|ZXCVBNM<>?"),
 ];
 /// The XKB keysym names of the characters that aren't letters or digits.
 const CHARACTER_NAMES: [(&str, char); 33] = [
@@ -344,94 +344,119 @@ const CHARACTER_NAMES: [(&str, char); 33] = [
     ("braceright", '}'),
     ("asciitilde", '~'),
 ];
-/// The modifiers' names, then the XKB keysym names of keys that type no
-/// character, and their codes.
-const KEY_NAMES: [(&str, u16); 47] = [
-    ("ctrl", KEY_LEFTCTRL),
-    ("alt", KEY_LEFTALT),
-    ("shift", KEY_LEFTSHIFT),
-    ("super", KEY_LEFTMETA),
-    ("Return", 28),
-    ("Tab", 15),
-    ("Escape", 1),
-    ("BackSpace", 14),
-    ("Delete", 111),
-    ("Insert", 110),
-    ("Home", 102),
-    ("End", 107),
-    ("Prior", 104),
-    ("Page_Up", 104),
-    ("Next", 109),
-    ("Page_Down", 109),
-    ("Left", 105),
-    ("Up", 103),
-    ("Right", 106),
-    ("Down", 108),
-    ("F1", 59),
-    ("F2", 60),
-    ("F3", 61),
-    ("F4", 62),
-    ("F5", 63),
-    ("F6", 64),
-    ("F7", 65),
-    ("F8", 66),
-    ("F9", 67),
-    ("F10", 68),
-    ("F11", 87),
-    ("F12", 88),
-    ("Caps_Lock", 58),
-    ("Num_Lock", 69),
-    ("Scroll_Lock", 70),
-    ("Print", 99),
-    ("Pause", 119),
-    ("Menu", 127),
-    ("KP_Enter", 96),
-    ("Shift_L", KEY_LEFTSHIFT),
-    ("Shift_R", 54),
-    ("Control_L", KEY_LEFTCTRL),
-    ("Control_R", 97),
-    ("Alt_L", KEY_LEFTALT),
-    ("Alt_R", 100),
-    ("Super_L", KEY_LEFTMETA),
-    ("Super_R", 126),
+/// The XKB keysym names of the US layout's other keys, their keysyms, and
+/// their codes.
+const KEY_NAMES: [(&str, u32, u16); 45] = [
+    ("space", 0x20, 57),
+    ("Return", 0xff0d, 28),
+    ("Tab", 0xff09, 15),
+    ("Escape", 0xff1b, 1),
+    ("BackSpace", 0xff08, 14),
+    ("Delete", 0xffff, 111),
+    ("Insert", 0xff63, 110),
+    ("Home", 0xff50, 102),
+    ("End", 0xff57, 107),
+    ("Prior", 0xff55, 104),
+    ("Page_Up", 0xff55, 104),
+    ("Next", 0xff56, 109),
+    ("Page_Down", 0xff56, 109),
+    ("Left", 0xff51, 105),
+    ("Up", 0xff52, 103),
+    ("Right", 0xff53, 106),
+    ("Down", 0xff54, 108),
+    ("F1", 0xffbe, 59),
+    ("F2", 0xffbf, 60),
+    ("F3", 0xffc0, 61),
+    ("F4", 0xffc1, 62),
+    ("F5", 0xffc2, 63),
+    ("F6", 0xffc3, 64),
+    ("F7", 0xffc4, 65),
+    ("F8", 0xffc5, 66),
+    ("F9", 0xffc6, 67),
+    ("F10", 0xffc7, 68),
+    ("F11", 0xffc8, 87),
+    ("F12", 0xffc9, 88),
+    ("Caps_Lock", 0xffe5, 58),
+    ("Num_Lock", 0xff7f, 69),
+    ("Scroll_Lock", 0xff14, 70),
+    ("Print", 0xff61, 99),
+    ("Pause", 0xff13, 119),
+    ("Menu", 0xff67, 127),
+    ("KP_Enter", 0xff8d, 96),
+    ("Shift_L", SHIFT_L, KEY_LEFTSHIFT),
+    ("Shift_R", 0xffe2, 54),
+    ("Control_L", 0xffe3, KEY_LEFTCTRL),
+    ("Control_R", 0xffe4, 97),
+    ("Alt_L", 0xffe9, KEY_LEFTALT),
+    ("Alt_R", 0xffea, 100),
+    ("Super_L", 0xffeb, KEY_LEFTMETA),
+    ("Super_R", 0xffec, 126),
+    ("ISO_Level3_Shift", ISO_LEVEL3_SHIFT, 84),
+];
+/// The keysym that Shift's key gives alone.
+const SHIFT_L: u32 = 0xffe1;
+/// The keysym that AltGr's key gives alone.
+const ISO_LEVEL3_SHIFT: u32 = 0xfe03;
+
+/// The modifiers that a key can be held with to give a keysym, as a keymap's
+/// key types name them, and the keysym that the key that holds each gives
+/// alone: Shift, and AltGr.
+const HOLDING: [(&str, u32); 2] = [("Shift", SHIFT_L), ("LevelThree", ISO_LEVEL3_SHIFT)];
+/// What a key can be held with to give a keysym, in the order a layout
+/// prefers: nothing, then Shift, AltGr, and both, with Shift's key pressed
+/// first, or else AltGr's.
+const HELD: [&[&str]; 5] = [
+    &[],
+    &["Shift"],
+    &["LevelThree"],
+    &["Shift", "LevelThree"],
+    &["LevelThree", "Shift"],
 ];
 
-/// The key that types `character` on the guest's layout, and whether it
-/// takes Shift. Only printable ASCII, a newline, and a tab have one.
-fn key_for(character: char) -> Option<(u16, bool)> {
-    let in_row = ROWS.iter().find_map(|(first, plain, shifted)| {
-        let at = |keys: &str| keys.chars().position(|key| key == character);
-        let (at, shift) = match (at(plain), at(shifted)) {
-            (Some(at), _) => (at, false),
-            (None, Some(at)) => (at, true),
-            (None, None) => return None,
-        };
-        Some((first + at as u16, shift))
-    });
-    let other = || {
-        (OTHER_CHARACTERS.iter())
-            .find(|(other, ..)| *other == character)
-            .map(|(_, code, shift)| (*code, *shift))
-    };
-    in_row.or_else(other)
+/// The keysym that types `character`: its own for printable ASCII, and
+/// `Return` and `Tab` for a newline and a tab. No other character has one.
+fn character_keysym(character: char) -> Option<u32> {
+    match character {
+        ' '..='~' => Some(u32::from(character)),
+        '\n' => named("Return"),
+        '\t' => named("Tab"),
+        _ => None,
+    }
 }
 
-/// The keys that `name` presses, in order: Shift first for a keysym that
-/// takes it.
-fn keys_named(name: &str) -> Option<Vec<u16>> {
-    if let Some((_, code)) = KEY_NAMES.iter().find(|(known, _)| *known == name) {
-        return Some(vec![*code]);
-    }
+/// The keysym that the XKB name `name` names: a letter or a digit as
+/// itself, or a name of [`CHARACTER_NAMES`] or [`KEY_NAMES`].
+fn named(name: &str) -> Option<u32> {
     let mut characters = name.chars();
-    let character = match (characters.next(), characters.next()) {
-        (Some(character), None) if character.is_ascii_alphanumeric() => character,
-        _ => CHARACTER_NAMES.iter().find(|(known, _)| *known == name)?.1,
+    if let (Some(character), None) = (characters.next(), characters.next())
+        && character.is_ascii_alphanumeric()
+    {
+        return Some(u32::from(character));
+    }
+    let character = CHARACTER_NAMES.iter().find(|(known, _)| *known == name);
+    let key = KEY_NAMES.iter().find(|(known, ..)| *known == name);
+    (character.map(|(_, character)| u32::from(*character)))
+        .or_else(|| key.map(|(_, keysym, _)| *keysym))
+}
+
+/// The keysym that a keymap's XKB text gives as `word`: a number, such as
+/// `0x61`, or a name that [`named`] knows. `NoSymbol` and `VoidSymbol` give
+/// none.
+fn keysym(word: &str) -> Option<u32> {
+    let keysym = match word.strip_prefix("0x") {
+        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+        None => named(word),
     };
-    let (code, shift) = key_for(character)?;
-    Some(match shift {
-        true => vec![KEY_LEFTSHIFT, code],
-        false => vec![code],
-    })
+    keysym.filter(|keysym| !matches!(keysym, 0 | 0xff_ffff))
+}
+
+/// Whether `word` is a keypad keysym, from `KP_Space` to `KP_Equal`, as a
+/// number or by its name, which starts with `KP_`.
+fn keypad(word: &str) -> bool {
+    let number = word
+        .strip_prefix("0x")
+        .map(|hex| u32::from_str_radix(hex, 16));
+    word.starts_with("KP_") || matches!(number, Some(Ok(0xff80..=0xffbd)))
 }
 
 fn key(code: u16, value: i32) -> Event {
@@ -442,48 +467,358 @@ fn key(code: u16, value: i32) -> Event {
     }
 }
 
-/// The events that press the keys `keys` names, joined by `+`, in order,
-/// and release them in reverse order, each event a report of its own. A
-/// name is one of the modifiers `ctrl`, `alt`, `shift`, and `super`, or an
-/// XKB keysym name on the guest's layout. A key that two names press is
-/// pressed once. Fails with the reason, and no events, for a name with no
-/// key.
-pub fn key_events(keys: &str) -> Result<Vec<Event>, String> {
-    let mut codes: Vec<u16> = Vec::new();
-    for name in keys.split('+') {
-        let named = keys_named(name).ok_or_else(|| format!("no key is named {name:?}"))?;
-        for code in named {
-            if !codes.contains(&code) {
-                codes.push(code);
-            }
-        }
-    }
-    let pressed = codes.iter().map(|code| key(*code, 1));
-    let released = codes.iter().rev().map(|code| key(*code, 0));
-    Ok(pressed.chain(released).collect())
+/// A keyboard layout, as the keys that give each keysym: for each keysym,
+/// the codes of the keys to hold, and then the code of the key that gives
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layout {
+    keys: BTreeMap<u32, Vec<u16>>,
 }
 
-/// The events that type `text` on the guest's layout, each a report of its
-/// own: each character's key pressed and released, inside Shift if it
-/// takes it. Fails with the reason, and no events, for a character with no
-/// key.
-pub fn type_events(text: &str) -> Result<Vec<Event>, String> {
-    let mut events = Vec::new();
-    for character in text.chars() {
-        let (code, shift) = key_for(character)
-            .ok_or_else(|| format!("the guest's keyboard has no key that types {character:?}"))?;
-        let typed = [key(code, 1), key(code, 0)];
-        match shift {
-            true => events.extend([
-                key(KEY_LEFTSHIFT, 1),
-                typed[0],
-                typed[1],
-                key(KEY_LEFTSHIFT, 0),
-            ]),
-            false => events.extend(typed),
+impl Default for Layout {
+    /// The guest's default layout, US English.
+    fn default() -> Self {
+        let mut keys = BTreeMap::new();
+        for (first, plain, shifted) in ROWS {
+            for (at, (plain, shifted)) in plain.chars().zip(shifted.chars()).enumerate() {
+                let code = first + at as u16;
+                keys.insert(u32::from(plain), vec![code]);
+                keys.insert(u32::from(shifted), vec![KEY_LEFTSHIFT, code]);
+            }
+        }
+        keys.extend(KEY_NAMES.map(|(_, keysym, code)| (keysym, vec![code])));
+        Self { keys }
+    }
+}
+
+impl Layout {
+    /// The layout that the first group of `keymap` holds, as XKB text of
+    /// the kind libxkbcommon writes, with each keysym a number or a name
+    /// that [`Layout::key_events`] takes. A keysym is in it when a key
+    /// gives it alone, or held with Shift, AltGr, or both, which are the
+    /// keys that give `Shift_L` and `ISO_Level3_Shift` alone, and isn't
+    /// held. Of the keys that give a
+    /// keysym, the layout presses the one held with the least, in that
+    /// order, and then the one with the lowest code. Only keys with a code
+    /// in [`KEYS`] count. `None` if no key gives a keysym.
+    pub fn from_keymap(keymap: &str) -> Option<Self> {
+        let words = words(keymap);
+        let keymap = (split(&words, ";").into_iter())
+            .find(|statement| statement.first() == Some(&"xkb_keymap"))
+            .and_then(|statement| inside(statement, "{", "}"))?;
+        let sections = split(keymap, ";");
+        let section = |kind: &str| {
+            (sections.iter())
+                .find(|statement| statement.first() == Some(&kind))
+                .and_then(|statement| inside(statement, "{", "}"))
+                .unwrap_or_default()
+        };
+        let codes: BTreeMap<&str, u16> = (split(section("xkb_keycodes"), ";").into_iter())
+            .filter_map(|statement| match statement {
+                [name, "=", number] if name.starts_with('<') => {
+                    let code = number.parse::<u16>().ok()?.checked_sub(8)?;
+                    KEYS.contains(&code).then_some((*name, code))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut types = BTreeMap::new();
+        for statement in split(section("xkb_types"), ";") {
+            if let (["type", name, ..], Some(body)) = (statement, inside(statement, "{", "}")) {
+                types.insert(name.trim_matches('"'), Type::read(body));
+            }
+        }
+        let mut keys = Vec::new();
+        for statement in split(section("xkb_symbols"), ";") {
+            let (["key", name, ..], Some(body)) = (statement, inside(statement, "{", "}")) else {
+                continue;
+            };
+            let (mut named, mut symbols) = (None, None);
+            for item in split(body, ",") {
+                match item {
+                    ["type", "=", kind] => named = Some(*kind),
+                    ["type", "[", group, "]", "=", kind] if numbered(group, "group") == Some(1) => {
+                        named = Some(*kind);
+                    }
+                    ["symbols", "[", group, "]", "=", list @ ..]
+                        if numbered(group, "group") == Some(1) =>
+                    {
+                        symbols = inside(list, "[", "]");
+                    }
+                    ["[", ..] if symbols.is_none() => symbols = inside(item, "[", "]"),
+                    _ => {}
+                }
+            }
+            let (Some(code), Some(symbols)) = (codes.get(name), symbols) else {
+                continue;
+            };
+            let levels = split(symbols, ",");
+            let kind = match named {
+                Some(named) => types.get(named.trim_matches('"')).cloned(),
+                None => {
+                    // libxkbcommon picks the type by the first keysym of
+                    // each of the first two levels. A keypad key's type is
+                    // the keymap's, by its name, because options such as
+                    // `numpad:pc` change it.
+                    let on_keypad = (levels.iter().take(2))
+                        .filter_map(|level| level.iter().find(|word| **word != "{"))
+                        .any(|word| keypad(word));
+                    let keypad = match levels.len() {
+                        2 => Some("KEYPAD"),
+                        3 | 4 => Some("FOUR_LEVEL_KEYPAD"),
+                        _ => None,
+                    };
+                    let keypad = keypad
+                        .filter(|_| on_keypad)
+                        .and_then(|name| types.get(name));
+                    let automatic = || Type::automatic(levels.len(), on_keypad);
+                    Some(keypad.cloned().unwrap_or_else(automatic))
+                }
+            };
+            // A level of more than one keysym, of none, or of one with a
+            // name that `named` doesn't know, gives none here.
+            let levels: Vec<Option<u32>> = (levels.into_iter())
+                .map(|level| match level {
+                    [word] => keysym(word),
+                    _ => None,
+                })
+                .collect();
+            if let Some(kind) = kind {
+                keys.push((*code, kind, levels));
+            }
+        }
+        keys.sort_by_key(|(code, ..)| *code);
+        let mut layout: BTreeMap<u32, Vec<u16>> = BTreeMap::new();
+        for held in HELD {
+            let holding: Option<Vec<u16>> = (held.iter())
+                .map(|modifier| {
+                    let (_, keysym) = HOLDING.iter().find(|(known, _)| known == modifier)?;
+                    match layout.get(keysym)?.as_slice() {
+                        [code] => Some(*code),
+                        _ => None,
+                    }
+                })
+                .collect();
+            let Some(holding) = holding else {
+                continue;
+            };
+            // Each key held gives its modifier's keysym with those before it
+            // held, or it holds nothing.
+            let holds = |(at, code): (usize, &u16)| {
+                let (_, keysym) = HOLDING.iter().find(|(known, _)| *known == held[at])?;
+                let (_, kind, levels) = keys.iter().find(|(known, ..)| known == code)?;
+                (*levels.get(kind.level(&held[..at]) - 1)? == Some(*keysym)).then_some(())
+            };
+            if holding.iter().enumerate().any(|key| holds(key).is_none()) {
+                continue;
+            }
+            // A key that is held gives no keysym pressed as well.
+            let pressed = keys.iter().filter(|(code, ..)| !holding.contains(code));
+            for (code, kind, levels) in pressed {
+                let at = kind.level(held) - 1;
+                if let Some(Some(keysym)) = levels.get(at) {
+                    let codes = || holding.iter().copied().chain([*code]).collect();
+                    layout.entry(*keysym).or_insert_with(codes);
+                }
+            }
+        }
+        (!layout.is_empty()).then_some(Self { keys: layout })
+    }
+
+    /// The keys that give `keysym`, in order: those to hold, and then the
+    /// one that gives it.
+    fn keys(&self, keysym: u32) -> Option<&[u16]> {
+        self.keys.get(&keysym).map(Vec::as_slice)
+    }
+
+    /// The events that press the keys `keys` names, joined by `+`, in
+    /// order, and release them in reverse order, each event a report of its
+    /// own. A name is one of the modifiers `ctrl`, `alt`, `shift`, and
+    /// `super`, which is the key that gives `Control_L`, `Alt_L`,
+    /// `Shift_L`, or `Super_L` alone in this layout, or else `Control_R`,
+    /// `Alt_R`, `Shift_R`, or `Super_R`. Any other is the XKB name of a
+    /// keysym that a key gives in this layout, which presses the keys it is
+    /// held with first. The keysyms with a name are those of printable
+    /// ASCII, and of the US layout's other keys. A key that two names press
+    /// is pressed once. Fails with the reason, and no events, for a name
+    /// with no key.
+    pub fn key_events(&self, keys: &str) -> Result<Vec<Event>, String> {
+        let alone = |keysym| match self.keys(keysym)? {
+            alone @ [_] => Some(alone),
+            _ => None,
+        };
+        let mut codes: Vec<u16> = Vec::new();
+        for name in keys.split('+') {
+            let pressed = match MODIFIERS.iter().find(|(known, _)| *known == name) {
+                Some((_, sides)) => sides.iter().find_map(|side| alone(named(side)?)),
+                None => named(name).and_then(|keysym| self.keys(keysym)),
+            };
+            let pressed = pressed.ok_or_else(|| format!("no key is named {name:?}"))?;
+            for code in pressed {
+                if !codes.contains(code) {
+                    codes.push(*code);
+                }
+            }
+        }
+        let pressed = codes.iter().map(|code| key(*code, 1));
+        let released = codes.iter().rev().map(|code| key(*code, 0));
+        Ok(pressed.chain(released).collect())
+    }
+
+    /// The events that type `text` in this layout, each a report of its
+    /// own: for each character, the key that gives its keysym pressed and
+    /// released, inside the keys it is held with. Fails with the reason, and
+    /// no events, for a character with no key.
+    pub fn type_events(&self, text: &str) -> Result<Vec<Event>, String> {
+        let mut events = Vec::new();
+        for character in text.chars() {
+            let codes = character_keysym(character).and_then(|keysym| self.keys(keysym));
+            let Some((code, held)) = codes.and_then(<[u16]>::split_last) else {
+                let reason = format!("the guest's keyboard has no key that types {character:?}");
+                return Err(reason);
+            };
+            events.extend(held.iter().map(|code| key(*code, 1)));
+            events.extend([key(*code, 1), key(*code, 0)]);
+            events.extend(held.iter().rev().map(|code| key(*code, 0)));
+        }
+        Ok(events)
+    }
+}
+
+/// A key type of an XKB keymap: the modifiers it reads, and the level that
+/// each set of them picks. A set with no level picks the first.
+#[derive(Clone)]
+struct Type<'a> {
+    modifiers: Vec<&'a str>,
+    levels: Vec<(Vec<&'a str>, usize)>,
+}
+
+impl<'a> Type<'a> {
+    /// The type that the statements of `body` declare.
+    fn read(body: &[&'a str]) -> Self {
+        let mut kind = Type {
+            modifiers: Vec::new(),
+            levels: Vec::new(),
+        };
+        for statement in split(body, ";") {
+            match statement {
+                ["modifiers", "=", mask @ ..] => kind.modifiers = modifiers(mask),
+                ["map", "[", mask @ .., "]", "=", level] => {
+                    if let Some(level) = numbered(level, "level").filter(|level| *level > 0) {
+                        kind.levels.push((modifiers(mask), level));
+                    }
+                }
+                _ => {}
+            }
+        }
+        kind
+    }
+
+    /// The type that libxkbcommon gives a key of `width` levels that names
+    /// none, as xkeyboard-config defines it and as far as Shift and AltGr
+    /// pick its levels, where `keypad` says a keypad keysym is among its
+    /// first two. Shift picks the second level of a key with two to four,
+    /// AltGr the third of one with three or four, and both the fourth. On a
+    /// keypad key, Shift picks the first instead, and only of one with three
+    /// or four. A key of one level, or of more than four, has only its
+    /// first.
+    fn automatic(width: usize, keypad: bool) -> Self {
+        let (modifiers, shifted) = match (width, keypad) {
+            (2, false) => (vec!["Shift"], 2),
+            (3 | 4, false) => (vec!["Shift", "LevelThree"], 2),
+            (3 | 4, true) => (vec!["Shift", "LevelThree"], 1),
+            _ => (Vec::new(), 1),
+        };
+        let levels = vec![
+            (vec!["Shift"], shifted),
+            (vec!["LevelThree"], 3),
+            (vec!["Shift", "LevelThree"], 4),
+        ];
+        Type { modifiers, levels }
+    }
+
+    /// The level that holding `held` picks.
+    fn level(&self, held: &[&str]) -> usize {
+        let read: Vec<&str> = (held.iter().copied())
+            .filter(|modifier| self.modifiers.contains(modifier))
+            .collect();
+        let picks =
+            |mask: &[&str]| mask.len() == read.len() && mask.iter().all(|m| read.contains(m));
+        (self.levels.iter())
+            .find(|(mask, _)| picks(mask))
+            .map_or(1, |(_, level)| *level)
+    }
+}
+
+/// The modifiers that a mask of XKB text, such as `Shift+LevelThree`,
+/// names.
+fn modifiers<'a>(mask: &[&'a str]) -> Vec<&'a str> {
+    (mask.iter().copied())
+        .filter(|word| *word != "+" && !word.eq_ignore_ascii_case("none"))
+        .collect()
+}
+
+/// The number that `word` gives, as `2`, or after `prefix` in any case, as
+/// `Level2` or `Group1`.
+fn numbered(word: &str, prefix: &str) -> Option<usize> {
+    let number = match word.get(..prefix.len()) {
+        Some(start) if start.eq_ignore_ascii_case(prefix) => &word[prefix.len()..],
+        _ => word,
+    };
+    number.parse().ok()
+}
+
+/// The words of XKB text: names and numbers, keys' names in their angle
+/// brackets, strings in their quotes, and each other character apart from
+/// white space. Comments are left out.
+fn words(text: &str) -> Vec<&str> {
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut words = Vec::new();
+    let mut rest = text.trim_start();
+    while let Some(first) = rest.chars().next() {
+        let comment = first == '#' || rest.starts_with("//");
+        let len = match first {
+            _ if comment => rest.find('\n').unwrap_or(rest.len()),
+            '<' => rest.find('>').map_or(rest.len(), |end| end + 1),
+            '"' => rest[1..].find('"').map_or(rest.len(), |end| end + 2),
+            _ if is_name(first) => rest.find(|c| !is_name(c)).unwrap_or(rest.len()),
+            _ => first.len_utf8(),
+        };
+        let (word, after) = rest.split_at(len);
+        if !comment {
+            words.push(word);
+        }
+        rest = after.trim_start();
+    }
+    words
+}
+
+/// The parts of `words` between each `by` that no bracket, brace, or
+/// parenthesis holds.
+fn split<'w, 'a>(words: &'w [&'a str], by: &str) -> Vec<&'w [&'a str]> {
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0_usize, 0);
+    for (at, word) in words.iter().enumerate() {
+        match *word {
+            "[" | "{" | "(" => depth += 1,
+            "]" | "}" | ")" => depth = depth.saturating_sub(1),
+            _ if depth == 0 && *word == by => {
+                parts.push(&words[start..at]);
+                start = at + 1;
+            }
+            _ => {}
         }
     }
-    Ok(events)
+    parts.push(&words[start..]);
+    parts
+}
+
+/// The words of `words` after its first `open`, and before its last
+/// `close`.
+fn inside<'w, 'a>(words: &'w [&'a str], open: &str, close: &str) -> Option<&'w [&'a str]> {
+    let start = words.iter().position(|word| *word == open)?;
+    let end = words.iter().rposition(|word| *word == close)?;
+    words.get(start + 1..end)
 }
 
 /// The bitmap with each of `codes` set, as long as its last set byte.
@@ -684,59 +1019,87 @@ mod tests {
         key(code, 0)
     }
 
+    /// The keys that type `character` in the default layout.
+    fn typing(character: char) -> Option<Vec<u16>> {
+        let keysym = character_keysym(character)?;
+        Layout::default().keys(keysym).map(<[u16]>::to_vec)
+    }
+
     #[test]
     fn every_printable_ascii_character_has_its_own_key_on_the_us_layout() {
         let mut seen = Vec::new();
         for character in (' '..='~').chain(['\n', '\t']) {
-            let found = key_for(character);
-            let (code, shift) = found.unwrap_or_else(|| panic!("{character:?} has no key"));
-            assert!(KEYS.contains(&code), "{character:?}");
-            assert!(!seen.contains(&(code, shift)), "{character:?} shares a key");
-            seen.push((code, shift));
+            let keys = typing(character).unwrap_or_else(|| panic!("{character:?} has no key"));
+            let (code, held) = keys.split_last().unwrap();
+            assert!(KEYS.contains(code), "{character:?}");
+            assert!(matches!(held, [] | [KEY_LEFTSHIFT]), "{character:?}");
+            assert!(!seen.contains(&keys), "{character:?} shares a key");
+            seen.push(keys);
         }
         // As Linux's input-event-codes.h numbers them.
         let some = [
-            ('a', (30, false)),
-            ('Z', (44, true)),
-            ('0', (11, false)),
-            ('!', (2, true)),
-            ('~', (41, true)),
-            ('|', (43, true)),
-            ('?', (53, true)),
-            (' ', (57, false)),
-            ('\n', (28, false)),
+            ('a', vec![30]),
+            ('Z', vec![KEY_LEFTSHIFT, 44]),
+            ('0', vec![11]),
+            ('!', vec![KEY_LEFTSHIFT, 2]),
+            ('~', vec![KEY_LEFTSHIFT, 41]),
+            ('\\', vec![43]),
+            ('|', vec![KEY_LEFTSHIFT, 43]),
+            ('?', vec![KEY_LEFTSHIFT, 53]),
+            (' ', vec![57]),
+            ('\n', vec![28]),
+            ('\t', vec![15]),
         ];
-        for (character, key) in some {
-            assert_eq!(key_for(character), Some(key), "{character:?}");
+        for (character, keys) in some {
+            assert_eq!(typing(character), Some(keys), "{character:?}");
         }
         for character in ['é', '\r', '\0', '\u{7f}', '🦀'] {
-            assert_eq!(key_for(character), None, "{character:?}");
+            assert_eq!(typing(character), None, "{character:?}");
         }
     }
 
     #[test]
-    fn each_character_s_keysym_name_presses_its_key() {
+    fn each_character_s_keysym_name_names_its_keysym() {
         for (name, character) in CHARACTER_NAMES {
-            let (code, shift) = key_for(character).unwrap();
-            let expected = match shift {
-                true => vec![KEY_LEFTSHIFT, code],
-                false => vec![code],
-            };
-            assert_eq!(keys_named(name), Some(expected), "{name}");
+            assert_eq!(named(name), Some(u32::from(character)), "{name}");
         }
-        assert_eq!(keys_named("a"), Some(vec![30]));
-        assert_eq!(keys_named("A"), Some(vec![KEY_LEFTSHIFT, 30]));
-        assert_eq!(keys_named("7"), Some(vec![8]));
+        assert_eq!(named("a"), Some(0x61));
+        assert_eq!(named("A"), Some(0x41));
+        assert_eq!(named("7"), Some(0x37));
+        assert_eq!(named("Return"), Some(0xff0d));
+        assert_eq!(named("Page_Up"), named("Prior"));
         // Characters go by their names, as in XKB.
-        for name in ["!", "+", " ", "aa", "", "return", "RETURN", "F13", "é"] {
-            assert_eq!(keys_named(name), None, "{name:?}");
+        for name in [
+            "!", "+", " ", "aa", "", "return", "RETURN", "F13", "é", "0x61",
+        ] {
+            assert_eq!(named(name), None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_keymap_s_keysyms_are_numbers_or_names() {
+        assert_eq!(keysym("0x61"), Some(0x61));
+        assert_eq!(keysym("0xffe1"), Some(0xffe1));
+        assert_eq!(keysym("0x100203a"), Some(0x100203a));
+        assert_eq!(keysym("Shift_L"), Some(0xffe1));
+        for word in [
+            "NoSymbol",
+            "0x0",
+            "0xffffff",
+            "0x",
+            "0xg",
+            "61",
+            "ydiaeresis",
+        ] {
+            assert_eq!(keysym(word), None, "{word:?}");
         }
     }
 
     #[test]
     fn keys_are_pressed_in_order_and_released_in_reverse() {
+        let layout = Layout::default();
         assert_eq!(
-            key_events("ctrl+alt+Delete").unwrap(),
+            layout.key_events("ctrl+alt+Delete").unwrap(),
             [
                 pressed(KEY_LEFTCTRL),
                 pressed(KEY_LEFTALT),
@@ -747,7 +1110,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            key_events("ctrl+L").unwrap(),
+            layout.key_events("ctrl+L").unwrap(),
             [
                 pressed(KEY_LEFTCTRL),
                 pressed(KEY_LEFTSHIFT),
@@ -757,14 +1120,17 @@ mod tests {
                 released(KEY_LEFTCTRL),
             ]
         );
-        assert_eq!(key_events("Return").unwrap(), [pressed(28), released(28)]);
-        assert_eq!(key_events("super").unwrap(), [pressed(125), released(125)]);
+        let return_key = layout.key_events("Return").unwrap();
+        assert_eq!(return_key, [pressed(28), released(28)]);
+        let super_key = layout.key_events("super").unwrap();
+        assert_eq!(super_key, [pressed(125), released(125)]);
     }
 
     #[test]
     fn a_key_that_two_names_press_is_pressed_once() {
+        let layout = Layout::default();
         assert_eq!(
-            key_events("shift+A").unwrap(),
+            layout.key_events("shift+A").unwrap(),
             [
                 pressed(KEY_LEFTSHIFT),
                 pressed(30),
@@ -773,7 +1139,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            key_events("Prior+Page_Up").unwrap(),
+            layout.key_events("Prior+Page_Up").unwrap(),
             [pressed(104), released(104)]
         );
     }
@@ -789,7 +1155,7 @@ mod tests {
             ("ctrl+é", "é"),
         ] {
             assert_eq!(
-                key_events(keys),
+                Layout::default().key_events(keys),
                 Err(format!("no key is named {name:?}")),
                 "{keys:?}"
             );
@@ -798,8 +1164,9 @@ mod tests {
 
     #[test]
     fn text_is_typed_a_key_at_a_time_with_shift_where_it_takes_it() {
+        let layout = Layout::default();
         assert_eq!(
-            type_events("Hi!\n").unwrap(),
+            layout.type_events("Hi!\n").unwrap(),
             [
                 pressed(KEY_LEFTSHIFT),
                 pressed(35),
@@ -815,16 +1182,263 @@ mod tests {
                 released(28),
             ]
         );
-        assert_eq!(type_events("").unwrap(), []);
+        assert_eq!(layout.type_events("").unwrap(), []);
     }
 
     #[test]
     fn text_with_a_character_no_key_types_is_refused_whole() {
+        let layout = Layout::default();
         assert_eq!(
-            type_events("café"),
+            layout.type_events("café"),
             Err("the guest's keyboard has no key that types 'é'".to_owned())
         );
-        assert!(type_events("a\rb").is_err());
+        assert!(layout.type_events("a\rb").is_err());
+    }
+
+    /// A keymap as XKB text, in the forms that libxkbcommon writes, which
+    /// give keysyms as numbers, and, before 1.12, by their names, and name
+    /// groups and levels, with a key for each case below.
+    const KEYMAP: &str = r#"xkb_keymap {
+xkb_keycodes "test" {
+	minimum = 8;
+	maximum = 708;
+	<AE01> = 10;
+	<AE02> = 11;
+	<AD01> = 24;
+	<AD06> = 29;
+	<AC01> = 38;
+	<LFSH> = 50;
+	<AB01> = 52;
+	<SPCE> = 65;
+	<KP7> = 79;
+	<KPDL> = 91;
+	<LVL3> = 92;
+	<RALT> = 108;
+	<FK13> = 191;
+	<I200> = 200;
+	<HIGH> = 300;
+	indicator 1 = "Caps Lock";
+	alias <ALGR> = <RALT>;
+};
+
+xkb_types "test" {
+	virtual_modifiers NumLock,LevelThree;
+
+	type "ONE_LEVEL" {
+		modifiers= none;
+		level_name[Level1]= "Any";
+	};
+	type "SHIFT_LAST" {
+		modifiers= Shift+LevelThree;
+		map[Shift]= Level4;
+		map[LevelThree]= Level2;
+		map[Shift+LevelThree]= Level3;
+	};
+	type "CONTROL" {
+		modifiers= Control;
+		map[Control]= Level2;
+	};
+};
+
+xkb_compatibility "test" {
+	interpret ISO_Level3_Shift+AnyOf(all) {
+		virtualModifier= LevelThree;
+		action= SetMods(modifiers=LevelThree,clearLocks);
+	};
+};
+
+xkb_symbols "test" {
+	name[Group1]="Test";
+
+	// Shift and AltGr each pick a level of a key with four.
+	key <AE01>               {	[ 0x31, 0x21, 0xb9, 0xa1 ] };
+	key <AE02>               {	[ 2, quotedbl, 0xb2, 0xa4, 0x24 ] };
+	key <AD01>               {
+		type[Group1]= "SHIFT_LAST",
+		symbols[Group1]= [               q,              at,               Q,     0x7d9 ],
+		symbols[Group2]= [               x,               X ]
+	};
+	key <AD06>               {
+		type[Group2]= "ONE_LEVEL",
+		symbols[Group1]= [               z,               Z ],
+		symbols[Group2]= [               y ]
+	};
+	key <AC01>               {	type= "CONTROL", [ a, A ] };
+	key <LFSH>               {	[         Shift_L,       Caps_Lock ] };
+	key <AB01>               {	[ { 0x79, 0x7a }, NoSymbol, 0xff ] };
+	key <SPCE>               {	[           space,    nobreakspace ] };
+	key <KP7>                {	[ 0xff95, 0xffb7, 0x7e, 0x60 ] };
+	key <KPDL>               {	[ KP_Delete, equal ] };
+	key <LVL3>               {	[ 0xfe03 ] };
+	key <RALT>               {	[ ISO_Level3_Shift ] };
+	key <FK13>               {	type= "NO_SUCH_TYPE", [ 0xffca ] };
+	key <I200>               {	[          exclam ] };
+	key <HIGH>               {	[ 0xffcb ] };
+	key <NONE>               {	[ 0xffcc ] };
+	modifier_map Shift { <LFSH> };
+	modifier_map Mod5 { <LVL3> };
+};
+
+};
+"#;
+
+    #[test]
+    fn a_keymap_s_layout_is_the_keys_of_its_first_group_held_with_at_most_shift_and_alt_gr() {
+        const SHIFT: u16 = KEY_LEFTSHIFT;
+        const ALT_GR: u16 = 84;
+        let expected = [
+            (u32::from('1'), vec![2]),
+            // A key of more than four levels that names no type has only
+            // its first.
+            (u32::from('2'), vec![3]),
+            (0xb9, vec![ALT_GR, 2]),
+            (0xa1, vec![SHIFT, ALT_GR, 2]),
+            // A key alone, at a higher code, beats one with Shift held.
+            (u32::from('!'), vec![192]),
+            // Each set of modifiers picks the level its type says.
+            (u32::from('q'), vec![16]),
+            (0x7d9, vec![SHIFT, 16]),
+            (u32::from('@'), vec![ALT_GR, 16]),
+            (u32::from('Q'), vec![SHIFT, ALT_GR, 16]),
+            // The second group's type, and its symbols, count for nothing.
+            (u32::from('z'), vec![21]),
+            (u32::from('Z'), vec![SHIFT, 21]),
+            // A type that only Control picks a level of gives no more.
+            (u32::from('a'), vec![30]),
+            // Shift's key, held, gives none pressed too.
+            (SHIFT_L, vec![SHIFT]),
+            // A level of two keysyms, or of none, gives none.
+            (0xff, vec![ALT_GR, 44]),
+            // A name that `named` doesn't know, as Shift's level here, gives
+            // none.
+            (u32::from(' '), vec![57]),
+            // Of two keys, the one with the lower code.
+            (ISO_LEVEL3_SHIFT, vec![ALT_GR]),
+            // On a keypad key that names no type, Shift picks the first
+            // level, and one of two levels has only its first.
+            (0xff95, vec![71]),
+            (u32::from('~'), vec![ALT_GR, 71]),
+            (u32::from('`'), vec![SHIFT, ALT_GR, 71]),
+        ];
+        // A key whose type is missing, or whose code is past the last key
+        // or missing, isn't there.
+        let expected = Layout {
+            keys: BTreeMap::from(expected),
+        };
+        assert_eq!(Layout::from_keymap(KEYMAP), Some(expected));
+    }
+
+    #[test]
+    fn a_keymap_s_keys_type_and_press_as_its_layout_has_them() {
+        let layout = Layout::from_keymap(KEYMAP).unwrap();
+        assert_eq!(
+            layout.type_events("Q").unwrap(),
+            [
+                pressed(KEY_LEFTSHIFT),
+                pressed(84),
+                pressed(16),
+                released(16),
+                released(84),
+                released(KEY_LEFTSHIFT),
+            ]
+        );
+        // `shift` is the key that Z is held with.
+        assert_eq!(
+            layout.key_events("shift+Z").unwrap(),
+            [
+                pressed(KEY_LEFTSHIFT),
+                pressed(21),
+                released(21),
+                released(KEY_LEFTSHIFT),
+            ]
+        );
+        assert_eq!(
+            layout.type_events("b"),
+            Err("the guest's keyboard has no key that types 'b'".to_owned())
+        );
+        assert_eq!(
+            layout.key_events("Escape"),
+            Err("no key is named \"Escape\"".to_owned())
+        );
+        // No key gives `Control_L` or `Control_R`.
+        assert_eq!(
+            layout.key_events("ctrl+z"),
+            Err("no key is named \"ctrl\"".to_owned())
+        );
+        // `shift` is the key that gives `Shift_L` alone, or else `Shift_R`.
+        let right = KEYMAP.replace("[         Shift_L,       Caps_Lock ]", "[ Shift_R ]");
+        let right = Layout::from_keymap(&right).unwrap();
+        assert_eq!(
+            right.key_events("shift").unwrap(),
+            [pressed(KEY_LEFTSHIFT), released(KEY_LEFTSHIFT)]
+        );
+    }
+
+    #[test]
+    fn a_keypad_key_that_names_no_type_has_the_keymap_s_keypad_type() {
+        // As `numpad:pc` defines it, Shift picks the second level.
+        let keypad = "type \"KEYPAD\" { modifiers= Shift+NumLock; map[Shift]= 2; };";
+        let keymap = KEYMAP.replace(
+            "type \"CONTROL\" {",
+            &format!("{keypad} type \"CONTROL\" {{"),
+        );
+        let layout = Layout::from_keymap(&keymap).unwrap();
+        assert_eq!(layout.keys(u32::from('=')), Some(&[KEY_LEFTSHIFT, 83][..]));
+        assert_eq!(
+            Layout::from_keymap(KEYMAP).unwrap().keys(u32::from('=')),
+            None
+        );
+    }
+
+    #[test]
+    fn alt_gr_is_pressed_first_where_shift_would_change_what_its_key_gives() {
+        let multi = "[ 0xfe03, Multi_key ]";
+        let keymap = KEYMAP.replace("[ 0xfe03 ]", multi);
+        let layout = Layout::from_keymap(&keymap).unwrap();
+        assert_eq!(
+            layout.keys(u32::from('Q')),
+            Some(&[84, KEY_LEFTSHIFT, 16][..])
+        );
+        // With Shift's key giving something else with AltGr held too,
+        // neither order holds both.
+        let shift = "type= \"SHIFT_LAST\", [ Shift_L, Caps_Lock, Caps_Lock, Caps_Lock ]";
+        let keymap = keymap.replace("[         Shift_L,       Caps_Lock ]", shift);
+        let neither = Layout::from_keymap(&keymap).unwrap();
+        assert_eq!(neither.keys(u32::from('@')), Some(&[84, 16][..]));
+        assert_eq!(neither.keys(u32::from('Q')), None);
+    }
+
+    #[test]
+    fn a_keymap_with_no_key_for_shift_or_alt_gr_gives_nothing_held_with_it() {
+        let without = KEYMAP
+            .replace("[         Shift_L,       Caps_Lock ]", "[ NoSymbol ]")
+            .replace("[ 0xfe03 ]", "[ NoSymbol ]")
+            .replace("[ ISO_Level3_Shift ]", "[ NoSymbol ]");
+        let layout = Layout::from_keymap(&without).unwrap();
+        assert_eq!(layout.keys(u32::from('1')), Some(&[2][..]));
+        for keysym in [
+            u32::from('Z'),
+            u32::from('@'),
+            0xb9,
+            SHIFT_L,
+            ISO_LEVEL3_SHIFT,
+        ] {
+            assert_eq!(layout.keys(keysym), None, "{keysym:#x}");
+        }
+    }
+
+    #[test]
+    fn text_that_gives_no_keysym_has_no_layout() {
+        for keymap in [
+            "",
+            "xkb_keymap { };",
+            "xkb_keymap {",
+            "}}]]{{[[ < \" //",
+            "xkb_symbols \"alone\" { key <AE01> { [ 1 ] }; };",
+            &KEYMAP.replace("xkb_keycodes", "xkb_other"),
+        ] {
+            assert_eq!(Layout::from_keymap(keymap), None, "{keymap:?}");
+        }
     }
 
     #[test]

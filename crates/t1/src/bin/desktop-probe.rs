@@ -36,6 +36,14 @@
 //! and prints each line the client prints, until the client is done. With
 //! `window-layout`, it waits for the compositor first, as `window` does,
 //! which a window on the host starts once it has sent your keymap.
+//!
+//! With `computer-layout`, it waits for the compositor, as `window-layout`
+//! does, and starts `/window-client`. Once the client shows its window, it
+//! types `yz`, presses `ctrl+z`, types `@` and then `^`, and presses
+//! `Escape`, with the pixel-level tools, and prints `refused <reason>` for
+//! each tool the host refuses. It prints each line the client prints, until
+//! the client says `Escape`'s key is released, and then clicks the window
+//! at 100 by 50, and prints the client's lines until it is done.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -44,7 +52,7 @@
 
 use guest::linux;
 use guest::mcp;
-use guest::protocol::{Computer, Point};
+use guest::protocol::{Button, Computer, Point};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -160,6 +168,49 @@ fn layout() {
     }
 }
 
+/// Types and presses keys on `/window-client`'s window, and clicks it, with
+/// the pixel-level tools, as the module says for `computer-layout`.
+fn computer_layout() {
+    wait_for_compositor();
+    let (_client, said, shown) = show(&[]);
+    say(&shown);
+    // None of these tools launches a program.
+    let carry_out = |tool| mcp::carry_out(&mcp::Tool::Host(tool), &|_| unreachable!());
+    let requests = [
+        Computer::Type("yz".to_owned()),
+        Computer::Key("ctrl+z".to_owned()),
+        Computer::Type("@".to_owned()),
+        Computer::Type("^".to_owned()),
+        Computer::Key("Escape".to_owned()),
+    ];
+    for request in requests {
+        if let Err(reason) = carry_out(request) {
+            say(&format!("refused {reason}"));
+        }
+    }
+    // The keyboard's events reach the client in order, so once `Escape`'s
+    // key, with code 1, is released, every key before it has reached the
+    // client, and the click, on another device, comes after them.
+    let mut said = said.lines().map(Result::unwrap);
+    for line in said.by_ref() {
+        say(&line);
+        if line.starts_with("key 1 0 ") {
+            break;
+        }
+    }
+    let click = Computer::Click {
+        at: Point { x: 100, y: 50 },
+        button: Button::Left,
+        count: 1,
+    };
+    if let Err(reason) = carry_out(click) {
+        say(&format!("refused {reason}"));
+    }
+    for line in said {
+        say(&line);
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn window() {
     let devices = Devices::open().unwrap();
@@ -193,6 +244,9 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("window-layout") {
         wait_for_compositor();
         return layout();
+    }
+    if std::env::args().nth(1).as_deref() == Some("computer-layout") {
+        return computer_layout();
     }
     make_fifo();
     if std::env::args().nth(1).as_deref() == Some("variables") {

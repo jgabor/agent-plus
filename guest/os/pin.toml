@@ -15,9 +15,9 @@ url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-desktop-1
 sha256 = "977da138f70d9e44e303e8fae9709d44507f3325f7f5794a32449361193e21c2"
 
 [compositor]
-version = "13-ap.18"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-compositor-13-ap.18/compositor.erofs"
-sha256 = "b17a9f831d3502a4677dfbcf81d8140d2bf986742db890a07a612e54b71b0bf9"
+version = "13-ap.23"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-compositor-13-ap.23/compositor.erofs"
+sha256 = "0a7cc20526b6efcda8d47f40a54e315ac08621e0da5bd4d26439725512c72b3a"
 # The SHA-256 of what the compositor is built from, at the Agent+ commit that
 # the release's source.txt names, as crates/erofs/tests/round_trip.rs reads it.
-sources = "f9eac997d060a32d294a9b1bc0a7dc290ad1de22f97295763e41fefc8d8ff208"
+sources = "efda3192d26d2ce091bb923005dbf74cfce403d23573ed0c9949de155ae39160"

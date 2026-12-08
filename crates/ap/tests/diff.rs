@@ -123,6 +123,13 @@ fn write(pending: &Path, path: &str, mode: u32, data: &[u8]) {
     record(pending, &format!("FILE \"{path}\" {mode:o}"));
 }
 
+/// Writes your copy of `path` in `share`, with mode 644 whatever the umask,
+/// so that a mode change shows only where the agent's copy has another mode.
+fn yours(share: &Path, path: &str, data: &[u8]) {
+    fs::write(share.join(path), data).unwrap();
+    fs::set_permissions(share.join(path), fs::Permissions::from_mode(0o644)).unwrap();
+}
+
 /// Adds a line to a share's records, in one append, as the share server
 /// does.
 fn record(pending: &Path, line: &str) {
@@ -330,9 +337,9 @@ fn diff_shows_changed_added_and_deleted_text_files() {
     let old = "fn main() {\n    one();\n    two();\n    three();\n}\n";
     let new = "fn main() {\n    one();\n    2();\n    three();\n}\n";
     fs::create_dir(scratch.share.join("src")).unwrap();
-    fs::write(scratch.share.join("src/main.rs"), old).unwrap();
-    fs::write(scratch.share.join("gone.txt"), "bye\n").unwrap();
-    fs::write(scratch.share.join("same.txt"), "same\n").unwrap();
+    yours(&scratch.share, "src/main.rs", old.as_bytes());
+    yours(&scratch.share, "gone.txt", b"bye\n");
+    yours(&scratch.share, "same.txt", b"same\n");
     let (run, pending) = scratch.run("notes", 1);
     record(&pending, &base(&scratch.share, "src/main.rs"));
     write(&pending, "src/main.rs", 0o644, new.as_bytes());
@@ -409,13 +416,8 @@ fn diff_shows_changed_added_and_deleted_text_files() {
 #[test]
 fn a_binary_file_a_mode_change_and_a_symlink_each_get_one_line() {
     let scratch = Scratch::new("lines");
-    fs::write(scratch.share.join("logo.png"), b"\x89PNG\0one").unwrap();
-    fs::write(scratch.share.join("run.sh"), "#!/bin/sh\n").unwrap();
-    fs::set_permissions(
-        scratch.share.join("run.sh"),
-        fs::Permissions::from_mode(0o644),
-    )
-    .unwrap();
+    yours(&scratch.share, "logo.png", b"\x89PNG\0one");
+    yours(&scratch.share, "run.sh", b"#!/bin/sh\n");
     symlink("old-target", scratch.share.join("old-link")).unwrap();
     let (run, pending) = scratch.run("notes", 1);
     write(&pending, "logo.png", 0o644, b"\x89PNG\0two");
@@ -1018,8 +1020,8 @@ fn a_path_the_agent_chose_prints_with_controls_and_overrides_escaped() {
 fn a_deleted_directory_shows_each_of_your_files_in_it() {
     let scratch = Scratch::new("directory");
     fs::create_dir_all(scratch.share.join("docs/deep")).unwrap();
-    fs::write(scratch.share.join("docs/a.md"), "a\n").unwrap();
-    fs::write(scratch.share.join("docs/deep/b.md"), "b\n").unwrap();
+    yours(&scratch.share, "docs/a.md", b"a\n");
+    yours(&scratch.share, "docs/deep/b.md", b"b\n");
     let (run, pending) = scratch.run("notes", 1);
     write(&pending, "docs/c.md", 0o600, b"c\n");
     record(&pending, "DELETE \"docs\"");
@@ -1478,7 +1480,7 @@ fn a_gitignore_the_agent_wrote_hides_nothing() {
 fn a_change_the_agent_undid_is_still_pending() {
     let scratch = Scratch::new("undone");
     scratch.agent("notes");
-    fs::write(scratch.share.join("file"), "same\n").unwrap();
+    yours(&scratch.share, "file", b"same\n");
     let (one, pending) = scratch.run("notes", 1);
     write(&pending, "file", 0o644, b"same\n");
     let (two, pending) = scratch.run("notes", 2);

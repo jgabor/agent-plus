@@ -650,8 +650,8 @@ fn program_of(line: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Clock, Outcome, Program, Tests, UNDER_UMASK, assign, function_of, parse_result,
-        program_of, show,
+        Clock, Outcome, Program, Tests, UNDER_UMASK, assign, function_of, parse_result, program_of,
+        show,
     };
     use std::process::Command;
     use std::time::{Duration, Instant};

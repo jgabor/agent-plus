@@ -48,6 +48,7 @@ fn chromium_serves_its_pages_accessibility_when_it_has_an_accessibility_bus() {
 
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, b"exit 1\n").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
     agent::accessible_chromium(&root).unwrap();
     assert_eq!(
         chromium_flags(&root, "unix:path=/run/user/1000/at-spi-bus"),

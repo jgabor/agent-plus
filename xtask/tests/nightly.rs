@@ -2442,7 +2442,7 @@ fn fuzzing_runs_for_an_hour_within_the_memory_limit() {
     // The gate step runs each package's tests under a limit of its own.
     let lines: Vec<&str> = calls
         .lines()
-        .filter(|line| !line.contains("-- cargo test "))
+        .filter(|line| !line.contains(" cargo test "))
         .collect();
     assert_eq!(lines.len(), 2, "{calls}");
     assert!(lines[0].contains("RuntimeMaxSec=300 "), "{calls}");

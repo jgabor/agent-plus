@@ -231,7 +231,10 @@ fn apply_lands_changed_added_and_deleted_files() {
     fs::write(share.join("deleted.txt"), "gone\n").unwrap();
     fs::write(share.join("same.txt"), "same\n").unwrap();
     fs::write(share.join("script"), "#!/bin/sh\n").unwrap();
-    fs::set_permissions(share.join("script"), fs::Permissions::from_mode(0o644)).unwrap();
+    // Whatever the umask, so that only the agent's `script` changes mode.
+    for path in ["same.txt", "script"] {
+        fs::set_permissions(share.join(path), fs::Permissions::from_mode(0o644)).unwrap();
+    }
     fs::create_dir_all(share.join("docs/deep")).unwrap();
     fs::write(share.join("docs/a.md"), "a\n").unwrap();
     fs::write(share.join("docs/deep/b.md"), "b\n").unwrap();

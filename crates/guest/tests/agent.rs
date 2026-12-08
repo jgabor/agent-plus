@@ -397,6 +397,7 @@ fn trust_gives_chromium_the_authority_in_its_policy_when_the_root_has_chromium()
     // trusted.
     fs::create_dir_all(policy.parent().unwrap()).unwrap();
     fs::write(&policy, br#"{"CACertificates":["old","older"]}"#).unwrap();
+    fs::set_permissions(&policy, fs::Permissions::from_mode(0o644)).unwrap();
     let authority = b"-----BEGIN CERTIFICATE-----\nMIIB\r\nAbC+/=\n-----END CERTIFICATE-----\n";
     agent::trust(&root, authority).unwrap();
     assert_eq!(

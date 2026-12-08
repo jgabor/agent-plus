@@ -1,8 +1,11 @@
-//! An X11 client for `t1`'s check of XWayland, run in the guest. It opens
+//! An X11 client for `t1`'s checks of XWayland, run in the guest. It opens
 //! one window of 300 by 200 pixels on the display that `DISPLAY` names,
 //! titled `x11-client`, of the class `x11-client`, and keeps it until the
 //! display hangs up. Like many X11 apps, it doesn't name its process in
-//! `_NET_WM_PID`. When it can't connect, it says why, and exits with 2. It
+//! `_NET_WM_PID`. It prints `key <code> <state>` for each key that reaches
+//! its window, with the evdev code, which is X's keycode less 8, and 1 for
+//! a press or 0 for a release. Once a button is released over its window,
+//! it exits. When it can't connect, it says why, and exits with 2. It
 //! speaks X11 through `x11rb`'s own connection, which is Rust all the way
 //! down.
 
@@ -13,8 +16,9 @@ fn main() {}
 #[cfg(target_os = "linux")]
 fn main() {
     use x11rb::connection::Connection;
+    use x11rb::protocol::Event;
     use x11rb::protocol::xproto::{
-        AtomEnum, ConnectionExt, CreateWindowAux, PropMode, WindowClass,
+        AtomEnum, ConnectionExt, CreateWindowAux, EventMask, PropMode, WindowClass,
     };
     use x11rb::wrapper::ConnectionExt as _;
 
@@ -25,6 +29,10 @@ fn main() {
     });
     let root = connection.setup().roots[screen].root;
     let window = connection.generate_id().unwrap();
+    let events = EventMask::KEY_PRESS
+        | EventMask::KEY_RELEASE
+        | EventMask::BUTTON_PRESS
+        | EventMask::BUTTON_RELEASE;
     connection
         .create_window(
             x11rb::COPY_DEPTH_FROM_PARENT,
@@ -37,7 +45,9 @@ fn main() {
             0,
             WindowClass::INPUT_OUTPUT,
             x11rb::COPY_FROM_PARENT,
-            &CreateWindowAux::new().background_pixel(0x0033_66cc),
+            &CreateWindowAux::new()
+                .background_pixel(0x0033_66cc)
+                .event_mask(events),
         )
         .unwrap();
     let atom = |name: &[u8]| {
@@ -62,5 +72,12 @@ fn main() {
     );
     connection.map_window(window).unwrap();
     connection.flush().unwrap();
-    while connection.wait_for_event().is_ok() {}
+    while let Ok(event) = connection.wait_for_event() {
+        match event {
+            Event::KeyPress(key) => println!("key {} 1", key.detail - 8),
+            Event::KeyRelease(key) => println!("key {} 0", key.detail - 8),
+            Event::ButtonRelease(_) => return,
+            _ => {}
+        }
+    }
 }

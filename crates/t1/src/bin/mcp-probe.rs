@@ -51,6 +51,19 @@
 //! `windows`, and prints each answer as above. The client keeps its window
 //! until the machine powers off.
 //!
+//! With `x11-keys` as its argument, it calls `windows`, which starts the
+//! compositor, and waits until XWayland takes a connection. Then it starts
+//! `/x11-client`, and lists the windows until its window, window 1, shows.
+//! It calls `move` for window 1 to 700 and 300, `key` for `a`, and `type`
+//! for `b`. Then it starts `/window-client` asking for 640 by 200, window 2,
+//! and once it shows, calls `type` for `w`, `focus` for window 1,
+//! `windows`, `type` for `x`, `focus` for window 2, `type` for `y`, and
+//! `click` at 710 and 310, on window 1, then at 10 and 10, on window 2. It
+//! prints each answer as above, then `x11`, its length, a newline, and what
+//! `/x11-client` printed until it exited, then `wayland`, its length, a
+//! newline, and what `/window-client` printed after it showed, until it
+//! closed its stdout.
+//!
 //! With `batch` as its argument, it starts `/window-client` asking for 640
 //! by 200, and once it shows, calls `batch` twice: to click at 5 and 5,
 //! move the pointer off the screen, which the host refuses, and type `h`,
@@ -317,6 +330,70 @@ fn x11() -> Vec<u8> {
     stdout
 }
 
+/// Sends keys to an X11 window and a Wayland one, and moves the keyboard
+/// between them, as the module says, and returns what it prints.
+#[cfg(target_os = "linux")]
+fn x11_keys() -> Vec<u8> {
+    ask(&call("windows", "{}"));
+    // XWayland answers a connection once it is ready.
+    drop(x11rb::connect(None).unwrap());
+    let mut x11 = (Command::new("/x11-client").stdout(Stdio::piped()))
+        .spawn()
+        .unwrap();
+    windows_until(|said| said.contains(r#""title":"x11-client""#));
+    let mut stdout = Vec::new();
+    for answer in [
+        ask(&call("move", r#"{"window":1,"x":700,"y":300}"#)),
+        ask(&call("key", r#"{"keys":"a"}"#)),
+        ask(&call("type", r#"{"text":"b"}"#)),
+    ] {
+        stdout.extend(framed("answer", &answer));
+    }
+    let mut wayland = Command::new("/window-client")
+        .args(["640", "200"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(wayland.stdout.take().unwrap());
+    let mut shown = String::new();
+    said.read_line(&mut shown).unwrap();
+    assert_eq!(shown, "shown 640 200\n");
+    for answer in [
+        ask(&call("type", r#"{"text":"w"}"#)),
+        ask(&call("focus", r#"{"window":1}"#)),
+        ask(&call("windows", "{}")),
+        ask(&call("type", r#"{"text":"x"}"#)),
+        ask(&call("focus", r#"{"window":2}"#)),
+        ask(&call("type", r#"{"text":"y"}"#)),
+        ask(&call("click", r#"{"x":710,"y":310}"#)),
+        ask(&call("click", r#"{"x":10,"y":10}"#)),
+    ] {
+        stdout.extend(framed("answer", &answer));
+    }
+    let mut keys = Vec::new();
+    x11.stdout.take().unwrap().read_to_end(&mut keys).unwrap();
+    x11.wait().unwrap();
+    stdout.extend(framed("x11", &keys));
+    let mut rest = Vec::new();
+    said.read_to_end(&mut rest).unwrap();
+    // The Wayland client stops itself, and keeps its window until the
+    // machine powers off, so nothing waits for it.
+    drop(wayland);
+    stdout.extend(framed("wayland", &rest));
+    stdout
+}
+
+/// Lists the windows until `until` holds for what the answer says, with
+/// the JSON's escapes taken out, and returns that answer.
+fn windows_until(until: impl Fn(&str) -> bool) -> Vec<u8> {
+    loop {
+        let answer = ask(&call("windows", "{}"));
+        if until(&String::from_utf8_lossy(&answer).replace('\\', "")) {
+            return answer;
+        }
+    }
+}
+
 /// Calls the window tools on windows that `launch` opens, as the module
 /// says, and returns what it prints.
 fn launch() -> Vec<u8> {
@@ -328,14 +405,6 @@ fn launch() -> Vec<u8> {
     let mut stdout = framed("answer", &ask(&call("launch", &command(&titled))));
     stdout.extend(framed("launched", launched(&titled).as_bytes()));
     let windows = || ask(&call("windows", "{}"));
-    // Lists the windows until `until` holds for what the answer says, with
-    // the JSON's escapes taken out.
-    let windows_until = |until: &dyn Fn(&str) -> bool| loop {
-        let answer = windows();
-        if until(&String::from_utf8_lossy(&answer).replace('\\', "")) {
-            return answer;
-        }
-    };
     let resized = r#""id":2,"title":"inverted","app_id":"window-client","x":1080,"y":700,"width":200,"height":100"#;
     for answer in [
         windows(),
@@ -351,9 +420,9 @@ fn launch() -> Vec<u8> {
             "move",
             r#"{"window":2,"x":1100,"y":700,"width":200,"height":100}"#,
         )),
-        windows_until(&|said| said.contains(resized)),
+        windows_until(|said| said.contains(resized)),
         ask(&call("close", r#"{"window":2}"#)),
-        windows_until(&|said| !said.contains(r#""id":2"#)),
+        windows_until(|said| !said.contains(r#""id":2"#)),
         ask(&call("focus", r#"{"window":99}"#)),
         ask(&call("move", r#"{"window":99,"x":0,"y":0}"#)),
         ask(&call("close", r#"{"window":99}"#)),
@@ -595,6 +664,10 @@ fn main() {
     }
     if argument == "x11" {
         io::stdout().write_all(&x11()).unwrap();
+        return;
+    }
+    if argument == "x11-keys" {
+        io::stdout().write_all(&x11_keys()).unwrap();
         return;
     }
     if argument == "batch" {

@@ -2722,7 +2722,7 @@ moving it over the old one, and writes others in place.
   subdirectory of one, uses that share's history.
 - Persisted state is readable by everything in the guest.
 - If a run is killed while the agent renames a file or directory, the next
-  run finds it at its old name or at its new one.
+  run finds the rename either made or not made.
 - Concurrent runs of the same agent share the sign-in and its sessions.
   When another run renames a file or directory, a run sees it removed and
   made again at the new name, with a new inode number. File locks pass

@@ -662,6 +662,22 @@ fn a_path_forgotten_while_no_server_serves_is_gone_for_the_next_one() {
     assert_eq!(fs::read(&records).unwrap(), text);
 }
 
+// `forget` drops the records of a move that a stopped server never made,
+// so the `DELETE` it adds after them doesn't make them count.
+#[test]
+fn forget_leaves_a_move_that_was_never_made_undone() {
+    let dir = state("forget-unmoved");
+    let stop = Stop::default();
+    let root = OwnedFd::from(File::open(&*dir).unwrap());
+    let mut guest = Guest::stopping(Root::new(root, Mode::State), stop.clone());
+    make(&mut guest, &[("a", Some("A")), ("other", Some("O"))]);
+    stop.at(1);
+    assert_eq!(guest.rename_or_stop(1, b"a", 1, b"b", 0), None);
+    drop(guest);
+    share::records::forget(&dir, &[b"other"]).unwrap();
+    assert_eq!(shown(&mut serve(&dir)), contents(&[("a", Some("A"))]));
+}
+
 // The next server prunes a copy that no record names, so an fsync syncs the
 // records that name what it syncs. In a share that keeps only the names it
 // lists, the run's own records go when the run ends, so only the records
@@ -804,7 +820,7 @@ fn stop_at_each_step(
 // A server that stops part way through a rename or an exchange, as a kill
 // stops `ap run`'s, leaves each file at its old name or its new one, for the
 // next server.
-// spec(PERSIST): If a run is killed while the agent renames a file or directory, the next run finds it at its old name or at its new one.
+// spec(PERSIST): If a run is killed while the agent renames a file or directory, the next run finds the rename either made or not made.
 #[test]
 fn a_server_stopped_inside_a_move_leaves_each_file_at_one_of_its_names() {
     let a = &[("a", Some("A"))][..];
@@ -910,7 +926,7 @@ fn a_finished_rename_stays_when_its_copy_is_replaced() {
 // keep to one it keeps, so the run's own directory holds the new copy until
 // the rename moves it. A move the other way, or an exchange, crosses the
 // same two directories.
-// spec(PERSIST): If a run is killed while the agent renames a file or directory, the next run finds it at its old name or at its new one.
+// spec(PERSIST): If a run is killed while the agent renames a file or directory, the next run finds the rename either made or not made.
 #[test]
 fn a_server_stopped_inside_a_rename_to_a_kept_name_keeps_the_old_file_or_the_new() {
     let names = [".credentials.json"];

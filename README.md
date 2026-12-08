@@ -132,7 +132,7 @@ desktop in a native window.
   agent calls closed
 - `ap build [dir]`: build an agent into the local store
 - `ap update [agent]`: re-resolve versions and refs, rewrite
-  `Agentfile.lock`, and rebuild
+  `Agentfile.lock`, forget the model a session recorded, and rebuild
 - `ap fmt [dir]`: format an Agentfile
 - `ap ls`: list built agents
 - `ap inspect <agent>`: show an agent's layers and its approved grants:

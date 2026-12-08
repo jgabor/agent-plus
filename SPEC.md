@@ -415,9 +415,19 @@ directory) and writes an image into the local store.
   run `ap update`.
   Builds reuse locked resolutions; `ap update` resolves them again and
   rebuilds the agent. An `AGENT` that names an exact version keeps the
-  digest the lockfile records for it. Commit the lockfile for reproducible
-  builds. The lockfile covers what `ap` installs at build time, not what
-  the agent downloads while it runs.
+  digest the lockfile records for it. A session can add a `MODEL` line,
+  such as `MODEL opus claude-opus-5-5` (see [MODEL](#model)). It holds the
+  name that the Agentfile's `MODEL` gives, or `-` for an Agentfile with
+  none, and then the model that the agent's harness reported. A lockfile
+  holds one `MODEL` line at most, and a build records no model. The line is
+  part of no layer's key, so a build after a session adds it builds no layer
+  again. A build keeps the line while its name is the one that the
+  Agentfile's `MODEL` gives, or `-` for none, and while the lockfile's
+  harness is the one that `AGENT` names, at any version. Otherwise, the
+  build drops the line. `ap update` drops it too, so the next session
+  records the model again. Commit the lockfile for reproducible builds.
+  Apart from the model that a session records, the lockfile covers what
+  `ap` installs at build time, not what the agent downloads while it runs.
 - **No compiler.** `ap build` assembles layers. It never invokes a
   compiler. An Agentfile with no remote source needs nothing beyond the
   `ap` binary to build (see [Host requirements](#host-requirements)).
@@ -1153,6 +1163,15 @@ Each harness has an adapter. The adapter defines the following.
   harness's setup
 - which headers secrets are injected into
 - which network hosts the harness needs (see [NETWORK](#network))
+- how the harness reports the model it uses (see [MODEL](#model))
+
+A harness reports the model it uses in a session this way:
+
+| Harness | How it reports the model it uses |
+|---|---|
+| `claude` | The `model` of the first `system/init` event that `stream-json` writes, which comes as the session's first turn starts |
+| `codex` | The `model` in the result of `thread/start` |
+| A harness that speaks ACP itself | The current value of its configuration option whose category is `model`, in its answer to `session/new` |
 
 **Redistribution.** Claude Code is proprietary. `ap` downloads it from
 Anthropic on your machine during the build, verifies it against the
@@ -1440,6 +1459,41 @@ MODEL opus
 ```
 
 Without `MODEL`, the harness uses its default model.
+
+A [session](#sessions) records the model that its harness reports as the
+session starts, which is the first model it reports (see [AGENT](#agent)),
+so that you see when an alias such as `opus`, or the harness's default,
+moves to another model.
+
+- A model that the harness switches to later in the session, such as for a
+  fallback, for a subagent, or for one turn, isn't a difference. `ap`
+  records or compares once for each run.
+- When the lockfile has no `MODEL` line, the `ap` that started the session
+  adds one to `Agentfile.lock` in the directory that the agent was built
+  from (see [Build](#build)), and says so in one line on standard error.
+  For a called run, that is the `ap` of the first run in its chain.
+- Where that directory has no lockfile, `ap` writes nothing.
+- When `ap` can't write the line, it says so on standard error, and the run
+  goes on.
+- A session reads the lockfile when its harness reports, so it compares with
+  the lockfile as it is then, such as after a `git pull`, with no rebuild.
+- When the harness reports the model that the lockfile holds, `ap` changes
+  nothing, and says nothing about the model.
+- When the harness reports another model than the lockfile holds, the run
+  goes on. `ap` prints one line on standard error that names the run, both
+  models, and `ap update`, and the lockfile stays as it is.
+- A session neither records nor compares a model when the lockfile names
+  another harness than the agent's, or when its `MODEL` line holds another
+  name than the agent was built with.
+- A recorded model changes nothing that a run passes to the harness.
+- A reported model's name is 1 to 256 bytes of printable ASCII, with no
+  space. `ap` neither records nor compares any other report, and says so on
+  standard error.
+- An interactive or a headless `ap run` neither records nor compares a
+  model.
+
+**Planned.** After v0.1.0, an interactive and a headless `ap run` will
+record and compare the model too.
 
 ### EFFORT
 

@@ -13,7 +13,7 @@ Grants	Grants are what an Agentfile asks of your host.	Names the term grant; app
 Grants	These changes widen a grant.	Introduces the list of changes that widen a grant; each item is a unit of its own.
 Grants	In CI, keep that file where the code under test can't change it.	Advises CI users where to keep the file, and claims nothing about ap.
 Build	Commit the lockfile for reproducible builds.	Advises users to commit the lockfile; that builds reuse locked resolutions is stated in an earlier unit.
-Build	The lockfile covers what `ap` installs at build time, not what the agent downloads while it runs.	States the limit of the lockfile; what the lockfile records is stated in the units before it.
+Build	Apart from the model that a session records, the lockfile covers what `ap` installs at build time, not what the agent downloads while it runs.	States the limit of the lockfile; what the lockfile records is stated in the units before it.
 Build	**Working directory.** The working directory can depend on how many directories an Agentfile has (see [Run](#run)).	Only points to the Run section, which states how the working directory is chosen.
 Run	Harnesses read project instructions and settings from their working directory, and Claude Code keys session history by its path.	Describes how the harnesses themselves behave, not anything ap does.
 Run	Sign-in pages often redirect to a local callback (`http://localhost:<port>` or `http://127.0.0.1:<port>`).	Describes how vendor sign-in pages usually behave.

@@ -46,8 +46,8 @@
 //! next one needs.
 //!
 //! An X11 app's override-redirect windows, such as its menus and tooltips,
-//! are its popups. Each shows where X puts it as it maps, over every
-//! window, even one raised or opened after it, and stays there until it
+//! are its popups. Each shows where X puts it as it maps, over its
+//! window, even when the window is raised, and stays there until it
 //! unmaps. It has no ID, so the tools don't list it, and a click on it
 //! leaves the keyboard where it was.
 #![cfg(target_os = "linux")]
@@ -2081,9 +2081,9 @@ impl XwmHandler for State {
         self.add(Window::new_x11_window(x11));
     }
 
-    /// An X11 app's menu or tooltip shows where X put it, with no ID. It
-    /// stacks over every window, which the space keeps in order of their
-    /// z-index, so no window raised or opened later covers it.
+    /// An X11 app's menu or tooltip shows where X put it, with no ID. Its
+    /// z-index keeps it over the windows in the space, which sorts them by
+    /// it, so raising its window doesn't cover it.
     fn mapped_override_redirect_window(&mut self, _: XwmId, x11: X11Surface) {
         let at = x11.geometry().loc;
         let window = Window::new_x11_window(x11);

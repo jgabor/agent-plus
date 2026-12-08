@@ -740,6 +740,9 @@ thread_local! {
     /// file it copies.
     static WRITING: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
         const { std::cell::RefCell::new(None) };
+    /// What runs on this thread with each descriptor a sync syncs.
+    static SYNCING: std::cell::RefCell<Option<Box<dyn FnMut(BorrowedFd)>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Runs `hook` each time a capture of `.git` on this thread has listed it,
@@ -763,6 +766,20 @@ pub fn when_a_copy_moves(hook: Option<Moving>) {
 #[doc(hidden)]
 pub fn when_a_write_opens(hook: Option<Box<dyn FnMut()>>) {
     WRITING.with(|writing| *writing.borrow_mut() = hook);
+}
+
+/// Runs `hook` with each descriptor that a sync on this thread syncs,
+/// before it syncs it, until it is set again. A test sees what an fsync
+/// syncs with it.
+#[doc(hidden)]
+pub fn when_a_descriptor_syncs(hook: Option<Box<dyn FnMut(BorrowedFd)>>) {
+    SYNCING.with(|syncing| *syncing.borrow_mut() = hook);
+}
+
+/// Syncs `fd`, or with `data_only`, only what reading it back needs.
+fn sync(fd: BorrowedFd, data_only: bool) -> Result<(), i32> {
+    SYNCING.with(|hook| hook.borrow_mut().as_mut().map(|hook| hook(fd)));
+    sys::fsync(fd, data_only).map_err(errno)
 }
 
 /// How many times a capture copies a `.git` that changes while it copies.
@@ -2442,7 +2459,7 @@ impl Cow {
     fn fsync(&self, body: &[u8]) -> Answer {
         let data_only = u32_at(body, 8).ok_or(libc::EINVAL)? & 1 != 0;
         match self.file(body) {
-            Ok((fd, _)) => sys::fsync(fd.as_fd(), data_only).map_err(errno)?,
+            Ok((fd, _)) => sync(fd.as_fd(), data_only)?,
             Err(libc::EISDIR) => {}
             Err(error) => return Err(error),
         }

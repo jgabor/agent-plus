@@ -84,6 +84,10 @@ pub mod server {
     /// No server opens a file for writing, so `hook` never runs.
     #[doc(hidden)]
     pub fn when_a_write_opens(_hook: Option<Box<dyn FnMut()>>) {}
+
+    /// No server syncs a file, so `hook` never runs.
+    #[doc(hidden)]
+    pub fn when_a_descriptor_syncs(_hook: Option<Box<dyn FnMut(BorrowedFd)>>) {}
 }
 
 pub mod sys {

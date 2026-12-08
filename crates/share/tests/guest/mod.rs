@@ -10,10 +10,10 @@ use std::ffi::CStr;
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::{PoisonError, RwLock, RwLockReadGuard, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use vmm::deadline::Deadline;
@@ -337,10 +337,15 @@ impl Guest {
         }
     }
 
+    pub fn opendir(&mut self, node: u64) -> Result<u64, i32> {
+        match self.call(OPENDIR, node, &[0; 8]) {
+            (0, out) => Ok(u64::from_le_bytes(out[..8].try_into().unwrap())),
+            (error, _) => Err(error),
+        }
+    }
+
     pub fn list(&mut self, node: u64) -> BTreeSet<String> {
-        let (error, out) = self.call(OPENDIR, node, &[0; 8]);
-        assert_eq!(error, 0);
-        let handle = u64::from_le_bytes(out[..8].try_into().unwrap());
+        let handle = self.opendir(node).unwrap();
         let mut names = BTreeSet::new();
         let mut offset = 0;
         loop {
@@ -684,4 +689,79 @@ pub fn state(label: &str) -> State {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     State(dir)
+}
+
+pub const FSYNC: u32 = 20;
+pub const FSYNCDIR: u32 = 30;
+
+/// The device and inode of each file a server synced since they were last
+/// taken.
+#[derive(Clone, Default)]
+pub struct Synced(Arc<Mutex<BTreeSet<(u64, u64)>>>);
+
+impl Synced {
+    pub fn take(&self) -> BTreeSet<(u64, u64)> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+/// The device and inode of the file at `path`.
+pub fn file_id(path: &Path) -> (u64, u64) {
+    let meta = fs::metadata(path).unwrap();
+    (meta.dev(), meta.ino())
+}
+
+impl Guest {
+    /// A guest of a server of `root`, and what the server syncs.
+    pub fn syncing(root: Root) -> (Self, Synced) {
+        let synced = Synced::default();
+        let seen = synced.clone();
+        let guest = Self::made(move || {
+            share::when_a_descriptor_syncs(Some(Box::new(move |fd| {
+                let file = File::from(fd.try_clone_to_owned().unwrap());
+                let meta = file.metadata().unwrap();
+                seen.0.lock().unwrap().insert((meta.dev(), meta.ino()));
+            })));
+            Server::new(vec![root]).unwrap()
+        });
+        (guest, synced)
+    }
+
+    /// An fsync of the file or directory that `handle` has open, as
+    /// `struct fuse_fsync_in`.
+    pub fn fsync(&mut self, opcode: u32, node: u64, handle: u64) -> i32 {
+        let mut body = handle.to_le_bytes().to_vec();
+        body.extend([0; 8]);
+        self.call(opcode, node, &body).0
+    }
+}
+
+/// Makes a file in the directory at `dir` and fsyncs it, then makes another
+/// and fsyncs the directory, then fsyncs the first again. `store` is the
+/// directory that keeps what the agent makes there. A copy in its tree
+/// counts only if its records name it, so each fsync syncs the records too,
+/// unless nothing was recorded since they were last synced.
+pub fn check_syncs(guest: &mut Guest, synced: &Synced, dir: &str, store: &Path) {
+    let parent = guest.walk(dir).unwrap();
+    let (file, handle) = guest.create(parent, b"x", 0).unwrap();
+    assert_eq!(guest.write(handle, 0, b"synced"), Ok(6));
+    assert_eq!(guest.fsync(FSYNC, file, handle), 0);
+    let first = synced.take();
+    guest.create(parent, b"y", 0).unwrap();
+    let listing = guest.opendir(parent).unwrap();
+    assert_eq!(guest.fsync(FSYNCDIR, parent, listing), 0);
+    let second = synced.take();
+    assert_eq!(guest.fsync(FSYNC, file, handle), 0);
+    let third = synced.take();
+
+    let tree = store.join("tree").join(dir);
+    let (records, copy) = (file_id(&store.join("records")), file_id(&tree.join("x")));
+    assert_eq!(
+        [first, second, third],
+        [
+            BTreeSet::from([copy, records]),
+            BTreeSet::from([file_id(&tree), records]),
+            BTreeSet::from([copy]),
+        ]
+    );
 }

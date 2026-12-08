@@ -402,10 +402,12 @@ holds what the tree builds: that the compositor's layer, which
 that test by name, and prints `pass pins` or `fail pins`. On a failure it
 stops, as it does on a spec finding, and starts no other test. A PR's own
 gate can pass, and its pin go stale in the rebase, when another PR that
-changed what the compositor is built from merged while it waited. So its
-proof fails once the lints and that one test have run, and frees the merge
-slot, and doesn't hold it through every test. The rest of the tests run the
-check again, so a stale pin never passes.
+changed what the compositor is built from merged while it waited. The
+[merge sequence](#merge-sequence) publishes the layer again before the proof,
+so a stale pin reaches a proof only when the check named no `sources` to
+pin. Then the proof fails once the lints and that one test have run, and
+frees the merge slot, and doesn't hold it through every test. The rest of
+the tests run the check again, so a stale pin never passes.
 
 **Level spec count.** When the spec count is level with its base's, the gate
 says that the PR body needs a `Hill: none, <reason>` line unless the journey
@@ -1253,7 +1255,31 @@ to be staged: teach the reader first, and change the file in a later PR.
    posts that on the PR, so a queue doesn't look like a hang. If it waited,
    and then refuses the PR, it posts `failure` with why.
 3. Fetch `main`, rebase the branch onto it, and drop any ledger record an
-   earlier attempt left at the tip.
+   earlier attempt left at the tip. A PR that changes what the compositor is
+   built from pins its own layer, so when another such PR merges while it
+   waits, both changed the compositor's table in `guest/os/pin.toml`. Where
+   nothing else conflicts, and at most one side changed the pin outside that
+   table, the rebase takes `main`'s table, and skips a commit that only
+   pinned the branch's layer. Then, if the rebased tree pins the compositor's
+   layer, the command runs the check that the layer holds the compositor
+   built here, waiting for a place as a proof does. When the check fails, the
+   command publishes the layer again, so the worker needn't:
+   - It pushes the rebased head to the PR's branch, with a lease on the head
+     it fetched, because the layer's build fetches it from GitHub. The PR
+     shows that head from then on.
+   - In the repository whose release the pin names, it names that head in
+     `os/source.txt` on `main`, and pushes that with the layer's next tag,
+     which starts the build. If an earlier run did that already, it takes
+     that run's tag.
+   - Once the build has passed, it pins the release's layer, with the
+     `sources` that the check named, in a commit above the rebased head, and
+     pushes that.
+
+   The timeout doesn't stop while the build runs, so a build that takes
+   longer stops the command. The next run goes on from what this one pushed.
+   It waits for the same build if its rebase left the head as it was, and
+   publishes nothing once the pin is pushed. A build that fails stops the
+   command, which links it. Rerun that build, and run the command again.
 4. Post `pending` on the branch's current head. Run the gate on the rebased
    head, the journey without `spend` steps if
    [something it reads changed](#journey), and the bench if a budget can be
@@ -1272,7 +1298,7 @@ to be staged: teach the reader first, and change the file in a later PR.
    `HARNESS.md`, and `xtask/tests/`. An exact revert under
    `prepare` skips the bench, because its base may be what doesn't build. If the
    rebase or this proof fails, the command posts `failure` on the branch's
-   current head and pushes nothing.
+   current head and pushes nothing more.
 5. Read the PR again, and stop if it would now be refused or `main` has moved.
    Commit the ledger record, whose `commit` is the gated head and whose `base`
    is the `main` it was tested on, and push with `--force-with-lease`.
@@ -1299,6 +1325,7 @@ status:
 |---|---|---|
 | The merge waits for the merge slot | `pending` | `Waiting: the merge slot` |
 | The merge waits for a place, or for the activity lock | `pending` | `Waiting: a place`, `Waiting: the activity lock` |
+| The merge waits for the compositor's layer to build | `pending` | `Waiting: the compositor's layer` |
 | A wait during the proof ends | `pending` | What the proof is doing, as `Proving: lint` |
 | The proof starts | `pending` | `Proving: lint` |
 | The tests, T2, the journey, or a bench starts | `pending` | `Proving: tests`, `Proving: t2`, `Proving: journey`, `Proving: bench` |
@@ -1445,10 +1472,11 @@ PR's proof and its squash. The refresh lets both go before it proves `main`.
 6. A proof that failed only because `main` moved keeps `land-needed`, and the
    next run proves it again. So does a proof that passed and was then stopped,
    as by a GitHub call that failed twice, which `refresh` doesn't take as the
-   change's. `prepare` pushes only after the proof passes, so `refresh` takes a
-   head that moved during the proof the same way, even when GitHub took no
-   status for it. A head that someone else pushed during the proof moved too,
-   and nothing proved it. A PR whose head or status `refresh` can't read after
+   change's. `prepare` pushes only after the proof passes, or before it when
+   it publishes the compositor's layer, so `refresh` takes a head that moved
+   during the proof the same way, even when GitHub took no status for it. A
+   head that someone else pushed during the proof moved too, and nothing
+   proved it. A PR whose head or status `refresh` can't read after
    the proof keeps `land-needed` too. A failure that `prepare` gave in words
    came from the PR and git: the branch doesn't rebase, or what the PR says
    changed during the proof. `refresh` takes each of those

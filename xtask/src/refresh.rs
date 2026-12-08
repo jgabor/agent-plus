@@ -188,7 +188,8 @@ pub fn run() -> Result<Verdict, Problem> {
             continue;
         }
         // What stops a proof after it passed isn't taken as the change's.
-        // `prepare` pushes only then, so a head that moved says so even when
+        // `prepare` pushes only then, or before the proof when it publishes
+        // the compositor's layer, so a head that moved says so even when
         // GitHub took no status. A head that someone else pushed during the
         // proof moved too, and nothing proved it. A read that failed may
         // have hidden either.

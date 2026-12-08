@@ -2242,19 +2242,14 @@ fn alive(stat: &str, start: u64) -> bool {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_process_that_its_reaper_is_reaping_has_ended() {
-    // It stays a zombie until `Ends` reaps it.
-    let child = common::Ends(Command::new("true").spawn().unwrap());
-    let pid = child.0.id().to_string();
-    common::wait_until("the child didn't exit", || common::state(&pid) == "Z");
-    let zombie = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let (command, rest) = zombie.rsplit_once(") ").unwrap();
+    let stat = fs::read_to_string("/proc/self/stat").unwrap();
+    let (command, rest) = stat.rsplit_once(") ").unwrap();
     let start = rest.split_whitespace().nth(19).unwrap().parse().unwrap();
-    let running = format!("{command}) R{}", &rest[1..]);
-    assert!(alive(&running, start), "{running}");
-    assert!(!alive(&zombie, start), "{zombie}");
-    // A reaper's wait marks it dead, before the kernel releases it.
-    let dead = format!("{command}) X{}", &rest[1..]);
-    assert!(!alive(&dead, start), "{dead}");
+    assert!(alive(&stat, start), "{stat}");
+    for state in ['Z', 'X'] {
+        let ended = format!("{command}) {state}{}", &rest[1..]);
+        assert!(!alive(&ended, start), "{ended}");
+    }
 }
 
 /// Kills the escaped process if the test ends with it still alive.

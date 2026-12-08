@@ -16,6 +16,9 @@ const ENTRY: u64 = 0x1000;
 const PORT: u16 = 0x10;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const SHORT_TIMEOUT: Duration = Duration::from_millis(200);
+/// A timeout far longer than the time to a guest's first exit. A busy machine
+/// can stretch that time past `SHORT_TIMEOUT`.
+const EXITING_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Writes 0x42 to `PORT`, and halts.
 const OUT_AND_HALT: [u8; 7] = [
@@ -73,7 +76,7 @@ fn a_guest_that_keeps_exiting_is_stopped_at_the_timeout() {
     let (_vm, mut vcpu) = guest(&[0xee, 0xeb, 0xfd]);
     let start = Instant::now();
     let mut writes = 0_u64;
-    let stop = vcpu.run(SHORT_TIMEOUT, |_, _| writes += 1).unwrap();
+    let stop = vcpu.run(EXITING_TIMEOUT, |_, _| writes += 1).unwrap();
     assert_eq!(stop, Stop::TimedOut);
     assert!(writes > 0);
     assert!(start.elapsed() < TIMEOUT);

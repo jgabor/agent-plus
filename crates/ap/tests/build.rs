@@ -7584,15 +7584,17 @@ fn build_suggests_a_rule_for_each_host_the_policy_would_deny() {
         r#"{"api": {"type": "http", "url": "https://api.tools.dev/mcp"}}"#,
     );
     let out = scratch.build(&dir, &[]);
-    let denied =
-        |host: &str| format!("host {host}, which NETWORK denies. Allow it with NETWORK +{host}");
+    let denied = |host: &str, rule: &str| {
+        format!("host {host}, which NETWORK denies. Allow it with NETWORK +{rule}")
+    };
     assert_eq!(
         host_lines(&out),
         [
-            denied("10.0.0.5"),
-            denied("[2001:db8::1]"),
-            denied("api.tools.dev"),
-            denied("mcp.context7.com"),
+            denied("10.0.0.5", "10.0.0.5"),
+            // An IPv6 address goes in brackets in its rule.
+            denied("2001:db8::1", "[2001:db8::1]"),
+            denied("api.tools.dev", "api.tools.dev"),
+            denied("mcp.context7.com", "mcp.context7.com"),
             // `+example.com` allows it, so it gets no rule.
             "host mcp.example.com".to_string(),
         ],
@@ -7611,7 +7613,7 @@ fn build_suggests_a_rule_for_each_host_the_policy_would_deny() {
         host_lines(&out),
         [
             "host 10.0.0.5",
-            "host [2001:db8::1]",
+            "host 2001:db8::1",
             "host api.tools.dev",
             "host mcp.context7.com",
             "host mcp.example.com",
@@ -7669,7 +7671,7 @@ fn a_host_on_the_guest_s_loopback_gets_no_rule() {
     let out = scratch.build(&dir, &[]);
     assert_eq!(
         host_lines(&out),
-        ["host 127.0.0.1", "host [::1]", "host localhost"],
+        ["host 127.0.0.1", "host ::1", "host localhost"],
         "{out}"
     );
 }

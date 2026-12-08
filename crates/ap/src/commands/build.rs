@@ -1347,22 +1347,28 @@ fn plan(
 /// name, as SPEC.md's Build says under **Network hints**. A host that
 /// `network` denies, as it denies a `SECRET`'s bound host, gets the rule
 /// that allows it, unless it is the guest's own loopback, which the policy
-/// never decides.
+/// never decides. An IPv6 address goes in brackets in its rule only, as
+/// `ap run` writes the hosts it blocked.
 fn hints(network: &Network, hosts: BTreeSet<String>) -> Vec<String> {
     let line = |host: String| {
-        let bare = host.trim_start_matches('[').trim_end_matches(']');
-        let looped = bare == "localhost" || bare.parse().is_ok_and(agentfile::refused);
-        match !looped && network.denies(bare) {
-            true => format!("host {host}, which NETWORK denies. Allow it with NETWORK +{host}"),
+        let address = host.parse::<IpAddr>().ok();
+        let looped = host == "localhost" || address.is_some_and(agentfile::refused);
+        let rule = match address {
+            Some(IpAddr::V6(_)) => format!("[{host}]"),
+            _ => host.clone(),
+        };
+        match !looped && network.denies(&host) {
+            true => format!("host {host}, which NETWORK denies. Allow it with NETWORK +{rule}"),
             false => format!("host {host}"),
         }
     };
     hosts.into_iter().map(line).collect()
 }
 
-/// The host in the URL of a remote server's `transport`, as a `NETWORK`
-/// rule writes it, or `None` for a stdio server, and for a URL whose host
-/// no rule can name, such as one that a `${VAR}` stands for.
+/// The host in the URL of a remote server's `transport`, a name or an
+/// address, as a `NETWORK` rule reads it, or `None` for a stdio server, and
+/// for a URL whose host no rule can name, such as one that a `${VAR}`
+/// stands for.
 fn url_host(transport: &Transport) -> Option<String> {
     let (Transport::Http { url, .. }
     | Transport::Sse { url, .. }
@@ -1374,10 +1380,6 @@ fn url_host(transport: &Transport) -> Option<String> {
     let authority = rest.split(['/', '?', '#']).next()?;
     match Asked::read(authority).ok()? {
         Asked::Name { name, .. } => Some(name),
-        Asked::Address {
-            address: IpAddr::V6(address),
-            ..
-        } => Some(format!("[{address}]")),
         Asked::Address { address, .. } => Some(address.to_string()),
     }
 }

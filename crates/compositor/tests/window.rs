@@ -23,6 +23,7 @@ use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_compositor::WlCompositor;
+use wayland_client::protocol::wl_output::{self, WlOutput};
 use wayland_client::protocol::wl_pointer::{self, ButtonState, WlPointer};
 use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::protocol::wl_seat::WlSeat;
@@ -62,6 +63,7 @@ impl Opened {
         let shm: WlShm = globals.bind(&handle, 1..=1, ()).unwrap();
         let wm_base: XdgWmBase = globals.bind(&handle, 1..=6, ()).unwrap();
         let seat: WlSeat = globals.bind(&handle, 1..=5, ()).unwrap();
+        let _: WlOutput = globals.bind(&handle, 1..=4, ()).unwrap();
         seat.get_pointer(&handle, ());
         let surface = wl_compositor.create_surface(&handle, ());
         let xdg_surface = wm_base.get_xdg_surface(&surface, &handle, ());
@@ -490,11 +492,20 @@ fn a_window_that_draws_each_frame_it_is_told_to_hears_at_most_once_a_refresh() {
     let mut spinner = Opened::new(&compositor, "spinner", None);
     spinner.show(&compositor.directory.link.join("spinner"), 8, 8, 0);
     let times: Vec<u32> = (0..10).map(|_| spinner.redraw_when_told(8, 8)).collect();
+    // The screen's refresh, as the compositor tells each client, in
+    // thousandths of a hertz.
+    assert_eq!(spinner.client.refresh, 60_000);
     let refresh = Duration::from_secs(1) / 60;
-    // The times are whole milliseconds, which can hide up to one.
-    for pair in times.windows(2) {
-        let apart = Duration::from_millis(u64::from(pair[1].wrapping_sub(pair[0])));
-        assert!(apart + Duration::from_millis(1) > refresh, "{times:?}");
+    // No run of frames comes within as many refreshes, though the times are
+    // whole milliseconds, which can hide up to one.
+    for (first, earlier) in times.iter().enumerate() {
+        for (frames, later) in (1..).zip(&times[first + 1..]) {
+            let apart = Duration::from_millis(u64::from(later.wrapping_sub(*earlier)));
+            assert!(
+                apart + Duration::from_millis(1) > refresh * frames,
+                "{times:?}"
+            );
+        }
     }
     compositor.stop();
 }
@@ -828,6 +839,24 @@ struct Client {
     /// The time the compositor gave when it last said the window may draw
     /// again, until it is read.
     told: Option<u32>,
+    /// How often the screen refreshes, as the compositor said, in
+    /// thousandths of a hertz.
+    refresh: i32,
+}
+
+impl Dispatch<WlOutput, ()> for Client {
+    fn event(
+        client: &mut Self,
+        _: &WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Mode { refresh, .. } = event {
+            client.refresh = refresh;
+        }
+    }
 }
 
 impl Dispatch<WlCallback, ()> for Client {

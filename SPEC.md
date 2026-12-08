@@ -1251,8 +1251,8 @@ The screen refreshes 60 times a second, and the compositor tells a window
 when to draw its next frame no more often than that. The compositor draws no
 panel, no wallpaper, and no window decorations of its own. A new window opens
 inside the screen, at the size it asks for, with each side no longer than the
-screen's. New windows open at the screen's top left corner. The tools' coordinates are screen pixels, counted from the
-top left corner.
+screen's. New windows open at the screen's top left corner. The tools'
+coordinates are screen pixels, counted from the top left corner.
 
 The VMM implements the pixel-level tools: screenshots, pointer, keyboard,
 and scrolling. Screenshots come from the guest's framebuffer, and input

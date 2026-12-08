@@ -664,6 +664,8 @@ impl Host {
 
     /// Puts the agent's file at `path`, with this mode and the contents of
     /// `from`, unless yours is the same already, and says whether it did.
+    /// Its data is on disk before it takes your file's place, so a crash
+    /// never leaves an empty file there, and its pending copy can go.
     fn write_file(
         &self,
         records: &Records,
@@ -696,7 +698,8 @@ impl Host {
             // SAFETY: the descriptor is new, and nothing else owns it.
             let mut file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
             io::copy(&mut source, &mut file)?;
-            file.set_permissions(fs::Permissions::from_mode(mode))
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
+            file.sync_all()
         })
         .map(|()| true)
     }

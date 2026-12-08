@@ -29,8 +29,12 @@ use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_shm::{self, WlShm};
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
+use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
+use wayland_client::protocol::wl_subsurface::WlSubsurface;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
+use wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
+use wayland_protocols::xdg::shell::client::xdg_positioner::{Anchor, Gravity, XdgPositioner};
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
@@ -41,6 +45,9 @@ struct Opened {
     client: Client,
     handle: QueueHandle<Client>,
     shm: WlShm,
+    wl_compositor: WlCompositor,
+    subcompositor: WlSubcompositor,
+    wm_base: XdgWmBase,
     surface: WlSurface,
     xdg_surface: XdgSurface,
     /// The configure that the window hasn't acknowledged yet.
@@ -60,6 +67,7 @@ impl Opened {
         let (globals, mut queue) = registry_queue_init::<Client>(&connection).unwrap();
         let handle = queue.handle();
         let wl_compositor: WlCompositor = globals.bind(&handle, 1..=6, ()).unwrap();
+        let subcompositor: WlSubcompositor = globals.bind(&handle, 1..=1, ()).unwrap();
         let shm: WlShm = globals.bind(&handle, 1..=1, ()).unwrap();
         let wm_base: XdgWmBase = globals.bind(&handle, 1..=6, ()).unwrap();
         let seat: WlSeat = globals.bind(&handle, 1..=5, ()).unwrap();
@@ -85,6 +93,9 @@ impl Opened {
             client,
             handle,
             shm,
+            wl_compositor,
+            subcompositor,
+            wm_base,
             surface,
             xdg_surface,
             serial,
@@ -126,12 +137,49 @@ impl Opened {
     fn redraw_when_told(&mut self, width: i32, height: i32) -> u32 {
         self.surface.frame(&self.handle, ());
         self.redraw(width, height);
+        self.told()
+    }
+
+    /// Waits for the compositor to say that a surface may draw again, and
+    /// returns the time it gave, in milliseconds. It fails after [`HANG`],
+    /// as a guard against a hang.
+    fn told(&mut self) -> u32 {
+        let until = Instant::now() + HANG;
         loop {
             if let Some(time) = self.client.told.take() {
                 return time;
             }
-            self.queue.blocking_dispatch(&mut self.client).unwrap();
+            self.queue.flush().unwrap();
+            if let Some(read) = self.queue.prepare_read() {
+                let mut polled = libc::pollfd {
+                    fd: read.connection_fd().as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let left = until.saturating_duration_since(Instant::now()).as_millis();
+                let left = libc::c_int::try_from(left).unwrap_or(libc::c_int::MAX);
+                // SAFETY: the pointer and count describe `polled`, which
+                // outlives the call.
+                let ready = unsafe { libc::poll(&raw mut polled, 1, left) };
+                assert!(ready > 0, "no surface was told to draw within {HANG:?}");
+                read.read().unwrap();
+            }
+            self.queue.dispatch_pending(&mut self.client).unwrap();
         }
+    }
+
+    /// A buffer of `width` by `height` pixels, each `pixel` as a
+    /// little-endian XRGB number, from the file at `pool`.
+    fn buffer(&self, pool: &Path, width: i32, height: i32, pixel: u32) -> WlBuffer {
+        let stride = width * 4;
+        let mut pool_file = File::create_new(pool).unwrap();
+        let pixels = pixel
+            .to_le_bytes()
+            .repeat(usize::try_from(width * height).unwrap());
+        pool_file.write_all(&pixels).unwrap();
+        let pool = (self.shm).create_pool(pool_file.as_fd(), stride * height, &self.handle, ());
+        let format = wl_shm::Format::Xrgb8888;
+        pool.create_buffer(0, width, height, stride, format, &self.handle, ())
     }
 
     /// Shows a buffer of `width` by `height` pixels, each `pixel` as a
@@ -139,25 +187,7 @@ impl Opened {
     /// compositor has handled it.
     fn show(&mut self, pool: &Path, width: i32, height: i32, pixel: u32) {
         self.xdg_surface.ack_configure(self.serial);
-        let stride = width * 4;
-        let size = stride * height;
-        let mut pool_file = File::create_new(pool).unwrap();
-        let pixels = pixel
-            .to_le_bytes()
-            .repeat(usize::try_from(width * height).unwrap());
-        pool_file.write_all(&pixels).unwrap();
-        let pool = self
-            .shm
-            .create_pool(pool_file.as_fd(), size, &self.handle, ());
-        let buffer = pool.create_buffer(
-            0,
-            width,
-            height,
-            stride,
-            wl_shm::Format::Xrgb8888,
-            &self.handle,
-            (),
-        );
+        let buffer = self.buffer(pool, width, height, pixel);
         self.surface.attach(Some(&buffer), 0, 0);
         self.surface.damage_buffer(0, 0, width, height);
         self.surface.commit();
@@ -557,6 +587,88 @@ fn a_window_that_draws_each_frame_it_is_told_to_hears_at_most_once_a_refresh() {
     compositor.stop();
 }
 
+/// A positioner that puts a popup of `width` by `height` with its top left
+/// corner at `x` and `y` of its parent.
+fn positioner(opened: &Opened, x: i32, y: i32, width: i32, height: i32) -> XdgPositioner {
+    let positioner = opened.wm_base.create_positioner(&opened.handle, ());
+    positioner.set_size(width, height);
+    positioner.set_anchor_rect(x, y, 1, 1);
+    positioner.set_anchor(Anchor::TopLeft);
+    positioner.set_gravity(Gravity::BottomRight);
+    positioner
+}
+
+// spec(OS): A capture holds the window's popups too, as far as they lie over the window.
+#[test]
+fn a_window_s_subsurface_and_popup_are_told_when_to_draw_and_captured_with_it() {
+    let compositor = Compositor::start("compositor-popup");
+    let directory = &compositor.directory.link;
+    let mut window = Opened::new(&compositor, "menus", None);
+    window.show(&directory.join("window"), 100, 80, 0x0011_2233);
+    let handle = window.handle.clone();
+
+    // A subsurface, 20 by 10 at 10 and 20 of the window, which draws apart
+    // from it.
+    let inner = window.wl_compositor.create_surface(&handle, ());
+    let subsurface = (window.subcompositor).get_subsurface(&inner, &window.surface, &handle, ());
+    subsurface.set_position(10, 20);
+    subsurface.set_desync();
+    let buffer = window.buffer(&directory.join("subsurface"), 20, 10, 0x0044_5566);
+    inner.attach(Some(&buffer), 0, 0);
+    inner.commit();
+    window.surface.frame(&handle, ());
+    window.surface.commit();
+    window.told();
+    // Once nothing else waits to hear, a commit to it alone hears when it
+    // may draw again.
+    inner.frame(&handle, ());
+    inner.commit();
+    window.told();
+
+    // A popup that its positioner puts at 70 and 50 of the window, 50 by
+    // 40, which reaches past the window's corner. Its first commit gets
+    // the place and the size.
+    let surface = window.wl_compositor.create_surface(&handle, ());
+    let xdg_surface = window.wm_base.get_xdg_surface(&surface, &handle, ());
+    let placed = positioner(&window, 70, 50, 50, 40);
+    let popup = xdg_surface.get_popup(Some(&window.xdg_surface), &placed, &handle, ());
+    surface.commit();
+    window.queue.roundtrip(&mut window.client).unwrap();
+    assert_eq!(window.client.popup.take(), Some((70, 50, 50, 40)));
+    xdg_surface.ack_configure(window.client.configured.take().unwrap());
+    let buffer = window.buffer(&directory.join("popup"), 50, 40, 0x0077_8899);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.frame(&handle, ());
+    surface.commit();
+    window.told();
+
+    // The popup is the window's, and not a window of its own, and the
+    // window keeps its size.
+    assert_eq!(listed(&compositor), [(1, 0, 0, 100, 80, true)]);
+    // A capture has the subsurface, and the popup over the window.
+    let Ok(Carried::Png(png)) = ask(&compositor, ToCompositor::Capture(1)) else {
+        panic!("no capture of the window");
+    };
+    let mut expected = Vec::new();
+    for y in 0..80 {
+        for x in 0..100 {
+            expected.extend(match (x, y) {
+                (70.., 50..) => [0x77, 0x88, 0x99],
+                (10..30, 20..30) => [0x44, 0x55, 0x66],
+                _ => [0x11, 0x22, 0x33],
+            });
+        }
+    }
+    assert!(decoded(&png) == (expected, 100, 80));
+
+    // A reposition gets the new place.
+    popup.reposition(&positioner(&window, 5, 15, 50, 40), 7);
+    window.queue.roundtrip(&mut window.client).unwrap();
+    assert_eq!(window.client.repositioned.take(), Some(7));
+    assert_eq!(window.client.popup.take(), Some((5, 15, 50, 40)));
+    compositor.stop();
+}
+
 /// The process group that this test runs in, and each client of its opens
 /// its windows from.
 fn own_group() -> u32 {
@@ -889,6 +1001,34 @@ struct Client {
     /// How often the screen refreshes, as the compositor said, in
     /// thousandths of a hertz.
     refresh: i32,
+    /// Where the compositor last configured a popup, and its size, until
+    /// it is read.
+    popup: Option<(i32, i32, i32, i32)>,
+    /// The token of the last reposition the compositor answered, until it
+    /// is read.
+    repositioned: Option<u32>,
+}
+
+impl Dispatch<XdgPopup, ()> for Client {
+    fn event(
+        client: &mut Self,
+        _: &XdgPopup,
+        event: xdg_popup::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            xdg_popup::Event::Configure {
+                x,
+                y,
+                width,
+                height,
+            } => client.popup = Some((x, y, width, height)),
+            xdg_popup::Event::Repositioned { token } => client.repositioned = Some(token),
+            _ => {}
+        }
+    }
 }
 
 impl Dispatch<WlOutput, ()> for Client {
@@ -1004,6 +1144,9 @@ impl Dispatch<XdgSurface, ()> for Client {
 }
 
 delegate_noop!(Client: WlCompositor);
+delegate_noop!(Client: WlSubcompositor);
+delegate_noop!(Client: WlSubsurface);
+delegate_noop!(Client: XdgPositioner);
 delegate_noop!(Client: WlShmPool);
 delegate_noop!(Client: ignore WlShm);
 delegate_noop!(Client: ignore WlSeat);

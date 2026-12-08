@@ -31,14 +31,18 @@
 //! A window stays wholly on the screen. One that grows, or that is moved
 //! where it wouldn't fit, goes as far left and up as it must.
 //!
+//! A Wayland window's subsurfaces and popups are part of it. The compositor
+//! draws them with it, and tells them when to draw their next frame, as it
+//! tells the window. A popup goes where its positioner puts it, even off the
+//! screen, and a grab it asks for isn't given.
+//!
 //! On the guest's devices, the compositor starts XWayland as it starts, at
 //! display [`X11_DISPLAY`], which the init names in `DISPLAY`, and manages
 //! its windows as it does a Wayland client's, through Smithay. Smithay
 //! binds XWayland's socket itself, at a path and with no abstract name, so
 //! the socket exists only while the compositor runs, and an XWayland that
 //! hasn't yet seen its compositor end holds nothing the next one needs.
-//! Override-redirect windows, such as an X11 app's menus, aren't shown, as
-//! no Wayland popup is.
+//! Override-redirect windows, such as an X11 app's menus, aren't shown.
 #![cfg(target_os = "linux")]
 
 pub mod atspi;
@@ -60,8 +64,12 @@ use input::{
 use screen::{SIZE, Screen};
 use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
 use smithay::backend::renderer::buffer_dimensions;
-use smithay::backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state};
-use smithay::desktop::{Space, Window, WindowSurfaceType};
+use smithay::backend::renderer::utils::{
+    RendererSurfaceStateUserData, on_commit_buffer_handler, with_renderer_surface_state,
+};
+use smithay::desktop::{
+    PopupKind, PopupManager, Space, Window, WindowSurfaceType, find_popup_root_surface,
+};
 use smithay::input::keyboard::{FilterResult, KeyboardHandle, Keycode, XkbConfig};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle};
 use smithay::input::{Seat, SeatHandler, SeatState};
@@ -79,6 +87,7 @@ use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Tr
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     self, CompositorClientState, CompositorHandler, CompositorState, Damage, SurfaceAttributes,
+    SurfaceData, TraversalAction,
 };
 use smithay::wayland::output::OutputHandler;
 use smithay::wayland::seat::WaylandFocus;
@@ -343,9 +352,9 @@ impl Headless {
         answer.recv().expect("the compositor ended")
     }
 
-    /// What the window with the ID `id` shows, as its own buffer has it,
-    /// whatever covers it on the screen, or `None` for a window that isn't
-    /// there.
+    /// What the window with the ID `id` shows, as its own buffers have it,
+    /// with its popups, whatever covers it on the screen, or `None` for a
+    /// window that isn't there.
     pub fn pixels(&self, id: u32) -> Option<Pixels> {
         let (reply, answer) = mpsc::channel();
         self.ask(Request::Pixels(id, reply));
@@ -959,12 +968,18 @@ struct State {
     pointer: PointerHandle<Self>,
     output: Output,
     space: Space<Window>,
+    /// The windows' popups.
+    popups: PopupManager,
     /// Whether the compositor's caller has gone, so it stops serving.
     stopped: bool,
     /// Where nothing draws when the compositor runs headless.
     screen: Option<Screen>,
-    /// What changed on the screen since it was last drawn.
+    /// What clients said changed in their surfaces, where those are on the
+    /// screen, since it was last drawn.
     damage: Vec<Rect>,
+    /// Each surface on the screen when it was last drawn, as
+    /// [`State::on_screen`] gives them.
+    places: Vec<(WlSurface, Rectangle<i32, Logical>)>,
     /// Whether a window committed since the compositor last told its
     /// windows to draw their next frame, and so waits to hear it.
     committed: bool,
@@ -1042,9 +1057,11 @@ impl State {
             pointer,
             output,
             space,
+            popups: PopupManager::default(),
             stopped: false,
             screen,
             damage: Vec::new(),
+            places: Vec::new(),
             committed: false,
             next_frame: Instant::now(),
             started: Instant::now(),
@@ -1100,11 +1117,10 @@ impl State {
     }
 
     /// What the window with the ID `id` shows, as [`Headless::pixels`]
-    /// says: its geometry, at its [`size`], drawn from its own buffer over
+    /// says: its geometry, at its [`size`], drawn from its own buffers over
     /// black.
     fn pixels(&self, id: u32) -> Option<Pixels> {
         let window = self.window(id)?;
-        let surface = surface_of(window)?;
         let geometry = window.geometry();
         let (width, height) = size(window);
         if width <= 0 || height <= 0 {
@@ -1124,11 +1140,9 @@ impl State {
             width,
             height,
         };
-        let origin = (
-            geometry.loc.x.saturating_neg(),
-            geometry.loc.y.saturating_neg(),
-        );
-        draw_surface(&mut canvas, &surface, origin.into(), whole);
+        for (surface, place) in surfaces(window) {
+            draw_surface(&mut canvas, &surface, place.loc - geometry.loc, whole);
+        }
         Some(Pixels {
             width: width.unsigned_abs(),
             height: height.unsigned_abs(),
@@ -1174,14 +1188,9 @@ impl State {
         x11: &X11Surface,
         size: Size<i32, Logical>,
     ) -> Result<(), X11SurfaceError> {
-        let window = self.x11_window(x11);
-        if let Some(window) = &window {
-            self.damage_window(window);
-        }
         x11.configure(Rectangle::new(x11.geometry().loc, size))?;
-        if let Some(window) = &window {
-            self.place(window);
-            self.damage_window(window);
+        if let Some(window) = self.x11_window(x11) {
+            self.place(&window);
         }
         Ok(())
     }
@@ -1255,7 +1264,6 @@ impl State {
         if self.space.element_location(window) == Some(to) {
             return;
         }
-        self.damage_window(window);
         let over: Vec<Window> = (self.space.elements())
             .skip_while(|other| *other != window)
             .skip(1)
@@ -1270,7 +1278,6 @@ impl State {
         if let Some(x11) = window.x11_surface() {
             let _ = x11.configure(Rectangle::new(to, x11.geometry().size));
         }
-        self.damage_window(window);
     }
 
     /// Answers on `reply` with the ID of the first window that a process in
@@ -1341,15 +1348,12 @@ impl State {
         Some(self.space.element_location(window)? - window.geometry().loc)
     }
 
-    /// Marks `window`'s whole rectangle as changed.
-    fn damage_window(&mut self, window: &Window) {
-        if let Some(bbox) = self.space.element_bbox(window) {
-            self.damage.push(rect(bbox));
-        }
-    }
-
-    /// Redraws what changed.
+    /// Redraws what changed since the screen was last drawn: what
+    /// [`State::damage`] holds, and what [`moved`] finds.
     fn draw(&mut self) {
+        let places = self.on_screen();
+        self.damage.extend(moved(&self.places, &places));
+        self.places = places;
         if self.damage.is_empty() {
             return;
         }
@@ -1357,10 +1361,6 @@ impl State {
         if damage.iter().any(|area| area.width > 0 && area.height > 0) {
             self.drawn.drew();
         }
-        // Bottom first, so that each window covers the ones under it.
-        let windows: Vec<(WlSurface, Point<i32, Logical>)> = (self.space.elements())
-            .filter_map(|window| Some((surface_of(window)?, self.origin(window)?)))
-            .collect();
         if let Some(screen) = &mut self.screen {
             let stride = screen.stride();
             let mut canvas = Canvas {
@@ -1371,14 +1371,29 @@ impl State {
             };
             for clip in &damage {
                 blit::clear(&mut canvas, *clip);
-                for (surface, origin) in &windows {
-                    draw_surface(&mut canvas, surface, *origin, *clip);
+                for (surface, place) in &self.places {
+                    draw_surface(&mut canvas, surface, place.loc, *clip);
                 }
             }
             if let Err(error) = screen.flush(&damage) {
                 eprintln!("compositor: can't flush the screen: {error}");
             }
         }
+    }
+
+    /// Each surface on the screen, bottom first, so that each covers the
+    /// ones under it, with its place there.
+    fn on_screen(&self) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
+        let mut places = Vec::new();
+        for window in self.space.elements() {
+            let Some(origin) = self.origin(window) else {
+                continue;
+            };
+            for (surface, place) in surfaces(window) {
+                places.push((surface, Rectangle::new(origin + place.loc, place.size)));
+            }
+        }
+        places
     }
 
     /// Tells each window to draw its next frame, when one has committed
@@ -1529,7 +1544,6 @@ impl State {
     /// Raises `window`, and gives it the keyboard.
     fn focus_window(&mut self, window: &Window) {
         self.space.raise_element(window, false);
-        self.damage_window(window);
         if let Some(surface) = surface_of(window) {
             self.keyboard
                 .clone()
@@ -1565,10 +1579,19 @@ impl State {
         self.opened(window);
     }
 
-    /// The mapped window, Wayland or X11, that draws on `surface`.
-    fn window_on(&self, surface: &WlSurface) -> Option<Window> {
+    /// The mapped window, Wayland or X11, that `surface` is part of: the
+    /// surface it draws on, or a subsurface or a popup of that, or of one of
+    /// those.
+    fn window_with(&self, surface: &WlSurface) -> Option<Window> {
+        let mut root = surface.clone();
+        while let Some(parent) = compositor::get_parent(&root) {
+            root = parent;
+        }
+        if let Some(popup) = self.popups.find_popup(&root) {
+            root = find_popup_root_surface(&popup).ok()?;
+        }
         (self.space.elements())
-            .find(|window| window.wl_surface().as_deref() == Some(surface))
+            .find(|window| window.wl_surface().as_deref() == Some(&root))
             .cloned()
     }
 
@@ -1584,7 +1607,6 @@ impl State {
     /// Takes `x11` off the screen.
     fn unmap_x11(&mut self, x11: &X11Surface) {
         if let Some(window) = self.x11_window(x11) {
-            self.damage_window(&window);
             self.space.unmap_elem(&window);
         }
     }
@@ -1595,6 +1617,84 @@ impl State {
 fn surface_of(window: &Window) -> Option<WlSurface> {
     let surface = window.wl_surface()?.into_owned();
     surface.is_alive().then_some(surface)
+}
+
+/// Each surface that `window` draws on, bottom first, with its place from
+/// the top left corner of the window's own surface: that surface and its
+/// subsurfaces, then its popups, each with its own subsurfaces.
+fn surfaces(window: &Window) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
+    let mut surfaces = Vec::new();
+    let Some(root) = surface_of(window) else {
+        return surfaces;
+    };
+    tree(&root, Point::default(), &mut surfaces);
+    // Smithay gives the topmost popup first.
+    let popups: Vec<_> = PopupManager::popups_for_surface(&root).collect();
+    for (popup, at) in popups.into_iter().rev() {
+        let at = window.geometry().loc + at - popup.geometry().loc;
+        tree(popup.wl_surface(), at, &mut surfaces);
+    }
+    surfaces
+}
+
+/// Adds `surface`, with its top left corner at `at`, and its subsurfaces,
+/// to `surfaces`, in the order they stack, bottom first, each with its
+/// place. A surface with no buffer isn't shown, and nor are its
+/// subsurfaces.
+fn tree(
+    surface: &WlSurface,
+    at: Point<i32, Logical>,
+    surfaces: &mut Vec<(WlSurface, Rectangle<i32, Logical>)>,
+) {
+    // A subsurface's view holds where it is in its parent.
+    let place = |states: &SurfaceData, parent: &Point<i32, Logical>| {
+        let state = states.data_map.get::<RendererSurfaceStateUserData>()?;
+        let view = state.lock().ok()?.view()?;
+        Some(Rectangle::new(*parent + view.offset, view.dst))
+    };
+    compositor::with_surface_tree_upward(
+        surface,
+        at,
+        |_, states, parent| match place(states, parent) {
+            Some(place) => TraversalAction::DoChildren(place.loc),
+            None => TraversalAction::SkipChildren,
+        },
+        |surface, states, parent| {
+            if let Some(place) = place(states, parent) {
+                surfaces.push((surface.clone(), place));
+            }
+        },
+        |_, _, _| true,
+    );
+}
+
+/// Where the screen changed from `before` to `after`, which hold each
+/// surface's place, bottom first: each place in `before` that `after`
+/// doesn't have, each in `after` that `before` didn't have, and where two
+/// surfaces that kept their places changed which is on top. That is where
+/// each surface was and is that appeared, went, moved, or changed size,
+/// and where one went over or under another.
+fn moved<'a, S: PartialEq>(
+    before: &'a [(S, Rectangle<i32, Logical>)],
+    after: &'a [(S, Rectangle<i32, Logical>)],
+) -> impl Iterator<Item = Rect> + 'a {
+    let went = before.iter().filter(|place| !after.contains(place));
+    let came = after.iter().filter(|place| !before.contains(place));
+    // Each place in both, bottom first as it was, with its index in `after`.
+    let kept: Vec<_> = (before.iter())
+        .filter_map(|place| Some((place.1, after.iter().position(|other| other == place)?)))
+        .collect();
+    let mut swapped = Vec::new();
+    for (index, (under, under_now)) in kept.iter().enumerate() {
+        for (over, over_now) in &kept[index + 1..] {
+            if over_now < under_now {
+                swapped.extend(under.intersection(*over));
+            }
+        }
+    }
+    (went.chain(came).map(|(_, place)| *place))
+        .chain(swapped)
+        .map(rect)
 }
 
 /// Draws `surface`'s shared-memory buffer, if it has one, with its top
@@ -1717,12 +1817,19 @@ impl CompositorHandler for State {
         // The buffer handler takes the damage, so it's read first.
         let reported = reported_damage(surface);
         on_commit_buffer_handler::<Self>(surface);
-        let Some(window) = self.window_on(surface) else {
+        self.popups.commit(surface);
+        // A popup learns its place when it first commits, as a window
+        // learns its size.
+        if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface)
+            && !popup.is_initial_configure_sent()
+        {
+            // A popup's first configure is never refused.
+            let _ = popup.send_configure();
+        }
+        let Some(window) = self.window_with(surface) else {
             return;
         };
-        let before = self.space.element_bbox(&window);
         window.on_commit();
-        let after = self.space.element_bbox(&window);
         if let Some(toplevel) = window.toplevel() {
             if !toplevel.is_initial_configure_sent() {
                 toplevel.send_configure();
@@ -1739,21 +1846,20 @@ impl CompositorHandler for State {
                 }
             }
         }
-        if before == after {
-            if let Some(origin) = self.origin(&window) {
-                self.damage.extend(reported.into_iter().map(|area| Rect {
-                    x: area.x.saturating_add(origin.x),
-                    y: area.y.saturating_add(origin.y),
-                    ..area
-                }));
-            }
-        } else {
-            self.damage
-                .extend(before.into_iter().chain(after).map(rect));
+        // What the client said changed, where the surface is. The next draw
+        // sees where each of the window's surfaces moved.
+        let at = (surfaces(&window).into_iter())
+            .find(|(shown, _)| shown == surface)
+            .zip(self.origin(&window))
+            .map(|((_, place), origin)| origin + place.loc);
+        if let Some(at) = at {
+            self.damage.extend(reported.into_iter().map(|area| Rect {
+                x: area.x.saturating_add(at.x),
+                y: area.y.saturating_add(at.y),
+                ..area
+            }));
         }
-        if before != after {
-            self.place(&window);
-        }
+        self.place(&window);
         self.show(&window);
         self.committed = true;
     }
@@ -1788,16 +1894,33 @@ impl XdgShellHandler for State {
             .find(|window| window.toplevel() == Some(&surface))
             .cloned();
         if let Some(window) = window {
-            self.damage_window(&window);
             self.space.unmap_elem(&window);
         }
     }
 
-    fn new_popup(&mut self, _: PopupSurface, _: PositionerState) {}
+    /// A popup goes where its positioner puts it, as Smithay has it, which
+    /// it learns when it first commits.
+    fn new_popup(&mut self, popup: PopupSurface, _: PositionerState) {
+        // An error means that the popup's parent has gone, and the popup
+        // shows nowhere.
+        let _ = self.popups.track_popup(PopupKind::Xdg(popup));
+    }
 
+    /// The pointer and the keyboard go on as if the popup hadn't asked.
     fn grab(&mut self, _: PopupSurface, _: WlSeat, _: Serial) {}
 
-    fn reposition_request(&mut self, _: PopupSurface, _: PositionerState, _: u32) {}
+    fn reposition_request(&mut self, popup: PopupSurface, positioner: PositionerState, token: u32) {
+        popup.with_pending_state(|state| {
+            state.geometry = positioner.get_geometry();
+            state.positioner = positioner;
+        });
+        popup.send_repositioned(token);
+    }
+
+    /// The next draw sees where the popup was.
+    fn popup_destroyed(&mut self, _: PopupSurface) {
+        self.popups.cleanup();
+    }
 }
 
 impl SeatHandler for State {
@@ -1822,7 +1945,6 @@ impl XWaylandShellHandler for State {
     /// told it can draw again, as for a commit.
     fn surface_associated(&mut self, _: XwmId, _: WlSurface, x11: X11Surface) {
         if let Some(window) = self.x11_window(&x11) {
-            self.damage_window(&window);
             self.show(&window);
             self.committed = true;
         }
@@ -1911,7 +2033,6 @@ impl XwmHandler for State {
             .cloned()
             .collect();
         for window in x11 {
-            self.damage_window(&window);
             self.space.unmap_elem(&window);
         }
     }
@@ -1992,6 +2113,55 @@ mod tests {
                 r#"{"id":"/a/2","role":"push button","name":"Say \"hi\"","#,
                 r#""actions":["press"],"children":[]}]}"#,
             )
+        );
+    }
+
+    /// A place on the screen, `width` by `height` at `x` and `y`.
+    fn place(x: i32, y: i32, width: i32, height: i32) -> Rectangle<i32, Logical> {
+        Rectangle::new((x, y).into(), (width, height).into())
+    }
+
+    #[test]
+    fn what_moved_is_where_each_surface_that_came_went_moved_or_grew_was_and_is() {
+        let before = [
+            ('a', place(0, 0, 10, 10)),
+            ('b', place(5, 5, 2, 2)),
+            ('c', place(20, 0, 4, 4)),
+            ('d', place(0, 30, 3, 3)),
+        ];
+        let after = [
+            ('a', place(0, 0, 10, 10)),
+            ('b', place(6, 5, 2, 2)),
+            ('d', place(0, 30, 3, 4)),
+            ('e', place(40, 0, 1, 1)),
+            // Another surface where one went.
+            ('f', place(20, 0, 4, 4)),
+        ];
+        let expected = [
+            place(5, 5, 2, 2),
+            place(20, 0, 4, 4),
+            place(0, 30, 3, 3),
+            place(6, 5, 2, 2),
+            place(0, 30, 3, 4),
+            place(40, 0, 1, 1),
+            place(20, 0, 4, 4),
+        ];
+        assert_eq!(
+            moved(&before, &after).collect::<Vec<_>>(),
+            expected.map(rect)
+        );
+    }
+
+    #[test]
+    fn what_moved_is_where_two_surfaces_that_changed_which_is_on_top_overlap() {
+        let (a, b, c) = (place(0, 0, 10, 10), place(5, 5, 10, 10), place(8, 0, 4, 4));
+        // `a` goes over `b` and `c`, and `c` stays over `b`.
+        let before = [('a', a), ('b', b), ('c', c)];
+        let after = [('b', b), ('c', c), ('a', a)];
+        let expected = [place(5, 5, 5, 5), place(8, 0, 2, 4)];
+        assert_eq!(
+            moved(&before, &after).collect::<Vec<_>>(),
+            expected.map(rect)
         );
     }
 

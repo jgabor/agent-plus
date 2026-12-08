@@ -1279,8 +1279,9 @@ The screen refreshes 60 times a second, and the compositor tells a window
 when to draw its next frame no more often than that. The compositor draws no
 panel, no wallpaper, and no window decorations of its own. A new window opens
 inside the screen, at the size it asks for, with each side no longer than the
-screen's. New windows open at the screen's top left corner. The tools'
-coordinates are screen pixels, counted from the top left corner.
+screen's. New windows open at the screen's top left corner. A window's popups,
+such as its menus and tooltips, show over it, where its app puts them. The
+tools' coordinates are screen pixels, counted from the top left corner.
 
 The VMM implements the pixel-level tools: screenshots, pointer, keyboard,
 and scrolling. Screenshots come from the guest's framebuffer, and input
@@ -1345,7 +1346,8 @@ fields are `id`, `title`, `app_id`, `x`, `y`, `width`, `height`, and
 `focused`. The compositor numbers windows from 1 as they open, and never
 reuses a number while it runs. `capture` draws the window from its own
 pixels, so a window under another comes back whole. A window's size in both
-is no larger than the screen's.
+is no larger than the screen's. A capture holds the window's popups too, as
+far as they lie over the window.
 
 `ui_tree` returns a JSON object for the window's element, whose fields are
 `id`, `role`, `name`, `actions`, and `children`, which holds an object of

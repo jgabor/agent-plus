@@ -644,8 +644,8 @@ impl Decrypted {
         };
         let headers = injection.header_names();
         let name = &self.name;
-        // Where `passed` ends at the first head that had to carry a
-        // placeholder, and didn't.
+        // Where `passed` ends at the first head that had to carry the
+        // placeholder in each header on the list, and didn't.
         let required = injection.requires(name);
         let refused_at = Cell::new(None);
         let mut rewrite = |head: &[u8], out: &mut Vec<u8>| {
@@ -653,11 +653,14 @@ impl Decrypted {
                 return;
             }
             let start = out.len();
-            match swaps.is_empty() {
-                true => out.extend_from_slice(head),
+            let carried = match swaps.is_empty() {
+                true => {
+                    out.extend_from_slice(head);
+                    false
+                }
                 false => net::inject(head, name, &headers, &swaps, out),
-            }
-            if required && out[start..] == *head {
+            };
+            if required && !carried {
                 out.truncate(start);
                 refused_at.set(Some(start));
             }

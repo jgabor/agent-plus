@@ -2103,6 +2103,48 @@ fn a_key_s_host_takes_only_the_requests_that_carry_its_placeholder() {
     assert!(seen[0].starts_with("POST /path?"), "{seen:?}");
 }
 
+// spec(NETWORK): On a key's host, each header on the adapter's allowlist that a request carries must hold the key's placeholder.
+#[test]
+fn a_key_s_host_refuses_a_request_that_brings_a_key_of_its_own() {
+    let (root, config) = server();
+    let (port, seen) = recording(Some(config));
+    let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
+    let mut guest = Guest::injecting(&rules, vec![root], port, key_for(NAME));
+    let authority = guest.authority.clone();
+    let mut sent = |headers: String| {
+        let request = format!(
+            "POST /files HTTP/1.1\r\nHost: {NAME}\r\n{headers}Content-Length: 4\r\n\r\ndata"
+        );
+        let handle = guest.connect();
+        let mut tls = Guest::tls(&authority);
+        guest.exchange(handle, Some(&mut tls), request.as_bytes())
+    };
+
+    // A request that holds the placeholder in each header on the allowlist
+    // gets the value in each.
+    let both = format!("Authorization: Bearer {PLACEHOLDER}\r\nX-Api-Key: {PLACEHOLDER}\r\n");
+    let answer = sent(both);
+    assert!(answer.is_ok(), "{answer:?}");
+
+    // A request that holds it in one, and a key of its own in another, is
+    // refused, and so is one with a second `Authorization`.
+    let passed: Vec<_> = [
+        format!("X-Api-Key: {PLACEHOLDER}\r\nAuthorization: Bearer other\r\n"),
+        format!("Authorization: Bearer {PLACEHOLDER}\r\nX-Api-Key: other\r\n"),
+        format!("Authorization: Bearer {PLACEHOLDER}\r\nAuthorization: Bearer other\r\n"),
+    ]
+    .into_iter()
+    .filter(|headers| sent(headers.clone()).is_ok())
+    .collect();
+    assert!(passed.is_empty(), "{passed:?}");
+
+    // Only the first request reached the destination.
+    let seen = settled(&seen);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let swapped = format!("Authorization: Bearer {VALUE}\r\nX-Api-Key: {VALUE}\r\n");
+    assert!(seen[0].contains(&swapped), "{seen:?}");
+}
+
 #[test]
 fn a_key_s_host_gets_no_udp() {
     let echo = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();

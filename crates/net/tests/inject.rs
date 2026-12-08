@@ -115,8 +115,48 @@ fn a_head_that_would_grow_too_long_passes_unchanged() {
         value: &value,
     }];
     let mut out = Vec::new();
-    inject(head.as_bytes(), NAME, HEADERS, &swaps, &mut out);
+    assert!(!inject(head.as_bytes(), NAME, HEADERS, &swaps, &mut out));
     assert_eq!(out, head.as_bytes());
+}
+
+#[test]
+fn it_says_whether_each_header_on_the_allowlist_held_a_placeholder() {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+
+    let p = placeholder();
+    let held = |host: &str, headers: &str| {
+        let head = format!("POST / HTTP/1.1\r\nHost: {host}\r\n{headers}\r\n");
+        let swaps = [Swap {
+            placeholder: PLACEHOLDER,
+            value: VALUE,
+        }];
+        inject(head.as_bytes(), NAME, HEADERS, &swaps, &mut Vec::new())
+    };
+    let basic = STANDARD.encode(format!("git:{p}"));
+    let mine = STANDARD.encode("git:mine");
+    assert!(held(NAME, &format!("x-api-key: {p}\r\nX-Other: mine\r\n")));
+    assert!(held(
+        NAME,
+        &format!("Authorization: Bearer {p}\r\nX-API-KEY: {p}\r\n")
+    ));
+    assert!(held(NAME, &format!("Authorization: Basic {basic}\r\n")));
+    // A header on the list that holds a key of its own.
+    assert!(!held(
+        NAME,
+        &format!("x-api-key: {p}\r\nAuthorization: Bearer mine\r\n")
+    ));
+    assert!(!held(
+        NAME,
+        &format!("Authorization: Bearer {p}\r\nAuthorization: mine\r\n")
+    ));
+    assert!(!held(
+        NAME,
+        &format!("Authorization: Basic {mine}\r\nx-api-key: {p}\r\n")
+    ));
+    // None on the list, and a head for another host.
+    assert!(!held(NAME, &format!("X-Other: {p}\r\n")));
+    assert!(!held("other.example.com", &format!("x-api-key: {p}\r\n")));
 }
 
 #[test]
@@ -137,7 +177,7 @@ fn the_injecting_check_rewrites_each_head_and_passes_bodies_unread() {
     for byte in input.chunks(1) {
         check
             .feed_rewriting(byte, &mut out, &mut |_| true, &mut |head, out| {
-                inject(head, NAME, HEADERS, &swaps, out)
+                inject(head, NAME, HEADERS, &swaps, out);
             })
             .unwrap();
     }

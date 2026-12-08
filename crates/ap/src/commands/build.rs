@@ -1533,16 +1533,7 @@ fn in_source(
                 .ok_or_else(|| {
                     format!("starts in `{cwd}`, outside its source and its plugin data directory")
                 })?;
-            let mut parts = Vec::new();
-            for part in rest.split('/') {
-                match part {
-                    "" | "." => {}
-                    ".." => {
-                        parts.pop();
-                    }
-                    part => parts.push(part),
-                }
-            }
+            let parts = ap::adapter::parts(rest);
             *cwd = [&[root], parts.as_slice()].concat().join("/");
         }
         let values = std::iter::once(&mut *command)

@@ -408,6 +408,22 @@ fn session_line(line: &[u8], inner: Option<&str>) -> Option<Value> {
     (once(&value) && inner.is_none_or(once)).then_some(value)
 }
 
+/// The names in `path`, with `.` and `..` resolved by name alone, and no
+/// empty ones. A `..` at the start names nothing.
+pub fn parts(path: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    parts
+}
+
 /// The format of MCP configuration native to `harness`, which a source with
 /// both a `.mcp.json` and an `mcp.json` is read from, as SPEC.md's MCP
 /// section says.

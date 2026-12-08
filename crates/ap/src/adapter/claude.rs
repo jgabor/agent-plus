@@ -455,16 +455,7 @@ pub fn manifest(name: &str) -> (&'static str, Vec<u8>) {
 /// `directory` and every directory above it, from `/` down, with `.` and
 /// `..` resolved and no empty parts.
 fn trusted(directory: &str) -> Vec<String> {
-    let mut parts: Vec<&str> = Vec::new();
-    for part in directory.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            part => parts.push(part),
-        }
-    }
+    let parts = super::parts(directory);
     let mut paths = vec!["/".to_owned()];
     paths.extend((1..=parts.len()).map(|end| format!("/{}", parts[..end].join("/"))));
     paths

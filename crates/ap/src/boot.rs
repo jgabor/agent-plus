@@ -1386,8 +1386,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                         }
                         false if len > 0 => Computing::Reading(frame, by),
                         false
-                            if self.vsock.guest_finished(connection)
-                                || self.clock.now() >= by =>
+                            if self.vsock.guest_finished(connection) || self.clock.now() >= by =>
                         {
                             self.clock.wake_at(None);
                             self.vsock.reset(connection);
@@ -3530,7 +3529,10 @@ mod tests {
         assert_eq!(answer, (Vec::new(), false));
         assert_eq!(driver.alarm(), Some(started + ARRIVAL));
         // Waking early changes nothing.
-        driver.hands.now.set(started + ARRIVAL - Duration::from_nanos(1));
+        driver
+            .hands
+            .now
+            .set(started + ARRIVAL - Duration::from_nanos(1));
         driver.woken();
         assert!(!driver.was_reset(COMPUTING));
         // Both partial requests started together, so they end together.

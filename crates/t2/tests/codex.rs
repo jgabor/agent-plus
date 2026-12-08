@@ -527,6 +527,79 @@ fn codex_takes_a_linked_worktrees_hooks_from_its_main_checkout() {
     }
 }
 
+// spec(Run): Codex loads the worktree's own configuration and rules, and none of the main checkout's.
+// spec(Run): When the worktree's `.git` file points nowhere in the guest, as when only the worktree is shared, Codex treats it as a checkout that isn't linked.
+// spec(Run): So it loads the worktree's own configuration, hooks, and rules, and none of the main checkout's.
+#[test]
+fn codex_loads_a_worktrees_own_configuration_and_rules() {
+    let scratch = Scratch::new("codex-worktree-config");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let (_run, name) = start_codex(&scratch, &upstream, "full", "");
+    // Two trusted shares: a main checkout, and a worktree linked to it as
+    // `git worktree add` links one. Each has a `.codex` with a configuration
+    // that gives the model instructions, and a hook, of its own.
+    let (main, worktree) = ("/home/agent/main", "/home/agent/worktree");
+    let instructions = |checkout: &str| format!("Instructions from {checkout}.");
+    let written = [main, worktree].map(|checkout| {
+        let hook = HOOK.replace("$0", &format!("{checkout}-hook-ran"));
+        [checkout.to_owned(), instructions(checkout), hook]
+    });
+    let set_up = format!(
+        "{LINK_WORKTREE} && shift && while [ $# -gt 0 ]; do mkdir -p \"$1/.codex\" \
+         && echo \"developer_instructions = \\\"$2\\\"\" > \"$1/.codex/config.toml\" \
+         && printf %s \"$3\" > \"$1/.codex/hooks.json\" && shift 3; done"
+    );
+    let mut args = vec!["exec", &name, "sh", "-c", &set_up, main, worktree];
+    args.extend(written.as_flattened().iter().map(String::as_str));
+    let made = scratch.ap(&args);
+    assert_eq!(made.status.code(), Some(0), "{made:?}");
+    // Whether the worktree's `.git` points into the main checkout, or at a
+    // path on your host that the guest doesn't have, and whether the rule
+    // that allows the model's command is in the worktree's `.codex`, or in
+    // the main checkout's.
+    let cases = [(true, false), (false, false), (false, true), (true, true)];
+    for (linked, own_rule) in cases {
+        let case = format!("linked {linked}, the worktree's rule {own_rule}");
+        let gitdir = if linked { main } else { "/home/you/main" };
+        let rule = if own_rule { worktree } else { main };
+        let set_up = "echo \"gitdir: $0/.git/worktrees/worktree\" > \"$1/.git\" \
+                      && rm -rf \"$1/.codex/rules\" \"$2/.codex/rules\" && mkdir \"$3/.codex/rules\" \
+                      && printf %s \"$4\" > \"$3/.codex/rules/allow.rules\"";
+        let made = scratch.ap(&[
+            "exec", &name, "sh", "-c", set_up, gitdir, worktree, main, rule, ALLOW_RULE,
+        ]);
+        assert_eq!(made.status.code(), Some(0), "{made:?}");
+        for request in fs::read_dir(upstream.join("requests")).unwrap() {
+            fs::remove_file(request.unwrap().path()).unwrap();
+        }
+        // The command writes outside the workspace, where the sandbox doesn't
+        // let it unless a rule allows it.
+        let wrote = format!("{worktree}-ran");
+        fs::write(upstream.join("command"), format!("echo ran > {wrote}")).unwrap();
+        let mut arguments =
+            ap::adapter::codex::arguments(pin("codex").version, None, None, Mode::Edit, false);
+        arguments.extend(["--cd".to_owned(), worktree.to_owned()]);
+        arguments.extend(ap::adapter::codex::workspace(&[main, worktree], Mode::Edit));
+        let shown = exec_codex(&scratch, &name, port, arguments);
+        let answers = tool_outputs(&upstream).concat();
+        assert!(!answers.is_empty(), "{case}: {shown}");
+        let ran = scratch.ap(&["exec", &name, "rm", &wrote]);
+        assert_eq!(ran.status.success(), own_rule, "{case}: {shown}{answers}");
+        let sent = requests(&upstream).concat();
+        for checkout in [main, worktree] {
+            let from = format!("{case}, from {checkout}");
+            // Only the worktree's configuration reaches the model.
+            let instructed = sent.contains(&instructions(checkout));
+            assert_eq!(instructed, checkout == worktree, "{from}: {shown}");
+            // A linked worktree takes its hooks from the main checkout.
+            let hooked = scratch.ap(&["exec", &name, "rm", &format!("{checkout}-hook-ran")]);
+            let takes = (checkout == main) == linked;
+            assert_eq!(hooked.status.success(), takes, "{from}: {shown}");
+        }
+    }
+}
+
 /// What Codex's warning that hook trust is bypassed says, in part.
 const WARNING: &str = "--dangerously-bypass-hook-trust` is enabled";
 

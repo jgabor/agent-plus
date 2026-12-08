@@ -474,7 +474,7 @@ fn window_pattern(width: u32, height: u32, mask: u32) -> Vec<u8> {
 fn a_screenshot_as_the_first_computer_use_call_starts_the_compositor() {
     let compositor = desktop::compositor(COMPOSITOR);
     let files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
-    let (status, stdout, stderr) = boot(true, "screenshot", &files);
+    let (status, stdout, stderr) = boot(true, "screenshot", &files, None);
     let (before, rest) = frames(&stdout, "compositors");
     let (answers, rest) = frames(rest, "answer");
     let (after, rest) = frames(rest, "compositors");

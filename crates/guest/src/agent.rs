@@ -21,10 +21,10 @@
 //! what the root has there below it, as [`linux::mount_overlay_share`]
 //! mounts it. Those are mounted before every other share, so each other
 //! share shows over them. Before them, the root gets each other share's
-//! mountpoint where it can have one, so an overlay shows the mountpoint
-//! from below, and keeps none. A share or a path from the image beneath an
-//! overlay fails when the overlay has a symlink on the way to it, or a file
-//! above it.
+//! mountpoint where it can have one, so an overlay that doesn't hide it
+//! shows it from below, and keeps none. A share or a path from the image
+//! beneath an overlay fails when the overlay has a symlink on the way to
+//! it, or a file above it.
 //!
 //! A directory share can list paths beneath it that show the image's own
 //! files, not the share's. Before it mounts any share, the guest keeps
@@ -993,7 +993,8 @@ fn harness(start: &Start, resolved: Resolved) -> Result<Command, String> {
     // After the images, which skip what the root doesn't have, and before
     // the overlays, so an overlay shows a share's mountpoint from the root
     // below it, and its upper layer, which the host keeps, gets none. Where
-    // the root can't have one, the share's mount makes it.
+    // the root can't have one, or the overlay hides it, the share's mount
+    // makes it.
     for (_, share) in shares.iter().filter(|(_, share)| !share.overlay) {
         let path = Path::new(OsStr::from_bytes(&share.path));
         let _ = linux::make_mountpoint(path, share.file.is_some());

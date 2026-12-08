@@ -4567,10 +4567,10 @@ fn persist_home_keeps_nothing_where_a_share_was() {
     // home had nothing there.
     scratch.build("home", &fake("PERSIST home\nENV FAKE_HARNESS_SLEEP 300\n"));
     let (mut run, name, _) = start_reporting(&scratch, "home", &[]);
-    for path in ["/home/agent/project", "/home/agent/deep"] {
-        let found = scratch.exec(&name, &["test", "-e", path], b"");
-        assert_eq!(found.status.code(), Some(1), "{path}: {found:?}");
-    }
+    let paths = ["/home/agent/project", "/home/agent/deep"];
+    let found = paths.map(|path| scratch.exec(&name, &["test", "-e", path], b""));
+    let codes = found.each_ref().map(|found| found.status.code());
+    assert_eq!(codes, [Some(1); 2], "{paths:?}: {found:?}");
     printed(&scratch.ap(&["stop", &name]), "");
     wait_within(&mut run, Duration::from_secs(60));
 }

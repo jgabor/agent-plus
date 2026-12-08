@@ -4546,6 +4546,35 @@ fn persist_home_runs_one_at_a_time_and_shows_a_share_over_the_home() {
     assert!(said.contains(symlink), "{said}");
 }
 
+// spec(PERSIST): A share isn't part of a persisted home: its destination always shows the share, and its changes follow [SHARE](#share).
+#[test]
+fn persist_home_keeps_nothing_where_a_share_was() {
+    let scratch = scratch("persist-home-mountpoint");
+    let context = scratch.root.join("home");
+    fs::create_dir_all(&context).unwrap();
+    fs::write(context.join("note.txt"), "shared\n").unwrap();
+    let project = scratch.root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("mine.txt"), "mine\n").unwrap();
+    let project = project.to_str().unwrap();
+    let file_share = "PERSIST home\nSHARE ./note.txt ~/deep/note.txt ro\n";
+    scratch.build("home", &fake(file_share));
+    let shared = scratch.run(&["home", "--share", project, "-p", PROMPT]);
+    let files = array(&shared, &["files"]);
+    assert!(files.iter().any(|file| file == "mine.txt"), "{shared}");
+
+    // A run without the shares finds nothing where they were, because the
+    // home had nothing there.
+    scratch.build("home", &fake("PERSIST home\nENV FAKE_HARNESS_SLEEP 300\n"));
+    let (mut run, name, _) = start_reporting(&scratch, "home", &[]);
+    let paths = ["/home/agent/project", "/home/agent/deep"];
+    let found = paths.map(|path| scratch.exec(&name, &["test", "-e", path], b""));
+    let codes = found.each_ref().map(|found| found.status.code());
+    assert_eq!(codes, [Some(1); 2], "{paths:?}: {found:?}");
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
+}
+
 // spec(PERSIST): `PERSIST home` then keeps the rest of that directory too.
 // spec(PERSIST): With `PERSIST home`, the home keeps the sign-in from `AUTH login`, so you sign in again after you add `PERSIST home`, and a run after you remove `PERSIST home` has the sign-in from before.
 // spec(PERSIST): Removing `AUTH login` deletes the sign-in from the home, and the rest of the home stays.

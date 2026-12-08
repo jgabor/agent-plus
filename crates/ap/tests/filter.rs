@@ -247,6 +247,7 @@ fn the_streams_together_bring_nothing_past_the_filter() {
     assert_eq!(filtered(&terminal), terminal, "{terminal:?}");
 }
 
+// spec(Run): A UTF-8 character that another byte cuts short becomes U+FFFD, the replacement character, which is what your terminal would show for it.
 #[test]
 fn a_character_cut_short_becomes_a_replacement_character() {
     assert_filters(b"\xc3a", "\u{fffd}a".as_bytes());

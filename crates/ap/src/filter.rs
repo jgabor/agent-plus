@@ -8,8 +8,8 @@
 //!
 //! A sequence is held back until it can be judged, and a character until it
 //! is whole. Nothing unfinished is written, so neither the other stream nor
-//! the next prompt can complete it. A character cut short is written as
-//! U+FFFD, as a terminal shows it.
+//! the next prompt can complete it. A character that another byte cuts short
+//! is written as U+FFFD, as a terminal shows it.
 //! Once a string sequence passes, its body is read as ordinary output. A
 //! terminal ignores that body, and anything that can end the string can start
 //! a new sequence, which is judged here the same way. Removing that sequence
@@ -91,7 +91,7 @@ impl Filter {
                     return;
                 }
                 self.character.push(byte);
-                if self.character.len() == width(lead) {
+                if self.character.len() == utf8_length(lead) {
                     for index in 0..self.character.len() {
                         self.byte(self.character[index], out);
                     }
@@ -322,7 +322,7 @@ impl Filter {
 }
 
 /// How many bytes long a UTF-8 character is, from its first byte.
-fn width(lead: u8) -> usize {
+fn utf8_length(lead: u8) -> usize {
     match lead {
         0xc2..=0xdf => 2,
         0xe0..=0xef => 3,

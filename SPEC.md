@@ -567,7 +567,9 @@ directory) and writes an image into the local store.
   52), or that make your terminal reply with text the guest chose, such as
   a window title report, are removed. Queries that only report your
   terminal's own state, such as cursor position and colors, pass through,
-  because full-screen interfaces wait for the answers.
+  because full-screen interfaces wait for the answers. A UTF-8 character
+  that another byte cuts short becomes U+FFFD, the replacement character,
+  which is what your terminal would show for it.
 - **Blocked hosts.** When a run ends, `ap` prints the hosts that `NETWORK`
   blocked and the rule that would allow each one, on standard error. It
   never asks during the run, and it never adds a rule itself. It lists each

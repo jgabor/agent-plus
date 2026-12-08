@@ -102,10 +102,11 @@ pub fn mode(word: &[u8]) -> Option<u32> {
 /// them. A last line with no newline is one a server stopped writing. The
 /// records of a move come as one group, after a `MOVE` record that says
 /// where the move puts a copy in the tree, the copy's inode, and how many
-/// records follow, and a server writes the group before it moves the copy.
-/// So a group counts once it is whole, and a last group only once `holds`
-/// says that the tree holds that inode at that path. A server that stopped
-/// before it moved the copy leaves the records as they were.
+/// records follow. A server writes the group before it moves the copy, and
+/// `MOVED` after. So a group counts once it is whole, and a last group,
+/// which nothing follows, only once `holds` says that the tree holds that
+/// inode at that path. A server that stopped before it moved the copy
+/// leaves the records as they were.
 pub fn counted(text: &[u8], holds: impl Fn(&[u8], u64) -> bool) -> usize {
     let mut counted = 0;
     // The last group, where it starts and what it moves, while nothing
@@ -136,6 +137,15 @@ pub fn counted(text: &[u8], holds: impl Fn(&[u8], u64) -> bool) -> usize {
         Some((start, path, ino)) if counted > start && !holds(&path, ino) => start,
         _ => counted,
     }
+}
+
+/// How much of `text`, the records of the tree in the directory `tree`,
+/// counts, as [`counted`] says.
+pub fn counted_in(text: &[u8], tree: &Path) -> usize {
+    counted(text, |path, ino| {
+        let copy = fs::symlink_metadata(tree.join(OsStr::from_bytes(path)));
+        copy.is_ok_and(|copy| copy.ino() == ino)
+    })
 }
 
 /// The path, the inode, and the count of a `MOVE` record.
@@ -181,9 +191,7 @@ pub fn forget(state: &Path, paths: &[&[u8]]) -> io::Result<()> {
         .open(state.join("records"))?;
     records.lock()?;
     let text = fs::read(state.join("records"))?;
-    let whole = counted(&text, |path, ino| {
-        fs::symlink_metadata(at(path)).is_ok_and(|copy| copy.ino() == ino)
-    });
+    let whole = counted_in(&text, &tree);
     records.set_len(whole as u64)?;
     let mut lines = Vec::new();
     for path in &there {
@@ -218,7 +226,7 @@ mod tests {
             asked.set(true);
             false
         };
-        let cases: [(String, &dyn Fn(&[u8], u64) -> bool, usize); 6] = [
+        let cases: [(String, &dyn Fn(&[u8], u64) -> bool, usize); 7] = [
             (format!("{before}FILE \"half"), &moved, before.len()),
             (
                 format!("{before}{group}"),
@@ -240,6 +248,11 @@ mod tests {
                 format!("{group}{before}"),
                 &asking,
                 group.len() + before.len(),
+            ),
+            (
+                format!("{group}MOVED \"b\"\n"),
+                &asking,
+                group.len() + "MOVED \"b\"\n".len(),
             ),
         ];
         for (text, holds, len) in cases {

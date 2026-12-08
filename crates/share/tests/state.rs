@@ -804,6 +804,7 @@ fn stop_at_each_step(
 // A server that stops part way through a rename or an exchange, as a kill
 // stops `ap run`'s, leaves each file at its old name or its new one, for the
 // next server.
+// spec(PERSIST): If a run is killed while the agent renames a file or directory, the next run finds it at its old name or at its new one.
 #[test]
 fn a_server_stopped_inside_a_move_leaves_each_file_at_one_of_its_names() {
     let a = &[("a", Some("A"))][..];
@@ -887,21 +888,58 @@ fn a_server_stopped_inside_a_move_leaves_each_file_at_one_of_its_names() {
     }
 }
 
+// A rename the server finished counts for every server after it, though
+// the copy it moved is replaced on your host, as a restore from a backup
+// replaces it.
+#[test]
+fn a_finished_rename_stays_when_its_copy_is_replaced() {
+    let dir = state("renamed-then-replaced");
+    let mut guest = serve(&dir);
+    make(&mut guest, &[("a", Some("A"))]);
+    assert_eq!(guest.rename(1, b"a", 1, b"b", 0), 0);
+    drop(guest);
+    let tree = dir.join("tree");
+    fs::copy(tree.join("b"), tree.join("b.new")).unwrap();
+    fs::rename(tree.join("b.new"), tree.join("b")).unwrap();
+    for _ in 0..2 {
+        assert_eq!(shown(&mut serve(&dir)), contents(&[("b", Some("A"))]));
+    }
+}
+
 // A harness replaces its sign-in by rename, from a name the share doesn't
 // keep to one it keeps, so the run's own directory holds the new copy until
-// the rename moves it.
+// the rename moves it. A move the other way, or an exchange, crosses the
+// same two directories.
+// spec(PERSIST): If a run is killed while the agent renames a file or directory, the next run finds it at its old name or at its new one.
 #[test]
 fn a_server_stopped_inside_a_rename_to_a_kept_name_keeps_the_old_file_or_the_new() {
     let names = [".credentials.json"];
-    let moving = Move {
-        label: "names",
-        before: &[(".credentials.json", Some("old")), ("new", Some("new"))],
-        rename: ("new", ".credentials.json", 0),
-        after: &[(".credentials.json", Some("new"))],
-    };
-    stop_at_each_step(
-        &moving,
-        |path| names.contains(&path),
-        |kept, run, stop| Guest::stopping(names_root(kept, run, &names), stop),
-    );
+    let both = &[(".credentials.json", Some("old")), ("new", Some("new"))][..];
+    let moves = [
+        Move {
+            label: "names",
+            before: both,
+            rename: ("new", ".credentials.json", 0),
+            after: &[(".credentials.json", Some("new"))],
+        },
+        Move {
+            label: "names-out",
+            before: &[(".credentials.json", Some("old"))],
+            rename: (".credentials.json", "old", 0),
+            after: &[("old", Some("old"))],
+        },
+        Move {
+            label: "names-exchange",
+            before: both,
+            rename: ("new", ".credentials.json", RENAME_EXCHANGE),
+            after: &[(".credentials.json", Some("new")), ("new", Some("old"))],
+        },
+    ];
+    for moving in &moves {
+        stop_at_each_step(
+            moving,
+            |path| names.contains(&path),
+            |kept, run, stop| Guest::stopping(names_root(kept, run, &names), stop),
+        );
+    }
 }

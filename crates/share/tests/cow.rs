@@ -888,11 +888,7 @@ fn an_fsync_syncs_the_records_that_name_what_it_syncs() {
 /// file, read as `ap` reads them.
 fn recorded_files(pending: &Path) -> BTreeSet<Vec<u8>> {
     let text = fs::read(pending.join("records")).unwrap();
-    let tree = pending.join("tree");
-    let counted = share::records::counted(&text, |path, ino| {
-        let copy = fs::symlink_metadata(tree.join(OsStr::from_bytes(path)));
-        copy.is_ok_and(|copy| copy.ino() == ino)
-    });
+    let counted = share::records::counted_in(&text, &pending.join("tree"));
     let mut files = BTreeSet::new();
     for line in text[..counted].split(|&byte| byte == b'\n') {
         let mut words = Words::new(line);
@@ -903,7 +899,7 @@ fn recorded_files(pending: &Path) -> BTreeSet<Vec<u8>> {
         match word {
             b"FILE" => drop(files.insert(path)),
             b"DELETE" => files.retain(|file| *file != path && !under(file)),
-            b"BASE" | b"MOVE" => {}
+            b"BASE" | b"MOVE" | b"MOVED" => {}
             _ => drop(files.remove(&path)),
         }
     }

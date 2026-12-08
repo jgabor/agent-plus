@@ -195,6 +195,11 @@ impl Records {
                 words.end()?;
                 return Some(());
             }
+            // It says that the tree shows the move.
+            b"MOVED" => {
+                words.end()?;
+                return Some(());
+            }
             b"DELETE" => {
                 let beneath: Vec<Vec<u8>> = (self.entries.keys())
                     .filter(|other| beneath(other, &path))
@@ -1017,11 +1022,7 @@ impl Share<'_> {
     /// directory, as much of them as counts by its tree.
     fn read(&self, name: &str) -> io::Result<Records> {
         let text = self.text(name)?;
-        let tree = self.dir.join("tree");
-        let counted = records::counted(&text, |path, ino| {
-            let copy = fs::symlink_metadata(tree.join(bytes_path(path)));
-            copy.is_ok_and(|copy| copy.ino() == ino)
-        });
+        let counted = records::counted_in(&text, &self.dir.join("tree"));
         Records::read(&text[..counted]).map_err(io::Error::other)
     }
 

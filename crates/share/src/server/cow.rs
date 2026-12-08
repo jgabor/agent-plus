@@ -9,8 +9,8 @@
 //!   agent made has an empty regular file there, so nothing in it is a
 //!   symlink or a device.
 //! - `records`, a line for each change, in the Agentfile's line syntax, read
-//!   in order. Each line but `BASE` and `MOVE` sets what its path is now,
-//!   and `DELETE` removes a path with everything beneath it:
+//!   in order. Each line but `BASE`, `MOVE`, and `MOVED` sets what its path
+//!   is now, and `DELETE` removes a path with everything beneath it:
 //!
 //!   ```text
 //!   BASE "src/main.rs" 1234 210 1794567729.123456789 1794567729.123456789
@@ -22,6 +22,7 @@
 //!   CHAR "null" 666 1 3
 //!   DELETE "notes.txt"
 //!   MOVE "src/lib.rs" 5678 3
+//!   MOVED "src/lib.rs"
 //!   ```
 //!
 //!   `BASE` comes once for each path, before the agent first changes it,
@@ -34,9 +35,10 @@
 //!   A rename or an exchange is recorded before it moves a copy in the
 //!   tree, in one write: `MOVE`, with where the copy goes, its inode, and
 //!   how many records follow, and then those records, which say what the
-//!   move changes. Each reader counts them once they are all there, and
-//!   the last of them only once the tree holds that inode there, so a
-//!   server that stopped inside a move leaves the change made or not made.
+//!   move changes. `MOVED` follows once the tree shows the move. Each
+//!   reader counts the group once it is all there, and one that nothing
+//!   follows only once the tree holds that inode there, so a server that
+//!   stopped inside a move leaves the change made or not made.
 //!
 //! When the share's root holds a `.git` directory, the pending directory
 //! also holds `git`, a copy of everything in it but `objects`, made when the
@@ -612,6 +614,11 @@ impl Kept {
             b"MOVE" => {
                 number(words.bare()?)?;
                 number(words.bare()?)?;
+                words.end()?;
+                return Some(None);
+            }
+            // It says that the tree shows the move.
+            b"MOVED" => {
                 words.end()?;
                 return Some(None);
             }
@@ -1448,6 +1455,16 @@ impl Cow {
         Ok(before)
     }
 
+    /// Records that the tree shows the move to `path`, so that the group
+    /// [`Cow::record_move`] wrote counts whatever the tree holds later.
+    fn record_moved(&self, path: &[u8]) -> Result<(), i32> {
+        let mut line = b"MOVED".to_vec();
+        quote(&mut line, path);
+        self.record(path, line)?;
+        step();
+        Ok(())
+    }
+
     /// Takes back what the store that holds `path` recorded since it was
     /// `len` long, for a move that failed.
     fn take_back(&self, path: &[u8], len: u64) {
@@ -2131,8 +2148,7 @@ impl Cow {
 
     /// The inode of the copy of `path` in the tree.
     fn inode_upper(&self, path: &[u8]) -> Result<u64, i32> {
-        let copy = self.open_upper(path, PATH_FLAGS)?;
-        Ok(sys::fstat(copy.as_fd()).map_err(errno)?.st_ino)
+        Ok(file_id(self.open_upper(path, PATH_FLAGS)?.as_fd())?.1)
     }
 
     /// Whether one store holds both `one` and `other`.
@@ -2292,6 +2308,7 @@ impl Cow {
         self.put(moved);
         self.entries.insert(from.clone(), Entry::Deleted);
         self.based.extend(based);
+        self.record_moved(&into)?;
         if !together {
             // The other store holds it no more.
             self.record(&from, gone)?;
@@ -2367,6 +2384,9 @@ impl Cow {
         self.clear(into);
         for (_, _, moved) in sides {
             self.put(moved);
+        }
+        for (to, _) in recorded {
+            self.record_moved(to)?;
         }
         let paths: Vec<_> = (self.paths.keys())
             .filter(|key| [from, into].iter().any(|at| *key == at || beneath(key, at)))

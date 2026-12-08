@@ -7,6 +7,8 @@
 use std::net::Shutdown;
 #[cfg(target_os = "linux")]
 use std::thread;
+#[cfg(target_os = "linux")]
+use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use ap::runs::{End, FromExec, FromRun, read_from_exec, send_to_exec};
@@ -17,6 +19,9 @@ mod common;
 /// The status `ap attach` exits with when `ap` fails.
 #[cfg(target_os = "linux")]
 const FAILED: u8 = 125;
+/// Far past how long a fake run waits for `ap attach` to send what it does.
+#[cfg(target_os = "linux")]
+const HANG: Duration = Duration::from_secs(60);
 
 // spec(ap attach): For a headless run, it streams the output from then on, and sends no input.
 // spec(ap attach): When the run ends, `ap attach` exits with the run's exit status.
@@ -53,6 +58,41 @@ fn ap_attach_streams_a_headless_run_s_output_and_exits_with_its_status() {
     let (asked, after) = run.join().unwrap();
     assert_eq!(asked, Some(FromExec::Attach), "{output:?}");
     assert_eq!(after, None, "{output:?}");
+}
+
+/// `Ctrl-]` leaves an interactive run's `ap attach`, which hangs up and exits
+/// 0. What came before it reaches the run, and nothing after it does. The
+/// run checked in `t1` does this in a terminal.
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_close_bracket_leaves_an_interactive_run_s_attach_with_status_0() {
+    let scratch = Scratch::new("leave");
+    let (name, _record, listener) = scratch.run();
+    let run = thread::spawn(move || {
+        let mut stream = listener.accept().unwrap().0;
+        // A guard against a hang: an `ap attach` that never leaves would
+        // wait for the run, and the run for it, forever. Hung up on, it
+        // fails.
+        stream.set_read_timeout(Some(HANG)).unwrap();
+        let asked = read_from_exec(&mut stream).unwrap();
+        send_to_exec(&mut stream, &FromRun::Attached(true)).unwrap();
+        let mut typed = Vec::new();
+        while let Some(message) = read_from_exec(&mut stream).unwrap() {
+            match message {
+                FromExec::Input(bytes) => typed.extend(bytes),
+                other => panic!("{other:?}"),
+            }
+        }
+        (asked, typed)
+    });
+
+    let output = scratch.ap(&["attach", &name], b"before\x1dafter");
+    // Checked before the fake run is joined, which waits for a connection
+    // that an `ap attach` that failed at once never makes.
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let (asked, typed) = run.join().unwrap();
+    assert_eq!(asked, Some(FromExec::Attach), "{output:?}");
+    assert_eq!(typed, b"before", "{output:?}");
 }
 
 // spec(ap attach): If the run has finished or doesn't exist, `ap attach` says so on standard error and exits with status 125.

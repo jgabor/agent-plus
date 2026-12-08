@@ -987,11 +987,12 @@ fn ap_attach_shares_an_interactive_run_with_a_second_terminal() {
     run.wait_for("typed still here");
     assert_eq!(only_run(&scratch), name);
 
-    // `Ctrl-]` leaves `ap attach`, and the run goes on. In `ap run`'s
-    // terminal, the harness gets it.
+    // `Ctrl-]` leaves `ap attach`, which puts its terminal back, and the run
+    // goes on. In `ap run`'s terminal, the harness gets it.
     let mut left = Interactive::attach(&scratch, &name, size(24, 80));
     left.controller.write_all(b"\x1d").unwrap();
     assert_eq!(left.exit_status().code(), Some(0));
+    assert!(!left.raw(), "{:?}", left.screen());
     run.type_line("\x1dpassed");
     run.wait_for("typed \x1dpassed");
     assert_eq!(only_run(&scratch), name);

@@ -2131,7 +2131,10 @@ fn an_interrupted_write_leaves_your_file_as_it_was() {
     assert_eq!(scratch.read("big"), "yours\n");
     assert!(scratch.runs().has_pending(&run).unwrap());
     let names = scratch.names("");
-    assert!(names.iter().any(|name| name.starts_with(".ap-")), "{names:?}");
+    assert!(
+        names.iter().any(|name| name.starts_with(".ap-")),
+        "{names:?}"
+    );
     let output = scratch.ap(&["apply", &run]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let sealed = mode(&share.join("b"));
@@ -2147,7 +2150,7 @@ fn an_interrupted_write_leaves_your_file_as_it_was() {
 /// An `ap apply` killed while it writes a file in a directory the agent
 /// made in place of yours leaves a copy there. The next one removes it
 /// before it looks for what you put beneath the directory since, so it
-/// doesn't report the copy as yours.
+/// doesn't report the copy as yours, and neither does `ap diff` before it.
 // spec(SHARE): An `ap apply` killed while it writes a file can leave a copy of it in the same directory, and the next `ap apply` of the run removes the copy.
 #[test]
 fn an_interrupted_write_in_a_directory_the_agent_made_again_lands_later() {
@@ -2170,7 +2173,15 @@ fn an_interrupted_write_in_a_directory_the_agent_made_again_lands_later() {
 
     assert_eq!(output.status.signal(), Some(libc::SIGXFSZ));
     let names = scratch.names("e");
-    assert!(names.iter().any(|name| name.starts_with(".ap-")), "{names:?}");
+    assert!(
+        names.iter().any(|name| name.starts_with(".ap-")),
+        "{names:?}"
+    );
+    let output = scratch.ap(&["diff", &run]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let shown = stdout(&output);
+    let named: Vec<&str> = shown.lines().filter(|line| line.contains(".ap-")).collect();
+    assert_eq!(named, Vec::<&str>::new());
     let output = scratch.ap(&["apply", &run]);
     assert_eq!(stdout(&output), "");
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));

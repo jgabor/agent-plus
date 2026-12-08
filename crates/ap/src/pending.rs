@@ -1064,6 +1064,11 @@ impl Share<'_> {
         if let Some(replacing) = &replacing {
             paths.extend(replacing.stays(&records));
         }
+        // What a stopped `ap apply` left beside your files, which the next
+        // one removes.
+        for temp in self.read(LANDED)?.temps {
+            paths.remove(&temp);
+        }
         for path in paths {
             match verdict(&records, &landed, &host, &ignore, landing, self.dir, &path)? {
                 Verdict::History | Verdict::Landed => continue,

@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 
 /// Adds a space, then `bytes` quoted, with `\"`, `\\`, and `\xNN` for a
@@ -98,12 +98,57 @@ pub fn mode(word: &[u8]) -> Option<u32> {
         .filter(|mode| mode & !0o7777 == 0)
 }
 
-/// How much of `text`, a share's records, counts: each whole line. A last
-/// line with no newline is one a server stopped writing.
-pub fn counted(text: &[u8], _holds: impl Fn(&[u8], u64) -> bool) -> usize {
-    text.iter()
-        .rposition(|&byte| byte == b'\n')
-        .map_or(0, |end| end + 1)
+/// How much of `text`, a share's records, counts, as each reader reads
+/// them. A last line with no newline is one a server stopped writing. The
+/// records of a move come as one group, after a `MOVE` record that says
+/// where the move puts a copy in the tree, the copy's inode, and how many
+/// records follow, and a server writes the group before it moves the copy.
+/// So a group counts once it is whole, and a last group only once `holds`
+/// says that the tree holds that inode at that path. A server that stopped
+/// before it moved the copy leaves the records as they were.
+pub fn counted(text: &[u8], holds: impl Fn(&[u8], u64) -> bool) -> usize {
+    let mut counted = 0;
+    // The last group, where it starts and what it moves, while nothing
+    // follows it.
+    let mut last = None;
+    // How many records of the group that is being read are still to come.
+    let mut left = 0;
+    let mut start = 0;
+    for line in text.split_inclusive(|&byte| byte == b'\n') {
+        let end = start + line.len();
+        let Some(line) = line.strip_suffix(b"\n") else {
+            break;
+        };
+        match (left, moved(line)) {
+            (0, Some((path, ino, count))) => {
+                last = Some((start, path, ino));
+                left = count;
+            }
+            (0, None) => last = None,
+            _ => left -= 1,
+        }
+        if left == 0 {
+            counted = end;
+        }
+        start = end;
+    }
+    match last {
+        Some((start, path, ino)) if counted > start && !holds(&path, ino) => start,
+        _ => counted,
+    }
+}
+
+/// The path, the inode, and the count of a `MOVE` record.
+fn moved(line: &[u8]) -> Option<(Vec<u8>, u64, u64)> {
+    let mut words = Words::new(line);
+    if words.bare()? != b"MOVE" {
+        return None;
+    }
+    let path = words.quoted().filter(|path| valid_path(path))?;
+    let ino = number(words.bare()?)?;
+    let count = number(words.bare()?)?;
+    words.end()?;
+    Some((path, ino, count))
 }
 
 /// Whether `path` names something beneath a share's root: names joined by
@@ -119,8 +164,8 @@ pub fn valid_path(path: &[u8]) -> bool {
 /// Removes each of `paths` that is there, with everything beneath it, from
 /// the share of kept state in the directory `state`, for every server that
 /// starts after this: from its tree, after a `DELETE` record for it. It
-/// holds the records' `flock` meanwhile, as a server does, and drops a last
-/// record that a server stopped writing first, as the next server would.
+/// holds the records' `flock` meanwhile, as a server does, and first drops
+/// what of the records doesn't count, as the next server would.
 pub fn forget(state: &Path, paths: &[&[u8]]) -> io::Result<()> {
     let tree = state.join("tree");
     let at = |path: &[u8]| tree.join(OsStr::from_bytes(path));
@@ -136,10 +181,9 @@ pub fn forget(state: &Path, paths: &[&[u8]]) -> io::Result<()> {
         .open(state.join("records"))?;
     records.lock()?;
     let text = fs::read(state.join("records"))?;
-    let whole = text
-        .iter()
-        .rposition(|&byte| byte == b'\n')
-        .map_or(0, |end| end + 1);
+    let whole = counted(&text, |path, ino| {
+        fs::symlink_metadata(at(path)).is_ok_and(|copy| copy.ino() == ino)
+    });
     records.set_len(whole as u64)?;
     let mut lines = Vec::new();
     for path in &there {
@@ -157,4 +201,51 @@ pub fn forget(state: &Path, paths: &[&[u8]]) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_move_counts_once_its_group_is_whole_and_the_tree_shows_it() {
+        let before = "FILE \"a\" 644\n";
+        let group = "MOVE \"b\" 7 2\nFILE \"b\" 644\nDELETE \"a\"\n";
+        let moved = |path: &[u8], ino| path == b"b" && ino == 7;
+        let unmoved = |_: &[u8], _| false;
+        let asked = std::cell::Cell::new(false);
+        let asking = |_: &[u8], _| {
+            asked.set(true);
+            false
+        };
+        let cases: [(String, &dyn Fn(&[u8], u64) -> bool, usize); 6] = [
+            (format!("{before}FILE \"half"), &moved, before.len()),
+            (
+                format!("{before}{group}"),
+                &moved,
+                before.len() + group.len(),
+            ),
+            (format!("{before}{group}"), &unmoved, before.len()),
+            (
+                format!("{before}MOVE \"b\" 7 2\nFILE \"b\" 644\n"),
+                &moved,
+                before.len(),
+            ),
+            (
+                format!("{before}MOVE \"b\" 7 2\nFILE \"b\" 6"),
+                &moved,
+                before.len(),
+            ),
+            (
+                format!("{group}{before}"),
+                &asking,
+                group.len() + before.len(),
+            ),
+        ];
+        for (text, holds, len) in cases {
+            assert_eq!(counted(text.as_bytes(), holds), len, "{text:?}");
+        }
+        // Only a last group may be one whose move didn't happen.
+        assert!(!asked.get());
+    }
 }

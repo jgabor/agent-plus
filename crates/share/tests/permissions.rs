@@ -232,6 +232,8 @@ fn renaming_a_directory_above_a_denied_path_or_a_symlink_at_or_above_it_fails() 
         ("-write:4", "secrets/inner"),
         ("-write:4", "build/out"),
         ("-read:3", "cache"),
+        ("-write:3", "made/out"),
+        ("+write:5", "made/out"),
     ];
     // Each mode that can change the share gets a project of its own.
     for mode in 1..3 {
@@ -242,10 +244,19 @@ fn renaming_a_directory_above_a_denied_path_or_a_symlink_at_or_above_it_fails() 
         // the denied path anywhere.
         assert_eq!(guest.symlink(1, b"build", b"elsewhere"), Err(EACCES));
         assert_eq!(guest.symlink(1, b"cache", b"elsewhere"), Err(EACCES));
-        // Beside the rules, renames and symlinks work as they did.
+        // Beside the rules, renames and symlinks work as they did, and a
+        // file found before a rename can still be opened.
         let secrets = guest.walk("secrets").unwrap();
+        let key = guest.walk("secrets/key").unwrap();
         assert_eq!(guest.rename(secrets, b"key", secrets, b"moved", 0), 0);
+        let handle = guest.open(key, 0).unwrap();
+        guest.release(handle);
         guest.symlink(1, b"latest", b"elsewhere").unwrap();
+        // Of two rules for `made/out`, as two guest paths can give, the one
+        // for the longer path allows it, so nothing beneath `made` is denied.
+        let made = guest.mkdir(1, b"made").unwrap();
+        guest.mkdir(made, b"out").unwrap();
+        assert_eq!(guest.rename(1, b"made", 1, b"built", 0), 0);
         drop(guest);
         assert_eq!(
             fs::read(tree.root.join("secrets/inner/deep")).unwrap(),
@@ -257,6 +268,7 @@ fn renaming_a_directory_above_a_denied_path_or_a_symlink_at_or_above_it_fails() 
 }
 
 // spec(PERMISSIONS): Renaming or hard-linking a file to a denied path, or to a path above one, fails as well.
+// spec(PERMISSIONS): A path counts as denied here whether a `read` rule or a `write` rule denies it.
 #[test]
 fn renaming_or_hard_linking_a_file_to_a_denied_path_or_above_one_fails() {
     let rules = [

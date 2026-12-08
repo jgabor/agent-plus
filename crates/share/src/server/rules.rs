@@ -15,11 +15,11 @@
 //! and reading its attributes, are neither.
 //!
 //! Renaming, hard-linking, and making a symlink are refused, too, when the
-//! rules deny reading or changing the old path or the new one, or anything
-//! beneath either. So a file can't leave its rule behind, and no other file
-//! can take its place. Whatever a rename moves, then, the rules allow
-//! everything at its old path and at its new one, so a node can keep the
-//! path it was given.
+//! rules deny reading or changing anything at or beneath the path of the
+//! file renamed or linked, or the path made. So a file can't leave its rule
+//! behind, and no other file can take its place. Whatever a rename moves,
+//! then, the rules allow everything at its old path and at its new one, so
+//! a node can keep the path it was given.
 
 use std::collections::BTreeMap;
 
@@ -96,12 +96,12 @@ impl Rules {
     }
 
     /// Refuses `path` unless the rules allow reading and changing it, and
-    /// everything beneath it. A `-` rule that wins anywhere wins at its own
-    /// path, so beneath `path`, only those paths need checking.
+    /// everything beneath it. A rule that denies anywhere denies at its own
+    /// path, so beneath `path`, only the rules' paths need checking.
     fn check_tree(&self, path: &[u8]) -> Result<(), i32> {
         let denied = |rule: &Rule| {
             let at = rule.path.to_bytes();
-            !rule.allow && beneath(at, path) && !self.allow(at, rule.write)
+            beneath(at, path) && !self.allow(at, rule.write)
         };
         match self.rules.iter().any(denied) {
             true => Err(libc::EACCES),

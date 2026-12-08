@@ -151,10 +151,10 @@ pub fn own(harness: Harness, format: Format) -> bool {
     )
 }
 
-/// The files and folders that `harness` would read a component of a plugin
-/// in its own format from, each with how many folders below it the harness
-/// could reach one: below `skills`, only the folder of a skill, because
-/// what is inside it is the skill's own.
+/// The files and folders where a plugin in `harness`'s own format keeps a
+/// component by default, each with how many folders below it one can be:
+/// below `skills`, only the folder of a skill, because what is inside it
+/// is the skill's own.
 pub fn own_places(harness: Harness) -> impl Iterator<Item = (&'static str, usize)> {
     let places: &[&str] = match harness {
         Harness::Claude => &CLAUDE_LOCATIONS,

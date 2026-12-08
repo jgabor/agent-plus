@@ -199,10 +199,10 @@ impl Layer {
     /// With names, it is a marketplace, read from the harness's own manifest
     /// first, and the names pick its entries, each a directory in it. A
     /// plugin in the harness's own format is put there as it is, with the
-    /// manifest the adapter gives one that needs it, unless the harness
-    /// would read a component through a symlink in it, and one in another
+    /// manifest the adapter gives one that needs it, and one in another
     /// format as [`crate::adapter::plugin::translate`] renders it, as
-    /// SPEC.md's `PLUGIN` says. The layer's warnings name each component
+    /// SPEC.md's `PLUGIN` says. A symlink where a plugin in the harness's
+    /// own format keeps a component is an error. The layer's warnings name each component
     /// the harness has no equivalent for.
     pub fn plugins(
         source: &str,
@@ -331,16 +331,15 @@ impl Layer {
                 extensions::plugin::read(&name, paths, harness, |path| read(&inside(path)))
                     .map_err(|error| plugin_error(error, |path| at(&inside(path)), &shown))?;
             if crate::adapter::plugin::own(harness, plugin.format) {
-                // The plugin goes in as it is, so the harness would read a
+                // The plugin goes in as it is, so the harness could read a
                 // component through a symlink that the reader didn't follow.
                 let link = crate::adapter::plugin::own_places(harness)
                     .find_map(|(place, depth)| symlink_at(&tree, place, depth));
                 if let Some(link) = link {
                     return Err(io::Error::other(format!(
-                        "{}: {} would read a component of the plugin `{}` through this \
-                         symlink, and `ap` reads none through one",
+                        "{}: the plugin `{}` keeps components here, and `ap` reads none \
+                         through a symlink",
                         at(&inside(&String::from_utf8_lossy(&link))),
-                        crate::adapter::reserved(harness).harness,
                         plugin.name
                     )));
                 }

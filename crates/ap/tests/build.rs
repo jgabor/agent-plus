@@ -6523,7 +6523,7 @@ fn a_plugin_the_reader_rejects_fails_and_names_its_line_and_file() {
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
-// spec(PLUGIN): In a plugin in the harness's own format, which `ap` installs as it is, a symlink at or above a file or folder that the harness would read a component from, such as `hooks -> elsewhere`, or in such a folder, such as `skills/<name> -> elsewhere`, is an error that names it, because `ap` reads no component through a symlink.
+// spec(PLUGIN): In a plugin in the harness's own format, which `ap` installs as it is, a symlink at or above a file or folder where that format keeps a component by default, such as `hooks -> elsewhere`, or in such a folder, such as `skills/<name> -> elsewhere`, is an error that names it, because `ap` reads no component through a symlink.
 // spec(PLUGIN): A symlink inside a skill's folder is a file of the skill, and stays.
 #[test]
 fn a_symlink_to_a_component_of_a_plugin_in_the_harness_s_own_format_fails() {

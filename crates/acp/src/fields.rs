@@ -1,12 +1,12 @@
-//! Reads the members of a JSON object strictly, and writes a [`Value`] back
-//! as JSON text.
+//! Reads the members of a JSON object strictly, and builds the members of
+//! one to write.
 //!
 //! A member that is absent or `null` is missing, because ACP writes an
 //! optional member either way. A member of the wrong type is refused, and a
 //! member that no reader asks for is ignored, so a newer minor version of ACP
 //! reads.
 
-use extensions::json::{self, Value};
+use extensions::json::Value;
 
 /// Why a message's members aren't what its method takes, naming the member.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,56 +236,4 @@ pub(crate) fn number(number: i64) -> Value {
 
 pub(crate) fn strings(texts: &[String]) -> Value {
     Value::Array(texts.iter().map(|text| string(text)).collect())
-}
-
-/// How deeply arrays and objects may nest, as the JSON reader in
-/// `extensions::json` allows. A test holds the two to the same limit.
-pub(crate) const MAX_DEPTH: usize = 64;
-
-/// `value` as JSON text on one line: a string escapes every control
-/// character, so no line feed is written. `None` if arrays and objects nest
-/// deeper than [`MAX_DEPTH`], which the reader would refuse. A number is
-/// written as its text, as the reader keeps it.
-pub(crate) fn write(value: &Value) -> Option<String> {
-    let mut text = String::new();
-    write_into(value, &mut text, 0).then_some(text)
-}
-
-/// Writes `value`, which `depth` arrays and objects hold, and returns
-/// whether it nests within [`MAX_DEPTH`].
-fn write_into(value: &Value, text: &mut String, depth: usize) -> bool {
-    match value {
-        Value::Null => text.push_str("null"),
-        Value::Bool(value) => text.push_str(if *value { "true" } else { "false" }),
-        Value::Number(number) => text.push_str(number),
-        Value::String(string) => text.push_str(&json::string(string)),
-        Value::Array(_) | Value::Object(_) if depth >= MAX_DEPTH => return false,
-        Value::Array(values) => {
-            text.push('[');
-            for (at, value) in values.iter().enumerate() {
-                if at > 0 {
-                    text.push(',');
-                }
-                if !write_into(value, text, depth + 1) {
-                    return false;
-                }
-            }
-            text.push(']');
-        }
-        Value::Object(members) => {
-            text.push('{');
-            for (at, (name, value)) in members.iter().enumerate() {
-                if at > 0 {
-                    text.push(',');
-                }
-                text.push_str(&json::string(name));
-                text.push(':');
-                if !write_into(value, text, depth + 1) {
-                    return false;
-                }
-            }
-            text.push('}');
-        }
-    }
-    true
 }

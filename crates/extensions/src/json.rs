@@ -3,7 +3,8 @@
 //! and for what a program in the guest sends the built-in MCP server. It
 //! reads RFC 8259 JSON into a [`Value`], and keeps a number as its text,
 //! because nothing `ap` reads needs its value. [`text`] writes a [`Value`]
-//! as JSON, and [`string`] writes a JSON string.
+//! as JSON, [`line`] writes one on one line that the reader takes, and
+//! [`string`] writes a JSON string.
 
 /// A JSON value. An object keeps each of its members in order, even one
 /// whose name came before, so that a reader can refuse it.
@@ -125,6 +126,25 @@ pub fn text(value: &Value, layout: Layout) -> String {
     let mut text = String::new();
     write(&mut text, value, layout, 0);
     text
+}
+
+/// `value` as JSON on one line, as [`Layout::Compact`] lays it out, or
+/// `None` if its arrays and objects nest deeper than [`parse`] reads. No line
+/// ends inside it, because [`string`] escapes each control character.
+pub fn line(value: &Value) -> Option<String> {
+    within(value, MAX_DEPTH).then(|| text(value, Layout::Compact))
+}
+
+/// Whether the arrays and objects in `value` nest no more than `depth` deep.
+/// It looks no deeper than that.
+fn within(value: &Value, depth: usize) -> bool {
+    match value {
+        Value::Array(values) => depth > 0 && values.iter().all(|value| within(value, depth - 1)),
+        Value::Object(members) => {
+            depth > 0 && (members.iter()).all(|(_, value)| within(value, depth - 1))
+        }
+        _ => true,
+    }
 }
 
 /// Writes `value`, which is `depth` levels in, at the end of `text`, as
@@ -457,5 +477,40 @@ mod tests {
         let deep = |depth: usize| "[".repeat(depth) + &"]".repeat(depth);
         assert!(parse(&deep(MAX_DEPTH)).is_some());
         assert_eq!(parse(&deep(MAX_DEPTH + 1)), None);
+    }
+
+    /// A value of `depth` arrays and objects, one inside the next, with an
+    /// array outermost, and text that has line ends in the innermost. The
+    /// innermost is an array if `depth` is odd, and an object if it is even.
+    fn nested(depth: usize) -> Value {
+        let text = Value::String("one\ntwo\r\u{85}\u{2028}three".to_string());
+        (0..depth).fold(text, |inner, level| match (depth - level) % 2 {
+            0 => Value::Object(vec![("a\nb".to_string(), inner)]),
+            _ => Value::Array(vec![Value::Null, inner]),
+        })
+    }
+
+    /// The reader takes what [`line`] writes, which ends no line, and
+    /// [`line`] refuses what nests deeper than the reader takes, whether
+    /// the array or object past the limit is the first or a later one.
+    #[test]
+    fn writes_one_line_that_the_reader_takes() {
+        let value = nested(MAX_DEPTH);
+        let written = line(&value).unwrap();
+        assert!(!written.contains(['\n', '\r', '\u{85}']), "{written}");
+        assert_eq!(written, text(&value, Layout::Compact));
+        assert_eq!(parse(&written), Some(value));
+        let member = |name: &str, value| (name.to_string(), value);
+        for deeper in [
+            nested(MAX_DEPTH + 1),
+            Value::Array(vec![nested(MAX_DEPTH - 1), nested(MAX_DEPTH)]),
+            Value::Object(vec![
+                member("a", nested(MAX_DEPTH - 1)),
+                member("b", nested(MAX_DEPTH)),
+            ]),
+        ] {
+            assert_eq!(parse(&text(&deeper, Layout::Compact)), None);
+            assert_eq!(line(&deeper), None);
+        }
     }
 }

@@ -36,8 +36,8 @@ jobs:
       - uses: ./.github/actions/runner-setup
       # The compositor links libxkbcommon, which HARNESS.md's C floor allows
       # it and no other crate. The desktop's checks give their guests the
-      # host's XWayland, which the compositor starts, and the libEGL it loads,
-      # which XWayland doesn't pull in without its recommends.
+      # host's XWayland, which the compositor starts, and the libEGL that
+      # XWayland loads as it runs. XWayland's package doesn't bring libEGL.
       - name: Install libxkbcommon's development files, XWayland, and libEGL
         run: |
           sudo apt-get update

@@ -1473,8 +1473,8 @@ moves to another model.
   from (see [Build](#build)), and says so in one line on standard error.
   For a called run, that is the `ap` of the first run in its chain.
 - Where that directory has no lockfile, `ap` writes nothing.
-- When `ap` can't write the line, it says so on standard error, and the run
-  goes on.
+- When `ap` can't read the lockfile or write the line, it says so on
+  standard error, and the run goes on.
 - A session reads the lockfile when its harness reports, so it compares with
   the lockfile as it is then, such as after a `git pull`, with no rebuild.
 - When the harness reports the model that the lockfile holds, `ap` changes
@@ -1482,13 +1482,14 @@ moves to another model.
 - When the harness reports another model than the lockfile holds, the run
   goes on. `ap` prints one line on standard error that names the run, both
   models, and `ap update`, and the lockfile stays as it is.
-- A session neither records nor compares a model when the lockfile names
-  another harness than the agent's, or when its `MODEL` line holds another
-  name than the agent was built with.
+- A session neither records nor compares a model when the lockfile doesn't
+  name the agent's harness, or when its `MODEL` line doesn't hold the name
+  that the agent was built with, or `-` for an agent with none.
 - A recorded model changes nothing that a run passes to the harness.
 - A reported model's name is 1 to 256 bytes of printable ASCII, with no
   space. `ap` neither records nor compares any other report, and says so on
-  standard error.
+  standard error. Any reported name that `ap` shows is escaped as approval
+  prompts are (see [Grants](#grants)).
 - An interactive or a headless `ap run` neither records nor compares a
   model.
 

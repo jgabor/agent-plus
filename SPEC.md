@@ -453,6 +453,8 @@ directory) and writes an image into the local store.
   address, gets no rule, because a connection to it never leaves the
   guest. A host that a variable stands for, as in
   `https://${MCP_HOST}/mcp`, isn't listed, because only a run knows it.
+  Neither is the host of a server that the harness doesn't register, such
+  as an `sse` server on Codex.
 - **Working directory.** The working directory can depend on how many
   directories an Agentfile has (see [Run](#run)). To tell directories from
   files, `ap build` checks every share source, so a missing source is a

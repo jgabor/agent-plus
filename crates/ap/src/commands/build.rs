@@ -55,8 +55,8 @@ use std::rc::Rc;
 
 use super::run::Mount;
 use agentfile::{
-    Auth, Error, Files, Grants, GuestPath, Harness, Instruction, Mcp, Network, Policy, Secrets,
-    Settings, Source, Sources, State, Text,
+    Auth, Error, Files, Grants, GuestPath, Harness, Instruction, Mcp, Network, Policy, Scheme,
+    Secrets, Settings, Source, Sources, State, Text,
 };
 use ap::add;
 use ap::fetch::{self, Client, Pin};
@@ -1397,13 +1397,15 @@ fn reached(transport: &Transport) -> Option<Blocked> {
     match Asked::read(authority).ok()? {
         Asked::Name { name, .. } => Some(Blocked::Lookup(name)),
         Asked::Address { address, port } => {
+            // `wss` has the port of `https`, and `ws` that of `http`.
             let secure = ["https", "wss"]
                 .iter()
                 .any(|it| scheme.eq_ignore_ascii_case(it));
+            let scheme = if secure { Scheme::Https } else { Scheme::Http };
             Some(Blocked::Connection {
                 name: None,
                 address,
-                port: port.unwrap_or(if secure { 443 } else { 80 }),
+                port: port.unwrap_or(scheme.port()),
             })
         }
     }

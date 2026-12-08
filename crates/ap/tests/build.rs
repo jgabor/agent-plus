@@ -7705,3 +7705,45 @@ fn a_host_that_no_rule_alone_would_allow_gets_no_rule() {
         "{out}"
     );
 }
+
+// spec(Build): Neither is the host of a server that the harness doesn't register, such as an `sse` server on Codex.
+#[test]
+fn a_server_the_harness_doesn_t_register_has_no_host_listed() {
+    let scratch = Scratch::new("hosts-unregistered");
+    let dir = scratch.project(
+        "notes",
+        "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\nPLUGIN ./tools\n",
+    );
+    mcp_source(
+        &dir.join("servers"),
+        ".mcp.json",
+        r#"{"mcpServers": {
+          "events": {"type": "sse", "url": "https://events.example.com/sse"},
+          "socket": {"type": "ws", "url": "wss://socket.example.com/ws"},
+          "docs": {"type": "http", "url": "https://mcp.example.com/mcp"}
+        }}"#,
+    );
+    plugin_with_servers(
+        &dir.join("tools"),
+        r#"{"stream": {"type": "sse", "url": "https://stream.example.com/sse"}}"#,
+    );
+    let out = scratch.build(&dir, &[]);
+    assert_eq!(host_lines(&out), ["host mcp.example.com"], "{out}");
+
+    // Claude Code registers them all.
+    scratch.write_agentfile(
+        &dir,
+        "AGENT claude\nOS minimal\nMCP ./servers\nPLUGIN ./tools\n",
+    );
+    let out = scratch.build(&dir, &[]);
+    assert_eq!(
+        host_lines(&out),
+        [
+            "host events.example.com",
+            "host mcp.example.com",
+            "host socket.example.com",
+            "host stream.example.com",
+        ],
+        "{out}"
+    );
+}

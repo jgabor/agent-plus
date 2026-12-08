@@ -3,12 +3,13 @@
 > **Status: draft.** Nothing described here is implemented. Items marked
 > *Proposed* are design proposals that still need review.
 
-Agent+ builds agents from the instructions in an Agentfile. An Agentfile is
-a text file that declares which coding-agent harness to run, what the agent
-knows, what it can reach, and what it may keep. `ap build` turns an
-Agentfile into an image in the local store. `ap run` starts that image in an
-isolated Linux microVM.
+Agent+ builds agents from the instructions in an
+Agentfile. <!-- waived: term -->An Agentfile is a text file that declares which
+coding-agent harness to run, what the agent knows, what it can reach, and what
+it may keep. `ap build` turns an Agentfile into an image in the local store.
+`ap run` starts that image in an isolated Linux microVM.
 
+<!-- waived: intro -->
 This page describes the instructions you can use in an Agentfile.
 
 ## Overview
@@ -64,15 +65,16 @@ endings are normalized to LF when the file is read.
 INSTRUCTION arguments
 ```
 
-- Instructions are case-insensitive. By convention they are uppercase.
+- Instructions are case-insensitive. <!-- waived: advice -->By convention they
+  are uppercase.
 - Each instruction occupies one line. Text values may continue in a fenced
   block (see [Text values](#text-values)).
 - A line whose first non-whitespace character is `#` is a comment. There are
   no trailing comments: a `#` anywhere else is part of the argument, because
   prompts, URLs, and paths contain `#`.
 - Blank lines are ignored outside fenced blocks.
-- There is no line continuation. Use a fenced block for long text, or repeat
-  the instruction.
+- There is no line continuation. <!-- waived: advice -->Use a fenced block for
+  long text, or repeat the instruction.
 - `AGENT` must be the first instruction, and it appears exactly once.
 - Unknown instructions, and a non-repeatable instruction that appears twice,
   are errors.
@@ -134,6 +136,7 @@ SYSTEM ./prompts/system.md
 PROMPT "/review"
 ```
 
+<!-- waived: example -->
 Here `/review` is a slash command, so it is quoted. Unquoted, `ap build`
 would look for a file named `/review` and fail.
 
@@ -194,10 +197,10 @@ Host paths appear in text paths, `ADD`, `SHARE`, and local sources. They
 resolve like this:
 
 - A relative path resolves against the directory that contains the
-  Agentfile. That directory is the build context. If the Agentfile is a
-  symlink, the build context is the directory of the file it links to, and
-  the agent is named after that directory. The build reads and writes the
-  lockfile there, and where its errors and approval prompt name the
+  Agentfile. <!-- waived: term -->That directory is the build context. If the
+  Agentfile is a symlink, the build context is the directory of the file it
+  links to, and the agent is named after that directory. The build reads and
+  writes the lockfile there, and where its errors and approval prompt name the
   Agentfile, they show the path of the file it links to. A link is an error
   unless the `Agentfile` in that directory leads to the same file.
 - `~/` is your home directory on the host.
@@ -205,8 +208,8 @@ resolve like this:
 - Before any check, host paths are canonicalized: `.` and `..` are resolved
   and symlinks are followed, including a symlink you name directly. A
   symlink inside the build context that points outside it counts as
-  outside. Symlinks found inside a directory that `ADD` copies are handled
-  differently (see [ADD](#add)).
+  outside. <!-- waived: pointer -->Symlinks found inside a directory that `ADD`
+  copies are handled differently (see [ADD](#add)).
 - After the check, `ap` opens the canonical path it checked, refusing
   symlinks along the way, and reads or shares it only through that open
   handle. If a symlink was swapped in after the check, the build or run
@@ -237,8 +240,9 @@ Destination rules:
   is inside one of them is an error.
   - System directories: `/bin`, `/boot`, `/dev`, `/etc`, `/lib*`, `/proc`,
     `/run`, `/sbin`, `/sys`, `/usr`
-  - Harness configuration directories, such as `~/.claude` and `~/.codex`.
-    Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`, and `PERSIST` instead.
+  - Harness configuration directories, such as `~/.claude` and
+    `~/.codex`. <!-- waived: pointer -->Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`,
+    and `PERSIST` instead.
 
 ### Variables
 
@@ -271,8 +275,8 @@ end, so it may contain `/`, as in `torvalds/linux@v6.12` or
 `https://codeberg.org/forgejo/forgejo@release/v1`.
 
 Every ref resolves to a commit at build time and is recorded in the
-lockfile. A local path is useful when you develop a plugin or skill and want
-to try it in a sandbox.
+lockfile. <!-- waived: advice -->A local path is useful when you develop a
+plugin or skill and want to try it in a sandbox.
 
 `ap build` captures a local path as [`ADD`](#add) captures a directory.
 
@@ -302,6 +306,7 @@ signs in only with your ssh-agent, and reads none of your ssh configuration.
 
 ## Grants
 
+<!-- waived: term -->
 Grants are what an Agentfile asks of your host. `ap` asks you to approve
 them before it uses them.
 
@@ -323,8 +328,8 @@ How approval works:
   inherits it.
 - A later build that **widens** a grant asks again and shows what changed.
   It doesn't matter who edited the Agentfile, so a wider grant that arrives
-  through `git pull` or `ap apply` is caught at your next build. These
-  changes widen a grant.
+  through `git pull` or `ap apply` is caught at your next
+  build. <!-- waived: intro -->These changes widen a grant.
   - a host path outside the build context that you haven't approved,
     including an approved path whose canonical location changed
   - write access (`rw`) to a path that didn't have it
@@ -355,8 +360,8 @@ How approval works:
   asks its control API client instead (see [Questions](#questions)).
   `--approve=<file>`, on `ap build` and `ap run`, approves exactly the
   grants listed in `<file>`, in the format that `ap inspect --grants`
-  prints, and fails if the Agentfile asks for more. In CI, keep that file
-  where the code under test can't change it.
+  prints, and fails if the Agentfile asks for more. <!-- waived: advice -->In
+  CI, keep that file where the code under test can't change it.
 - Approval prompts escape control characters and bidirectional overrides
   in paths, names, and hosts, so a grant shows as it is. `ap diff`,
   `ap logs`, and `ap trace` do the same for names that an agent chose.
@@ -435,9 +440,10 @@ directory) and writes an image into the local store.
   Agentfile's `MODEL` gives, or `-` for none, and while the lockfile's
   harness is the one that `AGENT` names, at any version. Otherwise, the
   build drops the line. `ap update` drops it too, so the next session
-  records the model again. Commit the lockfile for reproducible builds.
-  Apart from the model that a session records, the lockfile covers what
-  `ap` installs at build time, not what the agent downloads while it runs.
+  records the model again. <!-- waived: advice -->Commit the lockfile for
+  reproducible builds. <!-- waived: summary -->Apart from the model that a
+  session records, the lockfile covers what `ap` installs at build time, not
+  what the agent downloads while it runs.
 - **No compiler.** `ap build` assembles layers. It never invokes a
   compiler. An Agentfile with no remote source needs nothing beyond the
   `ap` binary to build (see [Host requirements](#host-requirements)).
@@ -464,6 +470,7 @@ directory) and writes an image into the local store.
   `https://${MCP_HOST}/mcp`, isn't listed, because only a run knows it.
   Neither is the host of a server that the harness doesn't register, such
   as an `sse` server on Codex.
+  <!-- waived: pointer -->
 - **Working directory.** The working directory can depend on how many
   directories an Agentfile has (see [Run](#run)). To tell directories from
   files, `ap build` checks every share source, so a missing source is a
@@ -511,6 +518,7 @@ directory) and writes an image into the local store.
   3. the Agentfile's only directory `SHARE` or `REPO`
   4. `/home/agent`
 
+  <!-- waived: vendor -->
   Harnesses read project instructions and settings from their working
   directory, and Claude Code keys session history by its path. The Codex
   adapter marks every share as trusted (`trust_level = "trusted"`), so
@@ -583,8 +591,8 @@ directory) and writes an image into the local store.
   that arrives while one is open is dropped. On yes, `ap` starts your host's
   opener, `xdg-open` on Linux, with the URL as its one argument and no
   shell. When `ap run` has no terminal, it opens nothing. A headless run
-  opens nothing either, because it reads none of your keys.
-  Sign-in pages often redirect to a local callback
+  opens nothing either, because it reads none of your
+  keys. <!-- waived: vendor -->Sign-in pages often redirect to a local callback
   (`http://localhost:<port>` or `http://127.0.0.1:<port>`). When the URL
   names such a callback as its `redirect_uri`, as the harness's own sign-in
   page and an MCP server's OAuth page do, `ap` binds that callback
@@ -632,21 +640,25 @@ directory) and writes an image into the local store.
 
 ## Commands
 
-This section lists every `ap` command. Where another section specifies a
-command, its entry points there.
+<!-- waived: intro -->
+This section lists every `ap` command. <!-- waived: intro -->Where another
+section specifies a command, its entry points there.
 
 ### ap init
 
-`ap init [dir]` writes an Agentfile into `dir`. [AUTH](#auth),
-[NETWORK](#network), and [POLICY](#policy) say which lines it writes.
+`ap init [dir]` writes an Agentfile into `dir`. <!-- waived: pointer -->
+[AUTH](#auth), [NETWORK](#network), and [POLICY](#policy) say which lines it
+writes.
 
 ### ap build
 
+<!-- waived: pointer -->
 [Build](#build) specifies `ap build`. `ap build --exe` exports an agent as a
 standalone executable.
 
 ### ap update
 
+<!-- waived: pointer -->
 [Build](#build) specifies `ap update`.
 
 ### ap fmt
@@ -901,7 +913,8 @@ It runs three parts, in this order:
 
 `ap inspect <agent>` shows an agent's layers and its approved grants: shares,
 host environment variables, secrets, git credentials, network policy, and the
-agents it may call. [Grants](#grants) specifies `ap inspect --grants`.
+agents it may call. <!-- waived: pointer -->[Grants](#grants) specifies
+`ap inspect --grants`.
 
 `ap inspect <agent> --network=<destination>` says whether the agent may reach
 a destination, without a run:
@@ -937,16 +950,17 @@ $ ap inspect myagent --network=https://gist.github.com/x
 
 ### ap rm
 
-`ap rm <agent>` removes an agent and its persisted state. [Build](#build)
-says which layers it frees, and [SHARE](#share) says when it refuses.
-When it refuses, it lists the runs with pending changes, newest first.
-`ap rm --force` keeps an active run's pending changes, as it keeps the
-run's log. While a run of the agent is active, `ap rm` keeps the agent's
-persisted state, as it keeps the run's log, and a later `ap rm <agent>`
-removes it.
+`ap rm <agent>` removes an agent and its persisted
+state. <!-- waived: pointer -->[Build](#build) says which layers it frees, and
+[SHARE](#share) says when it refuses. When it refuses, it lists the runs with
+pending changes, newest first. `ap rm --force` keeps an active run's pending
+changes, as it keeps the run's log. While a run of the agent is active, `ap rm`
+keeps the agent's persisted state, as it keeps the run's log, and a later
+`ap rm <agent>` removes it.
 
 ### ap run
 
+<!-- waived: pointer -->
 [Run](#run) specifies `ap run`.
 
 ### ap ps
@@ -1003,8 +1017,8 @@ session's log from then on, as `ap logs` prints it, and sends no input.
 
 ### ap logs
 
-`ap logs <run>` shows a run's output and its network decisions.
-[Grants](#grants) says what it escapes.
+`ap logs <run>` shows a run's output and its network
+decisions. <!-- waived: pointer -->[Grants](#grants) says what it escapes.
 
 - It prints the run's output from its start, for an active run up to that
   moment, and exits 0.
@@ -1221,18 +1235,22 @@ powers the VM off if the harness hasn't exited 10 seconds later.
 
 ### ap diff
 
+<!-- waived: pointer -->
 [SHARE](#share) specifies `ap diff`.
 
 ### ap apply
 
+<!-- waived: pointer -->
 [SHARE](#share) specifies `ap apply`.
 
 ### ap discard
 
+<!-- waived: pointer -->
 [SHARE](#share) specifies `ap discard`.
 
 ### ap reset
 
+<!-- waived: pointer -->
 [PERSIST](#persist) specifies `ap reset <agent>`, and [Grants](#grants)
 specifies `ap reset <digest>`.
 
@@ -1247,8 +1265,8 @@ specifies `ap reset <digest>`.
 ### ap secret
 
 `ap secret set`, `ap secret show`, `ap secret ls`, and `ap secret rm` keep,
-show, list, and remove the commands that print secrets' values.
-[SECRET](#secret) says when a run reads them.
+show, list, and remove the commands that print secrets'
+values. <!-- waived: pointer -->[SECRET](#secret) says when a run reads them.
 
 ```
 ap secret set GITHUB_TOKEN --command 'pass show github/token'
@@ -1367,6 +1385,7 @@ it, and stay commands.
   Once each session's run has ended, it ends as that signal would.
 - A client connects to the socket and speaks ACP on it as on the standard
   input and output of `ap acp`: one JSON-RPC message per line, in UTF-8.
+  <!-- waived: why -->
 - ACP lets an implementation add a transport of its own, and asks that it be
   documented, which this list does.
 - Any process of yours can connect, as any can start `ap run`.
@@ -1419,8 +1438,10 @@ it, and stay commands.
   run, newest first, as `ap ps` lists them. Its fields are `run`, the run's
   name, `agent`, its agent's name, `started`, the time it started in RFC 3339
   format, and `caller`, the name of the run that called it, or `null`.
+  <!-- waived: why -->
 - ACP asks that an extension's names start with a domain that its author
   controls, and `_ap/` and `ap/` name none, which departs from that.
+  <!-- waived: why -->
 - Only `ap` answers on its socket and on `ap acp`, so another extension's
   name can't meet one of `ap`'s there.
 
@@ -1524,6 +1545,7 @@ An agent's files and commands stay in its VM.
 - `ap` starts none of the MCP servers that a client sends in `session/new`,
   and says so on standard error, because an agent's MCP servers come from its
   Agentfile and run in the guest (see [MCP](#mcp)).
+  <!-- waived: why -->
 - ACP says that every agent MUST be able to connect to a client's MCP servers
   over standard input and output, so this departs from ACP.
 - `ap` never sends ACP's requests to read a file, write a file, start a
@@ -1614,6 +1636,7 @@ A harness reports the model it uses in a session this way:
 | `codex` | The `model` in the result of `thread/start` |
 | A harness that speaks ACP itself | The current value of its configuration option whose category is `model`, in its answer to `session/new` |
 
+<!-- waived: vendor -->
 **Redistribution.** Claude Code is proprietary. `ap` downloads it from
 Anthropic on your machine during the build, verifies it against the
 lockfile, and never redistributes it.
@@ -1677,7 +1700,7 @@ toolchain (gcc, make, pkg-config), Rust (through rustup), Go, Python
 with a default version installed. A project that asks for another version
 (for example, through `rust-toolchain.toml` or `.python-version`) gets it
 downloaded at run time, where `NETWORK` allows. Those downloads are not in
-the lockfile. Demand decides which toolchains ship.
+the lockfile. <!-- waived: why -->Demand decides which toolchains ship.
 
 In the `standard` and `desktop` tiers, each toolchain's directory comes first
 on the `PATH` of the harness and of each command that `ap exec` runs.
@@ -1700,8 +1723,9 @@ Smithay, with XWayland for X11 apps. XWayland starts with the compositor,
 at display `:0`, which `DISPLAY` names for the harness and for each command
 that `ap exec` runs. An X11 app that connects to display `:0` while the
 compositor isn't running starts it. An X11 app that connects while the
-compositor fails to start is refused. X11-only tools, such as `xdotool`,
-can't see native Wayland windows, so agents use the tools below.
+compositor fails to start is refused. <!-- waived: why -->X11-only tools,
+such as `xdotool`, can't see native Wayland windows, so agents use the tools
+below.
 
 **Computer use.** In the `desktop` tier, the guest's built-in MCP server
 (see [Agents calling agents](#agents-calling-agents)) gives every harness
@@ -1759,7 +1783,8 @@ usual loop of screenshot, guess, click, and sleep.
   ID, and capture one window instead of the whole screen.
 - **A semantic UI tree.** The agent reads apps' accessibility data and can
   act on a named button instead of coordinates. The tree is built from each
-  app's AT-SPI data. Apps have to expose that data, and support varies.
+  app's AT-SPI data. <!-- waived: vendor -->Apps have to expose that data, and
+  support varies.
 - **Batched actions.** A sequence of clicks and keys runs in one call with
   one result, instead of a model round trip for each step.
 
@@ -1862,6 +1887,7 @@ SYSTEM ~/.claude/CLAUDE.md
 SYSTEM Never push to main.
 ```
 
+<!-- waived: pointer -->
 See [Text values](#text-values) for the forms.
 
 ### PROMPT
@@ -2018,6 +2044,7 @@ default is `auto`.
 - With `read` and `ask`, Codex's `read-only` sandbox lets it read every
   file, so the Codex adapter adds no directory with `--add-dir`, which an
   interactive Codex refuses with that sandbox.
+  <!-- waived: vendor -->
 - Codex's `workspace-write` sandbox keeps network access off by default.
   With `auto`, the adapter turns it on
   (`sandbox_workspace_write.network_access`), because `NETWORK` already
@@ -2041,11 +2068,12 @@ default is `auto`.
   that gives Codex's reviewer its own policy, policy template, and model,
   and turns guardian v2's classifier on with its own threshold and
   instructions.
-- `auto` depends on the harness. With Claude Code, it needs a recent model,
-  an administrator can turn it off, and its classifier calls count toward
-  token use on the API and Enterprise plans. When `auto` isn't available,
-  Claude Code starts in its manual mode instead, so the run behaves like
-  `ask`.
+  <!-- waived: intro -->
+- `auto` depends on the harness. <!-- waived: vendor -->With Claude Code, it
+  needs a recent model, an administrator can turn it off, and its classifier
+  calls count toward token use on the API and Enterprise plans. When `auto`
+  isn't available, Claude Code starts in its manual mode instead, so the run
+  behaves like `ask`.
 - Every Codex mode except `full` relies on Codex's own sandbox, so the
   guest kernel has to support that sandbox.
 - In a headless Codex run, `MODE auto` uses `codex exec --approve-for-me`,
@@ -2653,8 +2681,8 @@ Bound hosts:
   an error.
 - A bound host that `NETWORK` denies is an error.
 - A bound host that is one of the harness's own hosts is an error, and so is
-  a `SECRET` that uses a name the harness reads for sign-in. Use
-  [`AUTH`](#auth) for those.
+  a `SECRET` that uses a name the harness reads for
+  sign-in. <!-- waived: pointer -->Use [`AUTH`](#auth) for those.
 - A `SECRET` that uses a name `ap` or the adapter sets is an error, as it is
   for an [`ENV`](#env) key, such as `HOME`, `USER`, `CLAUDE_CONFIG_DIR`, or
   the certificate variables below, because the run would replace its value.
@@ -2669,8 +2697,9 @@ Chromium's policy, and sets `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`,
 `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO`, because many
 tools ignore the system store.
 
-**`visible`** hands the real value to the agent. Use it for credentials a
-proxy cannot inject, such as AWS request-signing keys and SSH keys.
+**`visible`** hands the real value to the agent. <!-- waived: advice -->Use it
+for credentials a proxy cannot inject, such as AWS request-signing keys and SSH
+keys.
 
 A hidden secret does not stop misuse during a run: the agent can still call
 its bound hosts with it. Narrow what it can reach with `NETWORK` URL rules.
@@ -2767,8 +2796,8 @@ With any harness but Claude Code, it is a build error.
 - `AUTH key` and `AUTH token` are [grants](#grants).
 - A headless run can't complete a login flow, so one that isn't signed in,
   including a called run, ends with the harness's error and status. Sign an
-  agent with a `PROMPT` in with `ap run <agent> -p ""`. In CI, use
-  `AUTH key`. With Claude Code, `AUTH token` works too.
+  agent with a `PROMPT` in with `ap run <agent> -p ""`. <!-- waived: advice -->
+  In CI, use `AUTH key`. With Claude Code, `AUTH token` works too.
 - The adapter never turns off a sign-in method the harness offers.
 - With `AUTH login` or `AUTH token`, any code in the agent, including plugin
   code, can read the credential and send it anywhere the agent can reach.
@@ -2776,6 +2805,7 @@ With any harness but Claude Code, it is a build error.
   other sites those servers also serve (see the limits under
   [NETWORK](#network)), and anywhere an agent it may call can reach (see
   [POLICY](#policy)). Under `NETWORK +`, it is anywhere.
+  <!-- waived: vendor -->
 - Whether `AUTH login` and `AUTH token` fit Anthropic's terms is an open
   question.
 
@@ -3120,9 +3150,10 @@ PERSIST sessions
 | `sessions` | Conversation history, so runs can resume | `~/.claude/projects` | `~/.codex/sessions` |
 | `home` | The agent's whole home directory, including `sessions` but not shares | `/home/agent` | `/home/agent` |
 
+<!-- waived: vendor -->
 Each harness keeps its sign-in, its first-launch state, and its conversation
-history in its own files. It replaces some by rename, writing a new copy and
-moving it over the old one, and writes others in place.
+history in its own files. <!-- waived: vendor -->It replaces some by rename,
+writing a new copy and moving it over the old one, and writes others in place.
 
 | State | Kept by | Claude Code | Codex |
 |---|---|---|---|
@@ -3182,16 +3213,16 @@ moving it over the old one, and writes others in place.
 - Concurrent runs of the same agent share the sign-in and its sessions.
   When another run renames a file or directory, a run sees it removed and
   made again at the new name, with a new inode number. File locks pass
-  through to the host, so a harness's own locks work across runs.
-  Those locks protect the file, not the token exchange, so two runs can
-  still race a refresh. OpenAI says not to share one `auth.json` across
-  concurrent jobs, and a lost race can sign Codex out until you sign in
-  again. For parallel Codex runs, use `AUTH key`. With `PERSIST sessions`
-  and no `PERSIST home`, the Codex adapter gives each run its own
-  `CODEX_SQLITE_HOME`, because that database's write-ahead log can't be
-  shared between VMs. That database is discarded when the run ends, so
-  Codex's goals, memory state, and conversation index don't carry over to
-  later runs.
+  through to the host, so a harness's own locks work across
+  runs. <!-- waived: vendor -->Those locks protect the file, not the token
+  exchange, so two runs can still race a refresh. <!-- waived: vendor -->OpenAI
+  says not to share one `auth.json` across concurrent jobs, and a lost race can
+  sign Codex out until you sign in again. <!-- waived: advice -->For parallel
+  Codex runs, use `AUTH key`. With `PERSIST sessions` and no `PERSIST home`, the
+  Codex adapter gives each run its own `CODEX_SQLITE_HOME`, because that
+  database's write-ahead log can't be shared between VMs. That database is
+  discarded when the run ends, so Codex's goals, memory state, and conversation
+  index don't carry over to later runs.
 - While job control suspends one run of an agent, the agent's other runs
   still reach the persisted state.
 - With `PERSIST home`, only one run of the agent can be active at a time. A
@@ -3330,6 +3361,7 @@ network, services listening on your host's network addresses, and cloud
 metadata endpoints when the host runs in a cloud. Without a bare
 `NETWORK +`, a `+` rule allows only what it names.
 
+<!-- waived: label -->
 **Rules.**
 
 | Kind | Example | Matches |
@@ -3462,6 +3494,7 @@ address, as IPv4-mapped, IPv4-compatible, NAT64 (`64:ff9b::/96`), and 6to4
 When `ap` can't list your host's addresses, it counts each address that a
 name resolves to as one of them.
 
+<!-- waived: label -->
 **Enforcement.**
 
 - **DNS.** The guest's only resolver is inside `ap`. It answers a name only
@@ -3569,6 +3602,7 @@ name resolves to as one of them.
   dropped unanswered, so the guest sends it again. The guest can send UDP to
   at most 32 destination ports at once, and a datagram to another port is
   dropped.
+  <!-- waived: label -->
 - **Limits.**
   - Under `NETWORK +`, a deny rule for a name is best effort: a client that
     connects to a literal IP address without a name only meets IP rules.
@@ -3586,6 +3620,7 @@ name resolves to as one of them.
     harness's hosted tools, such as web search, run on the vendor's servers,
     so a query can carry data out even under `NETWORK -`.
 
+  <!-- waived: advice -->
   Use URL rules where a server's other names matter, because URL rules turn
   on decryption.
 
@@ -3826,12 +3861,14 @@ On every host, `ap build` needs `git` to fetch a remote source (see
 [Sources](#sources)). Without it, a build with a remote source fails and
 says that it needs `git`.
 
-The guest's CPU architecture always matches the host's. Debian builds the
-same packages for both.
+The guest's CPU architecture always matches the host's. <!-- waived: vendor -->
+Debian builds the same packages for both.
 
 The TLS backend, graviola, sets a CPU floor.
 
-- **x86_64:** AES-NI, SSSE3, AVX, AVX2, ADX, BMI2, and PCLMULQDQ. In
-  practice, Intel Broadwell or AMD Zen and newer.
-- **arm64:** AES, SHA2, PMULL, and NEON (the ARMv8 crypto extensions). Apple
-  M1 and newer qualify. A Raspberry Pi 4 does not.
+- **x86_64:** AES-NI, SSSE3, AVX, AVX2, ADX, BMI2, and
+  PCLMULQDQ. <!-- waived: example -->In practice, Intel Broadwell or AMD Zen and
+  newer.
+- **arm64:** AES, SHA2, PMULL, and NEON (the ARMv8 crypto
+  extensions). <!-- waived: example -->Apple M1 and newer
+  qualify. <!-- waived: example -->A Raspberry Pi 4 does not.

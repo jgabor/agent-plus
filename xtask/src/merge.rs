@@ -1876,7 +1876,13 @@ fn rebase(tree: &Path, main: &str) -> Result<bool, Problem> {
         } else {
             "--continue"
         };
-        output = base::git(tree, &["-c", "core.editor=true", "rebase", step])?;
+        // It keeps the message of the commit it replays.
+        output = process::Command::new("git")
+            .args(["rebase", step])
+            .current_dir(tree)
+            .env("GIT_EDITOR", "true")
+            .output()
+            .map_err(|e| Problem(format!("couldn't run `git`: {e}")))?;
     }
     if !output.status.success() {
         eprintln!("{}", String::from_utf8_lossy(&output.stderr).trim());

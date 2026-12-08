@@ -84,13 +84,16 @@ fn in_guest(repo: &Repo, args: &[&str]) -> String {
 }
 
 /// A branch that changes the compositor and pins its own layer, `13-ap.2`,
-/// while `main` gained another change to it and its layer, `13-ap.3`. The
-/// guest's repository has both, and the settings that send git there.
+/// and then pins `13-ap.3` in a commit of its own, as a worker does once
+/// `main` has moved. Meanwhile `main` gained another change to the
+/// compositor, and its layer, `13-ap.4`. The guest's repository has them all,
+/// and the settings that send git there.
 fn racing(name: &str) -> (Repo, [(String, String); 3]) {
     let base = record(0, 1, "");
     let erofs = common::manifest("erofs");
     let first = pin("13-ap.1", "a1", "aa00ff");
     let ours = pin("13-ap.2", "a2", "aa00cc");
+    let again = pin("13-ap.3", "a3", "aa00cc");
     let repo = Repo::with(
         name,
         &[
@@ -101,19 +104,21 @@ fn racing(name: &str) -> (Repo, [(String, String); 3]) {
             ("compositor.txt", "aa\n00\nff\n"),
             ("guest/os/pin.toml", first.as_str()),
         ],
-        &[("compositor.txt", "aa\n00\ncc\n")],
+        &[
+            ("compositor.txt", "aa\n00\ncc\n"),
+            ("guest/os/pin.toml", ours.as_str()),
+        ],
     );
-    // The branch pins its layer in a commit of its own, as a worker does.
-    repo.change_branch("guest/os/pin.toml", &ours);
+    repo.change_branch("guest/os/pin.toml", &again);
     // Another PR that changed the compositor merged first, with its own layer.
     repo.git(&["checkout", "-q", "main"]);
     repo.write("compositor.txt", "bb\n00\nff\n");
-    repo.write("guest/os/pin.toml", &pin("13-ap.3", "a3", "bb00ff"));
+    repo.write("guest/os/pin.toml", &pin("13-ap.4", "a4", "bb00ff"));
     repo.commit();
     repo.git(&["push", "-q", "origin", "main"]);
     repo.git(&["checkout", "-q", BRANCH]);
     repo.forget_calls();
-    let settings = guest(&repo, &["13-ap.1", "13-ap.2", "13-ap.3"]);
+    let settings = guest(&repo, &["13-ap.1", "13-ap.2", "13-ap.3", "13-ap.4"]);
     (repo, settings)
 }
 
@@ -121,21 +126,23 @@ fn racing(name: &str) -> (Repo, [(String, String); 3]) {
 #[test]
 fn a_compositor_layer_that_main_replaced_is_published_again_from_the_rebased_branch() {
     let (repo, settings) = racing("layer");
+    // The rebase goes on without an editor.
     let output = repo.output(
         repo.command(env!("CARGO_BIN_EXE_xtask"))
             .args(["merge", "9"])
-            .envs(settings),
+            .envs(settings)
+            .env("GIT_EDITOR", "false"),
     );
     assert_merged(&repo, &output);
 
     // The layer is built from the branch rebased onto `main`, which the merge
     // pushed first, and the commit above it pins the layer. The branch's own
-    // pin went in the rebase.
+    // pins went in the rebase, with the commit that held only a pin.
     let merged = fs::read_to_string(repo.bin.join("merged")).unwrap();
     let built = repo.origin(&["rev-parse", &format!("{}~2", merged.trim())]);
     let main = repo.origin(&["rev-parse", "refs/heads/main"]);
     assert_eq!(repo.origin(&["rev-parse", &format!("{built}~1")]), main);
-    let tag = "refs/tags/os-compositor-13-ap.4";
+    let tag = "refs/tags/os-compositor-13-ap.5";
     let source = in_guest(&repo, &["show", &format!("{tag}:os/source.txt")]);
     assert_eq!(
         source,
@@ -146,7 +153,7 @@ fn a_compositor_layer_that_main_replaced_is_published_again_from_the_rebased_bra
         in_guest(&repo, &["rev-parse", &format!("{tag}^{{commit}}")])
     );
     let pinned = repo.origin(&["show", &format!("{}~1:guest/os/pin.toml", merged.trim())]);
-    assert_eq!(pinned, pin("13-ap.4", LAYER_DIGEST, "bb00cc").trim_end());
+    assert_eq!(pinned, pin("13-ap.5", LAYER_DIGEST, "bb00cc").trim_end());
     let changed = repo.origin(&[
         "diff",
         "--name-only",
@@ -187,5 +194,5 @@ fn a_pin_that_conflicts_still_fails_early_and_publishes_nothing() {
     assert_eq!(repo.head(), before);
     assert!(!repo.calls().contains("ls-remote"), "{}", repo.calls());
     let tags = in_guest(&repo, &["tag", "--list"]);
-    assert!(!tags.contains("13-ap.4"), "{tags}");
+    assert!(!tags.contains("13-ap.5"), "{tags}");
 }

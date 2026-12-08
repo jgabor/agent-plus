@@ -1,6 +1,6 @@
 //! The compositor's OS layer, which `guest/os/pin.toml` pins. A merge whose
-//! rebase took `main`'s pin of it in place of the branch's publishes it again,
-//! as HARNESS.md's merge sequence says.
+//! rebased tree pins a layer that doesn't hold the compositor it builds
+//! publishes the layer again, as HARNESS.md's merge sequence says.
 
 use crate::forge::Gh;
 use crate::json::{self, Json};
@@ -260,7 +260,8 @@ fn build(tree: &Path, remote: &str, tag: &str, commit: &str) -> Result<(), Probl
 }
 
 /// The SHA-256 of `file` in the release that `tag` starts in `repository`,
-/// once its build has passed.
+/// once its build has passed. A look that GitHub fails is tried again, and
+/// the merge's timeout ends a build that takes too long.
 fn built(gh: &Gh, repository: &str, tag: &str, file: &str) -> Result<String, Problem> {
     let read = |args: &str| {
         let text = gh.api(&[args])?;
@@ -268,7 +269,10 @@ fn built(gh: &Gh, repository: &str, tag: &str, file: &str) -> Result<String, Pro
     };
     let runs = format!("repos/{repository}/actions/runs?branch={tag}&event=push");
     loop {
-        let listed = read(&runs)?;
+        let listed = read(&runs).unwrap_or_else(|Problem(message)| {
+            eprintln!("merge: {message}");
+            Json::Null
+        });
         let run = (listed.get("workflow_runs").and_then(Json::as_arr)).and_then(<[Json]>::first);
         let field = |name: &str| run.and_then(|run| run.get(name)).and_then(Json::as_str);
         if field("status") == Some("completed") {

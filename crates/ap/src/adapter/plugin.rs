@@ -90,6 +90,13 @@ const CODEX_EVENTS: [&str; 14] = [
     "Interrupt",
 ];
 
+/// The types of hook handler Codex has, as `HookHandlerConfig` in
+/// `codex-rs/protocol/src/hooks.rs` lists them at tags `rust-v0.171.0` and
+/// `rust-v0.172.0`. Codex reads a hooks file as one, so a handler of another
+/// type fails the file, and `append_plugin_hook_file` in
+/// `codex-rs/core-plugins/src/loader.rs` then loads none of its hooks.
+const CODEX_HANDLERS: [&str; 4] = ["command", "mcp_tool", "prompt", "agent"];
+
 /// The events Claude Code fires a hook on, as
 /// <https://code.claude.com/docs/en/hooks.md> listed them on 2026-12-02.
 const CLAUDE_EVENTS: [&str; 34] = [
@@ -185,27 +192,45 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
         (rendering.warnings).push(left_out_warning(harness, name, left_out));
     }
     // The hooks on each event the harness fires, and a warning for each
-    // other event.
+    // other event, and for Codex, for each type of handler it doesn't have.
     let fired: &[&str] = match harness {
         Harness::Claude => &CLAUDE_EVENTS,
         Harness::Codex => &CODEX_EVENTS,
     };
-    let mut never = Vec::new();
-    let mut events: Vec<(&str, Vec<&Value>)> = Vec::new();
+    let mut hook_warnings = Vec::new();
+    let mut warn = |warning: String| {
+        if !hook_warnings.contains(&warning) {
+            hook_warnings.push(warning);
+        }
+    };
+    let mut events: Vec<(&str, Vec<Value>)> = Vec::new();
     for hook in &plugin.hooks {
-        if !fired.contains(&hook.event.as_str()) {
-            let warning = format!(
-                "{shown} never fires `{}`, so `ap` leaves out the plugin `{name}`'s hooks on it",
-                hook.event
-            );
-            if !never.contains(&warning) {
-                never.push(warning);
-            }
+        let event = hook.event.as_str();
+        if !fired.contains(&event) {
+            warn(format!(
+                "{shown} never fires `{event}`, so `ap` leaves out the plugin `{name}`'s hooks on it"
+            ));
             continue;
         }
-        match events.iter_mut().find(|(event, _)| *event == hook.event) {
-            Some((_, groups)) => groups.push(&hook.group),
-            None => events.push((&hook.event, vec![&hook.group])),
+        let mut group = hook.group.clone();
+        if harness == Harness::Codex {
+            let kinds = take_unknown(&mut group);
+            for kind in &kinds {
+                warn(format!(
+                    "{shown} has no `{kind}` hooks, so `ap` leaves out the plugin `{name}`'s \
+                     `{kind}` hooks on `{event}`"
+                ));
+            }
+            // A group that this leaves with no handlers goes too, so that it
+            // isn't a hook on an event Codex fires.
+            let handlers = group.get("hooks").and_then(Value::as_array);
+            if !kinds.is_empty() && handlers.is_some_and(<[Value]>::is_empty) {
+                continue;
+            }
+        }
+        match events.iter_mut().find(|(seen, _)| *seen == event) {
+            Some((_, groups)) => groups.push(group),
+            None => events.push((event, vec![group])),
         }
     }
     // Codex loads hooks only from `.codex-plugin/plugin.json`, which lists
@@ -302,8 +327,29 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     if !events.is_empty() {
         rendering.written.push(("hooks/hooks.json", hooks(&events)));
     }
-    rendering.warnings.extend(never);
+    rendering.warnings.extend(hook_warnings);
     Ok(rendering)
+}
+
+/// Takes out of `group` each handler whose `type` Codex doesn't have, and
+/// gives each such type, in order. The rest of the group stays as written.
+fn take_unknown(group: &mut Value) -> Vec<String> {
+    let mut kinds = Vec::new();
+    let Value::Object(members) = group else {
+        return kinds;
+    };
+    for (key, value) in members {
+        let (true, Value::Array(handlers)) = (key == "hooks", value) else {
+            continue;
+        };
+        handlers.retain(|handler| {
+            let kind = handler.get("type").and_then(Value::as_str);
+            let unknown = kind.filter(|kind| !CODEX_HANDLERS.contains(kind));
+            kinds.extend(unknown.map(str::to_string));
+            unknown.is_none()
+        });
+    }
+    kinds
 }
 
 /// The warning for a part of plugin `name` that the neutral model left out.
@@ -569,8 +615,8 @@ fn codex_mcp(servers: &[Server], codex_plugin: bool) -> Vec<u8> {
     .into_bytes()
 }
 
-/// A hooks file with `events`, each with its groups as written, in order.
-fn hooks(events: &[(&str, Vec<&Value>)]) -> Vec<u8> {
+/// A hooks file with `events`, each with its groups, in order.
+fn hooks(events: &[(&str, Vec<Value>)]) -> Vec<u8> {
     let events: Vec<String> = (events.iter())
         .map(|(event, groups)| {
             let groups: Vec<String> = groups

@@ -6088,6 +6088,14 @@ fn plugin_files(
         .collect()
 }
 
+/// What the file at `path` in `found` holds, as text.
+fn file_text(found: &BTreeMap<String, common::erofs::Entry>, path: &str) -> String {
+    match &found[path] {
+        common::erofs::Entry::File(_, bytes) => String::from_utf8(bytes.clone()).unwrap(),
+        entry => panic!("{path} is {entry:?}"),
+    }
+}
+
 // spec(PLUGIN): `PLUGIN` installs a harness plugin.
 // spec(PLUGIN): Without names, `<source>` must be a plugin.
 // spec(PLUGIN): That model is then rendered for the harness version in the lockfile, as a plugin in the harness's own format.
@@ -6464,17 +6472,13 @@ fn a_plugin_written_for_claude_code_is_translated_for_codex() {
             "skills/lint/SKILL.md"
         ]
     );
-    let file = |path: &str| match &found[path] {
-        common::erofs::Entry::File(_, bytes) => String::from_utf8(bytes.clone()).unwrap(),
-        entry => panic!("{path} is {entry:?}"),
-    };
     assert_eq!(
-        file("plugin.json"),
+        file_text(&found, "plugin.json"),
         "{\n  \"$schema\": \"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json\",\n  \
          \"name\": \"tools\"\n}\n"
     );
     assert_eq!(
-        file("mcp.json"),
+        file_text(&found, "mcp.json"),
         "{\n  \"$schema\": \"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json\",\n  \
          \"mcpServers\": {\n    \"notes\": {\n      \"type\": \"stdio\",\n      \
          \"command\": \"./server.sh\"\n    }\n  }\n}\n"
@@ -6550,23 +6554,19 @@ fn a_plugin_with_a_hook_codex_fires_gets_codex_s_compatibility_manifest() {
             "skills/lint/SKILL.md"
         ]
     );
-    let file = |path: &str| match &found[path] {
-        common::erofs::Entry::File(_, bytes) => String::from_utf8(bytes.clone()).unwrap(),
-        entry => panic!("{path} is {entry:?}"),
-    };
     assert_eq!(
-        file(".codex-plugin/plugin.json"),
+        file_text(&found, ".codex-plugin/plugin.json"),
         "{\n  \"name\": \"tools\"\n}\n"
     );
     // Codex's own form, which starts the server where its `cwd` says, from
     // the plugin.
     assert_eq!(
-        file(".mcp.json"),
+        file_text(&found, ".mcp.json"),
         "{\n  \"mcpServers\": {\n    \"notes\": {\n      \"command\": \"./server.sh\",\n      \
          \"cwd\": \".\"\n    }\n  }\n}\n"
     );
     assert_eq!(
-        file("hooks/hooks.json"),
+        file_text(&found, "hooks/hooks.json"),
         "{\n  \"hooks\": {\n    \"Stop\": [{\"hooks\": [{\"type\": \"command\", \
          \"command\": \"true\"}]}]\n  }\n}\n"
     );
@@ -6594,6 +6594,90 @@ fn a_plugin_with_only_hooks_codex_never_fires_keeps_a_root_plugin_json() {
         stderr(&output),
         "Agentfile:3: warning: Codex never fires `Notification`, so `ap` leaves out the plugin \
          `tools`'s hooks on it\n"
+    );
+    let at = format!("{CODEX_PLUGINS}/tools/local");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    let paths: Vec<&str> = found.keys().map(String::as_str).collect();
+    assert_eq!(
+        paths,
+        [
+            ".claude-plugin/plugin.json",
+            ".mcp.json",
+            "mcp.json",
+            "plugin.json",
+            "server.sh",
+            "skills/lint/SKILL.md"
+        ]
+    );
+}
+
+/// A hook handler of Claude Code's that Codex doesn't have.
+const HTTP_HANDLER: &str = "{\"type\": \"http\", \"url\": \"http://localhost:8080/hook\"}";
+
+// spec(PLUGIN): In a plugin rendered for Codex, a hook handler whose `type` names a type Codex doesn't have, such as Claude Code's `http`, is left out with a build warning that names it, because Codex loads no hooks from a hooks file that has one.
+// spec(PLUGIN): A hook left with no handlers is left out too, and doesn't count as a hook on an event Codex fires.
+#[test]
+fn a_hook_handler_codex_doesn_t_have_is_left_out_for_codex() {
+    let scratch = Scratch::new("plugin-codex-handler");
+    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
+    let tools = dir.join("tools");
+    claude_plugin(&tools, Some("tools"));
+    fs::remove_dir_all(tools.join("commands")).unwrap();
+    // Each group keeps the handlers of the four types Codex has, and the
+    // group with only an `http` handler goes.
+    let http = HTTP_HANDLER;
+    let hooks = format!(
+        "{{\"hooks\": {{\"Stop\": [{{\"matcher\": \"\", \"hooks\": [{http}, {{\"type\": \
+         \"command\", \"command\": \"true\"}}, {http}]}}], \"PreToolUse\": [{{\"matcher\": \
+         \"Bash\", \"hooks\": [{http}]}}, {{\"hooks\": [{{\"type\": \"mcp_tool\", \"server\": \
+         \"notes\", \"tool\": \"note\"}}, {{\"type\": \"prompt\", \"prompt\": \"Check.\"}}, \
+         {{\"type\": \"agent\", \"prompt\": \"Check.\"}}]}}]}}}}\n"
+    );
+    fs::create_dir_all(tools.join("hooks")).unwrap();
+    fs::write(tools.join("hooks/hooks.json"), hooks).unwrap();
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.contains("Codex has no `http` hooks"), "{message}");
+    assert!(scratch.agents().list().unwrap().is_empty());
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        "Agentfile:3: warning: Codex has no `http` hooks, so `ap` leaves out the plugin \
+         `tools`'s `http` hooks on `Stop`\n\
+         Agentfile:3: warning: Codex has no `http` hooks, so `ap` leaves out the plugin \
+         `tools`'s `http` hooks on `PreToolUse`\n"
+    );
+    let at = format!("{CODEX_PLUGINS}/tools/local");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    assert!(found.contains_key(".codex-plugin/plugin.json"), "{found:?}");
+    assert_eq!(
+        file_text(&found, "hooks/hooks.json"),
+        "{\n  \"hooks\": {\n    \"Stop\": [{\"matcher\": \"\", \"hooks\": [{\"type\": \
+         \"command\", \"command\": \"true\"}]}],\n    \"PreToolUse\": [{\"hooks\": [{\"type\": \
+         \"mcp_tool\", \"server\": \"notes\", \"tool\": \"note\"}, {\"type\": \"prompt\", \
+         \"prompt\": \"Check.\"}, {\"type\": \"agent\", \"prompt\": \"Check.\"}]}]\n  }\n}\n"
+    );
+}
+
+// spec(PLUGIN): A hook left with no handlers is left out too, and doesn't count as a hook on an event Codex fires.
+#[test]
+fn a_plugin_whose_only_handlers_codex_doesn_t_have_gets_a_root_plugin_json() {
+    let scratch = Scratch::new("plugin-codex-unread");
+    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
+    let tools = dir.join("tools");
+    claude_plugin(&tools, Some("tools"));
+    fs::remove_dir_all(tools.join("commands")).unwrap();
+    let hooks = format!("{{\"hooks\": {{\"Stop\": [{{\"hooks\": [{HTTP_HANDLER}]}}]}}}}\n");
+    fs::create_dir_all(tools.join("hooks")).unwrap();
+    fs::write(tools.join("hooks/hooks.json"), hooks).unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        "Agentfile:3: warning: Codex has no `http` hooks, so `ap` leaves out the plugin \
+         `tools`'s `http` hooks on `Stop`\n"
     );
     let at = format!("{CODEX_PLUGINS}/tools/local");
     let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
@@ -6755,19 +6839,15 @@ fn a_plugin_written_for_codex_is_translated_for_claude_code() {
             "skills/lint/SKILL.md"
         ]
     );
-    let file = |found: &BTreeMap<String, common::erofs::Entry>, path: &str| match &found[path] {
-        common::erofs::Entry::File(_, bytes) => String::from_utf8(bytes.clone()).unwrap(),
-        entry => panic!("{path} is {entry:?}"),
-    };
     assert_eq!(
-        file(&found, ".claude-plugin/plugin.json"),
+        file_text(&found, ".claude-plugin/plugin.json"),
         "{\n  \"name\": \"tools\"\n}\n"
     );
     // Codex starts an Agent Plugins server in the plugin, and Claude Code
     // ignores a `cwd`, so the server starts through a shell that changes to
     // the plugin first.
     assert_eq!(
-        file(&found, ".mcp.json"),
+        file_text(&found, ".mcp.json"),
         "{\n  \"mcpServers\": {\n    \"notes\": {\n      \"type\": \"stdio\",\n      \
          \"command\": \"/bin/sh\",\n      \"args\": [\"-c\", \"cd \\\"$1\\\" && shift && exec \
          \\\"$@\\\"\", \"sh\", \"${CLAUDE_PLUGIN_ROOT}\", \"${CLAUDE_PLUGIN_ROOT}/server.sh\"]\n    \
@@ -6780,7 +6860,7 @@ fn a_plugin_written_for_codex_is_translated_for_claude_code() {
         &format!("{CLAUDE_PLUGINS}/2"),
     );
     assert_eq!(
-        file(&found, "hooks/hooks.json"),
+        file_text(&found, "hooks/hooks.json"),
         "{\n  \"hooks\": {\n    \"PreToolUse\": [{\"matcher\": \"Bash\", \"hooks\": \
          [{\"type\": \"command\", \"command\": \"./check.sh\", \"timeout\": 30}]}]\n  }\n}\n"
     );
@@ -6998,10 +7078,7 @@ fn a_plugin_with_several_manifests_is_read_from_the_harness_s_own_first() {
         let output = scratch.ap(&dir, &["build"]);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", at);
-        match &found[path] {
-            common::erofs::Entry::File(_, bytes) => String::from_utf8(bytes.clone()).unwrap(),
-            entry => panic!("{path} is {entry:?}"),
-        }
+        file_text(&found, path)
     };
     let claude = "AGENT claude\nOS minimal\nPLUGIN ./tools\n";
     let claude_at = format!("{CLAUDE_PLUGINS}/1");

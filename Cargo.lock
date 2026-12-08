@@ -585,8 +585,10 @@ name = "fake-upstream"
 version = "0.0.0"
 dependencies = [
  "ap",
+ "extensions",
  "rustls",
  "rustls-graviola",
+ "serde_json",
 ]
 
 [[package]]

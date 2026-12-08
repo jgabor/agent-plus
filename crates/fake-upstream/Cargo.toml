@@ -7,8 +7,12 @@ publish.workspace = true
 
 [dependencies]
 ap = { path = "../ap" }
+extensions = { path = "../extensions" }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 rustls-graviola = "0.4"
+
+[dev-dependencies]
+serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

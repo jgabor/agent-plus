@@ -1,5 +1,6 @@
-//! What the T2 checks share: a home of their own for a static `ap`, and an
-//! `ap run` in a terminal of its own.
+//! What the T2 checks share: a home of their own for a static `ap`, an
+//! `ap run` in a terminal of its own, and the fake upstream, which stands in
+//! for a harness's model.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -7,7 +8,7 @@
 )]
 
 use std::fs::{self, File};
-use std::io::{self, PipeWriter, Read};
+use std::io::{self, BufRead, BufReader, PipeWriter, Read};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ use ap::fetch;
 use ap::store::Store;
 use guest::linux::{open_terminal, program_has_ended, take_terminal};
 use guest::protocol::Size;
+use t1::started::Started;
 use t1::{guest_binary, kernel, os};
 
 /// The lockfile line of each harness a proof tests, which pins it to an
@@ -345,3 +347,58 @@ pub fn listed(scratch: &Scratch, run: &mut Interactive) -> String {
 
 /// How long the VM may take to start.
 const STARTS_WITHIN: Duration = Duration::from_secs(600);
+
+/// How long the fake upstream may run, in seconds.
+const UPSTREAM_TIMEOUT: &str = "1200";
+
+/// Starts the fake upstream in `directory`, and returns it with the port
+/// its HTTPS listener took.
+pub fn start_upstream(directory: &Path) -> (Started, u16) {
+    fs::create_dir_all(directory).unwrap();
+    let mut upstream = Started(
+        Command::new("timeout")
+            .args(["-k", "5", UPSTREAM_TIMEOUT])
+            .arg(guest_binary::fake_upstream())
+            .arg(directory)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(upstream.0.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let words: Vec<&str> = line.split_whitespace().collect();
+    assert_eq!(words.get(2), Some(&"tls"), "{line}");
+    (upstream, words[3].parse().unwrap())
+}
+
+/// The lines that let an agent reach the fake upstream, and nothing else,
+/// at `host.ap.internal`. The hidden secret makes the proxy decrypt TLS to
+/// it, with the run's authority, which the guest trusts.
+pub const UPSTREAM_LINES: &str =
+    "NETWORK -\nNETWORK +host.ap.internal\nSECRET UPSTREAM @host.ap.internal\n";
+
+/// Starts the agent `name`, whose Agentfile has [`UPSTREAM_LINES`], with
+/// `ap run` in a terminal, and the fake upstream in `upstream` reachable.
+/// The proxy trusts the upstream's authority. Returns the run, and its
+/// name, once `ap ps` lists it.
+pub fn run_with_upstream(scratch: &Scratch, name: &str, upstream: &Path) -> (Interactive, String) {
+    let mut command = scratch.run(name);
+    command
+        .env("SSL_CERT_FILE", upstream.join("ca.pem"))
+        .env("UPSTREAM", "unused");
+    let mut run = Interactive::start(command);
+    let name = listed(scratch, &mut run);
+    (run, name)
+}
+
+/// The requests that the fake upstream in `upstream` kept.
+pub fn requests(upstream: &Path) -> Vec<String> {
+    let requests = fs::read_dir(upstream.join("requests")).unwrap();
+    (requests.flatten())
+        .filter_map(|request| fs::read_to_string(request.path()).ok())
+        .collect()
+}

@@ -40,7 +40,7 @@ const USAGE: &str = "usage: ap --version
        ap run [-i] [-p prompt] [--network=rule]... agent
        ap ps [-a]
        ap logs run
-       ap attach run
+       ap attach [--gui] run
        ap exec run command [arg...]
        ap stop run
        ap diff agent|run
@@ -158,9 +158,9 @@ fn main() -> ExitCode {
         return ExitCode::from(commands::logs::run(&name));
     }
     if args.first().is_some_and(|command| command == "attach")
-        && let Some(name) = commands::attach::parse(&args[1..])
+        && let Some(attach) = commands::attach::parse(&args[1..])
     {
-        return ExitCode::from(commands::attach::run(&name));
+        return ExitCode::from(commands::attach::run(&attach));
     }
     if args.first().is_some_and(|command| command == "exec")
         && let Some(exec) = commands::exec::parse(&args[1..])

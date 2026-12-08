@@ -17,16 +17,22 @@
 //! The window runs on a thread of its own. It closes when you close it, when
 //! [`Window::close`] closes it, or once the VMM's end of the stream hangs
 //! up, because the machine ended.
+//!
+//! Any number of windows can show one screen at once, in this process or in
+//! another. [`Screens`] reads the VMM's stream as a window does, and passes
+//! what changed on to a stream of each window's own, so a window that reads
+//! slowly holds back no other.
 
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::{env, mem, ptr, slice};
 
@@ -145,6 +151,185 @@ impl Screen {
             damage: theirs,
         };
         Ok((Screen { file, damage }, sharing))
+    }
+}
+
+/// The file and the window's end of the stream, to send another process.
+impl From<Screen> for [OwnedFd; 2] {
+    fn from(screen: Screen) -> Self {
+        [screen.file.into(), screen.damage.into()]
+    }
+}
+
+/// The screen another process sent. A window maps the file, so the file
+/// must be sealed so that it can't shrink, and hold the whole screen, or
+/// reading it could fault.
+impl TryFrom<[OwnedFd; 2]> for Screen {
+    type Error = io::Error;
+
+    fn try_from([file, damage]: [OwnedFd; 2]) -> io::Result<Self> {
+        let file = File::from(file);
+        // SAFETY: the call takes plain integers.
+        let seals = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GET_SEALS) };
+        let sealed = seals >= 0 && seals & libc::F_SEAL_SHRINK != 0;
+        if !sealed || file.metadata()?.len() < SHARED_BYTES as u64 {
+            return Err(invalid(
+                "the screen's file can shrink, or doesn't hold the screen",
+            ));
+        }
+        Ok(Screen {
+            file,
+            damage: UnixStream::from(damage),
+        })
+    }
+}
+
+/// A desktop's screen, which any number of windows show at once. Each gets
+/// a [`Screen`] of its own, whose stream says what changed since it got
+/// it. What a window hasn't read yet waits for it, merged into one
+/// rectangle, so nothing is held back for it, and it misses nothing.
+pub struct Screens {
+    file: File,
+    /// What each window hasn't heard yet, until the VMM's end of the stream
+    /// hangs up, and `None` after.
+    windows: Arc<Mutex<Option<Vec<Arc<Changes>>>>>,
+}
+
+/// What changed on the screen that one window hasn't heard yet, and
+/// whether it hears no more, because its end or the VMM's hung up.
+#[derive(Default)]
+struct Changes {
+    waiting: Mutex<(Option<Rect>, bool)>,
+    changed: Condvar,
+}
+
+impl Changes {
+    fn lock(&self) -> MutexGuard<'_, (Option<Rect>, bool)> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Adds `rect` to what the window hasn't heard. False once it hears no
+    /// more.
+    fn add(&self, rect: Rect) -> bool {
+        let mut waiting = self.lock();
+        if waiting.1 {
+            return false;
+        }
+        waiting.0 = Some(waiting.0.map_or(rect, |waiting| waiting.union(rect)));
+        self.changed.notify_all();
+        true
+    }
+
+    fn end(&self) {
+        self.lock().1 = true;
+        self.changed.notify_all();
+    }
+
+    /// Tells the window on `stream` what changed, as it changes, until it
+    /// hears no more.
+    fn tell(&self, stream: &UnixStream) {
+        loop {
+            let rect = {
+                let mut waiting = self.lock();
+                loop {
+                    if let Some(rect) = waiting.0.take() {
+                        break rect;
+                    }
+                    if waiting.1 {
+                        return;
+                    }
+                    waiting = self
+                        .changed
+                        .wait(waiting)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            };
+            if (&*stream).write_all(&damage_message(rect)).is_err() {
+                return self.end();
+            }
+        }
+    }
+}
+
+impl Screens {
+    /// Reads what changed on `screen`, the one that the VMM shares, on a
+    /// thread of its own, as a window does, until the VMM's end hangs up,
+    /// or until it refuses a change, and tells `refused` why.
+    pub fn new(screen: Screen, refused: impl FnOnce(String) + Send + 'static) -> io::Result<Self> {
+        let Screen { file, damage } = screen;
+        let windows = Arc::new(Mutex::new(Some(Vec::new())));
+        let told = Arc::clone(&windows);
+        thread::Builder::new()
+            .name("ap-screens".to_owned())
+            .spawn(move || {
+                let bad = pass_on(&damage, &told);
+                let windows = told.lock().unwrap_or_else(PoisonError::into_inner).take();
+                for window in windows.into_iter().flatten() {
+                    window.end();
+                }
+                if let Some(reason) = bad {
+                    refused(reason);
+                }
+            })?;
+        Ok(Self { file, windows })
+    }
+
+    /// A screen for one more window. Its stream says what changes from now
+    /// on, and ends once the VMM's end hangs up, at once if it has.
+    pub fn screen(&self) -> io::Result<Screen> {
+        let (damage, theirs) = UnixStream::pair()?;
+        let file = self.file.try_clone()?;
+        let changes = Arc::new(Changes::default());
+        let mut windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(windows) = &mut *windows {
+            let telling = Arc::clone(&changes);
+            thread::Builder::new()
+                .name("ap-screen".to_owned())
+                .spawn(move || telling.tell(&theirs))?;
+            windows.push(changes);
+        }
+        Ok(Screen { file, damage })
+    }
+}
+
+/// The message that says `rect` of the screen changed, as the VMM writes
+/// it, and [`Damage`] reads it. The VMM's own is private to `vmm`, which
+/// the guest's compositor is built from too, so making it public would
+/// change the compositor.
+fn damage_message(rect: Rect) -> [u8; DAMAGE] {
+    let mut message = [0; DAMAGE];
+    for (at, field) in [rect.x, rect.y, rect.width, rect.height]
+        .into_iter()
+        .enumerate()
+    {
+        message[at * 4..at * 4 + 4].copy_from_slice(&field.to_le_bytes());
+    }
+    message
+}
+
+/// Reads the stream of what changed on the screen, and adds each change to
+/// what each window hasn't heard. Returns once the stream ends, with why a
+/// change was refused, if one was.
+fn pass_on(damage: &UnixStream, windows: &Mutex<Option<Vec<Arc<Changes>>>>) -> Option<String> {
+    let mut reader = Damage::default();
+    let mut read = vec![0; DAMAGE_READ];
+    loop {
+        let len = match (&*damage).read(&mut read) {
+            Ok(0) => return None,
+            Ok(len) => len,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        match reader.read(&read[..len]) {
+            Ok(Some(rect)) => {
+                let mut windows = windows.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(windows) = &mut *windows {
+                    windows.retain(|window| window.add(rect));
+                }
+            }
+            Ok(None) => {}
+            Err(reason) => return Some(reason),
+        }
     }
 }
 

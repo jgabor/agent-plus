@@ -127,7 +127,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 33] = [
+const TARGETS: [Target; 34] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -1904,6 +1904,34 @@ const TARGETS: [Target; 33] = [
             "/",
         ],
     },
+    Target {
+        name: "screens",
+        check: |input| {
+            screens_input(input);
+        },
+        corpus: &[
+            "",
+            // The whole screen.
+            "\0\0\0\0\0\0\0\0\0\x05\0\0\x20\x03\0\0",
+            // Two changes, the second at the screen's bottom right corner.
+            concat!(
+                "\x0a\0\0\0\x14\0\0\0\x1e\0\0\0\x28\0\0\0",
+                "\u{f6}\x04\0\0\x16\x03\0\0\x0a\0\0\0\x0a\0\0\0",
+            ),
+            // A change, then one just past the screen's right edge.
+            concat!(
+                "\x0a\0\0\0\x14\0\0\0\x1e\0\0\0\x28\0\0\0",
+                "\0\x05\0\0\0\0\0\0\x01\0\0\0\x01\0\0\0",
+            ),
+        ],
+        words: &[
+            "\0\0\0\0",
+            "\0\x05\0\0",
+            "\x20\x03\0\0",
+            "\u{ff}\u{ff}\u{ff}\u{ff}",
+            "\x01\0\0\0",
+        ],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -3366,6 +3394,65 @@ fn union(one: (u32, u32, u32, u32), other: (u32, u32, u32, u32)) -> (u32, u32, u
 /// `ap`'s window builds only on Linux, where the fuzzer runs.
 #[cfg(not(target_os = "linux"))]
 fn damage_input(_: &str) -> bool {
+    false
+}
+
+/// Passes what the VMM says changed on the screen on to two windows, as
+/// `ap run`'s [`ap::window::Screens`] does for the windows of a run's
+/// desktop, and reads what each gets, as `ap`'s window does. Each must hear
+/// of the rectangle that holds every change, when the stream is read whole,
+/// or of none past the changes before the first one refused, and then of
+/// its stream's end. Why one was refused is told once. Returns whether a
+/// change was passed on.
+#[cfg(target_os = "linux")]
+fn screens_input(input: &str) -> bool {
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+    use std::sync::mpsc;
+    use vmm::gpu::{DAMAGE, Rect};
+    let bytes: Vec<u8> = input.chars().map(|c| c as u32 as u8).collect();
+    let (screen, sharing) = ap::window::Screen::new().unwrap();
+    let (told, refused) = mpsc::channel();
+    let screens = ap::window::Screens::new(screen, move |reason| told.send(reason).unwrap());
+    let screens = screens.unwrap();
+    let windows = [(); 2].map(|()| screens.screen().unwrap());
+    // The VMM says what changed, and hangs up, as the machine ends. Once a
+    // change is refused, the rest is never read.
+    let mut vmm = sharing.damage;
+    let _ = vmm.write_all(&bytes);
+    drop(vmm);
+    let whole = ap::window::Damage::default().read(&bytes);
+    let mut before: Option<Rect> = None;
+    for message in bytes.as_chunks::<DAMAGE>().0 {
+        match ap::window::Damage::default().read(message) {
+            Ok(Some(rect)) => before = Some(before.map_or(rect, |before| before.union(rect))),
+            _ => break,
+        }
+    }
+    let mut passed = false;
+    for screen in windows {
+        let [_, damage] = <[OwnedFd; 2]>::from(screen);
+        let mut heard = Vec::new();
+        UnixStream::from(damage).read_to_end(&mut heard).unwrap();
+        let heard = ap::window::Damage::default().read(&heard);
+        let heard = heard.unwrap_or_else(|reason| panic!("{input:?}: {reason}"));
+        match &whole {
+            Ok(whole) => assert_eq!(heard, *whole, "{input:?}"),
+            Err(_) => {
+                let within =
+                    |heard: Rect| before.is_some_and(|before| before.union(heard) == before);
+                assert!(heard.is_none_or(within), "{input:?}: {heard:?}");
+            }
+        }
+        passed |= heard.is_some();
+    }
+    assert_eq!(refused.recv().ok(), whole.err(), "{input:?}");
+    passed
+}
+
+/// `ap`'s window builds only on Linux, where the fuzzer runs.
+#[cfg(not(target_os = "linux"))]
+fn screens_input(_: &str) -> bool {
     false
 }
 
@@ -5687,6 +5774,16 @@ mod tests {
         let damage = TARGETS.iter().find(|t| t.name == "damage").unwrap();
         let read: Vec<bool> = damage.corpus.iter().map(|i| damage_input(i)).collect();
         assert_eq!(read, [false, true, true, false]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_screens_corpus_is_passed_on_but_for_the_empty_input() {
+        let screens = TARGETS.iter().find(|t| t.name == "screens").unwrap();
+        let passed: Vec<bool> = screens.corpus.iter().map(|i| screens_input(i)).collect();
+        // The refused change comes in one read with the change before it,
+        // which goes with it.
+        assert_eq!(passed, [false, true, true, false]);
     }
 
     #[test]

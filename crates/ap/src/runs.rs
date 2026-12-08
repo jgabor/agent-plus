@@ -72,6 +72,13 @@
 //! run` that found job control not yet ignored can still suspend its whole
 //! job after the first time.
 //!
+//! `ap attach` connects too, and asks to attach. `ap run` sends it what it
+//! shows of the run's output from then on, and passes its keys to the
+//! harness. `ap attach --gui` asks for the run's screen too, which comes
+//! with the answer as descriptors, a screen of the desktop's own for one
+//! more window. `ap run` reads what that window sends as strictly as the
+//! run process would, and passes it on.
+//!
 //! `ap run` writes what it shows of the run's output to the run's log, in the
 //! same messages the run process sends it, and `ap logs` reads them back.
 //! The run's network decisions are a stream of their own in the same log,
@@ -94,7 +101,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use guest::protocol::{Exec, MAX_OUTPUT, Size, Start, ToGuest, ToHost};
+use guest::protocol::{Exec, MAX_KEYMAP, MAX_OUTPUT, Size, Start, ToGuest, ToHost};
 
 use vmm::gpu::Shared;
 use vmm::input::{Event as InputEvent, Kind};
@@ -139,17 +146,17 @@ const STOP: u8 = 15;
 const DECISION: u8 = 16;
 /// A program in the guest asks to open a URL.
 const OPEN: u8 = 17;
-/// `ap run` asks to open the desktop's display, for its window.
+/// A window asks to open the desktop's display.
 const DISPLAY: u8 = 18;
-/// Events from `ap run`'s window for the desktop's keyboard or pointer.
+/// Events from a window for the desktop's keyboard or pointer.
 const EVENTS: u8 = 19;
-/// The keymap of your keyboard layout, from `ap run`'s window, for the
-/// desktop.
+/// The keymap of your keyboard layout, from a window, for the desktop.
 const KEYMAP: u8 = 20;
-/// `ap attach` asks for the run's output, and an interactive run's keys.
+/// `ap attach` asks for the run's output, an interactive run's keys, and,
+/// with `--gui`, the run's screen.
 const ATTACH: u8 = 21;
 /// `ap run` has taken an `ap attach`, and says whether the run is
-/// interactive.
+/// interactive. The run's screen comes with it, for an `ap attach --gui`.
 const ATTACHED: u8 = 22;
 
 /// How long `ap run` waits for the one connection to a sign-in's callback,
@@ -385,11 +392,134 @@ pub fn send_stop(stream: &mut impl Write) -> io::Result<()> {
     stream.write_all(&message)
 }
 
-/// Sends `ap run` a request to attach to the run.
-pub fn send_attach(stream: &mut impl Write) -> io::Result<()> {
+/// Sends `ap run` a request to attach to the run, and with `gui`, for the
+/// run's screen.
+pub fn send_attach(stream: &mut impl Write, gui: bool) -> io::Result<()> {
     let mut message = Vec::new();
-    push_frame(&mut message, ATTACH, &[]);
+    push_frame(&mut message, ATTACH, &[gui.into()]);
     stream.write_all(&message)
+}
+
+/// Sends `ap attach` the answer to its attach, as [`send_to_exec`] sends
+/// [`FromRun::Attached`], with `screen`, the file and the stream of a
+/// window's screen, for one that asked for it. They come with the message,
+/// as [`read_attached`] reads them.
+pub fn send_attached(
+    stream: &UnixStream,
+    interactive: bool,
+    screen: Option<[OwnedFd; 2]>,
+) -> io::Result<()> {
+    let mut frame = Vec::new();
+    push_frame(&mut frame, ATTACHED, &[interactive.into()]);
+    let Some(screen) = screen else {
+        return (&*stream).write_all(&frame);
+    };
+    let sent = send_with(stream, &frame, &screen)?;
+    // The descriptors came with the first byte.
+    (&*stream).write_all(&frame[sent..])
+}
+
+/// Sends what it can of `bytes` on `stream`, with `files`, and returns how
+/// much it sent.
+#[cfg(target_os = "linux")]
+fn send_with(stream: &UnixStream, bytes: &[u8], files: &[OwnedFd; 2]) -> io::Result<usize> {
+    let files = files.each_ref().map(AsRawFd::as_raw_fd);
+    let mut iov = libc::iovec {
+        iov_base: bytes.as_ptr().cast_mut().cast(),
+        iov_len: bytes.len(),
+    };
+    // Room for two descriptors, aligned as a `struct cmsghdr`.
+    let mut control = [0u64; 3];
+    // SAFETY: an all-zero `struct msghdr` names nothing.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &raw mut iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    // SAFETY: these macros only compute sizes and offsets, within
+    // `control`, which has room for them.
+    unsafe {
+        message.msg_controllen = libc::CMSG_SPACE(size_of_val(&files) as u32) as _;
+        let header = libc::CMSG_FIRSTHDR(&message);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(size_of_val(&files) as u32) as _;
+        libc::CMSG_DATA(header)
+            .cast::<[libc::c_int; 2]>()
+            .write_unaligned(files);
+    }
+    loop {
+        // SAFETY: `message` and all it points to outlive the call, and
+        // `iov` only reads `bytes`.
+        let sent = unsafe { libc::sendmsg(stream.as_raw_fd(), &message, libc::MSG_NOSIGNAL) };
+        match usize::try_from(sent) {
+            Ok(sent) => return Ok(sent),
+            Err(_) if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return Err(io::Error::last_os_error()),
+        }
+    }
+}
+
+/// No window opens on macOS yet, so nothing sends one a screen.
+#[cfg(not(target_os = "linux"))]
+fn send_with(_stream: &UnixStream, _bytes: &[u8], _files: &[OwnedFd; 2]) -> io::Result<usize> {
+    Err(crate::not_on_macos())
+}
+
+/// Reads `ap run`'s answer to an attach, as [`read_from_run`] reads it, and
+/// the descriptors that came with it, as [`send_attached`] sends them. Each
+/// one comes with the CLOEXEC flag.
+#[cfg(target_os = "linux")]
+pub fn read_attached(stream: &UnixStream) -> io::Result<Option<(FromRun, Vec<OwnedFd>)>> {
+    let mut tag = [0u8];
+    let mut iov = libc::iovec {
+        iov_base: tag.as_mut_ptr().cast(),
+        iov_len: tag.len(),
+    };
+    // Room for four descriptors, so that more than two are seen, and
+    // refused.
+    let mut control = [0u64; 4];
+    // SAFETY: an all-zero `struct msghdr` names nothing.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &raw mut iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = size_of_val(&control) as _;
+    let read = loop {
+        // SAFETY: `message` and all it points to outlive the call.
+        let read =
+            unsafe { libc::recvmsg(stream.as_raw_fd(), &mut message, libc::MSG_CMSG_CLOEXEC) };
+        match usize::try_from(read) {
+            Ok(read) => break read,
+            Err(_) if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return Err(io::Error::last_os_error()),
+        }
+    };
+    let mut files = Vec::new();
+    // SAFETY: the kernel filled `control` as far as `msg_controllen` says,
+    // and these macros walk only that.
+    unsafe {
+        let mut header = libc::CMSG_FIRSTHDR(&message);
+        while !header.is_null() {
+            if (*header).cmsg_level == libc::SOL_SOCKET && (*header).cmsg_type == libc::SCM_RIGHTS {
+                let data = libc::CMSG_DATA(header).cast::<libc::c_int>();
+                let room = (*header).cmsg_len as usize - libc::CMSG_LEN(0) as usize;
+                for at in 0..room / size_of::<libc::c_int>() {
+                    // SAFETY: the kernel made this descriptor for this
+                    // process, and nothing else owns it.
+                    files.push(OwnedFd::from_raw_fd(data.add(at).read_unaligned()));
+                }
+            }
+            header = libc::CMSG_NXTHDR(&message, header);
+        }
+    }
+    if message.msg_flags & libc::MSG_CTRUNC != 0 {
+        return Err(bad_message());
+    }
+    if read == 0 {
+        return Ok(None);
+    }
+    let (tag, body) = read_body(tag[0], &mut &*stream)?;
+    Ok(Some((from_run(tag, body)?, files)))
 }
 
 /// Sends `ap run` the end of the command's input.
@@ -408,8 +538,18 @@ pub enum FromExec {
     Resize(Size),
     /// From `ap stop`, not `ap exec`.
     Stop,
-    /// From `ap attach`, which sends only [`FromExec::Input`] after it.
-    Attach,
+    /// From `ap attach`, which asks for the run's screen if it holds true,
+    /// and sends only [`FromExec::Input`] after it, and what its window
+    /// sends the desktop once it has the screen.
+    Attach(bool),
+    /// From `ap attach`'s window, which asks to open the desktop's display.
+    OpenDisplay,
+    /// The keymap of your keyboard layout, from `ap attach`'s window, of at
+    /// most [`MAX_KEYMAP`] bytes.
+    Keymap(Vec<u8>),
+    /// Events from `ap attach`'s window for the desktop's keyboard or
+    /// pointer.
+    Events(Kind, Vec<InputEvent>),
 }
 
 /// Reads what `ap exec` sends next. The end of the stream is `None`.
@@ -430,7 +570,15 @@ pub fn read_from_exec(stream: &mut impl Read) -> io::Result<Option<FromExec>> {
             columns: u16::from_le_bytes([*c, *d]),
         }),
         (STOP, []) => FromExec::Stop,
-        (ATTACH, []) => FromExec::Attach,
+        (ATTACH, [gui @ (0 | 1)]) => FromExec::Attach(*gui == 1),
+        (DISPLAY, []) => FromExec::OpenDisplay,
+        // What the run process would refuse, and stop reading for, is
+        // refused here.
+        (KEYMAP, _) if body.len() <= MAX_KEYMAP => FromExec::Keymap(body),
+        (EVENTS, _) => match read_events(&body) {
+            Some((device, events)) => FromExec::Events(device, events),
+            None => return Err(bad_message()),
+        },
         _ => return Err(bad_message()),
     }))
 }
@@ -464,7 +612,12 @@ pub fn read_from_run(stream: &mut impl Read) -> io::Result<Option<FromRun>> {
     let Some((tag, body)) = read_frame(stream)? else {
         return Ok(None);
     };
-    Ok(Some(match (tag, body.as_slice()) {
+    from_run(tag, body).map(Some)
+}
+
+/// The message that the run process sent in a frame of `tag` and `body`.
+fn from_run(tag: u8, body: Vec<u8>) -> io::Result<FromRun> {
+    Ok(match (tag, body.as_slice()) {
         (STDOUT, _) => FromRun::Stdout(body),
         (STDERR, _) => FromRun::Stderr(body),
         (EXITED, [status]) => FromRun::End(End::Exited(*status)),
@@ -477,7 +630,7 @@ pub fn read_from_run(stream: &mut impl Read) -> io::Result<Option<FromRun>> {
         (OPEN, _) => FromRun::Open(body),
         (ATTACHED, [interactive @ (0 | 1)]) => FromRun::Attached(*interactive == 1),
         _ => return Err(bad_message()),
-    }))
+    })
 }
 
 /// A frame for or from the `ap exec` with this id.
@@ -499,6 +652,8 @@ pub struct Execs {
     /// The stream your keys go to the run process on, which `ap run` writes
     /// to as well, for an interactive run, and `None` for a headless one.
     keys: Option<Arc<Mutex<UnixStream>>>,
+    /// What each `ap attach --gui` gets of the run's screen.
+    screens: ShareScreen,
     /// Each `ap attach` that still gets the run's output.
     attached: Mutex<Vec<Attached>>,
     /// A copy goes to the thread that writes to each `ap attach`, until the
@@ -506,6 +661,11 @@ pub struct Execs {
     writing: Mutex<Option<mpsc::Sender<()>>>,
     written: Mutex<Receiver<()>>,
 }
+
+/// Shares the run's screen with one more window: the file that holds it,
+/// and the window's end of a stream of its own that says what changed, as
+/// `window::Screen` has them. Or why the run shares none.
+pub type ShareScreen = Box<dyn Fn() -> Result<[OwnedFd; 2], String> + Send + Sync>;
 
 /// One `ap attach`.
 struct Attached {
@@ -571,10 +731,12 @@ impl Execs {
     /// Takes each `ap exec` that connects to `listener`, on a thread of its
     /// own, for as long as this process lives. An interactive run passes
     /// the stream for its `keys`, which an `ap attach`'s keys go to as well.
+    /// Each `ap attach --gui` gets what `screens` shares.
     pub fn serve(
         listener: UnixListener,
         to_run: Arc<Mutex<UnixStream>>,
         keys: Option<Arc<Mutex<UnixStream>>>,
+        screens: ShareScreen,
     ) -> Arc<Execs> {
         let (writing, written) = mpsc::channel();
         let execs = Arc::new(Execs {
@@ -582,6 +744,7 @@ impl Execs {
             clients: Mutex::new(BTreeMap::new()),
             next: AtomicU32::new(1),
             keys,
+            screens,
             attached: Mutex::new(Vec::new()),
             writing: Mutex::new(Some(writing)),
             written: Mutex::new(written),
@@ -674,17 +837,31 @@ impl Execs {
         self.writing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes one `ap attach`: tells it whether the run is interactive, then
-    /// sends it the run's output from then on, and passes the keys it sends
-    /// to the harness if the run is interactive. It is hung up on once it
-    /// falls behind, with the reason, or once [`Execs::finish`] says the
-    /// run has ended.
-    fn attach(&self, stream: UnixStream) {
+    /// Takes one `ap attach`: tells it whether the run is interactive, with
+    /// the run's screen if it asked for the screen with `gui`, then sends it
+    /// the run's output from then on. It passes the keys it sends to the
+    /// harness if the run is interactive, and what its window sends to the
+    /// desktop if it got the screen. It is hung up on once it falls behind,
+    /// with the reason, or once [`Execs::finish`] says the run has ended.
+    /// One that asks for a screen the run doesn't share is told why, and
+    /// hung up on, and the run goes on.
+    fn attach(&self, stream: UnixStream, gui: bool) {
         let Ok(mut writer) = stream.try_clone() else {
             return;
         };
+        let screen = match gui.then(|| (self.screens)()).transpose() {
+            Ok(screen) => screen,
+            Err(reason) => {
+                let _ = send_to_exec(
+                    &mut writer,
+                    &FromRun::End(End::Failed(FAILED_STATUS, reason)),
+                );
+                let _ = writer.shutdown(Shutdown::Both);
+                return;
+            }
+        };
+        let watching = screen.is_some();
         let (output, shown) = mpsc::sync_channel(ATTACH_WINDOW);
-        let interactive = FromRun::Attached(self.keys.is_some());
         let behind = Arc::new(AtomicBool::new(false));
         let writing = {
             let mut attached = self.attached();
@@ -700,9 +877,13 @@ impl Execs {
             }
             writing
         };
+        // Sent before the thread that sends the output starts.
+        if send_attached(&stream, self.keys.is_some(), screen).is_err() {
+            return;
+        }
         thread::spawn(move || {
             let _writing = writing;
-            for message in [interactive].into_iter().chain(shown) {
+            for message in shown {
                 if send_to_exec(&mut writer, &message).is_err() {
                     return;
                 }
@@ -717,13 +898,30 @@ impl Execs {
             }
             let _ = writer.shutdown(Shutdown::Both);
         });
-        let Some(keys) = &self.keys else {
+        if self.keys.is_none() && !watching {
             return;
-        };
+        }
+        let to_run = || self.to_run.lock().unwrap_or_else(PoisonError::into_inner);
         let mut reader = &stream;
-        while let Ok(Some(FromExec::Input(bytes))) = read_from_exec(&mut reader) {
-            let mut keys = keys.lock().unwrap_or_else(PoisonError::into_inner);
-            if send_input(&mut *keys, &bytes).is_err() {
+        loop {
+            let passed = match read_from_exec(&mut reader) {
+                Ok(Some(FromExec::Input(bytes))) => match &self.keys {
+                    Some(keys) => {
+                        let mut keys = keys.lock().unwrap_or_else(PoisonError::into_inner);
+                        send_input(&mut *keys, &bytes)
+                    }
+                    None => return,
+                },
+                Ok(Some(FromExec::OpenDisplay)) if watching => send_open_display(&mut *to_run()),
+                Ok(Some(FromExec::Keymap(keymap))) if watching => {
+                    send_keymap(&mut *to_run(), &keymap)
+                }
+                Ok(Some(FromExec::Events(device, events))) if watching => {
+                    send_events(&mut *to_run(), device, &events)
+                }
+                _ => return,
+            };
+            if passed.is_err() {
                 return;
             }
         }
@@ -764,7 +962,7 @@ impl Execs {
                 }
                 return;
             }
-            Ok(Some(FromExec::Attach)) => return self.attach(stream),
+            Ok(Some(FromExec::Attach(gui))) => return self.attach(stream, gui),
             _ => return,
         };
         let Ok(mut writer) = stream.try_clone() else {
@@ -1758,6 +1956,11 @@ fn read_frame(stream: &mut impl Read) -> io::Result<Option<(u8, Vec<u8>)>> {
     if stream.read(&mut tag)? == 0 {
         return Ok(None);
     }
+    read_body(tag[0], stream).map(Some)
+}
+
+/// Reads the rest of a message whose tag is read already.
+fn read_body(tag: u8, stream: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
     let mut length = [0; 4];
     stream.read_exact(&mut length)?;
     let length = u32::from_le_bytes(length) as usize;
@@ -1766,7 +1969,7 @@ fn read_frame(stream: &mut impl Read) -> io::Result<Option<(u8, Vec<u8>)>> {
     }
     let mut body = vec![0; length];
     stream.read_exact(&mut body)?;
-    Ok(Some((tag[0], body)))
+    Ok((tag, body))
 }
 
 fn bad_message() -> io::Error {
@@ -1815,7 +2018,7 @@ mod tests {
         execs.show(false, b"before");
         let (theirs, mut attach) = UnixStream::pair().unwrap();
         let taking = Arc::clone(&execs);
-        thread::spawn(move || taking.attach(theirs));
+        thread::spawn(move || taking.attach(theirs, false));
         let mut read = || read_from_run(&mut attach).unwrap();
         assert_eq!(read(), Some(FromRun::Attached(true)));
         execs.show(false, b"out");
@@ -1834,7 +2037,7 @@ mod tests {
     fn an_attach_gets_the_output_it_has_not_taken_once_the_run_ends() {
         let (execs, _run) = execs();
         let (theirs, mut attach) = UnixStream::pair().unwrap();
-        execs.attach(theirs);
+        execs.attach(theirs, false);
         // Nothing reads `attach` yet, so the output waits for it.
         let chunk = vec![b'x'; MAX_OUTPUT];
         for _ in 0..ATTACH_WINDOW {
@@ -1873,7 +2076,7 @@ mod tests {
         let (execs, _run) = execs();
         let (theirs, mut attach) = UnixStream::pair().unwrap();
         // A headless run reads nothing from it, so this returns at once.
-        execs.attach(theirs);
+        execs.attach(theirs, false);
         // Nothing reads `attach` until it is cut off, which never waits.
         let chunk = vec![b'x'; MAX_OUTPUT];
         let mut shown = 0;
@@ -1899,6 +2102,85 @@ mod tests {
         // Everything before the message that found it full.
         assert_eq!(written, shown - 1);
         assert!(written >= ATTACH_WINDOW, "{written}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_gui_attach_gets_the_screen_and_what_its_window_sends_reaches_the_run() {
+        let (mut execs, mut run) = execs();
+        // The screen's descriptors are a stream here, so the test can see
+        // that the same one arrives.
+        let (ours, shared) = UnixStream::pair().unwrap();
+        let shared = Mutex::new(Some(shared));
+        Arc::get_mut(&mut execs).unwrap().screens = Box::new(move || {
+            let shared = shared.lock().unwrap().take().ok_or("shared once")?;
+            Ok([shared.try_clone().unwrap().into(), shared.into()])
+        });
+        let (theirs, attach) = UnixStream::pair().unwrap();
+        let taking = Arc::clone(&execs);
+        let attached = thread::spawn(move || taking.attach(theirs, true));
+        let (answer, files) = read_attached(&attach).unwrap().unwrap();
+        assert_eq!(answer, FromRun::Attached(false));
+        assert_eq!(files.len(), 2);
+        for file in files {
+            let mut got = UnixStream::from(file);
+            (&ours).write_all(b"x").unwrap();
+            let mut byte = [0];
+            got.read_exact(&mut byte).unwrap();
+            assert_eq!(byte, *b"x");
+        }
+
+        // What its window sends goes to the run process.
+        let events = [InputEvent {
+            kind: 1,
+            code: 272,
+            value: 1,
+        }];
+        send_open_display(&mut &attach).unwrap();
+        send_keymap(&mut &attach, b"keymap").unwrap();
+        send_events(&mut &attach, Kind::Pointer, &events).unwrap();
+        assert_eq!(read_frame(&mut run).unwrap(), Some((DISPLAY, Vec::new())));
+        assert_eq!(
+            read_frame(&mut run).unwrap(),
+            Some((KEYMAP, b"keymap".to_vec()))
+        );
+        let (tag, body) = read_frame(&mut run).unwrap().unwrap();
+        assert_eq!(tag, EVENTS);
+        assert_eq!(read_events(&body), Some((Kind::Pointer, events.to_vec())));
+
+        // A keymap that the run process would refuse ends what it reads,
+        // and the run process gets nothing more from it.
+        send_keymap(&mut &attach, &vec![b'x'; MAX_KEYMAP + 1]).unwrap();
+        attached.join().unwrap();
+        let _ = send_open_display(&mut &attach);
+        run.set_nonblocking(true).unwrap();
+        let error = read_frame(&mut run).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_gui_attach_to_a_run_that_shares_no_screen_is_told_why_and_the_run_goes_on() {
+        let (execs, _run) = execs();
+        let (theirs, mut attach) = UnixStream::pair().unwrap();
+        execs.attach(theirs, true);
+        let mut read = || read_from_run(&mut attach).unwrap();
+        assert_eq!(
+            read(),
+            Some(FromRun::End(End::Failed(
+                FAILED_STATUS,
+                "no screen".to_owned()
+            )))
+        );
+        assert_eq!(read(), None);
+        assert!(execs.attached().is_empty());
+        // The run goes on, and an attach with no window still attaches.
+        let (theirs, mut attach) = UnixStream::pair().unwrap();
+        execs.attach(theirs, false);
+        assert_eq!(
+            read_from_run(&mut attach).unwrap(),
+            Some(FromRun::Attached(false))
+        );
     }
 
     #[test]
@@ -2074,6 +2356,7 @@ mod tests {
             attached: Mutex::new(Vec::new()),
             writing: Mutex::new(Some(writing)),
             written: Mutex::new(written),
+            screens: Box::new(|| Err("no screen".to_owned())),
         });
         (execs, run)
     }

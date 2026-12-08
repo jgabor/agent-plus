@@ -84,10 +84,13 @@
 //! instruction that isn't built yet, so no agent in the store has one.
 //!
 //! An agent with `OS desktop` runs with a desktop, as [`ap::boot::Desktop`]
-//! says. With `--gui`, its screen is shared with a window that `ap run`
-//! opens once the run has started, and the window's pointer and keys go to
-//! the run process, which hands them to the desktop. The run's end closes
-//! the window, and closing the window leaves the run running.
+//! says. On Linux, its screen is shared from the start, with any number of
+//! windows, as [`ap::window::Screens`] says. With `--gui`, `ap run` opens
+//! one once the run has started, and the window's pointer and keys go to
+//! the run process, which hands them to the desktop. Each `ap attach --gui`
+//! gets a screen of its own on the run's socket, as [`runs::Execs`] says.
+//! The run's end closes each window, and closing one leaves the run
+//! running.
 //!
 //! Each `SECRET`'s value comes from the variable of its name in this
 //! process's environment, or else from the command that `ap secret set`
@@ -290,10 +293,9 @@ fn is_path(agent: &OsStr) -> bool {
 /// Runs the agent, and returns the harness's status, or `ap`'s own.
 pub fn run(args: &Args) -> u8 {
     let started = start(args).and_then(|prepared| {
-        let (name, root, layers, shares, start, network, injection, active, ports, desktop) =
-            prepared;
+        let (name, root, layers, shares, start, network, injection, active, ports, os) = prepared;
         let ran = run_agent(
-            &name, &root, args, layers, shares, start, &network, injection, ports, desktop,
+            &name, &root, args, layers, shares, start, &network, injection, ports, os,
         );
         // The run is active in its history and its home until it has ended.
         if let Some(home) = &active.home
@@ -317,8 +319,10 @@ pub fn run(args: &Args) -> u8 {
 /// output, filtered, until it ends. `layers` are its layers, with the lock
 /// that keeps them, which the run process holds until it has opened them.
 /// `shares` are its shares, opened, in share order, and `ports` its
-/// forwards, bound. A run with a `desktop` shows it in a window with
-/// `--gui`, from once the request is sent until the run ends.
+/// forwards, bound. A run on the `desktop` tier `os` shares its screen,
+/// from the start, so that a window can show it whenever one opens: with
+/// `--gui`, from once the request is sent until the run ends, and with
+/// each `ap attach --gui`.
 #[expect(clippy::too_many_arguments, reason = "each is one part of the run")]
 fn run_agent(
     name: &str,
@@ -330,7 +334,7 @@ fn run_agent(
     network: &[OsString],
     injection: Injection,
     ports: Vec<(TcpListener, Forward)>,
-    desktop: bool,
+    os: Os,
 ) -> Result<u8, Error> {
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -433,16 +437,16 @@ fn run_agent(
     let their_record =
         share::inheritable(&mut command, record.as_fd()).map_err(fail("can't start the run"))?;
     drop(record);
-    // The screen that the window shows, which the run process shares with
-    // the VMM's display.
-    let (screen, their_screen) = match (desktop, args.gui) {
-        (true, true) => {
-            let (screen, argument, fds) =
-                gui_screen(&mut command).map_err(fail("can't share the desktop's screen"))?;
-            (Some(screen), (argument, fds))
+    // The screen that windows show, which the run process shares with the
+    // VMM's display. The run process maps it before it is confined, so a
+    // window that opens later can show it only if it is shared now.
+    let (screens, their_screen) = match os {
+        Os::Desktop => {
+            let (screens, argument, fds) =
+                share_screen(&mut command).map_err(fail("can't share the desktop's screen"))?;
+            (screens, (argument, fds))
         }
-        (true, false) => (None, ("desktop".to_owned(), Vec::new())),
-        (false, _) => (None, ("-".to_owned(), Vec::new())),
+        Os::Minimal | Os::Standard => (None, ("-".to_owned(), Vec::new())),
     };
     // Never reaped, so its id stays its own until `ap run` exits.
     runs::pauses_with(network_process.id());
@@ -497,12 +501,16 @@ fn run_agent(
     runs::send_request(&mut stream, &layers, start).map_err(fail("lost the run"))?;
     let writer = stream.try_clone().map_err(fail("can't start the run"))?;
     let writer = Arc::new(Mutex::new(writer));
-    let window = screen.and_then(|screen| open_window(name, &run.name, &screen, &writer));
+    let window = match (&screens, args.gui) {
+        (Some(screens), true) => open_window(name, &run.name, screens.screen(), &writer),
+        _ => None,
+    };
     let keys = Arc::new(Mutex::new(keys));
     let execs = runs::Execs::serve(
         listener,
         Arc::clone(&writer),
         interactive.then(|| Arc::clone(&keys)),
+        share_with_attach(name, os, screens),
     );
     // SPEC.md's PORT: each one is forwarded for as long as the run lasts,
     // and its URL is printed before your terminal is in raw mode.
@@ -571,50 +579,97 @@ fn run_agent(
     }
 }
 
-/// The screen that `--gui`'s window shows.
+/// The screen that a window shows.
 #[cfg(target_os = "linux")]
-type Gui = ap::window::Screen;
+pub(super) type Gui = ap::window::Screen;
 
 /// No window opens on macOS yet, so no run has a screen for one.
 #[cfg(not(target_os = "linux"))]
-enum Gui {}
-
-#[cfg(target_os = "linux")]
-type Window = ap::window::Window;
+pub(super) enum Gui {}
 
 #[cfg(not(target_os = "linux"))]
-enum Window {}
+impl From<Gui> for [OwnedFd; 2] {
+    fn from(screen: Gui) -> Self {
+        match screen {}
+    }
+}
 
-/// A new screen for `--gui`'s window, the run process's argument for it,
-/// and the descriptors `command` inherits for it: the file that holds the
-/// screen, and the VMM's end of the stream that says what changed.
+/// A desktop's screen, which any number of windows show.
 #[cfg(target_os = "linux")]
-fn gui_screen(command: &mut Command) -> io::Result<(Gui, String, Vec<OwnedFd>)> {
+type Screens = ap::window::Screens;
+
+#[cfg(not(target_os = "linux"))]
+enum Screens {}
+
+#[cfg(not(target_os = "linux"))]
+impl Screens {
+    fn screen(&self) -> io::Result<Gui> {
+        match *self {}
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) type Window = ap::window::Window;
+
+#[cfg(not(target_os = "linux"))]
+pub(super) enum Window {}
+
+/// The desktop's screen, which windows show, the run process's argument
+/// for it, and the descriptors `command` inherits for it: the file that
+/// holds the screen, and the VMM's end of the stream that says what
+/// changed.
+#[cfg(target_os = "linux")]
+fn share_screen(command: &mut Command) -> io::Result<(Option<Screens>, String, Vec<OwnedFd>)> {
     let (screen, sharing) = ap::window::Screen::new()?;
     let file = share::inheritable(command, sharing.file.as_fd())?;
     let damage = share::inheritable(command, sharing.damage.as_fd())?;
     let argument = format!("{}:{}", file.as_raw_fd(), damage.as_raw_fd());
-    Ok((screen, argument, vec![file, damage]))
+    let screens = Screens::new(screen, |reason| {
+        eprintln!("ap: the run sent its screen a bad change: {reason}");
+    })?;
+    Ok((Some(screens), argument, vec![file, damage]))
 }
 
+/// No window opens on macOS yet, so the desktop shares no screen.
 #[cfg(not(target_os = "linux"))]
-fn gui_screen(_command: &mut Command) -> io::Result<(Gui, String, Vec<OwnedFd>)> {
-    Err(ap::not_on_macos())
+fn share_screen(_command: &mut Command) -> io::Result<(Option<Screens>, String, Vec<OwnedFd>)> {
+    Ok((None, "desktop".to_owned(), Vec::new()))
 }
 
-/// Opens the window that shows `screen`, titled with the agent's name and
-/// the run's, which sends the desktop its pointer and keys through the run
-/// process's `writer`. A window that can't open says why, and the run goes
-/// on without it.
+/// What each `ap attach --gui` gets of the run's `screens`: a screen for
+/// its window. With none, it is told why: the agent `agent` has the tier
+/// `os`, which has no desktop.
+fn share_with_attach(agent: &str, os: Os, screens: Option<Screens>) -> runs::ShareScreen {
+    let Some(screens) = screens else {
+        let refused = match os {
+            // No window opens on macOS yet.
+            Os::Desktop => "`ap attach --gui` is not built yet".to_owned(),
+            Os::Minimal | Os::Standard => format!(
+                "`ap attach --gui` needs `OS desktop`, and agent {agent} has `OS {}`",
+                tier(os)
+            ),
+        };
+        return Box::new(move || Err(refused.clone()));
+    };
+    Box::new(move || {
+        let shared = screens.screen().map(<[OwnedFd; 2]>::from);
+        shared.map_err(|error| format!("can't share the desktop's screen: {error}"))
+    })
+}
+
+/// Opens a window that shows `screen`, titled with the agent's name and the
+/// run's, which sends the desktop its pointer and keys on `writer`. A
+/// window that can't open says why, and the run goes on without it.
 #[cfg(target_os = "linux")]
-fn open_window(
+pub(super) fn open_window(
     agent: &str,
     run: &str,
-    screen: &Gui,
+    screen: io::Result<Gui>,
     writer: &Arc<Mutex<UnixStream>>,
 ) -> Option<Window> {
     let title = format!("{agent} {run}");
-    match ap::window::Window::open(&title, screen, ToDesktop(Arc::clone(writer))) {
+    let desktop = ToDesktop(Arc::clone(writer));
+    match screen.and_then(|screen| ap::window::Window::open(&title, &screen, desktop)) {
         Ok(window) => Some(window),
         Err(error) => {
             eprintln!("ap: can't open the window: {error}");
@@ -624,18 +679,24 @@ fn open_window(
 }
 
 #[cfg(not(target_os = "linux"))]
-fn open_window(
+pub(super) fn open_window(
     _agent: &str,
     _run: &str,
-    screen: &Gui,
+    screen: io::Result<Gui>,
     _writer: &Arc<Mutex<UnixStream>>,
 ) -> Option<Window> {
-    match *screen {}
+    match screen {
+        Ok(screen) => match screen {},
+        Err(error) => {
+            eprintln!("ap: can't open the window: {error}");
+            None
+        }
+    }
 }
 
 /// Closes the window, if one is open.
 #[cfg(target_os = "linux")]
-fn close_window(window: Option<Window>) {
+pub(super) fn close_window(window: Option<Window>) {
     if let Some(window) = window
         && let Err(error) = window.close()
     {
@@ -644,21 +705,22 @@ fn close_window(window: Option<Window>) {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn close_window(window: Option<Window>) {
+pub(super) fn close_window(window: Option<Window>) {
     if let Some(window) = window {
         match window {}
     }
 }
 
-/// The desktop a window shows, in the run process that `ap run` writes to.
+/// The desktop a window shows, which its messages reach on a stream: `ap
+/// run`'s to the run process, or `ap attach`'s to `ap run`, which passes
+/// them on.
 #[cfg(target_os = "linux")]
 struct ToDesktop(Arc<Mutex<UnixStream>>);
 
 #[cfg(target_os = "linux")]
 impl ap::window::Desktop for ToDesktop {
     fn open_display(&self) {
-        // A run process that is gone has ended the run, which closes the
-        // window.
+        // A run that is gone has ended, which closes the window.
         let mut writer = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = runs::send_open_display(&mut *writer);
     }
@@ -1262,8 +1324,8 @@ type Prepared = (
     Injection,
     Active,
     Vec<(TcpListener, Forward)>,
-    // Whether the run has a desktop.
-    bool,
+    // The run's tier.
+    Os,
 );
 
 /// What a run holds while it is active: the lock that marks it active in
@@ -1606,14 +1668,10 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         }
     };
     let settings = Settings::read(&instructions).map_err(unreadable)?;
-    let tier = match settings.os {
-        Os::Minimal => "minimal",
-        Os::Standard => "standard",
-        Os::Desktop => "desktop",
-    };
     if args.gui && settings.os != Os::Desktop {
         return Err(fail(format!(
-            "`ap run --gui` needs `OS desktop`, and agent {name} has `OS {tier}`"
+            "`ap run --gui` needs `OS desktop`, and agent {name} has `OS {}`",
+            tier(settings.os)
         )));
     }
     // SPEC.md's NETWORK: rules from `--network` are for this run only, and
@@ -1928,7 +1986,6 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         secrets: hidden,
     };
     let ports = bind_ports(&files.port, ap::listen_on_loopback).map_err(fail)?;
-    let desktop = settings.os == Os::Desktop;
     Ok((
         name,
         root,
@@ -1939,8 +1996,17 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         injection,
         active,
         ports,
-        desktop,
+        settings.os,
     ))
+}
+
+/// The name of the tier `os`, as an `OS` line gives it.
+fn tier(os: Os) -> &'static str {
+    match os {
+        Os::Minimal => "minimal",
+        Os::Standard => "standard",
+        Os::Desktop => "desktop",
+    }
 }
 
 /// Binds the host side of each `PORT` on `127.0.0.1`, by SPEC.md's PORT

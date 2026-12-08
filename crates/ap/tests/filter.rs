@@ -75,6 +75,7 @@ fn a_clipboard_sequence_of_any_length_is_removed() {
 #[test]
 fn a_control_inside_a_sequence_does_not_hide_it() {
     assert_filters(b"\x1b]5\n2;c;aGk=\x07b", b"b");
+    assert_filters(b"\x1b]\n52;c;aGk=\x07b", b"b");
     assert_filters(b"\x1b\n[21t", b"");
     assert_filters(b"\x1b[2\n1t", b"");
     assert_filters(b"\x1bP\n$qm\x1b\\b", b"b");

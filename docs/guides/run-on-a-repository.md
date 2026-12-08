@@ -3,8 +3,8 @@ title: Run Claude Code or Codex on a repository
 description: Make one agent for your projects, and run it on any repository.
 weight: 1
 params:
-  spec: [run, ap-ps, ap-attach, ap-logs, ap-exec, ap-stop, agent, os, prompt,
-    mode, repo, auth, share, persist, network, policy]
+  spec: [grants, build, run, ap-ps, ap-attach, ap-logs, ap-exec, ap-stop,
+    agent, os, prompt, mode, repo, auth, share, persist, network, policy]
 ---
 
 This guide makes one agent that you can run on any of your repositories,
@@ -59,9 +59,9 @@ POLICY -
 ap build ~/agents/coder
 ```
 
-The agent is named `coder`, after its directory. The first build lists its
-grants, the network policy and the agents it may call, and asks you to
-approve them. It also writes `Agentfile.lock`, which pins the harness's
+The agent is named `coder`, after its directory. The first build asks you
+to approve its two grants: the network policy, and the agents it may
+call. It also writes `Agentfile.lock`, which pins the harness's
 version until you run `ap update`.
 
 ## Run it on a repository
@@ -78,9 +78,7 @@ ap run coder --share .
 so it needs no approval. Sign in once, through the harness's own login
 flow, as [Your first agent](../get-started/first-agent.md#run-it) shows.
 
-The share is copy-on-write. The agent reads your files and changes them,
-but its changes are kept apart, as the run's pending changes, and your
-files stay as they are until you apply them.
+The share is copy-on-write, so the agent's changes wait for you, and
 [Review and apply an agent's changes](review-and-apply.md) takes them from
 there.
 
@@ -98,10 +96,10 @@ prompt:
 ap run coder --share . -p "Run the tests, and fix the first one that fails."
 ```
 
-With a prompt, the run is headless. It streams the harness's output, and
-exits with the harness's status. A headless run can't complete a login
-flow, so sign in with an interactive run first. With `-i`, the run stays
-interactive, and the prompt is its first message.
+The run is headless, as
+[Your first agent](../get-started/first-agent.md#give-it-a-prompt)
+explains, so sign in with an interactive run first. With `-i`, the run
+stays interactive, and the prompt is its first message.
 
 For a task you run again and again, make an agent whose Agentfile holds the
 task in `PROMPT`. `-p` replaces that prompt for one run.
@@ -217,19 +215,14 @@ the run ends, unless it pushes the work, which needs a `NETWORK` rule and a
 
 ## Let it reach what the project needs
 
-Under `NETWORK -`, a build or test that downloads packages fails. When a
-run ends, `ap` prints the hosts that `NETWORK` blocked, and the rule that
-would allow each one. Add the rules for hosts you trust, such as a package
-registry:
+Under `NETWORK -`, a build or test that downloads packages fails, and so
+does the download of a toolchain version that your project asks for, such
+as in `rust-toolchain.toml`. Allow the hosts you trust, such as a package
+registry, as [Write network rules](network-rules.md) shows:
 
 ```
 NETWORK +registry.npmjs.org
 ```
-
-Then build again, and approve the wider network policy. A version of a
-toolchain that your project asks for, such as in `rust-toolchain.toml`, is
-downloaded at run time too, where `NETWORK` allows it.
-[Write network rules](network-rules.md) covers the rules.
 
 ## Next steps
 

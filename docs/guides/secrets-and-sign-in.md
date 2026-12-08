@@ -17,14 +17,16 @@ You need an agent to work with, such as the `coder` agent from
 
 ## Choose how the harness signs in
 
-An Agentfile's `AUTH` line picks one way:
+An Agentfile's `AUTH` line picks one of these:
 
-| `AUTH` | How the harness signs in | What the agent can read |
-|---|---|---|
-| `login` | Through its own login flow, inside the agent. The sign-in is kept between runs | The harness's credential file |
-| `key` | With the harness's API key from your host | A placeholder only |
-| `token` | With a subscription token from your host. Claude Code only | The token |
-| no `AUTH` line | Through its own login flow, on every run. Nothing is kept | The harness's credential file, during the run |
+- `AUTH login` uses the harness's own login flow, in the agent, and keeps
+  the sign-in for later runs. The agent can read the credential it makes.
+- `AUTH key` uses the harness's API key, which `ap` reads on your host. The
+  agent sees only a stand-in for the key.
+- `AUTH token` uses a subscription token, which `ap` reads on your host,
+  and the agent can read. It works with Claude Code alone.
+- With no `AUTH` line, the harness uses its own login flow on every run,
+  and keeps nothing.
 
 `ap init` writes `AUTH login`. Each method works with either harness's
 `AGENT` line, apart from `token`, because the adapter maps it to that
@@ -203,16 +205,19 @@ ENV EDITOR ${EDITOR:-vi}
 ## Hand a working agent to someone
 
 `SEAL` encrypts a value into the image, for an agent you give to someone
-else. At run time it works as a `SECRET` with the same arguments does:
+else. At run time it works as a `SECRET` with the same arguments does, so
+`NETWORK` has to allow its bound host:
 
 ```
 SEAL DEPLOY_TOKEN @deploy.example.com
+NETWORK +deploy.example.com
 ```
 
 `ap build` reads the value as a run reads a secret's, and encrypts it with
 age to the SSH public keys in `~/.config/ap/recipients`. Without that file,
 it asks for a passphrase. A run decrypts it with the matching private key
-in `~/.ssh`, or by asking for the passphrase.
+in `~/.ssh`, or by asking for the passphrase. `ap build --exe` makes an
+executable of the agent to hand over, and keeps the sealed value in it.
 
 ## Approve them
 

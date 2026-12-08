@@ -15,10 +15,10 @@ You need an agent to work with, such as the `coder` agent from
 
 ## Start closed
 
-`ap init` writes `NETWORK -` into each Agentfile it makes:
+`ap init` writes `NETWORK -` into each Agentfile it makes, which reads:
 
 ```
-AGENT claude
+AGENT claude:latest
 AUTH login
 NETWORK -
 POLICY -
@@ -40,9 +40,11 @@ hosts that `NETWORK` blocked on standard error, each with the rule that
 would allow it. It never asks during the run, and it never adds a rule
 itself.
 
-For every decision, allowed ones too, read the run's log:
+For every decision, allowed ones too, find the run's name, and read its
+log:
 
 ```sh
+ap ps -a
 ap logs k3x9q2mf
 ```
 

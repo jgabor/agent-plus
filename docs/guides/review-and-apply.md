@@ -155,17 +155,13 @@ ap discard coder
 
 ## Let it write directly, or not at all
 
-A `SHARE` line in an Agentfile can end in a mode:
+A `SHARE` line in an Agentfile can end in a mode, `rw` or `ro`, as
+[Concepts](../get-started/concepts.md#shares) explains. With `rw`, the
+agent's writes change your files at once, and with `ro`, they fail. An
+`rw` share skips the review, so keep it for work you would accept unseen.
 
-| Mode | When the agent writes | Your files |
-|---|---|---|
-| copy-on-write, the default | The change waits for `ap apply` | Unchanged until you apply |
-| `rw` | The change is made | Changed at once |
-| `ro` | The write fails | Unchanged |
-
-An `rw` share skips the review, so keep it for work you would accept
-unseen. Here is an Agentfile at the root of a project, which shares the
-project read-write, and protects a few paths:
+Here is an Agentfile at the root of a project, which shares the project
+read-write, and protects a few paths:
 
 ```
 AGENT claude

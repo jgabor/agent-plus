@@ -56,8 +56,9 @@ format, and writes it in the format of the harness that `AGENT` names. A
 plugin's skills, commands, subagents, hooks, and MCP servers all come
 along, where that harness has a place for them.
 
-A marketplace lists plugins by name. Name the ones to install after its
-source:
+A marketplace lists plugins by name. To install from one, name the plugins
+after its source, in place of the `PLUGIN` line above, because two plugins
+with one name are an error:
 
 ```
 PLUGIN anthropics/claude-plugins-official context7
@@ -91,7 +92,7 @@ NETWORK +mcp.example.com
 
 `MCP` with a source registers the servers in its `.mcp.json` or
 `mcp.json`. For a server of your own, in a directory `notes-server` beside
-the Agentfile, the file names the command that starts it:
+the Agentfile, `notes-server/.mcp.json` names the command that starts it:
 
 ```json
 {
@@ -109,8 +110,11 @@ MCP ./notes-server
 ```
 
 - A server with a command runs inside the guest, never on your host.
-  `./dist/index.js` names a file in the source's directory, which
-  `ap build` captures, and `node` comes from the OS's toolchains.
+  `./dist/index.js` names a file in the source's directory, and `node`
+  comes from the OS's toolchains.
+- `ap build` captures the directory as `ADD` does, so it leaves out the
+  files that the directory's `.gitignore` files ignore. Make sure they
+  don't ignore the file the server runs, such as a built `dist/`.
 - A server started with `npx` or `uvx` downloads its package at run time,
   so `NETWORK` has to allow the registry, and the package isn't in the
   lockfile.
@@ -154,7 +158,8 @@ are an error under Codex.
 
 ## Try a plugin of your own
 
-A local path installs a plugin you are writing, captured at build time:
+A local path installs a plugin you are writing. `ap build` captures it as
+it captures a server's directory, without its git-ignored files:
 
 ```
 AGENT claude

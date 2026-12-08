@@ -49,9 +49,9 @@ Build it:
 ap build ~/agents/tester
 ```
 
-The desktop starts only when something needs it: when a program in the
-guest first opens the display, on the first computer-use call, or when a
-window opens with `--gui`. Until then it costs disk space, not memory.
+Building the tier doesn't start a desktop. A run starts it at the first
+thing that needs one: a program that opens the display, a computer-use
+call, or a `--gui` window. A run that needs none takes no memory for it.
 
 ## What the agent can do there
 

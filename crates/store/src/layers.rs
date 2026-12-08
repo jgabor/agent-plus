@@ -279,6 +279,11 @@ pub struct WrittenLayer {
 }
 
 impl WrittenLayer {
+    /// The SHA-256 of the layer's uncompressed bytes, in lowercase hex.
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
     /// Puts the layer in the store under its digest, unless a layer with its
     /// digest is already there at its level, and returns the digest. A layer
     /// at another level is replaced. The layer appears under its final name

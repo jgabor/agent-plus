@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 use ap::fetch::{self, Client, Pin};
 use ap::store::{self, Store};
 use common::{RESET, Server, ends_early, ok, redirect, trusting_client};
+use counting_alloc::{Counting, peak};
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
 
 const BODY: &[u8] = b"a kernel, more or less";
 // `printf 'a kernel, more or less' | sha256sum`
@@ -410,6 +414,59 @@ fn two_fetches_that_miss_a_layer_at_once_download_it_once() {
         files(&root),
         [root.join("zstd-layers").join(BODY_SHA256)],
         "no lock or temporary file may remain"
+    );
+}
+
+/// The `standard` OS layer is about 1.7 GB, and a build can download four
+/// layers. The test counts what its thread allocates. The server's threads
+/// hold the layer they send.
+#[test]
+fn a_layer_is_stored_as_it_downloads_without_holding_it() {
+    let data: Vec<u8> = (0..32u32 << 20).map(|i| (i % 251) as u8).collect();
+    let sha256 = common::digest(&data);
+    let server = Server::start(|_| vec![("/standard.erofs", ok(&data))]);
+    let root = empty_root("layer-memory");
+    let layers = ::store::Layers::new(&root);
+    let url = server.url("/standard.erofs");
+    let pin = Pin {
+        url: &url,
+        sha256: &sha256,
+    };
+
+    let (fetched, held) = peak(|| fetch::layer(&layers, &trusting_client(), &pin, 3));
+
+    assert!(fetched.unwrap());
+    assert!(
+        held < data.len() / 4,
+        "downloading {} bytes held {held} more",
+        data.len()
+    );
+    assert_eq!(layers.get(&sha256).unwrap(), data);
+}
+
+#[test]
+fn a_layer_download_that_ends_early_starts_over_in_a_file_of_its_own() {
+    let server = Server::start(|_| {
+        vec![
+            ("/minimal.erofs", ends_early(BODY)),
+            ("/minimal.erofs", ok(BODY)),
+        ]
+    });
+    let root = empty_root("layer-ends-early");
+    let layers = ::store::Layers::new(&root);
+    let url = server.url("/minimal.erofs");
+    let pin = Pin {
+        url: &url,
+        sha256: BODY_SHA256,
+    };
+
+    assert!(fetch::layer(&layers, &trusting_client(), &pin, 3).unwrap());
+    assert_eq!(server.requests(), 2);
+    assert_eq!(layers.get(BODY_SHA256).unwrap(), BODY);
+    assert_eq!(
+        files(&root),
+        [root.join("zstd-layers").join(BODY_SHA256)],
+        "no temporary file may remain"
     );
 }
 

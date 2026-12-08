@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ::store::Layers;
-use graviola::hashing::sha2::Sha256Context;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
@@ -18,8 +17,8 @@ const OS_PIN: &str = include_str!("../../../guest/os/pin.toml");
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_HEAD_BYTES: u64 = 64 * 1024;
 /// Far above any file `ap` pins, the largest of which is the `standard` OS
-/// layer. A layer is held in memory until its digest is checked, so this is
-/// also the most memory a bad server can make `ap` take.
+/// layer. A download is written to a file until its digest is checked, so
+/// this is also the most a bad server can make `ap` write.
 const MAX_BODY_BYTES: u64 = 1 << 32;
 /// How many times a download that ends early, or whose link expired, starts
 /// over, as many as cargo's `net.retry` allows by default.
@@ -173,18 +172,18 @@ pub fn layer(layers: &Layers, client: &Client, pin: &Pin, level: i8) -> io::Resu
     if layers.level(pin.sha256)?.is_some() {
         return Ok(false);
     }
-    let data = again(|| {
-        let mut data = Vec::new();
-        download(client, pin.url)?.read_to_end(&mut data)?;
-        Ok(data)
+    // Each try writes to a file of its own, which a failed try removes.
+    let writer = again(|| {
+        let mut body = download(client, pin.url)?;
+        let mut writer = layers.writer(level)?;
+        io::copy(&mut body, &mut writer)?;
+        Ok(writer)
     })?;
-    let mut hash = Sha256Context::new();
-    hash.update(&data);
-    let actual = ::store::hex(hash.finish());
-    if actual != pin.sha256 {
-        return Err(wrong_digest(&actual, pin.sha256));
+    let written = writer.finish()?;
+    if written.digest() != pin.sha256 {
+        return Err(wrong_digest(written.digest(), pin.sha256));
     }
-    layers.put(&data, level)?;
+    written.keep()?;
     Ok(true)
 }
 

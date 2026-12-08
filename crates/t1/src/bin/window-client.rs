@@ -22,8 +22,9 @@
 //!   with 0 for a side the compositor leaves to it.
 //! - `key <code> <state> <keysym>` for each key it gets, with the evdev
 //!   code, and the keysym that the key types with no modifier under the
-//!   keymap the client last got, as XKB text names it, a letter or a digit
-//!   as itself, or `?`.
+//!   keymap the client last got: a letter or a digit as itself, `Escape`,
+//!   `Control_L`, and `ISO_Level3_Shift` as their numbers, another keysym
+//!   as XKB text gives it, or `?`.
 //! - `keymap <layout>` for each keymap it gets once it has said `shown`,
 //!   with the name of the keymap's first layout.
 //! - `button <code> <state> at <x> <y>` for each button it gets, where it
@@ -410,13 +411,28 @@ mod client {
         name.map_or("?", |(name, _)| name)
     }
 
+    /// The keysyms other than letters and digits that keys type with no
+    /// modifier in the checks of `desktop_window.rs`, by the names that
+    /// libxkbcommon before 1.12 gives them in XKB text, and the numbers
+    /// that later versions give.
+    const NUMBERED: [(&str, &str); 3] = [
+        ("Escape", "0xff1b"),
+        ("Control_L", "0xffe3"),
+        ("ISO_Level3_Shift", "0xfe03"),
+    ];
+
     /// The keysym that the key with the evdev code `code` types with no
     /// modifier in `keymap`: the first in the key's first list of symbols.
     /// A list that `symbols[1]=` names counts, and the bracket of that name
-    /// doesn't. A keysym that XKB text gives as a number, as libxkbcommon
-    /// may, is a letter or a digit's own character.
+    /// doesn't. XKB text gives a keysym as a number, as libxkbcommon 1.12
+    /// and later write it, or by its name, as earlier versions do. A letter
+    /// or a digit is its own character, and a name in [`NUMBERED`] is its
+    /// number, so that either form gives the same.
     fn keysym(keymap: &str, code: u32) -> Option<String> {
         let keysym = named_keysym(keymap, code)?;
+        let keysym = (NUMBERED.iter())
+            .find(|(name, _)| *name == keysym)
+            .map_or(keysym, |(_, number)| number);
         let number = keysym
             .strip_prefix("0x")
             .map(|hex| u32::from_str_radix(hex, 16));
@@ -464,6 +480,87 @@ mod client {
                 ctx.state.button_released |= !pressed;
             }
             _ => {}
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::keysym;
+
+        /// Lines of the German keymap as libxkbcommon 1.6 writes it, with
+        /// its keysyms by their names: those of the keys that
+        /// `desktop_window.rs` presses.
+        const NAMES: &str = r#"xkb_keymap {
+xkb_keycodes "(unnamed)" {
+	minimum = 8;
+	maximum = 708;
+	<ESC>                = 9;
+	<AD01>               = 24;
+	<AD06>               = 29;
+	<LCTL>               = 37;
+	<AB01>               = 52;
+	<LVL3>               = 92;
+	alias <LatQ>         = <AD01>;
+};
+
+xkb_symbols "(unnamed)" {
+	name[Group1]="German";
+
+	key <ESC>                {	[          Escape ] };
+	key <AD01>               {	[               q,               Q,              at,     Greek_OMEGA ] };
+	key <AD06>               {	[               z,               Z,       leftarrow,             yen ] };
+	key <LCTL>               {	[       Control_L ] };
+	key <AB01>               {	[               y,               Y,  guillemetright,           U203A ] };
+	key <LVL3>               {	[ ISO_Level3_Shift ] };
+};
+
+};
+"#;
+
+        /// The lines of the same keys as libxkbcommon 1.13 writes them,
+        /// with its keysyms as numbers.
+        const NUMBERS: &str = r#"xkb_keymap {
+xkb_keycodes "evdev_aliases(qwertz)" {
+	minimum = 8;
+	maximum = 709;
+	<ESC> = 9;
+	<AD01> = 24;
+	<AD06> = 29;
+	<LCTL> = 37;
+	<AB01> = 52;
+	<LVL3> = 92;
+	alias <LatQ> = <AD01>;
+};
+
+xkb_symbols "pc_de_inet(evdev)" {
+	name[1]="German";
+
+	key <ESC> {	[ 0xff1b ] };
+	key <AD01> {	[ 0x71, 0x51, 0x40, 0x7d9 ] };
+	key <AD06> {	[ 0x7a, 0x5a, 0x8fb, 0xa5 ] };
+	key <LCTL> {	[ 0xffe3 ] };
+	key <AB01> {	[ 0x79, 0x59, 0xbb, 0x100203a ] };
+	key <LVL3> {	[ 0xfe03 ] };
+};
+
+};
+"#;
+
+        #[test]
+        fn a_key_gives_the_same_keysym_whether_the_keymap_names_it_or_numbers_it() {
+            for (code, expected) in [
+                (1, "0xff1b"),
+                (16, "q"),
+                (21, "z"),
+                (29, "0xffe3"),
+                (44, "y"),
+                (84, "0xfe03"),
+            ] {
+                for (form, keymap) in [("names", NAMES), ("numbers", NUMBERS)] {
+                    let keysym = keysym(keymap, code);
+                    assert_eq!(keysym.as_deref(), Some(expected), "{code} with {form}");
+                }
+            }
         }
     }
 }

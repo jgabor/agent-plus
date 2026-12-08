@@ -30,20 +30,22 @@ impl Upstream {
     /// Starts the fake upstream in `directory`.
     fn start(directory: &Path) -> Upstream {
         fs::create_dir_all(directory).unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_fake-upstream"))
+        let child = Command::new(env!("CARGO_BIN_EXE_fake-upstream"))
             .arg(directory)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
+        // It is killed even if what it prints fails a check.
+        let mut upstream = Upstream { child, port: 0 };
         let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap())
+        BufReader::new(upstream.child.stdout.take().unwrap())
             .read_line(&mut line)
             .unwrap();
         let words: Vec<&str> = line.split_whitespace().collect();
         assert_eq!(words.get(2), Some(&"tls"), "{line}");
-        let port = words[3].parse().unwrap();
-        Upstream { child, port }
+        upstream.port = words[3].parse().unwrap();
+        upstream
     }
 }
 
@@ -151,6 +153,7 @@ fn whole(kind: &str, answer: &str) -> Value {
 /// block's text comes in parts.
 fn streamed(kind: &str, answer: &str) -> Value {
     assert_eq!(kind, "text/event-stream", "{answer}");
+    assert!(answer.ends_with("\n\n"), "{answer}");
     let mut events = Vec::new();
     for event in answer.split_terminator("\n\n") {
         let (name, data) = (event.split_once('\n'))
@@ -175,8 +178,13 @@ fn streamed(kind: &str, answer: &str) -> Value {
     for event in &events[1..events.len() - 1] {
         match event["type"].as_str().unwrap() {
             "content_block_start" => {
+                // Every block comes before the `message_delta`.
                 assert!(!open, "{answer}");
+                assert_eq!(message["stop_reason"], Value::Null, "{answer}");
                 assert_eq!(event["index"], blocks.len(), "{answer}");
+                if event["content_block"]["type"] == "text" {
+                    assert_eq!(event["content_block"]["text"], "", "{answer}");
+                }
                 blocks.push(event["content_block"].clone());
                 partial.clear();
                 open = true;
@@ -262,7 +270,8 @@ fn the_fake_model_answers_on_anthropics_messages_api() {
     let (kind, answer) = ask(false, false);
     let message = whole(&kind, &answer);
     check(&message, &bash(&message, COMMAND), "tool_use");
-    let other = "echo another command";
+    // The command goes into JSON twice, so its quotes are escaped twice.
+    let other = r#"printf '%s\n' "another \"command\"""#;
     fs::write(directory.join("command"), other).unwrap();
     let (kind, answer) = ask(true, false);
     let message = streamed(&kind, &answer);

@@ -200,7 +200,7 @@ pub fn publish(gh: &Gh, tree: &Path, commit: &str, sources: &str) -> Result<(), 
 /// Has `remote` build the layer from `commit`, and gives the tag that starts
 /// the build. Its `os/source.txt` names the commit on `main`, and a tag like
 /// `tag`, which ends in a number after its last `.`, marks that: the one
-/// after the newest, or the one that an earlier merge pushed before it
+/// after the newest, or the newest that an earlier merge pushed before it
 /// stopped.
 fn build(tree: &Path, remote: &str, tag: &str, commit: &str) -> Result<String, Problem> {
     let (stem, _) = tag
@@ -238,23 +238,23 @@ fn build(tree: &Path, remote: &str, tag: &str, commit: &str) -> Result<String, P
     }
     let head = base::git_text(&clone, &["rev-parse", "HEAD"])?;
     let listed = base::git_text(&clone, &["ls-remote", "--tags", "--refs", "origin"])?;
-    let tags = listed
+    // Each tag like `tag`, by its number, and whether it marks the head.
+    let tags: Vec<(u64, &str, bool)> = listed
         .lines()
-        .filter_map(|line| line.split_once("\trefs/tags/"));
-    let mut newest = 0;
-    for (marked, name) in tags {
-        let number = name.strip_prefix(stem).and_then(|n| n.strip_prefix('.'));
-        let Some(number) = number.and_then(|n| n.parse::<u64>().ok()) else {
-            continue;
-        };
-        if marked == head.trim() {
-            let _ = fs::remove_dir_all(&clone);
-            return Ok(name.to_string());
-        }
-        newest = newest.max(number);
+        .filter_map(|line| {
+            let (marked, name) = line.split_once("\trefs/tags/")?;
+            let number = name.strip_prefix(stem)?.strip_prefix('.')?.parse().ok()?;
+            Some((number, name, marked == head.trim()))
+        })
+        .collect();
+    // Of the tags at the head, the newest started the newest build.
+    if let Some((_, name, _)) = tags.iter().filter(|(_, _, at)| *at).max() {
+        let _ = fs::remove_dir_all(&clone);
+        return Ok(name.to_string());
     }
+    let newest = tags.iter().map(|(number, _, _)| *number).max().unwrap_or(0);
     let tag = format!("{stem}.{}", newest + 1);
-    base::git_text(&clone, &["tag", &tag])?;
+    base::git_text(&clone, &["tag", "--no-sign", &tag])?;
     let marked = format!("refs/tags/{tag}");
     let pushed = [
         "push",
@@ -288,7 +288,7 @@ fn built(gh: &Gh, repository: &str, tag: &str, file: &str) -> Result<String, Pro
         if field("status") == Some("completed") {
             if field("conclusion") != Some("success") {
                 return Err(Problem(format!(
-                    "the build of the compositor's layer {tag} failed: {}",
+                    "the build of the compositor's layer {tag} failed. Rerun it, and run this command again: {}",
                     field("html_url").unwrap_or(&runs)
                 )));
             }

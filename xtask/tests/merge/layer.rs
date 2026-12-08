@@ -194,7 +194,7 @@ fn a_merge_that_stopped_after_it_published_goes_on_from_there() {
     let guest_main = || in_guest(&repo, &["rev-parse", "refs/heads/main"]);
 
     // It stops while it waits for the layer's build.
-    let output = merge(Some("releases/tags"));
+    let output = merge(Some("actions/runs"));
     assert_eq!(output.status.code(), None, "{}", stderr(&output));
     let built = repo.head();
     let (tagged, building) = (tags(), guest_main());

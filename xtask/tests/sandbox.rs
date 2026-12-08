@@ -17,8 +17,9 @@ mod common;
 /// The fake `boat`. It records each call with its `BOAT_NO_UPDATE`, and
 /// answers from the files beside it. A file whose name ends in the number of
 /// the call, such as `fork-2` for the second fork, answers that call alone.
-/// An `exec` records its process id, and waits at the FIFO `hold` if there is
-/// one.
+/// An `exec` records its process id, as `exec-1.pid` for the first, and waits
+/// at the FIFO with its number, such as `hold-2`, if there is one. The first
+/// `exec` in a fork checks out `HEAD`, and the second runs the command.
 const BOAT: &str = r#"#!/bin/sh
 d="$(dirname "$0")"
 echo "${BOAT_NO_UPDATE-unset} $*" >> "$d/calls"
@@ -34,10 +35,11 @@ case "$1" in
   list) count list; answer list ;;
   fork) count fork; answer fork; exit "$(answer fork.status)" ;;
   exec)
-    echo $$ > "$d/exec.pid"
-    cat "$d/exec"
-    if [ -p "$d/hold" ]; then read _ < "$d/hold"; fi
-    exit "$(cat "$d/exec.status")" ;;
+    count exec
+    echo $$ > "$d/exec-$n.pid"
+    answer exec
+    if [ -p "$d/hold-$n" ]; then read _ < "$d/hold-$n"; fi
+    exit "$(answer exec.status)" ;;
   delete) ;;
   *) echo "unexpected boat call: $*" >&2; exit 3 ;;
 esac
@@ -84,8 +86,8 @@ struct Repo {
 
 impl Repo {
     /// A workspace on branch `1-work`, which is pushed to `origin`, as `main`
-    /// is, with the fake `boat` set to fork the warm sandbox and print
-    /// [`PRINTED`] there, then exit 0.
+    /// is, with the fake `boat` set to fork the warm sandbox, check out `HEAD`
+    /// there, and print [`PRINTED`] there, then exit 0.
     fn new(name: &str) -> Repo {
         let parent = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join("sandbox")
@@ -105,6 +107,7 @@ impl Repo {
         repo.answer("list", LIST);
         repo.answer("fork", FORK);
         repo.answer("fork.status", "0\n");
+        repo.answer("exec-1", &exited(0));
         repo.answer("exec", &format!("{PRINTED}{}", exited(0)));
         repo.answer("exec.status", "0\n");
         common::write(
@@ -184,11 +187,18 @@ impl Repo {
             .collect()
     }
 
-    /// The call that runs the command in the fork, from `head` and `base`.
-    fn exec(&self, command: &str) -> String {
+    /// How the call that checks out `HEAD` in the fork ends: with `HEAD`,
+    /// and `origin/main` to compare it with.
+    fn checkout(&self) -> String {
         let head = self.git(&["rev-parse", "HEAD"]);
         let base = self.git(&["rev-parse", "origin/main"]);
-        format!("sh {head} {base} {command}")
+        format!(" sh {head} {base}")
+    }
+
+    /// The process id of the `exec` call `n`, once it has run so far.
+    fn exec_pid(&self, n: u32) -> String {
+        let pid = fs::read_to_string(self.bin.join(format!("exec-{n}.pid"))).unwrap();
+        pid.trim().to_string()
     }
 
     /// Whether this run took a place, a lock, or a target directory here,
@@ -245,7 +255,6 @@ fn a_gate_in_a_fork_prints_what_it_printed_there_and_ends_as_it_ended() {
         assert_eq!(output.status.code(), Some(i32::from(code)), "{said}");
         assert_eq!(stdout(&output), "pass floors\nfail lint\n", "{said}");
         assert!(said.contains("lint: it said \"no\"\n"), "{said}");
-        let exec = repo.exec("gate");
         assert_calls(
             repo.calls(),
             &[
@@ -253,10 +262,13 @@ fn a_gate_in_a_fork_prints_what_it_printed_there_and_ends_as_it_ended() {
                 "list --filter s --json",
                 "fork bx_warm --no-env --no-snapshots --ttl 2100 --wait --json",
                 "exec bx_fork --timeout 0 --stream --json -- sh -c ",
+                "exec bx_fork --timeout 0 --stream --json -- sh -c ",
                 "delete bx_fork --yes --json",
             ],
         );
-        assert!(repo.calls()[3].ends_with(&exec), "{}", repo.calls()[3]);
+        let calls = repo.calls();
+        assert!(calls[3].ends_with(&repo.checkout()), "{}", calls[3]);
+        assert!(calls[4].ends_with(" sh gate"), "{}", calls[4]);
         assert!(!repo.took_anything_here(), "{said}");
     });
 }
@@ -272,14 +284,17 @@ fn a_run_in_a_fork_runs_xtask_run_there() {
     let said = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{said}");
     assert_eq!(stdout(&output), "pass floors\nfail lint\n", "{said}");
-    let exec = repo.exec("run cargo test --workspace");
-    assert!(repo.calls()[3].ends_with(&exec), "{}", repo.calls()[3]);
+    let calls = repo.calls();
+    assert!(calls[3].ends_with(&repo.checkout()), "{}", calls[3]);
+    let command = " sh run cargo test --workspace";
+    assert!(calls[4].ends_with(command), "{}", calls[4]);
     assert_calls(
-        repo.calls(),
+        calls,
         &[
             "status --check",
             "list --filter s --json",
             "fork bx_warm ",
+            "exec bx_fork ",
             "exec bx_fork ",
             "delete bx_fork --yes --json",
         ],
@@ -323,7 +338,9 @@ fn a_head_that_github_doesnt_have_is_refused_before_any_fork() {
 #[test]
 fn a_command_that_runs_out_of_the_merge_timeout_fails_and_doesnt_run_here() {
     let repo = Repo::new("timeout");
-    common::fifo(&repo.bin.join("hold"));
+    // The command prints, and runs on.
+    repo.answer("exec", PRINTED);
+    common::fifo(&repo.bin.join("hold-2"));
     let output = repo
         .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
         .env("XTASK_MERGE_TIMEOUT_SECONDS", "1")
@@ -333,8 +350,8 @@ fn a_command_that_runs_out_of_the_merge_timeout_fails_and_doesnt_run_here() {
     assert_eq!(output.status.code(), Some(1), "{said}");
     assert!(said.contains("1 second timeout"), "{said}");
     assert!(!stdout(&output).contains("here"), "{said}");
-    // The timeout can stop `boat exec` before it records its call, so only
-    // the calls around it are certain.
+    // The timeout can stop the command's `boat exec` before it records its
+    // call, so only the calls around it are certain.
     let calls = (repo.calls().into_iter())
         .filter(|call| !call.starts_with("1 exec bx_fork "))
         .collect();
@@ -347,7 +364,10 @@ fn a_command_that_runs_out_of_the_merge_timeout_fails_and_doesnt_run_here() {
             "delete bx_fork --yes --json",
         ],
     );
-    if let Ok(exec) = fs::read_to_string(repo.bin.join("exec.pid")) {
+    // Or before it records its process id, or while it writes it.
+    if let Ok(exec) = fs::read_to_string(repo.bin.join("exec-2.pid"))
+        && !exec.trim().is_empty()
+    {
         let exec = exec.trim();
         assert!(!common::running(exec), "`boat exec` outlived its timeout");
     }
@@ -356,7 +376,9 @@ fn a_command_that_runs_out_of_the_merge_timeout_fails_and_doesnt_run_here() {
 #[test]
 fn a_fork_is_deleted_when_xtask_is_killed_while_its_command_runs() {
     let repo = Repo::new("killed");
-    common::fifo(&repo.bin.join("hold"));
+    // The command prints, and runs on.
+    repo.answer("exec", PRINTED);
+    common::fifo(&repo.bin.join("hold-2"));
     let mut xtask = repo
         .xtask(&["gate", "--sandbox"])
         .stdout(Stdio::piped())
@@ -368,8 +390,8 @@ fn a_fork_is_deleted_when_xtask_is_killed_while_its_command_runs() {
     let mut line = String::new();
     out.read_line(&mut line).unwrap();
     assert_eq!(line, "pass floors\n");
-    let exec = fs::read_to_string(repo.bin.join("exec.pid")).unwrap();
-    let _exec = common::Killed(exec.trim().to_string());
+    // The `exec` recorded its process id before it printed.
+    let _exec = common::Killed(repo.exec_pid(2));
     let killed = Command::new("kill")
         .args(["-KILL", &xtask.0.id().to_string()])
         .status()
@@ -400,7 +422,7 @@ fn assert_runs_here(repo: &Repo, path: OsString, why: &str) -> String {
 #[test]
 fn without_boat_the_command_runs_here() {
     let repo = Repo::new("no-boat");
-    assert_runs_here(&repo, without_boat(None), "boat");
+    assert_runs_here(&repo, without_boat(None), "no `boat` on PATH");
     assert_calls(repo.calls(), &[]);
 }
 
@@ -473,6 +495,27 @@ fn a_fork_lost_before_its_command_ends_is_deleted_and_the_command_runs_here() {
     repo.answer("exec.status", "1\n");
     let said = assert_runs_here(&repo, without_boat(Some(&repo.bin)), "lost");
     assert!(said.contains("HTTP error! status: 404"), "{said}");
+    assert_calls(
+        repo.calls(),
+        &[
+            "status --check",
+            "list --filter s --json",
+            "fork bx_warm ",
+            "exec bx_fork ",
+            "exec bx_fork ",
+            "delete bx_fork --yes --json",
+        ],
+    );
+}
+
+#[test]
+fn a_fork_that_cant_check_out_head_is_deleted_and_the_command_runs_here() {
+    let repo = Repo::new("no-checkout");
+    let refused = "{\"data\":\"fatal: not a git repository\\n\",\"type\":\"stderr\"}\n";
+    repo.answer("exec-1", &format!("{refused}{}", exited(128)));
+    repo.answer("exec.status-1", "128\n");
+    let said = assert_runs_here(&repo, without_boat(Some(&repo.bin)), "checkout of HEAD");
+    assert!(said.contains("fatal: not a git repository\n"), "{said}");
     assert_calls(
         repo.calls(),
         &[

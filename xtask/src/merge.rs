@@ -1501,7 +1501,7 @@ pub fn fetch(root: &Path, branch: &str) -> Result<Fetched, Problem> {
 }
 
 /// The commit that the ref `name` names.
-fn resolve(root: &Path, name: &str) -> Result<String, Problem> {
+pub fn resolve(root: &Path, name: &str) -> Result<String, Problem> {
     Ok(base::git_text(root, &["rev-parse", name])?
         .trim()
         .to_string())

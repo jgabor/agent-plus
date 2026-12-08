@@ -9,7 +9,7 @@ use crate::{Problem, Verdict, base, gate, lock, merge, workspace};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{self, Child, ChildStdin, Command, Output, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -21,14 +21,15 @@ const WARM: &str = "agent-plus-warm";
 const NO_UPDATE: &str = "BOAT_NO_UPDATE";
 const TRIES: u32 = 3;
 /// How much longer a fork lives than its command's timeout, for it to start
-/// and fetch the commits.
+/// and check out the commit, which has this long.
 const MARGIN_SECONDS: u64 = 5 * 60;
-/// What runs in the fork, given the commit to test, the `origin/main` to
-/// compare it with, and the arguments to `cargo xtask`. The repository is
-/// public, so the fetch needs no secret. A step before the command that fails
-/// is an environment error, as it would be here. It is one line, so that it
-/// reads as one in the fake `boat`'s record of its calls.
-const SCRIPT: &str = "cd \"$HOME/agent-plus\" && git fetch --quiet origin \"$1\" \"$2\" && git checkout --quiet --detach \"$1\" && git update-ref refs/remotes/origin/main \"$2\" || exit 2; shift 2; exec cargo xtask \"$@\"";
+/// Checks out the commit to test in the fork's clone, with `origin/main` at
+/// the one to compare it with, both from GitHub. The repository is public, so
+/// the fetch needs no secret. This and [`XTASK`] are one line each, so that
+/// each reads as one in the fake `boat`'s record of its calls.
+const CHECKOUT: &str = "cd \"$HOME/agent-plus\" && git fetch --quiet origin \"$1\" \"$2\" && git checkout --quiet --detach \"$1\" && git update-ref refs/remotes/origin/main \"$2\"";
+/// Runs `cargo xtask` in the clone, with the arguments given.
+const XTASK: &str = "cd \"$HOME/agent-plus\" && exec cargo xtask \"$@\"";
 /// What a guard runs: it reads the id of a fork, if one is made, and deletes
 /// it once its input ends.
 const GUARD: &str = "read fork || exit 0; cat > /dev/null; exec boat delete \"$fork\" --yes --json";
@@ -83,14 +84,9 @@ fn commits(root: &Path) -> Result<Commits, Problem> {
             "there is no origin/main to compare HEAD with".to_string(),
         ));
     }
-    let named = |name: &str| -> Result<String, Problem> {
-        Ok(base::git_text(root, &["rev-parse", name])?
-            .trim()
-            .to_string())
-    };
     let commits = Commits {
-        head: named("HEAD")?,
-        base: named(base::MAIN)?,
+        head: merge::resolve(root, "HEAD")?,
+        base: merge::resolve(root, base::MAIN)?,
     };
     let branches = base::git_text(root, &["ls-remote", "--heads", "origin"])?;
     let mut unheld = vec![
@@ -117,7 +113,7 @@ fn commits(root: &Path) -> Result<Commits, Problem> {
 fn in_a_fork(commits: &Commits, arguments: &[&str]) -> Result<i32, String> {
     signed_in()?;
     let seconds = merge::timeout_seconds();
-    let lifetime = seconds + MARGIN_SECONDS;
+    let lifetime = seconds.saturating_add(MARGIN_SECONDS);
     for attempt in 1..=TRIES {
         let warm = match warm() {
             Ok(Some(warm)) => warm,
@@ -258,66 +254,86 @@ fn fork(warm: &str, lifetime: u64, guard: &mut Guard) -> Result<String, String> 
 }
 
 /// How a command in a fork ended, as its `exit` frame says, or why no frame
-/// said.
+/// said. One that a signal stopped has no exit status, and fails.
 enum Ended {
     Exited(u64),
-    Killed(String),
     Lost(String),
 }
 
-/// Runs `cargo xtask <arguments>` in `fork`, for at most `seconds`, and prints
-/// what it prints, each line on its own stream. Returns its exit status, which
-/// is 1 for one stopped at the timeout or by a signal, or why it gave none.
+/// Checks out `HEAD` in `fork`, then runs `cargo xtask <arguments>` there for
+/// at most `seconds`. Returns its exit status, which is 1 for one stopped at
+/// the timeout, or why no command there gave one.
 fn command(fork: &str, commits: &Commits, arguments: &[&str], seconds: u64) -> Result<i32, String> {
+    let lost = |why| format!("{fork} was lost before its command ended: {why}");
+    let checkout = ["sh", "-c", CHECKOUT, "sh", &commits.head, &commits.base];
+    match exec(fork, &checkout, MARGIN_SECONDS, true)? {
+        Some(Ended::Exited(0)) => {}
+        Some(Ended::Exited(code)) => {
+            return Err(format!(
+                "the checkout of HEAD in {fork} ended with exit status {code}"
+            ));
+        }
+        Some(Ended::Lost(why)) => return Err(lost(why)),
+        None => {
+            return Err(format!(
+                "the checkout of HEAD in {fork} took over {MARGIN_SECONDS} seconds"
+            ));
+        }
+    }
+    let xtask: Vec<&str> = ["sh", "-c", XTASK, "sh"]
+        .iter()
+        .chain(arguments)
+        .copied()
+        .collect();
+    match exec(fork, &xtask, seconds, false)? {
+        Some(Ended::Exited(code)) => Ok(i32::try_from(code).unwrap_or(1)),
+        Some(Ended::Lost(why)) => Err(lost(why)),
+        None => {
+            eprintln!(
+                "sandbox: `cargo xtask {}` in {fork} stopped at the {seconds} second timeout",
+                arguments.join(" ")
+            );
+            Ok(1)
+        }
+    }
+}
+
+/// Runs `argv` in `fork`, for at most `seconds`, and prints what it prints as
+/// it prints it, each line on its own stream, or all on stderr. Returns how it
+/// ended, or nothing once it is stopped at the timeout.
+fn exec(fork: &str, argv: &[&str], seconds: u64, on_stderr: bool) -> Result<Option<Ended>, String> {
     let mut child = boat()
         .args(["exec", fork, "--timeout", "0", "--stream", "--json", "--"])
-        .args(["sh", "-c", SCRIPT, "sh", &commits.head, &commits.base])
-        .args(arguments)
+        .args(argv)
         .stdout(Stdio::piped())
         .spawn()
         .map_err(couldnt_run)?;
     let out = child.stdout.take().expect("the output is piped");
     let (sender, ended) = mpsc::channel();
-    thread::spawn(move || sender.send(relay(out)));
-    let ended = ended.recv_timeout(Duration::from_secs(seconds));
-    if matches!(ended, Err(RecvTimeoutError::Timeout)) {
+    thread::spawn(move || sender.send(relay(out, on_stderr)));
+    // `relay` doesn't panic, so only the timeout ends the wait with nothing.
+    let ended = ended.recv_timeout(Duration::from_secs(seconds)).ok();
+    if ended.is_none() {
         let _ = child.kill();
     }
     let _ = child.wait();
-    let command = format!("`cargo xtask {}` in {fork}", arguments.join(" "));
-    match ended {
-        Ok(Ended::Exited(code)) => Ok(i32::try_from(code).unwrap_or(1)),
-        Ok(Ended::Killed(signal)) => {
-            eprintln!("sandbox: {command} was killed by {signal}");
-            Ok(1)
-        }
-        Ok(Ended::Lost(why)) => Err(format!("{fork} was lost before its command ended: {why}")),
-        Err(RecvTimeoutError::Timeout) => {
-            eprintln!("sandbox: {command} stopped at the {seconds} second timeout");
-            Ok(1)
-        }
-        Err(RecvTimeoutError::Disconnected) => Err(format!("{fork} gave no exit status")),
-    }
+    Ok(ended)
 }
 
 /// Prints what each frame of `boat exec` says the command printed, on its
-/// stream, until the output ends, and returns how the command ended.
-fn relay(out: impl Read) -> Ended {
+/// stream or on stderr, until the output ends, and returns how the command
+/// ended.
+fn relay(out: impl Read, on_stderr: bool) -> Ended {
     let (mut ended, mut why) = (None, None);
     for line in lines(out) {
         let frame = json::parse(&line).unwrap_or(Json::Null);
         let data = frame.get("data").and_then(Json::as_str).unwrap_or_default();
         match kind(&frame) {
-            Some("stdout") => pass_on(io::stdout(), data),
-            Some("stderr") => pass_on(io::stderr(), data),
+            Some("stdout") if !on_stderr => pass_on(io::stdout(), data),
+            Some("stdout" | "stderr") => pass_on(io::stderr(), data),
             Some("exit") => {
-                ended = Some(match frame.get("exitCode").and_then(Json::as_u64) {
-                    Some(code) => Ended::Exited(code),
-                    None => Ended::Killed(match frame.get("signal") {
-                        Some(Json::Str(signal)) => signal.clone(),
-                        _ => "a signal".to_string(),
-                    }),
-                });
+                let code = frame.get("exitCode").and_then(Json::as_u64);
+                ended = Some(Ended::Exited(code.unwrap_or(1)));
             }
             Some("error") | None => why = Some(line),
             Some(_) => {}
@@ -391,7 +407,7 @@ impl Guard {
             && !deleted
         {
             eprintln!(
-                "sandbox: couldn't delete {fork}, so its lifetime of {lifetime} seconds ends it"
+                "sandbox: `boat delete {fork}` failed, so if {fork} is still there, its lifetime of {lifetime} seconds ends it"
             );
         }
     }

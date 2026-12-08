@@ -4,8 +4,8 @@
 
 use std::net::IpAddr;
 
-use agentfile::{Network, Sign, parse};
-use net::{By, Connection, Proxied, proxied};
+use agentfile::{Network, Scheme, Sign, parse};
+use net::{By, Connection, Proxied, Request, proxied};
 
 /// Claude Code's hosts, as its adapter lists them.
 const HARNESS: &[&str] = &[
@@ -51,6 +51,7 @@ fn decided(network: &Network, name: Option<&str>, address: &str) -> String {
         },
         Proxied::Harness => "harness".to_owned(),
         Proxied::Loopback => "loopback".to_owned(),
+        Proxied::Metadata => "metadata".to_owned(),
     }
 }
 
@@ -266,4 +267,146 @@ fn ip_rules_meet_the_real_destination_address() {
         None,
         "192.0.3.7"
     ));
+}
+
+/// Cloud metadata addresses, each with an IP rule that allows it: the
+/// metadata service of AWS, GCP, Azure, and Oracle Cloud, AWS's container
+/// credentials, an IPv6 link-local address, the addresses outside the
+/// link-local blocks, and an IPv4-mapped form.
+const METADATA: [(&str, &str); 11] = [
+    ("169.254.169.254", "169.254.169.254"),
+    ("169.254.170.2", "169.254.0.0/16"),
+    ("fe80::a9fe:a9fe", "[fe80::]/10"),
+    ("100.100.100.200", "100.100.100.200"),
+    ("fd00:ec2::254", "[fd00:ec2::254]"),
+    ("fd00:ec2::23", "[fd00:ec2::23]"),
+    ("fd20:ce::254", "[fd20:ce::254]"),
+    ("fd00:c1::a9fe:a9fe", "[fd00:c1::a9fe:a9fe]"),
+    ("fd00:a9fe:a9fe::1", "[fd00:a9fe:a9fe::1]"),
+    ("fd00:42::42", "[fd00:42::42]:443"),
+    ("::ffff:169.254.169.254", "169.254.169.254"),
+];
+
+// spec(NETWORK): **Cloud metadata.** A host or URL rule, or a harness host, never allows a connection whose real destination is a cloud metadata address, including in IPv4-mapped form.
+// spec(NETWORK): So under `NETWORK -`, a name you allow reaches your cloud's metadata service through its DNS answer only when an IP rule allows that address.
+#[test]
+fn a_name_reaches_cloud_metadata_only_when_an_ip_rule_allows_the_address() {
+    let lines = "NETWORK -\nNETWORK +updates.tool.dev\nNETWORK +https://tool.dev/latest\n";
+    let closed = network(lines);
+    for (address, rule) in METADATA {
+        // The DNS answer for a name that a host rule allows, or for a
+        // harness host, points at the metadata service.
+        for name in ["updates.tool.dev", "api.anthropic.com"] {
+            assert_eq!(
+                decided(&closed, Some(name), address),
+                "metadata",
+                "{name} {address}"
+            );
+        }
+        // So does the answer for a name that a URL rule allows.
+        let request = Connection {
+            name: Some("tool.dev"),
+            address: address.parse().unwrap(),
+            port: 443,
+            request: Some(Request {
+                scheme: Scheme::Https,
+                target: "/latest/meta-data/iam/security-credentials/role",
+            }),
+        };
+        assert_eq!(proxied(&closed, HARNESS, &request), Proxied::Metadata);
+        // An IP rule that allows the address lets each of them through.
+        let opened = network(&format!("{lines}NETWORK +{rule}\n"));
+        for name in ["updates.tool.dev", "api.anthropic.com"] {
+            assert_eq!(
+                decided(&opened, Some(name), address),
+                format!("{:?} by {:?}", Sign::Allow, opened.rules[2].destination),
+                "{name} {address}"
+            );
+        }
+        assert!(proxied(&opened, HARNESS, &request).allows(), "{address}");
+    }
+}
+
+// spec(NETWORK): The IP rules decide such a connection, or else the default, and a `-` host or URL rule still denies it.
+#[test]
+fn the_ip_rules_or_else_the_default_decide_a_named_connection_to_cloud_metadata() {
+    let name = Some("updates.tool.dev");
+    // Under the open default, the default decides, as for the address
+    // alone.
+    let open = network("NETWORK +\nNETWORK +updates.tool.dev\n");
+    assert_eq!(decided(&open, name, "169.254.169.254"), "Allow by default");
+    assert_eq!(
+        decided(&open, Some("api.anthropic.com"), "fd00:ec2::254"),
+        "Allow by default"
+    );
+    // An IP rule that denies the address decides too.
+    let denied = network("NETWORK +\nNETWORK +updates.tool.dev\nNETWORK -169.254.0.0/16\n");
+    assert_eq!(
+        decided(&denied, name, "169.254.169.254"),
+        format!("{:?} by {:?}", Sign::Deny, denied.rules[1].destination)
+    );
+    // A `-` host or URL rule denies it, whatever the IP rules say.
+    for lines in [
+        "NETWORK +\nNETWORK -tool.dev\nNETWORK +169.254.169.254\n",
+        "NETWORK -\nNETWORK -tool.dev\nNETWORK +169.254.169.254\n",
+    ] {
+        let rules = network(lines);
+        assert_eq!(
+            decided(&rules, name, "169.254.169.254"),
+            format!("{:?} by {:?}", Sign::Deny, rules.rules[0].destination),
+            "{lines}"
+        );
+    }
+    let rules = network("NETWORK +\nNETWORK -https://tool.dev/latest\n");
+    let request = Connection {
+        name: Some("tool.dev"),
+        address: "169.254.169.254".parse().unwrap(),
+        port: 443,
+        request: Some(Request {
+            scheme: Scheme::Https,
+            target: "/latest/meta-data",
+        }),
+    };
+    assert!(!proxied(&rules, HARNESS, &request).allows());
+}
+
+// spec(NETWORK): The cloud metadata addresses are the link-local blocks, `169.254.0.0/16` and `fe80::/10`, and the addresses outside them where clouds serve metadata or credentials: `100.100.100.200`, `fd00:ec2::254`, `fd00:ec2::23`, `fd20:ce::254`, `fd00:c1::a9fe:a9fe`, `fd00:a9fe:a9fe::1`, and `fd00:42::42`.
+#[test]
+fn cloud_metadata_is_link_local_and_where_clouds_serve_it_outside() {
+    let closed = network("NETWORK -\nNETWORK +updates.tool.dev\n");
+    let name = Some("updates.tool.dev");
+    let edges = [
+        "169.254.0.0",
+        "169.254.255.255",
+        "fe80::",
+        "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        "::ffff:169.254.0.1",
+    ];
+    for address in METADATA.map(|(address, _)| address).iter().chain(&edges) {
+        assert_eq!(decided(&closed, name, address), "metadata", "{address}");
+    }
+    // Their neighbors, and the private networks, are the rules' to decide.
+    let allowed = format!("{:?} by {:?}", Sign::Allow, closed.rules[0].destination);
+    for address in [
+        "169.253.255.255",
+        "169.255.0.0",
+        "fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        "fec0::",
+        "100.100.100.199",
+        "100.100.100.201",
+        "fd00:ec2::253",
+        "fd00:ec2::255",
+        "fd00:ec2::22",
+        "fd20:ce::253",
+        "fd00:c1::a9fe:a9ff",
+        "fd00:a9fe:a9fe::2",
+        "fd00:42::43",
+        "10.0.0.1",
+        "192.168.1.1",
+        "100.64.0.1",
+        "fd00::1",
+        "93.184.215.14",
+    ] {
+        assert_eq!(decided(&closed, name, address), allowed, "{address}");
+    }
 }

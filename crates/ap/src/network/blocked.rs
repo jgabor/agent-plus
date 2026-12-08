@@ -340,6 +340,17 @@ pub fn report(args: &[OsString], reports: &Reports) -> Option<String> {
             ) if agentfile::refused(*address) => {
                 "your host's loopback, which only host.ap.internal reaches".to_owned()
             }
+            // SPEC.md's NETWORK, under **Cloud metadata**.
+            (
+                None,
+                Blocked::Connection {
+                    name: Some(name),
+                    address,
+                    port,
+                },
+            ) if metadata(&network, &harness, name, *address, *port) => {
+                Rule::Metadata.named(&[]).unwrap_or_default()
+            }
             (None, _) => "no rule for this host alone allows it".to_owned(),
         };
         let _ = writeln!(text, "  {host:width$}  {rule}");
@@ -348,6 +359,18 @@ pub fn report(args: &[OsString], reports: &Reports) -> Option<String> {
         let _ = writeln!(text, "  and others, left out past the first {MOST_BLOCKED}");
     }
     Some(text)
+}
+
+/// Whether the proxy refuses a connection to `name` at `address` on `port`
+/// because the address is cloud metadata, which only an IP rule reaches.
+fn metadata(network: &Network, harness: &[&str], name: &str, address: IpAddr, port: u16) -> bool {
+    let connection = net::Connection {
+        name: Some(name),
+        address,
+        port,
+        request: None,
+    };
+    net::proxied(network, harness, &connection) == net::Proxied::Metadata
 }
 
 #[cfg(test)]
@@ -638,6 +661,23 @@ mod tests {
         );
         assert!(text.contains("127.0.0.1    your host's loopback"), "{text}");
         assert_eq!(report(&args, &Reports::default()), None);
+        // Nor does one for a name at a cloud metadata address.
+        let args: Vec<OsString> = ["--", "-", "+updates.tool.dev"]
+            .map(OsString::from)
+            .to_vec();
+        let reports = Reports {
+            blocked: vec![Blocked::Connection {
+                name: Some("updates.tool.dev".to_owned()),
+                address: "169.254.169.254".parse().unwrap(),
+                port: 80,
+            }],
+            ..Reports::default()
+        };
+        let text = report(&args, &reports).unwrap();
+        assert!(
+            text.contains("updates.tool.dev  cloud metadata, which only an IP rule reaches"),
+            "{text}"
+        );
     }
 
     #[test]

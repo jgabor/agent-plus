@@ -6,7 +6,8 @@
 //! lookups on: `!`, `allow` or `deny`, the rule that decided, then what it
 //! decided, as [`super::blocked`] writes a host it blocked. The rule is the
 //! number of a `NETWORK` rule, from 0 in the order of the run's rules, or
-//! `default`, `harness`, `loopback`, `path`, `http`, or `decryption`.
+//! `default`, `harness`, `loopback`, `metadata`, `path`, `http`, or
+//! `decryption`.
 //! `ap run` reads each report as data, and keeps it in the run's log, with
 //! the time it came and the rule as the Agentfile wrote it.
 //!
@@ -35,6 +36,9 @@ pub(super) enum Rule {
     /// Your host's loopback, which only a `+` rule for
     /// [`net::YOUR_HOST`] reaches.
     Loopback,
+    /// A cloud metadata address, which only an IP rule reaches when a name
+    /// would allow it.
+    Metadata,
     /// The request path.
     Path,
     /// The host's URL rules, under which only HTTP passes.
@@ -62,6 +66,7 @@ impl Rule {
             Proxied::Decided(decision) => Rule::by(network, decision.by),
             Proxied::Harness => Rule::Harness,
             Proxied::Loopback => Rule::Loopback,
+            Proxied::Metadata => Rule::Metadata,
         }
     }
 
@@ -107,7 +112,7 @@ impl Rule {
     }
 
     /// What `ap logs` calls this rule, of `rules`, which [`written`] gave.
-    fn named(&self, rules: &[String]) -> Option<String> {
+    pub(super) fn named(&self, rules: &[String]) -> Option<String> {
         Some(match self {
             Rule::Numbered(number) => format!("NETWORK {}", rules.get(*number)?),
             Rule::Default => "the default".to_owned(),
@@ -115,6 +120,7 @@ impl Rule {
             Rule::Loopback => {
                 "your host's loopback, which only host.ap.internal reaches".to_owned()
             }
+            Rule::Metadata => "cloud metadata, which only an IP rule reaches".to_owned(),
             Rule::Path => "the request path".to_owned(),
             Rule::NotHttp => "the host's URL rules, which only HTTP meets".to_owned(),
             Rule::Decryption => "the host's decryption, which only TCP passes".to_owned(),
@@ -300,6 +306,7 @@ pub(super) fn write(allow: bool, rule: &Rule, about: &Blocked) -> Vec<u8> {
         Rule::Default => "default".to_owned(),
         Rule::Harness => "harness".to_owned(),
         Rule::Loopback => "loopback".to_owned(),
+        Rule::Metadata => "metadata".to_owned(),
         Rule::Path => "path".to_owned(),
         Rule::NotHttp => "http".to_owned(),
         Rule::Decryption => "decryption".to_owned(),
@@ -321,6 +328,7 @@ pub(super) fn read(message: &[u8]) -> Option<(bool, Rule, Blocked)> {
         "default" => Rule::Default,
         "harness" => Rule::Harness,
         "loopback" => Rule::Loopback,
+        "metadata" => Rule::Metadata,
         "path" => Rule::Path,
         "http" => Rule::NotHttp,
         "decryption" => Rule::Decryption,
@@ -459,6 +467,48 @@ pub(super) mod tests {
         assert_eq!(
             line(false, Rule::Decryption, &to_host).as_deref(),
             Some("deny   host.ap.internal:8080  the host's decryption, which only TCP passes")
+        );
+    }
+
+    // spec(ap logs): Where a host or URL rule, or a harness host, would allow a connection to a cloud metadata address that the default `-` denies, the rule is cloud metadata.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_refused_at_cloud_metadata_names_cloud_metadata() {
+        use std::os::fd::AsRawFd;
+        let (keeper, _) = keeper(&["-", "+updates.tool.dev"]);
+        let args: Vec<OsString> = ["api.anthropic.com", "--", "-", "+updates.tool.dev"]
+            .map(OsString::from)
+            .to_vec();
+        let (network, harness) = super::super::rules(&args).unwrap();
+        let (mine, theirs) = super::super::link().unwrap();
+        let reporter = super::super::blocked::Reporter::new(theirs.as_raw_fd(), network, harness);
+        let at = |name: &str, address: &str, port| Blocked::Connection {
+            name: Some(name.to_owned()),
+            address: address.parse().unwrap(),
+            port,
+        };
+        reporter.report(at("updates.tool.dev", "169.254.169.254", 80));
+        reporter.report(at("api.anthropic.com", "fd00:ec2::254", 443));
+        reporter.decided(
+            true,
+            Some("updates.tool.dev"),
+            "203.0.113.9".parse().unwrap(),
+            80,
+        );
+        drop(theirs);
+        let mine = std::os::unix::net::UnixDatagram::from(mine);
+        let mut buffer = [0; 512];
+        let mut lines = Vec::new();
+        while let Ok(len @ 1..) = mine.recv(&mut buffer) {
+            lines.extend(keeper.line(&buffer[..len]));
+        }
+        assert_eq!(
+            lines,
+            [
+                "deny   updates.tool.dev:80  cloud metadata, which only an IP rule reaches",
+                "deny   api.anthropic.com:443  cloud metadata, which only an IP rule reaches",
+                "allow  updates.tool.dev:80  NETWORK +updates.tool.dev",
+            ]
         );
     }
 

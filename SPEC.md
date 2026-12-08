@@ -768,6 +768,9 @@ session's log from then on, as `ap logs` prints it, and sends no input.
   destination is the name alone.
 - The rule is the `NETWORK` line that decided, or else the default, the
   harness's hosts, or your host's loopback.
+- Where a host or URL rule, or a harness host, would allow a connection to
+  a cloud metadata address that the default `-` denies, the rule is cloud
+  metadata.
 - On a host with URL rules, the rule can also be the request path, or, for
   traffic that isn't HTTP, the host's URL rules.
 - On a host the proxy decrypts that has no URL rules, the rule for UDP that
@@ -2915,6 +2918,17 @@ only as `host.ap.internal`, and only when a `+` rule names it. The proxy
 refuses any other connection whose real destination is a loopback or
 unspecified address, including IPv4-mapped forms, and an IP rule can't
 allow one.
+
+**Cloud metadata.** A host or URL rule, or a harness host, never allows a
+connection whose real destination is a cloud metadata address, including in
+IPv4-mapped form. The IP rules decide such a connection, or else the
+default, and a `-` host or URL rule still denies it. So under `NETWORK -`, a
+name you allow reaches your cloud's metadata service through its DNS answer
+only when an IP rule allows that address. The cloud metadata addresses are
+the link-local blocks, `169.254.0.0/16` and `fe80::/10`, and the addresses
+outside them where clouds serve metadata or credentials: `100.100.100.200`,
+`fd00:ec2::254`, `fd00:ec2::23`, `fd20:ce::254`, `fd00:c1::a9fe:a9fe`,
+`fd00:a9fe:a9fe::1`, and `fd00:42::42`.
 
 **Enforcement.**
 

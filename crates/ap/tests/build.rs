@@ -4569,6 +4569,89 @@ fn a_codex_skill_inside_a_skill_is_checked_as_one() {
     assert!(message.contains("`Broken`"), "{message}");
 }
 
+// spec(SKILL): Under `AGENT codex`, each `SKILL.md` inside a skill, no more than 6 folders below the skills directory and in no hidden folder, is checked as a skill of its own, because Codex lists it as one: an invalid one fails the build, and its name joins the check for two skills with one name.
+#[test]
+fn a_codex_skill_inside_a_skill_from_a_remote_source_is_checked_as_one() {
+    let scratch = Scratch::new("skill-remote-nested");
+    let broken = |dir: &Path| {
+        fs::create_dir_all(dir).unwrap();
+        let text = "---\nname: Broken\ndescription: x\n---\n";
+        fs::write(dir.join("SKILL.md"), text).unwrap();
+    };
+    let remote = Remote::serve_at(&scratch, "skillful/nested", Access::Public, |work| {
+        skill(&work.join("review"));
+        skill(&work.join("review/inner"));
+        skill(&work.join("inner"));
+        // Codex doesn't look below the sixth folder, in a hidden folder, or
+        // behind a symlink.
+        skill(&work.join("deep"));
+        broken(&work.join("deep/a/b/c/d/e/f"));
+        broken(&work.join("deep/.hidden/broken"));
+        broken(&work.join("deep/a/.b/broken"));
+        fs::create_dir_all(work.join("deep/linked")).unwrap();
+        symlink("../a/b/c/d/e/f/SKILL.md", work.join("deep/linked/SKILL.md")).unwrap();
+        skill(&work.join("bad"));
+        broken(&work.join("bad/a/b/c/d/e"));
+        common::repo::run(work, &["add", "."]);
+    });
+    let url = &remote.url;
+    let codex = |lines: &str| format!("AGENT codex:0.171.0\nOS minimal\n{lines}");
+    let lines = format!("SKILL {url} review\nSKILL {url} inner\n");
+    let dir = scratch.project("notes", &codex(&lines));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(message.starts_with("Agentfile:4: "), "{message}");
+    assert!(message.contains("`inner`"), "{message}");
+    assert!(message.contains("line 3"), "{message}");
+    assert!(scratch.agents().list().unwrap().is_empty());
+
+    // Claude Code reads no skill inside another, so it is part of `review`.
+    scratch.write_agentfile(&dir, &with_repo(&lines));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+    // Two in one source name its line, and both directories.
+    scratch.write_agentfile(&dir, &codex(&format!("SKILL {url} review inner\n")));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    assert!(
+        message.contains("in `inner` and `review/inner`"),
+        "{message}"
+    );
+
+    // An invalid one fails, and the error names its file, down to the sixth
+    // folder below the skills directory. Only a skill the line installs is
+    // checked, so `bad` is no error until it is asked for.
+    scratch.write_agentfile(&dir, &codex(&format!("SKILL {url} deep\n")));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    scratch.write_agentfile(&dir, &codex(&format!("SKILL {url} bad\n")));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    assert!(message.contains("bad/a/b/c/d/e/SKILL.md"), "{message}");
+    assert!(message.contains("`Broken`"), "{message}");
+
+    // A source whose root is the skill shows that directory as `.`.
+    let root = Remote::serve_at(&scratch, "skillful/tools", Access::Public, |work| {
+        skill(work);
+        skill(&work.join("y/tools"));
+        common::repo::run(work, &["add", "."]);
+    });
+    scratch.write_agentfile(&dir, &codex(&format!("SKILL {}\n", root.url)));
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.starts_with("Agentfile:3: "), "{message}");
+    assert!(message.contains("in `.` and `y/tools`"), "{message}");
+}
+
 // spec(Build): Anything it cannot translate is a build warning.
 // spec(SKILL): Under `AGENT claude`, a skill named `synced` produces a build warning that names it, because Claude Code skips it, and is still installed.
 #[test]
@@ -4943,13 +5026,18 @@ fn a_remote_skill_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it
 /// From #1225: the remote holds 257 skills. Without names, `ap build`
 /// fails before it reads any `SKILL.md`, and with two of them named, it
 /// installs those two. A name that none has fails as it would with fewer.
+/// Under Codex, the 256 skills inside `s001` are skills of their own too.
 // spec(SKILL): It fails the same way when it would install more than 256 skills.
+// spec(SKILL): From a remote source, each such `SKILL.md` counts toward the 256 skills it may install.
 #[test]
 fn a_remote_skill_source_installs_at_most_256_skills() {
     let scratch = Scratch::new("skill-remote-many");
     let remote = Remote::serve_at(&scratch, "skillful/many", Access::Public, |work| {
         for at in 0..257 {
             skill(&work.join(format!("skills/s{at:03}")));
+        }
+        for at in 0..256 {
+            skill(&work.join(format!("skills/s001/n{at:03}")));
         }
         common::repo::run(work, &["add", "."]);
     });
@@ -4975,6 +5063,16 @@ fn a_remote_skill_source_installs_at_most_256_skills() {
     let message = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{message}");
     assert!(message.contains("no skill is named `nope`"), "{message}");
+
+    let codex = format!("AGENT codex:0.171.0\nOS minimal\nSKILL {url} s001\n");
+    scratch.write_agentfile(&dir, &codex);
+    let output = scratch.ap(&dir, &["build"]);
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{message}");
+    assert_eq!(
+        message,
+        format!("Agentfile:3: {url}: it would install more than 256 skills\n")
+    );
 }
 
 // spec(Build): Builds reuse locked resolutions; `ap update` resolves them again and rebuilds the agent.

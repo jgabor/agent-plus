@@ -1795,6 +1795,8 @@ SKILL ./skills/my-skill
   folders below the skills directory and in no hidden folder, is checked as
   a skill of its own, because Codex lists it as one: an invalid one fails
   the build, and its name joins the check for two skills with one name.
+  From a remote source, each such `SKILL.md` counts toward the 256 skills
+  it may install.
 
 ### MCP
 

@@ -466,8 +466,9 @@ pub fn record(name: &'static str, passed: bool, failed: &mut Failed) {
     }
 }
 
-/// Fails before any check runs when a tool or the macOS target is missing,
-/// because neither says anything about the change.
+/// Fails before any check runs when a tool or the macOS target is missing, or
+/// when `git` is older than a test needs, because none of these says anything
+/// about the change.
 pub fn require_tools(root: &Path) -> Result<(), Problem> {
     for (tool, component) in [("fmt", "rustfmt"), ("clippy", "clippy")] {
         let output = Command::new("cargo")
@@ -502,7 +503,69 @@ pub fn require_tools(root: &Path) -> Result<(), Problem> {
             "the toolchain has no standard library for `{MACOS}`, which `lint-macos` needs. Install it with `rustup target add {MACOS}`"
         )));
     }
-    Ok(())
+    require_git(root)
+}
+
+/// A line of a Rust file in the workspace that starts so says which git its
+/// tests need, as in `//! Needs git 2.52.0 or later.` Such tests compare our
+/// code with git, and an older git fails them in ways that say nothing about
+/// the change.
+const NEEDS_GIT: &str = "//! Needs git ";
+
+/// Fails when the `git` on `PATH` is older than a test in the workspace says
+/// it needs.
+fn require_git(root: &Path) -> Result<(), Problem> {
+    let mut needed: Option<([u32; 3], PathBuf)> = None;
+    for package in workspace::packages(root)? {
+        for file in score::rust_files(&package.directory)? {
+            let source = fs::read_to_string(&file)
+                .map_err(|e| Problem(format!("couldn't read {}: {e}", file.display())))?;
+            for line in source.lines().map(str::trim) {
+                let Some(text) = line.strip_prefix(NEEDS_GIT) else {
+                    continue;
+                };
+                let needs = version(text).ok_or_else(|| {
+                    Problem(format!(
+                        "{}: `{line}` names no version of git",
+                        file.display()
+                    ))
+                })?;
+                if needed.as_ref().is_none_or(|(most, _)| needs > *most) {
+                    needed = Some((needs, file.clone()));
+                }
+            }
+        }
+    }
+    let Some((needs, file)) = needed else {
+        return Ok(());
+    };
+    let output = Command::new("git")
+        .arg("--version")
+        .output()
+        .map_err(|e| Problem(format!("couldn't run `git`: {e}")))?;
+    let found = String::from_utf8_lossy(&output.stdout);
+    if new_enough(&found, needs) {
+        return Ok(());
+    }
+    let [major, minor, patch] = needs;
+    Err(Problem(format!(
+        "{} needs git {major}.{minor}.{patch} or later, but `git --version` says `{}`. Put a newer git first on PATH",
+        file.strip_prefix(root).unwrap_or(&file).display(),
+        found.trim()
+    )))
+}
+
+/// Whether `git --version` printed a version of `needs` or later.
+fn new_enough(found: &str, needs: [u32; 3]) -> bool {
+    let found = found.trim();
+    version(found.strip_prefix("git version ").unwrap_or(found)) >= Some(needs)
+}
+
+/// The version that `text` starts with, as in `2.39.5 (Apple Git-154)` or
+/// `2.52.0.windows.1`.
+fn version(text: &str) -> Option<[u32; 3]> {
+    let mut numbers = text.split([' ', '.']).map(|number| number.parse().ok());
+    Some([numbers.next()??, numbers.next()??, numbers.next()??])
 }
 
 /// Runs a cargo command, with its output on our stderr, so that stdout carries
@@ -547,5 +610,15 @@ mod tests {
             let source = fs::read_to_string(root.join(&file)).unwrap();
             assert!(source.contains(&format!("\nfn {test}() {{\n")), "{file}");
         }
+    }
+
+    #[test]
+    fn a_git_of_the_version_a_test_needs_or_later_is_new_enough() {
+        let needs = [2, 52, 0];
+        assert!(new_enough("git version 2.52.0\n", needs));
+        assert!(new_enough("git version 2.52.1 (Apple Git-155)\n", needs));
+        assert!(new_enough("git version 2.53.0.windows.1\n", needs));
+        assert!(!new_enough("git version 2.51.3\n", needs));
+        assert!(!new_enough("", needs));
     }
 }

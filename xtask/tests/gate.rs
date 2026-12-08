@@ -519,6 +519,39 @@ fn a_compiler_that_fails_is_an_environment_error() {
 }
 
 #[test]
+fn a_git_older_than_a_test_needs_fails_before_any_check() {
+    let lib = format!("//! Needs git 2.40.0 or later.\n\n{GOOD}");
+    let root = workspace("oldgit", &lib);
+    let tests = root.join("demo/tests");
+    fs::create_dir_all(&tests).unwrap();
+    fs::write(
+        tests.join("oracle.rs"),
+        "//! Needs git 2.52.0 or later.\n\n#[test]\nfn agrees() {}\n",
+    )
+    .unwrap();
+    let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join("oldgit-bin");
+    fs::create_dir_all(&bin).unwrap();
+    common::write_tool(&bin.join("git"), "#!/bin/sh\necho git version 2.43.0\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .arg("gate")
+        .current_dir(&root)
+        .env("CARGO_HOME", common::cargo_home())
+        .env("PATH", common::path(&[&bin]))
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert!(stdout(&output).is_empty(), "{}", stdout(&output));
+    let stderr = stderr(&output);
+    assert!(
+        stderr.contains("git version 2.43.0")
+            && stderr.contains("demo/tests/oracle.rs")
+            && stderr.contains("git 2.52.0 or later"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn missing_cargo_is_an_environment_error() {
     let root = workspace("nocargo", GOOD);
     let output = Command::new(env!("CARGO_BIN_EXE_xtask"))

@@ -26,7 +26,7 @@ use std::thread;
 use std::time::Duration;
 
 use guest::net;
-use t1::scratch::Scratch;
+use t1::scratch::{Run, Scratch};
 use t1::started::Started;
 use t1::{guest_binary, one_port, os, outward_address, running};
 
@@ -75,21 +75,9 @@ impl Runs for Scratch {
     }
 
     fn run_with(&self, name: &str, flags: &[&str]) -> (Started, String) {
-        let mut run = Started(
-            self.command(&["run", name, "-p", "Try the network."])
-                .args(flags)
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
-        let mut report = String::new();
-        BufReader::new(run.0.stdout.take().unwrap())
-            .read_line(&mut report)
-            .unwrap();
-        assert!(report.starts_with("{\"arguments\":"), "{report}");
-        let listed = String::from_utf8(self.ap(&["ps"]).stdout).unwrap();
-        let row = listed.lines().nth(1).expect("ap ps lists the run");
-        (run, row.split_whitespace().next().unwrap().to_owned())
+        let mut command = self.command(&["run", name, "-p", "Try the network."]);
+        let run = Run::start(self, command.args(flags));
+        (run.process, run.name)
     }
 
     fn try_network(&self, name: &str, script: &str) -> Vec<String> {
@@ -572,26 +560,14 @@ fn run_to_end(
     agent: &str,
     script: &str,
 ) -> (Vec<String>, String, String, String) {
-    let mut run = Started(
-        scratch
-            .command(&["run", agent, "-p", "Try the network."])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let mut stdout = BufReader::new(run.0.stdout.take().unwrap());
+    let mut command = scratch.command(&["run", agent, "-p", "Try the network."]);
+    let Run {
+        process: mut run,
+        mut stdout,
+        name,
+        ..
+    } = Run::start(scratch, command.stderr(Stdio::piped()));
     let mut stderr = run.0.stderr.take().unwrap();
-    let mut report = String::new();
-    stdout.read_line(&mut report).unwrap();
-    if !report.starts_with("{\"arguments\":") {
-        let mut errors = String::new();
-        stderr.read_to_string(&mut errors).unwrap();
-        panic!("{report}{errors}");
-    }
-    let listed = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
-    let row = listed.lines().nth(1).expect("ap ps lists the run");
-    let name = row.split_whitespace().next().unwrap().to_owned();
     let lines = scratch.try_network(&name, script);
     scratch.stop(&name, run);
     let mut rest = String::new();
@@ -895,23 +871,14 @@ fn a_hidden_secret_s_value_reaches_its_bound_host_from_the_network_process_alone
         "secret",
         &agentfile("NETWORK -\nNETWORK +host.ap.internal\nSECRET API_TOKEN @host.ap.internal\n"),
     );
-    let mut run = Started(
-        scratch
-            .command(&["run", "secret", "-p", "Use the secret."])
-            .env("API_TOKEN", SECRET_VALUE)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let mut report = String::new();
-    BufReader::new(run.0.stdout.take().unwrap())
-        .read_line(&mut report)
-        .unwrap();
-    assert!(report.starts_with("{\"arguments\":"), "{report}");
+    let mut command = scratch.command(&["run", "secret", "-p", "Use the secret."]);
+    let Run {
+        process: run,
+        report,
+        name,
+        ..
+    } = Run::start(&scratch, command.env("API_TOKEN", SECRET_VALUE));
     assert!(!report.contains(SECRET_VALUE), "{report}");
-    let listed = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
-    let row = listed.lines().nth(1).expect("ap ps lists the run");
-    let name = row.split_whitespace().next().unwrap().to_owned();
 
     // Neither the network process's arguments nor its environment hold the
     // value, which reached it another way.

@@ -8,12 +8,9 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::io::{BufRead, BufReader};
-use std::process::Stdio;
 use std::time::Duration;
 
-use t1::scratch::Scratch;
-use t1::started::Started;
+use t1::scratch::{Run, Scratch};
 use t1::{os, upstream};
 
 /// How long one command may take before `timeout` stops it, and any VM it
@@ -99,22 +96,12 @@ fn chromium_trusts_the_run_s_authority_and_serves_devtools() {
         ),
     );
 
-    let mut run = Started(
-        scratch
-            .command(&["run", "browser", "-p", "Browse."])
-            .env("SECRET", VALUE)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let mut report = String::new();
-    BufReader::new(run.0.stdout.take().unwrap())
-        .read_line(&mut report)
-        .unwrap();
-    assert!(report.starts_with("{\"arguments\":"), "{report}");
-    let listed = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
-    let row = listed.lines().nth(1).expect("ap ps lists the run");
-    let name = row.split_whitespace().next().unwrap().to_owned();
+    let mut command = scratch.command(&["run", "browser", "-p", "Browse."]);
+    let Run {
+        process: mut run,
+        name,
+        ..
+    } = Run::start(&scratch, command.env("SECRET", VALUE));
 
     let url = format!("https://host.ap.internal:{port}/allowed/page");
     let browsed = scratch.ap(&["exec", &name, "bash", "-c", &script(&url)]);

@@ -2298,7 +2298,8 @@ fn through(path: &Path, left: &Path) -> Option<PathBuf> {
 /// the path after each symlink on the way, as it stands at the next
 /// symlink, unless [`through`] can't name it, and last, the path with no
 /// symlink left in it. A path leads nowhere past [`MOST_SYMLINKS`], or where
-/// a `..` follows what isn't a directory, so then it leads to nothing.
+/// a `..` follows what isn't a directory, so then it leads only to the path
+/// after each symlink on the way.
 fn leads_to(path: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
     let mut reached: Vec<PathBuf> = Vec::new();
     let add = |reached: &mut Vec<PathBuf>, next: PathBuf| {
@@ -2315,7 +2316,7 @@ fn leads_to(path: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
         let Some(name) = names.next() else { break };
         let name = match name {
             Component::Normal(name) => Some(name.to_owned()),
-            Component::ParentDir if !directory => return Vec::new(),
+            Component::ParentDir if !directory => return reached,
             Component::ParentDir => {
                 real.pop();
                 None
@@ -2340,12 +2341,14 @@ fn leads_to(path: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
                 continue;
             }
         };
-        followed += 1;
-        if followed > MOST_SYMLINKS {
-            return Vec::new();
-        }
+        // The guest's kernel reached this path, whether or not it can
+        // follow one more symlink.
         if let Some(next) = through(&real, &left) {
             add(&mut reached, next);
+        }
+        followed += 1;
+        if followed > MOST_SYMLINKS {
+            return reached;
         }
         // The directory that holds the symlink, which an absolute target
         // leaves for the root.
@@ -3047,16 +3050,22 @@ mod tests {
             ("../lib/docs", "docs"),
             ("/etc", "system"),
             // Around a loop, and up from a file or a file share, lead
-            // nowhere.
+            // nowhere, past the path after each symlink on the way.
             ("loop", "loop"),
             ("b", "a"),
             ("a", "b"),
             ("config/file/../env", "through"),
             ("/srv/todo.md/x/../../../home/agent/work/secret", "past"),
+            ("through", "via"),
             // Into persisted state.
             ("/home/agent/.claude/projects", "sessions"),
         ] {
             std::os::unix::fs::symlink(target, work.join(link)).unwrap();
+        }
+        // One more in a row than the guest's kernel follows.
+        for n in 0..=MOST_SYMLINKS {
+            let link = format!("l{n}");
+            std::os::unix::fs::symlink(format!("l{}", n + 1), work.join(link)).unwrap();
         }
         let (work, lib) = (File::open(&work).unwrap(), File::open(&lib).unwrap());
         let mounts = [
@@ -3083,6 +3092,7 @@ mod tests {
             "-write:through",
             "-write:back/github",
             "-write:past",
+            "-write:via",
             "+write:.github/workflows",
         ];
         let placed_in = |rules: &[&str]| placed(rules, "/home/agent/work", false, &mounts);
@@ -3100,12 +3110,15 @@ mod tests {
             ("-read:5", "system/passwd"),
             ("-write:5", "loop/x"),
             ("-write:5", "a/x"),
+            ("-write:5", "b/x"),
             ("-write:4", "through"),
             ("-write:5", "back/github"),
             ("-write:5", "chain/github"),
             ("-write:5", "hop/github"),
             ("-write:5", "ci/github"),
             ("-write:4", "past"),
+            ("-write:4", "via"),
+            ("-write:4", "through"),
             // A `+` rule covers only its own path.
             ("+write:5", ".github/workflows"),
         ];
@@ -3114,6 +3127,11 @@ mod tests {
             placed_in(&rules).unwrap(),
             [pairs(&in_work), pairs(&in_lib), Vec::new(), Vec::new()]
         );
+        // The kernel reaches the last of them, but can't follow it.
+        let chain: Vec<_> = (0..=MOST_SYMLINKS)
+            .map(|n| ("-write:4".to_owned(), format!("l{n}")))
+            .collect();
+        assert_eq!(placed_in(&["-write:l0"]).unwrap()[0], chain);
         // A rule there isn't built yet, wherever its path leads to it from.
         assert_eq!(
             placed_in(&["-read:sessions/a"]).unwrap_err(),

@@ -961,7 +961,8 @@ fn fsck(root: &Path, quarantine: &Path, head: Id, yours: &Repository) -> io::Res
 /// Moves the agent's objects and each branch into your repositories, and
 /// then keeps nothing of their shares pending. If a branch can't be
 /// written, the ones written before it go again, so everything stays
-/// pending. Returns what each import skipped, or which one failed, and why.
+/// pending. One that an earlier `ap apply` wrote stays. Returns what each
+/// import skipped, or which one failed, and why.
 pub fn land(imports: Vec<Import<'_>>) -> Result<Vec<Applied>, (usize, io::Error)> {
     for (at, import) in imports.iter().enumerate() {
         import.move_objects().map_err(|error| (at, error))?;

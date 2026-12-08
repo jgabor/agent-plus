@@ -1987,6 +1987,201 @@ fn an_interrupted_write_leaves_your_file_as_it_was() {
     assert!(!scratch.store().join("pending").join(&run).exists());
 }
 
+/// From #1801: `ap apply` empties and removes your directory before it
+/// writes the agent's file in its place. One killed between the two, while
+/// it writes another file, leaves neither, and the next one lands the
+/// agent's file, and finds no change on your side.
+#[test]
+fn an_interrupted_apply_lands_a_file_where_it_removed_your_directory() {
+    use std::os::unix::process::ExitStatusExt;
+    let scratch = Scratch::new("interrupted-replace");
+    let share = &scratch.share;
+    fs::create_dir(share.join("d")).unwrap();
+    fs::write(share.join("d/x"), "yours\n").unwrap();
+    fs::write(share.join("big"), "yours\n").unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    let large = vec![b'x'; 1 << 20];
+    // The agent empties `d` before it replaces it, and `big` lands first.
+    delete(share, &pending, "d/x");
+    change(share, &pending, "d", 0o644, b"the agent's\n");
+    change(share, &pending, "big", 0o644, &large);
+
+    let mut command = scratch.command(&["apply", &run]);
+    limit_file_size(&mut command, libc::SIG_DFL);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.signal(), Some(libc::SIGXFSZ));
+    assert!(!scratch.exists("d"));
+    assert_eq!(scratch.read("big"), "yours\n");
+    // What the killed write left beside your file was never your file.
+    for name in scratch.names("") {
+        if name != "big" {
+            fs::remove_file(share.join(name)).unwrap();
+        }
+    }
+    let output = scratch.ap(&["apply", &run]);
+    assert_eq!(stdout(&output), "");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(scratch.read("d"), "the agent's\n");
+    assert_eq!(fs::read(share.join("big")).unwrap(), large);
+    assert!(!scratch.store().join("pending").join(&run).exists());
+}
+
+/// From #1801: an `ap apply` killed once it emptied your directories only
+/// in part, here because a file in a read-only directory in each stays,
+/// leaves each one as it was then. Once you can remove the file, the next
+/// one lands the agent's file in place of the directory you left as it
+/// was, and keeps it pending where you changed a file in it since.
+#[test]
+fn an_interrupted_apply_that_emptied_your_directory_in_part_goes_on() {
+    use std::os::unix::process::ExitStatusExt;
+    let scratch = Scratch::new("interrupted-emptied");
+    let share = &scratch.share;
+    for dir in ["d", "e"] {
+        fs::create_dir_all(share.join(dir).join("sub")).unwrap();
+        fs::write(share.join(dir).join("x"), "yours\n").unwrap();
+        fs::write(share.join(dir).join("sub/y"), "yours\n").unwrap();
+        let sub = share.join(dir).join("sub");
+        fs::set_permissions(sub, fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    fs::write(share.join("big"), "yours\n").unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    let large = vec![b'x'; 1 << 20];
+    // The agent empties each directory before it replaces it, and `big`
+    // lands first.
+    for dir in ["d", "e"] {
+        for path in ["sub/y", "sub", "x"] {
+            delete(share, &pending, &format!("{dir}/{path}"));
+        }
+        change(share, &pending, dir, 0o644, b"the agent's\n");
+    }
+    change(share, &pending, "big", 0o644, &large);
+
+    let mut command = scratch.command(&["apply", &run]);
+    limit_file_size(&mut command, libc::SIG_DFL);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.signal(), Some(libc::SIGXFSZ));
+    for dir in ["d", "e"] {
+        assert_eq!(scratch.names(dir), ["sub"]);
+        let sub = share.join(dir).join("sub");
+        fs::set_permissions(sub, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(share.join("e/sub/y"), "yours, again\n").unwrap();
+    // What the killed write left beside your file was never your file.
+    for name in scratch.names("") {
+        if !["big", "d", "e"].contains(&name.as_str()) {
+            fs::remove_file(share.join(name)).unwrap();
+        }
+    }
+    let output = scratch.ap(&["apply", &run]);
+    let why = "it changed on your side after the agent first changed it";
+    assert_eq!(
+        stdout(&output),
+        format!("skipped e: {why}\nskipped e/sub/y: {why}\n")
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(scratch.read("d"), "the agent's\n");
+    assert_eq!(scratch.read("e/sub/y"), "yours, again\n");
+    assert_eq!(fs::read(share.join("big")).unwrap(), large);
+}
+
+/// From #1801: `ap apply` removes the rest of your directory that the
+/// agent replaced, and skips the agent's file because the directory holds
+/// a git-ignored file. One killed after that skips it the next time for
+/// the same reason, and finds no change on your side.
+#[test]
+fn an_interrupted_apply_skips_your_directory_with_an_ignored_file_again() {
+    use std::os::unix::process::ExitStatusExt;
+    let scratch = Scratch::new("interrupted-ignored");
+    let share = &scratch.share;
+    fs::write(share.join(".gitignore"), "*.log\n").unwrap();
+    fs::create_dir(share.join("d")).unwrap();
+    fs::write(share.join("d/old.log"), "old\n").unwrap();
+    fs::write(share.join("d/x"), "yours\n").unwrap();
+    fs::write(share.join("big"), "yours\n").unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    let large = vec![b'x'; 1 << 20];
+    // The agent empties `d` before it replaces it, and `big` lands first.
+    for path in ["d/old.log", "d/x"] {
+        delete(share, &pending, path);
+    }
+    change(share, &pending, "d", 0o644, b"the agent's\n");
+    change(share, &pending, "big", 0o644, &large);
+
+    let mut command = scratch.command(&["apply", &run]);
+    limit_file_size(&mut command, libc::SIG_DFL);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.signal(), Some(libc::SIGXFSZ));
+    assert_eq!(scratch.names("d"), ["old.log"]);
+    // What the killed write left beside your file was never your file.
+    for name in scratch.names("") {
+        if ![".gitignore", "big", "d"].contains(&name.as_str()) {
+            fs::remove_file(share.join(name)).unwrap();
+        }
+    }
+    let output = scratch.ap(&["apply", &run]);
+    let why = "it would replace a directory that holds a git-ignored file";
+    assert_eq!(
+        stdout(&output),
+        format!("skipped d: {why}\nskipped 1 git-ignored file\n")
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(scratch.read("d/old.log"), "old\n");
+    assert_eq!(fs::read(share.join("big")).unwrap(), large);
+    assert!(!scratch.store().join("pending").join(&run).exists());
+}
+
+/// From #1801: what changed on your side stays pending after an `ap apply`
+/// that was killed, however often you run it again: your directory the
+/// agent replaced, which you changed and nothing in it, and the agent's
+/// file that you removed once the killed one landed it.
+#[test]
+fn an_interrupted_apply_keeps_what_you_changed_pending() {
+    use std::os::unix::process::ExitStatusExt;
+    let scratch = Scratch::new("interrupted-changed");
+    let share = &scratch.share;
+    fs::create_dir(share.join("d")).unwrap();
+    fs::write(share.join("d/x"), "yours\n").unwrap();
+    fs::write(share.join("big"), "yours\n").unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    let large = vec![b'x'; 1 << 20];
+    // The agent empties `d` before it replaces it, and `a` lands first.
+    delete(share, &pending, "d/x");
+    change(share, &pending, "d", 0o644, b"the agent's\n");
+    write(&pending, "a", 0o644, b"a\n");
+    change(share, &pending, "big", 0o644, &large);
+    // You changed `d` itself, and nothing in it.
+    let yours = fs::File::open(share.join("d")).unwrap();
+    yours.set_modified(std::time::UNIX_EPOCH).unwrap();
+
+    let mut command = scratch.command(&["apply", &run]);
+    limit_file_size(&mut command, libc::SIG_DFL);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.signal(), Some(libc::SIGXFSZ));
+    assert_eq!(scratch.read("a"), "a\n");
+    // What the killed write left beside your file was never your file.
+    for name in scratch.names("") {
+        if !["a", "big", "d"].contains(&name.as_str()) {
+            fs::remove_file(share.join(name)).unwrap();
+        }
+    }
+    fs::remove_file(share.join("a")).unwrap();
+    let why = "it changed on your side after the agent first changed it";
+    for _ in 0..2 {
+        let output = scratch.ap(&["apply", &run]);
+        assert_eq!(
+            stdout(&output),
+            format!("skipped a: {why}\nskipped d: {why}\n")
+        );
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert!(!scratch.exists("a"));
+        assert_eq!(fs::read(share.join("big")).unwrap(), large);
+    }
+}
+
 /// Writes `text` as a commit object in the agent's repository, without the
 /// checks git makes, and points its `main` at it.
 fn plant_commit(guest: &Path, text: &str) -> String {

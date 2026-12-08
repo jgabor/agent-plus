@@ -389,12 +389,15 @@ directory) and writes an image into the local store.
   error. If you moved the directory, `ap build --replace` takes over the
   name and keeps the agent's persisted state, and history and pending
   changes for paths under the old directory move to the new one.
-- **Layers.** Each build instruction produces one layer. A layer is keyed by
-  the instruction, its arguments, and its resolved inputs: commit SHAs, URL
-  digests, and file hashes. Layers are independent, so changing one
+- **Layers.** The agent's lowest layers are those of its tier's OS image.
+  `AGENT` produces one layer, and so does each `ADD`, `REPO`, `SKILL`,
+  `PLUGIN`, and `MCP <source>`. `SYSTEM`, `PROMPT`, `MODEL`, `EFFORT`,
+  `MODE`, and `COMPRESSION` produce no layer of their own. A layer is keyed
+  by the instruction, its arguments, and its resolved inputs: commit SHAs,
+  URL digests, and file hashes. Layers are independent, so changing one
   instruction rebuilds only that layer. A final, small layer holds the
-  harness configuration rendered from `SYSTEM`, `PROMPT`, `MODEL`, `EFFORT`,
-  `MODE`, `PLUGIN`, `SKILL`, and `MCP`.
+  harness configuration rendered from `SYSTEM`, `PROMPT`, and `MCP`, and
+  from `MODE` for Claude Code and `PLUGIN` for Codex.
 - **Store.** Layers are stored by the digest of their uncompressed content
   and shared across every agent in the store. A kernel, OS, or harness layer
   is downloaded once, however many agents use it. When the connection ends

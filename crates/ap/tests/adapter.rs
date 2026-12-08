@@ -1733,6 +1733,17 @@ fn each_adapter_lets_the_harness_wait_a_day_for_a_call_to_aps_own_server() {
         "{claude}"
     );
     assert_eq!(timeout("docs"), None, "{claude}");
+
+    // A plugin's server may have the name `ap`, and keeps the harness's own
+    // limit, because it isn't `ap`'s own server.
+    let named = [Server {
+        name: "ap".to_owned(),
+        ..docs[0].clone()
+    }];
+    let codex = String::from_utf8(codex::mcp(&named)).unwrap();
+    assert!(limits(&codex).is_empty(), "{codex}");
+    let claude = String::from_utf8(claude::mcp(&named)).unwrap();
+    assert!(!claude.contains("\"timeout\""), "{claude}");
 }
 
 /// What `git credential fill` prints for `https://<host>` with `config` as

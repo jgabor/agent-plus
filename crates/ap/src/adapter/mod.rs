@@ -475,13 +475,13 @@ fn own_server() -> Server {
 
 /// How long the harness may wait for a call to a tool of `server`, when the
 /// adapter raises the harness's own limit, from SPEC.md's `Agents calling
-/// agents`: a run's time limit for [`own_server`], which no server from
-/// `MCP` may be named as, and none for any other. No call outlasts its run,
+/// agents`: a run's time limit for [`own_server`], and none for any other,
+/// such as a plugin's server that has its name. No call outlasts its run,
 /// so this covers the longest call the server takes, such as a `batch` of
 /// 32 steps that each wait out their own time limits, past either harness's
 /// own limit.
 fn tool_limit(server: &Server) -> Option<Duration> {
-    (server.name == guest::mcp::NAME).then_some(crate::runs::TIMEOUT)
+    (*server == own_server()).then_some(crate::runs::TIMEOUT)
 }
 
 /// The files the adapter for `harness` writes for MCP servers and plugins,

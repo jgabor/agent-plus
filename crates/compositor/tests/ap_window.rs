@@ -10,18 +10,22 @@
 
 mod common;
 
-use ap::window::{Desktop, Screen, Window};
+use ap::window::{Desktop, Screen, Window, find_socket};
 use common::{Compositor, Directory, OFFERED, Offering, SOCKET};
 use compositor::input::{
     ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_REL, EV_SYN, Event, REL_WHEEL, SYN_REPORT,
 };
 use guest::protocol::Window as Listed;
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Lines, Write};
 use std::net::TcpListener;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
+use std::os::unix::net::{UnixDatagram, UnixStream};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
-use std::{env, io};
+use std::{env, fs, io};
 use vmm::gpu::{HEIGHT, WIDTH};
 use vmm::input::{Event as InputEvent, Kind};
 
@@ -226,6 +230,41 @@ fn ap_says_a_window_needs_a_wayland_socket_when_there_is_none() {
     x11.assert_unused();
 }
 
+#[test]
+fn a_second_window_never_takes_the_descriptor_that_wayland_socket_numbered() {
+    if let Some(role) = role() {
+        return play(&role);
+    }
+    let compositor = Compositor::start("ap-window-numbered");
+    let connected = UnixStream::connect(compositor.directory.link.join(SOCKET)).unwrap();
+    let name = "a_second_window_never_takes_the_descriptor_that_wayland_socket_numbered";
+    // The connected socket is the program's standard input, so its number
+    // is 0. The compositor's socket is named too, which a later window
+    // doesn't look for while `WAYLAND_SOCKET` is set.
+    let mut started = Started::new(name, "numbered", |command| {
+        command
+            .env("WAYLAND_SOCKET", "0")
+            .env("XDG_RUNTIME_DIR", &compositor.directory.link)
+            .env("WAYLAND_DISPLAY", SOCKET)
+            .stdin(OwnedFd::from(connected));
+    });
+    let keymap = started.next();
+    assert!(keymap.starts_with("keymap "), "{keymap}");
+    assert_eq!(started.next(), "open display");
+    assert_eq!(started.next(), "open");
+    assert_eq!(started.next(), "closed");
+    // The number names another socket now, which neither takes.
+    assert_eq!(started.next(), "found Err(NotFound)");
+    let line = started.next();
+    assert!(
+        line.starts_with("NotFound a window needs a Wayland socket"),
+        "{line}"
+    );
+    assert_eq!(started.next(), "kept every other descriptor");
+    started.finish();
+    compositor.stop();
+}
+
 /// An X server, as far as a client can tell before it speaks, which
 /// `display` names.
 struct X11 {
@@ -303,6 +342,9 @@ fn play(role: &str) {
         let error = Window::open(TITLE, &screen, Said).err().unwrap();
         return say(&format!("{:?} {error}", error.kind()));
     }
+    if role == "numbered" {
+        return twice(&screen);
+    }
     let window = Window::open(TITLE, &screen, Said).unwrap();
     say("open");
     wait();
@@ -321,6 +363,37 @@ fn play(role: &str) {
     drop(sharing);
     window.wait().unwrap();
     say("closed");
+}
+
+/// Opens a window through the descriptor that `WAYLAND_SOCKET` numbers,
+/// and closes it, which closes the descriptor. Then it puts a socket that
+/// nothing answers at that number, and says whether a socket is found, why
+/// a second window can't open, and whether that kept the descriptors open.
+fn twice(screen: &Screen) {
+    let window = Window::open(TITLE, screen, Said).unwrap();
+    say("open");
+    window.close().unwrap();
+    say("closed");
+    // A new descriptor takes the lowest free number.
+    let other = UnixDatagram::unbound().unwrap();
+    let number = env::var("WAYLAND_SOCKET").unwrap();
+    assert_eq!(other.as_raw_fd().to_string(), number);
+    let open = descriptors();
+    say(&format!("found {:?}", find_socket().map_err(|e| e.kind())));
+    let error = Window::open(TITLE, screen, Said).err().unwrap();
+    say(&format!("{:?} {error}", error.kind()));
+    if descriptors() == open {
+        say("kept every other descriptor");
+    }
+    drop(other);
+}
+
+/// This process's open descriptors, and the file each one is.
+fn descriptors() -> BTreeMap<PathBuf, Option<PathBuf>> {
+    let listed = fs::read_dir("/proc/self/fd").unwrap();
+    (listed.map(|entry| entry.unwrap().path()))
+        .map(|fd| (fd.clone(), fs::read_link(fd).ok()))
+        .collect()
 }
 
 /// This program, started again to play a role in the test `name`.

@@ -1,0 +1,35 @@
+issue = 1829
+pr = 2081
+commit = "7482f42c963a9ba4b22db42c51a5aa571b6746f4"
+base = "18afa082590ce75348c5062e0c5ffc42f65ef9f0"
+date = "2026-12-08"
+host = "linux-x86_64"
+spec = { proven = 1114, promises = 1435 }
+journey = { passing = 14, steps = 20, walked = false }
+reason = ""
+
+[budgets]
+binary_bytes = 10044368
+boot_ms = 114.15
+desktop_idle_mib = 0.13
+idle_mib = 50.26
+kernel_bytes = 15654944
+noop_build_ms = 1.33
+os_bytes = 183574528
+run_ms = 137.51
+version_ms = 0.24
+
+[seconds]
+slot = 1284.5
+place = 0.0
+activity_lock = 0.0
+handoff = 17.1
+start = 4.9
+lint = 16.4
+tests = 333.9
+steps = {  }
+programs = [{ package = "xtask", name = "tests/merge_refresh.rs", seconds = 107.0, tests = 77, longest = { name = "refresh::a_refresh_proves_a_change_to_xtask_with_its_own_xtask_too", seconds = 61.1 }, sum = 1611.6 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 106.7, tests = 57, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 84.9 }, sum = 1346.5 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 102.4, tests = 35, longest = { name = "slot::a_label_the_checks_do_not_read_can_change_during_the_proof", seconds = 89.5 }, sum = 916.8 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 90.7, tests = 37, longest = { name = "mains_xtask::a_checkout_of_main_proves_a_pr_with_the_xtask_of_main", seconds = 76.6 }, sum = 809.2 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 79.9, tests = 23, longest = { name = "timeout::the_build_of_its_own_xtask_waits_for_the_activity_lock_off_the_timeout", seconds = 69.1 }, sum = 858.4 }, { package = "xtask", name = "tests/nightly.rs", seconds = 67.7, tests = 99, longest = { name = "a_test_job_stays_in_the_slice_of_its_outer_job", seconds = 39.9 }, sum = 772.9 }, { package = "ap", name = "tests/build.rs", seconds = 65.9, tests = 178, longest = { name = "a_remote_source_with_deltas_of_480_mib_on_several_bases_fetches", seconds = 62.5 }, sum = 321.1 }, { package = "ap", name = "tests/apply.rs", seconds = 61.2, tests = 70, longest = { name = "a_deep_tree_within_the_limits_lands_within_a_fixed_time", seconds = 61.1 }, sum = 180.6 }, { package = "t1", name = "tests/desktop_tier.rs", seconds = 46.4, tests = 6, longest = { name = "an_agent_with_no_os_line_runs_on_the_desktop_tier_s_layers", seconds = 46.4 }, sum = 262.4 }, { package = "t1", name = "tests/desktop_mcp.rs", seconds = 38.6, tests = 11, longest = { name = "a_program_in_the_guest_presses_chromium_s_button_by_its_name_in_the_ui_tree", seconds = 38.6 }, sum = 226.1 }]
+
+[downloads]
+layers = 0
+files = 0

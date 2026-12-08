@@ -489,10 +489,10 @@ fn own_server() -> Server {
     }
 }
 
-/// Whether the file that holds an agent's MCP servers also holds
-/// [`own_server`] in the tier `os`, which the harness is then pointed at.
-/// Only the `desktop` tier has it yet, because the guest serves the server
-/// only in a boot with a desktop.
+/// Whether the tier `os` has [`own_server`]. The adapter then writes it in
+/// the file that holds the agent's MCP servers, and points the harness at
+/// that file. Only the `desktop` tier has it yet, because the guest serves
+/// the server only in a boot with a desktop.
 pub fn has_own_server(os: Os) -> bool {
     match os {
         Os::Desktop => true,

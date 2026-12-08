@@ -1,6 +1,7 @@
 //! A static `/init` for `t1`'s compositor check. It reports ready, reads one
 //! request, and then starts the compositor, which the kernel command line
-//! names, and `/window-client`. The compositor gets [`SOCKET`], bound by
+//! names, and `/window-client`, with the arguments after the first of the
+//! request's, when it is a run. The compositor gets [`SOCKET`], bound by
 //! this init, as its standard input.
 //!
 //! The client's stdout, and both programs' stderr, go to the host as they
@@ -18,9 +19,11 @@
 use guest::linux::{self, Linux, connect_to_host, terminate};
 use guest::protocol::{MAX_OUTPUT, PORT, ToGuest, ToHost};
 use guest::{Channel, Event};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixListener;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -44,9 +47,12 @@ impl Channel for Desktop {
         ToHost::Ready(b"desktop".to_vec())
             .write(&mut connection)
             .map_err(failed)?;
-        ToGuest::read(&mut connection).map_err(failed)?;
+        let args = match ToGuest::read(&mut connection).map_err(failed)? {
+            Some(ToGuest::Run { argv }) => argv.into_iter().skip(1).collect(),
+            _ => Vec::new(),
+        };
         let host = Arc::new(Mutex::new(connection.try_clone()?));
-        let status = run(&host).unwrap_or_else(|error| {
+        let status = run(&host, &args).unwrap_or_else(|error| {
             send(
                 &host,
                 &ToHost::Stderr(format!("compositor-init: {error}\n").into_bytes()),
@@ -62,9 +68,10 @@ impl Channel for Desktop {
     }
 }
 
-/// Runs the compositor and the client until the client is done, and returns
-/// 0 if the client stopped itself, or else the status it ended with.
-fn run(host: &Host) -> io::Result<u8> {
+/// Runs the compositor and the client, with `args`, until the client is
+/// done, and returns 0 if the client stopped itself, or else the status it
+/// ended with.
+fn run(host: &Host, args: &[Vec<u8>]) -> io::Result<u8> {
     let path = linux::compositor()?.ok_or_else(|| io::Error::other("no compositor"))?;
     let socket = UnixListener::bind(SOCKET)?;
     let mut compositor = Command::new(path)
@@ -73,6 +80,7 @@ fn run(host: &Host) -> io::Result<u8> {
         .stderr(Stdio::piped())
         .spawn()?;
     let mut client = Command::new("/window-client")
+        .args(args.iter().map(|arg| OsStr::from_bytes(arg)))
         .env("XDG_RUNTIME_DIR", RUNTIME_DIR)
         .env("WAYLAND_DISPLAY", DISPLAY)
         .stdout(Stdio::piped())

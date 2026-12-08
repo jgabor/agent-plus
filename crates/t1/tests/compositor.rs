@@ -23,12 +23,10 @@ fn event(kind: u16, code: u16, value: i32) -> Event {
     Event { kind, code, value }
 }
 
-// spec(OS): **Screen.** The desktop is one screen of 1280 by 800 pixels, at scale 1.
-// spec(OS): The compositor draws no panel, no wallpaper, and no window decorations of its own.
-// spec(OS): A new window opens inside the screen, at the size it asks for, with each side no longer than the screen's.
-// spec(OS): New windows open at the screen's top left corner.
-#[test]
-fn the_compositor_shows_a_window_on_the_guest_s_screen_and_gives_it_the_keyboard_and_pointer() {
+/// Boots a guest that runs the compositor and `/window-client` with `args`,
+/// and calls `heard` with each line the client prints, and the guest's
+/// input. Returns what the client printed, once it is done, and the screen.
+fn run(args: &[&str], mut heard: impl FnMut(&str, &Input)) -> (String, Vec<u8>) {
     let image = fs::read(kernel::vmlinux()).unwrap();
     let init = fs::read(guest_binary::build("compositor-init")).unwrap();
     let client = fs::read(guest_binary::build("window-client")).unwrap();
@@ -40,49 +38,62 @@ fn the_compositor_shows_a_window_on_the_guest_s_screen_and_gives_it_the_keyboard
     }];
     files.extend(compositor.iter().map(desktop::File::entry));
     let input = Input::new([-1, -1]);
+    let argv = ["window"].iter().chain(args);
     let guest = Guest {
         kernel: (&image).into(),
         init: (&init).into(),
         files: &files,
         layers: Vec::new(),
         request: Some(ToGuest::Run {
-            argv: vec![b"window".to_vec()],
+            argv: argv.map(|arg| arg.as_bytes().to_vec()).collect(),
         }),
         deadline: Deadline::after(TIMEOUT),
         confine: false,
         input: Some(&input),
     };
     let (mut stdout, mut stderr, mut screen) = (Vec::new(), Vec::new(), None);
-    let mut sent = false;
+    // How much of stdout `heard` has had, in whole lines.
+    let mut had = 0;
     let status = boot::boot_desktop(guest, None, &mut screen, |report| match report {
         Report::Stdout(bytes) => {
             stdout.extend_from_slice(bytes);
-            // The window has the keyboard once the client says it's shown,
-            // and the pointer goes where the window is.
-            let shown = String::from_utf8_lossy(&stdout)
-                .lines()
-                .any(|line| line.starts_with("shown "));
-            if shown && !sent {
-                sent = true;
-                input.send_events(Kind::Keyboard, &[event(EV_KEY, KEY_A, 1)]);
-                input.send_events(Kind::Keyboard, &[event(EV_KEY, KEY_A, 0)]);
-                let moved = [event(EV_ABS, ABS_X, 100), event(EV_ABS, ABS_Y, 50)];
-                input.send_events(Kind::Pointer, &moved);
-                input.send_events(Kind::Pointer, &[event(EV_KEY, BTN_LEFT, 1)]);
-                input.send_events(Kind::Pointer, &[event(EV_KEY, BTN_LEFT, 0)]);
+            while let Some(end) = stdout[had..].iter().position(|byte| *byte == b'\n') {
+                heard(&String::from_utf8_lossy(&stdout[had..had + end]), &input);
+                had += end + 1;
             }
         }
         Report::Stderr(bytes) => stderr.extend_from_slice(bytes),
         _ => {}
     });
     let (stdout, stderr) = (
-        String::from_utf8_lossy(&stdout),
+        String::from_utf8_lossy(&stdout).into_owned(),
         String::from_utf8_lossy(&stderr),
     );
     assert!(
         matches!(status, Ok(Some(0))),
         "{status:?}\nstdout: {stdout}\nstderr: {stderr}"
     );
+    (stdout, screen.expect("the VMM's copy of the screen"))
+}
+
+// spec(OS): **Screen.** The desktop is one screen of 1280 by 800 pixels, at scale 1.
+// spec(OS): The compositor draws no panel, no wallpaper, and no window decorations of its own.
+// spec(OS): A new window opens inside the screen, at the size it asks for, with each side no longer than the screen's.
+// spec(OS): New windows open at the screen's top left corner.
+#[test]
+fn the_compositor_shows_a_window_on_the_guest_s_screen_and_gives_it_the_keyboard_and_pointer() {
+    let (stdout, screen) = run(&[], |line, input| {
+        // The window has the keyboard once the client says it's shown, and
+        // the pointer goes where the window is.
+        if line.starts_with("shown ") {
+            input.send_events(Kind::Keyboard, &[event(EV_KEY, KEY_A, 1)]);
+            input.send_events(Kind::Keyboard, &[event(EV_KEY, KEY_A, 0)]);
+            let moved = [event(EV_ABS, ABS_X, 100), event(EV_ABS, ABS_Y, 50)];
+            input.send_events(Kind::Pointer, &moved);
+            input.send_events(Kind::Pointer, &[event(EV_KEY, BTN_LEFT, 1)]);
+            input.send_events(Kind::Pointer, &[event(EV_KEY, BTN_LEFT, 0)]);
+        }
+    });
 
     // The client asked for 1600 by 300, and the screen is 1280 wide.
     let lines: Vec<&str> = stdout.lines().collect();
@@ -102,9 +113,43 @@ fn the_compositor_shows_a_window_on_the_guest_s_screen_and_gives_it_the_keyboard
     );
 
     // The window, at the screen's top left corner, and black around it.
-    let screen = screen.expect("the VMM's copy of the screen");
     assert_eq!(
         first_difference(&screen, &screen_with_window(WIDTH, 300)),
+        None,
+        "the first pixel that differs, as x and y"
+    );
+}
+
+// spec(OS): A window's popups, such as its menus and tooltips, show over it, where its app puts them.
+#[test]
+fn the_compositor_shows_a_window_s_popup_where_it_puts_it_and_what_was_under_where_it_was() {
+    // The popup opens at the window's top left corner, and moves to where
+    // it reaches past the window's bottom.
+    let (x, y, width, height) = (1000, 250, 200, 100);
+    let place = [x, y, width, height].map(|number: u32| number.to_string());
+    let args = ["popup", &place[0], &place[1], &place[2], &place[3]];
+    let (stdout, screen) = run(&args, |_, _| {});
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            "shown 1280 300".to_owned(),
+            format!("popup 0 0 {width} {height}"),
+            format!("popup {x} {y} {width} {height}"),
+        ],
+    );
+
+    // The window shows again where the popup was, and the popup, the
+    // pattern's inverse, where it went.
+    let mut expected = screen_with_window(WIDTH, 300);
+    for row in 0..height {
+        for column in 0..width {
+            let [blue, green, red, _] = (t1::pattern(column, row) ^ 0x00ff_ffff).to_le_bytes();
+            let at = (((y + row) * WIDTH + x + column) * 3) as usize;
+            expected[at..at + 3].copy_from_slice(&[red, green, blue]);
+        }
+    }
+    assert_eq!(
+        first_difference(&screen, &expected),
         None,
         "the first pixel that differs, as x and y"
     );

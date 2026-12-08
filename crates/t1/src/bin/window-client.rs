@@ -4,9 +4,13 @@
 //! `t1::pattern`, at whatever size the compositor configures. With
 //! `inverted` as a third argument, it fills it with the pattern's inverse.
 //! Its app ID is `window-client`, and its title is `pattern`, or `inverted`
-//! for the inverse, or any other third argument, as it is. It speaks
-//! Wayland through `wayrs-client`, as `ap`'s window does, which is Rust all
-//! the way down. It prints:
+//! for the inverse, or any other third argument, as it is. With `popup <x>
+//! <y> <width> <height>` as its arguments, it asks for the default size, and
+//! once it has said `shown`, it opens a popup of `width` by `height` at the
+//! window's top left corner, filled with the pattern's inverse. Once the
+//! compositor has drawn the popup, it moves the popup to `x` and `y` of the
+//! window. It speaks Wayland through `wayrs-client`, as `ap`'s window does,
+//! which is Rust all the way down. It prints:
 //!
 //! - `shown <width> <height>`, once the compositor has drawn the window at
 //!   the size it last configured, and given it the keyboard.
@@ -18,11 +22,13 @@
 //!   with the name of the keymap's first layout.
 //! - `button <code> <state> at <x> <y>` for each button it gets, where it
 //!   last saw the pointer, in the window's own pixels.
+//! - `popup <x> <y> <width> <height>` each time the compositor has drawn
+//!   the popup where it last configured it, with that place and size.
 //!
-//! Once it has seen a key and a button released, it closes its stdout, and
-//! stops itself with `SIGSTOP`, which keeps its window until the machine
-//! powers off. When the compositor asks it to close its window, it prints
-//! `closed`, and exits.
+//! Once it has seen a key and a button released, or has said `popup` twice,
+//! it closes its stdout, and stops itself with `SIGSTOP`, which keeps its
+//! window until the machine powers off. When the compositor asks it to close
+//! its window, it prints `closed`, and exits.
 
 /// This runs only in the Linux guest.
 #[cfg(not(target_os = "linux"))]
@@ -46,8 +52,11 @@ mod client {
     use wayrs_client::protocol::wl_pointer::{self, WlPointer};
     use wayrs_client::protocol::wl_seat::{self, WlSeat};
     use wayrs_client::protocol::wl_shm::{self, WlShm};
+    use wayrs_client::protocol::wl_surface::WlSurface;
     use wayrs_client::{Connection, EventCtx, IoMode};
-    use wayrs_protocols::xdg_shell::xdg_surface;
+    use wayrs_protocols::xdg_shell::xdg_popup::{self, XdgPopup};
+    use wayrs_protocols::xdg_shell::xdg_positioner::{self, XdgPositioner};
+    use wayrs_protocols::xdg_shell::xdg_surface::{self, XdgSurface};
     use wayrs_protocols::xdg_shell::xdg_toplevel;
     use wayrs_protocols::xdg_shell::xdg_wm_base::{self, XdgWmBase};
 
@@ -55,21 +64,68 @@ mod client {
     /// screen.
     const ASKED: (i32, i32) = (1600, 300);
 
-    /// The size the window asks for, whether it fills it with the
-    /// pattern's inverse, and its title.
-    fn asked() -> ((i32, i32), bool, CString) {
+    /// What the client was asked for.
+    struct Asked {
+        /// The size the window asks for.
+        size: (i32, i32),
+        /// Whether it fills the window with the pattern's inverse.
+        inverted: bool,
+        title: CString,
+        /// Where the popup moves to, and its size, when it opens one.
+        popup: Option<[i32; 4]>,
+    }
+
+    fn asked() -> Asked {
         let args: Vec<String> = std::env::args().skip(1).collect();
-        let number = |arg: &String| arg.parse().expect("a width and a height");
+        let number = |arg: &String| arg.parse().expect("a number");
         let titled = |title: &str| CString::new(title).expect("a title with no NUL");
+        let window = |size, inverted, title| Asked {
+            size,
+            inverted,
+            title: titled(title),
+            popup: None,
+        };
         match &args[..] {
-            [] => (ASKED, false, titled("pattern")),
-            [width, height] => ((number(width), number(height)), false, titled("pattern")),
+            [] => window(ASKED, false, "pattern"),
+            [width, height] => window((number(width), number(height)), false, "pattern"),
             [width, height, inverted] if inverted == "inverted" => {
-                ((number(width), number(height)), true, titled(inverted))
+                window((number(width), number(height)), true, inverted)
             }
-            [width, height, title] => ((number(width), number(height)), false, titled(title)),
-            _ => panic!("usage: window-client [width height [inverted | title]]"),
+            [width, height, title] => window((number(width), number(height)), false, title),
+            [popup, place @ ..] if popup == "popup" && place.len() == 4 => Asked {
+                popup: Some([0, 1, 2, 3].map(|at| number(&place[at]))),
+                ..window(ASKED, false, "pattern")
+            },
+            _ => panic!(
+                "usage: window-client [width height [inverted | title] | popup x y width height]"
+            ),
         }
+    }
+
+    /// The client's popup.
+    struct Popup {
+        surface: WlSurface,
+        xdg_surface: XdgSurface,
+        popup: XdgPopup,
+        /// Whether it has a buffer.
+        drawn: bool,
+        /// Whether it has asked to move.
+        moved: bool,
+    }
+
+    /// A positioner that puts a popup of `width` by `height` with its top
+    /// left corner at `x` and `y` of its parent.
+    fn positioner(
+        connection: &mut Connection<Client>,
+        wm_base: XdgWmBase,
+        [x, y, width, height]: [i32; 4],
+    ) -> XdgPositioner {
+        let positioner = wm_base.create_positioner(connection);
+        positioner.set_size(connection, width, height);
+        positioner.set_anchor_rect(connection, x, y, 1, 1);
+        positioner.set_anchor(connection, xdg_positioner::Anchor::TopLeft);
+        positioner.set_gravity(connection, xdg_positioner::Gravity::BottomRight);
+        positioner
     }
 
     #[derive(Default)]
@@ -89,6 +145,14 @@ mod client {
         pointer: (f64, f64),
         key_released: bool,
         button_released: bool,
+        /// Where the compositor last configured the popup, and its size.
+        popup: (i32, i32, i32, i32),
+        /// The serial of a configure of the popup that the client hasn't
+        /// drawn for yet.
+        popup_configure: Option<u32>,
+        /// The place and size of the popup when the compositor last said it
+        /// drew it, until it is read.
+        popup_shown: Option<(i32, i32, i32, i32)>,
     }
 
     fn say(line: &str) {
@@ -134,13 +198,15 @@ mod client {
             }
             _ => {}
         });
-        let (asked, inverted, title) = asked();
-        toplevel.set_title(&mut connection, title);
+        let asked = asked();
+        let inverted = asked.inverted;
+        toplevel.set_title(&mut connection, asked.title);
         toplevel.set_app_id(&mut connection, c"window-client".into());
         surface.commit(&mut connection);
 
         let mut client = Client::default();
         let mut drawn = (0, 0);
+        let mut popup: Option<Popup> = None;
         while !(client.key_released && client.button_released) {
             connection.flush(IoMode::Blocking).unwrap();
             connection.recv_events(IoMode::Blocking).unwrap();
@@ -150,12 +216,12 @@ mod client {
                 let width = if client.size.0 > 0 {
                     client.size.0
                 } else {
-                    asked.0
+                    asked.size.0
                 };
                 let height = if client.size.1 > 0 {
                     client.size.1
                 } else {
-                    asked.1
+                    asked.size.1
                 };
                 let buffer = draw(&mut connection, shm, width, height, inverted);
                 surface.attach(&mut connection, Some(buffer), 0, 0);
@@ -169,6 +235,35 @@ mod client {
             if !client.said_shown && client.has_keyboard && client.shown == Some(drawn) {
                 client.said_shown = true;
                 say(&format!("shown {} {}", drawn.0, drawn.1));
+                if let Some([.., width, height]) = asked.popup {
+                    let at = positioner(&mut connection, wm_base, [0, 0, width, height]);
+                    popup = Some(open(&mut connection, compositor, wm_base, xdg_surface, at));
+                }
+            }
+            if let (Some(serial), Some(popup)) = (client.popup_configure.take(), &mut popup) {
+                popup.xdg_surface.ack_configure(&mut connection, serial);
+                let (surface, place @ (_, _, width, height)) = (popup.surface, client.popup);
+                if !popup.drawn {
+                    let buffer = draw(&mut connection, shm, width, height, true);
+                    surface.attach(&mut connection, Some(buffer), 0, 0);
+                    surface.damage_buffer(&mut connection, 0, 0, width, height);
+                    popup.drawn = true;
+                }
+                surface.frame_with_cb(&mut connection, move |ctx| {
+                    ctx.state.popup_shown = Some(place);
+                });
+                surface.commit(&mut connection);
+            }
+            if let (Some((x, y, width, height)), Some(popup)) =
+                (client.popup_shown.take(), &mut popup)
+            {
+                say(&format!("popup {x} {y} {width} {height}"));
+                let (Some(to), false) = (asked.popup, popup.moved) else {
+                    break;
+                };
+                let to = positioner(&mut connection, wm_base, to);
+                popup.popup.reposition(&mut connection, to, 1);
+                popup.moved = true;
             }
         }
         // The init reads stdout to its end, and then waits for the client to
@@ -179,6 +274,37 @@ mod client {
         drop(unsafe { OwnedFd::from_raw_fd(1) });
         // SAFETY: `raise` takes no pointer.
         unsafe { libc::raise(libc::SIGSTOP) };
+    }
+
+    /// Opens a popup of `parent`, which `positioner` places, with no buffer
+    /// yet.
+    fn open(
+        connection: &mut Connection<Client>,
+        compositor: WlCompositor,
+        wm_base: XdgWmBase,
+        parent: XdgSurface,
+        positioner: XdgPositioner,
+    ) -> Popup {
+        let surface = compositor.create_surface(connection);
+        let xdg_surface = wm_base.get_xdg_surface_with_cb(connection, surface, |ctx| {
+            if let xdg_surface::Event::Configure(serial) = ctx.event {
+                ctx.state.popup_configure = Some(serial);
+            }
+        });
+        let popup = xdg_surface.get_popup_with_cb(connection, Some(parent), positioner, |ctx| {
+            if let xdg_popup::Event::Configure(configure) = ctx.event {
+                let size = (configure.width, configure.height);
+                ctx.state.popup = (configure.x, configure.y, size.0, size.1);
+            }
+        });
+        surface.commit(connection);
+        Popup {
+            surface,
+            xdg_surface,
+            popup,
+            drawn: false,
+            moved: false,
+        }
     }
 
     /// A buffer of `width` by `height` that holds the pattern, or its

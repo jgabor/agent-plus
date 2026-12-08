@@ -36,17 +36,20 @@
 //! reads that from a file. Two components with one name, from any `PLUGIN`,
 //! `SKILL`, or `MCP` lines, fail. A `REPO` with a local
 //! source, an `MCP` or `PLUGIN` with a remote one, and the instructions
-//! that need any other fetch, fail.
+//! that need any other fetch, fail. The build lists the hosts in the URLs
+//! of the servers the harness registers, each with a rule for it if
+//! `NETWORK` denies it.
 //!
 //! `ap update` builds the same way, once `ap::lock::Lock::forget` has
 //! forgotten what it resolves again, with the OS image `ap` pins for the
 //! tier.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Cursor, Read, Write};
+use std::net::IpAddr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -59,6 +62,7 @@ use agentfile::{
 use ap::add;
 use ap::fetch::{self, Client, Pin};
 use ap::lock::{self, Companion, Lock, Locked};
+use ap::network::Asked;
 use ap::paths::HostPath;
 use ap::source::{self, Credentials};
 use extensions::mcp::{Server, Transport};
@@ -148,8 +152,9 @@ pub fn parse_update(args: &[OsString]) -> Option<Args> {
     Some(args)
 }
 
-/// Builds the agent, and returns the exit status. What each layer did goes
-/// to standard output, and warnings and errors to standard error.
+/// Builds the agent, and returns the exit status. What each layer did, and
+/// the hosts its servers name, go to standard output, and warnings and
+/// errors to standard error.
 pub fn run(args: &Args) -> u8 {
     match build(args) {
         Ok((name, lines)) => {
@@ -212,7 +217,8 @@ enum Content {
     Repo(source::Repo, PathBuf),
 }
 
-/// Builds the agent, and returns its name and what each layer did.
+/// Builds the agent, and returns its name, what each layer did, and the
+/// hosts its servers name.
 fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     let (path, context) = match &args.dir {
         Some(dir) => {
@@ -449,14 +455,17 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     // A changed lock plans the layers again, with the harness it locks, and
     // so does a plan that left out a remote `SKILL` that only now is in the
     // download cache.
-    let mut planned =
-        (!changed && first.left_out.is_none()).then_some((first.layers, first.prompted));
+    let mut planned = (!changed && first.left_out.is_none()).then_some((
+        first.layers,
+        first.prompted,
+        first.hints,
+    ));
     let mut use_cache = true;
     // Whether a source's layer only now needed your git credentials.
     let mut marked = false;
-    let lines = loop {
+    let (lines, hints) = loop {
         // The first try uses the planned layers. A retry plans them again.
-        let (current, prompted) = match planned.take() {
+        let (current, prompted, hints) = match planned.take() {
             Some(current) => current,
             None => {
                 let cached = Cached {
@@ -478,7 +487,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                     .collect();
                 warn(&new)?;
                 warned.extend(new);
-                (again.layers, again.prompted)
+                (again.layers, again.prompted, again.hints)
             }
         };
         // Text stays in the layers. Only that there is a prompt is kept, which
@@ -536,10 +545,10 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             Ok(current.as_ref() == Some(&agent))
         };
         if lines.iter().all(|line| line.starts_with("hit ")) && unchanged()? {
-            break lines;
+            break (lines, hints);
         }
         match agents.record(&agent, args.replace) {
-            Ok(()) => break lines,
+            Ok(()) => break (lines, hints),
             // Another `ap` freed a layer this build found. Put every layer.
             Err(error) if error.kind() == io::ErrorKind::NotFound && use_cache => {
                 use_cache = false;
@@ -554,7 +563,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         lock.write(&lock_path)
             .map_err(|error| format!("ap: {error}"))?;
     }
-    Ok((name, lines))
+    Ok((name, [lines, hints].concat()))
 }
 
 const NAME_RULE: &str = "A name is 1 to 63 lowercase letters, digits, and `-`, starting and ending with a letter or digit";
@@ -858,7 +867,7 @@ fn plan(
     let sources = take(&mut errors, Sources::read(instructions));
     let files = take(&mut errors, Files::read(instructions));
     take(&mut errors, Secrets::read(instructions));
-    take(&mut errors, Network::read(instructions));
+    let network = take(&mut errors, Network::read(instructions));
     take(&mut errors, Policy::read(instructions));
     let guest = take(&mut errors, GuestPath::read(instructions, dir_name));
 
@@ -1202,6 +1211,10 @@ fn plan(
     }
     // Each plugin's name, in order.
     let mut plugins = Vec::new();
+    // The hosts in the URLs of the servers the harness registers.
+    let mut hosts: BTreeSet<String> = (registered.iter())
+        .filter_map(|server| url_host(&server.transport))
+        .collect();
     for plugin in &sources.plugin {
         let line = plugin.line;
         let path = match &plugin.source {
@@ -1252,6 +1265,9 @@ fn plan(
             for (space, name, what) in skills.chain(commands).chain(agents).chain(servers) {
                 names.push((space, name.clone(), line, what));
             }
+            let started = (one.servers.iter())
+                .filter(|server| ap::adapter::unregistered(harness, server).is_none());
+            hosts.extend(started.filter_map(|server| url_host(&server.transport)));
             names.push((Space::Plugin, one.name.clone(), line, "a plugin"));
             plugins.push(one.name);
         }
@@ -1316,12 +1332,54 @@ fn plan(
         content: Content::Image(image),
     });
     warnings.sort_by_key(|warning| warning.line);
+    // `NETWORK` has no errors here, or the plan has failed.
+    let hints = network.map_or_else(Vec::new, |network| hints(&network, hosts));
     Ok(Plan {
         layers: planned,
         warnings,
         prompted: prompt.is_some(),
         left_out,
+        hints,
     })
+}
+
+/// A line for each of `hosts`, which the servers of plugins and `MCP` lines
+/// name, as SPEC.md's Build says under **Network hints**. A host that
+/// `network` denies, as it denies a `SECRET`'s bound host, gets the rule
+/// that allows it, unless it is the guest's own loopback, which the policy
+/// never decides.
+fn hints(network: &Network, hosts: BTreeSet<String>) -> Vec<String> {
+    let line = |host: String| {
+        let bare = host.trim_start_matches('[').trim_end_matches(']');
+        let looped = bare == "localhost" || bare.parse().is_ok_and(agentfile::refused);
+        match !looped && network.denies(bare) {
+            true => format!("host {host}, which NETWORK denies. Allow it with NETWORK +{host}"),
+            false => format!("host {host}"),
+        }
+    };
+    hosts.into_iter().map(line).collect()
+}
+
+/// The host in the URL of a remote server's `transport`, as a `NETWORK`
+/// rule writes it, or `None` for a stdio server, and for a URL whose host
+/// no rule can name, such as one that a `${VAR}` stands for.
+fn url_host(transport: &Transport) -> Option<String> {
+    let (Transport::Http { url, .. }
+    | Transport::Sse { url, .. }
+    | Transport::WebSocket { url, .. }) = transport
+    else {
+        return None;
+    };
+    let (_, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    match Asked::read(authority).ok()? {
+        Asked::Name { name, .. } => Some(name),
+        Asked::Address {
+            address: IpAddr::V6(address),
+            ..
+        } => Some(format!("[{address}]")),
+        Asked::Address { address, .. } => Some(address.to_string()),
+    }
 }
 
 /// The names that two components may not share, as SPEC.md's `PLUGIN`
@@ -1345,6 +1403,8 @@ struct Plan {
     /// the lock doesn't pin it or the download cache doesn't hold its
     /// commit, and only a fetch can read its skills.
     left_out: Option<usize>,
+    /// What `ap build` prints after the layers, from [`hints`].
+    hints: Vec<String>,
 }
 
 /// A `REPO` or `SKILL` line with a remote source.

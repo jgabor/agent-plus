@@ -2086,6 +2086,53 @@ fn an_interrupted_apply_that_emptied_your_directory_in_part_goes_on() {
     assert_eq!(fs::read(share.join("big")).unwrap(), large);
 }
 
+/// From #1801: `ap apply` removes the rest of your directory that the
+/// agent replaced, and skips the agent's file because the directory holds
+/// a git-ignored file. One killed after that skips it the next time for
+/// the same reason, and finds no change on your side.
+#[test]
+fn an_interrupted_apply_skips_your_directory_with_an_ignored_file_again() {
+    use std::os::unix::process::ExitStatusExt;
+    let scratch = Scratch::new("interrupted-ignored");
+    let share = &scratch.share;
+    fs::write(share.join(".gitignore"), "*.log\n").unwrap();
+    fs::create_dir(share.join("d")).unwrap();
+    fs::write(share.join("d/old.log"), "old\n").unwrap();
+    fs::write(share.join("d/x"), "yours\n").unwrap();
+    fs::write(share.join("big"), "yours\n").unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    let large = vec![b'x'; 1 << 20];
+    // The agent empties `d` before it replaces it, and `big` lands first.
+    for path in ["d/old.log", "d/x"] {
+        delete(share, &pending, path);
+    }
+    change(share, &pending, "d", 0o644, b"the agent's\n");
+    change(share, &pending, "big", 0o644, &large);
+
+    let mut command = scratch.command(&["apply", &run]);
+    limit_file_size(&mut command, libc::SIG_DFL);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.signal(), Some(libc::SIGXFSZ));
+    assert_eq!(scratch.names("d"), ["old.log"]);
+    // What the killed write left beside your file was never your file.
+    for name in scratch.names("") {
+        if ![".gitignore", "big", "d"].contains(&name.as_str()) {
+            fs::remove_file(share.join(name)).unwrap();
+        }
+    }
+    let output = scratch.ap(&["apply", &run]);
+    let why = "it would replace a directory that holds a git-ignored file";
+    assert_eq!(
+        stdout(&output),
+        format!("skipped d: {why}\nskipped 1 git-ignored file\n")
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(scratch.read("d/old.log"), "old\n");
+    assert_eq!(fs::read(share.join("big")).unwrap(), large);
+    assert!(!scratch.store().join("pending").join(&run).exists());
+}
+
 /// Writes `text` as a commit object in the agent's repository, without the
 /// checks git makes, and points its `main` at it.
 fn plant_commit(guest: &Path, text: &str) -> String {

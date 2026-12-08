@@ -56,7 +56,7 @@ fn the_desktop_uses_your_keyboard_layout_and_takes_a_new_one() {
     );
 }
 
-// spec(OS): `key` and `type` press the keys that give each keysym of printable ASCII, or of a US keyboard's other keys, in the desktop's keyboard layout, alone or with Shift, AltGr, or both held, and refuse one that no key gives that way.
+// spec(OS): When `key` or `type` presses keys for a keysym, those keys give it in the desktop's keyboard layout, alone or with Shift, AltGr, or both held, and a keysym that no key gives that way is refused.
 #[test]
 fn computer_use_presses_the_keys_of_your_keyboard_layout() {
     again(

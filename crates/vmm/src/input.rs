@@ -557,11 +557,22 @@ impl Layout {
                 Some(named) => types.get(named.trim_matches('"')).cloned(),
                 None => {
                     // libxkbcommon picks the type by the first keysym of
-                    // each of the first two levels.
+                    // each of the first two levels. A keypad key's type is
+                    // the keymap's, by its name, because options such as
+                    // `numpad:pc` change it.
                     let on_keypad = (levels.iter().take(2))
                         .filter_map(|level| level.iter().find(|word| **word != "{"))
                         .any(|word| keypad(word));
-                    Some(Type::automatic(levels.len(), on_keypad))
+                    let keypad = match levels.len() {
+                        2 => Some("KEYPAD"),
+                        3 | 4 => Some("FOUR_LEVEL_KEYPAD"),
+                        _ => None,
+                    };
+                    let keypad = keypad
+                        .filter(|_| on_keypad)
+                        .and_then(|name| types.get(name));
+                    let automatic = || Type::automatic(levels.len(), on_keypad);
+                    Some(keypad.cloned().unwrap_or_else(automatic))
                 }
             };
             // A level of more than one keysym, of none, or of one with a
@@ -704,12 +715,13 @@ impl<'a> Type<'a> {
     }
 
     /// The type that libxkbcommon gives a key of `width` levels that names
-    /// none, as far as Shift and AltGr pick its levels, where `keypad` says
-    /// a keypad keysym is among its first two. Shift picks the second level
-    /// of a key with two to four, AltGr the third of one with three or
-    /// four, and both the fourth. On a keypad key, Shift picks the first
-    /// instead, and only of one with three or four. A key of one level, or
-    /// of more than four, has only its first.
+    /// none, as xkeyboard-config defines it and as far as Shift and AltGr
+    /// pick its levels, where `keypad` says a keypad keysym is among its
+    /// first two. Shift picks the second level of a key with two to four,
+    /// AltGr the third of one with three or four, and both the fourth. On a
+    /// keypad key, Shift picks the first instead, and only of one with three
+    /// or four. A key of one level, or of more than four, has only its
+    /// first.
     fn automatic(width: usize, keypad: bool) -> Self {
         let (modifiers, shifted) = match (width, keypad) {
             (2, false) => (vec!["Shift"], 2),
@@ -1359,6 +1371,22 @@ xkb_symbols "test" {
         assert_eq!(
             right.key_events("shift").unwrap(),
             [pressed(KEY_LEFTSHIFT), released(KEY_LEFTSHIFT)]
+        );
+    }
+
+    #[test]
+    fn a_keypad_key_that_names_no_type_has_the_keymap_s_keypad_type() {
+        // As `numpad:pc` defines it, Shift picks the second level.
+        let keypad = "type \"KEYPAD\" { modifiers= Shift+NumLock; map[Shift]= 2; };";
+        let keymap = KEYMAP.replace(
+            "type \"CONTROL\" {",
+            &format!("{keypad} type \"CONTROL\" {{"),
+        );
+        let layout = Layout::from_keymap(&keymap).unwrap();
+        assert_eq!(layout.keys(u32::from('=')), Some(&[KEY_LEFTSHIFT, 83][..]));
+        assert_eq!(
+            Layout::from_keymap(KEYMAP).unwrap().keys(u32::from('=')),
+            None
         );
     }
 

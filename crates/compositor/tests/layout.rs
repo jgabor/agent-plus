@@ -15,7 +15,7 @@ use vmm::input::{EV_KEY, Event, KEYS, Layout};
 /// printable ASCII on each of the first four levels, put some of it on dead
 /// keys only, or put none of its letters on a key, and move the modifiers,
 /// AltGr, and the keypad's keys.
-const LAYOUTS: [(&str, &str, &str); 17] = [
+const LAYOUTS: [(&str, &str, &str); 20] = [
     ("us", "", ""),
     ("us", "dvorak", ""),
     ("gb", "", ""),
@@ -33,6 +33,9 @@ const LAYOUTS: [(&str, &str, &str); 17] = [
     ("de", "", "lv3:lalt_switch"),
     ("de", "", "lv3:ralt_switch_multikey"),
     ("us", "", "kpdl:comma"),
+    ("us", "", "lv3:lalt_switch"),
+    ("th", "", "numpad:pc,keypad:atm"),
+    ("th", "", "numpad:mac,keypad:atm"),
 ];
 
 /// The modifiers' names, the modifier that each holds, as libxkbcommon
@@ -249,7 +252,7 @@ fn check_layout(name: &str, layout: &Layout, keymap: &xkb::Keymap) {
     }
 }
 
-// spec(OS): `key` and `type` press the keys that give each keysym of printable ASCII, or of a US keyboard's other keys, in the desktop's keyboard layout, alone or with Shift, AltGr, or both held, and refuse one that no key gives that way.
+// spec(OS): When `key` or `type` presses keys for a keysym, those keys give it in the desktop's keyboard layout, alone or with Shift, AltGr, or both held, and a keysym that no key gives that way is refused.
 #[test]
 fn each_layout_s_keys_give_what_libxkbcommon_gives() {
     for (layout, variant, options) in LAYOUTS {

@@ -174,8 +174,6 @@ fn computer_layout() {
     wait_for_compositor();
     let (_client, said, shown) = show(&[]);
     say(&shown);
-    // None of these tools launches a program.
-    let carry_out = |tool| mcp::carry_out(&mcp::Tool::Host(tool), &|_| unreachable!());
     let requests = [
         Computer::Type("yz".to_owned()),
         Computer::Key("ctrl+z".to_owned()),
@@ -184,7 +182,7 @@ fn computer_layout() {
         Computer::Key("Escape".to_owned()),
     ];
     for request in requests {
-        if let Err(reason) = carry_out(request) {
+        if let Err(reason) = mcp::ask_host(&request) {
             say(&format!("refused {reason}"));
         }
     }
@@ -203,7 +201,7 @@ fn computer_layout() {
         button: Button::Left,
         count: 1,
     };
-    if let Err(reason) = carry_out(click) {
+    if let Err(reason) = mcp::ask_host(&click) {
         say(&format!("refused {reason}"));
     }
     for line in said {
@@ -267,13 +265,11 @@ fn main() {
 
     let (mut first, _first_said, shown) = show(&[]);
     say(&format!("first {shown}"));
-    // Neither tool launches a program.
-    let carry_out = |tool| mcp::carry_out(&mcp::Tool::Host(tool), &|_| unreachable!());
-    let Ok(mcp::Carried::Png(png)) = carry_out(Computer::Screenshot) else {
+    let Ok(mcp::Carried::Png(png)) = mcp::ask_host(&Computer::Screenshot) else {
         panic!("the screenshot has no PNG");
     };
     say(&format!("after {}", state(compositor)));
-    let moved = match carry_out(Computer::PointerMove(Point { x: 10, y: 10 })) {
+    let moved = match mcp::ask_host(&Computer::PointerMove(Point { x: 10, y: 10 })) {
         Ok(mcp::Carried::Settled) => "settled",
         Ok(mcp::Carried::Unsettled) => "unsettled",
         other => panic!("the pointer moved to {other:?}"),

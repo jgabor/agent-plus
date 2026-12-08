@@ -15,6 +15,11 @@
 //! With `absent` as its argument, it only connects to the server's port,
 //! and prints `absent <error kind>`, or `present` if it can.
 //!
+//! With `screenshot` as its argument, it prints how many processes run the
+//! compositor that the kernel command line names, as `compositors`, its
+//! length, a newline, and the count. Then it calls `screenshot`, prints the
+//! answer as above, and prints how many run it again.
+//!
 //! With `windows` as its argument, it calls `windows`, which starts the
 //! compositor. Then it starts `/window-client` asking for 640 by 200, and
 //! once it shows, `/window-client` asking for 300 by 500 with its pattern
@@ -194,6 +199,22 @@ fn settle() -> Vec<u8> {
         stdout.extend(framed("answer", &answer));
     }
     stdout.extend(framed("times", times.as_bytes()));
+    stdout
+}
+
+/// Takes a screenshot as the first call, as the module says, and returns
+/// what it prints.
+fn screenshot() -> Vec<u8> {
+    let compositor = guest::linux::compositor().unwrap().unwrap();
+    let mut line = compositor.into_os_string().into_encoded_bytes();
+    line.push(0);
+    let compositors = || {
+        let count = t1::processes(|cmdline| cmdline == line).len();
+        framed("compositors", count.to_string().as_bytes())
+    };
+    let mut stdout = compositors();
+    stdout.extend(framed("answer", &ask(&call("screenshot", "{}"))));
+    stdout.extend(compositors());
     stdout
 }
 
@@ -426,6 +447,10 @@ fn main() {
     }
     if argument == "settle" {
         io::stdout().write_all(&settle()).unwrap();
+        return;
+    }
+    if argument == "screenshot" {
+        io::stdout().write_all(&screenshot()).unwrap();
         return;
     }
     if argument == "windows" {

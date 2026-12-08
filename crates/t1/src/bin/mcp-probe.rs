@@ -80,7 +80,7 @@
 //! and prints `beside` and a newline, at which the check runs `/mcp-probe
 //! descriptors-of exec` beside it. Once both have written to [`FIFO`], it
 //! stops redrawing, and waits for both calls' answers. Then it prints
-//! `harness` and what it noted, and the two lines from [`FIFO`], in order,
+//! `harness` and what it noted, and the two lines from [`FIFO`], sorted,
 //! each line ending in a newline.
 //!
 //! With `descriptors-of` and a name as its arguments, it writes the name and
@@ -92,7 +92,6 @@
 )]
 
 use guest::mcp::PORT;
-use std::ffi::CString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
@@ -451,10 +450,7 @@ fn launched(argv: &[&str]) -> String {
 /// the module says, and returns what it prints.
 fn descriptors() -> Vec<u8> {
     let harness = format!("harness{}", open_descriptors());
-    let path = CString::new(FIFO).unwrap();
-    // SAFETY: the path is a C string that outlives the call.
-    let made = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
-    assert_eq!(made, 0, "{}", io::Error::last_os_error());
+    t1::make_fifo(FIFO);
     // Open to write too, so that opening it waits for no writer, and reading
     // goes on after the first writer closes it.
     let fifo = OpenOptions::new()

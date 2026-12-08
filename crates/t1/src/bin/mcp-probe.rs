@@ -65,6 +65,15 @@
 //! until it exited, then `wayland`, its length, a newline, and what
 //! `/window-client` printed after it showed, until it closed its stdout.
 //!
+//! With `x11-menu` as its argument, it calls `windows`, which starts the
+//! compositor, and waits until XWayland takes a connection. Then it starts
+//! `/x11-client` with a menu at 250 and 150, of 200 by 100, and lists the
+//! windows until its window, window 1, shows. It calls `pointer_move` to
+//! 400 and 220, and to 401 and 220 by turns, until X has the pointer in the
+//! menu. Then it calls `screenshot`, `click` at 400 and 220, and `windows`,
+//! and prints each answer as above. The client keeps its windows until the
+//! machine powers off.
+//!
 //! With `batch` as its argument, it starts `/window-client` asking for 640
 //! by 200, and once it shows, calls `batch` twice: to click at 5 and 5,
 //! move the pointer off the screen, which the host refuses, and type `h`,
@@ -326,11 +335,7 @@ fn x11_keys() -> Vec<u8> {
         .spawn()
         .unwrap();
     let mut keys = BufReader::new(x11.stdout.take().unwrap());
-    let mut line = String::new();
-    keys.read_line(&mut line).unwrap();
-    let window: u32 = (line.strip_prefix("window "))
-        .and_then(|id| id.trim_end().parse().ok())
-        .unwrap_or_else(|| panic!("{line:?}"));
+    let window = x11_id(&mut keys, "window");
     // The compositor gives X's input focus on its own connection to X, and
     // the keys on XWayland's to the compositor, so a key waits until X has
     // the focus where the key should go.
@@ -376,6 +381,62 @@ fn x11_keys() -> Vec<u8> {
     drop(wayland);
     stdout.extend(framed("wayland", &rest));
     stdout
+}
+
+/// Opens an X11 window with a menu over it, and clicks the menu, as the
+/// module says, and returns what it prints.
+#[cfg(target_os = "linux")]
+fn x11_menu() -> Vec<u8> {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::ConnectionExt as _;
+
+    ask(&call("windows", "{}"));
+    // XWayland answers a connection once it is ready.
+    let (display, screen) = x11rb::connect(None).unwrap();
+    let root = display.setup().roots[screen].root;
+    let mut x11 = (Command::new("/x11-client").args(["250", "150", "200", "100"]))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(x11.stdout.take().unwrap());
+    x11_id(&mut said, "window");
+    let menu = x11_id(&mut said, "menu");
+    windows_until(|said| said.contains(r#""title":"x11-client""#));
+    // X has the pointer in the menu only once the compositor gives the
+    // menu's surface the pointer, which it does only after it has drawn the
+    // menu there. The points are off the window, so no other surface takes
+    // the pointer to them.
+    let pointed = || display.query_pointer(root).unwrap().reply().unwrap().child == menu;
+    let points = [r#"{"x":400,"y":220}"#, r#"{"x":401,"y":220}"#];
+    for point in points.iter().cycle() {
+        if pointed() {
+            break;
+        }
+        ask(&call("pointer_move", point));
+    }
+    let mut stdout = Vec::new();
+    for answer in [
+        ask(&call("screenshot", "{}")),
+        ask(&call("click", points[0])),
+        ask(&call("windows", "{}")),
+    ] {
+        stdout.extend(framed("answer", &answer));
+    }
+    // The client keeps its windows until the machine powers off, so
+    // nothing waits for it.
+    drop(x11);
+    stdout
+}
+
+/// The X11 window ID on the next line that `/x11-client` prints, which
+/// names it `name`.
+fn x11_id(said: &mut impl BufRead, name: &str) -> u32 {
+    let mut line = String::new();
+    said.read_line(&mut line).unwrap();
+    (line.strip_prefix(name))
+        .and_then(|rest| rest.strip_prefix(' '))
+        .and_then(|id| id.trim_end().parse().ok())
+        .unwrap_or_else(|| panic!("{line:?}"))
 }
 
 /// Starts `/window-client` with `args`, which begin with the width and the
@@ -679,6 +740,10 @@ fn main() {
     }
     if argument == "x11-keys" {
         io::stdout().write_all(&x11_keys()).unwrap();
+        return;
+    }
+    if argument == "x11-menu" {
+        io::stdout().write_all(&x11_menu()).unwrap();
         return;
     }
     if argument == "batch" {

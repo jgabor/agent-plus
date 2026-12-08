@@ -1,9 +1,12 @@
 //! An X11 client for `t1`'s checks of XWayland, run in the guest. It opens
 //! one window of 300 by 200 pixels on the display that `DISPLAY` names,
-//! titled `x11-client`, of the class `x11-client`, and keeps it until the
-//! display hangs up. Like many X11 apps, it doesn't name its process in
-//! `_NET_WM_PID`. Once it has asked X to map the window, it prints `window
-//! <id>`, with the window's ID in decimal. Then it prints `key <code>
+//! titled `x11-client`, of the class `x11-client`, and filled with
+//! `0x3366cc`, and keeps it until the display hangs up. Like many X11 apps,
+//! it doesn't name its process in `_NET_WM_PID`. With `<x> <y> <width>
+//! <height>` as its arguments, it then opens an override-redirect window
+//! there, as an app opens a menu, filled with `0xcc6633`. Once it has asked
+//! X to map its windows, it prints `window <id>`, with the window's ID in
+//! decimal, and `menu <id>` for the menu. Then it prints `key <code>
 //! <state>` for each key that reaches the window, with the evdev code,
 //! which is X's keycode less 8, and 1 for a press or 0 for a release. Once
 //! a button is released over the window, it exits. When it can't connect,
@@ -24,33 +27,44 @@ fn main() {
     use x11rb::wrapper::ConnectionExt as _;
 
     const NAME: &[u8] = b"x11-client";
+    let menu: Vec<u16> = (std::env::args().skip(1))
+        .map(|number| number.parse().expect("a number"))
+        .collect();
     let (connection, screen) = x11rb::connect(None).unwrap_or_else(|error| {
         eprintln!("x11-client: can't connect to the display: {error}");
         std::process::exit(2);
     });
     let root = connection.setup().roots[screen].root;
-    let window = connection.generate_id().unwrap();
+    let open = |[x, y, width, height]: [u16; 4], aux: &CreateWindowAux| {
+        let window = connection.generate_id().unwrap();
+        let [x, y] = [x, y].map(|at| i16::try_from(at).unwrap());
+        connection
+            .create_window(
+                x11rb::COPY_DEPTH_FROM_PARENT,
+                window,
+                root,
+                x,
+                y,
+                width,
+                height,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                x11rb::COPY_FROM_PARENT,
+                aux,
+            )
+            .unwrap();
+        window
+    };
     let events = EventMask::KEY_PRESS
         | EventMask::KEY_RELEASE
         | EventMask::BUTTON_PRESS
         | EventMask::BUTTON_RELEASE;
-    connection
-        .create_window(
-            x11rb::COPY_DEPTH_FROM_PARENT,
-            window,
-            root,
-            0,
-            0,
-            300,
-            200,
-            0,
-            WindowClass::INPUT_OUTPUT,
-            x11rb::COPY_FROM_PARENT,
-            &CreateWindowAux::new()
-                .background_pixel(0x0033_66cc)
-                .event_mask(events),
-        )
-        .unwrap();
+    let window = open(
+        [0, 0, 300, 200],
+        &CreateWindowAux::new()
+            .background_pixel(0x0033_66cc)
+            .event_mask(events),
+    );
     let atom = |name: &[u8]| {
         connection
             .intern_atom(false, name)
@@ -72,8 +86,20 @@ fn main() {
         b"x11-client\0x11-client\0",
     );
     connection.map_window(window).unwrap();
+    // The menu maps after the window, so X stacks it over the window.
+    let menu = <[u16; 4]>::try_from(menu).ok().map(|place| {
+        let aux = CreateWindowAux::new()
+            .background_pixel(0x00cc_6633)
+            .override_redirect(1);
+        let menu = open(place, &aux);
+        connection.map_window(menu).unwrap();
+        menu
+    });
     connection.flush().unwrap();
     println!("window {window}");
+    if let Some(menu) = menu {
+        println!("menu {menu}");
+    }
     while let Ok(event) = connection.wait_for_event() {
         match event {
             Event::KeyPress(key) => println!("key {} 1", key.detail - 8),

@@ -2220,16 +2220,36 @@ fn ids(repo: &Repo, name: &str) -> Vec<u64> {
         .collect()
 }
 
-/// The state and start time from `/proc/<pid>/stat`, which `exec` keeps.
-fn stat(pid: u64) -> Option<(String, u64)> {
-    let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let fields: Vec<&str> = text.rsplit_once(')')?.1.split_whitespace().collect();
-    Some((fields[0].to_string(), fields[19].parse().ok()?))
-}
-
 /// The start time tells the process from a later one given the same pid.
 fn is_alive(pid: u64, start: u64) -> bool {
-    stat(pid).is_some_and(|(state, started)| started == start && state != "Z")
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| alive(&stat, start))
+}
+
+/// Whether the process whose `/proc` stat line reads `stat` started at
+/// `start`, which `exec` keeps, and hasn't ended. One that has is a zombie,
+/// `Z`, until it is reaped, and then dead, `X`, until the kernel releases it.
+fn alive(stat: &str, start: u64) -> bool {
+    let Some((_, rest)) = stat.rsplit_once(')') else {
+        return false;
+    };
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    fields.get(19).and_then(|started| started.parse().ok()) == Some(start)
+        && !matches!(fields[0], "Z" | "X")
+}
+
+/// A check can read a process while its reaper reaps it: first as a zombie,
+/// and then as dead. Each of those readings says it ended.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_that_its_reaper_is_reaping_has_ended() {
+    let stat = fs::read_to_string("/proc/self/stat").unwrap();
+    let (command, rest) = stat.rsplit_once(") ").unwrap();
+    let start = rest.split_whitespace().nth(19).unwrap().parse().unwrap();
+    assert!(alive(&stat, start), "{stat}");
+    for state in ['Z', 'X'] {
+        let ended = format!("{command}) {state}{}", &rest[1..]);
+        assert!(!alive(&ended, start), "{ended}");
+    }
 }
 
 /// Kills the escaped process if the test ends with it still alive.

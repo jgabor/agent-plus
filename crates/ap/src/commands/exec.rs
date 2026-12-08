@@ -104,12 +104,12 @@ fn exec(args: &Args) -> Result<u8, String> {
             // modes to put back.
             let raw =
                 RawMode::start().map_err(|error| format!("can't set up your terminal: {error}"))?;
-            pass_keys(Arc::clone(&writer), false, None);
+            pass_keys(Arc::clone(&writer), false, None, None);
             take_signals(Some(writer));
             Some(raw)
         }
         false => {
-            pass_keys(writer, true, None);
+            pass_keys(writer, true, None, None);
             None
         }
     };

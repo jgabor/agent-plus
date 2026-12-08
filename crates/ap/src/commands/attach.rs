@@ -7,8 +7,9 @@
 //! For an interactive run, what you type goes to the harness, as `ap run`'s
 //! keys do, and your terminal, if your input is one, is put in raw mode for
 //! as long as `ap attach` lasts, as `ap run` puts its own. The run's
-//! terminal keeps the size of `ap run`'s. For a headless run, `ap attach`
-//! reads none of your input.
+//! terminal keeps the size of `ap run`'s. `Ctrl-]` leaves: `ap attach` hangs
+//! up, as closing its terminal would, and exits 0. For a headless run, `ap
+//! attach` reads none of your input.
 //!
 //! `ap run` hangs up once the run has ended, and the run process has added
 //! its status to the run's record, so `ap attach` then exits with that
@@ -19,11 +20,15 @@
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ap::runs::{self, End, FromRun};
 
 use super::run::{RawMode, pass_keys, take_signals, taken_signals};
+
+/// Set once you have typed the key that leaves.
+static LEFT: AtomicBool = AtomicBool::new(false);
 
 /// Reads `ap attach`'s arguments: one run's name. Anything else is bad
 /// usage.
@@ -71,13 +76,16 @@ fn attach(name: &str) -> Result<u8, String> {
     };
     if interactive {
         let writer = stream.try_clone().map_err(|_| lost())?;
-        pass_keys(Arc::new(Mutex::new(writer)), false, None);
+        pass_keys(Arc::new(Mutex::new(writer)), false, None, Some(&LEFT));
     }
     let end = relay(&mut stream);
     drop(raw);
     if let Some((status, reason)) = end {
         eprintln!("ap: {reason}");
         return Ok(status);
+    }
+    if LEFT.load(Ordering::Relaxed) {
+        return Ok(0);
     }
     // `ap run` has exited, after its run process recorded how the run ended.
     match runs.get(name) {

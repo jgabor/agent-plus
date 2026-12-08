@@ -111,7 +111,7 @@ use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::mem::MaybeUninit;
-use std::net::TcpListener;
+use std::net::{Shutdown, TcpListener};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -119,6 +119,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -157,6 +158,9 @@ const DEFAULT_SIZE: Size = Size {
 
 /// How much of what you type goes to the run at a time.
 const KEYS: usize = 4096;
+
+/// `Ctrl-]`, the key that leaves an interactive `ap attach`.
+const LEAVE: u8 = 0x1d;
 
 /// The most of the guest's output that is held back while `ap run` asks you
 /// about a URL. Past it, the question closes as a no.
@@ -513,7 +517,7 @@ fn run_agent(
             // Raw mode comes first, so a signal taken from here on finds the
             // modes to put back, and nothing changes them after.
             let raw = RawMode::start().map_err(fail("can't set up your terminal"))?;
-            pass_keys(Arc::clone(&keys), false, asking.clone());
+            pass_keys(Arc::clone(&keys), false, asking.clone(), None);
             take_signals(Some(keys));
             Some(raw)
         }
@@ -814,8 +818,14 @@ fn restore(modes: &libc::termios) {
 /// Passes what you type to the run, until your input ends. The run goes on,
 /// and ends when the harness does. With `end`, the end of your input is
 /// passed on too. While `asking` has a question open, what you type answers
-/// it instead, and the end of your input is a no.
-pub(super) fn pass_keys(writer: Arc<Mutex<UnixStream>>, end: bool, asking: Option<Arc<Asking>>) {
+/// it instead, and the end of your input is a no. With `left`, [`LEAVE`]
+/// passes on what you typed before it, sets `left`, and hangs up on the run.
+pub(super) fn pass_keys(
+    writer: Arc<Mutex<UnixStream>>,
+    end: bool,
+    asking: Option<Arc<Asking>>,
+    left: Option<&'static AtomicBool>,
+) {
     thread::spawn(move || {
         let mut keys = [0; KEYS];
         let mut stdin = io::stdin();
@@ -838,8 +848,19 @@ pub(super) fn pass_keys(writer: Arc<Mutex<UnixStream>>, end: bool, asking: Optio
             {
                 continue;
             }
+            let typed = &keys[..count];
+            let leave = left.and_then(|left| {
+                let at = typed.iter().position(|&key| key == LEAVE)?;
+                Some((left, at))
+            });
+            let typed = leave.map_or(typed, |(_, at)| &typed[..at]);
             let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
-            if runs::send_input(&mut *writer, &keys[..count]).is_err() {
+            if !typed.is_empty() && runs::send_input(&mut *writer, typed).is_err() {
+                break;
+            }
+            if let Some((left, _)) = leave {
+                left.store(true, Ordering::Relaxed);
+                let _ = writer.shutdown(Shutdown::Both);
                 break;
             }
         }

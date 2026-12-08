@@ -760,10 +760,7 @@ impl Host {
             }
         };
         if let Some(journal) = &self.journal {
-            let at = match parent.is_empty() {
-                true => temp.to_bytes().to_vec(),
-                false => [parent, b"/", temp.to_bytes()].concat(),
-            };
+            let at = branch::beneath(parent, temp.to_bytes());
             journal.borrow_mut().temp(&at)?;
         }
         let made = make(&dir, &temp).and_then(|()| match rename() {
@@ -1126,6 +1123,11 @@ impl Share<'_> {
         if host.root.is_none() {
             return Err(io::Error::other("the share's directory is gone"));
         }
+        // What one stopped before it renamed the agent's file into place
+        // left beside yours, which goes before anything looks at yours.
+        for temp in self.read(LANDED)?.temps {
+            let _ = host.remove(&temp);
+        }
         let ignore = Gitignore::load(self.root)?;
         let mut applied = Applied {
             text: Vec::new(),
@@ -1164,11 +1166,6 @@ impl Share<'_> {
         // make way for the agent's file, so that one stopped before it
         // rewrites the records doesn't find them changed on your side.
         let mut host = host;
-        // What one stopped before it renamed the agent's file into place
-        // left beside yours.
-        for temp in self.read(LANDED)?.temps {
-            let _ = host.remove(&temp);
-        }
         host.journal = Some(Journal::open(&self.dir.join(LANDED))?.into());
         // From here on, a failure keeps its one file pending, and nothing
         // stops the rest, so the records always say what stays.

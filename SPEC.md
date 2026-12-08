@@ -2565,9 +2565,9 @@ attributes, because those can run commands.
   - `ap apply` makes a directory only to hold what it applies, and gives
     each file it writes and each directory it makes the permission bits
     the agent gave it.
-  - An `ap apply` killed while it writes a file can leave a partial copy of
-    it in the same directory, and the next `ap apply` of the run removes
-    the copy.
+  - An `ap apply` killed while it writes a file can leave a copy of it in
+    the same directory, and the next `ap apply` of the run removes the
+    copy.
 - `ap apply` and `ap discard` fail while the run is active. After `ap apply`,
   the only changes still pending are files it couldn't apply, because they
   changed on your side too or a write failed, and `ap discard` removes them.

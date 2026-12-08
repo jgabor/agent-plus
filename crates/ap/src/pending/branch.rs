@@ -540,7 +540,7 @@ impl<'a> Agent<'a> {
 
 /// The path of `name` in the directory `path`, or at the root when `path`
 /// is empty.
-fn beneath(path: &[u8], name: &[u8]) -> Vec<u8> {
+pub(super) fn beneath(path: &[u8], name: &[u8]) -> Vec<u8> {
     match path.is_empty() {
         true => name.to_vec(),
         false => [path, b"/", name].concat(),

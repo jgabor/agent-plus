@@ -2103,7 +2103,7 @@ fn a_file_a_stopped_apply_landed_is_left_as_it_is() {
 /// everything pending, so the next one lands it, and finds the file the
 /// first one landed already the agent's. It removes what the killed write
 /// left beside your file.
-// spec(SHARE): An `ap apply` killed while it writes a file can leave a partial copy of it in the same directory, and the next `ap apply` of the run removes the copy.
+// spec(SHARE): An `ap apply` killed while it writes a file can leave a copy of it in the same directory, and the next `ap apply` of the run removes the copy.
 #[test]
 fn an_interrupted_write_leaves_your_file_as_it_was() {
     use std::os::unix::process::ExitStatusExt;
@@ -2130,6 +2130,8 @@ fn an_interrupted_write_leaves_your_file_as_it_was() {
     assert_eq!(scratch.read("b/file"), "b\n");
     assert_eq!(scratch.read("big"), "yours\n");
     assert!(scratch.runs().has_pending(&run).unwrap());
+    let names = scratch.names("");
+    assert!(names.iter().any(|name| name.starts_with(".ap-")), "{names:?}");
     let output = scratch.ap(&["apply", &run]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let sealed = mode(&share.join("b"));
@@ -2139,6 +2141,41 @@ fn an_interrupted_write_leaves_your_file_as_it_was() {
     assert_eq!(fs::read(share.join("big")).unwrap(), large);
     assert_eq!(scratch.read("b/file"), "b\n");
     assert_eq!(sealed, 0o555);
+    assert!(!scratch.store().join("pending").join(&run).exists());
+}
+
+/// An `ap apply` killed while it writes a file in a directory the agent
+/// made in place of yours leaves a copy there. The next one removes it
+/// before it looks for what you put beneath the directory since, so it
+/// doesn't report the copy as yours.
+// spec(SHARE): An `ap apply` killed while it writes a file can leave a copy of it in the same directory, and the next `ap apply` of the run removes the copy.
+#[test]
+fn an_interrupted_write_in_a_directory_the_agent_made_again_lands_later() {
+    use std::os::unix::process::ExitStatusExt;
+    let scratch = Scratch::new("interrupted-remade");
+    let share = &scratch.share;
+    fs::create_dir(share.join("e")).unwrap();
+    fs::write(share.join("e/x"), "yours\n").unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    let large = vec![b'x'; 1 << 20];
+    // The agent removes `e` with what is in it, and makes it again.
+    delete(share, &pending, "e/x");
+    delete(share, &pending, "e");
+    record(&pending, "DIR \"e\" 755 opaque");
+    write(&pending, "e/big", 0o644, &large);
+
+    let mut command = scratch.command(&["apply", &run]);
+    limit_file_size(&mut command, libc::SIG_DFL);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.signal(), Some(libc::SIGXFSZ));
+    let names = scratch.names("e");
+    assert!(names.iter().any(|name| name.starts_with(".ap-")), "{names:?}");
+    let output = scratch.ap(&["apply", &run]);
+    assert_eq!(stdout(&output), "");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(scratch.names("e"), ["big"]);
+    assert_eq!(fs::read(share.join("e/big")).unwrap(), large);
     assert!(!scratch.store().join("pending").join(&run).exists());
 }
 

@@ -967,9 +967,13 @@ pub fn standing_in(repo: &Repo) -> Command {
 
 /// A command that a merge starts, and that outlives its parent: it ignores
 /// hangups, and nothing waits for it. It writes its process id to `stray`.
+/// It runs past the longest a test waits for the merge, `HUNG`, and past the
+/// wait for it to stop, so a stray that the merge leaves running fails the
+/// test, and doesn't end in time on its own.
 pub fn stray(repo: &Repo) -> String {
     format!(
-        "(trap '' HUP; exec sleep 30) </dev/null >/dev/null 2>&1 & echo $! > '{}/stray'",
+        "(trap '' HUP; exec sleep {}) </dev/null >/dev/null 2>&1 & echo $! > '{}/stray'",
+        (HUNG + common::LIMIT).as_secs(),
         repo.bin.display()
     )
 }
@@ -980,7 +984,7 @@ pub fn stray_pid(repo: &Repo) -> Option<String> {
 }
 
 /// A killed process needs a moment to die, so this waits for it. When the
-/// wait fails, it kills the process, which it never does to one that stopped,
+/// wait fails, it kills the process. It never kills one that it saw stop,
 /// since another process may have its id by then.
 #[track_caller]
 pub fn assert_stray_stopped(repo: &Repo) {

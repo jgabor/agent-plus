@@ -3198,12 +3198,11 @@ fn pass_through_input(input: &str) -> (usize, bool) {
     let (mut driver, sent) = guest::session::PassThrough::new("/work");
     let mut passed = PassedThrough::default();
     passed.check(input, sent);
-    let mut host_ended = false;
     for line in input.split('\n') {
         let sent = match line.strip_prefix('>') {
-            Some(_) if host_ended => continue,
+            Some(_) if passed.host_ended => continue,
             Some("!") => {
-                host_ended = true;
+                passed.host_ended = true;
                 driver.end()
             }
             Some(message) => {
@@ -3220,7 +3219,8 @@ fn pass_through_input(input: &str) -> (usize, bool) {
         };
         passed.check(input, sent);
     }
-    if !host_ended {
+    if !passed.host_ended {
+        passed.host_ended = true;
         passed.check(input, driver.end());
     }
     assert!(passed.ended || !passed.opened, "{input:?}");
@@ -3242,6 +3242,8 @@ struct PassedThrough {
     opening: (bool, Option<acp::Id>),
     /// Whether the harness answered `session/new` with its session.
     opened: bool,
+    /// Whether the host's input has ended.
+    host_ended: bool,
     reached: usize,
     failed: bool,
     /// Whether the harness's input has ended.
@@ -3287,8 +3289,8 @@ impl PassedThrough {
     /// request, and the answer to one of its prompts, once, and that the
     /// harness gets only lines of ACP: `initialize` and `session/new`, once
     /// each, the host's prompts and cancels before the end of its input, and
-    /// an answer to a request it made, once. Its input ends once, and only
-    /// once its session opens.
+    /// an answer to a request it made, once. Its input ends once, after the
+    /// host's has and its session opened.
     fn check(&mut self, input: &str, sent: Vec<guest::session::Out>) {
         for out in sent {
             match out {
@@ -3342,13 +3344,16 @@ impl PassedThrough {
                     }
                 }
                 guest::session::Out::End => {
-                    assert!(self.opened && !self.ended, "{input:?}");
+                    assert!(self.opened && self.host_ended && !self.ended, "{input:?}");
                     self.ended = true;
                 }
                 // Only a session that never opened fails, so nothing has
                 // reached the host.
                 guest::session::Out::Failed(_) => {
-                    assert!(!self.failed && self.reached == 0, "{input:?}");
+                    assert!(
+                        !self.failed && !self.opened && self.reached == 0,
+                        "{input:?}"
+                    );
                     self.failed = true;
                 }
             }
@@ -6819,6 +6824,7 @@ mod tests {
         let mut passed = PassedThrough {
             unsent: (1, 0),
             opened: true,
+            host_ended: true,
             ..PassedThrough::default()
         };
         let sent = vec![

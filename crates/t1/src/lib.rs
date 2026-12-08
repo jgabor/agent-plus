@@ -169,7 +169,7 @@ pub fn compositors() -> Vec<i32> {
 }
 
 /// Makes a FIFO at `path`, unless another program made it first. A probe
-/// in the guest reads what a command beside it writes there.
+/// in the guest reads there what other programs in the guest write.
 pub fn make_fifo(path: &str) {
     let path = std::ffi::CString::new(path).unwrap();
     // SAFETY: the path is a C string that outlives the call.

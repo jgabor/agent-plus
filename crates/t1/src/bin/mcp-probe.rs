@@ -102,8 +102,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 use t1::devices::{Devices, Display, draw};
 
-/// Where each program that `descriptors` starts writes its line, and the
-/// probe reads it.
+/// Where the program that `descriptors` launches, and the command the
+/// check runs beside it, each write a line, and the probe reads them.
 const FIFO: &str = "/tmp/descriptors";
 
 /// Each request in `requests`, as the module says.

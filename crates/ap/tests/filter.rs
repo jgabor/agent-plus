@@ -165,6 +165,27 @@ fn kittys_clipboard_protocol_is_removed() {
     assert_filters(b"a\x1b]5522;type=read\x07b", b"ab");
 }
 
+// spec(Run): Commands for kitty (DCS sequences whose final byte is `@`) are removed too, because kitty's remote control can run programs on your machine.
+#[test]
+fn kittys_commands_are_removed() {
+    let launch = br#"@kitty-cmd{"cmd":"launch","version":[0,26,0],"payload":{"args":["true"],"type":"background"}}"#;
+    // kitty ends a DCS at BEL too, and kitty 0.26 read the 8-bit DCS and ST
+    // in UTF-8.
+    for (start, end) in [
+        (&b"\x1bP"[..], &b"\x1b\\"[..]),
+        (b"\x1bP", b"\x07"),
+        (b"\x90", b"\x9c"),
+        (b"\xc2\x90", b"\xc2\x9c"),
+    ] {
+        assert_filters(&[b"a", start, &launch[..], end, b"b"].concat(), b"ab");
+    }
+    // kitty 0.26 skipped NUL, DEL, and other controls in a DCS.
+    assert_filters(b"a\x1bP\0\n\x7f@kitty-echo|MTIz\x1b\\b", b"ab");
+    // kitty doesn't read this one, but a DCS whose final byte is `@` goes,
+    // whatever comes before that byte.
+    assert_filters(b"a\x1bP1$@kitty-print|aGk=\x1b\\b", b"ab");
+}
+
 #[test]
 fn iterm2s_clipboard_sequences_are_removed() {
     assert_filters(b"a\x1b]1337;Copy=:aGk=\x07b", b"ab");

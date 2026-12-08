@@ -3,8 +3,10 @@
 //! The guest chooses every byte, so this reads them the way a terminal does:
 //! in UTF-8, with 7-bit and 8-bit introducers, and with control characters
 //! allowed inside a sequence. It removes clipboard access (OSC 52 and 5522,
-//! and the clipboard keys of iTerm2's OSC 1337), the title reports (CSI 20 t and CSI 21 t), and DECRQSS, whose replies can
-//! echo what the guest sent.
+//! and the clipboard keys of iTerm2's OSC 1337), the title reports (CSI 20 t
+//! and CSI 21 t), and DECRQSS, whose replies can echo what the guest sent. It
+//! also removes every DCS whose final byte is `@`, which kitty reads as its
+//! own commands, such as remote control.
 //!
 //! A sequence is held back until it can be judged, and a character until it
 //! is whole. Nothing unfinished is written, so neither the other stream nor
@@ -258,7 +260,11 @@ impl Filter {
     fn dcs(&mut self, byte: u8, out: &mut Vec<u8>) {
         match byte {
             0x40..=0x7e => {
-                if byte == b'q' && intermediates(&self.held) == b"$" {
+                // kitty reads a DCS that starts with `@` as a command, and
+                // older versions skipped any controls before it.
+                let kitty = byte == b'@';
+                let decrqss = byte == b'q' && intermediates(&self.held) == b"$";
+                if kitty || decrqss {
                     self.remove(out);
                 } else {
                     self.held.push(byte);

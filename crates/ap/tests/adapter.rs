@@ -1038,6 +1038,32 @@ fn auth_appears_once_and_auth_key_works_under_either_harness() {
     }
 }
 
+// spec(AUTH): The adapter maps `AUTH login` to that harness's own sign-in files, so an `AUTH login` line still works after you change `AGENT` too.
+#[test]
+fn auth_login_keeps_the_sign_in_under_either_harness() {
+    // Each harness's directory and credential file, from SPEC.md's
+    // `PERSIST` table.
+    for (agent, directory, credentials) in [
+        ("claude", "/home/agent/.claude", ".credentials.json"),
+        ("codex", "/home/agent/.codex", "auth.json"),
+    ] {
+        let source = format!("AGENT {agent}\nOS minimal\nAUTH login\n");
+        let instructions = agentfile::parse_for(&source, ap::adapter::reserved).unwrap();
+        let settings = agentfile::Settings::read(&instructions).unwrap();
+        let auth = agentfile::Secrets::read(&instructions).unwrap().auth;
+        assert_eq!(auth, Some(Auth::Login), "{agent}");
+        let (kept, _) = ap::adapter::persisted(settings.agent.harness, true, false, false);
+        let [kept] = &kept[..] else {
+            panic!("{agent}: {kept:?}")
+        };
+        assert_eq!(kept.path, directory, "{agent}");
+        let ap::adapter::Keeps::SignIn(names) = &kept.keeps else {
+            panic!("{agent}: {kept:?}")
+        };
+        assert!(names.contains(&credentials), "{agent}: {names:?}");
+    }
+}
+
 // spec(AUTH): The adapter never turns off a sign-in method the harness offers.
 #[test]
 fn no_adapter_output_limits_how_the_harness_signs_in() {

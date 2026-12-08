@@ -44,8 +44,8 @@ fn ap_attach_streams_a_headless_run_s_output_and_exits_with_its_status() {
         ] {
             send_to_exec(&mut stream, &message).unwrap();
         }
-        // The run ends: its run process records its status, and its `ap
-        // run` hangs up as it exits.
+        // The run ends: its `ap run` records its status, then hangs up as it
+        // exits.
         store::record_exit(&record, 7).unwrap();
         drop(record);
         stream.shutdown(Shutdown::Write).unwrap();

@@ -2609,7 +2609,7 @@ fn signal(signal: &str, target: impl std::fmt::Display) {
     assert!(status.success(), "kill {signal} -- {target}");
 }
 
-// spec(ap ps): A run's `ap run` records its exit status as the run ends, and until then the status is `exited ?`.
+// spec(ap ps): A run that has ended shows `exited ?` until its `ap run` records the exit status.
 #[test]
 fn a_run_whose_run_process_ended_is_not_listed_while_ap_run_is_stopped() {
     let scratch = scratch("stopped");

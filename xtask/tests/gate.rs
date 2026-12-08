@@ -208,7 +208,9 @@ fn a_failing_package_fails_the_run_and_the_others_finish() {
 /// Tests that take about 0, 4, and 7 seconds. In name order, `c` starts as
 /// the first of `a` and `b` ends, so with two threads it starts with the
 /// other running. As `a` ends, it holds the gate's xtask still for 0.6
-/// seconds, so that the xtask reads a's line late, as a busy machine can.
+/// seconds, so that the xtask reads a's line late, as a busy machine can. It
+/// waits until the xtask has stopped, so that the xtask can't read the line
+/// first.
 const TIMED: &str = r#"#[test]
 fn a() {
     let mut pid = std::process::id().to_string();
@@ -217,6 +219,7 @@ fn a() {
         let (_, after) = stat.rsplit_once(") ").unwrap();
         pid = after.split(' ').nth(1).unwrap().to_string();
     }
+    let stat = format!("/proc/{pid}/stat");
     let signal = move |name: &str| {
         let sent = std::process::Command::new("kill")
             .args([name, &pid])
@@ -224,6 +227,9 @@ fn a() {
         assert!(sent.unwrap().success());
     };
     signal("-STOP");
+    while !std::fs::read_to_string(&stat).unwrap().contains(") T ") {
+        std::thread::yield_now();
+    }
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(600));
         signal("-CONT");
@@ -246,7 +252,7 @@ fn c() {
 /// program, which has no doc tests to be slower. A line that the xtask reads
 /// late makes the tests that start with it look shorter, so each bound below
 /// holds while no line is read more than 1.5 seconds late. With two threads,
-/// a test timed from the line before its own would give `b` about 4 seconds
+/// a test timed from the line before its own would give `b` under 4 seconds
 /// and `c` 3, so none would take 5, and all three would take 7.
 fn times_of_tests(name: &str, threads: &str) -> (f64, f64) {
     let root = workspace(name, TIMED);

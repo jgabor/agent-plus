@@ -1,7 +1,8 @@
 //! Runs `bench` in real git repositories, on a workspace small enough to build
 //! in moments. A fake `gh` on `PATH` stands in for GitHub, so no test reaches
 //! it. The band is wide and the planted sleep long, so a busy machine doesn't
-//! change a result.
+//! change a result, and a test that counts runs has no band, so a busy
+//! machine adds none.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -22,7 +23,7 @@ const BOOT_BUDGETS: &str = "[[budget]]\nkey = \"boot_ms\"\nname = \"boot\"\ntarg
 const BOOTS: &str = "fn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"boot\") {\n        println!(\"7.3.3-ap.1\");\n    }\n}\n";
 const SLOW_BOOT: &str = "fn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"boot\") {\n        std::thread::sleep(std::time::Duration::from_millis(150));\n        println!(\"7.3.3-ap.1\");\n    }\n}\n";
 const SLOW_EXIT: &str = "fn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"boot\") {\n        println!(\"7.3.3-ap.1\");\n        std::thread::sleep(std::time::Duration::from_millis(150));\n    }\n}\n";
-const COUNTS_RUNS: &str = "use std::io::Write;\nfn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"boot\") {\n        let home = std::env::var(\"HOME\").unwrap();\n        let mut runs = std::fs::OpenOptions::new().create(true).append(true).open(format!(\"{home}/runs\")).unwrap();\n        writeln!(runs, \"run\").unwrap();\n        println!(\"7.3.3-ap.1\");\n    }\n}\n";
+const COUNTS_RUNS: &str = "use std::io::Write;\nfn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"boot\") {\n        let home = std::env::var(\"HOME\").unwrap();\n        let mut runs = std::fs::OpenOptions::new().create(true).append(true).open(format!(\"{home}/runs\")).unwrap();\n        writeln!(runs, \"run\").unwrap();\n        // sleep\n        println!(\"7.3.3-ap.1\");\n    }\n}\n";
 const NO_BOOT: &str = "fn main() -> std::process::ExitCode {\n    if std::env::args().nth(1).as_deref() == Some(\"--version\") {\n        return std::process::ExitCode::SUCCESS;\n    }\n    eprintln!(\"usage: ap --version\");\n    std::process::ExitCode::from(2)\n}\n";
 const BOOT_FAILS: &str = "fn main() -> std::process::ExitCode {\n    if std::env::args().nth(1).as_deref() == Some(\"--version\") {\n        return std::process::ExitCode::SUCCESS;\n    }\n    eprintln!(\"ap: no kvm\");\n    std::process::ExitCode::from(1)\n}\n";
 const FAST: &str = "fn main() {}\n";
@@ -231,10 +232,38 @@ fn boot_is_timed_to_the_ready_line_and_not_to_the_exit() {
     assert_passes(&repo.bench());
 }
 
+/// `budgets` with no band, so the bench runs 15 pairs of each however busy
+/// the machine is.
+fn no_band(budgets: &str) -> String {
+    budgets
+        .lines()
+        .filter(|line| !line.starts_with("band_"))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+/// `ap`, 100 ms slower at `at` in the 2nd, 3rd, and 4th of its timed runs, as
+/// a busy machine can make it. Three of the first 15 differences are then past
+/// a band of 25 ms, and the rest within it, so a budget with a band runs 15
+/// more pairs. It counts its runs in a file in `HOME` that only it writes.
+fn busy(ap: &str, at: &str) -> String {
+    assert!(ap.contains(at), "{at}");
+    ap.replace(
+        at,
+        r#"let busy = std::path::Path::new(&std::env::var("HOME").unwrap()).join("busy");
+    let call = std::fs::read(&busy).unwrap_or_default().len();
+    std::fs::write(&busy, vec![b'.'; call + 1]).unwrap();
+    if (2..=4).contains(&call) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }"#,
+    )
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn each_build_gets_one_warm_up_and_all_runs_share_a_home() {
-    let repo = Repo::with("boot-warm", BOOT_BUDGETS, COUNTS_RUNS, &[]);
+    let repo = Repo::with("boot-warm", &no_band(BOOT_BUDGETS), COUNTS_RUNS, &[]);
+    repo.plant(&busy(COUNTS_RUNS, "// sleep"));
     assert_passes(&repo.bench());
     let runs = fs::read_to_string(repo.root.join("target/bench/home/runs")).unwrap();
     assert_eq!(runs.lines().count(), 2 * (1 + 15));
@@ -361,7 +390,8 @@ fn a_planted_noop_build_slowdown_fails() {
 #[cfg(target_os = "linux")]
 #[test]
 fn each_binary_builds_once_to_warm_up_in_a_home_of_its_own() {
-    let repo = Repo::with("build-warm", BUILD_BUDGETS, BUILDS, &[]);
+    let repo = Repo::with("build-warm", &no_band(BUILD_BUDGETS), BUILDS, &[]);
+    repo.plant(&busy(BUILDS, "// sleep"));
     assert_passes(&repo.bench());
     for binary in ["base", "candidate"] {
         let path = repo.root.join("target/bench/noop/home").join(binary);
@@ -585,7 +615,8 @@ fn run_is_timed_to_the_first_output_and_not_to_the_exit() {
 #[cfg(target_os = "linux")]
 #[test]
 fn each_binary_builds_its_agent_and_runs_it_once_to_warm_up_in_one_home() {
-    let repo = run_repo("run-warm", RUNS);
+    let repo = harness_repo("run-warm", &no_band(RUN_BUDGETS), RUNS, &[]);
+    repo.plant(&busy(RUNS, "// before"));
     assert_passes(&repo.bench());
     let home = repo.root.join("target/bench/run/home");
     let runs = fs::read_to_string(home.join("runs")).unwrap();
@@ -851,7 +882,7 @@ fn idle_counts_every_process_under_ap_run() {
 #[cfg(target_os = "linux")]
 #[test]
 fn every_idle_run_waits_has_a_timeout_and_stops() {
-    let repo = idle_repo("idle-stops", IDLES);
+    let repo = harness_repo("idle-stops", &no_band(IDLE_BUDGETS), IDLES, &[]);
     assert_passes(&repo.bench());
     let home = repo.root.join("target/bench/idle/home");
     let runs = idle_runs(&repo);

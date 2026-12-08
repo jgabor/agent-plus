@@ -516,6 +516,56 @@ fn a_linked_agentfile_is_approved_by_where_it_really_is() {
     assert_eq!(approvals.get(&dir.join("Agentfile")).unwrap(), None);
 }
 
+// spec(Paths): If the Agentfile is a symlink, the build context is the directory of the file it links to, and the agent is named after that directory.
+#[test]
+fn a_linked_agentfile_builds_from_where_it_really_is() {
+    let scratch = Scratch::new("linked-context");
+    let agentfile = format!("{NOTES}SYSTEM ./system.md\n");
+    let real = scratch.project("real", &agentfile);
+    fs::write(real.join("system.md"), "Real.").unwrap();
+    assert_eq!(scratch.on_terminal(&real, &["build"], "y\n").code, Some(0));
+    let agents = Agents::new(scratch.store());
+    let built = agents.get("real").unwrap();
+    // Another project links to that Agentfile, and holds its own files.
+    let dir = scratch.project("notes", &agentfile);
+    fs::remove_file(dir.join("Agentfile")).unwrap();
+    std::os::unix::fs::symlink(real.join("Agentfile"), dir.join("Agentfile")).unwrap();
+    fs::write(dir.join("data"), "two").unwrap();
+    fs::write(dir.join("system.md"), "Notes.").unwrap();
+
+    let run = scratch.on_terminal(&dir, &["build"], "n\n");
+
+    assert_eq!(run.code, Some(0), "{}", run.screen);
+    assert!(run.screen.ends_with("agent real\n"), "{}", run.screen);
+    assert!(!scratch.built("notes"));
+    assert_eq!(agents.get("real").unwrap(), built);
+}
+
+// spec(Paths): The build keeps the lockfile there, and where it names the Agentfile, as when it asks for approval, it names the file the link leads to.
+#[test]
+fn a_linked_agentfile_is_named_where_it_really_is() {
+    let scratch = Scratch::new("linked-named");
+    let real = scratch.project("real", NOTES);
+    let dir = scratch.root.join("notes");
+    fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(real.join("Agentfile"), dir.join("Agentfile")).unwrap();
+
+    let run = scratch.on_terminal(&dir, &["build"], "n\n");
+    assert_eq!(run.code, Some(1), "{}", run.screen);
+    let asks = format!("{}/Agentfile asks for these grants:", real.display());
+    assert!(run.screen.contains(&asks), "{}", run.screen);
+
+    fs::write(real.join("Agentfile.lock"), "BAD\n").unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let lockfile = format!("{}/Agentfile.lock:1: ", real.display());
+    assert!(
+        stderr(&output).starts_with(&lockfile),
+        "{}",
+        stderr(&output)
+    );
+}
+
 /// An agent that `ap run` checks as far as its shares.
 const SHARED: &str = "AGENT claude\nOS minimal\nNETWORK -\nSHARE ./data\n";
 

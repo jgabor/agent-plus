@@ -223,7 +223,6 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         }
         None => (PathBuf::from("Agentfile"), PathBuf::from(".")),
     };
-    let shown = path.display();
     // The approval is kept with the canonical path, so the Agentfile is read
     // from there, and not through a symlink swapped in since.
     let missing = |error: io::Error| match error.kind() {
@@ -234,6 +233,18 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         _ => format!("ap: {error}"),
     };
     let agentfile = HostPath::resolve("Agentfile", &context, Path::new("/")).map_err(missing)?;
+    let given = context
+        .canonicalize()
+        .map_err(|error| format!("ap: {}: {error}", context.display()))?;
+    // A linked Agentfile builds from the directory of the file it links to,
+    // which its approval belongs to, so no file from the link's directory
+    // reaches the agent. Errors and the approval prompt name that file.
+    let (path, context) = match agentfile.path().parent() {
+        Some(dir) if dir != given => (agentfile.path().to_path_buf(), dir.to_path_buf()),
+        _ => (path, given),
+    };
+    let shown = path.display();
+    let lockfile = path.with_file_name("Agentfile.lock");
     let mut bytes = Vec::new();
     agentfile
         .open()
@@ -241,9 +252,6 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         .map_err(|error| format!("ap: {shown}: {error}"))?;
     let source = String::from_utf8(bytes).map_err(|_| format!("ap: {shown} isn't UTF-8 text"))?;
 
-    let context = context
-        .canonicalize()
-        .map_err(|error| format!("ap: {}: {error}", context.display()))?;
     let Some(directory) = context.to_str() else {
         return Err(format!("ap: {} isn't UTF-8", context.display()));
     };
@@ -290,7 +298,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         Ok(())
     };
     let instructions = agentfile::parse_for(&source, ap::adapter::reserved).map_err(report)?;
-    let mut lock = read_lock(&path.with_extension("lock"), &context)?;
+    let mut lock = read_lock(&lockfile, &context)?;
     // What the lockfile on disk pins, before `ap update` forgets it.
     let on_disk = lock.sources.clone();
     // The OS image the layers are built with: the one the lock records for
@@ -308,10 +316,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         };
     }
     if let Some(error) = image.iter().find_map(lock::Image::unsupported) {
-        return Err(format!(
-            "{}: {error}",
-            path.with_extension("lock").display()
-        ));
+        return Err(format!("{}: {error}", lockfile.display()));
     }
     let cache = lock::cache(
         std::env::var_os("XDG_CACHE_HOME").as_deref(),

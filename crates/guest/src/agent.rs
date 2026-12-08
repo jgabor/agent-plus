@@ -39,11 +39,12 @@
 //! handle it was written with, with what a [`Resolved`] gives for that path.
 //! Then each file the host gives to write only when absent is written, with
 //! what a [`Resolved`] gives too, where nothing is at its path, and belongs
-//! to `agent`. A share's files already do. So is each file written in the
-//! root beneath an overlay and no other share, which shows the agent's own
-//! in its place once the agent keeps one. Where the agent keeps a regular
-//! file at its path, what a [`Resolved`] gives for the working directory,
-//! and then for the path that resolves to, replaces it by rename.
+//! to `agent`. A share's files already do. Each file written in the root
+//! beneath an overlay, and beneath no other share, is written the same way,
+//! because the overlay shows the agent's own file in its place once the
+//! agent keeps one. Where the agent keeps a regular file at its path, what
+//! a [`Resolved`] gives for the working directory, and then for the path
+//! that resolves to, replaces it by rename.
 //!
 //! A start with a terminal runs the harness in a new one, which it gets as
 //! its controlling terminal, and owns. What the terminal shows goes to the
@@ -1170,12 +1171,9 @@ fn harness(start: &Start, session: bool, resolved: Resolved) -> Result<Command, 
     }
     let beneath = (start.files.iter()).filter(|file| {
         let path = Path::new(OsStr::from_bytes(&file.path));
-        let under = |overlay| {
-            (start.shares.iter()).any(|share| {
-                share.overlay == overlay && path.starts_with(OsStr::from_bytes(&share.path))
-            })
-        };
-        under(true) && !under(false)
+        mounted.iter().any(|overlay| path.starts_with(overlay))
+            && !(start.shares.iter())
+                .any(|share| !share.overlay && path.starts_with(OsStr::from_bytes(&share.path)))
     });
     for file in start.absent_files.iter().chain(beneath) {
         let contents = resolve(file);

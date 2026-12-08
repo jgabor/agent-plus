@@ -1229,6 +1229,20 @@ fn plan(
         };
         warnings.extend(layer.warnings.iter().map(|w| fail(line, w.clone())));
         for one in found {
+            // Claude Code shows a plugin's server as `plugin:<plugin>:<name>`,
+            // and Codex by its name alone, as it shows `ap`'s own.
+            let own = (one.servers.iter()).any(|server| server.name == guest::mcp::NAME);
+            if harness == Harness::Codex && own {
+                errors.push(fail(
+                    line,
+                    format!(
+                        "the MCP server `{}` in the plugin `{}` has the name of `ap`'s own MCP \
+                         server",
+                        guest::mcp::NAME,
+                        one.name
+                    ),
+                ));
+            }
             let skills = (one.skills.iter()).map(|skill| (Space::Skill, &skill.name, "a skill"));
             let commands =
                 (one.commands.iter()).map(|command| (Space::Skill, &command.name, "a command"));

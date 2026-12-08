@@ -1826,6 +1826,11 @@ from a root `plugin.json`. Each component goes where that format keeps it:
   from another plugin or from `MCP`, because Claude Code shows it as
   `plugin:<plugin>:<name>`. Under `AGENT codex`, that is an error, because
   Codex shows it by its name alone.
+- Under `AGENT codex`, a plugin's MCP server named `ap` fails the build in
+  every tier, and the error names the server, its plugin, and its line,
+  because `ap`'s own server has that name. Under `AGENT claude`, a plugin's
+  MCP server named `ap` is installed, because Claude Code shows it as
+  `plugin:<plugin>:ap`.
 - A skill and a command with one name have the same name, because Claude
   Code runs both as `/<plugin>:<name>`. A subagent and an MCP server each
   have names of their own, so a skill and a subagent may share one. An MCP

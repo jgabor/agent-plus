@@ -7367,3 +7367,37 @@ fn a_plugin_s_skill_or_server_and_another_line_s_with_one_name_fail() {
     let twice = "Agentfile:3: a plugin named `tools` comes from line 3 too";
     assert!(message.contains(twice), "{message}");
 }
+
+// spec(PLUGIN): Under `AGENT codex`, a plugin's MCP server named `ap` fails the build in every tier, and the error names the server, its plugin, and its line, because `ap`'s own server has that name.
+// spec(PLUGIN): Under `AGENT claude`, a plugin's MCP server named `ap` is installed, because Claude Code shows it as `plugin:<plugin>:ap`.
+#[test]
+fn a_plugin_s_mcp_server_named_ap_fails_only_under_codex() {
+    let error = "Agentfile:3: the MCP server `ap` in the plugin `tools` has the name of \
+                 `ap`'s own MCP server";
+    for os in ["OS minimal", "OS standard", "OS desktop", "# no OS line"] {
+        let scratch = Scratch::new("plugin-server-ap");
+        let agentfile = format!("AGENT codex:0.171.0\n{os}\nPLUGIN ./tools\n");
+        let dir = scratch.project("notes", &agentfile);
+        agent_plugin(&dir.join("tools"), "tools");
+        let file = dir.join("tools/mcp.json");
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(&file, text.replace("\"notes\"", "\"ap\"")).unwrap();
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(1), "{os}");
+        let message = stderr(&output);
+        assert!(message.starts_with(error), "{os}: {message}");
+        assert_eq!(message.lines().count(), 1, "{os}: {message}");
+    }
+
+    let scratch = Scratch::new("plugin-server-ap-claude");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nPLUGIN ./tools\n");
+    claude_plugin(&dir.join("tools"), Some("tools"));
+    let file = dir.join("tools/.mcp.json");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replace("\"notes\"", "\"ap\"")).unwrap();
+    scratch.build(&dir, &[]);
+    let at = format!("{CLAUDE_PLUGINS}/1");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    let servers = file_text(&found, ".mcp.json");
+    assert!(servers.contains("\"ap\""), "{servers}");
+}

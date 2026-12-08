@@ -1137,6 +1137,81 @@ fn apply_fails_while_the_run_is_active() {
     assert_eq!(scratch.read("kept.txt"), "the agent's\n");
 }
 
+// spec(SHARE): `ap apply` and `ap discard` run one at a time, even for different runs, because two runs can change the same file.
+// spec(SHARE): One that starts while another is running waits for it, and says so on standard error.
+#[test]
+fn apply_and_discard_run_one_at_a_time() {
+    use std::io::{BufRead, BufReader, Read};
+    let scratch = Scratch::new("one-at-a-time");
+    fs::write(scratch.share.join("applied.txt"), "yours\n").unwrap();
+    fs::write(scratch.share.join("discarded.txt"), "yours\n").unwrap();
+    let (applied, pending) = scratch.run("notes", 1);
+    let agent_s = b"the agent's\n";
+    change(&scratch.share, &pending, "applied.txt", 0o644, agent_s);
+    let (discarded, pending) = scratch.run("notes", 2);
+    change(&scratch.share, &pending, "discarded.txt", 0o644, agent_s);
+    // Held as another `ap apply` holds it.
+    let held = scratch.runs().hold_pending(|| {}).unwrap().unwrap();
+
+    // Each says it waits before it waits, so it has changed nothing yet.
+    let waiting: Vec<_> = [["apply", &applied], ["discard", &discarded]]
+        .into_iter()
+        .map(|args| {
+            let mut child = scratch
+                .command(&args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stderr = BufReader::new(child.stderr.take().unwrap());
+            let mut line = String::new();
+            stderr.read_line(&mut line).unwrap();
+            assert_eq!(
+                line, "ap: waiting for another `ap apply` or `ap discard` to finish\n",
+                "ap {args:?}"
+            );
+            (child, stderr)
+        })
+        .collect();
+
+    assert_eq!(scratch.read("applied.txt"), "yours\n");
+    assert!(scratch.runs().has_pending(&applied).unwrap());
+    assert!(scratch.runs().has_pending(&discarded).unwrap());
+    drop(held);
+    for (mut child, mut stderr) in waiting {
+        let mut rest = String::new();
+        stderr.read_to_string(&mut rest).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(0), "{rest}");
+        assert_eq!(rest, "");
+    }
+    assert_eq!(scratch.read("applied.txt"), "the agent's\n");
+    assert_eq!(scratch.read("discarded.txt"), "yours\n");
+    for run in [applied, discarded] {
+        assert!(!scratch.store().join("pending").join(&run).exists());
+    }
+}
+
+// spec(SHARE): With nothing pending, `ap discard` does nothing and exits 0.
+#[test]
+fn a_store_that_never_had_pending_changes_has_nothing_to_lock() {
+    let scratch = Scratch::new("no-pending");
+    let run = scratch.runs().create("notes", 1).unwrap().name;
+
+    for command in ["apply", "discard"] {
+        let output = scratch.ap(&[command, &run]);
+
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{command}: {}",
+            stderr(&output)
+        );
+        assert_eq!(stdout(&output), "", "{command}");
+        assert_eq!(stderr(&output), "", "{command}");
+    }
+    assert!(!scratch.store().join("pending").exists());
+}
+
 // spec(SHARE): `ap diff`, `ap apply`, and `ap discard` take an agent or a run.
 // spec(SHARE): If several runs have pending changes, each command lists them and exits 1, without a prompt.
 #[test]

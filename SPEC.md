@@ -2545,6 +2545,9 @@ attributes, because those can run commands.
   If the branch import fails, everything stays pending. Files it leaves out
   on purpose, such as git-ignored ones, don't stay pending. `ap apply` exits
   1 if anything stays pending.
+- `ap apply` and `ap discard` run one at a time, even for different runs,
+  because two runs can change the same file. One that starts while another
+  is running waits for it, and says so on standard error.
 - `ap diff`, `ap apply`, and `ap discard` take an agent or a run. A name
   means an agent in the store if there is one, and a run otherwise. `ap`
   never gives a run the name of an agent in the store.

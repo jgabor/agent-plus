@@ -1,6 +1,7 @@
 //! `ap apply <agent | run>`, from SPEC.md's `SHARE` section. It lands a
 //! finished run's pending changes as files, refuses while the run is active,
-//! and leaves pending only what it couldn't apply. [`ap::pending`] says how
+//! and leaves pending only what it couldn't apply. It waits for any other
+//! `ap apply` or `ap discard`, of any run. [`ap::pending`] says how
 //! it applies each share. A share whose root holds a `.git` directory comes
 //! back as the branch `ap/<agent>/<run>`. Each branch import is checked
 //! before anything lands, so one that fails keeps everything pending.
@@ -12,6 +13,7 @@ use ap::pending::{self, Share};
 use store::Runs;
 
 use super::diff::resolve;
+use super::discard::hold_pending;
 
 /// Applies the run's changes, and returns the exit status.
 pub fn run(name: &str) -> u8 {
@@ -35,6 +37,7 @@ fn apply(name: &str) -> Result<u8, String> {
             "run {run} is active, so its changes stay. Stop it with `ap stop {run}` first"
         ));
     }
+    let _held = hold_pending(&runs)?;
     let shares = (runs.pending_shares(&run)).map_err(|error| format!("run {run}: {error}"))?;
     let shares: Vec<Share> = (shares.iter())
         .map(|share| Share {

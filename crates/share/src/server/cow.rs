@@ -2345,13 +2345,13 @@ impl Cow {
         // Each place takes what the other held, and its records drop what
         // was there first.
         let sides = [(from, into), (into, from)].map(|(at, to)| (at, to, self.moved_to(at, to)));
-        let mut groups: Vec<(&[u8], u64, Vec<Vec<u8>>)> = Vec::new();
+        let mut groups: Vec<(_, _, Vec<_>)> = Vec::new();
         for (at, to, moved) in &sides {
             let mut lines = vec![line(to, &Entry::Deleted)];
             moved.lines(&mut lines);
             match groups.first_mut() {
                 Some((_, _, first)) if self.together(from, into) => first.extend(lines),
-                _ => groups.push((to, self.inode_upper(at)?, lines)),
+                _ => groups.push((*to, self.inode_upper(at)?, lines)),
             }
         }
         let mut recorded = Vec::new();

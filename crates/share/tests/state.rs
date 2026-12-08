@@ -37,6 +37,12 @@ fn serve(dir: &Path) -> Guest {
     Guest::with(dir, Mode::State)
 }
 
+/// Serves the share of kept state in `dir`, and stops where `stop` says.
+fn serve_stopping(dir: &Path, stop: Stop) -> Guest {
+    let root = OwnedFd::from(File::open(dir).unwrap());
+    Guest::stopping(Root::new(root, Mode::State), stop)
+}
+
 fn setxattr(guest: &mut Guest, node: u64, name: &[u8], value: &[u8], flags: u32) -> i32 {
     let mut body = (value.len() as u32).to_le_bytes().to_vec();
     body.extend(flags.to_le_bytes());
@@ -668,8 +674,7 @@ fn a_path_forgotten_while_no_server_serves_is_gone_for_the_next_one() {
 fn forget_leaves_a_move_that_was_never_made_undone() {
     let dir = state("forget-unmoved");
     let stop = Stop::default();
-    let root = OwnedFd::from(File::open(&*dir).unwrap());
-    let mut guest = Guest::stopping(Root::new(root, Mode::State), stop.clone());
+    let mut guest = serve_stopping(&dir, stop.clone());
     make(&mut guest, &[("a", Some("A")), ("other", Some("O"))]);
     stop.at(1);
     assert_eq!(guest.rename_or_stop(1, b"a", 1, b"b", 0), None);
@@ -893,14 +898,7 @@ fn a_server_stopped_inside_a_move_leaves_each_file_at_one_of_its_names() {
         },
     ];
     for moving in &moves {
-        stop_at_each_step(
-            moving,
-            |_| true,
-            |dir, _, stop| {
-                let root = OwnedFd::from(File::open(dir).unwrap());
-                Guest::stopping(Root::new(root, Mode::State), stop)
-            },
-        );
+        stop_at_each_step(moving, |_| true, |dir, _, stop| serve_stopping(dir, stop));
     }
 }
 

@@ -226,7 +226,8 @@ mod tests {
             asked.set(true);
             false
         };
-        let cases: [(String, &dyn Fn(&[u8], u64) -> bool, usize); 7] = [
+        type Holds<'a> = &'a dyn Fn(&[u8], u64) -> bool;
+        let cases: [(String, Holds, usize); 7] = [
             (format!("{before}FILE \"half"), &moved, before.len()),
             (
                 format!("{before}{group}"),

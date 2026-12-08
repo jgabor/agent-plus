@@ -923,7 +923,8 @@ fn a_server_stopped_inside_a_rename_leaves_a_copy_of_each_file_it_records() {
         assert_eq!(guest.write(handle, 0, b"deep"), Ok(4));
         guest.release(handle);
     };
-    let moves: [(&str, &dyn Fn(&mut Guest), [&str; 2], &str); 2] = [
+    type Making<'a> = &'a dyn Fn(&mut Guest);
+    let moves: [(&str, Making, [&str; 2], &str); 2] = [
         ("file", &saved, ["hello.txt.new", "hello.txt"], "hello.txt"),
         ("directory", &made, ["made", "landed"], "landed/deep.txt"),
     ];

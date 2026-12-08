@@ -205,29 +205,55 @@ fn a_failing_package_fails_the_run_and_the_others_finish() {
     assert!(root.join("finished").exists(), "{}", stderr(&output));
 }
 
-/// Tests that take about 0, 1, and 2 seconds. In name order, `c` starts as
+/// Tests that take about 0, 4, and 7 seconds. In name order, `c` starts as
 /// the first of `a` and `b` ends, so with two threads it starts with the
-/// other running.
+/// other running. As `a` ends, it holds the gate's xtask still for 0.6
+/// seconds, so that the xtask reads a's line late, as a busy machine can. It
+/// waits until the xtask has stopped, so that the xtask can't read the line
+/// first.
 const TIMED: &str = r#"#[test]
-fn a() {}
+fn a() {
+    let mut pid = std::process::id().to_string();
+    while std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap() != "xtask\n" {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let (_, after) = stat.rsplit_once(") ").unwrap();
+        pid = after.split(' ').nth(1).unwrap().to_string();
+    }
+    let stat = format!("/proc/{pid}/stat");
+    let signal = move |name: &str| {
+        let sent = std::process::Command::new("kill")
+            .args([name, &pid])
+            .status();
+        assert!(sent.unwrap().success());
+    };
+    signal("-STOP");
+    while !std::fs::read_to_string(&stat).unwrap().contains(") T ") {
+        std::thread::yield_now();
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        signal("-CONT");
+    });
+}
 
 #[test]
 fn b() {
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    std::thread::sleep(std::time::Duration::from_secs(4));
 }
 
 #[test]
 fn c() {
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    std::thread::sleep(std::time::Duration::from_secs(7));
 }
 "#;
 
 /// Runs the gate on `TIMED`, `threads` tests at once, and gives the seconds of
 /// the longest test and of all three, from the line that names the slowest
-/// program, which has no doc tests to be slower. Each bound below is half a
-/// second short of what the sleeps take, which a busy machine can only add
-/// to. A test timed from the line before its own would give `c` 1 second with
-/// two threads, and none would take 1.5.
+/// program, which has no doc tests to be slower. A line that the xtask reads
+/// late makes the tests that start with it look shorter, so each bound below
+/// holds while no line is read more than 1.5 seconds late. With two threads,
+/// a test timed from the line before its own would give `b` under 4 seconds
+/// and `c` 3, so none would take 5, and all three would take 7.
 fn times_of_tests(name: &str, threads: &str) -> (f64, f64) {
     let root = workspace(name, TIMED);
     let manifest = root.join("demo/Cargo.toml");
@@ -251,18 +277,20 @@ fn times_of_tests(name: &str, threads: &str) -> (f64, f64) {
     (longest.parse().unwrap(), all.parse().unwrap())
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_run_times_each_test_on_one_thread() {
     let (longest, all) = times_of_tests("timed-one", "1");
-    assert!(longest >= 1.5, "{longest}");
-    assert!(all >= 2.5, "{all}");
+    assert!(longest >= 5.0, "{longest}");
+    assert!(all >= 8.0, "{all}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_run_times_each_test_on_several_threads() {
     let (longest, all) = times_of_tests("timed-several", "2");
-    assert!(longest >= 1.5, "{longest}");
-    assert!(all >= 2.5, "{all}");
+    assert!(longest >= 5.0, "{longest}");
+    assert!(all >= 8.0, "{all}");
 }
 
 #[test]

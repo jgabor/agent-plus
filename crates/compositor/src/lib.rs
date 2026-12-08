@@ -68,7 +68,7 @@ use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::channel::{self, Channel};
 use smithay::reexports::calloop::generic::Generic;
-use smithay::reexports::calloop::{self, EventLoop, InsertError, Interest, LoopSignal, PostAction};
+use smithay::reexports::calloop::{self, EventLoop, InsertError, Interest, PostAction};
 use smithay::reexports::wayland_server::backend::ClientData;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
@@ -111,6 +111,14 @@ use vmm::gpu::{Settle, Settling};
 /// How long the compositor waits for the init to send its request, or to
 /// read the answer.
 const INIT_WAIT: Duration = Duration::from_secs(10);
+
+/// How often the screen refreshes, in thousandths of a hertz, as Wayland
+/// gives it.
+const REFRESH: i32 = 60_000;
+
+/// One refresh of the screen, the least time between two frames that the
+/// compositor tells its windows to draw.
+const FRAME: Duration = Duration::from_nanos(1_000_000_000_000 / REFRESH as u64);
 
 /// A window's ID, which its [`Window`]'s user data holds.
 struct Id(u32);
@@ -467,7 +475,7 @@ impl Socket {
             Some(devices) => (Some(devices.screen), devices.input),
             None => (None, Vec::new()),
         };
-        let mut state = State::new(&display, event_loop.get_signal(), screen, drawn, init)?;
+        let mut state = State::new(&display, screen, drawn, init)?;
         // With none there, the keyboard has the default layout already.
         let keymap = state.init.as_ref().and_then(|init| init.keymap.clone());
         if let Some(keymap) = keymap.filter(|keymap| keymap.exists()) {
@@ -553,15 +561,17 @@ impl Socket {
                 channel::Event::Msg(Request::Owner(id, reply)) => {
                     let _ = reply.send(state.owner(id));
                 }
-                channel::Event::Closed => state.stop.stop(),
+                channel::Event::Closed => state.stopped = true,
             })
             .map_err(not_inserted)?;
-        event_loop.run(None, &mut state, |state| {
+        while !state.stopped {
+            event_loop.dispatch(state.until_frame(), &mut state)?;
             state.draw();
+            state.frame();
             // Smithay's Rust backend drops a client it can't write to, and
             // reports no error here.
             let _ = state.display.flush_clients();
-        })?;
+        }
         Ok(())
     }
 }
@@ -949,14 +959,18 @@ struct State {
     pointer: PointerHandle<Self>,
     output: Output,
     space: Space<Window>,
-    stop: LoopSignal,
+    /// Whether the compositor's caller has gone, so it stops serving.
+    stopped: bool,
     /// Where nothing draws when the compositor runs headless.
     screen: Option<Screen>,
     /// What changed on the screen since it was last drawn.
     damage: Vec<Rect>,
-    /// Whether a window committed since the screen was last drawn, and so
-    /// waits to hear that it can draw again.
+    /// Whether a window committed since the compositor last told its
+    /// windows to draw their next frame, and so waits to hear it.
     committed: bool,
+    /// When the compositor may next tell its windows to draw their next
+    /// frame, one [`FRAME`] after it last did.
+    next_frame: Instant,
     started: Instant,
     /// Where the pointer is.
     cursor: Point<f64, Logical>,
@@ -982,7 +996,6 @@ struct State {
 impl State {
     fn new(
         display: &Display<Self>,
-        stop: LoopSignal,
         screen: Option<Screen>,
         drawn: Arc<Drawn>,
         init: Option<Handle>,
@@ -1005,7 +1018,7 @@ impl State {
         );
         let mode = Mode {
             size: SIZE.into(),
-            refresh: 60_000,
+            refresh: REFRESH,
         };
         output.create_global::<Self>(&handle);
         output.change_current_state(
@@ -1029,10 +1042,11 @@ impl State {
             pointer,
             output,
             space,
-            stop,
+            stopped: false,
             screen,
             damage: Vec::new(),
             committed: false,
+            next_frame: Instant::now(),
             started: Instant::now(),
             cursor: (0.0, 0.0).into(),
             under: None,
@@ -1334,9 +1348,9 @@ impl State {
         }
     }
 
-    /// Redraws what changed, and tells each window it can draw again.
+    /// Redraws what changed.
     fn draw(&mut self) {
-        if !self.committed && self.damage.is_empty() {
+        if self.damage.is_empty() {
             return;
         }
         let damage = mem::take(&mut self.damage);
@@ -1365,14 +1379,32 @@ impl State {
                 eprintln!("compositor: can't flush the screen: {error}");
             }
         }
-        if mem::take(&mut self.committed) {
-            let time = self.started.elapsed();
-            for window in self.space.elements() {
-                window.send_frame(&self.output, time, Some(Duration::ZERO), |_, _| {
-                    Some(self.output.clone())
-                });
-            }
+    }
+
+    /// Tells each window to draw its next frame, when one has committed
+    /// since the compositor last did, and that was a [`FRAME`] ago or more.
+    /// A window that draws each frame it is told to so draws at most once a
+    /// refresh.
+    fn frame(&mut self) {
+        let now = Instant::now();
+        if !self.committed || now < self.next_frame {
+            return;
         }
+        self.committed = false;
+        self.next_frame = now + FRAME;
+        let time = now.duration_since(self.started);
+        for window in self.space.elements() {
+            window.send_frame(&self.output, time, Some(Duration::ZERO), |_, _| {
+                Some(self.output.clone())
+            });
+        }
+    }
+
+    /// How long the event loop may wait for something to happen: until the
+    /// next frame, while a window waits to hear it, and otherwise for as
+    /// long as it takes.
+    fn until_frame(&self) -> Option<Duration> {
+        (self.committed).then(|| self.next_frame.saturating_duration_since(Instant::now()))
     }
 
     /// The surface under the screen's point `at`, and where that surface's

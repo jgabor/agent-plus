@@ -101,9 +101,7 @@ impl Repo {
     }
 
     fn write(&self, path: &str, content: &str) {
-        let path = self.root.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
+        common::write(&self.root, path, content);
     }
 
     #[track_caller]
@@ -464,15 +462,16 @@ fn a_base_whose_build_fails_is_a_problem() {
 }
 
 const RUN_BUDGETS: &str = "[[budget]]\nkey = \"run_ms\"\nname = \"run\"\ntarget = 1000.0\nband_pct = 10.0\nband_abs = 25.0\n";
-/// A fake harness for the workspace, which the bench builds and puts in the
-/// download cache.
-const FAKE_HARNESS: &[(&str, &str)] = &[
-    (
-        "crates/fake-harness/Cargo.toml",
-        "[package]\nname = \"fake-harness\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
-    ),
-    ("crates/fake-harness/src/main.rs", "fn main() {}\n"),
-];
+/// `Repo::with`, with a fake harness in the workspace too, which the bench
+/// builds and puts in the download cache.
+fn harness_repo(name: &str, budgets: &str, ap: &str, extra: &[(&str, &str)]) -> Repo {
+    let manifest = common::manifest("fake-harness");
+    let harness = [
+        ("crates/fake-harness/Cargo.toml", manifest.as_str()),
+        ("crates/fake-harness/src/main.rs", "fn main() {}\n"),
+    ];
+    Repo::with(name, budgets, ap, &[&harness[..], extra].concat())
+}
 /// An `ap` whose `build` fails unless its grants are approved and its
 /// `HOME`'s download cache holds the harness the lockfile pins, and then
 /// marks the directory's agent built in `HOME`. Its `run <agent> -p <prompt>`
@@ -536,7 +535,7 @@ fn main() -> ExitCode {
 "#;
 
 fn run_repo(name: &str, ap: &str) -> Repo {
-    Repo::with(name, RUN_BUDGETS, ap, FAKE_HARNESS)
+    harness_repo(name, RUN_BUDGETS, ap, &[])
 }
 
 fn slow_run(at: &str) -> String {
@@ -769,7 +768,7 @@ fn main() -> ExitCode {
 "#;
 
 fn idle_repo(name: &str, ap: &str) -> Repo {
-    Repo::with(name, IDLE_BUDGETS, ap, FAKE_HARNESS)
+    harness_repo(name, IDLE_BUDGETS, ap, &[])
 }
 
 /// `IDLES`, with the process that holds the run holding `mib` more.
@@ -1284,13 +1283,13 @@ fn counting_guest_files(ap: &str) -> String {
     ap.replacen("{\n", &format!("{{\n{count}"), 1)
 }
 
-/// A stage that runs `ap` with a store: its budget, its `ap`, its other
-/// files, and the `HOME` of each store it uses.
+/// A stage that runs `ap` with a store: its budget, its `ap`, whether it
+/// needs the fake harness, and the `HOME` of each store it uses.
 struct Stage {
     name: &'static str,
     budgets: &'static str,
     ap: &'static str,
-    extra: &'static [(&'static str, &'static str)],
+    harness: bool,
     homes: &'static [&'static str],
 }
 
@@ -1299,14 +1298,14 @@ const STAGES: &[Stage] = &[
         name: "boot",
         budgets: BOOT_BUDGETS,
         ap: BOOTS,
-        extra: &[],
+        harness: false,
         homes: &["target/bench/home"],
     },
     Stage {
         name: "build",
         budgets: BUILD_BUDGETS,
         ap: BUILDS,
-        extra: &[],
+        harness: false,
         homes: &[
             "target/bench/noop/home/base",
             "target/bench/noop/home/candidate",
@@ -1316,14 +1315,14 @@ const STAGES: &[Stage] = &[
         name: "run",
         budgets: RUN_BUDGETS,
         ap: RUNS,
-        extra: FAKE_HARNESS,
+        harness: true,
         homes: &["target/bench/run/home"],
     },
     Stage {
         name: "idle",
         budgets: IDLE_BUDGETS,
         ap: IDLES,
-        extra: FAKE_HARNESS,
+        harness: true,
         homes: &["target/bench/idle/home"],
     },
 ];
@@ -1334,12 +1333,16 @@ const STAGES: &[Stage] = &[
 fn guest_files_held(name: &str, copies: impl Fn(&Repo)) -> Vec<(String, Vec<String>, PathBuf)> {
     let mut held = Vec::new();
     for stage in STAGES {
-        let files: Vec<_> = stage.extra.iter().chain(GUEST_PINS).copied().collect();
-        let repo = Repo::with(
+        let with = if stage.harness {
+            harness_repo
+        } else {
+            Repo::with
+        };
+        let repo = with(
             &format!("guest-{name}-{}", stage.name),
             stage.budgets,
             &counting_guest_files(stage.ap),
-            &files,
+            GUEST_PINS,
         );
         copies(&repo);
         assert_passes(&repo.bench());

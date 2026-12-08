@@ -503,9 +503,7 @@ impl Repo {
     }
 
     pub fn write(&self, path: &str, content: &str) {
-        let path = self.root.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
+        common::write(&self.root, path, content);
     }
 
     #[track_caller]

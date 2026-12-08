@@ -429,7 +429,9 @@ mod harness {
             fs::remove_dir_all(&directory).unwrap();
         }
         fs::create_dir_all(&directory).unwrap();
-        directory
+        // As the harness's working directory reports it, whatever the target
+        // directory's path holds.
+        directory.canonicalize().unwrap()
     }
 
     /// The text of each tool call's updates, in order.

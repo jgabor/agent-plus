@@ -24,7 +24,9 @@ fn empty_directory(name: &str) -> PathBuf {
         fs::remove_dir_all(&directory).unwrap();
     }
     fs::create_dir_all(&directory).unwrap();
-    directory
+    // As the harness's working directory reports it, whatever the target
+    // directory's path holds.
+    directory.canonicalize().unwrap()
 }
 
 /// The harness in its session mode, and what it writes, line by line.

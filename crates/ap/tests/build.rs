@@ -3828,7 +3828,7 @@ fn a_build_with_a_remote_source_and_no_git_says_it_needs_git() {
 // spec(Build): It never invokes a compiler.
 // spec(Build): An Agentfile with no remote source needs nothing beyond the `ap` binary to build (see [Host requirements](#host-requirements)).
 #[test]
-fn a_build_with_no_remote_source_starts_no_program() {
+fn a_build_with_no_remote_source_needs_nothing_on_its_path() {
     let scratch = Scratch::new("no-program");
     let empty = scratch.root.join("no-programs");
     fs::create_dir_all(&empty).unwrap();

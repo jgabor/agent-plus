@@ -10,9 +10,9 @@ url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-standard-
 sha256 = "2f49eb18701663a56d90dde51d38d2673a587ce1d249f142124dc25b206499a7"
 
 [desktop]
-version = "13-ap.2"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-desktop-13-ap.2/desktop.erofs"
-sha256 = "977da138f70d9e44e303e8fae9709d44507f3325f7f5794a32449361193e21c2"
+version = "13-ap.3"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-desktop-13-ap.3/desktop.erofs"
+sha256 = "50e81a9fa870595cbd8d98eda6c786596c2bd6efa3e4a454d508e489864fcc72"
 
 [compositor]
 version = "13-ap.23"

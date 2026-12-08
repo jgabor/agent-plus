@@ -11,7 +11,8 @@
 
 use guest::mcp::{Carried, Tool};
 use guest::protocol::{
-    Computer, FromCompositor, MAX_TEXT, ProtocolError, ToCompositor, ToGuest, ToHost,
+    Computer, FromCompositor, MAX_ACP, MAX_BODY, MAX_TEXT, ProtocolError, ToCompositor, ToGuest,
+    ToHost,
 };
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -127,7 +128,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 34] = [
+const TARGETS: [Target; 36] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -1999,6 +2000,109 @@ const TARGETS: [Target; 34] = [
             "\x01\0\0\0",
         ],
     },
+    Target {
+        name: "acp-frames",
+        check: |input| {
+            acp_frames_input(input);
+        },
+        corpus: &[
+            "",
+            // An ACP message, which either side sends, and a session of a
+            // harness `h` in `/w`, which only the host sends.
+            concat!(
+                "\x03\0\0\0#{}",
+                "\x1c\0\0\0$\x01",
+                "\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0",
+                "h\0/w\0\0",
+            ),
+            // Frames one byte too long: for an ACP message, and for any
+            // other.
+            "\x02\0\x40\0#",
+            "\x01\0\x01\0\x01",
+            // The longest ACP message's header, which ends too soon.
+            "\x01\0\x40\0#{}",
+        ],
+        words: &[
+            "#",
+            "$",
+            "\0",
+            "\x01",
+            "\x02",
+            "\0\0\0",
+            "\x01\0\0\0",
+            "\x01\0\x01\0",
+            "\0\0\x01\0",
+            "\x01\0\x40\0",
+            "\0\0\x40\0",
+            "{}",
+            "h\0",
+            "/w\0",
+        ],
+    },
+    Target {
+        name: "pass-through",
+        check: |input| {
+            pass_through_input(input);
+        },
+        corpus: &[
+            "",
+            // A prompt that waits for the session, a turn with an update, a
+            // question and its answer, a request for a file, a cancel, and
+            // the prompt's answer.
+            concat!(
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":"q","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c"},"options":[{"optionId":"y","name":"Yes","kind":"allow_once"}]}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":"q","result":{"outcome":{"outcome":"selected","optionId":"y"}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":"t","method":"fs/read_text_file","params":{"sessionId":"s","path":"/etc/passwd"}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"run"}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":7,"result":{"stopReason":"cancelled"}}"#,
+            ),
+            // A harness of another ACP version, whose session never opens.
+            concat!(
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":2}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}"#,
+            ),
+        ],
+        words: &[
+            "\n",
+            ">",
+            "{",
+            "}",
+            ",",
+            "\"",
+            "null",
+            "\"id\":0,",
+            "\"id\":1,",
+            "\"id\":7,",
+            "\"id\":\"q\",",
+            "\"result\":",
+            "\"error\":{\"code\":-32603,\"message\":\"no\"}",
+            "{\"protocolVersion\":1}",
+            "{\"sessionId\":\"s\"}",
+            "\"method\":\"session/request_permission\",",
+            "\"method\":\"session/update\",",
+            "\"method\":\"session/prompt\",",
+            "\"method\":\"session/cancel\",",
+            "\"method\":\"session/new\",",
+            "\"method\":\"fs/write_text_file\",",
+            "\"method\":\"terminal/create\",",
+            "{\"stopReason\":\"end_turn\"}",
+        ],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -2984,6 +3088,235 @@ fn run_gets(written: &str) {
         }
         _ => panic!("a run gets {written}"),
     }
+}
+
+/// The tag of a frame that holds one ACP message, either way, as
+/// `crates/guest/src/protocol.rs` names it.
+const ACP_TAG: u8 = b'#';
+
+/// Reads `input` as frames, first as the host reads what the guest sends,
+/// and then as the guest reads what the host sends, each until a frame is
+/// refused. An ACP message and a session that are read write back as
+/// themselves, and a frame is refused as too large exactly when its header
+/// says more than its tag's limit. Returns how many ACP messages, sessions,
+/// and frames too large it read.
+fn acp_frames_input(input: &str) -> (usize, usize, usize) {
+    let mut read = (0, 0, 0);
+    let mut wire = input.as_bytes();
+    loop {
+        let header = wire;
+        match ToHost::read(&mut wire) {
+            Ok(Some(ToHost::Acp(message))) => {
+                assert!(message.len() <= MAX_ACP, "{input:?}");
+                let sent = ToHost::Acp(message);
+                let mut again = Vec::new();
+                sent.write(&mut again).unwrap();
+                assert_eq!(ToHost::read(&mut again.as_slice()).unwrap(), Some(sent));
+                read.0 += 1;
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(error) => {
+                read.2 += usize::from(too_large(header, &error, input));
+                break;
+            }
+        }
+    }
+    let mut wire = input.as_bytes();
+    loop {
+        let header = wire;
+        match ToGuest::read(&mut wire) {
+            Ok(Some(sent @ (ToGuest::Acp(_) | ToGuest::Session(..)))) => {
+                match &sent {
+                    ToGuest::Acp(message) => {
+                        assert!(message.len() <= MAX_ACP, "{input:?}");
+                        read.0 += 1;
+                    }
+                    _ => read.1 += 1,
+                }
+                let mut again = Vec::new();
+                sent.write(&mut again).unwrap();
+                assert_eq!(ToGuest::read(&mut again.as_slice()).unwrap(), Some(sent));
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(error) => {
+                read.2 += usize::from(too_large(header, &error, input));
+                break;
+            }
+        }
+    }
+    read
+}
+
+/// Whether `error`, which refused the frame at the start of `wire`, says it
+/// is too large, which it does exactly when the frame's header says more
+/// than an ACP message's frame holds, or more than any other's once its tag
+/// is there to read.
+fn too_large(wire: &[u8], error: &ProtocolError, input: &str) -> bool {
+    let length = wire
+        .first_chunk::<4>()
+        .map(|header| u32::from_le_bytes(*header) as usize);
+    let tag = wire.get(4).filter(|_| length > Some(0));
+    let limit = match tag {
+        Some(&ACP_TAG) | None => 1 + MAX_ACP,
+        Some(_) => MAX_BODY,
+    };
+    let over = length.is_some_and(|length| length > limit);
+    match error {
+        ProtocolError::TooLarge(said) => {
+            assert!(over && Some(*said) == length, "{said} for {input:?}");
+            true
+        }
+        _ => {
+            assert!(!over, "{error:?} for {input:?}");
+            false
+        }
+    }
+}
+
+/// Plays `input` through the pass-through driver a line at a time. A line
+/// that starts with `>` is a message from the host, and any other line is
+/// the harness's output, which comes in two parts. Returns how many
+/// messages reached the host, and whether the session failed.
+fn pass_through_input(input: &str) -> (usize, bool) {
+    let (mut driver, sent) = guest::session::PassThrough::new("/work");
+    let mut passed = PassedThrough::default();
+    passed.check(input, sent);
+    for line in input.split('\n') {
+        let sent = match line.strip_prefix('>') {
+            Some(message) => {
+                passed.host_sends(message);
+                driver.from_host(message.as_bytes())
+            }
+            None => {
+                passed.harness_says(line);
+                let (first, second) = line.as_bytes().split_at(line.len() / 2);
+                let mut sent = driver.from_harness(first);
+                sent.extend(driver.from_harness(&[second, b"\n"].concat()));
+                sent
+            }
+        };
+        passed.check(input, sent);
+    }
+    (passed.reached, passed.failed)
+}
+
+/// What each side sent the pass-through driver, and what it passed on.
+#[derive(Default)]
+struct PassedThrough {
+    /// The IDs of the host's prompts that no answer has reached.
+    prompts: Vec<acp::Id>,
+    /// How many prompts and cancels the host sent that the harness didn't
+    /// get.
+    unsent: (usize, usize),
+    /// The IDs of the harness's requests that nothing has answered.
+    asked: Vec<acp::Id>,
+    /// Whether the harness got `initialize`, and `session/new`.
+    opening: (bool, bool),
+    reached: usize,
+    failed: bool,
+}
+
+impl PassedThrough {
+    fn host_sends(&mut self, message: &str) {
+        match acp::read(message.as_bytes()) {
+            Ok(acp::Message::Request {
+                id,
+                request: acp::Request::Prompt { .. },
+            }) => {
+                self.prompts.push(id);
+                self.unsent.0 += 1;
+            }
+            Ok(acp::Message::Notification(acp::Notification::Cancel { .. })) => {
+                self.unsent.1 += 1;
+            }
+            _ => {}
+        }
+    }
+
+    fn harness_says(&mut self, line: &str) {
+        match acp::read(line.as_bytes()) {
+            Ok(acp::Message::Request { id, .. })
+            | Err(
+                acp::Refusal::UnknownMethod { id: Some(id), .. }
+                | acp::Refusal::Invalid { id: Some(id), .. },
+            ) => self.asked.push(id),
+            _ => {}
+        }
+    }
+
+    /// Checks that the host gets only a session's update, a permission
+    /// request, and the answer to one of its prompts, once, and that the
+    /// harness gets only lines of ACP: `initialize` and `session/new`, once
+    /// each, the host's prompts and cancels, and an answer to a request it
+    /// made, once.
+    fn check(&mut self, input: &str, sent: Vec<guest::session::Out>) {
+        for out in sent {
+            match out {
+                guest::session::Out::Host(message) => {
+                    assert!(!self.failed, "{input:?}");
+                    assert!(message.len() <= acp::MAX_MESSAGE, "{input:?}");
+                    match acp::read(&message) {
+                        Ok(acp::Message::Notification(acp::Notification::Update { .. }))
+                        | Ok(acp::Message::Request {
+                            request: acp::Request::RequestPermission(_),
+                            ..
+                        }) => {}
+                        Ok(acp::Message::Response { id, .. }) => {
+                            answered(&mut self.prompts, &id, input);
+                        }
+                        other => panic!("the host got {other:?} from {input:?}"),
+                    }
+                    self.reached += 1;
+                }
+                guest::session::Out::Harness(line) => {
+                    let Some((b'\n', message)) = line.split_last() else {
+                        panic!("the harness got {line:?} from {input:?}");
+                    };
+                    assert!(!message.contains(&b'\n'), "{input:?}");
+                    match acp::read(message) {
+                        Ok(acp::Message::Request {
+                            request: acp::Request::Initialize { .. },
+                            ..
+                        }) if !self.opening.0 => self.opening.0 = true,
+                        Ok(acp::Message::Request {
+                            request: acp::Request::NewSession(_),
+                            ..
+                        }) if !self.failed && self.opening.0 && !self.opening.1 => {
+                            self.opening.1 = true;
+                        }
+                        Ok(acp::Message::Request {
+                            request: acp::Request::Prompt { .. },
+                            ..
+                        }) if !self.failed && self.unsent.0 > 0 => self.unsent.0 -= 1,
+                        Ok(acp::Message::Notification(acp::Notification::Cancel { .. }))
+                            if !self.failed && self.unsent.1 > 0 =>
+                        {
+                            self.unsent.1 -= 1;
+                        }
+                        Ok(acp::Message::Response { id, .. }) => {
+                            answered(&mut self.asked, &id, input);
+                        }
+                        other => panic!("the harness got {other:?} from {input:?}"),
+                    }
+                }
+                // Only a session that never opened fails, so nothing has
+                // reached the host.
+                guest::session::Out::Failed(_) => {
+                    assert!(!self.failed && self.reached == 0, "{input:?}");
+                    self.failed = true;
+                }
+            }
+        }
+    }
+}
+
+/// Takes `id` from `asked`, where it must be.
+fn answered(asked: &mut Vec<acp::Id>, id: &acp::Id, input: &str) {
+    let at = asked.iter().position(|asked| asked == id);
+    let at = at.unwrap_or_else(|| panic!("an answer to {id:?}, which nobody asked, in {input:?}"));
+    asked.remove(at);
 }
 
 const DEVICE_MEMORY: usize = 1 << 16;
@@ -6398,6 +6731,57 @@ mod tests {
             acp::Method::Update,
             r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"c","title":"t","rawInput":[-0,1E2]}}}"#,
         );
+    }
+
+    #[test]
+    fn the_acp_frames_corpus_reads_each_frame_and_refuses_each_too_large() {
+        let target = TARGETS.iter().find(|t| t.name == "acp-frames").unwrap();
+        let read: Vec<_> = (target.corpus.iter())
+            .map(|input| acp_frames_input(input))
+            .collect();
+        assert_eq!(
+            read,
+            [(0, 0, 0), (2, 1, 0), (0, 0, 2), (0, 0, 2), (0, 0, 0)]
+        );
+    }
+
+    /// A reader that let an ACP message's frame one byte too long through,
+    /// to fail on its contents.
+    #[test]
+    #[should_panic(expected = "Malformed for")]
+    fn a_frame_too_large_refused_for_another_reason_is_found() {
+        too_large(b"\x02\0\x40\0#", &ProtocolError::Malformed, "");
+    }
+
+    #[test]
+    #[should_panic(expected = "65536 for")]
+    fn a_frame_refused_as_too_large_at_its_limit_is_found() {
+        too_large(b"\0\0\x01\0\x01", &ProtocolError::TooLarge(65536), "");
+    }
+
+    #[test]
+    fn the_pass_through_corpus_reaches_the_host_only_once_its_session_opens() {
+        let target = TARGETS.iter().find(|t| t.name == "pass-through").unwrap();
+        let passed: Vec<_> = (target.corpus.iter())
+            .map(|input| pass_through_input(input))
+            .collect();
+        assert_eq!(passed, [(0, false), (3, false), (0, true)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the host got")]
+    fn a_request_of_the_harness_that_reaches_the_host_is_found() {
+        let request = br#"{"jsonrpc":"2.0","id":"t","method":"fs/read_text_file","params":{"sessionId":"s","path":"/etc/passwd"}}"#;
+        let sent = vec![guest::session::Out::Host(request.to_vec())];
+        PassedThrough::default().check("", sent);
+    }
+
+    #[test]
+    #[should_panic(expected = "which nobody asked")]
+    fn an_answer_the_harness_never_asked_for_is_found() {
+        let answer = b"{\"jsonrpc\":\"2.0\",\"id\":\"q\",\"result\":{}}\n";
+        let sent = vec![guest::session::Out::Harness(answer.to_vec())];
+        PassedThrough::default().check("", sent);
     }
 
     #[test]

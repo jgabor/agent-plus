@@ -1475,7 +1475,12 @@ fn serve(
                 let body = [&[FAILED_STATUS], &reason[..]].concat();
                 push_exec_frame(&mut message, id, FAILED, &body);
             }
-            Report::Exec(_, ToHost::Ready(_) | ToHost::Open(_) | ToHost::Computer(_)) => return,
+            // A command beside the harness reports only its output and how it
+            // ended.
+            Report::Exec(
+                _,
+                ToHost::Ready(_) | ToHost::Open(_) | ToHost::Computer(_) | ToHost::Acp(_),
+            ) => return,
             Report::ExecTook(id) => push_exec_frame(&mut message, id, TOOK, &[]),
             // Passed on as it came. `ap run` checks it.
             Report::Open(url) => push_frame(&mut message, OPEN, url),

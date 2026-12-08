@@ -1,7 +1,8 @@
 //! The harness adapters, from SPEC.md's AGENT section. An adapter says where
 //! the harness's configuration goes, which first-run state it prepares, and
-//! what its command line holds. `ap build` puts the files it renders in the
-//! agent's final layer, and `ap run` starts the harness with its arguments.
+//! what its command line holds, and which driver runs a session of it in the
+//! guest. `ap build` puts the files it renders in the agent's final layer,
+//! and `ap run` starts the harness with its arguments.
 
 pub mod claude;
 pub mod codex;
@@ -19,6 +20,7 @@ use agentfile::{Auth, Harness, Os, Reserved};
 use extensions::json::{self, Value};
 use extensions::mcp::{Format, Server, Transport};
 use guest::agent::BUNDLE_VARIABLES;
+use guest::protocol::Driver;
 
 /// The variables `ap` sets for every run, after `ENV`, from SPEC.md's ENV
 /// section.
@@ -56,6 +58,16 @@ pub fn reserved(harness: Harness) -> Reserved<'static> {
         sign_in,
         key,
         hosts,
+    }
+}
+
+/// The driver that runs a session of `harness` in the guest. Only the fake
+/// harness, which stands in for either harness in the checks, has one yet,
+/// and it speaks ACP itself, so either harness's session passes ACP's
+/// messages through until its own driver translates them.
+pub fn driver(harness: Harness) -> Driver {
+    match harness {
+        Harness::Claude | Harness::Codex => Driver::PassThrough,
     }
 }
 

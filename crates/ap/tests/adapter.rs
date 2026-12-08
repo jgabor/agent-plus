@@ -1684,6 +1684,68 @@ fn each_adapter_writes_aps_own_server_in_the_desktop_tier() {
     }
 }
 
+// spec(Agents calling agents): The adapter raises the harness's time limit for this server's tools.
+// spec(Agents calling agents): | `claude` | About 28 hours in all, 60 seconds to the first byte of an HTTP server's answer, and 5 minutes in which an HTTP server sends neither its answer nor a progress notification | 24 hours for each, the time limit of a run, as the server's `timeout` |
+// spec(Agents calling agents): | `codex` | 300 seconds | 24 hours, the time limit of a run, as the server's `tool_timeout_sec` |
+#[test]
+fn each_adapter_lets_the_harness_wait_a_day_for_a_call_to_aps_own_server() {
+    use agentfile::Harness::{Claude, Codex};
+    use agentfile::Os;
+    use extensions::json::Value;
+    use extensions::mcp::{Server, Transport};
+    let docs = [Server {
+        name: "docs".to_owned(),
+        transport: Transport::Http {
+            url: "https://mcp.example.com/mcp".to_owned(),
+            headers: Default::default(),
+        },
+    }];
+    let file = |harness| {
+        let files = ap::adapter::extension_files(harness, Os::Desktop, Some(&docs), &[]);
+        String::from_utf8(files[0].1.clone()).unwrap()
+    };
+
+    // Codex reads `tool_timeout_sec` in seconds, from the server's table.
+    let codex = file(Codex);
+    let (before, own) = codex.split_once("[mcp_servers.\"ap\"]\n").expect(&codex);
+    let limits = |table: &str| -> Vec<String> {
+        (table.lines())
+            .filter(|line| line.starts_with("tool_timeout_sec"))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(limits(own), ["tool_timeout_sec = 86400"], "{codex}");
+    // A server from `MCP` keeps Codex's own limit.
+    assert!(limits(before).is_empty(), "{codex}");
+
+    // Claude Code reads `timeout` in milliseconds.
+    let claude = file(Claude);
+    let parsed = extensions::json::parse(&claude).expect(&claude);
+    let timeout = |name: &str| {
+        let server = parsed
+            .get("mcpServers")
+            .and_then(|servers| servers.get(name));
+        server.expect(name).get("timeout").cloned()
+    };
+    assert_eq!(
+        timeout("ap"),
+        Some(Value::Number("86400000".to_owned())),
+        "{claude}"
+    );
+    assert_eq!(timeout("docs"), None, "{claude}");
+
+    // A plugin's server may have the name `ap`, and keeps the harness's own
+    // limit, because it isn't `ap`'s own server.
+    let named = [Server {
+        name: "ap".to_owned(),
+        ..docs[0].clone()
+    }];
+    let codex = String::from_utf8(codex::mcp(&named)).unwrap();
+    assert!(limits(&codex).is_empty(), "{codex}");
+    let claude = String::from_utf8(claude::mcp(&named)).unwrap();
+    assert!(!claude.contains("\"timeout\""), "{claude}");
+}
+
 /// What `git credential fill` prints for `https://<host>` with `config` as
 /// git's system configuration and only `env` set, or `None` when it fails.
 fn filled(config: &[u8], host: &str, env: &[(&str, &str)]) -> Option<String> {

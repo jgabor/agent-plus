@@ -1714,6 +1714,9 @@ fn the_server_reaches_the_guest_only_once_a_request_is_allowed() {
     // The guest has sent part of a request, which reads as HTTP.
     let silent = guest.connect();
     send_raw(&mut guest, silent, b"GET /allo");
+    // The proxy connects before the request is whole, and the server
+    // greets it at once.
+    until_noted(&mut guest, &seen, 1);
     let deadline = Instant::now() + Duration::from_millis(500);
     while Instant::now() < deadline {
         guest.poll();
@@ -1731,9 +1734,6 @@ fn the_server_reaches_the_guest_only_once_a_request_is_allowed() {
             .is_ok_and(|a| a.starts_with("220 greeting\r\n")),
         "{answer:?}"
     );
-    // Nothing reached the guest from the first connection, so only its
-    // note shows that it connected.
-    until_noted(&mut guest, &seen, 3);
     let mut seen = settled(&seen);
     seen.sort();
     assert_eq!(

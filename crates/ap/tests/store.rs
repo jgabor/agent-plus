@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 use ap::fetch::{self, Client, Pin};
 use ap::store::{self, Store};
 use common::{RESET, Server, ends_early, ok, redirect, trusting_client};
+use counting_alloc::{Counting, peak};
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
 
 const BODY: &[u8] = b"a kernel, more or less";
 // `printf 'a kernel, more or less' | sha256sum`
@@ -411,6 +415,33 @@ fn two_fetches_that_miss_a_layer_at_once_download_it_once() {
         [root.join("zstd-layers").join(BODY_SHA256)],
         "no lock or temporary file may remain"
     );
+}
+
+/// The `standard` OS layer is about 1.7 GB, and a build can download four
+/// layers. The test counts what its thread allocates. The server's threads
+/// hold the layer they send.
+#[test]
+fn a_layer_is_stored_as_it_downloads_without_holding_it() {
+    let data: Vec<u8> = (0..32u32 << 20).map(|i| (i % 251) as u8).collect();
+    let sha256 = common::digest(&data);
+    let server = Server::start(|_| vec![("/standard.erofs", ok(&data))]);
+    let root = empty_root("layer-memory");
+    let layers = ::store::Layers::new(&root);
+    let url = server.url("/standard.erofs");
+    let pin = Pin {
+        url: &url,
+        sha256: &sha256,
+    };
+
+    let (fetched, held) = peak(|| fetch::layer(&layers, &trusting_client(), &pin, 3));
+
+    assert!(fetched.unwrap());
+    assert!(
+        held < data.len() / 4,
+        "downloading {} bytes held {held} more",
+        data.len()
+    );
+    assert_eq!(layers.get(&sha256).unwrap(), data);
 }
 
 #[test]

@@ -410,6 +410,15 @@ fn a_trusted_codex_projects_model_catalog_reaches_the_reviewer_in_auto() {
 const HOOK: &str =
     r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo ran > \"$0\""}]}]}}"#;
 
+/// A script that makes the directory `$1` a worktree linked to the main
+/// checkout `$0`, as `git worktree add` links one, with no git.
+const LINK_WORKTREE: &str = "mkdir -p \"$0/.git/worktrees/worktree\" \"$1\" \
+     && echo 'ref: refs/heads/main' > \"$0/.git/HEAD\" \
+     && echo \"gitdir: $0/.git/worktrees/worktree\" > \"$1/.git\" \
+     && cd \"$0/.git/worktrees/worktree\" \
+     && echo 'ref: refs/heads/worktree' > HEAD && echo ../.. > commondir \
+     && echo \"$1/.git\" > gitdir";
+
 // spec(Run): When Codex's working directory isn't in a linked git worktree, Codex loads none of them from a trusted share that doesn't hold that directory.
 #[test]
 fn codex_loads_nothing_from_a_share_that_isnt_its_working_directory() {
@@ -482,15 +491,11 @@ fn codex_takes_a_linked_worktrees_hooks_from_its_main_checkout() {
     let dot_codexes =
         [main, worktree].map(|checkout| [checkout.to_owned(), format!("{checkout}/sub")]);
     let dot_codexes = dot_codexes.as_flattened();
-    let set_up = "mkdir -p \"$0/.git/worktrees/worktree\" \"$1\" \
-                  && echo 'ref: refs/heads/main' > \"$0/.git/HEAD\" \
-                  && echo \"gitdir: $0/.git/worktrees/worktree\" > \"$1/.git\" \
-                  && cd \"$0/.git/worktrees/worktree\" \
-                  && echo 'ref: refs/heads/worktree' > HEAD && echo ../.. > commondir \
-                  && echo \"$1/.git\" > gitdir && shift \
-                  && while [ $# -gt 0 ]; do mkdir -p \"$1/.codex\" \
-                  && printf %s \"$2\" > \"$1/.codex/hooks.json\" && shift 2; done";
-    let mut args = vec!["exec", &name, "sh", "-c", set_up, main, worktree];
+    let set_up = format!(
+        "{LINK_WORKTREE} && shift && while [ $# -gt 0 ]; do mkdir -p \"$1/.codex\" \
+         && printf %s \"$2\" > \"$1/.codex/hooks.json\" && shift 2; done"
+    );
+    let mut args = vec!["exec", &name, "sh", "-c", &set_up, main, worktree];
     let hooks: Vec<String> = (dot_codexes.iter())
         .map(|directory| HOOK.replace("$0", &format!("{directory}-hook-ran")))
         .collect();
@@ -532,11 +537,12 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(600);
 
 // spec(Run): The Codex adapter also passes `--dangerously-bypass-hook-trust`, so in a headless and an interactive run, Codex runs a hook from a share that is its working directory without asking you to review it.
 // spec(Run): Such a hook runs outside Codex's sandbox.
+// spec(Run): A hook that Codex takes from a linked worktree's main checkout also runs without asking you to review it, in a headless and an interactive run, and outside Codex's sandbox.
 // spec(Run): In a headless run, Codex warns that the flag is on.
 // spec(PLUGIN): In a Codex agent, a plugin's hook runs without asking you to review it, in a headless and an interactive run, because the Codex adapter passes `--dangerously-bypass-hook-trust`, as [Run](#run) says.
 // spec(PLUGIN): Such a hook runs outside Codex's sandbox.
 #[test]
-fn codex_runs_a_hook_from_its_working_directory_and_a_plugin_outside_its_sandbox() {
+fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
     let scratch = Scratch::new("codex-hooks");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
@@ -547,26 +553,43 @@ fn codex_runs_a_hook_from_its_working_directory_and_a_plugin_outside_its_sandbox
     fs::create_dir_all(&hooks).unwrap();
     fs::write(hooks.join("hooks.json"), HOOK.replace("$0", plugin_ran)).unwrap();
     let (_run, name) = start_codex(&scratch, &upstream, "edit", line);
-    let project = "/home/agent/project";
-    for (runs, interactive) in [false, true].into_iter().enumerate() {
-        let case = format!("interactive {interactive}");
+    // Three trusted shares: a project, a main checkout, and a worktree
+    // linked to it. For the project's `.codex`, Codex takes the project's
+    // own hooks, and for the worktree's empty one, the main checkout's.
+    let shares = [
+        "/home/agent/project",
+        "/home/agent/main",
+        "/home/agent/worktree",
+    ];
+    let [project, main, worktree] = shares;
+    let link = format!("{LINK_WORKTREE} && mkdir \"$1/.codex\"");
+    let linked = scratch.ap(&["exec", &name, "sh", "-c", &link, main, worktree]);
+    assert_eq!(linked.status.code(), Some(0), "{linked:?}");
+    let cases = [false, true].into_iter().flat_map(|interactive| {
+        [
+            (interactive, project, project),
+            (interactive, worktree, main),
+        ]
+    });
+    for (runs, (interactive, cwd, checkout)) in cases.enumerate() {
+        let case = format!("interactive {interactive}, working directory {cwd}");
         // A hook of its own each time, which writes outside the workspace.
         // The model's command writes in the workspace, which shows that it
         // ran, and then beside the hook's file, where the sandbox refuses it.
-        let ran = format!("{project}-hook-ran-{interactive}");
+        let ran = format!("{checkout}-hook-ran-{interactive}");
         let hook = HOOK.replace("$0", &ran);
-        let wrote = format!("{project}/tool-ran-{interactive}");
-        let refused = format!("{project}-tool-ran-{interactive}");
+        let wrote = format!("{cwd}/tool-ran-{interactive}");
+        let refused = format!("{cwd}-tool-ran-{interactive}");
         let command = format!("echo ran > {wrote}; echo ran > {refused}");
         fs::write(upstream.join("command"), command).unwrap();
         let set_up = "mkdir -p \"$0/.codex\" && printf %s \"$1\" > \"$0/.codex/hooks.json\"";
-        let made = scratch.ap(&["exec", &name, "sh", "-c", set_up, project, &hook]);
+        let made = scratch.ap(&["exec", &name, "sh", "-c", set_up, checkout, &hook]);
         assert_eq!(made.status.code(), Some(0), "{made:?}");
         let version = pin("codex").version;
         let mut arguments =
             ap::adapter::codex::arguments(version, None, None, Mode::Edit, interactive);
-        arguments.extend(["--cd".to_owned(), project.to_owned()]);
-        arguments.extend(ap::adapter::codex::workspace(&[project], Mode::Edit));
+        arguments.extend(["--cd".to_owned(), cwd.to_owned()]);
+        arguments.extend(ap::adapter::codex::workspace(&shares, Mode::Edit));
         let shown = if interactive {
             // Codex runs a `SessionStart` hook before the session's first
             // request, so it has run once the model has the tool's output.

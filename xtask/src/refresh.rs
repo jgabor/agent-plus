@@ -118,7 +118,7 @@ pub fn run() -> Result<Verdict, Problem> {
             row.took = Some(started.elapsed());
             slot = lock::merge_slot(&root, true, || {})?;
             proven = prepared?;
-            match current_head(&root, pr) {
+            match current_head(&root, &gh, pr) {
                 Some(now) => head = now,
                 None => unread = true,
             }
@@ -444,15 +444,19 @@ fn needs_proof(root: &Path, gh: &Gh, pr: &OpenPr) -> Result<(String, bool), Prob
     Ok((fetched.branch, !green))
 }
 
-/// A `prepare` that failed may have pushed a new head before it stopped.
-/// `None` when the head can't be read.
-fn current_head(root: &Path, pr: &OpenPr) -> Option<String> {
+/// A `prepare` that failed may have pushed a new head before it stopped. One
+/// that passed leaves the PR to GitHub's auto-merge, which can squash it and
+/// delete its branch first, and GitHub keeps the head of a PR whose branch is
+/// gone. `None` when the head can't be read.
+fn current_head(root: &Path, gh: &Gh, pr: &OpenPr) -> Option<String> {
     if pr.from_fork {
         return Some(pr.head.clone());
     }
-    merge::remote_commit(root, &format!("refs/heads/{}", pr.head_ref))
-        .ok()
-        .map(|head| head.unwrap_or_else(|| pr.head.clone()))
+    match merge::remote_commit(root, &format!("refs/heads/{}", pr.head_ref)) {
+        Ok(Some(head)) => Some(head),
+        Ok(None) => gh.armed(pr.number).ok().map(|now| now.head),
+        Err(_) => None,
+    }
 }
 
 /// Runs the gate on the newest `main`, in a tree of its own, and says what

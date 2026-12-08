@@ -1544,6 +1544,42 @@ fn a_refresh_keeps_a_pr_whose_head_it_can_not_read_after_the_proof() {
     assert_eq!(calls.matches("gh pr comment 9").count(), 2, "{calls}");
 }
 
+/// GitHub's auto-merge squashes an armed PR seconds after `prepare` posts its
+/// green, and deletes the branch, as this repository has it do. That is
+/// before the refresh reads where the proof left the PR, and GitHub still
+/// says what its head was.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refresh_unlabels_a_pr_that_github_merged_after_its_proof() {
+    let repo = Repo::armed_behind("refresh-auto-merged");
+    let auto_merge = format!(
+        "echo \"${{4##*/}}\" > '{}'; : > '{}'; {}",
+        repo.bin.join("head-9").display(),
+        repo.bin.join("merged-9").display(),
+        repo.update_ref("-d", "refs/heads/7-x")
+    );
+
+    let output = repo.refresh_running("state=success", &auto_merge);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert!(repo.bin.join("ran").exists());
+    let out = stdout(&output);
+    let row = format!("| #9 | merged | {GREEN} | ");
+    assert!(summed_up(&out).contains(&row), "{out}");
+    let calls = repo.calls();
+    for number in [9, 7] {
+        assert!(calls.contains(&unlabeled(number)), "{calls}");
+    }
+    // GitHub merged it, and closes its issue itself.
+    assert!(!calls.contains("gh pr merge 9 -R"), "{calls}");
+    assert!(!calls.contains(&closed(7)), "{calls}");
+}
+
 /// A proof that accepts something new turns auto-merge off, and that call
 /// gets a second try too.
 #[cfg(target_os = "linux")]

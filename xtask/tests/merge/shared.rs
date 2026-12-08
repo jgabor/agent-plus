@@ -764,8 +764,9 @@ impl Repo {
     /// which would pause the timeout. The fake `gh` keeps the newest state
     /// posted on each commit, and gives it back when asked for that commit's
     /// status. It posts a comment with `post_comment`, at the next minute of
-    /// `clock`. `STAND_IN_PROOF` stands in for the proof's cargo work, as its
-    /// own comment says.
+    /// `clock`. A PR whose branch is gone has the head that its `head-` file
+    /// names, as GitHub keeps it. `STAND_IN_PROOF` stands in for the proof's
+    /// cargo work, as its own comment says.
     fn write_tools(&self) {
         let bin = self.bin.display();
         let prelude = format!(
@@ -830,7 +831,7 @@ maybe_kill before
       if [ -f "{bin}/armed-$3" ] && [ ! -f "{bin}/disarmed-$3" ]; then at=$(cat "{bin}/armed-$3")
         auto='{{"mergeMethod":"SQUASH","enabledAt":"'"${{at:-{ARMED_AT}}}"'"}}'; else auto=null; fi
       branch=$(cat "{bin}/branch-$3" 2>/dev/null || echo '{BRANCH}')
-      head=$('{git}' --git-dir '{origin}' rev-parse "refs/heads/$branch")
+      head=$('{git}' --git-dir '{origin}' rev-parse -q --verify "refs/heads/$branch" || cat "{bin}/head-$3")
       printf '{{"state":"%s","headRefOid":"%s","autoMergeRequest":%s}}\n' "$state" "$head" "$auto" ;;
     *) if [ -f "{bin}/pr-$3.json" ]; then cat "{bin}/pr-$3.json"; elif [ -f '{bin}/merged' ]; then cat '{bin}/pr-merged.json'; else cat '{bin}/pr.json'; fi ;;
   esac ;;

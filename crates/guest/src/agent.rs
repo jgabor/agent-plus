@@ -221,9 +221,10 @@ const LAST_OUTPUT: usize = 1 << 20;
 const REFUSED_RETRY: Duration = Duration::from_millis(100);
 /// How long the harness's status waits, once the harness has ended, for the
 /// host to take what each relay has left. A host that doesn't, because your
-/// client doesn't read, holds the status no longer. After a stop, it counts
-/// from the stop, so a harness that ends within the host's grace for a stop
-/// gets its status there in it.
+/// client doesn't read, or a server that doesn't go quiet, holds the status
+/// no longer. After a stop, it counts from the stop, so a harness that ends
+/// within the host's grace for a stop still gets its status to the host in
+/// time.
 const RELAY_WAIT: Duration = Duration::from_secs(5);
 
 /// What is left to read once a program has ended.
@@ -1864,7 +1865,7 @@ mod tests {
         }
     }
 
-    // spec(PORT): What the server sent on a forwarded connection before the harness exits still reaches your client.
+    // spec(PORT): When the harness exits, the run's end waits for what the server sent on each forwarded connection to reach your client, for 5 seconds at most.
     #[test]
     fn what_a_relay_holds_when_the_harness_ends_reaches_the_host_before_its_status() {
         let answer = b"HTTP/1.1 200 OK\r\n\r\nserved\n";
@@ -1940,22 +1941,26 @@ mod tests {
         }
     }
 
-    // spec(PORT): A client that doesn't read it holds up the run's end for 5 seconds at most.
+    // spec(PORT): When the harness exits, the run's end waits for what the server sent on each forwarded connection to reach your client, for 5 seconds at most.
     #[test]
     fn a_relay_the_host_takes_nothing_from_holds_the_harness_s_status_only_for_its_wait() {
         let relays = Relays::new(RELAY_WAIT).unwrap();
-        assert_eq!(status_beside_a_full_host(relays), Some(ToHost::Exited(0)));
+        let status = status_beside_a_full_host(relays, HANG);
+        assert_eq!(status, Some(ToHost::Exited(0)));
     }
 
     // spec(PORT): If you stop the run, those 5 seconds count from `ap stop`.
     #[test]
     fn a_stop_a_wait_before_the_harness_ends_leaves_its_status_no_wait() {
-        // Past the hang guard, so the status comes only if the stop counts.
-        let wait = 2 * HANG;
+        // Far past how long the status takes when a stop leaves it no wait.
+        let guard = Duration::from_secs(10);
+        // Past the guard, so the status comes only if the stop counts.
+        let wait = 2 * guard;
         let relays = Relays::new(wait).unwrap();
         let stopped = Instant::now().checked_sub(wait).expect("up for the wait");
         relays.stopped.set(stopped).unwrap();
-        assert_eq!(status_beside_a_full_host(relays), Some(ToHost::Exited(0)));
+        let status = status_beside_a_full_host(relays, guard);
+        assert_eq!(status, Some(ToHost::Exited(0)));
     }
 
     // spec(PORT): If you stop the run, those 5 seconds count from `ap stop`.
@@ -2007,7 +2012,8 @@ mod tests {
 
     /// The status of a harness that ends at once beside a relay whose host
     /// takes nothing, which comes only once the wait of `relays` is over.
-    fn status_beside_a_full_host(relays: Relays) -> Option<ToHost> {
+    /// It fails if the status takes longer than `guard`.
+    fn status_beside_a_full_host(relays: Relays, guard: Duration) -> Option<ToHost> {
         let (port, server) = answering(b"never taken");
         let relays = Arc::new(relays);
         let (guest, _host) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -2024,7 +2030,7 @@ mod tests {
 
         let (ended, status) = mpsc::channel();
         let ending = thread::spawn(move || ended.send(end_harness(&relays)).unwrap());
-        let status = status.recv_timeout(HANG).expect("the status waited");
+        let status = status.recv_timeout(guard).expect("the status waited");
         ending.join().unwrap();
         drop(take);
         assert!(relaying.join().unwrap().is_err());

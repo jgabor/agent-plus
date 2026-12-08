@@ -2802,10 +2802,9 @@ PORT 8080 9000
 - The host side binds to `127.0.0.1` only. The guest side connects to the
   guest's loopback interface, so a server that binds only `localhost`, as
   Vite does by default, works.
-- What the server sent on a forwarded connection before the harness exits
-  still reaches your client. A client that doesn't read it holds up the
-  run's end for 5 seconds at most. If you stop the run, those 5 seconds
-  count from `ap stop`.
+- When the harness exits, the run's end waits for what the server sent on
+  each forwarded connection to reach your client, for 5 seconds at most. If
+  you stop the run, those 5 seconds count from `ap stop`.
 - Without `<host port>`, `ap` uses the same number, or the next free port
   if it is taken, and prints the URL.
 - With `<host port>`, a taken port is an error.

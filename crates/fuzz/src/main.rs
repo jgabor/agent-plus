@@ -127,7 +127,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 32] = [
+const TARGETS: [Target; 33] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -1863,6 +1863,47 @@ const TARGETS: [Target; 32] = [
             "/./",
         ],
     },
+    Target {
+        name: "marketplace",
+        check: |input| {
+            marketplace_input(input);
+        },
+        corpus: &[
+            "",
+            include_str!("../../extensions/tests/marketplace/claude-code-my-marketplace.json"),
+            include_str!("../../extensions/tests/marketplace/codex-local-repo.json"),
+        ],
+        words: &[
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            ":",
+            "\"",
+            "\\\\",
+            "\\u0000",
+            "null",
+            "\"name\"",
+            "\"metadata\"",
+            "\"pluginRoot\"",
+            "\"plugins\"",
+            "\"source\"",
+            "\"local\"",
+            "\"path\"",
+            "\"github\"",
+            "\"commands\"",
+            "\"\"",
+            "\".\"",
+            "\"..\"",
+            "\"./\"",
+            "\"./plugins\"",
+            "./",
+            "../",
+            "..",
+            "/",
+        ],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -2076,6 +2117,53 @@ fn plugin_input(input: &str) -> usize {
         }
     }
     took
+}
+
+/// Reads `input` as each format's marketplace manifest, and again with
+/// spaces after it, to one byte longer than [`extensions::mcp::MAX_FILE`].
+/// Returns how many formats took `input`.
+fn marketplace_input(input: &str) -> usize {
+    use extensions::marketplace::{self, Format};
+    let mut took = 0;
+    for format in [Format::ClaudeCode, Format::Codex] {
+        let read = |bytes: Vec<u8>| marketplace::read(format, |_| Ok(bytes));
+        let mut long = input.as_bytes().to_vec();
+        long.resize(long.len().max(extensions::mcp::MAX_FILE + 1), b' ');
+        too_long(read(long));
+        if let Ok(entries) = read(input.as_bytes().to_vec()) {
+            inside(&entries);
+            took += 1;
+        }
+    }
+    took
+}
+
+/// The reader refuses a manifest longer than [`extensions::mcp::MAX_FILE`]
+/// for its length, whatever its bytes say, so it parses none of them.
+fn too_long(
+    read: Result<Vec<extensions::marketplace::Entry>, extensions::marketplace::Error>,
+) {
+    use extensions::marketplace::{Error, Problem};
+    match read {
+        Err(Error::Invalid {
+            problem: Problem::TooLong,
+            ..
+        }) => {}
+        other => panic!("the reader parsed a manifest that is too long: {other:?}"),
+    }
+}
+
+/// Each directory in `entries` is inside the marketplace, as
+/// [`extensions::marketplace::Source::Path`] says: the root, which is empty,
+/// or parts below it, none of them empty, `.`, or `..`.
+fn inside(entries: &[extensions::marketplace::Entry]) {
+    for entry in entries {
+        if let extensions::marketplace::Source::Path(dir) = &entry.source {
+            let below = dir.split('/').all(|part| !matches!(part, "" | "." | ".."));
+            let name = &entry.name;
+            assert!(dir.is_empty() || below, "`{name}` leaves the marketplace: {dir:?}");
+        }
+    }
 }
 
 /// How deeply our JSON reader lets arrays and objects nest, as `MAX_DEPTH`
@@ -6012,6 +6100,32 @@ mod tests {
         for input in &corpus[1..] {
             assert!(plugin_input(input) > 0, "{input:?}");
         }
+    }
+
+    #[test]
+    fn the_marketplace_corpus_reads_in_its_own_format() {
+        let target = TARGETS.iter().find(|t| t.name == "marketplace").unwrap();
+        // Codex refuses Claude Code's bare name under `pluginRoot`, and
+        // Claude Code reads Codex's `local` source as another kind.
+        let took: Vec<usize> = target.corpus.iter().map(|i| marketplace_input(i)).collect();
+        assert_eq!(took, [0, 1, 2]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the reader parsed a manifest that is too long")]
+    fn a_long_manifest_the_reader_parses_is_found() {
+        too_long(Ok(Vec::new()));
+    }
+
+    #[test]
+    #[should_panic(expected = "`p` leaves the marketplace")]
+    fn a_path_out_of_the_marketplace_is_found() {
+        use extensions::marketplace::{Entry, Source};
+        inside(&[Entry {
+            name: "p".to_string(),
+            source: Source::Path("plugins/../../x".to_string()),
+            component: None,
+        }]);
     }
 
     #[test]

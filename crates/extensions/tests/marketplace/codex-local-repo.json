@@ -1,0 +1,13 @@
+{
+  "name": "local-repo",
+  "plugins": [
+    {
+      "name": "my-plugin",
+      "source": {"source": "local", "path": "./plugins/my-plugin"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+      "category": "Productivity"
+    },
+    {"name": "text", "source": "./plugins/text"},
+    {"name": "npm", "source": {"source": "npm", "package": "x"}}
+  ]
+}

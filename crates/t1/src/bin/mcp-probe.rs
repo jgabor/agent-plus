@@ -70,6 +70,21 @@
 //!   seen between two flushes, or between the click and the first, or the
 //!   last and the answer. Then it takes a screenshot as it goes on
 //!   redrawing.
+//!
+//! With `descriptors` as its argument, it notes what its own descriptors
+//! above 2 are, as [`open_descriptors`] gives them, and keeps redrawing the
+//! screen. It clicks at 5 and 5. Once the pointer has made the click's three
+//! reports, the init holds the call's connection to the host until the host
+//! answers, which it does once the screen settles or the time limit passes.
+//! Then the probe calls `launch` for `/mcp-probe descriptors-of launched`,
+//! and prints `beside` and a newline, at which the check runs `/mcp-probe
+//! descriptors-of exec` beside it. Once both have written to [`FIFO`], it
+//! stops redrawing, and waits for both calls' answers. Then it prints
+//! `harness` and what it noted, and the two lines from [`FIFO`], in order,
+//! each line ending in a newline.
+//!
+//! With `descriptors-of` and a name as its arguments, it writes the name and
+//! what its descriptors above 2 are to [`FIFO`], as one line.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -77,7 +92,8 @@
 )]
 
 use guest::mcp::PORT;
-use std::fs;
+use std::ffi::CString;
+use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::PathBuf;
@@ -86,6 +102,10 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 use t1::devices::{Devices, Display, draw};
+
+/// Where each program that `descriptors` starts writes its line, and the
+/// probe reads it.
+const FIFO: &str = "/tmp/descriptors";
 
 /// Each request in `requests`, as the module says.
 fn requests(mut requests: &[u8]) -> Vec<&[u8]> {
@@ -427,6 +447,124 @@ fn launched(argv: &[&str]) -> String {
     )
 }
 
+/// Starts two programs while a click holds its connection to the host, as
+/// the module says, and returns what it prints.
+fn descriptors() -> Vec<u8> {
+    let harness = format!("harness{}", open_descriptors());
+    let path = CString::new(FIFO).unwrap();
+    // SAFETY: the path is a C string that outlives the call.
+    let made = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "{}", io::Error::last_os_error());
+    // Open to write too, so that opening it waits for no writer, and reading
+    // goes on after the first writer closes it.
+    let fifo = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(FIFO)
+        .unwrap();
+    let display = Display::open().unwrap();
+    let devices = Devices::open().unwrap();
+    let (done, finished) = mpsc::channel();
+    let holding = thread::spawn(move || {
+        let clicking = thread::spawn(|| ask(&call("click", r#"{"x":5,"y":5}"#)));
+        devices.read(3).unwrap();
+        let launching = thread::spawn(|| {
+            let command = r#"{"command":["/mcp-probe","descriptors-of","launched"]}"#;
+            ask(&call("launch", command))
+        });
+        io::stdout().write_all(b"beside\n").unwrap();
+        let lines: Vec<String> = (BufReader::new(fifo).lines().take(2))
+            .collect::<io::Result<_>>()
+            .unwrap();
+        done.send(()).unwrap();
+        clicking.join().unwrap();
+        launching.join().unwrap();
+        lines
+    });
+    while finished.try_recv().is_err() {
+        display.flush().unwrap();
+    }
+    let mut lines = holding.join().unwrap();
+    lines.sort();
+    lines.insert(0, harness);
+    lines
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect::<String>()
+        .into_bytes()
+}
+
+/// What each of this process's descriptors above 2 is, each after a space,
+/// as its number, `=`, and then `vsock:` and the host's port it connects
+/// to for a vsock socket, or `vsock` once it has no peer, `socket:` and the
+/// family's number for another socket, or what its link in `/proc` names.
+fn open_descriptors() -> String {
+    let numbers: Vec<i32> = (fs::read_dir("/proc/self/fd").unwrap())
+        .map(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_str()
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    let mut said = String::new();
+    // The descriptor that listed them is closed by now, so it has no link.
+    for fd in numbers.into_iter().filter(|fd| *fd > 2) {
+        let Ok(target) = fs::read_link(format!("/proc/self/fd/{fd}")) else {
+            continue;
+        };
+        let target = target.display().to_string();
+        let what = match target.starts_with("socket:") {
+            true => socket(fd),
+            false => target,
+        };
+        said += &format!(" {fd}={what}");
+    }
+    said
+}
+
+/// What the socket `fd` is, as [`open_descriptors`] says.
+fn socket(fd: i32) -> String {
+    // Linux's number for vsock.
+    const AF_VSOCK: u16 = 40;
+    let own = address(fd, libc::getsockname).unwrap();
+    match u16::from_ne_bytes([own[0], own[1]]) {
+        // A `struct sockaddr_vm` holds the family, two bytes, and the port.
+        AF_VSOCK => match address(fd, libc::getpeername) {
+            Ok(peer) => format!(
+                "vsock:{}",
+                u32::from_ne_bytes(peer[4..8].try_into().unwrap())
+            ),
+            Err(_) => "vsock".to_owned(),
+        },
+        family => format!("socket:{family}"),
+    }
+}
+
+/// The address that `get`, which is `getsockname` or `getpeername`, gives
+/// the socket `fd`, as the kernel writes it.
+fn address(
+    fd: i32,
+    get: unsafe extern "C" fn(
+        libc::c_int,
+        *mut libc::sockaddr,
+        *mut libc::socklen_t,
+    ) -> libc::c_int,
+) -> io::Result<[u8; 128]> {
+    let mut address = [0; 128];
+    let mut length = address.len() as libc::socklen_t;
+    // SAFETY: the kernel writes at most `length` bytes through the address
+    // pointer, which `address` has room for, and the length through the
+    // other, and both are valid for the whole call.
+    match unsafe { get(fd, address.as_mut_ptr().cast(), &mut length) } {
+        0 => Ok(address),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 /// This runs only in the Linux guest.
 #[cfg(not(target_os = "linux"))]
 fn main() {}
@@ -464,6 +602,16 @@ fn main() {
     }
     if argument == "batch" {
         io::stdout().write_all(&batch()).unwrap();
+        return;
+    }
+    if argument == "descriptors" {
+        io::stdout().write_all(&descriptors()).unwrap();
+        return;
+    }
+    if argument == "descriptors-of" {
+        let name = std::env::args().nth(2).unwrap();
+        // One write, which reaches the reader whole beside the other's.
+        fs::write(FIFO, format!("{name}{}\n", open_descriptors())).unwrap();
         return;
     }
     let reports: usize = argument.parse().unwrap();

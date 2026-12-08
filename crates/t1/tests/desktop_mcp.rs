@@ -14,7 +14,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use extensions::json::{self, Value};
 use guest::mcp::MAX_BODY;
-use guest::protocol::{Start, ToGuest};
+use guest::protocol::{Exec, Start, ToGuest};
 use std::fs;
 use std::io::BufRead;
 use std::time::Duration;
@@ -45,9 +45,16 @@ fn call(id: u32, tool: &str, arguments: &str) -> String {
 }
 
 /// Starts `/mcp-probe` with `argument` as the harness, on a machine with a
-/// desktop if `desktop`, with `files` beside it. Returns its status, what it
-/// printed, and its standard error.
-fn boot(desktop: bool, argument: &str, files: &[Entry]) -> (Option<u8>, Vec<u8>, String) {
+/// desktop if `desktop`, with `files` beside it. Once the harness prints
+/// `beside` on a line of its own, `beside` runs beside it, if given, as `ap
+/// exec` runs a command. Returns the harness's status, what it printed, and
+/// its standard error.
+fn boot(
+    desktop: bool,
+    argument: &str,
+    files: &[Entry],
+    beside: Option<&[&str]>,
+) -> (Option<u8>, Vec<u8>, String) {
     let image = fs::read(kernel::vmlinux()).unwrap();
     let init = fs::read(guest_binary::ap()).unwrap();
     let probe = fs::read(guest_binary::build("mcp-probe")).unwrap();
@@ -80,8 +87,22 @@ fn boot(desktop: bool, argument: &str, files: &[Entry]) -> (Option<u8>, Vec<u8>,
         input: desktop.then_some(&input),
     };
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let mut beside = beside.map(|argv| Exec {
+        argv: argv.iter().map(|arg| arg.as_bytes().to_vec()).collect(),
+        terminal: None,
+    });
+    let asked = |stdout: &[u8]| {
+        stdout
+            .split(|byte| *byte == b'\n')
+            .any(|line| line == b"beside")
+    };
     let on_report = |report: Report| match report {
-        Report::Stdout(bytes) => stdout.extend_from_slice(bytes),
+        Report::Stdout(bytes) => {
+            stdout.extend_from_slice(bytes);
+            if let Some(exec) = beside.take_if(|_| asked(&stdout)) {
+                input.send_exec(1, &ToGuest::Exec(exec)).unwrap();
+            }
+        }
         Report::Stderr(bytes) => stderr.extend_from_slice(bytes),
         _ => {}
     };
@@ -209,7 +230,7 @@ fn a_program_in_the_guest_calls_each_pixel_level_tool_through_the_built_in_serve
         },
     ];
     // The pointer makes 20 reports, and the keyboard 20.
-    let (status, stdout, stderr) = boot(true, "40", &files);
+    let (status, stdout, stderr) = boot(true, "40", &files, None);
     let (answers, rest) = frames(&stdout, "answer");
     let (events, rest) = frames(rest, "events");
     assert_eq!(
@@ -362,7 +383,7 @@ const UNSETTLED: &str = "Done. The screen was still changing when the time limit
 // spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.
 #[test]
 fn a_pixel_tool_returns_once_the_screen_settles_or_at_the_limit_and_says_which() {
-    let (status, stdout, stderr) = boot(true, "settle", &[]);
+    let (status, stdout, stderr) = boot(true, "settle", &[], None);
     let (answers, rest) = frames(&stdout, "answer");
     let (times, rest) = frames(rest, "times");
     assert_eq!(
@@ -494,7 +515,7 @@ fn a_program_in_the_guest_lists_the_windows_and_captures_each_through_the_built_
         mode: 0o755,
         contents: &client,
     });
-    let (status, stdout, stderr) = boot(true, "windows", &files);
+    let (status, stdout, stderr) = boot(true, "windows", &files, None);
     let (answers, rest) = frames(&stdout, "answer");
     assert_eq!(
         (status, answers.len(), rest),
@@ -592,7 +613,7 @@ fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_
         mode: 0o755,
         contents: &client,
     });
-    let (status, stdout, stderr) = boot(true, "launch", &files);
+    let (status, stdout, stderr) = boot(true, "launch", &files, None);
     let (first, rest) = frames(&stdout, "answer");
     let (launched, rest) = frames(rest, "launched");
     let (answers, rest) = frames(rest, "answer");
@@ -694,7 +715,7 @@ fn an_x11_app_opens_a_window_through_xwayland_once_the_desktop_has_started() {
         mode: 0o755,
         contents: &client,
     });
-    let (status, stdout, stderr) = boot(true, "x11", &files);
+    let (status, stdout, stderr) = boot(true, "x11", &files, None);
     let printed = String::from_utf8_lossy(&stdout);
     // The client exits with 2 when it can't connect.
     let rest = (stdout.strip_prefix(b"early 2\n")).unwrap_or_else(|| panic!("{printed}\n{stderr}"));
@@ -740,7 +761,7 @@ fn a_program_in_the_guest_clicks_and_types_into_a_window_with_one_batch_call() {
         mode: 0o755,
         contents: &client,
     });
-    let (status, stdout, stderr) = boot(true, "batch", &files);
+    let (status, stdout, stderr) = boot(true, "batch", &files, None);
     let (answers, rest) = frames(&stdout, "answer");
     let (client, rest) = frames(rest, "client");
     assert_eq!(
@@ -792,12 +813,32 @@ fn a_program_in_the_guest_clicks_and_types_into_a_window_with_one_batch_call() {
     );
 }
 
+/// The init's connections to the host stay its own: the harness, a command
+/// beside it, and a program that `launch` starts hold none of them, though
+/// the init holds a computer-use call's connection as it starts the two.
+#[test]
+fn no_program_the_init_starts_holds_its_connections_to_the_host() {
+    let beside = ["/mcp-probe", "descriptors-of", "exec"];
+    let (status, stdout, stderr) = boot(true, "descriptors", &[], Some(&beside));
+    let said = String::from_utf8_lossy(&stdout);
+    assert_eq!(status, Some(0), "{said}\n{stderr}");
+    let names: Vec<&str> = (said.lines())
+        .map(|line| line.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["beside", "harness", "exec", "launched"],
+        "{said}\n{stderr}"
+    );
+    assert!(!said.contains("=vsock"), "{said}");
+}
+
 /// SPEC.md's `Agents calling agents` serves the server in every guest. Only
 /// the `desktop` tier serves it until the tools for calling agents come, so
 /// this check holds what every other tier does today, not the contract.
 #[test]
 fn a_run_with_no_desktop_serves_nothing_on_the_server_s_port() {
-    let (status, stdout, stderr) = boot(false, "absent", &[]);
+    let (status, stdout, stderr) = boot(false, "absent", &[], None);
     let said = String::from_utf8_lossy(&stdout);
     assert_eq!(status, Some(0), "{said}\n{stderr}");
     assert_eq!(said, "absent ConnectionRefused\n", "{stderr}");

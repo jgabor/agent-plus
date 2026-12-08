@@ -617,9 +617,11 @@ pub fn rename_unless_there(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Opens a connection to `port` on the host. It is close-on-exec, so no
+/// program that this process starts holds it.
 pub fn connect_to_host(port: u32) -> io::Result<File> {
     // SAFETY: this call takes no pointers.
-    let fd = checked(unsafe { socket(AF_VSOCK, SOCK_STREAM, 0) })?;
+    let fd = checked(unsafe { socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0) })?;
     // SAFETY: `socket` returned a new descriptor that nothing else owns.
     let stream = unsafe { File::from_raw_fd(fd) };
     let address = VsockAddress {

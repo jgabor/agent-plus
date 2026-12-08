@@ -252,7 +252,9 @@ fn usage_shows_each_flag_that_run_takes() {
     shown.sort_unstable();
     let spec = include_str!("../../../SPEC.md");
     let sentence = spec.split("**Flags.** `ap run` takes ").nth(1).unwrap();
-    let sentence = sentence.split(". ").next().unwrap();
+    // No flag has a period, so the first ends the sentence, at a line's end
+    // or not.
+    let sentence = sentence.split('.').next().unwrap();
     let mut taken: Vec<&str> = (sentence.split('`').skip(1).step_by(2))
         .map(|flag| flag.split('=').next().unwrap())
         .collect();

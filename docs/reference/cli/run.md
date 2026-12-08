@@ -179,11 +179,12 @@ and its network. It goes on when `ap run` resumes.
   control commands. Queries that report only your terminal's own state,
   such as the cursor's position, pass.
 - When the guest asks to open a URL, such as a sign-in page, `ap run`
-  asks you first, on the bottom line of your terminal. No is the default,
-  and the first key you type answers. It asks only for a URL that starts
-  with `https://` and a host. On yes, it opens the URL with your host's
-  opener. When the URL names a callback on `localhost`, as sign-in pages
-  do, `ap` forwards that one connection into the guest.
+  asks you first, on the bottom line of your terminal. The question is
+  white on black, in colors that output from the guest can't change. No
+  is the default, and the first key you type answers. It asks only for a
+  URL that starts with `https://` and a host. On yes, it opens the URL
+  with your host's opener. When the URL names a callback on `localhost`,
+  as sign-in pages do, `ap` forwards that one connection into the guest.
 - When the run ends, it lists on standard error the hosts that `NETWORK`
   blocked, each with the rule that would allow it, up to 100 hosts. It
   never asks during the run, and never adds a rule itself.

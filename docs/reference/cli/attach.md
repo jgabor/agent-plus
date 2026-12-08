@@ -50,6 +50,15 @@ For an interactive run:
 Ending `ap attach` in any way, such as by closing its terminal, leaves the
 run running.
 
+With `--gui`:
+
+- If the window can't open, `ap attach` says why, and stays attached.
+- Closing the window leaves the run running, and `ap attach` attached.
+  Ending `ap attach` closes its window, and the run goes on.
+- The window of `ap run --gui` and the window of each `ap attach --gui`
+  can be open at once. Each shows the same screen, and your pointer and
+  keys in each reach the desktop.
+
 ## Output
 
 `ap attach` shows the run's screen or output, as the table above says.

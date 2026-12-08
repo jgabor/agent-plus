@@ -3337,6 +3337,24 @@ fn a_rebuild_reuses_the_locked_commit_and_update_resolves_it_again() {
     let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
     assert!(remote.server.requests() > 0);
 
+    // An update while the remote is still at the locked commit resolves it
+    // again, and keeps the layer.
+    let requests = remote.server.requests();
+    let output = scratch.ap(&dir, &["update"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        layer_lines(&out).contains(&("hit".to_string(), label.clone())),
+        "{out}"
+    );
+    assert!(remote.server.requests() > requests);
+    let image = layer_image(&scratch, "notes", &label);
+    check_clone(
+        &unpacked(&scratch, &image, "/home/agent/git/tools"),
+        &remote.work,
+        &locked,
+    );
+
     let moved = remote.advance("three\n");
     rebuild_hits(&scratch, &dir, &remote.server);
     assert_eq!(

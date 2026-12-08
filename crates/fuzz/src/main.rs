@@ -1672,34 +1672,6 @@ const TARGETS: [Target; 34] = [
         ],
     },
     Target {
-        name: "screens",
-        check: |input| {
-            screens_input(input);
-        },
-        corpus: &[
-            "",
-            // The whole screen.
-            "\0\0\0\0\0\0\0\0\0\x05\0\0\x20\x03\0\0",
-            // Two changes, the second at the screen's bottom right corner.
-            concat!(
-                "\x0a\0\0\0\x14\0\0\0\x1e\0\0\0\x28\0\0\0",
-                "\u{f6}\x04\0\0\x16\x03\0\0\x0a\0\0\0\x0a\0\0\0",
-            ),
-            // A change, then one just past the screen's right edge.
-            concat!(
-                "\x0a\0\0\0\x14\0\0\0\x1e\0\0\0\x28\0\0\0",
-                "\0\x05\0\0\0\0\0\0\x01\0\0\0\x01\0\0\0",
-            ),
-        ],
-        words: &[
-            "\0\0\0\0",
-            "\0\x05\0\0",
-            "\x20\x03\0\0",
-            "\u{ff}\u{ff}\u{ff}\u{ff}",
-            "\x01\0\0\0",
-        ],
-    },
-    Target {
         name: "blit",
         check: |input| {
             blit_input(input);
@@ -1930,6 +1902,34 @@ const TARGETS: [Target; 34] = [
             "../",
             "..",
             "/",
+        ],
+    },
+    Target {
+        name: "screens",
+        check: |input| {
+            screens_input(input);
+        },
+        corpus: &[
+            "",
+            // The whole screen.
+            "\0\0\0\0\0\0\0\0\0\x05\0\0\x20\x03\0\0",
+            // Two changes, the second at the screen's bottom right corner.
+            concat!(
+                "\x0a\0\0\0\x14\0\0\0\x1e\0\0\0\x28\0\0\0",
+                "\u{f6}\x04\0\0\x16\x03\0\0\x0a\0\0\0\x0a\0\0\0",
+            ),
+            // A change, then one just past the screen's right edge.
+            concat!(
+                "\x0a\0\0\0\x14\0\0\0\x1e\0\0\0\x28\0\0\0",
+                "\0\x05\0\0\0\0\0\0\x01\0\0\0\x01\0\0\0",
+            ),
+        ],
+        words: &[
+            "\0\0\0\0",
+            "\0\x05\0\0",
+            "\x20\x03\0\0",
+            "\u{ff}\u{ff}\u{ff}\u{ff}",
+            "\x01\0\0\0",
         ],
     },
 ];

@@ -135,7 +135,9 @@ fn chromium_trusts_the_run_s_authority_and_serves_devtools() {
     // `/tmp`, which is in memory too.
     assert!(
         lines.get(2).is_some_and(|line| line.starts_with("browser ")
-            && line.split(' ').any(|flag| flag == "--disable-dev-shm-usage")),
+            && line
+                .split(' ')
+                .any(|flag| flag == "--disable-dev-shm-usage")),
         "{stdout}{stderr}"
     );
     // Chromium got the upstream's answer, a 404, so it trusted the

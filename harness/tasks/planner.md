@@ -82,7 +82,7 @@ Draft model: `claude-fable-5-2`, at effort `high`
      target/held.json target/next.json
    ```
 
-   If the count is 15 or more, say so and stop.
+   If the count is 10 or more, say so and stop.
 6. Find the parent: the open issue that has an `auto:*` label, no
    `answer-needed` label, and a line in its body that reads `Milestone:
    <name>.`, with your milestone's name. Search with `gh issue list --state
@@ -160,7 +160,7 @@ Draft model: `claude-fable-5-2`, at effort `high`
       -F sub_issue_id="$(gh api 'repos/{owner}/{repo}/issues/<n>' --jq .id)" &&
       gh issue edit <n> --add-label <the parent's auto:* label>
     ```
-11. File or adopt at most the smaller of 15 minus the sum from step 5, and 5
+11. File or adopt at most the smaller of 10 minus the sum from step 5, and 5
     minus the count from step 7. File each new one as a sub-issue of the
     parent, with `gh issue create --parent <parent>`. Follow Issues in
     AGENTS.md:

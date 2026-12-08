@@ -654,23 +654,30 @@ fn an_abandoned_issue_does_not_hold_its_paths() {
 
 #[test]
 fn entries_are_in_number_order_up_to_the_free_slots() {
-    let issues: Vec<String> = (5..22)
+    let issues: Vec<String> = (5..17)
         .rev()
         .map(|number| open(number, &["auto:merge"], &format!("`p{number}`")))
         .collect();
-    assert_eq!(listed("slots-free", &issues), (5..20).collect::<Vec<_>>());
+    assert_eq!(listed("slots-free", &issues), (5..15).collect::<Vec<_>>());
 
     let mut one_held = issues.clone();
     one_held.push(claimed(2, "`z`"));
-    assert_eq!(listed("slots-one", &one_held), (5..19).collect::<Vec<_>>());
+    assert_eq!(listed("slots-one", &one_held), (5..14).collect::<Vec<_>>());
 
-    let mut full = issues;
-    full.extend(
+    // `count` claims, numbered below and above the open issues.
+    let held = |count| {
         [1, 2, 3, 4]
             .into_iter()
-            .chain(22..33)
-            .map(|number| claimed(number, &format!("`q{number}`"))),
-    );
+            .chain(17..)
+            .take(count)
+            .map(|number| claimed(number, &format!("`q{number}`")))
+    };
+    let mut nine_held = issues.clone();
+    nine_held.extend(held(9));
+    assert_eq!(listed("slots-nine", &nine_held), vec![5]);
+
+    let mut full = issues;
+    full.extend(held(10));
     assert_eq!(listed("slots-full", &full), Vec::<u64>::new());
 }
 
@@ -933,13 +940,13 @@ fn a_mac_has_two_worker_slots() {
 
 #[test]
 fn a_claim_takes_a_slot_only_on_its_own_host() {
-    let mut issues: Vec<String> = (5..20)
+    let mut issues: Vec<String> = (5..15)
         .map(|number| open(number, &["auto:merge"], &format!("`p{number}`")))
         .collect();
     issues.push(claimed_on_a_mac(2, "`z`"));
     assert_eq!(
         on_each_host("host-mac-held", &issues),
-        ((5..20).collect(), vec![])
+        ((5..15).collect(), vec![])
     );
     let linux_held = [claimed(2, "`z`"), open(7, MAC, "`a`"), open(8, MAC, "`b`")];
     assert_eq!(

@@ -87,7 +87,7 @@ impl Id {
 /// An ID displays as the JSON that a message carries it as.
 impl fmt::Display for Id {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str(&fields::write(&self.value()).ok_or(fmt::Error)?)
+        formatter.write_str(&json::text(&self.value(), json::Layout::Compact))
     }
 }
 

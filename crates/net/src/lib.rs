@@ -171,6 +171,10 @@ pub enum Proxied<'a> {
     /// Refused, because the real destination is a loopback or unspecified
     /// address that no `+` rule for [`YOUR_HOST`] reaches.
     Loopback,
+    /// Refused, because the real destination is a cloud metadata address
+    /// that a host or URL rule, or a harness host, would allow, where no IP
+    /// rule matches it and the default is `-`.
+    Metadata,
 }
 
 impl Proxied<'_> {
@@ -182,7 +186,7 @@ impl Proxied<'_> {
                 by: By::Rule(rule), ..
             }) => !matches!(rule.destination, Destination::Address { .. }),
             Proxied::Harness => true,
-            Proxied::Decided(_) | Proxied::Loopback => false,
+            Proxied::Decided(_) | Proxied::Loopback | Proxied::Metadata => false,
         }
     }
 
@@ -190,7 +194,7 @@ impl Proxied<'_> {
         match self {
             Proxied::Decided(decision) => decision.sign == Sign::Allow,
             Proxied::Harness => true,
-            Proxied::Loopback => false,
+            Proxied::Loopback | Proxied::Metadata => false,
         }
     }
 }
@@ -199,7 +203,9 @@ impl Proxied<'_> {
 /// destination: by `network`'s rules and default, with `harness` as the
 /// harness's hosts. A harness host is allowed wherever no rule decides. A
 /// loopback or unspecified address is refused, unless the connection is to
-/// [`YOUR_HOST`] and a `+` rule for that name decides it.
+/// [`YOUR_HOST`] and a `+` rule for that name decides it. A host or URL
+/// rule, or a harness host, never allows a cloud metadata address, so the
+/// IP rules decide a connection to one, or else the default.
 pub fn proxied<'a>(network: &'a Network, harness: &[&str], connection: &Connection) -> Proxied<'a> {
     proxied_at(network, harness, &Asked::from(connection))
 }
@@ -249,14 +255,55 @@ fn proxied_at<'a>(network: &'a Network, harness: &[&str], connection: &Asked) ->
     if loopback {
         return Proxied::Loopback;
     }
-    let decision = decision(&network.rules, network.default, connection);
+    let decided = decision(&network.rules, network.default, connection);
     let harness_host = name
         .as_deref()
         .is_some_and(|name| harness.iter().any(|host| host.eq_ignore_ascii_case(name)));
-    match decision.by {
+    let proxied = match decided.by {
         By::Default if harness_host => Proxied::Harness,
-        _ => Proxied::Decided(decision),
+        _ => Proxied::Decided(decided),
+    };
+    match connection.address {
+        Some(address) if proxied.allows() && proxied.by_name() && metadata(address) => {
+            let alone = Asked {
+                name: None,
+                request: None,
+                ..*connection
+            };
+            match decision(&network.rules, network.default, &alone) {
+                by_address if by_address.sign == Sign::Allow => Proxied::Decided(by_address),
+                _ => Proxied::Metadata,
+            }
+        }
+        _ => proxied,
     }
+}
+
+/// The addresses outside the link-local blocks where clouds serve metadata
+/// or credentials, as SPEC.md's NETWORK says under **Cloud metadata**:
+/// Alibaba Cloud's, Azure's platform address, AWS's for an instance and for
+/// EKS Pod Identity, Google Cloud's, Oracle Cloud's, Akamai's, and
+/// Scaleway's.
+const METADATA: [IpAddr; 8] = [
+    IpAddr::V4(Ipv4Addr::new(100, 100, 100, 200)),
+    IpAddr::V4(Ipv4Addr::new(168, 63, 129, 16)),
+    IpAddr::V6(Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)),
+    IpAddr::V6(Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x23)),
+    IpAddr::V6(Ipv6Addr::new(0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254)),
+    IpAddr::V6(Ipv6Addr::new(0xfd00, 0xc1, 0, 0, 0, 0, 0xa9fe, 0xa9fe)),
+    IpAddr::V6(Ipv6Addr::new(0xfd00, 0xa9fe, 0xa9fe, 0, 0, 0, 0, 1)),
+    IpAddr::V6(Ipv6Addr::new(0xfd00, 0x42, 0, 0, 0, 0, 0, 0x42)),
+];
+
+/// Whether `address` is a cloud metadata address: a link-local one, or one
+/// of [`METADATA`], in either family or IPv4-mapped.
+fn metadata(address: IpAddr) -> bool {
+    let address = address.to_canonical();
+    let link_local = match address {
+        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_unicast_link_local(),
+    };
+    link_local || METADATA.contains(&address)
 }
 
 /// Whether `network` has URL rules for `name`, so that the proxy reads
@@ -288,31 +335,49 @@ pub fn narrowed(network: &Network, harness: &[&str], name: &str, port: u16) -> b
     })
 }
 
-/// Whether the proxy may open `connection`, to a host with URL rules, as
-/// [`proxied`] decides it: because it allows the connection before any
-/// request, or would allow a request for the path of one of its `+` URL
-/// rules. Each request on it is decided again.
-pub fn could_request(network: &Network, harness: &[&str], connection: &Connection) -> bool {
-    if proxied(network, harness, connection).allows() {
-        return true;
+/// How the proxy decides whether it may open `connection`, to a host with
+/// URL rules, before any request, as [`proxied`] decides it. It may when it
+/// allows the connection before any request, or would allow a request for
+/// the path of one of its `+` URL rules. It refuses the connection as cloud
+/// metadata when such a request would be, and else as before any request.
+/// Each request on it is decided again. For a host without URL rules, it
+/// is what [`proxied`] decides.
+pub fn could_request<'a>(
+    network: &'a Network,
+    harness: &[&str],
+    connection: &Connection,
+) -> Proxied<'a> {
+    let opened = proxied(network, harness, connection);
+    if opened.allows() {
+        return opened;
     }
     let name = normal_host(connection.name.unwrap_or_default());
-    (network.rules.iter()).any(|rule| match &rule.destination {
-        Destination::Url {
+    let mut refused = opened;
+    for rule in &network.rules {
+        let Destination::Url {
             scheme, host, path, ..
-        } if rule.sign == Sign::Allow && *host == name => {
-            let request = Request {
-                scheme: *scheme,
-                target: path,
-            };
-            let connection = Connection {
-                request: Some(request),
-                ..*connection
-            };
-            proxied(network, harness, &connection).allows()
+        } = &rule.destination
+        else {
+            continue;
+        };
+        if rule.sign != Sign::Allow || *host != name {
+            continue;
         }
-        _ => false,
-    })
+        let request = Request {
+            scheme: *scheme,
+            target: path,
+        };
+        let connection = Connection {
+            request: Some(request),
+            ..*connection
+        };
+        match proxied(network, harness, &connection) {
+            allowed if allowed.allows() => return allowed,
+            Proxied::Metadata => refused = Proxied::Metadata,
+            _ => {}
+        }
+    }
+    refused
 }
 
 /// Whether `network`, with `harness` as the harness's hosts, could allow a

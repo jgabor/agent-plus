@@ -1,0 +1,35 @@
+issue = 1870
+pr = 2089
+commit = "47dafce8d79968a000d50f13467c9f07c37a7fc4"
+base = "792ecc99b5249ca691c67bc09fb39a73861f7a38"
+date = "2026-12-08"
+host = "linux-x86_64"
+spec = { proven = 1136, promises = 1486 }
+journey = { passing = 14, steps = 20 }
+reason = ""
+
+[budgets]
+binary_bytes = 10081232
+boot_ms = 114.99
+desktop_idle_mib = 0.13
+idle_mib = 50.15
+kernel_bytes = 15654944
+noop_build_ms = 1.35
+os_bytes = 183574528
+run_ms = 139.97
+version_ms = 0.27
+
+[seconds]
+slot = 0.0
+place = 0.0
+activity_lock = 0.0
+start = 5.8
+lint = 20.1
+tests = 409.6
+journey = 479.5
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 1.1, 5 = 20.6, 6 = 0.1, 7 = 0.4, 8 = 50.0, 9 = 0.7, 10 = 5.0, 11 = 6.8, 14 = 16.2, 15 = 3.0, 16 = 361.7, 17 = 0.0 }
+programs = [{ package = "xtask", name = "tests/gaps.rs", seconds = 103.1, tests = 10, longest = { name = "a_step_that_spends_is_a_gap_unless_the_nightly_job_passed_it", seconds = 103.1 }, sum = 560.1 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 102.6, tests = 57, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 80.0 }, sum = 1288.9 }, { package = "xtask", name = "tests/bench.rs", seconds = 100.8, tests = 68, longest = { name = "score_counts_the_budgets_met", seconds = 71.2 }, sum = 821.0 }, { package = "xtask", name = "tests/merge_refresh.rs", seconds = 100.5, tests = 78, longest = { name = "refresh::a_refresh_keeps_a_pr_that_github_fails_after_its_proof", seconds = 50.2 }, sum = 1465.5 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 99.5, tests = 37, longest = { name = "mains_xtask::a_checkout_with_changes_under_xtask_proves_a_pr_with_the_xtask_of_main", seconds = 82.4 }, sum = 927.9 }, { package = "xtask", name = "tests/base.rs", seconds = 84.3, tests = 34, longest = { name = "a_change_to_an_adapter_path_runs_t2", seconds = 75.3 }, sum = 1214.6 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 83.5, tests = 35, longest = { name = "slot::a_label_the_checks_do_not_read_can_change_during_the_proof", seconds = 72.5 }, sum = 889.0 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 83.3, tests = 23, longest = { name = "timeout::a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout", seconds = 81.1 }, sum = 933.1 }, { package = "xtask", name = "tests/floors.rs", seconds = 72.7, tests = 32, longest = { name = "a_crate_that_builds_c_fails", seconds = 47.8 }, sum = 1059.6 }, { package = "xtask", name = "tests/nightly.rs", seconds = 61.5, tests = 99, longest = { name = "a_mutant_over_the_memory_limit_takes_only_its_own_processes", seconds = 37.8 }, sum = 865.7 }]
+
+[downloads]
+layers = 4
+files = 4

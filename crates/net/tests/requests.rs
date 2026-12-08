@@ -91,7 +91,7 @@ fn connection<'a>(name: &'a str, address: &str) -> Connection<'a> {
 #[test]
 fn a_connection_to_a_host_with_url_rules_opens_when_some_request_could_be_allowed() {
     let opens = |lines: &str, name: &str, address: &str| {
-        could_request(&network(lines), &[], &connection(name, address))
+        could_request(&network(lines), &[], &connection(name, address)).allows()
     };
     let only = "NETWORK -\nNETWORK +https://api.example.com/v1\n";
     assert!(opens(only, "api.example.com", "192.0.2.7"));

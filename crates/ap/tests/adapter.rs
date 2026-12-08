@@ -1391,6 +1391,7 @@ fn worked_example(harness: agentfile::Harness, url: &str) -> String {
             other => format!("{other:?}"),
         },
         net::Proxied::Loopback => "loopback".to_owned(),
+        net::Proxied::Metadata => "metadata".to_owned(),
     }
 }
 

@@ -937,7 +937,7 @@ fn allowed(
                 request: None,
             };
             if requests {
-                return could_request(network, harness, &connection);
+                return could_request(network, harness, &connection).allows();
             }
             let decided = proxied(network, harness, &connection);
             let allows = decided.allows();

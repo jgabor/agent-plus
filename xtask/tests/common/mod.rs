@@ -196,10 +196,11 @@ pub fn ps_stat(pid: &str) -> Option<String> {
 }
 
 /// Whether a process whose state `ps` reads as `stat` hasn't exited. One
-/// that has is a zombie, `Z`, until it is reaped.
+/// that has is a zombie, `Z`, until it is reaped, and on Linux then dead,
+/// `X`, until the kernel releases it.
 #[allow(dead_code, reason = "each test binary uses only some of this module")]
 pub fn alive(stat: &str) -> bool {
-    !stat.trim_start().starts_with('Z')
+    !stat.trim_start().starts_with(['Z', 'X'])
 }
 
 /// Kills a child as the test ends, also when the test fails first.

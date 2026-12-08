@@ -1825,6 +1825,12 @@ from a root `plugin.json`. Each component goes where that format keeps it:
   that a server or a hook runs is still there. `ap` takes out each file and
   folder that the harness would read a component from, and puts there the
   components of the neutral model.
+- In a plugin in the harness's own format, which `ap` installs as it is, a
+  symlink at or above a file or folder where that format keeps a component
+  by default, such as `hooks -> elsewhere`, or in such a folder, such as
+  `skills/<name> -> elsewhere`, is an error that names it, because `ap`
+  reads no component through a symlink. A symlink inside a skill's folder
+  is a file of the skill, and stays.
 - A plugin rendered for Codex whose name a root `plugin.json` can't have is
   an error that names it.
 - In a plugin's MCP servers, `${CLAUDE_PLUGIN_ROOT}` and

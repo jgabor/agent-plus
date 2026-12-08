@@ -484,7 +484,12 @@ directory) and writes an image into the local store.
   Codex's working directory is in a linked git worktree whose `.git` file
   points into a share's main checkout, Codex takes the hooks for each
   `.codex` directory it loads from the worktree from the main checkout's
-  `.codex` at the same relative path, and none from the worktree's own. The
+  `.codex` at the same relative path, and none from the worktree's own.
+  Codex loads the worktree's own configuration and rules, and none of the
+  main checkout's. When the worktree's `.git` file points nowhere in the
+  guest, as when only the worktree is shared, Codex treats it as a checkout
+  that isn't linked. So it loads the worktree's own configuration, hooks,
+  and rules, and none of the main checkout's. The
   Codex adapter also passes `--dangerously-bypass-hook-trust`, so in a
   headless and an interactive run, Codex runs a hook from a share that is its
   working directory without asking you to review it. Such a hook runs outside

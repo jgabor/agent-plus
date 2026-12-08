@@ -795,6 +795,9 @@ fn the_codex_adapter_adds_no_directory_to_a_read_only_sandbox() {
 
 // spec(Run): When Codex's working directory isn't in a linked git worktree, Codex loads none of them from a trusted share that doesn't hold that directory.
 // spec(Run): When Codex's working directory is in a linked git worktree whose `.git` file points into a share's main checkout, Codex takes the hooks for each `.codex` directory it loads from the worktree from the main checkout's `.codex` at the same relative path, and none from the worktree's own.
+// spec(Run): Codex loads the worktree's own configuration and rules, and none of the main checkout's.
+// spec(Run): When the worktree's `.git` file points nowhere in the guest, as when only the worktree is shared, Codex treats it as a checkout that isn't linked.
+// spec(Run): So it loads the worktree's own configuration, hooks, and rules, and none of the main checkout's.
 #[test]
 fn the_codex_adapter_points_at_no_shares_codex_directory() {
     // Real Codex decides which share's `.codex` it loads in T2. This checks

@@ -121,6 +121,14 @@ fn tool_outputs(upstream: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Removes the requests that the fake upstream in `upstream` kept, so that
+/// only the next run's are left.
+fn forget_requests(upstream: &Path) {
+    for request in fs::read_dir(upstream.join("requests")).unwrap() {
+        fs::remove_file(request.unwrap().path()).unwrap();
+    }
+}
+
 /// Builds a Codex agent with `MODE <word>`, and has a headless Codex in its
 /// run, with the adapter's arguments for `mode`, run the tool the fake
 /// upstream, as its model, asks for. Fails unless the tool wrote `tool-ran`
@@ -300,9 +308,7 @@ fn what_sets_a_codex_subagents_effort() {
         let spawn =
             format!(r#"{{"task_name":"helper","message":"Help.","fork_turns":"none"{asked}}}"#);
         fs::write(upstream.join("spawn"), spawn).unwrap();
-        for request in fs::read_dir(upstream.join("requests")).unwrap() {
-            fs::remove_file(request.unwrap().path()).unwrap();
-        }
+        forget_requests(&upstream);
         let mut arguments = ap::adapter::codex::arguments(
             pin("codex").version,
             model,
@@ -419,6 +425,38 @@ const LINK_WORKTREE: &str = "mkdir -p \"$0/.git/worktrees/worktree\" \"$1\" \
      && echo 'ref: refs/heads/worktree' > HEAD && echo ../.. > commondir \
      && echo \"$1/.git\" > gitdir";
 
+/// Makes `worktree` a worktree linked to the main checkout `main` in the run
+/// `name`, and gives each of `directories` a `.codex` with a hook of its
+/// own, which [`hook_ran`] sees.
+fn link_with_hooks(
+    scratch: &Scratch,
+    name: &str,
+    main: &str,
+    worktree: &str,
+    directories: &[String],
+) {
+    let set_up = format!(
+        "{LINK_WORKTREE} && shift && while [ $# -gt 0 ]; do mkdir -p \"$1/.codex\" \
+         && printf %s \"$2\" > \"$1/.codex/hooks.json\" && shift 2; done"
+    );
+    let mut args = vec!["exec", name, "sh", "-c", &set_up, main, worktree];
+    let hooks: Vec<String> = (directories.iter())
+        .map(|directory| HOOK.replace("$0", &format!("{directory}-hook-ran")))
+        .collect();
+    for (directory, hook) in directories.iter().zip(&hooks) {
+        args.extend([directory.as_str(), hook.as_str()]);
+    }
+    let made = scratch.ap(&args);
+    assert_eq!(made.status.code(), Some(0), "{made:?}");
+}
+
+/// Whether the hook that [`link_with_hooks`] gave `directory` has run in the
+/// run `name` since the last call.
+fn hook_ran(scratch: &Scratch, name: &str, directory: &str) -> bool {
+    let ran = format!("{directory}-hook-ran");
+    scratch.ap(&["exec", name, "rm", &ran]).status.success()
+}
+
 // spec(Run): When Codex's working directory isn't in a linked git worktree, Codex loads none of them from a trusted share that doesn't hold that directory.
 #[test]
 fn codex_loads_nothing_from_a_share_that_isnt_its_working_directory() {
@@ -491,19 +529,7 @@ fn codex_takes_a_linked_worktrees_hooks_from_its_main_checkout() {
     let dot_codexes =
         [main, worktree].map(|checkout| [checkout.to_owned(), format!("{checkout}/sub")]);
     let dot_codexes = dot_codexes.as_flattened();
-    let set_up = format!(
-        "{LINK_WORKTREE} && shift && while [ $# -gt 0 ]; do mkdir -p \"$1/.codex\" \
-         && printf %s \"$2\" > \"$1/.codex/hooks.json\" && shift 2; done"
-    );
-    let mut args = vec!["exec", &name, "sh", "-c", &set_up, main, worktree];
-    let hooks: Vec<String> = (dot_codexes.iter())
-        .map(|directory| HOOK.replace("$0", &format!("{directory}-hook-ran")))
-        .collect();
-    for (directory, hook) in dot_codexes.iter().zip(&hooks) {
-        args.extend([directory.as_str(), hook.as_str()]);
-    }
-    let made = scratch.ap(&args);
-    assert_eq!(made.status.code(), Some(0), "{made:?}");
+    link_with_hooks(&scratch, &name, main, worktree, dot_codexes);
     // At the worktree's root, Codex loads its `.codex` there, and takes the
     // main checkout's root hooks for it. With no `.codex` at the root, from
     // `sub`, it loads only `sub`'s, and takes only the main checkout's
@@ -520,9 +546,84 @@ fn codex_takes_a_linked_worktrees_hooks_from_its_main_checkout() {
         arguments.extend(ap::adapter::codex::workspace(&[main, worktree], Mode::Full));
         let shown = exec_codex(&scratch, &name, port, arguments);
         for directory in dot_codexes {
-            let ran = scratch.ap(&["exec", &name, "rm", &format!("{directory}-hook-ran")]);
+            let ran = hook_ran(&scratch, &name, directory);
             let case = format!("working directory {cwd}, hook from {directory}");
-            assert_eq!(ran.status.success(), *directory == takes, "{case}: {shown}");
+            assert_eq!(ran, *directory == takes, "{case}: {shown}");
+        }
+    }
+}
+
+// spec(Run): Codex loads the worktree's own configuration and rules, and none of the main checkout's.
+// spec(Run): When the worktree's `.git` file points nowhere in the guest, as when only the worktree is shared, Codex treats it as a checkout that isn't linked.
+// spec(Run): So it loads the worktree's own configuration, hooks, and rules, and none of the main checkout's.
+#[test]
+fn codex_loads_a_worktrees_own_configuration_and_rules() {
+    let scratch = Scratch::new("codex-worktree-config");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let (_run, name) = start_codex(&scratch, &upstream, "full", "");
+    // Two trusted shares: a main checkout, and a worktree linked to it. Each
+    // has a `.codex` with a hook of its own.
+    let (main, worktree) = ("/home/agent/main", "/home/agent/worktree");
+    link_with_hooks(
+        &scratch,
+        &name,
+        main,
+        worktree,
+        &[main, worktree].map(str::to_owned),
+    );
+    // Whether the worktree's `.git` points into the main checkout, or at a
+    // path on your host that the guest doesn't have, and whether the
+    // worktree's `.codex` holds a configuration that gives the model
+    // instructions and a rule that allows the model's command, or the main
+    // checkout's does. Only one holds them, so that neither hides the other.
+    let cases = [(true, false), (false, false), (false, true), (true, true)];
+    for (linked, own) in cases {
+        let case = format!("linked {linked}, the worktree's own {own}");
+        let gitdir = if linked { main } else { "/home/you/main" };
+        let holder = if own { worktree } else { main };
+        let instructions = format!("Instructions from {holder}.");
+        let set_up = "echo \"gitdir: $0/.git/worktrees/worktree\" > \"$1/.git\" \
+                      && rm -rf \"$1/.codex/config.toml\" \"$1/.codex/rules\" \
+                      \"$2/.codex/config.toml\" \"$2/.codex/rules\" \
+                      && cd \"$3/.codex\" && mkdir rules && printf %s \"$4\" > rules/allow.rules \
+                      && echo \"developer_instructions = \\\"$5\\\"\" > config.toml";
+        let made = scratch.ap(&[
+            "exec",
+            &name,
+            "sh",
+            "-c",
+            set_up,
+            gitdir,
+            worktree,
+            main,
+            holder,
+            ALLOW_RULE,
+            &instructions,
+        ]);
+        assert_eq!(made.status.code(), Some(0), "{made:?}");
+        forget_requests(&upstream);
+        // The command writes outside the workspace, where the sandbox doesn't
+        // let it unless a rule allows it.
+        let wrote = format!("{worktree}-ran");
+        fs::write(upstream.join("command"), format!("echo ran > {wrote}")).unwrap();
+        let mut arguments =
+            ap::adapter::codex::arguments(pin("codex").version, None, None, Mode::Edit, false);
+        arguments.extend(["--cd".to_owned(), worktree.to_owned()]);
+        arguments.extend(ap::adapter::codex::workspace(&[main, worktree], Mode::Edit));
+        let shown = exec_codex(&scratch, &name, port, arguments);
+        let answers = tool_outputs(&upstream).concat();
+        assert!(!answers.is_empty(), "{case}: {shown}");
+        // Only the worktree's own rule and configuration load.
+        let ran = scratch.ap(&["exec", &name, "rm", &wrote]);
+        assert_eq!(ran.status.success(), own, "{case}: {shown}{answers}");
+        let instructed = (requests(&upstream).iter()).any(|text| text.contains(&instructions));
+        assert_eq!(instructed, own, "{case}: {shown}");
+        // A linked worktree takes its hooks from the main checkout.
+        for checkout in [main, worktree] {
+            let takes = (checkout == main) == linked;
+            let ran = hook_ran(&scratch, &name, checkout);
+            assert_eq!(ran, takes, "{case}, hook from {checkout}: {shown}");
         }
     }
 }

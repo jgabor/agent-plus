@@ -222,11 +222,13 @@ fn inspect_shows_the_approval_of_the_agentfile_the_build_read() {
     fs::write(&file, "NETWORK +\nPOLICY +\n").unwrap();
     scratch.build(&scratch.home, &wide, &file);
     let real = scratch.project("real", "AGENT claude\nOS minimal\nNETWORK -\nPOLICY -\n");
+    fs::rename(real.join("Agentfile"), real.join("prod.agentfile")).unwrap();
+    std::os::unix::fs::symlink("prod.agentfile", real.join("Agentfile")).unwrap();
     fs::write(&file, "AGENT claude\nNETWORK -\nPOLICY -\n").unwrap();
     scratch.build(&scratch.home, &real, &file);
 
-    // The Agentfile is now a link to one whose approval is wider, and then
-    // it is gone.
+    // The link now leads to an Agentfile whose approval is wider, and then
+    // nowhere.
     fs::remove_file(real.join("Agentfile")).unwrap();
     std::os::unix::fs::symlink(wide.join("Agentfile"), real.join("Agentfile")).unwrap();
     let output = scratch.ap(&["inspect", "--grants", "real"]);

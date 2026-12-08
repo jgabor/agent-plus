@@ -241,12 +241,12 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     // reaches the agent. Errors and the approval prompt name that file.
     let (path, context) = match agentfile.path().parent() {
         Some(dir) if agentfile.path() != given.join("Agentfile") => {
-            // Otherwise two Agentfiles would share the directory's agent and
-            // lockfile.
+            // That directory's own Agentfile must lead to the same file, or
+            // two Agentfiles would share its agent and lockfile.
             let own = HostPath::resolve("Agentfile", dir, Path::new("/")).ok();
             if own.as_ref().map(HostPath::path) != Some(agentfile.path()) {
                 return Err(format!(
-                    "ap: {} links to {}, which the Agentfile in {} doesn't lead to",
+                    "ap: {} links to {}, but {} has no Agentfile that leads there, so copy it instead",
                     path.display(),
                     agentfile.path().display(),
                     dir.display()

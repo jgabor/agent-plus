@@ -541,7 +541,7 @@ fn a_linked_agentfile_builds_from_where_it_really_is() {
     assert_eq!(agents.get("real").unwrap(), built);
 }
 
-// spec(Paths): The build reads and writes the lockfile there, and its errors and approval prompt show the path of the file the Agentfile links to.
+// spec(Paths): The build reads and writes the lockfile there, and where its errors and approval prompt name the Agentfile, they show the path of the file it links to.
 #[test]
 fn a_linked_agentfile_is_named_where_it_really_is() {
     let scratch = Scratch::new("linked-named");
@@ -564,11 +564,17 @@ fn a_linked_agentfile_is_named_where_it_really_is() {
     assert_eq!(fs::read_to_string(&lockfile).unwrap(), pinned);
     assert!(!dir.join("Agentfile.lock").exists());
 
-    fs::write(real.join("Agentfile"), format!("{NOTES}BOGUS\n")).unwrap();
-    let output = scratch.ap(&dir, &["build"]);
-    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-    let line = format!("{}/Agentfile:6: ", real.display());
-    assert!(stderr(&output).starts_with(&line), "{}", stderr(&output));
+    // A link in the same directory shows where it leads too.
+    let prod = real.join("prod.agentfile");
+    fs::write(&prod, format!("{NOTES}BOGUS\n")).unwrap();
+    fs::remove_file(real.join("Agentfile")).unwrap();
+    std::os::unix::fs::symlink("prod.agentfile", real.join("Agentfile")).unwrap();
+    for dir in [&dir, &real] {
+        let output = scratch.ap(dir, &["build"]);
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        let line = format!("{}:6: ", prod.display());
+        assert!(stderr(&output).starts_with(&line), "{}", stderr(&output));
+    }
 }
 
 // spec(Paths): A link is an error unless the `Agentfile` in that directory leads to the same file.
@@ -586,7 +592,7 @@ fn a_link_to_a_file_its_directory_doesnt_build_is_an_error() {
 
     assert_eq!(run.code, Some(1), "{}", run.screen);
     let refused = format!(
-        "ap: Agentfile links to {}, which the Agentfile in {} doesn't lead to",
+        "ap: Agentfile links to {}, but {} has no Agentfile that leads there, so copy it instead",
         other.display(),
         shared.display()
     );

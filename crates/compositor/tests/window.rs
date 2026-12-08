@@ -21,6 +21,7 @@ use std::{env, mem};
 use vmm::gpu::{LIMIT, QUIET};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::WlBuffer;
+use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_pointer::{self, ButtonState, WlPointer};
 use wayland_client::protocol::wl_registry::WlRegistry;
@@ -115,6 +116,20 @@ impl Opened {
         self.surface.damage_buffer(0, 0, width, height);
         self.surface.commit();
         self.queue.roundtrip(&mut self.client).unwrap();
+    }
+
+    /// Asks to hear when the window may draw again, redraws as
+    /// [`Opened::redraw`] does, and waits to hear. Returns the time that
+    /// the compositor gave, in milliseconds.
+    fn redraw_when_told(&mut self, width: i32, height: i32) -> u32 {
+        self.surface.frame(&self.handle, ());
+        self.redraw(width, height);
+        loop {
+            if let Some(time) = self.client.told.take() {
+                return time;
+            }
+            self.queue.blocking_dispatch(&mut self.client).unwrap();
+        }
     }
 
     /// Shows a buffer of `width` by `height` pixels, each `pixel` as a
@@ -468,6 +483,22 @@ fn a_change_to_a_window_that_keeps_drawing_returns_at_the_limit_and_says_so() {
     compositor.stop();
 }
 
+// spec(OS): The screen refreshes 60 times a second, and the compositor tells a window when to draw its next frame no more often than that.
+#[test]
+fn a_window_that_draws_each_frame_it_is_told_to_hears_at_most_once_a_refresh() {
+    let compositor = Compositor::start("compositor-frames");
+    let mut spinner = Opened::new(&compositor, "spinner", None);
+    spinner.show(&compositor.directory.link.join("spinner"), 8, 8, 0);
+    let times: Vec<u32> = (0..10).map(|_| spinner.redraw_when_told(8, 8)).collect();
+    let refresh = Duration::from_secs(1) / 60;
+    // The times are whole milliseconds, which can hide up to one.
+    for pair in times.windows(2) {
+        let apart = Duration::from_millis(u64::from(pair[1].wrapping_sub(pair[0])));
+        assert!(apart + Duration::from_millis(1) > refresh, "{times:?}");
+    }
+    compositor.stop();
+}
+
 /// The process group that this test runs in, and each client of its opens
 /// its windows from.
 fn own_group() -> u32 {
@@ -794,6 +825,24 @@ struct Client {
     /// What the pointer told the window: `enter`, `leave`, `press`, and
     /// `release`.
     pointed: Vec<&'static str>,
+    /// The time the compositor gave when it last said the window may draw
+    /// again, until it is read.
+    told: Option<u32>,
+}
+
+impl Dispatch<WlCallback, ()> for Client {
+    fn event(
+        client: &mut Self,
+        _: &WlCallback,
+        event: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { callback_data } = event {
+            client.told = Some(callback_data);
+        }
+    }
 }
 
 impl Dispatch<WlPointer, ()> for Client {

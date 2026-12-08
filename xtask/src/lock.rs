@@ -496,6 +496,38 @@ pub fn target(root: &Path) -> PathBuf {
     env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), |target| root.join(target))
 }
 
+/// Gives `command` a home of its own in the target directory of `root`, so
+/// that nothing it runs reads or writes the caller's. Cargo and rustup find
+/// their homes through `HOME`, so they keep the ones the caller would find.
+/// Each XDG base directory defaults to a place in `HOME`, so none of the
+/// caller's is passed on.
+pub fn scratch_home(root: &Path, command: &mut Command) -> Result<(), Problem> {
+    let home = target(root).join("home");
+    fs::create_dir_all(&home)
+        .map_err(|e| Problem(format!("couldn't create {}: {e}", home.display())))?;
+    let set = |name| env::var_os(name).filter(|value| !value.is_empty());
+    let caller = set("HOME");
+    for (name, default) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
+        let found = set(name).or_else(|| {
+            let caller = Path::new(caller.as_ref()?);
+            Some(caller.join(default).into_os_string())
+        });
+        if let Some(found) = found {
+            command.env(name, found);
+        }
+    }
+    command.env("HOME", home);
+    for name in [
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+    ] {
+        command.env_remove(name);
+    }
+    Ok(())
+}
+
 fn places() -> Result<usize, Problem> {
     count(PLACES_OVERRIDE, PLACES)
 }
@@ -860,9 +892,11 @@ pub fn run(command: &[&str]) -> Result<Verdict, Problem> {
             "couldn't run `{program}`: no such interpreter `{interpreter}`"
         )));
     }
-    let hold = testing_heard(&workspace::root()?)?;
+    let root = workspace::root()?;
+    let hold = testing_heard(&root)?;
     let mut child = limit::scope(program, arguments, None)?;
     hold.pass_to(&mut child);
+    scratch_home(&root, &mut child)?;
     let _giving_way = hold.give_way()?;
     let status = child
         .status()

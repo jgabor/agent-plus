@@ -500,10 +500,11 @@ fn start(
 }
 
 /// Starts the job's `cargo test`, under `UNDER_UMASK`. `CC` and `CXX` point
-/// at a program that fails, as in the gate. The job's build and tests share
-/// one memory limit, and a test that goes over it is killed, which fails the
-/// run. In a merge, our input is the pipe to the supervisor, which the tests
-/// mustn't reach. Each test program runs `threads` tests at once.
+/// at a program that fails, as in the gate, and the job has a scratch home, as
+/// `lock::scratch_home` says. The job's build and tests share one memory
+/// limit, and a test that goes over it is killed, which fails the run. In a
+/// merge, our input is the pipe to the supervisor, which the tests mustn't
+/// reach. Each test program runs `threads` tests at once.
 fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<Child, Problem> {
     let mut arguments = vec![
         "-c",
@@ -529,6 +530,7 @@ fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<
         command.env(THREADS, threads.to_string());
     }
     hold.pass_to(&mut command);
+    lock::scratch_home(root, &mut command)?;
     command
         .spawn()
         .map_err(|e| limit::couldnt_start(&command, e))

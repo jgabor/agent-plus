@@ -480,17 +480,19 @@ mod tests {
     }
 
     /// A value of `depth` arrays and objects, one inside the next, with an
-    /// array outermost, and text that has line ends in the innermost.
+    /// array outermost, and text that has line ends in the innermost. The
+    /// innermost is an array if `depth` is odd, and an object if it is even.
     fn nested(depth: usize) -> Value {
         let text = Value::String("one\ntwo\r\u{85}\u{2028}three".to_string());
-        (0..depth).fold(text, |inner, level| match level % 2 {
+        (0..depth).fold(text, |inner, level| match (depth - level) % 2 {
             0 => Value::Object(vec![("a\nb".to_string(), inner)]),
             _ => Value::Array(vec![Value::Null, inner]),
         })
     }
 
     /// The reader takes what [`line`] writes, which ends no line, and
-    /// [`line`] refuses what nests deeper than the reader takes.
+    /// [`line`] refuses what nests deeper than the reader takes, whether
+    /// the array or object past the limit is the first or a later one.
     #[test]
     fn writes_one_line_that_the_reader_takes() {
         let value = nested(MAX_DEPTH);

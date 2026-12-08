@@ -3,7 +3,7 @@ title: Format
 description: How ap reads an Agentfile's lines, arguments, text, and variables.
 weight: 1
 params:
-  spec: [format, arguments, text-values, variables, grants,
+  spec: [format, arguments, text-values, variables, grants, ap-fmt,
     agents-calling-agents]
 ---
 
@@ -41,6 +41,7 @@ These are errors:
 - an instruction that can't repeat, given twice. The
   [index](_index.md#instructions) says which instructions can repeat.
 - an Agentfile whose first instruction isn't `AGENT`, or that has two
+  `AGENT` lines
 
 ## Arguments
 

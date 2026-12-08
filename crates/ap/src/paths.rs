@@ -2,11 +2,11 @@
 //! Paths section, and opens them without following a symlink swapped in after
 //! the check. The guest side is the `agentfile` crate's.
 
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, OsString};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 
 /// Opens a directory only to walk through it.
@@ -115,26 +115,86 @@ impl HostPath {
     }
 
     fn open_at(&self, dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
-        let flags = flags | libc::O_CLOEXEC | libc::O_NOFOLLOW;
-        // SAFETY: the descriptor is open, and the name is a valid C string
-        // that outlives the call.
-        let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
-        if fd < 0 {
-            let error = io::Error::last_os_error();
-            return Err(match error.raw_os_error() {
-                Some(libc::ELOOP) | Some(libc::ENOTDIR) => io::Error::new(
-                    error.kind(),
-                    format!(
-                        "{} changed after it was checked: {error}",
-                        self.path.display()
-                    ),
+        open_at(dir, name, flags).map_err(|error| match error.raw_os_error() {
+            Some(libc::ELOOP) | Some(libc::ENOTDIR) => io::Error::new(
+                error.kind(),
+                format!(
+                    "{} changed after it was checked: {error}",
+                    self.path.display()
                 ),
-                _ => with_path(&self.path, error),
-            });
-        }
-        // SAFETY: `openat` returned a new descriptor that nothing else owns.
-        Ok(unsafe { File::from_raw_fd(fd) })
+            ),
+            _ => with_path(&self.path, error),
+        })
     }
+}
+
+/// What a directory holds at a path beneath it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// A symlink, with its target.
+    Symlink(PathBuf),
+    Directory,
+    /// Anything else, or nothing.
+    Other,
+}
+
+/// What `dir`, a directory that [`HostPath::open`] opened, holds at `path`,
+/// the names beneath it. Each name on the way opens from the one before it,
+/// refusing a symlink, so this reads only what `dir` holds.
+pub fn entry_beneath(dir: &File, path: &Path) -> Entry {
+    let mut names = path.components().filter_map(|component| match component {
+        Component::Normal(name) => Some(name.as_bytes()),
+        _ => None,
+    });
+    let Some(last) = names.next_back() else {
+        return Entry::Directory;
+    };
+    let mut held = None;
+    for name in names {
+        let at = held.as_ref().unwrap_or(dir);
+        match c_name(name).and_then(|name| open_at(at, &name, SEARCH)) {
+            Ok(next) => held = Some(next),
+            Err(_) => return Entry::Other,
+        }
+    }
+    let at = held.as_ref().unwrap_or(dir);
+    let Ok(last) = c_name(last) else {
+        return Entry::Other;
+    };
+    let mut target = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: the descriptor is open, the name is a valid C string, and
+    // `target` has room for the length passed.
+    let len = unsafe {
+        libc::readlinkat(
+            at.as_raw_fd(),
+            last.as_ptr(),
+            target.as_mut_ptr().cast(),
+            target.len(),
+        )
+    };
+    // A target as long as the buffer may have been cut short, and the
+    // guest's kernel can't follow it either.
+    if len >= 0 && (len as usize) < target.len() {
+        target.truncate(len as usize);
+        return Entry::Symlink(PathBuf::from(OsString::from_vec(target)));
+    }
+    match open_at(at, &last, SEARCH) {
+        Ok(_) => Entry::Directory,
+        Err(_) => Entry::Other,
+    }
+}
+
+/// Opens `name` in `dir` with `flags`, refusing a symlink there.
+fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    let flags = flags | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+    // SAFETY: the descriptor is open, and the name is a valid C string
+    // that outlives the call.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `openat` returned a new descriptor that nothing else owns.
+    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 fn c_name(name: &[u8]) -> io::Result<CString> {

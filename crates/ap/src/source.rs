@@ -625,10 +625,9 @@ impl Skills {
     /// [`crate::adapter::nested_skills`] gives, each `SKILL.md` file that
     /// Codex lists inside one is read as a skill too, after the ones it
     /// installs. Two skills with one name are an error. It reads no object
-    /// larger than
-    /// [`MAX_OBJECT`], and fails when finding the skills would read more
-    /// than [`MAX_BLOCKS`] of the tree, or before it reads more than
-    /// [`MAX_SKILLS`] of them.
+    /// larger than [`MAX_OBJECT`], and fails when finding the skills would
+    /// read more than [`MAX_BLOCKS`] of the tree, or before it reads more
+    /// than [`MAX_SKILLS`] of them.
     pub fn read(
         remote: &agentfile::Remote,
         commit: &Id,

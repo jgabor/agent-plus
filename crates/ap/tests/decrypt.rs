@@ -444,6 +444,15 @@ fn settled(seen: &Seen) -> Vec<String> {
     seen.lock().unwrap().clone()
 }
 
+/// Polls `guest` until the fake destination has noted `count` things.
+fn until_noted(guest: &mut Guest, seen: &Seen, count: usize) {
+    let deadline = Instant::now() + WAIT;
+    while seen.lock().unwrap().len() < count && Instant::now() < deadline {
+        guest.poll();
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// A certificate authority for fake destinations, and a TLS server for
 /// `host.ap.internal` with a certificate it signed, which agrees HTTP/2 or
 /// HTTP/1.1.
@@ -969,6 +978,7 @@ fn a_guest_that_ends_before_any_request_leaves_no_connection_open() {
         // The proxy closed the silent destination's end too, while the
         // link is still up.
         if port == quiet {
+            until_noted(&mut guest, &ended, 1);
             assert_eq!(settled(&ended), ["ended"]);
         }
     }
@@ -992,11 +1002,7 @@ fn a_request_and_the_guest_s_close_together_reach_a_slow_destination() {
         tls.write_tls(&mut out).unwrap();
     }
     send_raw(&mut guest, handle, &out);
-    let deadline = Instant::now() + WAIT;
-    while seen.lock().unwrap().is_empty() && Instant::now() < deadline {
-        guest.poll();
-        thread::sleep(Duration::from_millis(1));
-    }
+    until_noted(&mut guest, &seen, 1);
     assert_eq!(settled(&seen), ["GET /allowed/slow HTTP/1.1 (http/1.1)"]);
 }
 
@@ -1011,6 +1017,7 @@ fn a_denied_request_resets_the_guest_while_the_destination_stays_silent() {
     handshake(&mut guest, handle, &mut tls);
     let answer = guest.exchange(handle, Some(&mut tls), &get("/denied"));
     assert_eq!(answer, Err("reset".to_owned()));
+    until_noted(&mut guest, &ended, 1);
     assert_eq!(settled(&ended), ["ended"]);
 }
 
@@ -1724,6 +1731,9 @@ fn the_server_reaches_the_guest_only_once_a_request_is_allowed() {
             .is_ok_and(|a| a.starts_with("220 greeting\r\n")),
         "{answer:?}"
     );
+    // Nothing reached the guest from the first connection, so only its
+    // note shows that it connected.
+    until_noted(&mut guest, &seen, 3);
     let mut seen = settled(&seen);
     seen.sort();
     assert_eq!(

@@ -716,6 +716,20 @@ fn the_harness_starts_in_the_workdir_which_must_be_a_directory() {
     );
 }
 
+#[test]
+fn what_the_network_process_says_shows_before_ap_run_s_own_message() {
+    let scratch = scratch("no-pool");
+    // An IP rule that meets every private block leaves the resolver no pool.
+    scratch.build("closed", &fake("NETWORK -0.0.0.0/0\n"));
+    let output = scratch.ap(&["run", "closed", "-p", PROMPT]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(FAILED), "{stderr}");
+    let said = "ap: every private IPv4 block meets an IP rule, so the resolver has no pool\n";
+    let own = "ap: can't start the network process: ";
+    let at = |text| stderr.find(text).unwrap_or_else(|| panic!("{stderr}"));
+    assert!(at(said) < at(own), "{stderr}");
+}
+
 /// How long an interactive run may take to show what a check waits for.
 const SHOWN_WITHIN: Duration = Duration::from_secs(60);
 
@@ -925,6 +939,56 @@ fn a_run_without_a_prompt_opens_the_harness_in_a_terminal_that_follows_yours() {
     run.type_line("\x1b]52;c;aGk=\x07clipped");
     let screen = run.wait_for("typed clipped");
     assert!(!screen.contains("\x1b]52"), "{screen:?}");
+
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+}
+
+// spec(Run): **Terminal output.** Bytes from the guest are filtered before they reach your terminal.
+#[test]
+fn no_process_of_an_interactive_run_but_ap_run_holds_your_terminal() {
+    let scratch = scratch("unheld");
+    for share in ["out", "src"] {
+        fs::create_dir_all(scratch.root.join("unheld").join(share)).unwrap();
+    }
+    scratch.build("unheld", &fake("SHARE ./out /out rw\nSHARE ./src /src\n"));
+    let mut run = Interactive::start(&scratch, &["unheld"], size(24, 80));
+    run.wait_for_report();
+    let terminal = format!("/proc/self/fd/{}", run.terminal.as_raw_fd());
+    let terminal = fs::read_link(terminal).unwrap();
+    // Each process that reads what the guest sends could write what it
+    // chose to a descriptor it holds.
+    let started = descendants(run.run.0.id());
+    let programs: Vec<String> = (started.iter())
+        .map(|pid| command_line(*pid))
+        .filter_map(|line| Some(line.split(' ').next()?.to_owned()))
+        .collect();
+    for (program, count) in [
+        ("ap-run-process", 1),
+        ("ap-network", 1),
+        ("ap-share-server", 2),
+    ] {
+        let found = programs.iter().filter(|name| *name == program).count();
+        assert_eq!(found, count, "{program} in {programs:?}");
+    }
+    let mut holders = Vec::new();
+    for pid in &started {
+        let held = fs::read_dir(format!("/proc/{pid}/fd")).unwrap();
+        let mut held: Vec<(String, PathBuf)> = (held.flatten())
+            .filter_map(|fd| {
+                Some((
+                    fd.file_name().into_string().ok()?,
+                    fs::read_link(fd.path()).ok()?,
+                ))
+            })
+            .collect();
+        held.sort();
+        // Standard error is held, and readable, so the rest are too.
+        assert!(held.iter().any(|(fd, _)| fd == "2"), "{held:?}");
+        let holds = held.iter().filter(|(_, target)| *target == terminal);
+        holders.extend(holds.map(|(fd, _)| format!("{} holds {fd}", command_line(*pid))));
+    }
+    assert_eq!(holders, Vec::<String>::new());
 
     run.type_line("exit");
     assert_eq!(run.exit_status().code(), Some(STATUS));

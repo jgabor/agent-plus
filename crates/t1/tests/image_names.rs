@@ -12,6 +12,7 @@ use ap::boot::{self, Guest, Layer, Report, Shares};
 use guest::protocol::{GuestFile, Share, Start, ToGuest};
 use share::{Mode, Root};
 use std::fs::{self, File};
+use std::io;
 use std::os::fd::AsFd;
 use std::time::Duration;
 use t1::scratch::Scratch;
@@ -92,7 +93,7 @@ impl Boots for Scratch {
         let ap = guest_binary::ap();
         let shared = File::open(self.root.join("shared")).unwrap();
         let root = Root::new(shared.as_fd(), Mode::ReadWrite);
-        let servers = share::start(&ap, &[root], &[], None).unwrap();
+        let servers = share::start(&ap, &[root], &[], None, io::stderr().as_fd()).unwrap();
         drop(shared);
         let kernel = fs::read(kernel::vmlinux()).unwrap();
         let init = fs::read(&ap).unwrap();

@@ -77,7 +77,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -453,7 +453,8 @@ pub fn send_to_exec(stream: &mut impl Write, message: &FromRun) -> io::Result<()
 }
 
 /// Reads what the run process sends next. The end of the stream before the
-/// run ended is `None`.
+/// run ended is `None`. The reason a run failed for is for your terminal,
+/// so each control character in it is `?`.
 pub fn read_from_run(stream: &mut impl Read) -> io::Result<Option<FromRun>> {
     let Some((tag, body)) = read_frame(stream)? else {
         return Ok(None);
@@ -462,10 +463,9 @@ pub fn read_from_run(stream: &mut impl Read) -> io::Result<Option<FromRun>> {
         (STDOUT, _) => FromRun::Stdout(body),
         (STDERR, _) => FromRun::Stderr(body),
         (EXITED, [status]) => FromRun::End(End::Exited(*status)),
-        (FAILED, [status, message @ ..]) => FromRun::End(End::Failed(
-            *status,
-            String::from_utf8_lossy(message).into_owned(),
-        )),
+        (FAILED, [status, message @ ..]) => {
+            FromRun::End(End::Failed(*status, boot::shown(message)))
+        }
         (FOR_EXEC, [a, b, c, d, tag, rest @ ..]) => {
             FromRun::ForExec(u32::from_le_bytes([*a, *b, *c, *d]), *tag, rest.to_vec())
         }
@@ -1293,7 +1293,7 @@ fn serve(
                 push_exec_frame(&mut message, id, EXITED, &[*status]);
             }
             Report::Exec(id, ToHost::Failed(reason)) => {
-                let body = [&[FAILED_STATUS], &boot::shown(reason).into_bytes()[..]].concat();
+                let body = [&[FAILED_STATUS], &reason[..]].concat();
                 push_exec_frame(&mut message, id, FAILED, &body);
             }
             Report::Exec(_, ToHost::Ready(_) | ToHost::Open(_) | ToHost::Computer(_)) => return,
@@ -1482,6 +1482,61 @@ pub fn reap(child: &mut Child) -> io::Result<ExitStatus> {
     paused.retain(|listed| *listed != child.id());
     drop(paused);
     child.wait()
+}
+
+/// How long `ap run`, as it ends, waits for the rest of what its run's other
+/// processes said on standard error to show.
+const SAID_WAIT: Duration = Duration::from_secs(2);
+/// The longest part of a line that a run's other process says that shows on
+/// a line of its own.
+const LONGEST_SAID: u64 = 4096;
+
+/// What the run's other processes say on standard error, which `ap run`
+/// shows itself. Dropped, it waits up to [`SAID_WAIT`] for all of it to
+/// show.
+pub struct Said {
+    /// Never sent on. The thread that shows what they say drops its sender
+    /// once each process that writes there has ended.
+    shown: Receiver<()>,
+}
+
+impl Said {
+    /// Shows on `terminal` what is written to the pipe this returns, which
+    /// each of the run's other processes takes as its standard error.
+    pub fn start(terminal: impl Write + Send + 'static) -> io::Result<(Said, io::PipeWriter)> {
+        let (said, saying) = io::pipe()?;
+        let (showing, shown) = mpsc::channel::<()>();
+        thread::Builder::new().spawn(move || {
+            show_said(said, terminal);
+            drop(showing);
+        })?;
+        Ok((Said { shown }, saying))
+    }
+}
+
+impl Drop for Said {
+    fn drop(&mut self) {
+        let _ = self.shown.recv_timeout(SAID_WAIT);
+    }
+}
+
+/// Writes on `terminal` what `said` holds, a line at a time, with each
+/// control character as `?`, until each process that writes there has
+/// ended. A line longer than [`LONGEST_SAID`] shows in parts. A write that
+/// fails is dropped, and the reading goes on, so that no process waits to
+/// write.
+fn show_said(said: impl Read, mut terminal: impl Write) {
+    let mut said = io::BufReader::new(said);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match (&mut said).take(LONGEST_SAID).read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let text = line.strip_suffix(b"\n").unwrap_or(&line);
+        let _ = terminal.write_all(format!("{}\n", boot::shown(text)).as_bytes());
+    }
 }
 
 /// Waits for the child `pid` to exit, and leaves it unreaped, so its id
@@ -1877,6 +1932,34 @@ mod tests {
         assert_eq!(read(), Some(FromRun::Open(b"-x\x1b".to_vec())));
         assert_eq!(read(), Some(FromRun::End(End::Exited(3))));
         assert_eq!(read(), None);
+    }
+
+    // spec(Run): **Terminal output.** Bytes from the guest are filtered before they reach your terminal.
+    #[test]
+    fn a_reason_from_the_run_process_reaches_no_terminal_as_an_escape_sequence() {
+        // As a VMM that the guest took over could send it.
+        let mut stream = Vec::new();
+        push_frame(&mut stream, FAILED, b"\x7d\x1b]52;c;aGk=\x07clipped");
+        // `ap run`, `ap exec`, and `ap attach` each print the reason this
+        // reads.
+        let failed = read_from_run(&mut stream.as_slice()).unwrap();
+        let expected = End::Failed(125, "?]52;c;aGk=?clipped".to_owned());
+        assert_eq!(failed, Some(FromRun::End(expected)));
+    }
+
+    #[test]
+    fn what_the_run_s_processes_say_shows_a_line_at_a_time_with_no_control_character() {
+        let said = b"\x1b]52;c;aGk=\x07clipped\n\nthread 'vcpu' panicked\r\nunended";
+        let mut terminal = Vec::new();
+        show_said(&said[..], &mut terminal);
+        let shown = "?]52;c;aGk=?clipped\n\nthread 'vcpu' panicked?\nunended\n";
+        assert_eq!(String::from_utf8(terminal).unwrap(), shown);
+
+        let long = vec![b'x'; LONGEST_SAID as usize + 1];
+        let mut terminal = Vec::new();
+        show_said(&[&long[..], b"\n"].concat()[..], &mut terminal);
+        let parts = [&long[1..], b"\nx\n"].concat();
+        assert_eq!(terminal, parts);
     }
 
     #[test]

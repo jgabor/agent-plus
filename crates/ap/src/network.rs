@@ -125,9 +125,15 @@ pub fn arguments(harness: &[&str], instructions: &[Instruction]) -> Vec<OsString
 /// keeps message boundaries, for [`crate::boot::boot_linked`]. It returns
 /// once the process has sent its authority, and been sent `injection`. The
 /// process starts without a hidden secret's variable, or one that asks Rust
-/// for a backtrace, which the process's filter kills it for. It ends once
-/// every copy of the link is closed.
-pub fn start(program: &Path, args: &[OsString], injection: &Injection) -> io::Result<Started> {
+/// for a backtrace, which the process's filter kills it for. Its standard
+/// error is a copy of `stderr`. It ends once every copy of the link is
+/// closed.
+pub fn start(
+    program: &Path,
+    args: &[OsString],
+    injection: &Injection,
+    stderr: BorrowedFd,
+) -> io::Result<Started> {
     let (mine, theirs) = link()?;
     let (answers, asks) = link()?;
     let mut command = Command::new(program);
@@ -140,6 +146,7 @@ pub fn start(program: &Path, args: &[OsString], injection: &Injection) -> io::Re
         .args(args)
         .stdin(theirs)
         .stdout(asks)
+        .stderr(stderr.try_clone_to_owned()?)
         .spawn()?;
     let authority = receive_authority(answers.as_fd())?;
     injection.send(answers.as_fd())?;
@@ -510,7 +517,8 @@ mod tests {
     /// that killed it, as a shell says.
     fn starting_network() -> c_int {
         let program = std::env::current_exe().unwrap();
-        let mut started = start(&program, &[], &Injection::default()).unwrap();
+        let injection = Injection::default();
+        let mut started = start(&program, &[], &injection, io::stderr().as_fd()).unwrap();
         vmm::confine::shell_status(started.process.wait().unwrap())
     }
 

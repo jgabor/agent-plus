@@ -109,7 +109,8 @@ pub struct Servers {
 /// server of shares that aren't `rw`, the only one that keeps pending
 /// changes, starts with a copy of `kept`, if there is one, which it holds
 /// until it exits. A server of `rw` shares changes modes and times, so it
-/// holds nothing but its shares.
+/// holds nothing but its shares. Each server's standard error is a copy of
+/// `stderr`.
 /// Each server is killed when the thread that calls this ends, so call it
 /// from one that outlives the servers.
 pub fn start(
@@ -117,6 +118,7 @@ pub fn start(
     roots: &[Root<BorrowedFd>],
     hidden: &[String],
     kept: Option<BorrowedFd>,
+    stderr: BorrowedFd,
 ) -> io::Result<Servers> {
     let mut started = Vec::new();
     let mut serving = vec![0; roots.len()];
@@ -130,7 +132,9 @@ pub fn start(
         }
         if !served.is_empty() {
             let kept = kept.filter(|_| !read_write);
-            started.push(start_one(program, &served, hidden, kept, read_write)?);
+            started.push(start_one(
+                program, &served, hidden, kept, stderr, read_write,
+            )?);
         }
     }
     Ok(Servers { started, serving })
@@ -143,6 +147,7 @@ fn start_one(
     roots: &[&Root<BorrowedFd>],
     hidden: &[String],
     kept: Option<BorrowedFd>,
+    stderr: BorrowedFd,
     read_write: bool,
 ) -> io::Result<Started> {
     let (mine, theirs) = UnixStream::pair()?;
@@ -193,7 +198,8 @@ fn start_one(
             }
         };
     }
-    command.stdin(OwnedFd::from(theirs)).stdout(Stdio::null());
+    (command.stdin(OwnedFd::from(theirs)).stdout(Stdio::null()))
+        .stderr(stderr.try_clone_to_owned()?);
     die_with_this_thread(&mut command);
     let process = match read_write {
         true => namespace::spawn(&mut command)?,
@@ -481,7 +487,7 @@ mod tests {
         let program = std::env::current_exe().unwrap();
         let directory = File::open("/").unwrap();
         let root = Root::new(directory.as_fd(), Mode::ReadOnly);
-        let mut servers = start(&program, &[root], &[], None).unwrap();
+        let mut servers = start(&program, &[root], &[], None, io::stderr().as_fd()).unwrap();
         vmm::confine::shell_status(servers.started[0].process.wait().unwrap())
     }
 

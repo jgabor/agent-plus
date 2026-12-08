@@ -28,6 +28,11 @@
 //! and the only one, so each server ends with it, once it has answered what
 //! the run process sent.
 //!
+//! The run process, the share servers, and the network process each read
+//! what the guest sends, so none of them holds your terminal. Each one's
+//! standard error is a pipe that `ap run` reads, and [`Said`] shows what
+//! they say a line at a time, with each control character as `?`.
+//!
 //! `ap run` locks the run's record before it starts the share servers, which
 //! makes the run active. The lock belongs to what it opened, and the run
 //! process and the share server that keeps pending changes, the one that

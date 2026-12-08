@@ -383,10 +383,9 @@ fn run_agent(
         .map_err(fail("can't start the run's cleanup"))?;
     let listener = UnixListener::bind(&socket).map_err(fail("can't create the run's socket"))?;
     let (mut stream, theirs) = UnixStream::pair().map_err(fail("can't start the run"))?;
-    // Each of the run's other processes reads what the guest sends, so none
-    // holds your terminal, and what they say shows through this process.
-    // However this ends, the processes end first, and what they said shows
-    // before what this process says.
+    // What the run's other processes say shows through this process. Dropped
+    // after them, however this ends, it shows what they said before this
+    // process says why the run failed.
     let (said, stderr) = runs::Said::start(io::stderr()).map_err(fail("can't start the run"))?;
     // The network process and the share servers end once the run process,
     // which holds the only other end of each one's socket, does.
@@ -553,6 +552,7 @@ fn run_agent(
     // SPEC.md's Run, under **Blocked hosts**. The network process ends once
     // the run process has, and its reports end with it.
     let reports = lookups.reports(REPORTS_WAIT);
+    // What the network process said comes before its report.
     drop(said);
     if let Some(report) = ap::network::report(network, &reports) {
         // As with the run's own output, a failed write doesn't change how

@@ -720,7 +720,7 @@ fn the_harness_starts_in_the_workdir_which_must_be_a_directory() {
 fn what_the_network_process_says_shows_before_ap_run_s_own_message() {
     let scratch = scratch("no-pool");
     // An IP rule that meets every private block leaves the resolver no pool.
-    scratch.build("closed", &fake("NETWORK -0.0.0.0/0\n"));
+    scratch.build("closed", &fake("NETWORK +0.0.0.0/0\n"));
     let output = scratch.ap(&["run", "closed", "-p", PROMPT]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(FAILED), "{stderr}");

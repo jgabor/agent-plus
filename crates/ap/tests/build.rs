@@ -1626,7 +1626,15 @@ fn a_lock_for_another_version_or_harness_resolves_again() {
 fn the_harness_version_moves_only_with_the_agentfile_or_the_lockfile() {
     let digest = common::digest(common::HARNESS);
     let settling = Settling::new("settle-moves", "AGENT claude\nOS minimal\n");
-    let harness = || settling.lockfile().unwrap().lines().next().unwrap().to_string();
+    let harness = || {
+        settling
+            .lockfile()
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string()
+    };
     assert!(settling.settle(&anthropic(&digest)).unwrap());
     let locked = format!("HARNESS claude 2.1.311 {digest}");
     assert_eq!(harness(), locked);
@@ -3834,7 +3842,10 @@ fn a_build_with_no_remote_source_starts_no_program() {
         .map(|(_, label)| label)
         .collect();
     let layers = scratch.agent("plain").layers;
-    let recorded: Vec<&str> = layers.iter().map(|layer| layer.instruction.as_str()).collect();
+    let recorded: Vec<&str> = layers
+        .iter()
+        .map(|layer| layer.instruction.as_str())
+        .collect();
     assert_eq!(printed, recorded);
     let mut digests: Vec<&str> = layers.iter().map(|layer| layer.digest.as_str()).collect();
     digests.sort();

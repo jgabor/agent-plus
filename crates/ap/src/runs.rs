@@ -36,12 +36,11 @@
 //! `ap run` locks the run's record before it starts the share servers, which
 //! makes the run active. The lock belongs to what it opened, and the run
 //! process and the share server that keeps pending changes, the one that
-//! isn't for `rw` shares, each hold a copy until they exit. `ap run` keeps
-//! its own copy until it has recorded how the run ended, and every share
-//! server has exited. So the run stays active until its record holds its
-//! status, and none of its changes is still to come. What `ap run` locked
-//! only reads, so code that the guest got running in the run process or a
-//! share server can't write to the record.
+//! isn't for `rw` shares, each hold a copy until they exit. So the run
+//! stays active until both have, and none of its changes is still to come.
+//! `ap run` waits for every share server before it exits. What `ap run`
+//! locked only reads, so code that the guest got running in the run process
+//! or a share server can't write to the record.
 //!
 //! `ap run` sends the layers and how to start the harness. For a harness in
 //! a terminal, it then sends what you type and the terminal's new sizes, on
@@ -87,7 +86,9 @@
 //! The run's network decisions are a stream of their own in the same log,
 //! each one message, so they are deleted with it.
 //! Once the run process has exited, `ap run` adds the status it exits with
-//! to the run's record, which `ap ps -a` shows.
+//! to the run's record, which `ap ps -a` shows. A run can be no longer
+//! active before then, so for that moment, or while `ap run` is suspended,
+//! its record holds no status.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};

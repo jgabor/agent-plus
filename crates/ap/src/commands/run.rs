@@ -403,10 +403,9 @@ fn run_agent(
     start.authority = authority;
     // The values live in the network process alone from here.
     drop(injection);
-    // The run is active from here until this process lets go of what it
-    // locked, once it has recorded how the run ended and every share server
-    // has exited. The run process and the share server that keeps pending
-    // changes each hold a copy too, which can only read the record.
+    // The run is active from here until the run process and the share
+    // server that keeps pending changes have exited, because each holds a
+    // copy of what this locked. A copy can only read the record.
     let record = runs
         .lock(&run.name)
         .map_err(fail("can't lock the run's record"))?;
@@ -437,6 +436,7 @@ fn run_agent(
     drop(held_layers);
     let their_record =
         share::inheritable(&mut command, record.as_fd()).map_err(fail("can't start the run"))?;
+    drop(record);
     // The screen that windows show, which the run process shares with the
     // VMM's display. The run process maps it before it is confined, so a
     // window that opens later can show it only if it is shared now.
@@ -555,7 +555,8 @@ fn run_agent(
         Ok(End::Failed(_, reason)) => Err(Error::Failed(reason)),
     };
     // The run process reads what the guest sends, so it holds the record
-    // only to read, and this process adds the status it exits with.
+    // only to read, and this process adds the status it exits with, as
+    // soon as it knows it.
     let status = ended.as_ref().copied().unwrap_or_else(Error::exit_code);
     let _ = (runs.appending(&run.name)).and_then(|file| ::store::record_exit(&file, status));
     // Each share server ends once it has answered what the run process
@@ -564,8 +565,7 @@ fn run_agent(
     for server in &mut servers {
         wait_or_kill(server, deadline);
     }
-    // The run is inactive from here, and its record holds its status.
-    drop(record);
+    // The run's record holds its status now.
     execs.finish(runs::ATTACH_WAIT);
     // No server writes in them now.
     drop(run_states);

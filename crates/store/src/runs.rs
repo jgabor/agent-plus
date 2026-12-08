@@ -12,7 +12,7 @@
 //! run is active, `ap run` adds a `PORT` line for each port it forwards: the
 //! port in the guest, then the one on your host, as the Agentfile's `PORT`
 //! has them. When the run ends, `ap run` adds `EXITED <status>`, the status
-//! it exits with, before the run is no longer active.
+//! it exits with, once its run process has exited.
 //!
 //! While a run is active, an exclusive lock on its record is held. `ap run`
 //! takes it with [`Runs::lock`], and its run process and the share server

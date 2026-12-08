@@ -488,8 +488,10 @@ directory) and writes an image into the local store.
   Codex adapter also passes `--dangerously-bypass-hook-trust`, so in a
   headless and an interactive run, Codex runs a hook from a share that is its
   working directory without asking you to review it. Such a hook runs outside
-  Codex's sandbox. In a headless run, Codex warns that the flag is on. The
-  Claude Code adapter marks `/` as trusted
+  Codex's sandbox. A hook that Codex takes from a linked worktree's main
+  checkout also runs without asking you to review it, in a headless and an
+  interactive run, and outside Codex's sandbox. In a headless run, Codex
+  warns that the flag is on. The Claude Code adapter marks `/` as trusted
   (`projects["/"].hasTrustDialogAccepted` in `~/.claude.json`), so an
   interactive run whose working directory isn't in a git repository doesn't
   ask whether to trust it. Each run also marks its working directory and

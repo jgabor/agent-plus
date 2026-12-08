@@ -1,0 +1,37 @@
+issue = 1640
+pr = 2037
+commit = "512eaab77415c5ec07877bb2d194064401e7b5b0"
+base = "470265a804d8a8ccb8db29ade790008d60286628"
+date = "2026-12-08"
+host = "linux-x86_64"
+spec = { proven = 1093, promises = 1415 }
+journey = { passing = 14, steps = 20 }
+reason = ""
+
+[budgets]
+binary_bytes = 10036176
+boot_ms = 115.75
+desktop_idle_mib = 0.13
+idle_mib = 50.01
+kernel_bytes = 15654944
+noop_build_ms = 1.34
+os_bytes = 183574528
+run_ms = 136.69
+version_ms = 0.3
+
+[seconds]
+slot = 3740.0
+place = 0.0
+activity_lock = 0.0
+handoff = 0.2
+start = 6.5
+lint = 24.9
+tests = 378.9
+t2 = 63.8
+journey = 381.7
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.5, 5 = 16.3, 6 = 0.0, 7 = 0.4, 8 = 47.6, 9 = 0.8, 10 = 5.2, 11 = 6.9, 14 = 17.5, 15 = 3.0, 16 = 271.5, 17 = 0.0 }
+programs = [{ package = "t1", name = "tests/desktop_mcp.rs", seconds = 120.7, tests = 10, longest = { name = "a_program_in_the_guest_presses_chromium_s_button_by_its_name_in_the_ui_tree", seconds = 120.6 }, sum = 437.8 }, { package = "t1", name = "tests/desktop_tier.rs", seconds = 120.6, tests = 6, longest = { name = "an_agent_with_no_os_line_runs_on_the_desktop_tier_s_layers", seconds = 120.6 }, sum = 714.8 }, { package = "t1", name = "tests/desktop_chromium.rs", seconds = 116.6, tests = 1, longest = { name = "chromium_trusts_the_run_s_authority_and_serves_devtools", seconds = 116.6 }, sum = 116.6 }, { package = "t1", name = "tests/os.rs", seconds = 95.5, tests = 3, longest = { name = "every_tier_comes_from_debian_13_at_the_one_snapshot", seconds = 95.5 }, sum = 192.6 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 88.4, tests = 23, longest = { name = "timeout::the_removal_after_the_verdict_does_not_count_against_the_timeout", seconds = 63.6 }, sum = 865.4 }, { package = "xtask", name = "tests/merge_refresh.rs", seconds = 80.5, tests = 77, longest = { name = "refresh::a_refresh_keeps_a_pr_that_github_fails_after_its_proof", seconds = 57.8 }, sum = 1218.7 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 79.4, tests = 57, longest = { name = "counts::a_change_to_how_budgets_are_measured_runs_the_bench", seconds = 51.0 }, sum = 1134.7 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 74.8, tests = 35, longest = { name = "slot::a_label_the_checks_do_not_read_can_change_during_the_proof", seconds = 71.1 }, sum = 875.7 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 72.5, tests = 37, longest = { name = "floor::a_change_that_only_looks_like_a_revert_is_benched", seconds = 42.2 }, sum = 903.4 }, { package = "t2", name = "tests/codex.rs", seconds = 58.4, tests = 11, longest = { name = "codex_works_in_a_share_in_each_sandboxed_mode", seconds = 58.4 }, sum = 589.9 }]
+
+[downloads]
+layers = 4
+files = 4

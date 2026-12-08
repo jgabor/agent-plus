@@ -3,8 +3,8 @@ title: The boundary
 description: What keeps an agent apart from your host, and what crosses.
 weight: 1
 params:
-  spec: [grants, run, mode, add, repo, auth, share, persist, permissions,
-    port, network, policy, guest-environment]
+  spec: [text-values, grants, build, run, mode, add, repo, env, secret, auth,
+    share, persist, permissions, port, network, policy, guest-environment]
 ---
 
 Every agent runs in its own VM, and anything that reaches your host from
@@ -20,12 +20,15 @@ home is `/home/agent`.
 The VM starts from the agent's image. `ap build` puts into the image what
 the build instructions name: the OS, the harness, the files that `ADD`
 copies, the repositories that `REPO` clones, and the harness's
-configuration, which the adapter writes from the Agentfile. Your own
-harness configuration, such as `~/.claude` or `~/.codex`, is never part of
-it.
+configuration, which the adapter writes from the Agentfile. A file of
+yours, such as your own `~/.claude/CLAUDE.md`, goes in only when an
+instruction names it, and a path outside the Agentfile's directory is a
+grant.
 
-What a run writes goes to scratch space in the VM, and is gone when the
-run ends. Three things outlast a run:
+What a run writes outside its shares and persisted state goes to scratch
+space in the VM, and is gone when the run ends. A write to an `rw` share
+changes your files at once, as [write access](write-access.md) explains.
+Three things outlast a run:
 
 - the state that the Agentfile keeps, with `AUTH login` and `PERSIST`
 - the changes in a copy-on-write share that you haven't applied or
@@ -93,7 +96,7 @@ script the agent runs, can:
 
 `MODE` sets how much the harness's own tools do without asking. The
 default, `auto`, keeps the harness's own reviewer on, and `full` turns it
-off, so that the VM is the only boundary. No mode binds hooks, MCP
+off, so that the VM is the boundary. No mode binds hooks, MCP
 servers, or other code that runs outside the harness's tools. Narrow what
 any of them can reach with the grants, `SHARE` modes, and `PERMISSIONS`.
 

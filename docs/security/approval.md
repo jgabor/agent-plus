@@ -3,7 +3,8 @@ title: Approving grants
 description: When ap asks for approval, and what to do without a terminal.
 weight: 2
 params:
-  spec: [grants, run, ap-inspect, questions, share, agents-calling-agents]
+  spec: [grants, run, ap-build, ap-inspect, questions, share, permissions,
+    port, agents-calling-agents]
 ---
 
 A grant is something an Agentfile asks of your host. `ap` asks you to
@@ -42,13 +43,9 @@ that a run makes.
 
 ## What needs no approval
 
-Options that you type on the command line are your decision already, so
-they need no approval. `ap run --share .` and `ap run --network=<rule>`
-change what the agent may reach for that one run.
-
-`PORT` and `PERMISSIONS` aren't grants either. `PORT` forwards a port
-from the VM to `127.0.0.1` on your host, so you can open a server that the
-agent started. `PERMISSIONS` only takes access away.
+Options that you type on the command line, such as `ap run --share .`,
+need no approval, and neither do `PORT` and `PERMISSIONS`.
+[The boundary](boundary.md#what-crosses) says why.
 
 ## Without a terminal
 
@@ -76,8 +73,9 @@ pass for another one in the list that you approve. `ap diff` and
 A run that another agent starts never rebuilds the agent it runs. When it
 needs approval, such as for a share that now leads somewhere new, `ap`
 asks you, on the terminal or control API client that started the first
-run of the chain. It never asks the agent that made the call. That agent
-can pass a prompt, but no options.
+run of the chain. It never asks the agent that made the call. When that
+first run is a headless `ap run`, which reads none of your keys, the
+question is denied. The calling agent can pass a prompt, but no options.
 
 ## Images you didn't build
 

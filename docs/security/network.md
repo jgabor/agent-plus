@@ -3,7 +3,7 @@ title: Network policy
 description: The destinations an agent may reach, which NETWORK decides.
 weight: 8
 params:
-  spec: [grants, run, ap-inspect, ap-logs, network, policy]
+  spec: [grants, build, run, ap-inspect, ap-logs, secret, network, policy]
 ---
 
 Every connection that the agent makes goes through `ap`, which runs the
@@ -60,6 +60,10 @@ What `NETWORK` can't stop:
   proxy doesn't decrypt, it sees the server's name, but not the requests.
   So a server you allow can be asked for the other names it serves, such
   as other sites behind the same CDN, even names that the policy denies.
+- **TLS after a text start.** On a host without URL rules, TLS that
+  starts after the text that opens a connection, as PostgreSQL's does, is
+  neither checked nor decrypted. A client can end that text on purpose,
+  with a control character that its server ignores.
 - **Deny rules under `+`.** Under the default `+`, a `-` rule for a name
   is best effort, because a client can connect to an IP address without a
   name, and then only IP rules apply.

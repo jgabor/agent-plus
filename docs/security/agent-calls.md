@@ -3,7 +3,7 @@ title: Agents it may call
 description: The other agents in your store that an agent may start and message.
 weight: 9
 params:
-  spec: [grants, policy, agents-calling-agents]
+  spec: [grants, ap-inspect, policy, agents-calling-agents]
 ---
 
 Inside every VM, a built-in MCP server named `ap` lets the agent list,

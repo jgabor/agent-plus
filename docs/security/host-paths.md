@@ -90,7 +90,11 @@ at every run too:
 
 ## See also
 
+- [Text values in SPEC.md](https://github.com/jgabor/agent-plus/blob/main/SPEC.md#text-values),
+  for a bare path in `SYSTEM` or `PROMPT`.
 - [Paths in SPEC.md](https://github.com/jgabor/agent-plus/blob/main/SPEC.md#paths)
+- [Sources in SPEC.md](https://github.com/jgabor/agent-plus/blob/main/SPEC.md#sources),
+  for a local source.
 - [`ADD` in SPEC.md](https://github.com/jgabor/agent-plus/blob/main/SPEC.md#add)
 - [`SHARE` in SPEC.md](https://github.com/jgabor/agent-plus/blob/main/SPEC.md#share)
 - [Shares](../get-started/concepts.md#shares) in Concepts.

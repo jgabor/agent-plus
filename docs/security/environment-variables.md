@@ -3,7 +3,7 @@ title: Host environment variables
 description: Variables from your environment, which an ENV value reads.
 weight: 5
 params:
-  spec: [variables, grants, env, agents-calling-agents]
+  spec: [variables, grants, env, secret, seal, auth, agents-calling-agents]
 ---
 
 `ENV` sets an environment variable in the VM. Its value can read a

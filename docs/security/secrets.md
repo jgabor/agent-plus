@@ -3,7 +3,7 @@ title: Secrets
 description: Credentials an agent can use, and by default can't read.
 weight: 6
 params:
-  spec: [grants, ap-secret, secret, seal, auth, network]
+  spec: [grants, ap-secret, env, secret, seal, auth, network]
 ---
 
 A secret is a credential that the agent can use, and by default can't

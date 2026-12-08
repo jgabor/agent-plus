@@ -1,8 +1,8 @@
 //! The frames, and what the guest and the host refuse to read.
 
 use guest::protocol::{
-    Button, Computer, Exec, FromCompositor, GuestFile, MAX_BODY, MAX_OUTPUT, MAX_TEXT, Point,
-    ProtocolError, Share, Size, Start, ToCompositor, ToGuest, ToHost, Window,
+    Button, Computer, Driver, Exec, FromCompositor, GuestFile, MAX_ACP, MAX_BODY, MAX_OUTPUT,
+    MAX_TEXT, Point, ProtocolError, Share, Size, Start, ToCompositor, ToGuest, ToHost, Window,
 };
 use std::io::{self, Cursor, Read};
 
@@ -39,6 +39,8 @@ const UI_TREE: u8 = 31;
 const UI_ACT: u8 = 32;
 const TREE: u8 = 33;
 const KEYMAP: u8 = 34;
+const ACP: u8 = 35;
+const SESSION: u8 = 36;
 
 fn frame(body: &[u8]) -> Vec<u8> {
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
@@ -229,6 +231,13 @@ fn computer_requests() -> Vec<Computer> {
     ]
 }
 
+fn session(message: ToGuest) -> ToGuest {
+    let ToGuest::Start(start) = message else {
+        panic!("not a start");
+    };
+    ToGuest::Session(start, Driver::PassThrough)
+}
+
 fn in_terminal(message: ToGuest, rows: u16, columns: u16) -> ToGuest {
     let ToGuest::Start(start) = message else {
         panic!("not a start");
@@ -283,6 +292,11 @@ fn every_message_survives_the_wire() {
         ToGuest::Keymap(b"xkb_keymap {".to_vec()),
         ToGuest::Keymap(vec![b'x'; MAX_OUTPUT]),
         ToGuest::Keymap(Vec::new()),
+        session(start(None)),
+        session(without_files(without_authority(start(None)))),
+        ToGuest::Acp(br#"{"jsonrpc":"2.0","method":"session/cancel"}"#.to_vec()),
+        ToGuest::Acp(Vec::new()),
+        ToGuest::Acp(vec![b'x'; MAX_ACP]),
     ] {
         let mut wire = Vec::new();
         message.write(&mut wire).unwrap();
@@ -297,6 +311,9 @@ fn every_message_survives_the_wire() {
         ToHost::Failed(b"no prompt".to_vec()),
         ToHost::Open(b"https://example.com/sign-in".to_vec()),
         ToHost::Open(vec![0, 255, b'\n']),
+        ToHost::Acp(br#"{"jsonrpc":"2.0","id":1,"result":{}}"#.to_vec()),
+        ToHost::Acp(vec![0, 255, b'\n']),
+        ToHost::Acp(vec![b'x'; MAX_ACP]),
     ]
     .into_iter()
     .chain(computer_requests().into_iter().map(ToHost::Computer))
@@ -1226,6 +1243,8 @@ fn every_unknown_tag_is_refused() {
             REFUSED,
             OPEN_DISPLAY,
             KEYMAP,
+            ACP,
+            SESSION,
         ]
         .contains(&tag)
         {
@@ -1234,7 +1253,7 @@ fn every_unknown_tag_is_refused() {
                 Err(ProtocolError::UnknownTag(found)) if found == tag
             ));
         }
-        if !(STDOUT..=READY).contains(&tag) && ![FAILED, OPEN, COMPUTER].contains(&tag) {
+        if !(STDOUT..=READY).contains(&tag) && ![FAILED, OPEN, COMPUTER, ACP].contains(&tag) {
             assert!(matches!(
                 to_host(frame(&[tag, 0])),
                 Err(ProtocolError::UnknownTag(found)) if found == tag
@@ -1243,19 +1262,143 @@ fn every_unknown_tag_is_refused() {
     }
 }
 
+/// Only an ACP message may pass a body's limit, which its tag says, so a
+/// longer frame is refused once its tag arrives, and before the rest does.
 #[test]
 fn an_oversized_length_is_refused_before_its_body_arrives() {
     for length in [MAX_BODY as u32 + 1, u32::MAX] {
         let header = length.to_le_bytes().to_vec();
         assert!(matches!(
-            to_guest(header.clone()),
+            to_guest([&header[..], &[INPUT]].concat()),
             Err(ProtocolError::TooLarge(found)) if found == length as usize
         ));
         assert!(matches!(
-            to_host(header),
+            to_host([&header[..], &[STDOUT]].concat()),
             Err(ProtocolError::TooLarge(found)) if found == length as usize
         ));
+        for read in [to_compositor_error, from_compositor_error] {
+            assert!(matches!(
+                read(header.clone()),
+                Some(ProtocolError::TooLarge(found)) if found == length as usize
+            ));
+        }
     }
+}
+
+fn to_compositor_error(bytes: Vec<u8>) -> Option<ProtocolError> {
+    to_compositor(bytes).err()
+}
+
+fn from_compositor_error(bytes: Vec<u8>) -> Option<ProtocolError> {
+    from_compositor(bytes).err()
+}
+
+#[test]
+fn an_acp_message_is_its_tag_then_its_bytes() {
+    let mut wire = Vec::new();
+    ToHost::Acp(b"{}".to_vec()).write(&mut wire).unwrap();
+    assert_eq!(wire, [3, 0, 0, 0, ACP, b'{', b'}']);
+    let mut wire = Vec::new();
+    ToGuest::Acp(b"{}".to_vec()).write(&mut wire).unwrap();
+    assert_eq!(wire, [3, 0, 0, 0, ACP, b'{', b'}']);
+}
+
+/// The limit is ACP's own for a message, so it is spelled out in bytes
+/// here.
+#[test]
+fn an_acp_message_holds_at_most_4_mib() {
+    assert_eq!(MAX_ACP, 4 << 20);
+    let mut body = vec![ACP];
+    body.resize(1 + MAX_ACP, b'x');
+    let Some(ToHost::Acp(message)) = to_host(frame(&body)).unwrap() else {
+        panic!("not an ACP message");
+    };
+    assert_eq!(message.len(), MAX_ACP);
+    let Some(ToGuest::Acp(message)) = to_guest(frame(&body)).unwrap() else {
+        panic!("not an ACP message");
+    };
+    assert_eq!(message.len(), MAX_ACP);
+    // Nothing past the length arrives, and none is needed.
+    let header = (MAX_ACP as u32 + 2).to_le_bytes().to_vec();
+    assert!(matches!(
+        to_guest(header.clone()),
+        Err(ProtocolError::TooLarge(found)) if found == MAX_ACP + 2
+    ));
+    assert!(matches!(
+        to_host(header),
+        Err(ProtocolError::TooLarge(found)) if found == MAX_ACP + 2
+    ));
+    let mut wire = Vec::new();
+    assert!(matches!(
+        ToHost::Acp(vec![b'x'; MAX_ACP + 1]).write(&mut wire),
+        Err(ProtocolError::TooLarge(_))
+    ));
+    assert!(matches!(
+        ToGuest::Acp(vec![b'x'; MAX_ACP + 1]).write(&mut wire),
+        Err(ProtocolError::TooLarge(_))
+    ));
+    assert!(wire.is_empty());
+}
+
+#[test]
+fn a_session_is_its_driver_then_what_a_start_holds() {
+    let mut started = Vec::new();
+    start(None).write(&mut started).unwrap();
+    let mut wire = Vec::new();
+    session(start(None)).write(&mut wire).unwrap();
+    assert_eq!(wire[4..6], [SESSION, 1]);
+    assert_eq!(wire[6..], started[5..]);
+    assert_eq!(
+        u32::from_le_bytes(wire[..4].try_into().unwrap()) as usize,
+        wire.len() - 4
+    );
+}
+
+/// A session's harness takes ACP on its standard input, and its prompts as
+/// ACP's, so it has no terminal and no prompt.
+#[test]
+fn a_session_with_a_terminal_a_prompt_or_an_unknown_driver_is_refused() {
+    let mut wire = Vec::new();
+    for message in [
+        session(in_terminal(start(None), 24, 80)),
+        session(start(Some(b"Hi"))),
+        session(start(Some(b""))),
+    ] {
+        assert!(matches!(
+            message.write(&mut wire),
+            Err(ProtocolError::Malformed)
+        ));
+    }
+    assert!(wire.is_empty());
+    let mut prompted = Vec::new();
+    start(Some(b"Hi")).write(&mut prompted).unwrap();
+    for body in [
+        [&[SESSION, 1][..], &prompted[5..]].concat(),
+        [&[SESSION, 0][..], &wire_of(start(None))[5..]].concat(),
+        [&[SESSION, 2][..], &wire_of(start(None))[5..]].concat(),
+        vec![SESSION],
+        vec![SESSION, 1],
+    ] {
+        assert!(
+            matches!(to_guest(frame(&body)), Err(ProtocolError::Malformed)),
+            "{body:?}"
+        );
+    }
+}
+
+fn wire_of(message: ToGuest) -> Vec<u8> {
+    let mut wire = Vec::new();
+    message.write(&mut wire).unwrap();
+    wire
+}
+
+#[test]
+fn the_host_refuses_a_session() {
+    let session = wire_of(session(start(None)));
+    assert!(matches!(
+        to_host(session),
+        Err(ProtocolError::UnknownTag(SESSION))
+    ));
 }
 
 #[test]
@@ -1370,6 +1513,10 @@ fn a_writer_cannot_make_a_frame_the_reader_would_misread() {
     ));
     assert!(matches!(
         ToHost::Stdout(vec![0; MAX_BODY]).write(&mut wire),
+        Err(ProtocolError::TooLarge(_))
+    ));
+    assert!(matches!(
+        ToGuest::Input(vec![0; MAX_BODY]).write(&mut wire),
         Err(ProtocolError::TooLarge(_))
     ));
     assert!(wire.is_empty());

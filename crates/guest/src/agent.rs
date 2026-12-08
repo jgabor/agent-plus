@@ -49,7 +49,9 @@
 //! sizes, come on a connection of their own to
 //! [`KEYS_PORT`](crate::protocol::KEYS_PORT), so a harness that doesn't read
 //! them holds back only them. A harness with pipes has an empty input.
-//! Either way, another thread is then the channel's only reader, and waits
+//! A [`ToGuest::Session`] starts the harness as a start with pipes does,
+//! but with no prompt, and runs a session of it, as [`session`] says.
+//! In each case, another thread is then the channel's only reader, and waits
 //! for a [`ToGuest::Terminate`], which it takes as a request to send the
 //! harness `SIGTERM`, or a [`ToGuest::OpenDisplay`], which it takes as a
 //! request to connect to the desktop's Wayland socket, as a program would,
@@ -103,12 +105,14 @@
 use crate::linux::{self, O_NOFOLLOW, bytes_waiting, program_has_ended, readable_within};
 use crate::mcp;
 use crate::protocol::{
-    EXEC_PORT, Exec, GuestFile, KEYS_PORT, MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT, ProtocolError, Size,
-    Start, ToCompositor, ToGuest, ToHost,
+    Driver, EXEC_PORT, Exec, GuestFile, KEYS_PORT, MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT,
+    ProtocolError, Size, Start, ToCompositor, ToGuest, ToHost,
 };
+use crate::session::{Out, PassThrough};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, PipeReader, PipeWriter, Read, Write};
+use std::mem;
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -277,63 +281,16 @@ pub fn serve(
     resolved: Resolved,
 ) -> Result<(), ProtocolError> {
     while let Some(request) = ToGuest::read(channel)? {
-        match request {
+        let (mut start, driver) = match request {
             ToGuest::Run { argv } => {
                 let (program, args) = argv.split_first().ok_or(ProtocolError::Malformed)?;
                 let mut command = Command::new(OsStr::from_bytes(program));
                 command.args(args.iter().map(|arg| OsStr::from_bytes(arg)));
                 run(command, channel, FromHost::Nothing, exec_refused, None)?;
+                continue;
             }
-            ToGuest::Start(mut start) => {
-                let started = trusted(&mut start)
-                    .and_then(|()| desktop(&mut start.env))
-                    .and_then(|desktop| {
-                        let relays = Relays::new(RELAY_WAIT)
-                            .map_err(|error| format!("can't relay connections: {error}"))?;
-                        let context = Arc::new(Context {
-                            env: start.env.clone(),
-                            directory: start.directory.clone(),
-                            relays,
-                        });
-                        if desktop {
-                            serve_mcp(Arc::clone(&context))?;
-                        }
-                        Ok((harness(&start, resolved)?, context))
-                    });
-                if let (Ok((_, context)), Some(connect)) = (&started, connect) {
-                    offer_exec(Arc::clone(context), connect);
-                }
-                match (started, start.terminal) {
-                    (Ok((command, context)), None) => {
-                        let from_host = FromHost::Stop(channel.split_reader()?);
-                        let relays = Some(&context.relays);
-                        return run(command, channel, from_host, harness_refused, relays);
-                    }
-                    (Ok((command, context)), Some(size)) => {
-                        let keys = connect
-                            .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))
-                            .and_then(|connect| connect(KEYS_PORT));
-                        let keys: Box<dyn Read + Send> = match keys {
-                            Ok(keys) => Box::new(keys),
-                            Err(error) => {
-                                let reason = format!("can't take the terminal's keys: {error}");
-                                return ToHost::Failed(reason.into_bytes()).write(channel);
-                            }
-                        };
-                        let stops = channel.split_reader()?;
-                        return run_in_terminal(
-                            command,
-                            size,
-                            channel,
-                            keys,
-                            Some(stops),
-                            harness_refused,
-                            Some(&context.relays),
-                        );
-                    }
-                    (Err(reason), _) => ToHost::Failed(reason.into_bytes()).write(channel)?,
-                }
-            }
+            ToGuest::Start(start) => (start, None),
+            ToGuest::Session(start, driver) => (start, Some(driver)),
             // A command beside the harness comes on its own connection, and
             // only a program that runs takes the rest. A computer-use
             // request's answer comes on the request's own connection.
@@ -348,12 +305,85 @@ pub fn serve(
             | ToGuest::Png(_)
             | ToGuest::Done
             | ToGuest::Unsettled
-            | ToGuest::Refused(_) => {
+            | ToGuest::Refused(_)
+            | ToGuest::Acp(_) => {
                 return Err(ProtocolError::Malformed);
             }
+        };
+        let started = trusted(&mut start)
+            .and_then(|()| desktop(&mut start.env))
+            .and_then(|desktop| {
+                let relays = Relays::new(RELAY_WAIT)
+                    .map_err(|error| format!("can't relay connections: {error}"))?;
+                let context = Arc::new(Context {
+                    env: start.env.clone(),
+                    directory: start.directory.clone(),
+                    relays,
+                });
+                if desktop {
+                    serve_mcp(Arc::clone(&context))?;
+                }
+                Ok((harness(&start, driver.is_some(), resolved)?, context))
+            });
+        if let (Ok((_, context)), Some(connect)) = (&started, connect) {
+            offer_exec(Arc::clone(context), connect);
+        }
+        // The protocol gives a session no terminal.
+        match (started, start.terminal, driver) {
+            (Ok((command, _)), _, Some(driver)) => {
+                return session(command, &start.directory, driver, channel);
+            }
+            (Ok((command, context)), None, None) => {
+                let from_host = FromHost::Stop(channel.split_reader()?);
+                let relays = Some(&context.relays);
+                return run(command, channel, from_host, harness_refused, relays);
+            }
+            (Ok((command, context)), Some(size), None) => {
+                let keys = connect
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))
+                    .and_then(|connect| connect(KEYS_PORT));
+                let keys: Box<dyn Read + Send> = match keys {
+                    Ok(keys) => Box::new(keys),
+                    Err(error) => {
+                        let reason = format!("can't take the terminal's keys: {error}");
+                        return ToHost::Failed(reason.into_bytes()).write(channel);
+                    }
+                };
+                let stops = channel.split_reader()?;
+                return run_in_terminal(
+                    command,
+                    size,
+                    channel,
+                    keys,
+                    Some(stops),
+                    harness_refused,
+                    Some(&context.relays),
+                );
+            }
+            (Err(reason), ..) => ToHost::Failed(reason.into_bytes()).write(channel)?,
         }
     }
     Ok(())
+}
+
+/// Runs a session of the harness that `command` starts, with `directory` as
+/// its working directory, which `driver` talks with, as [`crate::session`]
+/// says. The ACP messages that the host sends on `channel` go to the
+/// driver, and so does the harness's standard output. What the harness
+/// writes to standard error goes to the host as it is. The end of the
+/// host's input, or its hanging up, ends the harness's input. Once the
+/// harness has ended, the host gets its status, or why its session couldn't
+/// open.
+pub fn session(
+    command: Command,
+    directory: &[u8],
+    driver: Driver,
+    channel: &mut impl Split,
+) -> Result<(), ProtocolError> {
+    let from_host = channel.split_reader()?;
+    let cwd = String::from_utf8_lossy(directory).into_owned();
+    let from_host = FromHost::Session(from_host, driver, cwd);
+    run(command, channel, from_host, harness_refused, None)
 }
 
 /// What a command beside the harness shares with it.
@@ -1043,7 +1073,7 @@ fn start_on_connection(socket: &UnixListener, compositor: &Path) {
 /// The harness's command, as `agent`, or why it can't start. `resolved`
 /// gives what the host's files hold when the working directory resolves to
 /// another path.
-fn harness(start: &Start, resolved: Resolved) -> Result<Command, String> {
+fn harness(start: &Start, session: bool, resolved: Resolved) -> Result<Command, String> {
     add_account(Path::new("/")).map_err(|error| format!("can't add the user agent: {error}"))?;
     // Before the shares, so the program is in the run's own root.
     place_opener().map_err(|error| format!("can't put {OPENER} in place: {error}"))?;
@@ -1146,7 +1176,9 @@ fn harness(start: &Start, resolved: Resolved) -> Result<Command, String> {
         };
         write().map_err(|error| format!("can't write {}: {error}", path.display()))?;
     }
+    // A session takes its prompts as ACP's.
     let prompt = match &start.prompt {
+        _ if session => Vec::new(),
         Some(prompt) => prompt.clone(),
         None => match fs::read(PROMPT) {
             Ok(prompt) => prompt,
@@ -1154,7 +1186,7 @@ fn harness(start: &Start, resolved: Resolved) -> Result<Command, String> {
             Err(error) => return Err(format!("can't read the prompt: {error}")),
         },
     };
-    if prompt.is_empty() && start.terminal.is_none() {
+    if prompt.is_empty() && start.terminal.is_none() && !session {
         return Err("a run without a terminal needs a prompt".to_owned());
     }
     let program = OsStr::from_bytes(start.argv.first().ok_or("the harness has no program")?);
@@ -1300,6 +1332,9 @@ pub fn with_agent(text: &[u8], line: &str) -> Option<Vec<u8>> {
 enum Update {
     Output(ToHost),
     Ended(io::Result<ExitStatus>),
+    /// An ACP message of a session's from the host, or `None` at the end of
+    /// the host's input.
+    Acp(Option<Vec<u8>>),
 }
 
 /// What the host sends while a program with pipes runs.
@@ -1310,6 +1345,39 @@ enum FromHost {
     Input(Box<dyn Read + Send>),
     /// Only a request to stop, and the program's input is empty.
     Stop(Box<dyn Read + Send>),
+    /// A session's ACP messages, which the driver takes, with the session's
+    /// working directory.
+    Session(Box<dyn Read + Send>, Driver, String),
+}
+
+/// Where [`feed`] puts what the host sends for a program.
+enum Input {
+    /// Nowhere.
+    Empty,
+    /// Into its standard input.
+    Stdin(ChildStdin),
+    /// To the session's driver, as [`Update::Acp`], until [`converse`] takes
+    /// the sender away, once the program has ended. A sender that this
+    /// holds while it reads the host would keep the updates from ending.
+    Session(Arc<Mutex<Option<SyncSender<Update>>>>),
+}
+
+impl Input {
+    /// Ends what the program takes from the host.
+    fn end(self) {
+        if let Input::Session(updates) = self {
+            pass(&updates, Update::Acp(None));
+        }
+    }
+}
+
+/// Sends `update` while `updates` still takes them. The sender is cloned so
+/// that a full queue doesn't block [`converse`] when it takes it away.
+fn pass(updates: &Mutex<Option<SyncSender<Update>>>, update: Update) {
+    let sender = updates.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if let Some(sender) = sender {
+        let _ = sender.send(update);
+    }
 }
 
 /// Runs `command`, and streams back its output and status. Its input is
@@ -1327,8 +1395,8 @@ fn run(
     let (ended, ended_writer) = io::pipe()?;
     command
         .stdin(match from_host {
-            FromHost::Input(_) => Stdio::piped(),
-            _ => Stdio::null(),
+            FromHost::Input(_) | FromHost::Session(..) => Stdio::piped(),
+            FromHost::Nothing | FromHost::Stop(_) => Stdio::null(),
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1336,14 +1404,25 @@ fn run(
         Ok(spawned) => spawned,
         Err(error) => return refused(&error).write(channel),
     };
+    let (updates, received) = sync_channel(QUEUE);
     let stopped = relays.map(Relays::stops);
+    let mut session = None;
     match from_host {
         FromHost::Nothing => {}
-        FromHost::Input(input) => feed(input, child.stdin.take(), child.id(), stopped),
-        FromHost::Stop(input) => feed(input, None, child.id(), stopped),
+        FromHost::Input(input) => {
+            let stdin = child.stdin.take().map_or(Input::Empty, Input::Stdin);
+            feed(input, stdin, child.id(), stopped);
+        }
+        FromHost::Stop(input) => feed(input, Input::Empty, child.id(), stopped),
+        FromHost::Session(input, driver, cwd) => {
+            let passed = Arc::new(Mutex::new(Some(updates.clone())));
+            feed(input, Input::Session(Arc::clone(&passed)), child.id(), stopped);
+            let driver = match driver {
+                Driver::PassThrough => PassThrough::new(&cwd),
+            };
+            session = Some((driver, passed, write_lines(child.stdin.take())));
+        }
     }
-
-    let (updates, received) = sync_channel(QUEUE);
     if let Some(stdout) = child.stdout.take() {
         let ended = ended.try_clone()?;
         forward(
@@ -1366,17 +1445,93 @@ fn run(
     }
     drop(ended);
     wait(status, updates, ended_writer);
-    report(&received, channel, relays)
+    match session {
+        None => report(&received, channel, relays),
+        Some((driver, passed, to_harness)) => {
+            converse(&received, channel, driver, &passed, &to_harness)
+        }
+    }
 }
 
-/// Passes what the host sends to the program's input, if it has one, and
+/// Writes each line that comes to the program's input, until a `None` comes
+/// or nothing can, and then closes it. A line the program doesn't read yet
+/// waits in memory, so that the program's output, which the driver answers,
+/// never waits for its input.
+fn write_lines(stdin: Option<ChildStdin>) -> Sender<Option<Vec<u8>>> {
+    let (lines, received) = mpsc::channel::<Option<Vec<u8>>>();
+    thread::spawn(move || {
+        let Some(mut stdin) = stdin else {
+            return;
+        };
+        while let Ok(Some(line)) = received.recv() {
+            if stdin.write_all(&line).is_err() {
+                return;
+            }
+        }
+    });
+    lines
+}
+
+/// Passes a session's messages between the host and the program through
+/// `driver`, which sends the program's first lines, and sends what the
+/// program writes to standard error. Once the program has ended, it sends
+/// what the program left, then its status, or why its session couldn't
+/// open.
+fn converse(
+    received: &Receiver<Update>,
+    channel: &mut impl Write,
+    (mut driver, mut sent): (PassThrough, Vec<Out>),
+    passed: &Mutex<Option<SyncSender<Update>>>,
+    to_harness: &Sender<Option<Vec<u8>>>,
+) -> Result<(), ProtocolError> {
+    let (mut status, mut failed) = (None, None);
+    loop {
+        for out in sent {
+            match out {
+                // A program that has ended takes nothing more.
+                Out::Harness(line) => drop(to_harness.send(Some(line))),
+                Out::Host(message) => ToHost::Acp(message).write(channel)?,
+                Out::Failed(reason) => {
+                    failed.get_or_insert(reason);
+                    drop(to_harness.send(None));
+                }
+            }
+        }
+        sent = match received.recv() {
+            Ok(Update::Output(ToHost::Stdout(output))) => driver.from_harness(&output),
+            Ok(Update::Output(output)) => {
+                output.write(channel)?;
+                Vec::new()
+            }
+            Ok(Update::Acp(Some(message))) => driver.from_host(&message),
+            Ok(Update::Acp(None)) => {
+                drop(to_harness.send(None));
+                Vec::new()
+            }
+            Ok(Update::Ended(ended)) => {
+                status = Some(ended?);
+                // The updates end once the forwarding threads finish.
+                passed.lock().unwrap_or_else(PoisonError::into_inner).take();
+                Vec::new()
+            }
+            Err(_) => break,
+        };
+    }
+    let status = status.ok_or_else(|| io::Error::other("the program's waiter stopped"))?;
+    match failed {
+        Some(reason) => ToHost::Failed(reason.into_bytes()).write(channel),
+        None => ToHost::Exited(status_of_exit(status)).write(channel),
+    }
+}
+
+/// Passes what the host sends to the program's input, as `input` says, and
 /// sends the program `pid` `SIGTERM` when the host asks, until the host
 /// hangs up. Once the program stops reading, the rest of its input is
 /// dropped, so the host is never held back. When the host first asks,
 /// `stopped` records it.
 fn feed(
     mut from_host: Box<dyn Read + Send>,
-    mut stdin: Option<ChildStdin>,
+    mut input: Input,
     pid: u32,
     stopped: Option<Arc<OnceLock<Instant>>>,
 ) {
@@ -1385,13 +1540,18 @@ fn feed(
         while let Ok(Some(message)) = ToGuest::read(&mut from_host) {
             match message {
                 ToGuest::Input(bytes) => {
-                    if let Some(open) = &mut stdin
-                        && open.write_all(&bytes).is_err()
+                    if let Input::Stdin(stdin) = &mut input
+                        && stdin.write_all(&bytes).is_err()
                     {
-                        stdin = None;
+                        input = Input::Empty;
                     }
                 }
-                ToGuest::EndOfInput => stdin = None,
+                ToGuest::Acp(message) => {
+                    if let Input::Session(updates) = &input {
+                        pass(updates, Update::Acp(Some(message)));
+                    }
+                }
+                ToGuest::EndOfInput => mem::replace(&mut input, Input::Empty).end(),
                 ToGuest::Terminate => {
                     if let Some(stopped) = &stopped {
                         stopped.get_or_init(Instant::now);
@@ -1408,9 +1568,10 @@ fn feed(
                         keep_keymap(&whole);
                     }
                 }
-                _ => return,
+                _ => break,
             }
         }
+        input.end();
     });
 }
 
@@ -1477,7 +1638,7 @@ fn run_in_terminal(
     );
     type_into(keys, controller);
     if let Some(stops) = stops {
-        feed(stops, None, child.id(), relays.map(Relays::stops));
+        feed(stops, Input::Empty, child.id(), relays.map(Relays::stops));
     }
     wait(status, updates, ended_writer);
     report(&received, channel, relays)
@@ -1514,6 +1675,8 @@ fn report(
         match received.recv() {
             Ok(Update::Output(output)) => output.write(channel)?,
             Ok(Update::Ended(status)) => break status?,
+            // Only a session takes the host's ACP messages, in `converse`.
+            Ok(Update::Acp(_)) => {}
             Err(_) => return Err(io::Error::other("the program's waiter stopped").into()),
         }
     };

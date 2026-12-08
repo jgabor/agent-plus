@@ -24,6 +24,11 @@
 //! [`FromCompositor::Unsettled`] at the time limit, after a
 //! [`FromCompositor::Opened`] for the window that opened. Its frames are
 //! framed as the host's are.
+//!
+//! A body holds at most [`MAX_BODY`] bytes, but for one ACP message of a
+//! session, [`ToGuest::Acp`] or [`ToHost::Acp`], which holds as many as
+//! [`MAX_ACP`]. Its tag says so, so a longer frame of any other kind is
+//! refused once its tag arrives, before the rest does.
 
 use std::io::{self, Read, Write};
 use std::time::Duration;
@@ -32,6 +37,9 @@ use std::time::Duration;
 pub const MAX_BODY: usize = 64 * 1024;
 /// The most output one frame carries. Half a body leaves room for the tag.
 pub const MAX_OUTPUT: usize = MAX_BODY / 2;
+/// The most bytes of the one ACP message that a frame of a session carries,
+/// which are as many as ACP's reader takes.
+pub const MAX_ACP: usize = acp::MAX_MESSAGE;
 /// The vsock port the init connects to on the host.
 pub const PORT: u32 = 1024;
 /// The vsock port the agent connects to on the host, once for each command
@@ -90,6 +98,8 @@ const UI_TREE: u8 = 31;
 const UI_ACT: u8 = 32;
 const TREE: u8 = 33;
 const KEYMAP: u8 = 34;
+const ACP: u8 = 35;
+const SESSION: u8 = 36;
 
 const SCREENSHOT: u8 = 1;
 const POINTER_MOVE: u8 = 2;
@@ -162,6 +172,36 @@ pub enum ToGuest {
     /// the keymap. A keymap with no other part is the desktop's default
     /// layout, and one past [`MAX_KEYMAP`] bytes is dropped.
     Keymap(Vec<u8>),
+    /// Starts the harness as [`ToGuest::Start`] does, for a session that
+    /// the driver talks with, as [`crate::session`] says. A session's
+    /// harness has no terminal and no prompt.
+    Session(Start, Driver),
+    /// One ACP message for the session, as JSON with no line feed.
+    Acp(Vec<u8>),
+}
+
+/// How the guest agent talks with a session's harness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Driver {
+    /// The harness speaks ACP itself, and the driver passes the session's
+    /// messages through, as [`crate::session`] says.
+    PassThrough,
+}
+
+impl Driver {
+    /// The byte that names the driver on the wire.
+    fn byte(self) -> u8 {
+        match self {
+            Driver::PassThrough => 1,
+        }
+    }
+
+    fn from_byte(byte: u8) -> Result<Driver, ProtocolError> {
+        match byte {
+            1 => Ok(Driver::PassThrough),
+            _ => Err(ProtocolError::Malformed),
+        }
+    }
 }
 
 /// A command to run beside the harness. Arguments can't contain a NUL.
@@ -291,6 +331,9 @@ pub enum ToHost {
     /// Asks the host to carry out a pixel-level computer-use tool. The guest
     /// chose every byte, so the host checks each value before it acts.
     Computer(Computer),
+    /// One ACP message from the session, as JSON with no line feed. The
+    /// guest chose every byte.
+    Acp(Vec<u8>),
 }
 
 /// A pixel-level computer-use tool, as SPEC.md's `OS` names it, and its
@@ -561,7 +604,7 @@ impl Window {
 impl ToCompositor {
     /// Reads one message, or `None` if the stream ended between frames.
     pub fn read(reader: &mut impl Read) -> Result<Option<ToCompositor>, ProtocolError> {
-        let Some(body) = read_body(reader)? else {
+        let Some(body) = read_body(reader, false)? else {
             return Ok(None);
         };
         let (tag, payload) = body.split_first().ok_or(ProtocolError::Malformed)?;
@@ -699,7 +742,7 @@ fn read_move(payload: &[u8]) -> Result<ToCompositor, ProtocolError> {
 impl FromCompositor {
     /// Reads one message, or `None` if the stream ended between frames.
     pub fn read(reader: &mut impl Read) -> Result<Option<FromCompositor>, ProtocolError> {
-        let Some(body) = read_body(reader)? else {
+        let Some(body) = read_body(reader, false)? else {
             return Ok(None);
         };
         let (tag, payload) = body.split_first().ok_or(ProtocolError::Malformed)?;
@@ -732,7 +775,7 @@ impl FromCompositor {
 impl ToGuest {
     /// Reads one message, or `None` if the stream ended between frames.
     pub fn read(reader: &mut impl Read) -> Result<Option<ToGuest>, ProtocolError> {
-        let Some(body) = read_body(reader)? else {
+        let Some(body) = read_body(reader, true)? else {
             return Ok(None);
         };
         let (tag, payload) = body.split_first().ok_or(ProtocolError::Malformed)?;
@@ -772,6 +815,15 @@ impl ToGuest {
                 let start = read_start(rest, Some(Size::from_bytes(size)))?;
                 Ok(Some(ToGuest::Start(start)))
             }
+            SESSION => {
+                let (driver, rest) = payload.split_first().ok_or(ProtocolError::Malformed)?;
+                let driver = Driver::from_byte(*driver)?;
+                match read_start(rest, None)? {
+                    Start { prompt: Some(_), .. } => Err(ProtocolError::Malformed),
+                    start => Ok(Some(ToGuest::Session(start, driver))),
+                }
+            }
+            ACP => Ok(Some(ToGuest::Acp(payload.to_vec()))),
             INPUT => Ok(Some(ToGuest::Input(payload.to_vec()))),
             PNG => Ok(Some(ToGuest::Png(payload.to_vec()))),
             DONE if payload.is_empty() => Ok(Some(ToGuest::Done)),
@@ -805,6 +857,14 @@ impl ToGuest {
                     write_frame(writer, START_IN_TERMINAL, &payload)
                 }
             },
+            ToGuest::Session(start, driver) => {
+                if start.terminal.is_some() || start.prompt.is_some() {
+                    return Err(ProtocolError::Malformed);
+                }
+                let payload = [&[driver.byte()][..], &start_payload(start)?].concat();
+                write_frame(writer, SESSION, &payload)
+            }
+            ToGuest::Acp(message) => write_frame(writer, ACP, message),
             ToGuest::Input(bytes) => write_frame(writer, INPUT, bytes),
             ToGuest::Resize(size) => write_frame(writer, RESIZE, &size.to_bytes()),
             ToGuest::Terminate => write_frame(writer, TERMINATE, &[]),
@@ -1009,7 +1069,7 @@ fn is_key(key: &[u8]) -> bool {
 impl ToHost {
     /// Reads one message, or `None` if the stream ended between frames.
     pub fn read(reader: &mut impl Read) -> Result<Option<ToHost>, ProtocolError> {
-        let Some(body) = read_body(reader)? else {
+        let Some(body) = read_body(reader, true)? else {
             return Ok(None);
         };
         let (tag, payload) = body.split_first().ok_or(ProtocolError::Malformed)?;
@@ -1022,6 +1082,7 @@ impl ToHost {
             (FAILED, reason) => Ok(Some(ToHost::Failed(reason.to_vec()))),
             (OPEN, url) => Ok(Some(ToHost::Open(url.to_vec()))),
             (COMPUTER, request) => Ok(Some(ToHost::Computer(Computer::read(request)?))),
+            (ACP, message) => Ok(Some(ToHost::Acp(message.to_vec()))),
             (tag, _) => Err(ProtocolError::UnknownTag(tag)),
         }
     }
@@ -1035,12 +1096,15 @@ impl ToHost {
             ToHost::Failed(reason) => write_frame(writer, FAILED, reason),
             ToHost::Open(url) => write_frame(writer, OPEN, url),
             ToHost::Computer(request) => write_frame(writer, COMPUTER, &request.payload()?),
+            ToHost::Acp(message) => write_frame(writer, ACP, message),
         }
     }
 }
 
-/// The length is checked before anything is allocated for the body.
-fn read_body(reader: &mut impl Read) -> Result<Option<Vec<u8>>, ProtocolError> {
+/// The length is checked before anything is allocated for the body. Only
+/// an ACP message, which may come when `acp` says so, may pass
+/// [`MAX_BODY`], so a longer frame is checked again once its tag arrives.
+fn read_body(reader: &mut impl Read, acp: bool) -> Result<Option<Vec<u8>>, ProtocolError> {
     let mut header = [0; 4];
     let mut filled = 0;
     while filled < header.len() {
@@ -1053,17 +1117,31 @@ fn read_body(reader: &mut impl Read) -> Result<Option<Vec<u8>>, ProtocolError> {
         }
     }
     let length = u32::from_le_bytes(header) as usize;
-    if length > MAX_BODY {
+    if length > if acp { most(ACP) } else { MAX_BODY } {
         return Err(ProtocolError::TooLarge(length));
     }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body)?;
+    let mut tag = vec![0; length.min(1)];
+    reader.read_exact(&mut tag)?;
+    if tag.first().is_some_and(|tag| length > most(*tag)) {
+        return Err(ProtocolError::TooLarge(length));
+    }
+    let mut body = tag;
+    body.resize(length, 0);
+    reader.read_exact(&mut body[length.min(1)..])?;
     Ok(Some(body))
+}
+
+/// The most bytes that a body with this tag holds.
+fn most(tag: u8) -> usize {
+    match tag {
+        ACP => 1 + MAX_ACP,
+        _ => MAX_BODY,
+    }
 }
 
 fn write_frame(writer: &mut impl Write, tag: u8, payload: &[u8]) -> Result<(), ProtocolError> {
     let length = payload.len() + 1;
-    if length > MAX_BODY {
+    if length > most(tag) {
         return Err(ProtocolError::TooLarge(length));
     }
     let mut frame = Vec::with_capacity(length + 4);

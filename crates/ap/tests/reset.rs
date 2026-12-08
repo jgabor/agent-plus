@@ -62,6 +62,16 @@ impl Scratch {
         self.command(args).output().unwrap()
     }
 
+    /// Starts `ap` with these arguments, and leaves it running.
+    fn spawn(&self, args: &[&str]) -> Started {
+        let child = (self.command(args))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Started(Some(child))
+    }
+
     /// Runs `ap`, and fails the test unless it exits 0.
     fn ok(&self, args: &[&str]) -> String {
         let output = self.ap(args);
@@ -128,6 +138,10 @@ impl Scratch {
 struct Started(Option<Child>);
 
 impl Started {
+    fn id(&self) -> u32 {
+        self.0.as_ref().unwrap().id()
+    }
+
     fn exited(&mut self) -> bool {
         self.0.as_mut().unwrap().try_wait().unwrap().is_some()
     }
@@ -322,15 +336,10 @@ fn reset_finds_a_run_that_started_before_it_took_the_lock() {
     // is active, so `ap reset` waits for it.
     let lock = File::open(scratch.store().join("agents/.lock")).unwrap();
     lock.lock_shared().unwrap();
-    let child = scratch
-        .command(&["reset", "--force", "notes"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let pid = child.id();
-    let mut reset = Started(Some(child));
-    wait_until("ap reset", || reset.exited() || waits_for_a_lock(pid, None));
+    let mut reset = scratch.spawn(&["reset", "--force", "notes"]);
+    wait_until("ap reset", || {
+        reset.exited() || waits_for_a_lock(reset.id(), None)
+    });
 
     let run = runs.create("notes", 1).unwrap().name;
     let _held = runs.hold(&run).unwrap();
@@ -358,16 +367,9 @@ fn a_run_that_starts_while_reset_deletes_the_state_keeps_its_sign_in_in_the_stor
     let agents = scratch.store().join("agents/.lock");
     let lock = File::open(&agents).unwrap();
     lock.lock().unwrap();
-    let child = scratch
-        .command(&["run", "notes", "-p", "hi"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let pid = child.id();
-    let mut run = Started(Some(child));
+    let mut run = scratch.spawn(&["run", "notes", "-p", "hi"]);
     wait_until("the run's start", || {
-        run.exited() || waits_for_a_lock(pid, Some(&agents))
+        run.exited() || waits_for_a_lock(run.id(), Some(&agents))
     });
     // No run of the agent is active yet, so `ap reset` deletes its state.
     assert!(ap::store::remove_state(&scratch.store(), "notes").unwrap());

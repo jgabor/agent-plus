@@ -6,8 +6,10 @@
 //! and the clipboard keys of iTerm2's OSC 1337), the title reports (CSI 20 t and CSI 21 t), and DECRQSS, whose replies can
 //! echo what the guest sent.
 //!
-//! A sequence is held back until it can be judged, and nothing unfinished is
-//! written, so neither the other stream nor the next prompt can complete it.
+//! A sequence is held back until it can be judged, and a character until it
+//! is whole. Nothing unfinished is written, so neither the other stream nor
+//! the next prompt can complete it. A character that another byte cuts short
+//! is written as U+FFFD, as a terminal shows it.
 //! Once a string sequence passes, its body is read as ordinary output. A
 //! terminal ignores that body, and anything that can end the string can start
 //! a new sequence, which is judged here the same way. Removing that sequence
@@ -53,10 +55,8 @@ pub struct Filter {
     overflowed: bool,
     /// The terminal is inside a string that passed and hasn't ended.
     string_open: bool,
-    /// UTF-8 continuation bytes still expected.
-    continuation: u8,
-    /// Saw `0xc2`, which either starts a character or encodes a C1 control.
-    after_c2: bool,
+    /// The start of a UTF-8 character that isn't whole yet.
+    character: Vec<u8>,
 }
 
 impl Default for Filter {
@@ -66,8 +66,7 @@ impl Default for Filter {
             held: Vec::new(),
             overflowed: false,
             string_open: false,
-            continuation: 0,
-            after_c2: false,
+            character: Vec::new(),
         }
     }
 }
@@ -83,34 +82,32 @@ impl Filter {
     }
 
     fn decode(&mut self, byte: u8, out: &mut Vec<u8>) {
-        if self.after_c2 {
-            self.after_c2 = false;
-            if (0x80..=0x9f).contains(&byte) {
-                self.control1(byte, &[0xc2, byte], out);
-                return;
-            }
-            self.byte(0xc2, out);
-        }
-        if self.continuation > 0 {
+        if let Some(&lead) = self.character.first() {
             if byte & 0xc0 == 0x80 {
-                self.continuation -= 1;
-                self.byte(byte, out);
+                if lead == 0xc2 && byte <= 0x9f {
+                    // U+0080 to U+009F are the C1 controls.
+                    self.character.clear();
+                    self.control1(byte, &[0xc2, byte], out);
+                    return;
+                }
+                self.character.push(byte);
+                if self.character.len() == utf8_length(lead) {
+                    for index in 0..self.character.len() {
+                        self.byte(self.character[index], out);
+                    }
+                    self.character.clear();
+                }
                 return;
             }
-            self.continuation = 0;
+            self.character.clear();
+            for &replacement in "\u{fffd}".as_bytes() {
+                self.byte(replacement, out);
+            }
         }
         match byte {
-            0xc2 => self.after_c2 = true,
             0x80..=0x9f => self.control1(byte, &[byte], out),
-            _ => {
-                self.continuation = match byte {
-                    0xc3..=0xdf => 1,
-                    0xe0..=0xef => 2,
-                    0xf0..=0xf4 => 3,
-                    _ => 0,
-                };
-                self.byte(byte, out);
-            }
+            0xc2..=0xf4 => self.character.push(byte),
+            _ => self.byte(byte, out),
         }
     }
 
@@ -321,6 +318,15 @@ impl Filter {
         self.close_string(out);
         self.discard();
         self.state = State::Removing;
+    }
+}
+
+/// How many bytes long a UTF-8 character is, from its first byte.
+fn utf8_length(lead: u8) -> usize {
+    match lead {
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        _ => 4,
     }
 }
 

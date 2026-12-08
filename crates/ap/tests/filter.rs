@@ -204,6 +204,9 @@ fn an_unfinished_sequence_is_never_written() {
         b"\x1bP$",
         b"\x9b2",
         b"\xc2",
+        b"\xc3",
+        b"\xe2\x82",
+        b"\xf0\x9d\x84",
     ] {
         assert_eq!(filtered(start), b"", "{start:?}");
     }
@@ -231,6 +234,25 @@ fn state_lives_in_the_filter_so_each_stream_gets_its_own() {
     assert_eq!(stdout.push(b"\x1b[2"), b"");
     assert_eq!(stderr.push(b"1t"), b"1t");
     assert_eq!(stdout.push(b"1t"), b"");
+}
+
+#[test]
+fn the_streams_together_bring_nothing_past_the_filter() {
+    // Both streams reach one terminal, which reads UTF-8 over them together.
+    let mut stdout = Filter::default();
+    let mut stderr = Filter::default();
+    let mut terminal = stdout.push(b"a\xc3");
+    terminal.extend(stderr.push(b"\xc2\x1b"));
+    terminal.extend(stdout.push(b"\x9d52;c;aGk=\x07b"));
+    assert_eq!(filtered(&terminal), terminal, "{terminal:?}");
+}
+
+// spec(Run): A UTF-8 character that another byte cuts short becomes U+FFFD, the replacement character, which is what your terminal would show for it.
+#[test]
+fn a_character_cut_short_becomes_a_replacement_character() {
+    assert_filters(b"\xc3a", "\u{fffd}a".as_bytes());
+    assert_filters(b"\xe2\x82\x1b[1m", "\u{fffd}\x1b[1m".as_bytes());
+    assert_filters(b"\xc2\xc3\xa9", "\u{fffd}\u{e9}".as_bytes());
 }
 
 #[test]

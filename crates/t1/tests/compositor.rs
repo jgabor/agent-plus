@@ -11,7 +11,7 @@ use std::fs;
 use std::time::Duration;
 use t1::{desktop, first_difference, guest_binary, kernel, screen_with_window};
 use vmm::deadline::Deadline;
-use vmm::gpu::WIDTH;
+use vmm::gpu::{HEIGHT, WIDTH};
 use vmm::initramfs::Entry;
 use vmm::input::{ABS_X, ABS_Y, BTN_LEFT, EV_ABS, EV_KEY, Event, Kind};
 
@@ -115,6 +115,23 @@ fn the_compositor_shows_a_window_on_the_guest_s_screen_and_gives_it_the_keyboard
     // The window, at the screen's top left corner, and black around it.
     assert_eq!(
         first_difference(&screen, &screen_with_window(WIDTH, 300)),
+        None,
+        "the first pixel that differs, as x and y"
+    );
+}
+
+// spec(OS): A new window opens inside the screen, at the size it asks for, with each side no longer than the screen's.
+#[test]
+fn a_window_that_grows_past_the_screen_keeps_the_side_it_was_limited_on() {
+    // The client asks for 1600 by 300, and is limited to the screen's
+    // width. Then it asks for 1600 by 1000, and grows on the side it has.
+    let (stdout, screen) = run(&["grow", "1600", "1000"], |_, _| {});
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        ["shown 1280 300", "configure 1280 800", "shown 1280 800"],
+    );
+    assert_eq!(
+        first_difference(&screen, &screen_with_window(WIDTH, HEIGHT)),
         None,
         "the first pixel that differs, as x and y"
     );

@@ -71,16 +71,6 @@ fn variables() -> String {
         .join(" ")
 }
 
-/// Makes [`FIFO`], unless the other side made it first.
-fn make_fifo() {
-    let path = std::ffi::CString::new(FIFO).unwrap();
-    // SAFETY: the path is a C string that outlives the call.
-    if unsafe { libc::mkfifo(path.as_ptr(), 0o600) } != 0 {
-        let error = io::Error::last_os_error();
-        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
-    }
-}
-
 fn say(line: &str) {
     // The host reads whole lines, so each goes out in one write.
     io::stdout()
@@ -238,7 +228,7 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("computer-layout") {
         return computer_layout();
     }
-    make_fifo();
+    t1::make_fifo(FIFO);
     if std::env::args().nth(1).as_deref() == Some("variables") {
         // Opening blocks until the harness opens the other end.
         fs::write(FIFO, format!("{}\n", variables())).unwrap();

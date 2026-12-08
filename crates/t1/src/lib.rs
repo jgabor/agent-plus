@@ -168,6 +168,17 @@ pub fn compositors() -> Vec<i32> {
     processes(|line| line.split(|byte| *byte == 0).next() == Some(compositor))
 }
 
+/// Makes a FIFO at `path`, unless another program made it first. A probe
+/// in the guest reads there what other programs in the guest write.
+pub fn make_fifo(path: &str) {
+    let path = std::ffi::CString::new(path).unwrap();
+    // SAFETY: the path is a C string that outlives the call.
+    if unsafe { libc::mkfifo(path.as_ptr(), 0o600) } != 0 {
+        let error = io::Error::last_os_error();
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists, "{error}");
+    }
+}
+
 /// Whether the process `pid` runs: whether it exists, and any of its
 /// threads hasn't exited. Its first thread reads as exited as soon as it
 /// exits, while the others can still be exiting, and holding the process's

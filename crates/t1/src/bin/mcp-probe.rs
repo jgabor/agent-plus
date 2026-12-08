@@ -317,7 +317,6 @@ fn x11() -> Vec<u8> {
 /// between them, as the module says, and returns what it prints.
 #[cfg(target_os = "linux")]
 fn x11_keys() -> Vec<u8> {
-    use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::ConnectionExt as _;
 
     ask(&call("windows", "{}"));

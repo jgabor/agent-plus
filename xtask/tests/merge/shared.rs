@@ -979,17 +979,17 @@ pub fn stray_pid(repo: &Repo) -> Option<String> {
     text.ends_with('\n').then(|| text.trim().to_string())
 }
 
-/// A killed process needs a moment to die, so this waits a little for it.
+/// A killed process needs a moment to die, so this waits for it. When the
+/// wait fails, it kills the process, which it never does to one that stopped,
+/// since another process may have its id by then.
 #[track_caller]
 pub fn assert_stray_stopped(repo: &Repo) {
     let pid = stray_pid(repo).expect("the stray command never started");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while common::running(&pid) {
-        if Instant::now() > deadline {
-            let _ = Command::new("kill").args(["-KILL", &pid]).status();
-            panic!("the stray command, process {pid}, kept running");
-        }
-        thread::sleep(Duration::from_millis(50));
+    let why = format!("the stray command, process {pid}, kept running");
+    let waited = std::panic::catch_unwind(|| common::wait_until(&why, || !common::running(&pid)));
+    if let Err(failure) = waited {
+        let _ = Command::new("kill").args(["-KILL", &pid]).status();
+        std::panic::resume_unwind(failure);
     }
 }
 

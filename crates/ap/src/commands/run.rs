@@ -382,6 +382,10 @@ fn run_agent(
         .spawn()
         .map_err(fail("can't start the run's cleanup"))?;
     let listener = UnixListener::bind(&socket).map_err(fail("can't create the run's socket"))?;
+    // What the run's other processes say shows through this process. Dropped
+    // after each of their sockets, however this ends, it shows what they said
+    // before this process says why the run failed.
+    let (said, stderr) = runs::Said::start(io::stderr()).map_err(fail("can't start the run"))?;
     let (mut stream, theirs) = UnixStream::pair().map_err(fail("can't start the run"))?;
     // The network process and the share servers end once the run process,
     // which holds the only other end of each one's socket, does.
@@ -390,7 +394,7 @@ fn run_agent(
         link: network_link,
         lookups,
         authority,
-    } = ap::network::start(exe, network, &injection)
+    } = ap::network::start(exe, network, &injection, stderr.as_fd())
         .map_err(fail("can't start the network process"))?;
     start.authority = authority;
     // The values live in the network process alone from here.
@@ -403,7 +407,7 @@ fn run_agent(
         .map_err(fail("can't lock the run's record"))?;
     let roots: Vec<_> = shares.iter().map(share::Root::as_fd).collect();
     let share::Servers { started, serving } =
-        share::start(exe, &roots, &names, Some(record.as_fd()))
+        share::start(exe, &roots, &names, Some(record.as_fd()), stderr.as_fd())
             .map_err(fail("can't start the share server"))?;
     let mut command = Command::new(exe);
     let share_sockets = (started.iter())
@@ -463,6 +467,7 @@ fn run_agent(
     let mut process = command
         .stdin(OwnedFd::from(theirs))
         .stdout(held.try_clone().map_err(fail("can't start the run"))?)
+        .stderr(stderr)
         .spawn()
         .map_err(fail("can't start the run process"))?;
     runs::pauses_with(process.id());
@@ -547,6 +552,8 @@ fn run_agent(
     // SPEC.md's Run, under **Blocked hosts**. The network process ends once
     // the run process has, and its reports end with it.
     let reports = lookups.reports(REPORTS_WAIT);
+    // What the network process said comes before its report.
+    drop(said);
     if let Some(report) = ap::network::report(network, &reports) {
         // As with the run's own output, a failed write doesn't change how
         // the run ends.

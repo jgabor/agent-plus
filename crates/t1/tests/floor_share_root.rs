@@ -21,7 +21,7 @@ use guest::protocol::ToGuest;
 use share::{Mode, Root};
 use std::env;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -86,7 +86,7 @@ fn share_owner_process() {
         Root::new(root.as_fd(), Mode::ReadOnly),
         Root::new(state.as_fd(), Mode::State),
     ];
-    let servers = share::start(&ap, &roots, &[], None).unwrap();
+    let servers = share::start(&ap, &roots, &[], None, io::stderr().as_fd()).unwrap();
     drop(root);
     drop(state);
     let files = [Entry::File {

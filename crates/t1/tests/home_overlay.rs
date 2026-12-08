@@ -17,6 +17,7 @@ use share::{Mode, Root};
 use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fs::{self, File};
+use std::io;
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -112,8 +113,8 @@ impl Boots for Scratch {
             .collect();
         let ap = guest_binary::ap();
         let state = File::open(self.root.join("state")).unwrap();
-        let servers = share::start(&ap, &[Root::new(state.as_fd(), Mode::State)], &[], None);
-        let servers = servers.unwrap();
+        let root = Root::new(state.as_fd(), Mode::State);
+        let servers = share::start(&ap, &[root], &[], None, io::stderr().as_fd()).unwrap();
         drop(state);
         let kernel = fs::read(kernel::vmlinux()).unwrap();
         let init = fs::read(&ap).unwrap();

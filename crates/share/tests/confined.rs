@@ -13,6 +13,7 @@ use guest::*;
 use std::env;
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, File};
+use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -622,7 +623,7 @@ fn a_confined_server_keeps_only_the_names_it_lists() {
     let names = share::Names::new(names, run_fd.as_fd()).unwrap();
     let root = share::Root::new(kept_fd.as_fd(), share::Mode::Names(names));
     let program = env::current_exe().unwrap();
-    let mut servers = share::start(&program, &[root], &[], None).unwrap();
+    let mut servers = share::start(&program, &[root], &[], None, io::stderr().as_fd()).unwrap();
     let share::Started {
         mut process,
         socket,
@@ -672,7 +673,7 @@ fn a_confined_server_refuses_what_its_share_s_rules_deny() {
         roots.push(root);
     }
     let program = env::current_exe().unwrap();
-    let servers = share::start(&program, &roots, &[], None).unwrap();
+    let servers = share::start(&program, &roots, &[], None, io::stderr().as_fd()).unwrap();
     for share::Started {
         mut process,
         socket,

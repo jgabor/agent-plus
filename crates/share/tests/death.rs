@@ -7,7 +7,7 @@ mod guest;
 
 use std::env;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -54,7 +54,8 @@ fn start_servers() {
         Root::new(directory.as_fd(), Mode::ReadOnly),
     ];
     let exe = env::current_exe().unwrap();
-    let servers = share::start(&exe, &roots, &[PARENT.to_string()], None).unwrap();
+    let hidden = [PARENT.to_string()];
+    let servers = share::start(&exe, &roots, &hidden, None, io::stderr().as_fd()).unwrap();
     let pids: Vec<_> = (servers.started.iter())
         .map(|server| server.process.id().to_string())
         .collect();

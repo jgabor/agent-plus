@@ -158,8 +158,8 @@ pub fn check(
     Ok((failed, score))
 }
 
-/// Runs the tests, and returns the score they earn, or none if a pin is
-/// stale.
+/// Runs the tests, and returns the score they earn, or none if a check of a
+/// pin failed.
 fn test(
     root: &Path,
     hold: &mut Hold,
@@ -170,10 +170,8 @@ fn test(
         (merging.starting)("tests");
     }
     let packages = workspace::packages(root)?;
-    if !pins_hold(root, &packages, failed)? {
-        eprintln!(
-            "pins: a published layer's pin doesn't hold what this tree builds, so no other test ran"
-        );
+    if !pins_hold(root, hold, &packages, failed)? {
+        eprintln!("pins: a check of a published layer's pin failed, so no other test ran");
         return Ok(None);
     }
     let kept = Kept::guest(root)?;
@@ -207,11 +205,18 @@ fn test(
 }
 
 /// Runs each check in `PINS` whose package the workspace has, and records
-/// `pins` if one ran. Says whether none failed.
-fn pins_hold(root: &Path, packages: &[Package], failed: &mut Failed) -> Result<bool, Problem> {
+/// `pins` if one ran. Says whether none failed. Waiting work goes first, as
+/// before each `cargo test` of a run of the tests.
+fn pins_hold(
+    root: &Path,
+    hold: &mut Hold,
+    packages: &[Package],
+    failed: &mut Failed,
+) -> Result<bool, Problem> {
     let mut held = None;
     for [package, program, test] in PINS {
         if packages.iter().any(|each| each.name == package) {
+            hold.between()?;
             let args = [
                 "test",
                 "--package",

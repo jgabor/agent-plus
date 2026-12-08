@@ -1,6 +1,6 @@
 ---
 title: Shares and ap apply
-description: How an agent works on your files through a share, and how its changes come back.
+description: How an agent works on your files, and how its changes come back.
 weight: 3
 params:
   spec: [paths, grants, run, ap-rm, ap-diff, ap-apply, ap-discard, ap-reset,
@@ -98,8 +98,8 @@ branch. Share the main working tree when the agent needs git.
 
 ## What an `rw` share protects
 
-In an `rw` share, the agent changes your files for real. A few files can
-make your host run commands, so they stay read-only to the agent:
+In an `rw` share, the agent changes your files for real. A few files decide
+what your host does later, so they stay read-only to the agent:
 
 - `Agentfile` and `Agentfile.lock`, so an agent can't change what your next
   build does
@@ -131,8 +131,8 @@ PERMISSIONS -read:.env
 ```
 
 `ap`'s filesystem serves those files, and checks the rules on your host. So
-they hold for every process in the guest, whatever the harness, a plugin, or
-a script the agent started.
+they hold for every process in the guest: the harness, a plugin, or a script
+the agent started.
 
 - Everything is allowed until a rule says otherwise. A rule covers its path
   and everything under it, and there are no wildcards.
@@ -198,8 +198,8 @@ branch, `ap/<agent>/<run>`, such as `ap/reviewer/k3x9q2mf`:
   land as one more commit, by `Agent+ <ap@localhost>`, whose subject is
   `Uncommitted changes from <agent>/<run>`.
 - The branch starts from the commit your `HEAD` was at when the run started.
-  If the agent's history no longer comes from that commit, the branch is the
-  agent's history as it stands.
+  If the agent's history no longer descends from that commit, the branch is
+  the agent's history as it stands.
 - Your working tree, your `HEAD`, your index, your hooks, and your config
   aren't touched.
 - Before the objects move in, `ap apply` writes them to a quarantine
@@ -242,9 +242,10 @@ the files that couldn't be applied. With nothing pending, it does nothing.
 ## Naming the run
 
 `ap diff`, `ap apply`, and `ap discard` take an agent's name or a run's
-name. Given an agent, they act on its one run with pending changes. When
-several runs have pending changes, they list the runs, newest first, and
-exit 1, so you can pass the name of the one you mean:
+name. A name means an agent when your store has one by that name, and a run
+otherwise. Given an agent, they act on its one run with pending changes.
+When several runs have pending changes, they list the runs, newest first,
+and exit 1, so you can pass the name of the one you mean:
 
 ```sh
 ap apply k3x9q2mf
@@ -255,10 +256,10 @@ end first. They also run one at a time, even for different runs, because two
 runs can change the same file. One that starts while another runs waits, and
 says so.
 
-Pending changes go when the agent does.
-[`ap rm`](../reference/cli/_index.md) and
-[`ap reset`](../reference/cli/_index.md) delete them too, so they refuse
-while an agent has any, and list the runs, unless you pass `--force`.
+Removing an agent, or resetting its state, deletes its pending changes too.
+So [`ap rm`](../reference/cli/_index.md) and
+[`ap reset`](../reference/cli/_index.md) refuse while an agent has any, and
+list the runs, unless you pass `--force`.
 
 ## Related
 

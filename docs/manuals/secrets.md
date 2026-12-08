@@ -1,10 +1,10 @@
 ---
 title: Secrets and sign-in
-description: How the harness signs in, and how an agent uses credentials it can't read.
+description: How the harness signs in, and how an agent uses secrets.
 weight: 5
 params:
-  spec: [variables, grants, run, ap-secret, mcp, env, secret, seal, auth,
-    persist]
+  spec: [variables, grants, run, ap-init, ap-secret, sessions, mcp, env,
+    secret, seal, auth, persist, agents-calling-agents]
 ---
 
 An agent needs credentials for two things. Its harness signs in to its model
@@ -65,7 +65,7 @@ In CI, use `AUTH key`. With Claude Code, `AUTH token` works too.
 
 ### What the agent can do with a sign-in
 
-With `AUTH login` or `AUTH token`, any code in the agent, a plugin's
+With `AUTH login` or `AUTH token`, any code in the agent, plugin code
 included, can read the credential, and send it anywhere the agent can reach.
 Under [`NETWORK`](../reference/agentfile/_index.md) `-`, that is the hosts
 you allowed, the harness's own hosts, other sites those servers serve, and

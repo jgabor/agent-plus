@@ -1,10 +1,10 @@
 ---
 title: The store
-description: What ap keeps on your host, from images and layers to persisted state, and how to remove it.
+description: Images, layers, and persisted state, and how to remove them.
 weight: 7
 params:
   spec: [grants, build, ap-ls, ap-inspect, ap-rm, ap-logs, ap-reset, ap-push,
-    ap-pull, repo, mcp, auth, persist]
+    ap-pull, agent, repo, mcp, seal, auth, persist]
 ---
 
 `ap` keeps what it builds, and what agents keep between runs, in a local

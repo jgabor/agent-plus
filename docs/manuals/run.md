@@ -1,11 +1,11 @@
 ---
 title: Running agents
-description: How ap run starts an agent in a new VM, and how you watch, join, and stop runs.
+description: How a run starts and ends, and how you watch, join, and stop it.
 weight: 2
 params:
-  spec: [grants, run, ap-ps, ap-attach, ap-logs, ap-exec, ap-stop, ap-acp,
-    ap-api, sessions, questions, prompt, mode, workdir, persist, policy,
-    agents-calling-agents]
+  spec: [grants, run, ap-init, ap-ps, ap-attach, ap-logs, ap-exec, ap-stop,
+    ap-acp, ap-api, sessions, questions, prompt, mode, workdir, persist,
+    policy, guest-environment, agents-calling-agents]
 ---
 
 [`ap run`](../reference/cli/_index.md) starts an agent in a new Linux
@@ -83,7 +83,7 @@ WORKDIR ~/app/packages/web
 ```
 
 The adapter tells the harness to trust the working directory, so it doesn't
-ask you whether to. So a project you share can configure the harness, and
+ask you whether to. A project you share can then configure the harness, and
 its hooks run. Under Codex, a hook from a share that is the working
 directory runs without asking you to review it, and outside Codex's sandbox.
 

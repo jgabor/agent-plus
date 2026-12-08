@@ -1,11 +1,11 @@
 ---
 title: Building agents
-description: How ap build turns an Agentfile into an image, and keeps builds repeatable.
+description: How ap build makes an image from an Agentfile, and pins its inputs.
 weight: 1
 params:
-  spec: [overview, format, paths, sources, grants, build, ap-build, ap-update,
-    ap-fmt, agent, os, system, prompt, model, effort, mode, add, repo, plugin,
-    skill, mcp, compression]
+  spec: [overview, format, arguments, text-values, paths, sources, grants,
+    build, ap-build, ap-update, ap-fmt, agent, os, system, prompt, model,
+    effort, mode, add, repo, plugin, skill, mcp, compression]
 ---
 
 [`ap build`](../reference/cli/_index.md) reads an Agentfile and writes an
@@ -77,9 +77,10 @@ NETWORK +mcp.context7.com
 - An unknown instruction, or a second copy of one that can't repeat, is an
   error.
 
-[`ap fmt`](../reference/cli/_index.md) tidies the file's spacing and case,
-and never changes an argument or the order of lines. `ap fmt --check`
-changes nothing, and exits 1 if the file would change, which suits CI.
+[`ap fmt`](../reference/cli/_index.md) tidies the file's case, spacing, and
+blank lines, and never changes an argument or the order of lines.
+`ap fmt --check` changes nothing, and exits 1 if the file would change,
+which suits CI.
 
 ## What goes into the image
 
@@ -214,10 +215,10 @@ Codex's, or Agent Plugins 1.0, into its skills, commands, subagents, hooks,
 and MCP servers. The adapter then writes it as a plugin in the harness's own
 format.
 
-Some things don't translate. Codex has no commands or subagents, for
-example. Each one is a build warning that names it. `ap build --strict`
-turns the warnings into errors, so a build fails rather than lose part of a
-plugin.
+Some things don't translate, such as a plugin's commands and subagents under
+Codex, which has neither. Each one is a build warning that names it.
+`ap build --strict` turns the warnings into errors, so a build fails rather
+than lose part of a plugin.
 
 ## Approving grants
 
@@ -278,8 +279,8 @@ ap build -t reviewer ./Reviewer
 The store remembers which directory each name was built from, so building
 another directory under the same name is an error. If you moved the
 directory, `ap build --replace` takes the name over. The agent keeps its
-persisted state, and the history and pending changes of its shares move with
-the directory.
+persisted state, and the history and pending changes for paths under the old
+directory move to the new one.
 
 ## The lockfile
 

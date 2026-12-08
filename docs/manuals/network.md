@@ -1,6 +1,6 @@
 ---
 title: The network
-description: How NETWORK rules decide what an agent can reach, and how ap enforces them.
+description: What an agent can reach, and how ap enforces NETWORK rules.
 weight: 4
 params:
   spec: [grants, build, run, ap-init, ap-inspect, ap-ps, ap-logs, mcp, secret,

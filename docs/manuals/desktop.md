@@ -1,6 +1,6 @@
 ---
 title: The desktop
-description: The OS tiers, the desktop an agent can use, its computer-use tools, and how you watch it.
+description: The OS tiers, the agent's desktop, computer use, and --gui.
 weight: 6
 params:
   spec: [run, ap-attach, agent, os, agents-calling-agents, host-requirements]

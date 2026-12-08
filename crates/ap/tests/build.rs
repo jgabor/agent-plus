@@ -259,6 +259,11 @@ fn layer_lines(out: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The label of each layer in `lines`.
+fn labels(lines: &[(String, String)]) -> Vec<String> {
+    lines.iter().map(|(_, label)| label.clone()).collect()
+}
+
 /// Whether `image` holds `text` as one run of bytes, which is how an
 /// uncompressed EROFS image keeps a small file.
 fn holds(image: &[u8], text: &str) -> bool {
@@ -482,9 +487,6 @@ fn a_rebuild_with_nothing_changed_is_a_hit_and_writes_nothing() {
     let before = snapshot(&scratch.store());
 
     let second = layer_lines(&scratch.build(&dir, &[]));
-    let labels = |lines: &[(String, String)]| -> Vec<String> {
-        lines.iter().map(|(_, label)| label.clone()).collect()
-    };
     assert_eq!(labels(&second), labels(&first));
     assert!(
         second.iter().all(|(status, _)| status == "hit"),
@@ -513,6 +515,258 @@ fn changing_one_added_file_rebuilds_only_its_layer() {
     assert_eq!(after[4], before[4]);
     // The layer nothing uses any more is freed.
     assert_eq!(scratch.layer_files().len(), 5);
+}
+
+/// A Claude Code `.mcp.json` with one stdio server, `jot`, whose command is
+/// the script beside it, and whose name no plugin in these tests has.
+const JOT_MCP: &str = r#"{"mcpServers": {"jot": {"command": "./server.sh"}}}"#;
+
+/// The label of each layer that `ap build` didn't find in the store.
+fn rebuilt(out: &str) -> Vec<String> {
+    (layer_lines(out).into_iter())
+        .filter(|(status, _)| status != "hit")
+        .map(|(_, label)| label)
+        .collect()
+}
+
+// spec(Build): **Layers.** The agent's lowest layers are those of its tier's OS image.
+// spec(Build): `AGENT` produces one layer, and so does each `ADD`, `REPO`, `SKILL`, `PLUGIN`, and `MCP <source>`.
+// spec(Build): `SYSTEM`, `PROMPT`, `MODEL`, `EFFORT`, `MODE`, and `COMPRESSION` produce no layer of their own.
+#[test]
+fn which_instructions_produce_a_layer_of_their_own() {
+    let scratch = Scratch::new("layer-each");
+    common::seed_os_layers(&scratch.store());
+    let remote = Remote::new(&scratch, "tools");
+    let lines = format!(
+        "ADD ./a\nREPO {}\nSKILL ./review\nADD ./b\nPLUGIN ./lint\nMCP ./servers\n\
+         MCP docs https://mcp.example.com/mcp\n",
+        remote.url
+    );
+    let dir = scratch.project(
+        "notes",
+        &format!("AGENT claude:2.1.3\nOS standard\n{lines}"),
+    );
+    fs::write(dir.join("a"), "one").unwrap();
+    fs::write(dir.join("b"), "two").unwrap();
+    skill(&dir.join("review"));
+    claude_plugin(&dir.join("lint"), Some("lint"));
+    mcp_source(&dir.join("servers"), ".mcp.json", JOT_MCP);
+    let out = scratch.build(&dir, &[]);
+    let repo = format!("REPO {}", remote.url);
+    assert_eq!(
+        labels(&layer_lines(&out)),
+        [
+            "OS minimal",
+            "OS standard",
+            "AGENT claude:2.1.3",
+            "ADD ./a",
+            repo.as_str(),
+            "SKILL ./review",
+            "ADD ./b",
+            "PLUGIN ./lint",
+            "MCP ./servers",
+            "harness configuration",
+        ],
+        "{out}"
+    );
+    let pinned: Vec<String> = (ap::lock::pinned(Os::Standard).into_iter())
+        .map(|image| image.sha256)
+        .collect();
+    let layers = scratch.agent("notes").layers;
+    let lowest: Vec<String> = layers[..2]
+        .iter()
+        .map(|layer| layer.digest.clone())
+        .collect();
+    assert_eq!(lowest, pinned);
+
+    scratch.write_agentfile(
+        &dir,
+        &format!(
+            "AGENT claude:2.1.3\nOS standard\nSYSTEM Be careful.\nPROMPT Take notes.\n\
+             MODEL opus\nEFFORT high\nMODE full\nCOMPRESSION 9\n{lines}"
+        ),
+    );
+    let settled = scratch.build(&dir, &[]);
+    assert_eq!(
+        labels(&layer_lines(&settled)),
+        labels(&layer_lines(&out)),
+        "{settled}"
+    );
+    assert_eq!(scratch.agent("notes").layers.len(), layers.len());
+}
+
+// spec(Build): A layer is keyed by the instruction, its arguments, and its resolved inputs: commit SHAs, URL digests, and file hashes.
+#[test]
+fn a_layer_is_built_again_when_its_instruction_an_argument_or_an_input_changes() {
+    let scratch = Scratch::new("layer-key");
+    let mut remote = Remote::new(&scratch, "tools");
+    let repo = format!("REPO {}", remote.url);
+    let agentfile = |first: &str, third: &str| {
+        format!("AGENT claude:2.1.3\nOS minimal\n{first}\nADD ./b\n{third}\n{repo}\n")
+    };
+    let dir = scratch.project("notes", &agentfile("ADD ./a /opt/a", "ADD ./review"));
+    fs::write(dir.join("a"), "one").unwrap();
+    fs::write(dir.join("b"), "two").unwrap();
+    skill(&dir.join("review"));
+    scratch.build(&dir, &[]);
+    // Nothing changed, so every layer is a hit.
+    let out = scratch.build(&dir, &[]);
+    assert!(rebuilt(&out).is_empty(), "{out}");
+
+    // A file hash.
+    fs::write(dir.join("b"), "three").unwrap();
+    assert_eq!(rebuilt(&scratch.build(&dir, &[])), ["ADD ./b"]);
+
+    // An argument: the same file, from another path, to the same place. The
+    // layer holds what it held, and is built again all the same.
+    let before = layer_image(&scratch, "notes", "ADD ./a /opt/a");
+    fs::write(dir.join("c"), "one").unwrap();
+    scratch.write_agentfile(&dir, &agentfile("ADD ./c /opt/a", "ADD ./review"));
+    assert_eq!(rebuilt(&scratch.build(&dir, &[])), ["ADD ./c /opt/a"]);
+    assert_eq!(layer_image(&scratch, "notes", "ADD ./c /opt/a"), before);
+
+    // The instruction, with the same arguments. No two instructions put
+    // their content in the same place, so the content changes too.
+    scratch.write_agentfile(&dir, &agentfile("ADD ./c /opt/a", "SKILL ./review"));
+    assert_eq!(rebuilt(&scratch.build(&dir, &[])), ["SKILL ./review"]);
+
+    // A commit SHA, which `ap update` resolves again.
+    remote.advance("three\n");
+    let output = scratch.ap(&dir, &["update"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(rebuilt(&stdout(&output)), [repo.as_str()]);
+
+    // A URL digest: the lockfile pins another file for the harness.
+    let path = dir.join("Agentfile.lock");
+    let lock = fs::read_to_string(&path).unwrap();
+    let (old, other) = (
+        common::digest(common::HARNESS),
+        b"#!/bin/sh\necho another\n",
+    );
+    let new = common::digest(other);
+    fs::write(common::cached(&scratch.home, &new), other).unwrap();
+    assert!(
+        lock.starts_with(&format!("HARNESS claude 2.1.3 {old}\n")),
+        "{lock}"
+    );
+    fs::write(&path, lock.replacen(&old, &new, 1)).unwrap();
+    assert_eq!(rebuilt(&scratch.build(&dir, &[])), ["AGENT claude:2.1.3"]);
+}
+
+// spec(Build): A final, small layer holds the harness configuration rendered from `SYSTEM`, `PROMPT`, and `MCP`, and from `MODE` for Claude Code and `PLUGIN` for Codex.
+#[test]
+fn the_last_layer_holds_the_configuration_the_adapter_renders() {
+    use ap::adapter::{claude, codex};
+    // Each harness, with the line that only its configuration renders, that
+    // line changed, the file and text the change puts there, and the layer
+    // of its own that the change builds, if any.
+    for (agent, instructions, servers, (line, changed, own, put, built)) in [
+        (
+            "claude:2.1.323",
+            claude::INSTRUCTIONS,
+            CLAUDE_MCP,
+            (
+                "MODE auto",
+                "MODE full",
+                claude::SETTINGS,
+                "skipDangerous",
+                None,
+            ),
+        ),
+        (
+            "codex:0.171.0",
+            codex::INSTRUCTIONS,
+            CODEX_MCP,
+            (
+                "PLUGIN ./tools",
+                "PLUGIN ./tidy",
+                CODEX_MCP,
+                "tidy@ap",
+                Some("PLUGIN ./tidy"),
+            ),
+        ),
+    ] {
+        let scratch = Scratch::new(&format!("layer-configuration-{}", &agent[..5]));
+        let agentfile = |system: &str, prompt: &str, host: &str, line: &str| {
+            format!(
+                "AGENT {agent}\nOS minimal\nSYSTEM {system}\nPROMPT {prompt}\n{line}\n\
+                 ADD ./big\nMCP ./servers\nMCP docs https://{host}/mcp\n"
+            )
+        };
+        let dir = scratch.project(
+            "notes",
+            &agentfile("Be careful.", "Take notes.", "one.test", line),
+        );
+        // The configuration is smaller than this one file, which another
+        // layer holds.
+        let big = 1 << 20;
+        fs::write(dir.join("big"), vec![b'x'; big]).unwrap();
+        mcp_source(&dir.join("servers"), ".mcp.json", JOT_MCP);
+        agent_plugin(&dir.join("tools"), "tools");
+        agent_plugin(&dir.join("tidy"), "tidy");
+        scratch.build(&dir, &[]);
+        let layers = scratch.agent("notes").layers;
+        assert_eq!(layers.last().unwrap().instruction, "harness configuration");
+        let size = scratch.configuration("notes").len();
+        assert!(size < big, "{agent}: the configuration takes {size} bytes");
+        let file = |path: &str| configured(&scratch, "notes", path).unwrap_or_default();
+        assert!(file(instructions).contains("Be careful."), "{agent}");
+        assert_eq!(file("/etc/ap/prompt"), "Take notes.", "{agent}");
+        assert!(file(servers).contains("jot"), "{agent}: {}", file(servers));
+        assert!(
+            file(servers).contains("one.test"),
+            "{agent}: {}",
+            file(servers)
+        );
+        assert!(!file(own).contains(put), "{agent}: {}", file(own));
+
+        // A change to each one reaches the configuration, and no other
+        // layer but a plugin's own.
+        for (system, prompt, host, setting, path, text, also) in [
+            (
+                "Be brief.",
+                "Take notes.",
+                "one.test",
+                line,
+                instructions,
+                "Be brief.",
+                None,
+            ),
+            (
+                "Be brief.",
+                "Read notes.",
+                "one.test",
+                line,
+                "/etc/ap/prompt",
+                "Read notes.",
+                None,
+            ),
+            (
+                "Be brief.",
+                "Read notes.",
+                "two.test",
+                line,
+                servers,
+                "two.test",
+                None,
+            ),
+            (
+                "Be brief.",
+                "Read notes.",
+                "two.test",
+                changed,
+                own,
+                put,
+                built,
+            ),
+        ] {
+            scratch.write_agentfile(&dir, &agentfile(system, prompt, host, setting));
+            let out = scratch.build(&dir, &[]);
+            let expected: Vec<&str> = also.into_iter().chain(["harness configuration"]).collect();
+            assert_eq!(rebuilt(&out), expected, "{agent}: {out}");
+            assert!(file(path).contains(text), "{agent}: {}", file(path));
+        }
+    }
 }
 
 // spec(Build): **Store.** Layers are stored by the digest of their uncompressed content and shared across every agent in the store.

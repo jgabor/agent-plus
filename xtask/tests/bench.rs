@@ -247,6 +247,7 @@ fn no_band(budgets: &str) -> String {
 /// a band of 25 ms, and the rest within it, so a budget with a band runs 15
 /// more pairs. It counts its runs in a file in `HOME` that only it writes.
 fn busy(ap: &str, at: &str) -> String {
+    assert!(ap.contains(at), "{at}");
     ap.replace(
         at,
         r#"let busy = std::path::Path::new(&std::env::var("HOME").unwrap()).join("busy");
@@ -881,7 +882,7 @@ fn idle_counts_every_process_under_ap_run() {
 #[cfg(target_os = "linux")]
 #[test]
 fn every_idle_run_waits_has_a_timeout_and_stops() {
-    let repo = idle_repo("idle-stops", IDLES);
+    let repo = harness_repo("idle-stops", &no_band(IDLE_BUDGETS), IDLES, &[]);
     assert_passes(&repo.bench());
     let home = repo.root.join("target/bench/idle/home");
     let runs = idle_runs(&repo);

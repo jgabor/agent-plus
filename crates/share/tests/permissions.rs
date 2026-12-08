@@ -214,22 +214,13 @@ fn a_rule_names_one_path_and_matches_no_pattern() {
 fn renaming_or_hard_linking_a_denied_path_fails() {
     let tree = project("permissions-moved");
     for root in each_mode(&tree).skip(1) {
-        let mut guest = ruled(root, &[("-read:3", ".env"), ("-read:3", "cache")]);
+        let mut guest = ruled(root, &[("-read:3", ".env")]);
         let env = guest.walk(".env").unwrap();
-        let other = guest.walk("other.txt").unwrap();
         assert_eq!(guest.rename(1, b".env", 1, b"x", 0), EACCES);
         assert_eq!(guest.link(env, 1, b"x"), Err(EACCES));
-        // Nor can another file take a denied path, and be read by a name
-        // the rule doesn't cover.
-        assert_eq!(guest.rename(1, b"other.txt", 1, b".env", 0), EACCES);
-        let exchange = guest.rename(1, b"other.txt", 1, b".env", RENAME_EXCHANGE);
-        assert_eq!(exchange, EACCES);
-        assert_eq!(guest.link(other, 1, b"cache"), Err(EACCES));
         assert_eq!(guest.lookup(1, b"x"), Err(ENOENT));
-        assert_eq!(guest.lookup(1, b"cache"), Err(ENOENT));
         drop(guest);
         assert_eq!(fs::read(tree.root.join(".env")).unwrap(), b"TOKEN=1");
-        assert_eq!(fs::read(tree.root.join("other.txt")).unwrap(), b"other");
         assert!(!tree.root.join("x").exists());
     }
 }
@@ -251,15 +242,10 @@ fn renaming_a_directory_above_a_denied_path_or_a_symlink_at_or_above_it_fails() 
         // the denied path anywhere.
         assert_eq!(guest.symlink(1, b"build", b"elsewhere"), Err(EACCES));
         assert_eq!(guest.symlink(1, b"cache", b"elsewhere"), Err(EACCES));
-        let made = guest.mkdir(1, b"made").unwrap();
-        guest.mkdir(made, b"out").unwrap();
-        assert_eq!(guest.rename(1, b"made", 1, b"build", 0), EACCES);
-        assert_eq!(guest.lookup(1, b"build"), Err(ENOENT));
         // Beside the rules, renames and symlinks work as they did.
         let secrets = guest.walk("secrets").unwrap();
         assert_eq!(guest.rename(secrets, b"key", secrets, b"moved", 0), 0);
-        assert_eq!(guest.rename(1, b"made", 1, b"built", 0), 0);
-        guest.symlink(1, b"latest", b"built").unwrap();
+        guest.symlink(1, b"latest", b"elsewhere").unwrap();
         drop(guest);
         assert_eq!(
             fs::read(tree.root.join("secrets/inner/deep")).unwrap(),
@@ -267,6 +253,38 @@ fn renaming_a_directory_above_a_denied_path_or_a_symlink_at_or_above_it_fails() 
         );
         assert!(!tree.root.join("s2").exists());
         assert!(fs::symlink_metadata(tree.root.join("build")).is_err());
+    }
+}
+
+// spec(PERMISSIONS): Renaming or hard-linking a file to a denied path, or to a path above one, fails as well.
+#[test]
+fn renaming_or_hard_linking_a_file_to_a_denied_path_or_above_one_fails() {
+    let rules = [
+        ("-read:3", ".env"),
+        ("-read:3", "cache"),
+        ("-write:4", "build/out"),
+    ];
+    // Each mode that can change the share gets a project of its own.
+    for mode in 1..3 {
+        let tree = project(&format!("permissions-onto-{mode}"));
+        let mut guest = ruled(each_mode(&tree).nth(mode).unwrap(), &rules);
+        let other = guest.walk("other.txt").unwrap();
+        // The file could be a symlink, or have a name no rule covers.
+        assert_eq!(guest.rename(1, b"other.txt", 1, b".env", 0), EACCES);
+        let exchange = guest.rename(1, b"other.txt", 1, b".env", RENAME_EXCHANGE);
+        assert_eq!(exchange, EACCES);
+        assert_eq!(guest.link(other, 1, b"cache"), Err(EACCES));
+        assert_eq!(guest.lookup(1, b"cache"), Err(ENOENT));
+        let made = guest.mkdir(1, b"made").unwrap();
+        guest.mkdir(made, b"out").unwrap();
+        assert_eq!(guest.rename(1, b"made", 1, b"build", 0), EACCES);
+        assert_eq!(guest.lookup(1, b"build"), Err(ENOENT));
+        // Anywhere else, it works as it did.
+        assert_eq!(guest.rename(1, b"made", 1, b"built", 0), 0);
+        drop(guest);
+        assert_eq!(fs::read(tree.root.join(".env")).unwrap(), b"TOKEN=1");
+        assert_eq!(fs::read(tree.root.join("other.txt")).unwrap(), b"other");
+        assert!(!tree.root.join("build").exists());
     }
 }
 

@@ -2730,7 +2730,8 @@ PERMISSIONS -read:.env
 - Rules apply to a file's real path, so a symlink can't get around them.
   Renaming or hard-linking a denied path fails too. So does renaming a
   directory above it, or creating a symlink at it or above it, because the
-  file would otherwise leave its rule behind.
+  file would otherwise leave its rule behind. Renaming or hard-linking a
+  file to a denied path, or to a path above one, fails as well.
 - A `-` rule also covers what its path leads to through symlinks in shares,
   as they are when the run starts, and the path after each symlink on the
   way. So if `.github` is a symlink to `ci/github`,

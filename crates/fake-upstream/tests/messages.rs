@@ -241,7 +241,10 @@ fn check(message: &Value, block: &Value, stop: &str) {
 /// with the id that `message` gave it.
 fn bash(message: &Value, command: &str) -> Value {
     let id = &message["content"][0]["id"];
-    assert!(id.as_str().is_some_and(|id| id.starts_with("toolu_")), "{message}");
+    assert!(
+        id.as_str().is_some_and(|id| id.starts_with("toolu_")),
+        "{message}"
+    );
     json!({"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}})
 }
 
@@ -275,10 +278,18 @@ fn the_fake_model_answers_on_anthropics_messages_api() {
     // Each request is noted, and kept whole.
     let seen = fs::read_to_string(directory.join("seen")).unwrap();
     assert_eq!(seen, format!("tls {target}\n").repeat(4));
-    for (number, (stream, result)) in (1..).zip([(false, false), (true, false), (false, true), (true, true)]) {
+    for (number, (stream, result)) in
+        (1..).zip([(false, false), (true, false), (false, true), (true, true)])
+    {
         let kept = fs::read_to_string(directory.join(format!("requests/{number}"))).unwrap();
-        assert!(kept.starts_with(&format!("POST {target} HTTP/1.1\r\n")), "{kept}");
-        assert!(kept.ends_with(&format!("\r\n\r\n{}", request(stream, result))), "{kept}");
+        assert!(
+            kept.starts_with(&format!("POST {target} HTTP/1.1\r\n")),
+            "{kept}"
+        );
+        assert!(
+            kept.ends_with(&format!("\r\n\r\n{}", request(stream, result))),
+            "{kept}"
+        );
     }
     drop(upstream);
     fs::remove_dir_all(&directory).unwrap();

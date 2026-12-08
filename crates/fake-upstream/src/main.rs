@@ -18,21 +18,30 @@
 //!
 //! Plain TCP answers a connection's first line with `upstream:<line>`.
 //! HTTPS answers every request with a 404, except a `POST` to a path that
-//! ends in `/responses`, which it answers as a fake model on OpenAI's
-//! Responses API: a call of Codex's code-mode `exec` tool while the request
-//! holds no tool's output, and then a message, or the message alone when
-//! the tool offers no `exec_command`. The tool runs [`COMMAND`], or the
-//! text of `<directory>/command` when that file exists as the request
-//! arrives. When `<directory>/spawn` exists, the model starts a subagent
-//! instead: a call of `spawn_agent` with the file's text as its arguments,
-//! then, if the subagent started, a call of `wait_agent`, and then a
-//! message. It answers a subagent's request, which Codex marks with
-//! `x-openai-subagent`, with a message. Each line it gets, and each
-//! request's target, is noted in `<directory>/seen` as one line,
-//! `plain <line>`, `address <line>`, or `tls <target>`, so a check can tell
-//! what reached it. Each HTTPS request, its head and body as they arrived,
-//! is also kept whole in `<directory>/requests/<n>`, numbered from 1 in the
-//! order each one finished arriving.
+//! ends in `/responses` or `/v1/messages`, which it answers as a fake model.
+//! The model's tool runs [`COMMAND`], or the text of `<directory>/command`
+//! when that file exists as the request arrives.
+//!
+//! At `/responses`, it answers as a model on OpenAI's Responses API: a call
+//! of Codex's code-mode `exec` tool while the request holds no tool's
+//! output, and then a message, or the message alone when the tool offers no
+//! `exec_command`. When `<directory>/spawn` exists, the model starts a
+//! subagent instead: a call of `spawn_agent` with the file's text as its
+//! arguments, then, if the subagent started, a call of `wait_agent`, and
+//! then a message. It answers a subagent's request, which Codex marks with
+//! `x-openai-subagent`, with a message.
+//!
+//! At `/v1/messages`, it answers as a model on Anthropic's Messages API: a
+//! call of Claude Code's `Bash` tool while the request holds no tool's
+//! result, and then a message. It streams the answer as server-sent events
+//! when the request asks for a stream, and sends it whole when it doesn't.
+//!
+//! Each line it gets, and each request's target, is noted in
+//! `<directory>/seen` as one line, `plain <line>`, `address <line>`, or
+//! `tls <target>`, so a check can tell what reached it. Each HTTPS request,
+//! its head and body as they arrived, is also kept whole in
+//! `<directory>/requests/<n>`, numbered from 1 in the order each one
+//! finished arriving.
 
 #![forbid(unsafe_code)]
 
@@ -57,7 +66,7 @@ const HOST: &str = "host.ap.internal";
 const QUIET: Duration = Duration::from_secs(60);
 
 /// The command the fake model's tool runs, unless `<directory>/command`
-/// names another. It writes `tool-ran` in Codex's working directory.
+/// names another. It writes `tool-ran` in the harness's working directory.
 const COMMAND: &str = "echo the tool ran > tool-ran";
 
 /// Where each line that reached the upstream is noted.
@@ -78,6 +87,19 @@ impl Requests {
         let number = self.count.fetch_add(1, Ordering::SeqCst) + 1;
         fs::write(self.directory.join(number.to_string()), request)
     }
+
+    /// The command the fake model's tool runs now.
+    fn command(&self) -> io::Result<String> {
+        Ok(read(&self.command)?.unwrap_or_else(|| COMMAND.to_owned()))
+    }
+}
+
+/// The APIs the fake model answers on.
+enum Api {
+    /// OpenAI's Responses API, which Codex calls.
+    Responses,
+    /// Anthropic's Messages API, which Claude Code calls.
+    Messages,
 }
 
 fn main() -> ExitCode {
@@ -185,7 +207,7 @@ fn echo(stream: TcpStream, label: &str, seen: &Seen) -> io::Result<()> {
     Ok(())
 }
 
-/// Answers each HTTPS request on the connection with a 404, and keeps it.
+/// Answers each HTTPS request on the connection, and keeps it.
 fn https(
     stream: TcpStream,
     config: &Arc<ServerConfig>,
@@ -202,7 +224,12 @@ fn https(
         }
         let target = line.split(' ').nth(1).unwrap_or_default();
         note(seen, &format!("tls {target}"));
-        let model = line.starts_with("POST ") && target.ends_with("/responses");
+        let path = target.split('?').next().unwrap_or_default();
+        let api = match line.starts_with("POST ") {
+            true if path.ends_with("/responses") => Some(Api::Responses),
+            true if path.ends_with("/v1/messages") => Some(Api::Messages),
+            _ => None,
+        };
         let mut request = line.into_bytes();
         let mut length = 0;
         let mut subagent = false;
@@ -225,26 +252,24 @@ fn https(
         let start = request.len();
         (&mut stream).take(length).read_to_end(&mut request)?;
         requests.keep(&request)?;
-        let answer = match model {
-            true => {
-                let body = &request[start..];
+        let body = &request[start..];
+        let answer = match api {
+            Some(Api::Responses) => {
                 let item = match (subagent, read(&requests.spawn)?) {
                     (true, _) => MESSAGE.to_owned(),
                     (false, Some(arguments)) => spawn_item(body, &arguments),
-                    (false, None) => {
-                        let command = read(&requests.command)?;
-                        exec_item(body, command.as_deref().unwrap_or(COMMAND))
-                    }
+                    (false, None) => exec_item(body, &requests.command()?),
                 };
                 model_answer(&item)
             }
-            false => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            Some(Api::Messages) => messages_answer(body, &requests.command()?),
+            None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
         };
         stream.get_mut().write_all(&answer)?;
     }
 }
 
-/// The fake model's last answer, a message.
+/// The fake model's last answer on the Responses API, a message.
 const MESSAGE: &str = r#"{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done","annotations":[]}]}"#;
 
 /// The text of the file at `path`, or `None` when it doesn't exist.
@@ -329,17 +354,117 @@ fn model_answer(item: &str) -> Vec<u8> {
             ),
         ),
     ];
+    event_stream(&events)
+}
+
+/// The text of the fake model's last answer on the Messages API.
+const TEXT: &str = "done";
+
+/// The fake model's answer on Anthropic's Messages API to a request with
+/// this body: a call of Claude Code's `Bash` tool that runs `command`, until
+/// the body holds a tool's result, and then a message. It is a stream of
+/// server-sent events when the body asks for one, and whole otherwise.
+fn messages_answer(body: &[u8], command: &str) -> Vec<u8> {
+    let body = String::from_utf8_lossy(body);
+    let result = values(&body, "type").any(|value| value.starts_with(r#""tool_result""#));
+    // The content block whole, as it starts in a stream, the one delta that
+    // completes it there, and why the message stops.
+    let (block, start, delta, stop) = match result {
+        false => {
+            let tool = r#""type":"tool_use","id":"toolu_1","name":"Bash""#;
+            let input = format!(r#"{{"command":{}}}"#, quoted(command));
+            (
+                format!(r#"{{{tool},"input":{input}}}"#),
+                format!(r#"{{{tool},"input":{{}}}}"#),
+                format!(
+                    r#"{{"type":"input_json_delta","partial_json":{}}}"#,
+                    quoted(&input)
+                ),
+                "tool_use",
+            )
+        }
+        true => {
+            let text = quoted(TEXT);
+            (
+                format!(r#"{{"type":"text","text":{text}}}"#),
+                r#"{"type":"text","text":""}"#.to_owned(),
+                format!(r#"{{"type":"text_delta","text":{text}}}"#),
+                "end_turn",
+            )
+        }
+    };
+    let message = |content: &str, stop: &str| {
+        format!(
+            r#"{{"id":"msg_1","type":"message","role":"assistant","model":"fake","content":[{content}],"stop_reason":{stop},"stop_sequence":null,"usage":{{"input_tokens":1,"output_tokens":1}}}}"#
+        )
+    };
+    if !values(&body, "stream").any(|value| value.starts_with("true")) {
+        return ok(
+            "application/json",
+            &message(&block, &format!(r#""{stop}""#)),
+        );
+    }
+    let message = message("", "null");
+    event_stream(&[
+        (
+            "message_start",
+            format!(r#"{{"type":"message_start","message":{message}}}"#),
+        ),
+        (
+            "content_block_start",
+            format!(r#"{{"type":"content_block_start","index":0,"content_block":{start}}}"#),
+        ),
+        (
+            "content_block_delta",
+            format!(r#"{{"type":"content_block_delta","index":0,"delta":{delta}}}"#),
+        ),
+        (
+            "content_block_stop",
+            r#"{"type":"content_block_stop","index":0}"#.to_owned(),
+        ),
+        (
+            "message_delta",
+            format!(
+                r#"{{"type":"message_delta","delta":{{"stop_reason":"{stop}","stop_sequence":null}},"usage":{{"output_tokens":1}}}}"#
+            ),
+        ),
+        ("message_stop", r#"{"type":"message_stop"}"#.to_owned()),
+    ])
+}
+
+/// The text from the value of each member named `name` in the JSON `body`
+/// to the body's end. Only a member's name is a string with a colon after
+/// it, because a string's own quotes are escaped.
+fn values<'a>(body: &'a str, name: &str) -> impl Iterator<Item = &'a str> {
+    let name = format!("\"{name}\"");
+    let mut rest = body;
+    std::iter::from_fn(move || {
+        loop {
+            rest = &rest[rest.find(&name)? + name.len()..];
+            if let Some(value) = rest.trim_start().strip_prefix(':') {
+                return Some(value.trim_start());
+            }
+        }
+    })
+}
+
+/// An answer that streams `events`, each a name and its data, as
+/// server-sent events.
+fn event_stream(events: &[(&str, String)]) -> Vec<u8> {
     let mut body = String::new();
     for (event, data) in events {
         body.push_str(&format!("event: {event}\ndata: {data}\n\n"));
     }
-    let mut answer = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
+    ok("text/event-stream", &body)
+}
+
+/// An answer of `200 OK` with `body`, whose media type is `kind`.
+fn ok(kind: &str, body: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     )
-    .into_bytes();
-    answer.extend_from_slice(body.as_bytes());
-    answer
+    .into_bytes()
 }
 
 /// `text` as a JSON string, which is also a JavaScript string.

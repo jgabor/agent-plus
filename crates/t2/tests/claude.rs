@@ -348,22 +348,20 @@ fn claude_code_runs_a_tool_in_the_guest() {
     let arguments = ap::adapter::claude::arguments(pin.version, None, None, Mode::Full);
     args.extend(arguments.iter().map(String::as_str));
     let ran = scratch.ap(&args);
-    let shown = format!(
-        "{}{}",
-        String::from_utf8_lossy(&ran.stdout),
-        String::from_utf8_lossy(&ran.stderr)
-    );
+    let output = String::from_utf8_lossy(&ran.stdout);
+    let shown = format!("{output}{}", String::from_utf8_lossy(&ran.stderr));
     assert_eq!(ran.status.code(), Some(0), "{shown}");
     // The run's output ends with the model's message.
-    let result = String::from_utf8_lossy(&ran.stdout).lines().last().map(str::to_owned);
-    assert!(
-        result.is_some_and(|line| line.contains(r#""type":"result""#)
-            && line.contains(r#""result":"done""#)),
-        "{shown}"
-    );
+    let result = output.lines().last().unwrap_or_default();
+    assert!(result.contains(r#""type":"result""#), "{shown}");
+    assert!(result.contains(r#""result":"done""#), "{shown}");
     // The tool ran in the guest, in Claude Code's working directory.
     let wrote = scratch.ap(&["exec", &name, "cat", "tool-ran"]);
-    assert_eq!(String::from_utf8_lossy(&wrote.stdout), "the tool ran\n", "{shown}");
+    assert_eq!(
+        String::from_utf8_lossy(&wrote.stdout),
+        "the tool ran\n",
+        "{shown}"
+    );
     // The fake upstream kept the request that gave the model the tool's
     // result.
     let kept = requests(&upstream);

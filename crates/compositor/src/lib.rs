@@ -974,7 +974,8 @@ struct State {
     stopped: bool,
     /// Where nothing draws when the compositor runs headless.
     screen: Option<Screen>,
-    /// What changed on the screen since it was last drawn.
+    /// What clients said changed in their surfaces, where those are on the
+    /// screen, since it was last drawn.
     damage: Vec<Rect>,
     /// Each surface on the screen when it was last drawn, as
     /// [`State::on_screen`] gives them.
@@ -1187,14 +1188,9 @@ impl State {
         x11: &X11Surface,
         size: Size<i32, Logical>,
     ) -> Result<(), X11SurfaceError> {
-        let window = self.x11_window(x11);
-        if let Some(window) = &window {
-            self.damage_window(window);
-        }
         x11.configure(Rectangle::new(x11.geometry().loc, size))?;
-        if let Some(window) = &window {
-            self.place(window);
-            self.damage_window(window);
+        if let Some(window) = self.x11_window(x11) {
+            self.place(&window);
         }
         Ok(())
     }
@@ -1268,7 +1264,6 @@ impl State {
         if self.space.element_location(window) == Some(to) {
             return;
         }
-        self.damage_window(window);
         let over: Vec<Window> = (self.space.elements())
             .skip_while(|other| *other != window)
             .skip(1)
@@ -1283,7 +1278,6 @@ impl State {
         if let Some(x11) = window.x11_surface() {
             let _ = x11.configure(Rectangle::new(to, x11.geometry().size));
         }
-        self.damage_window(window);
     }
 
     /// Answers on `reply` with the ID of the first window that a process in
@@ -1354,16 +1348,8 @@ impl State {
         Some(self.space.element_location(window)? - window.geometry().loc)
     }
 
-    /// Marks `window`'s whole rectangle as changed.
-    fn damage_window(&mut self, window: &Window) {
-        if let Some(bbox) = self.space.element_bbox(window) {
-            self.damage.push(rect(bbox));
-        }
-    }
-
-    /// Redraws what changed: what [`State::damage`] holds, and where each
-    /// surface was and is that appeared, went, moved, or changed size since
-    /// the screen was last drawn.
+    /// Redraws what changed since the screen was last drawn: what
+    /// [`State::damage`] holds, and what [`moved`] finds.
     fn draw(&mut self) {
         let places = self.on_screen();
         self.damage.extend(moved(&self.places, &places));
@@ -1558,7 +1544,6 @@ impl State {
     /// Raises `window`, and gives it the keyboard.
     fn focus_window(&mut self, window: &Window) {
         self.space.raise_element(window, false);
-        self.damage_window(window);
         if let Some(surface) = surface_of(window) {
             self.keyboard
                 .clone()
@@ -1622,7 +1607,6 @@ impl State {
     /// Takes `x11` off the screen.
     fn unmap_x11(&mut self, x11: &X11Surface) {
         if let Some(window) = self.x11_window(x11) {
-            self.damage_window(&window);
             self.space.unmap_elem(&window);
         }
     }
@@ -1684,16 +1668,33 @@ fn tree(
     );
 }
 
-/// Each place in `before` that `after` doesn't have, and each in `after`
-/// that `before` didn't have: where each surface was and is that appeared,
-/// went, moved, or changed size.
+/// Where the screen changed from `before` to `after`, which hold each
+/// surface's place, bottom first: each place in `before` that `after`
+/// doesn't have, each in `after` that `before` didn't have, and where two
+/// surfaces that kept their places changed which is on top. That is where
+/// each surface was and is that appeared, went, moved, or changed size,
+/// and where one went over or under another.
 fn moved<'a, S: PartialEq>(
     before: &'a [(S, Rectangle<i32, Logical>)],
     after: &'a [(S, Rectangle<i32, Logical>)],
 ) -> impl Iterator<Item = Rect> + 'a {
     let went = before.iter().filter(|place| !after.contains(place));
     let came = after.iter().filter(|place| !before.contains(place));
-    went.chain(came).map(|(_, place)| rect(*place))
+    // Each place in both, bottom first as it was, with its index in `after`.
+    let kept: Vec<_> = (before.iter())
+        .filter_map(|place| Some((place.1, after.iter().position(|other| other == place)?)))
+        .collect();
+    let mut swapped = Vec::new();
+    for (index, (under, under_now)) in kept.iter().enumerate() {
+        for (over, over_now) in &kept[index + 1..] {
+            if over_now < under_now {
+                swapped.extend(under.intersection(*over));
+            }
+        }
+    }
+    (went.chain(came).map(|(_, place)| *place))
+        .chain(swapped)
+        .map(rect)
 }
 
 /// Draws `surface`'s shared-memory buffer, if it has one, with its top
@@ -1893,7 +1894,6 @@ impl XdgShellHandler for State {
             .find(|window| window.toplevel() == Some(&surface))
             .cloned();
         if let Some(window) = window {
-            self.damage_window(&window);
             self.space.unmap_elem(&window);
         }
     }
@@ -1943,7 +1943,6 @@ impl XWaylandShellHandler for State {
     /// told it can draw again, as for a commit.
     fn surface_associated(&mut self, _: XwmId, _: WlSurface, x11: X11Surface) {
         if let Some(window) = self.x11_window(&x11) {
-            self.damage_window(&window);
             self.show(&window);
             self.committed = true;
         }
@@ -2032,7 +2031,6 @@ impl XwmHandler for State {
             .cloned()
             .collect();
         for window in x11 {
-            self.damage_window(&window);
             self.space.unmap_elem(&window);
         }
     }
@@ -2151,6 +2149,25 @@ mod tests {
                 rect(20, 0, 4, 4),
             ]
         );
+    }
+
+    #[test]
+    fn what_moved_is_where_two_surfaces_that_changed_which_is_on_top_overlap() {
+        let place = |x, y, width, height| Rectangle::new((x, y).into(), (width, height).into());
+        let (a, b, c) = (place(0, 0, 10, 10), place(5, 5, 10, 10), place(8, 0, 4, 4));
+        // `a` goes over `b` and `c`, and `c` stays over `b`.
+        let moved: Vec<_> = moved(
+            &[('a', a), ('b', b), ('c', c)],
+            &[('b', b), ('c', c), ('a', a)],
+        )
+        .collect();
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        assert_eq!(moved, [rect(5, 5, 5, 5), rect(8, 0, 2, 4)]);
     }
 
     #[test]

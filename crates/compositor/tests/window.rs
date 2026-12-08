@@ -598,7 +598,6 @@ fn positioner(opened: &Opened, x: i32, y: i32, width: i32, height: i32) -> XdgPo
     positioner
 }
 
-// spec(OS): The screen refreshes 60 times a second, and the compositor tells a window when to draw its next frame no more often than that.
 // spec(OS): A capture holds the window's popups too, as far as they lie over the window.
 #[test]
 fn a_window_s_subsurface_and_popup_are_told_when_to_draw_and_captured_with_it() {

@@ -202,8 +202,8 @@ impl Layer {
     /// manifest the adapter gives one that needs it, and one in another
     /// format as [`crate::adapter::plugin::translate`] renders it, as
     /// SPEC.md's `PLUGIN` says. A symlink where a plugin in the harness's
-    /// own format keeps a component is an error. The layer's warnings name each component
-    /// the harness has no equivalent for.
+    /// own format keeps a component is an error. The layer's warnings name
+    /// each component the harness has no equivalent for.
     pub fn plugins(
         source: &str,
         names: &[String],

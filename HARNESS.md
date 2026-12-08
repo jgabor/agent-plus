@@ -392,9 +392,9 @@ AGENTS.md sets for them, and skips one that the tree lacks. It fails a line
 over 80 columns outside fenced code, indented code, and table rows. A line
 that is one link or URL passes, because it can't be broken: past its
 indentation and any list marker, it has no space but in a link's text. It
-fails an em dash anywhere. Outside code, it fails a link to a path that
-isn't in the repository: one that doesn't exist, is outside the root, or
-that git ignores, such as `notes/`. A path is relative to the document, or
+fails an em dash anywhere. Outside code, it fails an inline link to a path
+that isn't in the repository: one that doesn't exist, is outside the root,
+or is ignored by git, as `notes/` is. A path is relative to the document, or
 to the root after a `/`. It also fails a link to an `#anchor` that no
 heading in its Markdown file makes, with anchors made as GitHub makes them.
 A link with a scheme, such as `https:`, leaves the repository, so it isn't

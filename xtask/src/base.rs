@@ -30,17 +30,7 @@ pub fn find(root: &Path) -> Result<Option<String>, Problem> {
 /// isn't mistaken for a missing commit.
 pub fn commit_exists(root: &Path, name: &str) -> Result<bool, Problem> {
     let name = format!("{name}^{{commit}}");
-    let args = ["rev-parse", "--verify", "--quiet", &name];
-    let found = git(root, &args)?;
-    match found.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => Err(Problem(format!(
-            "`git {}` failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&found.stderr).trim()
-        ))),
-    }
+    Ok(exit_code(root, &["rev-parse", "--verify", "--quiet", &name])? == 0)
 }
 
 /// Names each promise that fewer checks quote than in the base. Counting
@@ -167,6 +157,20 @@ pub fn git(root: &Path, args: &[&str]) -> Result<Output, Problem> {
         .current_dir(root)
         .output()
         .map_err(|e| Problem(format!("couldn't run `git`: {e}")))
+}
+
+/// For the git commands that answer yes or no by exiting 0 or 1. Anything else
+/// is git failing, which isn't a no.
+pub fn exit_code(root: &Path, args: &[&str]) -> Result<i32, Problem> {
+    let output = git(root, args)?;
+    match output.status.code() {
+        Some(code @ (0 | 1)) => Ok(code),
+        _ => Err(Problem(format!(
+            "`git {}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))),
+    }
 }
 
 pub fn git_text(root: &Path, args: &[&str]) -> Result<String, Problem> {

@@ -493,9 +493,9 @@ fn destinations(line: &str) -> Vec<&str> {
 
 /// Why a link from `file`, whose anchors are `own`, to `target` is broken, if
 /// it is: its path isn't in the repository, or no heading in the Markdown file
-/// it names makes its anchor. A path is relative to `file`'s directory, or to the root
-/// when it starts with `/`, as on GitHub. A link with a scheme, such as
-/// `https:`, leaves the repository, so it isn't checked.
+/// it names makes its anchor. A path is relative to `file`'s directory, or to
+/// the root when it starts with `/`, as on GitHub. A link with a scheme, such
+/// as `https:`, leaves the repository, so it isn't checked.
 fn broken(
     root: &Path,
     file: &str,
@@ -548,17 +548,7 @@ fn in_repository(root: &Path, path: &Path) -> Result<bool, Problem> {
         return Ok(true);
     }
     let inside = inside.to_string_lossy();
-    let args = ["check-ignore", "--quiet", "--", &inside];
-    let output = base::git(&root, &args)?;
-    match output.status.code() {
-        Some(0) => Ok(false),
-        Some(1) => Ok(true),
-        _ => Err(Problem(format!(
-            "`git {}` failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))),
-    }
+    Ok(base::exit_code(&root, &["check-ignore", "--quiet", "--", &inside])? == 1)
 }
 
 /// The anchor that GitHub makes for each heading of a Markdown document, from

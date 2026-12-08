@@ -60,6 +60,7 @@ fn stderr(output: &Output) -> String {
 #[test]
 fn clean_workspace_passes() {
     let root = workspace("clean", GOOD);
+    common::write(&root, "README.md", "# Readme\n\nSee [the spec](SPEC.md).\n");
     let output = xtask(&root, &["gate"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let out = stdout(&output);
@@ -135,6 +136,7 @@ fn the_gate_fails_each_break_of_the_documents_rules() {
         "# Brief",
         "",
         "See [the rules](../../AGENTS.md#kept-heading), and [a file](../AGENTS.md).",
+        "From [the root](/AGENTS.md#kept-heading), and [the root itself](/).",
         "",
     ]
     .join("\n");

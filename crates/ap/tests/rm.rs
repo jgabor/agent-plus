@@ -419,6 +419,46 @@ fn a_run_whose_agent_is_removed_while_it_starts_fails_with_no_record() {
     assert_eq!(runs.list().unwrap(), Vec::new());
 }
 
+// spec(PERSIST): Persisted state lives in the store, under the agent's name, together with the sign-in from `AUTH login`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_whose_state_is_removed_while_it_starts_keeps_its_sessions_in_the_store() {
+    let scratch = Scratch::new("state-removed-while-starting");
+    let agentfile = format!("{SIMPLE}PERSIST sessions\n");
+    let dir = scratch.project("notes", &agentfile, "notes");
+    scratch.build(&dir, SIMPLE_GRANTS);
+    // An earlier run's sessions.
+    ap::store::sessions(&scratch.store(), "notes", "claude", None).unwrap();
+    // The test stands in for an `ap rm` that holds the lock on the store's
+    // agents, and for a rebuild after it that records the same layers, so
+    // the agent stays.
+    let agents = scratch.store().join("agents/.lock");
+    let lock = File::open(&agents).unwrap();
+    lock.lock().unwrap();
+    let mut run = scratch.spawn(&["run", "notes", "-p", "hi"]);
+    wait_until("the run's start", || {
+        run.exited() || waits_for_a_lock(run.id(), Some(&agents))
+    });
+    // No run of the agent is active yet, so `ap rm` removes its state.
+    assert!(ap::store::remove_state(&scratch.store(), "notes").unwrap());
+    drop(lock);
+
+    let run = run.output();
+    // The run got as far as its layers, and the OS layer is a stand-in that
+    // it can't read.
+    assert_eq!(run.status.code(), Some(125), "{}", stderr(&run));
+    assert!(
+        stderr(&run).contains("can't read the layer for OS minimal"),
+        "{}",
+        stderr(&run)
+    );
+    // `ap run` waited for its share server, which made the records of the
+    // sessions it served in the directory it was handed: the one in the
+    // store, where the next run finds them, and not the one `ap rm` removed.
+    let kept = scratch.store().join("state/notes/sessions/claude/agent");
+    assert!(kept.join("records").is_file(), "{}", stderr(&run));
+}
+
 /// Records a finished run of `agent` with one copy-on-write share, and
 /// returns its name and the share's pending directory. The share has no
 /// changes yet.

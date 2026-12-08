@@ -289,7 +289,7 @@ pub fn run(args: &Args) -> u8 {
         let (name, root, layers, shares, start, network, injection, active, ports, desktop) =
             prepared;
         let ran = run_agent(
-            &name, &root, args, &layers, shares, start, &network, injection, ports, desktop,
+            &name, &root, args, layers, shares, start, &network, injection, ports, desktop,
         );
         // The run is active in its history and its home until it has ended.
         if let Some(home) = &active.home
@@ -310,15 +310,17 @@ pub fn run(args: &Args) -> u8 {
 }
 
 /// Names the run of the agent `name`, starts its processes, and relays its
-/// output, filtered, until it ends. `shares` are its shares, opened, in
-/// share order, and `ports` its forwards, bound. A run with a `desktop` shows it in a window
-/// with `--gui`, from once the request is sent until the run ends.
+/// output, filtered, until it ends. `layers` are its layers, with the lock
+/// that keeps them, which the run process holds until it has opened them.
+/// `shares` are its shares, opened, in share order, and `ports` its
+/// forwards, bound. A run with a `desktop` shows it in a window with
+/// `--gui`, from once the request is sent until the run ends.
 #[expect(clippy::too_many_arguments, reason = "each is one part of the run")]
 fn run_agent(
     name: &str,
     root: &Path,
     args: &Args,
-    layers: &[LayerName],
+    (layers, held_layers): (Vec<LayerName>, File),
     shares: Vec<Opened>,
     mut start: Start,
     network: &[OsString],
@@ -329,18 +331,6 @@ fn run_agent(
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
-    // Held from before the run is recorded until its record is locked and
-    // its run process has opened the layers, so `ap rm` and rebuilds wait,
-    // and never find the run finished or free a layer it is about to read.
-    let digests: Vec<&str> = layers.iter().map(|layer| layer.digest.as_str()).collect();
-    let held_layers = ::store::Agents::new(root)
-        .hold_layers(name, &digests)
-        .map_err(fail("can't read the agent"))?
-        .ok_or_else(|| {
-            Error::Failed(format!(
-                "agent {name} was removed or rebuilt while the run started"
-            ))
-        })?;
     let runs = ::store::Runs::new(root);
     let run = runs
         .create(name, started)
@@ -495,7 +485,7 @@ fn run_agent(
     let lookups = ap::network::answer_lookups(lookups, ap::network::asks(network), Some(keeper));
 
     let interactive = start.terminal.is_some();
-    runs::send_request(&mut stream, layers, start).map_err(fail("lost the run"))?;
+    runs::send_request(&mut stream, &layers, start).map_err(fail("lost the run"))?;
     let writer = stream.try_clone().map_err(fail("can't start the run"))?;
     let writer = Arc::new(Mutex::new(writer));
     let window = screen.and_then(|screen| open_window(name, &run.name, &screen, &writer));
@@ -1230,13 +1220,14 @@ fn keep_pending(
     Ok((roots, run_states))
 }
 
-/// The agent's name, the store's root, the agent's layers, its shares' roots, how to start
-/// its harness, the network process's arguments, what it puts in requests,
-/// what the run holds while it is active, and its ports, bound.
+/// The agent's name, the store's root, the agent's layers with the lock from
+/// [`::store::Agents::hold_layers`] that keeps them, its shares' roots, how
+/// to start its harness, the network process's arguments, what it puts in
+/// requests, what the run holds while it is active, and its ports, bound.
 type Prepared = (
     String,
     PathBuf,
-    Vec<LayerName>,
+    (Vec<LayerName>, File),
     Vec<Opened>,
     Start,
     Vec<OsString>,
@@ -1737,6 +1728,25 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let plugins = (sources.plugin.iter())
         .map(|plugin| plugin.names.len().max(1))
         .sum();
+    let layers: Vec<LayerName> = (record.layers.iter())
+        .map(|layer| LayerName {
+            digest: layer.digest.clone(),
+            instruction: layer.instruction.clone(),
+        })
+        .collect();
+    // Held from before the run makes and opens the agent's persisted state
+    // until its record is locked and its run process has opened the layers,
+    // so `ap rm` and rebuilds wait, and never remove the state it serves,
+    // find the run finished, or free a layer it is about to read.
+    let digests: Vec<&str> = layers.iter().map(|layer| layer.digest.as_str()).collect();
+    let held_layers = ::store::Agents::new(&root)
+        .hold_layers(&name, &digests)
+        .map_err(|error| fail(format!("can't read the agent: {error}")))?
+        .ok_or_else(|| {
+            fail(format!(
+                "agent {name} was removed or rebuilt while the run started"
+            ))
+        })?;
     // The sign-in, the history, and the home aren't part of the harness's
     // workspace.
     let (persisted, variables) = ap::adapter::persisted(harness, login, sessions, keeps_home);
@@ -1849,14 +1859,6 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         resumed.as_deref(),
     );
 
-    let layers = record
-        .layers
-        .iter()
-        .map(|layer| LayerName {
-            digest: layer.digest.clone(),
-            instruction: layer.instruction.clone(),
-        })
-        .collect();
     let start = Start {
         argv: argv.into_iter().map(String::into_bytes).collect(),
         env: env.into_iter().collect(),
@@ -1891,7 +1893,16 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let ports = bind_ports(&files.port, ap::listen_on_loopback).map_err(fail)?;
     let desktop = settings.os == Os::Desktop;
     Ok((
-        name, root, layers, roots, start, network, injection, active, ports, desktop,
+        name,
+        root,
+        (layers, held_layers),
+        roots,
+        start,
+        network,
+        injection,
+        active,
+        ports,
+        desktop,
     ))
 }
 

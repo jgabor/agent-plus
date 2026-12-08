@@ -1840,6 +1840,11 @@ from a root `plugin.json`. Each component goes where that format keeps it:
   Claude Code, and with `./` for Codex. An Agent Plugins 1.0 stdio server
   with no `cwd` starts in the plugin on Claude Code too, as it does on
   Codex.
+- Codex expands no `${VAR}` in the `.mcp.json` of a plugin with
+  `.codex-plugin/plugin.json`, so there `ap` writes, in a stdio server's
+  `args` and `env`, the plugin's directory in the guest in place of
+  `${PLUGIN_ROOT}`, and in place of `${PLUGIN_DATA}` the data directory that
+  Codex gives the plugin's hooks, `~/.codex/plugins/data/<plugin>-ap`.
 - Codex starts a plugin's stdio server only by a bare command or a path in
   the plugin. A server rendered for Codex with another command produces a
   build warning that names it, and isn't installed. One with a `${VAR}`

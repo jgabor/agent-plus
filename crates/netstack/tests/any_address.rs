@@ -819,8 +819,9 @@ fn a_forgotten_connection_sends_its_reset_once_the_guest_s_address_is_known_agai
     guest.connect(to, 49152);
     exchange(&mut guest, &mut stack, start);
     let connection = stack.accept().unwrap();
-    // Long enough that the stack has forgotten the guest's MAC address.
-    let later = start + std::time::Duration::from_secs(61);
+    // Long enough after the guest's last packet that the stack has forgotten
+    // the guest's MAC address, however long the handshake took.
+    let later = Instant::now() + std::time::Duration::from_secs(61);
     stack.abort(connection.id);
     stack.forget(connection.id);
     stack.poll(later);

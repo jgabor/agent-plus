@@ -3,8 +3,8 @@ title: The guest environment
 description: What an agent finds in its microVM, including the ap MCP server.
 weight: 3
 params:
-  spec: [paths, run, os, env, secret, seal, auth, guest-environment,
-    agents-calling-agents]
+  spec: [paths, run, questions, os, env, secret, seal, auth,
+    guest-environment, agents-calling-agents]
 ---
 
 The guest is the Linux microVM that an agent runs in. Every run gets a new
@@ -24,7 +24,7 @@ The harness runs as `agent`, a user without root. Its home is
 |---|---|
 | `/home/agent` | The agent's home, and the working directory when nothing else sets one |
 | `~/git/<repo>` | A repository that `REPO` cloned |
-| `~/<path>` | Files that `ADD` copied, and files and directories that `SHARE` shares |
+| `~/<path>` | Files and directories that `ADD` copied, and files and directories that `SHARE` shares |
 | `~/.claude`, `~/.codex`, `~/.agents/skills` | The harness's configuration, which the adapter wrote from the Agentfile |
 | `/etc/ssl/certs/ca-certificates.crt` | Debian's CA certificates, in every tier |
 | `/etc/machine-id` | In the `desktop` tier, a machine id of the run's own, so a program can start a D-Bus session bus |
@@ -46,7 +46,7 @@ A destination can't be one of these paths, or be inside one, or hold one:
 - the system directories `/bin`, `/boot`, `/dev`, `/etc`, `/lib*`,
   `/proc`, `/run`, `/sbin`, `/sys`, and `/usr`
 - the harness's configuration directories, such as `~/.claude` and
-  `~/.codex`, which `PLUGIN`, `SKILL`, `MCP`, `AUTH`, and `PERSIST` fill
+  `~/.codex`. Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`, and `PERSIST` for them
   instead
 
 The [Agentfile reference](agentfile/_index.md) has the rules for paths in
@@ -121,9 +121,10 @@ The harness finds these in its environment:
 
 | Variable | What it holds |
 |---|---|
-| `HOME` | `/home/agent`. `ap` sets it, `USER`, and `LOGNAME` for every run |
+| `HOME` | `/home/agent` |
+| `USER`, `LOGNAME` | Set by `ap` for every run, as `HOME` is |
 | `PATH` | Starts with the directories of `ap`'s own `xdg-open`, and in `standard` and `desktop`, of each toolchain |
-| `BROWSER` | `xdg-open`, through which the harness asks `ap run` to open a URL on your host. `ap run` asks you first |
+| `BROWSER` | `xdg-open`, through which the harness asks `ap` to open a URL on your host. `ap` asks you first, on `ap run`'s terminal, or in a session, through its client |
 | `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` | In the `desktop` tier, the display's socket |
 | `DISPLAY` | In the `desktop` tier, XWayland's display, `:0` |
 | `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` | The certificate authority that `ap` makes for each run. `ap` also puts it in the system store and Chromium's policy. These variables are for the many tools that ignore the system store |
@@ -137,8 +138,10 @@ to one of the secret's [bound hosts](glossary.md#bound-host), the
 Anywhere else, the placeholder stays as it is. With `AUTH key`, the
 harness's API key is a placeholder in the same way.
 
+The adapter sets more variables for its harness, such as Claude Code's
+`CLAUDE_CODE_SANDBOXED`, and its `CLAUDE_CONFIG_DIR` with `AUTH login`.
 An `ENV`, `SECRET`, or `SEAL` line can't set a variable that `ap` or the
-adapter sets, such as `HOME` or Claude Code's `CLAUDE_CONFIG_DIR`. The
+adapter sets. The
 [Agentfile reference](agentfile/_index.md) entries for `ENV`, `SECRET`,
 `SEAL`, and `AUTH` have the rules in full.
 
@@ -168,7 +171,7 @@ computer-use tools.
 `start_agent`, `message_agent`, and `wait_agent` return a JSON object:
 
 ```json
-{"run": "k3x9q2mf", "stop": "end_turn", "text": "The tests pass."}
+{"run": "p7m2x4ka", "stop": "end_turn", "text": "The tests pass."}
 ```
 
 - `run` is the name of the run that was called.

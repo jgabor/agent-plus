@@ -4,8 +4,8 @@ description: What the words in these pages mean, and where each is explained.
 weight: 5
 params:
   spec: [overview, format, paths, sources, grants, build, run, ap-acp,
-    ap-api, sessions, turns, agent, os, secret, seal, auth, share, persist,
-    network, guest-environment, agents-calling-agents]
+    ap-api, sessions, turns, agent, os, system, secret, seal, auth, share,
+    persist, network, guest-environment, agents-calling-agents]
 ---
 
 These pages use some everyday words in a sense of their own. Each entry
@@ -200,6 +200,12 @@ harness's conversation history. A run throws away the rest of what it
 writes outside its shares. See the `PERSIST` entry in the
 [Agentfile reference](agentfile/_index.md).
 
+## Phase
+
+When an instruction acts: build, for one that `ap build` resolves, or
+run, for one that `ap` binds each time the agent starts. See
+[Images and layers](../get-started/concepts.md#images-and-layers).
+
 ## Placeholder
 
 What the agent reads in place of a hidden secret: 32 random hexadecimal
@@ -234,10 +240,10 @@ working agent to someone. At run time, it works as a secret does. See the
 
 ## Secret
 
-A credential from your host that the agent can use without reading it,
-because it reads a placeholder. A `visible` secret hands the agent the
-real value. See the `SECRET` entry in the
-[Agentfile reference](agentfile/_index.md).
+A credential from your host that the agent can use without reading it.
+A secret is hidden by default, so the agent reads a placeholder in its
+place. A `visible` secret hands the agent the real value. See the `SECRET`
+entry in the [Agentfile reference](agentfile/_index.md).
 
 ## Session
 

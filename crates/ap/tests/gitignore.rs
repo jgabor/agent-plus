@@ -1,6 +1,10 @@
 //! Which files git ignores, checked against `git check-ignore` itself. Each
 //! test builds a directory, and every path in it must get the same answer
 //! from the module and from git.
+//!
+//! Needs git 2.52.0 or later, the oldest these tests agree with. Git 2.51
+//! still ignores `c/x/d` under `c**/d`. The gate reads this line, and stops
+//! before any check when the `git` on `PATH` is older.
 
 use std::ffi::OsString;
 use std::fs;

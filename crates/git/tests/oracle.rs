@@ -2,6 +2,11 @@
 //! builds a repository with `git`, and every object and ref in it must read
 //! the same from the crate and from `git cat-file`, `git rev-parse`, and
 //! `git for-each-ref`, whether the object is loose or packed.
+//!
+//! Needs git 2.50.0 or later, the oldest these tests agree with. Git 2.49
+//! still lists the refs in a `packed-refs` file whose header reads `# pack-refs
+//! with:sorted`, which the crate refuses. The gate reads this line, and stops
+//! before any check when the `git` on `PATH` is older.
 
 use std::collections::BTreeSet;
 use std::fs;

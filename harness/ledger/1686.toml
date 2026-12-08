@@ -1,0 +1,37 @@
+issue = 1686
+pr = 2059
+commit = "4e70f446c285f7a6711b5aa87d94fe8e667c4427"
+base = "2e3a4258f43f2f252159447b8b1544122c51084c"
+date = "2026-12-08"
+host = "linux-x86_64"
+spec = { proven = 1100, promises = 1422 }
+journey = { passing = 14, steps = 20 }
+reason = ""
+
+[budgets]
+binary_bytes = 10036176
+boot_ms = 115.68
+desktop_idle_mib = 0.13
+idle_mib = 50.08
+kernel_bytes = 15654944
+noop_build_ms = 1.34
+os_bytes = 183574528
+run_ms = 139.67
+version_ms = 0.27
+
+[seconds]
+slot = 0.0
+place = 15.5
+activity_lock = 21.5
+start = 5.1
+lint = 20.0
+tests = 353.0
+t2 = 65.8
+journey = 423.9
+bench = 44.9
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.7, 5 = 17.6, 6 = 0.4, 7 = 0.4, 8 = 44.2, 9 = 0.7, 10 = 5.0, 11 = 6.8, 14 = 14.6, 15 = 3.3, 16 = 300.6, 17 = 0.0 }
+programs = [{ package = "xtask", name = "tests/merge_refresh.rs", seconds = 109.9, tests = 77, longest = { name = "refresh::a_refresh_proves_a_change_to_xtask_with_its_own_xtask_too", seconds = 67.2 }, sum = 1624.4 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 109.6, tests = 57, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 85.4 }, sum = 1475.6 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 106.0, tests = 37, longest = { name = "mains_xtask::a_checkout_of_main_proves_a_pr_with_the_xtask_of_main", seconds = 88.0 }, sum = 1015.0 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 98.0, tests = 35, longest = { name = "slot::a_label_the_checks_do_not_read_can_change_during_the_proof", seconds = 91.1 }, sum = 967.4 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 70.8, tests = 23, longest = { name = "timeout::the_build_before_the_slot_does_not_count_against_the_timeout", seconds = 69.6 }, sum = 854.4 }, { package = "xtask", name = "tests/nightly.rs", seconds = 63.8, tests = 99, longest = { name = "a_real_scope_stops_a_process_that_left_the_job_group", seconds = 39.7 }, sum = 798.7 }, { package = "t2", name = "tests/codex.rs", seconds = 58.6, tests = 11, longest = { name = "codex_works_in_a_share_in_each_sandboxed_mode", seconds = 58.5 }, sum = 593.7 }, { package = "ap", name = "tests/build.rs", seconds = 49.1, tests = 178, longest = { name = "a_remote_source_with_deltas_of_480_mib_on_several_bases_fetches", seconds = 46.5 }, sum = 233.2 }, { package = "t1", name = "tests/desktop_tier.rs", seconds = 48.6, tests = 6, longest = { name = "an_agent_with_no_os_line_runs_on_the_desktop_tier_s_layers", seconds = 48.5 }, sum = 282.9 }, { package = "ap", name = "tests/apply.rs", seconds = 47.7, tests = 70, longest = { name = "a_deep_tree_within_the_limits_lands_within_a_fixed_time", seconds = 47.7 }, sum = 155.2 }]
+
+[downloads]
+layers = 4
+files = 4

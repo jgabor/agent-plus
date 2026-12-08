@@ -253,7 +253,8 @@ fn a_second_window_never_takes_the_descriptor_that_wayland_socket_numbered() {
     assert_eq!(started.next(), "open display");
     assert_eq!(started.next(), "open");
     assert_eq!(started.next(), "closed");
-    // The number names another socket now, which neither takes.
+    // The number names another socket now, which neither `find_socket` nor
+    // a second window takes.
     assert_eq!(started.next(), "found Err(NotFound)");
     let line = started.next();
     assert!(

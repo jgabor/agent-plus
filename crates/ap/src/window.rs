@@ -73,7 +73,7 @@ fn numbered() -> Option<RawFd> {
 /// Why a window finds no socket once an earlier one took the descriptor
 /// that `WAYLAND_SOCKET` numbers.
 fn taken() -> io::Error {
-    let why = "an earlier window took the one that WAYLAND_SOCKET numbers";
+    let why = "an earlier window took the socket that WAYLAND_SOCKET numbers";
     let error = io::Error::new(io::ErrorKind::NotFound, why);
     needs_socket(ConnectError::Io(error))
 }

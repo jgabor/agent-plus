@@ -3,7 +3,8 @@ title: What is Agent+?
 description: How Agent+ runs coding agents in disposable microVMs.
 weight: 1
 params:
-  spec: [agentfile-reference, overview, grants, run, agent, os, share]
+  spec: [agentfile-reference, overview, grants, run, agent, os, system, plugin,
+    share, network, policy]
 ---
 
 Agent+ runs coding agents in isolated, disposable machines. You describe an
@@ -51,6 +52,7 @@ SYSTEM You are a careful reviewer. Prefer small diffs.
 PLUGIN https://github.com/anthropics/claude-plugins-official/tree/main/external_plugins/context7
 NETWORK -
 NETWORK +mcp.context7.com
+POLICY -
 ```
 
 - `AGENT claude` runs Claude Code, at its latest version. `AGENT codex`
@@ -63,6 +65,8 @@ NETWORK +mcp.context7.com
 - `NETWORK -` denies every destination that no rule allows, and
   `NETWORK +mcp.context7.com` allows the host the plugin talks to. The
   hosts the harness needs for its model and sign-in stay allowed.
+- `POLICY -` lets the agent call no other agent. Without it, the agent
+  could call any agent in your store.
 
 Each instruction acts at one of two times. Build instructions, such as
 `SYSTEM` and `PLUGIN`, are resolved when you run `ap build`, and what they

@@ -3,8 +3,8 @@ title: Your first agent
 description: Build an agent, run it on a project, and bring its changes back.
 weight: 3
 params:
-  spec: [sources, grants, build, run, ap-init, plugin, auth, share, network,
-    policy]
+  spec: [sources, grants, build, run, ap-init, agent, plugin, auth, share,
+    network, policy]
 ---
 
 This page walks you through one agent, from its Agentfile to bringing its
@@ -73,9 +73,8 @@ approve it. For this Agentfile, there are two:
 - the agents it may call: none
 
 The approval belongs to this Agentfile, by its path on your host. A later
-build asks again only when the Agentfile asks for more, such as a new
-host. A change that narrows a grant, or touches none, such as another
-plugin, doesn't ask.
+build asks again when a grant widens, such as for a new host. A change that
+narrows a grant, or touches none, such as another plugin, doesn't ask.
 
 The build also writes `Agentfile.lock` beside the Agentfile. It records the
 exact version of Claude Code, the OS image, and the plugin's commit, so the
@@ -133,9 +132,9 @@ ap diff try-context7
 ```
 
 `ap diff` prints what the run changed, as a diff against your files as they
-are now, in the form `git diff` prints. When the share is the root of a git
-repository, its first line says how many commits the agent's branch would
-carry.
+are now, in the form `git diff` prints. When the share's root holds a
+`.git` directory, its first line says how many commits the agent's branch
+would carry.
 
 `ap diff` works while a run goes on, too. Pending changes outlast the run,
 so you can review them later. A new run starts from your files as they
@@ -147,8 +146,9 @@ are, not from earlier changes that you haven't applied.
 ap apply try-context7
 ```
 
-When the share is the root of a git repository, `ap apply` brings the
-agent's work back as a new branch, `ap/try-context7/<run>`. `<run>` is the
+When the share's root holds a `.git` directory, as the main working tree of
+a git repository does, `ap apply` brings the agent's work back as a new
+branch, `ap/try-context7/<run>`. `<run>` is the
 run's name, eight characters such as `k3x9q2mf`. The branch holds the
 agent's commits, and, if it left files uncommitted, one more commit with
 them. Your working tree, your `HEAD`, your index, your hooks, and your
@@ -162,13 +162,15 @@ git log -p HEAD..ap/try-context7/k3x9q2mf
 git merge ap/try-context7/k3x9q2mf
 ```
 
-When the share isn't the root of a repository, `ap apply` writes the
-agent's changes into your files, and removes the files it deleted. A file
+Otherwise, `ap apply` writes the agent's changes into your files, and
+removes the files it deleted. That includes a linked worktree, whose `.git`
+is a file, not a directory. A file
 that you changed after the agent first wrote it isn't applied. `ap apply`
 reports it, and it stays pending.
 
-Either way, nothing inside a `.git` directory is ever applied, because git
-hooks and config can run commands on your host.
+Either way, `ap apply` leaves your git hooks and config alone, and applies
+no file inside a `.git` directory, because hooks and config can run
+commands on your host.
 
 To throw the changes away instead:
 

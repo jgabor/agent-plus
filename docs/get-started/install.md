@@ -22,8 +22,8 @@ This page lists what else your machine needs.
 |---|---|---|
 | Linux x86_64 | v0.1.0 | read and write access to `/dev/kvm` |
 | macOS on Apple Silicon | v0.1.0 | Hypervisor.framework, which is part of macOS |
-| Linux arm64 | after v0.1.0 | read and write access to `/dev/kvm` |
-| Windows x86_64 | after v0.1.0 | Windows Hypervisor Platform turned on |
+| Linux arm64 | next | read and write access to `/dev/kvm` |
+| Windows x86_64 | next | Windows Hypervisor Platform turned on |
 | macOS on Intel | not planned | |
 
 An agent's machine has the same CPU architecture as your host, so an

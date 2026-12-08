@@ -3,8 +3,8 @@ title: Concepts
 description: The ideas that the rest of the documentation builds on.
 weight: 4
 params:
-  spec: [overview, grants, build, run, agent, share, persist, network, policy,
-    guest-environment]
+  spec: [overview, grants, build, run, agent, system, share, persist, network,
+    policy, guest-environment]
 ---
 
 This page explains agents and harnesses, the host and the guest, images
@@ -48,9 +48,9 @@ is `/home/agent`:
 A **run** is one start of an agent. Each has a name of eight characters,
 such as `k3x9q2mf`, which commands like `ap logs` and `ap stop` take.
 
-Runs are disposable. Each starts from the agent's image, with an empty
-layer on top for what the run writes, and that layer is discarded when the
-run ends. Three things outlast a run:
+Runs are disposable. Each starts from the agent's image, and what the run
+writes goes to scratch space on top of it, which is discarded when the run
+ends. Three things outlast a run:
 
 - the state that the Agentfile keeps, through `AUTH login` and `PERSIST`
 - the changes in a share that you haven't applied yet
@@ -111,8 +111,9 @@ Agentfile you didn't write.
 
 ## Shares
 
-A **share** gives the agent a live view of a file or directory on your host
-while it runs. `SHARE` in the Agentfile declares one, and
+A **share** puts a file or directory from your host into the guest while
+the agent runs. The agent sees it live, not a copy made at build time.
+`SHARE` in the Agentfile declares one, and
 `ap run --share <directory>` adds one for a single run, which also becomes
 the harness's working directory.
 
@@ -124,12 +125,12 @@ the harness's working directory.
 
 With copy-on-write, you decide what comes back. `ap diff` shows the
 pending changes, `ap apply` brings them back, and `ap discard` throws them
-away. When the share is the root of a git repository, `ap apply` brings the
+away. When the share's root holds a `.git` directory, `ap apply` brings the
 agent's work back as a new branch, and leaves your working tree alone.
 
-The agent sees only what is under the share's root. A symlink in the share
-is followed inside the guest, never on your host, so it can't reach your
-files outside the share.
+The agent can't see past the share's root. A symlink in the share is
+followed inside the guest, never on your host, so it can't reach your files
+outside the share.
 
 ## Next steps
 

@@ -1138,7 +1138,7 @@ fn apply_fails_while_the_run_is_active() {
 }
 
 // spec(SHARE): `ap apply` and `ap discard` run one at a time, even for different runs, because two runs can change the same file.
-// spec(SHARE): One that starts while another runs waits for it, and says so on standard error.
+// spec(SHARE): One that starts while another is running waits for it, and says so on standard error.
 #[test]
 fn apply_and_discard_run_one_at_a_time() {
     use std::io::{BufRead, BufReader, Read};
@@ -1159,6 +1159,7 @@ fn apply_and_discard_run_one_at_a_time() {
         .map(|args| {
             let mut child = scratch
                 .command(&args)
+                .stdout(Stdio::null())
                 .stderr(Stdio::piped())
                 .spawn()
                 .unwrap();

@@ -93,8 +93,8 @@ fn boot(
     });
     let asked = |stdout: &[u8]| {
         stdout
-            .split(|byte| *byte == b'\n')
-            .any(|line| line == b"beside")
+            .split_inclusive(|byte| *byte == b'\n')
+            .any(|line| line == b"beside\n")
     };
     let on_report = |report: Report| match report {
         Report::Stdout(bytes) => {

@@ -489,7 +489,6 @@ fn poll_retrying(fds: &mut [PollFd]) -> io::Result<()> {
     }
 }
 
-/// Connects to `port` on the host over vsock.
 /// Mounts the share whose device has `tag` at `target`, which it creates.
 /// Its files keep their modes, but the guest makes no device of a device
 /// file, and runs no program as its owner.
@@ -617,8 +616,8 @@ pub fn rename_unless_there(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Opens a connection to `port` on the host. It is close-on-exec, so no
-/// program that this process starts holds it.
+/// Connects to `port` on the host over vsock. The connection is
+/// close-on-exec, so no program that this process starts holds it.
 pub fn connect_to_host(port: u32) -> io::Result<File> {
     // SAFETY: this call takes no pointers.
     let fd = checked(unsafe { socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0) })?;

@@ -481,7 +481,8 @@ fn descriptors() -> Vec<u8> {
         launching.join().unwrap();
         lines
     });
-    while finished.try_recv().is_err() {
+    // Until the other thread is done, or has panicked.
+    while let Err(mpsc::TryRecvError::Empty) = finished.try_recv() {
         display.flush().unwrap();
     }
     let mut lines = holding.join().unwrap();

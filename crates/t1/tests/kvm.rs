@@ -16,8 +16,8 @@ const ENTRY: u64 = 0x1000;
 const PORT: u16 = 0x10;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const SHORT_TIMEOUT: Duration = Duration::from_millis(200);
-/// A timeout far longer than the time to a guest's first exit, which a busy
-/// machine can stretch past `SHORT_TIMEOUT`.
+/// A timeout far longer than the time to a guest's first exit. A busy machine
+/// can stretch that time past `SHORT_TIMEOUT`.
 const EXITING_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Writes 0x42 to `PORT`, and halts.

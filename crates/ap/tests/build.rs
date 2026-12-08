@@ -7533,6 +7533,7 @@ fn suggested(line: &str) -> Option<&str> {
 
 // spec(Build): **Network hints.** `ap build` lists the hosts that plugins and MCP servers declare, such as a remote MCP server's URL.
 // spec(Build): It prints the list on standard output, after a line for each layer, as a line for each host in alphabetical order, such as `host mcp.example.com`.
+// spec(Build): A host that a variable stands for, as in `https://${MCP_HOST}/mcp`, isn't listed, because only a run knows it.
 #[test]
 fn build_lists_the_hosts_that_plugins_and_mcp_servers_declare() {
     let scratch = Scratch::new("hosts-listed");
@@ -7543,13 +7544,14 @@ fn build_lists_the_hosts_that_plugins_and_mcp_servers_declare() {
          PLUGIN ./tools\n\
          MCP more https://MCP.example.com:8443/more\n",
     );
-    // A stdio server, and a URL whose host a variable stands for, declare
+    // A stdio server, and URLs whose host a variable stands for, declare
     // no host that the build can name.
     plugin_with_servers(
         &dir.join("tools"),
         r#"{"notes": {"command": "${CLAUDE_PLUGIN_ROOT}/server.sh"},
             "api": {"type": "http", "url": "https://api.tools.dev/mcp"},
-            "later": {"type": "http", "url": "${API_URL}/mcp"}}"#,
+            "later": {"type": "http", "url": "${API_URL}/mcp"},
+            "hosted": {"type": "http", "url": "https://${MCP_HOST}/mcp"}}"#,
     );
     let out = scratch.build(&dir, &[]);
     let lines: Vec<&str> = out.lines().collect();
@@ -7577,6 +7579,7 @@ fn build_suggests_a_rule_for_each_host_the_policy_would_deny() {
                      MCP context7 https://MCP.Context7.com/mcp\n\
                      MCP lan https://10.0.0.5/mcp\n\
                      MCP six https://[2001:db8::1]:8443/mcp\n\
+                     MCP model https://api.anthropic.com/mcp\n\
                      PLUGIN ./tools\n";
     let dir = scratch.project("notes", agentfile);
     plugin_with_servers(
@@ -7593,6 +7596,8 @@ fn build_suggests_a_rule_for_each_host_the_policy_would_deny() {
             denied("10.0.0.5", "10.0.0.5"),
             // An IPv6 address goes in brackets in its rule.
             denied("2001:db8::1", "[2001:db8::1]"),
+            // The harness's own host stays allowed under `NETWORK -`.
+            "host api.anthropic.com".to_string(),
             denied("api.tools.dev", "api.tools.dev"),
             denied("mcp.context7.com", "mcp.context7.com"),
             // `+example.com` allows it, so it gets no rule.
@@ -7614,6 +7619,7 @@ fn build_suggests_a_rule_for_each_host_the_policy_would_deny() {
         [
             "host 10.0.0.5",
             "host 2001:db8::1",
+            "host api.anthropic.com",
             "host api.tools.dev",
             "host mcp.context7.com",
             "host mcp.example.com",
@@ -7653,7 +7659,7 @@ fn build_adds_no_rule_that_it_suggests() {
     );
 }
 
-// spec(Build): A host on the guest's own loopback, `localhost` or a loopback address, gets no rule, because a connection to it never leaves the guest.
+// spec(Build): A host on the guest's own loopback, `localhost` or a loopback or unspecified address, gets no rule, because a connection to it never leaves the guest.
 #[test]
 fn a_host_on_the_guest_s_loopback_gets_no_rule() {
     let scratch = Scratch::new("hosts-loopback");
@@ -7662,6 +7668,7 @@ fn a_host_on_the_guest_s_loopback_gets_no_rule() {
         "AGENT claude\nOS minimal\nNETWORK -\n\
          MCP four http://127.0.0.1:8080/mcp\n\
          MCP six http://[::1]:8080/mcp\n\
+         MCP any http://0.0.0.0:8080/mcp\n\
          PLUGIN ./tools\n",
     );
     plugin_with_servers(
@@ -7671,7 +7678,30 @@ fn a_host_on_the_guest_s_loopback_gets_no_rule() {
     let out = scratch.build(&dir, &[]);
     assert_eq!(
         host_lines(&out),
-        ["host 127.0.0.1", "host ::1", "host localhost"],
+        [
+            "host 0.0.0.0",
+            "host 127.0.0.1",
+            "host ::1",
+            "host localhost"
+        ],
+        "{out}"
+    );
+}
+
+// spec(Build): Where no rule for the host alone would allow it, such as under `NETWORK -mcp.context7.com`, its line says so.
+#[test]
+fn a_host_that_no_rule_alone_would_allow_gets_no_rule() {
+    let scratch = Scratch::new("hosts-no-rule-alone");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nNETWORK -mcp.context7.com\n\
+         MCP context7 https://mcp.context7.com/mcp\n",
+    );
+    let out = scratch.build(&dir, &[]);
+    // `+mcp.context7.com` would tie with the `-` rule, and a tie denies.
+    assert_eq!(
+        host_lines(&out),
+        ["host mcp.context7.com, which NETWORK denies. No rule for this host alone allows it"],
         "{out}"
     );
 }

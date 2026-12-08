@@ -45,11 +45,10 @@
 //! tier.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Cursor, Read, Write};
-use std::net::IpAddr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -67,6 +66,7 @@ use ap::paths::HostPath;
 use ap::source::{self, Credentials};
 use extensions::mcp::{Server, Transport};
 use graviola::hashing::sha2::Sha256Context;
+use net::Blocked;
 use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 
 /// The instructions that need a fetch or a harness, which `ap build` can't
@@ -1211,9 +1211,9 @@ fn plan(
     }
     // Each plugin's name, in order.
     let mut plugins = Vec::new();
-    // The hosts in the URLs of the servers the harness registers.
-    let mut hosts: BTreeSet<String> = (registered.iter())
-        .filter_map(|server| url_host(&server.transport))
+    // What the URLs of the servers the harness registers reach.
+    let mut hosts: Vec<Blocked> = (registered.iter())
+        .filter_map(|server| reached(&server.transport))
         .collect();
     for plugin in &sources.plugin {
         let line = plugin.line;
@@ -1267,7 +1267,7 @@ fn plan(
             }
             let started = (one.servers.iter())
                 .filter(|server| ap::adapter::unregistered(harness, server).is_none());
-            hosts.extend(started.filter_map(|server| url_host(&server.transport)));
+            hosts.extend(started.filter_map(|server| reached(&server.transport)));
             names.push((Space::Plugin, one.name.clone(), line, "a plugin"));
             plugins.push(one.name);
         }
@@ -1333,7 +1333,8 @@ fn plan(
     });
     warnings.sort_by_key(|warning| warning.line);
     // `NETWORK` has no errors here, or the plan has failed.
-    let hints = network.map_or_else(Vec::new, |network| hints(&network, hosts));
+    let harness_hosts = ap::adapter::reserved(harness).hosts;
+    let hints = network.map_or_else(Vec::new, |network| hints(&network, harness_hosts, hosts));
     Ok(Plan {
         layers: planned,
         warnings,
@@ -1343,44 +1344,68 @@ fn plan(
     })
 }
 
-/// A line for each of `hosts`, which the servers of plugins and `MCP` lines
-/// name, as SPEC.md's Build says under **Network hints**. A host that
-/// `network` denies, as it denies a `SECRET`'s bound host, gets the rule
-/// that allows it, unless it is the guest's own loopback, which the policy
-/// never decides. An IPv6 address goes in brackets in its rule only, as
-/// `ap run` writes the hosts it blocked.
-fn hints(network: &Network, hosts: BTreeSet<String>) -> Vec<String> {
-    let line = |host: String| {
-        let address = host.parse::<IpAddr>().ok();
-        let looped = host == "localhost" || address.is_some_and(agentfile::refused);
-        let rule = match address {
-            Some(IpAddr::V6(_)) => format!("[{host}]"),
-            _ => host.clone(),
+/// A line for each host in `found`, once each, in alphabetical
+/// order, as SPEC.md's Build says under **Network hints**. `network`, with
+/// `harness` as the harness's hosts, denies a name that it couldn't
+/// allow, and an address as it denies a `SECRET`'s bound host. A host it
+/// denies gets the rule for that host alone that would allow it, as `ap
+/// run` suggests one for a host it blocked, or a line that says no such
+/// rule would. The guest's own loopback never meets the policy, so a host
+/// there gets neither.
+fn hints(network: &Network, harness: &[&str], found: Vec<Blocked>) -> Vec<String> {
+    let hosts: BTreeMap<String, Blocked> = (found.into_iter())
+        .map(|blocked| (blocked.host(), blocked))
+        .collect();
+    let line = |(host, blocked): (String, Blocked)| {
+        let denied = match &blocked {
+            Blocked::Lookup(name) => {
+                name != "localhost" && !net::could_allow(network, harness, name)
+            }
+            Blocked::Connection { address, .. } => {
+                !agentfile::refused(*address) && network.denies(&host)
+            }
         };
-        match !looped && network.denies(&host) {
-            true => format!("host {host}, which NETWORK denies. Allow it with NETWORK +{rule}"),
-            false => format!("host {host}"),
+        if !denied {
+            return format!("host {host}");
+        }
+        match net::allowing(network, harness, &blocked) {
+            Some(rule) => {
+                format!("host {host}, which NETWORK denies. Allow it with NETWORK {rule}")
+            }
+            None => {
+                format!("host {host}, which NETWORK denies. No rule for this host alone allows it")
+            }
         }
     };
     hosts.into_iter().map(line).collect()
 }
 
-/// The host in the URL of a remote server's `transport`, a name or an
-/// address, as a `NETWORK` rule reads it, or `None` for a stdio server, and
-/// for a URL whose host no rule can name, such as one that a `${VAR}`
+/// What a remote server's `transport` reaches, as `ap run` reports it
+/// blocked: the name in its URL, which it looks up, or else the address,
+/// on the URL's port, or its scheme's. `None` for a stdio server, and for a
+/// URL whose host no `NETWORK` rule can name, such as one that a `${VAR}`
 /// stands for.
-fn url_host(transport: &Transport) -> Option<String> {
+fn reached(transport: &Transport) -> Option<Blocked> {
     let (Transport::Http { url, .. }
     | Transport::Sse { url, .. }
     | Transport::WebSocket { url, .. }) = transport
     else {
         return None;
     };
-    let (_, rest) = url.split_once("://")?;
+    let (scheme, rest) = url.split_once("://")?;
     let authority = rest.split(['/', '?', '#']).next()?;
     match Asked::read(authority).ok()? {
-        Asked::Name { name, .. } => Some(name),
-        Asked::Address { address, .. } => Some(address.to_string()),
+        Asked::Name { name, .. } => Some(Blocked::Lookup(name)),
+        Asked::Address { address, port } => {
+            let secure = ["https", "wss"]
+                .iter()
+                .any(|it| scheme.eq_ignore_ascii_case(it));
+            Some(Blocked::Connection {
+                name: None,
+                address,
+                port: port.unwrap_or(if secure { 443 } else { 80 }),
+            })
+        }
     }
 }
 

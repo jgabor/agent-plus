@@ -1304,7 +1304,8 @@ fn the_pinned_compositor_layer_holds_the_compositor_built_here() {
 /// The SHA-256 of what `guest/os/compositor.sh` builds the compositor from:
 /// each package that Cargo builds it from, by name, version, and features,
 /// and each file of the packages that the workspace at `root` holds, apart
-/// from their tests, by path and contents.
+/// from their tests, by path and contents. A Rust file's contents leave out
+/// what only a test build compiles, as `without_test_items` says.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn compositor_sources(root: &Path) -> String {
     use std::io::Write;
@@ -1367,7 +1368,13 @@ fn compositor_sources(root: &Path) -> String {
     }
     files.sort();
     for path in files {
-        let data = fs::read(root.join(&path)).expect("read a source");
+        let mut data = fs::read(root.join(&path)).expect("read a source");
+        if path.extension() == Some(OsStr::new("rs")) {
+            let text = String::from_utf8(data).expect("a Rust source is UTF-8");
+            data = without_test_items(&text)
+                .unwrap_or_else(|error| panic!("parse {}: {error}", path.display()))
+                .into_bytes();
+        }
         sources.extend_from_slice(path.as_os_str().as_bytes());
         sources.extend_from_slice(format!("\n{}\n", data.len()).as_bytes());
         sources.extend_from_slice(&data);
@@ -1386,6 +1393,190 @@ fn compositor_sources(root: &Path) -> String {
     assert!(output.status.success(), "sha256sum fails");
     let text = String::from_utf8_lossy(&output.stdout);
     text.split(' ').next().unwrap_or_default().to_string()
+}
+
+/// The Rust source `text` without the items that only a test build
+/// compiles, which a `cfg` of `test`, or of `all` with `test`, marks. An item
+/// leaves its lines empty, so the code after it keeps its line numbers, which
+/// a panic's message holds, and the file's last empty lines go.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn without_test_items(text: &str) -> syn::Result<String> {
+    use std::ops::Range;
+    use syn::punctuated::Punctuated;
+    use syn::spanned::Spanned;
+    use syn::visit::{self, Visit};
+    use syn::{Attribute, ImplItem, Item, Meta, Token, TraitItem};
+
+    fn only_in_tests(attribute: &Attribute) -> bool {
+        let test = |meta: &Meta| matches!(meta, Meta::Path(path) if path.is_ident("test"));
+        let Meta::List(cfg) = &attribute.meta else {
+            return false;
+        };
+        if !cfg.path.is_ident("cfg") {
+            return false;
+        }
+        match cfg.parse_args::<Meta>() {
+            Ok(Meta::List(all)) if all.path.is_ident("all") => all
+                .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                .is_ok_and(|metas| metas.iter().any(test)),
+            Ok(meta) => test(&meta),
+            Err(_) => false,
+        }
+    }
+
+    /// The bytes of each test item, in order.
+    struct TestItems(Vec<Range<usize>>);
+    impl TestItems {
+        /// Whether `item`, with its attributes, is a test item, which it
+        /// takes when it is.
+        fn take(&mut self, attributes: &[Attribute], item: &impl Spanned) -> bool {
+            let test = attributes.iter().any(only_in_tests);
+            if test {
+                self.0.push(item.span().byte_range());
+            }
+            test
+        }
+    }
+    impl Visit<'_> for TestItems {
+        fn visit_item(&mut self, item: &Item) {
+            let attributes = match item {
+                Item::Const(item) => &item.attrs,
+                Item::Enum(item) => &item.attrs,
+                Item::ExternCrate(item) => &item.attrs,
+                Item::Fn(item) => &item.attrs,
+                Item::ForeignMod(item) => &item.attrs,
+                Item::Impl(item) => &item.attrs,
+                Item::Macro(item) => &item.attrs,
+                Item::Mod(item) => &item.attrs,
+                Item::Static(item) => &item.attrs,
+                Item::Struct(item) => &item.attrs,
+                Item::Trait(item) => &item.attrs,
+                Item::TraitAlias(item) => &item.attrs,
+                Item::Type(item) => &item.attrs,
+                Item::Union(item) => &item.attrs,
+                Item::Use(item) => &item.attrs,
+                _ => &Vec::new(),
+            };
+            if !self.take(attributes, item) {
+                visit::visit_item(self, item);
+            }
+        }
+        fn visit_impl_item(&mut self, item: &ImplItem) {
+            let attributes = match item {
+                ImplItem::Const(item) => &item.attrs,
+                ImplItem::Fn(item) => &item.attrs,
+                ImplItem::Type(item) => &item.attrs,
+                ImplItem::Macro(item) => &item.attrs,
+                _ => &Vec::new(),
+            };
+            if !self.take(attributes, item) {
+                visit::visit_impl_item(self, item);
+            }
+        }
+        fn visit_trait_item(&mut self, item: &TraitItem) {
+            let attributes = match item {
+                TraitItem::Const(item) => &item.attrs,
+                TraitItem::Fn(item) => &item.attrs,
+                TraitItem::Type(item) => &item.attrs,
+                TraitItem::Macro(item) => &item.attrs,
+                _ => &Vec::new(),
+            };
+            if !self.take(attributes, item) {
+                visit::visit_trait_item(self, item);
+            }
+        }
+    }
+
+    let mut items = TestItems(Vec::new());
+    items.visit_file(&syn::parse_str(text)?);
+    items.0.sort_by_key(|item| item.start);
+    let mut kept = String::new();
+    let mut at = 0;
+    for item in items.0 {
+        kept.push_str(&text[at..item.start]);
+        kept.extend(text[item.clone()].matches('\n'));
+        at = item.end;
+    }
+    kept.push_str(&text[at..]);
+    kept.truncate(kept.trim_end().len());
+    Ok(kept)
+}
+
+/// A change to an item that only a test build compiles leaves the
+/// compositor's binary as it is, so `compositor_sources` reads a Rust file
+/// without one. The code around it keeps its lines, and the text of a string
+/// or a comment stays, so that a change to what the build compiles still
+/// changes the digest.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn the_compositor_sources_leave_out_only_the_test_items() {
+    let none = "\
+fn render() -> &'static str {
+    let s = r#\"
+#[cfg(test)]
+mod tests {
+}\"#;
+    /*
+#[cfg(test)]
+mod comment {
+    */
+    s
+}
+
+#[cfg(not(test))]
+const A: u8 = 1;
+#[cfg(any(test, unix))]
+const B: u8 = 2;
+";
+    assert_eq!(without_test_items(none).unwrap(), none.trim_end());
+
+    let source = "\
+impl Vm {
+    #[cfg(test)]
+    fn peek(&self) -> u8 {
+        self.0
+    }
+
+    fn run(&self) {}
+}
+
+#[cfg(all(test, unix))]
+const C: u8 = 3;
+const D: u8 = 4;
+
+/// Unit tests.
+#[cfg(test)]
+#[expect(dead_code)]
+mod tests {
+    const JSON: &str = r#\"{
+}
+\"#;
+}
+";
+    let kept = "\
+impl Vm {
+   \x20
+
+
+
+
+    fn run(&self) {}
+}
+
+
+
+const D: u8 = 4;";
+    assert_eq!(without_test_items(source).unwrap(), kept);
+
+    // `syn` reaches a `where` clause before the parameters ahead of it.
+    let source = "fn f(_: [u8; { #[cfg(test)] const A: usize = 1; 1 }]) \
+                  where [u8; { #[cfg(test)] const B: usize = 1; 1 }]: Sized {}";
+    let kept = "fn f(_: [u8; {  1 }]) where [u8; {  1 }]: Sized {}";
+    assert_eq!(without_test_items(source).unwrap(), kept);
+
+    // `syn::parse_file` would leave out the first line, and so move each
+    // item's bytes.
+    assert!(without_test_items("#!/usr/bin/env run\nfn a() {}\n").is_err());
 }
 
 /// Whether the font, or the first font of a collection, maps `letter` to a

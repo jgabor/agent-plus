@@ -713,7 +713,9 @@ before `PORTS`, which appears only when a run it lists was called. A run that
 no agent called shows `-` there.
 
 `ap ps -a` also lists the finished runs whose logs are kept. It adds each
-run's status: `running`, or `exited` and the run's exit status.
+run's status: `running`, or `exited` and the run's exit status. A run's
+`ap run` records its exit status as the run ends, and until then the status
+is `exited ?`.
 
 ### ap attach
 

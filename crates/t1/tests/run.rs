@@ -2609,6 +2609,7 @@ fn signal(signal: &str, target: impl std::fmt::Display) {
     assert!(status.success(), "kill {signal} -- {target}");
 }
 
+// spec(ap ps): A run's `ap run` records its exit status as the run ends, and until then the status is `exited ?`.
 #[test]
 fn a_run_whose_run_process_ended_is_not_listed_while_ap_run_is_stopped() {
     let scratch = scratch("stopped");
@@ -2627,7 +2628,7 @@ fn a_run_whose_run_process_ended_is_not_listed_while_ap_run_is_stopped() {
     let mut stdout = BufReader::new(run.0.stdout.take().unwrap());
     let mut report = String::new();
     stdout.read_line(&mut report).unwrap();
-    assert_eq!(scratch.ps().len(), 1);
+    let name = only_run(&scratch);
 
     // `ap run` alone, while the harness finishes, which job control
     // wouldn't let it do.
@@ -2641,9 +2642,13 @@ fn a_run_whose_run_process_ended_is_not_listed_while_ap_run_is_stopped() {
     // A run that ends stops its network process, even while `ap run` can't.
     ended(&[network], deadline, "the network process outlived the run");
     assert_eq!(scratch.ps(), Vec::<String>::new());
+    // The run has ended, and its `ap run` can't record the status yet.
+    assert_eq!(scratch.status_of(&name).as_deref(), Some("exited ?"));
 
     signal("-CONT", run.0.id());
     assert_eq!(run.0.wait().unwrap().code(), Some(STATUS));
+    let exited = format!("exited {STATUS}");
+    assert_eq!(scratch.status_of(&name).as_deref(), Some(&*exited));
 }
 
 /// Fails unless `output` is a success that printed `stdout` and nothing on

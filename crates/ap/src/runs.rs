@@ -87,8 +87,8 @@
 //! each one message, so they are deleted with it.
 //! Once the run process has exited, `ap run` adds the status it exits with
 //! to the run's record, which `ap ps -a` shows. A run can be no longer
-//! active before then, so for that moment, or while `ap run` is suspended,
-//! its record holds no status.
+//! active before then, so for that moment, or while something stops `ap
+//! run` alone, its record holds no status.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};

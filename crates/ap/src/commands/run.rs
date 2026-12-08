@@ -343,12 +343,15 @@ fn run_agent(
     let run = runs
         .create(name, started)
         .map_err(fail("can't record the run"))?;
+    // Only this process adds to the run's record. The processes that read
+    // what the guest sends hold it only to read.
+    let adding = runs
+        .appending(&run.name)
+        .map_err(fail("can't record the run"))?;
     // Recorded before the run is active, so `ap ps` shows them with it.
     if !ports.is_empty() {
         let forwards: Vec<Forward> = ports.iter().map(|(_, forward)| *forward).collect();
-        runs.appending(&run.name)
-            .and_then(|record| ::store::record_ports(&record, &forwards))
-            .map_err(fail("can't record the run"))?;
+        ::store::record_ports(&adding, &forwards).map_err(fail("can't record the run"))?;
     }
     let (shares, run_states) = keep_pending(root, name, &runs, &run.name, shares)?;
     // No process this one starts gets a hidden value, not even through the
@@ -483,8 +486,8 @@ fn run_agent(
     drop(their_record);
     drop(their_screen);
     drop(share_sockets);
-    // The log is made only once the run process runs, which records how
-    // the run ends, so `ap ps -a` never lists a run that couldn't start.
+    // The log is made only once the run process runs, so `ap ps -a` never
+    // lists a run that couldn't start.
     let mut log = runs
         .create_log(&run.name)
         .map_err(fail("can't create the run's log"))?;
@@ -554,11 +557,10 @@ fn run_agent(
         Ok(End::Failed(status, _)) if status == Error::TimedOut.exit_code() => Err(Error::TimedOut),
         Ok(End::Failed(_, reason)) => Err(Error::Failed(reason)),
     };
-    // The run process reads what the guest sends, so it holds the record
-    // only to read, and this process adds the status it exits with, as
-    // soon as it knows it.
+    // The status this process exits with, recorded as soon as it is known.
+    // Without it, `ap ps -a` shows `?`.
     let status = ended.as_ref().copied().unwrap_or_else(Error::exit_code);
-    let _ = (runs.appending(&run.name)).and_then(|file| ::store::record_exit(&file, status));
+    let _ = ::store::record_exit(&adding, status);
     // Each share server ends once it has answered what the run process
     // sent, and the run is active until then, so `ap run` exits after it.
     let deadline = Instant::now() + SERVER_WAIT;

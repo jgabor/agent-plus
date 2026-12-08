@@ -84,8 +84,7 @@ pub struct Run {
     pub agent: String,
     /// When the run started, in nanoseconds since the Unix epoch.
     pub started: u128,
-    /// The status the run ended with, once it has, if its run process could
-    /// record it.
+    /// The status the run ended with, once its `ap run` has recorded it.
     pub exited: Option<u8>,
     /// The ports the run forwards, in the order it recorded them.
     pub ports: Vec<Forward>,

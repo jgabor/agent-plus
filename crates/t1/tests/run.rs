@@ -4494,7 +4494,7 @@ fn persist_home_trusts_the_working_directory_in_a_kept_claude_json() {
     // A share there isn't the agent's to keep, so the run leaves it alone.
     let shared = scratch.root.join("kept/state.json");
     fs::write(&shared, KEPT_STATE).unwrap();
-    let file_share = "PERSIST home\nSHARE ./state.json ~/.claude.json\n";
+    let file_share = "PERSIST home\nSHARE ./state.json ~/.claude.json ro\n";
     scratch.build("kept", &fake(file_share));
     scratch.run(&["kept", "-p", PROMPT]);
     assert_eq!(fs::read_to_string(&shared).unwrap(), KEPT_STATE);

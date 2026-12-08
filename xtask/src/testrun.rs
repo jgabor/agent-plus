@@ -8,11 +8,12 @@ use crate::workspace::{self, Package};
 use crate::{Problem, limit};
 use std::collections::HashMap;
 use std::env;
+use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::iter::Peekable;
 use std::num::NonZero;
-use std::path::Path;
-use std::process::{Child, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::slice::Iter;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, PoisonError};
@@ -500,11 +501,11 @@ fn start(
 }
 
 /// Starts the job's `cargo test`, under `UNDER_UMASK`. `CC` and `CXX` point
-/// at a program that fails, as in the gate, and the job has a scratch home, as
-/// `lock::scratch_home` says. The job's build and tests share one memory
-/// limit, and a test that goes over it is killed, which fails the run. In a
-/// merge, our input is the pipe to the supervisor, which the tests mustn't
-/// reach. Each test program runs `threads` tests at once.
+/// at a program that fails, as in the gate, and the job has a scratch home.
+/// The job's build and tests share one memory limit, and a test that goes
+/// over it is killed, which fails the run. In a merge, our input is the pipe
+/// to the supervisor, which the tests mustn't reach. Each test program runs
+/// `threads` tests at once.
 fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<Child, Problem> {
     let mut arguments = vec![
         "-c",
@@ -530,10 +531,42 @@ fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<
         command.env(THREADS, threads.to_string());
     }
     hold.pass_to(&mut command);
-    lock::scratch_home(root, &mut command)?;
+    scratch_home(root, &mut command)?;
     command
         .spawn()
         .map_err(|e| limit::couldnt_start(&command, e))
+}
+
+/// Gives `command` a home of its own in the target directory of `root`, so
+/// that no test it runs reads or writes the caller's. Cargo and rustup find
+/// their homes through `HOME`, so they keep the ones they would find for the
+/// caller. Each XDG base directory defaults to a place in `HOME`, so none of
+/// the caller's is passed on. The home is kept from one run to the next, as
+/// `CARGO_TARGET_TMPDIR` is. `cargo xtask run` gives its command one too.
+pub fn scratch_home(root: &Path, command: &mut Command) -> Result<(), Problem> {
+    let home = lock::target(root).join("home");
+    fs::create_dir_all(&home)
+        .map_err(|e| Problem(format!("couldn't create {}: {e}", home.display())))?;
+    let caller = env::home_dir();
+    for (name, default) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
+        let found = env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| Some(caller.as_ref()?.join(default)));
+        if let Some(found) = found {
+            command.env(name, found);
+        }
+    }
+    command.env("HOME", home);
+    for name in [
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+    ] {
+        command.env_remove(name);
+    }
+    Ok(())
 }
 
 /// Reads a job's results from its stdout as its tests run. Both of its

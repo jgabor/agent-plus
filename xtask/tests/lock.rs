@@ -136,8 +136,9 @@ fn run_passes_when_the_command_passes() {
 }
 
 /// The command runs with a home of its own in the target directory. Cargo and
-/// rustup keep the homes they would find in the caller's. The toolchain comes
-/// first on `PATH`, because rustup's proxy would look for it in that home.
+/// rustup keep the homes they would find in the caller's, as they take an
+/// empty variable for an unset one. The toolchain comes first on `PATH`,
+/// because rustup's proxy would look for it in that home.
 #[test]
 fn run_gives_the_command_a_scratch_home() {
     let root = workspace("scratch-home");
@@ -145,7 +146,7 @@ fn run_gives_the_command_a_scratch_home() {
     let output = xtask(&root, &["run", "env"])
         .envs(common::caller(&caller))
         .env("PATH", common::path(&[]))
-        .env_remove("CARGO_HOME")
+        .env("CARGO_HOME", "")
         .env_remove("RUSTUP_HOME")
         .output()
         .unwrap();

@@ -320,7 +320,7 @@ servers, so code that ran once can add a server that starts on later runs.
 | `ap run` to a ready harness, with layers cached | under 1 s |
 | Idle overhead of `ap`, the VMM, and the guest kernel | under 64 MiB |
 | `ap build` with nothing changed | under 100 ms |
-| Desktop cost until first use | disk only |
+| Desktop cost until first use | under 2 MiB |
 
 ### Pure Rust
 

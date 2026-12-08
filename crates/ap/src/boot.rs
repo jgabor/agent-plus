@@ -3191,10 +3191,10 @@ mod tests {
         if !vmm::confine::panics_with(PANIC) {
             return;
         }
-        confine(&[]).unwrap();
-        // The process ends here, before the test harness starts.
-        // SAFETY: `_exit` ends the process at once.
-        unsafe { libc::_exit(vmm::confine::panic_status(PANIC)) };
+        vmm::confine::own_process(|| {
+            confine(&[]).unwrap();
+            vmm::confine::panic_status(PANIC)
+        });
     }
 
     /// `ap run` confines itself with the user's environment, which can ask

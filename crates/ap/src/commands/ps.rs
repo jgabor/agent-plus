@@ -96,8 +96,9 @@ struct Row {
 }
 
 /// The runs that are active or have a log, with their status: `running`, or
-/// `exited` and the status it recorded, or `?` if it recorded none, because
-/// its `ap run` was killed. Only an active run keeps its ports.
+/// `exited` and the status its `ap run` recorded, or `?` if there is none,
+/// because its `ap run` hasn't recorded it yet, or was killed. Only an
+/// active run keeps its ports.
 fn kept(runs: &Runs) -> io::Result<Vec<Row>> {
     let mut kept = Vec::new();
     for run in runs.list()? {
@@ -105,8 +106,8 @@ fn kept(runs: &Runs) -> io::Result<Vec<Row>> {
         let status = if runs.active(&run.name)? {
             "running".to_owned()
         } else if runs.log(&run.name)?.is_some() {
-            // The run may have ended since it was read, and it records its
-            // status before it lets go of the lock.
+            // The run may have ended since it was read, and its status been
+            // recorded since.
             let exited = runs.get(&run.name)?.and_then(|run| run.exited);
             let exited = exited.map_or("?".to_owned(), |status| status.to_string());
             // A finished run forwards nothing.

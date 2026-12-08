@@ -343,12 +343,15 @@ fn run_agent(
     let run = runs
         .create(name, started)
         .map_err(fail("can't record the run"))?;
+    // Only this process adds to the run's record. The processes that read
+    // what the guest sends hold it only to read.
+    let adding = runs
+        .appending(&run.name)
+        .map_err(fail("can't record the run"))?;
     // Recorded before the run is active, so `ap ps` shows them with it.
     if !ports.is_empty() {
         let forwards: Vec<Forward> = ports.iter().map(|(_, forward)| *forward).collect();
-        runs.appending(&run.name)
-            .and_then(|record| ::store::record_ports(&record, &forwards))
-            .map_err(fail("can't record the run"))?;
+        ::store::record_ports(&adding, &forwards).map_err(fail("can't record the run"))?;
     }
     let (shares, run_states) = keep_pending(root, name, &runs, &run.name, shares)?;
     // No process this one starts gets a hidden value, not even through the
@@ -405,7 +408,7 @@ fn run_agent(
     drop(injection);
     // The run is active from here until the run process and the share
     // server that keeps pending changes have exited, because each holds a
-    // copy of what this locked.
+    // copy of what this locked. A copy can only read the record.
     let record = runs
         .lock(&run.name)
         .map_err(fail("can't lock the run's record"))?;
@@ -457,7 +460,6 @@ fn run_agent(
     command
         .arg0(runs::RUN_PROCESS)
         .arg(std::process::id().to_string())
-        .arg(&run.name)
         .arg(link.as_raw_fd().to_string())
         .arg(their_keys.as_raw_fd().to_string())
         .arg(their_layers.as_raw_fd().to_string())
@@ -484,8 +486,8 @@ fn run_agent(
     drop(their_record);
     drop(their_screen);
     drop(share_sockets);
-    // The log is made only once the run process runs, which records how
-    // the run ends, so `ap ps -a` never lists a run that couldn't start.
+    // The log is made only once the run process runs, so `ap ps -a` never
+    // lists a run that couldn't start.
     let mut log = runs
         .create_log(&run.name)
         .map_err(fail("can't create the run's log"))?;
@@ -546,6 +548,19 @@ fn run_agent(
     drop(raw);
     // The run process exits once it has reported, so this doesn't wait long.
     let exited = runs::reap(&mut process);
+    // A VM that `ap stop` powered off ends the run with no report.
+    let killed = exited.is_ok_and(|status| status.code() == Some(runs::KILLED.into()));
+    let ended = match end {
+        Err(_) if killed => Ok(runs::KILLED),
+        Err(error) => Err(error),
+        Ok(End::Exited(status)) => Ok(status),
+        Ok(End::Failed(status, _)) if status == Error::TimedOut.exit_code() => Err(Error::TimedOut),
+        Ok(End::Failed(_, reason)) => Err(Error::Failed(reason)),
+    };
+    // The status this process exits with, recorded as soon as it is known.
+    // Without it, `ap ps -a` shows `?`.
+    let status = ended.as_ref().copied().unwrap_or_else(Error::exit_code);
+    let _ = ::store::record_exit(&adding, status);
     // Each share server ends once it has answered what the run process
     // sent, and the run is active until then, so `ap run` exits after it.
     let deadline = Instant::now() + SERVER_WAIT;
@@ -567,16 +582,7 @@ fn run_agent(
         // the run ends.
         let _ = io::stderr().write_all(report.as_bytes());
     }
-    // A VM that `ap stop` powered off ends the run with no report.
-    let killed = exited.is_ok_and(|status| status.code() == Some(runs::KILLED.into()));
-    if end.is_err() && killed {
-        return Ok(runs::KILLED);
-    }
-    match end? {
-        End::Exited(status) => Ok(status),
-        End::Failed(status, _) if status == Error::TimedOut.exit_code() => Err(Error::TimedOut),
-        End::Failed(_, reason) => Err(Error::Failed(reason)),
-    }
+    ended
 }
 
 /// The screen that a window shows.

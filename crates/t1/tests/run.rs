@@ -2088,6 +2088,38 @@ fn ap_stop_powers_the_vm_off_when_the_harness_ignores_sigterm() {
     assert_eq!(scratch.status_of(&name).as_deref(), Some("exited 137"));
 }
 
+// Code that a guest got running in the VMM can write to any descriptor the
+// run process holds, so it holds the run's record only to read, and the run
+// still records its status.
+#[test]
+fn the_run_process_holds_the_run_s_record_only_to_read() {
+    let scratch = scratch("record");
+    scratch.build("sleepy", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
+    let (mut run, name) = start_headless(&scratch, "sleepy");
+    let vm = run_process(run.0.id());
+    let record = scratch.home.join(".local/share/ap/runs").join(&name);
+    let record = fs::canonicalize(record).unwrap();
+    let mut held = Vec::new();
+    for entry in fs::read_dir(format!("/proc/{vm}/fd")).unwrap() {
+        let fd = entry.unwrap().file_name().into_string().unwrap();
+        if fs::read_link(format!("/proc/{vm}/fd/{fd}")).is_ok_and(|target| target == record) {
+            let info = fs::read_to_string(format!("/proc/{vm}/fdinfo/{fd}")).unwrap();
+            let flags = info.lines().find_map(|line| line.strip_prefix("flags:"));
+            let flags = c_int::from_str_radix(flags.unwrap().trim(), 8).unwrap();
+            held.push((fd, flags & libc::O_ACCMODE));
+        }
+    }
+    // The copy that `ap run` locked keeps the run active.
+    assert!(!held.is_empty(), "{record:?}");
+    for (fd, mode) in &held {
+        assert_eq!(*mode, libc::O_RDONLY, "descriptor {fd}: {held:?}");
+    }
+    printed(&scratch.ap(&["stop", &name]), "");
+    let status = wait_within(&mut run, Duration::from_secs(10));
+    assert_eq!(status.code(), Some(128 + 15), "{status:?}");
+    assert_eq!(scratch.status_of(&name).as_deref(), Some("exited 143"));
+}
+
 // spec(Run): **Suspended.** While job control suspends `ap run`, the whole run is paused: the harness and its VM, its shares, and its network.
 // spec(Run): When `ap run` resumes, the run goes on from where it was.
 #[test]
@@ -2577,6 +2609,7 @@ fn signal(signal: &str, target: impl std::fmt::Display) {
     assert!(status.success(), "kill {signal} -- {target}");
 }
 
+// spec(ap ps): A run that has ended shows `exited ?` until its `ap run` records the exit status.
 #[test]
 fn a_run_whose_run_process_ended_is_not_listed_while_ap_run_is_stopped() {
     let scratch = scratch("stopped");
@@ -2595,7 +2628,7 @@ fn a_run_whose_run_process_ended_is_not_listed_while_ap_run_is_stopped() {
     let mut stdout = BufReader::new(run.0.stdout.take().unwrap());
     let mut report = String::new();
     stdout.read_line(&mut report).unwrap();
-    assert_eq!(scratch.ps().len(), 1);
+    let name = only_run(&scratch);
 
     // `ap run` alone, while the harness finishes, which job control
     // wouldn't let it do.
@@ -2609,9 +2642,13 @@ fn a_run_whose_run_process_ended_is_not_listed_while_ap_run_is_stopped() {
     // A run that ends stops its network process, even while `ap run` can't.
     ended(&[network], deadline, "the network process outlived the run");
     assert_eq!(scratch.ps(), Vec::<String>::new());
+    // The run has ended, and its `ap run` can't record the status yet.
+    assert_eq!(scratch.status_of(&name).as_deref(), Some("exited ?"));
 
     signal("-CONT", run.0.id());
     assert_eq!(run.0.wait().unwrap().code(), Some(STATUS));
+    let exited = format!("exited {STATUS}");
+    assert_eq!(scratch.status_of(&name).as_deref(), Some(&*exited));
 }
 
 /// Fails unless `output` is a success that printed `stdout` and nothing on

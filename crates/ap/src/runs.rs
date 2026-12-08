@@ -38,7 +38,9 @@
 //! process and the share server that keeps pending changes, the one that
 //! isn't for `rw` shares, each hold a copy until they exit. So the run
 //! stays active until both have, and none of its changes is still to come.
-//! `ap run` waits for every share server before it exits.
+//! `ap run` waits for every share server before it exits. What `ap run`
+//! locked only reads, so code that the guest got running in the run process
+//! or a share server can't write to the record.
 //!
 //! `ap run` sends the layers and how to start the harness. For a harness in
 //! a terminal, it then sends what you type and the terminal's new sizes, on
@@ -83,8 +85,10 @@
 //! same messages the run process sends it, and `ap logs` reads them back.
 //! The run's network decisions are a stream of their own in the same log,
 //! each one message, so they are deleted with it.
-//! Before the run process exits, it adds the status `ap run` exits with to
-//! the run's record, which `ap ps -a` shows.
+//! Once the run process has exited, `ap run` adds the status it exits with
+//! to the run's record, which `ap ps -a` shows. A run can be no longer
+//! active before then, so for that moment, or while something stops `ap
+//! run` alone, its record holds no status.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -97,7 +101,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1247,21 +1251,21 @@ pub fn leave_terminal_signals() {
 }
 
 /// The run process: `ap` started as [`RUN_PROCESS`] by the `ap run` whose
-/// process id is the first argument, for the run named by the second, with
-/// its end of a socket pair with `ap run` as its standard input. The third
-/// argument is the number of an inherited descriptor, the VMM's end of the
-/// network process's link, the fourth another's, its end of the pair that
-/// brings your keys, the fifth another's, the shared lock on the store's
-/// agents that keeps the run's layers until it has opened them, and the
-/// sixth another's, the run's record, which `ap run` locked, and which this
-/// process holds until it exits. The seventh is `-` for a run with no
-/// desktop, `desktop` for one with a desktop, and for one whose desktop a
-/// window shows, the numbers of two more, joined by `:`: the file that the
-/// screen is shared through, and the VMM's end of the stream that tells the
-/// window what changed, as `window::Sharing` has them. A run with shares
-/// has one more for each share, in share order: the number of another, the
-/// VMM's end of the socket of the share server that serves it. Shares that
-/// one server serves name the same descriptor. It returns the status to exit
+/// process id is the first argument, with its end of a socket pair with `ap
+/// run` as its standard input. The second argument is the number of an
+/// inherited descriptor, the VMM's end of the network process's link, the
+/// third another's, its end of the pair that brings your keys, the fourth
+/// another's, the shared lock on the store's agents that keeps the run's
+/// layers until it has opened them, and the fifth another's, the run's
+/// record, which `ap run` locked, and which this process holds until it
+/// exits, only to read. The sixth is `-` for a run with no desktop,
+/// `desktop` for one with a desktop, and for one whose desktop a window
+/// shows, the numbers of two more, joined by `:`: the file that the screen
+/// is shared through, and the VMM's end of the stream that tells the window
+/// what changed, as `window::Sharing` has them. A run with shares has one
+/// more for each share, in share order: the number of another, the VMM's
+/// end of the socket of the share server that serves it. Shares that one
+/// server serves name the same descriptor. It returns the status to exit
 /// with, which nobody reads, because it reports how the run ended over the
 /// socket.
 pub fn run_process(args: &[OsString]) -> u8 {
@@ -1270,7 +1274,7 @@ pub fn run_process(args: &[OsString]) -> u8 {
         .and_then(|arg| arg.to_str()?.parse::<libc::pid_t>().ok());
     // SAFETY: `getppid` takes nothing, and returns a plain integer.
     let orphaned = die_with_parent().is_err() || Some(unsafe { libc::getppid() }) != parent;
-    if args.len() < 7 || orphaned {
+    if args.len() < 6 || orphaned {
         // `ap run` exited before its death could stop this process.
         return 125;
     }
@@ -1283,10 +1287,10 @@ pub fn run_process(args: &[OsString]) -> u8 {
     // The record stays open until this process exits, so the run stays
     // active until then.
     let (Some(link), Some(keys), Some(held_layers), Some(record)) = (
+        inherited(&args[1]),
         inherited(&args[2]),
         inherited(&args[3]),
         inherited(&args[4]),
-        inherited(&args[5]),
     ) else {
         return 125;
     };
@@ -1297,7 +1301,7 @@ pub fn run_process(args: &[OsString]) -> u8 {
         held_layers.as_raw_fd(),
         record.as_raw_fd(),
     ];
-    let desktop = match args[6].to_str() {
+    let desktop = match args[5].to_str() {
         Some("-") => None,
         Some("desktop") => Some(None),
         Some(shared) => {
@@ -1316,7 +1320,7 @@ pub fn run_process(args: &[OsString]) -> u8 {
     };
     let mut sockets: Vec<OwnedFd> = Vec::new();
     let mut serving = Vec::new();
-    for arg in &args[7..] {
+    for arg in &args[6..] {
         let Some(fd) = arg.to_str().and_then(|arg| arg.parse::<i32>().ok()) else {
             return 125;
         };
@@ -1346,16 +1350,7 @@ pub fn run_process(args: &[OsString]) -> u8 {
     };
     let output = Arc::new(ToRun::new(output));
     let keys = File::from(keys);
-    let end = match serve(
-        &args[1].to_string_lossy(),
-        &stream,
-        keys,
-        link,
-        shares,
-        desktop,
-        held_layers,
-        &output,
-    ) {
+    let end = match serve(&stream, keys, link, shares, desktop, held_layers, &output) {
         Ok(status) => End::Exited(status),
         Err(error) => End::Failed(error.exit_code(), error.to_string()),
     };
@@ -1373,37 +1368,21 @@ pub fn run_process(args: &[OsString]) -> u8 {
         End::Failed(status, _) => status,
     };
     if !output.end(&message) {
-        // `ap stop` is powering the VM off, and records its status first.
-        // This process exits as it does.
+        // `ap stop` is powering the VM off, and this process exits as it
+        // does.
         loop {
             thread::park();
         }
     }
-    record_exit(status);
     status
 }
 
-/// The run's record, opened to add the status `ap run` exits with.
-static RECORD: OnceLock<File> = OnceLock::new();
-
-/// Adds the status `ap run` exits with to the run's record. Only the one
-/// that claimed the run's end calls this, so it is written at most once.
-fn record_exit(status: u8) {
-    if let Some(record) = RECORD.get() {
-        // Without it, `ap ps -a` shows the run ended, with no status.
-        let _ = ::store::record_exit(record, status);
-    }
-}
-
-/// Opens the record of the run named `name` into [`RECORD`], reads the
-/// request from `stream`, opens the layers it names, then lets go of
-/// `held_layers`, and boots the agent with its output sent to `output`, its
-/// keys read from `keys`, its network on `link`, `shares`, and a desktop if
-/// it has `desktop`, whose screen is shared through the file and the stream
-/// it holds, if any.
-#[expect(clippy::too_many_arguments, reason = "each is one part of the run")]
+/// Reads the request from `stream`, opens the layers it names, then lets go
+/// of `held_layers`, and boots the agent with its output sent to `output`,
+/// its keys read from `keys`, its network on `link`, `shares`, and a desktop
+/// if it has `desktop`, whose screen is shared through the file and the
+/// stream it holds, if any.
 fn serve(
-    name: &str,
     stream: &UnixStream,
     keys: File,
     link: OwnedFd,
@@ -1419,10 +1398,6 @@ fn serve(
     .ok_or_else(|| {
         Error::Failed("HOME isn't an absolute path, so there's no place for the store".to_owned())
     })?;
-    let record = ::store::Runs::new(&root)
-        .appending(name)
-        .map_err(|error| Error::Failed(format!("can't open the run's record: {error}")))?;
-    let _ = RECORD.set(record);
     let lost = |error: io::Error| Error::Failed(format!("can't read the run from ap run: {error}"));
     let mut reader = stream;
     let mut names = Vec::new();
@@ -1822,7 +1797,6 @@ fn stop(input: &Input, output: &ToRun) {
     if output.wait_for_end(GRACE) || !output.claim_end() {
         return;
     }
-    record_exit(KILLED);
     // SAFETY: `_exit` ends the process at once, which is what's wanted.
     unsafe { libc::_exit(KILLED.into()) };
 }

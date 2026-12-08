@@ -214,11 +214,18 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
         }
         let mut group = hook.group.clone();
         if harness == Harness::Codex {
-            for kind in unread(&mut group) {
+            let kinds = unread(&mut group);
+            for kind in &kinds {
                 warn(format!(
                     "{shown} has no `{kind}` hooks, so `ap` leaves out the plugin `{name}`'s \
                      `{kind}` hooks on `{event}`"
                 ));
+            }
+            // A group that this leaves with no handlers goes too, so that it
+            // isn't a hook on an event Codex fires.
+            let handlers = group.get("hooks").and_then(Value::as_array);
+            if !kinds.is_empty() && handlers.is_some_and(<[Value]>::is_empty) {
+                continue;
             }
         }
         match events.iter_mut().find(|(seen, _)| *seen == event) {

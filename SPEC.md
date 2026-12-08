@@ -1727,7 +1727,9 @@ from a root `plugin.json`. Each component goes where that format keeps it:
   error.
 - In a plugin rendered for Codex, a hook handler whose `type` Codex doesn't
   have, such as Claude Code's `http`, is left out with a build warning that
-  names it, because Codex loads no hooks from a hooks file that has one.
+  names it, because Codex loads no hooks from a hooks file that has one. A
+  hook left with no handlers is left out too, so a plugin with no other hook
+  on an event Codex fires gets a root `plugin.json`.
 - In a Codex agent, a plugin's hook runs without asking you to review it,
   in a headless and an interactive run, because the Codex adapter passes
   `--dangerously-bypass-hook-trust`, as [Run](#run) says. Such a hook runs

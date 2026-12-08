@@ -1735,7 +1735,7 @@ fn a_repository_that_isn_t_sha_1_keeps_everything_pending() {
     assert_eq!(repository.records(), records);
 }
 
-// spec(SHARE): If the branch already exists, `ap apply` refuses the import, says so, and everything stays pending.
+// spec(SHARE): Otherwise, if the branch already exists, `ap apply` refuses the import, says so, and everything stays pending.
 #[test]
 fn a_branch_that_exists_is_refused() {
     let repository = Repository::new("exists", true, &[]);

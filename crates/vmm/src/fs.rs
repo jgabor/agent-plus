@@ -182,35 +182,18 @@ impl Fs {
         let Some(index) = self.transport.write(offset, data) else {
             return false;
         };
-        let index = usize::from(index);
-        let mut used = false;
-        // As in the block device, a guest whose answers publish more
-        // requests waits for its next notification.
-        for _ in 0..QUEUE_SIZE {
-            let Some(queue) = self.transport.queue(index) else {
-                break;
-            };
-            let Ok(Some(chain)) = queue.pop(memory) else {
-                break;
-            };
-            let len = self.serve(memory, &chain, server);
-            let Some(queue) = self.transport.queue(index) else {
-                break;
-            };
-            if queue.add_used(memory, chain.head, len).is_err() {
-                break;
-            }
-            used = true;
-        }
-        if used {
-            self.transport.signal_used();
-        }
-        used
+        Transport::drain(
+            self,
+            |fs| &mut fs.transport,
+            memory,
+            usize::from(index),
+            |fs, chain| fs.serve(memory, chain, server),
+        )
     }
 
     /// Relays one request, and returns how many bytes of answer it wrote.
     fn serve(&self, memory: &GuestMemory, chain: &Chain, server: &mut impl Server) -> u32 {
-        let room = writable_len(chain);
+        let room = chain.writable_len();
         let Some(request) = readable(memory, chain) else {
             return fail(memory, chain, None, room);
         };
@@ -218,7 +201,7 @@ impl Fs {
             Ok(answer) if answer.len() <= room => answer,
             _ => return fail(memory, chain, Some(&request), room),
         };
-        match write_at(memory, chain, &answer) {
+        match chain.write(memory, 0, &answer) {
             true => answer.len() as u32,
             false => 0,
         }
@@ -238,51 +221,20 @@ fn fail(memory: &GuestMemory, chain: &Chain, request: Option<&[u8]>, room: usize
     answer[..4].copy_from_slice(&(OUT_HEADER as u32).to_le_bytes());
     answer[4..8].copy_from_slice(&(-EIO).to_le_bytes());
     answer[8..].copy_from_slice(unique);
-    match write_at(memory, chain, &answer) {
+    match chain.write(memory, 0, &answer) {
         true => OUT_HEADER as u32,
         false => 0,
     }
 }
 
-/// The request's bytes, if they fit in a frame and lie in guest memory.
+/// The request's bytes, if they fit in a frame.
 fn readable(memory: &GuestMemory, chain: &Chain) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    for buffer in chain.buffers.iter().filter(|buffer| !buffer.writable) {
-        let start = bytes.len();
-        let end = start.checked_add(buffer.len as usize)?;
-        if end > MAX_FRAME {
-            return None;
-        }
-        bytes.resize(end, 0);
-        memory.read(buffer.address, &mut bytes[start..]).ok()?;
+    let len = chain.readable_len();
+    if len > MAX_FRAME {
+        return None;
     }
-    Some(bytes)
-}
-
-fn writable_len(chain: &Chain) -> usize {
-    chain
-        .buffers
-        .iter()
-        .filter(|buffer| buffer.writable)
-        .map(|buffer| buffer.len as usize)
-        .sum()
-}
-
-/// Writes `bytes` across the chain's writable buffers. Returns false if a
-/// buffer couldn't be written.
-fn write_at(memory: &GuestMemory, chain: &Chain, mut bytes: &[u8]) -> bool {
-    for buffer in chain.buffers.iter().filter(|buffer| buffer.writable) {
-        if bytes.is_empty() {
-            break;
-        }
-        let take = (buffer.len as usize).min(bytes.len());
-        let (now, later) = bytes.split_at(take);
-        if memory.write(buffer.address, now).is_err() {
-            return false;
-        }
-        bytes = later;
-    }
-    bytes.is_empty()
+    let mut bytes = vec![0; len];
+    chain.read(memory, 0, &mut bytes).then_some(bytes)
 }
 
 #[cfg(test)]

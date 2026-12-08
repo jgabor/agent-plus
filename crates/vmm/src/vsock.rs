@@ -4,7 +4,7 @@
 //! from the guest, so nothing it says is trusted, and it can't make the host
 //! hold more than a fixed amount per connection.
 
-use crate::memory::{GuestMemory, OutOfBounds};
+use crate::memory::GuestMemory;
 use crate::virtio::{Chain, Transport};
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Bound::{Excluded, Unbounded};
@@ -228,18 +228,12 @@ impl Vsock {
     /// guest should get an interrupt.
     pub fn write(&mut self, memory: &GuestMemory, offset: u64, data: &[u8]) -> bool {
         let notified = self.transport.write(offset, data).is_some();
-        if offset == STATUS && self.status() == 0 {
+        if offset == STATUS && self.transport.status() == 0 {
             self.connections.clear();
             self.control.clear();
             self.generation += 1;
         }
         notified && self.service(memory)
-    }
-
-    fn status(&self) -> u32 {
-        let mut status = [0; 4];
-        self.transport.read(STATUS, &mut status);
-        u32::from_le_bytes(status)
     }
 
     /// Moves packets in both directions. Call it after using a connection.
@@ -363,14 +357,9 @@ impl Vsock {
     }
 
     fn take_packet(&mut self, memory: &GuestMemory, chain: &Chain) {
-        let readable: usize = chain
-            .buffers
-            .iter()
-            .filter(|buffer| !buffer.writable)
-            .map(|buffer| buffer.len as usize)
-            .sum();
+        let readable = chain.readable_len();
         let mut raw = [0; HEADER];
-        if readable < HEADER || read_chain(memory, chain, 0, &mut raw).is_err() {
+        if !chain.read(memory, 0, &mut raw) {
             return;
         }
         let header = Header::parse(&raw);
@@ -524,9 +513,9 @@ impl Vsock {
                 let Ok(Some(chain)) = queue.pop(memory) else {
                     return used;
                 };
-                let room = writable_len(&chain).saturating_sub(HEADER).min(MAX_PAYLOAD);
+                let room = chain.writable_len().saturating_sub(HEADER).min(MAX_PAYLOAD);
                 let mut len = 0;
-                if writable_len(&chain) >= HEADER
+                if chain.writable_len() >= HEADER
                     && let Some((op, flags, payload)) = state.next_packet(room)
                 {
                     state.owes_credit = false;
@@ -581,75 +570,24 @@ fn take_payload(
         return true;
     }
     let mut payload = vec![0; len];
-    if read_chain(memory, chain, HEADER, &mut payload).is_err() {
+    if !chain.read(memory, HEADER, &mut payload) {
         return false;
     }
     state.inbound.extend(payload);
     true
 }
 
-fn writable_len(chain: &Chain) -> usize {
-    chain
-        .buffers
-        .iter()
-        .filter(|buffer| buffer.writable)
-        .map(|buffer| buffer.len as usize)
-        .sum()
-}
-
-/// Fills `out` from the chain's readable buffers, starting `skip` bytes in.
-fn read_chain(
-    memory: &GuestMemory,
-    chain: &Chain,
-    mut skip: usize,
-    out: &mut [u8],
-) -> Result<(), OutOfBounds> {
-    let mut filled = 0;
-    for buffer in chain.buffers.iter().filter(|buffer| !buffer.writable) {
-        let len = buffer.len as usize;
-        if skip >= len {
-            skip -= len;
-            continue;
-        }
-        let take = (len - skip).min(out.len() - filled);
-        memory.read(
-            buffer.address + skip as u64,
-            &mut out[filled..filled + take],
-        )?;
-        filled += take;
-        skip = 0;
-        if filled == out.len() {
-            break;
-        }
-    }
-    Ok(())
-}
-
 /// Writes a packet across the chain's writable buffers, and returns how many
 /// bytes it took, or 0 if it doesn't fit.
 fn write_packet(memory: &GuestMemory, chain: &Chain, header: &Header, payload: &[u8]) -> u32 {
-    if writable_len(chain) < HEADER + payload.len() {
+    let len = HEADER + payload.len();
+    if chain.writable_len() < len
+        || !chain.write(memory, 0, &header.encode())
+        || !chain.write(memory, HEADER, payload)
+    {
         return 0;
     }
-    let raw = header.encode();
-    let mut parts = [&raw[..], payload];
-    let mut written = 0;
-    for buffer in chain.buffers.iter().filter(|buffer| buffer.writable) {
-        let mut at = buffer.address;
-        let mut room = buffer.len as usize;
-        for part in &mut parts {
-            let take = room.min(part.len());
-            let (now, later) = part.split_at(take);
-            if memory.write(at, now).is_err() {
-                return 0;
-            }
-            *part = later;
-            at += take as u64;
-            room -= take;
-            written += take;
-        }
-    }
-    written as u32
+    len as u32
 }
 
 #[cfg(test)]

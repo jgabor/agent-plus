@@ -44,6 +44,25 @@ impl Scratch {
     }
 }
 
+// spec(Run): A command that takes a run accepts a name of any length, so names can get longer later.
+#[test]
+fn logs_prints_a_run_under_a_name_shorter_or_longer_than_a_new_one() {
+    let scratch = Scratch::new("any-length");
+    let runs = scratch.runs();
+    for name in ["k3x", "k3x9q2mfa1b2c3d4e5f6g7h8"] {
+        let mut picks = vec![Ok(name.to_owned())];
+        let run = runs.create_with("notes", 1, || picks.pop().unwrap());
+        let mut log = runs.create_log(&run.unwrap().name).unwrap();
+        runs::write_log(&mut log, false, format!("ran as {name}\n").as_bytes()).unwrap();
+
+        let output = scratch.ap(&["logs", name]);
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let said = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(said, format!("ran as {name}\n"));
+    }
+}
+
 // spec(Grants): `ap diff` and `ap logs` do the same for names that an agent chose.
 #[test]
 fn a_name_the_agent_chose_prints_with_controls_and_overrides_escaped() {

@@ -95,6 +95,7 @@ fn setting_a_status_request_echo_is_removed() {
     assert_filters(b"a\x901$q\"p\x9cb", b"ab");
 }
 
+// spec(Run): Queries that only report your terminal's own state, such as cursor position and colors, pass through, because full-screen interfaces wait for the answers.
 #[test]
 fn queries_for_the_terminals_own_state_pass() {
     assert_passes(b"\x1b[6n");

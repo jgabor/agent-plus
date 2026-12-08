@@ -201,6 +201,54 @@ fn bad_arguments_print_usage_and_exit_2() {
     }
 }
 
+// spec(Run): Nothing else in an Agentfile can be overridden at run time.
+#[test]
+fn run_takes_no_flag_beyond_the_ones_it_lists() {
+    let scratch = Scratch::new("listed-flags");
+    let usage = |args: &[&str]| scratch.ap(args, &[]).status.code() == Some(2);
+    // Each flag that the Run section lists is taken, and the run fails
+    // later, because no agent is built.
+    for taken in [
+        &["run", "a", "-p", "hi"][..],
+        &["run", "a", "--prompt", "hi"],
+        &["run", "a", "-i"],
+        &["run", "./a", "-t", "b"],
+        &["run", "a", "--share", "."],
+        &["run", "a", "--network=+example.com"],
+        &["run", "a", "--resume"],
+        &["run", "a", "--gui"],
+        &["run", "a", "--approve=grants"],
+    ] {
+        assert!(!usage(taken), "{taken:?}");
+    }
+    // A flag named for any other instruction is bad usage, in each form
+    // that a flag could take a value in.
+    for instruction in agentfile::INSTRUCTIONS {
+        if matches!(instruction.name, "PROMPT" | "SHARE" | "NETWORK") {
+            continue;
+        }
+        let flag = format!("--{}", instruction.name.to_lowercase());
+        let joined = format!("{flag}=x");
+        for args in [
+            &["run", "a", &flag][..],
+            &["run", "a", &flag, "x"],
+            &["run", "a", &joined],
+        ] {
+            assert!(usage(args), "{args:?}");
+        }
+    }
+    // So is every flag of one letter but the three that the Run section
+    // lists, with a value or without one.
+    for letter in ('a'..='z').chain('A'..='Z') {
+        let flag = format!("-{letter}");
+        if !["-p", "-i", "-t"].contains(&flag.as_str()) {
+            for args in [&["run", "a", &flag][..], &["run", "a", &flag, "x"]] {
+                assert!(usage(args), "{args:?}");
+            }
+        }
+    }
+}
+
 // spec(Run): Anything else is an agent name.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1222,6 +1270,39 @@ fn a_relative_share_fails_once_the_build_context_is_a_link() {
     );
     // A share that isn't relative doesn't resolve against the build context.
     past_checks(&scratch.ap(&["run", "tilde", "-p", "hi"], &[]));
+}
+
+// spec(Grants): Otherwise, an agent that can write to the directory above it could replace the build context with a link to `~`, and `SHARE .` would share your home without asking.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_build_context_replaced_by_a_link_to_home_shares_nothing() {
+    let scratch = Scratch::new("share-home");
+    scratch.build("context", &format!("{RUNNABLE}SHARE .\n"));
+    past_checks(&scratch.ap(&["run", "context", "-p", "hi"], &[]));
+    let runs = ::store::Runs::new(scratch.home.join(".local/share/ap"));
+    let counts = || {
+        (
+            runs.list().unwrap().len(),
+            runs.list_pending().unwrap().len(),
+        )
+    };
+    // The run is recorded, with the share it kept changes for.
+    assert_eq!(counts(), (1, 1));
+    // An agent that can write to the directory above the build context
+    // replaces it with a link to your home.
+    let dir = scratch.root.join("context");
+    fs::remove_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(&scratch.home, &dir).unwrap();
+    refused(
+        &scratch.ap(&["run", "context", "-p", "hi"], &[]),
+        &format!(
+            "the agent was built from {}, which is now {}",
+            dir.display(),
+            scratch.home.display()
+        ),
+    );
+    // No other run is recorded, so nothing was shared.
+    assert_eq!(counts(), (1, 1));
 }
 
 // spec(SHARE): `<src>` is stored relative to the build context and resolved at run time, against the directory the agent was built from, which is pinned (see [Grants](#grants)).

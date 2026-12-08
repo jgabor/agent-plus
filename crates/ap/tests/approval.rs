@@ -18,7 +18,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 use std::thread;
 
-use store::{Agents, Approvals};
+use store::{Agents, Approvals, Runs};
 
 /// A test's own directory, with a home directory in it.
 struct Scratch {
@@ -118,6 +118,22 @@ impl Scratch {
         Agents::new(self.store()).get(name).unwrap().is_some()
     }
 
+    /// How many layers the store holds.
+    fn layers(&self) -> usize {
+        fs::read_dir(self.store().join("zstd-layers"))
+            .unwrap()
+            .count()
+    }
+
+    /// How many runs the store records, and how many keep pending changes.
+    fn runs(&self) -> (usize, usize) {
+        let runs = Runs::new(self.store());
+        (
+            runs.list().unwrap().len(),
+            runs.list_pending().unwrap().len(),
+        )
+    }
+
     /// The grants approved for the Agentfile in `dir`, as their text form.
     fn approved(&self, dir: &Path) -> Option<String> {
         let agentfile = dir.join("Agentfile").canonicalize().unwrap();
@@ -211,8 +227,7 @@ fn no_on_a_terminal_builds_nothing() {
     }
     assert!(!scratch.built("notes"));
     // The store holds only the OS layer it started with.
-    let layers = fs::read_dir(scratch.store().join("zstd-layers")).unwrap();
-    assert_eq!(layers.count(), 1);
+    assert_eq!(scratch.layers(), 1);
     assert_eq!(scratch.approved(&dir), None);
 }
 
@@ -604,4 +619,57 @@ fn an_rw_share_that_now_resolves_elsewhere_asks_again_at_run() {
         dir.join("elsewhere").display()
     );
     assert!(stderr(&output).contains(&asked), "{}", stderr(&output));
+}
+
+/// An agent whose grants reach past its build context: a file it adds and a
+/// directory it shares, both in your home, and a variable it reads from your
+/// environment.
+const REACHING: &str = "AGENT claude\nOS minimal\nADD ~/notes.txt /srv/notes.txt\n\
+                        ENV NOTES ${NOTES:-none}\nSHARE ~/project\nNETWORK -\n";
+
+// spec(Grants): `ap` asks you to approve them before it uses them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_build_or_run_that_isnt_approved_uses_no_grant() {
+    let scratch = Scratch::new("unused");
+    fs::write(scratch.home.join("notes.txt"), "notes").unwrap();
+    fs::create_dir_all(scratch.home.join("project")).unwrap();
+    let dir = scratch.project("notes", REACHING);
+    // Each is refused on a terminal, and fails with no terminal to ask on.
+    let refuse = |args: &[&str]| {
+        let refused = scratch.on_terminal(&dir, args, "n\n");
+        assert_ne!(refused.code, Some(0), "{}", refused.screen);
+        let asked = "Approve them? [y/N] ";
+        assert!(refused.screen.contains(asked), "{}", refused.screen);
+        let unasked = scratch.ap(&dir, args);
+        assert_ne!(unasked.status.code(), Some(0), "{}", stderr(&unasked));
+        let unasked = stderr(&unasked);
+        assert!(unasked.contains("approve them on a terminal"), "{unasked}");
+    };
+    // A build, and a run that builds, add nothing to an image, approve
+    // nothing, and record no run.
+    for args in [&["build"][..], &["run", dir.to_str().unwrap(), "-p", "hi"]] {
+        refuse(args);
+        assert!(!scratch.built("notes"));
+        assert_eq!(scratch.layers(), 1);
+        assert_eq!(scratch.approved(&dir), None);
+        assert_eq!(scratch.runs(), (0, 0));
+    }
+
+    // Once it is built, its share resolves somewhere you haven't approved,
+    // so a run asks again. Refused, it shares nothing.
+    assert_eq!(scratch.on_terminal(&dir, &["build"], "y\n").code, Some(0));
+    let approved = scratch.approved(&dir);
+    let project = scratch.home.join("project");
+    fs::remove_dir(&project).unwrap();
+    fs::create_dir_all(scratch.home.join(".ssh")).unwrap();
+    std::os::unix::fs::symlink(scratch.home.join(".ssh"), &project).unwrap();
+    let run = ["run", "notes", "-p", "hi"];
+    refuse(&run);
+    assert_eq!(scratch.approved(&dir), approved);
+    assert_eq!(scratch.runs(), (0, 0));
+    // Approved, the run is recorded with its share.
+    let approved = scratch.on_terminal(&dir, &run, "y\n");
+    assert!(approved.screen.contains(PAST_CHECKS), "{}", approved.screen);
+    assert_eq!(scratch.runs(), (1, 1));
 }

@@ -40,10 +40,10 @@
 //! Then each file the host gives to write only when absent is written, with
 //! what a [`Resolved`] gives too, where nothing is at its path, and belongs
 //! to `agent`. A share's files already do. So is each file written in the
-//! root beneath an overlay, which shows the agent's own in its place once
-//! the agent keeps one. Where the agent keeps a regular file at its path,
-//! what a [`Resolved`] gives for the working directory, and then for the
-//! path that resolves to, replaces it by rename.
+//! root beneath an overlay and no other share, which shows the agent's own
+//! in its place once the agent keeps one. Where the agent keeps a regular
+//! file at its path, what a [`Resolved`] gives for the working directory,
+//! and then for the path that resolves to, replaces it by rename.
 //!
 //! A start with a terminal runs the harness in a new one, which it gets as
 //! its controlling terminal, and owns. What the terminal shows goes to the
@@ -1162,14 +1162,20 @@ fn harness(start: &Start, session: bool, resolved: Resolved) -> Result<Command, 
     }
     // A file the agent keeps gets what the run adds to it, for the
     // working directory, and for the path that resolves to. One written in
-    // the root beneath an overlay is one the agent can keep there.
+    // the root beneath an overlay is one the agent can keep there, unless
+    // another share shows over it.
     let mut directories = vec![directory.as_bytes()];
     if moved {
         directories.push(real.as_os_str().as_bytes());
     }
     let beneath = (start.files.iter()).filter(|file| {
         let path = Path::new(OsStr::from_bytes(&file.path));
-        mounted.iter().any(|overlay| path.starts_with(overlay))
+        let under = |overlay| {
+            (start.shares.iter()).any(|share| {
+                share.overlay == overlay && path.starts_with(OsStr::from_bytes(&share.path))
+            })
+        };
+        under(true) && !under(false)
     });
     for file in start.absent_files.iter().chain(beneath) {
         let contents = resolve(file);

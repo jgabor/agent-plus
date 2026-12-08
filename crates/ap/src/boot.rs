@@ -1381,6 +1381,8 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                     frame.extend_from_slice(&buffer[..len]);
                     match frame_is_complete(&frame) {
                         true => {
+                            // A request that waited to arrive set the alarm,
+                            // which it needs no longer.
                             self.clock.wake_at(None);
                             self.carry_out(&frame)
                         }
@@ -1388,7 +1390,6 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                         false
                             if self.vsock.guest_finished(connection) || self.clock.now() >= by =>
                         {
-                            self.clock.wake_at(None);
                             self.vsock.reset(connection);
                             return true;
                         }

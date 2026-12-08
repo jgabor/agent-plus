@@ -11,14 +11,15 @@
 //! and synced, or not at all, and never replaces another run's. Before the
 //! run is active, `ap run` adds a `PORT` line for each port it forwards: the
 //! port in the guest, then the one on your host, as the Agentfile's `PORT`
-//! has them. When the run ends, its run process adds `EXITED <status>`, the
-//! status `ap run` exits with, before it exits.
+//! has them. When the run ends, `ap run` adds `EXITED <status>`, the status
+//! it exits with, before the run is no longer active.
 //!
 //! While a run is active, an exclusive lock on its record is held. `ap run`
 //! takes it with [`Runs::lock`], and its run process and the share server
-//! that keeps its pending changes each hold a copy of what it opened. The
-//! kernel drops the lock when the last of them exits, for any reason, so a
-//! run whose processes are gone never reads as active.
+//! that keeps its pending changes each hold a copy of what it opened, which
+//! can only read the record. The kernel drops the lock when the last of
+//! them exits, for any reason, so a run whose processes are gone never
+//! reads as active.
 //!
 //! A run's log is kept apart from its record, under `logs` with the run's
 //! name, and only `ap run` writes it. The changes a run's agent made to its
@@ -458,7 +459,9 @@ impl Runs {
     /// Opens the record of the run with this name to read, and takes the
     /// exclusive lock on what it opened. The lock belongs to the open file,
     /// not to this process: each copy of the file, in any process, holds it
-    /// until the last copy closes, so the run is active until then.
+    /// until the last copy closes, so the run is active until then. No copy
+    /// can add to the record, so a process that reads what the guest sends
+    /// may hold one.
     pub fn lock(&self, name: &str) -> io::Result<File> {
         let file = self.open_record(name, OpenOptions::new().read(true))?;
         lock(name, &file)?;

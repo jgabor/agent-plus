@@ -20,8 +20,8 @@
 //! socket, which `ap run` passes on to the desktop. Closing the window
 //! leaves `ap attach` attached, and `ap attach` closes it as it ends.
 //!
-//! `ap run` hangs up once the run has ended, and the run process has added
-//! its status to the run's record, so `ap attach` then exits with that
+//! `ap run` hangs up once the run has ended, and it has added the run's
+//! status to the run's record, so `ap attach` then exits with that
 //! status, as `ap ps -a` shows it, or with 125 if there is none. An `ap
 //! attach` that falls too far behind the run's output is cut off, and exits
 //! with 125.
@@ -144,7 +144,7 @@ fn attach(args: &Args) -> Result<u8, String> {
     if LEFT.load(Ordering::Relaxed) {
         return Ok(0);
     }
-    // `ap run` has exited, after its run process recorded how the run ended.
+    // `ap run` has hung up, after it recorded how the run ended.
     match runs.get(name) {
         Ok(Some(run)) => run.exited.ok_or_else(lost),
         _ => Err(lost()),

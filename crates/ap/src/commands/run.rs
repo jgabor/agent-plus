@@ -403,9 +403,10 @@ fn run_agent(
     start.authority = authority;
     // The values live in the network process alone from here.
     drop(injection);
-    // The run is active from here until the run process and the share
-    // server that keeps pending changes have exited, because each holds a
-    // copy of what this locked.
+    // The run is active from here until this process lets go of what it
+    // locked, once it has recorded how the run ended and every share server
+    // has exited. The run process and the share server that keeps pending
+    // changes each hold a copy too, which can only read the record.
     let record = runs
         .lock(&run.name)
         .map_err(fail("can't lock the run's record"))?;
@@ -436,7 +437,6 @@ fn run_agent(
     drop(held_layers);
     let their_record =
         share::inheritable(&mut command, record.as_fd()).map_err(fail("can't start the run"))?;
-    drop(record);
     // The screen that windows show, which the run process shares with the
     // VMM's display. The run process maps it before it is confined, so a
     // window that opens later can show it only if it is shared now.
@@ -457,7 +457,6 @@ fn run_agent(
     command
         .arg0(runs::RUN_PROCESS)
         .arg(std::process::id().to_string())
-        .arg(&run.name)
         .arg(link.as_raw_fd().to_string())
         .arg(their_keys.as_raw_fd().to_string())
         .arg(their_layers.as_raw_fd().to_string())
@@ -546,13 +545,27 @@ fn run_agent(
     drop(raw);
     // The run process exits once it has reported, so this doesn't wait long.
     let exited = runs::reap(&mut process);
+    // A VM that `ap stop` powered off ends the run with no report.
+    let killed = exited.is_ok_and(|status| status.code() == Some(runs::KILLED.into()));
+    let ended = match end {
+        Err(_) if killed => Ok(runs::KILLED),
+        Err(error) => Err(error),
+        Ok(End::Exited(status)) => Ok(status),
+        Ok(End::Failed(status, _)) if status == Error::TimedOut.exit_code() => Err(Error::TimedOut),
+        Ok(End::Failed(_, reason)) => Err(Error::Failed(reason)),
+    };
+    // The run process reads what the guest sends, so it holds the record
+    // only to read, and this process adds the status it exits with.
+    let status = ended.as_ref().copied().unwrap_or_else(Error::exit_code);
+    let _ = (runs.appending(&run.name)).and_then(|file| ::store::record_exit(&file, status));
     // Each share server ends once it has answered what the run process
     // sent, and the run is active until then, so `ap run` exits after it.
     let deadline = Instant::now() + SERVER_WAIT;
     for server in &mut servers {
         wait_or_kill(server, deadline);
     }
-    // The run's record holds its status now.
+    // The run is inactive from here, and its record holds its status.
+    drop(record);
     execs.finish(runs::ATTACH_WAIT);
     // No server writes in them now.
     drop(run_states);
@@ -567,16 +580,7 @@ fn run_agent(
         // the run ends.
         let _ = io::stderr().write_all(report.as_bytes());
     }
-    // A VM that `ap stop` powered off ends the run with no report.
-    let killed = exited.is_ok_and(|status| status.code() == Some(runs::KILLED.into()));
-    if end.is_err() && killed {
-        return Ok(runs::KILLED);
-    }
-    match end? {
-        End::Exited(status) => Ok(status),
-        End::Failed(status, _) if status == Error::TimedOut.exit_code() => Err(Error::TimedOut),
-        End::Failed(_, reason) => Err(Error::Failed(reason)),
-    }
+    ended
 }
 
 /// The screen that a window shows.

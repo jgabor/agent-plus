@@ -2889,8 +2889,9 @@ secret's bound host. When the approved rules allow every host that the new
 harness adds, the build doesn't ask. These hosts are an exfiltration path:
 code in the agent can send data to them with a key it brought itself.
 With `AUTH key`, the proxy allows only requests that carry the key's
-placeholder on the key's hosts. The other harness hosts stay an exfiltration
-path.
+placeholder on the key's hosts. On a key's host, each header on the
+adapter's allowlist that a request carries must hold the key's placeholder.
+The other harness hosts stay an exfiltration path.
 
 **Your host.** Services on your host's loopback interface are reachable
 only as `host.ap.internal`, and only when a `+` rule names it. The proxy

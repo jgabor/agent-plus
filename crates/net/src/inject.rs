@@ -21,16 +21,32 @@ pub struct Swap<'a> {
 /// value that holds a line break replaces no placeholder outside `Basic`
 /// credentials, so no line break is ever put in a header. A head that would
 /// grow past [`LONGEST`] is added unchanged too.
-pub fn inject(head: &[u8], name: &str, headers: &[&str], swaps: &[Swap], out: &mut Vec<u8>) {
+///
+/// Returns whether `head` carries a header that `headers` names, and it
+/// replaced a placeholder in each one. A key's host requires both, by
+/// NETWORK in SPEC.md.
+pub fn inject(
+    head: &[u8],
+    name: &str,
+    headers: &[&str],
+    swaps: &[Swap],
+    out: &mut Vec<u8>,
+) -> bool {
     if !hosts_name(head, name) {
         out.extend_from_slice(head);
-        return;
+        return false;
     }
     let mut rewritten = Vec::with_capacity(head.len());
-    rewrite(head, headers, swaps, &mut rewritten);
+    let each = rewrite(head, headers, swaps, &mut rewritten);
     match rewritten.len() > LONGEST {
-        true => out.extend_from_slice(head),
-        false => out.append(&mut rewritten),
+        true => {
+            out.extend_from_slice(head);
+            false
+        }
+        false => {
+            out.append(&mut rewritten);
+            each
+        }
     }
 }
 
@@ -38,10 +54,13 @@ pub fn inject(head: &[u8], name: &str, headers: &[&str], swaps: &[Swap], out: &m
 /// placeholders would otherwise grow without bound.
 pub const LONGEST: usize = 1024 * 1024;
 
-fn rewrite(head: &[u8], headers: &[&str], swaps: &[Swap], out: &mut Vec<u8>) {
+/// Rewrites `head` into `out`, and returns whether it replaced a placeholder
+/// in each header on the list, and the head has one.
+fn rewrite(head: &[u8], headers: &[&str], swaps: &[Swap], out: &mut Vec<u8>) -> bool {
     let mut lines = head.split_inclusive(|&byte| byte == b'\n');
     // The request line.
     out.extend_from_slice(lines.next().unwrap_or_default());
+    let (mut any, mut each) = (false, true);
     for line in lines {
         let colon = line.iter().position(|&byte| byte == b':');
         let named = colon.filter(|&colon| {
@@ -58,11 +77,12 @@ fn rewrite(head: &[u8], headers: &[&str], swaps: &[Swap], out: &mut Vec<u8>) {
             .eq_ignore_ascii_case(b"authorization")
             .then(|| basic(value, swaps))
             .flatten();
-        match basic {
-            Some(value) => out.extend_from_slice(&value),
-            None => out.extend_from_slice(&replaced(value, swaps)),
-        }
+        let (value, swapped) = basic.unwrap_or_else(|| replaced(value, swaps));
+        out.extend_from_slice(&value);
+        any = true;
+        each &= swapped;
     }
+    any && each
 }
 
 /// Whether `head`'s one `Host` header names `name`.
@@ -84,25 +104,26 @@ fn hosts_name(head: &[u8], name: &str) -> bool {
 }
 
 /// `value`, with each placeholder replaced, unless a value would put a
-/// line break in it.
-fn replaced(value: &[u8], swaps: &[Swap]) -> Vec<u8> {
-    let mut value = value.to_vec();
+/// line break in it, and whether one was.
+fn replaced(value: &[u8], swaps: &[Swap]) -> (Vec<u8>, bool) {
+    let mut out = value.to_vec();
     for swap in swaps {
         let breaks = swap
             .value
             .iter()
             .any(|&byte| matches!(byte, b'\r' | b'\n' | 0));
         if !breaks && !swap.placeholder.is_empty() {
-            value = replace(&value, swap.placeholder, swap.value);
+            out = replace(&out, swap.placeholder, swap.value);
         }
     }
-    value
+    let swapped = out != value;
+    (out, swapped)
 }
 
 /// An `Authorization` header's `value`, after its colon, with the
-/// placeholders replaced in its credentials, if it is `Basic`, and its
-/// credentials decode.
-fn basic(value: &[u8], swaps: &[Swap]) -> Option<Vec<u8>> {
+/// placeholders replaced in its credentials, and whether one was, if it is
+/// `Basic`, and its credentials decode.
+fn basic(value: &[u8], swaps: &[Swap]) -> Option<(Vec<u8>, bool)> {
     let start = value
         .iter()
         .position(|byte| !matches!(byte, b' ' | b'\t'))?;
@@ -122,7 +143,7 @@ fn basic(value: &[u8], swaps: &[Swap]) -> Option<Vec<u8>> {
         .count();
     let (token, rest) = token.split_at(length);
     let credentials = STANDARD.decode(token).ok()?;
-    let mut swapped = credentials;
+    let mut swapped = credentials.clone();
     for swap in swaps {
         if !swap.placeholder.is_empty() {
             swapped = replace(&swapped, swap.placeholder, swap.value);
@@ -130,9 +151,9 @@ fn basic(value: &[u8], swaps: &[Swap]) -> Option<Vec<u8>> {
     }
     let before = value.len() - scheme.len() + spaces;
     let mut out = value[..before].to_vec();
-    out.extend_from_slice(STANDARD.encode(swapped).as_bytes());
+    out.extend_from_slice(STANDARD.encode(&swapped).as_bytes());
     out.extend_from_slice(rest);
-    Some(out)
+    Some((out, swapped != credentials))
 }
 
 /// `bytes`, with each `from` replaced by `to`.

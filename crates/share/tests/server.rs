@@ -569,6 +569,58 @@ fn a_known_node_the_host_moves_outside_the_root_shows_no_attributes() {
     fs::set_permissions(away, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+// spec(SHARE): The agent sees only what is under the share's root.
+#[test]
+fn a_directory_far_below_the_root_shows_no_attributes_once_moved_outside() {
+    let tree = Tree::new("far-below");
+    // Deeper than the server's walk up the tree reads at once.
+    let path = ["d"; 40].join("/");
+    fs::create_dir_all(tree.root.join(&path)).unwrap();
+    fs::write(tree.root.join(&path).join("file.txt"), INSIDE).unwrap();
+    let mut guest = Guest::new(&tree.root);
+    let dir = guest.walk(&path).unwrap();
+    let file = guest.walk(&format!("{path}/file.txt")).unwrap();
+    let getattr = |guest: &mut Guest, node| guest.call(GETATTR, node, &[0; 16]).0;
+    for node in [dir, file] {
+        assert_eq!(getattr(&mut guest, node), 0, "{node}");
+    }
+    let away = tree.base.join("outside/d");
+    fs::rename(tree.root.join("d"), &away).unwrap();
+    for node in [dir, file] {
+        assert_eq!(getattr(&mut guest, node), ENOENT, "{node}");
+    }
+    fs::rename(&away, tree.root.join("d")).unwrap();
+    for node in [dir, file] {
+        assert_eq!(getattr(&mut guest, node), 0, "{node}");
+    }
+}
+
+#[test]
+fn a_directory_the_host_moves_up_during_a_walk_is_still_served() {
+    let tree = Tree::new("moved-up");
+    fs::create_dir_all(tree.root.join("a/b/c/d")).unwrap();
+    let moving = Arc::new(AtomicBool::new(false));
+    let root = OwnedFd::from(File::open(&tree.root).unwrap());
+    let (from, to) = (tree.root.join("a/b/c/d"), tree.root.join("d"));
+    let armed = Arc::clone(&moving);
+    let mut guest = Guest::made(move || {
+        // The host moves `d` up to the root once a walk from it has read
+        // the directory above it, so a path that goes up further from `d`
+        // leads past the root.
+        share::when_a_walk_goes_up(Some(Box::new(move || {
+            if armed.swap(false, Ordering::Relaxed) {
+                fs::rename(&from, &to).unwrap();
+            }
+        })));
+        Server::new(vec![Root::new(root, Mode::ReadOnly)]).unwrap()
+    });
+    let d = guest.walk("a/b/c/d").unwrap();
+    moving.store(true, Ordering::Relaxed);
+    assert_eq!(guest.call(GETATTR, d, &[0; 16]).0, 0);
+    assert!(!moving.load(Ordering::Relaxed));
+    assert!(tree.root.join("d").is_dir());
+}
+
 /// The file size that `GETATTR` on `node` answers with, or its error.
 fn size_of(guest: &mut Guest, node: u64) -> Result<u64, i32> {
     match guest.call(GETATTR, node, &[0; 16]) {

@@ -23,8 +23,11 @@ fn running_sees_a_live_process_and_counts_a_zombie_as_stopped() {
     let cat = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
     let mut cat = common::Ends(cat);
     let pid = cat.0.id().to_string();
-    assert!(running(&pid), "process {pid} runs, but reads as stopped");
+    assert!(
+        common::running(&pid),
+        "process {pid} runs, but reads as stopped"
+    );
     cat.0.kill().unwrap();
     // Nothing reaps the process until `Ends` drops, so it stays a zombie.
-    common::wait_until("a zombie reads as running", || !running(&pid));
+    common::wait_until("a zombie reads as running", || !common::running(&pid));
 }

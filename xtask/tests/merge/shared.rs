@@ -978,34 +978,12 @@ pub fn stray_pid(repo: &Repo) -> Option<String> {
     text.ends_with('\n').then(|| text.trim().to_string())
 }
 
-/// Whether process `pid` runs, as `ps` says on Linux and macOS alike. `ps`
-/// exits 1 and says nothing when the process is gone, and says why when it
-/// can't look. A zombie counts as stopped, because only its reaping is left.
-pub fn running(pid: &str) -> bool {
-    let ps = Command::new("ps")
-        .args(["-o", "stat=", "-p", pid])
-        .output()
-        .unwrap();
-    if !ps.status.success() {
-        let said = String::from_utf8_lossy(&ps.stderr);
-        assert!(
-            ps.status.code() == Some(1) && said.is_empty(),
-            "`ps` couldn't look for process {pid:?}, {}: {said}",
-            ps.status
-        );
-        return false;
-    }
-    !String::from_utf8_lossy(&ps.stdout)
-        .trim_start()
-        .starts_with('Z')
-}
-
 /// A killed process needs a moment to die, so this waits a little for it.
 #[track_caller]
 pub fn assert_stray_stopped(repo: &Repo) {
     let pid = stray_pid(repo).expect("the stray command never started");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while running(&pid) {
+    while common::running(&pid) {
         if Instant::now() > deadline {
             let _ = Command::new("kill").args(["-KILL", &pid]).status();
             panic!("the stray command, process {pid}, kept running");

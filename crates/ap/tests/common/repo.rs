@@ -23,6 +23,12 @@ pub fn git(dir: &Path) -> Command {
         .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        // Nor the ignore and attributes files git reads from your home
+        // without any config, or from `/etc`. Under `/dev/null`, git finds
+        // no file and says nothing.
+        .env("HOME", "/dev/null")
+        .env("XDG_CONFIG_HOME", "/dev/null")
+        .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_AUTHOR_NAME", "A U Thor")
         .env("GIT_AUTHOR_EMAIL", "author@example.com")
         .env("GIT_COMMITTER_NAME", "C O Mitter")

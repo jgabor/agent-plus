@@ -3197,10 +3197,10 @@ fn a_lock_reads_and_writes_the_os_image() {
     ] {
         assert!(ap::lock::Lock::read(&bad).is_err(), "{bad}");
     }
-    let old = ap::lock::Lock::read(&format!("OS compositor 13-ap.1 {sha256}\n")).unwrap();
+    let old = ap::lock::Lock::read(&format!("OS compositor 13-ap.2 {sha256}\n")).unwrap();
     assert_eq!(
         old.os[0].unsupported().unwrap(),
-        "OS compositor 13-ap.1 is older than 13-ap.2, the oldest image `ap` builds with. \
+        "OS compositor 13-ap.2 is older than 13-ap.3, the oldest image `ap` builds with. \
          Run `ap update` to lock the image `ap` pins"
     );
 }

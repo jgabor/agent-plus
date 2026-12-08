@@ -171,11 +171,13 @@ impl OsLayer {
 
     /// The oldest version of the layer this `ap` builds with. `minimal`
     /// 13-ap.2 added the CA certificates that SPEC.md's OS section promises,
-    /// and `compositor` 13-ap.2 the window tools that the built-in MCP server
-    /// asks it for. The others start at their first release.
+    /// and `compositor` 13-ap.3 the accessibility bus that the built-in MCP
+    /// server's `ui_tree` and `ui_act` read. The others start at their first
+    /// release.
     pub fn oldest(self) -> &'static str {
         match self {
-            OsLayer::Minimal | OsLayer::Compositor => "13-ap.2",
+            OsLayer::Minimal => "13-ap.2",
+            OsLayer::Compositor => "13-ap.3",
             OsLayer::Standard | OsLayer::Desktop => "13-ap.1",
         }
     }

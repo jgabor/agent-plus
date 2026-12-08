@@ -1929,12 +1929,13 @@ fn a_failed_write_leaves_your_file_as_it_was() {
     assert!(!scratch.store().join("pending").join(&run).exists());
 }
 
-/// From #1852: `ap apply` lands the agent's new file, and then removes the
-/// run's pending directory, which held its only other copy. A removal
-/// reaches the disk within seconds, and a file's data can take 30, so a
-/// crash between them would leave the file empty, with nothing pending to
-/// bring it back. So its data is synced first: the file before its rename,
-/// or the share's whole filesystem.
+/// From #1852: `ap apply` lands the agent's new file, and then lets go of
+/// its only other copy: it rewrites the run's records without it, and
+/// removes the run's pending directory. Each of those reaches the disk
+/// within seconds, and a file's data can take 30, so a crash between them
+/// would leave the file empty, with nothing pending to bring it back. So
+/// its data is synced first: the file before its rename, or the share's
+/// whole filesystem.
 #[test]
 fn a_file_apply_lands_is_synced_before_its_pending_copy_goes() {
     let scratch = Scratch::new("synced");
@@ -1945,7 +1946,7 @@ fn a_file_apply_lands_is_synced_before_its_pending_copy_goes() {
 
     let output = Command::new("strace")
         .args(["-f", "-qq", "-y", "-e", "status=successful", "-e"])
-        .arg("trace=?unlink,unlinkat,?rmdir,?rename,renameat,renameat2,fsync,fdatasync,syncfs")
+        .arg("trace=?unlink,unlinkat,?rmdir,?rename,?renameat,renameat2,fsync,fdatasync,syncfs")
         .arg("-o")
         .arg(&trace)
         .arg("--")
@@ -1968,14 +1969,18 @@ fn a_file_apply_lands_is_synced_before_its_pending_copy_goes() {
         .position(|(name, paths)| name.starts_with("rename") && paths.last() == Some(&file))
         .unwrap_or_else(|| panic!("nothing was renamed to {}:\n{text}", file.display()));
     let temp = &calls[renamed].1[0];
+    // The first rename or removal beneath the run's pending directory, which
+    // is where its copy starts to go.
     let gone = scratch.store().join("pending").join(&run);
-    let removed = (calls.iter())
+    let going = (calls.iter())
         .position(|(name, paths)| {
-            matches!(*name, "unlink" | "unlinkat" | "rmdir")
-                && paths.iter().any(|path| path.starts_with(&gone))
+            matches!(
+                *name,
+                "unlink" | "unlinkat" | "rmdir" | "rename" | "renameat" | "renameat2"
+            ) && paths.last().is_some_and(|path| path.starts_with(&gone))
         })
-        .unwrap_or_else(|| panic!("nothing was removed beneath {}:\n{text}", gone.display()));
-    let synced = (calls[..removed].iter().enumerate()).any(|(at, (name, paths))| match *name {
+        .unwrap_or_else(|| panic!("nothing changed beneath {}:\n{text}", gone.display()));
+    let synced = (calls[..going].iter().enumerate()).any(|(at, (name, paths))| match *name {
         "fsync" | "fdatasync" => at < renamed && *paths == [temp.clone()],
         "syncfs" => paths.iter().any(|path| path.starts_with(share)),
         _ => false,
@@ -2000,7 +2005,10 @@ fn traced(line: &str) -> Option<(&str, Vec<PathBuf>)> {
             rest = after;
         } else {
             let (name, after) = rest[at + 1..].split_once('"')?;
-            paths.push(dir.take().map_or_else(|| PathBuf::from(name), |dir| dir.join(name)));
+            paths.push(
+                dir.take()
+                    .map_or_else(|| PathBuf::from(name), |dir| dir.join(name)),
+            );
             rest = after;
         }
     }

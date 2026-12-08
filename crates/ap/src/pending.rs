@@ -1108,9 +1108,10 @@ impl Share<'_> {
                     let mut out = Vec::new();
                     line(&mut out, "skipped", &path, &why);
                     if conflict {
-                        // As the agent or an earlier `ap apply` last left
-                        // it. One you put there since has no record, so
-                        // you had no file there before.
+                        // As an earlier `ap apply` last left it, or as it
+                        // was before the agent first changed it. One you put
+                        // there since has no record, so you had no file
+                        // there before.
                         let base = last_base(&records, &landed, &path).copied().flatten();
                         kept.insert(path.clone(), base);
                     }

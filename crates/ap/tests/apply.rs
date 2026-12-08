@@ -2135,8 +2135,8 @@ fn an_interrupted_apply_skips_your_directory_with_an_ignored_file_again() {
 
 /// From #1801: what changed on your side stays pending after an `ap apply`
 /// that was killed, however often you run it again: your directory the
-/// agent replaced, which changed alone before it was emptied, and the
-/// agent's file that you removed once the killed one landed it.
+/// agent replaced, which you changed and nothing in it, and the agent's
+/// file that you removed once the killed one landed it.
 #[test]
 fn an_interrupted_apply_keeps_what_you_changed_pending() {
     use std::os::unix::process::ExitStatusExt;
@@ -2152,9 +2152,9 @@ fn an_interrupted_apply_keeps_what_you_changed_pending() {
     change(share, &pending, "d", 0o644, b"the agent's\n");
     write(&pending, "a", 0o644, b"a\n");
     change(share, &pending, "big", 0o644, &large);
-    // A file you put in `d` and removed changed `d`, and nothing in it.
-    fs::write(share.join("d/new"), "new\n").unwrap();
-    fs::remove_file(share.join("d/new")).unwrap();
+    // You changed `d` itself, and nothing in it.
+    let yours = fs::File::open(share.join("d")).unwrap();
+    yours.set_modified(std::time::UNIX_EPOCH).unwrap();
 
     let mut command = scratch.command(&["apply", &run]);
     limit_file_size(&mut command, libc::SIG_DFL);

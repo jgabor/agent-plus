@@ -240,7 +240,20 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     // which its approval belongs to, so no file from the link's directory
     // reaches the agent. Errors and the approval prompt name that file.
     let (path, context) = match agentfile.path().parent() {
-        Some(dir) if dir != given => (agentfile.path().to_path_buf(), dir.to_path_buf()),
+        Some(dir) if agentfile.path() != given.join("Agentfile") => {
+            // Otherwise two Agentfiles would share the directory's agent and
+            // lockfile.
+            let own = HostPath::resolve("Agentfile", dir, Path::new("/")).ok();
+            if own.as_ref().map(HostPath::path) != Some(agentfile.path()) {
+                return Err(format!(
+                    "ap: {} links to {}, which the Agentfile in {} doesn't lead to",
+                    path.display(),
+                    agentfile.path().display(),
+                    dir.display()
+                ));
+            }
+            (agentfile.path().to_path_buf(), dir.to_path_buf())
+        }
         _ => (path, given),
     };
     let shown = path.display();

@@ -196,9 +196,10 @@ resolve like this:
 - A relative path resolves against the directory that contains the
   Agentfile. That directory is the build context. If the Agentfile is a
   symlink, the build context is the directory of the file it links to, and
-  the agent is named after that directory. The build keeps the lockfile
-  there, and where it names the Agentfile, as when it asks for approval, it
-  names the file the link leads to.
+  the agent is named after that directory. The build reads and writes the
+  lockfile there, and its errors and approval prompt show the path of the
+  file the Agentfile links to. A link is an error unless the `Agentfile` in
+  that directory leads to the same file.
 - `~/` is your home directory on the host.
 - Absolute paths are used as-is.
 - Before any check, host paths are canonicalized: `.` and `..` are resolved

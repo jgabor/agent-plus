@@ -1495,10 +1495,16 @@ impl State {
     }
 
     /// Tells clients where the pointer is, if it moved since they last
-    /// heard, or a window opened, closed, or moved under it.
+    /// heard, or a window opened, closed, or moved under it. While a button
+    /// is held, the surface the press started on keeps the pointer, and
+    /// hears only of a move. Once the button is released, the pointer goes
+    /// to the surface under it.
     fn move_pointer(&mut self, time: u32) {
         let under = self.surface_under(self.cursor);
-        if self.cursor == self.pointer.current_location() && under == self.under {
+        let focus = self.pointer.current_focus();
+        let stale =
+            under != self.under || focus.as_ref() != under.as_ref().map(|(surface, _)| surface);
+        if self.cursor == self.pointer.current_location() && (self.pointer.is_grabbed() || !stale) {
             return;
         }
         let event = MotionEvent {

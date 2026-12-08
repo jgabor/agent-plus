@@ -258,6 +258,9 @@ fn moved(window: u32, x: u16, y: u16, size: Option<(u16, u16)>) -> ToCompositor 
     }
 }
 
+/// The left button, as evdev numbers it.
+const BTN_LEFT: u16 = 0x110;
+
 /// One event from the pointer.
 fn event(kind: u16, code: u16, value: i32) -> Event {
     Event {
@@ -275,6 +278,24 @@ fn click(compositor: &Compositor, x: i32, y: i32) {
     compositor.input(events);
 }
 
+/// Drags with the left button from `from` to `to`, as the `drag` tool does,
+/// with each step in a report of its own.
+fn drag(compositor: &Compositor, from: (i32, i32), to: (i32, i32)) {
+    let report = event(EV_SYN, SYN_REPORT, 0);
+    compositor.input(vec![
+        event(EV_ABS, ABS_X, from.0),
+        event(EV_ABS, ABS_Y, from.1),
+        report,
+        event(EV_KEY, BTN_LEFT, 1),
+        report,
+        event(EV_ABS, ABS_X, to.0),
+        event(EV_ABS, ABS_Y, to.1),
+        report,
+        event(EV_KEY, BTN_LEFT, 0),
+        report,
+    ]);
+}
+
 /// Clicks the left button where the pointer is, as the kernel reports a
 /// click at the pointer's own position, with no motion.
 fn press(compositor: &Compositor) {
@@ -283,7 +304,6 @@ fn press(compositor: &Compositor) {
 
 /// The left button's press and release, each in a report of its own.
 fn pressed() -> Vec<Event> {
-    const BTN_LEFT: u16 = 0x110;
     let report = event(EV_SYN, SYN_REPORT, 0);
     vec![
         event(EV_KEY, BTN_LEFT, 1),
@@ -332,6 +352,33 @@ fn a_click_reaches_the_window_under_a_pointer_that_did_not_move() {
     press(&compositor);
     assert_eq!(under.pointed(&compositor), clicked);
     assert_eq!(moving.pointed(&compositor), ["leave"]);
+
+    compositor.stop();
+}
+
+// spec(OS): | `drag` | `x`, `y`, `to_x`, and `to_y` | Presses the left button at one point, moves to the other, and releases it |
+#[test]
+fn a_click_where_a_drag_ended_reaches_the_window_under_the_pointer() {
+    let compositor = Compositor::start("compositor-drag");
+    let directory = &compositor.directory.link;
+    let mut from = Opened::new(&compositor, "from", None);
+    from.show(&directory.join("from"), 100, 50, 0);
+    let mut to = Opened::new(&compositor, "to", None);
+    to.show(&directory.join("to"), 40, 40, 0);
+    assert_eq!(
+        ask(&compositor, moved(2, 200, 200, None)),
+        Ok(Carried::Settled)
+    );
+
+    drag(&compositor, (10, 10), (210, 210));
+    press(&compositor);
+    assert_eq!(to.pointed(&compositor), ["enter", "press", "release"]);
+    // While the button is held, the window the drag started in hears the
+    // move once, and nothing more.
+    assert_eq!(
+        from.pointed(&compositor),
+        ["enter", "press", "motion", "release", "leave"]
+    );
 
     compositor.stop();
 }
@@ -833,8 +880,8 @@ struct Client {
     /// The size of the last configure.
     size: (i32, i32),
     asked_to_close: bool,
-    /// What the pointer told the window: `enter`, `leave`, `press`, and
-    /// `release`.
+    /// What the pointer told the window: `enter`, `leave`, `motion`,
+    /// `press`, and `release`.
     pointed: Vec<&'static str>,
     /// The time the compositor gave when it last said the window may draw
     /// again, until it is read.
@@ -886,6 +933,7 @@ impl Dispatch<WlPointer, ()> for Client {
         let heard = match event {
             wl_pointer::Event::Enter { .. } => "enter",
             wl_pointer::Event::Leave { .. } => "leave",
+            wl_pointer::Event::Motion { .. } => "motion",
             wl_pointer::Event::Button { state, .. } => match state.into_result() {
                 Ok(ButtonState::Pressed) => "press",
                 _ => "release",

@@ -570,7 +570,9 @@ directory) and writes an image into the local store.
 - **Terminal output.** Bytes from the guest are filtered before they reach
   your terminal. Escape sequences that write or read your clipboard (OSC
   52), or that make your terminal reply with text the guest chose, such as
-  a window title report, are removed. Queries that only report your
+  a window title report, are removed. Commands for kitty (DCS sequences
+  whose final byte is `@`) are removed too, because kitty's remote control
+  can run programs on your machine. Queries that only report your
   terminal's own state, such as cursor position and colors, pass through,
   because full-screen interfaces wait for the answers. A UTF-8 character
   that another byte cuts short becomes U+FFFD, the replacement character,

@@ -1886,8 +1886,17 @@ Rules:
   server starts there on both harnesses. Claude Code ignores a `cwd` in its
   configuration, so the adapter starts such a server through `/bin/sh`,
   which changes to the directory first.
-- A `cwd` in `${PLUGIN_DATA}` fails the build, and the error names the
-  server, because `ap` makes no plugin data directory yet.
+- Each `MCP` line with a local source has a plugin data directory, as
+  Agent Plugins 1.0 defines one, at `~/.local/share/ap/mcp/<id>`, where
+  `<id>` is the first 16 hex digits of the SHA-256 of the source as
+  written. So moving the line keeps the directory, and another source gets
+  another one.
+- `ap build` makes the directory, empty, in the image, and the agent owns
+  it. It is in the agent's home, so `PERSIST home` keeps what the servers
+  write there, through a rebuild too.
+- `${PLUGIN_DATA}` in a stdio server's `args`, `env`, or `cwd` names that
+  directory on both harnesses, and the adapter sets `PLUGIN_DATA` to it in
+  the server's environment. `ap build` makes a `cwd` in it too.
 - A source with both files is read from the one native to the target
   harness: `.mcp.json` for `claude`, and `mcp.json` for `codex`.
 - A `.mcp.json` with no `mcpServers` key is read as the servers themselves,

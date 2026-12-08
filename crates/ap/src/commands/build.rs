@@ -74,6 +74,13 @@ const NOT_BUILT: [&str; 1] = ["SEAL"];
 /// reach a persisted home, and `ADD` can't land in it.
 const MCP_SOURCES: &str = "/usr/local/lib/ap/mcp";
 
+/// Where the plugin data directory of an `MCP` line with a local source
+/// is, as `<MCP_DATA>/<id>`, from SPEC.md's MCP section: `<id>` is the
+/// first 16 hex digits of the SHA-256 of the source as written, so the
+/// directory stays with the source when lines move. It is in the agent's
+/// home, so `PERSIST home` keeps it through a rebuild.
+const MCP_DATA: &str = "/home/agent/.local/share/ap/mcp";
+
 /// Where the prompt goes in the harness configuration layer. The harness gets
 /// it at run time, so it has no file of its own in the harness's directory.
 const PROMPT: &str = "/etc/ap/prompt";
@@ -1064,6 +1071,9 @@ fn plan(
     }
     // The servers the harness registers.
     let mut registered = Vec::new();
+    // The plugin data directories, and the `cwd`s in them, that the image
+    // has.
+    let mut made = Vec::new();
     let harness = settings.agent.harness;
     let mut captured = 0;
     for mcp in &sources.mcp {
@@ -1096,6 +1106,7 @@ fn plan(
                 let line = *line;
                 captured += 1;
                 let dir = format!("{MCP_SOURCES}/{captured}");
+                let data = format!("{MCP_DATA}/{}", &::store::sha256(path.as_bytes())[..16]);
                 let format = ap::adapter::mcp_format(harness);
                 let layer = (resolved.get(path))
                     .and_then(|host| add::Layer::mcp(path, &host, &dir, format));
@@ -1107,11 +1118,19 @@ fn plan(
                     }
                 };
                 warnings.extend(layer.warnings.iter().map(|w| fail(line, w.clone())));
+                made.push(data.clone());
                 let mut kept = Vec::new();
                 for server in found {
                     let name = server.name.clone();
-                    match in_source(server, &dir, |file| layer.has_file(file)) {
-                        Ok(server) => kept.push(server),
+                    match in_source(server, &dir, &data, |file| layer.has_file(file)) {
+                        Ok(server) => {
+                            if let Transport::Stdio { cwd: Some(cwd), .. } = &server.transport
+                                && Path::new(cwd).starts_with(&data)
+                            {
+                                made.push(cwd.clone());
+                            }
+                            kept.push(server);
+                        }
                         Err(problem) => errors.push(fail(
                             line,
                             format!(
@@ -1255,7 +1274,7 @@ fn plan(
     }
     let line = text_line.unwrap_or(1);
     let mcp = (!sources.mcp.is_empty()).then_some(registered.as_slice());
-    let image = configuration(&settings, &system, prompt.as_deref(), mcp, &plugins)
+    let image = configuration(&settings, &system, prompt.as_deref(), mcp, &made, &plugins)
         .map_err(|error| vec![fail(line, error.to_string())])?;
     planned.push(Planned {
         line,
@@ -1480,17 +1499,20 @@ fn read_text(host: &HostPath) -> io::Result<Vec<u8>> {
     Ok(value)
 }
 
-/// `server`, from an `MCP` source captured at `dir`, with the paths in it
-/// that name the source made absolute in `dir`, as SPEC.md's MCP section
-/// says: `${CLAUDE_PLUGIN_ROOT}` in its stdio `command`, `args`, and `env`,
+/// `server`, from an `MCP` source captured at `dir`, whose plugin data
+/// directory is `data`, with the paths in it that name either made absolute,
+/// as SPEC.md's MCP section says: `${CLAUDE_PLUGIN_ROOT}` in its stdio
+/// `command`, `args`, and `env`, `${PLUGIN_DATA}` in its `args` and `env`,
 /// a relative `command`, an argument that `has_file` says is a file in the
-/// source, and its `cwd`. A relative `command` has a `/`, and starts with
-/// neither `/` nor a variable. The reader has kept a `cwd` inside its root,
-/// and made a relative one start with `./`. The error is what is wrong with
-/// the server.
+/// source, and its `cwd`, with no `.` or `..` part. `PLUGIN_DATA` in its
+/// `env` is `data`. A relative `command` has a `/`, and starts with neither
+/// `/` nor a variable. The reader has kept a `cwd` inside its root, and made
+/// a relative one start with `./`. The error is what is wrong with the
+/// server.
 fn in_source(
     mut server: Server,
     dir: &str,
+    data: &str,
     has_file: impl Fn(&str) -> bool,
 ) -> Result<Server, String> {
     if let Transport::Stdio {
@@ -1501,16 +1523,18 @@ fn in_source(
     } = &mut server.transport
     {
         if let Some(cwd) = cwd {
-            let rest = (cwd.strip_prefix("./"))
-                .or_else(|| cwd.strip_prefix("${PLUGIN_ROOT}"))
+            let roots = [
+                ("./", dir),
+                ("${PLUGIN_ROOT}", dir),
+                ("${PLUGIN_DATA}", data),
+            ];
+            let (root, rest) = (roots.into_iter())
+                .find_map(|(prefix, root)| Some((root, cwd.strip_prefix(prefix)?)))
                 .ok_or_else(|| {
-                    format!("starts in `{cwd}`, but `ap` makes no plugin data directory yet")
+                    format!("starts in `{cwd}`, outside its source and its plugin data directory")
                 })?;
-            let rest = rest.trim_matches('/');
-            *cwd = match rest {
-                "" => dir.to_string(),
-                rest => format!("{dir}/{rest}"),
-            };
+            let parts = ap::adapter::parts(rest);
+            *cwd = [&[root], parts.as_slice()].concat().join("/");
         }
         let values = std::iter::once(&mut *command)
             .chain(args.iter_mut())
@@ -1518,6 +1542,10 @@ fn in_source(
         for value in values {
             *value = value.replace("${CLAUDE_PLUGIN_ROOT}", dir);
         }
+        for value in args.iter_mut().chain(env.values_mut()) {
+            *value = value.replace("${PLUGIN_DATA}", data);
+        }
+        env.insert("PLUGIN_DATA".to_string(), data.to_string());
         if command.contains('/') && !command.starts_with(['/', '$']) {
             if extensions::mcp::inside(command).is_none() {
                 return Err(format!("runs `{command}`, which is outside the source"));
@@ -1537,14 +1565,16 @@ fn in_source(
 /// The harness configuration layer, as an uncompressed EROFS image: the
 /// files the harness's adapter renders, the MCP servers in the file the
 /// adapter manages when the Agentfile has an `MCP` line or its tier has
-/// `ap`'s own server, what turns on the `plugins`, by name, for a harness
-/// that is told in a file, and the prompt at [`PROMPT`]. What it puts in the agent's home is the agent's, so the
+/// `ap`'s own server, each empty directory in `made`, what turns on the
+/// `plugins`, by name, for a harness that is told in a file, and the prompt
+/// at [`PROMPT`]. What it puts in the agent's home is the agent's, so the
 /// harness can change it.
 fn configuration(
     settings: &Settings,
     system: &[Vec<u8>],
     prompt: Option<&[u8]>,
     mcp: Option<&[Server]>,
+    made: &[String],
     plugins: &[String],
 ) -> io::Result<Vec<u8>> {
     let mut root = erofs::Dir {
@@ -1562,6 +1592,9 @@ fn configuration(
         ap::adapter::extension_files(settings.agent.harness, settings.os, mcp, plugins)
     {
         insert(&mut root, path, text_file(content));
+    }
+    for dir in made {
+        dir_at(&mut root, dir);
     }
     if let Some(prompt) = prompt {
         insert(&mut root, PROMPT, text_file(prompt.to_vec()));
@@ -1586,12 +1619,20 @@ fn text_file(data: Vec<u8>) -> erofs::Node {
 /// Puts `node` at the absolute `path` in `root`, with the directories above
 /// it.
 fn insert(root: &mut erofs::Dir, path: &str, node: erofs::Node) {
-    let mut names: Vec<&str> = path.split('/').filter(|name| !name.is_empty()).collect();
-    let Some(last) = names.pop() else {
-        return;
-    };
+    let path = path.trim_end_matches('/');
+    let (above, last) = path.rsplit_once('/').unwrap_or(("", path));
+    if !last.is_empty() {
+        dir_at(root, above)
+            .entries
+            .insert(last.as_bytes().to_vec(), node);
+    }
+}
+
+/// The directory at the absolute `path` in `root`, which it makes, with the
+/// directories above it, where they are missing.
+fn dir_at<'a>(root: &'a mut erofs::Dir, path: &str) -> &'a mut erofs::Dir {
     let mut dir = root;
-    for name in names {
+    for name in path.split('/').filter(|name| !name.is_empty()) {
         let node = dir
             .entries
             .entry(name.as_bytes().to_vec())
@@ -1602,11 +1643,11 @@ fn insert(root: &mut erofs::Dir, path: &str, node: erofs::Node) {
                 })
             });
         let erofs::Node::Dir(next) = node else {
-            unreachable!("only directories are inserted above a file");
+            unreachable!("no file is put where a directory goes");
         };
         dir = next;
     }
-    dir.entries.insert(last.as_bytes().to_vec(), node);
+    dir
 }
 
 /// Where the harness layer puts the harness, which its adapter starts.

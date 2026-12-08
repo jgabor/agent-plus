@@ -5925,24 +5925,131 @@ fn a_variable_in_a_cwd_is_a_warning_on_codex() {
     assert!(file.contains(&cwd), "{file}");
 }
 
-// spec(MCP): A `cwd` in `${PLUGIN_DATA}` fails the build, and the error names the server, because `ap` makes no plugin data directory yet.
+/// The plugin data directory of the `MCP` source `./servers`, from
+/// `printf ./servers | sha256sum`.
+const SERVERS_DATA: &str = "/home/agent/.local/share/ap/mcp/447c1124d0c85856";
+
+/// The plugin data directory of the `MCP` source `./more`, from
+/// `printf ./more | sha256sum`.
+const MORE_DATA: &str = "/home/agent/.local/share/ap/mcp/532dc8860f38835d";
+
+/// An Agent Plugins `mcp.json` whose server `notes` names its plugin data
+/// directory in its `cwd`, an argument, and its `env`.
+const DATA_MCP: &str = r#"{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "notes": {"type": "stdio", "command": "./server.sh",
+      "args": ["--data", "${PLUGIN_DATA}/notes"], "env": {"NOTES_DIR": "${PLUGIN_DATA}"},
+      "cwd": "${PLUGIN_DATA}/cache/../index/"}
+  }
+}"#;
+
+/// An Agent Plugins `mcp.json` whose server `more` names its plugin data
+/// directory nowhere.
+const MORE_MCP: &str = r#"{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {"more": {"type": "stdio", "command": "./server.sh"}}
+}"#;
+
+// spec(MCP): Each `MCP` line with a local source has a plugin data directory, as Agent Plugins 1.0 defines one, at `~/.local/share/ap/mcp/<id>`, where `<id>` is the first 16 hex digits of the SHA-256 of the source as written.
+// spec(MCP): So moving the line keeps the directory, and another source gets another one.
+// spec(MCP): `ap build` makes the directory, empty, in the image, and the agent owns it.
+// spec(MCP): It is in the agent's home, so `PERSIST home` keeps what the servers write there, through a rebuild too.
+// spec(MCP): `${PLUGIN_DATA}` in a stdio server's `args`, `env`, or `cwd` names that directory on both harnesses, and the adapter sets `PLUGIN_DATA` to it in the server's environment.
+// spec(MCP): `ap build` makes a `cwd` in it too.
 #[test]
-fn an_mcp_server_that_starts_in_its_plugin_data_fails() {
-    let scratch = Scratch::new("mcp-cwd-data");
-    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nMCP ./servers\n");
-    let manifest = NOTES_PLUGINS_MCP.replace(
-        "\"type\": \"stdio\",",
-        "\"type\": \"stdio\",\n      \"cwd\": \"${PLUGIN_DATA}/cache\",",
-    );
-    mcp_source(&dir.join("servers"), "mcp.json", &manifest);
-    let output = scratch.ap(&dir, &["build"]);
-    assert_eq!(output.status.code(), Some(1));
-    let message = stderr(&output);
-    assert_eq!(message.lines().count(), 1, "{message}");
-    assert!(message.starts_with("Agentfile:3: "), "{message}");
-    assert!(message.contains("`notes`"), "{message}");
-    assert!(message.contains("`${PLUGIN_DATA}/cache`"), "{message}");
-    assert!(scratch.agents().list().unwrap().is_empty());
+fn an_mcp_server_gets_a_plugin_data_directory() {
+    for harness in ["claude", "codex:0.171.0"] {
+        let scratch = Scratch::new(&format!("mcp-data-{}", &harness[..5]));
+        // `./servers` is on the second line it can take, and `./more` on
+        // the first.
+        let dir = scratch.project(
+            "notes",
+            &format!("AGENT {harness}\nOS minimal\nMCP ./more\nMCP ./servers\n"),
+        );
+        mcp_source(&dir.join("servers"), "mcp.json", DATA_MCP);
+        mcp_source(&dir.join("more"), "mcp.json", MORE_MCP);
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        // Codex gets no `${VAR}` to warn about.
+        assert_eq!(stderr(&output), "", "{harness}");
+
+        // Each directory is empty, but for the `cwd` that `notes` starts in,
+        // which has no `..` in it.
+        let image = layer_image(&scratch, "notes", "harness configuration");
+        let (found, owners) = common::erofs::read_image(&image);
+        let agent = (guest::agent::ID as u16, guest::agent::ID as u16);
+        let index = format!("{SERVERS_DATA}/index");
+        for (data, made) in [(SERVERS_DATA, vec![&index]), (MORE_DATA, vec![])] {
+            let inside: Vec<&String> = (found.keys())
+                .filter(|path| path.starts_with(&format!("{data}/")))
+                .collect();
+            assert_eq!(inside, made, "{harness}");
+            for path in std::iter::once(data).chain(made.iter().map(|path| path.as_str())) {
+                assert_eq!(found[path], common::erofs::Entry::Dir(0o755), "{path}");
+                assert_eq!(owners[path], agent, "{path}");
+            }
+        }
+
+        let notes = format!("{SERVERS_DATA}/notes");
+        if harness == "claude" {
+            let file = configured(&scratch, "notes", CLAUDE_MCP).expect("no MCP file");
+            let parsed = extensions::json::parse(&file).expect("not JSON");
+            let server = |name: &str| {
+                (parsed.get("mcpServers").and_then(|all| all.get(name)))
+                    .unwrap_or_else(|| panic!("{name}: {file}"))
+                    .clone()
+            };
+            let text = |value: &extensions::json::Value| value.as_str().unwrap().to_string();
+            let (more, served) = (server("more"), server("notes"));
+            assert_eq!(
+                text(more.get("command").unwrap()),
+                format!("{}/server.sh", mcp_dir(1))
+            );
+            assert!(more.get("args").is_none(), "{file}");
+            let env = more.get("env").unwrap().as_object().unwrap();
+            assert_eq!(env.len(), 1, "{file}");
+            assert_eq!(
+                text(more.get("env").unwrap().get("PLUGIN_DATA").unwrap()),
+                MORE_DATA
+            );
+
+            assert_eq!(text(served.get("command").unwrap()), "/bin/sh", "{file}");
+            let args: Vec<String> = (served.get("args").unwrap().as_array().unwrap().iter())
+                .map(text)
+                .collect();
+            let command = format!("{}/server.sh", mcp_dir(2));
+            assert_eq!(args[3..], [&index, &command, "--data", &notes], "{file}");
+            let env = served.get("env").unwrap();
+            for key in ["NOTES_DIR", "PLUGIN_DATA"] {
+                assert_eq!(text(env.get(key).unwrap()), SERVERS_DATA, "{key}: {file}");
+            }
+            continue;
+        }
+        let file = configured(&scratch, "notes", CODEX_MCP).expect("no MCP file");
+        let table = |name: &str| {
+            let table = format!("[mcp_servers.\"{name}\"]\n");
+            let start = file.find(&table).unwrap_or_else(|| panic!("{file}"));
+            let rest = &file[start + table.len()..];
+            rest[..rest.find("\n[").unwrap_or(rest.len())].to_string()
+        };
+        let more = format!(
+            "command = \"{}/server.sh\"\nenv = {{ \"PLUGIN_DATA\" = \"{MORE_DATA}\" }}\n",
+            mcp_dir(1)
+        );
+        assert_eq!(table("more"), more, "{file}");
+        let notes = [
+            format!("args = [\"--data\", \"{notes}\"]\n"),
+            format!("cwd = \"{index}\"\n"),
+            format!(
+                "env = {{ \"NOTES_DIR\" = \"{SERVERS_DATA}\", \"PLUGIN_DATA\" = \"{SERVERS_DATA}\" }}\n"
+            ),
+        ];
+        let served = table("notes");
+        for line in notes {
+            assert!(served.contains(&line), "{line}: {file}");
+        }
+    }
 }
 
 // spec(MCP): A server with any other `${VAR}` produces a build warning that names it, and gets the text as it is.

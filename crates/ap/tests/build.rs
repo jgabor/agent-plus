@@ -1405,12 +1405,22 @@ impl Settling {
     /// Settles the harness the Agentfile names against `server`, from the
     /// lockfile on disk, as `ap build` does after approval.
     fn settle(&self, server: &common::Server) -> std::io::Result<bool> {
-        self.settle_with(server, false)
+        self.settle_with(server, false, false)
+    }
+
+    /// Settles as `ap update` does, once it forgets what it resolves again.
+    fn update(&self, server: &common::Server) -> std::io::Result<bool> {
+        self.settle_with(server, false, true)
     }
 
     /// Settles as [`Settling::settle`] does, when the store has the harness
-    /// layer if `stored`.
-    fn settle_with(&self, server: &common::Server, stored: bool) -> std::io::Result<bool> {
+    /// layer if `stored`, and as [`Settling::update`] does if `update`.
+    fn settle_with(
+        &self,
+        server: &common::Server,
+        stored: bool,
+        update: bool,
+    ) -> std::io::Result<bool> {
         let source = fs::read_to_string(self.dir.join("Agentfile")).unwrap();
         let instructions = agentfile::parse(&source).unwrap();
         let agent = agentfile::Settings::read(&instructions).unwrap().agent;
@@ -1419,6 +1429,9 @@ impl Settling {
             Ok(text) => ap::lock::Lock::read(&text).unwrap(),
             Err(_) => ap::lock::Lock::default(),
         };
+        if update {
+            lock.forget(&agent);
+        }
         ap::lock::settle(
             &path,
             &mut lock,
@@ -1608,6 +1621,75 @@ fn a_lock_for_another_version_or_harness_resolves_again() {
     }
 }
 
+// spec(Run): The harness version changes only through the Agentfile and the lockfile.
+#[test]
+fn the_harness_version_moves_only_with_the_agentfile_or_the_lockfile() {
+    let digest = common::digest(common::HARNESS);
+    let settling = Settling::new("settle-moves", "AGENT claude\nOS minimal\n");
+    let harness = || {
+        settling
+            .lockfile()
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    assert!(settling.settle(&anthropic(&digest)).unwrap());
+    let locked = format!("HARNESS claude 2.1.311 {digest}");
+    assert_eq!(harness(), locked);
+
+    // Anthropic offers a newer version, and the build keeps the locked one.
+    const NEWER: &[u8] = b"#!/bin/sh\necho a newer harness\n";
+    let newer = common::digest(NEWER);
+    let manifests = [manifest("2.1.311", &digest), manifest("2.1.312", &newer)];
+    let server = common::Server::start(move |_| {
+        vec![
+            ("/claude-code-releases/latest", common::ok(b"2.1.312\n")),
+            (
+                "/claude-code-releases/2.1.311/manifest.json",
+                common::ok(&manifests[0]),
+            ),
+            (
+                "/claude-code-releases/2.1.312/manifest.json",
+                common::ok(&manifests[1]),
+            ),
+            (
+                "/claude-code-releases/2.1.312/linux-x64/claude",
+                common::ok(NEWER),
+            ),
+        ]
+    });
+    assert!(!settling.settle(&server).unwrap());
+    assert_eq!(server.requests(), 0);
+    let out = settling.scratch.build(&settling.dir, &[]);
+    assert!(out.contains("built AGENT claude:2.1.311\n"), "{out}");
+    assert_eq!(harness(), locked);
+
+    // `ap update` writes the lockfile again, with the newer version.
+    assert!(settling.update(&server).unwrap());
+    assert_eq!(harness(), format!("HARNESS claude 2.1.312 {newer}"));
+    let out = settling.scratch.build(&settling.dir, &[]);
+    assert!(out.contains("built AGENT claude:2.1.312\n"), "{out}");
+
+    // So does a change to the `AGENT` line.
+    let agentfile = "AGENT claude:2.1.311\nOS minimal\n";
+    fs::write(settling.dir.join("Agentfile"), agentfile).unwrap();
+    assert!(settling.settle(&server).unwrap());
+    assert_eq!(harness(), locked);
+    let out = settling.scratch.build(&settling.dir, &[]);
+    assert!(out.contains("built AGENT claude:2.1.311\n"), "{out}");
+    assert_eq!(
+        Settling::paths(&server),
+        [
+            "/claude-code-releases/latest",
+            "/claude-code-releases/2.1.312/manifest.json",
+            "/claude-code-releases/2.1.312/linux-x64/claude",
+            "/claude-code-releases/2.1.311/manifest.json",
+        ]
+    );
+}
+
 #[test]
 fn a_locked_harness_missing_from_the_cache_is_downloaded_by_its_lock() {
     let digest = common::digest(common::HARNESS);
@@ -1628,7 +1710,7 @@ fn a_harness_layer_in_the_store_is_not_downloaded_again() {
     let digest = common::digest(common::HARNESS);
     let server = anthropic(&digest);
     let settling = Settling::new("settle-stored", "AGENT claude:stable\nOS minimal\n");
-    assert!(settling.settle_with(&server, true).unwrap());
+    assert!(settling.settle_with(&server, true, false).unwrap());
     assert_eq!(
         Settling::paths(&server),
         [
@@ -2185,7 +2267,7 @@ fn a_codex_file_in_the_cache_or_store_is_not_downloaded_again() {
     );
     // And one whose store has the harness layer needs no cached file.
     let third = Settling::new("settle-codex-stored", "AGENT codex:latest\nOS minimal\n");
-    assert!(third.settle_with(&server, true).unwrap());
+    assert!(third.settle_with(&server, true, false).unwrap());
     assert!(third.cached().is_empty());
     assert_eq!(
         Settling::paths(&server),
@@ -3740,10 +3822,34 @@ fn a_build_with_a_remote_source_and_no_git_says_it_needs_git() {
     let message = stderr(&output);
     assert!(message.starts_with("Agentfile:3: "), "{message}");
     assert!(message.contains("needs `git`"), "{message}");
-    // Without a remote source, the build needs no program.
-    let dir = scratch.project("plain", "AGENT claude:2.1.3\nOS minimal\n");
+}
+
+// spec(Build): **No compiler.** `ap build` assembles layers.
+// spec(Build): It never invokes a compiler.
+// spec(Build): An Agentfile with no remote source needs nothing beyond the `ap` binary to build (see [Host requirements](#host-requirements)).
+#[test]
+fn a_build_with_no_remote_source_needs_nothing_on_its_path() {
+    let scratch = Scratch::new("no-program");
+    let empty = scratch.root.join("no-programs");
+    fs::create_dir_all(&empty).unwrap();
+    let dir = scratch.project("plain", "AGENT claude:2.1.3\nOS minimal\nADD ./data\n");
+    fs::write(dir.join("data"), "one").unwrap();
     let output = scratch.ap_with(&dir, &["build"], &[("PATH", &empty)]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    // The image is the layers the build printed, and the store holds them
+    // and nothing else.
+    let printed: Vec<String> = (layer_lines(&stdout(&output)).into_iter())
+        .map(|(_, label)| label)
+        .collect();
+    let layers = scratch.agent("plain").layers;
+    let recorded: Vec<&str> = layers
+        .iter()
+        .map(|layer| layer.instruction.as_str())
+        .collect();
+    assert_eq!(printed, recorded);
+    let mut digests: Vec<&str> = layers.iter().map(|layer| layer.digest.as_str()).collect();
+    digests.sort();
+    assert_eq!(scratch.layer_files(), digests);
 }
 
 // spec(REPO): Two repositories with the same name are an error; give one a destination.

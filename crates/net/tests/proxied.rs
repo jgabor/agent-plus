@@ -273,11 +273,12 @@ fn ip_rules_meet_the_real_destination_address() {
 /// metadata service of AWS, GCP, Azure, and Oracle Cloud, AWS's container
 /// credentials, an IPv6 link-local address, the addresses outside the
 /// link-local blocks, and an IPv4-mapped form.
-const METADATA: [(&str, &str); 11] = [
+const METADATA: [(&str, &str); 12] = [
     ("169.254.169.254", "169.254.169.254"),
     ("169.254.170.2", "169.254.0.0/16"),
     ("fe80::a9fe:a9fe", "[fe80::]/10"),
     ("100.100.100.200", "100.100.100.200"),
+    ("168.63.129.16", "168.63.128.0/17"),
     ("fd00:ec2::254", "[fd00:ec2::254]"),
     ("fd00:ec2::23", "[fd00:ec2::23]"),
     ("fd20:ce::254", "[fd20:ce::254]"),
@@ -357,7 +358,7 @@ fn the_ip_rules_or_else_the_default_decide_a_named_connection_to_cloud_metadata(
             "{lines}"
         );
     }
-    let rules = network("NETWORK +\nNETWORK -https://tool.dev/latest\n");
+    let rules = network("NETWORK +\nNETWORK -https://tool.dev/latest\nNETWORK +169.254.169.254\n");
     let request = Connection {
         name: Some("tool.dev"),
         address: "169.254.169.254".parse().unwrap(),
@@ -370,7 +371,7 @@ fn the_ip_rules_or_else_the_default_decide_a_named_connection_to_cloud_metadata(
     assert!(!proxied(&rules, HARNESS, &request).allows());
 }
 
-// spec(NETWORK): The cloud metadata addresses are the link-local blocks, `169.254.0.0/16` and `fe80::/10`, and the addresses outside them where clouds serve metadata or credentials: `100.100.100.200`, `fd00:ec2::254`, `fd00:ec2::23`, `fd20:ce::254`, `fd00:c1::a9fe:a9fe`, `fd00:a9fe:a9fe::1`, and `fd00:42::42`.
+// spec(NETWORK): The cloud metadata addresses are the link-local blocks, `169.254.0.0/16` and `fe80::/10`, and the addresses outside them where clouds serve metadata or credentials: `100.100.100.200`, `168.63.129.16`, `fd00:ec2::254`, `fd00:ec2::23`, `fd20:ce::254`, `fd00:c1::a9fe:a9fe`, `fd00:a9fe:a9fe::1`, and `fd00:42::42`.
 #[test]
 fn cloud_metadata_is_link_local_and_where_clouds_serve_it_outside() {
     let closed = network("NETWORK -\nNETWORK +updates.tool.dev\n");
@@ -394,6 +395,8 @@ fn cloud_metadata_is_link_local_and_where_clouds_serve_it_outside() {
         "fec0::",
         "100.100.100.199",
         "100.100.100.201",
+        "168.63.129.15",
+        "168.63.129.17",
         "fd00:ec2::253",
         "fd00:ec2::255",
         "fd00:ec2::22",

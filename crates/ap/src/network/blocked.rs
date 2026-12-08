@@ -183,7 +183,13 @@ impl Reporter {
             port,
             request,
         };
-        let proxied = net::proxied(&self.network, &harness, &connection);
+        // Before any request, the proxy decides a connection as
+        // `could_request` does, which names cloud metadata on a host with
+        // URL rules too.
+        let proxied = match request {
+            None => net::could_request(&self.network, &harness, &connection),
+            Some(_) => net::proxied(&self.network, &harness, &connection),
+        };
         let rule = Rule::decided(&self.network, proxied, (name, Some(address)), port, request);
         self.send_decision(allow, &rule, name, address, port);
     }
@@ -370,7 +376,7 @@ fn metadata(network: &Network, harness: &[&str], name: &str, address: IpAddr, po
         port,
         request: None,
     };
-    net::proxied(network, harness, &connection) == net::Proxied::Metadata
+    net::could_request(network, harness, &connection) == net::Proxied::Metadata
 }
 
 #[cfg(test)]
@@ -661,21 +667,32 @@ mod tests {
         );
         assert!(text.contains("127.0.0.1    your host's loopback"), "{text}");
         assert_eq!(report(&args, &Reports::default()), None);
-        // Nor does one for a name at a cloud metadata address.
-        let args: Vec<OsString> = ["--", "-", "+updates.tool.dev"]
+        // Nor does one for a name at a cloud metadata address, whether a
+        // host rule or a URL rule allows the name.
+        let args: Vec<OsString> = ["--", "-", "+updates.tool.dev", "+https://tool.dev/latest"]
             .map(OsString::from)
             .to_vec();
+        let at = |name: &str| Blocked::Connection {
+            name: Some(name.to_owned()),
+            address: "169.254.169.254".parse().unwrap(),
+            port: 443,
+        };
         let reports = Reports {
-            blocked: vec![Blocked::Connection {
-                name: Some("updates.tool.dev".to_owned()),
-                address: "169.254.169.254".parse().unwrap(),
-                port: 80,
-            }],
+            blocked: vec![at("updates.tool.dev"), at("tool.dev")],
             ..Reports::default()
         };
         let text = report(&args, &reports).unwrap();
-        assert!(
-            text.contains("updates.tool.dev  cloud metadata, which only an IP rule reaches"),
+        let lines: Vec<Vec<&str>> = (text.lines().skip(1))
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+        let why = "cloud metadata, which only an IP rule reaches";
+        let why: Vec<&str> = why.split(' ').collect();
+        assert_eq!(
+            lines,
+            [
+                [&["updates.tool.dev"][..], &why].concat(),
+                [&["tool.dev"][..], &why].concat(),
+            ],
             "{text}"
         );
     }

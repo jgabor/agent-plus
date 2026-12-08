@@ -280,11 +280,13 @@ fn proxied_at<'a>(network: &'a Network, harness: &[&str], connection: &Asked) ->
 }
 
 /// The addresses outside the link-local blocks where clouds serve metadata
-/// or credentials, by the enforcement under NETWORK in SPEC.md: Alibaba
-/// Cloud's, AWS's for an instance and for EKS Pod Identity, Google Cloud's,
-/// Oracle Cloud's, Akamai's, and Scaleway's.
-const METADATA: [IpAddr; 7] = [
+/// or credentials, as SPEC.md's NETWORK says under **Cloud metadata**:
+/// Alibaba Cloud's, Azure's platform address, AWS's for an instance and for
+/// EKS Pod Identity, Google Cloud's, Oracle Cloud's, Akamai's, and
+/// Scaleway's.
+const METADATA: [IpAddr; 8] = [
     IpAddr::V4(Ipv4Addr::new(100, 100, 100, 200)),
+    IpAddr::V4(Ipv4Addr::new(168, 63, 129, 16)),
     IpAddr::V6(Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)),
     IpAddr::V6(Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x23)),
     IpAddr::V6(Ipv6Addr::new(0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254)),
@@ -333,31 +335,49 @@ pub fn narrowed(network: &Network, harness: &[&str], name: &str, port: u16) -> b
     })
 }
 
-/// Whether the proxy may open `connection`, to a host with URL rules, as
-/// [`proxied`] decides it: because it allows the connection before any
-/// request, or would allow a request for the path of one of its `+` URL
-/// rules. Each request on it is decided again.
-pub fn could_request(network: &Network, harness: &[&str], connection: &Connection) -> bool {
-    if proxied(network, harness, connection).allows() {
-        return true;
+/// How the proxy decides whether it may open `connection`, to a host with
+/// URL rules, before any request, as [`proxied`] decides it. It may when it
+/// allows the connection before any request, or would allow a request for
+/// the path of one of its `+` URL rules. It refuses the connection as cloud
+/// metadata when such a request would be, and else as before any request.
+/// Each request on it is decided again. For a host without URL rules, it
+/// is what [`proxied`] decides.
+pub fn could_request<'a>(
+    network: &'a Network,
+    harness: &[&str],
+    connection: &Connection,
+) -> Proxied<'a> {
+    let opened = proxied(network, harness, connection);
+    if opened.allows() {
+        return opened;
     }
     let name = normal_host(connection.name.unwrap_or_default());
-    (network.rules.iter()).any(|rule| match &rule.destination {
-        Destination::Url {
+    let mut refused = opened;
+    for rule in &network.rules {
+        let Destination::Url {
             scheme, host, path, ..
-        } if rule.sign == Sign::Allow && *host == name => {
-            let request = Request {
-                scheme: *scheme,
-                target: path,
-            };
-            let connection = Connection {
-                request: Some(request),
-                ..*connection
-            };
-            proxied(network, harness, &connection).allows()
+        } = &rule.destination
+        else {
+            continue;
+        };
+        if rule.sign != Sign::Allow || *host != name {
+            continue;
         }
-        _ => false,
-    })
+        let request = Request {
+            scheme: *scheme,
+            target: path,
+        };
+        let connection = Connection {
+            request: Some(request),
+            ..*connection
+        };
+        match proxied(network, harness, &connection) {
+            allowed if allowed.allows() => return allowed,
+            Proxied::Metadata => refused = Proxied::Metadata,
+            _ => {}
+        }
+    }
+    refused
 }
 
 /// Whether `network`, with `harness` as the harness's hosts, could allow a

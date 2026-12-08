@@ -2927,8 +2927,8 @@ name you allow reaches your cloud's metadata service through its DNS answer
 only when an IP rule allows that address. The cloud metadata addresses are
 the link-local blocks, `169.254.0.0/16` and `fe80::/10`, and the addresses
 outside them where clouds serve metadata or credentials: `100.100.100.200`,
-`fd00:ec2::254`, `fd00:ec2::23`, `fd20:ce::254`, `fd00:c1::a9fe:a9fe`,
-`fd00:a9fe:a9fe::1`, and `fd00:42::42`.
+`168.63.129.16`, `fd00:ec2::254`, `fd00:ec2::23`, `fd20:ce::254`,
+`fd00:c1::a9fe:a9fe`, `fd00:a9fe:a9fe::1`, and `fd00:42::42`.
 
 **Enforcement.**
 

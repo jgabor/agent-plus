@@ -475,10 +475,11 @@ pub(super) mod tests {
     #[test]
     fn a_name_refused_at_cloud_metadata_names_cloud_metadata() {
         use std::os::fd::AsRawFd;
-        let (keeper, _) = keeper(&["-", "+updates.tool.dev"]);
-        let args: Vec<OsString> = ["api.anthropic.com", "--", "-", "+updates.tool.dev"]
+        let rules = ["-", "+updates.tool.dev", "+https://tool.dev/latest"];
+        let (keeper, _) = keeper(&rules);
+        let args: Vec<OsString> = (["api.anthropic.com", "--"].iter().chain(&rules))
             .map(OsString::from)
-            .to_vec();
+            .collect();
         let (network, harness) = super::super::rules(&args).unwrap();
         let (mine, theirs) = super::super::link().unwrap();
         let reporter = super::super::blocked::Reporter::new(theirs.as_raw_fd(), network, harness);
@@ -489,6 +490,8 @@ pub(super) mod tests {
         };
         reporter.report(at("updates.tool.dev", "169.254.169.254", 80));
         reporter.report(at("api.anthropic.com", "fd00:ec2::254", 443));
+        // The proxy refuses a host with URL rules before any request.
+        reporter.report(at("tool.dev", "fd20:ce::254", 443));
         reporter.decided(
             true,
             Some("updates.tool.dev"),
@@ -507,6 +510,7 @@ pub(super) mod tests {
             [
                 "deny   updates.tool.dev:80  cloud metadata, which only an IP rule reaches",
                 "deny   api.anthropic.com:443  cloud metadata, which only an IP rule reaches",
+                "deny   tool.dev:443  cloud metadata, which only an IP rule reaches",
                 "allow  updates.tool.dev:80  NETWORK +updates.tool.dev",
             ]
         );

@@ -50,7 +50,6 @@
     expect(dead_code, unused_imports, reason = "only the Linux guest runs this")
 )]
 
-use guest::linux;
 use guest::mcp;
 use guest::protocol::{Button, Computer, Point};
 use std::fs;
@@ -89,13 +88,8 @@ fn say(line: &str) {
         .unwrap();
 }
 
-/// The processes that run `compositor`, by their command lines.
-fn compositors(compositor: &str) -> Vec<i32> {
-    t1::processes(|line| line.split(|byte| *byte == 0).next() == Some(compositor.as_bytes()))
-}
-
-fn state(compositor: &str) -> String {
-    let count = compositors(compositor).len();
+fn state() -> String {
+    let count = t1::compositors().len();
     format!("compositors={count} {}", t1::memory().unwrap())
 }
 
@@ -152,9 +146,7 @@ fn read_until(devices: &Devices, last: &[&str]) {
 
 /// Waits until a compositor runs, which nothing in the guest starts.
 fn wait_for_compositor() {
-    let compositor = linux::compositor().unwrap().expect("a desktop");
-    let compositor = compositor.to_str().unwrap();
-    while compositors(compositor).is_empty() {
+    while t1::compositors().is_empty() {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -259,16 +251,14 @@ fn main() {
         .unwrap();
     say(&format!("exec {}", beside.trim_end()));
 
-    let compositor = linux::compositor().unwrap().expect("a desktop");
-    let compositor = compositor.to_str().unwrap();
-    say(&format!("before {}", state(compositor)));
+    say(&format!("before {}", state()));
 
     let (mut first, _first_said, shown) = show(&[]);
     say(&format!("first {shown}"));
     let Ok(mcp::Carried::Png(png)) = mcp::ask_host(&Computer::Screenshot) else {
         panic!("the screenshot has no PNG");
     };
-    say(&format!("after {}", state(compositor)));
+    say(&format!("after {}", state()));
     let moved = match mcp::ask_host(&Computer::PointerMove(Point { x: 10, y: 10 })) {
         Ok(mcp::Carried::Settled) => "settled",
         Ok(mcp::Carried::Unsettled) => "unsettled",
@@ -276,7 +266,7 @@ fn main() {
     };
     say(&format!("moved {moved}"));
 
-    for pid in compositors(compositor) {
+    for pid in t1::compositors() {
         kill(pid);
     }
     // Its window went with the compositor.

@@ -160,6 +160,14 @@ pub fn processes(matches: impl Fn(&[u8]) -> bool) -> Vec<i32> {
     found
 }
 
+/// The IDs of the processes that run the compositor that the kernel
+/// command line names. A probe in the guest reads them.
+pub fn compositors() -> Vec<i32> {
+    let compositor = guest::linux::compositor().unwrap().expect("a desktop");
+    let compositor = compositor.as_os_str().as_encoded_bytes();
+    processes(|line| line.split(|byte| *byte == 0).next() == Some(compositor))
+}
+
 /// Whether the process `pid` runs: whether it exists, and any of its
 /// threads hasn't exited. Its first thread reads as exited as soon as it
 /// exits, while the others can still be exiting, and holding the process's

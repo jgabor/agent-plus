@@ -205,11 +205,8 @@ fn settle() -> Vec<u8> {
 /// Takes a screenshot as the first call, as the module says, and returns
 /// what it prints.
 fn screenshot() -> Vec<u8> {
-    let compositor = guest::linux::compositor().unwrap().unwrap();
-    let mut line = compositor.into_os_string().into_encoded_bytes();
-    line.push(0);
     let compositors = || {
-        let count = t1::processes(|cmdline| cmdline == line).len();
+        let count = t1::compositors().len();
         framed("compositors", count.to_string().as_bytes())
     };
     let mut stdout = compositors();

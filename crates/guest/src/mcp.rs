@@ -964,7 +964,8 @@ impl<'a> Arguments<'a> {
 /// the first computer-use call starts the desktop, whichever tool it is.
 /// The compositor answers once it runs, so it runs when the tool goes on.
 /// `launch` starts the program that `launch` the tool names, and the
-/// compositor says which window it opened first.
+/// compositor says which window it opened first. It runs as root, as the
+/// init does, because the compositor answers only root.
 pub fn carry_out(tool: &Tool, launch: Launch) -> Result<Carried, String> {
     match tool {
         Tool::Host(request) => {

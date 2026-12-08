@@ -398,22 +398,27 @@ mod harness {
                 reports.push(self.next());
             }
             let guest = self.guest.take().unwrap();
-            let (sender, ended) = mpsc::channel();
-            thread::spawn(move || sender.send(guest.join().unwrap()));
-            let ended = ended.recv_timeout(HANG).expect("the guest should end");
-            ended.unwrap();
+            joined(guest).expect("the guest should end").unwrap();
             reports
         }
     }
 
     impl Drop for Host {
         fn drop(&mut self) {
-            // The guest ends once its input does, and the harness with it.
+            // The guest ends once its input does, and the harness with it. One
+            // that doesn't is left behind, in a test that fails anyway.
             let _ = self.channel.shutdown(Shutdown::Both);
             if let Some(guest) = self.guest.take() {
-                let _ = guest.join();
+                let _ = joined(guest);
             }
         }
+    }
+
+    /// How the guest ended, unless it hangs.
+    fn joined(guest: JoinHandle<Result<(), ProtocolError>>) -> Option<Result<(), ProtocolError>> {
+        let (sender, ended) = mpsc::channel();
+        thread::spawn(move || sender.send(guest.join().unwrap()));
+        ended.recv_timeout(HANG).ok()
     }
 
     fn empty_directory(name: &str) -> PathBuf {

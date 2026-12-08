@@ -1805,8 +1805,15 @@ from a root `plugin.json`. Each component goes where that format keeps it:
   in a headless and an interactive run, because the Codex adapter passes
   `--dangerously-bypass-hook-trust`, as [Run](#run) says. Such a hook runs
   outside Codex's sandbox.
-- Two components with the same name, from any combination of `PLUGIN`,
-  `SKILL`, and `MCP` instructions, are an error.
+- Two components that the harness shows by the same name, from any
+  combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
+- A plugin's skill, command, or subagent may share its name with one from
+  another plugin or from `SKILL`, because Claude Code shows it as
+  `<plugin>:<name>`, and so does Codex for a skill.
+- Under `AGENT claude`, a plugin's MCP server may share its name with one
+  from another plugin or from `MCP`, because Claude Code shows it as
+  `plugin:<plugin>:<name>`. Under `AGENT codex`, that is an error, because
+  Codex shows it by its name alone.
 - A skill and a command with one name have the same name, because Claude
   Code runs both as `/<plugin>:<name>`. A subagent and an MCP server each
   have names of their own, so a skill and a subagent may share one. An MCP

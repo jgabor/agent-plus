@@ -6,59 +6,18 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::process::Stdio;
 use std::time::Duration;
 
 use agentfile::{Effort, Mode};
 use t1::started::Started;
 
 mod common;
-use common::{Interactive, Scratch, extensions, listed, pin, plugin};
-
-/// How long the fake upstream may run, in seconds.
-const UPSTREAM_TIMEOUT: &str = "1200";
-
-/// Builds the fake upstream, which runs on the host, as the journey does:
-/// static, for the musl target.
-fn fake_upstream() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target = "x86_64-unknown-linux-musl";
-    let directory = root.join("target/t1-guest");
-    let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .current_dir(&root)
-        .args(["build", "--quiet", "--package", "fake-upstream"])
-        .args(["--target", target, "--target-dir"])
-        .arg(&directory)
-        .status()
-        .unwrap();
-    assert!(status.success(), "cargo couldn't build fake-upstream");
-    directory.join(target).join("debug/fake-upstream")
-}
-
-/// Starts the fake upstream in `directory`, and returns it with the port
-/// its HTTPS listener took.
-fn start_upstream(directory: &Path) -> (Started, u16) {
-    fs::create_dir_all(directory).unwrap();
-    let mut upstream = Started(
-        Command::new("timeout")
-            .args(["-k", "5", UPSTREAM_TIMEOUT])
-            .arg(fake_upstream())
-            .arg(directory)
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let mut line = String::new();
-    BufReader::new(upstream.0.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let words: Vec<&str> = line.split_whitespace().collect();
-    assert_eq!(words.get(2), Some(&"tls"), "{line}");
-    (upstream, words[3].parse().unwrap())
-}
+use common::{
+    Interactive, Scratch, UPSTREAM_LINES, extensions, listed, pin, plugin, requests,
+    run_with_upstream, start_upstream,
+};
 
 // spec(AGENT): A Codex release that publishes a code-mode host, which Codex runs its tools through, has it installed beside Codex, and the lockfile records its digest.
 #[test]
@@ -86,22 +45,12 @@ fn start_codex(
     scratch.build(
         "codex",
         &format!(
-            "AGENT codex:{}\nOS minimal\nMODE {word}\nNETWORK -\nNETWORK +host.ap.internal\n\
-             SECRET UPSTREAM @host.ap.internal\n{lines}",
+            "AGENT codex:{}\nOS minimal\nMODE {word}\n{UPSTREAM_LINES}{lines}",
             pin.version
         ),
         &pin.lock,
     );
-    // The hidden secret makes the proxy decrypt TLS to the fake upstream,
-    // with the run's authority, which the guest trusts. The proxy trusts
-    // the upstream's.
-    let mut command = scratch.run("codex");
-    command
-        .env("SSL_CERT_FILE", upstream.join("ca.pem"))
-        .env("UPSTREAM", "unused");
-    let mut run = Interactive::start(command);
-    let name = listed(scratch, &mut run);
-    (run, name)
+    run_with_upstream(scratch, "codex", upstream)
 }
 
 /// The override that makes the fake upstream at `port` the provider `fake`.
@@ -162,14 +111,6 @@ fn interactive_codex(
         tool_outputs(upstream).len() > runs
     });
     codex.shown()
-}
-
-/// The requests to the fake upstream in `upstream`.
-fn requests(upstream: &Path) -> Vec<String> {
-    let requests = fs::read_dir(upstream.join("requests")).unwrap();
-    (requests.flatten())
-        .filter_map(|request| fs::read_to_string(request.path()).ok())
-        .collect()
 }
 
 /// The requests to the fake upstream in `upstream` that gave the model a

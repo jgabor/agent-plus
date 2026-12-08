@@ -587,6 +587,7 @@ dependencies = [
  "ap",
  "rustls",
  "rustls-graviola",
+ "serde_json",
 ]
 
 [[package]]

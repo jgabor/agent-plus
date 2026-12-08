@@ -1,5 +1,6 @@
 //! Real Claude Code in a guest, with no credentials: a static `ap` builds an
 //! agent from Anthropic's release, and runs it in a terminal, as you would.
+//! Claude Code runs a tool when the fake upstream, as its model, asks it to.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -14,8 +15,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use agentfile::Mode;
+
 mod common;
-use common::{Interactive, MCP_SERVER, Scratch, extensions, listed, pin, plugin};
+use common::{
+    Interactive, MCP_SERVER, Scratch, UPSTREAM_LINES, extensions, listed, pin, plugin, requests,
+    run_with_upstream, start_upstream,
+};
 
 /// How long Claude Code may take to start in a guest. A start took 38 to 132
 /// seconds on a loaded machine in journey step 8.
@@ -209,6 +215,9 @@ fn init_event(scratch: &Scratch, name: &str, arguments: &[&str]) -> String {
         .to_owned()
 }
 
+/// A key in the shape of Anthropic's, which isn't a real one.
+const FAKE_KEY: &str = "sk-ant-api03-not-a-real-key-5c0e";
+
 // Claude Code asks whether to use a key from its environment that its state
 // doesn't approve. The key isn't a real one, and nothing sends it anywhere
 // it could be used.
@@ -227,7 +236,7 @@ fn an_interactive_run_with_auth_key_doesnt_ask_whether_to_use_it() {
         &pin.lock,
     );
     let mut run = scratch.run("keyed");
-    run.env("ANTHROPIC_API_KEY", "sk-ant-api03-not-a-real-key-5c0e");
+    run.env("ANTHROPIC_API_KEY", FAKE_KEY);
     reaches_its_prompt(Interactive::start(run));
 }
 
@@ -310,6 +319,59 @@ fn claude_code_lists_what_a_plugin_written_for_codex_gives_it() {
         "{init}"
     );
     assert!(init.contains("jot__note"), "{init}");
+}
+
+// The fake upstream answers as a fake model on Anthropic's Messages API:
+// a call of Claude Code's `Bash` tool, and then the message `done`. The real
+// Claude Code reads what the fake writes, so this is the fake's oracle.
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_runs_a_tool_in_the_guest() {
+    let scratch = Scratch::new("claude-tool");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let pin = pin("claude");
+    scratch.build(
+        "claude",
+        &format!(
+            "AGENT claude:{}\nOS minimal\nMODE full\n{UPSTREAM_LINES}",
+            pin.version
+        ),
+        &pin.lock,
+    );
+    let (_run, name) = run_with_upstream(&scratch, "claude", &upstream);
+    let base = format!("ANTHROPIC_BASE_URL=https://host.ap.internal:{port}");
+    let key = format!("ANTHROPIC_API_KEY={FAKE_KEY}");
+    let mut args = vec!["exec", &name, "env", &base, &key, "/usr/local/bin/claude"];
+    args.extend(["-p", "Run the tool.", "--output-format", "stream-json"]);
+    args.push("--verbose");
+    let arguments = ap::adapter::claude::arguments(pin.version, None, None, Mode::Full);
+    args.extend(arguments.iter().map(String::as_str));
+    let ran = scratch.ap(&args);
+    let shown = format!(
+        "{}{}",
+        String::from_utf8_lossy(&ran.stdout),
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert_eq!(ran.status.code(), Some(0), "{shown}");
+    // The run's output ends with the model's message.
+    let result = String::from_utf8_lossy(&ran.stdout).lines().last().map(str::to_owned);
+    assert!(
+        result.is_some_and(|line| line.contains(r#""type":"result""#)
+            && line.contains(r#""result":"done""#)),
+        "{shown}"
+    );
+    // The tool ran in the guest, in Claude Code's working directory.
+    let wrote = scratch.ap(&["exec", &name, "cat", "tool-ran"]);
+    assert_eq!(String::from_utf8_lossy(&wrote.stdout), "the tool ran\n", "{shown}");
+    // The fake upstream kept the request that gave the model the tool's
+    // result.
+    let kept = requests(&upstream);
+    let results: Vec<&String> = (kept.iter())
+        .filter(|request| request.starts_with("POST /v1/messages"))
+        .filter(|request| request.contains(r#""type":"tool_result""#))
+        .collect();
+    assert_eq!(results.len(), 1, "{shown}{kept:?}");
 }
 
 #[test]

@@ -5944,6 +5944,13 @@ const DATA_MCP: &str = r#"{
   }
 }"#;
 
+/// An Agent Plugins `mcp.json` whose server `more` names its plugin data
+/// directory nowhere.
+const MORE_MCP: &str = r#"{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {"more": {"type": "stdio", "command": "./server.sh"}}
+}"#;
+
 // spec(MCP): Each `MCP` line with a local source has a plugin data directory, as Agent Plugins 1.0 defines one, at `~/.local/share/ap/mcp/<id>`, where `<id>` is the first 16 hex digits of the SHA-256 of the source as written.
 // spec(MCP): So moving the line keeps the directory, and another source gets another one.
 // spec(MCP): `ap build` makes the directory, empty, in the image, and the agent owns it.
@@ -5961,69 +5968,86 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
             &format!("AGENT {harness}\nOS minimal\nMCP ./more\nMCP ./servers\n"),
         );
         mcp_source(&dir.join("servers"), "mcp.json", DATA_MCP);
-        let more = DATA_MCP.replace("\"notes\"", "\"more\"");
-        mcp_source(&dir.join("more"), "mcp.json", &more);
+        mcp_source(&dir.join("more"), "mcp.json", MORE_MCP);
         let output = scratch.ap(&dir, &["build"]);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         // Codex gets no `${VAR}` to warn about.
         assert_eq!(stderr(&output), "", "{harness}");
 
+        // Each directory is empty, but for the `cwd` that `notes` starts in,
+        // which has no `..` in it.
         let image = layer_image(&scratch, "notes", "harness configuration");
         let (found, owners) = common::erofs::read_image(&image);
         let agent = (guest::agent::ID as u16, guest::agent::ID as u16);
-        for data in [SERVERS_DATA, MORE_DATA] {
-            let index = format!("{data}/index");
-            // Only the directories, and the `cwd` that has `..` in it.
+        let index = format!("{SERVERS_DATA}/index");
+        for (data, made) in [(SERVERS_DATA, vec![&index]), (MORE_DATA, vec![])] {
             let inside: Vec<&String> = (found.keys())
                 .filter(|path| path.starts_with(&format!("{data}/")))
                 .collect();
-            assert_eq!(inside, [&index], "{harness}");
-            for path in [data, &index] {
+            assert_eq!(inside, made, "{harness}");
+            for path in std::iter::once(data).chain(made.iter().map(|path| path.as_str())) {
                 assert_eq!(found[path], common::erofs::Entry::Dir(0o755), "{path}");
                 assert_eq!(owners[path], agent, "{path}");
             }
         }
 
-        let (servers, capture) = (mcp_dir(2), mcp_dir(1));
+        let notes = format!("{SERVERS_DATA}/notes");
         if harness == "claude" {
             let file = configured(&scratch, "notes", CLAUDE_MCP).expect("no MCP file");
             let parsed = extensions::json::parse(&file).expect("not JSON");
-            for (name, data, source) in [
-                ("notes", SERVERS_DATA, &servers),
-                ("more", MORE_DATA, &capture),
-            ] {
-                let server = (parsed.get("mcpServers").and_then(|all| all.get(name)))
-                    .unwrap_or_else(|| panic!("{name}: {file}"));
-                let text = |value: &extensions::json::Value| value.as_str().unwrap().to_string();
-                assert_eq!(text(server.get("command").unwrap()), "/bin/sh", "{file}");
-                let args: Vec<String> = (server.get("args").unwrap().as_array().unwrap().iter())
-                    .map(text)
-                    .collect();
-                let index = format!("{data}/index");
-                let notes = format!("{data}/notes");
-                let command = format!("{source}/server.sh");
-                assert_eq!(args[3..], [&index, &command, "--data", &notes], "{file}");
-                let env = server.get("env").unwrap();
-                for key in ["NOTES_DIR", "PLUGIN_DATA"] {
-                    assert_eq!(text(env.get(key).unwrap()), data, "{key}: {file}");
-                }
+            let server = |name: &str| {
+                (parsed.get("mcpServers").and_then(|all| all.get(name)))
+                    .unwrap_or_else(|| panic!("{name}: {file}"))
+                    .clone()
+            };
+            let text = |value: &extensions::json::Value| value.as_str().unwrap().to_string();
+            let (more, served) = (server("more"), server("notes"));
+            assert_eq!(
+                text(more.get("command").unwrap()),
+                format!("{}/server.sh", mcp_dir(1))
+            );
+            assert!(more.get("args").is_none(), "{file}");
+            let env = more.get("env").unwrap().as_object().unwrap();
+            assert_eq!(env.len(), 1, "{file}");
+            assert_eq!(
+                text(more.get("env").unwrap().get("PLUGIN_DATA").unwrap()),
+                MORE_DATA
+            );
+
+            assert_eq!(text(served.get("command").unwrap()), "/bin/sh", "{file}");
+            let args: Vec<String> = (served.get("args").unwrap().as_array().unwrap().iter())
+                .map(text)
+                .collect();
+            let command = format!("{}/server.sh", mcp_dir(2));
+            assert_eq!(args[3..], [&index, &command, "--data", &notes], "{file}");
+            let env = served.get("env").unwrap();
+            for key in ["NOTES_DIR", "PLUGIN_DATA"] {
+                assert_eq!(text(env.get(key).unwrap()), SERVERS_DATA, "{key}: {file}");
             }
             continue;
         }
         let file = configured(&scratch, "notes", CODEX_MCP).expect("no MCP file");
-        for (name, data) in [("notes", SERVERS_DATA), ("more", MORE_DATA)] {
+        let table = |name: &str| {
             let table = format!("[mcp_servers.\"{name}\"]\n");
             let start = file.find(&table).unwrap_or_else(|| panic!("{file}"));
             let rest = &file[start + table.len()..];
-            let table = &rest[..rest.find("\n[").unwrap_or(rest.len())];
-            let lines = [
-                format!("args = [\"--data\", \"{data}/notes\"]\n"),
-                format!("cwd = \"{data}/index\"\n"),
-                format!("env = {{ \"NOTES_DIR\" = \"{data}\", \"PLUGIN_DATA\" = \"{data}\" }}\n"),
-            ];
-            for line in lines {
-                assert!(table.contains(&line), "{name}: {line}: {file}");
-            }
+            rest[..rest.find("\n[").unwrap_or(rest.len())].to_string()
+        };
+        let more = format!(
+            "command = \"{}/server.sh\"\nenv = {{ \"PLUGIN_DATA\" = \"{MORE_DATA}\" }}\n",
+            mcp_dir(1)
+        );
+        assert_eq!(table("more"), more, "{file}");
+        let notes = [
+            format!("args = [\"--data\", \"{notes}\"]\n"),
+            format!("cwd = \"{index}\"\n"),
+            format!(
+                "env = {{ \"NOTES_DIR\" = \"{SERVERS_DATA}\", \"PLUGIN_DATA\" = \"{SERVERS_DATA}\" }}\n"
+            ),
+        ];
+        let served = table("notes");
+        for line in notes {
+            assert!(served.contains(&line), "{line}: {file}");
         }
     }
 }

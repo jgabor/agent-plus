@@ -1652,7 +1652,7 @@ fn dir_at<'a>(root: &'a mut erofs::Dir, path: &str) -> &'a mut erofs::Dir {
                 })
             });
         let erofs::Node::Dir(next) = node else {
-            unreachable!("only directories are inserted above a file");
+            unreachable!("no file is put where a directory goes");
         };
         dir = next;
     }

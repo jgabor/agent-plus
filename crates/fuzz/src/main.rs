@@ -2140,9 +2140,7 @@ fn marketplace_input(input: &str) -> usize {
 
 /// The reader refuses a manifest longer than [`extensions::mcp::MAX_FILE`]
 /// for its length, whatever its bytes say, so it parses none of them.
-fn too_long(
-    read: Result<Vec<extensions::marketplace::Entry>, extensions::marketplace::Error>,
-) {
+fn too_long(read: Result<Vec<extensions::marketplace::Entry>, extensions::marketplace::Error>) {
     use extensions::marketplace::{Error, Problem};
     match read {
         Err(Error::Invalid {
@@ -2161,7 +2159,10 @@ fn inside(entries: &[extensions::marketplace::Entry]) {
         if let extensions::marketplace::Source::Path(dir) = &entry.source {
             let below = dir.split('/').all(|part| !matches!(part, "" | "." | ".."));
             let name = &entry.name;
-            assert!(dir.is_empty() || below, "`{name}` leaves the marketplace: {dir:?}");
+            assert!(
+                dir.is_empty() || below,
+                "`{name}` leaves the marketplace: {dir:?}"
+            );
         }
     }
 }

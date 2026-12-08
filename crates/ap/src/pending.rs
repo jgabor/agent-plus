@@ -204,6 +204,15 @@ impl Records {
         self.view_under(above, path).0
     }
 
+    /// Whether the agent wrote a file or symlink at `path`, which takes
+    /// the place of yours in one rename.
+    fn written(&self, path: &[u8]) -> bool {
+        matches!(
+            self.view(path),
+            View::Agent(Entry::File { .. } | Entry::Symlink { .. })
+        )
+    }
+
     /// What the agent sees at `path`, where `above` is what the directories
     /// above it say of it, and what they and `path` say of each path in it.
     /// A walk down from the root carries that down, so that it looks up
@@ -617,7 +626,13 @@ impl Host {
     /// agent's view doesn't have, deepest first. One that isn't empty
     /// stays, holding files that weren't applied, such as git-ignored ones.
     /// Each removal is noted as [`Host::removed`] says.
-    fn prune(&self, records: &Records, bare: &Bare, replaced: &BTreeSet<&[u8]>, path: &[u8]) {
+    fn prune(
+        &self,
+        records: &Records,
+        bare: &Bare,
+        conflicts: &BTreeMap<Vec<u8>, Option<Base>>,
+        path: &[u8],
+    ) {
         // Beneath a directory the agent sees as yours, only paths it has
         // records of differ, and each of those is pruned on its own.
         // Nothing is ever applied under `.git` or in a bare repository, and
@@ -634,7 +649,7 @@ impl Host {
             return;
         }
         for name in self.names(path).unwrap_or_default() {
-            self.prune(records, bare, replaced, &[path, b"/", &name].concat());
+            self.prune(records, bare, conflicts, &[path, b"/", &name].concat());
         }
         if let View::Agent(Entry::Dir { .. }) = view {
             return;
@@ -643,7 +658,7 @@ impl Host {
         if let Ok(Some(dir)) = self.dir(parent)
             && unlink(&dir, name, libc::AT_REMOVEDIR).is_ok()
         {
-            self.removed(replaced, path);
+            self.removed(records, conflicts, path);
         }
     }
 
@@ -757,11 +772,12 @@ impl Host {
     }
 
     /// Once `ap apply` removes what you had at `path`, adds to the journal
-    /// what is left at it and at the directory above it, for each that is
-    /// one of `replaced`, where the agent's file or symlink goes.
-    fn removed(&self, replaced: &BTreeSet<&[u8]>, path: &[u8]) {
+    /// what is left at it and at the directory above it, for each where
+    /// the agent wrote a file or symlink, but those of `conflicts`, which
+    /// stay pending as they were.
+    fn removed(&self, records: &Records, conflicts: &BTreeMap<Vec<u8>, Option<Base>>, path: &[u8]) {
         for at in [path, split(path).0] {
-            if replaced.contains(at) {
+            if records.written(at) && !conflicts.contains_key(at) {
                 self.note(at);
             }
         }
@@ -824,9 +840,9 @@ impl Journal {
         })
     }
 
-    /// Adds a record that your file at `path` is `base`. A record it can't
-    /// write whole is left out, which only costs a later `ap apply` the
-    /// file's exemption.
+    /// Adds a record that your file at `path` is `base`, or that you have
+    /// nothing there. A record it can't write whole is left out, which only
+    /// costs a later `ap apply` the file's exemption.
     fn add(&mut self, path: &[u8], base: Option<&Base>) {
         use std::os::unix::fs::FileExt;
         let mut out = Vec::new();
@@ -1111,31 +1127,21 @@ impl Share<'_> {
         // From here on, a failure keeps its one file pending, and nothing
         // stops the rest, so the records always say what stays.
         let mut failed = BTreeMap::new();
-        // Where the agent's file or symlink takes the place of yours, in
-        // one rename.
-        let replaced: BTreeSet<&[u8]> = (changes.iter())
-            .filter(|path| {
-                matches!(
-                    records.view(path),
-                    View::Agent(Entry::File { .. } | Entry::Symlink { .. })
-                )
-            })
-            .map(Vec::as_slice)
-            .collect();
-        // Your files the agent's go in place of, deepest first.
+        // Your files the agent's go in place of, deepest first. What stays
+        // pending so far changed on your side too.
         for path in changes.iter().rev() {
-            if replaced.contains(path.as_slice()) {
+            if records.written(path) {
                 continue;
             }
             match host.remove(path) {
-                Ok(()) => host.removed(&replaced, path),
+                Ok(()) => host.removed(&records, &kept, path),
                 Err(error) => {
                     failed.insert(path.clone(), error);
                 }
             }
         }
         for path in records.entries.keys().rev() {
-            host.prune(&records, &bare, &replaced, path);
+            host.prune(&records, &bare, &kept, path);
         }
         for path in &changes {
             if failed.contains_key(path) {
@@ -1380,10 +1386,7 @@ fn verdict(
         }
         _ => {}
     }
-    let written = matches!(
-        records.view(path),
-        View::Agent(Entry::File { .. } | Entry::Symlink { .. })
-    );
+    let written = records.written(path);
     // Git can't hold a file and a directory at one path, and a git-ignored
     // file stays as the agent's `HEAD` holds it.
     if let Some(replacing) = branch {

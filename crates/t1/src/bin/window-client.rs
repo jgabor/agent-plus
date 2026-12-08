@@ -9,11 +9,17 @@
 //! once it has said `shown`, it opens a popup of `width` by `height` at the
 //! window's top left corner, filled with the pattern's inverse. Once the
 //! compositor has drawn the popup, it moves the popup to `x` and `y` of the
-//! window. It speaks Wayland through `wayrs-client`, as `ap`'s window does,
-//! which is Rust all the way down. It prints:
+//! window. With `grow <width> <height>` as its arguments, it asks for the
+//! default size, and once it has said `shown`, it asks for `width` by
+//! `height` instead, and draws at that size each side that the compositor
+//! leaves to it. It speaks Wayland through `wayrs-client`, as `ap`'s window
+//! does, which is Rust all the way down. It prints:
 //!
 //! - `shown <width> <height>`, once the compositor has drawn the window at
-//!   the size it last configured, and given it the keyboard.
+//!   the size it last configured, and given it the keyboard, and again once
+//!   it has grown.
+//! - `configure <width> <height>` for each configure once it has grown,
+//!   with 0 for a side the compositor leaves to it.
 //! - `key <code> <state> <keysym>` for each key it gets, with the evdev
 //!   code, and the keysym that the key types with no modifier under the
 //!   keymap the client last got, as XKB text names it, a letter or a digit
@@ -25,10 +31,11 @@
 //! - `popup <x> <y> <width> <height>` each time the compositor has drawn
 //!   the popup where it last configured it, with that place and size.
 //!
-//! Once it has seen a key and a button released, or has said `popup` twice,
-//! it closes its stdout, and stops itself with `SIGSTOP`, which keeps its
-//! window until the machine powers off. When the compositor asks it to close
-//! its window, it prints `closed`, and exits.
+//! Once it has seen a key and a button released, has said `popup` twice, or
+//! has said `shown` once it has grown, it closes its stdout, and stops
+//! itself with `SIGSTOP`, which keeps its window until the machine powers
+//! off. When the compositor asks it to close its window, it prints `closed`,
+//! and exits.
 
 /// This runs only in the Linux guest.
 #[cfg(not(target_os = "linux"))]
@@ -73,6 +80,9 @@ mod client {
         title: CString,
         /// Where the popup moves to, and its size, when it opens one.
         popup: Option<[i32; 4]>,
+        /// The size the window asks for once it has said `shown`, when it
+        /// grows.
+        grown: Option<(i32, i32)>,
     }
 
     fn asked() -> Asked {
@@ -84,10 +94,15 @@ mod client {
             inverted,
             title: titled(title),
             popup: None,
+            grown: None,
         };
         match &args[..] {
             [] => window(ASKED, false, "pattern"),
             [width, height] => window((number(width), number(height)), false, "pattern"),
+            [grow, width, height] if grow == "grow" => Asked {
+                grown: Some((number(width), number(height))),
+                ..window(ASKED, false, "pattern")
+            },
             [width, height, inverted] if inverted == "inverted" => {
                 window((number(width), number(height)), true, inverted)
             }
@@ -97,7 +112,8 @@ mod client {
                 ..window(ASKED, false, "pattern")
             },
             _ => panic!(
-                "usage: window-client [width height [inverted | title] | popup x y width height]"
+                "usage: window-client [width height [inverted | title] | popup x y width height \
+                 | grow width height]"
             ),
         }
     }
@@ -140,7 +156,7 @@ mod client {
         has_keyboard: bool,
         /// The keymap the compositor last gave the keyboard, as XKB text.
         keymap: String,
-        /// Whether the client has said `shown`.
+        /// Whether the client has said `shown` at the size it asks for now.
         said_shown: bool,
         pointer: (f64, f64),
         key_released: bool,
@@ -206,6 +222,8 @@ mod client {
 
         let mut client = Client::default();
         let mut drawn = (0, 0);
+        // The size the window asks for now, and whether it has grown.
+        let (mut asking, mut grew) = (asked.size, false);
         let mut popup: Option<Popup> = None;
         while !(client.key_released && client.button_released) {
             connection.flush(IoMode::Blocking).unwrap();
@@ -213,28 +231,22 @@ mod client {
             connection.dispatch_events(&mut client);
             if let Some(serial) = client.configure.take() {
                 xdg_surface.ack_configure(&mut connection, serial);
-                let width = if client.size.0 > 0 {
-                    client.size.0
-                } else {
-                    asked.size.0
-                };
-                let height = if client.size.1 > 0 {
-                    client.size.1
-                } else {
-                    asked.size.1
-                };
-                let buffer = draw(&mut connection, shm, width, height, inverted);
-                surface.attach(&mut connection, Some(buffer), 0, 0);
-                surface.damage_buffer(&mut connection, 0, 0, width, height);
-                surface.frame_with_cb(&mut connection, move |ctx| {
-                    ctx.state.shown = Some((width, height));
-                });
-                surface.commit(&mut connection);
-                drawn = (width, height);
+                if grew {
+                    say(&format!("configure {} {}", client.size.0, client.size.1));
+                }
+                drawn = show(&mut connection, shm, surface, client.size, asking, inverted);
             }
             if !client.said_shown && client.has_keyboard && client.shown == Some(drawn) {
                 client.said_shown = true;
                 say(&format!("shown {} {}", drawn.0, drawn.1));
+                if grew {
+                    break;
+                }
+                if let Some(grown) = asked.grown {
+                    // It says `shown` again once it is drawn at its new size.
+                    (asking, grew, client.said_shown) = (grown, true, false);
+                    drawn = show(&mut connection, shm, surface, client.size, asking, inverted);
+                }
                 if let Some([.., width, height]) = asked.popup {
                     let at = positioner(&mut connection, wm_base, [0, 0, width, height]);
                     popup = Some(open(&mut connection, compositor, wm_base, xdg_surface, at));
@@ -274,6 +286,29 @@ mod client {
         drop(unsafe { OwnedFd::from_raw_fd(1) });
         // SAFETY: `raise` takes no pointer.
         unsafe { libc::raise(libc::SIGSTOP) };
+    }
+
+    /// Draws the window at the size the compositor last `configured`, with
+    /// the size it is `asking` for on a side of 0, which the compositor
+    /// leaves to it, and returns that size.
+    fn show(
+        connection: &mut Connection<Client>,
+        shm: WlShm,
+        surface: WlSurface,
+        configured: (i32, i32),
+        asking: (i32, i32),
+        inverted: bool,
+    ) -> (i32, i32) {
+        let side = |configured: i32, asking: i32| if configured > 0 { configured } else { asking };
+        let (width, height) = (side(configured.0, asking.0), side(configured.1, asking.1));
+        let buffer = draw(connection, shm, width, height, inverted);
+        surface.attach(connection, Some(buffer), 0, 0);
+        surface.damage_buffer(connection, 0, 0, width, height);
+        surface.frame_with_cb(connection, move |ctx| {
+            ctx.state.shown = Some((width, height));
+        });
+        surface.commit(connection);
+        (width, height)
     }
 
     /// Opens a popup of `parent`, which `positioner` places, with no buffer

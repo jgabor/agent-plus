@@ -1836,12 +1836,19 @@ impl CompositorHandler for State {
             } else {
                 // A window keeps the size it asks for, but no side longer
                 // than the screen's. Its geometry leaves out the shadows a
-                // client draws around it. A side of 0 stays the client's.
+                // client draws around it. A side no longer than the
+                // screen's keeps the size it was last configured to, where
+                // 0 leaves it to the client, so a window limited on one side
+                // stays limited there as it grows on the other.
                 let size = window.geometry().size;
-                let longer = |side: i32, screen: i32| if side > screen { screen } else { 0 };
-                let limit = (longer(size.w, SIZE.0), longer(size.h, SIZE.1));
-                if limit != (0, 0) {
-                    toplevel.with_pending_state(|state| state.size = Some(limit.into()));
+                if size.w > SIZE.0 || size.h > SIZE.1 {
+                    toplevel.with_pending_state(|state| {
+                        let had = state.size.unwrap_or_default();
+                        let side =
+                            |side: i32, screen: i32, had| if side > screen { screen } else { had };
+                        let limit = (side(size.w, SIZE.0, had.w), side(size.h, SIZE.1, had.h));
+                        state.size = Some(limit.into());
+                    });
                     toplevel.send_pending_configure();
                 }
             }

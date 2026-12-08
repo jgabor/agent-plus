@@ -4377,7 +4377,7 @@ const KEPT_STATE: &str = "{\n  \"numStartups\": 3,\n  \"projects\": {\n    \
                           \"oauthAccount\": {\n    \"emailAddress\": \"agent@example.com\"\n  }\n}";
 
 /// [`KEPT_STATE`] once a run in [`linked_work`] has trusted its working
-/// directory, the directory that resolves to, and every directory above
+/// directory, the directory it resolves to, and every directory above
 /// each.
 fn trusted_state() -> String {
     let added: String = ["/", "/home", "/home/agent", "/home/agent/work/current"]

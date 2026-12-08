@@ -240,6 +240,9 @@ struct Store {
     /// half-written goes. In a share of kept state, another server can
     /// append to it, so this is its length only while the share holds it.
     recorded: std::cell::Cell<u64>,
+    /// What `recorded` was when `records` was last synced, or 0 if it
+    /// never was, so the first sync covers what an earlier server recorded.
+    synced: std::cell::Cell<u64>,
 }
 
 impl Store {
@@ -260,7 +263,18 @@ impl Store {
             tree,
             records,
             recorded: std::cell::Cell::new(len),
+            synced: std::cell::Cell::new(0),
         })
+    }
+
+    /// Syncs `records`, unless nothing was recorded since it last was.
+    fn sync_records(&self) -> Result<(), i32> {
+        let recorded = self.recorded.get();
+        if self.synced.get() != recorded {
+            sync(self.records.as_fd(), true)?;
+            self.synced.set(recorded);
+        }
+        Ok(())
     }
 }
 
@@ -728,6 +742,9 @@ fn copy_contents(from: BorrowedFd, to: BorrowedFd) -> io::Result<()> {
 /// What a test runs before a copy opens a file it moves, which can fail it.
 type Moving = Box<dyn FnMut() -> Result<(), i32>>;
 
+/// What a test runs with each descriptor a sync syncs.
+type Syncing = Box<dyn FnMut(BorrowedFd)>;
+
 thread_local! {
     /// What runs each time a capture on this thread has listed `.git`.
     static LISTED: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
@@ -739,6 +756,9 @@ thread_local! {
     /// What runs on this thread once an open for writing has looked at the
     /// file it copies.
     static WRITING: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// What runs on this thread with each descriptor a sync syncs.
+    static SYNCING: std::cell::RefCell<Option<Syncing>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -763,6 +783,20 @@ pub fn when_a_copy_moves(hook: Option<Moving>) {
 #[doc(hidden)]
 pub fn when_a_write_opens(hook: Option<Box<dyn FnMut()>>) {
     WRITING.with(|writing| *writing.borrow_mut() = hook);
+}
+
+/// Runs `hook` with each descriptor that a sync on this thread syncs,
+/// before it syncs it, until it is set again. A test sees what an fsync
+/// syncs with it.
+#[doc(hidden)]
+pub fn when_a_descriptor_syncs(hook: Option<Syncing>) {
+    SYNCING.with(|syncing| *syncing.borrow_mut() = hook);
+}
+
+/// Syncs `fd`, or with `data_only`, only what reading it back needs.
+fn sync(fd: BorrowedFd, data_only: bool) -> Result<(), i32> {
+    SYNCING.with(|hook| hook.borrow_mut().as_mut().map(|hook| hook(fd)));
+    sys::fsync(fd, data_only).map_err(errno)
 }
 
 /// How many times a capture copies a `.git` that changes while it copies.
@@ -1835,7 +1869,7 @@ impl Cow {
         let path = join(&self.directory(parent)?, name.to_bytes());
         match self.view(&path) {
             Ok(_) => return Err(libc::EEXIST),
-            Err(libc::ENOENT) => {}
+            Err(libc::ENOENT | libc::ENOTDIR) => {}
             Err(error) => return Err(error),
         }
         self.make_parents(&path)?;
@@ -2438,14 +2472,33 @@ impl Cow {
         Ok(Vec::new())
     }
 
-    /// `struct fuse_fsync_in`.
-    fn fsync(&self, body: &[u8]) -> Answer {
+    /// `struct fuse_fsync_in`, for the file a handle has open, or for the
+    /// directory `node`, which syncs its directory in the tree, if the tree
+    /// has one. A copy in the tree counts only if a record names it, so the
+    /// records are synced too. Only the store that outlives the run needs
+    /// it, because a share that keeps only the names it lists removes the
+    /// run's store when the run ends.
+    fn fsync(&self, node: u64, body: &[u8]) -> Answer {
         let data_only = u32_at(body, 8).ok_or(libc::EINVAL)? & 1 != 0;
+        let store = self.shared();
         match self.file(body) {
-            Ok((fd, _)) => sys::fsync(fd.as_fd(), data_only).map_err(errno)?,
-            Err(libc::EISDIR) => {}
+            Ok((fd, _)) => sync(fd.as_fd(), data_only)?,
+            Err(libc::EISDIR) => {
+                let flags = libc::O_RDONLY | libc::O_DIRECTORY;
+                let dir = self.path(node).and_then(|path| {
+                    sys::open_beneath(store.tree.as_fd(), &c(&path), flags).map_err(errno)
+                });
+                match dir {
+                    Ok(dir) => sync(dir.as_fd(), data_only)?,
+                    // The agent made nothing there, or removed it. In a share
+                    // of kept state, another run may have put a file there.
+                    Err(libc::ENOENT | libc::ENOTDIR) => {}
+                    Err(error) => return Err(error),
+                }
+            }
             Err(error) => return Err(error),
         }
+        store.sync_records()?;
         Ok(Vec::new())
     }
 
@@ -2625,7 +2678,7 @@ fn answer(share: &mut Cow, request: &Request) -> Option<Answer> {
         OPENDIR => share.opendir(node),
         READDIR => share.readdir(body),
         STATFS => share.statfs(),
-        FSYNC | FSYNCDIR => share.fsync(body),
+        FSYNC | FSYNCDIR => share.fsync(node, body),
         FLUSH => share.flush(body),
         GETLK => share.getlk(body),
         SETLK => share.setlk(body, false),

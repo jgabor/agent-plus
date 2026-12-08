@@ -62,7 +62,9 @@ pub use namespace::spawn as spawn_read_write;
 pub use root::{Mode, Names, Root, Rule};
 pub use server::Server;
 #[doc(hidden)]
-pub use server::{when_a_copy_moves, when_a_write_opens, when_git_is_listed};
+pub use server::{
+    when_a_copy_moves, when_a_descriptor_syncs, when_a_write_opens, when_git_is_listed,
+};
 
 /// The `argv[0]` that `ap` starts the share server with.
 pub const PROGRAM: &str = "ap-share-server";

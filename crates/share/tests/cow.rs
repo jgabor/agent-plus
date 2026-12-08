@@ -868,3 +868,14 @@ fn one_owner_s_locks_through_readers_of_two_files_at_one_path_land_on_each_file(
     assert!(host_locked(&opened, libc::F_WRLCK as i16));
     assert!(!host_locked(&path, libc::F_WRLCK as i16));
 }
+
+// The agent's copy counts only if a record names it, so `ap diff` and `ap
+// apply` read the copy that an fsync made it sync only if the records
+// that name it are synced too.
+#[test]
+fn an_fsync_syncs_the_records_that_name_what_it_syncs() {
+    let tree = Tree::new("cow-fsync");
+    let pending = pending(&tree);
+    let (mut guest, synced) = Guest::syncing(cow_root(&tree.root, &pending));
+    check_syncs(&mut guest, &synced, "dir", &pending);
+}

@@ -421,14 +421,18 @@ fn a_rename_through_the_other_server_is_a_removal_and_a_new_file() {
     }
 }
 
-/// A guest of a share of kept state in `kept` that keeps only `names` at
-/// its root, and everything else in `run`.
-fn serve_names(kept: &Path, run: &Path, names: &[&str]) -> Guest {
+/// A share of kept state in `kept` that keeps only `names` at its root,
+/// and everything else in `run`.
+fn names_root(kept: &Path, run: &Path, names: &[&str]) -> Root {
     let kept = OwnedFd::from(File::open(kept).unwrap());
     let run = OwnedFd::from(File::open(run).unwrap());
     let names = names.iter().map(|name| CString::new(*name).unwrap());
     let names = Names::new(names.collect(), run).unwrap();
-    Guest::serving(Root::new(kept, Mode::Names(names)))
+    Root::new(kept, Mode::Names(names))
+}
+
+fn serve_names(kept: &Path, run: &Path, names: &[&str]) -> Guest {
+    Guest::serving(names_root(kept, run, names))
 }
 
 /// Writes `data` to a new file `name` in `parent`.
@@ -616,4 +620,35 @@ fn a_path_forgotten_while_no_server_serves_is_gone_for_the_next_one() {
     let text = fs::read(&records).unwrap();
     share::records::forget(&dir, &forgotten).unwrap();
     assert_eq!(fs::read(&records).unwrap(), text);
+}
+
+// The next server prunes a copy that no record names, so an fsync syncs the
+// records that name what it syncs. In a share that keeps only the names it
+// lists, the run's own records go when the run ends, so only the records
+// of what it keeps are synced.
+#[test]
+fn an_fsync_syncs_the_records_that_keep_what_it_syncs() {
+    let kept = state("fsync");
+    let root = Root::new(OwnedFd::from(File::open(&*kept).unwrap()), Mode::State);
+    let (mut guest, synced) = Guest::syncing(root);
+    guest.mkdir(1, b"made").unwrap();
+    check_syncs(&mut guest, &synced, "made", &kept);
+    drop(guest);
+
+    let (kept, run) = (state("fsync-names"), state("fsync-names-run"));
+    let (mut guest, synced) = Guest::syncing(names_root(&kept, &run, &["x", "y"]));
+    check_syncs(&mut guest, &synced, "", &kept);
+}
+
+// Linux answers an fsync of a directory that is gone, so a directory that
+// another run replaced with a file answers too.
+#[test]
+fn an_fsync_of_a_directory_the_other_server_replaced_answers() {
+    let dir = state("fsync-replaced");
+    let (mut one, mut two) = (serve(&dir), serve(&dir));
+    let made = one.mkdir(1, b"made").unwrap();
+    let listing = one.opendir(made).unwrap();
+    assert_eq!(two.remove(RMDIR, 1, b"made"), 0);
+    two.create(1, b"made", 0).unwrap();
+    assert_eq!(one.fsync(FSYNCDIR, made, listing), 0);
 }

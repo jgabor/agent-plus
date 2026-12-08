@@ -34,7 +34,6 @@ const AIM: &str = "AP_SHARE_CONFINED_AIM";
 /// to unlock once it has served, as if its own code were turned against it.
 const UNLOCK: &str = "AP_SHARE_CONFINED_UNLOCK";
 const FALLOCATE: u32 = 43;
-const FSYNC: u32 = 20;
 
 /// The share server's process, when a test below starts this program
 /// again with [`ARGS`] set. It runs before the test harness, so that it is
@@ -391,9 +390,7 @@ fn a_confined_server_changes_an_rw_share_and_nothing_else() {
     }
     range.extend([0; 8]);
     assert_eq!(guest.call(FALLOCATE, file, &range).0, 0);
-    let mut sync = handle.to_le_bytes().to_vec();
-    sync.extend([0; 8]);
-    assert_eq!(guest.call(FSYNC, file, &sync).0, 0);
+    assert_eq!(guest.fsync(FSYNC, file, handle), 0);
     assert_eq!(guest.lock(SETLK, handle, 7, F_WRLCK, 0).0, 0);
     assert_eq!(guest.lock(GETLK, handle, 8, F_WRLCK, 0).0, 0);
     assert_eq!(guest.lock(SETLK, handle, 7, F_WRLCK, LK_FLOCK).0, 0);
@@ -498,9 +495,7 @@ fn a_confined_server_keeps_a_copy_on_write_share_s_changes_pending() {
     let hello = guest.walk("hello.txt").unwrap();
     let handle = guest.open(hello, O_RDWR).unwrap();
     assert_eq!(guest.lock(SETLK, handle, 7, F_WRLCK, 0).0, 0);
-    let mut sync = handle.to_le_bytes().to_vec();
-    sync.extend([0; 8]);
-    assert_eq!(guest.call(FSYNC, hello, &sync).0, 0);
+    assert_eq!(guest.fsync(FSYNC, hello, handle), 0);
     guest.release(handle);
     let neither = guest.open(hello, 3).unwrap();
     guest.release(neither);
@@ -518,6 +513,8 @@ fn a_confined_server_keeps_a_copy_on_write_share_s_changes_pending() {
     let made = guest.mkdir(1, b"made").unwrap();
     guest.symlink(made, b"link", b"../hello.txt").unwrap();
     assert!(guest.mknod(made, b"fifo", S_IFIFO | 0o644, 0).is_ok());
+    let listing = guest.opendir(made).unwrap();
+    assert_eq!(guest.fsync(FSYNCDIR, made, listing), 0);
     assert_eq!(guest.rename(1, b"made", 1, b"moved", 0), 0);
     let dir = guest.walk("dir").unwrap();
     assert_eq!(guest.remove(UNLINK, dir, b"nested.txt"), 0);

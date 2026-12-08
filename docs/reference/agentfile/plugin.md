@@ -129,32 +129,33 @@ read as a Claude Code plugin.
 
 ## Errors
 
-The error names the file, key, path, or component at fault.
-
 - a source that is only a marketplace, with no names. The error lists its
   plugins.
 - a source with nothing where Claude Code would look, and no manifest
 - a root `plugin.json` without the Agent Plugins 1.0 `$schema`, in a
-  plugin with no other manifest
+  plugin with no other manifest. The error names the `$schema` it has, if
+  any.
 - a broken component, such as a skill that breaks the Agent Skills
   specification, a hooks file that isn't one, or an MCP server that breaks
-  its file's format
-- a manifest, hooks file, or MCP file with a key twice in one object
+  its file's format. The error names the component's file.
+- a manifest, hooks file, or MCP file with a key twice in one object. The
+  error names the key.
 - a manifest's `name`, or a key that `ap` reads components from, that is
-  `null` or of a kind the format doesn't take
+  `null` or of a kind the format doesn't take. The error names it.
 - a path to a component that doesn't start with `./`, has a `..` part, or
-  names nothing in the plugin. The plugin's root, `./` or `.`, is a path
-  only in a Claude Code manifest's `skills`.
+  names nothing in the plugin. The error names it. The plugin's root, `./`
+  or `.`, is a path only in a Claude Code manifest's `skills`.
 - a `hooks` list that Codex loads, which mixes paths and hooks objects
 - in a plugin in the harness's own format, a symlink at or above a place
   where the format keeps a component, such as `hooks -> elsewhere`, or in
-  such a folder. A symlink inside a skill's folder is a file of the skill,
-  and is fine.
+  such a folder. The error names it. A symlink inside a skill's folder is
+  a file of the skill, and is fine.
 - two components with one name, as [Names](#names) says
 - an MCP server in both `.mcp.json` and a Claude Code manifest's
   `mcpServers`
 - two plugins with the same name
-- a plugin for Codex whose name a root `plugin.json` can't have
+- a plugin for Codex whose name a root `plugin.json` can't have. The error
+  names it.
 - for Codex, with `.codex-plugin/plugin.json`, an invalid `SKILL.md` inside
   a skill, no more than 6 folders below `skills/` and in no hidden folder,
   because Codex lists it as a skill of its own. Its name counts toward
@@ -171,8 +172,9 @@ skill read before it belongs to that skill. So in a Claude Code manifest,
 
 `PLUGIN` asks for no grant of its own, so adding one doesn't make a build
 ask again, unless its source needs a grant. A private source needs your
-git credentials, and a local source outside the Agentfile's directory
-needs your approval, as [Sources](sources.md) says. Both are
+git credentials, and a local source outside the
+[build context](paths.md#host-paths) needs your approval, as
+[Sources](sources.md) says. Both are
 [grants](../../get-started/concepts.md#grants).
 
 `ap build` lists the hosts that plugins and MCP servers declare. For each

@@ -138,9 +138,11 @@ These are warnings, and errors with `ap build --strict`:
 ## Grant
 
 `MCP` asks for no grant of its own. A private source needs your git
-credentials, and a local source outside the Agentfile's directory needs
-your approval, as [Sources](sources.md) says. Both are
+credentials, and a local source outside the
+[build context](paths.md#host-paths) needs your approval, as
+[Sources](sources.md) says. Both are
 [grants](../../get-started/concepts.md#grants).
 
-The agent reaches a remote server only where `NETWORK` allows, and a
-change to `NETWORK` is a grant.
+The agent reaches a remote server only where `NETWORK` allows.
+`NETWORK` is a grant, and a change that widens it makes a build ask
+again.

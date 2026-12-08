@@ -3,7 +3,7 @@ title: SEAL
 description: Encrypt a credential into the image, to hand the agent to someone.
 weight: 19
 params:
-  spec: [grants, env, secret, seal]
+  spec: [grants, ap-secret, env, secret, seal]
 ---
 
 ```

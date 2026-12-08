@@ -25,8 +25,8 @@ REPO jgabor/agent-plus history
 REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
 ```
 
-- The first line clones Linux to `~/git/linux`, with only its latest
-  commit.
+- The first line clones Linux to `~/git/linux`, with only the commit the
+  lockfile pins.
 - The second clones Agent+ to `~/git/agent-plus`, with its full history.
 - The third clones Forgejo from Codeberg to `~/src/forgejo`.
 
@@ -43,7 +43,8 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
 - In the guest, the repository belongs to the user `agent`. A directory
   that `REPO` makes above it, outside `/home/agent`, belongs to root.
 - When the repository is the Agentfile's only directory from `SHARE` or
-  `REPO`, the harness starts in it (see [`WORKDIR`](workdir.md)).
+  `REPO`, the harness starts in it, unless `WORKDIR` or `ap run --share`
+  says otherwise (see [`WORKDIR`](workdir.md)).
 
 ## Keeping the agent's work
 
@@ -81,14 +82,15 @@ It is replaced or kept whole, never file by file.
 - a clone that would take more than 4 GiB in its layer. Each file,
   directory, and symlink, those in `.git` too, counts its size in whole
   blocks of 4 KiB, and at least one block.
-- a `<dest>` that overlaps another destination, or a reserved path (see
-  [Paths](paths.md#destinations-that-are-errors))
+- a destination, given or by default, that overlaps another destination,
+  or a reserved path (see [Paths](paths.md#destinations-that-are-errors))
 
 The errors about size name the source.
 
 ## Grant
 
 `REPO` asks for no grant of its own. A private source needs your git
-credentials, and a local source outside the Agentfile's directory needs
-your approval, as [Sources](sources.md) says. Both are
+credentials, and a local source outside the
+[build context](paths.md#host-paths) needs your approval, as
+[Sources](sources.md) says. Both are
 [grants](../../get-started/concepts.md#grants).

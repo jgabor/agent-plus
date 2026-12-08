@@ -58,7 +58,7 @@ single line, a path to a file on your host, or a fenced block.
 - `-p` works without a `PROMPT` too, so you can leave `PROMPT` out and
   give the prompt at run time.
 - A headless run can't sign the harness in through its login flow. To
-  sign in an agent with a `PROMPT`, run it once with `-p ""` (see
+  sign in an agent with a `PROMPT`, run it with `-p ""` (see
   [`AUTH`](auth.md)).
 - `ap run --resume` doesn't submit `PROMPT` again (see
   [`PERSIST`](persist.md#resuming)).
@@ -81,6 +81,6 @@ harness's interactive interface in your terminal.
 
 ## Grant
 
-A path outside the Agentfile's directory is a
+A path outside the [build context](paths.md#host-paths) is a
 [grant](../../get-started/concepts.md#grants). Text, and a path inside
-the Agentfile's directory, ask for none.
+the build context, ask for none.

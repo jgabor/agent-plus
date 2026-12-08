@@ -55,16 +55,17 @@ where the copy lands.
 
 ## Errors
 
-- a relative `<src>` that leaves the Agentfile's directory, such as
-  `../shared`, with no `<dest>`
-- a `<dest>` that equals or contains another destination, or lies inside
-  one, from any instruction
-- a `<dest>` that equals, contains, or lies inside a reserved path, such
-  as `/etc` or `~/.claude`
+- a relative `<src>` that leaves the build context, such as `../shared`,
+  with no `<dest>`
+- a destination, given or by default, that equals or contains another
+  destination, or lies inside one, from any instruction. So `ADD ./git`
+  collides with `REPO`'s `~/git/<name>`.
+- a destination, given or by default, that equals, contains, or lies
+  inside a reserved path, such as `/etc` or `~/.claude`
 
 [Paths](paths.md#destinations-that-are-errors) lists the reserved paths.
 
 ## Grant
 
-A `<src>` outside the Agentfile's directory is a
+A `<src>` outside the [build context](paths.md#host-paths) is a
 [grant](../../get-started/concepts.md#grants).

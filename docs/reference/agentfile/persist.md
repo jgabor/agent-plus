@@ -25,7 +25,7 @@ PERSIST sessions
 ```
 
 The agent stays signed in, and keeps its conversations, so you can resume
-the last one with `ap run --resume`.
+the latest one for the working directory with `ap run --resume <agent>`.
 
 ## What each name keeps
 

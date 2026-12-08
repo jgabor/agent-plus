@@ -10,9 +10,9 @@ params:
 AUTH login | key | token
 ```
 
-`AUTH` chooses how the harness signs in. The adapter maps each method to
-that harness's own sign-in, so an `AUTH` line still works after you change
-`AGENT`.
+`AUTH` chooses how the harness signs in. The adapter maps `login` and
+`key` to that harness's own sign-in, so those lines still work after you
+change `AGENT`.
 
 | Phase | Repeatable |
 |---|---|
@@ -42,8 +42,8 @@ later runs stay signed in.
 Pro, or to your account, through the harness's own flow.
 
 - `ap` never reads, parses, or sends the credentials that the flow makes.
-  The one exception is the sign-in page's callback to `localhost`, which
-  `ap` relays into the guest without parsing it.
+  The one exception is the sign-in page's local callback, which `ap`
+  relays into the guest without parsing it.
 - The harness's credential file stays in the agent's persisted state (see
   [`PERSIST`](persist.md)).
 - With Claude Code, the adapter sets `CLAUDE_CONFIG_DIR`, so

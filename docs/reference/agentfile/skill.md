@@ -74,6 +74,7 @@ A remote source fails the build, with an error that names it, when:
 ## Grant
 
 `SKILL` asks for no grant of its own. A private source needs your git
-credentials, and a local source outside the Agentfile's directory needs
-your approval, as [Sources](sources.md) says. Both are
+credentials, and a local source outside the
+[build context](paths.md#host-paths) needs your approval, as
+[Sources](sources.md) says. Both are
 [grants](../../get-started/concepts.md#grants).

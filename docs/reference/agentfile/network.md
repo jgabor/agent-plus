@@ -3,7 +3,7 @@ title: NETWORK
 description: Allow or deny the network destinations the agent can reach.
 weight: 26
 params:
-  spec: [grants, build, run, ap-init, network]
+  spec: [grants, build, run, ap-init, ap-inspect, network]
 ---
 
 ```
@@ -178,7 +178,7 @@ connection against the rules.
   the value. It never decrypts a harness host for a rule.
 - UDP follows the same rules. ICMP isn't carried, so `ping` gets no reply.
 
-The [Manuals](../../manuals/_index.md) cover enforcement in depth.
+The [Manuals](../../manuals/_index.md) will cover enforcement in depth.
 
 ## Limits
 

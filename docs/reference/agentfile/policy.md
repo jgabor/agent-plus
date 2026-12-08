@@ -91,7 +91,7 @@ Without `POLICY`, the agent may call every agent in your store.
 
 - two bare rules that disagree
 
-When the agent calls, these are tool errors: an agent `POLICY` doesn't
+When the agent calls, these are errors: an agent `POLICY` doesn't
 allow, an agent in the chain, a call past the chain's limits, which the
 error names, and a message to a run whose turn goes on, or that has
 stopped.

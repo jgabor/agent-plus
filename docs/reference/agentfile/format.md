@@ -121,7 +121,7 @@ SYSTEM ./"My Prompts"/system.md
 ```
 
 [Paths](paths.md) says how a host path resolves. A path outside the
-Agentfile's directory is a grant.
+[build context](paths.md#host-paths) is a grant.
 
 ### Fenced block
 

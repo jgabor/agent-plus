@@ -23,8 +23,8 @@ first.
 MODE edit
 ```
 
-The harness reads, and edits files in its workspace, and asks before it
-does more.
+The harness reads, and edits files in its workspace. The
+[table](#modes) says what each harness asks before.
 
 ## Modes
 
@@ -46,8 +46,9 @@ nor an earlier session can pick another mode.
   `REPO`. The adapter adds them on the command line, with `--add-dir` or
   a configuration override. For a shared file, it adds the file's
   directory, unless that is the home directory. With `read` and `ask`,
-  the Codex adapter adds none, because Codex's `read-only` sandbox reads
-  every file, and an interactive Codex refuses `--add-dir` with it.
+  the Codex adapter adds no directory with `--add-dir`, because Codex's
+  `read-only` sandbox reads every file, and an interactive Codex refuses
+  `--add-dir` with it.
 - `auto` depends on the harness. Claude Code needs a recent model for it,
   an administrator can turn it off, and its classifier's calls count
   toward token use on the API and Enterprise plans. When `auto` isn't

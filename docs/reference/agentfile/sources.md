@@ -44,8 +44,8 @@ again.
 A local path is a directory on your host, which `ap build` captures as
 [`ADD`](add.md) captures a directory. Use one when you develop a plugin or
 a skill, and want to try it in a sandbox. It resolves as any
-[host path](paths.md#host-paths) does, so one outside the Agentfile's
-directory is a grant.
+[host path](paths.md#host-paths) does, so one outside the build context
+is a grant.
 
 ## How ap build fetches
 

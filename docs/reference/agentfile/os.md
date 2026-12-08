@@ -70,8 +70,8 @@ apps. The screen is 1280 by 800 pixels.
 - `ap run --gui <agent>` opens the desktop in a window on your host. On
   Linux, it needs a Wayland session.
 
-The [Manuals](../../manuals/_index.md) cover the desktop and its tools in
-depth.
+The [Manuals](../../manuals/_index.md) will cover the desktop and its
+tools in depth.
 
 ## How the images are made
 

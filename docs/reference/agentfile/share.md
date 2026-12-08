@@ -55,7 +55,8 @@ never your files.
 - `ap build` records whether `<src>` is a file or a directory, and a run
   fails if that changed, because it can change the working directory.
 - When an Agentfile has one directory from `SHARE` or `REPO`, the harness
-  starts in it (see [`WORKDIR`](workdir.md)).
+  starts in it, unless `WORKDIR` or `ap run --share` says otherwise (see
+  [`WORKDIR`](workdir.md)).
 
 `ap run --share <directory>` adds a copy-on-write share for one run. It
 takes no destination: the path resolves against your current directory,
@@ -114,8 +115,8 @@ acts on them:
   on your host
 - the entries that make a directory a bare repository: `HEAD`, and
   `commondir` or both `objects` and `refs`. The agent can't remove them
-  from one, or make the last of them anywhere else, so nothing it writes
-  becomes a bare repository, or a git directory.
+  from one or move them out of it, or make the last of them anywhere else,
+  so nothing it writes becomes a bare repository.
 - a file with more than one hard link, which can't be changed in place
 
 Names match case-insensitively. A refused change fails with
@@ -141,8 +142,8 @@ they are, not from earlier pending changes.
   `--force`.
 
 [Your first agent](../../get-started/first-agent.md#review-the-changes)
-walks through this, and the [`ap` commands](../cli/_index.md) cover each
-command in depth.
+walks through this, and the [`ap` commands](../cli/_index.md) will cover
+each command in depth.
 
 ## Defaults
 
@@ -159,20 +160,20 @@ command in depth.
   which fails the run
 - a `.git` at the root of a copy-on-write share that keeps changing while
   `ap` captures it, which fails the run before it starts
-- a relative `<src>` that leaves the Agentfile's directory, such as
-  `../shared`, with no `<dest>`
-- a `<dest>` that overlaps another destination, or a reserved path (see
-  [Paths](paths.md#destinations-that-are-errors))
+- a relative `<src>` that leaves the build context, such as `../shared`,
+  with no `<dest>`
+- a destination, given or by default, that overlaps another destination,
+  or a reserved path (see [Paths](paths.md#destinations-that-are-errors))
 - with `ap run --share`, a path that isn't a directory, or whose name is
   missing, as for `/`, or isn't UTF-8, or a destination that overlaps
   another, which fails the run
 
 ## Grant
 
-A `<src>` outside the Agentfile's directory, and any `rw` share, is a
-[grant](../../get-started/concepts.md#grants). A build asks again for a
-new path outside the directory, or for `rw` on a path that didn't have
-it.
+A `<src>` outside the [build context](paths.md#host-paths), and any `rw` share,
+is a [grant](../../get-started/concepts.md#grants). A build asks again for
+a new path outside the build context, or for `rw` on a path that didn't
+have it.
 
 `ap` resolves each share again at every run. When a share now resolves
 somewhere you haven't approved, such as when `data` became a symlink to

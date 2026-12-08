@@ -3,7 +3,7 @@ title: AGENT
 description: Set the harness the agent runs, and its version.
 weight: 4
 params:
-  spec: [build, run, agent, network]
+  spec: [grants, build, run, agent, network]
 ---
 
 ```
@@ -74,8 +74,7 @@ own files and flags. The adapter decides:
 - how the harness reports the model it uses (see [`MODEL`](model.md))
 
 So an Agentfile says what you want, and the adapter says how each harness
-does it. To try an Agentfile with the other harness, change its `AGENT`
-line.
+does it.
 
 ## How the harness is installed
 
@@ -89,9 +88,14 @@ machine, checks it against the lockfile, and never redistributes it.
 - `ap push` is planned to replace it with a reference, which the machine
   that receives the agent downloads from Anthropic, pinned by its digest.
 
-Open-source harnesses, such as Codex, ship in the image as they are. When
-a Codex release publishes a code-mode host, or bubblewrap for its sandbox,
-`ap` installs it beside Codex, and the lockfile records its digest.
+Open-source harnesses, such as Codex, ship in the image as they are.
+
+- When a Codex release publishes a code-mode host, which Codex runs its
+  tools through, `ap` installs it beside Codex.
+- When a Codex release publishes bubblewrap, which Codex's sandbox runs
+  commands in, `ap` installs it where Codex looks for its own.
+
+The lockfile records the digest of each.
 
 ## Defaults
 
@@ -108,5 +112,5 @@ Without a version, `ap` uses `latest`. There is no default harness.
 `AGENT` asks for no grant of its own. Under `NETWORK -`, the hosts the
 harness needs for its model and sign-in stay allowed, and they follow from
 `AGENT`. So a build that changes the harness under `NETWORK -` asks you
-again, and names the hosts the new harness adds (see
-[`NETWORK`](network.md#harness-hosts)).
+again, and names the hosts the new harness adds, unless your approved
+rules already allow them (see [`NETWORK`](network.md#grant)).

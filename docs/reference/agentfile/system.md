@@ -77,6 +77,6 @@ instructions.
 
 ## Grant
 
-A path outside the Agentfile's directory, such as `~/.claude/CLAUDE.md`,
-is a [grant](../../get-started/concepts.md#grants). Text, and a path
-inside the Agentfile's directory, ask for none.
+A path outside the [build context](paths.md#host-paths), such as
+`~/.claude/CLAUDE.md`, is a [grant](../../get-started/concepts.md#grants).
+Text, and a path inside the build context, ask for none.

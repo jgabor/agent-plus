@@ -124,8 +124,10 @@ A secret is hidden. These well-known names have default bound hosts, so
   IPv4 address, such as `@-a.com`, `@1.2.3`, or a name with a label
   longer than 63 characters
 - a bound host that `NETWORK` denies
-- a bound host that is one of the harness's own hosts, or a name the
-  harness reads to sign in. Use [`AUTH`](auth.md) for those.
+- a bound host that is one of the harness's own hosts. Use
+  [`AUTH`](auth.md) for those.
+- a `<name>` that the harness reads to sign in, such as
+  `ANTHROPIC_API_KEY` with `AGENT claude`. Use `AUTH` for those too.
 - a name that `ap` or the adapter sets, as for an [`ENV`](env.md) key,
   such as `HOME`, `USER`, `CLAUDE_CONFIG_DIR`, or the certificate
   variables above, because the run would replace its value

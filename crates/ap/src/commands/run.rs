@@ -2036,8 +2036,9 @@ fn guest_files(files: Vec<(&str, Vec<u8>)>) -> Vec<GuestFile> {
 /// locked and the guest paths of the run's shares and repositories, each
 /// with whether it is a directory. SPEC.md's MODE section: each of them
 /// joins the harness's workspace. SPEC.md's MCP section: when the agent has
-/// an `MCP` line (the first of `extensions`), or is in the `desktop` tier,
-/// Claude Code is pointed at the file the adapter wrote its servers in.
+/// an `MCP` line (the first of `extensions`), or its tier has `ap`'s own
+/// server, as [`ap::adapter::has_own_server`] says, Claude Code is pointed
+/// at the file the adapter wrote its servers in.
 /// SPEC.md's PLUGIN section: Claude Code is pointed at each of the agent's
 /// plugins, which the second counts. Codex reads both from its own
 /// configuration on every start. SPEC.md's
@@ -2064,8 +2065,7 @@ fn harness_argv<'a>(
                 settings.effort,
                 settings.mode,
             ));
-            // The `desktop` tier's file holds `ap`'s own server.
-            if mcp || settings.os == Os::Desktop {
+            if mcp || ap::adapter::has_own_server(settings.os) {
                 argv.extend(ap::adapter::claude::mcp_arguments());
             }
             argv.extend(ap::adapter::claude::plugin_arguments(plugins));

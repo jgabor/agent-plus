@@ -4477,14 +4477,16 @@ fn auth_login_trusts_the_working_directory_in_a_kept_claude_json() {
 #[test]
 fn persist_home_trusts_the_working_directory_in_a_kept_claude_json() {
     let scratch = scratch("persist-home-trust");
-    let workdir = format!("PERSIST home\n{}", linked_work(&scratch, "kept"));
-    scratch.build("kept", &fake(&workdir));
+    scratch.build("kept", &fake("PERSIST home\n"));
     // The first run makes the home, and the harness keeps its own state
     // there.
-    scratch.run(&["kept", "-p", PROMPT]);
+    scratch.run(&["kept", "-p", "put .claude.json kept"]);
     let kept = state(&scratch, "kept").join("home/tree/upper/.claude.json");
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "kept\n");
     fs::write(&kept, KEPT_STATE).unwrap();
 
+    let workdir = format!("PERSIST home\n{}", linked_work(&scratch, "kept"));
+    scratch.build("kept", &fake(&workdir));
     scratch.run(&["kept", "-p", PROMPT]);
     assert_eq!(fs::read_to_string(&kept).unwrap(), trusted_state());
 }

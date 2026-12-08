@@ -7,10 +7,10 @@
 
 #![forbid(unsafe_code)]
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 
 use ruzstd::decoding::StreamingDecoder;
-use structured_zstd::encoding::{CompressionLevel, FrameCompressor};
+use structured_zstd::encoding::{CompressionLevel, StreamingEncoder};
 
 mod agents;
 mod approvals;
@@ -19,18 +19,31 @@ mod runs;
 
 pub use agents::{Agent, Agents, Declared, Kind, Layer, valid_name};
 pub use approvals::Approvals;
-pub use layers::{LayerLock, Layers, hex, sha256};
+pub use layers::{LayerLock, LayerWriter, Layers, WrittenLayer, hex, sha256};
 pub use runs::{
     Forward, Held, NAME_ALPHABET, NAME_LEN, PendingShare, Run, Runs, random_name, record_exit,
     record_ports, valid_run_name,
 };
 
 /// Compresses `data` into one zstd frame at a zstd level: `1` to `22`, or a
-/// fast mode from `-1` to `-7`. The frame carries a content checksum.
+/// fast mode from `-1` to `-7`. The frame carries a content checksum. It is
+/// the frame that a layer of `data` is kept in at that level.
 pub fn compress(data: &[u8], level: i8) -> Vec<u8> {
-    let mut encoder: FrameCompressor = FrameCompressor::new(CompressionLevel::Level(level.into()));
-    encoder.set_content_checksum(true);
-    encoder.compress_independent_frame(data)
+    let mut encoder = encoder(Vec::new(), level);
+    encoder
+        .write_all(data)
+        .and_then(|()| encoder.finish())
+        .expect("compressing into memory doesn't fail")
+}
+
+/// An encoder of one zstd frame into `drain`, as [`compress`] describes. Its
+/// frame is the same however its input is split into writes.
+pub(crate) fn encoder<W: Write>(drain: W, level: i8) -> StreamingEncoder<W> {
+    let mut encoder = StreamingEncoder::new(drain, CompressionLevel::Level(level.into()));
+    encoder
+        .set_content_checksum(true)
+        .expect("an encoder takes settings before its first write");
+    encoder
 }
 
 /// Decompresses the zstd frame at the start of `frame`, and checks its content

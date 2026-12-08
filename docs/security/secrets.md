@@ -29,6 +29,7 @@ SEAL DEPLOY_TOKEN @deploy.example.com
 inside the VM, and `ap` never reads the credentials that the flow makes.
 Any code in the VM can read them, as [the boundary](boundary.md#where-it-stops)
 says.
+
 The [Agentfile reference](../reference/agentfile/_index.md) will have an
 entry for each instruction.
 
@@ -87,9 +88,11 @@ passphrase. A run decrypts the value on your host, with the matching
 private key in `~/.ssh` or the passphrase, and then uses it as it would a
 `SECRET` with the same arguments.
 
-The value goes wherever the sealed layer goes, such as into an executable
-that `ap build --exe` exports, so only someone with a recipient's private
-key or the passphrase can use it.
+An executable that `ap build --exe` exports includes the sealed layer, so
+the person you hand it to gets the secret, encrypted. A run can decrypt it
+only with a recipient's private key or the passphrase. Once `ap push`
+exists, it will leave sealed layers out, so a sealed secret can't reach a
+registry.
 
 ### `AUTH key` and `AUTH token`
 
@@ -115,7 +118,7 @@ A later build asks again for:
 - a secret that becomes `visible`, or moves from `SECRET` to `SEAL`
 - adding `AUTH key` or `AUTH token`, or changing one to the other
 
-Some Agentfiles fail to build instead, because they would leak a secret:
+These are build errors, which no approval gets past:
 
 - a hidden secret with no bound host, from its `@<host>` list or a default
 - a bound host that `NETWORK` denies, or one of the harness's own hosts

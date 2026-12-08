@@ -17,7 +17,7 @@ Every run boots a new Linux microVM, with its own kernel, filesystem, and
 network. In it, the harness runs as `agent`, a user without root, whose
 home is `/home/agent`.
 
-The VM starts from the agent's image. `ap build` put into the image what
+The VM starts from the agent's image. `ap build` puts into the image what
 the build instructions name: the OS, the harness, the files that `ADD`
 copies, the repositories that `REPO` clones, and the harness's
 configuration, which the adapter writes from the Agentfile. Your own
@@ -34,8 +34,8 @@ run ends. Three things outlast a run:
 
 ## What crosses
 
-The agent reaches your host only through `ap`, and each way through is a
-grant:
+The agent reaches your host only through `ap`. These ways through are
+grants:
 
 | Way through | What crosses | Grant |
 |---|---|---|
@@ -50,7 +50,7 @@ grant:
 [Approving grants](approval.md) explains when `ap` asks you about them.
 
 A few ways through need no grant, because you decide each use, or because
-they hand the agent nothing of yours:
+they give the agent nothing of yours:
 
 - **Options you type.** `ap run --share .` and `ap run --network=<rule>`
   are your decision already, and last for that one run.
@@ -62,8 +62,6 @@ they hand the agent nothing of yours:
   other apps on `localhost`.
 - **`PORT`.** It forwards a port from the VM to `127.0.0.1` on your host,
   so you can open a server that the agent started.
-- **`PERMISSIONS`.** It only takes access away: it keeps files in shares
-  and persisted state out of the agent's reach.
 - **Bringing changes back.** A copy-on-write share's changes reach your
   files only when you run `ap apply`. It applies no file inside a `.git`
   directory, and leaves your hooks and config alone. When `ap` reads the

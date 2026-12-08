@@ -37,7 +37,7 @@ A share's source resolves again at every run. If it now leads somewhere
 you haven't approved, for example because `data` became a symlink to
 `~/.ssh`, the run asks you again before the VM starts. What you approve
 then is added to the Agentfile's approval, so the next run doesn't ask.
-[Host paths](host-paths.md#what-ap-build-shows) explains the other checks
+[Host paths](host-paths.md#at-every-run) explains the other checks
 that a run makes.
 
 ## What needs no approval
@@ -46,8 +46,9 @@ Options that you type on the command line are your decision already, so
 they need no approval. `ap run --share .` and `ap run --network=<rule>`
 change what the agent may reach for that one run.
 
-`PORT` and `PERMISSIONS` aren't grants. [The boundary](boundary.md#what-crosses)
-says why.
+`PORT` and `PERMISSIONS` aren't grants either. `PORT` forwards a port
+from the VM to `127.0.0.1` on your host, so you can open a server that the
+agent started. `PERMISSIONS` only takes access away.
 
 ## Without a terminal
 
@@ -81,8 +82,8 @@ can pass a prompt, but no options.
 ## Images you didn't build
 
 An image that wasn't built from a local Agentfile has no build context.
-That is one exported with `ap build --exe`, or, once `ap pull` exists, one
-pulled from a registry.
+Such an image is one that `ap build --exe` exported, or, once `ap pull`
+exists, one pulled from a registry.
 
 - It asks for approval on its first run, and `ap` keeps the approval with
   the image's digest.

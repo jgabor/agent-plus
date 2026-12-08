@@ -6,8 +6,8 @@ params:
   spec: [text-values, paths, sources, grants, build, add, share, permissions]
 ---
 
-The directory that holds an Agentfile is its build context. The Agentfile
-can name files in it without asking. A path outside it, on your host, is a
+The directory that holds an Agentfile is its build context. An Agentfile
+can name files in it without a grant. A path outside it, on your host, is a
 grant.
 
 ## What asks for it
@@ -55,12 +55,15 @@ A later build asks again for:
 
 - a path outside the build context that you haven't approved
 - an approved path whose canonical location changed, for example because
-  a directory on its way became a symlink
+  a directory in the path became a symlink
 
-Share sources are checked again at every run:
+## At every run
 
-- A share's source resolves again when the run starts. If it now leads
-  somewhere you haven't approved, the run asks you before the VM starts.
+A share's source resolves again when a run starts, so `ap` checks shares
+at every run too:
+
+- If a share's source now leads somewhere you haven't approved, the run
+  asks you before the VM starts.
 - The build context is pinned. `ap build` records its canonical path, and
   a run with a relative `SHARE` fails if that path no longer leads to
   itself. Otherwise, an agent that could write to the directory above the

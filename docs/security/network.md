@@ -108,5 +108,5 @@ such as `NETWORK +mcp.context7.com`. It never adds a rule itself.
 
 - [`NETWORK` in SPEC.md](https://github.com/jgabor/agent-plus/blob/main/SPEC.md#network),
   with every rule, how they match, and how `ap` enforces them.
-- [Agents it may call](agent-calls.md), whose network reaches further
-  than this one.
+- [Agents it may call](agent-calls.md), for how an agent it may call
+  reaches what this one can't.

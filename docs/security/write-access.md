@@ -21,8 +21,10 @@ SHARE /var/log/output.log rw
 ```
 
 `ap run --share <directory>` is always copy-on-write, so it never asks for
-write access. The [Agentfile reference](../reference/agentfile/_index.md)
-will have an entry for `SHARE`.
+write access.
+
+The [Agentfile reference](../reference/agentfile/_index.md) will have an
+entry for `SHARE`.
 
 ## What it lets through
 

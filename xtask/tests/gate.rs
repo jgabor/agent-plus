@@ -209,7 +209,25 @@ fn a_failing_package_fails_the_run_and_the_others_finish() {
 /// the first of `a` and `b` ends, so with two threads it starts with the
 /// other running.
 const TIMED: &str = r#"#[test]
-fn a() {}
+fn a() {
+    let mut pid = std::process::id().to_string();
+    while std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap() != "xtask\n" {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let (_, after) = stat.rsplit_once(") ").unwrap();
+        pid = after.split(' ').nth(1).unwrap().to_string();
+    }
+    let signal = move |name: &str| {
+        let sent = std::process::Command::new("kill")
+            .args([name, &pid])
+            .status();
+        assert!(sent.unwrap().success());
+    };
+    signal("-STOP");
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        signal("-CONT");
+    });
+}
 
 #[test]
 fn b() {

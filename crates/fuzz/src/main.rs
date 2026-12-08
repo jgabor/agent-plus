@@ -2068,6 +2068,18 @@ const TARGETS: [Target; 36] = [
                 "\n",
                 r#"{"jsonrpc":"2.0","id":7,"result":{"stopReason":"cancelled"}}"#,
             ),
+            // A prompt, and the end of the host's input, both before the
+            // session opens, so the prompt reaches the harness before its
+            // input ends.
+            concat!(
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n>!\n",
+                r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}}"#,
+            ),
             // A harness of another ACP version, whose session never opens.
             concat!(
                 r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[]}}"#,
@@ -2080,6 +2092,7 @@ const TARGETS: [Target; 36] = [
         words: &[
             "\n",
             ">",
+            ">!",
             "{",
             "}",
             ",",
@@ -3176,16 +3189,23 @@ fn too_large(wire: &[u8], error: &ProtocolError, input: &str) -> bool {
 }
 
 /// Plays `input` through the pass-through driver a line at a time, and then
-/// ends the host's input. A line that starts with `>` is a message from the
-/// host, and any other line is the harness's output, which comes in two
-/// parts. Returns how many messages reached the host, and whether the
-/// session failed.
+/// ends the host's input, unless a line that is just `>!` ended it earlier.
+/// Any other line that starts with `>` is a message from the host, which
+/// sends none once its input ends, and any other line is the harness's
+/// output, which comes in two parts. Returns how many messages reached the
+/// host, and whether the session failed.
 fn pass_through_input(input: &str) -> (usize, bool) {
     let (mut driver, sent) = guest::session::PassThrough::new("/work");
     let mut passed = PassedThrough::default();
     passed.check(input, sent);
+    let mut host_ended = false;
     for line in input.split('\n') {
         let sent = match line.strip_prefix('>') {
+            Some(_) if host_ended => continue,
+            Some("!") => {
+                host_ended = true;
+                driver.end()
+            }
             Some(message) => {
                 passed.host_sends(message);
                 driver.from_host(message.as_bytes())
@@ -3200,7 +3220,10 @@ fn pass_through_input(input: &str) -> (usize, bool) {
         };
         passed.check(input, sent);
     }
-    passed.check(input, driver.end());
+    if !host_ended {
+        passed.check(input, driver.end());
+    }
+    assert!(passed.ended || !passed.opened, "{input:?}");
     (passed.reached, passed.failed)
 }
 
@@ -3214,8 +3237,11 @@ struct PassedThrough {
     unsent: (usize, usize),
     /// The IDs of the harness's requests that nothing has answered.
     asked: Vec<acp::Id>,
-    /// Whether the harness got `initialize`, and `session/new`.
-    opening: (bool, bool),
+    /// Whether the harness got `initialize`, and the ID of the
+    /// `session/new` it got.
+    opening: (bool, Option<acp::Id>),
+    /// Whether the harness answered `session/new` with its session.
+    opened: bool,
     reached: usize,
     failed: bool,
     /// Whether the harness's input has ended.
@@ -3246,6 +3272,13 @@ impl PassedThrough {
                 acp::Refusal::UnknownMethod { id: Some(id), .. }
                 | acp::Refusal::Invalid { id: Some(id), .. },
             ) => self.asked.push(id),
+            Ok(acp::Message::Response {
+                id,
+                result: Ok(result),
+            }) if !self.failed && !self.opened && self.opening.1.as_ref() == Some(&id) => {
+                let answer = acp::Answer::read(acp::Method::NewSession, &result);
+                self.opened = matches!(answer, Ok(acp::Answer::NewSession { .. }));
+            }
             _ => {}
         }
     }
@@ -3253,8 +3286,9 @@ impl PassedThrough {
     /// Checks that the host gets only a session's update, a permission
     /// request, and the answer to one of its prompts, once, and that the
     /// harness gets only lines of ACP: `initialize` and `session/new`, once
-    /// each, the host's prompts and cancels, and an answer to a request it
-    /// made, once, and then the end of its input, once.
+    /// each, the host's prompts and cancels before the end of its input, and
+    /// an answer to a request it made, once. Its input ends once, and only
+    /// once its session opens.
     fn check(&mut self, input: &str, sent: Vec<guest::session::Out>) {
         for out in sent {
             match out {
@@ -3285,17 +3319,19 @@ impl PassedThrough {
                             ..
                         }) if !self.opening.0 => self.opening.0 = true,
                         Ok(acp::Message::Request {
+                            id,
                             request: acp::Request::NewSession(_),
-                            ..
-                        }) if !self.failed && self.opening.0 && !self.opening.1 => {
-                            self.opening.1 = true;
+                        }) if !self.failed && self.opening.0 && self.opening.1.is_none() => {
+                            self.opening.1 = Some(id);
                         }
                         Ok(acp::Message::Request {
                             request: acp::Request::Prompt { .. },
                             ..
-                        }) if !self.failed && self.unsent.0 > 0 => self.unsent.0 -= 1,
+                        }) if !self.failed && !self.ended && self.unsent.0 > 0 => {
+                            self.unsent.0 -= 1;
+                        }
                         Ok(acp::Message::Notification(acp::Notification::Cancel { .. }))
-                            if !self.failed && self.unsent.1 > 0 =>
+                            if !self.failed && !self.ended && self.unsent.1 > 0 =>
                         {
                             self.unsent.1 -= 1;
                         }
@@ -3306,7 +3342,7 @@ impl PassedThrough {
                     }
                 }
                 guest::session::Out::End => {
-                    assert!(!self.ended && !self.failed, "{input:?}");
+                    assert!(self.opened && !self.ended, "{input:?}");
                     self.ended = true;
                 }
                 // Only a session that never opened fails, so nothing has
@@ -6773,7 +6809,23 @@ mod tests {
         let passed: Vec<_> = (target.corpus.iter())
             .map(|input| pass_through_input(input))
             .collect();
-        assert_eq!(passed, [(0, false), (3, false), (0, true)]);
+        assert_eq!(passed, [(0, false), (3, false), (1, false), (0, true)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the harness got")]
+    fn a_prompt_that_reaches_the_harness_after_its_input_ends_is_found() {
+        let prompt = br#"{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"hi"}]}}"#;
+        let mut passed = PassedThrough {
+            unsent: (1, 0),
+            opened: true,
+            ..PassedThrough::default()
+        };
+        let sent = vec![
+            guest::session::Out::End,
+            guest::session::Out::Harness([&prompt[..], b"\n"].concat()),
+        ];
+        passed.check("", sent);
     }
 
     #[test]

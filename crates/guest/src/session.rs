@@ -15,11 +15,11 @@
 //! Then the driver passes the host's prompts and cancels to the harness,
 //! each for the harness's session, and the host's answer to each of the
 //! harness's permission requests. When the host's input ends, so does the
-//! harness's, once what the host sent has reached it. It passes to the host only a session's
-//! update, a permission request, and the answer to one of the host's
-//! prompts, each as the harness wrote it. It answers every other request
-//! from the harness with an error, and drops everything else that either
-//! side sends.
+//! harness's, once what the host sent has reached it. It passes to the
+//! host only a session's update, a permission request, and the answer to
+//! one of the host's prompts, each as the harness wrote it. It answers
+//! every other request from the harness with an error, and drops
+//! everything else that either side sends.
 //!
 //! [`ToGuest::Acp`]: crate::protocol::ToGuest::Acp
 //! [`ToHost::Acp`]: crate::protocol::ToHost::Acp
@@ -153,7 +153,9 @@ impl PassThrough {
 
     /// What the end of the host's input sends: the end of the harness's,
     /// at once, or once its session opens and what the host sent reaches
-    /// it. A session that can't open has ended the harness's input already.
+    /// it. A session that can't open has ended the harness's input already,
+    /// and a harness that never answers keeps its input until the host
+    /// stops the run.
     pub fn end(&mut self) -> Vec<Out> {
         self.ended = true;
         match self.stage {

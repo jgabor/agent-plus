@@ -244,6 +244,7 @@ mod harness {
     use std::io::{self, Read, Write};
     use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
+    use std::panic;
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::mpsc::{self, Receiver};
@@ -255,13 +256,12 @@ mod harness {
     const HANG: Duration = Duration::from_secs(60);
 
     /// Tests run on threads of one process, and a running session reaps any
-    /// child of it, a build's too, so they take turns. The first builds the
-    /// fake harness.
-    fn turn() -> MutexGuard<'static, Option<PathBuf>> {
-        static TURN: Mutex<Option<PathBuf>> = Mutex::new(None);
-        let mut turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-        turn.get_or_insert_with(super::guest_binary::fake_harness);
-        turn
+    /// child of it, a build's too, so they take turns, each with the fake
+    /// harness.
+    fn turn() -> (MutexGuard<'static, ()>, PathBuf) {
+        static TURN: Mutex<()> = Mutex::new(());
+        let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        (turn, super::guest_binary::fake_harness())
     }
 
     /// The guest's end of the channel.
@@ -398,7 +398,10 @@ mod harness {
                 reports.push(self.next());
             }
             let guest = self.guest.take().unwrap();
-            joined(guest).expect("the guest should end").unwrap();
+            let ended = joined(guest).expect("the guest should end");
+            ended
+                .unwrap_or_else(|panic| panic::resume_unwind(panic))
+                .unwrap();
             reports
         }
     }
@@ -406,7 +409,8 @@ mod harness {
     impl Drop for Host {
         fn drop(&mut self) {
             // The guest ends once its input does, and the harness with it. One
-            // that doesn't is left behind, in a test that fails anyway.
+            // that doesn't is left behind, in a test that fails anyway, and
+            // can fail the next.
             let _ = self.channel.shutdown(Shutdown::Both);
             if let Some(guest) = self.guest.take() {
                 let _ = joined(guest);
@@ -415,9 +419,11 @@ mod harness {
     }
 
     /// How the guest ended, unless it hangs.
-    fn joined(guest: JoinHandle<Result<(), ProtocolError>>) -> Option<Result<(), ProtocolError>> {
+    fn joined(
+        guest: JoinHandle<Result<(), ProtocolError>>,
+    ) -> Option<thread::Result<Result<(), ProtocolError>>> {
         let (sender, ended) = mpsc::channel();
-        thread::spawn(move || sender.send(guest.join().unwrap()));
+        thread::spawn(move || sender.send(guest.join()));
         ended.recv_timeout(HANG).ok()
     }
 
@@ -452,9 +458,9 @@ mod harness {
 
     #[test]
     fn the_host_gets_a_turn_s_updates_questions_and_answer_and_the_harness_s_exit() {
-        let turn = turn();
+        let (_turn, harness) = turn();
         let directory = empty_directory("turn");
-        let mut host = Host::start(turn.as_ref().unwrap(), &directory);
+        let mut host = Host::start(&harness, &directory);
         // The prompt may come before the harness's session opens, and then
         // waits for it.
         let prompt = host.prompt("ask to write it\nput it.txt yes\nask again");
@@ -486,9 +492,9 @@ mod harness {
 
     #[test]
     fn a_prompt_sent_with_the_end_of_the_host_s_input_is_answered_before_the_harness_ends() {
-        let turn = turn();
+        let (_turn, harness) = turn();
         let directory = empty_directory("end");
-        let mut host = Host::start(turn.as_ref().unwrap(), &directory);
+        let mut host = Host::start(&harness, &directory);
         // The end may come before the harness's session opens, and then
         // waits for the prompt to reach it.
         let prompt = host.prompt("put it.txt yes");
@@ -514,9 +520,9 @@ mod harness {
 
     #[test]
     fn the_harness_s_requests_for_files_terminals_and_anything_else_never_reach_the_host() {
-        let turn = turn();
+        let (_turn, harness) = turn();
         let directory = empty_directory("refused");
-        let mut host = Host::start(turn.as_ref().unwrap(), &directory);
+        let mut host = Host::start(&harness, &directory);
         let requests = [
             r#"fs/read_text_file {"sessionId":"fake-1","path":"/etc/hostname"}"#,
             r#"fs/write_text_file {"sessionId":"fake-1","path":"it.txt","content":"no"}"#,

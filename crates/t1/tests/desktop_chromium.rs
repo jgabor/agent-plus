@@ -22,14 +22,14 @@ const VALUE: &str = "desktop-chromium-value-3f9c27e1b4";
 
 /// What the guest runs, as `agent`, with `bash`. It asks the built-in MCP
 /// server to launch Chromium, waits for DevTools on its port, and prints
-/// what `/json/version` gives on one line. It prints what Debian's
-/// `chromium` writes on stderr, on one line, and the command line of the
-/// browser that `launch` started, the process with no `--type`. Then it
-/// opens a tab of its own, so it needn't wait for Chromium's first, and
-/// drives it through DevTools, with Node.js's WebSocket: Chromium sends
-/// `Authorization`, with the placeholder in the secret's variable, on each
-/// request, and loads `url`. The script prints the page's status, or why it
-/// failed.
+/// what `/json/version` gives on one line. It prints the status that
+/// Debian's `chromium --version` exits with, and what it writes on stderr,
+/// on one line, and the command line of the browser that `launch` started,
+/// the first process with no `--type`. Then it opens a tab of its own, so
+/// it needn't wait for Chromium's first, and drives it through DevTools,
+/// with Node.js's WebSocket: Chromium sends `Authorization`, with the
+/// placeholder in the secret's variable, on each request, and loads `url`.
+/// The script prints the page's status, or why it failed.
 fn script(url: &str) -> String {
     format!(
         r#"
@@ -42,12 +42,14 @@ for _ in $(seq 600); do
   sleep 0.1
 done
 echo "version $version"
-echo "wrapper $(chromium --version 2>&1 > /dev/null | tr '\n' ' ')"
+status=0
+wrapper=$(chromium --version 2>&1 > /dev/null | tr '\n' ' ') || status=$?
+echo "wrapper $status $wrapper"
 for process in /proc/[0-9]*; do
-  flags=$(tr '\0' ' ' < "$process/cmdline" 2> /dev/null) || continue
+  flags=$(2> /dev/null tr '\0' ' ' < "$process/cmdline") || continue
   case $flags in
     /usr/lib/chromium/chromium\ *--type=*) ;;
-    /usr/lib/chromium/chromium\ *) echo "browser $flags" ;;
+    /usr/lib/chromium/chromium\ *) echo "browser $flags"; break ;;
   esac
 done
 node --input-type=module -e '
@@ -130,7 +132,7 @@ fn chromium_trusts_the_run_s_authority_and_serves_devtools() {
         "{stdout}{stderr}"
     );
     // Each file that Debian's `chromium` sources runs without an error.
-    assert_eq!(lines.get(1), Some(&"wrapper "), "{stdout}{stderr}");
+    assert_eq!(lines.get(1), Some(&"wrapper 0 "), "{stdout}{stderr}");
     // The guest has no `/dev/shm`, so Chromium keeps its shared memory in
     // `/tmp`, which is in memory too.
     assert!(

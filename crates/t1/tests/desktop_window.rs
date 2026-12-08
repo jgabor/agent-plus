@@ -56,7 +56,7 @@ fn the_desktop_uses_your_keyboard_layout_and_takes_a_new_one() {
     );
 }
 
-// spec(OS): `key` and `type` press the keys that give each keysym and character in the desktop's keyboard layout, alone or with Shift, AltGr, or both, and `type` refuses a character that no key gives that way.
+// spec(OS): `key` and `type` press the keys that give each keysym of printable ASCII, or of a US keyboard's other keys, in the desktop's keyboard layout, alone or with Shift, AltGr, or both held, and refuse one that no key gives that way.
 #[test]
 fn computer_use_presses_the_keys_of_your_keyboard_layout() {
     again(
@@ -422,13 +422,8 @@ fn check_computer_layout() {
     // with your keymap.
     let window = Window::open(TITLE, &screen, Arc::clone(&input)).unwrap();
     let (said, lines) = mpsc::channel();
-    let (status, stderr) = thread::scope(|scope| {
-        let machine = scope.spawn(|| {
-            let shared = Shared::new(&sharing.file, sharing.damage).unwrap();
-            machine.boot("computer-layout", &input, Some(shared), &said)
-        });
-        machine.join().unwrap()
-    });
+    let shared = Shared::new(&sharing.file, sharing.damage).unwrap();
+    let (status, stderr) = machine.boot("computer-layout", &input, Some(shared), &said);
     let lines: Vec<String> = lines.try_iter().collect();
     assert!(
         matches!(status, Ok(Some(0))),
@@ -458,6 +453,9 @@ fn check_computer_layout() {
             "key 16 1 q",
             "key 16 0 q",
             "key 84 0 0xfe03",
+            // `Escape` comes last, so the click comes after every key.
+            "key 1 1 0xff1b",
+            "key 1 0 0xff1b",
             "button 272 1 at 100 50",
             "button 272 0 at 100 50",
         ],

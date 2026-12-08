@@ -39,10 +39,11 @@
 //!
 //! With `computer-layout`, it waits for the compositor, as `window-layout`
 //! does, and starts `/window-client`. Once the client shows its window, it
-//! types `yz`, presses `ctrl+z`, types `@` and then `^`, and clicks the
-//! window at 100 by 50, with the pixel-level tools. It prints `refused
-//! <reason>` for each tool the host refuses, and then each line the client
-//! printed, until the client is done.
+//! types `yz`, presses `ctrl+z`, types `@` and then `^`, and presses
+//! `Escape`, with the pixel-level tools, and prints `refused <reason>` for
+//! each tool the host refuses. It prints each line the client prints, until
+//! the client says `Escape`'s key is released, and then clicks the window
+//! at 100 by 50, and prints the client's lines until it is done.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -173,26 +174,40 @@ fn computer_layout() {
     wait_for_compositor();
     let (_client, said, shown) = show(&[]);
     say(&shown);
-    let click = Computer::Click {
-        at: Point { x: 100, y: 50 },
-        button: Button::Left,
-        count: 1,
-    };
+    // None of these tools launches a program.
+    let carry_out = |tool| mcp::carry_out(&mcp::Tool::Host(tool), &|_| unreachable!());
     let requests = [
         Computer::Type("yz".to_owned()),
         Computer::Key("ctrl+z".to_owned()),
         Computer::Type("@".to_owned()),
         Computer::Type("^".to_owned()),
-        click,
+        Computer::Key("Escape".to_owned()),
     ];
     for request in requests {
-        // None of these tools launches a program.
-        if let Err(reason) = mcp::carry_out(&mcp::Tool::Host(request), &|_| unreachable!()) {
+        if let Err(reason) = carry_out(request) {
             say(&format!("refused {reason}"));
         }
     }
-    for line in said.lines() {
-        say(&line.unwrap());
+    // The keyboard's events reach the client in order, so once `Escape`'s
+    // key, with code 1, is released, every key before it has reached the
+    // client, and the click, on another device, comes after them.
+    let mut said = said.lines().map(Result::unwrap);
+    for line in said.by_ref() {
+        say(&line);
+        if line.starts_with("key 1 0 ") {
+            break;
+        }
+    }
+    let click = Computer::Click {
+        at: Point { x: 100, y: 50 },
+        button: Button::Left,
+        count: 1,
+    };
+    if let Err(reason) = carry_out(click) {
+        say(&format!("refused {reason}"));
+    }
+    for line in said {
+        say(&line);
     }
 }
 

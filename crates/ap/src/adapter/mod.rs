@@ -489,6 +489,17 @@ fn own_server() -> Server {
     }
 }
 
+/// Whether the file that holds an agent's MCP servers also holds
+/// [`own_server`] in the tier `os`, which the harness is then pointed at.
+/// Only the `desktop` tier has it yet, because the guest serves the server
+/// only in a boot with a desktop.
+pub fn has_own_server(os: Os) -> bool {
+    match os {
+        Os::Desktop => true,
+        Os::Minimal | Os::Standard => false,
+    }
+}
+
 /// How long the harness may wait for a call to a tool of `server`, when the
 /// adapter raises the harness's own limit, from SPEC.md's `Agents calling
 /// agents`: a run's time limit for [`own_server`], and none for any other,
@@ -504,9 +515,9 @@ fn tool_limit(server: &Server) -> Option<Duration> {
 /// each by guest path, with its content: the file that holds `servers`,
 /// when the Agentfile has an `MCP` line, from [`mcp_file`], and for Codex,
 /// the tables in that file that turn on each plugin named in `plugins`. In
-/// the `desktop` tier, the file also holds [`own_server`] after `servers`,
-/// and holds it alone when the Agentfile has no `MCP` line. Claude Code
-/// gets its plugins on its command line.
+/// a tier that [`has_own_server`], the file also holds [`own_server`] after
+/// `servers`, and holds it alone when the Agentfile has no `MCP` line.
+/// Claude Code gets its plugins on its command line.
 pub fn extension_files(
     harness: Harness,
     os: Os,
@@ -514,12 +525,11 @@ pub fn extension_files(
     plugins: &[String],
 ) -> Vec<(&'static str, Vec<u8>)> {
     let with_own;
-    let servers = match os {
-        Os::Desktop => {
-            with_own = [servers.unwrap_or_default(), &[own_server()]].concat();
-            Some(with_own.as_slice())
-        }
-        Os::Minimal | Os::Standard => servers,
+    let servers = if has_own_server(os) {
+        with_own = [servers.unwrap_or_default(), &[own_server()]].concat();
+        Some(with_own.as_slice())
+    } else {
+        servers
     };
     let mcp = servers.map(|servers| mcp_file(harness, servers));
     match harness {

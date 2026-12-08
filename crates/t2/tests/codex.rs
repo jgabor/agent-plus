@@ -15,8 +15,8 @@ use t1::started::Started;
 
 mod common;
 use common::{
-    Interactive, MCP_SERVER, Scratch, UPSTREAM_LINES, extensions, listed, pin, plugin,
-    requests, run_with_upstream, start_upstream,
+    Interactive, MCP_SERVER, Scratch, UPSTREAM_LINES, extensions, listed, pin, plugin, requests,
+    run_with_upstream, start_upstream,
 };
 
 // spec(AGENT): A Codex release that publishes a code-mode host, which Codex runs its tools through, has it installed beside Codex, and the lockfile records its digest.

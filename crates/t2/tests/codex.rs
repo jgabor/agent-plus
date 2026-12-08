@@ -851,8 +851,8 @@ fn codex_lists_the_hook_of_a_plugin_written_for_claude_code() {
     )
     .unwrap();
     // A server started by a bare command, with the plugin's directories in
-    // its arguments and environment. It makes its data directory, and its
-    // tool is `keep`.
+    // its arguments and environment. Its tool is `keep`, and it makes its
+    // data directory, which Codex doesn't make for this plugin.
     let kept = (MCP_SERVER.replacen('\n', "\nmkdir -p \"$DATA\" || exit 1\n", 1))
         .replace(r#""name":"note""#, r#""name":"keep""#);
     fs::write(dir.join("kept.sh"), kept).unwrap();
@@ -892,6 +892,7 @@ fn codex_lists_the_hook_of_a_plugin_written_for_claude_code() {
     // So did the one that found its script by the plugin's directory, and
     // it made the data directory that Codex gives the plugin's hooks.
     assert!(answers[2].contains(r#""keep""#), "{answers:?}");
+    // The plugin is named `tools`, from its manifest.
     let data = "/home/agent/.codex/plugins/data/tools-ap";
     let made = scratch.ap(&["exec", &name, "test", "-d", data]);
     assert_eq!(made.status.code(), Some(0), "{answers:?}");

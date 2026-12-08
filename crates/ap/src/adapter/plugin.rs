@@ -425,11 +425,11 @@ fn for_claude(server: &Server, format: Format) -> Server {
 /// the `.mcp.json` of a plugin with `.codex-plugin/plugin.json` has it, or
 /// why Codex can't start it. Codex starts a stdio server's command only by a
 /// bare name or a `./` path in the plugin. In the plugin's `.mcp.json`, it
-/// expands no variable, so a stdio server's `args` and `env` get the places
-/// where Codex would expand `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in
-/// `mcp.json`. And it starts a server there where its `cwd` says, from the
-/// plugin, or else where Codex runs, so one with none gets `.`, which starts
-/// it in the plugin, as Codex starts one in `mcp.json`.
+/// expands no variable, so a stdio server's `args` and `env`, where Codex
+/// expands `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in `mcp.json`, get `places`
+/// in place of them. And it starts a server there where its `cwd`
+/// says, from the plugin, or else where Codex runs, so one with none gets
+/// `.`, which starts it in the plugin, as Codex starts one in `mcp.json`.
 fn for_codex(server: &Server, places: Option<&[String; 2]>) -> Result<Server, String> {
     if let Some(missing) = codex::missing_transport(&server.transport) {
         return Err(format!("Codex has no `{missing}` transport"));

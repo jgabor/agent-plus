@@ -980,7 +980,7 @@ pub fn land(imports: Vec<Import<'_>>) -> Result<Vec<Applied>, (usize, io::Error)
     let mut applied = Vec::new();
     for (at, import) in imports.into_iter().enumerate() {
         let share = import.share;
-        let landed = share.read(LANDED).map_err(|error| (at, error))?.bases;
+        let landed = share.landed().map_err(|error| (at, error))?;
         (share.keep(&import.records, &landed, &BTreeMap::new())).map_err(|error| (at, error))?;
         applied.push(import.applied);
     }

@@ -611,6 +611,7 @@ impl Execs {
             (STDOUT, _) => FromRun::Stdout(body),
             (STDERR, _) => FromRun::Stderr(body),
             (EXITED, [status]) => FromRun::End(End::Exited(*status)),
+            // `ap exec` reads it with `read_from_run`, which escapes it.
             (FAILED, [status, reason @ ..]) => FromRun::End(End::Failed(
                 *status,
                 String::from_utf8_lossy(reason).into_owned(),

@@ -382,11 +382,11 @@ fn run_agent(
         .spawn()
         .map_err(fail("can't start the run's cleanup"))?;
     let listener = UnixListener::bind(&socket).map_err(fail("can't create the run's socket"))?;
-    let (mut stream, theirs) = UnixStream::pair().map_err(fail("can't start the run"))?;
     // What the run's other processes say shows through this process. Dropped
-    // after them, however this ends, it shows what they said before this
-    // process says why the run failed.
+    // after each of their sockets, however this ends, it shows what they said
+    // before this process says why the run failed.
     let (said, stderr) = runs::Said::start(io::stderr()).map_err(fail("can't start the run"))?;
+    let (mut stream, theirs) = UnixStream::pair().map_err(fail("can't start the run"))?;
     // The network process and the share servers end once the run process,
     // which holds the only other end of each one's socket, does.
     let ap::network::Started {

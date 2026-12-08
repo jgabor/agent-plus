@@ -39,9 +39,8 @@
 //! On the guest's devices, the compositor starts XWayland as it starts, at
 //! display [`X11_DISPLAY`], which the init names in `DISPLAY`, and manages
 //! its windows as it does a Wayland client's, through Smithay. An X11
-//! window that has the keyboard has X's input focus too, and is activated,
-//! and one that the compositor raises goes on top in X's stacking order
-//! too. Smithay binds XWayland's socket itself, at a path and with no
+//! window that has the keyboard is given X's input focus too, as its hints
+//! allow. Smithay binds XWayland's socket itself, at a path and with no
 //! abstract name, so the socket exists only while the compositor runs, and
 //! an XWayland that hasn't yet seen its compositor end holds nothing the
 //! next one needs.
@@ -1547,14 +1546,9 @@ impl State {
         self.focus_window(&window);
     }
 
-    /// Raises `window`, in X's order too for an X11 window, and gives it
-    /// the keyboard.
+    /// Raises `window`, and gives it the keyboard.
     fn focus_window(&mut self, window: &Window) {
         self.space.raise_element(window, false);
-        if let (Some(x11), Some(xwm)) = (window.x11_surface(), self.xwm.as_mut()) {
-            // An error means XWayland has gone, and the window with it.
-            let _ = xwm.raise_window(x11);
-        }
         self.give_keyboard(window);
     }
 
@@ -1942,10 +1936,9 @@ impl XdgShellHandler for State {
     }
 }
 
-/// The window that has the keyboard, Wayland or X11. An X11 window has X's
-/// input focus while it has the keyboard, which Smithay gives it as its
-/// surface takes the keyboard, so X sends it the keys wherever the pointer
-/// is, and it is activated.
+/// The window that has the keyboard, Wayland or X11. Smithay gives an X11
+/// window X's input focus as its surface takes the keyboard, as the
+/// window's hints allow, so X sends it the keys wherever the pointer is.
 #[derive(Clone, Debug, PartialEq)]
 struct Focus(Window);
 
@@ -1961,8 +1954,6 @@ impl WaylandFocus for Focus {
     }
 }
 
-// An error from `set_activated` means XWayland has gone, and the window
-// with it.
 impl KeyboardTarget<State> for Focus {
     fn enter(
         &self,
@@ -1975,10 +1966,7 @@ impl KeyboardTarget<State> for Focus {
             WindowSurface::Wayland(toplevel) => {
                 KeyboardTarget::enter(toplevel.wl_surface(), seat, state, keys, serial);
             }
-            WindowSurface::X11(x11) => {
-                let _ = x11.set_activated(true);
-                KeyboardTarget::enter(x11, seat, state, keys, serial);
-            }
+            WindowSurface::X11(x11) => KeyboardTarget::enter(x11, seat, state, keys, serial),
         }
     }
 
@@ -1987,10 +1975,7 @@ impl KeyboardTarget<State> for Focus {
             WindowSurface::Wayland(toplevel) => {
                 KeyboardTarget::leave(toplevel.wl_surface(), seat, state, serial);
             }
-            WindowSurface::X11(x11) => {
-                let _ = x11.set_activated(false);
-                KeyboardTarget::leave(x11, seat, state, serial);
-            }
+            WindowSurface::X11(x11) => KeyboardTarget::leave(x11, seat, state, serial),
         }
     }
 

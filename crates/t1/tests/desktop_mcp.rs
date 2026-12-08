@@ -789,8 +789,8 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
     };
 
     // Each call but `windows` settled. Focus gave the X11 window the
-    // keyboard back, and raised it, though the Wayland window had opened
-    // over it.
+    // keyboard back from the Wayland window, which had taken it as it
+    // opened.
     for result in results[..5].iter().chain(&results[6..]) {
         assert_eq!(result.get("isError"), None, "{result:?}");
         assert_eq!(text(result, &["content", "0", "text"]), SETTLED);

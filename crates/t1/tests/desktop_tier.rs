@@ -318,8 +318,8 @@ fn ap_attach_gui_opens_the_desktop_of_a_run_started_without_a_window() {
     desktop_started(&scratch, &name);
     // The window shows the desktop's screen, and your pointer and keys in it
     // reach the desktop.
-    let (_client, mut said) = show_client(&scratch, &name);
-    shows_client(&display, windows[0].id);
+    let (_client, mut said) = show_client(&scratch, &name, 300);
+    shows_client(&display, windows[0].id, 300);
     click_and_type(&display, &mut said);
 
     // The run's end closes the window, and `ap attach` exits with the run's
@@ -398,9 +398,9 @@ fn the_windows_of_ap_run_and_each_ap_attach_show_one_desktop() {
 
     // Both show the same screen. The newest window is on top, so the click
     // and the key reach the desktop through `ap attach`'s.
-    let (_first, mut said) = show_client(&scratch, &name);
-    shows_client(&display, run_window);
-    shows_client(&display, attached_window);
+    let (_first, mut said) = show_client(&scratch, &name, 300);
+    shows_client(&display, run_window, 300);
+    shows_client(&display, attached_window, 300);
     click_and_type(&display, &mut said);
 
     // Closing `ap attach`'s window leaves it attached, which its status at
@@ -415,8 +415,8 @@ fn the_windows_of_ap_run_and_each_ap_attach_show_one_desktop() {
 
     // A new client in the run shows in `ap run`'s window, and the click and
     // the key reach the desktop through it.
-    let (_second, mut said) = show_client(&scratch, &name);
-    shows_client(&display, run_window);
+    let (_second, mut said) = show_client(&scratch, &name, 400);
+    shows_client(&display, run_window, 400);
     click_and_type(&display, &mut said);
 
     let stopped = scratch.ap(&["stop", &name]);
@@ -460,20 +460,31 @@ fn desktop_started(scratch: &Scratch, name: &str) {
     }
 }
 
-/// Starts the window client in the run `name`, and returns it, and what it
-/// says after it has said its window is shown.
-fn show_client(scratch: &Scratch, name: &str) -> (Started, Lines<BufReader<ChildStdout>>) {
-    let mut command = scratch.command(&["exec", name, WINDOW_CLIENT]);
+/// Starts the window client in the run `name`, `height` pixels high, and
+/// returns it, and what it says after it has said its window is shown. It
+/// is as wide as the screen. Each client in a run needs a height of its
+/// own, which names the file it draws in.
+fn show_client(
+    scratch: &Scratch,
+    name: &str,
+    height: u32,
+) -> (Started, Lines<BufReader<ChildStdout>>) {
+    let height = height.to_string();
+    let mut command = scratch.command(&["exec", name, WINDOW_CLIENT, "1600", &height]);
     let mut client = Started(command.stdout(Stdio::piped()).spawn().unwrap());
     let mut said = BufReader::new(client.0.stdout.take().unwrap()).lines();
-    assert_eq!(said.next().unwrap().unwrap(), "shown 1280 300");
+    assert_eq!(
+        said.next().unwrap().unwrap(),
+        format!("shown 1280 {height}")
+    );
     (client, said)
 }
 
 /// Waits for the window `id` on `display` to show the desktop with only
-/// the window client's window on it.
-fn shows_client(display: &Headless, id: u32) {
-    let expected = screen_with_window(1280, 300);
+/// the window client's window of `height` on it, or under it the windows
+/// of the clients before, which are no higher.
+fn shows_client(display: &Headless, id: u32, height: u32) {
+    let expected = screen_with_window(1280, height);
     let deadline = Instant::now() + WAIT;
     loop {
         let shown = display.pixels(id).expect("the window").rgb();

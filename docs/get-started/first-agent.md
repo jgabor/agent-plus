@@ -148,11 +148,10 @@ ap apply try-context7
 
 When the share's root holds a `.git` directory, as the main working tree of
 a git repository does, `ap apply` brings the agent's work back as a new
-branch, `ap/try-context7/<run>`. `<run>` is the
-run's name, eight characters such as `k3x9q2mf`. The branch holds the
-agent's commits, and, if it left files uncommitted, one more commit with
-them. Your working tree, your `HEAD`, your index, your hooks, and your
-config stay as they were.
+branch, `ap/try-context7/<run>`. `<run>` is the run's name, eight
+characters such as `k3x9q2mf`. The branch holds the agent's commits, and,
+if it left files uncommitted, one more commit with them. Your working tree,
+your `HEAD`, your index, your hooks, and your config stay as they were.
 
 Review the branch as you would a stranger's pull request, then merge it if
 you want it:
@@ -164,9 +163,8 @@ git merge ap/try-context7/k3x9q2mf
 
 Otherwise, `ap apply` writes the agent's changes into your files, and
 removes the files it deleted. That includes a linked worktree, whose `.git`
-is a file, not a directory. A file
-that you changed after the agent first wrote it isn't applied. `ap apply`
-reports it, and it stays pending.
+is a file, not a directory. A file that you changed after the agent first
+wrote it isn't applied. `ap apply` reports it, and it stays pending.
 
 Either way, `ap apply` leaves your git hooks and config alone, and applies
 no file inside a `.git` directory, because hooks and config can run

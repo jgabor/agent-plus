@@ -506,10 +506,10 @@ pub fn require_tools(root: &Path) -> Result<(), Problem> {
     require_git(root)
 }
 
-/// A line of a Rust file in the workspace that starts so says which git its
-/// tests need, as in `//! Needs git 2.52.0 or later.` Such tests compare our
-/// code with git, and an older git fails them in ways that say nothing about
-/// the change.
+/// A line of a Rust file in the workspace that starts with this says which
+/// git its tests need, as in `//! Needs git 2.52.0 or later.` Such tests
+/// compare our code with git, and an older git fails them in ways that say
+/// nothing about the change.
 const NEEDS_GIT: &str = "//! Needs git ";
 
 /// Fails when the `git` on `PATH` is older than a test in the workspace says
@@ -527,7 +527,7 @@ fn require_git(root: &Path) -> Result<(), Problem> {
                 };
                 let needs = version(text).ok_or_else(|| {
                     Problem(format!(
-                        "{}: `{line}` names no version of git",
+                        "{}: `{line}` names no version of git as three numbers, as in `2.52.0`",
                         shown.display()
                     ))
                 })?;

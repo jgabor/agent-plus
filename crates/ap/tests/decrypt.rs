@@ -444,7 +444,8 @@ fn settled(seen: &Seen) -> Vec<String> {
     seen.lock().unwrap().clone()
 }
 
-/// Polls `guest` until the fake destination has noted `count` things.
+/// Polls `guest` until the fake destination has noted `count` things, or
+/// `WAIT` has passed.
 fn until_noted(guest: &mut Guest, seen: &Seen, count: usize) {
     let deadline = Instant::now() + WAIT;
     while seen.lock().unwrap().len() < count && Instant::now() < deadline {
@@ -1714,8 +1715,8 @@ fn the_server_reaches_the_guest_only_once_a_request_is_allowed() {
     // The guest has sent part of a request, which reads as HTTP.
     let silent = guest.connect();
     send_raw(&mut guest, silent, b"GET /allo");
-    // The proxy connects before the request is whole, and the server
-    // greets it at once.
+    // The proxy has connected before the request is whole, so the
+    // server's greeting is on its way.
     until_noted(&mut guest, &seen, 1);
     let deadline = Instant::now() + Duration::from_millis(500);
     while Instant::now() < deadline {

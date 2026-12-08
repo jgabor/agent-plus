@@ -1929,6 +1929,85 @@ fn a_failed_write_leaves_your_file_as_it_was() {
     assert!(!scratch.store().join("pending").join(&run).exists());
 }
 
+/// From #1852: `ap apply` lands the agent's new file, and then removes the
+/// run's pending directory, which held its only other copy. A removal
+/// reaches the disk within seconds, and a file's data can take 30, so a
+/// crash between them would leave the file empty, with nothing pending to
+/// bring it back. So its data is synced first: the file before its rename,
+/// or the share's whole filesystem.
+#[test]
+fn a_file_apply_lands_is_synced_before_its_pending_copy_goes() {
+    let scratch = Scratch::new("synced");
+    let share = &scratch.share;
+    let (run, pending) = scratch.run("notes", 1);
+    change(share, &pending, "new.txt", 0o644, b"new\n");
+    let trace = scratch.root.join("trace");
+
+    let output = Command::new("strace")
+        .args(["-f", "-qq", "-y", "-e", "status=successful", "-e"])
+        .arg("trace=?unlink,unlinkat,?rmdir,?rename,renameat,renameat2,fsync,fdatasync,syncfs")
+        .arg("-o")
+        .arg(&trace)
+        .arg("--")
+        .arg(env!("CARGO_BIN_EXE_ap"))
+        .args(["apply", &run])
+        .current_dir(&scratch.root)
+        .env_clear()
+        .env("HOME", &scratch.home)
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .stdin(Stdio::null())
+        .output()
+        .expect("this test runs `ap` under strace, which must be on PATH");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(scratch.read("new.txt"), "new\n");
+    let text = fs::read_to_string(&trace).unwrap();
+    let calls: Vec<_> = text.lines().filter_map(traced).collect();
+    let file = share.join("new.txt");
+    let renamed = (calls.iter())
+        .position(|(name, paths)| name.starts_with("rename") && paths.last() == Some(&file))
+        .unwrap_or_else(|| panic!("nothing was renamed to {}:\n{text}", file.display()));
+    let temp = &calls[renamed].1[0];
+    let gone = scratch.store().join("pending").join(&run);
+    let removed = (calls.iter())
+        .position(|(name, paths)| {
+            matches!(*name, "unlink" | "unlinkat" | "rmdir")
+                && paths.iter().any(|path| path.starts_with(&gone))
+        })
+        .unwrap_or_else(|| panic!("nothing was removed beneath {}:\n{text}", gone.display()));
+    let synced = (calls[..removed].iter().enumerate()).any(|(at, (name, paths))| match *name {
+        "fsync" | "fdatasync" => at < renamed && *paths == [temp.clone()],
+        "syncfs" => paths.iter().any(|path| path.starts_with(share)),
+        _ => false,
+    });
+    assert!(synced, "{text}");
+}
+
+/// A line of `strace -y`'s output, as the call's name and each path it
+/// names. A descriptor's path is joined to the name that follows it, and
+/// stands alone when none does.
+fn traced(line: &str) -> Option<(&str, Vec<PathBuf>)> {
+    // With `-f`, each line starts with the id of the process that called.
+    let line = line.trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ');
+    let (name, rest) = line.split_once('(')?;
+    let (mut rest, _) = rest.rsplit_once(") = ")?;
+    let mut paths = Vec::new();
+    let mut dir: Option<PathBuf> = None;
+    while let Some(at) = rest.find(['<', '"']) {
+        if rest[at..].starts_with('<') {
+            let (path, after) = rest[at + 1..].split_once('>')?;
+            paths.extend(dir.replace(PathBuf::from(path)));
+            rest = after;
+        } else {
+            let (name, after) = rest[at + 1..].split_once('"')?;
+            paths.push(dir.take().map_or_else(|| PathBuf::from(name), |dir| dir.join(name)));
+            rest = after;
+        }
+    }
+    paths.extend(dir);
+    Some((name, paths))
+}
+
 /// A write that fails in a directory the agent made read-only leaves the
 /// directory one you can write in, so a later `ap apply` lands the file and
 /// then gives the directory the agent's mode.

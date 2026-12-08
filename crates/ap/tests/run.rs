@@ -206,20 +206,12 @@ fn bad_arguments_print_usage_and_exit_2() {
 fn run_takes_no_flag_beyond_the_ones_it_lists() {
     let scratch = Scratch::new("listed-flags");
     let usage = |args: &[&str]| scratch.ap(args, &[]).status.code() == Some(2);
-    // Each flag that the Run section lists is taken, and the run fails
-    // later, because no agent is built.
-    for taken in [
-        &["run", "a", "-p", "hi"][..],
-        &["run", "a", "--prompt", "hi"],
-        &["run", "a", "-i"],
-        &["run", "./a", "-t", "b"],
-        &["run", "a", "--share", "."],
-        &["run", "a", "--network=+example.com"],
-        &["run", "a", "--resume"],
-        &["run", "a", "--gui"],
-        &["run", "a", "--approve=grants"],
-    ] {
-        assert!(!usage(taken), "{taken:?}");
+    // Each option that the usage shows is taken, spelled as it shows it, and
+    // the run fails later, because no agent is there.
+    let shown = String::from_utf8(scratch.ap(&[], &[]).stderr).unwrap();
+    for option in usage_options(&shown) {
+        let taken = [&["run"][..], &option, &["./missing"]].concat();
+        assert!(!usage(&taken), "{taken:?}");
     }
     // A flag named for any other instruction is bad usage, in each form
     // that a flag could take a value in.
@@ -247,6 +239,41 @@ fn run_takes_no_flag_beyond_the_ones_it_lists() {
             }
         }
     }
+}
+
+// spec(Run): **Flags.** `ap run` takes `-p`/`--prompt`, `-i`, `-t`, `--share`, `--network`, `--resume`, `--gui`, and `--approve=<file>`.
+#[test]
+fn usage_shows_each_flag_that_run_takes() {
+    let scratch = Scratch::new("usage-flags");
+    let usage = String::from_utf8(scratch.ap(&[], &[]).stderr).unwrap();
+    let mut shown: Vec<&str> = (usage_options(&usage).into_iter())
+        .map(|option| option[0].split('=').next().unwrap())
+        .collect();
+    shown.sort_unstable();
+    let spec = include_str!("../../../SPEC.md");
+    let sentence = spec.split("**Flags.** `ap run` takes ").nth(1).unwrap();
+    let sentence = sentence.split(". ").next().unwrap();
+    let mut taken: Vec<&str> = (sentence.split('`').skip(1).step_by(2))
+        .map(|flag| flag.split('=').next().unwrap())
+        .collect();
+    taken.sort_unstable();
+    assert_eq!(shown, taken, "{usage}");
+}
+
+/// Each option in the `ap run` entry of `usage`, once for each of its
+/// spellings, with the words that follow the flag: `[-p|--prompt prompt]`
+/// gives `-p prompt` and `--prompt prompt`.
+fn usage_options(usage: &str) -> Vec<Vec<&str>> {
+    let entry = usage.split("ap run ").nth(1).unwrap();
+    let entry = entry.split("\n       ap ").next().unwrap();
+    let mut options = Vec::new();
+    for group in entry.split('[').skip(1) {
+        let mut words = group.split(']').next().unwrap().split_whitespace();
+        let spellings = words.next().unwrap().split('|');
+        let value: Vec<&str> = words.collect();
+        options.extend(spellings.map(|flag| [&[flag][..], &value].concat()));
+    }
+    options
 }
 
 // spec(Run): Anything else is an agent name.

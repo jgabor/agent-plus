@@ -37,7 +37,8 @@ const USAGE: &str = "usage: ap --version
        ap inspect [--grants | --network=destination] agent
        ap rm [--force] agent
        ap reset [--force] agent
-       ap run [-i] [-p prompt] [--network=rule]... agent
+       ap run [-i] [-p|--prompt prompt] [--share dir] [--network=rule]...
+              [--resume] [--gui] [--approve=file] [-t name] agent|./dir
        ap ps [-a]
        ap logs run
        ap attach [--gui] run

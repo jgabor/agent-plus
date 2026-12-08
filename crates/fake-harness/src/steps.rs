@@ -1,7 +1,8 @@
 //! The steps a prompt asks for: `put`, `delete`, `commit`, `mcp`, `call`,
 //! `wait`, `act`, `session`, `say`, `lock`, `sign-in`, `signed-in`,
-//! `serve`, and `await`.
+//! `serve`, `await`, `ask`, and `request`.
 
+use acp::Error;
 use extensions::json::{self, Layout, Value};
 use git::{Id, Kind, Object, Repository, Target, TreeEntry};
 use std::collections::BTreeMap;
@@ -18,11 +19,60 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// Who makes the commits.
 const IDENTITY: &str = "Fake Harness <fake-harness@localhost>";
 
+/// What a prompt's steps say, and whom they ask: standard output, with no
+/// one to ask, or a session's client, as [`crate::session`] says.
+pub trait Turn {
+    /// The step on `line` is next, if `line` is one.
+    fn next(&mut self, line: &str);
+    /// Says `text`, a line of what the step does.
+    fn say(&mut self, text: &str);
+    /// The step has ended, as `taken` says. An error stops the steps.
+    fn ended(&mut self, taken: Result<(), String>) -> Result<(), String>;
+    /// Asks whether the step may go on, and gives back whether it may.
+    fn ask(&mut self) -> Result<bool, String>;
+    /// Sends a request for `method` with `params`, and gives back its result,
+    /// or its error.
+    fn request(&mut self, method: &str, params: Value) -> Result<Result<Value, Error>, String>;
+    /// Whether standard output carries the turn, so that a program a step
+    /// starts can't write there.
+    fn holds_output(&self) -> bool;
+}
+
+/// A turn that prints what its steps say, as the harness does outside a
+/// session, where nothing can answer a question.
+pub struct Printing;
+
+impl Turn for Printing {
+    fn next(&mut self, _: &str) {}
+
+    fn say(&mut self, text: &str) {
+        println!("{text}");
+    }
+
+    fn ended(&mut self, taken: Result<(), String>) -> Result<(), String> {
+        taken
+    }
+
+    fn ask(&mut self) -> Result<bool, String> {
+        Err(NO_CLIENT.to_string())
+    }
+
+    fn request(&mut self, _: &str, _: Value) -> Result<Result<Value, Error>, String> {
+        Err(NO_CLIENT.to_string())
+    }
+
+    fn holds_output(&self) -> bool {
+        false
+    }
+}
+
+const NO_CLIENT: &str = "only a session has a client to ask";
+
 /// Takes each step in `prompt`, one per line, in order, and stops at the
-/// first one that fails. A line that starts with no step's word is left
-/// alone, so a prompt can say other things too. `arguments` are the
-/// harness's own, which name its MCP configuration.
-pub fn take(prompt: &str, arguments: &[String]) -> Result<(), String> {
+/// first one that fails, or when `turn` says to. A line that starts with no
+/// step's word is left alone, so a prompt can say other things too.
+/// `arguments` are the harness's own, which name its MCP configuration.
+pub fn take(prompt: &str, arguments: &[String], turn: &mut dyn Turn) -> Result<(), String> {
     // What changed since the last commit, by path: a file's mode in git and
     // its new contents, or `None` for a deleted file.
     let mut changes: Changes = BTreeMap::new();
@@ -30,69 +80,119 @@ pub fn take(prompt: &str, arguments: &[String]) -> Result<(), String> {
     let mut session = None;
     for line in prompt.lines() {
         let line = line.trim_end_matches('\r');
-        let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
-        match word {
-            "put" => {
-                let (path, text) = rest
-                    .split_once(' ')
-                    .filter(|(_, text)| !text.is_empty())
-                    .ok_or_else(|| format!("`{line}` needs a path and some text"))?;
-                let parts = parts(path)?;
-                let contents = format!("{text}\n").into_bytes();
-                if let Some(parent) = Path::new(path).parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|e| format!("couldn't make {}: {e}", parent.display()))?;
-                }
-                let mode = fs::write(path, &contents)
-                    .and_then(|()| fs::metadata(path))
-                    .map_err(|e| format!("couldn't put {path}: {e}"))?
-                    .permissions()
-                    .mode();
-                // `put` keeps the mode of a file it replaces, and git keeps
-                // only whether it is executable.
-                let mode = if mode & 0o111 == 0 {
-                    0o100644
-                } else {
-                    0o100755
-                };
-                changes.insert(parts, Some((mode, contents)));
-            }
-            "delete" => {
-                let parts = parts(rest)?;
-                fs::remove_file(rest).map_err(|e| format!("couldn't delete {rest}: {e}"))?;
-                changes.insert(parts, None);
-            }
-            "commit" => {
-                if rest.is_empty() {
-                    return Err(format!("`{line}` needs a message"));
-                }
-                commit(&changes, rest).map_err(|e| format!("couldn't commit: {e}"))?;
-                changes.clear();
-            }
-            "mcp" => start_server(arguments, rest)?,
-            "call" => call(arguments, line, rest)?,
-            "wait" => wait(arguments, line, rest)?,
-            "act" => act(arguments, line, rest)?,
-            "session" => {
-                let (id, text) = rest
-                    .split_once(' ')
-                    .filter(|(id, text)| !id.is_empty() && !id.contains('/') && !text.is_empty())
-                    .ok_or_else(|| format!("`{line}` needs a session ID and some text"))?;
-                let file = session_file(id, format!("rollout-{id}.jsonl"))?;
-                append(&file, None, text)?;
-            }
-            "say" if !rest.is_empty() => say(&mut session, arguments, rest)?,
-            "say" => return Err(format!("`{line}` needs some text")),
-            "lock" => lock(rest)?,
-            "sign-in" if !rest.is_empty() => sign_in(rest)?,
-            "sign-in" => return Err(format!("`{line}` needs some text")),
-            "signed-in" => signed_in()?,
-            "serve" => serve(line, rest)?,
-            "await" if !rest.is_empty() => await_file(rest)?,
-            "await" => return Err(format!("`{line}` needs a path")),
-            _ => {}
+        turn.next(line);
+        match step(line, arguments, &mut changes, &mut session, turn) {
+            Ok(false) => {}
+            taken => turn.ended(taken.map(drop))?,
         }
     }
+    Ok(())
+}
+
+/// Takes the step on `line`, and says whether `line` is one.
+fn step(
+    line: &str,
+    arguments: &[String],
+    changes: &mut Changes,
+    session: &mut Option<String>,
+    turn: &mut dyn Turn,
+) -> Result<bool, String> {
+    let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+    match word {
+        "put" => {
+            let (path, text) = rest
+                .split_once(' ')
+                .filter(|(_, text)| !text.is_empty())
+                .ok_or_else(|| format!("`{line}` needs a path and some text"))?;
+            let parts = parts(path)?;
+            let contents = format!("{text}\n").into_bytes();
+            if let Some(parent) = Path::new(path).parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("couldn't make {}: {e}", parent.display()))?;
+            }
+            let mode = fs::write(path, &contents)
+                .and_then(|()| fs::metadata(path))
+                .map_err(|e| format!("couldn't put {path}: {e}"))?
+                .permissions()
+                .mode();
+            // `put` keeps the mode of a file it replaces, and git keeps
+            // only whether it is executable.
+            let mode = if mode & 0o111 == 0 {
+                0o100644
+            } else {
+                0o100755
+            };
+            changes.insert(parts, Some((mode, contents)));
+        }
+        "delete" => {
+            let parts = parts(rest)?;
+            fs::remove_file(rest).map_err(|e| format!("couldn't delete {rest}: {e}"))?;
+            changes.insert(parts, None);
+        }
+        "commit" => {
+            if rest.is_empty() {
+                return Err(format!("`{line}` needs a message"));
+            }
+            commit(changes, rest).map_err(|e| format!("couldn't commit: {e}"))?;
+            changes.clear();
+        }
+        "mcp" => start_server(arguments, rest, turn)?,
+        "call" => call(arguments, line, rest, turn)?,
+        "wait" => wait(arguments, line, rest, turn)?,
+        "act" => act(arguments, line, rest, turn)?,
+        "session" => {
+            let (id, text) = rest
+                .split_once(' ')
+                .filter(|(id, text)| !id.is_empty() && !id.contains('/') && !text.is_empty())
+                .ok_or_else(|| format!("`{line}` needs a session ID and some text"))?;
+            let file = session_file(id, format!("rollout-{id}.jsonl"))?;
+            append(&file, None, text)?;
+        }
+        "say" if !rest.is_empty() => say(session, arguments, rest)?,
+        "say" => return Err(format!("`{line}` needs some text")),
+        "lock" => lock(rest)?,
+        "sign-in" if !rest.is_empty() => sign_in(rest)?,
+        "sign-in" => return Err(format!("`{line}` needs some text")),
+        "signed-in" => signed_in(turn)?,
+        "serve" => serve(line, rest, turn)?,
+        "await" if !rest.is_empty() => await_file(rest)?,
+        "await" => return Err(format!("`{line}` needs a path")),
+        "ask" if !rest.is_empty() => {
+            let answer = match turn.ask()? {
+                true => "allowed",
+                false => "rejected",
+            };
+            turn.say(&format!("{answer} {rest}"));
+        }
+        "ask" => return Err(format!("`{line}` needs some text")),
+        "request" => request_of_client(line, rest, turn)?,
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// Sends a request from `rest`, a `<method> <params>`, where the params are
+/// a JSON value, and prints `answered`, the method, and its result, or
+/// `refused`, the method, and its error, as JSON on that line. `line` is the
+/// whole step.
+fn request_of_client(line: &str, rest: &str, turn: &mut dyn Turn) -> Result<(), String> {
+    let request = (rest.split_once(' '))
+        .filter(|(method, _)| !method.is_empty())
+        .and_then(|(method, params)| Some((method, json::parse(params)?)));
+    let Some((method, params)) = request else {
+        return Err(format!("`{line}` needs a method and its params as JSON"));
+    };
+    let said = match turn.request(method, params)? {
+        Ok(result) => format!("answered {method} {}", json::text(&result, Layout::Compact)),
+        Err(error) => {
+            let error = Value::Object(vec![
+                ("code".to_string(), Value::Number(error.code.to_string())),
+                ("message".to_string(), Value::String(error.message)),
+            ]);
+            format!("refused {method} {}", json::text(&error, Layout::Compact))
+        }
+    };
+    turn.say(&said);
     Ok(())
 }
 
@@ -115,8 +215,9 @@ fn lock(path: &str) -> Result<(), String> {
 /// Starts the stdio MCP server `name` from the file that follows
 /// `--mcp-config` in `arguments`, as a harness does: its `command`, with its
 /// `args`, and its `env` added to the harness's own. Its output follows the
-/// harness's, and it fails unless the server exits 0.
-fn start_server(arguments: &[String], name: &str) -> Result<(), String> {
+/// harness's, or is what the step says when `turn` holds standard output,
+/// and it fails unless the server exits 0.
+fn start_server(arguments: &[String], name: &str, turn: &mut dyn Turn) -> Result<(), String> {
     let server = server(arguments, name)?;
     let command = (server.get("command").and_then(Value::as_str))
         .ok_or_else(|| format!("the MCP server {name} has no command"))?;
@@ -139,12 +240,19 @@ fn start_server(arguments: &[String], name: &str) -> Result<(), String> {
     .filter_map(|(key, value)| Some((key, value.as_str()?)));
     // The report went out first, so the server's output follows it.
     io::stdout().flush().map_err(|e| e.to_string())?;
-    let status = Command::new(command)
-        .args(args)
-        .envs(env)
-        .stdin(Stdio::null())
-        .status()
-        .map_err(|e| format!("couldn't start the MCP server {name}: {e}"))?;
+    let mut server = Command::new(command);
+    server.args(args).envs(env).stdin(Stdio::null());
+    let failed = |e: io::Error| format!("couldn't start the MCP server {name}: {e}");
+    let status = match turn.holds_output() {
+        true => {
+            let output = (server.stderr(Stdio::inherit()).output()).map_err(failed)?;
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                turn.say(line);
+            }
+            output.status
+        }
+        false => server.status().map_err(failed)?,
+    };
     match status.success() {
         true => Ok(()),
         false => Err(format!("the MCP server {name} ended with {status}")),
@@ -172,7 +280,7 @@ const CALL_WAIT: Duration = Duration::from_secs(60);
 /// Calls a tool from `rest`, a `<server> <tool> <arguments>`, where the
 /// arguments are a JSON object, as [`called`] does. `line` is the whole
 /// step.
-fn call(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
+fn call(arguments: &[String], line: &str, rest: &str, turn: &mut dyn Turn) -> Result<(), String> {
     let mut words = rest.splitn(3, ' ');
     let (Some(name), Some(tool), Some(input)) = (words.next(), words.next(), words.next()) else {
         return Err(format!(
@@ -182,7 +290,7 @@ fn call(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
     if !matches!(json::parse(input), Some(Value::Object(_))) {
         return Err(format!("`{line}` needs its arguments as a JSON object"));
     }
-    called(arguments, name, tool, input)
+    called(arguments, name, tool, input, turn)
 }
 
 /// When `wait`, `act`, and `await` stop looking again: as long as a call
@@ -207,7 +315,7 @@ const LOOK_AGAIN: Duration = Duration::from_millis(250);
 /// its result's texts holds `<text>`, or none does, and prints the result
 /// as [`called`] does. A result that is an error does neither. It calls the
 /// tool again until the [`deadline`]. `line` is the whole step.
-fn wait(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
+fn wait(arguments: &[String], line: &str, rest: &str, turn: &mut dyn Turn) -> Result<(), String> {
     let words = rest.split_once(' ').and_then(|(server, rest)| {
         let (tool, rest) = rest.split_once(' ')?;
         // The arguments end where one of the words does, after a whole JSON
@@ -232,10 +340,10 @@ fn wait(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
         let result = request(arguments, server, tool, input)?;
         let held = texts(&result).iter().any(|held| held.contains(text));
         if failure(&result).is_none() && held == (word == "holds") {
-            println!(
+            turn.say(&format!(
                 "called {server} {tool} {}",
                 json::text(&result, Layout::Compact)
-            );
+            ));
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -270,7 +378,7 @@ fn await_file(path: &str) -> Result<(), String> {
 /// window's elements in its tree after the window opens, so it reads the
 /// tree again until it holds the element, or until the [`deadline`].
 /// `<name>` may hold spaces. `line` is the whole step.
-fn act(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
+fn act(arguments: &[String], line: &str, rest: &str, turn: &mut dyn Turn) -> Result<(), String> {
     let words = rest.split_once(' ').and_then(|(server, rest)| {
         let (window, rest) = rest.split_once(' ')?;
         let (element, action) = rest.rsplit_once(' ')?;
@@ -310,7 +418,7 @@ fn act(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
         json::string(&id),
         json::string(action)
     );
-    called(arguments, server, "ui_act", &input)
+    called(arguments, server, "ui_act", &input, turn)
 }
 
 /// The ID of the first element named `name`, in `element` or under it, as
@@ -330,17 +438,23 @@ fn named(element: &Value, name: &str) -> Option<String> {
 /// [`request`] does, and prints `called`, the server, the tool, and its
 /// result, as one line of JSON. A tool that answers with an error fails,
 /// with the text it gave.
-fn called(arguments: &[String], name: &str, tool: &str, input: &str) -> Result<(), String> {
+fn called(
+    arguments: &[String],
+    name: &str,
+    tool: &str,
+    input: &str,
+    turn: &mut dyn Turn,
+) -> Result<(), String> {
     let result = request(arguments, name, tool, input)?;
     if let Some(text) = failure(&result) {
         return Err(format!(
             "the tool {tool} of the MCP server {name} failed: {text}"
         ));
     }
-    println!(
+    turn.say(&format!(
         "called {name} {tool} {}",
         json::text(&result, Layout::Compact)
-    );
+    ));
     Ok(())
 }
 
@@ -477,10 +591,10 @@ fn sign_in(text: &str) -> Result<(), String> {
 
 /// Says what the harness signed in with, or fails, as a real harness that
 /// isn't signed in does when it runs headless.
-fn signed_in() -> Result<(), String> {
+fn signed_in(turn: &mut dyn Turn) -> Result<(), String> {
     match fs::read_to_string(credentials()) {
         Ok(text) => {
-            println!("signed in as {}", text.trim_end());
+            turn.say(&format!("signed in as {}", text.trim_end()));
             Ok(())
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -498,7 +612,7 @@ fn signed_in() -> Result<(), String> {
 /// on once the client hangs up. A server outlives its request, so a run
 /// doesn't end while the answer is on its way to the host. `line` is the
 /// whole step.
-fn serve(line: &str, rest: &str) -> Result<(), String> {
+fn serve(line: &str, rest: &str, turn: &mut dyn Turn) -> Result<(), String> {
     let (port, text) = rest
         .split_once(' ')
         .filter(|(_, text)| !text.is_empty())
@@ -510,7 +624,7 @@ fn serve(line: &str, rest: &str) -> Result<(), String> {
         .map_err(|e| format!("couldn't serve on port {port}: {e}"))?
         .port();
     let failed = |e: io::Error| format!("couldn't serve on port {port}: {e}");
-    println!("serving http://127.0.0.1:{port}/");
+    turn.say(&format!("serving http://127.0.0.1:{port}/"));
     let (mut connection, _) = listener.accept().map_err(failed)?;
     let mut request = BufReader::new((&connection).take(64 * 1024));
     let mut line = String::new();
@@ -526,7 +640,7 @@ fn serve(line: &str, rest: &str) -> Result<(), String> {
     // A client that resets the connection has hung up, even before it is
     // shut down, and what a client sends now is passed over.
     let _ = connection.shutdown(Shutdown::Write);
-    println!("answered http://127.0.0.1:{port}/");
+    turn.say(&format!("answered http://127.0.0.1:{port}/"));
     let _ = io::copy(&mut connection, &mut io::sink());
     Ok(())
 }

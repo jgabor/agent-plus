@@ -819,7 +819,9 @@ impl ToGuest {
                 let (driver, rest) = payload.split_first().ok_or(ProtocolError::Malformed)?;
                 let driver = Driver::from_byte(*driver)?;
                 match read_start(rest, None)? {
-                    Start { prompt: Some(_), .. } => Err(ProtocolError::Malformed),
+                    Start {
+                        prompt: Some(_), ..
+                    } => Err(ProtocolError::Malformed),
                     start => Ok(Some(ToGuest::Session(start, driver))),
                 }
             }

@@ -1,0 +1,443 @@
+//! The fake harness's session mode, driven with ACP's lines as a client
+//! drives it, with the `acp` crate reading and writing them.
+
+use acp::{
+    Content, Error, Id, Message, Notification, OptionKind, Outcome, Refusal, Request,
+    SessionUpdate, ToolCallUpdate, ToolContent, ToolStatus, Value,
+};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Duration;
+
+/// A guard against a hang, far past the slowest run.
+const HANG: Duration = Duration::from_secs(60);
+
+fn empty_directory(name: &str) -> PathBuf {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("session")
+        .join(name);
+    if directory.exists() {
+        fs::remove_dir_all(&directory).unwrap();
+    }
+    fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+/// The harness in its session mode, and what it writes, line by line.
+struct Harness {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: Receiver<Vec<u8>>,
+    /// The ID of the client's last request.
+    sent: i64,
+}
+
+impl Harness {
+    /// Starts the harness as the Claude Code adapter starts its own in its
+    /// structured mode, in a directory of its own, with nothing of yours
+    /// in its environment.
+    fn start(directory: &Path, arguments: &[&str]) -> Harness {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_fake-harness"))
+            .args(arguments)
+            .current_dir(directory)
+            .env_clear()
+            .env("CLAUDE_CONFIG_DIR", directory.join("configuration"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let (sender, lines) = mpsc::channel();
+        thread::spawn(move || {
+            for line in stdout.split(b'\n') {
+                if sender.send(line.unwrap()).is_err() {
+                    return;
+                }
+            }
+        });
+        Harness {
+            stdin: child.stdin.take(),
+            child,
+            lines,
+            sent: 0,
+        }
+    }
+
+    /// Starts the harness in `directory`, and opens a session in `work`
+    /// there, whose ID it returns with `work`.
+    fn open(directory: &Path) -> (Harness, String, PathBuf) {
+        let work = directory.join("work");
+        fs::create_dir(&work).unwrap();
+        let mut harness = Harness::start(directory, &["-p", "--input-format", "stream-json", "--"]);
+        let initialize = Request::Initialize {
+            protocol_version: acp::VERSION,
+        };
+        let initialized = harness.result(initialize).unwrap();
+        assert_eq!(
+            initialized.get("protocolVersion"),
+            Some(&Value::Number("1".to_string()))
+        );
+        let new = Request::NewSession(acp::NewSession {
+            cwd: work.to_string_lossy().into_owned(),
+            mcp_servers: Vec::new(),
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            agent: None,
+            network: Vec::new(),
+            share: true,
+        });
+        let opened = harness.result(new).unwrap();
+        let session = opened.get("sessionId").and_then(Value::as_str).unwrap();
+        (harness, session.to_string(), work)
+    }
+
+    fn send(&mut self, message: &Message) {
+        let stdin = self.stdin.as_mut().unwrap();
+        writeln!(stdin, "{}", message.write().unwrap()).unwrap();
+    }
+
+    /// Sends `request`, and returns its ID.
+    fn request(&mut self, request: Request) -> Id {
+        self.sent += 1;
+        let id = Id::Number(self.sent);
+        self.send(&Message::Request {
+            id: id.clone(),
+            request,
+        });
+        id
+    }
+
+    /// The next message the harness writes, as `acp::read` reads it.
+    fn next(&mut self) -> Result<Message, Refusal> {
+        let line = (self.lines.recv_timeout(HANG)).expect("the harness should write a line");
+        acp::read(&line)
+    }
+
+    /// The result of `request`, which comes before anything else.
+    fn result(&mut self, request: Request) -> Result<Value, Error> {
+        let id = self.request(request);
+        match self.next() {
+            Ok(Message::Response {
+                id: answered,
+                result,
+            }) if answered == id => result,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn prompt(&mut self, session: &str, text: &str) -> Id {
+        self.request(Request::Prompt {
+            session_id: session.to_string(),
+            prompt: vec![Content::Text(text.to_string())],
+        })
+    }
+
+    /// What the harness writes until it answers `prompt`: the turn's
+    /// updates, and the prompt's result. A request from the harness fails
+    /// the test.
+    fn turn(&mut self, prompt: &Id) -> (Vec<SessionUpdate>, Result<Value, Error>) {
+        let mut updates = Vec::new();
+        loop {
+            match self.next() {
+                Ok(Message::Notification(Notification::Update { update, .. })) => {
+                    updates.push(update);
+                }
+                Ok(Message::Response { id, result }) if id == *prompt => {
+                    return (updates, result);
+                }
+                other => panic!("{other:?} after {updates:?}"),
+            }
+        }
+    }
+
+    /// Closes the harness's input, and waits for it to exit.
+    fn close(mut self) -> ExitStatus {
+        drop(self.stdin.take());
+        let (sender, status) = mpsc::channel();
+        thread::spawn(move || sender.send(self.child.wait().unwrap()));
+        status.recv_timeout(HANG).expect("the harness should exit")
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn stop_reason(result: Result<Value, Error>) -> String {
+    let result = result.unwrap();
+    let reason = result.get("stopReason").and_then(Value::as_str);
+    reason.unwrap().to_string()
+}
+
+/// The tool calls in `updates`, by ID, each with its title and its updates.
+fn tool_calls(updates: &[SessionUpdate]) -> Vec<(String, String, Vec<ToolCallUpdate>)> {
+    let mut calls: Vec<(String, String, Vec<ToolCallUpdate>)> = Vec::new();
+    for update in updates {
+        match update {
+            SessionUpdate::ToolCall(call) => {
+                assert_eq!(call.status, ToolStatus::InProgress);
+                calls.push((call.id.clone(), call.title.clone(), Vec::new()));
+            }
+            SessionUpdate::ToolCallUpdate(update) => {
+                let call = calls.iter_mut().find(|call| call.0 == update.id);
+                call.expect("a tool call starts before its updates")
+                    .2
+                    .push(update.clone());
+            }
+            _ => {}
+        }
+    }
+    calls
+}
+
+fn text(update: &ToolCallUpdate) -> Option<&str> {
+    match update.content.as_deref() {
+        Some([ToolContent::Content(Content::Text(text))]) => Some(text),
+        _ => None,
+    }
+}
+
+#[test]
+fn it_takes_two_turns_in_its_session_s_directory_and_exits_once_its_input_closes() {
+    let (mut harness, session, directory) = Harness::open(&empty_directory("turns"));
+    for (file, text) in [("one.txt", "first"), ("two.txt", "second")] {
+        let prompt = harness.prompt(&session, &format!("put {file} {text}\nnot a step"));
+        let (updates, result) = harness.turn(&prompt);
+        assert_eq!(stop_reason(result), "end_turn");
+        // The turn starts with the report, which names the session's
+        // directory.
+        let Some(SessionUpdate::AgentMessage(Content::Text(report))) = updates.first() else {
+            panic!("{updates:?}");
+        };
+        let shown = format!("\"directory\":\"{}\"", directory.display());
+        assert!(report.contains(&shown), "{report}");
+        let calls = tool_calls(&updates);
+        assert_eq!(calls.len(), 1, "{updates:?}");
+        let (_, title, changes) = &calls[0];
+        assert_eq!(title, &format!("put {file} {text}"));
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(changes[0].status, Some(ToolStatus::Completed));
+        assert_eq!(
+            fs::read_to_string(directory.join(file)).unwrap(),
+            format!("{text}\n")
+        );
+    }
+    // Both turns ran in one process, which still runs until its input
+    // closes.
+    assert!(harness.child.try_wait().unwrap().is_none());
+    assert!(harness.close().success());
+}
+
+#[test]
+fn a_step_s_tool_call_says_what_it_says_and_how_it_ended() {
+    let started = empty_directory("calls");
+    let (mut harness, session, directory) = Harness::open(&started);
+    let configuration = started.join("configuration");
+    fs::create_dir_all(&configuration).unwrap();
+    fs::write(configuration.join(".credentials.json"), "you\n").unwrap();
+    let prompt = harness.prompt(&session, "signed-in");
+    let (updates, result) = harness.turn(&prompt);
+    assert_eq!(stop_reason(result), "end_turn");
+    let calls = tool_calls(&updates);
+    let [(_, title, changes)] = &calls[..] else {
+        panic!("{updates:?}");
+    };
+    assert_eq!(title, "signed-in");
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert_eq!(text(&changes[0]), Some("signed in as you\n"));
+    assert_eq!(changes[0].status, None);
+    assert_eq!(changes[1].status, Some(ToolStatus::Completed));
+
+    // A step that fails stops the turn, which answers with why, and the
+    // session goes on.
+    let prompt = harness.prompt(&session, "delete missing.txt\nput after.txt no");
+    let (updates, result) = harness.turn(&prompt);
+    let error = result.unwrap_err();
+    assert!(
+        error.message.contains("couldn't delete missing.txt"),
+        "{error:?}"
+    );
+    let calls = tool_calls(&updates);
+    let [(_, title, changes)] = &calls[..] else {
+        panic!("{updates:?}");
+    };
+    assert_eq!(title, "delete missing.txt");
+    let [failed] = &changes[..] else {
+        panic!("{changes:?}");
+    };
+    assert_eq!(failed.status, Some(ToolStatus::Failed));
+    assert_eq!(text(failed), Some(&*error.message));
+    assert!(!directory.join("after.txt").exists());
+
+    let prompt = harness.prompt(&session, "put after.txt yes");
+    assert_eq!(stop_reason(harness.turn(&prompt).1), "end_turn");
+    assert!(harness.close().success());
+}
+
+/// Reads the turn until the harness asks for a permission, checks what it
+/// asks, and returns the updates before it, and the request's ID.
+fn asked(harness: &mut Harness) -> (Vec<SessionUpdate>, Id) {
+    let mut updates = Vec::new();
+    loop {
+        match harness.next() {
+            Ok(Message::Notification(Notification::Update { update, .. })) => {
+                updates.push(update);
+            }
+            Ok(Message::Request {
+                id,
+                request: Request::RequestPermission(asked),
+            }) => {
+                let options: Vec<_> = (asked.options.iter())
+                    .map(|option| (option.id.as_str(), option.kind))
+                    .collect();
+                assert_eq!(
+                    options,
+                    [
+                        ("allow", OptionKind::AllowOnce),
+                        ("reject", OptionKind::RejectOnce)
+                    ]
+                );
+                return (updates, id);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn answer(harness: &mut Harness, asked: Id, outcome: Outcome) {
+    let result = Ok(acp::Answer::RequestPermission(outcome).value());
+    harness.send(&Message::Response { id: asked, result });
+}
+
+#[test]
+fn it_asks_for_a_permission_and_takes_either_answer() {
+    let (mut harness, session, directory) = Harness::open(&empty_directory("ask"));
+    for (option, said) in [("allow", "allowed"), ("reject", "rejected")] {
+        let prompt = harness.prompt(&session, "ask to write it\nput it.txt yes");
+        let (mut updates, asked) = asked(&mut harness);
+        answer(&mut harness, asked, Outcome::Selected(option.to_string()));
+        let (rest, result) = harness.turn(&prompt);
+        assert_eq!(stop_reason(result), "end_turn");
+        updates.extend(rest);
+        let calls = tool_calls(&updates);
+        let (_, title, changes) = &calls[0];
+        assert_eq!(title, "ask to write it");
+        assert_eq!(text(&changes[0]), Some(&*format!("{said} to write it\n")));
+        // A rejected question is the step's answer, and the turn goes on.
+        assert_eq!(calls[1].1, "put it.txt yes");
+        assert!(directory.join("it.txt").exists());
+        fs::remove_file(directory.join("it.txt")).unwrap();
+    }
+    assert!(harness.close().success());
+}
+
+#[test]
+fn a_cancelled_turn_ends_as_cancelled() {
+    let (mut harness, session, directory) = Harness::open(&empty_directory("cancel"));
+    // A cancel while it asks ends the turn at once, as does a question
+    // answered as cancelled, which ACP asks of a client that cancels.
+    for cancel in [true, false] {
+        let prompt = harness.prompt(&session, "ask to write it\nput it.txt yes");
+        let (_, asked) = asked(&mut harness);
+        if cancel {
+            let cancel = Notification::Cancel {
+                session_id: session.clone(),
+            };
+            harness.send(&Message::Notification(cancel));
+        } else {
+            answer(&mut harness, asked, Outcome::Cancelled);
+        }
+        let (_, result) = harness.turn(&prompt);
+        assert_eq!(stop_reason(result), "cancelled");
+        assert!(!directory.join("it.txt").exists());
+    }
+    // The session goes on.
+    let prompt = harness.prompt(&session, "put it.txt yes");
+    assert_eq!(stop_reason(harness.turn(&prompt).1), "end_turn");
+    assert!(harness.close().success());
+}
+
+#[test]
+fn it_sends_its_client_a_request_and_says_the_answer() {
+    let (mut harness, session, _) = Harness::open(&empty_directory("request"));
+    let prompt = harness.prompt(
+        &session,
+        "request fs/read_text_file {\"path\":\"/etc/hostname\"}\nrequest x/y []",
+    );
+    let mut said = Vec::new();
+    for answer in [
+        Ok(Value::Object(vec![(
+            "content".to_string(),
+            Value::String("guest".to_string()),
+        )])),
+        Err(Error {
+            code: Error::METHOD_NOT_FOUND,
+            message: "no".to_string(),
+            data: None,
+        }),
+    ] {
+        let id = loop {
+            match harness.next() {
+                Ok(Message::Notification(Notification::Update { update, .. })) => {
+                    said.push(update);
+                }
+                Err(Refusal::UnknownMethod {
+                    id: Some(id),
+                    method,
+                }) => {
+                    assert!(["fs/read_text_file", "x/y"].contains(&&*method));
+                    break id;
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+        harness.send(&Message::Response { id, result: answer });
+    }
+    let (updates, result) = harness.turn(&prompt);
+    assert_eq!(stop_reason(result), "end_turn");
+    said.extend(updates);
+    let texts: Vec<_> = tool_calls(&said)
+        .iter()
+        .filter_map(|(_, _, changes)| text(&changes[0]).map(str::to_string))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "answered fs/read_text_file {\"content\":\"guest\"}\n",
+            "refused x/y {\"code\":-32601,\"message\":\"no\"}\n",
+        ]
+    );
+    assert!(harness.close().success());
+}
+
+#[test]
+fn it_exits_when_its_input_closes_before_any_session() {
+    let directory = empty_directory("closed");
+    let harness = Harness::start(&directory, &["app-server", "--"]);
+    assert!(harness.close().success());
+}
+
+#[test]
+fn ask_and_request_fail_outside_a_session() {
+    let directory = empty_directory("headless");
+    for prompt in ["ask to write it", "request x/y {}"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_fake-harness"))
+            .args(["-p", "--", prompt])
+            .current_dir(&directory)
+            .env_clear()
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "fake-harness: only a session has a client to ask\n"
+        );
+    }
+}

@@ -220,7 +220,9 @@ impl PassThrough {
                     )),
                     Ok(answer) => {
                         let why = answer.err().map(|why| why.0).unwrap_or_default();
-                        self.fail(format!("the harness's answer to initialize isn't ACP's: {why}"))
+                        self.fail(format!(
+                            "the harness's answer to initialize isn't ACP's: {why}"
+                        ))
                     }
                     Err(error) => {
                         self.fail(format!("the harness refused initialize: {}", error.message))
@@ -238,7 +240,9 @@ impl PassThrough {
                     }
                     Ok(answer) => {
                         let why = answer.err().map(|why| why.0).unwrap_or_default();
-                        self.fail(format!("the harness's answer to session/new isn't ACP's: {why}"))
+                        self.fail(format!(
+                            "the harness's answer to session/new isn't ACP's: {why}"
+                        ))
                     }
                     Err(error) => self.fail(format!(
                         "the harness couldn't start a session: {}",

@@ -1374,7 +1374,10 @@ impl Input {
 /// Sends `update` while `updates` still takes them. The sender is cloned so
 /// that a full queue doesn't block [`converse`] when it takes it away.
 fn pass(updates: &Mutex<Option<SyncSender<Update>>>, update: Update) {
-    let sender = updates.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let sender = updates
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     if let Some(sender) = sender {
         let _ = sender.send(update);
     }
@@ -1416,7 +1419,12 @@ fn run(
         FromHost::Stop(input) => feed(input, Input::Empty, child.id(), stopped),
         FromHost::Session(input, driver, cwd) => {
             let passed = Arc::new(Mutex::new(Some(updates.clone())));
-            feed(input, Input::Session(Arc::clone(&passed)), child.id(), stopped);
+            feed(
+                input,
+                Input::Session(Arc::clone(&passed)),
+                child.id(),
+                stopped,
+            );
             let driver = match driver {
                 Driver::PassThrough => PassThrough::new(&cwd),
             };

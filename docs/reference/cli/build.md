@@ -3,7 +3,7 @@ title: ap build
 description: Build an agent's image from its Agentfile.
 weight: 3
 params:
-  spec: [sources, grants, build, ap-build, agent, seal]
+  spec: [overview, sources, grants, build, ap-build, agent, seal]
 ---
 
 `ap build` reads an Agentfile, and writes the agent's image into your local

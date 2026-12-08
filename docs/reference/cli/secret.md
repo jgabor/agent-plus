@@ -69,8 +69,8 @@ The error names the secret and how the command ended, and never shows what
 it printed. With neither a variable nor a command, the run fails, and the
 error names the secret.
 
-`ap build` reads a `SEAL` value from the same places, once, to encrypt it
-into the image.
+`ap build` reads a `SEAL` value from the same places, to encrypt it into
+the image.
 
 ## Output
 

@@ -24,7 +24,7 @@ ap rm [--force] <agent>
 
 | Option | Meaning |
 |---|---|
-| `--force` | Remove the agent even while its runs have pending changes, and delete those changes |
+| `--force` | Remove the agent even while its runs have pending changes, and delete the pending changes of its finished runs |
 
 ## What it removes
 

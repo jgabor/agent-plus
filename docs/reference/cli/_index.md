@@ -69,7 +69,8 @@ its arguments and options, what it prints, its exit status, and examples.
 | Form | Means |
 |---|---|
 | `<name>` | A value you give, such as an agent's name |
-| `[...]` | It is optional |
+| `[...]` | It is optional. A word alone in brackets, such as `[path]`, is a value you give |
+| `[options]` | Any of the options the page lists |
 | `a \| b` | One or the other |
 | `...` after an argument | You can give more than one |
 

@@ -43,8 +43,9 @@ a new branch, `ap/<agent>/<run>`.
   started. If the agent's history no longer descends from that commit, or
   your repository had no commits, the branch is the agent's history as it
   stands.
-- When the agent made no commit and left nothing uncommitted, there is no
-  branch.
+- When the agent's `HEAD` names no commit, or is still at the commit
+  yours was at when the run started, and the agent left nothing
+  uncommitted, there is no branch.
 - A file the agent never changed or removed is in the last commit as the
   agent's `HEAD` holds it. So a change you made to it during the run isn't
   part of the branch.
@@ -86,7 +87,7 @@ whose `.git` is a file, and a share with a repository above or below it.
 
 Some files stay out in both cases:
 
-- Nothing at or beneath a path named `.git`, in any case and in any
+- Nothing at or beneath a path named `.git`, whatever its case, in any
   repository, nested ones included.
 - Nothing at or beneath a directory that looks like a bare repository to
   git, whether you or the agent made it.

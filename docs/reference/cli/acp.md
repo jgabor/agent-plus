@@ -3,7 +3,7 @@ title: ap acp
 description: Serve an agent to an editor over the Agent Client Protocol.
 weight: 19
 params:
-  spec: [ap-acp, ap-api]
+  spec: [ap-acp, ap-api, sessions, turns, questions]
 ---
 
 `ap acp` lets an editor that speaks the

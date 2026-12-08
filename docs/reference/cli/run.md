@@ -185,6 +185,9 @@ and its network. It goes on when `ap run` resumes.
   URL that starts with `https://` and a host. On yes, it opens the URL
   with your host's opener. When the URL names a callback on `localhost`,
   as sign-in pages do, `ap` forwards that one connection into the guest.
+  It binds that port on your host's `127.0.0.1`, and relays the
+  connection without reading it, so the guest can see cookies your
+  browser holds for other apps on `localhost`.
 - When the run ends, it lists on standard error the hosts that `NETWORK`
   blocked, each with the rule that would allow it, up to 100 hosts. It
   never asks during the run, and never adds a rule itself.

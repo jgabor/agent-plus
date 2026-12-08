@@ -484,7 +484,7 @@ impl Message {
                 }
             }
         };
-        let text = fields::write(&message.into()).ok_or(Refusal::NotJson)?;
+        let text = extensions::json::line(&message.into()).ok_or(Refusal::NotJson)?;
         match text.len() {
             0..=MAX_MESSAGE => Ok(text),
             _ => Err(Refusal::TooLong),

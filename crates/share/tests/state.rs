@@ -639,3 +639,16 @@ fn an_fsync_syncs_the_records_that_keep_what_it_syncs() {
     let (mut guest, synced) = Guest::syncing(names_root(&kept, &run, &["x", "y"]));
     check_syncs(&mut guest, &synced, "", &kept);
 }
+
+// Linux answers an fsync of a directory that is gone, so a directory that
+// another run replaced with a file answers too.
+#[test]
+fn an_fsync_of_a_directory_the_other_server_replaced_answers() {
+    let dir = state("fsync-replaced");
+    let (mut one, mut two) = (serve(&dir), serve(&dir));
+    let made = one.mkdir(1, b"made").unwrap();
+    let listing = one.opendir(made).unwrap();
+    assert_eq!(two.remove(RMDIR, 1, b"made"), 0);
+    two.create(1, b"made", 0).unwrap();
+    assert_eq!(one.fsync(FSYNCDIR, made, listing), 0);
+}

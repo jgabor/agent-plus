@@ -1869,7 +1869,7 @@ impl Cow {
         let path = join(&self.directory(parent)?, name.to_bytes());
         match self.view(&path) {
             Ok(_) => return Err(libc::EEXIST),
-            Err(libc::ENOENT) => {}
+            Err(libc::ENOENT | libc::ENOTDIR) => {}
             Err(error) => return Err(error),
         }
         self.make_parents(&path)?;
@@ -2490,8 +2490,9 @@ impl Cow {
                 });
                 match dir {
                     Ok(dir) => sync(dir.as_fd(), data_only)?,
-                    // The agent made nothing there, or removed it.
-                    Err(libc::ENOENT) => {}
+                    // The agent made nothing there, or removed it. In a share
+                    // of kept state, another run may have put a file there.
+                    Err(libc::ENOENT | libc::ENOTDIR) => {}
                     Err(error) => return Err(error),
                 }
             }

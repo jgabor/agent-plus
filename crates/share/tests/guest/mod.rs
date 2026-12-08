@@ -30,9 +30,11 @@ pub const OPEN: u32 = 14;
 pub const READ: u32 = 15;
 pub const STATFS: u32 = 17;
 pub const RELEASE: u32 = 18;
+pub const FSYNC: u32 = 20;
 pub const INIT: u32 = 26;
 pub const OPENDIR: u32 = 27;
 pub const READDIR: u32 = 28;
+pub const FSYNCDIR: u32 = 30;
 pub const BATCH_FORGET: u32 = 42;
 pub const WRITES: [u32; 17] = [
     4, 6, 8, 9, 10, 11, 12, 13, 16, 21, 24, 35, 43, 45, 47, 48, 51,
@@ -690,9 +692,6 @@ pub fn state(label: &str) -> State {
     fs::create_dir_all(&dir).unwrap();
     State(dir)
 }
-
-pub const FSYNC: u32 = 20;
-pub const FSYNCDIR: u32 = 30;
 
 /// The device and inode of each file a server synced since they were last
 /// taken.

@@ -15,7 +15,8 @@ set -eu
 # Ubuntu 24.04's git is 2.43, older than the one that the tests comparing with
 # git agree with. This PPA has git's newest stable release.
 sudo add-apt-repository --yes ppa:git-core/ppa
-sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends git
+sudo DEBIAN_FRONTEND=noninteractive \
+  apt-get install --yes --no-install-recommends git
 
 # Opens KVM to the user, for the VMM.
 echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
@@ -36,6 +37,6 @@ sudo loginctl enable-linger "$(id -un)"
 # The repository is public, so the clone needs no credentials.
 git clone https://github.com/jgabor/agent-plus.git "$HOME/agent-plus"
 cd "$HOME/agent-plus"
-# The toolchain, components, and targets that rust-toolchain.toml pins. The
-# image's rustup lives outside ~/.cargo, so it mustn't update itself.
+# The toolchain, components, and targets that rust-toolchain.toml pins. rustup
+# would update itself in ~/.cargo, where the image's rustup isn't, and fail.
 rustup toolchain install --profile minimal --no-self-update

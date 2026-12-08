@@ -967,9 +967,13 @@ pub fn standing_in(repo: &Repo) -> Command {
 
 /// A command that a merge starts, and that outlives its parent: it ignores
 /// hangups, and nothing waits for it. It writes its process id to `stray`.
+/// It runs past the longest a test waits for the merge, `HUNG`, and past the
+/// wait for it to stop, so a stray that the merge leaves running fails the
+/// test, and doesn't end in time on its own.
 pub fn stray(repo: &Repo) -> String {
     format!(
-        "(trap '' HUP; exec sleep 30) </dev/null >/dev/null 2>&1 & echo $! > '{}/stray'",
+        "(trap '' HUP; exec sleep {}) </dev/null >/dev/null 2>&1 & echo $! > '{}/stray'",
+        (HUNG + common::LIMIT).as_secs(),
         repo.bin.display()
     )
 }
@@ -979,17 +983,17 @@ pub fn stray_pid(repo: &Repo) -> Option<String> {
     text.ends_with('\n').then(|| text.trim().to_string())
 }
 
-/// A killed process needs a moment to die, so this waits a little for it.
+/// A killed process needs a moment to die, so this waits for it. When the
+/// wait fails, it kills the process. It never kills one that it saw stop,
+/// since another process may have its id by then.
 #[track_caller]
 pub fn assert_stray_stopped(repo: &Repo) {
     let pid = stray_pid(repo).expect("the stray command never started");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while common::running(&pid) {
-        if Instant::now() > deadline {
-            let _ = Command::new("kill").args(["-KILL", &pid]).status();
-            panic!("the stray command, process {pid}, kept running");
-        }
-        thread::sleep(Duration::from_millis(50));
+    let why = format!("the stray command, process {pid}, kept running");
+    let waited = std::panic::catch_unwind(|| common::wait_until(&why, || !common::running(&pid)));
+    if let Err(failure) = waited {
+        let _ = Command::new("kill").args(["-KILL", &pid]).status();
+        std::panic::resume_unwind(failure);
     }
 }
 

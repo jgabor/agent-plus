@@ -43,8 +43,8 @@ refused, it exits with status 125.
 
 ## Interactive and headless runs
 
-A run is headless when it has a prompt, and interactive when it has none.
-The prompt comes from the Agentfile's
+A run is headless when it has a non-empty prompt, and interactive when it
+has none. The prompt comes from the Agentfile's
 [`PROMPT`](../reference/agentfile/_index.md), or from `-p` on the command
 line, which replaces it for that run.
 
@@ -90,8 +90,9 @@ directory runs without asking you to review it, and outside Codex's sandbox.
 ## Inside the VM
 
 The harness runs as `agent`, a user without root, whose home is
-`/home/agent`. The guest environment in the
-[reference](../reference/_index.md) lists where things are.
+`/home/agent`.
+[The host and the guest](../get-started/concepts.md#the-host-and-the-guest)
+lists where things are.
 
 Each VM has 512 MiB of memory. What the agent writes outside its shares and
 its persisted state, `/tmp` included, is kept in that memory, up to 256 MiB
@@ -200,12 +201,12 @@ Ending `ap attach` never ends the run.
 
 ## Your terminal
 
-An interactive run draws on your terminal, so `ap` filters what the guest
-sends to it. It removes escape sequences that read or write your clipboard,
-that make your terminal reply with text the guest chose, or that drive
-kitty's remote control, which can run programs on your machine. Queries that
-only report your terminal's own state, such as the cursor's position, pass
-through, because full-screen programs wait for the answers.
+`ap` filters what the guest sends to your terminal. It removes escape
+sequences that read or write your clipboard, that make your terminal reply
+with text the guest chose, or that drive kitty's remote control, which can
+run programs on your machine. Queries that only report your terminal's own
+state, such as the cursor's position, pass through, because full-screen
+programs wait for the answers.
 
 `ap` also asks you some questions on the bottom line of your terminal, such
 as whether to open a sign-in page that the guest asks for. The first key you

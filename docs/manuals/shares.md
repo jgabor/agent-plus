@@ -118,7 +118,7 @@ Everything else changes for real, including files your tools run later, such
 as build scripts and hooks kept in the working tree. Protect them with
 `PERMISSIONS`.
 
-## Narrowing access with PERMISSIONS
+## Narrowing access with `PERMISSIONS`
 
 [`PERMISSIONS`](../reference/agentfile/_index.md) decides which files in
 shares and in persisted state the agent can read and write:
@@ -136,8 +136,8 @@ the agent started.
 
 - Everything is allowed until a rule says otherwise. A rule covers its path
   and everything under it, and there are no wildcards.
-- The most specific rule wins. For the same path, a `-` rule and a `+` rule
-  resolve to deny.
+- The most specific rule wins. For the same path and access, a `-` rule and
+  a `+` rule resolve to deny.
 - A relative path resolves against the working directory, so `.env` means
   the project the agent works in. When `--share` moves the working
   directory, a relative rule applies in both places, so `--share` can't lift
@@ -163,7 +163,7 @@ changes a file in the share, even if it changes the file back.
 The next run starts from your files as they are, not from the changes you
 haven't applied.
 
-## Reviewing with ap diff
+## Reviewing with `ap diff`
 
 ```sh
 ap diff reviewer
@@ -183,7 +183,7 @@ are now, in the form `git diff` prints. It works during a run too.
 
 It uses no pager and no color, and exits 0 whether anything changed or not.
 
-## Applying with ap apply
+## Applying with `ap apply`
 
 ```sh
 ap apply reviewer
@@ -230,7 +230,7 @@ Whenever `ap` reads git state that an agent wrote, it reads it with its own
 code, and never runs that repository's hooks or uses its config. `ap apply`
 exits 1 when anything stays pending.
 
-## Discarding with ap discard
+## Discarding with `ap discard`
 
 ```sh
 ap discard reviewer

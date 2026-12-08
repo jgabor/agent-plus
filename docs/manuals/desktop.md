@@ -143,7 +143,8 @@ ap attach k3x9q2mf --gui
 
 - On Linux, the window needs a Wayland session. Without one, `--gui` fails
   with status 125 before the run starts. It fails the same way for an agent
-  whose tier isn't `desktop`, and names the tier.
+  whose tier isn't `desktop`, and names the tier. `ap attach --gui` fails
+  the same way.
 - If the window can't open, `ap` says why, and the run goes on without it.
   `ap attach` stays attached.
 - The window's title is the agent's name and the run's name, such as
@@ -175,4 +176,4 @@ After v0.1.0:
 - [`ap run`](../reference/cli/_index.md) and
   [`ap attach`](../reference/cli/_index.md) in the command reference, for
   `--gui`
-- The host requirements in the [reference](../reference/_index.md)
+- [Install ap](../get-started/install.md), for what your host needs

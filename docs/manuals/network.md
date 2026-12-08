@@ -134,13 +134,14 @@ from the Agentfile run in the guest.
 
 Cloud metadata services hand out credentials, so a host rule, a URL rule, or
 a harness host never allows a connection to a cloud metadata address, such
-as one in `169.254.0.0/16`. Only an IP rule, or the default, decides those.
-Under `NETWORK -`, a name you allow can't lead the agent to your cloud's
-metadata service unless an IP rule allows its address.
+as one in `169.254.0.0/16`. Only an IP rule, or the default, can allow one,
+though a `-` host or URL rule still denies it. Under `NETWORK -`, a name you
+allow can't lead the agent to your cloud's metadata service unless an IP
+rule allows its address.
 [SPEC.md](https://github.com/jgabor/agent-plus/blob/main/SPEC.md#network)
 lists the addresses.
 
-## How ap enforces the rules
+## How `ap` enforces the rules
 
 - **Names.** The resolver answers a name only if some rule, or the default,
   could allow a connection to it, and says that any other name doesn't
@@ -166,7 +167,7 @@ lists the addresses.
   is blocked, so clients fall back to TCP. **ICMP** isn't carried, so `ping`
   gets no reply.
 
-## What NETWORK can't stop
+## What `NETWORK` can't stop
 
 - Under `NETWORK +`, a `-` rule for a name is best effort, because a client
   that connects to an IP address without a name meets only the IP rules.

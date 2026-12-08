@@ -4,7 +4,7 @@ description: How the harness signs in, and how an agent uses secrets.
 weight: 5
 params:
   spec: [variables, grants, run, ap-init, ap-secret, sessions, mcp, env,
-    secret, seal, auth, persist, agents-calling-agents]
+    secret, seal, auth, persist, agents-calling-agents, example]
 ---
 
 An agent needs credentials for two things. Its harness signs in to its model
@@ -99,7 +99,7 @@ key you type answers. On yes, the page opens in your host's browser.
 This works the same for an MCP server's OAuth page. It needs no grant,
 because it happens only for a page you confirmed, and only once.
 
-## Credentials for tools: SECRET
+## Credentials for tools: `SECRET`
 
 ```
 SECRET GITHUB_TOKEN
@@ -185,7 +185,7 @@ proxy can't put in a header, such as AWS request signing keys and SSH keys.
 ### Secrets in MCP servers
 
 An MCP server's configuration can name a secret with `${VAR}`, which
-resolves in the guest's environment, to the placeholder. A server whose
+resolves to the placeholder in the guest's environment. A server whose
 `.mcp.json` sends this header
 
 ```json
@@ -211,7 +211,7 @@ a run, the agent can still call the bound hosts with it, and do anything the
 token allows there. Narrow what it can reach with `NETWORK` URL rules, as
 [The network](network.md) explains.
 
-## Handing over an agent with SEAL
+## Handing over an agent with `SEAL`
 
 `SEAL` puts a credential into the image, encrypted, so that you can hand a
 working agent to someone:
@@ -235,7 +235,7 @@ SEAL DEPLOY_TOKEN @deploy.example.com
 
 A name can be a `SECRET` or a `SEAL`, not both.
 
-## Keep credentials out of ENV
+## Keep credentials out of `ENV`
 
 [`ENV`](../reference/agentfile/_index.md) sets environment variables that
 every process in the VM can read, so it is never the place for a credential.

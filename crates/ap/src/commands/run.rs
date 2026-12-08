@@ -1223,13 +1223,19 @@ impl<O: Write, E: Write> Asked<O, E> {
 /// before column `columns`, the last, so that it never wraps or scrolls.
 /// The cursor and how text is drawn are saved first, and put back after.
 /// In between, the cursor's position counts from the top of the screen, and
-/// text is drawn plainly, in ASCII, whatever the guest set.
+/// text is drawn in ASCII, white on black, whatever the guest set. The
+/// colors are exact, because the guest can redefine your terminal's default
+/// colors (OSC 10 and 11) and its palette (OSC 4), and could make the text
+/// one color with what is behind it.
 fn bottom_line(row: u16, text: &str, columns: u16) -> String {
     let shown: String = text
         .chars()
         .take(columns.saturating_sub(1).into())
         .collect();
-    format!("\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K{shown}\x1b8")
+    format!(
+        "\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
+         \x1b[38;2;255;255;255;48;2;0;0;0m{shown}\x1b8"
+    )
 }
 
 /// Writes output to the run's log, then shows it on `terminal`, so that
@@ -2862,9 +2868,12 @@ mod tests {
         columns: 80,
     };
 
-    /// Row `row`, cleared, with `text` drawn plainly on it.
+    /// Row `row`, cleared, with `text` drawn white on black on it.
     fn on_row(row: u16, text: &str) -> String {
-        format!("\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K{text}\x1b8")
+        format!(
+            "\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
+             \x1b[38;2;255;255;255;48;2;0;0;0m{text}\x1b8"
+        )
     }
 
     /// The bottom row of [`SIZE`], cleared, with `text` on it.
@@ -2908,6 +2917,36 @@ mod tests {
         assert!(!asking.answer(b"y"));
         asking.show(false, b"after");
         assert_eq!(stdout.take(), "after");
+    }
+
+    // spec(Run): The question is white on black, in exact colors that output from the guest can't change, so that the guest can't hide it.
+    #[test]
+    fn the_question_is_in_colors_the_guest_can_t_redefine() {
+        let (stdout, stderr) = (Sent::default(), Sent::default());
+        let asking = Asking::new(stdout.clone(), stderr, None);
+        // The guest sets your terminal's default foreground and background
+        // to one color, which reaches your terminal.
+        let one_color = b"\x1b]10;#1e1e1e\x07\x1b]11;#1e1e1e\x07";
+        asking.show(false, &Filter::default().push(one_color));
+        assert_eq!(stdout.take().as_bytes(), one_color);
+
+        let url = "https://example.com/";
+        asking.ask(url.as_bytes(), SIZE);
+        let line = stdout.take();
+        let question = format!("ap: open in your browser? [y/N] {url}");
+        let (before, _) = line.split_once(&question).unwrap();
+        // The last sequence before the text sets both colors exactly, and
+        // they differ.
+        let (_, last) = before.rsplit_once("\x1b[").unwrap();
+        let colors: Option<Vec<u8>> = (last.strip_suffix('m'))
+            .and_then(|colors| colors.split(';').map(|n| n.parse().ok()).collect());
+        assert!(
+            matches!(
+                colors.as_deref(),
+                Some([38, 2, r, g, b, 48, 2, r2, g2, b2]) if (r, g, b) != (r2, g2, b2)
+            ),
+            "{line:?}"
+        );
     }
 
     #[test]

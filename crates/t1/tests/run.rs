@@ -1230,7 +1230,7 @@ fn ap_run_asks_you_before_it_opens_a_url_that_the_guest_asks_it_to() {
     let question = format!("ap: open in your browser? [y/N] {url}");
     let shown = &question[..79];
     let screen = run.wait_for(shown);
-    let bottom = "\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[24;1H\x1b[2K";
+    let bottom = "\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[24;1H\x1b[2K\x1b[38;2;255;255;255;48;2;0;0;0m";
     let line = format!("{bottom}{shown}\x1b8");
     assert!(screen.contains(&line), "{screen:?}");
     assert!(!opened.exists());
@@ -1434,7 +1434,8 @@ fn ask(scratch: &Scratch, run: &mut Interactive, name: &str, url: &str, asked: u
         screen.matches(question).count() == asked
     });
     run.controller.write_all(&[key]).unwrap();
-    let cleared = "\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[24;1H\x1b[2K\x1b8";
+    let cleared =
+        "\x1b7\x1b[?6l\x1b[0m\x1b(B\x0f\x1b[24;1H\x1b[2K\x1b[38;2;255;255;255;48;2;0;0;0m\x1b8";
     run.wait_until("the answer", |screen| {
         screen.matches(cleared).count() == asked
     });

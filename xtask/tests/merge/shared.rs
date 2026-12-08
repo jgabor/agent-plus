@@ -735,6 +735,9 @@ pub fn assert_refused(repo: &Repo, output: &Output, message: &str) {
     assert!(!repo.calls().contains("git push"), "{}", repo.calls());
 }
 
+/// The digest of each layer that the fake `gh` says a release holds.
+pub const LAYER_DIGEST: &str = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1";
+
 /// When the fake `gh` says auto-merge was armed, unless the PR's `armed-`
 /// file names a time. It comes before every comment the fake posts.
 const ARMED_AT: &str = "2026-01-01T00:00:00Z";
@@ -765,8 +768,10 @@ impl Repo {
     /// posted on each commit, and gives it back when asked for that commit's
     /// status. It posts a comment with `post_comment`, at the next minute of
     /// `clock`. A PR whose branch is gone has the head that its `head-` file
-    /// names, as GitHub keeps it. `STAND_IN_PROOF` stands in for the proof's
-    /// cargo work, as its own comment says.
+    /// names, as GitHub keeps it. Each workflow run that it lists has passed,
+    /// and each release holds a layer whose digest is `LAYER_DIGEST`.
+    /// `STAND_IN_PROOF` stands in for the proof's cargo work, as its own
+    /// comment says.
     fn write_tools(&self) {
         let bin = self.bin.display();
         let prelude = format!(
@@ -853,6 +858,8 @@ maybe_kill before
     if [ -f '{bin}/status-fails' ]; then echo 'no status' >&2; exit 1; fi
     if [ -f '{bin}/pending-fails' ] && [ "$6" = state=pending ]; then echo 'no pending' >&2; exit 1; fi
     printf '{{"statuses":[{{"context":"xtask/gate","state":"%s","description":"%s"}}]}}\n' "${{6#state=}}" "${{10#description=}}" > "{bin}/status-${{4##*/}}" ;;
+  "api repos/"*/actions/runs*) echo '{{"workflow_runs":[{{"status":"completed","conclusion":"success","html_url":"https://github.com/o/r-guest/actions/runs/1"}}]}}' ;;
+  "api repos/"*/releases/tags/*) echo '{{"assets":[{{"name":"compositor.erofs","digest":"sha256:{LAYER_DIGEST}"}}]}}' ;;
   "api repos/"*/comments) case "$*" in *@json*) cat '{bin}/pr-acceptances' ;; *) cat '{bin}/pr-comments' ;; esac 2>/dev/null
     exit 0 ;;
   "api repos/"*) if [ -f '{bin}/status-read-fails' ]; then echo 'no status to read' >&2; exit 1; fi

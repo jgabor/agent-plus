@@ -1,0 +1,191 @@
+//! A merge whose rebase finds that `main` pinned another layer of the
+//! compositor while the PR waited.
+
+use super::*;
+
+/// A check like the one in `crates/erofs/tests/round_trip.rs`. The pin holds
+/// the compositor built here when its `sources` is what `compositor.txt`
+/// holds, its lines joined. Otherwise it names the `sources` that the pin
+/// needs, as that check does.
+const PIN_CHECK: &str = r#"#[test]
+fn the_pinned_compositor_layer_holds_the_compositor_built_here() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+    let here: String = read("compositor.txt").lines().collect();
+    let pin = read("guest/os/pin.toml");
+    assert!(
+        pin.contains(&format!("sources = \"{here}\"")),
+        "publish the layer again, and pin it in guest/os/pin.toml, with `sources = \"{here}\"`"
+    );
+}
+"#;
+
+/// A pin of the desktop layer, and of the compositor's layer `version`.
+fn pin(version: &str, sha256: &str, sources: &str) -> String {
+    format!(
+        "# The layers.\n[desktop]\nversion = \"13-ap.1\"\n\n[compositor]\nversion = \"{version}\"\nurl = \"https://github.com/o/r-guest/releases/download/os-compositor-{version}/compositor.erofs\"\nsha256 = \"{sha256}\"\n# What the compositor is built from.\nsources = \"{sources}\"\n"
+    )
+}
+
+/// The guest's repository, as GitHub would hold it: `os/source.txt` on
+/// `main`, and a tag for each of `versions` of the compositor's layer. Gives
+/// the settings that send git there in place of GitHub.
+fn guest(repo: &Repo, versions: &[&str]) -> [(String, String); 3] {
+    let parent = repo.root.parent().unwrap();
+    let work = parent.join("guest-work");
+    let git = |directory: &Path, args: &[&str]| {
+        let output = repo
+            .command("git")
+            .current_dir(directory)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+    };
+    common::write(
+        &work,
+        "os/source.txt",
+        "repository = https://github.com/o/r\ncommit = 0\n",
+    );
+    git(&work, &["init", "-q", "-b", "main"]);
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "Build"]);
+    for version in versions {
+        git(&work, &["tag", &format!("os-compositor-{version}")]);
+    }
+    let bare = parent.join("guest/r-guest.git");
+    let (work, bare) = (work.display().to_string(), bare.display().to_string());
+    git(parent, &["clone", "-q", "--bare", &work, &bare]);
+    [
+        ("GIT_CONFIG_COUNT".to_string(), "1".to_string()),
+        (
+            "GIT_CONFIG_KEY_0".to_string(),
+            format!("url.{}/guest/.insteadOf", parent.display()),
+        ),
+        (
+            "GIT_CONFIG_VALUE_0".to_string(),
+            "https://github.com/o/".to_string(),
+        ),
+    ]
+}
+
+/// What git prints for `args` in the guest's repository.
+fn in_guest(repo: &Repo, args: &[&str]) -> String {
+    let bare = repo.root.parent().unwrap().join("guest/r-guest.git");
+    let output = repo
+        .command(real("git"))
+        .arg("--git-dir")
+        .arg(bare)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+    stdout(&output).trim().to_string()
+}
+
+/// A branch that changes the compositor and pins its own layer, `13-ap.2`,
+/// while `main` gained another change to it and its layer, `13-ap.3`. The
+/// guest's repository has both, and the settings that send git there.
+fn racing(name: &str) -> (Repo, [(String, String); 3]) {
+    let base = record(0, 1, "");
+    let erofs = common::manifest("erofs");
+    let first = pin("13-ap.1", "a1", "aa00ff");
+    let ours = pin("13-ap.2", "a2", "aa00cc");
+    let repo = Repo::with(
+        name,
+        &[
+            ("harness/ledger/3.toml", base.as_str()),
+            ("crates/erofs/Cargo.toml", erofs.as_str()),
+            ("crates/erofs/src/lib.rs", ""),
+            ("crates/erofs/tests/round_trip.rs", PIN_CHECK),
+            ("compositor.txt", "aa\n00\nff\n"),
+            ("guest/os/pin.toml", first.as_str()),
+        ],
+        &[("compositor.txt", "aa\n00\ncc\n")],
+    );
+    // The branch pins its layer in a commit of its own, as a worker does.
+    repo.change_branch("guest/os/pin.toml", &ours);
+    // Another PR that changed the compositor merged first, with its own layer.
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("compositor.txt", "bb\n00\nff\n");
+    repo.write("guest/os/pin.toml", &pin("13-ap.3", "a3", "bb00ff"));
+    repo.commit();
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["checkout", "-q", BRANCH]);
+    repo.forget_calls();
+    let settings = guest(&repo, &["13-ap.1", "13-ap.2", "13-ap.3"]);
+    (repo, settings)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_compositor_layer_that_main_replaced_is_published_again_from_the_rebased_branch() {
+    let (repo, settings) = racing("layer");
+    let output = repo.output(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .args(["merge", "9"])
+            .envs(settings),
+    );
+    assert_merged(&repo, &output);
+
+    // The layer is built from the branch rebased onto `main`, which the merge
+    // pushed first, and the commit above it pins the layer. The branch's own
+    // pin went in the rebase.
+    let merged = fs::read_to_string(repo.bin.join("merged")).unwrap();
+    let built = repo.origin(&["rev-parse", &format!("{}~2", merged.trim())]);
+    let main = repo.origin(&["rev-parse", "refs/heads/main"]);
+    assert_eq!(repo.origin(&["rev-parse", &format!("{built}~1")]), main);
+    let tag = "refs/tags/os-compositor-13-ap.4";
+    let source = in_guest(&repo, &["show", &format!("{tag}:os/source.txt")]);
+    assert_eq!(
+        source,
+        format!("repository = https://github.com/o/r\ncommit = {built}")
+    );
+    assert_eq!(
+        in_guest(&repo, &["rev-parse", "refs/heads/main"]),
+        in_guest(&repo, &["rev-parse", &format!("{tag}^{{commit}}")])
+    );
+    let pinned = repo.origin(&["show", &format!("{}~1:guest/os/pin.toml", merged.trim())]);
+    assert_eq!(pinned, pin("13-ap.4", LAYER_DIGEST, "bb00cc").trim_end());
+    let changed = repo.origin(&[
+        "diff",
+        "--name-only",
+        &built,
+        &format!("{}~1", merged.trim()),
+    ]);
+    assert_eq!(changed, "guest/os/pin.toml");
+
+    // The PR showed the rebased branch while the layer was built.
+    assert!(
+        posts(&repo).contains(&(
+            built.clone(),
+            "pending Waiting: the compositor's layer".to_string()
+        )),
+        "{:?}",
+        posts(&repo)
+    );
+}
+
+/// The checks before the slot read the tree that merging the branch makes,
+/// even when its pin conflicts, so a PR that would fail them publishes no
+/// layer.
+#[test]
+fn a_pin_that_conflicts_still_fails_early_and_publishes_nothing() {
+    let (repo, settings) = racing("layer-early");
+    repo.set_pr(&Pr {
+        body: "Closes #7.\n\nHill: none\n",
+        ..Pr::default()
+    });
+    let before = repo.head();
+    let output = repo.output(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .args(["merge", "9"])
+            .envs(settings),
+    );
+    assert_refused(&repo, &output, "Hill: none");
+    assert_eq!(last_post(&repo), "failure Failed: hill-line");
+    assert_eq!(repo.head(), before);
+    assert!(!repo.calls().contains("ls-remote"), "{}", repo.calls());
+    let tags = in_guest(&repo, &["tag", "--list"]);
+    assert!(!tags.contains("13-ap.4"), "{tags}");
+}

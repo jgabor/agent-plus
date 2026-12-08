@@ -1,5 +1,6 @@
-//! A merge's steps, the counts it compares, and `prepare`. What the programs
-//! of the merge tests share is in merge/shared.rs.
+//! A merge's steps, the counts it compares, the compositor's layer, and
+//! `prepare`. What the programs of the merge tests share is in
+//! merge/shared.rs.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -16,6 +17,9 @@ mod basics;
 
 #[path = "merge/counts.rs"]
 mod counts;
+
+#[path = "merge/layer.rs"]
+mod layer;
 
 #[path = "merge/prepare.rs"]
 mod prepare;

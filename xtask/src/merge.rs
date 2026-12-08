@@ -10,7 +10,9 @@ use crate::accepts::{
 };
 use crate::forge::{Gh, PullRequest};
 use crate::lock::{self, Hold};
-use crate::{Problem, Verdict, base, bench, group, journey, ledger, testrun, waits, workspace};
+use crate::{
+    Problem, Verdict, base, bench, group, journey, layer, ledger, testrun, waits, workspace,
+};
 use std::env;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -220,6 +222,14 @@ fn sequence(
     if !rebase(&tree.path, &fetched.main)? {
         return unproven("the branch doesn't rebase onto `main`. Rebase it by hand, and push it");
     }
+    let pushed = pin_the_layer(
+        &tree.path,
+        &gh,
+        &status,
+        &slot,
+        &pr.head_ref,
+        &fetched.branch,
+    )?;
     let gated = head(&tree.path)?;
     let scoring = Scoring {
         number,
@@ -290,14 +300,7 @@ fn sequence(
     let message = format!("Record issue {issue} in the ledger");
     base::git_text(&tree.path, &["commit", "-q", "-m", &message])?;
     let recorded = head(&tree.path)?;
-    let lease = format!(
-        "--force-with-lease=refs/heads/{}:{}",
-        pr.head_ref, fetched.branch
-    );
-    let target = format!("HEAD:refs/heads/{}", pr.head_ref);
-    // A push that landed but failed all the same is up to date the second
-    // time.
-    again(|| base::git_text(&tree.path, &["push", "-q", &lease, "origin", &target]))?;
+    push(&tree.path, &pr.head_ref, &pushed)?;
     status.on(&recorded);
     let changed = base::git_text(&tree.path, &["diff", "--name-only", &gated, &recorded])?;
     if changed.trim() != path {
@@ -1860,13 +1863,69 @@ fn record_at(root: &Path, commit: &str, issue: u64) -> Result<bool, Problem> {
 }
 
 /// Whether the rebase worked. A failed one is left for the worktree's removal
-/// to clean up, so the branch on GitHub never sees it.
+/// to clean up, so the branch on GitHub never sees it. Where only the pin of
+/// the compositor's layer conflicts, it takes `main`'s, which the merge
+/// publishes again if it must, and skips a commit that only pinned the
+/// branch's.
 fn rebase(tree: &Path, main: &str) -> Result<bool, Problem> {
-    let output = base::git(tree, &["rebase", "-q", main])?;
+    let mut output = base::git(tree, &["rebase", "-q", main])?;
+    while !output.status.success() && layer::take_mains_table(tree)? {
+        let unchanged = base::git(tree, &["diff", "--cached", "--quiet"])?;
+        let step = if unchanged.status.success() {
+            "--skip"
+        } else {
+            "--continue"
+        };
+        output = base::git(tree, &["-c", "core.editor=true", "rebase", step])?;
+    }
     if !output.status.success() {
         eprintln!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }
     Ok(output.status.success())
+}
+
+/// Makes the rebased tree's pin of the compositor's layer hold the compositor
+/// it builds, if it doesn't, as when `main` pinned another layer while the PR
+/// waited. It publishes the layer from the rebased head, and pins it in a
+/// commit above. The layer's build fetches that head from GitHub, so it is
+/// pushed first, and the PR shows it from then on. Gives the head of the
+/// branch on GitHub, which `was` names until then.
+fn pin_the_layer(
+    tree: &Path,
+    gh: &Gh,
+    status: &Status,
+    slot: &Hold,
+    branch: &str,
+    was: &str,
+) -> Result<String, Problem> {
+    if !layer::pinned(tree) {
+        return Ok(was.to_string());
+    }
+    report_place(true)?;
+    let place = lock::place(tree, Some(slot))?.share()?;
+    report_place(false)?;
+    let sources = layer::wanted_sources(tree)?;
+    drop(place);
+    let Some(sources) = sources else {
+        return Ok(was.to_string());
+    };
+    let built = head(tree)?;
+    push(tree, branch, was)?;
+    status.on(&built);
+    status.waits("the compositor's layer");
+    layer::publish(gh, tree, &built, &sources)?;
+    status.goes_on();
+    Ok(built)
+}
+
+/// Pushes the tree's head to the PR's branch, unless the branch has moved
+/// from `was`. A push that landed but failed all the same is up to date the
+/// second time.
+fn push(tree: &Path, branch: &str, was: &str) -> Result<(), Problem> {
+    let lease = format!("--force-with-lease=refs/heads/{branch}:{was}");
+    let target = format!("HEAD:refs/heads/{branch}");
+    again(|| base::git_text(tree, &["push", "-q", &lease, "origin", &target]))?;
+    Ok(())
 }
 
 /// What the check before the slot found.
@@ -1906,16 +1965,19 @@ fn before_the_slot(
     } else {
         branch.clone()
     };
-    // A conflict is for the rebase under the slot to report.
-    let merged = base::git(root, &["merge-tree", "--write-tree", main, &head])?;
-    if !merged.status.success() {
+    // A conflict is for the rebase under the slot to report, except in the
+    // pin of the compositor's layer, which the rebase can resolve. The tree
+    // has the conflict in that file, which the checks here don't read.
+    let args = ["merge-tree", "--write-tree", "--name-only", "--no-messages"];
+    let merged = base::git(root, &[&args[..], &[main, &head]].concat())?;
+    let text = String::from_utf8_lossy(&merged.stdout);
+    let (tree, conflicted) = text.split_once('\n').unwrap_or_default();
+    if !merged.status.success() && conflicted.trim_end() != layer::PIN {
         return Ok(Before::Goes {
             waiting: Vec::new(),
             recorded,
         });
     }
-    let merged = String::from_utf8_lossy(&merged.stdout);
-    let tree = merged.lines().next().unwrap_or_default();
     let waiting = waits::reasons(root, main, tree, actions)?;
     let body = &pr.body;
     let Some(failed) = fails_early(root, main, tree, &waiting, number, body, mode)? else {

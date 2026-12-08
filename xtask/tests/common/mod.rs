@@ -168,6 +168,41 @@ pub fn state(pid: &str) -> String {
     after.split_whitespace().next().unwrap().to_string()
 }
 
+/// Whether process `pid` runs, as `ps` says on Linux and macOS alike.
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+pub fn running(pid: &str) -> bool {
+    ps_stat(pid).is_some_and(|stat| alive(&stat))
+}
+
+/// The state of process `pid` as `ps` reads it, such as `Ss`, or `None` when
+/// the process is gone. `ps` exits 1 and says nothing when it is gone, and
+/// says why when it can't look.
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+pub fn ps_stat(pid: &str) -> Option<String> {
+    let ps = Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .unwrap();
+    if !ps.status.success() {
+        let said = String::from_utf8_lossy(&ps.stderr);
+        assert!(
+            ps.status.code() == Some(1) && said.is_empty(),
+            "`ps` couldn't look for process {pid:?}, {}: {said}",
+            ps.status
+        );
+        return None;
+    }
+    Some(String::from_utf8_lossy(&ps.stdout).into_owned())
+}
+
+/// Whether a process whose state `ps` reads as `stat` hasn't exited. One
+/// that has is a zombie, `Z`, until it is reaped, and on Linux then dead,
+/// `X`, until the kernel releases it.
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+pub fn alive(stat: &str) -> bool {
+    !stat.trim_start().starts_with(['Z', 'X'])
+}
+
 /// Kills a child as the test ends, also when the test fails first.
 #[allow(dead_code, reason = "each test binary uses only some of this module")]
 pub struct Ends(pub std::process::Child);

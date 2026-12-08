@@ -3175,10 +3175,11 @@ fn too_large(wire: &[u8], error: &ProtocolError, input: &str) -> bool {
     }
 }
 
-/// Plays `input` through the pass-through driver a line at a time. A line
-/// that starts with `>` is a message from the host, and any other line is
-/// the harness's output, which comes in two parts. Returns how many
-/// messages reached the host, and whether the session failed.
+/// Plays `input` through the pass-through driver a line at a time, and then
+/// ends the host's input. A line that starts with `>` is a message from the
+/// host, and any other line is the harness's output, which comes in two
+/// parts. Returns how many messages reached the host, and whether the
+/// session failed.
 fn pass_through_input(input: &str) -> (usize, bool) {
     let (mut driver, sent) = guest::session::PassThrough::new("/work");
     let mut passed = PassedThrough::default();
@@ -3199,6 +3200,7 @@ fn pass_through_input(input: &str) -> (usize, bool) {
         };
         passed.check(input, sent);
     }
+    passed.check(input, driver.end());
     (passed.reached, passed.failed)
 }
 
@@ -3216,6 +3218,8 @@ struct PassedThrough {
     opening: (bool, bool),
     reached: usize,
     failed: bool,
+    /// Whether the harness's input has ended.
+    ended: bool,
 }
 
 impl PassedThrough {
@@ -3250,7 +3254,7 @@ impl PassedThrough {
     /// request, and the answer to one of its prompts, once, and that the
     /// harness gets only lines of ACP: `initialize` and `session/new`, once
     /// each, the host's prompts and cancels, and an answer to a request it
-    /// made, once.
+    /// made, once, and then the end of its input, once.
     fn check(&mut self, input: &str, sent: Vec<guest::session::Out>) {
         for out in sent {
             match out {
@@ -3300,6 +3304,10 @@ impl PassedThrough {
                         }
                         other => panic!("the harness got {other:?} from {input:?}"),
                     }
+                }
+                guest::session::Out::End => {
+                    assert!(!self.ended && !self.failed, "{input:?}");
+                    self.ended = true;
                 }
                 // Only a session that never opened fails, so nothing has
                 // reached the host.

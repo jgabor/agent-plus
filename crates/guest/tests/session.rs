@@ -97,6 +97,30 @@ fn the_host_s_prompts_wait_for_the_harness_s_session_and_then_name_it() {
 }
 
 #[test]
+fn the_end_of_the_host_s_input_reaches_the_harness_after_what_the_host_sent() {
+    // Before the session opens, the end waits for it.
+    let (mut driver, _) = PassThrough::new("/work");
+    assert_eq!(driver.from_host(&prompt(7, "run", "first")), []);
+    assert_eq!(driver.end(), []);
+    driver.from_harness(&result(0, r#"{"protocolVersion":1}"#));
+    let sent = driver.from_harness(&result(1, r#"{"sessionId":"harness"}"#));
+    let [prompt, Out::End] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    assert!(
+        matches!(line(prompt), Message::Request { .. }),
+        "{prompt:?}"
+    );
+    // Once it is open, the end comes at once.
+    assert_eq!(opened().end(), [Out::End]);
+    // A session that couldn't open has ended the harness's input already.
+    let (mut driver, _) = PassThrough::new("/work");
+    let sent = driver.from_harness(&result(0, r#"{"protocolVersion":2}"#));
+    assert!(matches!(&sent[..], [Out::Failed(_)]), "{sent:?}");
+    assert_eq!(driver.end(), []);
+}
+
+#[test]
 fn a_session_that_can_t_open_fails_and_drops_what_the_host_sent() {
     let refused = r#"{"jsonrpc":"2.0","id":0,"error":{"code":-32603,"message":"no"}}"#;
     for (answers, why) in [
@@ -200,8 +224,14 @@ fn the_harness_s_other_requests_are_refused_and_its_answers_to_none_dropped() {
     assert_eq!(sent, [Out::Host(answer[..answer.len() - 1].to_vec())]);
 }
 
-/// The guest agent runs the fake harness, which a nested `cargo build`
-/// makes, since only the harness's own package can name its binary.
+#[cfg(target_os = "linux")]
+#[path = "../../t1/src/guest_binary.rs"]
+#[allow(dead_code, reason = "the checks here build only the fake harness")]
+mod guest_binary;
+
+/// The guest agent runs the fake harness, which `t1` builds for the guest,
+/// since only the harness's own package can name its binary, and `t1`
+/// depends on this one.
 #[cfg(target_os = "linux")]
 mod harness {
     use acp::{
@@ -210,6 +240,7 @@ mod harness {
     };
     use guest::agent::{self, Split};
     use guest::protocol::{Driver, ProtocolError, ToGuest, ToHost};
+    use std::fs;
     use std::io::{self, Read, Write};
     use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
@@ -219,7 +250,6 @@ mod harness {
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::thread::{self, JoinHandle};
     use std::time::Duration;
-    use std::{env, fs};
 
     /// A guard against a hang, far past the slowest run.
     const HANG: Duration = Duration::from_secs(60);
@@ -230,27 +260,8 @@ mod harness {
     fn turn() -> MutexGuard<'static, Option<PathBuf>> {
         static TURN: Mutex<Option<PathBuf>> = Mutex::new(None);
         let mut turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-        turn.get_or_insert_with(build);
+        turn.get_or_insert_with(super::guest_binary::fake_harness);
         turn
-    }
-
-    fn build() -> PathBuf {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let target = root.join("target/guest-session");
-        let status = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-            .current_dir(&root)
-            .args([
-                "build",
-                "--quiet",
-                "--package",
-                "fake-harness",
-                "--target-dir",
-            ])
-            .arg(&target)
-            .status()
-            .expect("cargo should run");
-        assert!(status.success(), "cargo couldn't build the fake harness");
-        target.join("debug/fake-harness")
     }
 
     /// The guest's end of the channel.
@@ -379,7 +390,7 @@ mod harness {
         }
 
         /// Ends the host's input, and returns what the guest reports until
-        /// the harness has ended.
+        /// the harness has ended, with nothing between.
         fn end(mut self) -> Vec<ToHost> {
             ToGuest::EndOfInput.write(&mut self.channel).unwrap();
             let mut reports = vec![self.next()];
@@ -437,8 +448,8 @@ mod harness {
         let turn = turn();
         let directory = empty_directory("turn");
         let mut host = Host::start(turn.as_ref().unwrap(), &directory);
-        // The prompt comes before the harness's session opens, and waits
-        // for it.
+        // The prompt may come before the harness's session opens, and then
+        // waits for it.
         let prompt = host.prompt("ask to write it\nput it.txt yes\nask again");
         let mut answers = ["allow", "reject"].into_iter();
         let (updates, result) = host.turn(&prompt, || {
@@ -464,6 +475,34 @@ mod harness {
         assert_eq!(stop_reason(&result), "end_turn");
         assert!(directory.join("two.txt").exists());
         assert_eq!(host.end(), [ToHost::Exited(0)]);
+    }
+
+    #[test]
+    fn a_prompt_sent_with_the_end_of_the_host_s_input_is_answered_before_the_harness_ends() {
+        let turn = turn();
+        let directory = empty_directory("end");
+        let mut host = Host::start(turn.as_ref().unwrap(), &directory);
+        // The end may come before the harness's session opens, and then
+        // waits for the prompt to reach it.
+        let prompt = host.prompt("put it.txt yes");
+        let reports = host.end();
+        let Some((ToHost::Exited(0), sent)) = reports.split_last() else {
+            panic!("{reports:?}");
+        };
+        let answers: Vec<_> = (sent.iter())
+            .filter_map(|report| match report {
+                ToHost::Acp(message) => match acp::read(message).unwrap() {
+                    Message::Response { id, result } => Some((id, result.unwrap())),
+                    _ => None,
+                },
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let [(id, result)] = &answers[..] else {
+            panic!("{reports:?}");
+        };
+        assert_eq!((id, stop_reason(result)), (&prompt, "end_turn"));
+        assert!(directory.join("it.txt").exists());
     }
 
     #[test]

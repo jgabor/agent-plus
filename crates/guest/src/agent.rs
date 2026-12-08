@@ -1503,6 +1503,7 @@ fn converse(
                     failed.get_or_insert(reason);
                     drop(to_harness.send(None));
                 }
+                Out::End => drop(to_harness.send(None)),
             }
         }
         sent = match received.recv() {
@@ -1512,10 +1513,7 @@ fn converse(
                 Vec::new()
             }
             Ok(Update::Acp(Some(message))) => driver.from_host(&message),
-            Ok(Update::Acp(None)) => {
-                drop(to_harness.send(None));
-                Vec::new()
-            }
+            Ok(Update::Acp(None)) => driver.end(),
             Ok(Update::Ended(ended)) => {
                 status = Some(ended?);
                 // The updates end once the forwarding threads finish.

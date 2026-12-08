@@ -14,7 +14,8 @@
 //!
 //! Then the driver passes the host's prompts and cancels to the harness,
 //! each for the harness's session, and the host's answer to each of the
-//! harness's permission requests. It passes to the host only a session's
+//! harness's permission requests. When the host's input ends, so does the
+//! harness's, once what the host sent has reached it. It passes to the host only a session's
 //! update, a permission request, and the answer to one of the host's
 //! prompts, each as the harness wrote it. It answers every other request
 //! from the harness with an error, and drops everything else that either
@@ -38,6 +39,8 @@ pub enum Out {
     /// The session couldn't open, for this reason, and the harness's input
     /// ends.
     Failed(String),
+    /// The harness's input ends.
+    End,
 }
 
 /// The driver for a harness that speaks ACP itself.
@@ -54,6 +57,8 @@ pub struct PassThrough {
     /// The harness's output since its last line feed, or `None` while the
     /// rest of a line too long to be a message is skipped.
     line: Option<Vec<u8>>,
+    /// Whether the host's input has ended.
+    ended: bool,
 }
 
 enum Stage {
@@ -83,6 +88,7 @@ impl PassThrough {
             prompts: Vec::new(),
             asked: Vec::new(),
             line: Some(Vec::new()),
+            ended: false,
         };
         let initialize = Message::Request {
             id: Id::Number(INITIALIZE),
@@ -143,6 +149,17 @@ impl PassThrough {
             _ => None,
         };
         sent.into_iter().collect()
+    }
+
+    /// What the end of the host's input sends: the end of the harness's,
+    /// at once, or once its session opens and what the host sent reaches
+    /// it. A session that can't open has ended the harness's input already.
+    pub fn end(&mut self) -> Vec<Out> {
+        self.ended = true;
+        match self.stage {
+            Stage::Open(_) => vec![Out::End],
+            Stage::Initializing | Stage::Opening | Stage::Failed => Vec::new(),
+        }
     }
 
     /// What the harness's output sends, in whatever parts it comes.
@@ -234,9 +251,11 @@ impl PassThrough {
                     Ok(Ok(Answer::NewSession { session_id })) => {
                         self.stage = Stage::Open(session_id);
                         let held = std::mem::take(&mut self.held);
-                        (held.iter())
+                        let mut sent: Vec<Out> = (held.iter())
                             .flat_map(|message| self.from_host(message))
-                            .collect()
+                            .collect();
+                        sent.extend(self.ended.then_some(Out::End));
+                        sent
                     }
                     Ok(answer) => {
                         let why = answer.err().map(|why| why.0).unwrap_or_default();

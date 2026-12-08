@@ -4464,7 +4464,7 @@ fn a_skill_name_no_skill_has_and_an_invalid_skill_md_fail() {
     assert!(lines[1].contains("isn't a directory"), "{message}");
 }
 
-// spec(PLUGIN): Two components with the same name, from any combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
+// spec(PLUGIN): Two components that the harness shows by the same name, from any combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
 #[test]
 fn two_skills_with_one_name_fail_and_the_error_names_both_lines() {
     let scratch = Scratch::new("skill-twice");
@@ -5558,7 +5558,7 @@ fn an_mcp_source_with_no_manifest_or_a_rejected_one_fails() {
     assert!(scratch.agents().list().unwrap().is_empty());
 }
 
-// spec(PLUGIN): Two components with the same name, from any combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
+// spec(PLUGIN): Two components that the harness shows by the same name, from any combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
 #[test]
 fn two_mcp_servers_with_one_name_fail_and_the_error_names_both_lines() {
     let scratch = Scratch::new("mcp-twice");
@@ -7213,7 +7213,6 @@ fn a_plugin_with_several_manifests_is_read_from_the_harness_s_own_first() {
     );
 }
 
-// spec(PLUGIN): Two components with the same name, from any combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.
 // spec(PLUGIN): Two plugins with the same name, from one `PLUGIN` instruction or several, are an error.
 #[test]
 fn a_plugin_s_skill_or_server_and_another_line_s_with_one_name_fail() {

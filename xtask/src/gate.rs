@@ -279,13 +279,21 @@ impl Kept {
                 files: Vec::new(),
             });
         }
-        // t1's tests keep the OS layer in a store that holds only it, as
-        // `ap build` keeps a layer: compressed, then uncompressed.
-        if let Some(digest) = pinned(root, "guest/os/pin.toml") {
+        // t1's tests keep each OS layer in a store that holds only it, as
+        // `ap build` keeps a layer: compressed, then uncompressed. The gate
+        // keeps one copy of each layer, which a new pin replaces, named as
+        // the pin names it: `os` for the layer at its top level, and
+        // `os-<name>` for the layer in each table.
+        let pin = fs::read_to_string(root.join("guest/os/pin.toml")).unwrap_or_default();
+        for (layer, digest) in bench::os_layers(&pin) {
+            let directory = match layer.as_str() {
+                "minimal" => "os".to_string(),
+                above => format!("os-{above}"),
+            };
             kept.push(Kept {
                 name: "os",
                 tree: root.join("target/guest").join(format!("os-{digest}")),
-                store: store.join("os"),
+                store: store.join(directory),
                 files: ["zstd-layers", "plain-layers"]
                     .map(|directory| Path::new(directory).join(&digest))
                     .into(),

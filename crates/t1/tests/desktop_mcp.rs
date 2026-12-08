@@ -748,6 +748,87 @@ fn an_x11_app_opens_a_window_through_xwayland_once_the_desktop_has_started() {
     );
 }
 
+// spec(OS): **Compositor.** The desktop runs our own Wayland compositor, built on Smithay, with XWayland for X11 apps.
+// spec(OS): | `key` | `keys`, key names joined by `+`, such as `ctrl+l` or `Return` | Presses the keys in order, and releases them in reverse order. `ctrl`, `alt`, `shift`, and `super` name the modifiers, and every other key name is an XKB keysym name |
+// spec(OS): | `type` | `text` | Types the text |
+// spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
+#[test]
+fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() {
+    let compositor = desktop::compositor(COMPOSITOR);
+    let x11 = fs::read(guest_binary::build("x11-client")).unwrap();
+    let wayland = fs::read(guest_binary::build("window-client")).unwrap();
+    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
+    for (path, contents) in [("x11-client", &x11), ("window-client", &wayland)] {
+        files.push(Entry::File {
+            path,
+            mode: 0o755,
+            contents,
+        });
+    }
+    let (status, stdout, stderr) = boot(true, "x11-keys", &files, None);
+    let (answers, rest) = frames(&stdout, "answer");
+    let (x11, rest) = frames(rest, "x11");
+    let (wayland, rest) = frames(rest, "wayland");
+    assert_eq!(
+        (status, answers.len(), x11.len(), wayland.len(), rest),
+        (Some(0), 11, 1, 1, &b""[..]),
+        "{}\n{stderr}",
+        String::from_utf8_lossy(&stdout)
+    );
+    let results: Vec<Value> = (answers.into_iter())
+        .map(|bytes| {
+            let (status, body) = answer(bytes);
+            assert_eq!(status, 200, "{body:?}");
+            at(&body, &["result"]).clone()
+        })
+        .collect();
+    let lines = |printed: &[u8]| -> Vec<String> {
+        (String::from_utf8_lossy(printed).lines())
+            .map(str::to_owned)
+            .collect()
+    };
+
+    // Each call but `windows` settled. Focus gave the X11 window the
+    // keyboard back from the Wayland window, which had taken it as it
+    // opened.
+    for result in results[..5].iter().chain(&results[6..]) {
+        assert_eq!(result.get("isError"), None, "{result:?}");
+        assert_eq!(text(result, &["content", "0", "text"]), SETTLED);
+    }
+    assert_eq!(
+        listed(&results[5]),
+        [
+            "1 x11-client x11-client 700 300 300 200 true",
+            "2 pattern window-client 0 0 640 200 false",
+        ]
+    );
+
+    // The X11 window got `a` and `b` as it opened with the keyboard, and
+    // `x` once focus gave the keyboard back to it, though the pointer was
+    // never over it, so only X's input focus sent them there.
+    assert_eq!(
+        lines(x11[0]),
+        [
+            "key 30 1", "key 30 0", "key 48 1", "key 48 0", "key 45 1", "key 45 0",
+        ],
+        "{stderr}"
+    );
+    // The Wayland window got `w` as it opened with the keyboard, and `y`
+    // once focus gave the keyboard back to it, and nothing while the X11
+    // window had it.
+    assert_eq!(
+        lines(wayland[0]),
+        [
+            "key 17 1 w",
+            "key 17 0 w",
+            "key 21 1 y",
+            "key 21 0 y",
+            "button 272 1 at 10 10",
+            "button 272 0 at 10 10",
+        ]
+    );
+}
+
 // spec(OS): | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |
 // spec(OS): **Batched actions.** A sequence of clicks and keys runs in one call with one result, instead of a model round trip for each step.
 // spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.

@@ -956,6 +956,8 @@ fn only_run(scratch: &Scratch) -> String {
 // spec(ap attach): Ending `ap attach`, for example by closing its terminal, leaves the run running.
 // spec(ap attach): When the run ends, `ap attach` exits with the run's exit status.
 // spec(ap attach): The harness's terminal keeps the size of `ap run`'s terminal, whatever the size of yours.
+// spec(ap attach): For an interactive run, `Ctrl-]` typed in `ap attach`'s terminal ends `ap attach` with status 0, and the run goes on.
+// spec(ap attach): Typed in `ap run`'s terminal, `Ctrl-]` reaches the harness, as any other key does.
 #[test]
 fn ap_attach_shares_an_interactive_run_with_a_second_terminal() {
     let scratch = scratch("attach");
@@ -983,6 +985,16 @@ fn ap_attach_shares_an_interactive_run_with_a_second_terminal() {
     wait_within(&mut closed, SHOWN_WITHIN);
     run.type_line("still here");
     run.wait_for("typed still here");
+    assert_eq!(only_run(&scratch), name);
+
+    // `Ctrl-]` leaves `ap attach`, which puts its terminal back, and the run
+    // goes on. In `ap run`'s terminal, the harness gets it.
+    let mut left = Interactive::attach(&scratch, &name, size(24, 80));
+    left.controller.write_all(b"\x1d").unwrap();
+    assert_eq!(left.exit_status().code(), Some(0));
+    assert!(!left.raw(), "{:?}", left.screen());
+    run.type_line("\x1dpassed");
+    run.wait_for("typed \x1dpassed");
     assert_eq!(only_run(&scratch), name);
 
     // The run's end ends `ap attach`, with the run's status.

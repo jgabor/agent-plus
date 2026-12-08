@@ -700,6 +700,9 @@ session's log from then on, as `ap logs` prints it, and sends no input.
 - When the run ends, `ap attach` exits with the run's exit status.
 - Ending `ap attach`, for example by closing its terminal, leaves the run
   running.
+- For an interactive run, `Ctrl-]` typed in `ap attach`'s terminal ends
+  `ap attach` with status 0, and the run goes on. Typed in `ap run`'s
+  terminal, `Ctrl-]` reaches the harness, as any other key does.
 - The harness's terminal keeps the size of `ap run`'s terminal, whatever
   the size of yours.
 - Only `ap run`'s terminal asks you about a URL that the guest asks to

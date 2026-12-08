@@ -1108,9 +1108,10 @@ impl Share<'_> {
                     let mut out = Vec::new();
                     line(&mut out, "skipped", &path, &why);
                     if conflict {
-                        // One you put there since has no record, so you
-                        // had no file there before.
-                        let base = records.bases.get(&path).copied().flatten();
+                        // As the agent or an earlier `ap apply` last left
+                        // it. One you put there since has no record, so
+                        // you had no file there before.
+                        let base = last_base(&records, &landed, &path).copied().flatten();
                         kept.insert(path.clone(), base);
                     }
                     report.insert(path, out);
@@ -1614,11 +1615,22 @@ fn changed_on_your_side(
     host: &Host,
     path: &[u8],
 ) -> io::Result<bool> {
-    match landed.get(path).or(records.bases.get(path)) {
+    match last_base(records, landed, path) {
         Some(base) => Ok(host.stat(path)?.as_ref().map(Base::of) != *base),
         None => Ok(!records.entries.contains_key(path)
             && parents(path).any(|parent| records.bases.contains_key(parent))),
     }
+}
+
+/// Your file at `path` as an earlier `ap apply` last left it, by its
+/// journal, or else as it was before the agent first changed it, by the
+/// records, if either has it.
+fn last_base<'a>(
+    records: &'a Records,
+    landed: &'a BTreeMap<Vec<u8>, Option<Base>>,
+    path: &[u8],
+) -> Option<&'a Option<Base>> {
+    landed.get(path).or(records.bases.get(path))
 }
 
 /// Whether a file of yours at any depth in your directory at `path`

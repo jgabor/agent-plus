@@ -2133,6 +2133,55 @@ fn an_interrupted_apply_skips_your_directory_with_an_ignored_file_again() {
     assert!(!scratch.store().join("pending").join(&run).exists());
 }
 
+/// From #1801: what changed on your side stays pending after an `ap apply`
+/// that was killed, however often you run it again: your directory the
+/// agent replaced, which changed alone before it was emptied, and the
+/// agent's file that you removed once the killed one landed it.
+#[test]
+fn an_interrupted_apply_keeps_what_you_changed_pending() {
+    use std::os::unix::process::ExitStatusExt;
+    let scratch = Scratch::new("interrupted-changed");
+    let share = &scratch.share;
+    fs::create_dir(share.join("d")).unwrap();
+    fs::write(share.join("d/x"), "yours\n").unwrap();
+    fs::write(share.join("big"), "yours\n").unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    let large = vec![b'x'; 1 << 20];
+    // The agent empties `d` before it replaces it, and `a` lands first.
+    delete(share, &pending, "d/x");
+    change(share, &pending, "d", 0o644, b"the agent's\n");
+    write(&pending, "a", 0o644, b"a\n");
+    change(share, &pending, "big", 0o644, &large);
+    // A file you put in `d` and removed changed `d`, and nothing in it.
+    fs::write(share.join("d/new"), "new\n").unwrap();
+    fs::remove_file(share.join("d/new")).unwrap();
+
+    let mut command = scratch.command(&["apply", &run]);
+    limit_file_size(&mut command, libc::SIG_DFL);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.signal(), Some(libc::SIGXFSZ));
+    assert_eq!(scratch.read("a"), "a\n");
+    // What the killed write left beside your file was never your file.
+    for name in scratch.names("") {
+        if !["a", "big", "d"].contains(&name.as_str()) {
+            fs::remove_file(share.join(name)).unwrap();
+        }
+    }
+    fs::remove_file(share.join("a")).unwrap();
+    let why = "it changed on your side after the agent first changed it";
+    for _ in 0..2 {
+        let output = scratch.ap(&["apply", &run]);
+        assert_eq!(
+            stdout(&output),
+            format!("skipped a: {why}\nskipped d: {why}\n")
+        );
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert!(!scratch.exists("a"));
+        assert_eq!(fs::read(share.join("big")).unwrap(), large);
+    }
+}
+
 /// Writes `text` as a commit object in the agent's repository, without the
 /// checks git makes, and points its `main` at it.
 fn plant_commit(guest: &Path, text: &str) -> String {

@@ -1259,6 +1259,10 @@ call that comes while another runs waits for it to return.
 | `key` | `keys`, key names joined by `+`, such as `ctrl+l` or `Return` | Presses the keys in order, and releases them in reverse order. `ctrl`, `alt`, `shift`, and `super` name the modifiers, and every other key name is an XKB keysym name |
 | `type` | `text` | Types the text |
 
+`key` and `type` press the keys that give each keysym and character in the
+desktop's keyboard layout, alone or with Shift, AltGr, or both, and `type`
+refuses a character that no key gives that way.
+
 The compositor knows more than pixels, so it adds tools that replace the
 usual loop of screenshot, guess, click, and sleep.
 

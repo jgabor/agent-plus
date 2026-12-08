@@ -36,6 +36,13 @@
 //! and prints each line the client prints, until the client is done. With
 //! `window-layout`, it waits for the compositor first, as `window` does,
 //! which a window on the host starts once it has sent your keymap.
+//!
+//! With `computer-layout`, it waits for the compositor, as `window-layout`
+//! does, and starts `/window-client`. Once the client shows its window, it
+//! types `yz`, presses `ctrl+z`, types `@` and then `^`, and clicks the
+//! window at 100 by 50, with the pixel-level tools. It prints `refused
+//! <reason>` for each tool the host refuses, and then each line the client
+//! printed, until the client is done.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -44,7 +51,7 @@
 
 use guest::linux;
 use guest::mcp;
-use guest::protocol::{Computer, Point};
+use guest::protocol::{Button, Computer, Point};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -160,6 +167,35 @@ fn layout() {
     }
 }
 
+/// Types and presses keys on `/window-client`'s window, and clicks it, with
+/// the pixel-level tools, as the module says for `computer-layout`.
+fn computer_layout() {
+    wait_for_compositor();
+    let (_client, said, shown) = show(&[]);
+    say(&shown);
+    let click = Computer::Click {
+        at: Point { x: 100, y: 50 },
+        button: Button::Left,
+        count: 1,
+    };
+    let requests = [
+        Computer::Type("yz".to_owned()),
+        Computer::Key("ctrl+z".to_owned()),
+        Computer::Type("@".to_owned()),
+        Computer::Type("^".to_owned()),
+        click,
+    ];
+    for request in requests {
+        // None of these tools launches a program.
+        if let Err(reason) = mcp::carry_out(&mcp::Tool::Host(request), &|_| unreachable!()) {
+            say(&format!("refused {reason}"));
+        }
+    }
+    for line in said.lines() {
+        say(&line.unwrap());
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn window() {
     let devices = Devices::open().unwrap();
@@ -193,6 +229,9 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("window-layout") {
         wait_for_compositor();
         return layout();
+    }
+    if std::env::args().nth(1).as_deref() == Some("computer-layout") {
+        return computer_layout();
     }
     make_fifo();
     if std::env::args().nth(1).as_deref() == Some("variables") {

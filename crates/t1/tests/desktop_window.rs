@@ -56,6 +56,15 @@ fn the_desktop_uses_your_keyboard_layout_and_takes_a_new_one() {
     );
 }
 
+// spec(OS): `key` and `type` press the keys that give each keysym and character in the desktop's keyboard layout, alone or with Shift, AltGr, or both, and `type` refuses a character that no key gives that way.
+#[test]
+fn computer_use_presses_the_keys_of_your_keyboard_layout() {
+    again(
+        "computer_use_presses_the_keys_of_your_keyboard_layout",
+        check_computer_layout,
+    );
+}
+
 #[test]
 fn a_run_with_no_window_keeps_the_desktop_s_default_layout() {
     let input = Input::new([-1, -1]);
@@ -396,5 +405,65 @@ fn check_layout() {
         );
         window.wait().unwrap();
     });
+    compositor.stop().unwrap();
+}
+
+/// The check of computer use's keys, with the compositor's socket in the
+/// environment. Each key that `type` and `key` press reaches the guest's
+/// client as the keysym it types alone under your keymap.
+fn check_computer_layout() {
+    let compositor = host_compositor();
+    // Your session's layout is German.
+    compositor.layout("de").unwrap();
+    let machine = Machine::new();
+    let input = Arc::new(Input::new([-1, -1]));
+    let (screen, sharing) = Screen::new().unwrap();
+    // The window opens before the machine boots, so the desktop starts
+    // with your keymap.
+    let window = Window::open(TITLE, &screen, Arc::clone(&input)).unwrap();
+    let (said, lines) = mpsc::channel();
+    let (status, stderr) = thread::scope(|scope| {
+        let machine = scope.spawn(|| {
+            let shared = Shared::new(&sharing.file, sharing.damage).unwrap();
+            machine.boot("computer-layout", &input, Some(shared), &said)
+        });
+        machine.join().unwrap()
+    });
+    let lines: Vec<String> = lines.try_iter().collect();
+    assert!(
+        matches!(status, Ok(Some(0))),
+        "{status:?}\n{lines:#?}\n{stderr}"
+    );
+    assert_eq!(
+        lines,
+        [
+            "shown 1280 300",
+            // German has `^` only on a dead key.
+            "refused the guest's keyboard has no key that types '^'",
+            // `yz` types the keys that give `y` and `z` in German, which
+            // give `z` and `y` in US English.
+            "key 44 1 y",
+            "key 44 0 y",
+            "key 21 1 z",
+            "key 21 0 z",
+            // The client gives a keysym other than a letter or a digit as
+            // its number, here `Control_L`'s.
+            "key 29 1 0xffe3",
+            "key 21 1 z",
+            "key 21 0 z",
+            "key 29 0 0xffe3",
+            // `@` is AltGr, which gives `ISO_Level3_Shift` alone, and the
+            // key that gives `q` alone.
+            "key 84 1 0xfe03",
+            "key 16 1 q",
+            "key 16 0 q",
+            "key 84 0 0xfe03",
+            "button 272 1 at 100 50",
+            "button 272 0 at 100 50",
+        ],
+        "{stderr}"
+    );
+    // The run ended, and its window closed with it.
+    window.wait().unwrap();
     compositor.stop().unwrap();
 }

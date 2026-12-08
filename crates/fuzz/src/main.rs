@@ -3135,7 +3135,7 @@ fn server_input(input: &str) -> bool {
 /// its device, names a point on the screen, and a key or a button the
 /// device has, and leaves no key or button held.
 fn same_reports(request: &Computer) -> bool {
-    let Ok(reports) = ap::boot::computer_reports(request) else {
+    let Ok(reports) = ap::boot::computer_reports(request, &vmm::input::Layout::default()) else {
         return false;
     };
     let mut held = BTreeSet::new();

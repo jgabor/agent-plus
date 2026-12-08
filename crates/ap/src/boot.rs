@@ -30,8 +30,8 @@ use vmm::fs::{Fs, Relay as ShareRelay};
 use vmm::gpu::{Gpu, HEIGHT, Settle, Settling, Shared, WIDTH};
 use vmm::initramfs::{self, Entry};
 use vmm::input::{
-    self as input_device, ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, EV_ABS, EV_KEY, EV_REL,
-    Event as InputEvent, Input as InputDevice, Kind, MAX_QUEUED, REL_HWHEEL, REL_WHEEL,
+    ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, EV_ABS, EV_KEY, EV_REL,
+    Event as InputEvent, Input as InputDevice, Kind, Layout, MAX_QUEUED, REL_HWHEEL, REL_WHEEL,
 };
 use vmm::net::Net;
 use vmm::serial::Serial;
@@ -168,6 +168,8 @@ pub struct Input {
     /// Sequences of events for the desktop's devices, not yet handed to
     /// them.
     events: Mutex<Vec<(Kind, Vec<InputEvent>)>>,
+    /// The keyboard layout of the keymap last queued for the desktop.
+    layout: Mutex<Arc<Layout>>,
 }
 
 /// A command beside the harness, until it ends.
@@ -193,6 +195,7 @@ impl Input {
             sources,
             execs: Mutex::new(BTreeMap::new()),
             events: Mutex::new(Vec::new()),
+            layout: Mutex::default(),
         }
     }
 
@@ -294,6 +297,8 @@ impl Input {
     /// Queues your keyboard layout's keymap for the desktop, as XKB text
     /// of at most [`MAX_KEYMAP`] bytes, in parts, or its default layout
     /// for an empty one. It goes where a stop does, and waits for nothing.
+    /// Computer use types in its layout from then on, or in the default
+    /// layout if [`Layout::from_keymap`] finds none in it.
     pub fn keymap(&self, keymap: &[u8]) -> Result<(), Error> {
         if keymap.len() > MAX_KEYMAP {
             let len = keymap.len();
@@ -303,7 +308,16 @@ impl Input {
         }
         let parts = keymap.chunks(MAX_OUTPUT).chain([&[][..]]);
         let messages: Vec<ToGuest> = parts.map(|part| ToGuest::Keymap(part.to_vec())).collect();
+        let text = std::str::from_utf8(keymap).ok();
+        let layout = text.and_then(Layout::from_keymap).unwrap_or_default();
+        *self.layout.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(layout);
         self.stop(&messages)
+    }
+
+    /// The keyboard layout that computer use types in.
+    fn layout(&self) -> Arc<Layout> {
+        let layout = self.layout.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(&layout)
     }
 
     /// Queues `messages` where a stop goes, together.
@@ -1417,7 +1431,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                     .map(|part| ToGuest::Png(part.to_vec()));
                 answer(&parts.chain([ToGuest::Done]).collect::<Vec<_>>())
             }
-            request => match computer_reports(&request) {
+            request => match computer_reports(&request, &self.input.map_or_else(Arc::default, Input::layout)) {
                 Ok(reports) => Computing::Pressing(reports.into()),
                 Err(reason) => refused(&reason),
             },
@@ -1615,10 +1629,14 @@ fn refused(reason: &str) -> Computing {
 }
 
 /// The reports that carry out a computer-use tool other than a screenshot,
-/// each for the keyboard or the pointer, or why it can't be carried out:
-/// a point outside the screen, a click's count other than 1, 2, or 3, or a
-/// key name or a character with no key. A screenshot has none.
-pub fn computer_reports(request: &Computer) -> Result<Vec<(Kind, Vec<InputEvent>)>, String> {
+/// each for the keyboard or the pointer, with the keys of `layout`, or why
+/// it can't be carried out: a point outside the screen, a click's count
+/// other than 1, 2, or 3, or a key name or a character with no key. A
+/// screenshot has none.
+pub fn computer_reports(
+    request: &Computer,
+    layout: &Layout,
+) -> Result<Vec<(Kind, Vec<InputEvent>)>, String> {
     let event = |kind, code, value| InputEvent { kind, code, value };
     let to = |at: &Point| -> Result<(Kind, Vec<InputEvent>), String> {
         if u32::from(at.x) >= WIDTH || u32::from(at.y) >= HEIGHT {
@@ -1676,8 +1694,8 @@ pub fn computer_reports(request: &Computer) -> Result<Vec<(Kind, Vec<InputEvent>
             let turned = (!turned.is_empty()).then_some((Kind::Pointer, turned));
             [moved].into_iter().chain(turned).collect()
         }
-        Computer::Key(keys) => each_key(input_device::key_events(keys)?),
-        Computer::Type(text) => each_key(input_device::type_events(text)?),
+        Computer::Key(keys) => each_key(layout.key_events(keys)?),
+        Computer::Type(text) => each_key(layout.type_events(text)?),
     })
 }
 
@@ -3517,21 +3535,21 @@ mod tests {
             expected.push(pointer(&[(EV_KEY, BTN_MIDDLE, 1)]));
             expected.push(pointer(&[(EV_KEY, BTN_MIDDLE, 0)]));
         }
-        assert_eq!(computer_reports(&click).unwrap(), expected);
+        assert_eq!(computer_reports(&click, &Layout::default()).unwrap(), expected);
         let still = Computer::Scroll {
             at: at(0, 0),
             dx: 0,
             dy: 0,
         };
-        assert_eq!(computer_reports(&still).unwrap(), [moved(0, 0)]);
+        assert_eq!(computer_reports(&still, &Layout::default()).unwrap(), [moved(0, 0)]);
         let scroll = Computer::Scroll {
             at: at(0, 0),
             dx: i16::MIN,
             dy: i16::MIN,
         };
         let turned = pointer(&[(EV_REL, REL_HWHEEL, -32768), (EV_REL, REL_WHEEL, 32768)]);
-        assert_eq!(computer_reports(&scroll).unwrap(), [moved(0, 0), turned]);
-        let typed = computer_reports(&Computer::Type("a".to_owned())).unwrap();
+        assert_eq!(computer_reports(&scroll, &Layout::default()).unwrap(), [moved(0, 0), turned]);
+        let typed = computer_reports(&Computer::Type("a".to_owned()), &Layout::default()).unwrap();
         let key = |value| {
             let event = InputEvent {
                 kind: EV_KEY,
@@ -3541,6 +3559,37 @@ mod tests {
             (Kind::Keyboard, vec![event])
         };
         assert_eq!(typed, [key(1), key(0)]);
+    }
+
+    #[test]
+    fn computer_use_types_in_the_layout_of_your_keymap() {
+        let input = Input::new([-1, -1]);
+        let typed = |text: &str| {
+            let request = Computer::Type(text.to_owned());
+            let reports = computer_reports(&request, &input.layout())?;
+            Ok::<_, String>(reports.into_iter().flat_map(|(_, events)| events).collect())
+        };
+        assert_eq!(*input.layout(), Layout::default());
+        // A keymap whose only key, A on a US keyboard, gives q.
+        let keymap = "xkb_keymap { xkb_keycodes { <AC01> = 38; }; \
+            xkb_symbols { key <AC01> { [ 0x71 ] }; }; };";
+        input.keymap(keymap.as_bytes()).unwrap();
+        let pressed = |value| InputEvent {
+            kind: EV_KEY,
+            code: 30,
+            value,
+        };
+        assert_eq!(typed("q"), Ok(vec![pressed(1), pressed(0)]));
+        let none = "the guest's keyboard has no key that types 'a'";
+        assert_eq!(typed("a"), Err(none.to_owned()));
+        // A keymap too large to send changes nothing.
+        assert!(input.keymap(&vec![b' '; MAX_KEYMAP + 1]).is_err());
+        assert_eq!(typed("q"), Ok(vec![pressed(1), pressed(0)]));
+        // One with no key that `ap` can read, or none, gives the default.
+        for keymap in [&b"\xff"[..], b"xkb_keymap { };", b""] {
+            input.keymap(keymap).unwrap();
+            assert_eq!(*input.layout(), Layout::default(), "{keymap:?}");
+        }
     }
 
     #[test]
@@ -3573,7 +3622,7 @@ mod tests {
                 },
             ] {
                 assert_eq!(
-                    computer_reports(&request),
+                    computer_reports(&request, &Layout::default()),
                     Err(reason.clone()),
                     "{request:?}"
                 );
@@ -3586,7 +3635,7 @@ mod tests {
                 count,
             };
             let reason = format!("a click's count is 1, 2, or 3, not {count}");
-            assert_eq!(computer_reports(&click), Err(reason));
+            assert_eq!(computer_reports(&click, &Layout::default()), Err(reason));
         }
     }
 }

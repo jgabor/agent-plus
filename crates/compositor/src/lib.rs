@@ -699,6 +699,11 @@ fn accept_each(
     spare: &mut Option<OwnedFd>,
     mut take: impl FnMut(UnixStream) -> io::Result<()>,
 ) {
+    // Something else can take the file that closing `spare` freed before
+    // `spare` opens again, and then it opens on a later wake instead.
+    if spare.is_none() {
+        *spare = spare_file(listener);
+    }
     loop {
         let taken = match listener.accept() {
             Ok((stream, _)) => take(stream),
@@ -2001,5 +2006,18 @@ mod tests {
         let (app, _again, _) = atspi::tests::serve(&atspi::tests::window());
         apps.add(std::process::id(), app);
         assert_eq!(apps.call(ended, |_| Ok(())), Err(NO_TREE.to_owned()));
+    }
+
+    #[test]
+    fn a_spare_file_that_did_not_open_again_opens_on_the_next_wake() {
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::SocketAddr;
+        let name = format!("compositor-spare-{}", std::process::id());
+        let address = SocketAddr::from_abstract_name(name).unwrap();
+        let listener = UnixListener::bind_addr(&address).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut spare = None;
+        accept_each(&listener, &mut spare, |_| Ok(()));
+        assert!(spare.is_some());
     }
 }

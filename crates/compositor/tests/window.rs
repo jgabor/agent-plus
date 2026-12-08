@@ -705,6 +705,7 @@ fn the_compositor_serves_the_accessibility_bus_and_a_window_with_no_app_on_it_ha
 /// Set when this program runs again for one test alone, because the test
 /// lowers the limit on open files, which belongs to the whole process.
 const ALONE: &str = "COMPOSITOR_WINDOW_TEST_ALONE";
+const HANG: Duration = Duration::from_secs(60);
 
 #[test]
 fn the_compositor_drops_a_connection_it_has_no_file_for_and_serves_the_rest() {
@@ -716,9 +717,10 @@ fn the_compositor_drops_a_connection_it_has_no_file_for_and_serves_the_rest() {
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&alone.stdout);
+        let errors = String::from_utf8_lossy(&alone.stderr);
         assert!(
             alone.status.success() && said.contains(" 1 passed"),
-            "{said}"
+            "{said}{errors}"
         );
         return;
     }
@@ -735,12 +737,16 @@ fn the_compositor_drops_a_connection_it_has_no_file_for_and_serves_the_rest() {
     for socket in [SOCKET, guest::agent::ACCESSIBILITY_BUS] {
         let limit = one_more_file();
         let mut dropped = UnixStream::connect(directory.join(socket)).unwrap();
+        // A guard against a hang, far past the moment a drop takes.
+        dropped.set_read_timeout(Some(HANG)).unwrap();
         // The client took the last file, so the compositor has none for
         // its end of the connection.
         let read = dropped.read(&mut [0]);
         assert!(matches!(read, Ok(0)), "{socket}: {read:?}");
-        // It has finished with the connection, and opens files again.
+        // It has finished with the connection, and opened its spare file
+        // again, so no file is free for the next one it can't accept.
         assert_eq!(titles(), ["first"], "{socket}");
+        assert!(File::open("/dev/null").is_err(), "{socket}");
         set_file_limit(limit);
     }
     let mut second = Opened::new(&compositor, "second", None);
@@ -750,7 +756,9 @@ fn the_compositor_drops_a_connection_it_has_no_file_for_and_serves_the_rest() {
 }
 
 /// Lowers this process's limit on open files, so that it can open one
-/// more and no others, and returns the limit as it was.
+/// more and no others, and returns the limit as it was. The compositor's
+/// spare files stay below the limit while no two files below them have
+/// closed since they opened.
 fn one_more_file() -> libc::rlimit {
     let mut limit = libc::rlimit {
         rlim_cur: 0,

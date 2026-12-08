@@ -173,6 +173,54 @@ fn a_compositor_layer_that_main_replaced_is_published_again_from_the_rebased_bra
     );
 }
 
+/// A merge that stopped while the layer built leaves what the next merge
+/// goes on from: it waits for the same build. Once that merge has pinned the
+/// layer, a merge after it publishes nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_merge_that_stopped_after_it_published_goes_on_from_there() {
+    let (repo, settings) = racing("layer-again");
+    let merge = |killed_on: Option<&str>| {
+        let _ = fs::remove_file(repo.bin.join("killed"));
+        repo.forget_calls();
+        let mut command = repo.command(env!("CARGO_BIN_EXE_xtask"));
+        command.args(["merge", "9"]).envs(settings.clone());
+        if let Some(on) = killed_on {
+            command.env("KILL_ON", on).env("KILL_WHEN", "before");
+        }
+        repo.output(&mut command)
+    };
+    let tags = || in_guest(&repo, &["tag", "--list"]);
+    let guest_main = || in_guest(&repo, &["rev-parse", "refs/heads/main"]);
+
+    // It stops while it waits for the layer's build.
+    let output = merge(Some("releases/tags"));
+    assert_eq!(output.status.code(), None, "{}", stderr(&output));
+    let built = repo.head();
+    let (tagged, building) = (tags(), guest_main());
+    assert!(tagged.contains("13-ap.5"), "{tagged}");
+
+    // The next merge waits for that build, and pins its layer. It stops
+    // after that.
+    let output = merge(Some("Proving: lint"));
+    assert_eq!(output.status.code(), None, "{}", stderr(&output));
+    assert_eq!((tags(), guest_main()), (tagged.clone(), building.clone()));
+    let pinned = repo.head();
+    assert_eq!(repo.origin(&["rev-parse", &format!("{pinned}~1")]), built);
+    let pin_file = repo.origin(&["show", &format!("{pinned}:guest/os/pin.toml")]);
+    assert_eq!(pin_file, pin("13-ap.5", LAYER_DIGEST, "bb00cc").trim_end());
+
+    // The last merge finds the layer pinned.
+    let output = merge(None);
+    assert_merged(&repo, &output);
+    let calls = repo.calls();
+    assert!(!calls.contains("ls-remote --tags"), "{calls}");
+    assert_eq!((tags(), guest_main()), (tagged, building));
+    let merged = fs::read_to_string(repo.bin.join("merged")).unwrap();
+    let below = repo.origin(&["rev-parse", &format!("{}~1", merged.trim())]);
+    assert_eq!(below, pinned);
+}
+
 /// The checks before the slot read the tree that merging the branch makes,
 /// even when its pin conflicts, so a PR that would fail them publishes no
 /// layer.

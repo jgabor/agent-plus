@@ -177,8 +177,7 @@ pub fn publish(gh: &Gh, tree: &Path, commit: &str, sources: &str) -> Result<(), 
     let prefix = tag.strip_suffix(version).ok_or_else(unpinned)?;
     let repository = format!("{owner}/{name}");
     let remote = format!("https://github.com/{repository}.git");
-    let tag = next_tag(tree, &remote, tag)?;
-    build(tree, &remote, &tag, commit)?;
+    let tag = build(tree, &remote, tag, commit)?;
     let sha256 = built(gh, &repository, &tag, file)?;
     let values = [
         ("version", tag.strip_prefix(prefix).ok_or_else(unpinned)?),
@@ -198,25 +197,15 @@ pub fn publish(gh: &Gh, tree: &Path, commit: &str, sources: &str) -> Result<(), 
     Ok(())
 }
 
-/// The tag after the newest that `remote` has like `tag`, which ends in a
-/// number after its last `.`.
-fn next_tag(tree: &Path, remote: &str, tag: &str) -> Result<String, Problem> {
+/// Has `remote` build the layer from `commit`, and gives the tag that starts
+/// the build. Its `os/source.txt` names the commit on `main`, and a tag like
+/// `tag`, which ends in a number after its last `.`, marks that: the one
+/// after the newest, or the one that an earlier merge pushed before it
+/// stopped.
+fn build(tree: &Path, remote: &str, tag: &str, commit: &str) -> Result<String, Problem> {
     let (stem, _) = tag
         .rsplit_once('.')
         .ok_or_else(|| Problem(format!("the tag {tag} ends in no number")))?;
-    let listed = base::git_text(tree, &["ls-remote", "--tags", "--refs", remote])?;
-    let newest = listed
-        .lines()
-        .filter_map(|line| line.split_once("\trefs/tags/"))
-        .filter_map(|(_, name)| name.strip_prefix(stem)?.strip_prefix('.')?.parse().ok())
-        .max()
-        .unwrap_or(0u64);
-    Ok(format!("{stem}.{}", newest + 1))
-}
-
-/// Has `remote` build the layer from `commit`: its `os/source.txt` names the
-/// commit on `main`, and `tag` marks it, which starts the build.
-fn build(tree: &Path, remote: &str, tag: &str, commit: &str) -> Result<(), Problem> {
     let clone = tree.join(CLONE);
     if clone.exists() {
         fs::remove_dir_all(&clone)
@@ -232,31 +221,52 @@ fn build(tree: &Path, remote: &str, tag: &str, commit: &str) -> Result<(), Probl
             "os/source.txt in {remote} names no commit to build from"
         )));
     }
-    let line = |line: &str| match line.strip_prefix("commit = ") {
-        Some(_) => format!("commit = {commit}\n"),
-        None => format!("{line}\n"),
-    };
-    let written: String = read.lines().map(line).collect();
-    fs::write(&source, written)
-        .map_err(|e| Problem(format!("couldn't write os/source.txt: {e}")))?;
-    let message = format!(
-        "Build the compositor's OS layer from Agent+ at {}",
-        &commit[..7]
-    );
-    base::git_text(&clone, &["commit", "-q", "-a", "-m", &message])?;
-    base::git_text(&clone, &["tag", tag])?;
-    let tag = format!("refs/tags/{tag}");
+    let named = format!("commit = {commit}");
+    if !read.lines().any(|line| line == named) {
+        let line = |line: &str| match line.strip_prefix("commit = ") {
+            Some(_) => format!("{named}\n"),
+            None => format!("{line}\n"),
+        };
+        let written: String = read.lines().map(line).collect();
+        fs::write(&source, written)
+            .map_err(|e| Problem(format!("couldn't write os/source.txt: {e}")))?;
+        let message = format!(
+            "Build the compositor's OS layer from Agent+ at {}",
+            &commit[..7]
+        );
+        base::git_text(&clone, &["commit", "-q", "-a", "-m", &message])?;
+    }
+    let head = base::git_text(&clone, &["rev-parse", "HEAD"])?;
+    let listed = base::git_text(&clone, &["ls-remote", "--tags", "--refs", "origin"])?;
+    let tags = listed
+        .lines()
+        .filter_map(|line| line.split_once("\trefs/tags/"));
+    let mut newest = 0;
+    for (marked, name) in tags {
+        let number = name.strip_prefix(stem).and_then(|n| n.strip_prefix('.'));
+        let Some(number) = number.and_then(|n| n.parse::<u64>().ok()) else {
+            continue;
+        };
+        if marked == head.trim() {
+            let _ = fs::remove_dir_all(&clone);
+            return Ok(name.to_string());
+        }
+        newest = newest.max(number);
+    }
+    let tag = format!("{stem}.{}", newest + 1);
+    base::git_text(&clone, &["tag", &tag])?;
+    let marked = format!("refs/tags/{tag}");
     let pushed = [
         "push",
         "-q",
         "--atomic",
         "origin",
         "HEAD:refs/heads/main",
-        &tag,
+        &marked,
     ];
     base::git_text(&clone, &pushed)?;
     let _ = fs::remove_dir_all(&clone);
-    Ok(())
+    Ok(tag)
 }
 
 /// The SHA-256 of `file` in the release that `tag` starts in `repository`,

@@ -1894,8 +1894,9 @@ fn rebase(tree: &Path, main: &str) -> Result<bool, Problem> {
 /// it builds, if it doesn't, as when `main` pinned another layer while the PR
 /// waited. It publishes the layer from the rebased head, and pins it in a
 /// commit above. The layer's build fetches that head from GitHub, so it is
-/// pushed first, and the PR shows it from then on. Gives the head of the
-/// branch on GitHub, which `was` names until then.
+/// pushed first, and the PR shows it from then on. The pin is pushed as soon
+/// as it is made, so a merge that stops goes on from either. Gives the head
+/// of the branch on GitHub, which `was` names until then.
 fn pin_the_layer(
     tree: &Path,
     gh: &Gh,
@@ -1920,8 +1921,11 @@ fn pin_the_layer(
     status.on(&built);
     status.waits("the compositor's layer");
     layer::publish(gh, tree, &built, &sources)?;
+    let pinned = head(tree)?;
+    push(tree, branch, &built)?;
+    status.on(&pinned);
     status.goes_on();
-    Ok(built)
+    Ok(pinned)
 }
 
 /// Pushes the tree's head to the PR's branch, unless the branch has moved

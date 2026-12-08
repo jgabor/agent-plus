@@ -1268,12 +1268,16 @@ to be staged: teach the reader first, and change the file in a later PR.
      shows that head from then on.
    - In the repository whose release the pin names, it names that head in
      `os/source.txt` on `main`, and pushes that with the layer's next tag,
-     which starts the build.
+     which starts the build. If an earlier run did that already, it takes
+     that run's tag.
    - Once the build has passed, it pins the release's layer, with the
-     `sources` that the check named, in a commit above the rebased head.
+     `sources` that the check named, in a commit above the rebased head, and
+     pushes that.
 
    The timeout doesn't stop while the build runs, so a build that takes
-   longer stops the command, and the next run publishes the layer again.
+   longer stops the command. The next run goes on from what this one pushed.
+   It waits for the same build if its rebase left the head as it was, and
+   publishes nothing once the pin is pushed.
 4. Post `pending` on the branch's current head. Run the gate on the rebased
    head, the journey without `spend` steps if
    [something it reads changed](#journey), and the bench if a budget can be
@@ -1466,10 +1470,11 @@ PR's proof and its squash. The refresh lets both go before it proves `main`.
 6. A proof that failed only because `main` moved keeps `land-needed`, and the
    next run proves it again. So does a proof that passed and was then stopped,
    as by a GitHub call that failed twice, which `refresh` doesn't take as the
-   change's. `prepare` pushes only after the proof passes, so `refresh` takes a
-   head that moved during the proof the same way, even when GitHub took no
-   status for it. A head that someone else pushed during the proof moved too,
-   and nothing proved it. A PR whose head or status `refresh` can't read after
+   change's. `prepare` pushes only after the proof passes, or before it when
+   it publishes the compositor's layer, so `refresh` takes a head that moved
+   during the proof the same way, even when GitHub took no status for it. A
+   head that someone else pushed during the proof moved too, and nothing
+   proved it. A PR whose head or status `refresh` can't read after
    the proof keeps `land-needed` too. A failure that `prepare` gave in words
    came from the PR and git: the branch doesn't rebase, or what the PR says
    changed during the proof. `refresh` takes each of those

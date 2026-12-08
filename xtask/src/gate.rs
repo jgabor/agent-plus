@@ -1,7 +1,7 @@
 //! `cargo xtask gate`: the checks a change must pass.
 
 use crate::lock::Hold;
-use crate::workspace::{self, no_cargo};
+use crate::workspace::{self, Package, no_cargo};
 use crate::{
     Problem, Verdict, accepts, base, bench, floors, ledger, lock, nightly, score, testrun,
 };
@@ -67,6 +67,17 @@ const ADAPTER_PATHS: [&str; 6] = [
     "guest/kernel/",
 ];
 
+/// The checks that a published layer's pin holds what this tree builds, each
+/// as its package, its test program, and its name. A PR's pin can go stale
+/// in its rebase, when another PR changed what the layer is built from, so
+/// the tests start with these, and stop if one fails. The rest of the tests
+/// run them again.
+const PINS: [[&str; 3]; 1] = [[
+    "erofs",
+    "round_trip",
+    "the_pinned_compositor_layer_holds_the_compositor_built_here",
+]];
+
 /// What a merge already knows, which changes two of the checks.
 pub struct Merging<'a> {
     /// `prepare` leaves these to the owner, who decides by merging.
@@ -98,7 +109,8 @@ pub fn run() -> Result<Verdict, Problem> {
 
 /// Runs every check, and returns those that failed and the spec score that
 /// the tests earned. A T2 check that didn't run earns nothing. A spec finding
-/// that needs no test result stops it before the tests, with no score.
+/// that needs no test result, or a stale pin, stops it before the tests, with
+/// no score.
 pub fn check(
     root: &Path,
     hold: &mut Hold,
@@ -117,29 +129,27 @@ pub fn check(
     }
     // No test result can change these findings, so the tests don't start.
     let early = score::before_tests(root)?;
-    let score = if early.findings.is_empty() {
-        let score = match merging.and_then(|merging| merging.untested) {
-            Some(base) => {
-                println!("skip tests");
-                eprintln!(
-                    "tests: nothing a test reads changed since the base's record, so no test ran, and the record keeps that record's spec counts. HARNESS.md says what no test reads"
-                );
-                score::Score {
-                    proven: base.proven,
-                    ..early
-                }
-            }
-            None => test(root, hold, merging, &mut failed)?,
-        };
-        score::report_findings(&score);
-        record("spec", score.findings.is_empty(), &mut failed);
-        compare_with_base(root, &score, merging, &mut failed)?;
-        Some(score)
-    } else {
+    let score = if !early.findings.is_empty() {
         score::report_findings(&early);
         record("spec", false, &mut failed);
         None
+    } else if let Some(base) = merging.and_then(|merging| merging.untested) {
+        println!("skip tests");
+        eprintln!(
+            "tests: nothing a test reads changed since the base's record, so no test ran, and the record keeps that record's spec counts. HARNESS.md says what no test reads"
+        );
+        Some(score::Score {
+            proven: base.proven,
+            ..early
+        })
+    } else {
+        test(root, hold, merging, &mut failed)?
     };
+    if let Some(score) = &score {
+        score::report_findings(score);
+        record("spec", score.findings.is_empty(), &mut failed);
+        compare_with_base(root, score, merging, &mut failed)?;
+    }
     let word = match verdict(&failed) {
         Verdict::Pass => "pass",
         Verdict::Fail => "fail",
@@ -148,15 +158,23 @@ pub fn check(
     Ok((failed, score))
 }
 
-/// Runs the tests, and returns the score they earn.
+/// Runs the tests, and returns the score they earn, or none if a pin is
+/// stale.
 fn test(
     root: &Path,
     hold: &mut Hold,
     merging: Option<&Merging>,
     failed: &mut Failed,
-) -> Result<score::Score, Problem> {
+) -> Result<Option<score::Score>, Problem> {
     if let Some(merging) = merging {
         (merging.starting)("tests");
+    }
+    let packages = workspace::packages(root)?;
+    if !pins_hold(root, &packages, failed)? {
+        eprintln!(
+            "pins: a published layer's pin doesn't hold what this tree builds, so no other test ran"
+        );
+        return Ok(None);
     }
     let kept = Kept::guest(root)?;
     for kept in &kept {
@@ -167,9 +185,7 @@ fn test(
         kept.copy(Side::Store);
     }
     record("tests", results.all_passed(), failed);
-    let has_t2 = workspace::packages(root)?
-        .iter()
-        .any(|package| package.name == T2_PACKAGE);
+    let has_t2 = packages.iter().any(|package| package.name == T2_PACKAGE);
     if has_t2 && needs_t2(root)? {
         if let Some(merging) = merging {
             (merging.starting)(T2_PACKAGE);
@@ -187,7 +203,34 @@ fn test(
         println!("skip t2");
         eprintln!("t2: no change touches an adapter path, so T2 didn't run. HARNESS.md lists them");
     }
-    score::compute(root, &results)
+    score::compute(root, &results).map(Some)
+}
+
+/// Runs each check in `PINS` whose package the workspace has, and records
+/// `pins` if one ran. Says whether none failed.
+fn pins_hold(root: &Path, packages: &[Package], failed: &mut Failed) -> Result<bool, Problem> {
+    let mut held = None;
+    for [package, program, test] in PINS {
+        if packages.iter().any(|each| each.name == package) {
+            let args = [
+                "test",
+                "--package",
+                package,
+                "--locked",
+                "--test",
+                program,
+                "--",
+                "--exact",
+                test,
+            ];
+            let passed = cargo_passes(root, &args)?;
+            held = Some(held.unwrap_or(true) && passed);
+        }
+    }
+    if let Some(held) = held {
+        record("pins", held, failed);
+    }
+    Ok(held != Some(false))
 }
 
 /// Whether the tree, with its untracked files, differs from its base on an
@@ -487,5 +530,17 @@ mod tests {
             "A".repeat(64)
         );
         assert_eq!(harness_digests(&pins), [&a, &b, &c]);
+    }
+
+    /// A pin check that this tree no longer has by its name would leave a
+    /// stale pin to the end of the tests.
+    #[test]
+    fn the_tree_has_each_pin_check() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for [package, program, test] in PINS {
+            let file = format!("crates/{package}/tests/{program}.rs");
+            let source = fs::read_to_string(root.join(&file)).unwrap();
+            assert!(source.contains(&format!("\nfn {test}() {{\n")), "{file}");
+        }
     }
 }

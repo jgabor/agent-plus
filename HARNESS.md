@@ -396,6 +396,17 @@ writes no roadmap. Otherwise the `spec` check runs after the tests, for a
 promise that a `t2` check quotes and no passing check in another tier
 proves. `cargo xtask spec` reports the same findings in seconds.
 
+**Pins first.** The tests start with the check that a published layer's pin
+holds what the tree builds: that the compositor's layer, which
+`guest/os/pin.toml` pins, holds the compositor built here. The gate runs
+that test by name, and prints `pass pins` or `fail pins`. On a failure it
+stops, as it does on a spec finding, and starts no other test. A PR's own
+gate can pass, and its pin go stale in the rebase, when another PR that
+changed what the compositor is built from merged while it waited. So its
+proof fails once the lints and that one test have run, and frees the merge
+slot, and doesn't hold it through every test. The rest of the tests run the
+check again, so a stale pin never passes.
+
 **Level spec count.** When the spec count is level with its base's, the gate
 says that the PR body needs a `Hill: none, <reason>` line unless the journey
 or a budget rises, and still passes.

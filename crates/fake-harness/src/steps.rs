@@ -2,7 +2,7 @@
 //! `wait`, `act`, `session`, `say`, `lock`, `sign-in`, `signed-in`, and
 //! `serve`.
 
-use extensions::json::{self, Value};
+use extensions::json::{self, Layout, Value};
 use git::{Id, Kind, Object, Repository, Target, TreeEntry};
 use std::collections::BTreeMap;
 use std::env;
@@ -230,14 +230,17 @@ fn wait(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
         let result = request(arguments, server, tool, input)?;
         let held = texts(&result).iter().any(|held| held.contains(text));
         if failure(&result).is_none() && held == (word == "holds") {
-            println!("called {server} {tool} {}", written(&result));
+            println!(
+                "called {server} {tool} {}",
+                json::text(&result, Layout::Compact)
+            );
             return Ok(());
         }
         if Instant::now() >= deadline {
             return Err(format!(
                 "the tool {tool} of the MCP server {server} gave no result that \
                  {word} `{text}`. The last was {}",
-                written(&result)
+                json::text(&result, Layout::Compact)
             ));
         }
         thread::sleep(LOOK_AGAIN);
@@ -318,7 +321,10 @@ fn called(arguments: &[String], name: &str, tool: &str, input: &str) -> Result<(
             "the tool {tool} of the MCP server {name} failed: {text}"
         ));
     }
-    println!("called {name} {tool} {}", written(&result));
+    println!(
+        "called {name} {tool} {}",
+        json::text(&result, Layout::Compact)
+    );
     Ok(())
 }
 
@@ -380,26 +386,6 @@ fn texts(result: &Value) -> Vec<&str> {
     (content.unwrap_or_default().iter())
         .filter_map(|item| item.get("text").and_then(Value::as_str))
         .collect()
-}
-
-/// `value` as JSON, on one line.
-fn written(value: &Value) -> String {
-    match value {
-        Value::Null => "null".to_owned(),
-        Value::Bool(value) => value.to_string(),
-        Value::Number(text) => text.clone(),
-        Value::String(text) => json::string(text),
-        Value::Array(values) => {
-            let values: Vec<String> = values.iter().map(written).collect();
-            format!("[{}]", values.join(","))
-        }
-        Value::Object(members) => {
-            let members: Vec<String> = (members.iter())
-                .map(|(key, value)| format!("{}:{}", json::string(key), written(value)))
-                .collect();
-            format!("{{{}}}", members.join(","))
-        }
-    }
 }
 
 /// Where the harness keeps its conversation history, as SPEC.md's

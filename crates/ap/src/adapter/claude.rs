@@ -26,8 +26,8 @@
 use std::collections::BTreeMap;
 
 use agentfile::{Effort, Mode};
-use extensions::json::Value;
 pub(super) use extensions::json::string as json_string;
+use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
 
 use super::{effort_name as name, version};
@@ -241,7 +241,8 @@ const TRUSTED: &str = "hasTrustDialogAccepted";
 /// git repository it is in, has a record, and records the root when you
 /// accept the dialog. A run passes its working directory, so the root of any
 /// repository the run starts in has one. `directory` is an absolute guest
-/// path, made normal here.
+/// path, made normal here. It is laid out as Claude Code 2.1.323 writes its
+/// state, which is [`Layout::Indented`].
 ///
 /// With `AUTH key`, it also approves the run's placeholder, so an
 /// interactive run doesn't ask whether to use the key. Claude Code 2.1.330
@@ -260,7 +261,7 @@ pub fn state(directory: &str, placeholder: Option<&[u8]>) -> Vec<u8> {
     }
     let mut state = Value::Object(state);
     trusting(&mut state, directory);
-    format!("{}\n", json(&state, Some(0))).into_bytes()
+    format!("{}\n", json::text(&state, Layout::Indented)).into_bytes()
 }
 
 /// `state`, Claude Code's first-launch state as [`STATE`] holds it, with
@@ -279,10 +280,10 @@ pub fn state(directory: &str, placeholder: Option<&[u8]>) -> Vec<u8> {
 /// has a record, and looks the record up by the path the kernel resolves.
 pub fn trust(state: &[u8], directory: &str) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(state).ok()?;
-    let mut state = extensions::json::parse(text)?;
+    let mut state = json::parse(text)?;
     let after = &text[text.trim_ascii_end().len()..];
     trusting(&mut state, directory)?
-        .then(|| format!("{}{after}", json(&state, Some(0))).into_bytes())
+        .then(|| format!("{}{after}", json::text(&state, Layout::Indented)).into_bytes())
 }
 
 /// Marks `directory` and every directory above it as trusted in `state`, as
@@ -321,41 +322,6 @@ fn member<'a>(members: &'a mut Vec<(String, Value)>, name: &str, made: Value) ->
         }
     };
     &mut members[at].1
-}
-
-/// `value` as JSON: on one line, with a space after each `:` and `,`, or,
-/// with `depth`, as JavaScript's `JSON.stringify(value, null, 2)` writes a
-/// value that many levels in, which is how Claude Code 2.1.323 writes its
-/// state. A string is written as [`json_string`] writes it.
-pub(super) fn json(value: &Value, depth: Option<usize>) -> String {
-    let inner = depth.map(|depth| depth + 1);
-    let (open, items, close): (_, Vec<String>, _) = match value {
-        Value::Null => return "null".to_owned(),
-        Value::Bool(value) => return value.to_string(),
-        Value::Number(number) => return number.clone(),
-        Value::String(text) => return json_string(text),
-        Value::Array(values) => (
-            "[",
-            values.iter().map(|value| json(value, inner)).collect(),
-            "]",
-        ),
-        Value::Object(members) => (
-            "{",
-            (members.iter())
-                .map(|(name, value)| format!("{}: {}", json_string(name), json(value, inner)))
-                .collect(),
-            "}",
-        ),
-    };
-    match depth {
-        _ if items.is_empty() => format!("{open}{close}"),
-        None => format!("{open}{}{close}", items.join(", ")),
-        Some(depth) => {
-            let (outer, inner) = ("  ".repeat(depth), "  ".repeat(depth + 1));
-            let items = items.join(&format!(",\n{inner}"));
-            format!("{open}\n{inner}{items}\n{outer}{close}")
-        }
-    }
 }
 
 /// What [`MCP_CONFIG`] holds for `servers`, in their order, in the format

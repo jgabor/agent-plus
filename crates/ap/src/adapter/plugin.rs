@@ -14,7 +14,7 @@
 //! it.
 
 use agentfile::Harness;
-use extensions::json::Value;
+use extensions::json::{Layout, Value};
 use extensions::mcp::{Server, Transport};
 use extensions::plugin::{self, Format, LeftOut, Part, Plugin};
 
@@ -575,7 +575,7 @@ fn hooks(events: &[(&str, Vec<&Value>)]) -> Vec<u8> {
         .map(|(event, groups)| {
             let groups: Vec<String> = groups
                 .iter()
-                .map(|group| claude::json(group, None))
+                .map(|group| extensions::json::text(group, Layout::Spaced))
                 .collect();
             format!("    {}: [{}]", json(event), groups.join(", "))
         })

@@ -978,12 +978,17 @@ fn display_socket() -> io::Result<UnixListener> {
     Ok(socket)
 }
 
-/// Binds the socket of display [`X11_DISPLAY`] in [`X11_SOCKETS`], in place
-/// of what is there, and gives it to `agent`. Smithay, in the compositor,
-/// replaces it with XWayland's own as XWayland starts, which it can do only
-/// to a socket of `agent`'s.
+/// The path of the socket of display [`X11_DISPLAY`], in [`X11_SOCKETS`].
+pub fn x11_socket_path() -> PathBuf {
+    Path::new(X11_SOCKETS).join(format!("X{X11_DISPLAY}"))
+}
+
+/// Binds the socket at [`x11_socket_path`], in place of what is there, and
+/// gives it to `agent`. Smithay, in the compositor, replaces it with
+/// XWayland's own as XWayland starts, which it can do only to a socket of
+/// `agent`'s.
 fn x11_socket() -> io::Result<UnixListener> {
-    let path = Path::new(X11_SOCKETS).join(format!("X{X11_DISPLAY}"));
+    let path = x11_socket_path();
     remove_if_there(&path)?;
     let socket = UnixListener::bind(&path)?;
     // Nothing of the agent's can swap the path meanwhile, because the
@@ -1035,10 +1040,7 @@ fn open_display() -> io::Result<()> {
 /// starts one here.
 fn keep_keymap(keymap: &[u8]) {
     let kept = match keymap.is_empty() {
-        true => match fs::remove_file(KEYMAP) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            removed => removed,
-        },
+        true => remove_if_there(Path::new(KEYMAP)),
         false => {
             // A compositor that reads it meanwhile reads it whole.
             let new = format!("{KEYMAP}.new");

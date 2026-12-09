@@ -55,6 +55,7 @@
     expect(dead_code, unused_imports, reason = "only the Linux guest runs this")
 )]
 
+use guest::agent::x11_socket_path;
 use guest::mcp;
 use guest::protocol::{Button, Computer, Point};
 use std::fs;
@@ -67,8 +68,6 @@ use t1::devices::Devices;
 /// Where a command beside the harness writes its variables, and the
 /// harness reads them.
 const FIFO: &str = "/tmp/variables";
-/// X11's socket for display `:0`.
-const X11_SOCKET: &str = "/tmp/.X11-unix/X0";
 
 /// The desktop's variables, as `name=value` words.
 fn variables() -> String {
@@ -144,13 +143,16 @@ fn read_until(devices: &Devices, last: &[&str]) {
 
 /// Waits until X11's socket is another than the one with the inode `was`,
 /// and the probe's, as it is once the init has bound it again after a
-/// compositor ended, and given it to `agent`.
+/// compositor ended, and given it to `agent`. The guest's root is in
+/// memory, where a new file never takes the inode of one removed before it,
+/// so another inode is another socket.
 #[cfg(target_os = "linux")]
 fn wait_for_x11_socket(was: u64) {
     // SAFETY: `getuid` takes no pointer, and can't fail.
     let agent = unsafe { libc::getuid() };
     let bound = || {
-        fs::metadata(X11_SOCKET).is_ok_and(|socket| socket.ino() != was && socket.uid() == agent)
+        fs::metadata(x11_socket_path())
+            .is_ok_and(|socket| socket.ino() != was && socket.uid() == agent)
     };
     while !bound() {
         std::thread::sleep(Duration::from_millis(10));
@@ -284,7 +286,7 @@ fn main() {
     say(&format!("moved {moved}"));
 
     // XWayland's, which Smithay bound in place of the init's.
-    let xwaylands = fs::metadata(X11_SOCKET).unwrap().ino();
+    let xwaylands = fs::metadata(x11_socket_path()).unwrap().ino();
     for pid in t1::compositors() {
         kill(pid);
     }

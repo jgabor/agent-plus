@@ -58,10 +58,10 @@ pub fn run() -> Result<Verdict, Problem> {
     let giving_way = hold.give_way()?;
     let (gated, t2, score) = match gate::check(&root, &mut hold, None) {
         // A gate that stopped before the tests ran no `t2` and earned no score.
-        Ok((failed, score)) => (
+        Ok((failed, tested)) => (
             state(Ok(gate::verdict(&failed))),
-            t2(&root, score.as_ref().map(|_| &failed)),
-            score,
+            t2(&root, tested.as_ref().map(|_| &failed)),
+            tested.map(|tested| tested.score),
         ),
         Err(problem) => (state(Err(problem)), t2(&root, None), None),
     };

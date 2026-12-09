@@ -89,15 +89,23 @@ const BRIEFS: &str = "harness/tasks";
 /// The most columns that a line of prose in a document may take.
 const WIDTH: usize = 80;
 
-/// What a merge already knows, which changes two of the checks.
+/// What a merge already knows, which changes how the tests run. A merge
+/// compares each level of its stack with the level below it itself, so the
+/// gate leaves that, and saying how it ended, to the merge.
 pub struct Merging<'a> {
-    /// `prepare` leaves these to the owner, who decides by merging.
-    pub prepare: bool,
     /// Hears the name of a slow check as it starts.
     pub starting: &'a dyn Fn(&str),
     /// The base's record, when nothing that a test reads changed since it, so
     /// that no test runs and its spec counts stand.
     pub untested: Option<&'a ledger::Record>,
+}
+
+/// What the tests earned: the tree's spec score, and the results that earned
+/// it, which a merge scores each level below the top of its stack with. A
+/// gate that ran no test has no results.
+pub struct Tested {
+    pub score: score::Score,
+    pub results: Option<testrun::Results>,
 }
 
 /// The checks that failed, in the order they ran.
@@ -111,6 +119,15 @@ pub fn verdict(failed: &Failed) -> Verdict {
     }
 }
 
+/// Says how the gate ended.
+pub fn conclude(failed: &Failed) {
+    let word = match verdict(failed) {
+        Verdict::Pass => "pass",
+        Verdict::Fail => "fail",
+    };
+    println!("gate: {word}");
+}
+
 pub fn run() -> Result<Verdict, Problem> {
     let root = workspace::root()?;
     let mut hold = lock::testing(&root)?;
@@ -118,15 +135,14 @@ pub fn run() -> Result<Verdict, Problem> {
     Ok(verdict(&failed))
 }
 
-/// Runs every check, and returns those that failed and the spec score that
-/// the tests earned. A T2 check that didn't run earns nothing. A spec finding
-/// that needs no test result, or a stale pin, stops it before the tests, with
-/// no score.
+/// Runs every check, and returns those that failed and what the tests
+/// earned. A T2 check that didn't run earns nothing. A spec finding that needs
+/// no test result, or a stale pin, stops it before the tests, with no score.
 pub fn check(
     root: &Path,
     hold: &mut Hold,
     merging: Option<&Merging>,
-) -> Result<(Failed, Option<score::Score>), Problem> {
+) -> Result<(Failed, Option<Tested>), Problem> {
     require_tools(root)?;
     let mut failed = Failed::new();
     let findings = floors::check(root)?;
@@ -145,7 +161,7 @@ pub fn check(
     }
     // No test result can change these findings, so the tests don't start.
     let early = score::before_tests(root)?;
-    let score = if !early.findings.is_empty() {
+    let tested = if !early.findings.is_empty() {
         score::report_findings(&early);
         record("spec", false, &mut failed);
         None
@@ -154,34 +170,38 @@ pub fn check(
         eprintln!(
             "tests: nothing a test reads changed since the base's record, so no test ran, and the record keeps that record's spec counts. HARNESS.md says what no test reads"
         );
-        Some(score::Score {
+        let score = score::Score {
             proven: base.proven,
             ..early
+        };
+        Some(Tested {
+            score,
+            results: None,
         })
     } else {
         test(root, hold, merging, &mut failed)?
     };
-    if let Some(score) = &score {
-        score::report_findings(score);
-        record("spec", score.findings.is_empty(), &mut failed);
-        compare_with_base(root, score, merging, &mut failed)?;
+    if let Some(tested) = &tested {
+        score::report_findings(&tested.score);
+        record("spec", tested.score.findings.is_empty(), &mut failed);
     }
-    let word = match verdict(&failed) {
-        Verdict::Pass => "pass",
-        Verdict::Fail => "fail",
-    };
-    println!("gate: {word}");
-    Ok((failed, score))
+    if merging.is_none() {
+        if let Some(tested) = &tested {
+            compare_with_base(root, &tested.score, &mut failed)?;
+        }
+        conclude(&failed);
+    }
+    Ok((failed, tested))
 }
 
-/// Runs the tests, and returns the score they earn, or none if a check of a
-/// pin failed.
+/// Runs the tests, and returns what they earn, or nothing if a check of a pin
+/// failed.
 fn test(
     root: &Path,
     hold: &mut Hold,
     merging: Option<&Merging>,
     failed: &mut Failed,
-) -> Result<Option<score::Score>, Problem> {
+) -> Result<Option<Tested>, Problem> {
     if let Some(merging) = merging {
         (merging.starting)("tests");
     }
@@ -217,7 +237,11 @@ fn test(
         println!("skip t2");
         eprintln!("t2: no change touches an adapter path, so T2 didn't run. HARNESS.md lists them");
     }
-    score::compute(root, &results).map(Some)
+    let score = score::compute(root, &results)?;
+    Ok(Some(Tested {
+        score,
+        results: Some(results),
+    }))
 }
 
 /// Runs each check in `PINS` whose package the workspace has, and records
@@ -279,7 +303,6 @@ fn needs_t2(root: &Path) -> Result<bool, Problem> {
 fn compare_with_base(
     root: &Path,
     score: &score::Score,
-    merging: Option<&Merging>,
     failed: &mut Failed,
 ) -> Result<(), Problem> {
     let Some(commit) = base::find(root)? else {
@@ -287,29 +310,44 @@ fn compare_with_base(
         eprintln!("base: no origin/main in this repository, so nothing was compared");
         return Ok(());
     };
-    let allowed = merging.is_some_and(|merging| merging.prepare);
-    let findings = if allowed && base::is_exact_revert(root, &commit)? {
+    let floor = ledger::newest(root, &commit)?.map_or(0, |base| base.proven);
+    compare_with(root, score, &commit, floor, false, failed)?;
+    if score.proven == floor {
+        eprintln!(
+            "hills: the spec count is level with the base's at {floor}, so the PR body needs a `Hill: none, <reason>` line unless the journey or a budget rises"
+        );
+    }
+    Ok(())
+}
+
+/// Compares a tree's `score` with the commit `below` it, whose spec count is
+/// `floor`: no check that `below` has may go, and the count may not fall.
+/// `prepare` leaves the fall to the owner, who decides by merging, and lets
+/// an exact revert of HEAD remove checks.
+pub fn compare_with(
+    root: &Path,
+    score: &score::Score,
+    below: &str,
+    floor: usize,
+    prepare: bool,
+    failed: &mut Failed,
+) -> Result<(), Problem> {
+    let findings = if prepare && base::is_exact_revert(root, below)? {
         Vec::new()
     } else {
-        base::removed_checks(root, &commit, score)?
+        base::removed_checks(root, below, score)?
     };
     for finding in &findings {
         eprintln!("floor: {finding}");
     }
     record("checks-kept", findings.is_empty(), failed);
-    let floor = ledger::newest(root, &commit)?.map_or(0, |base| base.proven);
     if score.proven < floor {
         eprintln!(
             "hills: proven promises fell from {floor} to {}. Restore what proved them, or hand the PR to the owner",
             score.proven
         );
     }
-    if merging.is_none() && score.proven == floor {
-        eprintln!(
-            "hills: the spec count is level with the base's at {floor}, so the PR body needs a `Hill: none, <reason>` line unless the journey or a budget rises"
-        );
-    }
-    record("hills", score.proven >= floor || allowed, failed);
+    record("hills", score.proven >= floor || prepare, failed);
     Ok(())
 }
 

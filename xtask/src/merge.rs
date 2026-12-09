@@ -20,6 +20,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process;
+use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
@@ -243,8 +244,13 @@ fn sequence(
     // The lint is the first check that takes long.
     status.proving("lint");
     let starting = |check: &str| status.proving(check);
-    let mut proof = match prove(&tree.path, &scoring, &starting, &tell_supervisor)? {
-        Ok(proof) => proof,
+    let mut proof = match prove(
+        &tree.path,
+        slice::from_ref(&scoring),
+        &starting,
+        &tell_supervisor,
+    )? {
+        Ok(mut proofs) => proofs.pop().expect("a stack of one PR has its proof"),
         Err(failed) => {
             status.failed(&format!("Failed: {}", failed.join(", ")));
             return Ok(Verdict::Fail);
@@ -2249,10 +2255,11 @@ pub fn prove_here(pr: &str, mode: &str, keep: Option<&str>) -> Result<Verdict, P
         kept: kept.as_ref(),
         slot: None,
     };
-    let (lines, verdict) = match prove(&tree, &scoring, &|_| {}, &tell_main)? {
-        Ok(Proof {
-            record, accepted, ..
-        }) => {
+    let (lines, verdict) = match prove(&tree, slice::from_ref(&scoring), &|_| {}, &tell_main)? {
+        Ok(mut proofs) => {
+            let Proof {
+                record, accepted, ..
+            } = proofs.pop().expect("a stack of one PR has its proof");
             ledger::store(&tree, &record)?;
             let lines: Vec<String> = accepted.iter().map(|a| format!("accepted {a}\n")).collect();
             (lines, Verdict::Pass)

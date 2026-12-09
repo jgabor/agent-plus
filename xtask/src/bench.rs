@@ -713,7 +713,8 @@ fn keep(built: &Path, directory: &Path) -> Result<PathBuf, Problem> {
     Ok(kept)
 }
 
-fn export(root: &Path, commit: &str, tree: &Path) -> Result<(), Problem> {
+/// Writes `commit`'s files into `tree`, which it empties first.
+pub fn export(root: &Path, commit: &str, tree: &Path) -> Result<(), Problem> {
     let problem = |e: std::io::Error| Problem(format!("couldn't export {commit}: {e}"));
     if tree.exists() {
         fs::remove_dir_all(tree).map_err(problem)?;

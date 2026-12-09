@@ -10,14 +10,17 @@
 
 use crate::bench::Row;
 use crate::forge::{self, Forge, Gh, OpenPr, PullRequest};
-use crate::gate::{self, Failed, Merging};
+use crate::gate::{self, Failed, Merging, Tested};
 use crate::json::{self, Json};
 use crate::ledger::{self, Record, Scores};
 use crate::lock::Hold;
 use crate::merge::{GOING, SLOT, WAITING};
+use crate::score::{self, Score};
+use crate::testrun::Results;
 use crate::toml::{self, Table};
 use crate::{Problem, Verdict, base, bench, journey, lock, waits, work};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
 use std::path::Path;
 
 const AUTO_MERGE: &str = "auto:merge";
@@ -665,52 +668,66 @@ pub struct Proof {
     pub place: Option<Hold>,
 }
 
-/// Runs the gate, the journey, and any bench on the rebased head, saying which
-/// it is on, and returns the record they earn. If any check failed, the merge
-/// must stop, and the reasons have been printed. `telling` hears what the
-/// supervisor does: when the wait for a place and a shared hold of the
-/// activity lock starts and ends, and when the bench's wait to hold the lock
-/// alone does.
+/// Proves a stack of PRs, each rebased onto the one before it, and the first
+/// onto `main`, with the top, the last, at the tree's HEAD. The gate, the
+/// journey, and any bench run once, on the top, in the top's place, saying
+/// which they are on. Then each PR is judged against the level below it, as
+/// one PR is judged against `main`, so that each count that moves is pinned on
+/// the PR that moved it, and each PR gets its own record and its own list of
+/// what merging it accepts. A merge proves a stack of one. If any check
+/// failed, the merge must stop, and the reasons have been printed. `telling`
+/// hears what the supervisor does: when the wait for a place and a shared hold
+/// of the activity lock starts and ends, and when the bench's wait to hold the
+/// lock alone does.
 pub fn prove(
     tree: &Path,
-    scoring: &Scoring,
+    stack: &[Scoring],
     starting: &dyn Fn(&str),
     telling: &dyn Fn(u8) -> Result<(), Problem>,
-) -> Result<Result<Proof, Failed>, Problem> {
-    let Scoring {
-        number, mode, pr, ..
-    } = *scoring;
-    let prepare = mode != Mode::Merge;
-    let commit = base::find(tree)?
-        .ok_or_else(|| Problem("there is no origin/main after the fetch".to_string()))?;
-    let waiting = waits::reasons(tree, &commit, "HEAD", scoring.actions)?;
-    if let Some(failed) = fails_early(tree, &commit, "HEAD", &waiting, number, &pr.body, mode)? {
+) -> Result<Result<Vec<Proof>, Failed>, Problem> {
+    let stack = Stack::read(tree, stack)?;
+    let top = stack.top();
+    let prepare = top.mode != Mode::Merge;
+    let mut failed = Failed::new();
+    for level in &stack.levels {
+        stack.introduce(level);
+        let Scoring {
+            number,
+            pr,
+            mode,
+            gated,
+            ..
+        } = *level.scoring;
+        let below = &level.below;
+        let early = fails_early(tree, below, gated, &level.waiting, number, &pr.body, mode)?;
+        failed.extend(early.into_iter().flatten());
+    }
+    if !failed.is_empty() {
         return Ok(Err(failed));
     }
     telling(WAITING)?;
-    let place = lock::place(tree, scoring.slot)?;
+    let place = lock::place(tree, top.slot)?;
     let mut hold = place.share()?;
     telling(SLOT)?;
-    // What differs since the base's record decides what this proof can keep
-    // of it, in place of running what earned it.
-    let since = since_record(tree, &commit)?;
-    let untested = since
-        .as_ref()
-        .filter(|(_, changed)| changed.iter().all(|path| covers(&UNTESTED, path)))
-        .map(|(record, _)| record);
     let merging = Merging {
-        prepare,
         starting,
-        untested,
+        untested: stack.untested(),
     };
-    let score = match gate::check(tree, &mut hold, Some(&merging))? {
-        (failed, Some(score)) if failed.is_empty() => score,
-        (failed, _) => return Ok(Err(failed)),
+    let (mut failed, tested) = gate::check(tree, &mut hold, Some(&merging))?;
+    let Some(tested) = tested else {
+        gate::conclude(&failed);
+        return Ok(Err(failed));
     };
+    let judged = stack.judge_spec(tree, tested, prepare)?;
+    failed.extend(judged.iter().flat_map(|(_, own)| own));
+    gate::conclude(&failed);
+    if !failed.is_empty() {
+        return Ok(Err(failed));
+    }
     // The base of a revert may be what doesn't build, and a revert puts back a
     // tree that was already measured.
-    let revert = prepare && base::is_exact_revert(tree, &commit)?;
-    let benched = !revert && scoring.kept.is_none() && budget_can_change(tree, &commit)?;
+    let revert = prepare && base::is_exact_revert(tree, &stack.main)?;
+    let benched = !revert && top.kept.is_none() && stack.bencher.is_some();
     // A bench asks for the activity lock as the journey starts, so that most
     // of its wait for other runs is over by the time its builds are done.
     let bench = if benched {
@@ -720,25 +737,17 @@ pub fn prove(
     } else {
         None
     };
-    let unwalked = since
-        .as_ref()
-        .filter(|(_, changed)| !changed.iter().any(|path| journey::reads(path)))
-        .map(|(record, _)| record);
-    let (passing, steps, walked) = match unwalked {
-        Some(base) => {
-            eprintln!(
-                "journey: nothing it reads changed since the base's record, so no step ran, and the record keeps that record's counts. HARNESS.md says what it reads"
-            );
-            (base.passing, base.steps, false)
-        }
-        None => {
-            starting("journey");
-            let (passing, steps) = journey::count(tree)?;
-            (passing, steps, true)
-        }
+    let walked = if stack.walker.is_some() {
+        starting("journey");
+        Some(journey::count(tree)?)
+    } else {
+        eprintln!(
+            "journey: nothing it reads changed since the base's record, so no step ran, and the record keeps that record's counts. HARNESS.md says what it reads"
+        );
+        None
     };
     let mut place = Some(hold.keep_place());
-    if let Some(bench) = bench {
+    if let (Some(bench), Some(bencher)) = (bench, stack.bencher) {
         // The bench holds the lock alone, and other runs can use the place
         // until then.
         place = None;
@@ -746,52 +755,327 @@ pub fn prove(
         // Having the lock started the timeout again, for this proof. The
         // bench's wait only stops it, so that the proof gets it once.
         let waiting = |waiting| telling(if waiting { WAITING } else { GOING });
-        if bench::compare_with(tree, Some(&pr.body), bench, &waiting)? == Verdict::Fail {
+        let body = &stack.levels[bencher].scoring.pr.body;
+        if bench::compare_with(tree, Some(body), bench, &waiting)? == Verdict::Fail {
             return Ok(Err(vec!["bench"]));
         }
     }
-    let scores = Scores {
-        proven: score.proven,
-        promises: score.promises.len(),
-        tested: untested.is_none(),
-        passing,
-        steps,
-        walked,
+    let scores: Vec<Score> = judged.into_iter().map(|(score, _)| score).collect();
+    let mut proofs = stack.judge_counts(tree, &scores, walked, benched, revert)?;
+    if let Ok(Some(top)) = proofs.as_mut().map(|proofs| proofs.last_mut()) {
+        top.place = place;
+    }
+    Ok(proofs)
+}
+
+/// A PR on its level of a stack.
+struct Level<'s, 'a> {
+    scoring: &'s Scoring<'a>,
+    /// The level below it: `main` under the first PR, and the PR before it
+    /// under each other.
+    below: String,
+    /// Each reason that it waits for the owner, from its own diff and body.
+    waiting: Vec<String>,
+}
+
+/// PRs stacked to be proven together, and what each one's own diff changed.
+struct Stack<'s, 'a> {
+    levels: Vec<Level<'s, 'a>>,
+    /// The commit under the first PR.
+    main: String,
+    /// The base's record, which the first PR is judged against.
+    base: Option<Record>,
+    /// Whether no level changed what a test reads since the base's record.
+    untested: bool,
+    /// The place in the stack of the one PR that changed what the journey
+    /// reads, if one did. The journey's count on the top is its count, and
+    /// that of each PR above it.
+    walker: Option<usize>,
+    /// The place of the one PR whose diff can change a budget, if one can,
+    /// whose budgets the bench measures on the top, as the walker's journey.
+    bencher: Option<usize>,
+}
+
+impl<'s, 'a> Stack<'s, 'a> {
+    /// Reads what each PR's own diff changes. Only `merge` proves more than one
+    /// PR at once, and a stack where two PRs change what the journey reads, or
+    /// two can change a budget, is refused, because what the top measures
+    /// can't be pinned on either.
+    fn read(tree: &Path, stack: &'s [Scoring<'a>]) -> Result<Stack<'s, 'a>, Problem> {
+        if stack.is_empty() {
+            return Err(Problem("there is no PR to prove".to_string()));
+        }
+        if stack.len() > 1 && stack.iter().any(|scoring| scoring.mode != Mode::Merge) {
+            return Err(Problem(
+                "only `merge` proves more than one PR at once".to_string(),
+            ));
+        }
+        let main = base::find(tree)?
+            .ok_or_else(|| Problem("there is no origin/main after the fetch".to_string()))?;
+        let held = ledger::newest_held(tree, &main)?;
+        // The first PR's change, as the journey and the tests see it, runs
+        // from the commit that holds the base's record, so a change that
+        // merged after that record, with no record of its own, is in it. With
+        // no such record, anything may have changed.
+        let mut since = held.as_ref().map(|(_, written)| written.clone());
+        let mut below = main.clone();
+        let mut levels = Vec::new();
+        let mut untested = true;
+        let (mut walkers, mut benchers) = (Vec::new(), Vec::new());
+        for (at, scoring) in stack.iter().enumerate() {
+            let waiting = waits::reasons(tree, &below, scoring.gated, scoring.actions)?;
+            let read = match &since {
+                Some(from) => Some(changed(tree, from, scoring.gated)?),
+                None => None,
+            };
+            let reads = |what: &dyn Fn(&str) -> bool| {
+                read.as_ref()
+                    .is_none_or(|paths| paths.iter().any(|path| what(path)))
+            };
+            untested &= !reads(&|path| !covers(&UNTESTED, path));
+            if reads(&journey::reads) {
+                walkers.push(at);
+            }
+            let own = changed(tree, &below, scoring.gated)?;
+            if own.iter().any(|path| affects_a_budget(path)) {
+                benchers.push(at);
+            }
+            levels.push(Level {
+                scoring,
+                below,
+                waiting,
+            });
+            below = scoring.gated.to_string();
+            since = Some(below.clone());
+        }
+        let place = |places: &[usize], what: &str| match places {
+            [] => Ok(None),
+            [one] => Ok(Some(*one)),
+            [first, second, ..] => Err(Problem(format!(
+                "PRs {} and {} each {what}, so what the top of their stack measures can't be pinned on either. Prove them apart",
+                stack[*first].number, stack[*second].number
+            ))),
+        };
+        let walker = place(&walkers, "change what the journey reads")?;
+        let bencher = place(&benchers, "can change a budget")?;
+        Ok(Stack {
+            levels,
+            main,
+            base: held.map(|(record, _)| record),
+            untested,
+            walker,
+            bencher,
+        })
+    }
+
+    fn top(&self) -> &'s Scoring<'a> {
+        self.levels.last().expect("a stack has a PR").scoring
+    }
+
+    /// The base's record, when no test needs to run, so that its spec counts
+    /// stand.
+    fn untested(&self) -> Option<&Record> {
+        self.base.as_ref().filter(|_| self.untested)
+    }
+
+    /// Names the PR whose judgment follows, in a stack of more than one.
+    fn introduce(&self, level: &Level) {
+        if self.levels.len() > 1 {
+            eprintln!(
+                "stack: PR {}, against the level below it",
+                level.scoring.number
+            );
+        }
+    }
+
+    /// Scores each level, and judges it against the level below it: no check
+    /// that the level below has may go, and the spec count may not fall. The
+    /// top's score is the gate's. Each other level's is its own tree's, scored
+    /// with the top's test results, and its spec findings are judged too.
+    /// Returns each level's score, and the checks it failed, in order.
+    fn judge_spec(
+        &self,
+        tree: &Path,
+        tested: Tested,
+        prepare: bool,
+    ) -> Result<Vec<(Score, Failed)>, Problem> {
+        let Tested {
+            score: top,
+            results,
+        } = tested;
+        let mut floor = self.base.as_ref().map_or(0, |base| base.proven);
+        let (last, lower) = self.levels.split_last().expect("a stack has a PR");
+        let mut judged = Vec::new();
+        for level in lower {
+            self.introduce(level);
+            let mut failed = Failed::new();
+            let score = score_at(tree, level.scoring.gated, results.as_ref(), top.proven)?;
+            score::report_findings(&score);
+            gate::record("spec", score.findings.is_empty(), &mut failed);
+            gate::compare_with(tree, &score, &level.below, floor, prepare, &mut failed)?;
+            floor = score.proven;
+            judged.push((score, failed));
+        }
+        self.introduce(last);
+        let mut failed = Failed::new();
+        gate::compare_with(tree, &top, &last.below, floor, prepare, &mut failed)?;
+        judged.push((top, failed));
+        Ok(judged)
+    }
+
+    /// The record of the PR at `at`, with its own level's counts and the
+    /// base's budgets, and the pinned sizes of its own tree if `pinned`.
+    fn compose(
+        &self,
+        tree: &Path,
+        at: usize,
+        score: &Score,
+        walked: Option<(usize, usize)>,
+        pinned: bool,
+    ) -> Result<Record, Problem> {
+        let level = &self.levels[at];
+        let (passing, steps, walked) = self.journey_of(at, walked);
+        let scores = Scores {
+            proven: score.proven,
+            promises: score.promises.len(),
+            tested: pinned,
+            passing,
+            steps,
+            walked,
+        };
+        let scoring = level.scoring;
+        let (issue, number) = (scoring.issue as usize, scoring.number as usize);
+        ledger::compose(
+            tree,
+            issue,
+            number,
+            scoring.gated,
+            Some(&level.below),
+            scores,
+        )
+    }
+
+    /// A PR's journey count, and whether a step ran for it. The PR that
+    /// changed what the journey reads, and each PR above it, get the top's,
+    /// which `walked` holds when the journey ran. The rest keep the base's.
+    fn journey_of(&self, at: usize, walked: Option<(usize, usize)>) -> (usize, usize, bool) {
+        match (self.walker, walked) {
+            (Some(walker), Some((passing, steps))) if at >= walker => (passing, steps, true),
+            _ => self
+                .base
+                .as_ref()
+                .map_or((0, 0, false), |base| (base.passing, base.steps, false)),
+        }
+    }
+
+    /// Gives each PR its record, with its own level's spec score, and judges
+    /// its counts against the level below it. The PR that can change a
+    /// budget, and each PR above it, get the top's budgets, with what the
+    /// bench measured there, and the rest keep the base's. Each gets the top's
+    /// pinned sizes, because the top's tests fetched the pinned files, and a
+    /// level below may pin files that the tree doesn't hold.
+    fn judge_counts(
+        &self,
+        tree: &Path,
+        scores: &[Score],
+        walked: Option<(usize, usize)>,
+        benched: bool,
+        revert: bool,
+    ) -> Result<Result<Vec<Proof>, Failed>, Problem> {
+        let budgets = bench::read_budgets(tree)?;
+        let bencher = self.bencher.filter(|_| benched);
+        let measured = if benched {
+            ledger::measured_base(tree, self.top().gated, &self.main)?
+        } else {
+            None
+        };
+        let (top_score, lower) = scores.split_last().expect("a stack has a PR");
+        let mut top = self.compose(tree, lower.len(), top_score, walked, !self.untested)?;
+        if let Some(kept) = self.top().kept {
+            // A pinned size is the same on every machine, so the rebased
+            // tree's stands, and the bench's results are kept.
+            let measured = kept
+                .budgets
+                .iter()
+                .filter(|(key, _)| !bench::is_pinned(key));
+            top.budgets
+                .extend(measured.map(|(key, value)| (key.clone(), *value)));
+            top.reason = kept.reason.clone();
+        }
+        let mut records = Vec::new();
+        for (at, score) in lower.iter().enumerate() {
+            let mut record = self.compose(tree, at, score, walked, false)?;
+            record.tested = !self.untested;
+            let measured = bencher.is_some_and(|bencher| at >= bencher);
+            let taken = (top.budgets.iter()).filter(|(key, _)| measured || bench::is_pinned(key));
+            record
+                .budgets
+                .extend(taken.map(|(key, value)| (key.clone(), *value)));
+            if measured {
+                record.reason = top.reason.clone();
+            }
+            records.push(record);
+        }
+        records.push(top);
+        let mut lists = Vec::new();
+        let mut failed = Failed::new();
+        for (at, (level, record)) in self.levels.iter().zip(&records).enumerate() {
+            self.introduce(level);
+            let below = match at.checked_sub(1) {
+                Some(under) => records.get(under),
+                None => self.base.as_ref(),
+            };
+            let measured = measured.as_ref().filter(|_| bencher == Some(at));
+            match compare_counts(&budgets, below, measured, record, level.scoring) {
+                Ok(fell) => {
+                    let mut accepted = level.waiting.clone();
+                    accepted.extend(fell);
+                    if revert {
+                        accepted.push(
+                            "an exact revert, so it can remove checks, and the bench didn't run"
+                                .to_string(),
+                        );
+                    }
+                    lists.push(accepted);
+                }
+                Err(own) => failed.extend(own),
+            }
+        }
+        if !failed.is_empty() {
+            return Ok(Err(failed));
+        }
+        let proofs = records.into_iter().zip(lists);
+        Ok(Ok(proofs
+            .map(|(record, accepted)| Proof {
+                record,
+                accepted,
+                place: None,
+            })
+            .collect()))
+    }
+}
+
+/// Where a level below the top of a stack is checked out, to be scored.
+const LEVEL: &str = "target/xtask-level";
+
+/// The spec score of `commit`'s own tree, with the test results of the top of
+/// its stack. With no results, because no test ran, it keeps `proven`, the
+/// top's count, which is the base's.
+fn score_at(
+    tree: &Path,
+    commit: &str,
+    results: Option<&Results>,
+    proven: usize,
+) -> Result<Score, Problem> {
+    let level = tree.join(LEVEL);
+    bench::export(tree, commit, &level)?;
+    let score = match results {
+        Some(results) => score::compute(&level, results),
+        None => score::before_tests(&level).map(|early| Score { proven, ..early }),
     };
-    let mut record = ledger::compose(
-        tree,
-        scoring.issue as usize,
-        scoring.number as usize,
-        scoring.gated,
-        Some(&commit),
-        scores,
-    )?;
-    if let Some(kept) = scoring.kept {
-        // A pinned size is the same on every machine, so the rebased tree's
-        // stands, and the bench's results are kept.
-        let measured = kept
-            .budgets
-            .iter()
-            .filter(|(key, _)| !bench::is_pinned(key));
-        record
-            .budgets
-            .extend(measured.map(|(key, value)| (key.clone(), *value)));
-        record.reason = kept.reason.clone();
-    }
-    let mut accepted = waiting;
-    match compare_counts(tree, &commit, &record, scoring, benched)? {
-        Ok(fell) => accepted.extend(fell),
-        Err(failed) => return Ok(Err(failed)),
-    }
-    if revert {
-        accepted
-            .push("an exact revert, so it can remove checks, and the bench didn't run".to_string());
-    }
-    Ok(Ok(Proof {
-        record,
-        accepted,
-        place,
-    }))
+    // The next export removes what this leaves.
+    let _ = fs::remove_dir_all(&level);
+    score
 }
 
 /// What fails a proof before its gate runs, comparing `head` with `commit`:
@@ -837,32 +1121,24 @@ pub fn fails_early(
 }
 
 /// The spec count is compared by the gate. This compares the two that need the
-/// journey and the bench, and then asks whether anything rose. Returns the
-/// counts that fell and are allowed to, or the checks that the PR fails here.
+/// journey and the bench with those of the record `below`, the level below the
+/// PR, and then asks whether anything rose. Returns the counts that fell and
+/// are allowed to, or the checks that the PR fails here.
 ///
-/// When the bench ran, the base's budgets come from what it measured for the
-/// base, so a loaded machine slows both builds alike. Otherwise they come from
-/// the base's ledger record, as the candidate's do.
+/// When the bench measured the PR, `measured` holds what it measured for the
+/// base, which the budgets below come from, so a loaded machine slows both
+/// builds alike. Otherwise they come from the record below, as the
+/// candidate's come from its record.
 fn compare_counts(
-    tree: &Path,
-    commit: &str,
+    budgets: &[Budget],
+    below: Option<&Record>,
+    measured: Option<&BTreeMap<String, f64>>,
     record: &Record,
     scoring: &Scoring,
-    benched: bool,
-) -> Result<Result<Vec<String>, Failed>, Problem> {
-    let budgets = bench::read_budgets(tree)?;
-    let before = ledger::newest(tree, commit)?;
-    let (proven, passing) = before
-        .as_ref()
-        .map_or((0, 0), |base| (base.proven, base.passing));
-    let measured = if benched {
-        ledger::measured_base(tree, scoring.gated, commit)?
-    } else {
-        None
-    };
-    let budgets_met =
-        base_values(measured.as_ref(), before.as_ref()).map_or(0, |values| met(&budgets, values).0);
-    let met_now = met(&budgets, &record.budgets).0;
+) -> Result<Vec<String>, Failed> {
+    let (proven, passing) = below.map_or((0, 0), |below| (below.proven, below.passing));
+    let budgets_met = base_values(measured, below).map_or(0, |values| met(budgets, values).0);
+    let met_now = met(budgets, &record.budgets).0;
 
     let mut failed = Failed::new();
     let mut accepted = Vec::new();
@@ -892,21 +1168,21 @@ fn compare_counts(
         );
         gate::record("hill-line", false, &mut failed);
     }
-    Ok(if failed.is_empty() {
+    if failed.is_empty() {
         Ok(accepted)
     } else {
         Err(failed)
-    })
+    }
 }
 
-/// The base's budget values: what this run's bench measured for it, or else
-/// its ledger record. A budget the bench couldn't measure for the base has no
-/// value, so it isn't met, whatever the record says.
+/// The budget values below: what this run's bench measured for the base, or
+/// else the record below. A budget the bench couldn't measure for the base has
+/// no value, so it isn't met, whatever the record says.
 fn base_values<'a>(
     measured: Option<&'a BTreeMap<String, f64>>,
-    before: Option<&'a Record>,
+    below: Option<&'a Record>,
 ) -> Option<&'a BTreeMap<String, f64>> {
-    measured.or(before.map(|base| &base.budgets))
+    measured.or(below.map(|below| &below.budgets))
 }
 
 fn declares_no_hill(body: &str) -> bool {
@@ -950,31 +1226,11 @@ fn changed(root: &Path, from: &str, to: &str) -> Result<Vec<String>, Problem> {
         .collect())
 }
 
-/// The base's record, and what differs between the commit that wrote it and
-/// the rebased head. The newest record that can be a floor is the one read, and
-/// anything that merged after it without one is in the difference.
-fn since_record(tree: &Path, commit: &str) -> Result<Option<(Record, Vec<String>)>, Problem> {
-    let Some((record, written)) = ledger::newest_held(tree, commit)? else {
-        return Ok(None);
-    };
-    let changed = changed(tree, &written, "HEAD")?;
-    Ok(Some((record, changed)))
-}
-
 /// Whether `head` changes a path that a count can come from.
 fn can_raise_a_count(root: &Path, commit: &str, head: &str) -> Result<bool, Problem> {
     Ok(changed(root, commit, head)?
         .iter()
         .any(|path| !covers(&UNTESTED, path) && !covers(&NO_COUNT, path)))
-}
-
-/// Whether the change can move a budget: the product's code, what it is built
-/// from, how it is built, what it boots, how a budget is measured, or how
-/// what was measured is judged.
-fn budget_can_change(tree: &Path, commit: &str) -> Result<bool, Problem> {
-    Ok(changed(tree, commit, "HEAD")?
-        .iter()
-        .any(|path| affects_a_budget(path)))
 }
 
 /// The packages under `crates/` that `ap` and `fake-harness` are built from,
@@ -1008,9 +1264,11 @@ const NOT_BENCHED: [&str; 8] = [
     "t2",
 ];
 
-/// A path under `crates/` affects a budget unless it is in a package's
-/// `tests/`, or in a package that `NOT_BENCHED` names. A package on neither
-/// list does, until a test puts it on one.
+/// Whether a change to `path` can move a budget: the product's code, what it
+/// is built from, how it is built, what it boots, how a budget is measured,
+/// or how what was measured is judged. A path under `crates/` affects a budget
+/// unless it is in a package's `tests/`, or in a package that `NOT_BENCHED`
+/// names. A package on neither list does, until a test puts it on one.
 fn affects_a_budget(path: &str) -> bool {
     if let Some(inside) = path.strip_prefix("crates/") {
         let (package, rest) = inside.split_once('/').unwrap_or((inside, ""));

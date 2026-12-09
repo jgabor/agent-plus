@@ -79,6 +79,7 @@ fn network_defaults_to_deny() {
     assert_eq!(network_of("").default, Sign::Deny);
     assert_eq!(network_of("NETWORK -kagi.com\n").default, Sign::Deny);
     assert_eq!(network_of("NETWORK +kagi.com\n").default, Sign::Deny);
+    assert_eq!(network_of(""), network_of("NETWORK -\n"));
 }
 
 #[test]
@@ -562,6 +563,7 @@ fn policy_defaults_to_deny() {
         policy_of("POLICY -stranger\nPOLICY +reviewer\n").default,
         Sign::Deny
     );
+    assert_eq!(policy_of(""), policy_of("POLICY -\n"));
     // A `-` rule on its own changes nothing, so it calls no agent.
     let policy = policy_of("POLICY -stranger\n");
     assert_eq!(policy.default, Sign::Deny);

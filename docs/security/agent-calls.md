@@ -24,8 +24,8 @@ Agentfile has no `POLICY` line.
 | `POLICY +` with `POLICY -stranger` | every agent except `stranger` |
 
 Without a bare `+` or `-`, the default is `-`, so naming the agents it may
-call means only those. A rule names an agent
-exactly, and can name one you haven't built yet. Plugins can't add rules.
+call means only those. A rule names an agent exactly, and can name one you
+haven't built yet. Plugins can't add rules.
 
 The [Agentfile reference](../reference/agentfile/_index.md) will have an
 entry for `POLICY`.

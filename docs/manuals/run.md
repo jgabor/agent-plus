@@ -264,7 +264,7 @@ POLICY +tester
 | `POLICY +reviewer` | `reviewer` only |
 | `POLICY +` with `POLICY -stranger` | every agent but `stranger` |
 
-The default is closed, but read the `POLICY` lines of an Agentfile you
+The default is closed. Still, read the `POLICY` lines of an Agentfile you
 didn't write. [`ap init`](../reference/cli/_index.md) writes `POLICY -` into
 the Agentfiles it creates.
 

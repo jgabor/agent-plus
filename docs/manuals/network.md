@@ -30,9 +30,9 @@ the agent reaches only the hosts its harness needs for its model and
 sign-in. [`ap init`](../reference/cli/_index.md) writes `NETWORK -` into the
 Agentfiles it creates anyway, so you see where to add rules.
 
-Open really means everything: your local network, services on your host's
-network addresses, and, when your host runs in a cloud, its metadata
-service. Without a bare `NETWORK +`, a `+` rule allows only what it names.
+A bare `NETWORK +` really means everything: your local network, services
+on your host's network addresses, and, when your host runs in a cloud, its
+metadata service. Without it, a `+` rule allows only what it names.
 
 ## Rules
 
@@ -182,8 +182,7 @@ lists the addresses.
   harness's hosted tools, such as web search, run on the vendor's servers,
   so a query can carry data out even under `NETWORK -`.
 
-When the boundary matters, use `NETWORK -` with allow rules, and URL rules
-where a server's other names matter.
+Use URL rules where a server's other names matter.
 
 ## Finding the rules an agent needs
 

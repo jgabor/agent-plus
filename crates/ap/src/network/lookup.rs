@@ -195,8 +195,7 @@ fn read_question(message: &[u8]) -> Option<(u32, String)> {
 }
 
 /// The answer `id` with `addresses`, each marked as your host's if it is
-/// one of `yours`, or if `yours` is `None` because they couldn't be
-/// listed.
+/// one of `yours`, or if listing `yours` failed.
 fn write_answer(id: u32, addresses: &[IpAddr], yours: &io::Result<Vec<IpAddr>>) -> Vec<u8> {
     let mut message = id.to_be_bytes().to_vec();
     for &address in addresses.iter().take(MOST_ADDRESSES) {

@@ -3018,9 +3018,9 @@ special-purpose address registries mark as not globally reachable,
 multicast addresses, and each address on one of your host's own interfaces
 at the time of the connection. An IPv6 address that carries an IPv4
 address, as IPv4-mapped, IPv4-compatible, NAT64 (`64:ff9b::/96`), and 6to4
-(`2002::/16`) addresses do, is local when that IPv4 address is. When `ap`
-can't list your host's addresses, it counts each address that a name
-resolves to as one of them.
+(`2002::/16`) addresses do, is local exactly when that IPv4 address is.
+When `ap` can't list your host's addresses, it counts each address that a
+name resolves to as one of them.
 
 **Enforcement.**
 

@@ -1097,7 +1097,8 @@ mod tests {
     }
 
     #[test]
-    fn cpuid_gives_apic_id_0_and_keeps_every_other_bit() {
+    fn cpuid_gives_apic_id_0_and_the_hypervisor_bit_and_keeps_every_other_bit() {
+        // A host's CPUID without the hypervisor bit, ECX bit 31.
         let given = |function| {
             let mut entry = CpuidEntry {
                 function,
@@ -1111,7 +1112,7 @@ mod tests {
             [entry.eax, entry.ebx, entry.ecx, entry.edx]
         };
         let host = [0x1111_1111, 0x0A10_0800, 0x3333_3333, 0x0000_000A];
-        assert_eq!(given(0x1), [host[0], 0x0010_0800, host[2], host[3]]);
+        assert_eq!(given(0x1), [host[0], 0x0010_0800, 0xB333_3333, host[3]]);
         assert_eq!(given(0xB), [host[0], host[1], host[2], 0]);
         assert_eq!(given(0x1F), [host[0], host[1], host[2], 0]);
         assert_eq!(given(0x8000_0001), host);

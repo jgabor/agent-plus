@@ -1430,10 +1430,10 @@ batch merged says so, and exits 0.
 
 The batch splits when its proof fails or stops with an error, when merging one
 of its PRs accepts something, or when the compositor's layer needs a new
-build, which only a PR's own run publishes. The merge then notes the head of each other PR, gives each
-back `Waiting: the merge slot`, and proves its own PR alone, in the same hold
-of the slot. Each other PR's own run proves it alone later, and it joins no
-batch at that head again.
+build, which only a PR's own run publishes. The merge then notes the head of
+each other PR, gives each back `Waiting: the merge slot`, and proves its own
+PR alone, in the same hold of the slot. Each other PR's own run proves it
+alone later, and it joins no batch at that head again.
 
 GitHub can fail a call that it takes a moment later. So once the proof has
 passed, each call in steps 5 and 6 that can fail is tried once more, two

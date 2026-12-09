@@ -164,6 +164,9 @@ fn queued_merges_are_proven_with_the_merge_in_the_slot_and_squashed_in_order() {
     );
     let alone = record_on(&repo, "4-u", 13);
     assert!(!alone.contains("batch ="), "{alone}");
+    // The runs of the PRs that the batch merged post no verdict, so they
+    // leave the batch's last one to the merge after them.
+    assert!(alone.contains("\nhandoff = "), "{alone}");
     // Each PR's body has the score that its own run would write, as the
     // fifth's does.
     let scored = repo.edited_body(13).unwrap_or_default();

@@ -188,8 +188,13 @@ fn sequence(
             .ok_or_else(|| Problem("`origin` has no `main`".to_string()))?;
         return run_the_checks_of(&root, &main, &status, slot);
     }
-    status.holds_slot(&root)?;
-    let (pr, issue, actions) = match decide(&gh, number, mode, thread)? {
+    let decided = decide(&gh, number, mode, thread);
+    // A PR that merged meanwhile, as in a batch, gets no verdict, so the
+    // verdict before it stays for the next to hold the slot.
+    if !matches!(decided, Ok(Decision::Merged)) {
+        status.holds_slot(&root)?;
+    }
+    let (pr, issue, actions) = match decided? {
         Decision::Merged => {
             status.close();
             println!("merge: PR {number} is already merged");
@@ -632,6 +637,13 @@ pub fn post_gate(gh: &Gh, commit: &str, state: &str, said: &str) {
     }
 }
 
+/// Posts a green `xtask/gate` that says `score` on `commit`. A green that
+/// can't be posted is a problem, because the PR can't merge.
+fn post_green(gh: &Gh, commit: &str, score: &str) -> Result<(), Problem> {
+    let link = run_url();
+    again(|| gh.post_status(commit, GATE, "success", Some(score), link.as_deref()))
+}
+
 /// The `xtask/gate` of one merge: what it waits for, what its proof is doing,
 /// and then how it ended. A merge that posted a `pending`, and ends without
 /// saying how, was stopped by an error. A wait for a lock reaches it from
@@ -933,18 +945,13 @@ impl Status {
         self.said().open = false;
     }
 
-    /// A green that can't be posted is a problem, because the PR can't merge.
     fn passed(&self, score: &str) -> Result<(), Problem> {
         let mut said = self.said();
         let head = said
             .head
             .clone()
             .ok_or_else(|| Problem("there is no head to post on".to_string()))?;
-        let link = run_url();
-        again(|| {
-            self.gh
-                .post_status(&head, GATE, "success", Some(score), link.as_deref())
-        })?;
+        post_green(&self.gh, &head, score)?;
         said.open = false;
         said.decided();
         Ok(())
@@ -2440,9 +2447,9 @@ pub fn prove_here(pr: &str, mode: &str, keep: Option<&str>) -> Result<Verdict, P
 /// a batch split.
 mod batch {
     use super::{
-        Early, GATE, SLOT_WAIT, Status, again, changed_during_proof, commit_record, costs,
-        drop_earlier_record, fetch_main, green, head, post_gate, push, rebase, refuse, report_slot,
-        resolve, run_url, score, tell_supervisor, wanted_layer, write_score,
+        Early, SLOT_WAIT, Status, again, changed_during_proof, commit_record, costs,
+        drop_earlier_record, fetch_main, green, head, post_gate, post_green, push, rebase, refuse,
+        report_slot, resolve, score, tell_supervisor, wanted_layer, write_score,
     };
     use crate::accepts::{self, Decision, Mode, Proof, Scoring, decide, prove};
     use crate::forge::{Gh, PullRequest};
@@ -2497,11 +2504,20 @@ mod batch {
                 eprintln!("merge: PR {number} is proven alone, because a batch split at its head");
                 return Ok(None);
             }
+            let waiters = lock::waiters(self.root)?;
+            let merges: Vec<&Waiter> = waiters
+                .iter()
+                .filter(|waiter| waiter.command == Mode::Merge.command())
+                .take(JOINING)
+                .collect();
+            if merges.is_empty() {
+                return Ok(None);
+            }
             let alone = std::slice::from_ref(self.scoring);
             if accepts::joins(self.tree, alone)?.is_some() {
                 return Ok(None);
             }
-            let joined = self.gather()?;
+            let joined = self.gather(&merges)?;
             if joined.is_empty() {
                 return Ok(None);
             }
@@ -2541,17 +2557,14 @@ mod batch {
             self.merge(&stack, &joined, proofs, shown)
         }
 
-        /// The first queued merges, in queue order, that join the leader's
-        /// PR, each rebased onto the level below it. Each one that doesn't
-        /// join says why, and the tree's head is the top of those that do.
-        fn gather(&self) -> Result<Vec<Joined>, Problem> {
+        /// Those of `merges`, the first queued merges in queue order, that
+        /// join the leader's PR, each rebased onto the level below it. Each
+        /// one that doesn't join says why, and the tree's head is the top of
+        /// those that do.
+        fn gather(&self, merges: &[&Waiter]) -> Result<Vec<Joined>, Problem> {
             let leader = self.scoring.number;
-            let waiters = lock::waiters(self.root)?;
-            let merges = waiters
-                .iter()
-                .filter(|waiter| waiter.command == Mode::Merge.command());
             let mut joined: Vec<Joined> = Vec::new();
-            for waiter in merges.take(JOINING) {
+            for waiter in merges {
                 let below = joined
                     .last()
                     .map_or(self.scoring.gated, |one| one.gated.as_str())
@@ -2598,7 +2611,7 @@ mod batch {
                 return Err("a batch split at its head".to_string());
             }
             let tree = self.tree;
-            base::git_text(tree, &["reset", "-q", "--hard", &shown]).map_err(problem)?;
+            reset(tree, &shown).map_err(problem)?;
             drop_earlier_record(tree, issue).map_err(problem)?;
             if !rebase(tree, below).map_err(problem)? {
                 return Err("it doesn't rebase onto the level below it".to_string());
@@ -2784,11 +2797,7 @@ mod batch {
             match joiner {
                 None => self.status.passed(&said)?,
                 Some(_) => {
-                    again(|| {
-                        let link = run_url();
-                        let posted = Some(said.as_str());
-                        (self.gh).post_status(&recorded, GATE, "success", posted, link.as_deref())
-                    })?;
+                    post_green(self.gh, &recorded, &said)?;
                     // The next merge's `handoff` counts from its verdict.
                     self.status.decided();
                 }

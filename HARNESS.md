@@ -1370,9 +1370,9 @@ to be staged: teach the reader first, and change the file in a later PR.
    current head and pushes nothing more.
 5. Read the PR again, and stop if it would now be refused or `main` has moved.
    Commit the ledger record, whose `commit` is the gated head and whose `base`
-   is the `main` it was tested on, and push with `--force-with-lease`.
-6. Verify that the new head differs from the gated head only by that record.
-   If the PR waits for the owner, a count fell, or the PR is an exact revert,
+   is the `main` it was tested on. Verify that the new head differs from the
+   gated head only by that record, and push with `--force-with-lease`.
+6. If the PR waits for the owner, a count fell, or the PR is an exact revert,
    comment on the PR naming what merging accepts. If the PR's auto-merge is
    armed, and the comment names what the owner's approval doesn't cover, as
    [Refresh](#refresh) says, turn auto-merge off. Write the PR's `## Score`
@@ -1426,7 +1426,8 @@ the PRs before it. Its record names the batch, as
 before it, and its own run proves it again. A step that fails for the merge's
 own PR fails that PR, as it would alone. Each other PR that the batch didn't
 merge shows `Waiting: the merge slot` again. The queued run of a PR that the
-batch merged says so, and exits 0.
+batch merged says so, and exits 0. A queued run that stops once its PR has
+joined leaves the PR in the batch, which merges it all the same.
 
 The batch splits when its proof fails or stops with an error, when merging one
 of its PRs accepts something, or when the compositor's layer needs a new
@@ -1492,17 +1493,16 @@ of `main` has ended, while the command removes trees again. It stops while
 the merge starts that xtask.
 The timeout starts again when `main`'s xtask takes the slot, when a batch
 splits, and when a PR's own xtask starts its proof, so each proof gets all of
-it. The PR's own xtask can't
-start it again. It stops while a proof waits for a place, and while `main`'s
-xtask then waits for a shared hold of the activity lock, for its gate or to
-build the PR's own xtask. It starts again once the proof has both. It also
-stops while the proof's bench waits to hold the activity lock alone, because
-other work holds that lock for as long as it runs, and then goes on from where
-it stopped. A PR's own xtask can't stop the timeout either. It tells `main`'s
-xtask when its bench waits, and the timeout stops only while `main`'s xtask
-also sees, by trying the locks, that a bench waits for work that shares the
-activity lock. So its bench's wait behind another bench counts, and so does
-any wait it only claims.
+it. The PR's own xtask can't start it again. It stops while a proof waits for a
+place, and while `main`'s xtask then waits for a shared hold of the activity
+lock, for its gate or to build the PR's own xtask. It starts again once the
+proof has both. It also stops while the proof's bench waits to hold the activity
+lock alone, because other work holds that lock for as long as it runs, and then
+goes on from where it stopped. A PR's own xtask can't stop the timeout either.
+It tells `main`'s xtask when its bench waits, and the timeout stops only while
+`main`'s xtask also sees, by trying the locks, that a bench waits for work that
+shares the activity lock. So its bench's wait behind another bench counts, and
+so does any wait it only claims.
 A `gh pr merge` that is still running keeps the slot until it finishes, so the
 next merge can't start on a `main` that is about to move.
 

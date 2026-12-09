@@ -404,7 +404,10 @@ mod client {
             wl_keyboard::Event::Modifiers(modifiers) if modifiers.group != ctx.state.layout => {
                 ctx.state.layout = modifiers.group;
                 if ctx.state.said_shown {
-                    say(&format!("layout {}", layout(&ctx.state.keymap, modifiers.group)));
+                    say(&format!(
+                        "layout {}",
+                        layout(&ctx.state.keymap, modifiers.group)
+                    ));
                 }
             }
             wl_keyboard::Event::Key(key) => {

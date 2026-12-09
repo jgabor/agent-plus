@@ -41,6 +41,7 @@ const TREE: u8 = 33;
 const KEYMAP: u8 = 34;
 const ACP: u8 = 35;
 const SESSION: u8 = 36;
+const LAYOUT: u8 = 37;
 
 fn frame(body: &[u8]) -> Vec<u8> {
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
@@ -292,6 +293,8 @@ fn every_message_survives_the_wire() {
         ToGuest::Keymap(b"xkb_keymap {".to_vec()),
         ToGuest::Keymap(vec![b'x'; MAX_OUTPUT]),
         ToGuest::Keymap(Vec::new()),
+        ToGuest::Layout(0),
+        ToGuest::Layout(u32::MAX),
         session(start(None)),
         session(without_files(without_authority(start(None)))),
         ToGuest::Acp(br#"{"jsonrpc":"2.0","method":"session/cancel"}"#.to_vec()),
@@ -366,6 +369,8 @@ fn an_exec_is_its_arguments_after_its_terminal_s_size() {
         frame(&[CONNECT]),
         frame(&[CONNECT, 1]),
         frame(&[CONNECT, 1, 2, 3]),
+        frame(&[LAYOUT, 1, 0, 0]),
+        frame(&[LAYOUT, 1, 0, 0, 0, 0]),
     ] {
         assert!(
             matches!(to_guest(bad.clone()), Err(ProtocolError::Malformed)),
@@ -1243,6 +1248,7 @@ fn every_unknown_tag_is_refused() {
             REFUSED,
             OPEN_DISPLAY,
             KEYMAP,
+            LAYOUT,
             ACP,
             SESSION,
         ]

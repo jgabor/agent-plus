@@ -173,8 +173,10 @@ pub struct Input {
     /// Sequences of events for the desktop's devices, not yet handed to
     /// them.
     events: Mutex<Vec<(Kind, Vec<InputEvent>)>>,
-    /// The keyboard layout of the keymap last queued for the desktop.
-    layout: Mutex<Arc<Layout>>,
+    /// The keymap last queued for the desktop, as XKB text, when it is
+    /// UTF-8, and the keyboard layout that computer use types in: that of
+    /// the keymap's layout last selected.
+    keymap: Mutex<(Option<String>, Arc<Layout>)>,
 }
 
 /// A command beside the harness, until it ends.
@@ -200,7 +202,7 @@ impl Input {
             sources,
             execs: Mutex::new(BTreeMap::new()),
             events: Mutex::new(Vec::new()),
-            layout: Mutex::default(),
+            keymap: Mutex::default(),
         }
     }
 
@@ -301,9 +303,10 @@ impl Input {
 
     /// Queues your keyboard layout's keymap for the desktop, as XKB text
     /// of at most [`MAX_KEYMAP`] bytes, in parts, or its default layout
-    /// for an empty one. It goes where a stop does, and waits for nothing.
-    /// Computer use types in its layout from then on, or in the default
-    /// layout if [`Layout::from_keymap`] finds none in it.
+    /// for an empty one. A keymap starts at its first layout. It goes where
+    /// a stop does, and waits for nothing. Computer use types in that
+    /// layout from then on, or in the default layout if
+    /// [`Layout::from_keymap`] finds none in it.
     pub fn keymap(&self, keymap: &[u8]) -> Result<(), Error> {
         if keymap.len() > MAX_KEYMAP {
             let len = keymap.len();
@@ -313,16 +316,38 @@ impl Input {
         }
         let parts = keymap.chunks(MAX_OUTPUT).chain([&[][..]]);
         let messages: Vec<ToGuest> = parts.map(|part| ToGuest::Keymap(part.to_vec())).collect();
-        let text = std::str::from_utf8(keymap).ok();
-        let layout = text.and_then(Layout::from_keymap).unwrap_or_default();
-        *self.layout.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(layout);
+        let mut kept = self.kept();
+        let text = String::from_utf8(keymap.to_vec()).ok();
+        let layout = text
+            .as_deref()
+            .and_then(|text| Layout::from_keymap(text, 0));
+        *kept = (text, Arc::new(layout.unwrap_or_default()));
+        // Queued while it is held, so that the guest gets keymaps and
+        // layouts in the order computer use takes them.
         self.stop(&messages)
+    }
+
+    /// Queues a request to select the layout at `index`, from 0, of the
+    /// keymap last queued, as your session selects it. It goes where a stop
+    /// does, and waits for nothing. Computer use types in that layout from
+    /// then on, as [`Input::keymap`] says.
+    pub fn select_layout(&self, index: u32) -> Result<(), Error> {
+        let mut kept = self.kept();
+        let layout = kept
+            .0
+            .as_deref()
+            .and_then(|text| Layout::from_keymap(text, index));
+        kept.1 = Arc::new(layout.unwrap_or_default());
+        self.stop(&[ToGuest::Layout(index)])
+    }
+
+    fn kept(&self) -> MutexGuard<'_, (Option<String>, Arc<Layout>)> {
+        self.keymap.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The keyboard layout that computer use types in.
     fn layout(&self) -> Arc<Layout> {
-        let layout = self.layout.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(&layout)
+        Arc::clone(&self.kept().1)
     }
 
     /// Queues `messages` where a stop goes, together.
@@ -350,6 +375,10 @@ impl crate::window::Desktop for Arc<Input> {
 
     fn keymap(&self, keymap: &[u8]) {
         let _ = Input::keymap(self, keymap);
+    }
+
+    fn select_layout(&self, index: u32) {
+        let _ = Input::select_layout(self, index);
     }
 
     fn send(&self, device: Kind, events: &[InputEvent]) {
@@ -2284,11 +2313,14 @@ mod tests {
         let keymap = vec![b'k'; MAX_OUTPUT + 1];
         input.keymap(&keymap).unwrap();
         input.keymap(&[]).unwrap();
+        // And the layout of it you select.
+        input.select_layout(2).unwrap();
         let parts = [
             ToGuest::Keymap(keymap[..MAX_OUTPUT].to_vec()),
             ToGuest::Keymap(b"k".to_vec()),
             ToGuest::Keymap(Vec::new()),
             ToGuest::Keymap(Vec::new()),
+            ToGuest::Layout(2),
         ];
         assert_eq!(*lock(&input.stops), frames(&parts));
         assert!(input.keymap(&vec![b'k'; MAX_KEYMAP + 1]).is_err());
@@ -3669,6 +3701,21 @@ mod tests {
             input.keymap(keymap).unwrap();
             assert_eq!(*input.layout(), Layout::default(), "{keymap:?}");
         }
+        // Of a keymap of two layouts, where that key gives q and then a,
+        // the one you select, which starts at the first again with the next
+        // keymap.
+        let keymap = "xkb_keymap { xkb_keycodes { <AC01> = 38; }; xkb_symbols { \
+            key <AC01> { symbols[1]= [ 0x71 ], symbols[2]= [ 0x61 ] }; }; };";
+        input.keymap(keymap.as_bytes()).unwrap();
+        assert_eq!(typed("q"), Ok(vec![pressed(1), pressed(0)]));
+        input.select_layout(1).unwrap();
+        assert_eq!(typed("a"), Ok(vec![pressed(1), pressed(0)]));
+        input.keymap(keymap.as_bytes()).unwrap();
+        assert_eq!(typed("q"), Ok(vec![pressed(1), pressed(0)]));
+        // With no keymap that `ap` can read, it stays the default.
+        input.keymap(b"").unwrap();
+        input.select_layout(1).unwrap();
+        assert_eq!(*input.layout(), Layout::default());
     }
 
     #[test]

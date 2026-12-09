@@ -321,6 +321,10 @@ impl Desktop for Said {
     fn keymap(&self, keymap: &[u8]) {
         say(&format!("keymap {}", layout(keymap)));
     }
+
+    fn select_layout(&self, index: u32) {
+        say(&format!("layout {index}"));
+    }
 }
 
 /// The name of the first layout in `keymap`, as XKB text names it.

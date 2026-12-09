@@ -23,8 +23,10 @@
 //! `vmm::gpu::Settling` says, which the compositor knows from its own draws.
 //!
 //! On the guest's devices, the keyboard uses the keymap that the init keeps
-//! at `guest::agent::KEYMAP`, which it reads when it starts, and again
-//! when the init asks, or the default layout when there is none there.
+//! at `guest::agent::KEYMAP`, or the default layout when there is none
+//! there, and selects the layout of it that the init keeps at
+//! `guest::agent::LAYOUT`. It reads them when it starts, and again when the
+//! init asks.
 //! Headless, it uses the default layout, unless [`Headless::layout`] sets
 //! another.
 //!
@@ -70,7 +72,7 @@ pub mod screen;
 use atspi::{App, Element};
 use blit::{Canvas, Format, Image, Rect};
 use extensions::json;
-use guest::agent::{ACCESSIBILITY_BUS, KEYMAP, X11_DISPLAY, XWAYLAND, XWAYLAND_DIRECTORY};
+use guest::agent::{ACCESSIBILITY_BUS, KEYMAP, LAYOUT, X11_DISPLAY, XWAYLAND, XWAYLAND_DIRECTORY};
 use guest::protocol::{
     FromCompositor, LAUNCH_WAIT, MAX_OUTPUT, MAX_TEXT, Point as Pixel, ToCompositor,
     Window as Listed,
@@ -271,8 +273,9 @@ struct Handle {
     requests: channel::Sender<Request>,
     drawn: Arc<Drawn>,
     apps: Arc<Apps>,
-    /// Where the keymap is that the keyboard uses, when it uses one.
-    keymap: Option<PathBuf>,
+    /// Where the keymap is that the keyboard uses, and the index of the
+    /// layout of it selected, when it uses one.
+    keymap: Option<(PathBuf, PathBuf)>,
 }
 
 impl Handle {
@@ -509,7 +512,7 @@ impl Socket {
         x11: Option<UnixListener>,
     ) -> io::Result<()> {
         let (mut init, requests) = Handle::new();
-        init.keymap = Some(PathBuf::from(KEYMAP));
+        init.keymap = Some((PathBuf::from(KEYMAP), PathBuf::from(LAYOUT)));
         let shared = (Arc::clone(&init.drawn), Arc::clone(&init.apps));
         self.run(requests, shared, Some(init), Some(devices), first, x11)
     }
@@ -537,11 +540,9 @@ impl Socket {
             None => (None, Vec::new()),
         };
         let mut state = State::new(&display, screen, drawn, init)?;
-        // With none there, the keyboard has the default layout already.
-        let keymap = state.init.as_ref().and_then(|init| init.keymap.clone());
-        if let Some(keymap) = keymap.filter(|keymap| keymap.exists()) {
+        if let Some((keymap, layout)) = state.init.as_ref().and_then(|init| init.keymap.clone()) {
             // It says why on standard error.
-            let _ = state.take_keymap(&keymap);
+            let _ = state.take_keymap(&keymap, &layout);
         }
         if let Some(first) = first {
             take(&mut state.display, state.init.as_ref(), first)?;
@@ -978,11 +979,11 @@ fn answer(request: ToCompositor, handle: &Handle) -> Option<Vec<FromCompositor>>
             })
         }
         ToCompositor::Keymap => {
-            let Some(keymap) = handle.keymap.clone() else {
+            let Some((keymap, layout)) = handle.keymap.clone() else {
                 let reason = "this compositor keeps no keymap";
                 return Some(vec![FromCompositor::Refused(reason.into())]);
             };
-            changed(Box::new(move |state| state.take_keymap(&keymap)))
+            changed(Box::new(move |state| state.take_keymap(&keymap, &layout)))
         }
         ToCompositor::UiAct {
             window,
@@ -1052,6 +1053,9 @@ struct State {
     shm: ShmState,
     seat_state: SeatState<Self>,
     keyboard: KeyboardHandle<Self>,
+    /// The keymap that the keyboard last took from the init, as XKB text,
+    /// or `None` while it has the default layout.
+    keymap: Option<String>,
     pointer: PointerHandle<Self>,
     output: Output,
     space: Space<Window>,
@@ -1141,6 +1145,7 @@ impl State {
             shm: ShmState::new::<Self>(&handle, []),
             seat_state,
             keyboard,
+            keymap: None,
             pointer,
             output,
             space,
@@ -1281,25 +1286,54 @@ impl State {
         Ok(())
     }
 
-    /// Gives the keyboard the keymap at `path`, as XKB text, or the default
-    /// layout when there is none there. It gives the default layout too,
-    /// and says why on standard error, when the keymap can't be read or
-    /// doesn't compile.
-    fn take_keymap(&mut self, path: &Path) -> Result<(), String> {
-        let keyboard = self.keyboard.clone();
-        let taken = match fs::read_to_string(path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+    /// Gives the keyboard the keymap at `keymap`, as XKB text, or the
+    /// default layout when there is none there, and selects the layout of
+    /// it whose index, from 0, `layout` holds as decimal text, or its first
+    /// when there is none there. A keymap the same as the one the keyboard
+    /// has stays as it is, with the modifiers and the layout it holds.
+    /// Taking it again would start those again, and Smithay tells clients
+    /// nothing of a keymap they have, so they would go on with the old.
+    /// It gives the default layout, and says why on standard error, when
+    /// the keymap can't be read or doesn't compile, and selects the first
+    /// layout, and says why, when the index can't be read.
+    fn take_keymap(&mut self, keymap: &Path, layout: &Path) -> Result<(), String> {
+        let read = match fs::read_to_string(keymap) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(format!("can't read your keyboard layout's keymap: {error}")),
-            Ok(keymap) => match keyboard.set_keymap_from_string(self, keymap) {
-                Ok(()) => return Ok(()),
-                Err(error) => Err(format!(
-                    "your keyboard layout's keymap doesn't compile: {error}"
-                )),
-            },
+            Ok(keymap) => Ok(Some(keymap)),
         };
+        let keyboard = self.keyboard.clone();
+        let taken = match read {
+            Ok(keymap) if keymap == self.keymap => Ok(()),
+            Ok(Some(keymap)) => match keyboard.set_keymap_from_string(self, keymap.clone()) {
+                Ok(()) => {
+                    self.keymap = Some(keymap);
+                    Ok(())
+                }
+                Err(error) => self.take_default(Err(format!(
+                    "your keyboard layout's keymap doesn't compile: {error}"
+                ))),
+            },
+            Ok(None) => self.take_default(Ok(())),
+            Err(reason) => self.take_default(Err(reason)),
+        };
+        let index = match fs::read_to_string(layout) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(error) => Err(format!("can't read the layout you selected: {error}")),
+            Ok(index) => (index.parse())
+                .map_err(|_| format!("the layout you selected, {index:?}, isn't an index")),
+        };
+        self.select_layout(*index.as_ref().unwrap_or(&0));
+        (taken.and(index.map(drop))).inspect_err(|reason| eprintln!("compositor: {reason}"))
+    }
+
+    /// Gives the keyboard the default layout, in place of a keymap that
+    /// `taken` says why it didn't take, if it says.
+    fn take_default(&mut self, taken: Result<(), String>) -> Result<(), String> {
+        self.keymap = None;
+        let keyboard = self.keyboard.clone();
         let default = keyboard.set_xkb_config(self, XkbConfig::default());
-        (default.map_err(|error| error.to_string()).and(taken))
-            .inspect_err(|reason| eprintln!("compositor: {reason}"))
+        default.map_err(|error| error.to_string()).and(taken)
     }
 
     /// Selects the keyboard's layout at `index`, from 0, which tells the

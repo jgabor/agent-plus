@@ -15,8 +15,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use guest::protocol::{
-    Button, COMPUTER_PORT, Computer, Driver, EXEC_PORT, KEYS_PORT, MAX_BODY, MAX_KEYMAP,
-    MAX_OUTPUT, OPEN_PORT, PORT, Point, Start, ToGuest, ToHost, most_in_body,
+    Button, COMPUTER_PORT, Computer, Driver, EXEC_PORT, KEYS_PORT, MAX_ACP, MAX_BODY, MAX_KEYMAP,
+    MAX_OUTPUT, OPEN_PORT, PORT, Point, Start, ToGuest, ToHost,
 };
 #[cfg(target_os = "linux")]
 use guest::{
@@ -1728,15 +1728,16 @@ fn receive_exec(
 
 /// Whether `bytes` hold a whole frame, or a length that can't be one. The
 /// guest chooses the length, so nothing waits for more than a frame can
-/// hold: [`MAX_BODY`], or in a `session`, what its tag lets it hold, as
-/// [`most_in_body`] says, so one of the harness's ACP messages comes whole.
+/// hold: [`MAX_BODY`], or in a `session`, a tag and one of the harness's ACP
+/// messages, so that one comes whole. [`ToHost::read`] refuses a frame
+/// that is longer than its tag allows.
 fn frame_is_complete(bytes: &[u8], session: bool) -> bool {
     let Some(header) = bytes.first_chunk::<HEADER_SIZE>() else {
         return false;
     };
     let length = u32::from_le_bytes(*header) as usize;
     let most = match session {
-        true => most_in_body(&bytes[HEADER_SIZE..]),
+        true => 1 + MAX_ACP,
         false => MAX_BODY,
     };
     length > most || bytes.len() >= HEADER_SIZE + length
@@ -2040,7 +2041,6 @@ fn protocol_failed(error: guest::protocol::ProtocolError) -> io::Error {
 mod tests {
     use super::*;
     use guest::protocol::Exec as ExecRequest;
-    use guest::protocol::MAX_ACP;
     use std::cell::{Cell, RefCell};
     use std::os::unix::net::{UnixDatagram, UnixStream};
     use std::rc::Rc;
@@ -2376,21 +2376,15 @@ mod tests {
     }
 
     // In a session, the host waits for the whole of one of the harness's
-    // ACP messages, which may be longer than any other frame, but only
-    // once its tag says that it is one.
+    // ACP messages, which may be longer than any other frame, and for no
+    // longer frame.
     #[test]
     fn a_session_waits_for_a_whole_acp_message_and_for_no_longer_frame() {
         let message = frame_of(ToHost::Acp(vec![b'x'; MAX_ACP]));
         assert!(!frame_is_complete(&message[..HEADER_SIZE], true));
-        assert!(!frame_is_complete(&message[..HEADER_SIZE + 1], true));
         assert!(!frame_is_complete(&message[..message.len() - 1], true));
         assert!(frame_is_complete(&message, true));
         assert!(frame_is_complete(&message[..HEADER_SIZE], false));
-        // Output as long is complete once its tag says what it is.
-        let tag = frame_of(ToHost::Stdout(Vec::new()))[HEADER_SIZE];
-        let output = [header(1 + MAX_ACP), vec![tag]].concat();
-        assert!(!frame_is_complete(&output[..HEADER_SIZE], true));
-        assert!(frame_is_complete(&output, true));
         assert!(frame_is_complete(&header(2 + MAX_ACP), true));
     }
 

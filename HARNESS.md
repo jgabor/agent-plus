@@ -160,8 +160,8 @@ fn missing_src_fails() { /* ... */ }
   why. The gate fails a waiver that isn't directly before a sentence or that
   cuts one in two, a second waiver beside one sentence, a kind that isn't on
   the list, and a waiver at the start of a line with text after it, which
-  GitHub shows as raw HTML. It fails a check that quotes a waived sentence
-  too.
+  GitHub shows as raw HTML. It also fails a check that quotes a waived
+  sentence.
 - A PR shows each new check failing before the change that makes it pass. This
   is evidence for the reviewer, not something a program can check.
 - The nightly job runs mutation testing on crates changed that day. A check

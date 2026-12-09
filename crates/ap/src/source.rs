@@ -13,9 +13,10 @@
 //! credentials fails it with an error that [`needs_credentials`] tells
 //! apart. With yours, it also has your home and your system and global
 //! configuration, so their credential helpers find what they keep, and your
-//! ssh-agent. Either way `git` may use only the `https` and `ssh`
-//! transports, checks every object it receives, checks nothing out, runs no
-//! hook, and holds no object larger than [`MAX_OBJECT`] in memory.
+//! ssh-agent, and it follows no redirect. Either way `git` may use only the
+//! `https` and `ssh` transports, checks every object it receives, checks
+//! nothing out, runs no hook, and holds no object larger than
+//! [`MAX_OBJECT`] in memory.
 //!
 //! [`Repo::image`] reads the fetched objects with `crates/git`, and writes
 //! the clone: the commit's tree, and a `.git` that holds the fetched packs,
@@ -107,6 +108,11 @@ impl std::error::Error for Asked {}
 /// doesn't count.
 const ASKED: [&str; 2] = ["terminal prompts disabled", "Permission denied ("];
 
+/// What `git` says, in English, before the status code, when the remote
+/// redirects a request that it doesn't follow. What the remote itself says
+/// doesn't count, as for [`ASKED`].
+const REDIRECTED: &str = "The requested URL returned error: 3";
+
 /// What a ref resolved to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resolved {
@@ -132,7 +138,7 @@ pub fn resolve(
         return Ok(Resolved { name: None, commit });
     }
     let work = Work::new(cache)?;
-    let mut command = work.git(credentials);
+    let mut command = work.remote(credentials, url);
     // An annotated tag is listed again, peeled, as `<tag>^{}`, which only
     // its own pattern matches.
     let peeled = format!("{reference}^{{}}");
@@ -202,7 +208,7 @@ pub fn fetch(
     init.args(["init", "--quiet", "--bare", "--template="])
         .arg(&repository);
     run(init, "init")?;
-    let mut command = work.git(credentials);
+    let mut command = work.remote(credentials, url);
     command
         .arg("--git-dir")
         .arg(&repository)
@@ -307,9 +313,9 @@ impl Work {
 
     /// `git`, with `credentials`, as this module says. Of the environment
     /// that names git, only `GIT_SSL_CAINFO`, the certificates you trust,
-    /// stays. It speaks English, so that [`ASKED`] reads what it says, and
-    /// holds no more than an object of [`MAX_OBJECT`], its base, and its
-    /// delta at once, beside a cache of 96 MiB.
+    /// stays. It speaks English, so that [`ASKED`] and [`REDIRECTED`] read
+    /// what it says, and holds no more than an object of [`MAX_OBJECT`], its
+    /// base, and its delta at once, beside a cache of 96 MiB.
     fn git(&self, credentials: Credentials) -> Command {
         let mut command = Command::new("git");
         for (name, _) in std::env::vars_os() {
@@ -386,6 +392,26 @@ impl Work {
             .stdin(Stdio::null());
         command
     }
+
+    /// `git`, as [`Work::git`] gives it, for the remote at `url`. With your
+    /// credentials it follows no redirect, which would ask your credential
+    /// helpers for another host. Your configuration can set that for `url`
+    /// itself, which is more specific than a setting for every URL, so this
+    /// sets both. The one for every URL is an argument, as the rest are, so
+    /// that a `git` older than 2.31, which reads no configuration from the
+    /// environment, still has it. The one for `url` is in the environment,
+    /// where an `=` in `url` can't end the name.
+    fn remote(&self, credentials: Credentials, url: &str) -> Command {
+        let mut command = self.git(credentials);
+        if credentials == Credentials::Yours {
+            command
+                .args(["-c", "http.followRedirects=false"])
+                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", format!("http.{url}.followRedirects"))
+                .env("GIT_CONFIG_VALUE_0", "false");
+        }
+        command
+    }
 }
 
 impl Drop for Work {
@@ -407,11 +433,16 @@ fn run(mut command: Command, what: &str) -> io::Result<Output> {
     };
     if !output.status.success() {
         let said = String::from_utf8_lossy(&output.stderr);
-        let message = format!("git {what} failed: {}", printable(said.trim_end()));
-        let asked = (said.lines())
-            .filter(|line| !line.starts_with("remote:") && !line.contains("remote error:"))
-            .any(|line| ASKED.iter().any(|asked| line.contains(asked)));
-        if asked {
+        let own = || {
+            (said.lines())
+                .filter(|line| !line.starts_with("remote:") && !line.contains("remote error:"))
+        };
+        let because = match own().any(|line| line.contains(REDIRECTED)) {
+            true => ", because the source redirected",
+            false => "",
+        };
+        let message = format!("git {what} failed{because}: {}", printable(said.trim_end()));
+        if own().any(|line| ASKED.iter().any(|asked| line.contains(asked))) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 Asked(message),

@@ -3022,15 +3022,15 @@ denies.
 
 **Default.** A bare `NETWORK +` allows every destination that no rule
 denies. A bare `NETWORK -` denies every destination that no rule allows.
-Without a bare rule, the default is `+`. `true`, `yes`, and `1` mean `+`;
-`false`, `no`, and `0` mean `-`. Two bare rules that disagree are an error.
-`ap init` writes `NETWORK -` into new Agentfiles, so the agents you create
-start closed.
+Without a bare rule, the default is `-`. An agent whose Agentfile has no
+`NETWORK` line reaches only its harness's hosts. `true`, `yes`, and `1` mean
+`+`; `false`, `no`, and `0` mean `-`. Two bare rules that disagree are an
+error. `ap init` writes `NETWORK -` into new Agentfiles.
 
-The default `+` really does allow everything. That includes your local
+A bare `NETWORK +` really does allow everything. That includes your local
 network, services listening on your host's network addresses, and cloud
-metadata endpoints when the host runs in a cloud. For untrusted code, start
-from `NETWORK -` and allow what it needs.
+metadata endpoints when the host runs in a cloud. Without a bare
+`NETWORK +`, a `+` rule allows only what it names.
 
 **Rules.**
 
@@ -3288,9 +3288,8 @@ name resolves to as one of them.
     harness's hosted tools, such as web search, run on the vendor's servers,
     so a query can carry data out even under `NETWORK -`.
 
-  Use `NETWORK -` with allow rules when the boundary matters, and URL rules
-  where a server's other names matter, because URL rules turn on
-  decryption.
+  Use URL rules where a server's other names matter, because URL rules turn
+  on decryption.
 
 ### POLICY
 
@@ -3310,28 +3309,27 @@ POLICY +tester
 
 | Agentfile | May call |
 |---|---|
-| no `POLICY` line | every agent in your store |
+| no `POLICY` line | no agent |
 | `POLICY +` | every agent in your store |
 | `POLICY -` | no agent |
 | `POLICY +reviewer` | `reviewer` only |
-| `POLICY -stranger` | every agent except `stranger` |
+| `POLICY +` with `POLICY -stranger` | every agent except `stranger` |
 
 - A bare `+` or `-` sets the default, with the same spellings as `NETWORK`.
   Two bare rules that disagree are an error.
-- Without a bare rule, any `+<agent>` rule makes the default `-`. Naming the
-  agents it may call means only those.
+- Without a bare rule, the default is `-`. Naming the agents it may call
+  means only those.
 - `<agent>` is an exact agent name, and it can name an agent you haven't
   built yet. Two rules with opposite signs for one name resolve to deny.
 - `POLICY` is a [grant](#grants). `ap build` lists who the agent may call,
-  even when that is every agent.
+  even when that is no agent.
 - Plugins can't add rules.
 - `ap` decides each call from the `POLICY` you approved for the calling
   agent's image, never from anything the guest sends.
 - A called agent can call the agents its own `POLICY` allows, so a chain can
   reach further than this agent's own list.
 
-`ap init` writes `POLICY -` into new Agentfiles, so the agents you create
-start closed.
+`ap init` writes `POLICY -` into new Agentfiles.
 
 ## Guest environment
 
@@ -3390,8 +3388,9 @@ for this server, are these:
   it.
 - `start_agent` with any other name is an error that doesn't say whether that
   agent exists.
-- When `POLICY` allows no agent, as with `POLICY -`, the server offers none of
-  these tools, so a model's context holds no tool that can only fail.
+- When `POLICY` allows no agent, as with no `POLICY` line or `POLICY -`, the
+  server offers none of these tools, so a model's context holds no tool that
+  can only fail.
 - A called agent runs from its stored image, with its own approved grants.
   A called run never rebuilds it. The caller can send prompts and read
   results, but this server gives it no way to change the called agent's

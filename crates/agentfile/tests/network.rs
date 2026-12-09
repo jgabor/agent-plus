@@ -73,12 +73,12 @@ fn network_reads_the_sign_of_a_rule() {
     assert_eq!(rule_of("NETWORK -kagi.com\n").sign, Sign::Deny);
 }
 
-// spec(NETWORK): Without a bare rule, the default is `+`.
+// spec(NETWORK): Without a bare rule, the default is `-`.
 #[test]
-fn network_defaults_to_allow() {
-    assert_eq!(network_of("").default, Sign::Allow);
-    assert_eq!(network_of("NETWORK -kagi.com\n").default, Sign::Allow);
-    assert_eq!(network_of("NETWORK +kagi.com\n").default, Sign::Allow);
+fn network_defaults_to_deny() {
+    assert_eq!(network_of("").default, Sign::Deny);
+    assert_eq!(network_of("NETWORK -kagi.com\n").default, Sign::Deny);
+    assert_eq!(network_of("NETWORK +kagi.com\n").default, Sign::Deny);
 }
 
 #[test]
@@ -105,6 +105,9 @@ fn network_spells_a_bare_rule_as_a_word() {
     for word in ["false", "no", "0"] {
         let network = network_of(&format!("NETWORK {word}\n"));
         assert_eq!(network.default, Sign::Deny, "{word}");
+        // The default is `-` too, so only a bare `+` tells them apart.
+        let errors = errors_of(&format!("NETWORK {word}\nNETWORK +\n"));
+        assert_eq!(errors.len(), 1, "{word}: {errors:?}");
     }
 }
 
@@ -479,12 +482,12 @@ fn policy_reads_the_sign_of_a_rule() {
     assert!(!policy.allows("stranger"));
 }
 
-// spec(POLICY): | no `POLICY` line | every agent in your store |
+// spec(POLICY): | no `POLICY` line | no agent |
 #[test]
-fn no_policy_line_may_call_every_agent() {
+fn no_policy_line_may_call_no_agent() {
     let policy = policy_of("");
-    assert_eq!(policy.default, Sign::Allow);
-    assert!(policy.allows("reviewer"));
+    assert_eq!(policy.default, Sign::Deny);
+    assert!(!policy.allows("reviewer"));
 }
 
 // spec(POLICY): | `POLICY +` | every agent in your store |
@@ -511,10 +514,10 @@ fn policy_plus_an_agent_may_call_only_it() {
     assert!(!policy.allows("tester"));
 }
 
-// spec(POLICY): | `POLICY -stranger` | every agent except `stranger` |
+// spec(POLICY): | `POLICY +` with `POLICY -stranger` | every agent except `stranger` |
 #[test]
-fn policy_minus_an_agent_may_call_every_other() {
-    let policy = policy_of("POLICY -stranger\n");
+fn policy_plus_and_minus_an_agent_may_call_every_other() {
+    let policy = policy_of("POLICY +\nPOLICY -stranger\n");
     assert!(!policy.allows("stranger"));
     assert!(policy.allows("reviewer"));
 }
@@ -527,6 +530,9 @@ fn policy_spells_a_bare_rule_like_network() {
     }
     for word in ["-", "false", "no", "0"] {
         assert_eq!(policy_of(&format!("POLICY {word}\n")).default, Sign::Deny);
+        // The default is `-` too, so only a bare `+` tells them apart.
+        let errors = errors_of(&format!("POLICY {word}\nPOLICY +\n"));
+        assert_eq!(errors.len(), 1, "{word}: {errors:?}");
     }
     let policy = policy_of("POLICY +reviewer\nPOLICY yes\n");
     assert!(policy.allows("tester"));
@@ -548,15 +554,19 @@ fn network_and_policy_have_their_own_defaults() {
     assert_eq!(policy_of(source).default, Sign::Allow);
 }
 
-// spec(POLICY): Without a bare rule, any `+<agent>` rule makes the default `-`.
+// spec(POLICY): Without a bare rule, the default is `-`.
 #[test]
-fn an_allow_rule_makes_the_policy_default_deny() {
+fn policy_defaults_to_deny() {
     assert_eq!(policy_of("POLICY +reviewer\n").default, Sign::Deny);
-    assert_eq!(policy_of("POLICY -stranger\n").default, Sign::Allow);
     assert_eq!(
         policy_of("POLICY -stranger\nPOLICY +reviewer\n").default,
         Sign::Deny
     );
+    // A `-` rule on its own changes nothing, so it calls no agent.
+    let policy = policy_of("POLICY -stranger\n");
+    assert_eq!(policy.default, Sign::Deny);
+    assert!(!policy.allows("stranger"));
+    assert!(!policy.allows("reviewer"));
 }
 
 // spec(POLICY): Naming the agents it may call means only those.

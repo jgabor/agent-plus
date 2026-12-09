@@ -427,8 +427,11 @@ fn an_approval_that_names_no_harness_under_network_deny_widens_by_every_host() {
 #[test]
 fn opening_the_network_default_widens() {
     assert_eq!(widened("NETWORK -\n", "NETWORK +\n"), [Widening::Open]);
-    // Without a bare rule, the default is `+`.
-    assert_eq!(widened("NETWORK -\n", ""), [Widening::Open]);
+    // Without a bare rule, the default is `-`, so adding `NETWORK +` widens,
+    // and a bare `-` changes nothing.
+    assert_eq!(widened("", "NETWORK +\n"), [Widening::Open]);
+    assert_eq!(widened("", "NETWORK -\n"), []);
+    assert_eq!(widened("NETWORK -\n", ""), []);
 }
 
 // spec(Grants): A build that only narrows grants does not ask, and neither does a change that touches no grant, such as a new `PLUGIN`.
@@ -461,6 +464,10 @@ fn a_policy_that_lets_the_agent_call_a_new_agent_widens() {
 #[test]
 fn a_policy_that_opens_its_default_widens() {
     assert_eq!(widened("POLICY -\n", "POLICY +\n"), [Widening::CallAny]);
+    // Without a bare rule, the default is `-` too.
+    assert_eq!(widened("", "POLICY +\n"), [Widening::CallAny]);
+    assert_eq!(widened("", "POLICY -\n"), []);
+    assert_eq!(widened("POLICY -\n", ""), []);
     assert_eq!(
         widened("POLICY +reviewer\n", "POLICY +\nPOLICY -stranger\n"),
         [Widening::CallAny]

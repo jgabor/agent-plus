@@ -47,7 +47,7 @@ impl Scratch {
         // Approval has tests of its own, so the build approves what it asks
         // for.
         let grants = self.root.join("approved-grants");
-        fs::write(&grants, "NETWORK +\nPOLICY +\n").unwrap();
+        fs::write(&grants, "AGENT claude\nNETWORK -\nPOLICY -\n").unwrap();
         let approve = format!("--approve={}", grants.display());
         let output = self.ap(&["build", &approve, dir.to_str().unwrap()]);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));

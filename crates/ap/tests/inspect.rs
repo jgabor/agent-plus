@@ -201,7 +201,7 @@ fn inspect_grants_escapes_what_it_prints() {
     fs::write(
         &file,
         format!(
-            "PATH {}/notes/a\\u{{202e}}b rw\nNETWORK +\nPOLICY +\n",
+            "AGENT claude\nPATH {}/notes/a\\u{{202e}}b rw\nNETWORK -\nPOLICY -\n",
             scratch.root.display()
         ),
     )
@@ -379,6 +379,39 @@ fn inspect_network_answers_with_the_sign_and_the_rule_that_decides() {
             ("GitHub.com", "+ GitHub.com  NETWORK +github.com"),
         ],
     );
+}
+
+/// Without a bare rule, the default is `-`, as SPEC.md's NETWORK says, and
+/// `ap inspect` shows it as `NETWORK -`.
+#[test]
+fn inspect_names_the_default_of_an_agentfile_with_no_bare_rule() {
+    let scratch = Scratch::new("network-no-bare");
+    let dir = scratch.project("named", "AGENT claude\nOS minimal\nNETWORK +github.com\n");
+    let grants = "AGENT claude\nNETWORK -\nNETWORK +github.com\nPOLICY -\n";
+    let file = scratch.root.join("named.grants");
+    fs::write(&file, grants).unwrap();
+    scratch.build(&scratch.home, &dir, &file);
+    answers(
+        &scratch,
+        "named",
+        &[
+            ("github.com", "+ github.com  NETWORK +github.com"),
+            ("example.com", "- example.com  the default"),
+            (
+                "api.anthropic.com",
+                "+ api.anthropic.com  the harness's hosts",
+            ),
+        ],
+    );
+    let output = scratch.ap(&["inspect", "named"]);
+    let shown: String = grants.lines().map(|line| format!("  {line}\n")).collect();
+    assert!(
+        stdout(&output).ends_with(&format!("grants:\n{shown}")),
+        "{}",
+        stdout(&output)
+    );
+    let output = scratch.ap(&["inspect", "--grants", "named"]);
+    assert_eq!(stdout(&output), grants, "{}", stderr(&output));
 }
 
 // spec(ap inspect): A destination is written as a `NETWORK` rule writes one, without the sign: a URL, a host, a host with a port, or an address with or without a port.

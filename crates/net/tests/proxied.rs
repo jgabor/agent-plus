@@ -5,7 +5,7 @@
 use std::net::IpAddr;
 
 use agentfile::{Network, Scheme, Sign, parse};
-use net::{By, Connection, Proxied, Request, proxied};
+use net::{By, Connection, Proxied, Request, could_allow, proxied};
 
 /// Claude Code's hosts, as its adapter lists them.
 const HARNESS: &[&str] = &[
@@ -91,10 +91,55 @@ fn the_rules_and_the_default_decide() {
     );
 }
 
-// spec(NETWORK): The default `+` really does allow everything.
+// spec(NETWORK): An agent whose Agentfile has no `NETWORK` line reaches only its harness's hosts.
+#[test]
+fn with_no_network_line_only_the_harness_hosts_resolve_and_connect() {
+    let closed = network("");
+    for host in HARNESS {
+        assert!(could_allow(&closed, HARNESS, host), "{host}");
+        assert_eq!(
+            decided(&closed, Some(host), "93.184.215.14"),
+            "harness",
+            "{host}"
+        );
+    }
+    for name in ["example.com", "metadata.google.internal", "host.ap.internal"] {
+        assert!(!could_allow(&closed, HARNESS, name), "{name}");
+    }
+    for (name, address) in [
+        (Some("example.com"), "93.184.215.14"),
+        (None, "93.184.215.14"),
+        (None, "192.168.1.20"),
+        (None, "169.254.169.254"),
+        (Some("host.ap.internal"), "127.0.0.1"),
+    ] {
+        assert!(!allows("", name, address), "{name:?} {address}");
+    }
+}
+
+// spec(NETWORK): Without a bare `NETWORK +`, a `+` rule allows only what it names.
+#[test]
+fn without_a_bare_plus_a_plus_rule_allows_only_what_it_names() {
+    for bare in ["", "NETWORK -\n"] {
+        let lines = format!("{bare}NETWORK +example.com\nNETWORK +10.1.0.0/16\n");
+        assert!(allows(&lines, Some("www.example.com"), "93.184.215.14"), "{lines}");
+        assert!(allows(&lines, None, "10.1.2.3"), "{lines}");
+        assert!(!allows(&lines, Some("example.net"), "93.184.215.14"), "{lines}");
+        assert!(!allows(&lines, None, "10.2.0.1"), "{lines}");
+        assert_eq!(
+            decided(&network(&lines), Some("example.net"), "93.184.215.14"),
+            "Deny by default",
+            "{lines}"
+        );
+    }
+    let open = "NETWORK +\nNETWORK +example.com\n";
+    assert!(allows(open, Some("example.net"), "93.184.215.14"));
+}
+
+// spec(NETWORK): A bare `NETWORK +` really does allow everything.
 // spec(NETWORK): That includes your local network, services listening on your host's network addresses, and cloud metadata endpoints when the host runs in a cloud.
 #[test]
-fn the_open_default_reaches_the_local_network_your_host_and_cloud_metadata() {
+fn a_bare_plus_reaches_the_local_network_your_host_and_cloud_metadata() {
     let open = network("NETWORK +\n");
     for address in [
         // Private and shared networks, where your host's own addresses are.

@@ -28,6 +28,10 @@ use super::*;
 /// the copy of your `.git` that the share server made then.
 const HEAD: &str = "head";
 const GIT: &str = "git";
+/// The commit `ap apply` makes the branch name, in hex, which it writes
+/// first, so that the next one knows the branch as the import if this one
+/// is stopped before it rewrites the records.
+const BRANCH: &str = "branch";
 /// Where `ap apply` writes the agent's objects before `git fsck` checks
 /// them, in the share's pending directory.
 const QUARANTINE: &str = "quarantine";
@@ -771,9 +775,10 @@ impl Share<'_> {
         agent.replacing_in(ignore, tree)
     }
 
-    /// The commit your `HEAD` named when the run started.
-    fn start(&self) -> io::Result<Option<Id>> {
-        let text = match read_beneath(self.dir, HEAD)? {
+    /// The commit that the file `name` in the share's pending directory
+    /// names in hex, if it names one.
+    fn commit_in(&self, name: &str) -> io::Result<Option<Id>> {
+        let text = match read_beneath(self.dir, name)? {
             Some(Content::File(text)) => text,
             _ => Vec::new(),
         };
@@ -886,18 +891,23 @@ impl Share<'_> {
             applied,
             quarantine: None,
         };
-        let start = self.start()?;
+        let start = self.commit_in(HEAD)?;
         if let Some(tip) = last.or(head.filter(|&head| Some(head) != start)) {
             let name = format!("refs/heads/{branch}");
-            if (agent.yours.find_ref(&name).map_err(read_failed)?).is_some() {
-                return Err(refused(format!("the branch {branch} already exists")));
+            match agent.yours.find_ref(&name).map_err(read_failed)? {
+                // An `ap apply` that was stopped wrote it, and nothing more
+                // moves in.
+                Some(Target::Object(id)) if Some(id) == self.commit_in(BRANCH)? => {}
+                Some(_) => return Err(refused(format!("the branch {branch} already exists"))),
+                None => {
+                    if !objects.is_empty() {
+                        fsck(root, &quarantine.0, tip, &agent.yours)?;
+                    }
+                    import.head = Some(tip);
+                    import.objects = objects;
+                    import.quarantine = Some(quarantine);
+                }
             }
-            if !objects.is_empty() {
-                fsck(root, &quarantine.0, tip, &agent.yours)?;
-            }
-            import.head = Some(tip);
-            import.objects = objects;
-            import.quarantine = Some(quarantine);
         }
         drop(agent);
         import.records = records;
@@ -951,7 +961,8 @@ fn fsck(root: &Path, quarantine: &Path, head: Id, yours: &Repository) -> io::Res
 /// Moves the agent's objects and each branch into your repositories, and
 /// then keeps nothing of their shares pending. If a branch can't be
 /// written, the ones written before it go again, so everything stays
-/// pending. Returns what each import skipped, or which one failed, and why.
+/// pending. One that an earlier `ap apply` wrote stays. Returns what each
+/// import skipped, or which one failed, and why.
 pub fn land(imports: Vec<Import<'_>>) -> Result<Vec<Applied>, (usize, io::Error)> {
     for (at, import) in imports.iter().enumerate() {
         import.move_objects().map_err(|error| (at, error))?;
@@ -997,11 +1008,14 @@ impl Import<'_> {
         Ok(())
     }
 
-    /// Makes the branch, which mustn't exist, or says why it couldn't.
+    /// Makes the branch, which mustn't exist, or says why it couldn't. It
+    /// notes the commit first, so the next `ap apply` knows the branch.
     fn write_ref(&self) -> Result<(), String> {
         let Some(head) = self.head else {
             return Ok(());
         };
+        (self.share.replace(BRANCH, format!("{head}\n").as_bytes()))
+            .map_err(|error| error.to_string())?;
         let mut update = your_git(self.share.root);
         update
             .args(["update-ref", "-m", "ap apply"])

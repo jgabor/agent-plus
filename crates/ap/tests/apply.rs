@@ -2733,6 +2733,67 @@ fn a_second_branch_that_can_t_be_written_takes_back_the_first() {
     assert_eq!(after, before);
 }
 
+/// From #1853: `ap apply` writes the branch, and only then rewrites the
+/// share's records. One killed in between leaves the branch, and every
+/// change still pending, so the next one finds the branch it wrote, while
+/// it names the commit it did, and lands the rest. A branch you moved
+/// since is one that already exists.
+// spec(SHARE): An `ap apply` stopped after it wrote the branch leaves it.
+// spec(SHARE): A later `ap apply` of the run takes the branch, as it stands, as the import while it names the commit that the last `ap apply` to write it gave it.
+#[test]
+fn an_apply_stopped_once_it_wrote_the_branch_goes_on() {
+    use std::os::unix::process::ExitStatusExt;
+    let repository = Repository::with(
+        "interrupted-branch",
+        true,
+        Setup {
+            plain: Some("plain"),
+            ..Setup::default()
+        },
+    );
+    repository.commit("README", "hello, world\n");
+    // The last commit's time is when `ap apply` runs.
+    write(&repository.pending, "notes", 0o644, b"uncommitted\n");
+    repository.land();
+    // A `git` that runs yours, and kills `ap apply` once a branch is written.
+    let bin = repository.scratch.root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let script = "#!/bin/sh\nPATH=$YOUR_PATH git \"$@\" || exit\n\
+        if [ \"$3\" = update-ref ] && [ \"$4\" = -m ]; then kill -KILL \"$PPID\"; fi\n";
+    fs::write(bin.join("git"), script).unwrap();
+    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let paths = std::iter::once(bin).chain(std::env::split_paths(&path));
+    let mut command = repository.scratch.command(&["apply", &repository.run]);
+    command
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .env("YOUR_PATH", &path);
+    let output = command.output().unwrap();
+    assert_eq!(output.status.signal(), Some(libc::SIGKILL));
+    let share = repository.share();
+    let branch = repository.branch();
+    let wrote = repo::run(share, &["rev-parse", &branch]);
+    let plain = repository.scratch.root.join("plain");
+    assert!(!plain.join("file").exists());
+    let start = repository.start.as_deref().unwrap();
+    repo::run(share, &["branch", "-f", &branch, start]);
+    let records = repository.records();
+    let before = repository.objects_and_refs();
+    let output = repository.apply();
+    let error = format!("the branch {branch} already exists, so everything stays pending");
+    repository.stays_pending(&output, &error, &before);
+    assert_eq!(repository.records(), records);
+    repo::run(share, &["branch", "-f", &branch, &wrote]);
+
+    let output = repository.apply();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(repo::run(share, &["rev-parse", &branch]), wrote);
+    assert_eq!(fs::read_to_string(plain.join("file")).unwrap(), "x\n");
+    assert!(repository.scratch.runs().list_pending().unwrap().is_empty());
+}
+
 /// A file or a directory the agent committed, then deleted without
 /// committing that, is a change it didn't commit, though you never had it,
 /// and so is a directory it made again without what it committed there.
@@ -2774,7 +2835,9 @@ fn a_committed_file_deleted_since_is_uncommitted() {
 }
 
 /// When a branch that was written can't be taken back, `ap apply` says
-/// which one stays.
+/// which one stays, and once the other can be written, the next one takes
+/// it.
+// spec(SHARE): A later `ap apply` of the run takes the branch, as it stands, as the import while it names the commit that the last `ap apply` to write it gave it.
 #[test]
 fn a_branch_that_can_t_be_taken_back_is_named() {
     let scratch = Scratch::new("rollback-refused");
@@ -2823,6 +2886,19 @@ fn a_branch_that_can_t_be_taken_back_is_named() {
         "{error}"
     );
     assert!(scratch.runs().has_pending(&run).unwrap());
+    let branch = format!("ap/notes/{run}");
+    let stays = repo::run(&scratch.share, &["rev-parse", &branch]);
+    repo::run(&other, &["branch", "-D", "ap"]);
+
+    let output = (scratch.command(&["apply", &run]))
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(repo::run(&scratch.share, &["rev-parse", &branch]), stays);
+    repo::run(&other, &["rev-parse", "--verify", &branch]);
+    assert!(scratch.runs().list_pending().unwrap().is_empty());
 }
 
 /// The agent commits a submodule's commit at `deps/vendor`, and `docs`

@@ -37,6 +37,12 @@ use common::{
 /// seconds on a loaded machine in journey step 8.
 const STARTS_WITHIN: Duration = Duration::from_secs(600);
 
+/// How long the probe has Claude Code wait for each MCP server to connect.
+/// On a busy machine, a server took longer than the 2 seconds Claude Code
+/// waits by default. This is half the time `ap exec` may take, so a server
+/// that never connects still shows in the `init` event.
+const CONNECTS_WITHIN: Duration = Duration::from_secs(300);
+
 /// `screen` without escape sequences and whitespace.
 fn visible(screen: &str) -> String {
     let mut text = String::new();
@@ -209,9 +215,9 @@ fn linked(scratch: &Scratch) -> PathBuf {
 /// by default after 2 seconds, or 30 with `--mcp-config`, and lists a server
 /// that hasn't connected by then as `pending`. It gives up on a server after
 /// 30 seconds. So the probe has it wait for each server, and give each one,
-/// as long as Claude Code may take to start.
+/// [`CONNECTS_WITHIN`].
 fn init_event(scratch: &Scratch, name: &str, arguments: &[&str]) -> String {
-    let within = STARTS_WITHIN.as_millis();
+    let within = CONNECTS_WITHIN.as_millis();
     let wait = format!("CLAUDE_CODE_MCP_STARTUP_WAIT_MS={within}");
     let connect = format!("MCP_TIMEOUT={within}");
     let mut args = vec![

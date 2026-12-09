@@ -36,7 +36,9 @@ harness's own files and variables.
 
 ```
 AGENT claude
+OS standard
 AUTH login
+PERSIST sessions
 NETWORK -
 POLICY -
 ```
@@ -55,7 +57,10 @@ page opens in your browser. When you finish there, the page sends you back
 to the harness in the VM through a local callback, which `ap` relays once.
 
 The sign-in is kept in the agent's persisted state, so the next run starts
-signed in. `ap reset coder` deletes that state, the sign-in with it.
+signed in. `ap reset coder` deletes that state, the sign-in with it. It
+refuses while the agent has
+[pending changes](review-and-apply.md#keep-in-mind), unless you add
+`--force`.
 
 A headless run can't complete a login flow. For an agent whose Agentfile
 has a `PROMPT`, sign in with an empty prompt, which opens the harness with
@@ -74,7 +79,9 @@ that is the hosts you allowed and the harness's own, within the limits that
 
 ```
 AGENT codex
+OS standard
 AUTH key
+PERSIST sessions
 NETWORK -
 POLICY -
 ```
@@ -214,8 +221,9 @@ NETWORK +deploy.example.com
 ```
 
 `ap build` reads the value as a run reads a secret's, and encrypts it with
-age to the SSH public keys in `~/.config/ap/recipients`. Without that file,
-it asks for a passphrase. A run decrypts it with the matching private key
+age to the SSH public keys in `~/.config/ap/recipients`. List there the key
+of each person who will run the agent, one per line. Without that file, it
+asks for a passphrase. A run decrypts it with the matching private key
 in `~/.ssh`, or by asking for the passphrase. `ap build --exe` makes an
 executable of the agent to hand over, and keeps the sealed value in it.
 
@@ -235,7 +243,8 @@ ap inspect coder
 On a machine with no terminal, such as in CI, a build or run that needs
 approval fails. `--approve=<file>` approves exactly the grants in the file,
 in the form that `ap inspect --grants` prints, and fails if the Agentfile
-asks for more:
+asks for more. Write the file on your machine, where you approved the
+agent, and use it in CI:
 
 ```sh
 ap inspect --grants coder > coder.grants

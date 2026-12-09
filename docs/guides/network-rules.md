@@ -143,9 +143,9 @@ ap run coder --network=+docs.rs
 ```
 
 `--network` adds a rule for this run only, and needs no approval, because
-you typed it. It can repeat. A bare rule, `--network=+` or `--network=-`,
-replaces the Agentfile's default, and a rule on the command line wins a tie
-with one in the Agentfile.
+you typed it. A bare rule, `--network=+` or `--network=-`, replaces the
+Agentfile's default, and a rule on the command line wins a tie with one in
+the Agentfile.
 
 ## Keep the rule
 

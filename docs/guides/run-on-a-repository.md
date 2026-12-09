@@ -151,11 +151,11 @@ line such as `MODE edit` to the Agentfile, and build again.
 
 | `MODE` | The harness |
 |---|---|
-| `read` | Reads and explores, and doesn't edit |
+| `read` | Reads and explores, and doesn't edit. In an interactive Claude Code run, approving its plan lets it start editing |
 | `ask` | Reads, and asks before anything else |
 | `edit` | Also edits files in its workspace. Claude Code asks before most commands, and Codex before it leaves its sandbox |
 | `auto` | The default. Runs without routine prompts, and the harness's own reviewer checks the rest |
-| `full` | Skips permission prompts and the harness's own checks. The VM is the boundary |
+| `full` | Skips permission prompts and the harness's own checks, except the few actions it never approves on its own. The VM is the boundary |
 
 When the harness asks, it asks you, in the terminal of `ap run`. `MODE`
 governs the harness's own tools, not hooks or MCP servers. Whatever the
@@ -181,7 +181,7 @@ hosts for its model and sign-in, so under `NETWORK -`, the build asks you
 again, and names the hosts that Codex adds. To keep both agents, give the
 Codex one a directory of its own.
 
-Two things differ with Codex:
+Three things differ with Codex:
 
 - The adapter marks every share as trusted, so Codex loads the
   repository's own configuration, hooks, and rules. A hook from its working
@@ -192,6 +192,9 @@ Two things differ with Codex:
   `AUTH key`, as
   [Give an agent secrets, and sign its harness in](secrets-and-sign-in.md)
   shows.
+- With `PERSIST sessions` and no `PERSIST home`, Codex's goals, memory
+  state, and conversation index don't carry over to later runs. Only
+  `PERSIST home` keeps them.
 
 ## Work on a clone instead
 

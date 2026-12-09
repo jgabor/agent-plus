@@ -66,8 +66,9 @@ computer use. The adapter registers it, so the Agentfile needs nothing more.
 | Act on an app's controls by name | `ui_tree` and `ui_act` |
 | Run several steps in one call | `batch` |
 
-- Each action returns once the screen has stopped changing, or after 3
-  seconds, so the agent doesn't have to wait and guess.
+- An action that sends input or changes a window returns once the screen
+  has stopped changing, or 3 seconds after its last input, so the agent
+  doesn't have to wait and guess.
 - The screen is 1280 by 800 pixels, and coordinates count from its top left
   corner.
 - `ui_tree` reads an app's accessibility data, so the agent can press a

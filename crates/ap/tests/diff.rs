@@ -1319,6 +1319,10 @@ fn diff_reads_an_active_run_while_its_agent_renames_files() {
                 record(&pending, &format!("FILE \"{}\" 644", names.1));
                 record(&pending, &format!("DELETE \"{}\"", names.0));
                 names = (names.1, names.0);
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "waits for a set time, until #2279 replaces it"
+                )]
                 std::thread::sleep(std::time::Duration::from_micros(200));
             }
         })
@@ -1549,11 +1553,19 @@ fn diff_reads_an_active_run_while_its_agent_replaces_a_file_with_a_directory() {
                 fs::create_dir(&a).unwrap();
                 record(&pending, "DELETE \"a\"");
                 record(&pending, "DIR \"a\" 755");
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "waits for a set time, until #2279 replaces it"
+                )]
                 std::thread::sleep(std::time::Duration::from_micros(200));
                 fs::remove_dir(&a).unwrap();
                 fs::write(&a, "x\n").unwrap();
                 record(&pending, "DELETE \"a\"");
                 record(&pending, "FILE \"a\" 644");
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "waits for a set time, until #2279 replaces it"
+                )]
                 std::thread::sleep(std::time::Duration::from_micros(200));
             }
         })

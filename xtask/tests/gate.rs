@@ -213,6 +213,58 @@ fn a_lint_warning_that_only_macos_builds_fails() {
     assert!(out.contains("fail lint-macos"), "{out:?}");
 }
 
+/// The `clippy.toml` files of `repository` that a package can read. Clippy
+/// reads only the nearest one above a package's manifest, so these are the
+/// repository's root, `crates/`, and each package's own directory.
+fn clippy_configs(repository: &Path) -> Vec<PathBuf> {
+    let crates = repository.join("crates");
+    let mut directories = vec![
+        repository.to_path_buf(),
+        crates.clone(),
+        repository.join("xtask"),
+    ];
+    for entry in fs::read_dir(&crates).unwrap() {
+        directories.push(entry.unwrap().path());
+    }
+    let names = ["clippy.toml", ".clippy.toml"];
+    (directories.iter())
+        .flat_map(|directory| names.map(|name| directory.join(name)))
+        .filter(|config| config.is_file())
+        .collect()
+}
+
+/// A test that waits for a set time fails the lint under each `clippy.toml`
+/// a package can read, which says to wait for the condition, as
+/// HARNESS.md#check-tiers says.
+#[test]
+fn a_test_that_waits_for_a_set_time_fails_the_lint() {
+    let waits =
+        "#[test]\nfn waits() {\n    std::thread::sleep(std::time::Duration::from_millis(1));\n}\n";
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let configs = clippy_configs(repository);
+    assert!(
+        configs.contains(&repository.join("clippy.toml")),
+        "{configs:?}"
+    );
+    for (index, config) in configs.iter().enumerate() {
+        let root = workspace(&format!("sleeps-{index}"), GOOD);
+        fs::copy(config, root.join("clippy.toml")).unwrap();
+        common::write(&root, "demo/tests/waits.rs", waits);
+        let output = xtask(&root, &["gate"]);
+        let (out, err) = (stdout(&output), stderr(&output));
+        assert_eq!(output.status.code(), Some(1), "{config:?}: {err}");
+        assert!(out.contains("fail lint\n"), "{config:?}: {out}");
+        assert!(
+            err.contains("use of a disallowed method `std::thread::sleep`"),
+            "{config:?}: {err}"
+        );
+        assert!(
+            err.contains("`wait_until`") && err.contains("HARNESS.md#check-tiers"),
+            "{config:?}: {err}"
+        );
+    }
+}
+
 #[test]
 fn a_failing_test_fails() {
     let source = "#[test]\nfn planted() {\n    panic!(\"planted\");\n}\n";

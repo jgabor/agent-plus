@@ -177,6 +177,10 @@ impl Net {
         while !done(self) {
             assert!(Instant::now() < deadline, "never {what}");
             self.step();
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
             thread::sleep(Duration::from_millis(1));
         }
     }

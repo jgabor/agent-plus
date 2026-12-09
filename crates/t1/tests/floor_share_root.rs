@@ -240,6 +240,10 @@ fn a_machine_with_no_share_starts_no_share_server() {
         if let Some(exit) = ap.try_wait().unwrap() {
             break exit;
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         std::thread::sleep(Duration::from_millis(1));
     };
     let _ = fs::remove_dir_all(&home);

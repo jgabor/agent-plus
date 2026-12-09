@@ -99,6 +99,10 @@ fn settled(wanted: (usize, usize)) -> (usize, usize) {
         if (now.0 <= wanted.0 && now.1 <= wanted.1) || Instant::now() > deadline {
             return now;
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         std::thread::sleep(Duration::from_millis(10));
     }
 }

@@ -51,6 +51,10 @@ pub fn kept(directory: &Path, want: usize) -> Vec<String> {
             assert_eq!(requests.len(), want, "{requests:?}");
             return requests;
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(50));
     }
 }

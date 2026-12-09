@@ -795,6 +795,10 @@ fn wait_for_ipv6() -> io::Result<()> {
                 "the link's IPv6 address never became usable",
             ));
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the kernel tells nothing when the address stops being tentative, so the init looks again"
+        )]
         thread::sleep(LINK_POLL);
     }
     Ok(())

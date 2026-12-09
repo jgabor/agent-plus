@@ -275,6 +275,10 @@ fn accept(listener: &TcpListener, host: &Shared) {
             // A failure such as too many open files passes, so the server
             // waits a little for it to pass, rather than spin.
             Err(_) => {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a failure such as too many open files passes, so the server waits for it rather than spin"
+                )]
                 thread::sleep(Duration::from_millis(100));
                 continue;
             }

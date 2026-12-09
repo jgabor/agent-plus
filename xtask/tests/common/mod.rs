@@ -196,6 +196,10 @@ pub fn wait_until(why: &str, mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + LIMIT;
     while !ready() {
         assert!(Instant::now() < deadline, "{why}");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(20));
     }
 }

@@ -353,6 +353,10 @@ fn wait(arguments: &[String], line: &str, rest: &str, turn: &mut dyn Turn) -> Re
                 json::text(&result, Layout::Compact)
             ));
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(LOOK_AGAIN);
     }
 }
@@ -364,6 +368,10 @@ fn await_file(path: &str) -> Result<(), String> {
     loop {
         match Path::new(path).try_exists() {
             Ok(true) => return Ok(()),
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
             Ok(false) if Instant::now() < deadline => thread::sleep(LOOK_AGAIN),
             Ok(false) => return Err(format!("no file is at {path}")),
             Err(e) => return Err(format!("couldn't look for {path}: {e}")),
@@ -411,6 +419,10 @@ fn act(arguments: &[String], line: &str, rest: &str, turn: &mut dyn Turn) -> Res
         if Instant::now() >= deadline {
             return Err(missing);
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(LOOK_AGAIN);
     };
     let input = format!(

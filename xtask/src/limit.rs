@@ -326,6 +326,10 @@ fn signal(name: &str, pids: &[u32]) {
 pub fn stopped(pid: u32) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while matches!(state(pid), Some('R' | 'S')) && Instant::now() < deadline {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "nothing tells when a signal takes effect, so this looks at the state again"
+        )]
         std::thread::sleep(Duration::from_millis(1));
     }
 }

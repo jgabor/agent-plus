@@ -185,6 +185,10 @@ fn settled(seen: &Seen, want: usize) -> Vec<String> {
         if seen.lock().unwrap().len() >= want {
             break;
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(50));
     }
     seen.lock().unwrap().clone()
@@ -240,6 +244,10 @@ fn a_rule_from_the_command_line_reaches_your_host_for_that_run_only() {
     // The next run of the same image has only the Agentfile's rules.
     let (run, name) = scratch.run("closed");
     assert_eq!(scratch.try_network(&name, &attempt), ["tcp failed"]);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "waits for a set time, until #2280 replaces it"
+    )]
     thread::sleep(Duration::from_millis(500));
     assert_eq!(seen.lock().unwrap().len(), 2, "{seen:?}");
     scratch.stop(&name, run);
@@ -282,6 +290,10 @@ fn unreachable(test: &str, network: &str) {
             "udp-v4 failed",
         ]
     );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "waits for a set time, until #2280 replaces it"
+    )]
     thread::sleep(Duration::from_millis(500));
     for seen in &seen {
         let seen = seen.lock().unwrap();
@@ -373,9 +385,17 @@ fn received(received: &Received, want: usize, known: &[(&str, &[u8])]) -> Vec<St
         if received.lock().unwrap().len() >= want {
             break;
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(50));
     }
     // Long enough for one more to show up, if one would.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "waits for a set time, until #2280 replaces it"
+    )]
     thread::sleep(Duration::from_millis(500));
     let mut all: Vec<String> = (received.lock().unwrap().iter())
         .map(|bytes| match known.iter().find(|(_, sent)| sent == bytes) {

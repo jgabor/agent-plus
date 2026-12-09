@@ -321,6 +321,10 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !done() {
         assert!(Instant::now() < deadline, "{what} took over a minute");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -393,6 +397,10 @@ fn a_writer_killed_midway_leaves_no_partial_layer() {
             "the writer was never caught midway"
         );
         assert!(child.try_wait().unwrap().is_none(), "the writer exited");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_micros(200));
     }
     child.kill().unwrap();

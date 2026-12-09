@@ -7577,6 +7577,10 @@ mod tests {
         let paused = Target {
             check: |_| {
                 if FIRST.fetch_add(1, Ordering::Relaxed) == 0 {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "a pause longer than the run is what this test is about"
+                    )]
                     std::thread::sleep(Duration::from_secs(2));
                 }
             },

@@ -1356,6 +1356,10 @@ fn stopped(processes: &[u32], binary: &Path) -> Result<(), Problem> {
                 binary.display()
             )));
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a run's processes aren't this one's children, so nothing tells when they end, and this looks again"
+        )]
         thread::sleep(std::time::Duration::from_millis(5));
     }
     Ok(())

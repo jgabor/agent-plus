@@ -489,6 +489,10 @@ fn offer_exec(context: Arc<Context>, connect: Connect) {
             match connect(EXEC_PORT) {
                 Ok(channel) => break channel,
                 Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "the host refuses a connection only while it holds as many as it can, so a refused one is offered again later"
+                    )]
                     thread::sleep(REFUSED_RETRY);
                 }
                 Err(_) => return,
@@ -1963,6 +1967,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     impl Read for Starved {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a forwarder kept off the CPU is what this test is about"
+            )]
             thread::sleep(Duration::from_millis(150));
             self.0.read(buffer)
         }
@@ -2451,6 +2459,10 @@ mod tests {
         };
         let (controller, mut terminal) = linux::open_terminal(size).unwrap();
         let writer = thread::spawn(move || terminal.write_all(&[b'x'; WRITTEN]).unwrap());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "waits for a set time, until #2282 replaces it"
+        )]
         thread::sleep(Duration::from_millis(100));
 
         let (updates, received) = sync_channel(QUEUE);
@@ -2459,6 +2471,10 @@ mod tests {
         let left = Left::UntilQuiet(LAST_OUTPUT);
         forward(controller, ToHost::Stdout, left, updates, ended);
         // A host that reads slowly still gets it all.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a host that reads late is what this test is about"
+        )]
         thread::sleep(Duration::from_millis(1500));
         assert_eq!(delivered(&received), WRITTEN);
         writer.join().unwrap();

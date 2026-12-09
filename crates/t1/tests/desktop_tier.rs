@@ -447,6 +447,10 @@ fn wait_for_windows(display: &Headless, count: usize) -> Vec<Window> {
             return windows;
         }
         assert!(Instant::now() < deadline, "{windows:?}, not {count}");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -456,6 +460,10 @@ fn desktop_started(scratch: &Scratch, name: &str) {
     let deadline = Instant::now() + WAIT;
     while scratch.sh(name, COMPOSITORS).trim() != "1" {
         assert!(Instant::now() < deadline, "the desktop didn't start");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(100));
     }
 }
@@ -496,6 +504,10 @@ fn shows_client(display: &Headless, id: u32, height: u32) {
             Instant::now() < deadline,
             "window {id} differs at {differs:?}"
         );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
 }

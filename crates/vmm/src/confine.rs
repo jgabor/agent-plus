@@ -1431,6 +1431,10 @@ mod tests {
                 panic!("the process exited before it was {wanted}: {status:?}");
             }
             assert!(std::time::Instant::now() < deadline, "never {wanted}");
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }

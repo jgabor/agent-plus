@@ -98,6 +98,10 @@ fn delete(path: &Path) -> Result<(), String> {
         {
             last = Some(e);
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the directory must stay gone for a while before it counts as gone, because a writer can come back"
+        )]
         thread::sleep(WAIT);
         if !exists(path) {
             return Ok(());

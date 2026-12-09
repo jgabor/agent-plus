@@ -145,6 +145,10 @@ fn main() -> ExitCode {
             eprintln!("fake-harness: FAKE_HARNESS_SLEEP isn't a number of seconds: {seconds}");
             return ExitCode::FAILURE;
         };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a test asks the fake harness to run this long, as a harness at work does"
+        )]
         thread::sleep(Duration::from_secs(seconds));
     }
     match env::var("FAKE_HARNESS_STATUS") {

@@ -501,6 +501,10 @@ mod tests {
             theirs.read_exact(&mut request).unwrap();
             // The answer arrives in two pieces, a poll apart.
             theirs.write_all(&[3, 0]).unwrap();
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "waits for a set time, until #2283 replaces it"
+            )]
             thread::sleep(POLL * 2);
             theirs.write_all(&[0, 0, b'o', b'k', b'!']).unwrap();
             (share, request)

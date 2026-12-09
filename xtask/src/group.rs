@@ -208,6 +208,10 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(10);
             while limit::state(watcher.group()) != Some('S') {
                 assert!(Instant::now() < deadline, "the watcher never waited");
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "polls for the condition it waits for"
+                )]
                 thread::sleep(Duration::from_millis(1));
             }
             eprintln!("{}", watcher.group());

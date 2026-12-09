@@ -119,6 +119,10 @@ impl Holder {
 }
 
 fn assert_blocked_until_released(mut child: Child, release: impl FnOnce()) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "waits for a set time, until #2281 replaces it"
+    )]
     thread::sleep(WAIT);
     assert!(child.try_wait().unwrap().is_none(), "it didn't wait");
     release();
@@ -426,6 +430,10 @@ fn takes_within(file: &File, limit: Duration) -> bool {
         if file.try_lock().is_ok() {
             return true;
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(20));
     }
     false
@@ -438,6 +446,10 @@ fn a_bench_does_not_wait_for_a_run_waiting_for_a_place() {
     let root = workspace("place-bench");
     let holder = start_holder_in(&root, 1, "target");
     let mut later = waiter(&root, 1, "other");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "waits for a set time, until #2281 replaces it"
+    )]
     thread::sleep(WAIT);
     let pending = turnstile(&root);
     assert!(takes_within(&pending, Duration::from_secs(30)));
@@ -447,6 +459,10 @@ fn a_bench_does_not_wait_for_a_run_waiting_for_a_place() {
         takes_within(&bench, Duration::from_secs(30)),
         "the bench waited for a run that waits for a place"
     );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "waits for a set time, until #2281 replaces it"
+    )]
     thread::sleep(WAIT);
     assert!(
         later.try_wait().unwrap().is_none(),

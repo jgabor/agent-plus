@@ -1561,6 +1561,10 @@ fn a_cached_harness_that_is_not_a_file_fails_without_waiting() {
             child.wait().unwrap();
             panic!("ap build waited on a FIFO in the download cache");
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
     assert_eq!(status.code(), Some(1));

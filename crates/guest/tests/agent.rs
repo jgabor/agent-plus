@@ -253,6 +253,10 @@ fn a_slow_host_still_gets_all_of_a_finished_programs_output() {
 
     impl Write for SlowHost {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a host that reads slowly is what this test is about"
+            )]
             std::thread::sleep(Duration::from_millis(30));
             self.0.write(bytes)
         }

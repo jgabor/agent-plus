@@ -216,20 +216,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Session {
-    /// Sends the session process a message, unless it is gone.
-    fn send_message(&self, tag: u8, body: &[u8]) {
-        let mut message = Vec::new();
-        runs::push_frame(&mut message, tag, body);
+    /// Sends the session process a message with `send`, unless it is gone.
+    fn send_message(&self, send: impl FnOnce(&mut ChildStdin) -> io::Result<()>) {
         if let Some(input) = lock(&self.input).as_mut() {
             // A process that is gone has ended its run, which says why.
-            let _ = input.write_all(&message);
+            let _ = send(input);
         }
     }
 }
 
 impl Run for Session {
     fn send(&self, line: &str) {
-        self.send_message(ACP, line.as_bytes());
+        self.send_message(|input| runs::send_acp(input, line.as_bytes()));
     }
 
     fn receive(&self) -> Result<Vec<u8>, String> {
@@ -248,7 +246,7 @@ impl Run for Session {
     }
 
     fn stop(&self) {
-        self.send_message(STOP, &[]);
+        self.send_message(runs::send_stop);
     }
 }
 
@@ -576,6 +574,7 @@ mod tests {
         assert!(transcript.open.is_empty());
     }
 
+    // spec(ap logs): A link or a file in a session's prompt shows in its log as its URI, on a line of its own.
     #[test]
     fn a_link_or_a_file_in_a_prompt_shows_as_its_uri() {
         let prompt = Message::Request {

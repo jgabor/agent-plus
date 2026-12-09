@@ -1373,9 +1373,19 @@ to be staged: teach the reader first, and change the file in a later PR.
    If the PR waits for the owner, a count fell, or the PR is an exact revert,
    comment on the PR naming what merging accepts. If the PR's auto-merge is
    armed, and the comment names what the owner's approval doesn't cover, as
-   [Refresh](#refresh) says, turn auto-merge off. Post `xtask/gate` on the new
-   head. `prepare` stops here, and so does `land` if merging would accept
-   something, so the owner reads it.
+   [Refresh](#refresh) says, turn auto-merge off. Write the PR's `## Score`
+   section, as `spec 412 -> 417 of 812, journey 7 of 19, budgets 4 of 5`: the
+   proven promises of the base's record, and then the new record's proven
+   promises, promises, passing steps, steps, and budgets met, out of those
+   with a target. The section runs from its heading to the next heading, the
+   `<details>` fold, or a line that a program reads: a `Hill:`,
+   `Budget reason:`, or `Owner action:` line, or one that starts with a word
+   that makes GitHub close an issue, such as `Closes`. The score replaces
+   what is there. A body without the section gets it after the `## Change`
+   section, or at its end, and no other line changes. A proof that fails
+   leaves the body as it was. Post `xtask/gate` on the new head. `prepare`
+   stops here, and so does `land` if merging would accept something, so the
+   owner reads it.
 7. Squash-merge with `--match-head-commit`, delete the branch, and release the
    slot.
 

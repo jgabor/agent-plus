@@ -331,7 +331,7 @@ fn sequence(
         // twice.
         again(|| hold_back(&gh, number, command, &accepted))?;
     }
-    // So is the score.
+    // The score comes first too.
     if scored != pr.body {
         again(|| gh.edit_pr(number, &scored))?;
     }

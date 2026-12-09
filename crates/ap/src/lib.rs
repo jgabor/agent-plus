@@ -24,6 +24,7 @@ pub mod output;
 pub mod paths;
 pub mod pending;
 pub mod runs;
+pub mod session;
 pub mod source;
 pub mod store;
 pub mod unified;

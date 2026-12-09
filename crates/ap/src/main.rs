@@ -106,6 +106,9 @@ fn main() -> ExitCode {
     if program.as_deref() == Some(OsStr::new(ap::runs::CLEANUP)) {
         return ExitCode::from(ap::runs::cleanup(&args));
     }
+    if program.as_deref() == Some(OsStr::new(ap::session::PROGRAM)) {
+        return ExitCode::from(commands::run::session(&args));
+    }
     if args.len() == 1 && args[0] == "--version" {
         output::println(concat!("ap ", env!("CARGO_PKG_VERSION")));
         return ExitCode::SUCCESS;

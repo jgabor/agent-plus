@@ -788,6 +788,8 @@ session's log from then on, as `ap logs` prints it, and sends no input.
   `> `, then the agent's text, and a line for each tool call, which reads
   `tool: <title> (<status>)` with the call's last status in ACP's words, such
   as `completed`. `ap logs` writes it to standard output.
+- A link or a file in a session's prompt shows in its log as its URI, on a
+  line of its own.
 - A finished run's log is kept until `ap rm <agent>` or `ap reset <agent>`
   deletes it.
 - If the run doesn't exist, or its log was deleted, `ap logs` says so on
@@ -1051,6 +1053,8 @@ it, and stay commands.
   [SHARE](#share)).
 - Where the Agentfile already shares `cwd`, its own share and mode stand, and
   the harness starts in that share.
+- A `cwd` inside a directory that the Agentfile shares is shared already, and
+  the harness starts at its place in the innermost such share.
 - `ap/share` set to false in the `_meta` of `session/new` leaves `cwd`
   unshared, and then the Agentfile's shares alone decide, as with `ap run`
   and no `--share`.

@@ -48,6 +48,12 @@
 //! then how the run ended. Each message is a tag byte, a body length as a
 //! little-endian `u32`, and the body.
 //!
+//! A session's run starts the same way, from the session process that
+//! [`crate::session`] describes, in place of `ap run`. It sends the
+//! session's ACP messages for the harness, each in a message of its own, on
+//! the pair that a terminal's keys take, and the run process sends back each
+//! of the harness's, before how the run ended.
+//!
 //! Each `ap exec` connects to the run's socket, sends the command, then its
 //! input, and reads the command's output and status, as `ap run` reads the
 //! harness's. The run process is confined, so it can't take a connection of
@@ -109,12 +115,14 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use guest::protocol::{Exec, MAX_KEYMAP, MAX_OUTPUT, Size, Start, ToGuest, ToHost};
+use guest::protocol::{
+    Driver, Exec, MAX_ACP, MAX_KEYMAP, MAX_OUTPUT, Size, Start, ToGuest, ToHost,
+};
 
 use vmm::gpu::Shared;
 use vmm::input::{Event as InputEvent, Kind};
 
-use crate::boot::{self, Desktop, EXEC_WINDOW, Error, Input, Layer, Report, Shares};
+use crate::boot::{self, Desktop, EXEC_WINDOW, Error, FromGuest, Input, Layer, Report, Shares};
 use crate::filter::Filter;
 
 /// The `argv[0]` that starts `ap` as a run process.
@@ -127,15 +135,15 @@ pub const CLEANUP: &str = "ap-run-cleanup";
 /// suspended doesn't count, as [`vmm::deadline`] says.
 pub const TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The largest body either side reads.
+/// The largest body either side reads, but for a session's ACP message.
 const MAX_BODY: usize = 1 << 20;
 
 const LAYER: u8 = 1;
 const START: u8 = 2;
 const STDOUT: u8 = 3;
 const STDERR: u8 = 4;
-const EXITED: u8 = 5;
-const FAILED: u8 = 6;
+pub(crate) const EXITED: u8 = 5;
+pub(crate) const FAILED: u8 = 6;
 const INPUT: u8 = 7;
 const RESIZE: u8 = 8;
 /// An `ap exec`'s command.
@@ -150,7 +158,7 @@ const HUNG_UP: u8 = 13;
 /// The guest has taken one more message for the command.
 const TOOK: u8 = 14;
 /// `ap stop` asks for the run to stop.
-const STOP: u8 = 15;
+pub(crate) const STOP: u8 = 15;
 /// A network decision, which only a run's log holds.
 const DECISION: u8 = 16;
 /// A program in the guest asks to open a URL.
@@ -170,6 +178,12 @@ const ATTACHED: u8 = 22;
 /// The layout of your keymap that you selected, from a window, for the
 /// desktop.
 const LAYOUT: u8 = 23;
+/// One of a session's ACP messages, as long as [`MAX_ACP`].
+pub(crate) const ACP: u8 = 24;
+/// A session's run has started, as [`crate::session`] says.
+pub(crate) const STARTED: u8 = 25;
+/// `ap run` would refuse the session, for the reason in the body.
+pub(crate) const REFUSED: u8 = 26;
 
 /// How long `ap run` waits for the one connection to a sign-in's callback,
 /// by **Sign-in** under SPEC.md's Run section.
@@ -246,6 +260,8 @@ pub enum FromRun {
     /// `ap run` has taken an `ap attach`, and says whether the run is
     /// interactive. Only `ap attach` reads it, first.
     Attached(bool),
+    /// One of the harness's ACP messages, which only a session's run sends.
+    Acp(Vec<u8>),
 }
 
 /// What a run's log holds.
@@ -259,13 +275,13 @@ pub enum Logged {
 }
 
 /// Adds output that `ap run` showed, on standard error if `stderr`, to the
-/// run's log. It is one write, so a reader sees all of it or none.
+/// run's log, in messages no longer than [`read_log`] reads. It is one
+/// write, so no other write lands between them.
 pub fn write_log(log: &mut impl Write, stderr: bool, bytes: &[u8]) -> io::Result<()> {
-    if bytes.is_empty() {
-        return Ok(());
-    }
     let mut message = Vec::new();
-    push_frame(&mut message, if stderr { STDERR } else { STDOUT }, bytes);
+    for part in bytes.chunks(MAX_BODY) {
+        push_frame(&mut message, if stderr { STDERR } else { STDOUT }, part);
+    }
     log.write_all(&message)
 }
 
@@ -302,15 +318,21 @@ pub fn read_log(log: &mut impl Read) -> io::Result<Option<Logged>> {
     }
 }
 
-/// Sends the run process what to run.
-pub fn send_request(stream: &mut impl Write, layers: &[LayerName], start: Start) -> io::Result<()> {
+/// Sends the run process what to run: the harness that `start` says, in a
+/// session that `driver` runs if it has one.
+pub fn send_request(
+    stream: &mut impl Write,
+    layers: &[LayerName],
+    (start, driver): (Start, Option<Driver>),
+) -> io::Result<()> {
     let mut message = Vec::new();
     for layer in layers {
         let body = format!("{} {}", layer.digest, layer.instruction);
         push_frame(&mut message, LAYER, body.as_bytes());
     }
+    let request = crate::boot::request((start, driver));
     let mut start_frame = Vec::new();
-    ToGuest::Start(start)
+    request
         .write(&mut start_frame)
         .map_err(|error| io::Error::other(format!("can't send the run: {error:?}")))?;
     push_frame(&mut message, START, &start_frame);
@@ -405,11 +427,21 @@ pub fn send_exec(stream: &mut impl Write, exec: Exec) -> io::Result<()> {
     stream.write_all(&message)
 }
 
-/// Sends `ap run` a request to stop the run.
+/// Sends a request to stop the run: to `ap run` from `ap stop`, or to a
+/// session's process from its client.
 pub fn send_stop(stream: &mut impl Write) -> io::Result<()> {
     let mut message = Vec::new();
     push_frame(&mut message, STOP, &[]);
     stream.write_all(&message)
+}
+
+/// Sends one ACP message for a session's harness: to the run process, on
+/// the pair that a terminal's keys take, or to the session's process from
+/// its client.
+pub fn send_acp(stream: &mut impl Write, message: &[u8]) -> io::Result<()> {
+    let mut frame = Vec::new();
+    push_frame(&mut frame, ACP, message);
+    stream.write_all(&frame)
 }
 
 /// Sends `ap run` a request to attach to the run, and with `gui`, for the
@@ -607,7 +639,8 @@ pub fn read_from_exec(stream: &mut impl Read) -> io::Result<Option<FromExec>> {
     }))
 }
 
-/// Sends `ap exec` what its command did, or `ap attach` what the run does.
+/// Sends `ap exec` what its command did, `ap attach` what the run does, or
+/// a session's client the harness's messages and how the run ended.
 pub fn send_to_exec(stream: &mut impl Write, message: &FromRun) -> io::Result<()> {
     let mut frame = Vec::new();
     match message {
@@ -624,6 +657,7 @@ pub fn send_to_exec(stream: &mut impl Write, message: &FromRun) -> io::Result<()
         FromRun::Attached(interactive) => {
             push_frame(&mut frame, ATTACHED, &[(*interactive).into()])
         }
+        FromRun::Acp(message) => push_frame(&mut frame, ACP, message),
         FromRun::ForExec(..) | FromRun::Open(_) => return Err(bad_message()),
     }
     stream.write_all(&frame)
@@ -640,7 +674,7 @@ pub fn read_from_run(stream: &mut impl Read) -> io::Result<Option<FromRun>> {
 }
 
 /// The message that the run process sent in a frame of `tag` and `body`.
-fn from_run(tag: u8, body: Vec<u8>) -> io::Result<FromRun> {
+pub(crate) fn from_run(tag: u8, body: Vec<u8>) -> io::Result<FromRun> {
     Ok(match (tag, body.as_slice()) {
         (STDOUT, _) => FromRun::Stdout(body),
         (STDERR, _) => FromRun::Stderr(body),
@@ -653,6 +687,7 @@ fn from_run(tag: u8, body: Vec<u8>) -> io::Result<FromRun> {
         }
         (OPEN, _) => FromRun::Open(body),
         (ATTACHED, [interactive @ (0 | 1)]) => FromRun::Attached(*interactive == 1),
+        (ACP, _) => FromRun::Acp(body),
         _ => return Err(bad_message()),
     })
 }
@@ -1514,7 +1549,7 @@ fn serve(
     let lost = |error: io::Error| Error::Failed(format!("can't read the run from ap run: {error}"));
     let mut reader = stream;
     let mut names = Vec::new();
-    let start = loop {
+    let (start, driver) = loop {
         match read_frame(&mut reader).map_err(lost)? {
             Some((LAYER, body)) => {
                 let body = String::from_utf8(body).map_err(|_| lost(bad_message()))?;
@@ -1526,7 +1561,8 @@ fn serve(
                 });
             }
             Some((START, body)) => match ToGuest::read(&mut body.as_slice()) {
-                Ok(Some(ToGuest::Start(start))) => break start,
+                Ok(Some(ToGuest::Start(start))) => break (start, None),
+                Ok(Some(ToGuest::Session(start, driver))) => break (start, Some(driver)),
                 _ => return Err(lost(bad_message())),
             },
             _ => return Err(lost(bad_message())),
@@ -1560,7 +1596,10 @@ fn serve(
         .map_err(lost)?;
     let input = Arc::new(Input::new([source.as_raw_fd(), keys.as_raw_fd()]));
     pass_input(source, Arc::clone(&input), Arc::clone(output));
-    if start.terminal.is_some() {
+    let session = driver.is_some();
+    if session {
+        pass_session(keys, Arc::clone(&input));
+    } else if start.terminal.is_some() {
         pass_keys(keys, Arc::clone(&input));
     }
     let shares = match (shares.serving.len(), start.shares.len()) {
@@ -1569,8 +1608,17 @@ fn serve(
         _ => return Err(lost(bad_message())),
     };
     let output = Arc::clone(output);
-    let report = move |report: Report| {
+    let report = move |from_guest: FromGuest| {
         let mut message = Vec::new();
+        let report = match from_guest {
+            FromGuest::Report(report) => report,
+            FromGuest::Acp(acp) if session => {
+                push_frame(&mut message, ACP, acp);
+                output.send(&message);
+                return;
+            }
+            FromGuest::Acp(_) => return,
+        };
         match report {
             Report::Ready(_) => return,
             Report::Stdout(bytes) => push_frame(&mut message, STDOUT, bytes),
@@ -1616,7 +1664,7 @@ fn serve(
         shares,
         link,
         desktop,
-        start,
+        (start, driver),
         Some(&input),
         report,
     )
@@ -1985,6 +2033,20 @@ fn pass_keys(mut keys: File, input: Arc<Input>) {
     });
 }
 
+/// Passes a session's ACP messages from `keys` on to the harness, on a
+/// thread of its own, until the session process sends something else or is
+/// gone. It waits while the guest doesn't read them, which holds back only
+/// the messages.
+fn pass_session(mut keys: File, input: Arc<Input>) {
+    thread::spawn(move || {
+        while let Ok(Some((ACP, message))) = read_frame(&mut keys) {
+            if input.send_acp(&message).is_err() {
+                return;
+            }
+        }
+    });
+}
+
 /// Passes on a message from the `ap exec` with this id.
 fn pass_to_exec(input: &Input, id: u32, tag: u8, body: &[u8]) -> Result<(), Error> {
     let message = match (tag, body) {
@@ -2036,7 +2098,7 @@ pub fn cleanup(args: &[OsString]) -> u8 {
     }
 }
 
-fn push_frame(message: &mut Vec<u8>, tag: u8, body: &[u8]) {
+pub(crate) fn push_frame(message: &mut Vec<u8>, tag: u8, body: &[u8]) {
     message.push(tag);
     message.extend_from_slice(&(body.len() as u32).to_le_bytes());
     message.extend_from_slice(body);
@@ -2044,7 +2106,7 @@ fn push_frame(message: &mut Vec<u8>, tag: u8, body: &[u8]) {
 
 /// Reads one message. The end of the stream before a message starts is
 /// `None`, and anywhere else an error.
-fn read_frame(stream: &mut impl Read) -> io::Result<Option<(u8, Vec<u8>)>> {
+pub(crate) fn read_frame(stream: &mut impl Read) -> io::Result<Option<(u8, Vec<u8>)>> {
     let mut tag = [0];
     if stream.read(&mut tag)? == 0 {
         return Ok(None);
@@ -2057,7 +2119,11 @@ fn read_body(tag: u8, stream: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
     let mut length = [0; 4];
     stream.read_exact(&mut length)?;
     let length = u32::from_le_bytes(length) as usize;
-    if length > MAX_BODY {
+    let most = match tag {
+        ACP => MAX_ACP,
+        _ => MAX_BODY,
+    };
+    if length > most {
         return Err(bad_message());
     }
     let mut body = vec![0; length];
@@ -2471,6 +2537,26 @@ mod tests {
         let mut other = Vec::new();
         push_frame(&mut other, EXITED, &[0]);
         assert!(read_log(&mut &other[..]).is_err());
+    }
+
+    #[test]
+    fn output_longer_than_a_message_reads_back_whole() {
+        // A session's transcript, such as a long prompt, can be longer than
+        // the most a reader of the log takes in one message.
+        let long: Vec<u8> = (0..2 * MAX_BODY + 1).map(|i| i as u8).collect();
+        let mut log = Vec::new();
+        write_log(&mut log, false, &long).unwrap();
+        write_log(&mut log, true, b"err").unwrap();
+        let mut reader = &log[..];
+        let mut read = Vec::new();
+        let after = loop {
+            match read_log(&mut reader).unwrap() {
+                Some(Logged::Stdout(bytes)) => read.extend(bytes),
+                other => break other,
+            }
+        };
+        assert_eq!(read, long);
+        assert_eq!(after, Some(Logged::Stderr(b"err".to_vec())));
     }
 
     #[test]

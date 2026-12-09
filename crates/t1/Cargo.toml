@@ -25,7 +25,10 @@ agentfile = { path = "../agentfile" }
 ap = { path = "../ap" }
 
 [dev-dependencies]
+# The control API's client and server, for the checks of a session.
+acp = { path = "../acp" }
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
+control = { path = "../control" }
 erofs = { path = "../erofs" }
 png = "0.18.1"
 rustls = { version = "0.23", default-features = false, features = ["std"] }

@@ -15,8 +15,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use guest::protocol::{
-    Button, COMPUTER_PORT, Computer, EXEC_PORT, KEYS_PORT, MAX_BODY, MAX_KEYMAP, MAX_OUTPUT,
-    OPEN_PORT, PORT, Point, Start, ToGuest, ToHost,
+    Button, COMPUTER_PORT, Computer, Driver, EXEC_PORT, KEYS_PORT, MAX_ACP, MAX_BODY, MAX_KEYMAP,
+    MAX_OUTPUT, OPEN_PORT, PORT, Point, Start, ToGuest, ToHost,
 };
 #[cfg(target_os = "linux")]
 use guest::{
@@ -93,8 +93,8 @@ const ARRIVAL: Duration = Duration::from_secs(5);
 /// How many frames of output may wait for the user's terminal. Past this the
 /// guest waits too, so a slow reader can't fill the host's memory.
 const OUTPUT_WINDOW: usize = 16;
-/// How many bytes of keys and resizes may wait for the guest. Past this the
-/// sender waits too.
+/// How many bytes of keys and resizes, or of a session's messages, may wait
+/// for the guest. Past this the sender waits too.
 const INPUT_WINDOW: usize = 64 << 10;
 /// How many messages of a command beside the harness may be on their way to
 /// `ap exec`. Past this, only that command waits.
@@ -114,6 +114,14 @@ pub enum Report<'a> {
     /// A program in the guest asks to open this URL. The guest chose every
     /// byte.
     Open(&'a [u8]),
+}
+
+/// What a machine hands on from its guest: a report, or in a session, one
+/// of the harness's ACP messages, as the guest sent it. Only a run's
+/// machine runs a session, so only [`boot_agent`] hands on the messages.
+pub(crate) enum FromGuest<'a> {
+    Report(Report<'a>),
+    Acp(&'a [u8]),
 }
 
 /// What a machine boots.
@@ -155,11 +163,13 @@ pub struct Shares {
 
 /// What a run gets while it runs, sent from a thread other than the vCPU's.
 /// Keys and resizes for a harness in a terminal go on a connection of their
-/// own. A stop reaches the guest after the request that started the harness.
+/// own. A session's messages go where a stop does, in the order sent. A stop
+/// reaches the guest after the request that started the harness.
 /// The commands beside the harness come with their input. Events for the
 /// desktop's keyboard and pointer go to those devices.
 pub struct Input {
-    /// A stop for the init, not yet handed to the vsock device.
+    /// A stop for the init, or a session's messages, not yet handed to the
+    /// vsock device.
     stops: Mutex<Vec<u8>>,
     /// Keys and resizes, not yet handed to the vsock device.
     keys: Mutex<Vec<u8>>,
@@ -271,11 +281,26 @@ impl Input {
     /// too much is queued already, so the harness's pace holds back the
     /// sender.
     pub fn send(&self, message: &ToGuest) -> Result<(), Error> {
+        self.queue(&self.keys, message)
+    }
+
+    /// Queues one of a session's ACP messages for the harness, after any
+    /// sent before it, and waits while too much waits already, as
+    /// [`Input::send`] does, so the guest's pace holds back the sender. A
+    /// stop waits for none of this, though it reaches the guest after what
+    /// is queued.
+    pub fn send_acp(&self, message: &[u8]) -> Result<(), Error> {
+        self.queue(&self.stops, &ToGuest::Acp(message.to_vec()))
+    }
+
+    /// Queues `message` on `queue`, once `queue` holds less than
+    /// [`INPUT_WINDOW`].
+    fn queue(&self, queue: &Mutex<Vec<u8>>, message: &ToGuest) -> Result<(), Error> {
         let mut frame = Vec::new();
         message
             .write(&mut frame)
             .map_err(|error| Error::Failed(format!("can't send input: {error:?}")))?;
-        let mut queued = lock(&self.keys);
+        let mut queued = lock(queue);
         while queued.len() >= INPUT_WINDOW {
             queued = self
                 .room
@@ -491,7 +516,7 @@ pub fn boot_bare(timeout: Duration, command: &[Vec<u8>]) -> Result<u8, Error> {
         link: None,
         desktop: None,
     };
-    relayed(timeout, devices, request, None, print)
+    relayed(timeout, devices, request, None, reports(print))
 }
 
 /// What `ap boot` asks of the init: to run `command`, if there is one.
@@ -529,24 +554,34 @@ fn bare_output(
     }
 }
 
+/// The guest's request to start the harness that `start` says, in a
+/// session that `driver` runs if it has one.
+pub(crate) fn request((start, driver): (Start, Option<Driver>)) -> ToGuest {
+    match driver {
+        None => ToGuest::Start(start),
+        Some(driver) => ToGuest::Session(start, driver),
+    }
+}
+
 /// A run's machine: the agent's layers and `shares`, and a network device
 /// on `link`, as [`boot_linked`] takes it, and a desktop if it has
 /// `desktop`, as [`boot_desktop`] does, with its harness started as `start`
-/// says, and sent `input` while it runs. It hands the harness's output to
-/// `output`, unfiltered, on a thread of its own, and returns the harness's
+/// says, in a session that `driver` runs if it has one, and sent `input`
+/// while it runs. It hands what the guest sends to `output`, the harness's
+/// output unfiltered, on a thread of its own, and returns the harness's
 /// status.
 #[expect(clippy::too_many_arguments, reason = "each is one part of the run")]
-pub fn boot_agent(
+pub(crate) fn boot_agent(
     timeout: Duration,
     layers: Vec<Layer>,
     shares: Option<Shares>,
     link: OwnedFd,
     desktop: Option<Desktop>,
-    start: Start,
+    (start, driver): (Start, Option<Driver>),
     input: Option<&Input>,
-    output: impl FnMut(Report) + Send + 'static,
+    output: impl FnMut(FromGuest) + Send + 'static,
 ) -> Result<u8, Error> {
-    let request = Some(ToGuest::Start(start));
+    let request = Some(request((start, driver)));
     let devices = Devices {
         layers,
         shares,
@@ -577,7 +612,7 @@ fn relayed(
     devices: Devices,
     request: Option<ToGuest>,
     input: Option<&Input>,
-    output: impl FnMut(Report) + Send + 'static,
+    output: impl FnMut(FromGuest) + Send + 'static,
 ) -> Result<u8, Error> {
     let init = fs::read("/proc/self/exe").map_err(|error| failed("can't read ap itself", error))?;
     if !is_static(&init) {
@@ -609,20 +644,24 @@ fn relayed(
     // A run reads nothing of the screen once it ends.
     let mut screen = None;
     let desktop = (devices.desktop).map(|desktop| (&mut screen, desktop.shared));
-    let result = boot_machine(
-        guest,
-        devices.shares,
-        devices.link,
-        desktop,
-        |report| match report {
-            Report::Ready(release) => relay.send(Piece::Release(release.to_owned())),
-            Report::Stdout(bytes) => relay.send(Piece::Stdout(bytes.to_vec())),
-            Report::Stderr(bytes) => relay.send(Piece::Stderr(bytes.to_vec())),
-            Report::Exec(id, message) => relay.send(Piece::Exec(id, message.clone())),
-            Report::ExecTook(id) => relay.send(Piece::ExecTook(id)),
-            Report::Open(url) => relay.send(Piece::Open(url.to_vec())),
-        },
-    );
+    let result =
+        boot_machine(
+            guest,
+            devices.shares,
+            devices.link,
+            desktop,
+            |from_guest| match from_guest {
+                FromGuest::Report(report) => relay.send(match report {
+                    Report::Ready(release) => Piece::Release(release.to_owned()),
+                    Report::Stdout(bytes) => Piece::Stdout(bytes.to_vec()),
+                    Report::Stderr(bytes) => Piece::Stderr(bytes.to_vec()),
+                    Report::Exec(id, message) => Piece::Exec(id, message.clone()),
+                    Report::ExecTook(id) => Piece::ExecTook(id),
+                    Report::Open(url) => Piece::Open(url.to_vec()),
+                }),
+                FromGuest::Acp(message) => relay.send(Piece::Acp(message.to_vec())),
+            },
+        );
     relay.finish();
     result.map(|status| status.unwrap_or(0))
 }
@@ -634,6 +673,7 @@ enum Piece {
     Exec(u32, ToHost),
     ExecTook(u32),
     Open(Vec<u8>),
+    Acp(Vec<u8>),
 }
 
 /// Hands output to a thread of its own, so that a reader that doesn't read
@@ -648,7 +688,7 @@ struct Relay {
 
 impl Relay {
     /// A relay whose waits end at `deadline`.
-    fn start(deadline: Deadline, output: impl FnMut(Report) + Send + 'static) -> Self {
+    fn start(deadline: Deadline, output: impl FnMut(FromGuest) + Send + 'static) -> Self {
         let (pieces, received) = mpsc::channel();
         let (acknowledge, written) = mpsc::channel();
         thread::spawn(move || forward(&received, &acknowledge, output));
@@ -695,16 +735,17 @@ impl Relay {
     }
 }
 
-fn forward(pieces: &Receiver<Piece>, written: &Sender<()>, mut output: impl FnMut(Report)) {
+fn forward(pieces: &Receiver<Piece>, written: &Sender<()>, mut output: impl FnMut(FromGuest)) {
     for piece in pieces {
-        match &piece {
-            Piece::Release(release) => output(Report::Ready(release)),
-            Piece::Stdout(bytes) => output(Report::Stdout(bytes)),
-            Piece::Stderr(bytes) => output(Report::Stderr(bytes)),
-            Piece::Exec(id, message) => output(Report::Exec(*id, message)),
-            Piece::ExecTook(id) => output(Report::ExecTook(*id)),
-            Piece::Open(url) => output(Report::Open(url)),
-        }
+        output(match &piece {
+            Piece::Release(release) => FromGuest::Report(Report::Ready(release)),
+            Piece::Stdout(bytes) => FromGuest::Report(Report::Stdout(bytes)),
+            Piece::Stderr(bytes) => FromGuest::Report(Report::Stderr(bytes)),
+            Piece::Exec(id, message) => FromGuest::Report(Report::Exec(*id, message)),
+            Piece::ExecTook(id) => FromGuest::Report(Report::ExecTook(*id)),
+            Piece::Open(url) => FromGuest::Report(Report::Open(url)),
+            Piece::Acp(message) => FromGuest::Acp(message),
+        });
         if written.send(()).is_err() {
             return;
         }
@@ -720,6 +761,16 @@ fn forward(pieces: &Receiver<Piece>, written: &Sender<()>, mut output: impl FnMu
 /// reason, the VM is gone.
 pub fn boot(guest: Guest, on_report: impl FnMut(Report)) -> Result<Option<u8>, Error> {
     boot_sharing(guest, None, on_report)
+}
+
+/// What a machine that runs no session hands on, which is only reports, as
+/// `on_report` takes them.
+fn reports<'a>(mut on_report: impl FnMut(Report) + 'a) -> impl FnMut(FromGuest) + 'a {
+    move |from_guest| {
+        if let FromGuest::Report(report) = from_guest {
+            on_report(report);
+        }
+    }
 }
 
 /// Boots `guest` as [`boot`] does, with `shares`, if it has any.
@@ -741,7 +792,7 @@ pub fn boot_linked(
     link: Option<OwnedFd>,
     on_report: impl FnMut(Report),
 ) -> Result<Option<u8>, Error> {
-    boot_machine(guest, shares, link, None, on_report)
+    boot_machine(guest, shares, link, None, reports(on_report))
 }
 
 /// Boots `guest` as [`boot`] does, with a desktop: a display device, a
@@ -758,7 +809,13 @@ pub fn boot_desktop(
     screen: &mut Option<Vec<u8>>,
     on_report: impl FnMut(Report),
 ) -> Result<Option<u8>, Error> {
-    boot_machine(guest, None, None, Some((screen, shared)), on_report)
+    boot_machine(
+        guest,
+        None,
+        None,
+        Some((screen, shared)),
+        reports(on_report),
+    )
 }
 
 fn boot_machine(
@@ -766,7 +823,7 @@ fn boot_machine(
     shares: Option<Shares>,
     link: Option<OwnedFd>,
     desktop: Option<(&mut Option<Vec<u8>>, Option<Shared>)>,
-    on_report: impl FnMut(Report),
+    on_report: impl FnMut(FromGuest),
 ) -> Result<Option<u8>, Error> {
     let (screen, shared) = match desktop {
         Some((screen, shared)) => (Some(screen), shared),
@@ -781,6 +838,7 @@ fn boot_machine(
     let command_line = command_line(&guest.layers, share_count, link.is_some(), screen.is_some())?;
     let run_frame = guest.request.as_ref().map(request_frame).transpose()?;
     let wants_status = run_frame.is_some();
+    let session = matches!(guest.request, Some(ToGuest::Session(..)));
     let mut entries = vec![Entry::File {
         path: "init",
         mode: 0o755,
@@ -850,7 +908,7 @@ fn boot_machine(
         vm.memory(),
         lines,
         parts,
-        run_frame,
+        (run_frame, session),
         guest.input,
         on_report,
         Box::new(alarm),
@@ -990,6 +1048,9 @@ struct Machine<'vm, F, I> {
     frame: Vec<u8>,
     /// The request to send once the init is ready.
     run_frame: Option<Vec<u8>>,
+    /// Whether the request starts a session, whose harness's ACP messages
+    /// the guest sends on the init's connection.
+    session: bool,
     finished: bool,
     ready: bool,
     status: Option<u8>,
@@ -1145,17 +1206,17 @@ impl Line for Interrupt<'_> {
     }
 }
 
-impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
+impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
     /// A machine whose devices take the lines that `line` gives, in the order
     /// of their slots: the vsock device's first, then each disk's, each
     /// share's, the network device's, the display device's, and each input
-    /// device's. It sends `run_frame` once the init is ready, and tells
-    /// the time by `clock`.
+    /// device's. It sends `run_frame` once the init is ready, which starts
+    /// a session if `session` says so, and tells the time by `clock`.
     fn new(
         memory: &'vm GuestMemory,
         line: impl Fn(u32) -> I,
         parts: Parts,
-        run_frame: Option<Vec<u8>>,
+        (run_frame, session): (Option<Vec<u8>>, bool),
         input: Option<&'vm Input>,
         on_report: F,
         clock: Box<dyn Clock + 'vm>,
@@ -1197,6 +1258,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
             connection: None,
             frame: Vec::new(),
             run_frame,
+            session,
             finished: false,
             ready: false,
             status: None,
@@ -1245,7 +1307,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                 return;
             }
             self.frame.extend_from_slice(&buffer[..len]);
-            while !self.finished && frame_is_complete(&self.frame) {
+            while !self.finished && frame_is_complete(&self.frame, self.session) {
                 self.handle_frame(connection);
             }
         }
@@ -1332,8 +1394,8 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
         drop(execs);
         for report in reports {
             match &report {
-                ExecReport::Message(id, message) => (self.on_report)(Report::Exec(*id, message)),
-                ExecReport::Took(id) => (self.on_report)(Report::ExecTook(*id)),
+                ExecReport::Message(id, message) => self.report(Report::Exec(*id, message)),
+                ExecReport::Took(id) => self.report(Report::ExecTook(*id)),
             }
         }
     }
@@ -1351,7 +1413,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
             return;
         }
         let mut buffer = [0; 4096];
-        while !frame_is_complete(&frame) {
+        while !frame_is_complete(&frame, false) {
             let len = self.vsock.recv(connection, &mut buffer);
             if len == 0 {
                 match self.vsock.guest_finished(connection) {
@@ -1365,7 +1427,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
         match ToHost::read(&mut frame.as_slice()) {
             Ok(Some(ToHost::Open(url))) => {
                 self.vsock.close(connection);
-                (self.on_report)(Report::Open(&url));
+                self.report(Report::Open(&url));
             }
             _ => self.vsock.reset(connection),
         }
@@ -1409,7 +1471,7 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
                     let mut buffer = [0; 4096];
                     let len = self.vsock.recv(connection, &mut buffer);
                     frame.extend_from_slice(&buffer[..len]);
-                    match frame_is_complete(&frame) {
+                    match frame_is_complete(&frame, false) {
                         true => {
                             // A request that waited to arrive set the alarm,
                             // which it needs no longer.
@@ -1567,11 +1629,10 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
             Ok(Some(ToHost::Ready(release))) if !self.ready => {
                 self.handle_ready(connection, &release)
             }
-            Ok(Some(ToHost::Stdout(bytes))) if running => {
-                (self.on_report)(Report::Stdout(&bytes));
-            }
-            Ok(Some(ToHost::Stderr(bytes))) if running => {
-                (self.on_report)(Report::Stderr(&bytes));
+            Ok(Some(ToHost::Stdout(bytes))) if running => self.report(Report::Stdout(&bytes)),
+            Ok(Some(ToHost::Stderr(bytes))) if running => self.report(Report::Stderr(&bytes)),
+            Ok(Some(ToHost::Acp(message))) if running && self.session => {
+                (self.on_report)(FromGuest::Acp(&message));
             }
             Ok(Some(ToHost::Exited(status))) if running => {
                 self.status = Some(status);
@@ -1597,12 +1658,16 @@ impl<'vm, F: FnMut(Report), I: Line> Machine<'vm, F, I> {
             return;
         };
         self.ready = true;
-        (self.on_report)(Report::Ready(&release));
+        self.report(Report::Ready(&release));
         match self.run_frame.take() {
             Some(frame) if self.vsock.send(connection, &frame) == frame.len() => {}
             Some(_) => self.give_up(connection, "can't send the command to the guest".to_owned()),
             None => self.hang_up(connection),
         }
+    }
+
+    fn report(&mut self, report: Report) {
+        (self.on_report)(FromGuest::Report(report));
     }
 
     fn give_up(&mut self, connection: Connection, reason: String) {
@@ -1629,7 +1694,7 @@ fn receive_exec(
 ) -> Option<ToHost> {
     let mut buffer = [0; 4096];
     while exec.unread < EXEC_WINDOW {
-        if !frame_is_complete(frame) {
+        if !frame_is_complete(frame, false) {
             let len = vsock.recv(connection, &mut buffer);
             if len == 0 {
                 return vsock.guest_finished(connection).then(|| {
@@ -1660,13 +1725,20 @@ fn receive_exec(
 }
 
 /// Whether `bytes` hold a whole frame, or a length that can't be one. The
-/// guest chooses the length, so nothing waits for more than a frame can hold.
-fn frame_is_complete(bytes: &[u8]) -> bool {
+/// guest chooses the length, so nothing waits for more than a frame can
+/// hold: [`MAX_BODY`], or in a `session`, a tag and one of the harness's ACP
+/// messages, so that one comes whole. [`ToHost::read`] refuses a frame
+/// that is longer than its tag allows.
+fn frame_is_complete(bytes: &[u8], session: bool) -> bool {
     let Some(header) = bytes.first_chunk::<HEADER_SIZE>() else {
         return false;
     };
     let length = u32::from_le_bytes(*header) as usize;
-    length > MAX_BODY || bytes.len() >= HEADER_SIZE + length
+    let most = match session {
+        true => 1 + MAX_ACP,
+        false => MAX_BODY,
+    };
+    length > most || bytes.len() >= HEADER_SIZE + length
 }
 
 /// An answer of these frames.
@@ -1770,7 +1842,7 @@ fn printable(release: &[u8]) -> Option<String> {
         .then(|| String::from_utf8_lossy(release).into_owned())
 }
 
-impl<F: FnMut(Report), I: Line> Ports for Machine<'_, F, I> {
+impl<F: FnMut(FromGuest), I: Line> Ports for Machine<'_, F, I> {
     fn write(&mut self, port: u16, data: &[u8]) {
         self.serial.write(port, data);
     }
@@ -2204,7 +2276,7 @@ mod tests {
         let (seen, written) = mpsc::channel();
         let start = Instant::now();
         let mut relay = Relay::start(Deadline::after(Duration::from_secs(10)), move |report| {
-            if let Report::Stdout(bytes) = report {
+            if let FromGuest::Report(Report::Stdout(bytes)) = report {
                 thread::sleep(Duration::from_millis(1));
                 seen.send(bytes.to_vec()).unwrap();
             }
@@ -2230,7 +2302,7 @@ mod tests {
         let timeout = STEP + STEP / 2;
         let start = Instant::now();
         let mut relay = Relay::start(Deadline::after(timeout), move |report| {
-            if let Report::Stdout(bytes) = report {
+            if let FromGuest::Report(Report::Stdout(bytes)) = report {
                 if bytes == [0] {
                     let _ = released.recv();
                 }
@@ -2271,16 +2343,47 @@ mod tests {
 
     #[test]
     fn a_frame_is_complete_once_its_body_has_arrived() {
-        assert!(!frame_is_complete(&[]));
-        assert!(!frame_is_complete(&[3, 0, 0]));
-        assert!(!frame_is_complete(&[header(3), vec![1, 2]].concat()));
-        assert!(frame_is_complete(&[header(3), vec![1, 2, 3]].concat()));
-        assert!(frame_is_complete(&[header(3), vec![1, 2, 3, 4]].concat()));
-        assert!(frame_is_complete(&header(0)));
-        // Nothing waits for a body larger than a frame may hold.
-        assert!(!frame_is_complete(&header(MAX_BODY)));
-        assert!(frame_is_complete(&header(MAX_BODY + 1)));
-        assert!(frame_is_complete(&header(u32::MAX as usize)));
+        for session in [false, true] {
+            assert!(!frame_is_complete(&[], session));
+            assert!(!frame_is_complete(&[3, 0, 0], session));
+            assert!(!frame_is_complete(
+                &[header(3), vec![1, 2]].concat(),
+                session
+            ));
+            assert!(frame_is_complete(
+                &[header(3), vec![1, 2, 3]].concat(),
+                session
+            ));
+            assert!(frame_is_complete(
+                &[header(3), vec![1, 2, 3, 4]].concat(),
+                session
+            ));
+            assert!(frame_is_complete(&header(0), session));
+            // Nothing waits for a body larger than a frame may hold.
+            assert!(!frame_is_complete(&header(MAX_BODY), session));
+            assert!(frame_is_complete(&header(u32::MAX as usize), session));
+        }
+        assert!(frame_is_complete(&header(MAX_BODY + 1), false));
+    }
+
+    /// The first bytes of a frame that holds `message`.
+    fn frame_of(message: ToHost) -> Vec<u8> {
+        let mut frame = Vec::new();
+        message.write(&mut frame).unwrap();
+        frame
+    }
+
+    // In a session, the host waits for the whole of one of the harness's
+    // ACP messages, which may be longer than any other frame, and for no
+    // longer frame.
+    #[test]
+    fn a_session_waits_for_a_whole_acp_message_and_for_no_longer_frame() {
+        let message = frame_of(ToHost::Acp(vec![b'x'; MAX_ACP]));
+        assert!(!frame_is_complete(&message[..HEADER_SIZE], true));
+        assert!(!frame_is_complete(&message[..message.len() - 1], true));
+        assert!(frame_is_complete(&message, true));
+        assert!(frame_is_complete(&message[..HEADER_SIZE], false));
+        assert!(frame_is_complete(&header(2 + MAX_ACP), true));
     }
 
     #[test]
@@ -2364,9 +2467,10 @@ mod tests {
         Exec(u32, ToHost),
         ExecTook(u32),
         Open(Vec<u8>),
+        Acp(Vec<u8>),
     }
 
-    type Reports<'a> = Box<dyn FnMut(Report) + 'a>;
+    type Reports<'a> = Box<dyn FnMut(FromGuest) + 'a>;
 
     const QUEUE_SELECT: u64 = 0x030;
     const QUEUE_NUM: u64 = 0x038;
@@ -2479,14 +2583,15 @@ mod tests {
             let seen = Rc::new(RefCell::new(Vec::new()));
             let pulses = Rc::new(RefCell::new(Vec::new()));
             let into = Rc::clone(&seen);
-            let reports: Reports<'a> = Box::new(move |report: Report| {
-                into.borrow_mut().push(match report {
-                    Report::Ready(release) => Seen::Ready(release.to_owned()),
-                    Report::Stdout(bytes) => Seen::Stdout(bytes.to_vec()),
-                    Report::Stderr(bytes) => Seen::Stderr(bytes.to_vec()),
-                    Report::Exec(id, message) => Seen::Exec(id, message.clone()),
-                    Report::ExecTook(id) => Seen::ExecTook(id),
-                    Report::Open(url) => Seen::Open(url.to_vec()),
+            let reports: Reports<'a> = Box::new(move |from_guest: FromGuest| {
+                into.borrow_mut().push(match from_guest {
+                    FromGuest::Report(Report::Ready(release)) => Seen::Ready(release.to_owned()),
+                    FromGuest::Report(Report::Stdout(bytes)) => Seen::Stdout(bytes.to_vec()),
+                    FromGuest::Report(Report::Stderr(bytes)) => Seen::Stderr(bytes.to_vec()),
+                    FromGuest::Report(Report::Exec(id, message)) => Seen::Exec(id, message.clone()),
+                    FromGuest::Report(Report::ExecTook(id)) => Seen::ExecTook(id),
+                    FromGuest::Report(Report::Open(url)) => Seen::Open(url.to_vec()),
+                    FromGuest::Acp(message) => Seen::Acp(message.to_vec()),
                 });
             });
             let lines = Rc::clone(&pulses);
@@ -2498,7 +2603,10 @@ mod tests {
                 memory,
                 move |line| TestLine(line, Rc::clone(&lines)),
                 parts,
-                request.map(|request| request_frame(request).unwrap()),
+                (
+                    request.map(|request| request_frame(request).unwrap()),
+                    matches!(request, Some(ToGuest::Session(..))),
+                ),
                 input,
                 reports,
                 Box::new(HandClock(Rc::clone(&hands))),
@@ -2755,6 +2863,67 @@ mod tests {
             driver.machine.outcome(Stop::Shutdown, true).unwrap(),
             Some(3)
         );
+    }
+
+    fn session() -> ToGuest {
+        let start = Start {
+            argv: vec![b"harness".to_vec()],
+            env: Vec::new(),
+            directory: b"/".to_vec(),
+            shares: Vec::new(),
+            files: Vec::new(),
+            absent_files: Vec::new(),
+            authority: Vec::new(),
+            prompt: None,
+            terminal: None,
+        };
+        ToGuest::Session(start, guest::protocol::Driver::PassThrough)
+    }
+
+    /// Sends `bytes` from the init's connection in packets of at most 32
+    /// KiB.
+    fn say_in_parts(driver: &mut Driver, bytes: &[u8]) {
+        for part in bytes.chunks(32 << 10) {
+            driver.packet(INIT, PORT, OP_RW, 0, part);
+        }
+    }
+
+    #[test]
+    fn a_session_s_acp_messages_come_whole_in_order() {
+        let memory = memory();
+        let mut driver = Driver::new(&memory, no_parts(), Some(&session()), None);
+        driver.connect(INIT, PORT);
+        driver.say(INIT, PORT, &[ready()]);
+        assert_eq!(driver.received(INIT), frames(&[session()]));
+        let long = vec![b'x'; 2 * MAX_BODY];
+        let mut sent = frame_of(ToHost::Acp(long.clone()));
+        sent.extend(frame_of(ToHost::Stderr(b"err".to_vec())));
+        sent.extend(frame_of(ToHost::Acp(b"{}".to_vec())));
+        say_in_parts(&mut driver, &sent);
+        let expected = [
+            Seen::Ready("6.1.0".to_owned()),
+            Seen::Acp(long),
+            Seen::Stderr(b"err".to_vec()),
+            Seen::Acp(b"{}".to_vec()),
+        ];
+        assert_eq!(driver.seen(), expected);
+        driver.say(INIT, PORT, &[ToHost::Exited(0)]);
+        assert_eq!(
+            driver.machine.outcome(Stop::Shutdown, true).unwrap(),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn a_run_that_isn_t_a_session_takes_no_acp_message() {
+        let memory = memory();
+        let mut driver = Driver::new(&memory, no_parts(), Some(&run()), None);
+        driver.connect(INIT, PORT);
+        driver.say(INIT, PORT, &[ready()]);
+        driver.say(INIT, PORT, &[ToHost::Acp(b"{}".to_vec())]);
+        assert_eq!(driver.seen(), [Seen::Ready("6.1.0".to_owned())]);
+        assert!(driver.shut_down(INIT));
+        assert!(driver.machine.outcome(Stop::Shutdown, true).is_err());
     }
 
     #[test]

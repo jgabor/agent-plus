@@ -63,6 +63,15 @@
 //! - `await <path>` looks for a file at `<path>` until there is one, for as
 //!   long as `FAKE_HARNESS_WAIT` says, and then fails. It fails at once
 //!   when it can't look.
+//! - `ask <text>` asks a session's client for a permission, with
+//!   `session/request_permission`, which offers to allow it once or to
+//!   reject it once, and prints `allowed <text>` or `rejected <text>`, as
+//!   the client answers. Outside a session it fails, because nothing can
+//!   answer.
+//! - `request <method> <params>` sends a session's client a request for
+//!   `<method>` with `<params>`, a JSON value, and prints `answered`, the
+//!   method, and its result, or `refused`, the method, and its error, as
+//!   JSON on that line. Outside a session it fails.
 //!
 //! Each path is relative to the working directory. Other lines are left
 //! alone, and the first step that fails stops it with status 1.
@@ -71,6 +80,12 @@
 //! terminal's size, and before it exits it answers each line typed: `size`
 //! with the size again, and anything else with the line itself, unescaped.
 //! The end of input, or `exit`, stops it.
+//!
+//! Started in the structured mode of the harness it stands in for, with
+//! Codex's `app-server` or Claude Code's `--input-format stream-json` among
+//! its arguments before any `--`, it speaks ACP itself instead, as
+//! [`session`] says. Of the variables, only `FAKE_HARNESS_IGNORE_TERM` and
+//! `FAKE_HARNESS_WAIT` steer it there.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -81,6 +96,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::thread;
 
+mod session;
 mod steps;
 use std::time::Duration;
 
@@ -102,6 +118,60 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
+    if structured(&arguments) {
+        session::serve(&arguments);
+        return ExitCode::SUCCESS;
+    }
+    let terminal = io::stdin().is_terminal();
+    println!("{}", report(&arguments));
+    if terminal {
+        answer();
+    }
+    let writes = env::var_os("FAKE_HARNESS_WRITE").unwrap_or_default();
+    for path in env::split_paths(&writes).filter(|path| !path.as_os_str().is_empty()) {
+        if let Err(e) = fs::write(&path, "") {
+            eprintln!("fake-harness: couldn't write {}: {e}", path.display());
+            return ExitCode::FAILURE;
+        }
+    }
+    if let Some(prompt) = arguments.last()
+        && let Err(e) = steps::take(prompt, &arguments, &mut steps::Printing)
+    {
+        eprintln!("fake-harness: {e}");
+        return ExitCode::FAILURE;
+    }
+    if let Ok(seconds) = env::var("FAKE_HARNESS_SLEEP") {
+        let Ok(seconds) = seconds.parse() else {
+            eprintln!("fake-harness: FAKE_HARNESS_SLEEP isn't a number of seconds: {seconds}");
+            return ExitCode::FAILURE;
+        };
+        thread::sleep(Duration::from_secs(seconds));
+    }
+    match env::var("FAKE_HARNESS_STATUS") {
+        Err(_) => ExitCode::SUCCESS,
+        Ok(status) => match status.parse::<u8>() {
+            Ok(status) => ExitCode::from(status),
+            Err(_) => {
+                eprintln!("fake-harness: FAKE_HARNESS_STATUS isn't 0 to 255: {status}");
+                ExitCode::FAILURE
+            }
+        },
+    }
+}
+
+/// Whether `arguments` start the harness it stands in for in its own
+/// structured mode: Codex's `app-server`, or Claude Code's `--input-format
+/// stream-json`, before any `--`.
+fn structured(arguments: &[String]) -> bool {
+    let options = arguments.split(|argument| argument == "--").next();
+    let options = options.unwrap_or_default();
+    options.iter().any(|option| option == "app-server")
+        || (options.windows(2)).any(|pair| pair[0] == "--input-format" && pair[1] == "stream-json")
+}
+
+/// What the harness can see, as one line of JSON: its `arguments`, working
+/// directory, environment, files, network, sessions, terminal, and user.
+fn report(arguments: &[String]) -> String {
     let environment: BTreeMap<String, String> = env::vars_os()
         .map(|(k, v)| {
             (
@@ -132,15 +202,14 @@ fn main() -> ExitCode {
             format!("{}:{}", quote(path), quote(&held))
         })
         .collect();
-    let terminal = io::stdin().is_terminal();
-    let size = if terminal {
+    let size = if io::stdin().is_terminal() {
         quote(&size())
     } else {
         "null".to_string()
     };
-    println!(
+    format!(
         "{{\"arguments\":{},\"directory\":{},\"environment\":{{{}}},\"files\":{},\"network\":{{\"interfaces\":{},\"resolvers\":{}}},\"sessions\":{{{}}},\"terminal\":{size},\"user\":{}}}",
-        array(&arguments),
+        array(arguments),
         quote(&directory),
         environment.join(","),
         array(&files),
@@ -148,40 +217,7 @@ fn main() -> ExitCode {
         array(&resolvers()),
         sessions.join(","),
         quote(&user()),
-    );
-    if terminal {
-        answer();
-    }
-    let writes = env::var_os("FAKE_HARNESS_WRITE").unwrap_or_default();
-    for path in env::split_paths(&writes).filter(|path| !path.as_os_str().is_empty()) {
-        if let Err(e) = fs::write(&path, "") {
-            eprintln!("fake-harness: couldn't write {}: {e}", path.display());
-            return ExitCode::FAILURE;
-        }
-    }
-    if let Some(prompt) = arguments.last()
-        && let Err(e) = steps::take(prompt, &arguments)
-    {
-        eprintln!("fake-harness: {e}");
-        return ExitCode::FAILURE;
-    }
-    if let Ok(seconds) = env::var("FAKE_HARNESS_SLEEP") {
-        let Ok(seconds) = seconds.parse() else {
-            eprintln!("fake-harness: FAKE_HARNESS_SLEEP isn't a number of seconds: {seconds}");
-            return ExitCode::FAILURE;
-        };
-        thread::sleep(Duration::from_secs(seconds));
-    }
-    match env::var("FAKE_HARNESS_STATUS") {
-        Err(_) => ExitCode::SUCCESS,
-        Ok(status) => match status.parse::<u8>() {
-            Ok(status) => ExitCode::from(status),
-            Err(_) => {
-                eprintln!("fake-harness: FAKE_HARNESS_STATUS isn't 0 to 255: {status}");
-                ExitCode::FAILURE
-            }
-        },
-    }
+    )
 }
 
 /// Answers each line typed, until `exit` or the end of input.

@@ -6,6 +6,7 @@ pub mod mcp;
 pub mod net;
 pub mod protocol;
 pub mod root;
+pub mod session;
 pub mod share;
 
 use std::ffi::{CStr, c_ulong};

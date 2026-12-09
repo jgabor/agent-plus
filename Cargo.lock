@@ -575,6 +575,7 @@ dependencies = [
 name = "fake-harness"
 version = "0.0.0"
 dependencies = [
+ "acp",
  "extensions",
  "git",
  "miniz_oxide 0.9.1",

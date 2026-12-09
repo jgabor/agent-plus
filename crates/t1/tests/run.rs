@@ -4358,18 +4358,16 @@ fn auth_login_trusts_the_working_directory_in_a_kept_claude_json() {
         fs::read_link(tree.join(".claude.json")).unwrap(),
         Path::new("settings.json")
     );
-    // And a directory there.
+    // And a directory there, which holds a file, so that its size isn't 0
+    // on any filesystem. The guest can't open it either.
     fs::remove_file(tree.join(".claude.json")).unwrap();
     fs::create_dir(tree.join(".claude.json")).unwrap();
+    fs::write(tree.join(".claude.json/inside"), "").unwrap();
     not_signed_in(&scratch, "kept");
-    assert!(
-        fs::symlink_metadata(tree.join(".claude.json"))
-            .unwrap()
-            .is_dir()
-    );
+    assert_eq!(names_in(&tree.join(".claude.json")), ["inside"]);
     // And a symlink the agent made there, which the next run doesn't follow
     // to the adapter's own settings, a JSON object too.
-    fs::remove_dir(tree.join(".claude.json")).unwrap();
+    fs::remove_dir_all(tree.join(".claude.json")).unwrap();
     scratch.build(
         "kept",
         &fake(&format!("{workdir}ENV FAKE_HARNESS_SLEEP 300\n")),

@@ -80,6 +80,11 @@
 //! time, beneath the root or the tree, following no symlink. A directory
 //! that has your files beneath it can't be renamed, as in overlayfs, so a
 //! tool copies it, and a hard link isn't made, so a tool copies the file.
+//!
+//! Something on the host can put another kind of file in place of the
+//! agent's copy of a file, such as a directory in a share of kept state.
+//! The guest still sees the regular file that the record says, and can't
+//! open it, as it can't open a symlink there.
 
 use std::collections::BTreeSet;
 
@@ -1602,6 +1607,18 @@ impl Cow {
         Ok(moves)
     }
 
+    /// Opens the agent's copy of the file at `path` with `flags`. A copy
+    /// that isn't a regular file can't be opened. One that opens all the
+    /// same fails with `ELOOP`, as a symlink does with `O_NOFOLLOW`.
+    fn open_copy(&self, path: &[u8], flags: i32) -> Result<OwnedFd, i32> {
+        let fd = self.open_upper(path, flags)?;
+        let stat = sys::fstat(fd.as_fd()).map_err(errno)?;
+        match is(stat.st_mode, libc::S_IFREG) {
+            true => Ok(fd),
+            false => Err(libc::ELOOP),
+        }
+    }
+
     /// Opens the agent's copy at `path` for what the guest moves there.
     fn open_moved(&self, path: &[u8], flags: i32) -> Result<OwnedFd, i32> {
         MOVING.with(|moving| moving.borrow_mut().as_mut().map_or(Ok(()), |hook| hook()))?;
@@ -1736,7 +1753,7 @@ impl Cow {
             if !matches!(self.entries.get(path), Some(Entry::File { .. })) {
                 return Err(libc::EINVAL);
             }
-            let fd = self.open_upper(path, open_flags(flags) & !libc::O_TRUNC)?;
+            let fd = self.open_copy(path, open_flags(flags) & !libc::O_TRUNC)?;
             if flags & libc::O_TRUNC != 0 {
                 sys::ftruncate(fd.as_fd(), 0).map_err(errno)?;
             }
@@ -1744,7 +1761,7 @@ impl Cow {
         } else if lower {
             self.open_lower(path, open_flags(flags))?
         } else {
-            self.open_upper(path, open_flags(flags))?
+            self.open_copy(path, open_flags(flags))?
         };
         Ok(self.add_handle(Handle::File {
             fd,

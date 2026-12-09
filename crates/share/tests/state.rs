@@ -133,6 +133,45 @@ fn the_next_server_shows_what_the_guest_wrote() {
     plain(&dir);
 }
 
+// Something on the host can put another kind of file where the share keeps
+// a file the guest wrote. The guest still sees the regular file it wrote,
+// and can't open it, to read or to write. A directory there holds a file,
+// so that its size isn't 0 on any filesystem.
+#[test]
+fn a_file_the_host_replaced_with_another_kind_is_one_the_guest_cant_open() {
+    let dir = state("another-kind");
+    let mut guest = serve(&dir);
+    for name in [&b"dir"[..], b"link", b"pipe"] {
+        write_new(&mut guest, 1, name, b"kept");
+    }
+    drop(guest);
+    let tree = dir.join("tree");
+    for name in ["dir", "link", "pipe"] {
+        fs::remove_file(tree.join(name)).unwrap();
+    }
+    fs::create_dir(tree.join("dir")).unwrap();
+    fs::write(tree.join("dir/inside"), "").unwrap();
+    std::os::unix::fs::symlink("dir/inside", tree.join("link")).unwrap();
+    let pipe = CString::new(tree.join("pipe").as_os_str().as_bytes()).unwrap();
+    // SAFETY: `pipe` is NUL-terminated and outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+
+    let mut guest = serve(&dir);
+    for name in ["dir", "link", "pipe"] {
+        assert_eq!(guest.mode(name), Ok(S_IFREG | 0o644), "{name}");
+        let node = guest.walk(name).unwrap();
+        assert_eq!(guest.open(node, 0), Err(ELOOP), "{name}");
+    }
+    let pipe = guest.walk("pipe").unwrap();
+    assert_eq!(guest.open(pipe, O_RDWR), Err(ELOOP));
+    drop(guest);
+    assert_eq!(
+        fs::read_link(tree.join("link")).unwrap(),
+        Path::new("dir/inside")
+    );
+    assert!(tree.join("dir/inside").is_file());
+}
+
 #[test]
 fn an_extended_attribute_keeps_to_its_limits_and_flags() {
     let dir = state("xattr-flags");

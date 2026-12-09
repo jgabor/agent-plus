@@ -160,36 +160,24 @@ impl Reporter {
         }
     }
 
-    /// Reports a connection to `address` on `port`, attributed to `name`,
-    /// that the proxy allows or not, and the rule that decided.
-    pub(super) fn decided(&self, allow: bool, name: Option<&str>, address: IpAddr, port: u16) {
-        self.requested(allow, name, address, port, None);
-    }
-
-    /// Reports a connection as [`Reporter::decided`] does, or the
-    /// `request` on it.
-    pub(super) fn requested(
-        &self,
-        allow: bool,
-        name: Option<&str>,
-        address: IpAddr,
-        port: u16,
-        request: Option<net::Request>,
-    ) {
+    /// Reports a connection that the proxy allows or not, or the request
+    /// on it, and the rule that decided.
+    pub(super) fn decided(&self, allow: bool, connection: &net::Connection) {
         let harness: Vec<&str> = self.harness.iter().map(String::as_str).collect();
-        let connection = net::Connection {
+        // Before any request, the proxy decides a connection as
+        // `could_request` does, which names cloud metadata and local
+        // addresses on a host with URL rules too.
+        let proxied = match connection.request {
+            None => net::could_request(&self.network, &harness, connection),
+            Some(_) => net::proxied(&self.network, &harness, connection),
+        };
+        let net::Connection {
             name,
             address,
             port,
             request,
-        };
-        // Before any request, the proxy decides a connection as
-        // `could_request` does, which names cloud metadata on a host with
-        // URL rules too.
-        let proxied = match request {
-            None => net::could_request(&self.network, &harness, &connection),
-            Some(_) => net::proxied(&self.network, &harness, &connection),
-        };
+            ..
+        } = *connection;
         let rule = Rule::decided(&self.network, proxied, (name, Some(address)), port, request);
         self.send_decision(allow, &rule, name, address, port);
     }
@@ -223,9 +211,10 @@ impl Reporter {
 
     /// Reports `blocked`, as a decision, and as a host unless its host was
     /// reported already. A reverse lookup, of the name for an address, is
-    /// no host, so it isn't reported.
+    /// no host, so it isn't reported. A connection is to an address that
+    /// isn't your host's own, which [`Reporter::blocked`] takes.
     pub(super) fn report(&self, blocked: Blocked) {
-        match &blocked {
+        let name = match &blocked {
             Blocked::Lookup(name)
                 if name.ends_with(".in-addr.arpa")
                     || name.ends_with(".ip6.arpa")
@@ -233,53 +222,46 @@ impl Reporter {
             {
                 return;
             }
-            Blocked::Lookup(name) => {
-                let mut refused = self.refused.borrow_mut();
-                if refused.as_ref() != Some(name) {
-                    let rule = Rule::by(&self.network, net::refusing(&self.network, name));
-                    if self.send(&decisions::write(false, &rule, &blocked)) {
-                        *refused = Some(name.clone());
-                    }
-                }
-            }
+            Blocked::Lookup(name) => name,
             Blocked::Connection {
                 name,
                 address,
                 port,
-            } => self.decided(false, name.as_deref(), *address, *port),
+            } => {
+                let connection = net::Connection {
+                    name: name.as_deref(),
+                    address: *address,
+                    port: *port,
+                    request: None,
+                    on_your_host: false,
+                };
+                return self.blocked(&connection);
+            }
+        };
+        let mut refused = self.refused.borrow_mut();
+        if refused.as_ref() != Some(name) {
+            let rule = Rule::by(&self.network, net::refusing(&self.network, name));
+            if self.send(&decisions::write(false, &rule, &blocked)) {
+                *refused = Some(name.clone());
+            }
         }
+        drop(refused);
         let harness: Vec<&str> = self.harness.iter().map(String::as_str).collect();
         let alone = net::allowing(&self.network, &harness, &blocked).is_none();
         self.note(&blocked, alone);
     }
 
-    /// Reports a request on a connection to `name` at `address` on
-    /// `port` that the proxy allows or not, as a decision, and, if it
-    /// doesn't, its host as [`Reporter::report`] does.
-    pub(super) fn request(
-        &self,
-        allow: bool,
-        name: &str,
-        address: IpAddr,
-        port: u16,
-        request: net::Request,
-    ) {
-        self.requested(allow, Some(name), address, port, Some(request));
-        if allow {
-            return;
-        }
+    /// Reports a connection that the proxy refused, or a request on one
+    /// that it denied, as a decision, and its host as
+    /// [`Reporter::report`] does.
+    pub(super) fn blocked(&self, connection: &net::Connection) {
+        self.decided(false, connection);
         let harness: Vec<&str> = self.harness.iter().map(String::as_str).collect();
-        let connection = net::Connection {
-            name: Some(name),
-            address,
-            port,
-            request: Some(request),
-        };
-        let alone = net::allowing_request(&self.network, &harness, &connection).is_none();
+        let alone = net::allowing_request(&self.network, &harness, connection).is_none();
         let blocked = Blocked::Connection {
-            name: Some(name.to_owned()),
-            address,
-            port,
+            name: connection.name.map(str::to_owned),
+            address: connection.address,
+            port: connection.port,
         };
         self.note(&blocked, alone);
     }
@@ -346,7 +328,8 @@ pub fn report(args: &[OsString], reports: &Reports) -> Option<String> {
             ) if agentfile::refused(*address) => {
                 "your host's loopback, which only host.ap.internal reaches".to_owned()
             }
-            // SPEC.md's NETWORK, under **Cloud metadata**.
+            // SPEC.md's NETWORK, under **Cloud metadata** and **Local
+            // addresses**.
             (
                 None,
                 Blocked::Connection {
@@ -354,9 +337,10 @@ pub fn report(args: &[OsString], reports: &Reports) -> Option<String> {
                     address,
                     port,
                 },
-            ) if metadata(&network, &harness, name, *address, *port) => {
-                Rule::Metadata.named(&[]).unwrap_or_default()
-            }
+            ) => match by_ip_rule_alone(&network, &harness, name, *address, *port) {
+                Some(rule) => rule.named(&[]).unwrap_or_default(),
+                None => "no rule for this host alone allows it".to_owned(),
+            },
             (None, _) => "no rule for this host alone allows it".to_owned(),
         };
         let _ = writeln!(text, "  {host:width$}  {rule}");
@@ -367,16 +351,29 @@ pub fn report(args: &[OsString], reports: &Reports) -> Option<String> {
     Some(text)
 }
 
-/// Whether the proxy refuses a connection to `name` at `address` on `port`
-/// because the address is cloud metadata, which only an IP rule reaches.
-fn metadata(network: &Network, harness: &[&str], name: &str, address: IpAddr, port: u16) -> bool {
+/// What refuses a connection to `name` at `address` on `port` because only
+/// an IP rule reaches the address, if that is why: cloud metadata, or a
+/// local address. A report doesn't say whether the address was your host's
+/// own, so one that is local only for that isn't named.
+fn by_ip_rule_alone(
+    network: &Network,
+    harness: &[&str],
+    name: &str,
+    address: IpAddr,
+    port: u16,
+) -> Option<Rule> {
     let connection = net::Connection {
         name: Some(name),
         address,
         port,
         request: None,
+        on_your_host: false,
     };
-    net::could_request(network, harness, &connection) == net::Proxied::Metadata
+    match net::could_request(network, harness, &connection) {
+        net::Proxied::Metadata => Some(Rule::Metadata),
+        net::Proxied::Local => Some(Rule::Local),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -524,13 +521,18 @@ mod tests {
             network,
             Vec::new(),
         );
-        let request = |target| net::Request {
-            scheme: agentfile::Scheme::Https,
-            target,
-        };
         let address = "127.0.0.1".parse().unwrap();
         for target in ["/other", "/allowed/secret", "/allowed/../x"] {
-            reporter.request(false, "host.ap.internal", address, 443, request(target));
+            reporter.blocked(&net::Connection {
+                name: Some("host.ap.internal"),
+                address,
+                port: 443,
+                request: Some(net::Request {
+                    scheme: agentfile::Scheme::Https,
+                    target,
+                }),
+                on_your_host: false,
+            });
         }
         reporter.refused(&Rule::NotHttp, Some("host.ap.internal"), address, 443);
         let mine = std::os::unix::net::UnixDatagram::from(mine);
@@ -604,13 +606,18 @@ mod tests {
             network,
             Vec::new(),
         );
-        let address = "192.0.2.7".parse().unwrap();
+        let address = "93.184.215.14".parse().unwrap();
         let deny = |name, target| {
-            let request = net::Request {
-                scheme: agentfile::Scheme::Https,
-                target,
-            };
-            reporter.request(false, name, address, 443, request);
+            reporter.blocked(&net::Connection {
+                name: Some(name),
+                address,
+                port: 443,
+                request: Some(net::Request {
+                    scheme: agentfile::Scheme::Https,
+                    target,
+                }),
+                on_your_host: false,
+            });
         };
         // A rule for the host would allow the second request, and only it.
         deny("example.com", "/open/secret");

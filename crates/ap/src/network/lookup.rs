@@ -5,7 +5,9 @@
 //!
 //! Each question is one message: `?`, an id of four bytes, then the name.
 //! Each answer is one message: the question's id, then each address, as a
-//! byte for its family, 4 or 6, and its bytes. A name that doesn't resolve
+//! byte for its family, 4 or 6, plus [`YOURS`] for one of your host's own
+//! addresses, and its bytes. `ap run` lists your host's addresses as it
+//! answers, since the network process can't. A name that doesn't resolve
 //! gets no addresses. The same socket carries the network process's
 //! reports of what it blocked, which [`super::blocked`] reads.
 
@@ -37,6 +39,9 @@ pub(super) const LONGEST: usize = 4 + MOST_ADDRESSES * 17;
 const LONGEST_SENT: usize = 512;
 /// The first byte of a question.
 const QUESTION: u8 = b'?';
+/// What an address's family byte adds for one of your host's own
+/// addresses, as [`net::of_your_host`] says.
+const YOURS: u8 = 0x80;
 
 /// Answers the network process's questions on `socket`, the
 /// [`super::Started::lookups`] of its start, until the network process
@@ -61,7 +66,12 @@ pub fn answer_lookups(socket: OwnedFd, answers: bool, mut keeper: Option<Keeper>
             loop {
                 let next = asked.lock().map(|asked| asked.recv());
                 let Ok(Ok((id, name))) = next else { break };
-                let _ = socket.send(&write_answer(id, &look_up(&name)));
+                let found = look_up(&name);
+                let yours = match found.is_empty() {
+                    true => Ok(Vec::new()),
+                    false => yours(),
+                };
+                let _ = socket.send(&write_answer(id, &found, yours.as_deref().ok()));
             }
         });
         // With no thread to answer, a connection to a name fails, as it
@@ -134,6 +144,44 @@ fn look_up(name: &str) -> Vec<IpAddr> {
     found
 }
 
+/// Your host's own addresses: each address on one of its interfaces, as
+/// they are now.
+fn yours() -> io::Result<Vec<IpAddr>> {
+    let mut first: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: the call writes the list it makes to `first`.
+    if unsafe { libc::getifaddrs(&mut first) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut found = Vec::new();
+    let mut at = first;
+    while !at.is_null() {
+        // SAFETY: each entry of the list lives until `freeifaddrs`.
+        let entry = unsafe { &*at };
+        let address = entry.ifa_addr;
+        // SAFETY: a socket address that isn't null starts with its family.
+        let family = (!address.is_null()).then(|| i32::from(unsafe { (*address).sa_family }));
+        match family {
+            Some(libc::AF_INET) => {
+                // SAFETY: a socket address of family `AF_INET` is a
+                // `sockaddr_in`.
+                let v4 = unsafe { address.cast::<libc::sockaddr_in>().read_unaligned() };
+                found.push(Ipv4Addr::from(u32::from_be(v4.sin_addr.s_addr)).into());
+            }
+            Some(libc::AF_INET6) => {
+                // SAFETY: a socket address of family `AF_INET6` is a
+                // `sockaddr_in6`.
+                let v6 = unsafe { address.cast::<libc::sockaddr_in6>().read_unaligned() };
+                found.push(Ipv6Addr::from(v6.sin6_addr.s6_addr).into());
+            }
+            _ => {}
+        }
+        at = entry.ifa_next;
+    }
+    // SAFETY: `first` is the list the call made, freed once.
+    unsafe { libc::freeifaddrs(first) };
+    Ok(found)
+}
+
 pub(super) fn write_question(id: u32, name: &str) -> Option<Vec<u8>> {
     (name.len() <= LONGEST_NAME)
         .then(|| [&[QUESTION][..], &id.to_be_bytes(), name.as_bytes()].concat())
@@ -146,16 +194,23 @@ fn read_question(message: &[u8]) -> Option<(u32, String)> {
         .then(|| (u32::from_be_bytes(id.try_into().unwrap()), name.to_owned()))
 }
 
-fn write_answer(id: u32, addresses: &[IpAddr]) -> Vec<u8> {
+/// The answer `id` with `addresses`, each marked as your host's if it is
+/// one of `yours`, or if `yours` is `None` because they couldn't be
+/// listed.
+fn write_answer(id: u32, addresses: &[IpAddr], yours: Option<&[IpAddr]>) -> Vec<u8> {
     let mut message = id.to_be_bytes().to_vec();
-    for address in addresses.iter().take(MOST_ADDRESSES) {
+    for &address in addresses.iter().take(MOST_ADDRESSES) {
+        let mark = match yours.is_none_or(|yours| net::of_your_host(address, yours)) {
+            true => YOURS,
+            false => 0,
+        };
         match address {
             IpAddr::V4(v4) => {
-                message.push(4);
+                message.push(4 | mark);
                 message.extend(v4.octets());
             }
             IpAddr::V6(v6) => {
-                message.push(6);
+                message.push(6 | mark);
                 message.extend(v6.octets());
             }
         }
@@ -163,11 +218,13 @@ fn write_answer(id: u32, addresses: &[IpAddr]) -> Vec<u8> {
     message
 }
 
-pub(super) fn read_answer(message: &[u8]) -> Option<(u32, Vec<IpAddr>)> {
+/// The id and the addresses of an answer, each with whether it is one of
+/// your host's own.
+pub(super) fn read_answer(message: &[u8]) -> Option<(u32, Vec<(IpAddr, bool)>)> {
     let (id, mut rest) = message.split_at_checked(4)?;
     let mut addresses = Vec::new();
     while let Some((&family, after)) = rest.split_first() {
-        let (address, after) = match family {
+        let (address, after) = match family & !YOURS {
             4 => {
                 let (bytes, after) = after.split_at_checked(4)?;
                 let bytes: [u8; 4] = bytes.try_into().ok()?;
@@ -180,7 +237,7 @@ pub(super) fn read_answer(message: &[u8]) -> Option<(u32, Vec<IpAddr>)> {
             }
             _ => return None,
         };
-        addresses.push(address);
+        addresses.push((address, family & YOURS != 0));
         rest = after;
     }
     Some((u32::from_be_bytes(id.try_into().unwrap()), addresses))
@@ -213,7 +270,7 @@ impl Asker {
 
     /// The next answer, if one has come. Once `ap run` has ended, it is an
     /// error of the kind [`io::ErrorKind::UnexpectedEof`].
-    pub(super) fn answer(&mut self) -> io::Result<Option<(u32, Vec<IpAddr>)>> {
+    pub(super) fn answer(&mut self) -> io::Result<Option<(u32, Vec<(IpAddr, bool)>)>> {
         let mut buffer = [0; LONGEST];
         match super::proxy::recv(self.socket.as_raw_fd(), &mut buffer)? {
             None => Ok(None),
@@ -239,11 +296,21 @@ mod tests {
         assert_eq!(read_question(b"\0\0\0\x01example.com"), None);
         let addresses: Vec<IpAddr> =
             vec!["192.0.2.1".parse().unwrap(), "2001:db8::1".parse().unwrap()];
+        // Each address says whether it is your host's own.
         assert_eq!(
-            read_answer(&write_answer(9, &addresses)),
-            Some((9, addresses))
+            read_answer(&write_answer(9, &addresses, Some(&addresses[1..]))),
+            Some((9, vec![(addresses[0], false), (addresses[1], true)]))
         );
-        assert_eq!(read_answer(&write_answer(3, &[])), Some((3, vec![])));
+        assert_eq!(
+            read_answer(&write_answer(8, &addresses, Some(&[]))),
+            Some((8, vec![(addresses[0], false), (addresses[1], false)]))
+        );
+        // Where `ap run` can't list your host's addresses, each one is.
+        assert_eq!(
+            read_answer(&write_answer(7, &addresses, None)),
+            Some((7, vec![(addresses[0], true), (addresses[1], true)]))
+        );
+        assert_eq!(read_answer(&write_answer(3, &[], None)), Some((3, vec![])));
         assert_eq!(read_answer(&[0, 0, 0, 1, 4, 1, 2]), None);
         assert_eq!(read_answer(&[0, 0, 0, 1, 5]), None);
     }
@@ -296,13 +363,19 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let keeper = Keeper::new(&args, log.try_clone().unwrap());
         let lookups = answer_lookups(theirs, true, Some(keeper));
-        let loopback = "127.0.0.1".parse().unwrap();
-        reporter.decided(true, Some("host.ap.internal"), loopback, 8080);
+        let loopback = net::Connection {
+            name: Some("host.ap.internal"),
+            address: "127.0.0.1".parse().unwrap(),
+            port: 8080,
+            request: None,
+            on_your_host: false,
+        };
+        reporter.decided(true, &loopback);
         reporter.report(net::Blocked::Lookup("denied.example".to_owned()));
         // A lookup of the name's other records is the same decision.
         reporter.report(net::Blocked::Lookup("denied.example".to_owned()));
         // Once another decision comes between, it is a new one.
-        reporter.decided(true, Some("host.ap.internal"), loopback, 8080);
+        reporter.decided(true, &loopback);
         reporter.report(net::Blocked::Lookup("denied.example".to_owned()));
         drop((reporter, mine));
         let reports = lookups.reports(Duration::from_secs(5));

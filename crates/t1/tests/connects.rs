@@ -950,11 +950,17 @@ const SECOND_DNS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 54);
 const FIRST: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 10);
 const SECOND: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 11);
 const DENIED: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 12);
+/// Where `own.test` is: a public address, on one of the namespace's own
+/// interfaces.
+const OWN: Ipv4Addr = Ipv4Addr::new(93, 184, 215, 14);
 
 // spec(NETWORK): For an address from the pool, the proxy resolves the name itself and connects only to the addresses it gets.
 // spec(NETWORK): It resolves through your host's resolver configuration as it is at each connection, so a run follows your host to another network.
 // spec(NETWORK): **IP rules** are checked against the real destination address.
 // spec(NETWORK): `NETWORK` covers only the agent's own connections.
+// spec(NETWORK): So under `NETWORK -`, a name you allow reaches only public addresses that aren't your host's, unless an IP rule allows the address.
+// spec(NETWORK): The local addresses are those that IANA's special-purpose address registries mark as not globally reachable, multicast addresses, and each address on one of your host's own interfaces at the time of the connection.
+// spec(ap logs): Where one would allow a connection to a local address that isn't cloud metadata, and the default `-` denies it, the rule is a local address.
 #[test]
 fn a_run_keeps_resolving_after_the_host_s_resolver_configuration_changes() {
     if let Some(root) = env::var_os(INSIDE_VARIABLE) {
@@ -965,7 +971,8 @@ fn a_run_keeps_resolving_after_the_host_s_resolver_configuration_changes() {
     scratch.build(
         "resolving",
         &agentfile(&format!(
-            "NETWORK -\nNETWORK +svc.test\nNETWORK +loop.test\nNETWORK +deny.test\nNETWORK -{DENIED}\n"
+            "NETWORK -\nNETWORK +svc.test\nNETWORK +loop.test\nNETWORK +deny.test\n\
+             NETWORK +own.test\nNETWORK -{DENIED}\nNETWORK +{FIRST}\nNETWORK +{SECOND}\n"
         )),
     );
     // The namespace can't build `ap`, so it runs this copy.
@@ -994,7 +1001,7 @@ fn run_ok(program: &str, args: &[&str]) {
 /// The check, in the namespace, on the agent that `scratch` built.
 fn inside(scratch: &Scratch) {
     run_ok("ip", &["link", "set", "lo", "up"]);
-    for address in [FIRST_DNS, SECOND_DNS, FIRST, SECOND, DENIED] {
+    for address in [FIRST_DNS, SECOND_DNS, FIRST, SECOND, DENIED, OWN] {
         run_ok(
             "ip",
             &["addr", "add", &format!("{address}/32"), "dev", "lo"],
@@ -1013,6 +1020,7 @@ fn inside(scratch: &Scratch) {
     let second = tcp_echo(TcpListener::bind((SECOND, PORT)).unwrap(), "second");
     let first_udp = udp_echo(UdpSocket::bind((FIRST, PORT)).unwrap(), "first");
     let denied = tcp_echo(TcpListener::bind((DENIED, PORT)).unwrap(), "denied");
+    let own = tcp_echo(TcpListener::bind((OWN, PORT)).unwrap(), "own");
     let looped = tcp_echo(TcpListener::bind(("127.0.0.1", PORT)).unwrap(), "loop");
     // The proxy's own lookups reach the host's DNS server, though no rule
     // allows its address, and the agent's connections to it don't.
@@ -1027,8 +1035,11 @@ fn inside(scratch: &Scratch) {
             format!("tcp loop loop.test {PORT}\n"),
             format!("tcp deny deny.test {PORT}\n"),
             format!("tcp resolver {FIRST_DNS} 53\n"),
+            format!("tcp own own.test {PORT}\n"),
         ]),
     );
+    // A name reaches the namespace's own addresses, and the documentation
+    // network, only where an IP rule allows the address.
     assert_eq!(
         lines,
         [
@@ -1036,7 +1047,8 @@ fn inside(scratch: &Scratch) {
             "svc-udp first:ping",
             "loop failed",
             "deny failed",
-            "resolver failed"
+            "resolver failed",
+            "own failed"
         ]
     );
     // The host moves to another network, with another resolver.
@@ -1047,16 +1059,24 @@ fn inside(scratch: &Scratch) {
     assert_eq!(settled(&first, 2), ["tcp ping", "closed"]);
     assert_eq!(settled(&second, 2), ["tcp ping", "closed"]);
     assert_eq!(settled(&first_udp, 1), ["udp ping"]);
-    for seen in [&denied, &looped, &resolver] {
+    for seen in [&denied, &looped, &resolver, &own] {
         let seen = seen.lock().unwrap();
         assert!(seen.is_empty(), "a refused destination saw {seen:?}");
     }
     scratch.stop(&name, run);
+    let logs = scratch.ap(&["logs", &name]);
+    let stderr = String::from_utf8_lossy(&logs.stderr);
+    let refused = format!("deny   own.test:{PORT}  a local address, which only an IP rule reaches");
+    assert!(
+        stderr.lines().any(|line| line.ends_with(&refused)),
+        "{stderr}"
+    );
 }
 
 /// A DNS server at `at`, which answers `svc.test` with `svc`, `loop.test`
-/// with the loopback, and `deny.test` with [`DENIED`]. Every other name
-/// doesn't exist, and every other type of record has no answer.
+/// with the loopback, `deny.test` with [`DENIED`], and `own.test` with
+/// [`OWN`]. Every other name doesn't exist, and every other type of record
+/// has no answer.
 fn dns(at: Ipv4Addr, svc: Ipv4Addr) {
     let socket = UdpSocket::bind((at, 53)).unwrap();
     thread::spawn(move || {
@@ -1087,6 +1107,7 @@ fn dns_answer(query: &[u8], svc: Ipv4Addr) -> Option<Vec<u8>> {
         "svc.test" => Some(svc),
         "loop.test" => Some(Ipv4Addr::LOCALHOST),
         "deny.test" => Some(DENIED),
+        "own.test" => Some(OWN),
         _ => None,
     };
     let mut answer = query.get(..end)?.to_vec();

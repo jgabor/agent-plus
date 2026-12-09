@@ -195,6 +195,9 @@ pub struct Proxy {
     decryption: Option<Decryption>,
     /// The hidden secrets it puts in requests to their bound hosts.
     injection: Injection,
+    /// Your host's own addresses among those that lookups found, as the
+    /// last answer that held each said.
+    yours: Vec<IpAddr>,
     /// What it tells the time by.
     clock: Box<dyn Fn() -> Instant>,
 }
@@ -222,6 +225,7 @@ impl Proxy {
             reporter: None,
             decryption: None,
             injection: Injection::default(),
+            yours: Vec::new(),
             clock: Box::new(Instant::now),
         }
     }
@@ -297,7 +301,9 @@ impl Proxy {
             self.pipes.retain_mut(|pipe| pipe.pump(stack));
             let (policy, reporter) = (&self.policy, self.reporter.as_deref());
             let (decryption, injection) = (self.decryption.as_ref(), &self.injection);
-            let mut decide = |connection: &Connection| decide_request(policy, reporter, connection);
+            let yours = &self.yours;
+            let mut decide =
+                |connection: &Connection| decide_request(policy, reporter, yours, connection);
             (self.decrypted).retain_mut(|decrypted| {
                 let goes_on = decrypted.pump(stack, decryption, injection, &mut decide);
                 if let (Some(reporter), Some((name, address, port))) =
@@ -449,13 +455,14 @@ impl Proxy {
                     &hosts,
                     (name.as_deref(), &self.injection),
                     destination.port(),
-                    &addresses,
+                    (&addresses, &self.yours),
                     tcp,
                 );
                 // Each request is a decision of its own.
                 if check != Check::Requests || allowed.is_empty() {
                     let port = destination.port();
-                    answered(reporter, name.as_deref(), port, &addresses, &allowed, check);
+                    let found = (&addresses[..], &self.yours[..]);
+                    answered(reporter, name.as_deref(), port, found, &allowed, check);
                 }
                 if allowed.is_empty() {
                     return Verdict::Refuse;
@@ -509,7 +516,14 @@ impl Proxy {
             return Ok(());
         };
         let hosts: Vec<&str> = harness.iter().map(String::as_str).collect();
-        while let Some((id, addresses)) = asker.answer()? {
+        while let Some((id, answer)) = asker.answer()? {
+            for &(address, yours) in &answer {
+                self.yours.retain(|known| *known != address);
+                if yours {
+                    self.yours.push(address);
+                }
+            }
+            let addresses: Vec<IpAddr> = answer.iter().map(|&(address, _)| address).collect();
             if let Some(at) = (self.opening.iter())
                 .position(|opening| matches!(opening.step, Step::Asking(asked) if asked == id))
             {
@@ -521,7 +535,7 @@ impl Proxy {
                     &hosts,
                     (name, &self.injection),
                     port,
-                    &addresses,
+                    (&addresses, &self.yours),
                     true,
                 );
                 // Each request is a decision of its own.
@@ -530,7 +544,7 @@ impl Proxy {
                         self.reporter.as_deref(),
                         name,
                         port,
-                        &addresses,
+                        (&addresses, &self.yours),
                         &allowed,
                         check,
                     );
@@ -562,14 +576,14 @@ impl Proxy {
                     &hosts,
                     (name, &self.injection),
                     port,
-                    &addresses,
+                    (&addresses, &self.yours),
                     false,
                 );
                 answered(
                     self.reporter.as_deref(),
                     flow.name.as_deref(),
                     port,
-                    &addresses,
+                    (&addresses, &self.yours),
                     &allowed,
                     check,
                 );
@@ -829,27 +843,28 @@ impl Proxy {
 
 /// Reports to `reporter`, if there is one, how the rules decided a
 /// connection to `name` on `port` once its lookup found `addresses`, of
-/// which it may connect to `allowed`, and `check` reads. A name with no
-/// addresses is no decision.
+/// which `yours` are your host's own, and of which it may connect to
+/// `allowed`, and `check` reads. A name with no addresses is no decision.
 fn answered(
     reporter: Option<&Reporter>,
     name: Option<&str>,
     port: u16,
-    addresses: &[IpAddr],
+    (addresses, yours): (&[IpAddr], &[IpAddr]),
     allowed: &[IpAddr],
     check: Check,
 ) {
-    match (
-        reporter,
-        allowed.first(),
-        addresses.first(),
-        check.refused(),
-    ) {
-        (Some(reporter), Some(&address), ..) => reporter.decided(true, name, address, port),
-        (Some(reporter), None, Some(&address), Some(rule)) => {
-            reporter.refused(&rule, name, address, port)
-        }
-        (_, None, Some(&address), _) => report(reporter, name, address, port),
+    let Some(reporter) = reporter else { return };
+    let connection = |address: IpAddr| Connection {
+        name,
+        address,
+        port,
+        request: None,
+        on_your_host: yours.contains(&address),
+    };
+    match (allowed.first(), addresses.first(), check.refused()) {
+        (Some(&address), ..) => reporter.decided(true, &connection(address)),
+        (None, Some(&address), Some(rule)) => reporter.refused(&rule, name, address, port),
+        (None, Some(&address), None) => reporter.blocked(&connection(address)),
         _ => {}
     }
 }
@@ -896,18 +911,18 @@ fn flow_destination(flow: &Flow) -> SocketAddr {
 }
 
 /// The addresses of `addresses` that the proxy may connect to on `port`,
-/// for a connection attributed to `name`, which may be a bound host of a
-/// hidden secret of `injection`, over TCP if `tcp`, and what reads it: the
-/// request check, if the name has URL rules, decryption to check each
-/// request's host, if a `+` rule with a narrower `-` rule beneath it allows
-/// the name, decryption for the secret, if it is bound, or else the name
-/// check, if a name decided any of them.
+/// of which `yours` are your host's own, for a connection attributed to
+/// `name`, which may be a bound host of a hidden secret of `injection`,
+/// over TCP if `tcp`, and what reads it: the request check, if the name has
+/// URL rules, decryption to check each request's host, if a `+` rule with a
+/// narrower `-` rule beneath it allows the name, decryption for the secret,
+/// if it is bound, or else the name check, if a name decided any of them.
 fn allowed(
     network: &Network,
     harness: &[&str],
     (name, injection): (Option<&str>, &Injection),
     port: u16,
-    addresses: &[IpAddr],
+    (addresses, yours): (&[IpAddr], &[IpAddr]),
     tcp: bool,
 ) -> (Vec<IpAddr>, Check) {
     let url = name.is_some_and(|name| url_rules(network, name));
@@ -935,6 +950,7 @@ fn allowed(
                 address,
                 port,
                 request: None,
+                on_your_host: yours.contains(&address),
             };
             if requests {
                 return could_request(network, harness, &connection).allows();
@@ -957,21 +973,30 @@ fn allowed(
 }
 
 /// Decides a request on a connection to a host with URL rules, by
-/// `policy`, and reports the decision to `reporter`, if there is one.
+/// `policy`, where `yours` are your host's own addresses, and reports the
+/// decision to `reporter`, if there is one.
 fn decide_request(
     policy: &Option<(Network, Vec<String>, Asker)>,
     reporter: Option<&Reporter>,
+    yours: &[IpAddr],
     connection: &Connection,
 ) -> bool {
     let Some((network, harness, _)) = policy else {
         return false;
     };
     let hosts: Vec<&str> = harness.iter().map(String::as_str).collect();
-    let allows = proxied(network, &hosts, connection).allows();
-    if let (Some(reporter), Some(name), Some(request)) =
-        (reporter, connection.name, connection.request)
-    {
-        reporter.request(allows, name, connection.address, connection.port, request);
+    let connection = Connection {
+        on_your_host: yours.contains(&connection.address),
+        ..*connection
+    };
+    let allows = proxied(network, &hosts, &connection).allows();
+    match reporter {
+        Some(reporter) if connection.name.is_some() && connection.request.is_some() => match allows
+        {
+            true => reporter.decided(true, &connection),
+            false => reporter.blocked(&connection),
+        },
+        _ => {}
     }
     allows
 }
@@ -1166,14 +1191,14 @@ mod tests {
         let instructions = agentfile::parse(&format!("AGENT claude\n{lines}")).unwrap();
         let network = Network::read(&instructions).unwrap();
         let injection = Injection::default();
-        let addresses: [IpAddr; 1] = [Ipv4Addr::new(192, 0, 2, 1).into()];
+        let addresses: [IpAddr; 1] = [Ipv4Addr::new(93, 184, 215, 14).into()];
         let at = |tcp| {
             allowed(
                 &network,
                 &[],
                 (Some(name), &injection),
                 443,
-                &addresses,
+                (&addresses, &[]),
                 tcp,
             )
         };
@@ -1209,9 +1234,10 @@ mod tests {
         let reporter = Reporter::new(theirs.as_raw_fd(), network.clone(), harness);
         let (mut keeper, mut log) = super::super::decisions::tests::keeper(rules);
         let name = Some("example.com");
-        let addresses: [IpAddr; 1] = [Ipv4Addr::new(192, 0, 2, 1).into()];
-        let (passed, check) = allowed(&network, &[], (name, &injection), port, &addresses, false);
-        answered(Some(&reporter), name, port, &addresses, &passed, check);
+        let addresses: [IpAddr; 1] = [Ipv4Addr::new(93, 184, 215, 14).into()];
+        let found = (&addresses[..], &[][..]);
+        let (passed, check) = allowed(&network, &[], (name, &injection), port, found, false);
+        answered(Some(&reporter), name, port, found, &passed, check);
         let mine = UnixDatagram::from(mine);
         mine.set_nonblocking(true).unwrap();
         let mut message = [0; 512];

@@ -1441,12 +1441,13 @@ fn worked_example(harness: agentfile::Harness, url: &str) -> String {
     let (name, target) = rest.split_at(rest.find('/').unwrap());
     let connection = net::Connection {
         name: Some(name),
-        address: "203.0.113.9".parse().unwrap(),
+        address: "93.184.215.14".parse().unwrap(),
         port: 443,
         request: Some(net::Request {
             scheme: agentfile::Scheme::Https,
             target,
         }),
+        on_your_host: false,
     };
     let hosts = ap::adapter::reserved(harness).hosts;
     match net::proxied(&network, hosts, &connection) {
@@ -1457,6 +1458,7 @@ fn worked_example(harness: agentfile::Harness, url: &str) -> String {
         },
         net::Proxied::Loopback => "loopback".to_owned(),
         net::Proxied::Metadata => "metadata".to_owned(),
+        net::Proxied::Local => "local".to_owned(),
     }
 }
 

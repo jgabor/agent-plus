@@ -3,6 +3,7 @@
 //! active, whose share server may still be writing them. It waits for any
 //! other `ap apply` or `ap discard`, of any run.
 
+use ap::output;
 use store::{Held, Runs};
 
 use super::diff::resolve;
@@ -12,7 +13,7 @@ pub fn run(name: &str) -> u8 {
     match discard(name) {
         Ok(()) => 0,
         Err(message) => {
-            eprintln!("ap: {message}");
+            output::eprintln(format_args!("ap: {message}"));
             1
         }
     }
@@ -37,6 +38,7 @@ fn discard(name: &str) -> Result<(), String> {
 /// Takes the store's lock on pending changes, which `ap apply` and
 /// `ap discard` hold until they finish, and says so if it waits for another.
 pub(super) fn hold_pending(runs: &Runs) -> Result<Option<Held>, String> {
-    let waiting = || eprintln!("ap: waiting for another `ap apply` or `ap discard` to finish");
+    let waiting =
+        || output::eprintln("ap: waiting for another `ap apply` or `ap discard` to finish");
     (runs.hold_pending(waiting)).map_err(|error| format!("can't lock the pending changes: {error}"))
 }

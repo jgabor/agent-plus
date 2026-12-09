@@ -346,7 +346,7 @@ pub trait Desktop: Send + 'static {
     /// Tells you what the window did in place of what you asked, on
     /// standard error.
     fn tell(&self, message: &str) {
-        eprintln!("ap: {message}");
+        crate::output::eprintln(format_args!("ap: {message}"));
     }
 }
 

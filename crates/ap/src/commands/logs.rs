@@ -7,6 +7,7 @@
 use std::ffi::OsString;
 use std::io::{self, BufReader, Read, Write};
 
+use ap::output;
 use ap::runs::{self, Logged};
 use store::Runs;
 
@@ -23,7 +24,7 @@ pub fn run(name: &str) -> u8 {
     match print(name) {
         Ok(()) => 0,
         Err(message) => {
-            eprintln!("ap: {message}");
+            output::eprintln(format_args!("ap: {message}"));
             1
         }
     }
@@ -49,7 +50,12 @@ fn print(name: &str) -> Result<(), String> {
     let length = log.metadata().map_err(|error| error.to_string())?.len();
     let log = BufReader::new(log).take(length);
     let unreadable = |error: io::Error| format!("can't read the log of run {name}: {error}");
-    show(log, &mut io::stdout().lock(), &mut io::stderr().lock()).map_err(unreadable)
+    show(
+        log,
+        &mut output::stdout().lock(),
+        &mut output::stderr().lock(),
+    )
+    .map_err(unreadable)
 }
 
 /// Writes the output in `log` to `stdout` and `stderr`, each part where it

@@ -34,6 +34,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use ap::output;
 use ap::runs::{self, End, FromRun};
 
 use super::run::{Gui, RawMode, close_window, open_window, pass_keys, take_signals, taken_signals};
@@ -71,7 +72,7 @@ pub fn run(args: &Args) -> u8 {
     match attach(args) {
         Ok(status) => status,
         Err(message) => {
-            eprintln!("ap: {message}");
+            output::eprintln(format_args!("ap: {message}"));
             runs::FAILED_STATUS
         }
     }
@@ -94,7 +95,7 @@ fn attach(args: &Args) -> Result<u8, String> {
         Ok(Some(FromRun::Attached(interactive))) => interactive,
         // `ap run` refused it, and the run goes on.
         Ok(Some(FromRun::End(End::Failed(status, reason)))) => {
-            eprintln!("ap: {reason}");
+            output::eprintln(format_args!("ap: {reason}"));
             return Ok(status);
         }
         _ => return Err(lost()),
@@ -140,7 +141,7 @@ fn attach(args: &Args) -> Result<u8, String> {
     close_window(window);
     drop(raw);
     if let Some((status, reason)) = end {
-        eprintln!("ap: {reason}");
+        output::eprintln(format_args!("ap: {reason}"));
         return Ok(status);
     }
     if LEFT.load(Ordering::Relaxed) {
@@ -194,12 +195,12 @@ fn relay(stream: &mut UnixStream) -> Option<(u8, String)> {
     loop {
         match runs::read_from_run(stream) {
             Ok(Some(FromRun::Stdout(bytes))) => {
-                let mut stdout = io::stdout();
+                let mut stdout = output::stdout();
                 let _ = stdout.write_all(&bytes);
                 let _ = stdout.flush();
             }
             Ok(Some(FromRun::Stderr(bytes))) => {
-                let _ = io::stderr().write_all(&bytes);
+                let _ = output::stderr().write_all(&bytes);
             }
             Ok(Some(FromRun::End(End::Failed(status, reason)))) => return Some((status, reason)),
             _ => return None,

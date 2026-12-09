@@ -6,6 +6,8 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use ap::output;
+
 /// The arguments of `ap fmt`.
 pub struct Args {
     check: bool,
@@ -36,7 +38,7 @@ pub fn run(args: &Args) -> u8 {
     match format(args) {
         Ok(()) => 0,
         Err(message) => {
-            eprintln!("{message}");
+            output::eprintln(message);
             1
         }
     }

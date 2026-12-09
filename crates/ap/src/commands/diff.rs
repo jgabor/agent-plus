@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+use ap::output;
 use ap::pending::{self, Share};
 use store::Runs;
 
@@ -23,7 +24,7 @@ pub fn run(name: &str) -> u8 {
     match diff(name) {
         Ok(()) => 0,
         Err(message) => {
-            eprintln!("ap: {message}");
+            output::eprintln(format_args!("ap: {message}"));
             1
         }
     }
@@ -61,7 +62,7 @@ fn diff(name: &str) -> Result<(), String> {
     if let Some(line) = pending::ignored_line(ignored) {
         out.extend(line.bytes());
     }
-    let mut stdout = io::stdout().lock();
+    let mut stdout = output::stdout().lock();
     match stdout.write_all(&out).and_then(|()| stdout.flush()) {
         Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error.to_string()),
         _ => Ok(()),

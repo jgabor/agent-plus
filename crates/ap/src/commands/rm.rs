@@ -28,6 +28,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use ap::output;
+
 /// Reads the arguments of `ap rm` and `ap reset`: an optional `--force`,
 /// then one agent's name, and returns the name and whether `--force` was
 /// given. Anything else is bad usage.
@@ -56,7 +58,7 @@ pub fn status(result: Result<(), String>) -> u8 {
     match result {
         Ok(()) => 0,
         Err(message) => {
-            eprintln!("{message}");
+            output::eprintln(message);
             1
         }
     }

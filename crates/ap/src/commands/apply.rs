@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
+use ap::output;
 use ap::pending::{self, Share};
 use store::Runs;
 
@@ -20,7 +21,7 @@ pub fn run(name: &str) -> u8 {
     match apply(name) {
         Ok(status) => status,
         Err(message) => {
-            eprintln!("ap: {message}");
+            output::eprintln(format_args!("ap: {message}"));
             1
         }
     }
@@ -93,7 +94,7 @@ fn apply(name: &str) -> Result<u8, String> {
     if let Some(line) = pending::ignored_line(ignored) {
         out.extend(line.bytes());
     }
-    let mut stdout = io::stdout().lock();
+    let mut stdout = output::stdout().lock();
     match stdout.write_all(&out).and_then(|()| stdout.flush()) {
         Err(error) if error.kind() != io::ErrorKind::BrokenPipe => return Err(error.to_string()),
         _ => {}
@@ -110,6 +111,8 @@ fn apply(name: &str) -> Result<u8, String> {
         1 => "1 file stays".to_owned(),
         n => format!("{n} files stay"),
     };
-    eprintln!("ap: {files} pending in run {run}, which `ap diff {run}` shows");
+    output::eprintln(format_args!(
+        "ap: {files} pending in run {run}, which `ap diff {run}` shows"
+    ));
     Ok(1)
 }

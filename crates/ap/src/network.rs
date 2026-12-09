@@ -77,6 +77,8 @@ use netstack::{Config, Pool, Resolver, Stack};
 
 use blocked::Reporter;
 
+use crate::output;
+
 /// The `argv[0]` that `ap` starts the network process with.
 pub const PROGRAM: &str = "ap-network";
 const STDIN: c_int = 0;
@@ -223,7 +225,7 @@ pub fn main(args: &[OsString]) -> u8 {
     let (network, harness) = match rules(args) {
         Ok(rules) => rules,
         Err(_) => {
-            eprintln!("usage: ap-network <harness host>... -- <NETWORK rule>...");
+            output::eprintln("usage: ap-network <harness host>... -- <NETWORK rule>...");
             return 125;
         }
     };
@@ -232,7 +234,9 @@ pub fn main(args: &[OsString]) -> u8 {
     let mut resolver = match resolver_for(&network, &harness, Some(Rc::clone(&reporter))) {
         Ok(resolver) => resolver,
         Err(_) => {
-            eprintln!("ap: every private IPv4 block meets an IP rule, so the resolver has no pool");
+            output::eprintln(
+                "ap: every private IPv4 block meets an IP rule, so the resolver has no pool",
+            );
             return 1;
         }
     };
@@ -248,12 +252,16 @@ pub fn main(args: &[OsString]) -> u8 {
     let authority = match Authority::generate(SystemTime::now()) {
         Ok(authority) => authority,
         Err(error) => {
-            eprintln!("ap: can't make the run's certificate authority: {error}");
+            output::eprintln(format_args!(
+                "ap: can't make the run's certificate authority: {error}"
+            ));
             return 1;
         }
     };
     if let Err(error) = lookups.send(authority.certificate_pem().as_bytes()) {
-        eprintln!("ap: can't send the run's certificate authority: {error}");
+        output::eprintln(format_args!(
+            "ap: can't send the run's certificate authority: {error}"
+        ));
         return 1;
     }
     let injection = (lookups.set_read_timeout(Some(AUTHORITY_WAIT)))
@@ -262,7 +270,9 @@ pub fn main(args: &[OsString]) -> u8 {
     let injection = match injection {
         Ok(injection) => injection,
         Err(error) => {
-            eprintln!("ap: can't take the run's hidden secrets: {error}");
+            output::eprintln(format_args!(
+                "ap: can't take the run's hidden secrets: {error}"
+            ));
             return 1;
         }
     };
@@ -274,14 +284,16 @@ pub fn main(args: &[OsString]) -> u8 {
     let decryption = match Decryption::new(authority, extra) {
         Ok(decryption) => decryption,
         Err(error) => {
-            eprintln!("ap: can't set up decryption: {error}");
+            output::eprintln(format_args!("ap: can't set up decryption: {error}"));
             return 1;
         }
     };
     // A report or a question that doesn't fit is lost, rather than hold
     // up the guest's network.
     if let Err(error) = lookups.set_nonblocking(true) {
-        eprintln!("ap: can't set up the network process: {error}");
+        output::eprintln(format_args!(
+            "ap: can't set up the network process: {error}"
+        ));
         return 1;
     }
     let mut stack = stack();
@@ -301,7 +313,7 @@ pub fn main(args: &[OsString]) -> u8 {
     match served {
         Ok(()) => 0,
         Err(error) => {
-            eprintln!("ap: the network process stopped: {error}");
+            output::eprintln(format_args!("ap: the network process stopped: {error}"));
             1
         }
     }
@@ -518,7 +530,7 @@ mod tests {
     fn starting_network() -> c_int {
         let program = std::env::current_exe().unwrap();
         let injection = Injection::default();
-        let mut started = start(&program, &[], &injection, io::stderr().as_fd()).unwrap();
+        let mut started = start(&program, &[], &injection, output::stderr().as_fd()).unwrap();
         vmm::confine::shell_status(started.process.wait().unwrap())
     }
 

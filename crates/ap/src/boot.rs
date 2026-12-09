@@ -40,6 +40,7 @@ use vmm::{GuestMemory, Interrupt, Ports, Stop, Vm, Waker, boot as loader};
 
 use crate::fetch::{self, Client};
 use crate::filter::Filter;
+use crate::output;
 use crate::store::Store;
 
 const KVM: &str = "/dev/kvm";
@@ -454,7 +455,7 @@ pub fn check_kvm(device: &Path) -> Result<(), Error> {
 /// returns its status.
 pub fn boot_bare(timeout: Duration, command: &[Vec<u8>]) -> Result<u8, Error> {
     let request = bare_request(command);
-    let print = bare_output(request.is_none(), io::stdout(), io::stderr());
+    let print = bare_output(request.is_none(), output::stdout(), output::stderr());
     let devices = Devices {
         layers: Vec::new(),
         shares: None,
@@ -860,7 +861,7 @@ fn confine(readable: &[RawFd]) -> io::Result<()> {
     std::panic::set_hook(Box::new(|info| {
         let thread = thread::current();
         let name = thread.name().unwrap_or("<unnamed>");
-        let _ = writeln!(io::stderr(), "\nthread '{name}' {info}");
+        let _ = writeln!(output::stderr(), "\nthread '{name}' {info}");
     }));
     vmm::confine::confine(readable)
 }

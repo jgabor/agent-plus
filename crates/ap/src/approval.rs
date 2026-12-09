@@ -25,6 +25,7 @@ use std::{ptr, thread};
 use agentfile::{Error, Grants, Instruction, Location, PathGrant, print_argument};
 use store::Approvals;
 
+use crate::output;
 use crate::paths::HostPath;
 
 /// Lists what the instructions ask of the host. `resolve` resolves a host
@@ -188,7 +189,7 @@ fn ask(asking: &str, refused: &str) -> Result<(), String> {
             "{asking}\nap: approve them on a terminal, or with `--approve=<file>`"
         ));
     }
-    let mut stderr = io::stderr();
+    let mut stderr = output::stderr();
     let _ = write!(stderr, "{asking}\nApprove them? [y/N] ");
     let _ = stderr.flush();
     let mut answer = String::new();

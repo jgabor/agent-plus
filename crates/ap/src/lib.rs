@@ -1,5 +1,12 @@
 //! The `ap` program.
 
+#![deny(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    clippy::disallowed_methods,
+    reason = "write through `ap::output`, which escapes what a source, an agent, or a remote chose"
+)]
+
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
 #[cfg(target_os = "macos")]
@@ -14,6 +21,7 @@ pub mod filter;
 pub mod gitignore;
 pub mod lock;
 pub mod network;
+pub mod output;
 pub mod paths;
 pub mod pending;
 pub mod runs;
@@ -109,4 +117,23 @@ pub fn not_on_macos() -> io::Error {
 pub trait Vm {
     /// Runs a command in the guest, and returns its exit code.
     fn run(&mut self, command: &[&str]) -> io::Result<i32>;
+}
+
+#[cfg(test)]
+mod tests {
+    /// A print outside [`crate::output`], or a call for standard output or
+    /// standard error, fails the gate's lint step. So does each expectation
+    /// here, if its lint stops refusing what it marks.
+    #[test]
+    #[expect(
+        clippy::print_stdout,
+        clippy::print_stderr,
+        clippy::disallowed_methods,
+        reason = "shows that the lints refuse a print outside `ap::output`"
+    )]
+    fn the_lints_refuse_a_print_outside_the_output_module() {
+        println!();
+        eprintln!();
+        let _ = (std::io::stdout(), std::io::stderr());
+    }
 }

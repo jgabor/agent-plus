@@ -358,11 +358,12 @@ reads the Anthropic key from
 `ANTHROPIC_API_KEY`. It reads the OpenAI key from
 `~/.config/agent-plus/paid-checks/openai-api-key`, and gives it only to step
 13, as `CODEX_API_KEY`. It reads the Gemini API key from
-`~/.config/agent-plus/paid-checks/google-api-key`, and gives it to a step
-that sets `provider = "google"`, as `GEMINI_API_KEY`. Nothing prints a key.
-Without its file, a step doesn't run. Claude Code runs on Haiku 5.5,
-`claude-haiku-5-5`, and Codex on GPT-6 Luna, `gpt-6-luna`, the cheapest
-model that each harness lists.
+`~/.config/agent-plus/paid-checks/google-api-key`, and gives it only to step
+21, as `GEMINI_API_KEY`. Nothing prints a key. Without its file, a step
+doesn't run. Claude Code runs on Haiku 5.5, `claude-haiku-5-5`, and Codex on
+GPT-6 Luna, `gpt-6-luna`, the cheapest model that each harness lists. The
+change that writes step 21's script names Antigravity's model, the cheapest
+that its CLI, `agy`, lists with a Gemini API key.
 
 T1 and T2 checks live in the packages `t1` and `t2`, so T0 leaves them out.
 T0 lints the whole workspace twice: once for Linux, and once for
@@ -1719,8 +1720,8 @@ binary and runs the journey, which is what the clean-machine requirement in
 [Release criteria](#release-criteria) needs. Such an x86_64 runner boots our
 guest once the `runner-setup` action readies it, as the
 [runner gate](#runner-gate) shows, so the release check uses that action
-first. It is built once journey step 19 passes. No scheduled work runs on
-GitHub.
+first. It is built once the journey's step "Every other v0.1.0 host passes
+the steps above" passes. No scheduled work runs on GitHub.
 
 ## Isolation and limits
 

@@ -48,6 +48,11 @@ summary = "Record which model an agent runs, and see when it changes"
 commands = []
 
 [[milestone]]
+name = "Antigravity"
+summary = "Start Antigravity in the machine, as you start Claude Code or Codex"
+commands = []
+
+[[milestone]]
 name = "Release"
 summary = "Install it on Linux or macOS, and follow the quick start"
 commands = []
@@ -188,14 +193,37 @@ script = "harness/journey/18-model-lock.sh"
 
 [[step]]
 id = 19
-name = "Every other v0.1.0 host passes the steps above"
-milestone = "Release"
-needs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
-script = "harness/journey/19-hosts.sh"
+name = "Antigravity starts in the guest with no credentials, and a session reaches it"
+milestone = "Antigravity"
+needs = [7, 17]
+script = "harness/journey/19-antigravity.sh"
 
 [[step]]
 id = 20
+name = "A plugin, skill, and MCP server install and translate for Antigravity"
+milestone = "Antigravity"
+needs = [19, 14]
+script = "harness/journey/20-antigravity-extensions.sh"
+
+[[step]]
+id = 21
+name = "The same Agentfile works on Antigravity, with only its harness and model changed"
+milestone = "Antigravity"
+needs = [12, 19]
+script = "harness/journey/21-antigravity-prompt.sh"
+spend = true
+provider = "google"
+
+[[step]]
+id = 22
+name = "Every other v0.1.0 host passes the steps above"
+milestone = "Release"
+needs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+script = "harness/journey/22-hosts.sh"
+
+[[step]]
+id = 23
 name = "Installed from a release, the README's quick start works as written"
 milestone = "Release"
-needs = [19]
-script = "harness/journey/20-quick-start.sh"
+needs = [22]
+script = "harness/journey/23-quick-start.sh"

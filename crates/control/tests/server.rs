@@ -395,7 +395,7 @@ fn a_prompt_reaches_the_run_and_is_answered_when_its_turn_ends() {
 }
 
 // spec(Messages): | `session/update` | `ap` | Reports a turn as it happens |
-// spec(Turns): A turn's updates are ACP's `agent_message_chunk`, `agent_thought_chunk`, `plan`, `tool_call`, and `tool_call_update`, and `ap` sends no other kind.
+// spec(Turns): A turn's updates are ACP's `agent_message_chunk`, `agent_thought_chunk`, `plan`, `tool_call`, `tool_call_update`, and `usage_update`, and `ap` sends no other kind.
 #[test]
 fn a_turn_s_updates_reach_the_client_and_no_other_kind_does() {
     let fake = Fake::shared();

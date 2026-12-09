@@ -395,7 +395,7 @@ fn a_run_denies_inside_the_guest_what_its_permissions_rules_deny() {
 // spec(SHARE): | copy-on-write (default) | Allowed; kept on your host as the run's pending changes | Unchanged until `ap apply` |
 // spec(SHARE): **Bringing changes back.** Unapplied copy-on-write changes are kept per run, and they survive the end of the run until you apply or discard them.
 // spec(SHARE): The next run starts from your current files, not from earlier unapplied changes.
-// spec(Run): Three things outlast it: the state that `AUTH login` and `PERSIST` keep (see [PERSIST](#persist)), unapplied copy-on-write changes in shares (see [SHARE](#share)), and the run's log (see [`ap logs`](#ap-logs)).
+// spec(Run): Four things outlast it: the state that `AUTH login` and `PERSIST` keep (see [PERSIST](#persist)), unapplied copy-on-write changes in shares (see [SHARE](#share)), the run's log (see [`ap logs`](#ap-logs)), and its transcript (see [`ap trace`](#ap-trace)).
 #[test]
 fn a_copy_on_write_share_keeps_the_agent_s_changes_until_they_are_discarded() {
     let scratch = scratch("cow");

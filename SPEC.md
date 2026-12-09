@@ -358,8 +358,8 @@ How approval works:
   prints, and fails if the Agentfile asks for more. In CI, keep that file
   where the code under test can't change it.
 - Approval prompts escape control characters and bidirectional overrides
-  in paths, names, and hosts, so a grant shows as it is. `ap diff` and
-  `ap logs` do the same for names that an agent chose.
+  in paths, names, and hosts, so a grant shows as it is. `ap diff`,
+  `ap logs`, and `ap trace` do the same for names that an agent chose.
 - A run that another agent starts never rebuilds (see
   [Agents calling agents](#agents-calling-agents)). When it needs approval,
   `ap` asks you, on the terminal or control API client that started the
@@ -544,10 +544,11 @@ directory) and writes an image into the local store.
   and hooks that a project's agent definitions in `.claude/agents` declare
   even when the working directory goes through a symlink.
 - **Ephemeral.** Every run starts from the image with an empty writable
-  overlay, and the overlay is discarded when the run ends. Three things
+  overlay, and the overlay is discarded when the run ends. Four things
   outlast it: the state that `AUTH login` and `PERSIST` keep (see
   [PERSIST](#persist)), unapplied copy-on-write changes in shares (see
-  [SHARE](#share)), and the run's log (see [`ap logs`](#ap-logs)).
+  [SHARE](#share)), the run's log (see [`ap logs`](#ap-logs)), and its
+  transcript (see [`ap trace`](#ap-trace)).
 - **User.** The agent runs as the non-root user `agent`, with
   `HOME=/home/agent`. Everything the image puts in `/home/agent` belongs to
   `agent`.
@@ -812,6 +813,125 @@ session's log from then on, as `ap logs` prints it, and sends no input.
   traffic that isn't HTTP, the host's URL rules.
 - On a host the proxy decrypts that has no URL rules, the rule for UDP that
   decryption denies, such as QUIC, is the host's decryption.
+
+### ap trace
+
+`ap trace <run>` shows what the agent did in a run, turn by turn, with the
+tokens and the cost that its harness reported.
+
+```
+$ ap trace k3x9q2mf
+> Fix the failing test in parser.rs.
+The test expects a trailing comma, so I'll change the parser.
+tool: Read parser.rs (completed)
+tool: Edit parser.rs (completed)
+The test passes now.
+turn: 48210 in, 912 out, 49122 total, model claude-opus-5-5
+run: 48210 in, 912 out, 49122 total, cost 0.31 USD
+```
+
+- `ap trace` takes a session's ID as it takes any run's name, because a
+  session's ID is its run's name (see [Sessions](#sessions)).
+- It prints each turn on standard output, as a session's log holds it (see
+  [`ap logs`](#ap-logs)): the prompt, with each of its lines started by
+  `> `, then the agent's text, and a line for each tool call, which reads
+  `tool: <title> (<status>)` with the call's last status in ACP's words.
+- After each turn's answer, it prints a line that reads
+  `turn: <input> in, <output> out, <total> total, model <model>`, with the
+  turn's `inputTokens`, `outputTokens`, and `totalTokens`, and its model.
+- Last, it prints a line that reads
+  `run: <input> in, <output> out, <total> total, cost <cost>`, with the
+  totals of the turns above it, and the run's cost.
+- Each total adds up its count over the turns that report it.
+- A count, a model, or a cost that the harness didn't report prints as `-`,
+  and so does a total that no turn reports.
+- A newline in a prompt or in the agent's text starts a new line. Every
+  other control character and bidirectional override that the transcript
+  holds prints escaped, as approval prompts show them (see
+  [Grants](#grants)).
+- It leaves out the agent's reasoning, its plan, each tool call's input and
+  output, each turn's stop reason, and the rest of each message's fields.
+- `ap trace --json <run>` prints the whole transcript as `ap` keeps it, and
+  nothing else, on standard output.
+- It prints a run's transcript from its start, for an active run up to that
+  moment, and exits 0.
+- If the run doesn't exist, or its transcript was deleted, `ap trace` says
+  so on standard error and exits 1.
+
+A run's transcript holds its turns as the Agent Client Protocol's (ACP)
+messages, as a session of [`ap api`](#ap-api) has them.
+
+- It holds one JSON-RPC message on each line, in UTF-8.
+- A turn is a `session/prompt` request with the prompt, then the
+  `session/update` messages that report the turn, then the answer to the
+  request, which holds ACP's stop reason.
+- A turn's updates are of the kinds that [Turns](#turns) lists.
+- A turn that hasn't ended has no answer, and neither does one that was
+  still going when its run ended.
+- A transcript holds no other message.
+- Each message's session ID is the run's name.
+- A file's path in an update, as a tool call's location or as a diff's
+  `path`, is its host path when the file is inside a share. A guest path
+  outside every share is never given as either.
+- Every kind of run has a transcript: a headless run, an interactive run, a
+  session, and a run that another agent called.
+- A headless or an interactive run's transcript is written as the session
+  it would have been, with each prompt that its harness took as a turn.
+- A session's transcript holds the turns that `ap` relayed between its
+  client and its run. It leaves out the questions that the session asked,
+  and their answers (see [Questions](#questions)).
+- The transcript of the run that called another shows the call as a tool
+  call.
+- A resumed run's transcript holds only the turns that the run added (see
+  [PERSIST](#persist)).
+
+A transcript's messages have three keys of `ap`'s own in their `_meta`, for
+what ACP's stable version can't say: `ap/time`, `ap/usage`, and `ap/model`.
+
+- `ap/time` holds when `ap` kept the message, in RFC 3339 format, in UTC.
+- `ap/time` is on every message but an answer that is an error, because ACP
+  gives an error no `_meta`.
+- `ap/usage` and `ap/model` are on a turn's answer, unless it is an error.
+- In a session, `ap/model` is the model that its harness reports as the
+  session starts (see [MODEL](#model)).
+- In any other run, `ap/model` is the model that its harness kept with the
+  turn.
+- `ap/model` is absent where the harness reported no model.
+
+`ap/usage` holds the turn's tokens, added up over each request that the
+harness made to its model for the turn. Its members count these:
+
+| Member | What it counts |
+|---|---|
+| `inputTokens` | The tokens that the model read, with those that it read from its cache or wrote to it |
+| `cachedReadTokens` | Those of `inputTokens` that the model read from its cache |
+| `cachedWriteTokens` | Those of `inputTokens` that the model wrote to its cache |
+| `outputTokens` | The tokens that the model wrote, with its reasoning |
+| `thoughtTokens` | Those of `outputTokens` that were its reasoning |
+| `totalTokens` | `inputTokens` and `outputTokens` added together, and absent when either is |
+
+- A member that the harness didn't report is absent, and is never 0.
+- A run's cost is the `cost` of the last `usage_update` in its transcript
+  that has one, in the unit that the harness gave, such as `USD` or
+  `credits`.
+- `ap` works out no cost of its own, so a run whose harness reported no
+  cost has none, whatever its tokens.
+- `ap trace` prints a cost as its amount, a space, and its unit.
+
+Where `ap` keeps a transcript, and for how long:
+
+- `ap` keeps a run's transcript in the store, in a file that only you can
+  read.
+- A run's transcript is kept and deleted with its log, so a finished run's
+  transcript is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
+- `ap rm`, with or without `--force`, keeps an active run's transcript, as
+  it keeps the run's log (see [`ap rm`](#ap-rm)).
+- `ap` keeps no message longer than 4 MiB, as a session drops a longer
+  update (see [Messages](#messages)).
+- A run's transcript holds at most 256 MiB. `ap` keeps no message that
+  would take it past that, and none after it, and the run goes on.
+- For a transcript that reached its limit, `ap trace` prints what it holds,
+  says on standard error that the transcript stops there, and exits 0.
 
 ### ap exec
 
@@ -1088,7 +1208,8 @@ it, and stay commands.
 #### Turns
 
 - A turn's updates are ACP's `agent_message_chunk`, `agent_thought_chunk`,
-  `plan`, `tool_call`, and `tool_call_update`, and `ap` sends no other kind.
+  `plan`, `tool_call`, `tool_call_update`, and `usage_update`, and `ap` sends
+  no other kind.
 - A turn ends with the answer to `session/prompt`, which holds ACP's stop
   reason.
 - `session/cancel` ends the turn, and its stop reason is `cancelled`, even
@@ -1215,6 +1336,8 @@ Each harness has an adapter. The adapter defines the following.
 - which headers secrets are injected into
 - which network hosts the harness needs (see [NETWORK](#network))
 - how the harness reports the model it uses (see [MODEL](#model))
+- how what the harness kept of a run is read as a transcript (see
+  [`ap trace`](#ap-trace))
 
 A harness reports the model it uses in a session this way:
 

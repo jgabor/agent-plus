@@ -45,7 +45,9 @@
 //! seen its compositor end holds nothing the next one needs. When the
 //! compositor is given X11's socket, as the init gives it the one it bound,
 //! XWayland listens on that one too, and takes the connections that waited
-//! there, such as the one that started the compositor. The compositor then
+//! there, such as the one that started the compositor. It listens there
+//! only once the window manager owns the `WM_S0` selection, so the window
+//! manager sees those connections' windows map. The compositor then
 //! holds no copy, so connections that no XWayland can take are refused.
 //! Smithay can't take a socket, and runs XWayland as [`XWAYLAND`], by its
 //! name, from the `PATH` it is given. So the compositor gives it
@@ -68,7 +70,7 @@ pub mod screen;
 use atspi::{App, Element};
 use blit::{Canvas, Format, Image, Rect};
 use extensions::json;
-use guest::agent::{ACCESSIBILITY_BUS, KEYMAP, X11_DISPLAY, XWAYLAND_DIRECTORY};
+use guest::agent::{ACCESSIBILITY_BUS, KEYMAP, X11_DISPLAY, XWAYLAND, XWAYLAND_DIRECTORY};
 use guest::protocol::{
     FromCompositor, LAUNCH_WAIT, MAX_OUTPUT, MAX_TEXT, Point as Pixel, ToCompositor,
     Window as Listed,
@@ -138,8 +140,6 @@ use std::time::{Duration, Instant};
 use std::{mem, slice};
 use vmm::gpu::{Settle, Settling};
 
-/// The name that Smithay runs XWayland by.
-pub const XWAYLAND: &str = "Xwayland";
 /// Where XWayland is in the guest.
 const XWAYLAND_PROGRAM: &str = "/usr/bin/Xwayland";
 /// The variable that names the descriptor of X11's socket, for

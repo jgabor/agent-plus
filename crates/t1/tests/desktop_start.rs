@@ -36,6 +36,7 @@ fn boot(with_compositor: bool, args: &[&str], input: &Input) -> Booted {
     let init = fs::read(guest_binary::ap()).unwrap();
     let probe = fs::read(guest_binary::build("desktop-probe")).unwrap();
     let client = fs::read(guest_binary::build("window-client")).unwrap();
+    let x11 = fs::read(guest_binary::build("x11-client")).unwrap();
     let compositor = match with_compositor {
         true => desktop::compositor(COMPOSITOR),
         false => Vec::new(),
@@ -50,6 +51,11 @@ fn boot(with_compositor: bool, args: &[&str], input: &Input) -> Booted {
             path: "window-client",
             mode: 0o755,
             contents: &client,
+        },
+        Entry::File {
+            path: "x11-client",
+            mode: 0o755,
+            contents: &x11,
         },
     ];
     files.extend(compositor.iter().map(desktop::File::entry));
@@ -107,6 +113,7 @@ fn decoded(png: &[u8]) -> Vec<u8> {
 // spec(OS): XWayland starts with the compositor, at display `:0`, which `DISPLAY` names for the harness and for each command that `ap exec` runs.
 // spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
 // spec(OS): When the compositor ends, the next program that opens the display starts it again.
+// spec(OS): An X11 app that connects to display `:0` while the compositor isn't running starts it.
 // spec(OS): **Settled results.** An action returns once the screen has stopped changing, which the compositor knows from its damage tracking.
 #[test]
 fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
@@ -172,9 +179,12 @@ fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
     // draws nothing for the pointer leaves the screen settled.
     assert_eq!(lines[3], "moved settled", "{said}\n{stderr}");
 
-    // Once the compositor has ended, the next program to open the display
-    // starts it again, and the screen shows that program's window alone.
-    assert_eq!(lines[4], "second shown 640 200", "{said}\n{stderr}");
+    // Once the compositor has ended, an X11 app's connection starts it
+    // again, and so does the next program to open the display after that,
+    // and the screen shows that program's window alone.
+    let named = lines[4].strip_prefix("x11 window ").map(str::parse::<u32>);
+    assert!(matches!(named, Some(Ok(_))), "{said}\n{stderr}");
+    assert_eq!(lines[5], "second shown 640 200", "{said}\n{stderr}");
     let screen = booted.screen.expect("the VMM's copy of the screen");
     assert_eq!(
         first_difference(&screen, &screen_with_window(640, 200)),
@@ -184,6 +194,7 @@ fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
 }
 
 // spec(OS): A program that opens the display while the compositor fails to start is refused.
+// spec(OS): An X11 app that connects while the compositor fails to start is refused.
 #[test]
 fn a_program_that_opens_the_display_is_refused_when_the_compositor_fails_to_start() {
     let booted = boot(false, &["alone"], &Input::new([-1, -1]));
@@ -196,5 +207,9 @@ fn a_program_that_opens_the_display_is_refused_when_the_compositor_fails_to_star
     // The client connects, and panics when the compositor's socket hangs up
     // on it. It says "the compositor's socket" only when it can't connect.
     assert!(!stderr.contains("the compositor's socket"), "{stderr}");
-    assert_eq!(said, "client 101\n", "{stderr}");
+    // The X11 client's connection started the compositor, so it found X11's
+    // socket, and was reset, where with no socket it would have looked for
+    // the display over TCP.
+    assert!(!stderr.contains("lookup address"), "{stderr}");
+    assert_eq!(said, "x11 2\nclient 101\n", "{stderr}");
 }

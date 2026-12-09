@@ -31,7 +31,7 @@ const POLLIN: c_short = 1;
 const F_SETFD: c_int = 2;
 const FIONREAD: c_ulong = 0x541B;
 /// A poll's timeout that never ends.
-pub const FOREVER: c_int = -1;
+const FOREVER: c_int = -1;
 const MS_RDONLY: c_ulong = 1;
 const MS_MOVE: c_ulong = 8192;
 const MS_NOSUID: c_ulong = 2;

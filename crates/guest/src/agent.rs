@@ -208,8 +208,10 @@ pub const X11_SOCKET_FD: RawFd = 3;
 /// Where X11's display sockets are. Anyone may add a socket there, and only
 /// its owner may remove it, as on any system with X11.
 const X11_SOCKETS: &str = "/tmp/.X11-unix";
-/// The directory that holds only `Xwayland`, a link to the compositor, which
-/// the compositor runs XWayland through, as it says.
+/// The name that Smithay runs XWayland by.
+pub const XWAYLAND: &str = "Xwayland";
+/// The directory that holds only [`XWAYLAND`], a link to the compositor,
+/// which the compositor runs XWayland through, as it says.
 pub const XWAYLAND_DIRECTORY: &str = "/run/ap-xwayland";
 /// The display device that the compositor draws on.
 const DISPLAY_DEVICE: &str = "/dev/dri/card0";
@@ -966,10 +968,7 @@ fn display_socket() -> io::Result<UnixListener> {
     chown(directory, Some(ID), Some(ID))?;
     fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
     let path = directory.join(DISPLAY);
-    match fs::remove_file(&path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
+    remove_if_there(&path)?;
     let socket = UnixListener::bind(&path)?;
     chown(&path, Some(ID), Some(ID))?;
     chown(DISPLAY_DEVICE, Some(ID), Some(ID))?;
@@ -985,10 +984,7 @@ fn display_socket() -> io::Result<UnixListener> {
 /// to a socket of `agent`'s.
 fn x11_socket() -> io::Result<UnixListener> {
     let path = Path::new(X11_SOCKETS).join(format!("X{X11_DISPLAY}"));
-    match fs::remove_file(&path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
+    remove_if_there(&path)?;
     let socket = UnixListener::bind(&path)?;
     // Nothing of the agent's can swap the path meanwhile, because the
     // socket is root's until here, in a directory where only its owner may
@@ -997,16 +993,21 @@ fn x11_socket() -> io::Result<UnixListener> {
     Ok(socket)
 }
 
-/// Makes [`XWAYLAND_DIRECTORY`], and in it `Xwayland`, a link to
+/// Makes [`XWAYLAND_DIRECTORY`], and in it [`XWAYLAND`], a link to
 /// `compositor`, in place of what was there.
 fn xwayland_link(compositor: &Path) -> io::Result<()> {
     make_directory(Path::new(XWAYLAND_DIRECTORY))?;
-    let link = Path::new(XWAYLAND_DIRECTORY).join("Xwayland");
-    match fs::remove_file(&link) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
+    let link = Path::new(XWAYLAND_DIRECTORY).join(XWAYLAND);
+    remove_if_there(&link)?;
     symlink(compositor, link)
+}
+
+/// Removes the file at `path`, unless nothing is there.
+fn remove_if_there(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
 }
 
 /// Makes the directory `path`, and the ones it is in, unless it is there,
@@ -1090,7 +1091,7 @@ fn start_on_connection(socket: &UnixListener, mut x11: Option<UnixListener>, com
     loop {
         let ready = match &x11 {
             Some(x11) => linux::readable([socket.as_fd(), x11.as_fd()]).map(|[wayland, _]| wayland),
-            None => readable_within(socket.as_fd(), linux::FOREVER),
+            None => linux::readable([socket.as_fd()]).map(|[wayland]| wayland),
         };
         // The compositor makes the Wayland socket non-blocking, so a
         // connection is waited for above.
@@ -1292,10 +1293,7 @@ fn place_opener() -> io::Result<()> {
     if let Some(directory) = path.parent() {
         fs::create_dir_all(directory)?;
     }
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
+    remove_if_there(path)?;
     File::options()
         .write(true)
         .create_new(true)

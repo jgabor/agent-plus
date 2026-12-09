@@ -8,13 +8,13 @@
 //! that it holds no second copy, and no child inherits one. It draws on the
 //! guest's display, and takes the guest's keyboard and pointer.
 //!
-//! Run as [`XWAYLAND`], it runs XWayland, as [`compositor::exec_xwayland`]
+//! Run as [`guest::agent::XWAYLAND`], it runs XWayland, as [`compositor::exec_xwayland`]
 //! says.
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
-    use compositor::{Devices, Socket, XWAYLAND};
-    use guest::agent::X11_SOCKET_FD;
+    use compositor::{Devices, Socket};
+    use guest::agent::{X11_SOCKET_FD, XWAYLAND};
     use std::ffi::OsStr;
     use std::fs::File;
     use std::io;

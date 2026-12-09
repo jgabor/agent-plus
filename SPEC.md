@@ -1301,9 +1301,10 @@ In the `desktop` tier, each run has a machine id of its own in
 **Compositor.** The desktop runs our own Wayland compositor, built on
 Smithay, with XWayland for X11 apps. XWayland starts with the compositor,
 at display `:0`, which `DISPLAY` names for the harness and for each command
-that `ap exec` runs. An X11 app that connects to display `:0` before the
-desktop has started starts it. X11-only tools, such as `xdotool`, can't see
-native Wayland windows, so agents use the tools below.
+that `ap exec` runs. An X11 app that connects to display `:0` while the
+compositor isn't running starts it. An X11 app that connects while the
+compositor fails to start is refused. X11-only tools, such as `xdotool`,
+can't see native Wayland windows, so agents use the tools below.
 
 **Computer use.** In the `desktop` tier, the guest's built-in MCP server
 (see [Agents calling agents](#agents-calling-agents)) gives every harness

@@ -322,7 +322,8 @@ fn x11() -> Vec<u8> {
         .unwrap();
     // The client names its window once X has answered it, which only its
     // own connection can have started.
-    x11_id(&mut BufReader::new(x11.stdout.take().unwrap()), "window");
+    let mut said = BufReader::new(x11.stdout.take().unwrap());
+    x11_id(&mut said, "window");
     let shown = windows_until(|said| said.contains(r#""title":"x11-client""#));
     let mut stdout = framed("answer", &shown);
     for answer in [
@@ -333,7 +334,7 @@ fn x11() -> Vec<u8> {
     }
     // The clients keep their windows until the machine powers off, so
     // nothing waits for them.
-    drop(x11);
+    drop((x11, said));
     stdout
 }
 

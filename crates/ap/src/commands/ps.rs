@@ -9,6 +9,7 @@
 //! When a run it lists is active and forwards ports, a last column shows
 //! each, as its record keeps them.
 
+use std::cmp::Ordering;
 use std::ffi::OsString;
 use std::io;
 use std::path::Path;
@@ -59,7 +60,7 @@ pub fn run(all: bool) -> u8 {
 
 /// The runs with a socket in `dir` that are active, each with the ports it
 /// forwards.
-fn active(dir: &Path, runs: &Runs) -> io::Result<Vec<Run>> {
+pub(super) fn active(dir: &Path, runs: &Runs) -> io::Result<Vec<Run>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -129,9 +130,7 @@ fn kept(runs: &Runs) -> io::Result<Vec<Row>> {
 /// column for the status with `all`, and one for the ports when a run
 /// forwards any.
 fn table(mut runs: Vec<Row>, all: bool) -> String {
-    runs.sort_by(|a, b| {
-        (b.run.started.cmp(&a.run.started)).then_with(|| a.run.name.cmp(&b.run.name))
-    });
+    runs.sort_by(|a, b| newest_first(&a.run, &b.run));
     let ports = runs.iter().any(|row| !row.run.ports.is_empty());
     let mut header = vec!["NAME", "AGENT", "STARTED"];
     header.extend(all.then_some("STATUS"));
@@ -168,6 +167,11 @@ fn table(mut runs: Vec<Row>, all: bool) -> String {
             line + "\n"
         })
         .collect()
+}
+
+/// The order that `ap ps` lists runs in: newest first, and then by name.
+pub(super) fn newest_first(a: &Run, b: &Run) -> Ordering {
+    (b.started.cmp(&a.started)).then_with(|| a.name.cmp(&b.name))
 }
 
 /// A time in nanoseconds since the Unix epoch, to the second, in UTC.

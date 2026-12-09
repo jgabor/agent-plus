@@ -575,6 +575,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fake-client"
+version = "0.0.0"
+dependencies = [
+ "extensions",
+]
+
+[[package]]
 name = "fake-harness"
 version = "0.0.0"
 dependencies = [

@@ -1327,9 +1327,10 @@ const BENCHED: [&str; 14] = [
     "vmm",
 ];
 /// The packages under `crates/` that neither is built from.
-const NOT_BENCHED: [&str; 7] = [
+const NOT_BENCHED: [&str; 8] = [
     "compositor",
     "counting-alloc",
+    "fake-client",
     "fake-upstream",
     "fake-vm",
     "fuzz",

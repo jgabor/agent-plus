@@ -33,6 +33,12 @@ pub fn fake_upstream() -> PathBuf {
     build_in("fake-upstream", "fake-upstream")
 }
 
+/// Builds the fake client, which stands in for a tool of yours that speaks
+/// the control API.
+pub fn fake_client() -> PathBuf {
+    build_in("fake-client", "fake-client")
+}
+
 /// Builds the compositor, which runs with the host's dynamic loader and the
 /// libraries it finds.
 pub fn compositor() -> PathBuf {

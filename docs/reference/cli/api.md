@@ -30,6 +30,9 @@ ap api
   store.
 - It prints the socket's path on standard output, and runs in the
   foreground until you end it.
+- When a signal ends `ap api`, it removes its socket and ends each
+  session. Once each session's run has ended, it ends as that signal
+  would.
 - Only you can read and write the socket. Any process of yours can
   connect, as any can start `ap run`.
 - A client speaks ACP on it as on standard input and output: one JSON-RPC
@@ -197,6 +200,7 @@ none of them.
 | Status | When |
 |---|---|
 | 125 | Another `ap api` is running. The message names its process ID |
+| 125 | `ap api` can't serve for any other reason. The message says why |
 
 ## Examples
 

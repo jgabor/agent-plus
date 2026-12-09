@@ -15,6 +15,7 @@ use std::time::Duration;
 use ap::{boot, output};
 
 mod commands {
+    pub mod api;
     pub mod apply;
     pub mod attach;
     pub mod build;
@@ -56,6 +57,7 @@ const USAGE: &str = "usage: ap --version
        ap secret set name [--command command]
        ap secret show|rm name
        ap secret ls
+       ap api
        ap boot [--timeout N] [-- COMMAND...]";
 const DEFAULT_TIMEOUT_SECONDS: u64 = 30;
 
@@ -202,6 +204,11 @@ fn main() -> ExitCode {
         && let Some(secret) = commands::secret::parse(&args[1..])
     {
         return ExitCode::from(commands::secret::run(&secret));
+    }
+    if args.first().is_some_and(|command| command == "api")
+        && commands::api::parse(&args[1..]).is_some()
+    {
+        return ExitCode::from(commands::api::run());
     }
     if args.first().is_some_and(|command| command == "boot")
         && let Some((timeout, command)) = parse_boot(&args[1..])

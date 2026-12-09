@@ -1,0 +1,400 @@
+//! `ap api`, from SPEC.md's `ap api` section, with no VM: where its socket
+//! is, who can use it, that only one `ap api` runs, and what it answers
+//! about your store and your runs. A test speaks ACP on the socket itself, a
+//! line at a time. The sessions are in `t1`.
+
+#![cfg(target_os = "linux")]
+
+mod common;
+
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+
+use extensions::json::{self, Value};
+use store::{Held, Runs};
+
+/// A second, in the nanoseconds a run's record keeps.
+const SECOND: u128 = 1_000_000_000;
+
+/// A test's own home, with the stand-in OS layer in its store, and the
+/// `XDG_RUNTIME_DIR` that its `ap` gets, if any.
+struct Scratch {
+    root: PathBuf,
+    home: PathBuf,
+    store: PathBuf,
+    xdg_runtime_dir: Option<PathBuf>,
+}
+
+impl Scratch {
+    fn new(name: &str, xdg_runtime_dir: bool) -> Scratch {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("api")
+            .join(name);
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let store = home.join(".local/share/ap");
+        fs::create_dir_all(&store).unwrap();
+        common::seed_os(&store);
+        let root = root.canonicalize().unwrap();
+        // A socket's path must fit in about 108 bytes, which a deep target
+        // directory can pass, so `XDG_RUNTIME_DIR` is a short link to the
+        // scratch's own.
+        let xdg_runtime_dir = xdg_runtime_dir.then(|| {
+            fs::create_dir(root.join("xdg")).unwrap();
+            let link = PathBuf::from(format!("/tmp/ap-api-{name}-{}", std::process::id()));
+            let _ = fs::remove_file(&link);
+            std::os::unix::fs::symlink(root.join("xdg"), &link).unwrap();
+            link
+        });
+        Scratch {
+            home: root.join("home"),
+            store: root.join("home/.local/share/ap"),
+            root,
+            xdg_runtime_dir,
+        }
+    }
+
+    /// `ap` with `args`, with only `HOME` and `XDG_RUNTIME_DIR` in its
+    /// environment, and no input.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ap"));
+        command
+            .args(args)
+            .current_dir(&self.root)
+            .env_clear()
+            .env("HOME", &self.home)
+            .stdin(Stdio::null());
+        if let Some(dir) = &self.xdg_runtime_dir {
+            command.env("XDG_RUNTIME_DIR", dir);
+        }
+        command
+    }
+
+    fn ap(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    /// The directory that holds the runs' sockets.
+    fn runtime(&self) -> PathBuf {
+        match &self.xdg_runtime_dir {
+            Some(dir) => dir.join("ap"),
+            None => self.store.join("runtime"),
+        }
+    }
+
+    /// Builds the agent `name` from `agentfile`, approving what it asks.
+    fn build(&self, name: &str, agentfile: &str) {
+        let dir = self.root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Agentfile"), agentfile).unwrap();
+        common::pin_harness(&self.home, &dir);
+        let grants = self.root.join("approved-grants");
+        fs::write(&grants, "NETWORK +\nPOLICY +\n").unwrap();
+        let approve = format!("--approve={}", grants.display());
+        let built = self.ap(&["build", &approve, dir.to_str().unwrap()]);
+        assert_eq!(built.status.code(), Some(0), "{built:?}");
+    }
+
+    /// Records a run of `agent`, and gives it a socket, as `ap ps` tests do.
+    /// The run is active until the returned hold drops.
+    fn run(&self, agent: &str, started: u128) -> (String, Held, UnixListener) {
+        let runs = Runs::new(&self.store);
+        let run = runs.create(agent, started).unwrap();
+        let record = runs.hold(&run.name).unwrap();
+        fs::create_dir_all(self.runtime()).unwrap();
+        let dir = File::open(self.runtime()).unwrap();
+        let socket = ap::runs::short_path(&dir, &ap::runs::socket_name(&run.name));
+        (run.name, record, UnixListener::bind(socket).unwrap())
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Some(link) = &self.xdg_runtime_dir {
+            let _ = fs::remove_file(link);
+        }
+    }
+}
+
+/// An `ap api`, once it printed its socket's path, killed and reaped when
+/// it drops. It has no session, so it holds no VM.
+struct Api {
+    process: Child,
+    socket: PathBuf,
+}
+
+impl Api {
+    fn start(scratch: &Scratch) -> Api {
+        let mut process = scratch
+            .command(&["api"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = BufReader::new(process.stdout.take().unwrap());
+        let mut path = String::new();
+        stdout.read_line(&mut path).unwrap();
+        let Some(path) = path.strip_suffix('\n') else {
+            let mut errors = String::new();
+            let _ = process.stderr.take().unwrap().read_to_string(&mut errors);
+            let _ = process.kill();
+            panic!("ap api printed no path: {path:?} {errors}");
+        };
+        Api {
+            socket: PathBuf::from(path),
+            process,
+        }
+    }
+
+    /// A client that has sent `initialize`, and read its answer.
+    fn connect(&self) -> Client {
+        // The store's runtime directory can be deeper than a socket's path
+        // holds, so the client connects through the directory, open.
+        let dir = File::open(self.socket.parent().unwrap()).unwrap();
+        let name = self.socket.file_name().unwrap().to_str().unwrap();
+        let stream = UnixStream::connect(ap::runs::short_path(&dir, name)).unwrap();
+        let lines = BufReader::new(stream.try_clone().unwrap());
+        let mut client = Client {
+            stream,
+            lines,
+            sent: 0,
+        };
+        let answer = client.request("initialize", r#"{"protocolVersion":1}"#);
+        assert_eq!(
+            answer
+                .get("result")
+                .and_then(|result| result.get("protocolVersion")),
+            Some(&Value::Number("1".to_owned())),
+            "{answer:?}"
+        );
+        client
+    }
+}
+
+impl Drop for Api {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+/// A client of `ap api`, on its socket.
+struct Client {
+    stream: UnixStream,
+    lines: BufReader<UnixStream>,
+    sent: i64,
+}
+
+impl Client {
+    /// Sends a request for `method` with `params`, one message on one line,
+    /// and returns its answer, the next line.
+    fn request(&mut self, method: &str, params: &str) -> Value {
+        self.sent += 1;
+        writeln!(
+            self.stream,
+            r#"{{"jsonrpc":"2.0","id":{},"method":"{method}","params":{params}}}"#,
+            self.sent
+        )
+        .unwrap();
+        let mut line = String::new();
+        self.lines.read_line(&mut line).unwrap();
+        let answer = json::parse(&line).unwrap_or_else(|| panic!("not JSON: {line:?}"));
+        assert_eq!(
+            answer.get("id"),
+            Some(&Value::Number(self.sent.to_string())),
+            "{line}"
+        );
+        answer
+    }
+
+    /// The `result` of the request for `method` with no params.
+    fn result(&mut self, method: &str) -> Value {
+        let answer = self.request(method, "{}");
+        let result = answer.get("result").cloned();
+        result.unwrap_or_else(|| panic!("{answer:?}"))
+    }
+}
+
+/// `value` as one line of JSON.
+fn line(value: &Value) -> String {
+    json::line(value).unwrap()
+}
+
+// spec(The socket): `ap api` binds a Unix socket, `ap-api.sock`, in the directory that holds the runs' sockets: `ap` in `$XDG_RUNTIME_DIR`, or else `runtime` in the store.
+// spec(The socket): Only you can read and write the socket.
+// spec(The socket): It prints the socket's path on standard output, and runs in the foreground until you end it.
+// spec(The socket): When a signal ends `ap api`, it removes its socket and ends each session.
+// spec(The socket): Once each session's run has ended, it ends as that signal would.
+// spec(The socket): A client connects to the socket and speaks ACP on it as on the standard input and output of `ap acp`: one JSON-RPC message per line, in UTF-8.
+// spec(The socket): Any process of yours can connect, as any can start `ap run`.
+#[test]
+fn ap_api_binds_its_socket_beside_the_runs_sockets_and_prints_its_path() {
+    for xdg_runtime_dir in [true, false] {
+        let scratch = Scratch::new(&format!("binds-{xdg_runtime_dir}"), xdg_runtime_dir);
+        let mut api = Api::start(&scratch);
+        assert_eq!(api.socket, scratch.runtime().join("ap-api.sock"));
+        let metadata = fs::metadata(&api.socket).unwrap();
+        assert!(metadata.file_type().is_socket(), "{metadata:?}");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        // This test's own process is one of yours.
+        let mut client = api.connect();
+        assert_eq!(line(&client.result("_ap/agents")), r#"{"agents":[]}"#);
+        assert_eq!(api.process.try_wait().unwrap(), None);
+
+        // It runs until you end it, and then takes its socket with it.
+        guest::linux::terminate(api.process.id()).unwrap();
+        let status = api.process.wait().unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
+        assert!(!api.socket.exists());
+    }
+}
+
+// spec(The socket): Once each session's run has ended, it ends as that signal would.
+#[test]
+fn a_client_that_stops_reading_holds_up_no_end_of_ap_api() {
+    let scratch = Scratch::new("unread", true);
+    let mut api = Api::start(&scratch);
+    let mut client = api.connect();
+    // The client sends requests that each get a longer answer, and reads
+    // none, until its own writes would wait. `ap api` then has more to
+    // write than its socket holds, whatever the size of the sockets'
+    // buffers, which match.
+    client.stream.set_nonblocking(true).unwrap();
+    let request = b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"x\"}\n";
+    loop {
+        match client.stream.write(request) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+            Err(error) => panic!("{error}"),
+        }
+    }
+    guest::linux::terminate(api.process.id()).unwrap();
+    let mut status = None;
+    common::wait_until("ap api's end", || {
+        status = api.process.try_wait().unwrap();
+        status.is_some()
+    });
+    assert_eq!(status.unwrap().signal(), Some(libc::SIGTERM), "{status:?}");
+}
+
+// spec(The socket): While one `ap api` runs, a second one fails with status 125, and names the first one's process ID.
+#[test]
+fn a_second_ap_api_fails_with_status_125_and_names_the_first() {
+    let scratch = Scratch::new("second", true);
+    let first = Api::start(&scratch);
+    let second = scratch.ap(&["api"]);
+    assert_eq!(second.status.code(), Some(125), "{second:?}");
+    assert!(second.stdout.is_empty(), "{second:?}");
+    let stderr = String::from_utf8(second.stderr).unwrap();
+    let pid = first.process.id().to_string();
+    assert!(
+        stderr
+            .split(|c: char| !c.is_ascii_digit())
+            .any(|word| word == pid),
+        "{stderr}"
+    );
+    // The first goes on, on its own socket.
+    first.connect();
+}
+
+// spec(The socket): When `ap api` can't serve for any other reason, it says why on standard error and exits with status 125.
+#[test]
+fn an_ap_api_that_can_t_serve_says_why_and_fails_with_status_125() {
+    let scratch = Scratch::new("no-store", true);
+    // A relative `HOME` gives the store no place.
+    let failed = scratch
+        .command(&["api"])
+        .env("HOME", "home")
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(125), "{failed:?}");
+    assert!(failed.stdout.is_empty(), "{failed:?}");
+    assert_eq!(
+        String::from_utf8(failed.stderr).unwrap(),
+        "ap: HOME isn't an absolute path, so there's no place for the store\n"
+    );
+}
+
+// spec(The socket): A socket that no running `ap api` holds, as after a crash, is replaced.
+#[test]
+fn a_socket_that_no_running_ap_api_holds_is_replaced() {
+    let scratch = Scratch::new("replaced", true);
+    let mut crashed = Api::start(&scratch);
+    crashed.process.kill().unwrap();
+    crashed.process.wait().unwrap();
+    assert!(crashed.socket.exists());
+    let refused = UnixStream::connect(&crashed.socket).unwrap_err();
+    assert_eq!(
+        refused.kind(),
+        io::ErrorKind::ConnectionRefused,
+        "{refused}"
+    );
+
+    let api = Api::start(&scratch);
+    assert_eq!(api.socket, crashed.socket);
+    api.connect();
+}
+
+// spec(The socket): `ap api` with no session starts no VM.
+#[test]
+fn ap_api_with_no_session_starts_no_vm() {
+    let scratch = Scratch::new("no-vm", true);
+    let api = Api::start(&scratch);
+    let mut client = api.connect();
+    client.result("_ap/agents");
+    client.result("_ap/runs");
+    // A VM runs in a process that `ap` starts for its run, and `ap api`
+    // started none. Its store has no kernel to boot either.
+    let tasks = fs::read_dir(format!("/proc/{}/task", api.process.id())).unwrap();
+    for task in tasks {
+        let children = fs::read_to_string(task.unwrap().path().join("children")).unwrap();
+        assert_eq!(children, "");
+    }
+}
+
+// spec(The socket): No run name has a `-`, so no run's socket has that name.
+// spec(Messages): `_ap/agents` answers with `agents`, an array with an object for each agent in your store, sorted by name, whose fields are `name` and `harness`, the harness that its `AGENT` names.
+// spec(Messages): `_ap/runs` answers with `runs`, an array with an object for each active run, newest first, as `ap ps` lists them.
+// spec(Messages): Its fields are `run`, the run's name, `agent`, its agent's name, `started`, the time it started in RFC 3339 format, and `caller`, the name of the run that called it, or `null`.
+#[test]
+fn ap_api_lists_the_agents_in_your_store_and_the_active_runs() {
+    let scratch = Scratch::new("lists", true);
+    scratch.build("zeta", "AGENT codex:0.169.0\nOS minimal\n");
+    scratch.build("alpha", "AGENT claude:2.1.0\nOS minimal\n");
+    let (older, _older_record, _older_socket) = scratch.run("zeta", 1_794_567_729 * SECOND);
+    let (newer, _newer_record, _newer_socket) = scratch.run("alpha", 1_794_567_790 * SECOND + 5);
+    // A run that has ended, though its socket is still here.
+    let (_, ended_record, _ended_socket) = scratch.run("alpha", 1_794_567_800 * SECOND);
+    drop(ended_record);
+
+    let api = Api::start(&scratch);
+    let mut client = api.connect();
+    assert_eq!(
+        line(&client.result("_ap/agents")),
+        r#"{"agents":[{"name":"alpha","harness":"claude"},{"name":"zeta","harness":"codex"}]}"#
+    );
+    // No agent called either run.
+    assert_eq!(
+        line(&client.result("_ap/runs")),
+        format!(
+            r#"{{"runs":[{{"run":"{newer}","agent":"alpha","started":"2026-11-13T11:03:10Z","caller":null}},{{"run":"{older}","agent":"zeta","started":"2026-11-13T11:02:09Z","caller":null}}]}}"#
+        )
+    );
+    // `ap ps` lists the runs, and not `ap api`, whose socket is beside theirs.
+    assert_eq!(api.socket.parent(), Some(scratch.runtime().as_path()));
+    assert!(!store::valid_run_name("ap-api"));
+    let listed = scratch.ap(&["ps"]);
+    assert_eq!(
+        String::from_utf8(listed.stdout).unwrap(),
+        format!(
+            "NAME      AGENT  STARTED\n\
+             {newer}  alpha  2026-11-13T11:03:10Z\n\
+             {older}  zeta   2026-11-13T11:02:09Z\n"
+        )
+    );
+}

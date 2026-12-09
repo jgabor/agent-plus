@@ -18,7 +18,7 @@ use std::process::{self, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use guest::linux::{open_terminal, program_has_ended, resize, take_terminal};
 use guest::protocol::Size;
@@ -2848,6 +2848,33 @@ fn a_run_has_512_mib_of_memory() {
     assert!(
         (480 * 1024..=512 * 1024).contains(&total),
         "MemTotal is {total} kB"
+    );
+}
+
+// spec(Run): **Clock.** When a run starts, the guest's clock agrees with your host's, to within a second.
+#[test]
+fn the_guest_s_clock_agrees_with_the_host_s_when_a_run_starts() {
+    let scratch = scratch("clock");
+    scratch.build("timely", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
+    let (_run, name) = start_headless(&scratch, "timely");
+
+    // The guest reads its clock between these two reads of the host's, so a
+    // slow machine only widens the window.
+    let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let before = now();
+    let output = scratch.exec(&name, &["date", "+%s.%N"], b"");
+    let after = now();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let shown = String::from_utf8(output.stdout).unwrap();
+    let (seconds, nanos) = shown
+        .trim()
+        .split_once('.')
+        .unwrap_or_else(|| panic!("{shown}"));
+    let guest = Duration::new(seconds.parse().unwrap(), nanos.parse().unwrap());
+    let second = Duration::from_secs(1);
+    assert!(
+        before - second <= guest && guest <= after + second,
+        "the guest's clock showed {guest:?} since 1970, and the host's {before:?} to {after:?}"
     );
 }
 

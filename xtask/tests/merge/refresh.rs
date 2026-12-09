@@ -1552,14 +1552,9 @@ fn a_refresh_keeps_a_pr_whose_head_it_can_not_read_after_the_proof() {
 #[test]
 fn a_refresh_unlabels_a_pr_that_github_merged_after_its_proof() {
     let repo = Repo::armed_behind("refresh-auto-merged");
-    let auto_merge = format!(
-        "echo \"${{4##*/}}\" > '{}'; : > '{}'; {}",
-        repo.bin.join("head-9").display(),
-        repo.bin.join("merged-9").display(),
-        repo.update_ref("-d", "refs/heads/7-x")
-    );
+    let auto_merge = "squash 9 --delete-branch --match-head-commit \"${4##*/}\"";
 
-    let output = repo.refresh_running("state=success", &auto_merge);
+    let output = repo.refresh_running("state=success", auto_merge);
     assert_eq!(
         output.status.code(),
         Some(0),

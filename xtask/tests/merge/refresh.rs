@@ -602,7 +602,8 @@ fn a_refresh_keeps_the_branchs_budgets_and_runs_no_bench() {
     let record = repo.origin(&["show", &format!("{}:harness/ledger/7.toml", repo.head())]);
     assert!(record.contains(KEPT.trim_end()), "{record}");
     assert!(record.contains("reason = \"worth it\"\n"), "{record}");
-    let main = repo.origin(&["rev-parse", "refs/heads/main"]);
+    // The `main` that the squash went onto.
+    let main = repo.origin(&["rev-parse", "refs/heads/main~1"]);
     assert!(record.contains(&format!("base = \"{main}\"\n")), "{record}");
 }
 
@@ -1552,14 +1553,9 @@ fn a_refresh_keeps_a_pr_whose_head_it_can_not_read_after_the_proof() {
 #[test]
 fn a_refresh_unlabels_a_pr_that_github_merged_after_its_proof() {
     let repo = Repo::armed_behind("refresh-auto-merged");
-    let auto_merge = format!(
-        "echo \"${{4##*/}}\" > '{}'; : > '{}'; {}",
-        repo.bin.join("head-9").display(),
-        repo.bin.join("merged-9").display(),
-        repo.update_ref("-d", "refs/heads/7-x")
-    );
+    let auto_merge = "squash 9 --delete-branch --match-head-commit \"${4##*/}\"";
 
-    let output = repo.refresh_running("state=success", &auto_merge);
+    let output = repo.refresh_running("state=success", auto_merge);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -1974,17 +1970,8 @@ fn a_refresh_proves_a_pr_that_an_earlier_merge_left_behind() {
         listed(9, BRANCH, &nine, 7, false),
     ]);
     repo.set_land_needed(&[7, 8]);
-    repo.git(&["checkout", "-q", "main"]);
 
-    let output = repo.output(
-        repo.command(env!("CARGO_BIN_EXE_xtask"))
-            .arg("refresh")
-            .env("RUN_ON", "gh pr merge 4")
-            .env(
-                "RUN_COMMAND",
-                repo.update_ref("refs/heads/main", "refs/heads/8-y"),
-            ),
-    );
+    let output = repo.refresh();
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -2000,7 +1987,10 @@ fn a_refresh_proves_a_pr_that_an_earlier_merge_left_behind() {
         stdout(&output)
     );
     assert_ne!(repo.head(), nine);
-    assert_eq!(repo.origin(&["rev-parse", "refs/heads/7-x~2"]), four);
+    // PR 9 went onto the squash of PR 4, which is below its own on `main`.
+    let squash = repo.origin(&["rev-parse", &format!("{}~2", repo.head())]);
+    assert_eq!(squash, repo.origin(&["rev-parse", "refs/heads/main~1"]));
+    assert_eq!(repo.tree(&squash), repo.tree(&four));
     assert!(calls.contains(&merged(9, &repo.head())), "{calls}");
 }
 

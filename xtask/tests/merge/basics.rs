@@ -151,9 +151,42 @@ fn a_merge_rebases_onto_the_newest_main() {
     let repo = Repo::new("rebase");
     repo.advance_main("other.txt", "y\n");
     assert_merged(&repo, &repo.merge());
-    let main = repo.origin(&["rev-parse", "refs/heads/main"]);
+    // The `main` that the squash went onto.
+    let main = repo.origin(&["rev-parse", "refs/heads/main~1"]);
     assert_eq!(repo.origin(&["merge-base", &main, &repo.head()]), main);
     assert_eq!(repo.commits_on_branch(), 2);
+}
+
+/// Two PRs merge against one origin, one after the other, as on GitHub. The
+/// second is rebased onto the first one's squash, and `main` ends with a
+/// squash of each, with the tree of the head that its PR recorded. A merge
+/// of the second PR then finds it merged.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_merge_rebases_onto_the_first_ones_squash() {
+    let repo = Repo::new("squashes");
+    repo.other_pr(10, "8-y", &Pr::default());
+    let before = repo.origin(&["rev-parse", "refs/heads/main"]);
+    let merge = |number: &str| repo.output(standing_in(&repo).args(["merge", number]));
+    for number in ["9", "10"] {
+        let output = merge(number);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    }
+    let range = format!("{before}..refs/heads/main");
+    let squashes = repo.origin(&["rev-list", "--reverse", &range]);
+    let squashes: Vec<&str> = squashes.lines().collect();
+    let heads = [repo.head(), repo.head_of("8-y")];
+    assert_eq!(squashes.len(), heads.len(), "{squashes:?}");
+    for (squash, head) in squashes.iter().zip(&heads) {
+        assert_eq!(repo.tree(squash), repo.tree(head));
+    }
+    let below = repo.origin(&["rev-parse", &format!("{}~2", heads[1])]);
+    assert_eq!(below, squashes[0]);
+
+    let again = merge("10");
+    assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
+    let out = stdout(&again);
+    assert!(out.contains("merge: PR 10 is already merged"), "{out}");
 }
 
 #[test]

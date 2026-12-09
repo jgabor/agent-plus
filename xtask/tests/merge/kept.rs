@@ -67,16 +67,8 @@ impl Repo {
     /// Squashes the proven branch onto `main` as GitHub does, so `main` has
     /// the tree of the branch's head, and checks out a branch from it.
     fn squash(&self) {
-        let head = self.head();
-        let squashed = self.origin(&[
-            "commit-tree",
-            &format!("{head}^{{tree}}"),
-            "-p",
-            "refs/heads/main",
-            "-m",
-            "squash",
-        ]);
-        self.origin(&["update-ref", "refs/heads/main", &squashed]);
+        let output = self.squash_at(&self.head());
+        assert!(output.status.success(), "{}", stderr(&output));
         self.git(&["fetch", "-q", "origin", "main"]);
         self.git(&["checkout", "-q", "-b", "next", "FETCH_HEAD"]);
     }

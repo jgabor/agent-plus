@@ -21,3 +21,38 @@ fn a_tool_just_written_can_run_while_other_threads_start_processes() {
         }
     });
 }
+
+impl Repo {
+    /// `main` and the branch are where they were, and the PR is still open.
+    #[track_caller]
+    fn assert_unmerged(&self, output: &Output, main: &str, head: &str, why: &str) {
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(output));
+        assert!(stderr(output).contains(why), "{}", stderr(output));
+        assert_eq!(self.origin(&["rev-parse", "refs/heads/main"]), main);
+        let branch = format!("refs/heads/{BRANCH}");
+        assert_eq!(self.origin(&["rev-parse", &branch]), head);
+        assert!(!self.bin.join("merged-9").exists());
+    }
+}
+
+/// GitHub's ruleset on `main` wants a branch that is up to date with it.
+#[test]
+fn the_fake_gh_refuses_to_squash_a_head_behind_main() {
+    let repo = Repo::new("squash-behind");
+    repo.advance_main("other.txt", "y\n");
+    let (main, head) = (repo.origin(&["rev-parse", "refs/heads/main"]), repo.head());
+    let output = repo.squash_at(&head);
+    let why = "is not mergeable: the head branch is not up to date with the base branch";
+    repo.assert_unmerged(&output, &main, &head, why);
+}
+
+/// `--match-head-commit` names the head that was proven.
+#[test]
+fn the_fake_gh_refuses_to_squash_a_head_that_moved() {
+    let repo = Repo::new("squash-moved");
+    let proven = repo.head();
+    repo.change_branch("later.txt", "x\n");
+    let (main, head) = (repo.origin(&["rev-parse", "refs/heads/main"]), repo.head());
+    let output = repo.squash_at(&proven);
+    repo.assert_unmerged(&output, &main, &head, "Head branch was modified");
+}

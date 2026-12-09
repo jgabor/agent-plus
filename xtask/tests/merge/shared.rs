@@ -408,8 +408,16 @@ impl Repo {
     }
 
     pub fn set_pr(&self, pr: &Pr) {
-        fs::write(self.bin.join("pr.json"), pr_json(pr, pr.state)).unwrap();
-        fs::write(self.bin.join("pr-merged.json"), pr_json(pr, "MERGED")).unwrap();
+        self.write_pr("pr", pr, BRANCH);
+    }
+
+    /// What the fake `gh pr view` says of a PR, in `name.json`, and once it
+    /// has merged, in `name-merged.json`.
+    fn write_pr(&self, name: &str, pr: &Pr, branch: &str) {
+        for (state, merged) in [(pr.state, ""), ("MERGED", "-merged")] {
+            let json = pr_json(pr, state).replace(BRANCH, branch);
+            fs::write(self.bin.join(format!("{name}{merged}.json")), json).unwrap();
+        }
     }
 
     pub fn set_next_pr(&self, pr: &Pr) {
@@ -550,8 +558,14 @@ impl Repo {
         stdout(&output).trim().to_string()
     }
 
+    /// PR 9's head, as [`Repo::head_of`] gives it.
     pub fn head(&self) -> String {
-        self.origin(&["rev-parse", "refs/heads/7-x"])
+        self.head_of(BRANCH)
+    }
+
+    /// The tree of `commit` on the origin.
+    pub fn tree(&self, commit: &str) -> String {
+        self.origin(&["rev-parse", &format!("{commit}^{{tree}}")])
     }
 
     /// A shell command that moves a ref on the origin.
@@ -576,7 +590,8 @@ impl Repo {
     }
 
     pub fn commits_on_branch(&self) -> usize {
-        self.origin(&["rev-list", "--count", "refs/heads/main..refs/heads/7-x"])
+        let range = format!("refs/heads/main..{}", self.head());
+        self.origin(&["rev-list", "--count", &range])
             .parse()
             .unwrap()
     }
@@ -674,13 +689,39 @@ impl Repo {
         self.commit();
         self.git(&["push", "-q", "origin", branch]);
         self.git(&["checkout", "-q", BRANCH]);
-        let json = pr_json(pr, pr.state).replace(BRANCH, branch);
-        fs::write(self.bin.join(format!("pr-{number}.json")), json).unwrap();
+        self.write_pr(&format!("pr-{number}"), pr, branch);
         fs::write(self.bin.join(format!("branch-{number}")), branch).unwrap();
     }
 
+    /// What the fake `gh` does with the squash of PR 9 at `head`, which
+    /// `merge` asks for, as a merge button does.
+    pub fn squash_at(&self, head: &str) -> Output {
+        let args = [
+            "pr",
+            "merge",
+            "9",
+            "-R",
+            "o/r",
+            "--squash",
+            "--delete-branch",
+        ];
+        self.output(
+            self.command(self.bin.join("gh"))
+                .args(args)
+                .args(["--match-head-commit", head]),
+        )
+    }
+
+    /// The head of the PR whose branch is `branch`. Once a merge has deleted
+    /// the branch, it is the head that GitHub keeps.
     pub fn head_of(&self, branch: &str) -> String {
-        self.origin(&["rev-parse", &format!("refs/heads/{branch}")])
+        let name = format!("refs/heads/{branch}");
+        let head = self.origin(&["for-each-ref", "--format=%(objectname)", &name]);
+        if !head.is_empty() {
+            return head;
+        }
+        let kept = fs::read_to_string(self.bin.join(format!("head-{branch}")));
+        kept.expect(&name).trim().to_string()
     }
 }
 
@@ -768,14 +809,18 @@ impl Repo {
     /// which would pause the timeout. The fake `gh` keeps the newest state
     /// posted on each commit, and gives it back when asked for that commit's
     /// status. It posts a comment with `post_comment`, at the next minute of
-    /// `clock`. A PR whose branch is gone has the head that its `head-` file
-    /// names, as GitHub keeps it. Each workflow run that it lists has passed,
-    /// and each release holds a layer whose digest is `LAYER_DIGEST`.
+    /// `clock`. It merges a PR as `squash` says, and a PR whose branch is
+    /// gone has the head that the branch's `head-` file names, as GitHub
+    /// keeps it. It says of a PR with no `pr-` file of its own what it says of
+    /// PR 9. Each workflow run that it lists has passed, and each release
+    /// holds a layer whose digest is `LAYER_DIGEST`.
     /// `STAND_IN_PROOF` stands in for the proof's cargo work, and for the
     /// scopes its tests run in, as the comments of `STAND_IN_PROOF` and
     /// `STAND_IN_SCOPE` say.
     fn write_tools(&self) {
         let bin = self.bin.display();
+        let git = real("git");
+        let origin = self.origin.display();
         let prelude = format!(
             r#"#!/bin/sh
 call="$(basename "$0") $*"
@@ -787,6 +832,41 @@ post_comment() {{
   at=$(printf '{CLOCK}T%02d:%02d:00Z' $((tick / 60)) $((tick % 60)))
   printf '%s' "$body" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' |
     awk -v at="$at" 'BEGIN {{ printf "[\"o\",\"%s\",\"%s\",\"", at, at }} {{ printf "%s\\n", $0 }} END {{ print "\"]" }}' >> '{bin}/pr-acceptances'
+}}
+# Sets `branch` to PR $1's branch, and `head` to its head on the origin, or
+# to nothing once the branch is gone.
+find_head() {{
+  branch=$(cat "{bin}/branch-$1" 2>/dev/null || echo '{BRANCH}')
+  head=$('{git}' --git-dir '{origin}' rev-parse -q --verify "refs/heads/$branch")
+}}
+# Merges PR $1 as GitHub does under the ruleset on `main`, with the flags of
+# `gh pr merge` after it. It refuses a head that isn't the one
+# `--match-head-commit` names, or that is behind `main`. Otherwise it puts one
+# commit on `main`, with the head's tree, and the PR is merged from then on.
+# It keeps the head in the branch's `head-` file, and deletes the branch when
+# asked, unless `merge-fails-late` fails it first.
+squash() {{
+  number=$1; shift; expected=; delete=
+  while [ $# -gt 0 ]; do
+    case "$1" in --match-head-commit) expected=$2 ;; --delete-branch) delete=1 ;; esac
+    shift
+  done
+  find_head "$number"
+  main=$('{git}' --git-dir '{origin}' rev-parse refs/heads/main)
+  if [ -n "$expected" ] && [ "$head" != "$expected" ]; then
+    echo 'GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)' >&2
+    return 1
+  fi
+  if ! '{git}' --git-dir '{origin}' merge-base --is-ancestor "$main" "$head"; then
+    echo "X Pull request o/r#$number is not mergeable: the head branch is not up to date with the base branch." >&2
+    return 1
+  fi
+  squashed=$('{git}' --git-dir '{origin}' commit-tree -p "$main" -m "Squash PR $number" "$head^{{tree}}") &&
+    '{git}' --git-dir '{origin}' update-ref refs/heads/main "$squashed" "$main" || return 1
+  echo merged >> '{bin}/merges'; echo "$head" > "{bin}/head-$branch"; : > "{bin}/merged-$number"
+  if [ "$number" = 9 ]; then echo "$head" > '{bin}/merged'; fi
+  if [ -f '{bin}/merge-fails-late' ]; then echo 'no branch to delete' >&2; return 1; fi
+  if [ -n "$delete" ]; then '{git}' --git-dir '{origin}' update-ref -d "refs/heads/$branch" "$head"; fi
 }}
 maybe_kill() {{
   if [ -n "$KILL_ON" ] && [ ! -f '{bin}/killed' ] && [ "$KILL_WHEN" = "$1" ]; then
@@ -828,8 +908,6 @@ maybe_kill before
             let file = self.bin.join(tool);
             common::write_tool(&file, &script);
         }
-        let git = real("git");
-        let origin = self.origin.display();
         let gh = format!(
             r#"{prelude}case "$1 $2" in
   "repo view") echo '{{"nameWithOwner":"o/r","owner":{{"login":"o"}}}}' ;;
@@ -837,10 +915,11 @@ maybe_kill before
     *autoMergeRequest*) if [ -f "{bin}/merged-$3" ]; then state=MERGED; else state=OPEN; fi
       if [ -f "{bin}/armed-$3" ] && [ ! -f "{bin}/disarmed-$3" ]; then at=$(cat "{bin}/armed-$3")
         auto='{{"mergeMethod":"SQUASH","enabledAt":"'"${{at:-{ARMED_AT}}}"'"}}'; else auto=null; fi
-      branch=$(cat "{bin}/branch-$3" 2>/dev/null || echo '{BRANCH}')
-      head=$('{git}' --git-dir '{origin}' rev-parse -q --verify "refs/heads/$branch" || cat "{bin}/head-$3")
+      find_head "$3"; [ -n "$head" ] || head=$(cat "{bin}/head-$branch")
       printf '{{"state":"%s","headRefOid":"%s","autoMergeRequest":%s}}\n' "$state" "$head" "$auto" ;;
-    *) if [ -f "{bin}/pr-$3.json" ]; then cat "{bin}/pr-$3.json"; elif [ -f '{bin}/merged' ]; then cat '{bin}/pr-merged.json'; else cat '{bin}/pr.json'; fi ;;
+    *) if [ -f "{bin}/pr-$3.json" ]; then n=$3; pr="{bin}/pr-$3"; else n=9; pr='{bin}/pr'; fi
+      if [ -f "{bin}/merged-$n" ]; then pr="$pr-merged"; fi
+      cat "$pr.json" ;;
   esac ;;
   "pr list") if [ -f '{bin}/prs.json' ]; then cat '{bin}/prs.json'; else echo '[]'; fi ;;
   "issue list") cat '{bin}/issues.json' ;;
@@ -848,9 +927,7 @@ maybe_kill before
     post_comment; echo 'https://github.com/o/r/pull/9#issuecomment-5' ;;
   "pr merge") case "$*" in *--disable-auto*) : > "{bin}/disarmed-$3"; exit 0 ;; esac
     if [ -f '{bin}/merge-fails' ]; then echo 'no merge' >&2; exit 1; fi
-    echo merged >> '{bin}/merges'; : > "{bin}/merged-$3"
-    if [ "$3" = 9 ]; then echo "$9" > '{bin}/merged'; fi
-    if [ -f '{bin}/merge-fails-late' ]; then echo 'no branch to delete' >&2; exit 1; fi ;;
+    shift 2; squash "$@" ;;
   "issue view") cat '{bin}/issue.json' ;;
   "api -X") case "$4" in */labels*) n="${{4%/labels*}}"; n="${{n##*/}}"
       if [ -f "{bin}/refuse-label-$n" ]; then echo 'gh: Resource not accessible by integration (HTTP 403)' >&2; exit 1; fi

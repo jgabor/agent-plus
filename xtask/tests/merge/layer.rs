@@ -140,7 +140,7 @@ fn a_compositor_layer_that_main_replaced_is_published_again_from_the_rebased_bra
     // pins went in the rebase, with the commit that held only a pin.
     let merged = fs::read_to_string(repo.bin.join("merged")).unwrap();
     let built = repo.origin(&["rev-parse", &format!("{}~2", merged.trim())]);
-    let main = repo.origin(&["rev-parse", "refs/heads/main"]);
+    let main = repo.origin(&["rev-parse", "refs/heads/main~1"]);
     assert_eq!(repo.origin(&["rev-parse", &format!("{built}~1")]), main);
     let tag = "refs/tags/os-compositor-13-ap.5";
     let source = in_guest(&repo, &["show", &format!("{tag}:os/source.txt")]);

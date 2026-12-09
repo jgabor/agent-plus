@@ -8,6 +8,7 @@ use std::ffi::{OsStr, OsString, c_int, c_void};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, PipeWriter, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::num::NonZeroU16;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
@@ -910,6 +911,17 @@ fn size(rows: u16, columns: u16) -> Size {
     Size { rows, columns }
 }
 
+/// The screen a terminal of `size` shows once it has drawn all of `shown`:
+/// the text and how each cell is drawn, and the cursor, as the escape
+/// sequences that draw it again.
+fn drawn(shown: &str, size: Size) -> String {
+    let rows = NonZeroU16::new(size.rows).unwrap();
+    let columns = NonZeroU16::new(size.columns).unwrap();
+    let mut terminal = vt100::Parser::new(rows, columns, 0);
+    terminal.process(shown.as_bytes());
+    terminal.screen().contents_formatted()
+}
+
 // spec(Run): A run without a prompt opens the harness's interactive interface in your terminal.
 // spec(Run): **Terminal output.** Bytes from the guest are filtered before they reach your terminal.
 // spec(Run): Escape sequences that write or read your clipboard (OSC 52), or that make your terminal reply with text the guest chose, such as a window title report, are removed.
@@ -1071,6 +1083,35 @@ fn ap_attach_shares_an_interactive_run_with_a_second_terminal() {
     run.type_line("exit");
     assert_eq!(run.exit_status().code(), Some(STATUS));
     assert_eq!(last.exit_status().code(), Some(STATUS));
+}
+
+// spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
+#[test]
+fn ap_attach_shows_an_interactive_run_s_whole_screen_at_once() {
+    let scratch = scratch("attach-screen");
+    scratch.build("open", &fake(""));
+    let screen = size(24, 80);
+    let mut run = Interactive::start(&scratch, &["open"], screen);
+    run.wait_for_report();
+    let name = only_run(&scratch);
+    // The harness repeats this line unescaped, as a full-screen interface
+    // draws: it clears the screen, draws in places, in color and in reverse
+    // video, and moves the cursor.
+    run.type_line(
+        "\x1b[2J\x1b[3;5Hdrawn \x1b[31mred\x1b[0m\x1b[24;70H\x1b[7mlast row\x1b[0m\x1b[12;40H",
+    );
+    run.wait_for("\x1b[12;40H");
+
+    // The harness draws nothing more, so whatever `ap attach`'s terminal
+    // shows came with the attach.
+    let mut attached = Interactive::attach(&scratch, &name, screen);
+    attached.wait_until("the run's screen", |shown| {
+        drawn(shown, screen) == drawn(&run.screen(), screen)
+    });
+
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+    assert_eq!(attached.exit_status().code(), Some(STATUS));
 }
 
 // spec(ap attach): Only `ap run`'s terminal asks you about a URL that the guest asks to open, and keys from `ap attach` reach the harness while it does.

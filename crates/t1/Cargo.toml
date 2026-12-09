@@ -31,6 +31,8 @@ png = "0.18.1"
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 rustls-graviola = "0.4"
 share = { path = "../share" }
+# What a terminal shows of what it was sent, for the checks of `ap attach`.
+vt100 = { version = "0.18.1", default-features = false }
 
 # The host's own compositor, which `ap`'s window opens on in a check.
 [target.'cfg(target_os = "linux")'.dev-dependencies]

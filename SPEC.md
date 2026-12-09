@@ -743,6 +743,8 @@ reach the harness. For a headless run, it streams the output from then on,
 and sends no input. For a session (see [ap api](#ap-api)), it prints the
 session's log from then on, as `ap logs` prints it, and sends no input.
 
+- When `ap attach` attaches to an interactive run, its terminal shows the
+  harness's whole screen at once, as `ap run`'s terminal shows it.
 - When the run ends, `ap attach` exits with the run's exit status.
 - Ending `ap attach`, for example by closing its terminal, leaves the run
   running.

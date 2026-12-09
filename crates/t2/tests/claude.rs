@@ -435,7 +435,9 @@ fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     assert_eq!(title.as_deref(), Some("echo the tool ran > tool-ran"));
     let id = at(call, &["params", "update", "toolCallId"]);
     assert_eq!(at(&first[1], &["params", "toolCall", "toolCallId"]), id);
-    let options = first[1].get("params").and_then(|params| params.get("options"));
+    let options = first[1]
+        .get("params")
+        .and_then(|params| params.get("options"));
     let options = options.and_then(Value::as_array).unwrap_or_default();
     let options: Vec<String> = (options.iter())
         .filter_map(|option| at(option, &["optionId"]))

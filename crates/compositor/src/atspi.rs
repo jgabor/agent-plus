@@ -7,11 +7,14 @@
 //! of its actions. Every call that the app makes, but Hello, is answered with
 //! an error, as a bus with no registry on it would.
 //!
-//! The app chose every byte that comes back, so a reply that doesn't parse,
-//! a tree past [`MAX_ELEMENTS`], [`MAX_DEPTH`], or [`MAX_TEXT`], an element
-//! with more than [`MAX_ACTIONS`], a message larger than [`MAX_MESSAGE`], and
-//! an app that doesn't finish answering within [`TIME_LIMIT`] are each an
-//! error. An app connects once, so its connection stays after an error.
+//! The app chose every byte that comes back, so a tree is read only up to
+//! the first element that would take it past [`MAX_ELEMENTS`],
+//! [`MAX_DEPTH`], or [`MAX_TEXT`], in the tree's order, which lists each
+//! element before the elements under it. A reply that doesn't parse, a
+//! window's element that alone is past [`MAX_TEXT`], an element with more
+//! than [`MAX_ACTIONS`], a message larger than [`MAX_MESSAGE`], and an app
+//! that doesn't finish answering within [`TIME_LIMIT`] are each an error. An
+//! app connects once, so its connection stays after an error.
 //! What the app sent waits until it parses, a message that is too long is
 //! passed over, and so is a reply that comes after its call gave up. Only
 //! a header that doesn't parse ends the connection, as
@@ -22,6 +25,7 @@
 //! this module does its own I/O on a blocking socket, so no async runtime
 //! runs in the compositor.
 
+use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read, Write};
 use std::mem;
 use std::os::unix::net::UnixStream;
@@ -230,27 +234,68 @@ pub struct Element {
     pub size: Option<(i32, i32)>,
     /// The names of the actions it takes, in the app's order.
     pub actions: Vec<String>,
-    /// The elements under it.
+    /// The elements under it, as many as the tree's limits let in.
     pub children: Vec<Element>,
+    /// How many of the elements under it `children` leaves out.
+    pub unread: usize,
 }
 
-/// What a tree has found so far.
+/// What a tree has found so far: the elements read, and the elements under
+/// them still to read, which come after them in the tree's order.
 struct Found {
     elements: usize,
-    /// The bytes of its IDs, names, and action names.
+    /// The bytes of the IDs, names, and action names of the elements read,
+    /// and of the IDs of those still to read.
     text: usize,
+    /// For each element being read, from the window's element down, the IDs
+    /// of the elements under it still to read, in the app's order.
+    left: Vec<VecDeque<String>>,
 }
 
 impl Found {
-    /// Counts `bytes` more text, which may take the tree past [`MAX_TEXT`].
-    fn text(&mut self, bytes: usize) -> io::Result<()> {
-        self.text += bytes;
-        if self.text > MAX_TEXT {
-            return Err(too_many(format!(
-                "the tree holds more than {MAX_TEXT} bytes of text"
-            )));
+    /// Takes `ids`, the elements under the element just read, as the next
+    /// ones to read, and keeps room only for those of them that fit now.
+    fn push(&mut self, ids: Vec<String>) {
+        self.elements += ids.len();
+        self.text += ids.iter().map(String::len).sum::<usize>();
+        self.left.push(ids.into());
+        self.fit();
+        if let Some(ids) = self.left.last_mut() {
+            ids.shrink_to_fit();
         }
-        Ok(())
+    }
+
+    /// The next element to read under the element being read.
+    fn next(&mut self) -> Option<String> {
+        self.left.last_mut()?.pop_front()
+    }
+
+    /// Counts `bytes` more text of the element just read, and returns
+    /// whether it fits.
+    fn text(&mut self, bytes: usize) -> bool {
+        self.text += bytes;
+        self.fit()
+    }
+
+    /// Leaves out the elements still to read, the last in the tree's order
+    /// first, until the tree is within its limits, and returns whether it
+    /// is. Each one left out comes after an element that would take the
+    /// tree past them, so the read stops before it.
+    fn fit(&mut self) -> bool {
+        while self.elements > MAX_ELEMENTS || self.text > MAX_TEXT {
+            // The last are under the element nearest the window's.
+            let Some(id) = self.left.iter_mut().find_map(VecDeque::pop_back) else {
+                return false;
+            };
+            self.elements -= 1;
+            self.text -= id.len();
+        }
+        true
+    }
+
+    /// Leaves out every element still to read, which stops the read.
+    fn stop(&mut self) {
+        self.left.iter_mut().for_each(VecDeque::clear);
     }
 }
 
@@ -261,6 +306,9 @@ pub struct App {
     buffer: Vec<u8>,
     /// When the call in progress gives up.
     deadline: Instant,
+    /// How long one call of [`App::window`] or [`App::act`] waits for the
+    /// app at most, in all, which is [`TIME_LIMIT`].
+    limit: Duration,
     /// The bytes still to pass over of a message longer than
     /// [`MAX_MESSAGE`].
     skip: usize,
@@ -280,6 +328,7 @@ impl App {
             stream,
             buffer: Vec::new(),
             deadline: Instant::now() + TIME_LIMIT,
+            limit: TIME_LIMIT,
             skip: 0,
             lost: false,
         };
@@ -320,7 +369,7 @@ impl App {
     /// first element under the app's root with that name, as an app names
     /// each of its windows' elements by the window's title.
     pub fn window(&mut self, title: &str) -> io::Result<Element> {
-        self.deadline = Instant::now() + TIME_LIMIT;
+        self.deadline = Instant::now() + self.limit;
         let [children] = self.calls([call(ROOT, ACCESSIBLE, "GetChildren", &())?])?;
         let children = body::<Vec<(String, OwnedObjectPath)>>(&children)?;
         if children.len() > MAX_ELEMENTS {
@@ -334,8 +383,14 @@ impl App {
                 let mut found = Found {
                     elements: 1,
                     text: path.len(),
+                    left: Vec::new(),
                 };
-                return self.element(path.to_string(), 0, &mut found);
+                let window = self.element(path.to_string(), 0, &mut found)?;
+                return window.ok_or_else(|| {
+                    too_many(format!(
+                        "the window's element holds more than {MAX_TEXT} bytes of text"
+                    ))
+                });
             }
         }
         Err(io::Error::new(
@@ -346,7 +401,7 @@ impl App {
 
     /// Asks the element `id` to take the action named `action`.
     pub fn act(&mut self, id: &str, action: &str) -> io::Result<()> {
-        self.deadline = Instant::now() + TIME_LIMIT;
+        self.deadline = Instant::now() + self.limit;
         let names = self.actions(id)?;
         let Some(index) = names.iter().position(|name| name == action) else {
             return Err(io::Error::new(
@@ -365,25 +420,39 @@ impl App {
     }
 
     /// Reads the element `id`, `depth` levels under the window's element,
-    /// and the elements under it. `found` counts this one, and its ID.
-    fn element(&mut self, id: String, depth: usize, found: &mut Found) -> io::Result<Element> {
-        let (mut element, paths) = self.one(id, depth, found)?;
-        element.children = paths
-            .into_iter()
-            .map(|path| self.element(path, depth + 1, found))
-            .collect::<io::Result<_>>()?;
-        Ok(element)
-    }
-
-    /// Reads the element `id` without the elements under it, and returns
-    /// their IDs. What the app sent drops here, before they are read, so each
-    /// level of the tree holds only what `found` counts.
-    fn one(
+    /// and the elements under it, up to the first element that doesn't fit
+    /// in the tree's limits, which stops the read. `found` counts this one,
+    /// and its ID. Returns `None` when this one is that first element.
+    fn element(
         &mut self,
         id: String,
         depth: usize,
         found: &mut Found,
-    ) -> io::Result<(Element, Vec<String>)> {
+    ) -> io::Result<Option<Element>> {
+        let Some((mut element, ids)) = self.one(id, found)? else {
+            return Ok(None);
+        };
+        let under = ids.len();
+        if depth == MAX_DEPTH && under > 0 {
+            // The first element under it is too deep.
+            found.stop();
+        } else {
+            found.push(ids);
+            // An element that doesn't fit leaves none still to read.
+            while let Some(id) = found.next() {
+                element.children.extend(self.element(id, depth + 1, found)?);
+            }
+            found.left.pop();
+        }
+        element.unread = under - element.children.len();
+        Ok(Some(element))
+    }
+
+    /// Reads the element `id` without the elements under it, and returns
+    /// their IDs, or `None` when it doesn't fit in the tree's limits. What
+    /// the app sent drops here, and `found` keeps only the IDs that fit, so
+    /// the tree holds only what `found` counts.
+    fn one(&mut self, id: String, found: &mut Found) -> io::Result<Option<(Element, Vec<String>)>> {
         // The calls for the `Component` and `Action` interfaces go too, so
         // that most elements take one round trip. An element without one of
         // them answers its call with an error, which is passed over.
@@ -399,20 +468,7 @@ impl App {
         let role = body::<u32>(&role)?;
         let role = ROLES.get(role as usize).copied().unwrap_or("unknown");
         let name = property::<String>(&name)?;
-        found.text(name.len())?;
         let children = body::<Vec<(String, OwnedObjectPath)>>(&children)?;
-        found.elements += children.len();
-        if found.elements > MAX_ELEMENTS {
-            return Err(too_many(format!(
-                "the tree holds more than {MAX_ELEMENTS} elements"
-            )));
-        }
-        if !children.is_empty() && depth == MAX_DEPTH {
-            return Err(too_many(format!(
-                "the tree is more than {MAX_DEPTH} levels deep"
-            )));
-        }
-        found.text(children.iter().map(|(_, path)| path.len()).sum())?;
         let (position, size) = if interfaces.iter().any(|i| i == COMPONENT) {
             let (x, y, width, height) = body::<(i32, i32, i32, i32)>(&extents)?;
             (Some((x, y)), Some((width, height)))
@@ -424,7 +480,9 @@ impl App {
         } else {
             Vec::new()
         };
-        found.text(actions.iter().map(String::len).sum())?;
+        if !found.text(name.len() + actions.iter().map(String::len).sum::<usize>()) {
+            return Ok(None);
+        }
         let element = Element {
             id,
             role: role.to_owned(),
@@ -433,11 +491,12 @@ impl App {
             size,
             actions,
             children: Vec::new(),
+            unread: 0,
         };
         // A reference also names the app's connection to a bus, and there is
         // none here.
         let paths = children.into_iter().map(|(_, path)| path.to_string());
-        Ok((element, paths.collect()))
+        Ok(Some((element, paths.collect())))
     }
 
     /// The names of the actions that the element `id` takes, by their
@@ -854,6 +913,7 @@ pub(crate) mod tests {
             size: Some((80, 30)),
             actions: vec!["click".to_owned(), "press".to_owned()],
             children: Vec::new(),
+            unread: 0,
         };
         let panel = Element {
             id: PANEL.to_owned(),
@@ -863,6 +923,7 @@ pub(crate) mod tests {
             size: None,
             actions: Vec::new(),
             children: Vec::new(),
+            unread: 0,
         };
         let window = Element {
             id: WINDOW.to_owned(),
@@ -872,6 +933,7 @@ pub(crate) mod tests {
             size: Some((640, 480)),
             actions: Vec::new(),
             children: vec![button, panel],
+            unread: 0,
         };
         assert_eq!(app.window("Demo").unwrap(), window);
     }
@@ -906,44 +968,127 @@ pub(crate) mod tests {
         assert_eq!(acted.recv().unwrap(), 0);
     }
 
+    // spec(OS): When a tree has more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, `ui_tree` returns the elements that come before the first one that would take it past one of those limits, in the order its JSON lists them.
+    // spec(OS): An element whose `children` leaves out some of the elements under it has `unread` too, the number that it leaves out.
     #[test]
-    fn a_tree_with_more_elements_than_the_limit_is_an_error() {
+    fn a_tree_past_the_element_limit_is_read_up_to_the_first_element_that_does_not_fit() {
+        // The panel's last child is the first element past the limit, and the
+        // button after the panel comes after it.
         let root = Node {
-            children: vec![BUTTON; MAX_ELEMENTS],
+            children: vec![PANEL, BUTTON],
             ..Node::default()
         };
-        let (mut app, _served, _) = serve(&[(WINDOW, root), (BUTTON, Node::default())]);
-        let error = app.window("").unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
+        let panel = Node {
+            children: vec![BUTTON; MAX_ELEMENTS - 1],
+            ..Node::default()
+        };
+        let objects = [(WINDOW, root), (PANEL, panel), (BUTTON, Node::default())];
+        let (mut app, _served, _) = serve(&objects);
+        // A guard against a hang, far past the second that this read takes,
+        // so that a busy machine can't make it late.
+        app.limit = Duration::from_secs(60);
+        let window = app.window("").unwrap();
+        let [panel] = &window.children[..] else {
+            panic!("{:?}", window.children);
+        };
+        assert_eq!(window.unread, 1);
+        assert_eq!(panel.id, PANEL);
+        assert_eq!(panel.children.len(), MAX_ELEMENTS - 2);
+        assert_eq!(panel.unread, 1);
     }
 
+    // spec(OS): When a tree has more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, `ui_tree` returns the elements that come before the first one that would take it past one of those limits, in the order its JSON lists them.
+    // spec(OS): An element whose `children` leaves out some of the elements under it has `unread` too, the number that it leaves out.
     #[test]
-    fn a_tree_deeper_than_the_limit_is_an_error() {
-        // The element is its own child, so the tree never ends.
+    fn a_tree_past_the_depth_limit_is_read_up_to_the_first_element_too_deep() {
+        // The element is its own child, between two buttons, so the tree
+        // never ends.
         let looped = Node {
-            children: vec![WINDOW],
+            children: vec![BUTTON, WINDOW, BUTTON],
             ..Node::default()
         };
-        let (mut app, _served, _) = serve(&[(WINDOW, looped)]);
-        let error = app.window("").unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
-        assert!(error.to_string().contains("levels deep"), "{error}");
+        let (mut app, _served, _) = serve(&[(WINDOW, looped), (BUTTON, Node::default())]);
+        let mut element = app.window("").unwrap();
+        // Each level leaves out its last button, which comes after the first
+        // element too deep, though it isn't too deep itself.
+        for _ in 0..MAX_DEPTH {
+            assert_eq!(element.unread, 1);
+            let [button, child] = <[Element; 2]>::try_from(element.children).unwrap();
+            assert_eq!(button.id, BUTTON);
+            element = child;
+        }
+        // The element 64 levels under the window's has only elements too deep
+        // under it.
+        assert_eq!(element.children, []);
+        assert_eq!(element.unread, 3);
+    }
+
+    // spec(OS): When a tree has more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, `ui_tree` returns the elements that come before the first one that would take it past one of those limits, in the order its JSON lists them.
+    // spec(OS): An element whose `children` leaves out some of the elements under it has `unread` too, the number that it leaves out.
+    #[test]
+    fn a_tree_past_the_text_limit_is_read_up_to_the_first_element_that_does_not_fit() {
+        // The window's element and the button hold the text, `MAX_TEXT` bytes
+        // and `extra` more with the elements' IDs. Returns the IDs that the
+        // window's element has under it, and its `unread`.
+        let read = |extra: usize| {
+            let ids = WINDOW.len() + 2 * PANEL.len() + BUTTON.len();
+            let name = "x".repeat(MAX_TEXT / 2).leak();
+            let root = Node {
+                name,
+                children: vec![PANEL, BUTTON, PANEL],
+                ..Node::default()
+            };
+            let button = Node {
+                name: "x".repeat(MAX_TEXT - name.len() - ids + extra).leak(),
+                ..Node::default()
+            };
+            let objects = [(WINDOW, root), (BUTTON, button), (PANEL, Node::default())];
+            let (mut app, _served, _) = serve(&objects);
+            let window = app.window(name).unwrap();
+            let read: Vec<String> = window.children.into_iter().map(|child| child.id).collect();
+            (read, window.unread)
+        };
+        // At the limit, the whole tree fits.
+        let (ids, unread) = read(0);
+        assert_eq!(ids, [PANEL, BUTTON, PANEL]);
+        assert_eq!(unread, 0);
+        // A byte past it, the last panel is the first element that doesn't fit.
+        let (ids, unread) = read(1);
+        assert_eq!(ids, [PANEL, BUTTON]);
+        assert_eq!(unread, 1);
+        // Then the button, so the panel after it is left out, though it
+        // would fit.
+        let (ids, unread) = read(PANEL.len() + 1);
+        assert_eq!(ids, [PANEL]);
+        assert_eq!(unread, 2);
     }
 
     #[test]
-    fn a_tree_with_more_text_than_the_limit_is_an_error() {
-        // Each name fits in a message, but not both in a tree.
-        let name = "x".repeat(MAX_TEXT / 2 + 1).leak();
+    fn a_tree_keeps_room_only_for_the_elements_still_to_read_that_fit() {
+        let mut found = Found {
+            elements: 1,
+            text: 0,
+            left: Vec::new(),
+        };
+        // Ten times as many as fit, which one message can hold.
+        found.push(vec![String::new(); 10 * MAX_ELEMENTS]);
+        let ids = &found.left[0];
+        assert_eq!(ids.len(), MAX_ELEMENTS - 1);
+        assert!(ids.capacity() < 2 * MAX_ELEMENTS, "{}", ids.capacity());
+    }
+
+    // spec(OS): A window whose element alone holds more than a mebibyte of text is a tool error, and so is an element that takes more than 32 actions, or an app that doesn't finish answering within 5 seconds.
+    #[test]
+    fn a_window_whose_element_alone_holds_more_text_than_the_limit_is_an_error() {
+        // Its name and its action's name each fit in a message, but not both
+        // in a tree.
+        let name = "x".repeat(MAX_TEXT / 2).leak();
         let root = Node {
             name,
-            children: vec![BUTTON],
+            actions: vec![name],
             ..Node::default()
         };
-        let button = Node {
-            name,
-            ..Node::default()
-        };
-        let (mut app, _served, _) = serve(&[(WINDOW, root), (BUTTON, button)]);
+        let (mut app, _served, _) = serve(&[(WINDOW, root)]);
         let error = app.window(name).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
         assert!(error.to_string().contains("text"), "{error}");

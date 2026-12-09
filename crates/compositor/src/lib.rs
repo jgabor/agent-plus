@@ -991,8 +991,9 @@ fn answer(request: ToCompositor, handle: &Handle) -> Option<Vec<FromCompositor>>
 
 /// `element`'s tree as JSON: an object with its `id`, `role`, `name`,
 /// `x`, `y`, `width`, and `height` on the screen, when it has a place, its
-/// `actions`, and its `children`, each an object of the same kind. `origin`
-/// is where the window's surface has its top left corner on the screen.
+/// `actions`, its `children`, each an object of the same kind, and
+/// `unread`, when `children` leaves some out. `origin` is where the
+/// window's surface has its top left corner on the screen.
 fn tree_json(element: &Element, origin: Point<i32, Logical>) -> String {
     let place = match (element.position, element.size) {
         (Some((x, y)), Some((width, height))) => format!(
@@ -1006,8 +1007,12 @@ fn tree_json(element: &Element, origin: Point<i32, Logical>) -> String {
     let children: Vec<String> = (element.children.iter())
         .map(|child| tree_json(child, origin))
         .collect();
+    let unread = match element.unread {
+        0 => String::new(),
+        unread => format!(r#","unread":{unread}"#),
+    };
     format!(
-        r#"{{"id":{},"role":{},"name":{},{place}"actions":[{}],"children":[{}]}}"#,
+        r#"{{"id":{},"role":{},"name":{},{place}"actions":[{}],"children":[{}]{unread}}}"#,
         json::string(&element.id),
         json::string(&element.role),
         json::string(&element.name),
@@ -2271,6 +2276,7 @@ mod tests {
             size: place.map(|_| (80, 30)),
             actions: vec!["press".to_owned()],
             children,
+            unread: 0,
         };
         let tree = element(
             "/a/1",
@@ -2284,6 +2290,38 @@ mod tests {
                 r#""x":110,"y":15,"width":80,"height":30,"actions":["press"],"children":["#,
                 r#"{"id":"/a/2","role":"push button","name":"Say \"hi\"","#,
                 r#""actions":["press"],"children":[]}]}"#,
+            )
+        );
+    }
+
+    // spec(OS): An element whose `children` leaves out some of the elements under it has `unread` too, the number that it leaves out.
+    #[test]
+    fn an_element_that_leaves_out_elements_under_it_says_how_many() {
+        let element = |id: &str, children, unread| Element {
+            id: id.to_owned(),
+            role: "panel".to_owned(),
+            name: String::new(),
+            position: None,
+            size: None,
+            actions: Vec::new(),
+            children,
+            unread,
+        };
+        let tree = element(
+            "/a/1",
+            vec![
+                element("/a/2", Vec::new(), 0),
+                element("/a/3", Vec::new(), 3),
+            ],
+            1,
+        );
+        assert_eq!(
+            tree_json(&tree, (0, 0).into()),
+            concat!(
+                r#"{"id":"/a/1","role":"panel","name":"","actions":[],"children":["#,
+                r#"{"id":"/a/2","role":"panel","name":"","actions":[],"children":[]},"#,
+                r#"{"id":"/a/3","role":"panel","name":"","actions":[],"children":[],"unread":3}"#,
+                r#"],"unread":1}"#,
             )
         );
     }

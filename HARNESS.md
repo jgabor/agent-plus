@@ -1428,9 +1428,9 @@ own PR fails that PR, as it would alone. Each other PR that the batch didn't
 merge shows `Waiting: the merge slot` again. The queued run of a PR that the
 batch merged says so, and exits 0.
 
-The batch splits when its proof fails, when merging one of its PRs accepts
-something, or when the compositor's layer needs a new build, which only a PR's
-own run publishes. The merge then notes the head of each other PR, gives each
+The batch splits when its proof fails or stops with an error, when merging one
+of its PRs accepts something, or when the compositor's layer needs a new
+build, which only a PR's own run publishes. The merge then notes the head of each other PR, gives each
 back `Waiting: the merge slot`, and proves its own PR alone, in the same hold
 of the slot. Each other PR's own run proves it alone later, and it joins no
 batch at that head again.

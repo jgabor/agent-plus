@@ -49,6 +49,9 @@ pub const GOING: u8 = b'g';
 /// Set in the worker that a merge runs in, to the id of the worker's parent,
 /// or of the xtask of `main` that the worker runs, which names itself.
 const WORKER_OF: &str = "XTASK_MERGE_WORKER_OF";
+/// What a PR shows on GitHub while its run waits for the merge slot, as
+/// when a refresh queues it, or a batch gives it back.
+pub const SLOT_WAIT: &str = "Waiting: the merge slot";
 /// Set on the supervisor that a merge starts in a session of its own.
 const SUPERVISOR: &str = "XTASK_MERGE_SUPERVISOR";
 /// Set in a merge that runs the xtask of `main`, to that `main`.
@@ -227,19 +230,19 @@ fn sequence(
     if !rebase(&tree.path, &fetched.main)? {
         return unproven("the branch doesn't rebase onto `main`. Rebase it by hand, and push it");
     }
+    let rebased = head(&tree.path)?;
+    let leading = Scoring {
+        number,
+        issue,
+        mode,
+        thread,
+        pr: &pr,
+        actions: &actions,
+        gated: &rebased,
+        kept: kept.as_ref(),
+        slot: Some(&slot),
+    };
     if mode == Mode::Merge {
-        let led = head(&tree.path)?;
-        let scoring = Scoring {
-            number,
-            issue,
-            mode,
-            thread,
-            pr: &pr,
-            actions: &actions,
-            gated: &led,
-            kept: None,
-            slot: Some(&slot),
-        };
         let leader = batch::Leader {
             root: &root,
             tree: &tree.path,
@@ -248,7 +251,7 @@ fn sequence(
             slot: &slot,
             main: &fetched.main,
             head: &fetched.branch,
-            scoring: &scoring,
+            scoring: &leading,
         };
         if let Some(verdict) = leader.run()? {
             return Ok(verdict);
@@ -262,17 +265,11 @@ fn sequence(
         &pr.head_ref,
         &fetched.branch,
     )?;
+    // The layer's pin can add a commit.
     let gated = head(&tree.path)?;
     let scoring = Scoring {
-        number,
-        issue,
-        mode,
-        thread,
-        pr: &pr,
-        actions: &actions,
         gated: &gated,
-        kept: kept.as_ref(),
-        slot: Some(&slot),
+        ..leading
     };
     // The lint is the first check that takes long.
     status.proving("lint");
@@ -959,6 +956,12 @@ impl Status {
         said.open = false;
         said.decided();
         Ok(())
+    }
+
+    /// Notes the verdict that a batch posted on another PR, as `passed` does
+    /// on this one.
+    fn decided(&self) {
+        self.said().decided();
     }
 }
 
@@ -2426,10 +2429,12 @@ pub fn prove_here(pr: &str, mode: &str, keep: Option<&str>) -> Result<Verdict, P
 
 /// A batch: a `merge` that holds the slot proves up to 3 queued merges with
 /// its own PR, in one proof, and squashes each in queue order, as HARNESS.md's
-/// merge sequence says. Whether a PR may join is for `accepts::joins` to say.
+/// merge sequence says. Whether a PR's level may join is for `accepts::joins`
+/// to say. This takes only `merge`s, at most 3, and never one at a head where
+/// a batch split.
 mod batch {
     use super::{
-        Early, GATE, Status, again, changed_during_proof, commit_record, costs,
+        Early, GATE, SLOT_WAIT, Status, again, changed_during_proof, commit_record, costs,
         drop_earlier_record, fetch_main, head, post_gate, push, rebase, refuse, report_slot,
         resolve, run_url, green, tell_supervisor, wanted_layer,
     };
@@ -2445,8 +2450,6 @@ mod batch {
     /// Where a split notes the head of each PR it gave back, by PR, among the
     /// locks that every worktree shares.
     const SPLIT: &str = "merge-split";
-    /// What a PR that a batch doesn't merge shows again.
-    const WAITING: &str = "Waiting: the merge slot";
 
     /// The `merge` in the slot, whose PR leads a batch. Its PR is rebased onto
     /// `main` at the head of `tree`.
@@ -2507,10 +2510,17 @@ mod batch {
             let shown = Shown::new(self.gh, number, &joined);
             self.status.proving("lint");
             let starting = |check: &str| self.status.proving(check);
-            let proofs = match prove(self.tree, &stack, &starting, &tell_supervisor)? {
-                Ok(proofs) => proofs,
-                Err(failed) => {
+            // An error can come of another PR's level too, so it splits the
+            // batch as a failure does, and the leader's PR alone meets it again
+            // if it is its own.
+            let proofs = match prove(self.tree, &stack, &starting, &tell_supervisor) {
+                Ok(Ok(proofs)) => proofs,
+                Ok(Err(failed)) => {
                     let why = format!("its proof failed: {}", failed.join(", "));
+                    return self.split(&joined, Some(shown), &why);
+                }
+                Err(Problem(error)) => {
+                    let why = format!("its proof stopped: {error}");
                     return self.split(&joined, Some(shown), &why);
                 }
             };
@@ -2732,14 +2742,16 @@ mod batch {
             if let Some(why) = again(|| changed_during_proof(self.gh, self.root, scoring, below))? {
                 return Ok(Err(why));
             }
-            let other = at.checked_sub(1);
-            let rebased = match other {
+            // Its place among the others, unless it is the leader's PR, which
+            // is first. The PR below it is then at `joiner` in `stack`.
+            let joiner = at.checked_sub(1);
+            let rebased = match joiner {
                 None => {
                     reset(self.tree, scoring.gated)?;
                     scoring.gated.to_string()
                 }
-                Some(under) => {
-                    let level = (stack[under].gated, scoring.gated);
+                Some(joiner) => {
+                    let level = (stack[joiner].gated, scoring.gated);
                     match onto(self.tree, below, level, records)? {
                         Ok(rebased) => rebased,
                         Err(why) => return Ok(Err(why)),
@@ -2748,11 +2760,11 @@ mod batch {
             };
             record.rebased(&rebased, below, batch.clone());
             let recorded = commit_record(self.tree, &rebased, &record)?;
-            let lease = other.map_or(self.head, |under| joined[under].head.as_str());
+            let lease = joiner.map_or(self.head, |joiner| joined[joiner].head.as_str());
             push(self.tree, &scoring.pr.head_ref, lease)?;
-            match other {
+            match joiner {
                 None => self.status.on(&recorded),
-                Some(under) => shown.moved(under, &recorded),
+                Some(joiner) => shown.moved(joiner, &recorded),
             }
             if at + 1 == stack.len() {
                 // A squash takes this tree, and a bench whose base it is
@@ -2760,18 +2772,22 @@ mod batch {
                 bench::keep_candidate(self.tree, &batch.top, self.main, &recorded);
             }
             let said = green(&record);
-            match other {
+            match joiner {
                 None => self.status.passed(&said)?,
-                Some(_) => again(|| {
-                    let link = run_url();
-                    let posted = Some(said.as_str());
-                    (self.gh).post_status(&recorded, GATE, "success", posted, link.as_deref())
-                })?,
+                Some(_) => {
+                    again(|| {
+                        let link = run_url();
+                        let posted = Some(said.as_str());
+                        (self.gh).post_status(&recorded, GATE, "success", posted, link.as_deref())
+                    })?;
+                    // The next merge's `handoff` counts from its verdict.
+                    self.status.decided();
+                }
             }
             let number = scoring.number;
             self.gh.merge_pr(number, &recorded, self.slot)?;
-            if let Some(under) = other {
-                shown.merged(under);
+            if let Some(joiner) = joiner {
+                shown.merged(joiner);
             }
             merged(self.root, number);
             println!("merge: PR {number} merged at {recorded}");
@@ -2783,7 +2799,7 @@ mod batch {
         fn squashed(&self, below: &str, recorded: &str) -> Result<Result<String, String>, Problem> {
             let main = fetch_main(self.root)?;
             let parent = resolve(self.root, &format!("{main}~1"))?;
-            let tree_of = |commit: &str| resolve(self.root, &format!("{commit}^{{tree}}"));
+            let tree_of = |commit: &str| bench::tree_of(self.root, commit);
             if parent != below || tree_of(&main)? != tree_of(recorded)? {
                 return Ok(Err(format!(
                     "`main` is {main}, which isn't the squash of {recorded} onto {below}"
@@ -2880,7 +2896,7 @@ mod batch {
     impl Drop for Shown<'_> {
         fn drop(&mut self) {
             for head in self.heads.iter().flatten() {
-                post_gate(self.gh, head, "pending", WAITING);
+                post_gate(self.gh, head, "pending", SLOT_WAIT);
             }
         }
     }

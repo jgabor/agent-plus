@@ -1403,7 +1403,7 @@ pub fn proves_with_its_own(tree: &Path, main: &str, mode: Mode) -> Result<bool, 
 mod tests {
     use super::{
         BENCHED, Band, Listed, Mode, NOT_BENCHED, Posted, Scoring, Stack, UNTESTED, acceptance,
-        acceptances, affects_a_budget, approved, covers, over_band, prove, unapproved,
+        acceptances, affects_a_budget, approved, covers, joins, over_band, prove, unapproved,
     };
     use crate::Problem;
     use crate::forge::PullRequest;
@@ -2003,6 +2003,69 @@ mod tests {
         assert_eq!(
             refused("stack-two-benchers", &levels),
             "PRs 11 and 12 each can change a budget, so what the top of their stack measures can't be pinned on either. Prove them apart"
+        );
+    }
+
+    /// Each PR's body, which declares that it raises no count.
+    const NO_HILL: &str = "Hill: none, a test";
+    const DOCS: &[(&str, &str)] = &[("docs.txt", "docs\n")];
+
+    /// Why the top of the stack of `levels`, each PR of which has `body`,
+    /// doesn't join the PRs below it, if it doesn't.
+    fn joining(name: &str, levels: &[&[(&str, &str)]], body: &str) -> Option<String> {
+        let (tree, gated) = stack_of(name, levels);
+        let pr = PullRequest {
+            body: body.to_string(),
+            ..pull_request()
+        };
+        joins(&tree, &merging(&pr, &gated)).unwrap()
+    }
+
+    /// On the level below it, a PR joins only if its own run would prove it
+    /// there: it doesn't wait for the owner, and its `Hill:` line passes. And
+    /// it doesn't change the xtask that proves it, which its own run proves
+    /// twice. A PR alone that does can't lead a batch.
+    #[test]
+    fn a_pr_joins_a_batch_only_where_its_own_run_would_prove_it() {
+        let notes: &[(&str, &str)] = &[("notes.txt", "notes\n")];
+        assert_eq!(joining("joins", &[DOCS, notes], NO_HILL), None);
+        let workflow: &[(&str, &str)] = &[(".github/workflows/x.yml", "on: push\n")];
+        assert_eq!(
+            joining("joins-owner", &[DOCS, workflow], NO_HILL).as_deref(),
+            Some("on the level below it, it fails `owner`")
+        );
+        let tests: &[(&str, &str)] = &[("xtask/tests/x.rs", "\n")];
+        assert_eq!(joining("joins-tests", &[DOCS, tests], NO_HILL), None);
+        assert_eq!(
+            joining("joins-hill", &[DOCS, tests], "").as_deref(),
+            Some("on the level below it, it fails `hill-line`")
+        );
+        let xtask: &[(&str, &str)] = &[("xtask/src/x.rs", "\n")];
+        let twice = "it changes `xtask/` outside `xtask/tests/`, so it is proven twice";
+        assert_eq!(
+            joining("joins-xtask", &[DOCS, xtask], NO_HILL).as_deref(),
+            Some(twice)
+        );
+        assert_eq!(
+            joining("joins-alone", &[xtask], NO_HILL).as_deref(),
+            Some(twice)
+        );
+    }
+
+    /// The two would write one record, which is named by its issue.
+    #[test]
+    fn a_pr_that_closes_the_issue_of_a_pr_below_it_doesnt_join() {
+        let notes: &[(&str, &str)] = &[("notes.txt", "notes\n")];
+        let (tree, gated) = stack_of("joins-issue", &[DOCS, notes]);
+        let pr = PullRequest {
+            body: NO_HILL.to_string(),
+            ..pull_request()
+        };
+        let mut stack = merging(&pr, &gated);
+        stack[1].issue = stack[0].issue;
+        assert_eq!(
+            joins(&tree, &stack).unwrap().as_deref(),
+            Some("it closes issue 21, as a PR before it does")
         );
     }
 }

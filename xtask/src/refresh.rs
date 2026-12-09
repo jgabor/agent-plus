@@ -75,7 +75,7 @@ pub fn run() -> Result<Verdict, Problem> {
         };
         let mut slot = lock::merge_slot(&root, Some(&waiter), || {
             if let Some(head) = queued {
-                merge::post_gate(&gh, head, "pending", "Waiting: the merge slot");
+                merge::post_gate(&gh, head, "pending", merge::SLOT_WAIT);
             }
             eprintln!(
                 "refresh: PR {} waits for the merge slot, which another run holds",

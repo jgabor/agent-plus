@@ -346,18 +346,23 @@ journey step names the floor it needs with its `floor` field in
 | T3 | A real model turn, on the cheapest model | Nightly, and before a release | Yes |
 | Bench | Budgets, against the base build | Changes that can affect a budget, and nightly | No |
 
-**Paid checks (T3).** They run on a Claude Console workspace and an OpenAI
-project used only for them, each with a monthly spend limit the owner sets.
-The providers enforce the limits, so no program here can pass them. Each key
-is scoped to its workspace or project, with an expiry. The nightly job gives
-a step marked `spend` its provider's key and no other, the way a user's
-`AUTH key` run gets it. It reads the Anthropic key
-from `~/.config/agent-plus/paid-checks/anthropic-api-key`, and gives it as
+**Paid checks (T3).** They run on a Claude Console workspace, an OpenAI
+project, and a Google Cloud project, each used only for them, and each with
+a monthly spend limit the owner sets. Google's is the project's spend cap in
+Google AI Studio. The providers enforce the limits, so no program here can
+pass them. Each key is scoped to its workspace or project, and the Anthropic
+and OpenAI keys have an expiry. The nightly job gives a step marked `spend`
+its provider's key and no other, the way a user's `AUTH key` run gets it. It
+reads the Anthropic key from
+`~/.config/agent-plus/paid-checks/anthropic-api-key`, and gives it as
 `ANTHROPIC_API_KEY`. It reads the OpenAI key from
 `~/.config/agent-plus/paid-checks/openai-api-key`, and gives it only to step
-13, as `CODEX_API_KEY`. Nothing prints a key. Without its file, a step
-doesn't run. Claude Code runs on Haiku 5.5, `claude-haiku-5-5`, and Codex on
-GPT-6 Luna, `gpt-6-luna`, the cheapest model that each harness lists.
+13, as `CODEX_API_KEY`. It reads the Gemini API key from
+`~/.config/agent-plus/paid-checks/google-api-key`, and gives it to a step
+that sets `provider = "google"`, as `GEMINI_API_KEY`. Nothing prints a key.
+Without its file, a step doesn't run. Claude Code runs on Haiku 5.5,
+`claude-haiku-5-5`, and Codex on GPT-6 Luna, `gpt-6-luna`, the cheapest
+model that each harness lists.
 
 T1 and T2 checks live in the packages `t1` and `t2`, so T0 leaves them out.
 T0 lints the whole workspace twice: once for Linux, and once for
@@ -715,7 +720,7 @@ script = "harness/journey/03-boot.sh"
 
 A step can also set `floor = "floor_guest_host"`, or `spend = true`. A step
 that spends gets the Anthropic key, unless it also sets
-`provider = "openai"`.
+`provider = "openai"` or `provider = "google"`.
 
 The `[[milestone]]` tables are in roadmap order. `summary` says what a user
 can do when the milestone is done, in words that need no knowledge of the
@@ -1837,9 +1842,12 @@ start to fail on timing, lower the worker slots on Linux, first back to 5.
   `systemctl --user daemon-reload`.
 - Set up the [paid checks](#check-tiers): create the Claude Console workspace
   and its monthly spend limit, a service account scoped to it, and a key with
-  an expiry. Do the same with an OpenAI project. Put the keys in
-  `~/.config/agent-plus/paid-checks/anthropic-api-key` and
-  `~/.config/agent-plus/paid-checks/openai-api-key` on the machine that runs
+  an expiry. Do the same with an OpenAI project. Make a Gemini API key in
+  Google AI Studio, in a Google Cloud project of its own, and set that
+  project's monthly spend cap. Put the keys in
+  `~/.config/agent-plus/paid-checks/anthropic-api-key`,
+  `~/.config/agent-plus/paid-checks/openai-api-key`, and
+  `~/.config/agent-plus/paid-checks/google-api-key` on the machine that runs
   the nightly job, readable only by you. Never commit or paste them.
 - Answer `answer-needed` issues. The owner can set or clear `land-needed` and
   `answer-needed` on the issue or on the open PR that closes it. A workflow

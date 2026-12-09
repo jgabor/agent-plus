@@ -645,8 +645,8 @@ fn a_mistyped_spend_is_a_problem() {
         ),
         (
             "provider-name",
-            "spend = true\nprovider = \"google\"",
-            "neither",
+            "spend = true\nprovider = \"mistral\"",
+            "isn't \"anthropic\", \"openai\", or \"google\"",
         ),
         (
             "provider-type",

@@ -2,7 +2,10 @@
 //! leave them out.
 
 use std::io::{self, ErrorKind};
-use std::net::{Ipv4Addr, TcpListener, UdpSocket};
+#[cfg(target_os = "linux")]
+use std::net::Ipv4Addr;
+use std::net::{TcpListener, UdpSocket};
+#[cfg(target_os = "linux")]
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -100,6 +103,7 @@ fn one_port_after(
 /// `SO_REUSEADDR`, so `ap`'s listener, which sets it too, can bind the port
 /// while the socket holds it. A socket that isn't shared binds no port that
 /// another socket holds, and no other socket can bind its port.
+#[cfg(target_os = "linux")]
 pub fn reserve(port: u16, shared: bool) -> io::Result<(OwnedFd, u16)> {
     // SAFETY: a plain call, whose result is checked.
     let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };

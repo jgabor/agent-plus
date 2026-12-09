@@ -16,8 +16,10 @@
 //! `agent_thought_chunk`. Each tool call, a subagent's too, becomes a
 //! `tool_call` when the model makes it, and a `tool_call_update` that
 //! holds its result when it ends. A call to `Edit`, `Write`, or
-//! `NotebookEdit` holds a `diff` of its file, and a call that fails holds
-//! only its error. A call to `TodoWrite`, `TaskCreate`, or `TaskUpdate`
+//! `NotebookEdit` ends with a `diff` of its file, and a call that fails
+//! holds only its error. `Edit`'s starts with the text it replaces, and the
+//! others' with none, because a `diff` with no old text is a new file, and
+//! only the end says what `Write` replaced. A call to `TodoWrite`, `TaskCreate`, or `TaskUpdate`
 //! becomes a `plan` instead, once it succeeds, with each entry's priority
 //! `medium`. A `result` answers the prompt with its stop reason, or with an
 //! error that holds Claude Code's message.
@@ -47,6 +49,11 @@ const DECLINED: &str = "ap can ask its client only for a yes or a no, so it decl
 
 /// What Claude Code's model reads when the client refuses a tool call.
 const REFUSED: &str = "The user refused this tool call";
+
+/// What Claude Code's model reads when `ap` can't pass a question about a
+/// tool call, or its answer, on.
+const UNSENT: &str =
+    "ap couldn't pass this question or its answer on, so it refused this tool call";
 
 /// The driver for Claude Code.
 pub struct Claude {
@@ -162,7 +169,7 @@ impl Claude {
                 id: Id::Number(id),
                 result,
             }) => match self.asked.remove(&id) {
-                Some(asked) => vec![answered(asked, result)],
+                Some(asked) => answered(asked, result).into_iter().collect(),
                 None => Vec::new(),
             },
             _ => Vec::new(),
@@ -448,7 +455,7 @@ impl Claude {
             }),
         };
         let Some(sent) = to_host(&ask(full)).or_else(|| to_host(&ask(bare))) else {
-            return to_harness(&success(request_id, deny(REFUSED)))
+            return to_harness(&success(request_id, deny(UNSENT)))
                 .into_iter()
                 .collect();
         };
@@ -486,16 +493,12 @@ fn started(id: &str, tool: &str, input: &Value) -> ToolCall {
         ),
         _ => (tool.to_owned(), ToolKind::Other),
     };
-    let diff = |old_text: Option<&str>, new_text: Option<&str>| {
-        Some(ToolContent::Diff {
-            path: path?.to_owned(),
-            old_text: old_text.map(str::to_owned),
-            new_text: new_text?.to_owned(),
-        })
-    };
-    let content = match tool {
-        "Edit" => diff(field("old_string"), field("new_string")),
-        "Write" => diff(None, field("content")),
+    let content = match (tool, path, field("old_string"), field("new_string")) {
+        ("Edit", Some(path), Some(old), Some(new)) => Some(ToolContent::Diff {
+            path: path.to_owned(),
+            old_text: Some(old.to_owned()),
+            new_text: new.to_owned(),
+        }),
         _ => None,
     };
     let line = (input.get("offset"))
@@ -634,7 +637,7 @@ fn user_message(prompt: &[Content]) -> Vec<u8> {
 }
 
 /// Claude Code's answer to its question `asked`, from the host's answer.
-fn answered(asked: Asked, result: Result<Value, Error>) -> Out {
+fn answered(asked: Asked, result: Result<Value, Error>) -> Option<Out> {
     let chosen = result.map(|result| Answer::read(Method::RequestPermission, &result));
     let chosen = match chosen {
         Ok(Ok(Answer::RequestPermission(Outcome::Selected(option)))) => {
@@ -655,9 +658,10 @@ fn answered(asked: Asked, result: Result<Value, Error>) -> Out {
         Some(OptionKind::AllowAlways) => allow(Some(asked.suggestions.clone())),
         _ => deny(REFUSED),
     };
-    // Claude Code's own request nests no deeper than a line can.
-    let line = json::line(&success(&asked.request, response)).unwrap_or_default();
-    Out::Harness(format!("{line}\n").into_bytes())
+    // The input is a level deeper in the answer than in Claude Code's
+    // request, so an input that only just fit there is refused.
+    to_harness(&success(&asked.request, response))
+        .or_else(|| to_harness(&success(&asked.request, deny(UNSENT))))
 }
 
 /// A deny that lets the turn go on, with what the model reads.

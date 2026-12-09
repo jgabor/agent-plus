@@ -5,16 +5,16 @@
 //!
 //! A driver passes them between the host and the harness, and does no I/O
 //! itself. [`start`] makes the one that a [`Driver`] names. [`Claude`]
-//! drives Claude Code, and [`PassThrough`] drives a harness that speaks ACP
-//! itself, on its standard input and output, one message to a line. The
-//! guest agent is
-//! that harness's ACP client: it sends `initialize` and `session/new`
-//! itself, with the run's working directory as `cwd`, and offers the
-//! harness no files and no terminals, which an `initialize` without the
-//! client's capabilities says. What the host sends waits until the
-//! harness's session is open.
+//! drives Claude Code, as its module says.
 //!
-//! Then the driver passes the host's prompts and cancels to the harness,
+//! [`PassThrough`] drives a harness that speaks ACP itself, on its standard
+//! input and output, one message to a line. It is that harness's ACP
+//! client: it sends `initialize` and `session/new` itself, with the run's
+//! working directory as `cwd`, and offers the harness no files and no
+//! terminals, which an `initialize` without the client's capabilities says.
+//! What the host sends waits until the harness's session is open.
+//!
+//! Then it passes the host's prompts and cancels to the harness,
 //! each for the harness's session, and the host's answer to each of the
 //! harness's permission requests. When the host's input ends, so does the
 //! harness's, once what the host sent has reached it. It passes to the

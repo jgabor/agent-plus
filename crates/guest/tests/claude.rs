@@ -124,6 +124,7 @@ fn text(value: Option<&Value>) -> Option<&str> {
 
 // spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages.
 // spec(ap acp): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it |
+// spec(ap acp): Claude Code reports a subagent's tool calls, and not its text or its reasoning.
 #[test]
 fn the_agents_text_and_its_reasoning_become_chunks() {
     let sent = golden("text");
@@ -162,6 +163,7 @@ fn the_agents_text_and_its_reasoning_become_chunks() {
 
 // spec(ap acp): Both harnesses report the agent's text, a tool call's start, and its result.
 // spec(ap acp): | A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages |
+// spec(ap acp): Claude Code reports a subagent's tool calls, and not its text or its reasoning.
 #[test]
 fn a_tool_call_is_reported_when_it_starts_and_when_it_ends() {
     let sent = golden("tools");
@@ -271,6 +273,7 @@ fn each_answer_to_a_question_reaches_claude_code() {
             vec![AllowOnce, AllowAlways, RejectOnce],
             vec![AllowOnce, RejectOnce],
             vec![AllowOnce, RejectOnce],
+            vec![AllowOnce, RejectOnce],
         ]
     );
     let responses: Vec<String> = (to_claude("questions").iter())
@@ -303,8 +306,17 @@ fn each_answer_to_a_question_reaches_claude_code() {
             "deny",
             "decline",
             "decline",
+            "deny",
             "error"
         ]
+    );
+    // An answer too deep to write is a deny that says why.
+    let deep = (to_claude("questions").into_iter())
+        .find(|line| text(path(line, &["response", "request_id"])) == Some("r11"))
+        .unwrap();
+    assert_eq!(
+        text(path(&deep, &["response", "response", "message"])),
+        Some("ap couldn't pass this question or its answer on, so it refused this tool call")
     );
     // The turn goes on after the refusal, to its end.
     assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
@@ -375,6 +387,7 @@ fn todo_write_task_create_and_task_update_make_a_plan() {
 
 /// A prompt waits for the turn before it, so that each has its own answer,
 /// and a cancel ends those that wait.
+// spec(ap acp): A prompt that Claude Code gets during a turn waits for that turn to end, so each `session/prompt` answers for its own turn.
 #[test]
 fn prompts_take_turns() {
     let sent = golden("turns");

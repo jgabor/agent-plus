@@ -578,10 +578,12 @@ fn a_url_the_guest_asks_to_open_opens_on_yes_and_its_callback_reaches_the_guest(
     let session = client.session("sessions", &project);
 
     // The harness listens for the callback in the guest, as a harness that
-    // signs in does, then asks to open a page whose URL names it.
-    let id = client.prompt(&session, &format!("serve {port} signed in"));
-    let serving = format!("serving http://127.0.0.1:{port}/");
-    while !json::text(&client.next(), Layout::Compact).contains(&serving) {}
+    // signs in does, then asks to open a page whose URL names it. Claude
+    // Code reports a tool call's output only once it ends, and the step's
+    // call starts once it listens.
+    let step = format!("serve {port} signed in");
+    let id = client.prompt(&session, &step);
+    while at(&client.next(), &["params", "update", "title"]).as_ref() != Some(&step) {}
     let url = format!(
         "https://sign-in.example/authorize?client_id=ap&redirect_uri=http://localhost:{port}/callback"
     );

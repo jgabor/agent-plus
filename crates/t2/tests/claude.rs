@@ -420,32 +420,35 @@ fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
 
     let (first, reason) = client.turn(&session, "Run the tool.");
     assert_eq!(reason, "end_turn", "{first:?}");
-    assert_eq!(
-        kinds(&first),
-        [
-            "tool_call",
-            "session/request_permission",
-            "tool_call_update",
-            "agent_message_chunk"
-        ],
-        "{first:?}"
+    // Claude Code may ask while it reports the call, or after. The call
+    // ends only once it is allowed, and the model's text comes last.
+    let order = kinds(&first);
+    let place = |kind: &str| order.iter().position(|given| given == kind);
+    let places = (
+        place("tool_call"),
+        place("session/request_permission"),
+        place("tool_call_update"),
     );
-    let call = &first[0];
+    let (Some(call), Some(asked), Some(ended)) = places else {
+        panic!("{first:?}");
+    };
+    assert!(call < ended && asked < ended, "{order:?}");
+    assert_eq!(order.len(), 4, "{first:?}");
+    assert_eq!(order[3], "agent_message_chunk", "{first:?}");
+    let (call, asked, ended) = (&first[call], &first[asked], &first[ended]);
     let title = at(call, &["params", "update", "title"]);
     assert_eq!(title.as_deref(), Some("echo the tool ran > tool-ran"));
     let id = at(call, &["params", "update", "toolCallId"]);
-    assert_eq!(at(&first[1], &["params", "toolCall", "toolCallId"]), id);
-    let options = first[1]
-        .get("params")
-        .and_then(|params| params.get("options"));
+    assert_eq!(at(asked, &["params", "toolCall", "toolCallId"]), id);
+    let options = asked.get("params").and_then(|params| params.get("options"));
     let options = options.and_then(Value::as_array).unwrap_or_default();
     let options: Vec<String> = (options.iter())
         .filter_map(|option| at(option, &["optionId"]))
         .collect();
     assert!(options.contains(&"allow_once".to_owned()), "{options:?}");
     assert!(options.contains(&"reject_once".to_owned()), "{options:?}");
-    assert_eq!(at(&first[2], &["params", "update", "toolCallId"]), id);
-    let status = at(&first[2], &["params", "update", "status"]);
+    assert_eq!(at(ended, &["params", "update", "toolCallId"]), id);
+    let status = at(ended, &["params", "update", "status"]);
     assert_eq!(status.as_deref(), Some("completed"), "{first:?}");
     let text = at(&first[3], &["params", "update", "content", "text"]);
     assert_eq!(text.as_deref(), Some("done"));

@@ -29,19 +29,19 @@ The agent may call `reviewer` and `tester`, and no other agent.
 
 | Agentfile | May call |
 |---|---|
-| no `POLICY` line | every agent in your store |
+| no `POLICY` line | no agent |
 | `POLICY +` | every agent in your store |
 | `POLICY -` | no agent |
 | `POLICY +reviewer` | `reviewer` only |
-| `POLICY -stranger` | every agent but `stranger` |
+| `POLICY +` with `POLICY -stranger` | every agent but `stranger` |
 
 ## Rules
 
 - A bare `+` or `-` sets the default, with the same spellings as
   [`NETWORK`](network.md#the-default): `true`, `yes`, and `1` mean `+`,
   and `false`, `no`, and `0` mean `-`.
-- Without a bare rule, a `+<agent>` rule makes the default `-`, so naming
-  the agents it may call means only those.
+- Without a bare rule, the default is `-`, so naming the agents it may
+  call means only those.
 - `<agent>` is an agent's exact name, and can name an agent you haven't
   built yet. Two rules for one name with opposite signs resolve to deny.
 - Plugins can't add rules.
@@ -49,8 +49,7 @@ The agent may call `reviewer` and `tester`, and no other agent.
   agent's image, never from anything the guest sends.
 - An agent it calls can call the agents its own `POLICY` allows, so a
   chain can reach further than this agent's own list.
-- `ap init` writes `POLICY -` into the Agentfiles it creates, so they
-  start closed.
+- `ap init` writes `POLICY -` into the Agentfiles it creates.
 
 ## How an agent calls another
 
@@ -85,7 +84,7 @@ agent from sending data anywhere an agent it may call can reach.
 
 ## Defaults
 
-Without `POLICY`, the agent may call every agent in your store.
+Without `POLICY`, the agent may call no other agent.
 
 ## Errors
 
@@ -100,5 +99,5 @@ stopped.
 
 `POLICY` is a [grant](../../get-started/concepts.md#grants), and so is
 its default. `ap build` lists who the agent may call, even when that is
-every agent. A build asks again when a change lets the agent call an agent
+no agent. A build asks again when a change lets the agent call an agent
 it couldn't call before.

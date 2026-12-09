@@ -43,13 +43,12 @@ A bare `NETWORK +` allows every destination that no rule denies. A bare
 `NETWORK -` denies every destination that no rule allows.
 
 - `true`, `yes`, and `1` mean `+`, and `false`, `no`, and `0` mean `-`.
-- `ap init` writes `NETWORK -` into the Agentfiles it creates, so they
-  start closed.
+- `ap init` writes `NETWORK -` into the Agentfiles it creates.
 
-The default `+` really does allow everything: your local network,
+A bare `NETWORK +` really does allow everything: your local network,
 services on your host's network addresses, and a cloud's metadata
-service when your host runs in a cloud. For code you don't trust, start
-from `NETWORK -`, and allow what it needs.
+service when your host runs in a cloud. Without it, a `+` rule allows only
+what it names.
 
 ## Rules
 
@@ -197,8 +196,9 @@ For enforcement in depth, see the [Manuals](../../manuals/_index.md).
 
 ## Defaults
 
-Without a bare rule, the default is `+`: every destination that no rule
-denies is allowed.
+Without a bare rule, the default is `-`: every destination that no rule
+allows is denied. So an agent whose Agentfile has no `NETWORK` line reaches
+only its harness's hosts.
 
 ## Errors
 

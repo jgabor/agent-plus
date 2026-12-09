@@ -28,10 +28,10 @@ POLICY -
 harness needs for its model and sign-in stay allowed, so the agent never
 loses its own model.
 
-Without any `NETWORK` line, the default is `+`, which allows every
-destination: your local network, services on your host's network
-addresses, and a cloud's metadata service when your host runs in one. Read
-the `NETWORK` lines of any Agentfile you didn't write.
+Without any `NETWORK` line, the default is `-` too. A bare `NETWORK +`
+allows every destination: your local network, services on your host's
+network addresses, and a cloud's metadata service when your host runs in
+one. Read the `NETWORK` lines of any Agentfile you didn't write.
 
 ## See what it reaches for
 

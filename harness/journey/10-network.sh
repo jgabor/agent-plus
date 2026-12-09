@@ -39,7 +39,9 @@ if [ -z "${port:-}" ]; then
   exit 1
 fi
 
-# Builds the agent `$1` with the `NETWORK` lines that follow it.
+# Builds the agent `$1` with the `NETWORK` lines that follow it. Each agent's
+# network is closed, by a bare `-` or by the default, so its grants name the
+# harness and `NETWORK -`.
 build() {
   agent=$1
   shift
@@ -51,9 +53,11 @@ build() {
   } >"$agent/Agentfile"
   echo "HARNESS claude 0.0.0 $digest" >"$agent/Agentfile.lock"
   {
-    echo 'AGENT claude'
-    for rule in "$@"; do echo "NETWORK $rule"; done
-    echo 'POLICY +'
+    printf 'AGENT claude\nNETWORK -\n'
+    for rule in "$@"; do
+      if [ "$rule" != - ]; then echo "NETWORK $rule"; fi
+    done
+    echo 'POLICY -'
   } >"$agent.grants"
   if ! ap build --approve="$agent.grants" "$agent" </dev/null >/dev/null \
     2>"$agent.build"; then
@@ -210,8 +214,9 @@ asked() {
 }
 
 # Under a host rule for your host, it connects, and another name neither
-# resolves nor connects.
-build host - +host.ap.internal
+# resolves nor connects. Its Agentfile has no bare rule, so the default
+# `-` decides the rest.
+build host +host.ap.internal
 asked host "host.ap.internal:$plain" \
   "+ host.ap.internal:$plain  NETWORK +host.ap.internal"
 asked host "other.example:$plain" "- other.example:$plain  the default"

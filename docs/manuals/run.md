@@ -259,14 +259,14 @@ POLICY +tester
 
 | Agentfile | May call |
 |---|---|
-| no `POLICY` line, or `POLICY +` | every agent in your store |
-| `POLICY -` | no agent |
+| `POLICY +` | every agent in your store |
+| no `POLICY` line, or `POLICY -` | no agent |
 | `POLICY +reviewer` | `reviewer` only |
-| `POLICY -stranger` | every agent but `stranger` |
+| `POLICY +` with `POLICY -stranger` | every agent but `stranger` |
 
-The default is open, so read the `POLICY` lines of an Agentfile you didn't
-write. [`ap init`](../reference/cli/_index.md) writes `POLICY -` into the
-Agentfiles it creates.
+The default is closed, but read the `POLICY` lines of an Agentfile you
+didn't write. [`ap init`](../reference/cli/_index.md) writes `POLICY -` into
+the Agentfiles it creates.
 
 A called agent runs from its stored image, with its own approved grants, and
 is never rebuilt. The caller passes a prompt, and nothing else: no shares

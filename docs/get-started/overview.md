@@ -65,8 +65,8 @@ POLICY -
 - `NETWORK -` denies every destination that no rule allows, and
   `NETWORK +mcp.context7.com` allows the host the plugin talks to. The
   hosts the harness needs for its model and sign-in stay allowed.
-- `POLICY -` lets the agent call no other agent. Without it, the agent
-  could call any agent in your store.
+- `POLICY -` lets the agent call no other agent, as no `POLICY` line
+  would. `POLICY +` would let it call any agent in your store.
 
 Each instruction acts at one of two times. Build instructions, such as
 `SYSTEM` and `PLUGIN`, are resolved when you run `ap build`, and what they

@@ -38,8 +38,8 @@ POLICY -
 - `POLICY -` lets the agent call no other agent.
 
 So an agent you start from `ap init` begins closed, and you open what it
-needs. An Agentfile without `NETWORK` and `POLICY` lines is open: its agent
-may reach any destination, and call any agent in your store.
+needs. An Agentfile without `NETWORK` and `POLICY` lines is closed the same
+way. The two lines are there so you see where to open it.
 
 ## Exit status
 

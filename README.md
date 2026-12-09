@@ -271,6 +271,13 @@ harness gets the same tools for it:
   a repository's root. Nothing under `.git/` is ever applied, because hooks
   and config can run commands on your host. `PERMISSIONS` keeps specific
   files out of reach for every process in the agent.
+- **Closed until you open it.** An agent with no `NETWORK` line reaches only
+  its harness's hosts, and one with no `POLICY` line calls no other agent.
+  `NETWORK +` opens the network, including your local network, services on
+  your host's network addresses, and cloud metadata endpoints. `POLICY +`
+  lets the agent call every agent in your store, and a called agent acts
+  with its own grants. Both are grants, so `ap build` lists them and asks
+  first.
 - **Network rules that mean what they say.** The most specific rule wins,
   and matching respects label and path boundaries, so `+kagi.com` never
   allows `kagi.com.evil.net`. The reference lists the limits.
@@ -280,19 +287,6 @@ harness gets the same tools for it:
   downloaded from their vendors on your machine and are never
   redistributed. You sign in through the harness's own login flow, or with
   your own key.
-
-Two defaults are open on purpose, so trusted work needs no setup:
-
-- **The network allows everything** unless an Agentfile says otherwise,
-  including your local network, services on your host's network addresses,
-  and cloud metadata endpoints. `ap init` writes `NETWORK -` into new
-  Agentfiles, so the agents you create start closed. Check the `NETWORK`
-  lines of any Agentfile you didn't write.
-- **Agents can call agents.** Through a built-in MCP server, an agent can
-  start and message any other agent in your store, unless its `POLICY` says
-  otherwise. A called agent acts with its own grants, so `POLICY` decides
-  who an agent can ask for help. `ap init` writes `POLICY -` into new
-  Agentfiles, and `ap build` lists who an agent may call.
 
 `AUTH login` keeps the harness's own credential file between runs, like a
 dev container that keeps credentials in a volume. Anything in the agent can

@@ -51,7 +51,7 @@ AUTH key
 NETWORK -
 SHARE ./share
 EOF
-printf 'AGENT claude\nAUTH key\nNETWORK -\nPOLICY +\n' >grants
+printf 'AGENT claude\nAUTH key\nNETWORK -\nPOLICY -\n' >grants
 if ! ap build --approve=grants repo </dev/null >/dev/null 2>repo.build; then
   fail "ap build repo failed" repo.build
 fi

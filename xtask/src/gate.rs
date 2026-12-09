@@ -3,8 +3,9 @@
 use crate::lock::Hold;
 use crate::workspace::{self, Package, no_cargo};
 use crate::{
-    Problem, Verdict, accepts, base, bench, floors, ledger, lock, nightly, score, testrun,
+    Problem, Verdict, accepts, base, bench, floors, ledger, lock, nightly, score, spec, testrun,
 };
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::{env, fs, io};
@@ -78,6 +79,16 @@ const PINS: [[&str; 3]; 1] = [[
     "the_pinned_compositor_layer_holds_the_compositor_built_here",
 ]];
 
+/// The documents that the `docs` check reads, beside the task briefs.
+const DOCUMENTS: [&str; 4] = ["SPEC.md", "README.md", "HARNESS.md", "AGENTS.md"];
+
+/// The directory of the task briefs, whose Markdown files the `docs` check
+/// reads too.
+const BRIEFS: &str = "harness/tasks";
+
+/// The most columns that a line of prose in a document may take.
+const WIDTH: usize = 80;
+
 /// What a merge already knows, which changes two of the checks.
 pub struct Merging<'a> {
     /// `prepare` leaves these to the owner, who decides by merging.
@@ -123,6 +134,11 @@ pub fn check(
         eprintln!("floor: {finding}");
     }
     record("floors", findings.is_empty(), &mut failed);
+    let findings = documents(root)?;
+    for finding in &findings {
+        eprintln!("docs: {finding}");
+    }
+    record("docs", findings.is_empty(), &mut failed);
     for check in CHECKS {
         let passed = cargo_passes(root, check.args)?;
         record(check.name, passed, &mut failed);
@@ -295,6 +311,288 @@ fn compare_with_base(
     }
     record("hills", score.proven >= floor || allowed, failed);
     Ok(())
+}
+
+/// What breaks the rules that AGENTS.md sets for the documents, as HARNESS.md
+/// says, each as `<file>:<line>: <what>`. A document that the tree lacks is
+/// left out.
+fn documents(root: &Path) -> Result<Vec<String>, Problem> {
+    let unreadable = |path: &str, e: io::Error| Problem(format!("couldn't read {path}: {e}"));
+    let mut files: Vec<String> = DOCUMENTS.map(str::to_string).into();
+    let mut briefs = Vec::new();
+    match fs::read_dir(root.join(BRIEFS)) {
+        Ok(entries) => {
+            for entry in entries {
+                let name = entry.map_err(|e| unreadable(BRIEFS, e))?.file_name();
+                let name = name.to_string_lossy();
+                if name.ends_with(".md") {
+                    briefs.push(format!("{BRIEFS}/{name}"));
+                }
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(unreadable(BRIEFS, e)),
+    }
+    briefs.sort();
+    files.extend(briefs);
+    let mut findings = Vec::new();
+    for file in &files {
+        let text = match fs::read_to_string(root.join(file)) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(unreadable(file, e)),
+        };
+        findings.extend(document(root, file, &text)?);
+    }
+    Ok(findings)
+}
+
+/// What breaks the rules in `file`, whose text is `text`: a line of prose
+/// over `WIDTH` columns that can be broken, an em dash anywhere, and a link
+/// from prose that `broken` finds broken.
+fn document(root: &Path, file: &str, text: &str) -> Result<Vec<String>, Problem> {
+    let lines: Vec<&str> = text.lines().collect();
+    let code = code(&lines);
+    let own = anchors(text);
+    let mut findings = Vec::new();
+    for (index, prose) in prose(&lines, &code).iter().enumerate() {
+        let line = lines[index];
+        let at = format!("{file}:{}", index + 1);
+        let columns = line.chars().count();
+        let row = line.trim_start().starts_with('|');
+        if columns > WIDTH && !code[index] && !row && !unbreakable(line) {
+            findings.push(format!("{at}: a line of {columns} columns, over {WIDTH}"));
+        }
+        if line.contains('\u{2014}') {
+            findings.push(format!("{at}: an em dash"));
+        }
+        for target in destinations(prose) {
+            if let Some(why) = broken(root, file, &own, target)? {
+                findings.push(format!("{at}: a link to `{target}`, {why}"));
+            }
+        }
+    }
+    Ok(findings)
+}
+
+/// Whether each line is code: in a fence, or indented. An indented line is
+/// code after a blank line or more code, four columns or more right of where
+/// the text of the list item it's in starts. After a blank line, a line left
+/// of where an item's text starts ends that item.
+fn code(lines: &[&str]) -> Vec<bool> {
+    let mut items: Vec<usize> = Vec::new();
+    let mut after_blank = true;
+    let mut code = Vec::with_capacity(lines.len());
+    for (line, fenced) in lines.iter().zip(spec::fenced(lines)) {
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        let column = items.last().copied().unwrap_or(0);
+        let indented = !fenced && !trimmed.is_empty() && after_blank && indent >= column + 4;
+        code.push(fenced || indented);
+        if indented || (trimmed.is_empty() && !fenced) {
+            after_blank = true;
+            continue;
+        }
+        if after_blank {
+            items.retain(|start| *start <= indent);
+        }
+        if let Some((text, _)) = spec::list_item(trimmed).filter(|_| !fenced) {
+            items.retain(|start| *start <= indent);
+            items.push(indent + trimmed.len() - text.len());
+        }
+        after_blank = false;
+    }
+    code
+}
+
+/// Each line as links are read from it: empty in code, and with each code
+/// span blanked. A code span can run across the lines of a paragraph.
+fn prose(lines: &[&str], code: &[bool]) -> Vec<String> {
+    let mut prose = Vec::with_capacity(lines.len());
+    let mut paragraph: Vec<&str> = Vec::new();
+    for (line, code) in lines.iter().zip(code) {
+        if *code || line.trim().is_empty() {
+            prose.extend(without_code_spans(&paragraph));
+            paragraph.clear();
+            prose.push(String::new());
+        } else {
+            paragraph.push(line);
+        }
+    }
+    prose.extend(without_code_spans(&paragraph));
+    prose
+}
+
+/// The lines of a paragraph, with each code span's backticks and text made
+/// spaces. A backslash escapes the character after it, so an escaped
+/// backtick opens no span.
+fn without_code_spans(lines: &[&str]) -> Vec<String> {
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let text = lines.join("\n");
+    let bytes = text.as_bytes();
+    let mut kept = bytes.to_vec();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'\\' {
+            at += 2;
+            continue;
+        }
+        if bytes[at] != b'`' {
+            at += 1;
+            continue;
+        }
+        let run = spec::backticks(&bytes[at..]);
+        let Some(end) = spec::closing_run(bytes, at + run, run) else {
+            at += run;
+            continue;
+        };
+        for byte in &mut kept[at..end] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+        at = end;
+    }
+    let kept = String::from_utf8_lossy(&kept);
+    kept.split('\n').map(str::to_string).collect()
+}
+
+/// Whether a line is one link or URL, which can't be broken: past its
+/// indentation and any list marker, it has no space but in a link's text.
+fn unbreakable(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let mut rest = spec::list_item(trimmed).map_or(trimmed, |(text, _)| text);
+    while let Some(close) = rest.find("](") {
+        let open = rest[..close].rfind('[').unwrap_or(close);
+        if rest[..open].contains(' ') {
+            return false;
+        }
+        rest = &rest[close + 1..];
+    }
+    !rest.contains(' ')
+}
+
+/// The destination of each inline link or image on a line of prose.
+fn destinations(line: &str) -> Vec<&str> {
+    line.match_indices("](")
+        .map(|(at, _)| {
+            let rest = line[at + 2..].trim_start();
+            match rest.strip_prefix('<') {
+                Some(inside) => inside.split('>').next().unwrap_or(""),
+                None => rest
+                    .split(|c: char| c == ')' || c.is_whitespace())
+                    .next()
+                    .unwrap_or(""),
+            }
+        })
+        .filter(|target| !target.is_empty())
+        .collect()
+}
+
+/// Why a link from `file`, whose anchors are `own`, to `target` is broken, if
+/// it is: its path isn't in the repository, or no heading in the Markdown file
+/// it names makes its anchor. A path is relative to `file`'s directory, or to
+/// the root when it starts with `/`, as on GitHub. A link with a scheme, such
+/// as `https:`, leaves the repository, so it isn't checked.
+fn broken(
+    root: &Path,
+    file: &str,
+    own: &HashSet<String>,
+    target: &str,
+) -> Result<Option<String>, Problem> {
+    let has_scheme = target.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    if has_scheme {
+        return Ok(None);
+    }
+    let (path, anchor) = target.split_once('#').unwrap_or((target, ""));
+    let unmade = |anchors: &HashSet<String>, named: &str| {
+        (!anchor.is_empty() && !anchors.contains(anchor))
+            .then(|| format!("which no heading in {named} makes"))
+    };
+    if path.is_empty() {
+        return Ok(unmade(own, file));
+    }
+    let linked = match path.strip_prefix('/') {
+        Some(from_root) => root.join(from_root),
+        None => root.join(file).parent().unwrap_or(root).join(path),
+    };
+    if !in_repository(root, &linked)? {
+        return Ok(Some("which isn't in the repository".to_string()));
+    }
+    if anchor.is_empty() || !path.ends_with(".md") {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(&linked)
+        .map_err(|e| Problem(format!("couldn't read {}: {e}", linked.display())))?;
+    Ok(unmade(&anchors(&text), path))
+}
+
+/// Whether `path` is in the repository at `root`, as GitHub would have it: it
+/// exists, it is under the root once symlinks are followed, and git doesn't
+/// ignore it, as it ignores `notes/`, when the root is a repository.
+fn in_repository(root: &Path, path: &Path) -> Result<bool, Problem> {
+    let (Ok(path), Ok(root)) = (path.canonicalize(), root.canonicalize()) else {
+        return Ok(false);
+    };
+    let Ok(inside) = path.strip_prefix(&root) else {
+        return Ok(false);
+    };
+    if inside.as_os_str().is_empty() || !root.join(".git").exists() {
+        return Ok(true);
+    }
+    let inside = inside.to_string_lossy();
+    Ok(base::exit_code(&root, &["check-ignore", "--quiet", "--", &inside])? == 1)
+}
+
+/// The anchor that GitHub makes for each heading of a Markdown document, from
+/// the heading's text less any closing `#`s. Other markup than code reads as
+/// text, so a heading with a link or with emphasis by `_` gets an anchor
+/// other than GitHub's. No document has one.
+fn anchors(text: &str) -> HashSet<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let headings = spec::headings_of(&lines, &spec::fenced(&lines));
+    let titles = headings
+        .into_iter()
+        .map(|(_, title, _)| title.trim_end_matches('#').trim_end());
+    anchors_of(titles).into_iter().collect()
+}
+
+/// The anchors that GitHub makes for headings with these texts, in order, as
+/// github-slugger makes them: the text in lower case, less what isn't a
+/// letter, a digit, `-`, `_`, or a space, with each space made `-`. An anchor
+/// that an earlier heading took gets `-<n>` after it, with `n` counted from 1
+/// for each anchor, until one is free.
+fn anchors_of<'a>(titles: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut made = HashSet::new();
+    let mut repeats: HashMap<String, usize> = HashMap::new();
+    let mut anchors = Vec::new();
+    for title in titles {
+        let slug: String = title
+            .to_lowercase()
+            .chars()
+            .filter_map(|c| match c {
+                ' ' => Some('-'),
+                '-' | '_' => Some(c),
+                _ => c.is_alphanumeric().then_some(c),
+            })
+            .collect();
+        let mut anchor = slug.clone();
+        while made.contains(&anchor) {
+            let repeat = repeats.entry(slug.clone()).or_default();
+            *repeat += 1;
+            anchor = format!("{slug}-{repeat}");
+        }
+        made.insert(anchor.clone());
+        anchors.push(anchor);
+    }
+    anchors
 }
 
 /// A pinned guest file, or a directory of files, that t1's tests fetch into
@@ -608,6 +906,157 @@ mod tests {
             assert!(source.contains(&format!("\nfn {test}() {{\n")), "{file}");
         }
     }
+
+    /// The cases of github-slugger's published fixtures that are all ASCII,
+    /// as the documents are, in the order that one slugger reads them.
+    #[test]
+    fn each_anchor_is_the_one_that_github_slugger_makes() {
+        let cases = [
+            ("alpha", "alpha"),
+            ("alpha", "alpha-1"),
+            ("bravoCharlieDelta", "bravocharliedelta"),
+            ("__proto__", "__proto__"),
+            ("__proto__", "__proto__-1"),
+            ("hasOwnProperty", "hasownproperty"),
+            ("echo", "echo"),
+            ("echo", "echo-1"),
+            ("echo 1", "echo-1-1"),
+            ("echo-1", "echo-1-2"),
+            ("echo", "echo-2"),
+            ("foxtrot-1", "foxtrot-1"),
+            ("foxtrot", "foxtrot"),
+            ("foxtrot", "foxtrot-2"),
+            ("heading with a - dash", "heading-with-a---dash"),
+            (
+                "heading with an _ underscore",
+                "heading-with-an-_-underscore",
+            ),
+            ("heading with a period.txt", "heading-with-a-periodtxt"),
+            (
+                "exchange.bind_headers(exchange, routing [, bindCallback])",
+                "exchangebind_headersexchange-routing--bindcallback",
+            ),
+            (" ", "-"),
+            (" a", "-a"),
+            ("a ", "a-"),
+            (" a ", "-a-"),
+            ("-a-", "-a--1"),
+            ("golf", "golf"),
+            ("golf", "golf-1"),
+            ("golf", "golf-2"),
+            ("dash-dash", "dash-dash"),
+            (":smile: - a gemoji", "smile---a-gemoji"),
+            (":ok: No underscore", "ok-no-underscore"),
+            (":ok_hand: Single", "ok_hand-single"),
+            (
+                ":ok_hand::hatched_chick: Two in a row with no spaces",
+                "ok_handhatched_chick-two-in-a-row-with-no-spaces",
+            ),
+            (
+                ":ok_hand: :hatched_chick: Two in a row",
+                "ok_hand-hatched_chick-two-in-a-row",
+            ),
+        ];
+        let (titles, made): (Vec<&str>, Vec<&str>) = cases.into_iter().unzip();
+        assert_eq!(anchors_of(titles), made);
+    }
+
+    /// GitHub reads code in a heading as its text, and leaves out closing
+    /// `#`s and a fence's lines, as it renders these headings of SPEC.md and
+    /// HARNESS.md, and a heading with closing `#`s.
+    #[test]
+    fn a_documents_anchors_are_those_github_makes_for_its_headings() {
+        let text = "#### What `ap` leaves out of ACP\n\n### Budgets\n\n```\n# Fenced\n```\n\n### Budgets\n\n### Closing hashes ##\n";
+        let made = [
+            "what-ap-leaves-out-of-acp",
+            "budgets",
+            "budgets-1",
+            "closing-hashes",
+        ];
+        assert_eq!(anchors(text), HashSet::from(made.map(String::from)));
+    }
+
+    /// A line is indented code four columns past where the text of the list
+    /// item it's in starts, after a blank line or more code. A paragraph's
+    /// line is never indented code, and a fence's lines are always code.
+    #[test]
+    fn indented_code_is_four_columns_past_the_text_of_its_list_item() {
+        let lines = [
+            ("10. An item", false),
+            ("", false),
+            ("    Its text.", false),
+            ("", false),
+            ("        Its code.", true),
+            ("    - A nested item", false),
+            ("", false),
+            ("          Its code.", true),
+            ("", false),
+            ("Prose, which ends both items.", false),
+            ("", false),
+            ("    Code.", true),
+            ("    More code.", true),
+            ("Prose.", false),
+            ("    Not code.", false),
+            ("```", true),
+            ("- A fenced line.", true),
+            ("```", true),
+        ];
+        let (lines, expected): (Vec<&str>, Vec<bool>) = lines.into_iter().unzip();
+        assert_eq!(code(&lines), expected);
+    }
+
+    /// GitHub's Markdown API renders `RENDERED` with each line that holds
+    /// `CODE` in a code block, each that holds `TEXT` out of one, and links to
+    /// `LINKED`, in order.
+    #[test]
+    fn code_and_links_are_what_github_renders() {
+        let lines: Vec<&str> = RENDERED.lines().collect();
+        let code = code(&lines);
+        for (line, code) in lines.iter().zip(&code) {
+            assert!(!line.contains("CODE") || *code, "{line}");
+            assert!(!line.contains("TEXT") || !*code, "{line}");
+        }
+        let prose = prose(&lines, &code);
+        let linked: Vec<&str> = prose.iter().flat_map(|line| destinations(line)).collect();
+        assert_eq!(linked, LINKED);
+    }
+
+    const LINKED: [&str; 9] = [
+        "h.md", "a.md", "b.md", "i.png", "c.md#d", "f.md", "#g", "j.md", "h2.md",
+    ];
+
+    const RENDERED: &str = r#"# Heading with [a link](h.md)
+
+10. An item, TEXT1, with [a](a.md "a title").
+
+    Its text, TEXT2, with `code that runs
+    across lines, [no](x1.md)` and [b](<b.md>).
+
+        CODE1 in the item, [no](x2.md).
+    - A nested item, TEXT3, with ![an image](i.png).
+
+          CODE2 in the nested item.
+
+Prose, TEXT4, which ends both items, with ``a ` tick [no](x3.md)``.
+
+    CODE3 after a blank line.
+    CODE4 that goes on.
+Prose, TEXT5, with a lone \` tick, [c](c.md#d), and `e`.
+    TEXT6 goes on, with [`f`](f.md), [g](#g), and [j]( j.md ).
+
+```text
+CODE5 in a fence, [no](x4.md).
+```
+
+- An item, TEXT7.
+
+  ```sh
+  CODE6 in a fenced block in the item.
+  ```
+
+| TEXT8 | [h](h2.md) |
+|---|---|
+"#;
 
     #[test]
     fn a_git_of_the_version_a_test_needs_or_later_is_new_enough() {

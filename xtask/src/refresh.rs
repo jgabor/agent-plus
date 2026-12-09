@@ -5,7 +5,7 @@
 use crate::forge::{Gh, OpenPr};
 use crate::lock::Hold;
 use crate::work::LAND_NEEDED;
-use crate::{Problem, Verdict, accepts, group, lock, merge, workspace};
+use crate::{Problem, Verdict, accepts, base, group, lock, merge, workspace};
 use std::collections::BTreeSet;
 use std::env;
 use std::io::{BufRead, BufReader};
@@ -440,7 +440,7 @@ fn needs_proof(root: &Path, gh: &Gh, pr: &OpenPr) -> Result<(String, bool), Prob
         &fetched.main,
         &fetched.branch,
     ];
-    let behind = merge::exit_code(root, &args)? != 0;
+    let behind = base::exit_code(root, &args)? != 0;
     let green = !behind && gh.status_passed(&fetched.branch, merge::GATE)?;
     Ok((fetched.branch, !green))
 }

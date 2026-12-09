@@ -2587,8 +2587,8 @@ attributes, because those can run commands.
     it.
   - Where the agent wrote a file or symlink in place of your directory, and
     you changed or added a file in it, at any depth, after the agent emptied
-    it, the directory changed on your side too. `ap apply` skips the agent's file,
-    says so, and it stays pending.
+    it, the directory changed on your side too. `ap apply` skips the agent's
+    file, says so, and it stays pending.
   - `ap apply` makes a directory only to hold what it applies, and gives
     each file it writes and each directory it makes the permission bits
     the agent gave it.
@@ -2712,8 +2712,8 @@ moving it over the old one, and writes others in place.
   next run removes what a killed run left.
 - With `PERSIST home`, the home keeps the sign-in from `AUTH login`, so you
   sign in again after you add `PERSIST home`, and a run after you remove
-  `PERSIST home` has the sign-in from before. Removing `AUTH login` deletes the sign-in
-  from the home, and the rest of the home stays.
+  `PERSIST home` has the sign-in from before. Removing `AUTH login` deletes
+  the sign-in from the home, and the rest of the home stays.
 - Both names keep one history per host directory. Two directories with the
   same name both appear as `~/<name>` in the guest, and `ap` puts the right
   history in place when the run starts. A run whose working directory isn't

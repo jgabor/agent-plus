@@ -550,20 +550,6 @@ fn build_xtask(tree: &Path, target: &Path, _shared: &Hold) -> Result<PathBuf, Pr
     Ok(target.join("debug/xtask"))
 }
 
-/// For the git commands that answer yes or no by exiting 0 or 1. Anything else
-/// is git failing, which isn't a no.
-pub fn exit_code(root: &Path, args: &[&str]) -> Result<i32, Problem> {
-    let output = base::git(root, args)?;
-    match output.status.code() {
-        Some(code @ (0 | 1)) => Ok(code),
-        _ => Err(Problem(format!(
-            "`git {}` failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))),
-    }
-}
-
 /// The page of the GitHub Actions run that this is part of, if it is in one.
 fn run_url() -> Option<String> {
     let set = |name: &str| env::var(name).ok().filter(|value| !value.is_empty());

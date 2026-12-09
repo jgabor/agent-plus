@@ -7,7 +7,7 @@ use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_long, c_short, c_uint, c_u
 use std::fs::{File, OpenOptions};
 use std::mem::size_of;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{self as unix_fs, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
@@ -28,9 +28,10 @@ const AF_VSOCK: c_int = 40;
 const SOCK_STREAM: c_int = 1;
 const HOST_CID: u32 = 2;
 const POLLIN: c_short = 1;
+const F_SETFD: c_int = 2;
 const FIONREAD: c_ulong = 0x541B;
 /// A poll's timeout that never ends.
-pub const FOREVER: c_int = -1;
+const FOREVER: c_int = -1;
 const MS_RDONLY: c_ulong = 1;
 const MS_MOVE: c_ulong = 8192;
 const MS_NOSUID: c_ulong = 2;
@@ -186,6 +187,8 @@ unsafe extern "C" {
     fn connect(fd: c_int, address: *const VsockAddress, len: u32) -> c_int;
     fn syscall(number: c_long, ...) -> c_long;
     fn open(path: *const c_char, flags: c_int, ...) -> c_int;
+    fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
+    fn dup2(fd: c_int, target: c_int) -> c_int;
 }
 
 /// The running Linux kernel.
@@ -440,9 +443,29 @@ fn reap() {
 /// Waits until `pipe` can be read without blocking, which includes having
 /// closed, or until `ended` closes. Returns whether `ended` has closed.
 pub fn program_has_ended(pipe: BorrowedFd, ended: BorrowedFd) -> io::Result<bool> {
-    let mut fds = [waiting_on(pipe), waiting_on(ended)];
+    readable([pipe, ended]).map(|[_, ended]| ended)
+}
+
+/// Waits until one of `fds` can be read without blocking, which includes
+/// having closed, or, for a listening socket, having a connection to
+/// accept. Returns which of them can.
+pub fn readable<const N: usize>(fds: [BorrowedFd; N]) -> io::Result<[bool; N]> {
+    let mut fds = fds.map(waiting_on);
     poll_retrying(&mut fds)?;
-    Ok(fds[1].revents != 0)
+    Ok(fds.map(|fd| fd.revents != 0))
+}
+
+/// Makes `fd` the descriptor `target` too, which a program this process
+/// execs inherits. It makes only calls that are safe between a fork and an
+/// exec, so a `pre_exec` hook can make it.
+pub fn inherit_as(fd: BorrowedFd, target: RawFd) -> io::Result<()> {
+    if fd.as_raw_fd() == target {
+        // `dup2` onto itself would leave the descriptor closed on exec.
+        // SAFETY: `fcntl` with `F_SETFD` takes no pointer.
+        return checked(unsafe { fcntl(target, F_SETFD, 0) }).map(drop);
+    }
+    // SAFETY: `dup2` takes no pointer.
+    checked(unsafe { dup2(fd.as_raw_fd(), target) }).map(drop)
 }
 
 /// Whether `fd` can be read without blocking, which includes having closed,

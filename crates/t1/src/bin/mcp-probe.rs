@@ -53,13 +53,12 @@
 //! stays in its process group, and ends without waiting for it. With
 //! `linger` as its argument, it waits until the machine powers off.
 //!
-//! With `x11` as its argument, it starts `/x11-client`, and prints `early
-//! <status>` and a newline once the client has ended. Then it calls
-//! `windows`, which starts the compositor, and XWayland with it, and waits
-//! until XWayland takes a connection, so that `launch` doesn't wait for
-//! XWayland to start. Then it calls `launch` for `/x11-client`, then
-//! `windows`, and prints each answer as above. The client keeps its window
-//! until the machine powers off.
+//! With `x11` as its argument, it starts `/x11-client` before anything
+//! starts the desktop, and waits until the client names its window. Then it
+//! lists the windows until the client's shows, calls `launch` for
+//! `/x11-client`, then `windows`, and prints each answer as above, the
+//! first list's first. The clients keep their windows until the machine
+//! powers off.
 //!
 //! With `x11-keys` as its argument, it calls `windows`, which starts the
 //! compositor, and waits until XWayland takes a connection. Then it starts
@@ -314,21 +313,28 @@ fn batch() -> Vec<u8> {
     stdout
 }
 
-/// Starts an X11 client before and after the desktop starts, as the module
-/// says, and returns what it prints. `x11rb` is a dependency on Linux only.
+/// Starts an X11 client before anything has started the desktop, as the
+/// module says, and returns what it prints.
 #[cfg(target_os = "linux")]
 fn x11() -> Vec<u8> {
-    let early = Command::new("/x11-client").status().unwrap();
-    let mut stdout = format!("early {}\n", early.code().unwrap_or(-1)).into_bytes();
-    stdout.extend(framed("answer", &ask(&call("windows", "{}"))));
-    // XWayland answers a connection once it is ready.
-    drop(x11rb::connect(None).unwrap());
+    let mut x11 = (Command::new("/x11-client").stdout(Stdio::piped()))
+        .spawn()
+        .unwrap();
+    // The client names its window once X has answered it, which only its
+    // own connection can have started.
+    let mut said = BufReader::new(x11.stdout.take().unwrap());
+    x11_id(&mut said, "window");
+    let shown = windows_until(|said| said.contains(r#""title":"x11-client""#));
+    let mut stdout = framed("answer", &shown);
     for answer in [
         ask(&call("launch", r#"{"command":["/x11-client"]}"#)),
         ask(&call("windows", "{}")),
     ] {
         stdout.extend(framed("answer", &answer));
     }
+    // The clients keep their windows until the machine powers off, so
+    // nothing waits for them.
+    drop((x11, said));
     stdout
 }
 

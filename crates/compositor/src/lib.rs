@@ -41,9 +41,19 @@
 //! its windows as it does a Wayland client's, through Smithay. An X11
 //! window that has the keyboard is given X's input focus too, as its hints
 //! allow. Smithay binds XWayland's socket itself, at a path and with no
-//! abstract name, so the socket exists only while the compositor runs, and
-//! an XWayland that hasn't yet seen its compositor end holds nothing the
-//! next one needs.
+//! abstract name, in place of the one there, so an XWayland that hasn't yet
+//! seen its compositor end holds nothing the next one needs. When the
+//! compositor is given X11's socket, as the init gives it the one it bound,
+//! XWayland listens on that one too, and takes the connections that waited
+//! there, such as the one that started the compositor. It listens there
+//! only once the window manager owns the `WM_S0` selection, so the window
+//! manager sees those connections' windows map. The compositor then
+//! holds no copy, so connections that no XWayland can take are refused.
+//! Smithay can't take a socket, and runs XWayland as [`XWAYLAND`], by its
+//! name, from the `PATH` it is given. So the compositor gives it
+//! `guest::agent::XWAYLAND_DIRECTORY`, where the init links that name to
+//! the compositor, which runs the real XWayland with the socket, as
+//! [`exec_xwayland`] says.
 //!
 //! An X11 app's override-redirect windows, such as its menus and tooltips,
 //! are its popups. Each shows where X puts it as it maps, over its
@@ -60,7 +70,7 @@ pub mod screen;
 use atspi::{App, Element};
 use blit::{Canvas, Format, Image, Rect};
 use extensions::json;
-use guest::agent::{ACCESSIBILITY_BUS, KEYMAP, X11_DISPLAY};
+use guest::agent::{ACCESSIBILITY_BUS, KEYMAP, X11_DISPLAY, XWAYLAND, XWAYLAND_DIRECTORY};
 use guest::protocol::{
     FromCompositor, LAUNCH_WAIT, MAX_OUTPUT, MAX_TEXT, Point as Pixel, ToCompositor,
     Window as Listed,
@@ -120,14 +130,21 @@ use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::{mem, slice};
 use vmm::gpu::{Settle, Settling};
+
+/// Where XWayland is in the guest.
+const XWAYLAND_PROGRAM: &str = "/usr/bin/Xwayland";
+/// The variable that names the descriptor of X11's socket, for
+/// [`exec_xwayland`].
+const X11_SOCKET: &str = "AP_X11_SOCKET";
 
 /// How long the compositor waits for the init to send its request, or to
 /// read the answer.
@@ -353,7 +370,7 @@ impl Headless {
     pub fn serve(socket: Socket) -> Self {
         let (handle, channel) = Handle::new();
         let shared = (Arc::clone(&handle.drawn), Arc::clone(&handle.apps));
-        let server = thread::spawn(move || socket.run(channel, shared, None, None, None));
+        let server = thread::spawn(move || socket.run(channel, shared, None, None, None, None));
         Self { handle, server }
     }
 
@@ -468,20 +485,27 @@ impl Socket {
     }
 
     /// Serves clients on `devices`, for as long as the process lives, the
-    /// client on `first` first, when something else accepted it.
-    /// A connection from root is the init's, as the module says.
-    pub fn serve_on(self, devices: Devices, first: Option<UnixStream>) -> io::Result<()> {
+    /// client on `first` first, when something else accepted it, and X11's
+    /// on `x11` too, when given, as the module says. A connection from root
+    /// is the init's, as the module says.
+    pub fn serve_on(
+        self,
+        devices: Devices,
+        first: Option<UnixStream>,
+        x11: Option<UnixListener>,
+    ) -> io::Result<()> {
         let (mut init, requests) = Handle::new();
         init.keymap = Some(PathBuf::from(KEYMAP));
         let shared = (Arc::clone(&init.drawn), Arc::clone(&init.apps));
-        self.run(requests, shared, Some(init), Some(devices), first)
+        self.run(requests, shared, Some(init), Some(devices), first, x11)
     }
 
     /// Serves clients, and the requests on `requests`, and tells `drawn`
     /// each time it draws something new. It serves the accessibility bus at
     /// [`ACCESSIBILITY_BUS`] beside the socket too, and keeps each app's
     /// connection in `apps`. With `init`, a connection from root is the
-    /// init's, which asks through `init`.
+    /// init's, which asks through `init`. On `devices`, it starts XWayland,
+    /// with `x11` when given.
     fn run(
         self,
         requests: Channel<Request>,
@@ -489,6 +513,7 @@ impl Socket {
         init: Option<Handle>,
         devices: Option<Devices>,
         first: Option<UnixStream>,
+        x11: Option<UnixListener>,
     ) -> io::Result<()> {
         let mut event_loop: EventLoop<State> = EventLoop::try_new().map_err(io::Error::other)?;
         let mut display: Display<State> = Display::new().map_err(io::Error::other)?;
@@ -510,7 +535,7 @@ impl Socket {
         let handle = event_loop.handle();
         // Before any request is answered, so XWayland's socket exists once
         // the compositor has answered one.
-        if on_devices && let Err(error) = start_xwayland(&handle, &mut state) {
+        if on_devices && let Err(error) = start_xwayland(&handle, &mut state, x11) {
             eprintln!("compositor: can't start XWayland: {error}");
         }
         let clients = display.backend().poll_fd().try_clone_to_owned()?;
@@ -598,23 +623,38 @@ impl Socket {
     }
 }
 
-/// Starts XWayland at display [`X11_DISPLAY`], and manages its windows once
-/// it is ready. Smithay runs it by the name `Xwayland`, which the loader's
-/// default search finds in `/usr/bin`, because the compositor has no
-/// `PATH`.
+/// Starts XWayland at display [`X11_DISPLAY`], and on `x11` too, when
+/// given, as the module says, and manages its windows once it is ready.
+/// Without `x11`, Smithay runs it by the name [`XWAYLAND`], which the
+/// loader's default search finds in `/usr/bin`, because the compositor has
+/// no `PATH`.
 fn start_xwayland(
     handle: &calloop::LoopHandle<'static, State>,
     state: &mut State,
+    x11: Option<UnixListener>,
 ) -> io::Result<()> {
+    let mut env = Vec::new();
+    if let Some(x11) = &x11 {
+        // XWayland inherits it. The compositor's copy goes once XWayland
+        // has started, and the compositor starts nothing else meanwhile.
+        // SAFETY: `fcntl` with `F_SETFD` takes no pointer.
+        if unsafe { libc::fcntl(x11.as_raw_fd(), libc::F_SETFD, 0) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        env.push(("PATH", XWAYLAND_DIRECTORY.to_owned()));
+        env.push((X11_SOCKET, x11.as_raw_fd().to_string()));
+    }
     let (xwayland, client) = XWayland::spawn(
         &state.display,
         X11_DISPLAY,
-        std::iter::empty::<(&str, &str)>(),
+        env,
         false,
         Stdio::null(),
         Stdio::inherit(),
         |_| (),
     )?;
+    // XWayland holds the only copy now.
+    drop(x11);
     // XWayland writes to this pipe once it is ready, or closes it as it
     // ends. Smithay's own source takes a closed pipe for one that isn't
     // ready yet, and wakes the loop without end, so the compositor waits
@@ -649,6 +689,21 @@ fn start_xwayland(
     // will take ends here.
     state.xwayland = Some(xwayland);
     Ok(())
+}
+
+/// Runs the real XWayland, where Smithay runs the compositor as
+/// [`XWAYLAND`], with `args`, the arguments Smithay gave, and with the
+/// socket that [`X11_SOCKET`] names as one more to listen on, when it names
+/// one. XWayland gets the environment that Smithay gave, less `PATH` and
+/// [`X11_SOCKET`], as it would without the socket. Returns only if that
+/// fails.
+pub fn exec_xwayland(args: impl IntoIterator<Item = std::ffi::OsString>) -> io::Error {
+    let mut command = Command::new(XWAYLAND_PROGRAM);
+    command.arg0(XWAYLAND).args(args);
+    if let Some(socket) = std::env::var_os(X11_SOCKET) {
+        command.arg("-listenfd").arg(socket);
+    }
+    command.env_remove("PATH").env_remove(X11_SOCKET).exec()
 }
 
 /// Whether nothing writes to the pipe `pipe` any more, and nothing is left

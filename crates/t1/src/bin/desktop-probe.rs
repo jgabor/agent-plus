@@ -13,16 +13,21 @@
 //! - `after ...`, as `before` says.
 //! - `moved settled`, or `moved unsettled`, as the result of the pointer
 //!   moved onto the first window, which draws nothing new for it, says.
+//! - `x11 window <id>`, once the probe has killed every compositor and seen
+//!   it end, and seen the init bind X11's socket again, and `/x11-client`,
+//!   before any other program connects, names its window, which it does
+//!   once X has answered it.
 //! - `second shown <width> <height>`, once the probe has killed every
-//!   compositor and seen it end, and a second `/window-client`, asking for
-//!   640 by 200, shows its window.
+//!   compositor again, and a second `/window-client`, asking for 640 by
+//!   200, shows its window.
 //!
 //! Then `screenshot <length>`, and the PNG that the host took of the screen
 //! while the first window showed, of that length. The second client keeps
 //! its window until the machine powers off.
 //!
-//! With `alone` as its first argument, it only starts `/window-client`, and
-//! prints `client <status>` once the client has ended.
+//! With `alone` as its first argument, it starts `/x11-client`, and prints
+//! `x11 <status>` once the client has ended. Then it starts
+//! `/window-client`, and prints `client <status>` once that has ended.
 //!
 //! With `window`, it opens the input devices, and waits for the compositor,
 //! which nothing in the guest starts, so a window on the host must. It
@@ -50,10 +55,12 @@
     expect(dead_code, unused_imports, reason = "only the Linux guest runs this")
 )]
 
+use guest::agent::x11_socket_path;
 use guest::mcp;
 use guest::protocol::{Button, Computer, Point};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::fs::MetadataExt;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::Duration;
 use t1::devices::Devices;
@@ -83,10 +90,10 @@ fn state() -> String {
     format!("compositors={count} {}", t1::memory().unwrap())
 }
 
-/// Starts `/window-client` with `args`, and returns it, its stdout, and the
-/// line that says it shows its window.
-fn show(args: &[&str]) -> (Child, BufReader<ChildStdout>, String) {
-    let mut client = Command::new("/window-client")
+/// Starts the client `program` with `args`, and returns it, its stdout, and
+/// the first line it says, which says it shows its window.
+fn show(program: &str, args: &[&str]) -> (Child, BufReader<ChildStdout>, String) {
+    let mut client = Command::new(program)
         .args(args)
         .stdout(Stdio::piped())
         .spawn()
@@ -134,6 +141,24 @@ fn read_until(devices: &Devices, last: &[&str]) {
     }
 }
 
+/// Waits until X11's socket is another than the one with the inode `was`,
+/// and the probe's, as it is once the init has bound it again after a
+/// compositor ended, and given it to `agent`. The guest's root is in
+/// memory, where a new file never takes the inode of one removed before it,
+/// so another inode is another socket.
+#[cfg(target_os = "linux")]
+fn wait_for_x11_socket(was: u64) {
+    // SAFETY: `getuid` takes no pointer, and can't fail.
+    let agent = unsafe { libc::getuid() };
+    let bound = || {
+        fs::metadata(x11_socket_path())
+            .is_ok_and(|socket| socket.ino() != was && socket.uid() == agent)
+    };
+    while !bound() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Waits until a compositor runs, which nothing in the guest starts.
 fn wait_for_compositor() {
     while t1::compositors().is_empty() {
@@ -143,7 +168,7 @@ fn wait_for_compositor() {
 
 /// Starts `/window-client`, and says each line it says, until it is done.
 fn layout() {
-    let (_client, said, shown) = show(&[]);
+    let (_client, said, shown) = show("/window-client", &[]);
     say(&shown);
     for line in said.lines() {
         say(&line.unwrap());
@@ -154,7 +179,7 @@ fn layout() {
 /// the pixel-level tools, as the module says for `computer-layout`.
 fn computer_layout() {
     wait_for_compositor();
-    let (_client, said, shown) = show(&[]);
+    let (_client, said, shown) = show("/window-client", &[]);
     say(&shown);
     let requests = [
         Computer::Type("yz".to_owned()),
@@ -196,7 +221,7 @@ fn window() {
     let devices = Devices::open().unwrap();
     wait_for_compositor();
     say("compositor started");
-    let (_client, _said, shown) = show(&[]);
+    let (_client, _said, shown) = show("/window-client", &[]);
     say(&shown);
     let released = ["Agent+ keyboard 1 30 0", "Agent+ pointer 1 272 0"];
     read_until(&devices, &released);
@@ -211,6 +236,10 @@ fn main() {}
 #[cfg(target_os = "linux")]
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("alone") {
+        // First, so that its connection is the one that starts the
+        // compositor.
+        let status = Command::new("/x11-client").status().unwrap();
+        say(&format!("x11 {}", status.code().unwrap_or(-1)));
         let status = Command::new("/window-client").status().unwrap();
         say(&format!("client {}", status.code().unwrap_or(-1)));
         return;
@@ -243,7 +272,7 @@ fn main() {
 
     say(&format!("before {}", state()));
 
-    let (mut first, _first_said, shown) = show(&[]);
+    let (mut first, _first_said, shown) = show("/window-client", &[]);
     say(&format!("first {shown}"));
     let Ok(mcp::Carried::Png(png)) = mcp::ask_host(&Computer::Screenshot) else {
         panic!("the screenshot has no PNG");
@@ -256,12 +285,22 @@ fn main() {
     };
     say(&format!("moved {moved}"));
 
+    // XWayland's, which Smithay bound in place of the init's.
+    let xwaylands = fs::metadata(x11_socket_path()).unwrap().ino();
     for pid in t1::compositors() {
         kill(pid);
     }
     // Its window went with the compositor.
     let _ = first.wait();
-    let (_second, _second_said, shown) = show(&["640", "200"]);
+    wait_for_x11_socket(xwaylands);
+    let (mut x11, _x11_said, named) = show("/x11-client", &[]);
+    say(&format!("x11 {named}"));
+    for pid in t1::compositors() {
+        kill(pid);
+    }
+    // XWayland went with the compositor, and the window with XWayland.
+    let _ = x11.wait();
+    let (_second, _second_said, shown) = show("/window-client", &["640", "200"]);
     say(&format!("second {shown}"));
 
     say(&format!("screenshot {}", png.len()));

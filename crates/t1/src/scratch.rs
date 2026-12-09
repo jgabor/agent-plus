@@ -1,13 +1,15 @@
 //! A home of its own for a check that runs a real `ap`, so that `ap` reads
 //! none of the owner's files and fetches nothing.
 
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{self, ChildStdout, Command, Output, Stdio};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use ap::fetch;
 use ap::store::Store;
@@ -173,10 +175,51 @@ impl Scratch {
         self.command(args).output().unwrap()
     }
 
+    /// A directory with a stand-in for your host's `xdg-open`, which adds the
+    /// number of its arguments, each argument, and the signals it has blocked,
+    /// a line each, to `opened`, and the `PATH` that finds it first.
+    pub fn fake_opener(&self) -> (PathBuf, OsString) {
+        let bin = self.root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let opened = self.root.join("opened");
+        let script = bin.join("xdg-open");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$@\" >> '{0}'\nexec grep SigBlk /proc/self/status >> '{0}'\n",
+                opened.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut path = bin.into_os_string();
+        path.push(":/usr/bin:/bin");
+        (opened, path)
+    }
+
     /// Makes `ap` trust `pem` too, as roots in the file that
     /// `SSL_CERT_FILE` names.
     pub fn trust(&self, pem: &str) {
         fs::write(self.root.join(ROOTS), pem).unwrap();
+    }
+}
+
+/// What the stand-in from [`Scratch::fake_opener`] was given, once it holds
+/// `lines` whole lines, which it waits `within` for, as a guard against a
+/// hang.
+pub fn opened_once(opened: &Path, lines: usize, within: Duration) -> String {
+    let deadline = Instant::now() + within;
+    loop {
+        let text = fs::read_to_string(opened).unwrap_or_default();
+        if text.bytes().filter(|byte| *byte == b'\n').count() >= lines {
+            return text;
+        }
+        assert!(Instant::now() < deadline, "only {text:?} was opened");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(10));
     }
 }
 

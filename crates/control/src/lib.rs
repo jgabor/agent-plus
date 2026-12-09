@@ -6,11 +6,13 @@
 //! `acp`'s strict and bounded reader, and answers it. A session is a run that
 //! the host starts, and its ID is the run's name. A session's run gives the
 //! bytes of each ACP message that its guest sends, and the guest chose every
-//! byte. Of those, the server passes the client only a session's update, a
-//! permission request, and the answer to a prompt, and drops every other
-//! message. It writes the fields that it owns over what the guest sent: the
-//! session's ID, and the host path of a file inside a share. A guest path
-//! outside every share is never given as a file's location.
+//! byte. It also gives each question that `ap` asks the client itself, which
+//! the server takes as it takes the guest's. Of those, the server passes the
+//! client only a session's update, a permission request, and the answer to
+//! a prompt, and drops every other message. It writes the fields that it
+//! owns over what the guest sent: the session's ID, and the host path of a
+//! file inside a share. A guest path outside every share is never given as a
+//! file's location.
 //!
 //! [`Connection`] decides what each message does, and does no I/O. It returns
 //! [`Effect`]s, which `serve` carries out with no lock held, and it writes
@@ -77,12 +79,14 @@ pub trait Host: Sync {
 
 /// A session's run, which one thread reads while another sends it messages.
 pub trait Run: Send + Sync {
-    /// Sends `line`, one message with no line feed, to the run's guest. It
-    /// doesn't wait for the guest to read it, and a run that ended drops it.
+    /// Sends `line`, one message with no line feed, to the run's guest, or to
+    /// `ap`, when it answers a question that `ap` asked. It doesn't wait for
+    /// the guest to read it, and a run that ended drops it.
     fn send(&self, line: &str);
 
-    /// The bytes of the next message that the run's guest sends, or why the
-    /// run ended, in your host's words. It waits for one or the other.
+    /// The bytes of the next message that the run's guest sends, or that
+    /// `ap` asks itself, or why the run ended, in your host's words. It waits
+    /// for one or the other.
     fn receive(&self) -> Result<Vec<u8>, String>;
 
     /// Ends the run, after which [`Run::receive`] says why it ended.

@@ -4,7 +4,7 @@
 
 #![cfg(target_os = "linux")]
 
-use std::ffi::{OsStr, OsString, c_int, c_void};
+use std::ffi::{OsStr, c_int, c_void};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, PipeWriter, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -23,9 +23,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use guest::linux::{open_terminal, program_has_ended, resize, take_terminal};
 use guest::protocol::Size;
 use t1::report::{array, seen, sessions, shown, string};
-use t1::scratch::Scratch;
+use t1::scratch::{Scratch, opened_once};
 use t1::started::{Started, stopped};
-use t1::{guest_binary, os, running, sha256};
+use t1::{guest_binary, os, reserve, running, sha256};
 
 /// The status `ap run` exits with when it fails before the harness starts.
 const FAILED: i32 = 125;
@@ -1165,7 +1165,7 @@ fn ap_attach_shows_an_interactive_run_s_whole_screen_at_once() {
 fn only_ap_run_s_terminal_asks_about_a_url_and_an_attach_s_keys_reach_the_harness() {
     let scratch = scratch("attach-url");
     scratch.build("open", &fake(""));
-    let (_, path) = fake_opener(&scratch);
+    let (_, path) = scratch.fake_opener();
     let mut run = Interactive::start_with(&scratch, &["open"], size(24, 80), &[("PATH", &path)]);
     run.wait_for_report();
     let name = only_run(&scratch);
@@ -1267,46 +1267,6 @@ fn ap_attach_streams_a_headless_run_s_output_from_then_on() {
     drop(held);
 }
 
-/// A directory with a stand-in for your host's `xdg-open`, which adds the
-/// number of its arguments, each argument, and the signals it has blocked,
-/// a line each, to `opened`, and the `PATH` that finds it first.
-fn fake_opener(scratch: &Scratch) -> (PathBuf, OsString) {
-    let bin = scratch.root.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    let opened = scratch.root.join("opened");
-    let script = bin.join("xdg-open");
-    fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$@\" >> '{0}'\nexec grep SigBlk /proc/self/status >> '{0}'\n",
-            opened.display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut path = bin.into_os_string();
-    path.push(":/usr/bin:/bin");
-    (opened, path)
-}
-
-/// What the stand-in from [`fake_opener`] was given, once it holds `lines`
-/// whole lines.
-fn opened_once(opened: &Path, lines: usize) -> String {
-    let deadline = Instant::now() + SHOWN_WITHIN;
-    loop {
-        let text = fs::read_to_string(opened).unwrap_or_default();
-        if text.bytes().filter(|byte| *byte == b'\n').count() >= lines {
-            return text;
-        }
-        assert!(Instant::now() < deadline, "only {text:?} was opened");
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "polls for the condition it waits for"
-        )]
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
 // spec(Run): **Sign-in.** When the guest asks to open a URL, `ap run` asks you first.
 // spec(Run): The harness asks through `xdg-open`, which `ap` puts first on its `PATH` and names in `BROWSER`.
 // spec(Run): On yes, `ap` starts your host's opener, `xdg-open` on Linux, with the URL as its one argument and no shell.
@@ -1315,7 +1275,7 @@ fn opened_once(opened: &Path, lines: usize) -> String {
 fn ap_run_asks_you_before_it_opens_a_url_that_the_guest_asks_it_to() {
     let scratch = scratch("open-url");
     scratch.build("open", &fake(""));
-    let (opened, path) = fake_opener(&scratch);
+    let (opened, path) = scratch.fake_opener();
     let mut run = Interactive::start_with(&scratch, &["open"], size(24, 80), &[("PATH", &path)]);
     run.wait_for_report();
     let rows = scratch.ps();
@@ -1337,7 +1297,10 @@ fn ap_run_asks_you_before_it_opens_a_url_that_the_guest_asks_it_to() {
     run.controller.write_all(b"y").unwrap();
     // The opener blocks no signal, though `ap run` blocks some of its own.
     let unblocked = "SigBlk:\t0000000000000000\n";
-    assert_eq!(opened_once(&opened, 3), format!("1\n{url}\n{unblocked}"));
+    assert_eq!(
+        opened_once(&opened, 3, SHOWN_WITHIN),
+        format!("1\n{url}\n{unblocked}")
+    );
 
     // A URL that isn't `https://` and a host asks nothing. Through
     // `BROWSER`, a no opens nothing, and the key that said it reaches only
@@ -1360,7 +1323,7 @@ fn ap_run_asks_you_before_it_opens_a_url_that_the_guest_asks_it_to() {
     run.wait_for(last);
     run.controller.write_all(b"Y").unwrap();
     assert_eq!(
-        opened_once(&opened, 6),
+        opened_once(&opened, 6, SHOWN_WITHIN),
         format!("1\n{url}\n{unblocked}1\n{last}\n{unblocked}")
     );
     let screen = run.screen();
@@ -1425,50 +1388,6 @@ fn callback_request(server: process::Child) -> String {
     let output = server.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
     String::from_utf8(output.stdout).unwrap()
-}
-
-/// A socket bound to `port` on the host's loopback, or to a free port for
-/// 0, and its port. It doesn't listen. A bind to port 0, or a connection
-/// out, never gets a port that it holds. A shared socket sets
-/// `SO_REUSEADDR`, so `ap`'s listener, which sets it too, can bind the port
-/// while the socket holds it. A socket that isn't shared binds no port that
-/// another socket holds, and no other socket can bind its port.
-fn reserve(port: u16, shared: bool) -> io::Result<(OwnedFd, u16)> {
-    // SAFETY: a plain call, whose result is checked.
-    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
-    assert!(fd >= 0, "{}", io::Error::last_os_error());
-    // SAFETY: `fd` is new, and nothing else owns it.
-    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
-    let on = c_int::from(shared);
-    let size = size_of::<c_int>() as libc::socklen_t;
-    // SAFETY: `on` holds `size` bytes.
-    let set = unsafe {
-        libc::setsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_REUSEADDR,
-            (&raw const on).cast(),
-            size,
-        )
-    };
-    assert_eq!(set, 0, "{}", io::Error::last_os_error());
-    let mut address = libc::sockaddr_in {
-        sin_family: libc::AF_INET as libc::sa_family_t,
-        sin_port: port.to_be(),
-        sin_addr: libc::in_addr {
-            s_addr: u32::from(Ipv4Addr::LOCALHOST).to_be(),
-        },
-        sin_zero: [0; 8],
-    };
-    let mut size = size_of::<libc::sockaddr_in>() as libc::socklen_t;
-    // SAFETY: `address` holds `size` bytes of a socket address.
-    if unsafe { libc::bind(fd, (&raw const address).cast(), size) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `address` has room for the `size` bytes of an IPv4 address.
-    let named = unsafe { libc::getsockname(fd, (&raw mut address).cast(), &raw mut size) };
-    assert_eq!(named, 0, "{}", io::Error::last_os_error());
-    Ok((socket, u16::from_be(address.sin_port)))
 }
 
 /// The local address of each TCP socket on `port` that the process `pid`
@@ -1550,7 +1469,7 @@ fn ask(scratch: &Scratch, run: &mut Interactive, name: &str, url: &str, asked: u
 fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
     let scratch = scratch("callback");
     scratch.build("callback", &fake(""));
-    let (opened, path) = fake_opener(&scratch);
+    let (opened, path) = scratch.fake_opener();
     let mut run =
         Interactive::start_with(&scratch, &["callback"], size(24, 80), &[("PATH", &path)]);
     run.wait_for_report();
@@ -1576,7 +1495,10 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
     let url = format!("https://sign-in.example{target}");
     ask(&scratch, &mut run, &name, &url, 1, b'y');
     // The callback is bound before the opener starts.
-    assert_eq!(opened_once(&opened, 3), format!("1\n{url}\n{unblocked}"));
+    assert_eq!(
+        opened_once(&opened, 3, SHOWN_WITHIN),
+        format!("1\n{url}\n{unblocked}")
+    );
     assert_eq!(listening_on(pid, port), [format!("0100007F:{port:04X}")]);
     // Your browser loads the page, which this test serves, and follows its
     // redirect to the callback, which reaches the guest.
@@ -1603,7 +1525,7 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
     let url = format!("https://sign-in.example/?redirect_uri=http://127.0.0.1:{port}/cb");
     ask(&scratch, &mut run, &name, &url, 2, b'y');
     // The callback is bound before the opener starts.
-    opened_once(&opened, 6);
+    opened_once(&opened, 6, SHOWN_WITHIN);
     let answer = browse(port, "/cb?code=2");
     assert!(answer.ends_with("signed in"), "{answer:?}");
     let request = callback_request(server);
@@ -1619,7 +1541,7 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
     assert_eq!(listening_on(pid, port), Vec::<String>::new());
     let url = format!("https://sign-in.example/?next=http://localhost:{port}/");
     ask(&scratch, &mut run, &name, &url, 4, b'y');
-    let lines = opened_once(&opened, 9);
+    let lines = opened_once(&opened, 9, SHOWN_WITHIN);
     assert!(
         lines.ends_with(&format!("1\n{url}\n{unblocked}")),
         "{lines:?}"
@@ -1632,7 +1554,7 @@ fn a_sign_in_page_you_confirm_redirects_your_browser_into_the_guest() {
     let port = held.local_addr().unwrap().port();
     let url = format!("https://sign-in.example/?redirect_uri=http://localhost:{port}/");
     ask(&scratch, &mut run, &name, &url, 5, b'y');
-    let lines = opened_once(&opened, 12);
+    let lines = opened_once(&opened, 12, SHOWN_WITHIN);
     assert!(
         lines.ends_with(&format!("1\n{url}\n{unblocked}")),
         "{lines:?}"
@@ -1821,7 +1743,7 @@ fn port_with_a_host_port_that_is_taken_fails_the_run() {
 fn a_headless_run_opens_nothing() {
     let scratch = scratch("open-headless");
     scratch.build("sleepy", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
-    let (opened, path) = fake_opener(&scratch);
+    let (opened, path) = scratch.fake_opener();
     let path = path.into_string().unwrap();
     let (mut run, name, _) = start_reporting(&scratch, "sleepy", &[("PATH", &path)]);
     printed(

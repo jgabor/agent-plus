@@ -2,7 +2,11 @@
 //! leave them out.
 
 use std::io::{self, ErrorKind};
+#[cfg(target_os = "linux")]
+use std::net::Ipv4Addr;
 use std::net::{TcpListener, UdpSocket};
+#[cfg(target_os = "linux")]
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -91,6 +95,51 @@ fn one_port_after(
         }
     }
     panic!("another socket held each of {} ports", skipped.len());
+}
+
+/// A socket bound to `port` on the host's loopback, or to a free port for
+/// 0, and its port. It doesn't listen. A bind to port 0, or a connection
+/// out, never gets a port that it holds. A shared socket sets
+/// `SO_REUSEADDR`, so `ap`'s listener, which sets it too, can bind the port
+/// while the socket holds it. A socket that isn't shared binds no port that
+/// another socket holds, and no other socket can bind its port.
+#[cfg(target_os = "linux")]
+pub fn reserve(port: u16, shared: bool) -> io::Result<(OwnedFd, u16)> {
+    // SAFETY: a plain call, whose result is checked.
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    assert!(fd >= 0, "{}", io::Error::last_os_error());
+    // SAFETY: `fd` is new, and nothing else owns it.
+    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    let on = libc::c_int::from(shared);
+    let size = size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: `on` holds `size` bytes.
+    let set = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_REUSEADDR,
+            (&raw const on).cast(),
+            size,
+        )
+    };
+    assert_eq!(set, 0, "{}", io::Error::last_os_error());
+    let mut address = libc::sockaddr_in {
+        sin_family: libc::AF_INET as libc::sa_family_t,
+        sin_port: port.to_be(),
+        sin_addr: libc::in_addr {
+            s_addr: u32::from(Ipv4Addr::LOCALHOST).to_be(),
+        },
+        sin_zero: [0; 8],
+    };
+    let mut size = size_of::<libc::sockaddr_in>() as libc::socklen_t;
+    // SAFETY: `address` holds `size` bytes of a socket address.
+    if unsafe { libc::bind(fd, (&raw const address).cast(), size) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `address` has room for the `size` bytes of an IPv4 address.
+    let named = unsafe { libc::getsockname(fd, (&raw mut address).cast(), &raw mut size) };
+    assert_eq!(named, 0, "{}", io::Error::last_os_error());
+    Ok((socket, u16::from_be(address.sin_port)))
 }
 
 /// A pixel, as red, green, and blue in the low 24 bits, that differs from its

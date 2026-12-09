@@ -3,9 +3,11 @@
 //! Agentfile's canonical path.
 //!
 //! A build asks for every grant. A run asks again only for its shares, which
-//! resolve again at every run. With `--approve=<file>`, on either, the file
-//! approves instead, and nothing asks. The promises that need a pulled image,
-//! or another agent, aren't kept yet.
+//! resolve again at every run, as [`Shares`] checks them. With
+//! `--approve=<file>`, on either, the file approves instead, and nothing
+//! asks. A session's client is asked about them instead of you, once its run
+//! has a name, by SPEC.md's Questions section. The promises that need a
+//! pulled image, or another agent, aren't kept yet.
 //!
 //! A run also asks you before it opens a URL that the guest asks it to, by
 //! **Sign-in** under SPEC.md's Run section. [`Opening`] decides what to ask,
@@ -18,11 +20,11 @@ use std::mem::MaybeUninit;
 use std::net::TcpListener;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{ptr, thread};
 
-use agentfile::{Error, Grants, Instruction, Location, PathGrant, print_argument};
+use agentfile::{Error, Grants, Instruction, Location, PathGrant, Widening, print_argument};
 use store::Approvals;
 
 use crate::output;
@@ -129,55 +131,120 @@ fn covered(file: &Path, shown: &str, grants: &Grants) -> Result<(), String> {
     ))
 }
 
-/// Makes sure you approved `paths`, the grants of a run's shares as they
-/// resolve now, for the Agentfile at the canonical path `agentfile`, which
-/// errors call `shown`. On a terminal, it asks only for what you haven't
-/// approved. A file must list every grant of the run: the approved ones,
-/// with `paths` in place of the approved paths. What wasn't approved before
-/// is added to the approval. It returns an error message when the paths
-/// aren't approved.
-pub fn approve_shares(
-    approvals: &Approvals,
-    agentfile: &Path,
-    shown: &str,
-    paths: Vec<PathGrant>,
-    approver: Approver,
-) -> Result<(), String> {
-    let shown = print_argument(shown);
-    let approved = approvals
+/// What a run's shares ask for, as they resolve now, beyond what you approved
+/// for its Agentfile.
+pub struct Shares {
+    /// The Agentfile's canonical path.
+    agentfile: PathBuf,
+    /// The Agentfile, as errors and questions call it, escaped.
+    shown: String,
+    /// Every grant of the run: the approved ones, with the shares' paths in
+    /// place of the approved paths.
+    now: Grants,
+    /// What `now` asks for that you haven't approved.
+    wider: Vec<Widening>,
+}
+
+impl Shares {
+    /// Checks `paths`, the grants of a run's shares as they resolve now,
+    /// against what you approved for the Agentfile at the canonical path
+    /// `agentfile`, which errors and questions call `shown`.
+    pub fn check(
+        approvals: &Approvals,
+        agentfile: &Path,
+        shown: &str,
+        paths: Vec<PathGrant>,
+    ) -> Result<Shares, String> {
+        let shown = print_argument(shown);
+        let approved = approval_of(approvals, agentfile, &shown)?;
+        // Only the paths differ, so only they can widen.
+        let now = Grants {
+            paths,
+            ..approved.clone()
+        };
+        let wider = now.widening(&approved, crate::adapter::reserved);
+        Ok(Shares {
+            agentfile: agentfile.to_owned(),
+            shown,
+            now,
+            wider,
+        })
+    }
+
+    /// Whether you approved each of them already.
+    pub fn approved(&self) -> bool {
+        self.wider.is_empty()
+    }
+
+    /// Makes sure `approver` approves them. On a terminal, you are asked
+    /// only for what you haven't approved. A file must list every grant of
+    /// the run. It returns an error message when they aren't approved.
+    pub fn approve(self, approvals: &Approvals, approver: Approver) -> Result<(), String> {
+        if let Approver::File(file) = approver {
+            covered(file, &self.shown, &self.now)?;
+        } else if !self.approved() {
+            ask(&self.asking(), "the run didn't start")?;
+        }
+        self.keep(approvals)
+    }
+
+    /// The question about what you haven't approved, as a terminal asks it,
+    /// without the keys that answer it.
+    pub fn question(&self) -> String {
+        format!("{}\n{APPROVE}", self.asking())
+    }
+
+    /// Why the run didn't start when its question was answered no, on one
+    /// line, which names each grant you didn't approve.
+    pub fn refused(&self) -> String {
+        let wider: Vec<String> = self.wider.iter().map(ToString::to_string).collect();
+        format!(
+            "you didn't approve {}, so the run didn't start",
+            wider.join("; ")
+        )
+    }
+
+    /// Adds what you hadn't approved to the Agentfile's approval as it is
+    /// now, so that the next run doesn't ask, and what was approved since
+    /// the check stays.
+    pub fn keep(self, approvals: &Approvals) -> Result<(), String> {
+        if self.approved() {
+            return Ok(());
+        }
+        let mut kept = approval_of(approvals, &self.agentfile, &self.shown)?;
+        for path in self.now.paths {
+            match kept.paths.iter_mut().find(|old| old.path == path.path) {
+                Some(old) => old.write |= path.write,
+                None => kept.paths.push(path),
+            }
+        }
+        kept.paths.sort_by(|a, b| a.path.cmp(&b.path));
+        approvals
+            .put(&self.agentfile, &kept)
+            .map_err(|error| error.to_string())
+    }
+
+    /// What the shares ask for that you haven't approved, a line each.
+    fn asking(&self) -> String {
+        format!(
+            "{} asks for more than you approved:\n{}",
+            self.shown,
+            indented(self.wider.iter().map(ToString::to_string))
+        )
+    }
+}
+
+/// What you approved for the Agentfile at the canonical path `agentfile`,
+/// which errors call `shown`, escaped.
+fn approval_of(approvals: &Approvals, agentfile: &Path, shown: &str) -> Result<Grants, String> {
+    approvals
         .get(agentfile)
         .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("nothing is approved for {shown}. Build it again"))?;
-    // Only the paths differ, so only they can widen.
-    let now = Grants {
-        paths,
-        ..approved.clone()
-    };
-    let wider = now.widening(&approved, crate::adapter::reserved);
-    if let Approver::File(file) = approver {
-        covered(file, &shown, &now)?;
-    } else if !wider.is_empty() {
-        let asking = format!(
-            "{shown} asks for more than you approved:\n{}",
-            indented(wider.iter().map(ToString::to_string))
-        );
-        ask(&asking, "the run didn't start")?;
-    }
-    if wider.is_empty() {
-        return Ok(());
-    }
-    let mut kept = approved;
-    for path in now.paths {
-        match kept.paths.iter_mut().find(|old| old.path == path.path) {
-            Some(old) => old.write |= path.write,
-            None => kept.paths.push(path),
-        }
-    }
-    kept.paths.sort_by(|a, b| a.path.cmp(&b.path));
-    approvals
-        .put(agentfile, &kept)
-        .map_err(|error| error.to_string())
+        .ok_or_else(|| format!("nothing is approved for {shown}. Build it again"))
 }
+
+/// What a question about grants asks, after the grants it lists.
+const APPROVE: &str = "Approve them?";
 
 /// Asks you, on the terminal that standard input is, to approve what
 /// `asking` lists. Without a terminal it fails, and says how else to approve
@@ -190,7 +257,7 @@ fn ask(asking: &str, refused: &str) -> Result<(), String> {
         ));
     }
     let mut stderr = output::stderr();
-    let _ = write!(stderr, "{asking}\nApprove them? [y/N] ");
+    let _ = write!(stderr, "{asking}\n{APPROVE} [y/N] ");
     let _ = stderr.flush();
     let mut answer = String::new();
     stdin
@@ -222,6 +289,9 @@ const OPENER: &str = "open";
 #[cfg(not(target_os = "macos"))]
 const OPENER: &str = "xdg-open";
 
+/// What a question about a URL asks, before the URL.
+pub const OPEN: &str = "ap: open in your browser?";
+
 /// The question about a URL that the guest asked to open, of which one is
 /// open at a time.
 #[derive(Default)]
@@ -231,19 +301,16 @@ pub struct Opening {
 }
 
 impl Opening {
-    /// Takes the guest's request to open `url`. Returns the question to show
-    /// you, or `None` when the URL is refused, or when a question is open,
-    /// which drops the request.
+    /// Takes the guest's request to open `url`. Returns the URL to show you,
+    /// escaped, after [`OPEN`], or `None` when the URL is refused, or when a
+    /// question is open, which drops the request.
     pub fn ask(&mut self, url: &[u8]) -> Option<String> {
         if self.asked.is_some() {
             return None;
         }
         let url = openable(url)?;
         self.asked = Some(url.to_owned());
-        Some(format!(
-            "ap: open in your browser? [y/N] {}",
-            print_argument(url)
-        ))
+        Some(print_argument(url))
     }
 
     pub fn is_open(&self) -> bool {
@@ -253,8 +320,13 @@ impl Opening {
     /// Closes the question with your answer, the first key you typed: `y` or
     /// `Y` is yes, and any other no. Returns the URL to open on yes.
     pub fn answer(&mut self, key: u8) -> Option<String> {
+        self.close(matches!(key, b'y' | b'Y'))
+    }
+
+    /// Closes the question with your answer. Returns the URL to open on yes.
+    pub fn close(&mut self, yes: bool) -> Option<String> {
         let url = self.asked.take()?;
-        matches!(key, b'y' | b'Y').then_some(url)
+        yes.then_some(url)
     }
 }
 
@@ -464,12 +536,9 @@ mod tests {
     #[test]
     fn the_question_shows_the_url_escaped_and_no_is_the_default() {
         let url = "https://example.com/a'b;c";
-        let question = Opening::default().ask(url.as_bytes()).unwrap();
-        assert_eq!(
-            question,
-            format!("ap: open in your browser? [y/N] {}", print_argument(url))
-        );
-        assert!(question.ends_with(&format!(" {url}")));
+        let shown = Opening::default().ask(url.as_bytes()).unwrap();
+        assert_eq!(shown, print_argument(url));
+        assert_eq!(shown, url);
         for key in *b"\r\nnN\x1b \0q" {
             let mut opening = Opening::default();
             opening.ask(b"https://example.com").unwrap();

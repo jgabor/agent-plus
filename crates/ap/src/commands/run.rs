@@ -14,8 +14,9 @@
 //! so every key reaches the harness. Its resizes follow.
 //!
 //! When the guest asks to open a URL, an interactive run asks you about it
-//! on the bottom line of your terminal, as [`Asking`] says, and a headless
-//! one, which reads none of your keys, opens nothing.
+//! on the bottom line of your terminal, as [`Asking`] says, a session's run
+//! asks its client, as [`AskingClient`] says, and any other headless one,
+//! which reads none of your keys, opens nothing.
 //!
 //! An agent's shares are checked again, then opened, and share servers
 //! serve those handles to the run: one for its `rw` shares, and one for the
@@ -142,7 +143,7 @@ use ap::network::{Hidden, Injection, same_host};
 use ap::output;
 use ap::paths::{self, Entry, HostPath};
 use ap::runs::{self, End, FromRun, LayerName};
-use ap::session::{FromClient, ToClient, Transcript};
+use ap::session::{FromClient, Question, ToClient, Transcript};
 use guest::agent::{HOME, OPENER};
 use guest::protocol::Share as GuestShare;
 use guest::protocol::{Driver, GuestFile, Size, Start};
@@ -403,7 +404,14 @@ fn take_standard_streams() -> io::Result<(File, File)> {
 /// Runs the agent as `start` prepared it, for `client` if the run is a
 /// session, and returns the harness's status.
 fn run_prepared(args: &Args, prepared: Prepared, client: Option<Client>) -> Result<u8, Error> {
-    let (name, root, layers, shares, start, network, injection, active, ports, os) = prepared;
+    let (name, root, layers, shares, start, network, injection, active, ports, os, pending) =
+        prepared;
+    // Only a session's client is asked about what is pending.
+    let client = match (client, pending) {
+        (Some(client), pending) => Some((client, pending)),
+        (None, None) => None,
+        (None, Some(pending)) => return Err(Error::Failed(pending.refused())),
+    };
     let ran = run_agent(
         &name, &root, args, layers, shares, start, &network, injection, ports, os, client,
     );
@@ -441,20 +449,26 @@ impl SessionLog {
     }
 }
 
-/// Passes what a session's client sends on to its run: each ACP message to
+/// Passes what a session's client sends on to its run, after `held`, what
+/// it sent while it was asked about the run's shares: each ACP message to
 /// the run process on `keys`, once a prompt in it is in `log`, and a stop
-/// on `to_run`. The end of the client's input, or anything else it sends,
-/// stops the run too. One thread reads the client until its input ends,
-/// and another writes to the run, so the client never waits for the guest,
-/// even once the run is stopping, and what the guest hasn't read yet waits
-/// in memory.
+/// on `to_run`. An answer to the question in `opening` goes no further. The
+/// end of the client's input, or anything else it sends, stops the run
+/// too. One thread reads the client until its input ends, and another
+/// writes to the run, so the client never waits for the guest, even once
+/// the run is stopping, and what the guest hasn't read yet waits in memory.
 fn pass_client(
     mut input: File,
-    keys: Arc<Mutex<UnixStream>>,
-    to_run: Arc<Mutex<UnixStream>>,
+    held: Vec<Vec<u8>>,
+    (keys, to_run): (Arc<Mutex<UnixStream>>, Arc<Mutex<UnixStream>>),
     log: Arc<SessionLog>,
+    opening: Arc<AskingClient>,
 ) {
     let (messages, received) = mpsc::channel::<Vec<u8>>();
+    for message in held {
+        log.add(|transcript| transcript.from_client(&message));
+        let _ = messages.send(message);
+    }
     thread::spawn(move || {
         while let Ok(message) = received.recv() {
             let mut keys = keys.lock().unwrap_or_else(PoisonError::into_inner);
@@ -466,6 +480,7 @@ fn pass_client(
     thread::spawn(move || {
         loop {
             match FromClient::read(&mut input) {
+                Some(FromClient::Acp(message)) if opening.answer(&message) => {}
                 Some(FromClient::Acp(message)) => {
                     log.add(|transcript| transcript.from_client(&message));
                     // Once the run process has stopped reading, a message
@@ -484,6 +499,64 @@ fn pass_client(
     });
 }
 
+/// Asks a session's client to approve `pending`, the grants of its run's
+/// shares, in its first turn, before the run's VM starts, as SPEC.md's
+/// Questions says, and keeps them on yes. Returns what the client sent until
+/// it answered, for the run. A no fails with the grants it didn't approve,
+/// and a stop, or the end of the client's input, fails too.
+fn approve_in_turn(
+    client: &mut Client,
+    session: &str,
+    pending: approval::Shares,
+    root: &Path,
+) -> Result<Vec<Vec<u8>>, Error> {
+    let mut held = Vec::new();
+    let mut asked: Option<Question> = None;
+    loop {
+        let Some(FromClient::Acp(message)) = FromClient::read(&mut client.input) else {
+            return Err(Error::Failed(
+                "the session ended before its run started".to_owned(),
+            ));
+        };
+        match asked
+            .as_ref()
+            .and_then(|question| question.answer(&message))
+        {
+            Some(true) => {
+                pending
+                    .keep(&::store::Approvals::new(root))
+                    .map_err(failed_with_prefix)?;
+                return Ok(held);
+            }
+            Some(false) => return Err(Error::Failed(pending.refused())),
+            None => {}
+        }
+        let prompt = matches!(
+            acp::read(&message),
+            Ok(acp::Message::Request {
+                request: acp::Request::Prompt { .. },
+                ..
+            })
+        );
+        held.push(message);
+        if prompt && asked.is_none() {
+            let cant = || Error::Failed("can't ask the session's client".to_owned());
+            let (question, message) =
+                ask_client(session, pending.question(), acp::OptionKind::AllowAlways)
+                    .ok_or_else(cant)?;
+            runs::send_to_exec(client.output, &FromRun::Acp(message)).map_err(|_| cant())?;
+            asked = Some(question);
+        }
+    }
+}
+
+/// A question about `title` for the client of the session `session`, as
+/// [`Question::new`] makes one, with random IDs, unless it can't be made.
+fn ask_client(session: &str, title: String, allow: acp::OptionKind) -> Option<(Question, Vec<u8>)> {
+    let random = random_placeholder().ok()?;
+    Question::new(session, title, allow, &String::from_utf8_lossy(&random))
+}
+
 /// Names the run of the agent `name`, starts its processes, and relays its
 /// output, filtered, until it ends. `layers` are its layers, with the lock
 /// that keeps them, which the run process holds until it has opened them.
@@ -493,7 +566,8 @@ fn pass_client(
 /// `--gui`, from once the request is sent until the run ends, and with
 /// each `ap attach --gui`. A session's run, which `driver` drives, tells
 /// `client` that it started, and passes the session's messages between
-/// them.
+/// them. If the client must approve its shares, it is asked first, as
+/// [`approve_in_turn`] says.
 #[expect(clippy::too_many_arguments, reason = "each is one part of the run")]
 fn run_agent(
     name: &str,
@@ -506,7 +580,7 @@ fn run_agent(
     injection: Injection,
     ports: Vec<(TcpListener, Forward)>,
     os: Os,
-    client: Option<Client>,
+    client: Option<(Client, Option<approval::Shares>)>,
 ) -> Result<u8, Error> {
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -525,15 +599,6 @@ fn run_agent(
         let forwards: Vec<Forward> = ports.iter().map(|(_, forward)| *forward).collect();
         ::store::record_ports(&adding, &forwards).map_err(fail("can't record the run"))?;
     }
-    // The run is active from here until the run process and the share
-    // server that keeps pending changes have exited, because each holds a
-    // copy of what this locked. A copy can only read the record. It is
-    // active before it makes its directories in the store, so that another
-    // run never takes one for an ended run's.
-    let record = runs
-        .lock(&run.name)
-        .map_err(fail("can't lock the run's record"))?;
-    ap::store::remove_ended_run_states(root, name);
     // A session's client says a file's host path by these. Kept state is no
     // part of the agent's workspace.
     let workspace: Vec<control::Share> = (start.shares.iter().zip(&shares))
@@ -543,6 +608,33 @@ fn run_agent(
             host: opened.host.clone(),
         })
         .collect();
+    // SPEC.md's Questions: a session whose shares need approval starts
+    // before its VM does. Until its client says yes, the run isn't active,
+    // so `ap ps` doesn't list it. What the client sent meanwhile is held.
+    let client = match client {
+        Some((mut client, Some(pending))) => {
+            // As with a run's output, a client that went away changes
+            // nothing: the end of its input stops the run.
+            let _ = ToClient::Started(&run.name, &workspace).send(client.output);
+            let held = approve_in_turn(&mut client, &run.name, pending, root);
+            // A run that never started leaves no record behind.
+            let held = held.inspect_err(|_| {
+                let _ = runs.remove(&run.name);
+            })?;
+            Some((client, Some(held)))
+        }
+        Some((client, None)) => Some((client, None)),
+        None => None,
+    };
+    // The run is active from here until the run process and the share
+    // server that keeps pending changes have exited, because each holds a
+    // copy of what this locked. A copy can only read the record. It is
+    // active before it makes its directories in the store, so that another
+    // run never takes one for an ended run's.
+    let record = runs
+        .lock(&run.name)
+        .map_err(fail("can't lock the run's record"))?;
+    ap::store::remove_ended_run_states(root, name);
     let (shares, run_states) = keep_pending(root, name, &runs, &run.name, shares)?;
     // No process this one starts gets a hidden value, not even through the
     // environment it would inherit.
@@ -719,21 +811,24 @@ fn run_agent(
     });
     let mut session = match client {
         None => None,
-        Some(Client { input, output }) => {
-            // As with a run's output, a client that went away changes
-            // nothing: the end of its input stops the run.
-            let _ = ToClient::Started(&run.name, &workspace).send(output);
+        Some((Client { input, output }, held)) => {
+            // Unless it was told before it was asked.
+            if held.is_none() {
+                let _ = ToClient::Started(&run.name, &workspace).send(output);
+            }
             let log = log
                 .try_clone()
                 .map_err(fail("can't create the run's log"))?;
             let log = Arc::new(SessionLog(Mutex::new((log, Transcript::default()))));
+            let opening = Arc::new(AskingClient::new(&run.name, Arc::clone(&execs)));
             pass_client(
                 input,
-                Arc::clone(&keys),
-                Arc::clone(&writer),
+                held.unwrap_or_default(),
+                (Arc::clone(&keys), Arc::clone(&writer)),
                 Arc::clone(&log),
+                Arc::clone(&opening),
             );
-            Some((output, log))
+            Some((output, log, opening))
         }
     };
     let raw = match interactive {
@@ -755,11 +850,11 @@ fn run_agent(
         asking.as_deref(),
         session
             .as_mut()
-            .map(|(output, log)| (&mut **output, &**log)),
+            .map(|(output, log, opening)| (&mut **output, &**log, &**opening)),
     )
     .map_err(fail("lost the run"));
     // A call still open when the run ends shows the status it has.
-    if let Some((_, log)) = &session {
+    if let Some((_, log, _)) = &session {
         log.add(Transcript::end);
     }
     // SPEC.md's Run, under **Desktop**: the run's end closes the window.
@@ -1265,14 +1360,15 @@ pub(super) fn terminal_size() -> Size {
 /// until the run ends. An interactive run shows its output through `asking`,
 /// which asks you about each URL the guest asks to open. A session's run
 /// sends each of the harness's ACP messages to its client, and adds them to
-/// its log. Write errors are ignored: a reader that went away, or a full
-/// disk, shouldn't change what the harness does or how it ends.
+/// its log, and its client is asked about each URL, as [`AskingClient`]
+/// says. Write errors are ignored: a reader that went away, or a full disk,
+/// shouldn't change what the harness does or how it ends.
 fn relay(
     stream: &mut UnixStream,
     execs: &runs::Execs,
     log: &mut File,
     asking: Option<&Asking>,
-    mut session: Option<(&mut File, &SessionLog)>,
+    mut session: Option<(&mut File, &SessionLog, &AskingClient)>,
 ) -> io::Result<End> {
     let mut stdout_filter = Filter::default();
     let mut stderr_filter = Filter::default();
@@ -1283,6 +1379,10 @@ fn relay(
             Some(FromRun::Open(url)) => {
                 if let Some(asking) = asking {
                     asking.ask(&url, terminal_size());
+                } else if let Some((client, _, opening)) = &mut session
+                    && let Some(question) = opening.ask(&url)
+                {
+                    let _ = runs::send_to_exec(client, &FromRun::Acp(question));
                 }
                 continue;
             }
@@ -1292,7 +1392,7 @@ fn relay(
             }
             // Only a session's run sends one.
             Some(FromRun::Acp(message)) => {
-                if let Some((client, log)) = &mut session {
+                if let Some((client, log, _)) = &mut session {
                     log.add(|transcript| transcript.from_guest(&message));
                     let _ = runs::send_to_exec(client, &FromRun::Acp(message));
                 }
@@ -1396,8 +1496,9 @@ impl<O: Write, E: Write> Asking<O, E> {
         if asked.ended {
             return;
         }
-        if let Some(question) = asked.opening.ask(url) {
+        if let Some(shown) = asked.opening.ask(url) {
             asked.row = size.rows;
+            let question = format!("{} [y/N] {shown}", approval::OPEN);
             let line = bottom_line(size.rows, &question, size.columns);
             asked.write(false, line.as_bytes());
         }
@@ -1414,13 +1515,8 @@ impl<O: Write, E: Write> Asking<O, E> {
         let url = asked.close(keys.first().copied().unwrap_or_default());
         let forwarding = asked.forwarding.clone();
         drop(asked);
-        // Nothing is shown if your opener can't start, because the harness
-        // has the terminal.
-        if let Some(url) = url
-            && let Ok(Some((listener, port))) = approval::open(&url)
-            && let Some(forwarding) = forwarding
-        {
-            forwarding.forward_one(listener, port, runs::CALLBACK_WAIT);
+        if let Some(url) = url {
+            open_and_forward(&url, forwarding.as_ref());
         }
         true
     }
@@ -1455,6 +1551,75 @@ impl<O: Write, E: Write> Asked<O, E> {
             true => (self.stderr.write_all(bytes)).and_then(|()| self.stderr.flush()),
             false => (self.stdout.write_all(bytes)).and_then(|()| self.stdout.flush()),
         };
+    }
+}
+
+/// The question about a URL that the guest asked a session's run to open, as
+/// [`Opening`] decides it, which the session's client answers. The thread
+/// that relays the run asks it, and the one that reads the client answers
+/// it.
+struct AskingClient {
+    session: String,
+    /// What forwards the callback of a URL the client said yes to.
+    forwarding: Arc<runs::Execs>,
+    asked: Mutex<(Opening, Option<Question>)>,
+}
+
+impl AskingClient {
+    fn new(session: &str, forwarding: Arc<runs::Execs>) -> Self {
+        AskingClient {
+            session: session.to_owned(),
+            forwarding,
+            asked: Mutex::new((Opening::default(), None)),
+        }
+    }
+
+    /// The message that asks the client about `url`, unless [`Opening`]
+    /// refuses it or drops it, or it can't be made.
+    fn ask(&self, url: &[u8]) -> Option<Vec<u8>> {
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        let shown = asked.0.ask(url)?;
+        let title = format!("{} {shown}", approval::OPEN);
+        let Some((question, message)) =
+            ask_client(&self.session, title, acp::OptionKind::AllowOnce)
+        else {
+            asked.0.close(false);
+            return None;
+        };
+        asked.1 = Some(question);
+        Some(message)
+    }
+
+    /// Takes `message`, from the client, as the answer to the open question,
+    /// if it is one, and returns whether it was. On yes, the URL opens, and
+    /// the callback it names is forwarded to the guest.
+    fn answer(&self, message: &[u8]) -> bool {
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        let answer = asked
+            .1
+            .as_ref()
+            .and_then(|question| question.answer(message));
+        let Some(yes) = answer else {
+            return false;
+        };
+        asked.1 = None;
+        let url = asked.0.close(yes);
+        drop(asked);
+        if let Some(url) = url {
+            open_and_forward(&url, Some(&self.forwarding));
+        }
+        true
+    }
+}
+
+/// Opens `url`, which you said yes to, and forwards the callback it names to
+/// the guest with `forwarding`. Nothing is shown if your opener can't start,
+/// because the harness has the terminal, or the session has none.
+fn open_and_forward(url: &str, forwarding: Option<&Arc<runs::Execs>>) {
+    if let Ok(Some((listener, port))) = approval::open(url)
+        && let Some(forwarding) = forwarding
+    {
+        forwarding.forward_one(listener, port, runs::CALLBACK_WAIT);
     }
 }
 
@@ -1564,7 +1729,8 @@ fn keep_pending(
 /// The agent's name, the store's root, the agent's layers with the lock from
 /// [`::store::Agents::hold_layers`] that keeps them, its shares' roots, how
 /// to start its harness, the network process's arguments, what it puts in
-/// requests, what the run holds while it is active, and its ports, bound.
+/// requests, what the run holds while it is active, its ports, bound, its
+/// tier, and what a session's client must approve before its VM starts.
 type Prepared = (
     String,
     PathBuf,
@@ -1576,8 +1742,8 @@ type Prepared = (
     Injection,
     Active,
     Vec<(TcpListener, Forward)>,
-    // The run's tier.
     Os,
+    Option<approval::Shares>,
 );
 
 /// What a run holds while it is active: the lock that marks it active in
@@ -1822,13 +1988,13 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     }
     let home_dir = home.clone().unwrap_or_default();
     let approver = approval::Approver::from(args.approve.as_deref());
-    let checked = check_shares(
+    let (checked, pending) = check_shares(
         &root,
         &record,
         &instructions,
         &files.share,
         &home_dir,
-        approver,
+        (approver, args.session),
     )?;
     let mut roots = Vec::new();
     for (share, (host, directory)) in files.share.iter().zip(&checked) {
@@ -2283,6 +2449,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         active,
         ports,
         settings.os,
+        pending,
     ))
 }
 
@@ -2475,24 +2642,29 @@ fn harness_argv<'a>(
     argv
 }
 
+/// Each share's source as it resolves now, and whether it is a directory, in
+/// share order.
+type Resolved = Vec<(HostPath, bool)>;
+
 /// Checks each `SHARE` again, as SPEC.md's SHARE and Grants sections say a
 /// run does: a relative source needs the build context to be where it was,
 /// every source must still exist and be the kind it was at build time, and
-/// what it resolves to now must be approved by `approver`. It returns each
-/// source as it resolves now, and whether it is a directory, in share order.
+/// what it resolves to now must be approved by `approver`, or, for a
+/// `session`, by its client. It returns the shares as [`Resolved`], with
+/// what a session's client must approve before its VM starts.
 fn check_shares(
     root: &Path,
     record: &::store::Agent,
     instructions: &[Instruction],
     shares: &[Share],
     home: &Path,
-    approver: approval::Approver,
-) -> Result<Vec<(HostPath, bool)>, Error> {
+    (approver, session): (approval::Approver, bool),
+) -> Result<(Resolved, Option<approval::Shares>), Error> {
     let fail = |message: String| Error::Failed(message);
     // With no shares, nothing widens, but a file must still list the run's
     // grants.
     if shares.is_empty() && matches!(approver, approval::Approver::Terminal) {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     }
     let context = Path::new(&record.directory);
     let relative =
@@ -2564,15 +2736,16 @@ fn check_shares(
         fail(messages.join("; "))
     })?;
     let approvals = ::store::Approvals::new(root);
-    ap::approval::approve_shares(
-        &approvals,
-        Path::new(&record.agentfile),
-        &record.agentfile,
-        grants.paths,
-        approver,
-    )
-    .map_err(failed_with_prefix)?;
-    Ok(checked)
+    let agentfile = Path::new(&record.agentfile);
+    let now = approval::Shares::check(&approvals, agentfile, &record.agentfile, grants.paths)
+        .map_err(failed_with_prefix)?;
+    // SPEC.md's Questions: a session asks in its first turn.
+    if session && !now.approved() {
+        return Ok((checked, Some(now)));
+    }
+    now.approve(&approvals, approver)
+        .map_err(failed_with_prefix)?;
+    Ok((checked, None))
 }
 
 /// An `ENV` value with its variables read from this process's environment,

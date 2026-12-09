@@ -14,6 +14,12 @@
 //! last, how the run ended. The other way go the client's ACP messages for
 //! the harness, and a stop. The end of its input stops the run too, so a
 //! client that dies leaves no VM running.
+//!
+//! The session process asks the client `ap`'s own questions among the
+//! harness's messages, as [`Question`]s, by SPEC.md's Questions section,
+//! and takes their answers out of what goes to the harness. A run whose
+//! shares need approval sends that it started before its VM starts, and
+//! asks in its first turn.
 
 use std::ffi::OsStr;
 use std::io::{self, BufReader, Read, Write};
@@ -23,7 +29,11 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use acp::{Content, Error, Message, Notification, Request, Resource, SessionUpdate, ToolStatus};
+use acp::{
+    Answer, Content, Error, Id, Message, Method, Notification, OptionKind, Outcome,
+    PermissionOption, Request, RequestPermission, Resource, SessionUpdate, ToolCallUpdate,
+    ToolStatus,
+};
 use control::{Run, Share, Start, Started};
 
 use crate::filter::Filter;
@@ -196,6 +206,76 @@ impl FromClient {
             Ok(Some((STOP, body))) if body.is_empty() => Some(FromClient::Stop),
             _ => None,
         }
+    }
+}
+
+/// A question that `ap` asks a session's client itself. The IDs of its
+/// request and of its tool call are random, so the guest can't answer it, or
+/// change what the client shows of it with an update.
+pub struct Question {
+    id: String,
+}
+
+/// The ID of a question's option that says yes.
+const YES: &str = "yes";
+
+impl Question {
+    /// Asks the client of the session `session_id` about `title`, with
+    /// `random` in its IDs. It offers yes as an option of the kind `allow`,
+    /// and no as `reject_once`. Returns the question, and the message that
+    /// asks it, unless the message is too long to send.
+    pub fn new(
+        session_id: &str,
+        title: String,
+        allow: OptionKind,
+        random: &str,
+    ) -> Option<(Question, Vec<u8>)> {
+        let id = format!("ap-{random}");
+        let option = |id: &str, name: &str, kind| PermissionOption {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            kind,
+        };
+        let request = Request::RequestPermission(RequestPermission {
+            session_id: session_id.to_owned(),
+            tool_call: ToolCallUpdate {
+                id: id.clone(),
+                title: Some(title),
+                ..ToolCallUpdate::default()
+            },
+            options: vec![
+                option(YES, "Yes", allow),
+                option("no", "No", OptionKind::RejectOnce),
+            ],
+        });
+        let message = Message::Request {
+            id: Id::String(id.clone()),
+            request,
+        };
+        let message = message.write().ok()?.into_bytes();
+        Some((Question { id }, message))
+    }
+
+    /// Whether `message`, from the client, answers the question, and if it
+    /// does, whether it says yes. Any answer but the yes option, such as
+    /// `cancelled`, or an error, says no.
+    pub fn answer(&self, message: &[u8]) -> Option<bool> {
+        let Ok(Message::Response {
+            id: Id::String(id),
+            result,
+        }) = acp::read(message)
+        else {
+            return None;
+        };
+        if id != self.id {
+            return None;
+        }
+        let answer = result.map(|result| Answer::read(Method::RequestPermission, &result));
+        let yes = matches!(
+            answer,
+            Ok(Ok(Answer::RequestPermission(Outcome::Selected(option)))) if option == YES
+        );
+        Some(yes)
     }
 }
 
@@ -620,5 +700,83 @@ mod tests {
         assert!(read_started(b"agent-1\0/home/agent\0").is_err());
         assert!(read_started(b"agent-1\0/home/agent\0\0").is_err());
         assert!(read_started(b"agent-1").is_err());
+    }
+
+    #[test]
+    fn a_question_offers_yes_and_no_with_its_ids_from_the_random_part() {
+        let title = "ap: open in your browser? https://example.com/".to_owned();
+        let (_, message) =
+            Question::new("agent-1", title.clone(), OptionKind::AllowOnce, "0f").unwrap();
+        let option = |id: &str, name: &str, kind| PermissionOption {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            kind,
+        };
+        let asked = Message::Request {
+            id: Id::String("ap-0f".to_owned()),
+            request: Request::RequestPermission(RequestPermission {
+                session_id: "agent-1".to_owned(),
+                tool_call: ToolCallUpdate {
+                    id: "ap-0f".to_owned(),
+                    title: Some(title),
+                    ..ToolCallUpdate::default()
+                },
+                options: vec![
+                    option("yes", "Yes", OptionKind::AllowOnce),
+                    option("no", "No", OptionKind::RejectOnce),
+                ],
+            }),
+        };
+        assert_eq!(acp::read(&message).unwrap(), asked);
+        // A title too long to send makes no question.
+        let long = "a".repeat(acp::MAX_MESSAGE);
+        assert!(Question::new("agent-1", long, OptionKind::AllowOnce, "0f").is_none());
+    }
+
+    #[test]
+    fn only_the_yes_option_in_the_answer_to_the_question_says_yes() {
+        let (question, _) =
+            Question::new("agent-1", "t".to_owned(), OptionKind::AllowAlways, "0f").unwrap();
+        let response = |id: &str, result| {
+            let id = Id::String(id.to_owned());
+            (Message::Response { id, result }.write().unwrap()).into_bytes()
+        };
+        let chose =
+            |id: &str, outcome| response(id, Ok(Answer::RequestPermission(outcome).value()));
+        let selected = |option: &str| Outcome::Selected(option.to_owned());
+        assert_eq!(
+            question.answer(&chose("ap-0f", selected("yes"))),
+            Some(true)
+        );
+        assert_eq!(
+            question.answer(&chose("ap-0f", selected("no"))),
+            Some(false)
+        );
+        assert_eq!(
+            question.answer(&chose("ap-0f", selected("Yes"))),
+            Some(false)
+        );
+        assert_eq!(
+            question.answer(&chose("ap-0f", Outcome::Cancelled)),
+            Some(false)
+        );
+        let failed = error(Error::INTERNAL, "no".to_owned());
+        assert_eq!(
+            question.answer(&response("ap-0f", Err(failed))),
+            Some(false)
+        );
+        let wrong = Answer::Prompt {
+            stop_reason: acp::StopReason::EndTurn,
+        };
+        assert_eq!(
+            question.answer(&response("ap-0f", Ok(wrong.value()))),
+            Some(false)
+        );
+        // An answer to another question, or anything else, isn't its answer.
+        assert_eq!(question.answer(&chose("ap-1f", selected("yes"))), None);
+        assert_eq!(question.answer(&chose("0f", selected("yes"))), None);
+        assert_eq!(question.answer(&answer()), None);
+        assert_eq!(question.answer(&prompt("yes")), None);
+        assert_eq!(question.answer(b"not json"), None);
     }
 }

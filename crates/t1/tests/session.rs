@@ -2,13 +2,16 @@
 //! API: the client speaks ACP to `control::serve`, whose host starts each
 //! session's run with `ap::session::start`, as `ap api` will. The run is the
 //! static `ap`'s, in a scratch home, and `ap ps`, `ap logs`, `ap exec`, and
-//! `ap stop` take it as they take any run.
+//! `ap stop` take it as they take any run. The client answers the questions
+//! that `ap` asks it.
 
 #![cfg(target_os = "linux")]
 
+use std::ffi::OsString;
 use std::fs;
-use std::io::{self, BufRead, BufReader, PipeWriter, Write};
-use std::net::TcpListener;
+use std::io::{self, BufRead, BufReader, PipeWriter, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
@@ -16,12 +19,13 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use acp::{AgentInfo, Error, RunInfo};
+use agentfile::print_argument;
 use ap::session::Session;
 use control::{Host, Start, Started};
-use extensions::json::{self, Value};
+use extensions::json::{self, Layout, Value};
 use t1::report::{array, string};
-use t1::scratch::Scratch;
-use t1::{guest_binary, os};
+use t1::scratch::{Scratch, opened_once};
+use t1::{guest_binary, os, reserve};
 
 /// How long each `ap` that a check runs may take.
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -44,10 +48,12 @@ fn scratch(test: &str) -> Scratch {
 }
 
 /// What the control API needs of your host, with each session's run started
-/// by the static `ap`, in a scratch home.
+/// by the static `ap`, in a scratch home, and with `PATH`, if it is given,
+/// where it finds your host's opener.
 struct Sessions {
     home: PathBuf,
     runtime: PathBuf,
+    path: Option<OsString>,
 }
 
 impl Host for Sessions {
@@ -67,6 +73,9 @@ impl Host for Sessions {
             .env_clear()
             .env("HOME", &self.home)
             .env("XDG_RUNTIME_DIR", &self.runtime);
+        if let Some(path) = &self.path {
+            command.env("PATH", path);
+        }
         ap::session::start(command, start)
     }
 
@@ -86,11 +95,18 @@ struct Client {
 impl Client {
     /// A client that has sent `initialize`, and read its answer.
     fn start(scratch: &Scratch) -> Client {
+        Client::start_with(scratch, None)
+    }
+
+    /// A client as [`Client::start`] makes one, whose sessions' runs have
+    /// `path` as their `PATH`, if it is given.
+    fn start_with(scratch: &Scratch, path: Option<OsString>) -> Client {
         let (from_client, to_server) = io::pipe().unwrap();
         let (from_server, to_client) = io::pipe().unwrap();
         let host = Sessions {
             home: scratch.home.clone(),
             runtime: scratch.runtime.clone(),
+            path,
         };
         let server = thread::spawn(move || control::serve(&host, None, from_client, to_client));
         let (lines, received) = mpsc::channel();
@@ -119,9 +135,13 @@ impl Client {
             r#"{{"jsonrpc":"2.0","id":{},"method":"{method}","params":{params}}}"#,
             self.sent
         );
+        self.send(&line);
+        self.sent
+    }
+
+    fn send(&mut self, line: &str) {
         let to_server = self.to_server.as_mut().unwrap();
         writeln!(to_server, "{line}").unwrap();
-        self.sent
     }
 
     /// The next message from the server.
@@ -141,6 +161,37 @@ impl Client {
             }
             before.push(message);
         }
+    }
+
+    /// The next message from the server, which is a question about
+    /// `session`.
+    fn question(&self, session: &str) -> Value {
+        let asked = self.next();
+        let method = at(&asked, &["method"]);
+        assert_eq!(
+            method.as_deref(),
+            Some("session/request_permission"),
+            "{asked:?}"
+        );
+        let about = at(&asked, &["params", "sessionId"]);
+        assert_eq!(about.as_deref(), Some(session), "{asked:?}");
+        asked
+    }
+
+    /// Answers `question` with the option whose ID is `chosen`.
+    fn choose(&mut self, question: &Value, chosen: &str) {
+        let id = json::text(question.get("id").unwrap(), Layout::Compact);
+        let line = format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"outcome":{{"outcome":"selected","optionId":{}}}}}}}"#,
+            json::string(chosen)
+        );
+        self.send(&line);
+    }
+
+    /// The ID of a new session of `agent` in `cwd`.
+    fn session(&mut self, agent: &str, cwd: &Path) -> String {
+        let started = self.new_session(agent, cwd, "");
+        at(&started, &["result", "sessionId"]).unwrap_or_else(|| panic!("{started:?}"))
     }
 
     /// Starts a session of `agent` in `cwd`, with `meta` in the `_meta` of
@@ -204,6 +255,16 @@ fn number(value: &Value) -> Option<i64> {
 fn at(value: &Value, path: &[&str]) -> Option<String> {
     let found = path.iter().try_fold(value, |value, name| value.get(name))?;
     found.as_str().map(str::to_owned)
+}
+
+/// The title of the tool call that `question` is about, and its options,
+/// as JSON.
+fn asked(question: &Value) -> (String, String) {
+    let title = at(question, &["params", "toolCall", "title"]).unwrap();
+    let options = question
+        .get("params")
+        .and_then(|params| params.get("options"));
+    (title, json::text(options.unwrap(), Layout::Compact))
 }
 
 /// The kind of each of `updates`, which are `session/update`s.
@@ -417,4 +478,139 @@ fn a_session_in_a_directory_that_the_agentfile_shares_starts_in_that_share() {
     // And `cwd` has no share of its own beside it.
     let unshared = scratch.ap(&["exec", &session, "test", "!", "-e", "/home/agent/src"]);
     assert_eq!(unshared.status.code(), Some(0), "{unshared:?}");
+}
+
+/// An agent on the fake harness that shares `data`, a directory in its build
+/// context, which reaches nothing that a session's rules don't allow.
+const SHARING: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nSHARE data /data\n";
+
+// spec(Grants): A session asks its control API client instead (see [Questions](#questions)).
+// spec(Questions): | A grant that needs approval at a run's start, such as a share that now resolves somewhere new (see [Grants](#grants)) | In the session's first turn, before the VM starts |
+// spec(Questions): For a grant or a URL, `ap` names a tool call of its own, whose title shows what is asked, escaped as approval prompts are.
+// spec(Questions): A grant's question offers `allow_always` and `reject_once`, because a grant approved at a run's start is added to the Agentfile's approval.
+// spec(Questions): When nothing needs approval, the VM starts with `session/new`.
+// spec(Questions): A no to a grant's question ends the session's run, and `session/prompt` answers with an error that names the grant.
+#[test]
+fn a_share_that_resolves_somewhere_new_is_asked_about_in_the_first_turn() {
+    let scratch = scratch("grant");
+    let context = scratch.root.join("sharing");
+    fs::create_dir_all(context.join("data")).unwrap();
+    scratch.build("sharing", SHARING);
+    // Once the agent is built, `data` becomes a link to a directory outside
+    // its build context, whose name holds a character that would turn the
+    // text after it around.
+    let elsewhere = scratch.root.join("else\u{202e}where");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("seen.txt"), "from elsewhere\n").unwrap();
+    fs::remove_dir(context.join("data")).unwrap();
+    symlink(&elsewhere, context.join("data")).unwrap();
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let grant = format!("PATH {}", print_argument(elsewhere.to_str().unwrap()));
+    assert!(grant.ends_with("else\\u{202e}where"), "{grant}");
+    let agentfile = print_argument(context.join("Agentfile").to_str().unwrap());
+    let title = format!("{agentfile} asks for more than you approved:\n  {grant}\nApprove them?");
+    let options = r#"[{"optionId":"yes","name":"Yes","kind":"allow_always"},{"optionId":"no","name":"No","kind":"reject_once"}]"#;
+    let mut client = Client::start(&scratch);
+
+    // The session starts before its VM does, and its first prompt asks.
+    let refused = client.session("sharing", &project);
+    assert_eq!(ps(&scratch, true), Vec::<Vec<String>>::new());
+    let id = client.prompt(&refused, "put made.txt never");
+    let question = client.question(&refused);
+    assert_eq!(asked(&question), (title.clone(), options.to_owned()));
+    let call = at(&question, &["params", "toolCall", "toolCallId"]).unwrap();
+    assert!(call.starts_with("ap-"), "{call}");
+    assert_eq!(ps(&scratch, true), Vec::<Vec<String>>::new());
+    client.choose(&question, "no");
+    let (_, answer) = client.answer(id);
+    let message = at(&answer, &["error", "message"]).unwrap_or_else(|| panic!("{answer:?}"));
+    assert!(message.contains(&grant), "{message}");
+    assert_eq!(ps(&scratch, true), Vec::<Vec<String>>::new());
+
+    // Yes starts the VM, and adds the grant to the Agentfile's approval.
+    let approved = client.session("sharing", &project);
+    let id = client.prompt(&approved, "put made.txt by the session");
+    let question = client.question(&approved);
+    assert_eq!(asked(&question), (title, options.to_owned()));
+    client.choose(&question, "yes");
+    let (updates, answer) = client.answer(id);
+    assert_eq!(
+        at(&answer, &["result", "stopReason"]).as_deref(),
+        Some("end_turn"),
+        "{answer:?}"
+    );
+    assert_eq!(
+        kinds(&updates),
+        ["agent_message_chunk", "tool_call", "tool_call_update"]
+    );
+    let seen = scratch.ap(&["exec", &approved, "cat", "/data/seen.txt"]);
+    assert_eq!(seen.stdout, b"from elsewhere\n", "{seen:?}");
+
+    // So the next session asks nothing, and its VM starts with `session/new`.
+    let next = client.session("sharing", &project);
+    let rows = ps(&scratch, false);
+    assert!(rows.iter().any(|row| row[0] == next), "{rows:?}");
+    let (updates, reason) = client.turn(&next, "put made.txt again");
+    assert_eq!(reason, "end_turn");
+    assert_eq!(
+        kinds(&updates),
+        ["agent_message_chunk", "tool_call", "tool_call_update"]
+    );
+}
+
+// spec(Questions): | The guest's request to open a URL (see [Run](#run)) | When the guest asks |
+// spec(Questions): For a grant or a URL, `ap` names a tool call of its own, whose title shows what is asked, escaped as approval prompts are.
+// spec(Questions): A URL's question offers `allow_once` and `reject_once`.
+// spec(Questions): On yes to a URL, `ap` opens it and relays its callback, as `ap run` does.
+#[test]
+fn a_url_the_guest_asks_to_open_opens_on_yes_and_its_callback_reaches_the_guest() {
+    let scratch = scratch("open");
+    scratch.build("sessions", AGENTFILE);
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let (opened, path) = scratch.fake_opener();
+    // The callback's port, held on your host until the check ends, so that
+    // nothing else takes it. `ap` can bind it all the same.
+    let (_held, port) = reserve(0, true).unwrap();
+    let mut client = Client::start_with(&scratch, Some(path));
+    let session = client.session("sessions", &project);
+
+    // The harness listens for the callback in the guest, as a harness that
+    // signs in does, then asks to open a page whose URL names it.
+    let id = client.prompt(&session, &format!("serve {port} signed in"));
+    let serving = format!("serving http://127.0.0.1:{port}/");
+    while !json::text(&client.next(), Layout::Compact).contains(&serving) {}
+    let url = format!(
+        "https://sign-in.example/authorize?client_id=ap&redirect_uri=http://localhost:{port}/callback"
+    );
+    let asks = scratch.ap(&["exec", &session, "xdg-open", &url]);
+    assert_eq!(asks.status.code(), Some(0), "{asks:?}");
+    let question = client.question(&session);
+    let title = format!("ap: open in your browser? {}", print_argument(&url));
+    let options = r#"[{"optionId":"yes","name":"Yes","kind":"allow_once"},{"optionId":"no","name":"No","kind":"reject_once"}]"#;
+    assert_eq!(asked(&question), (title, options.to_owned()));
+    let call = at(&question, &["params", "toolCall", "toolCallId"]).unwrap();
+    assert!(call.starts_with("ap-"), "{call}");
+    assert!(!opened.exists());
+    client.choose(&question, "yes");
+    let given = opened_once(&opened, 2, LINE_WAIT);
+    assert!(given.starts_with(&format!("1\n{url}\n")), "{given:?}");
+
+    // The callback is bound before the opener starts, so your browser's
+    // redirect reaches the harness.
+    let mut callback = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    callback.set_read_timeout(Some(LINE_WAIT)).unwrap();
+    let request =
+        "GET /callback?code=fake HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    callback.write_all(request.as_bytes()).unwrap();
+    let mut answered = String::new();
+    callback.read_to_string(&mut answered).unwrap();
+    assert!(answered.ends_with("\r\n\r\nsigned in\n"), "{answered:?}");
+    let (_, answer) = client.answer(id);
+    assert_eq!(
+        at(&answer, &["result", "stopReason"]).as_deref(),
+        Some("end_turn"),
+        "{answer:?}"
+    );
 }

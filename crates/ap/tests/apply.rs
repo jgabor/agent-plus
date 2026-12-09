@@ -939,8 +939,9 @@ fn only_a_directory_apply_makes_gets_the_agent_s_mode() {
 
 /// The agent removed your file and made a directory there, which holds
 /// nothing, or only a FIFO, which is never applied. The share server
-/// records such a directory as opaque, because you had a file there, and
-/// the first is recorded as plain, which `ap apply` reads the same way.
+/// records such a directory as opaque, because you had a file there.
+/// `ap apply` reads a plain record of it the same way, so the first is
+/// plain.
 // spec(SHARE): `ap apply` makes a directory only to hold what it applies, and gives each file it writes and each directory it makes the permission bits the agent gave it.
 #[test]
 fn a_directory_in_place_of_your_file_that_holds_nothing_applied_is_not_made() {

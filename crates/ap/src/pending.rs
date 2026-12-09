@@ -1215,8 +1215,8 @@ impl Share<'_> {
                 View::Agent(Entry::Symlink { target }) => {
                     host.write_symlink(&records, path, target)
                 }
-                // A directory of the agent's is made only to hold what
-                // lands in it, as that lands.
+                // Nothing else is written here. A directory of the agent's
+                // is made only to hold what lands in it, as that lands.
                 _ => Ok(false),
             };
             match written {

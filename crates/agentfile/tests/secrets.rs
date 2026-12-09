@@ -6,9 +6,10 @@ use agentfile::{
     parse_for, reserved,
 };
 
-/// Parses `lines` after an `AGENT claude` line, and returns their values.
+/// Parses `lines` after an `AGENT claude` line and a `NETWORK +` line, so
+/// that `NETWORK` denies no bound host, and returns their values.
 fn secrets_of(lines: &str) -> Secrets {
-    let instructions = parse(&format!("AGENT claude\n{lines}")).unwrap();
+    let instructions = parse(&format!("AGENT claude\nNETWORK +\n{lines}")).unwrap();
     Secrets::read(&instructions).unwrap()
 }
 
@@ -272,8 +273,8 @@ fn an_env_key_can_be_set_only_once() {
 #[test]
 fn an_env_key_cannot_be_a_secret_or_a_seal() {
     for lines in [
-        "ENV TOKEN x\nSECRET TOKEN @example.com\n",
-        "SECRET TOKEN @example.com\nENV TOKEN x\n",
+        "ENV TOKEN x\nSECRET TOKEN @example.com\nNETWORK +\n",
+        "SECRET TOKEN @example.com\nENV TOKEN x\nNETWORK +\n",
         "ENV TOKEN x\nSEAL TOKEN visible\n",
         "SEAL TOKEN visible\nENV TOKEN x\n",
     ] {
@@ -295,8 +296,8 @@ fn assert_env_cannot_read(declaration: &str, name: &str, kind: &str) {
     ] {
         let env = format!("ENV TOKEN {value}");
         for (lines, env_line, declaration_line) in [
-            (format!("{declaration}\n{env}\n"), 3, 2),
-            (format!("{env}\n{declaration}\n"), 2, 3),
+            (format!("{declaration}\n{env}\nNETWORK +\n"), 3, 2),
+            (format!("{env}\n{declaration}\nNETWORK +\n"), 2, 3),
         ] {
             let errors = errors_after_agent(&lines);
             assert_eq!(lines_of(&errors), [env_line], "{lines:?}: {errors:?}");
@@ -348,6 +349,7 @@ fn a_run_cannot_read_a_hidden_secret_into_env() {
     let instructions = [
         instruction(1, "ENV", &["TOKEN $GITHUB_TOKEN"]),
         instruction(2, "SECRET", &["GITHUB_TOKEN"]),
+        instruction(3, "NETWORK", &["+"]),
     ];
     let errors = Secrets::read(&instructions).unwrap_err();
     assert_eq!(lines_of(&errors), [1], "{errors:?}");
@@ -357,7 +359,7 @@ fn a_run_cannot_read_a_hidden_secret_into_env() {
 fn an_env_value_that_reads_a_hidden_secret_twice_has_one_error() {
     let errors = errors_after_agent(
         "SECRET GITHUB_TOKEN\nSECRET OTHER @example.com\n\
-         ENV PAIR $GITHUB_TOKEN:${GITHUB_TOKEN}:$OTHER\n",
+         ENV PAIR $GITHUB_TOKEN:${GITHUB_TOKEN}:$OTHER\nNETWORK +\n",
     );
     assert_eq!(lines_of(&errors), [4, 4], "{errors:?}");
     assert!(errors[0].message.contains("`$GITHUB_TOKEN`"), "{errors:?}");
@@ -605,10 +607,14 @@ fn seal_takes_the_same_arguments_as_secret() {
 fn a_name_on_more_than_one_line_is_an_error() {
     for what in ["SECRET", "SEAL"] {
         for (lines, expected) in [
-            ("{w} TOKEN @a.example.com\n{w} TOKEN visible\n", vec![3]),
+            (
+                "{w} TOKEN @a.example.com\n{w} TOKEN visible\nNETWORK +\n",
+                vec![3],
+            ),
             ("{w} TOKEN visible\n{w} TOKEN visible\n", vec![3]),
             (
-                "{w} TOKEN @a.example.com\n{w} TOKEN @b.example.com\n{w} TOKEN visible\n",
+                "{w} TOKEN @a.example.com\n{w} TOKEN @b.example.com\n{w} TOKEN visible\n\
+                 NETWORK +\n",
                 vec![3, 4],
             ),
         ] {
@@ -717,69 +723,77 @@ fn assert_allowed(lines: &str) {
 fn a_bound_host_that_a_deny_rule_denies_is_an_error() {
     for (lines, name, hosts) in [
         (
-            "SECRET STRIPE_API_KEY @api.stripe.com\nNETWORK -api.stripe.com\n",
+            "SECRET STRIPE_API_KEY @api.stripe.com\nNETWORK +\nNETWORK -api.stripe.com\n",
             "STRIPE_API_KEY",
             &["api.stripe.com"][..],
         ),
         (
-            "SECRET STRIPE_API_KEY @api.stripe.com\nNETWORK -stripe.com\n",
+            "SECRET STRIPE_API_KEY @api.stripe.com\nNETWORK +\nNETWORK -stripe.com\n",
             "STRIPE_API_KEY",
             &["api.stripe.com"],
         ),
         (
-            "SECRET T @a.example.com @b.example.com\nNETWORK -example.com\n",
+            "SECRET T @a.example.com @b.example.com\nNETWORK +\nNETWORK -example.com\n",
             "T",
             &["a.example.com", "b.example.com"],
         ),
         (
-            "SECRET T @API.Example.com\nNETWORK -api.example.com\n",
+            "SECRET T @API.Example.com\nNETWORK +\nNETWORK -api.example.com\n",
             "T",
             &["API.Example.com"],
         ),
         (
-            "SEAL DEPLOY @deploy.example.com\nNETWORK -deploy.example.com\n",
+            "SEAL DEPLOY @deploy.example.com\nNETWORK +\nNETWORK -deploy.example.com\n",
             "DEPLOY",
             &["deploy.example.com"],
         ),
         (
-            "SECRET GITHUB_TOKEN\nNETWORK -api.github.com\n",
+            "SECRET GITHUB_TOKEN\nNETWORK +\nNETWORK -api.github.com\n",
             "GITHUB_TOKEN",
             &["api.github.com"],
         ),
         (
-            "SECRET T @a.com\nNETWORK +a.com\nNETWORK -a.com\n",
+            "SECRET T @a.com\nNETWORK +\nNETWORK +a.com\nNETWORK -a.com\n",
             "T",
             &["a.com"],
         ),
-        ("SECRET T @a.com visible\nNETWORK -a.com\n", "T", &["a.com"]),
         (
-            "SECRET T @10.0.0.1\nNETWORK -10.0.0.0/8\n",
+            "SECRET T @a.com visible\nNETWORK +\nNETWORK -a.com\n",
+            "T",
+            &["a.com"],
+        ),
+        (
+            "SECRET T @10.0.0.1\nNETWORK +\nNETWORK -10.0.0.0/8\n",
             "T",
             &["10.0.0.1"],
         ),
         (
-            "SECRET T @a.com\nNETWORK +a.com\nNETWORK -0.0.0.0/0\nNETWORK -[::]/0\n",
+            "SECRET T @a.com\nNETWORK +\nNETWORK +a.com\nNETWORK -0.0.0.0/0\nNETWORK -[::]/0\n",
             "T",
             &["a.com"],
         ),
         (
-            "SECRET T @a.com\nNETWORK -0.0.0.0/1\nNETWORK -128.0.0.0/1\nNETWORK -[::]/0\n",
+            "SECRET T @a.com\nNETWORK +\nNETWORK -0.0.0.0/1\nNETWORK -128.0.0.0/1\nNETWORK -[::]/0\n",
             "T",
             &["a.com"],
         ),
         (
-            "SECRET T @a.com\nNETWORK +a.com\nNETWORK -0.0.0.0/0\nNETWORK -[::]/0\nNETWORK +127.0.0.1\n",
+            "SECRET T @a.com\nNETWORK +\nNETWORK +a.com\nNETWORK -0.0.0.0/0\nNETWORK -[::]/0\nNETWORK +127.0.0.1\n",
             "T",
             &["a.com"],
         ),
-        ("SECRET T @127.0.0.1\n", "T", &["127.0.0.1"]),
-        ("SECRET T @host.ap.internal\n", "T", &["host.ap.internal"]),
+        ("SECRET T @127.0.0.1\nNETWORK +\n", "T", &["127.0.0.1"]),
         (
-            "SECRET T @host.ap.internal\nNETWORK +host.ap.internal\nNETWORK -0.0.0.0/0\nNETWORK -[::]/0\n",
+            "SECRET T @host.ap.internal\nNETWORK +\n",
             "T",
             &["host.ap.internal"],
         ),
-        ("SECRET T @0.0.0.0\n", "T", &["0.0.0.0"]),
+        (
+            "SECRET T @host.ap.internal\nNETWORK +\nNETWORK +host.ap.internal\nNETWORK -0.0.0.0/0\nNETWORK -[::]/0\n",
+            "T",
+            &["host.ap.internal"],
+        ),
+        ("SECRET T @0.0.0.0\nNETWORK +\n", "T", &["0.0.0.0"]),
         (
             "SECRET T @a.com\nNETWORK -\nNETWORK +10.0.0.0/8\nNETWORK -a.com\n",
             "T",
@@ -838,27 +852,27 @@ fn a_bound_host_that_the_closed_default_denies_is_an_error() {
 #[test]
 fn a_bound_host_that_some_request_reaches_is_allowed() {
     for lines in [
-        "SECRET T @api.a.com\n",
+        "SECRET T @api.a.com\nNETWORK +\n",
         "SECRET T @api.a.com\nNETWORK -\nNETWORK +a.com\n",
         "SECRET T @api.a.com\nNETWORK -\nNETWORK +api.a.com:443\n",
         "SECRET T @api.a.com\nNETWORK -\nNETWORK +https://api.a.com/v1\n",
-        "SECRET T @api.a.com\nNETWORK -a.com\nNETWORK +api.a.com\n",
-        "SECRET T @api.a.com\nNETWORK -api.a.com\nNETWORK +https://api.a.com/v1\n",
-        "SECRET T @api.a.com\nNETWORK -api.a.com:443\n",
-        "SECRET T @api.a.com\nNETWORK -https://api.a.com/\n",
-        "SECRET T @api.a.com\nNETWORK -https://api.a.com/v1\n",
-        "SECRET T @api.a.com\nNETWORK -other.com\nNETWORK -10.0.0.0/8\n",
-        "SECRET T @a.com\nNETWORK +a.com\nNETWORK -0.0.0.0/0\n",
-        "SECRET T @a.com\nNETWORK -0.0.0.0/0\nNETWORK -[::]/0\nNETWORK +10.1.2.3\n",
-        "SECRET T @a.com\nNETWORK -0.0.0.0/0:443\nNETWORK -[::]/0:443\n",
-        "SECRET T @a.com\nNETWORK -0.0.0.0/1\nNETWORK -[::]/0\n",
+        "SECRET T @api.a.com\nNETWORK +\nNETWORK -a.com\nNETWORK +api.a.com\n",
+        "SECRET T @api.a.com\nNETWORK +\nNETWORK -api.a.com\nNETWORK +https://api.a.com/v1\n",
+        "SECRET T @api.a.com\nNETWORK +\nNETWORK -api.a.com:443\n",
+        "SECRET T @api.a.com\nNETWORK +\nNETWORK -https://api.a.com/\n",
+        "SECRET T @api.a.com\nNETWORK +\nNETWORK -https://api.a.com/v1\n",
+        "SECRET T @api.a.com\nNETWORK +\nNETWORK -other.com\nNETWORK -10.0.0.0/8\n",
+        "SECRET T @a.com\nNETWORK +\nNETWORK +a.com\nNETWORK -0.0.0.0/0\n",
+        "SECRET T @a.com\nNETWORK +\nNETWORK -0.0.0.0/0\nNETWORK -[::]/0\nNETWORK +10.1.2.3\n",
+        "SECRET T @a.com\nNETWORK +\nNETWORK -0.0.0.0/0:443\nNETWORK -[::]/0:443\n",
+        "SECRET T @a.com\nNETWORK +\nNETWORK -0.0.0.0/1\nNETWORK -[::]/0\n",
         "SECRET T @a.com\nNETWORK -\nNETWORK +a.com:443\nNETWORK -0.0.0.0/0:443\n\
          NETWORK -[::]/0:443\nNETWORK +10.0.0.1:22\n",
-        "SECRET T @host.ap.internal\nNETWORK +host.ap.internal\n",
-        "SECRET T @host.ap.internal\nNETWORK +host.ap.internal\nNETWORK -0.0.0.0/0\n",
+        "SECRET T @host.ap.internal\nNETWORK +\nNETWORK +host.ap.internal\n",
+        "SECRET T @host.ap.internal\nNETWORK +\nNETWORK +host.ap.internal\nNETWORK -0.0.0.0/0\n",
         "SECRET T @HOST.ap.internal\nNETWORK -\nNETWORK +host.ap.internal:8080\n",
         "SECRET T @10.0.0.1\nNETWORK -\nNETWORK +10.0.0.0/8\n",
-        "SECRET T @10.0.0.1\nNETWORK -10.0.0.0/8\nNETWORK +10.0.0.1\n",
+        "SECRET T @10.0.0.1\nNETWORK +\nNETWORK -10.0.0.0/8\nNETWORK +10.0.0.1\n",
         "SECRET GITHUB_TOKEN\nNETWORK -\nNETWORK +github.com\n",
         "SECRET T visible\nNETWORK -\n",
     ] {
@@ -948,7 +962,8 @@ fn reserved_names_and_hosts_fail_on_their_own_lines() {
          ENV HARNESS_KEY x\n\
          SECRET HARNESS_TOKEN @api.harness.example\n\
          SECRET MINE @other.example @API.Harness.Example\n\
-         SECRET THEIRS visible\n",
+         SECRET THEIRS visible\n\
+         NETWORK +\n",
     );
     assert_eq!(lines_of(&errors), [2, 3, 4, 5], "{errors:?}");
     assert!(errors[0].message.contains("`SET_BY_ADAPTER`"), "{errors:?}");
@@ -965,7 +980,8 @@ fn a_seal_is_checked_as_a_secret_is() {
     let errors = reserved_errors(
         "SEAL SET_BY_ADAPTER visible\n\
          SEAL HARNESS_TOKEN @example.com\n\
-         SEAL MINE @API.Harness.Example\n",
+         SEAL MINE @API.Harness.Example\n\
+         NETWORK +\n",
     );
     assert_eq!(lines_of(&errors), [2, 3, 4], "{errors:?}");
     assert!(errors[0].message.contains("`SET_BY_ADAPTER`"), "{errors:?}");
@@ -994,7 +1010,8 @@ fn names_and_hosts_no_list_holds_pass() {
         "ENV set_by_adapter 1\n\
          ENV OTHER_KEY x\n\
          SECRET MINE @harness.example @sub.api.harness.example\n\
-         SEAL SEALED @harness.example\n",
+         SEAL SEALED @harness.example\n\
+         NETWORK +\n",
     );
     assert!(errors.is_empty(), "{errors:?}");
 }
@@ -1113,7 +1130,7 @@ fn rules_that_decrypt_no_harness_host_pass() {
         // The `-` rule decides the harness host, so nothing decrypts it.
         "NETWORK +harness.example\nNETWORK -api.harness.example",
         // Under `NETWORK +`, a `-` rule on its own never decrypts.
-        "NETWORK -other.harness.example",
+        "NETWORK +\nNETWORK -other.harness.example",
         // A broader `-` rule allows nothing to decrypt.
         "NETWORK -harness.example\nNETWORK +api.harness.example",
         // Rules for two ports of one name are disjoint, so neither is

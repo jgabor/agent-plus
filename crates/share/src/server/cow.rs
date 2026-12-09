@@ -1608,7 +1608,8 @@ impl Cow {
     }
 
     /// Opens the agent's copy of the file at `path` with `flags`. A copy
-    /// that isn't a regular file fails as a symlink does with `O_NOFOLLOW`.
+    /// that isn't a regular file can't be opened. One that opens all the
+    /// same fails with `ELOOP`, as a symlink does with `O_NOFOLLOW`.
     fn open_copy(&self, path: &[u8], flags: i32) -> Result<OwnedFd, i32> {
         let fd = self.open_upper(path, flags)?;
         let stat = sys::fstat(fd.as_fd()).map_err(errno)?;

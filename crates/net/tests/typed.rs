@@ -23,6 +23,7 @@ fn sign(lines: &str, typed: &[&str], name: &str) -> Sign {
         address: "192.0.2.1".parse::<IpAddr>().unwrap(),
         port: 443,
         request: None,
+        on_your_host: false,
     };
     decide(&network.rules, network.default, &connection).sign
 }
@@ -40,6 +41,7 @@ fn request_sign(lines: &str, typed: &[&str], target: &str) -> Sign {
             scheme: Scheme::Https,
             target,
         }),
+        on_your_host: false,
     };
     decide(&network.rules, network.default, &connection).sign
 }

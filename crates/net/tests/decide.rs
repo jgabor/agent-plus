@@ -27,6 +27,7 @@ fn connection<'a>(name: Option<&'a str>, address: &str, port: u16) -> Connection
         address: address.parse::<IpAddr>().unwrap(),
         port,
         request: None,
+        on_your_host: false,
     }
 }
 

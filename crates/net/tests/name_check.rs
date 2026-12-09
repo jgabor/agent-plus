@@ -365,6 +365,7 @@ fn checked(lines: &str, name: Option<&str>, address: &str) -> bool {
         address: address.parse().unwrap(),
         port: 443,
         request: None,
+        on_your_host: false,
     };
     let decided = proxied(&network, &["api.anthropic.com"], &connection);
     assert!(decided.allows());

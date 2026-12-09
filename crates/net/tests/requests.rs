@@ -85,6 +85,7 @@ fn connection<'a>(name: &'a str, address: &str) -> Connection<'a> {
         address: address.parse::<IpAddr>().unwrap(),
         port: 443,
         request: None,
+        on_your_host: false,
     }
 }
 
@@ -94,21 +95,21 @@ fn a_connection_to_a_host_with_url_rules_opens_when_some_request_could_be_allowe
         could_request(&network(lines), &[], &connection(name, address)).allows()
     };
     let only = "NETWORK -\nNETWORK +https://api.example.com/v1\n";
-    assert!(opens(only, "api.example.com", "192.0.2.7"));
+    assert!(opens(only, "api.example.com", "93.184.215.14"));
     // An IP rule denies the address, so every request would be denied.
-    let fenced = format!("{only}NETWORK -192.0.2.0/24\n");
-    assert!(!opens(&fenced, "api.example.com", "192.0.2.7"));
+    let fenced = format!("{only}NETWORK -93.184.215.0/24\n");
+    assert!(!opens(&fenced, "api.example.com", "93.184.215.14"));
     // Every path is denied.
     assert!(!opens(
         "NETWORK -\nNETWORK -https://api.example.com/v1\n",
         "api.example.com",
-        "192.0.2.7"
+        "93.184.215.14"
     ));
     // Under an open default, paths a rule doesn't deny are allowed.
     assert!(opens(
         "NETWORK +\nNETWORK -https://api.example.com/v1\n",
         "api.example.com",
-        "192.0.2.7"
+        "93.184.215.14"
     ));
     // Your host's loopback is reached only by its name.
     let yours = "NETWORK -\nNETWORK +https://host.ap.internal/allowed\n";

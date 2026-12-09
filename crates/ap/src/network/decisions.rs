@@ -6,8 +6,8 @@
 //! lookups on: `!`, `allow` or `deny`, the rule that decided, then what it
 //! decided, as [`super::blocked`] writes a host it blocked. The rule is the
 //! number of a `NETWORK` rule, from 0 in the order of the run's rules, or
-//! `default`, `harness`, `loopback`, `metadata`, `path`, `http`, or
-//! `decryption`.
+//! `default`, `harness`, `loopback`, `metadata`, `local`, `path`, `http`,
+//! or `decryption`.
 //! `ap run` reads each report as data, and keeps it in the run's log, with
 //! the time it came and the rule as the Agentfile wrote it.
 //!
@@ -39,6 +39,9 @@ pub(super) enum Rule {
     /// A cloud metadata address, which only an IP rule reaches when a name
     /// would allow it.
     Metadata,
+    /// A local address that isn't cloud metadata, which only an IP rule
+    /// reaches when a name would allow it.
+    Local,
     /// The request path.
     Path,
     /// The host's URL rules, under which only HTTP passes.
@@ -67,6 +70,7 @@ impl Rule {
             Proxied::Harness => Rule::Harness,
             Proxied::Loopback => Rule::Loopback,
             Proxied::Metadata => Rule::Metadata,
+            Proxied::Local => Rule::Local,
         }
     }
 
@@ -94,6 +98,7 @@ impl Rule {
                     address,
                     port,
                     request,
+                    on_your_host: false,
                 };
                 net::decide(&network.rules, Sign::Deny, &connection)
             }
@@ -121,6 +126,7 @@ impl Rule {
                 "your host's loopback, which only host.ap.internal reaches".to_owned()
             }
             Rule::Metadata => "cloud metadata, which only an IP rule reaches".to_owned(),
+            Rule::Local => "a local address, which only an IP rule reaches".to_owned(),
             Rule::Path => "the request path".to_owned(),
             Rule::NotHttp => "the host's URL rules, which only HTTP meets".to_owned(),
             Rule::Decryption => "the host's decryption, which only TCP passes".to_owned(),
@@ -269,6 +275,7 @@ pub fn answer(args: &[OsString], asked: &Asked) -> Option<Answer> {
                 address: *address,
                 port,
                 request: None,
+                on_your_host: false,
             };
             let proxied = net::proxied(&network, &harness, &connection);
             (proxied.allows(), Rule::proxied(&network, proxied))
@@ -307,6 +314,7 @@ pub(super) fn write(allow: bool, rule: &Rule, about: &Blocked) -> Vec<u8> {
         Rule::Harness => "harness".to_owned(),
         Rule::Loopback => "loopback".to_owned(),
         Rule::Metadata => "metadata".to_owned(),
+        Rule::Local => "local".to_owned(),
         Rule::Path => "path".to_owned(),
         Rule::NotHttp => "http".to_owned(),
         Rule::Decryption => "decryption".to_owned(),
@@ -329,6 +337,7 @@ pub(super) fn read(message: &[u8]) -> Option<(bool, Rule, Blocked)> {
         "harness" => Rule::Harness,
         "loopback" => Rule::Loopback,
         "metadata" => Rule::Metadata,
+        "local" => Rule::Local,
         "path" => Rule::Path,
         "http" => Rule::NotHttp,
         "decryption" => Rule::Decryption,
@@ -492,12 +501,14 @@ pub(super) mod tests {
         reporter.report(at("api.anthropic.com", "fd00:ec2::254", 443));
         // The proxy refuses a host with URL rules before any request.
         reporter.report(at("tool.dev", "fd20:ce::254", 443));
-        reporter.decided(
-            true,
-            Some("updates.tool.dev"),
-            "203.0.113.9".parse().unwrap(),
-            80,
-        );
+        let public = net::Connection {
+            name: Some("updates.tool.dev"),
+            address: "93.184.215.14".parse().unwrap(),
+            port: 80,
+            request: None,
+            on_your_host: false,
+        };
+        reporter.decided(true, &public);
         drop(theirs);
         let mine = std::os::unix::net::UnixDatagram::from(mine);
         let mut buffer = [0; 512];
@@ -512,6 +523,63 @@ pub(super) mod tests {
                 "deny   api.anthropic.com:443  cloud metadata, which only an IP rule reaches",
                 "deny   tool.dev:443  cloud metadata, which only an IP rule reaches",
                 "allow  updates.tool.dev:80  NETWORK +updates.tool.dev",
+            ]
+        );
+    }
+
+    // spec(ap logs): Where a host or URL rule, or a harness host, would allow a connection to a local address that isn't cloud metadata, and the default `-` denies it, the rule is a local address.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_refused_at_a_local_address_names_a_local_address() {
+        use std::os::fd::AsRawFd;
+        let rules = [
+            "-",
+            "+updates.tool.dev",
+            "+https://tool.dev/latest",
+            "+10.20.0.0/16",
+        ];
+        let (keeper, _) = keeper(&rules);
+        let args: Vec<OsString> = (["api.anthropic.com", "--"].iter().chain(&rules))
+            .map(OsString::from)
+            .collect();
+        let (network, harness) = super::super::rules(&args).unwrap();
+        let (mine, theirs) = super::super::link().unwrap();
+        let reporter = super::super::blocked::Reporter::new(theirs.as_raw_fd(), network, harness);
+        let at = |name, address: &str, port, on_your_host| net::Connection {
+            name: Some(name),
+            address: address.parse().unwrap(),
+            port,
+            request: None,
+            on_your_host,
+        };
+        reporter.blocked(&at("updates.tool.dev", "192.168.1.1", 80, false));
+        reporter.blocked(&at("api.anthropic.com", "fd12:3456::1", 443, false));
+        // The proxy refuses a host with URL rules before any request.
+        reporter.blocked(&at("tool.dev", "10.0.0.1", 443, false));
+        // Your host's own address is local, whatever it is.
+        reporter.blocked(&at("updates.tool.dev", "93.184.215.14", 80, true));
+        // Cloud metadata is named as cloud metadata.
+        reporter.blocked(&at("updates.tool.dev", "169.254.169.254", 80, false));
+        // An IP rule reaches a local address.
+        reporter.decided(true, &at("updates.tool.dev", "10.20.3.4", 80, false));
+        drop(theirs);
+        let mine = std::os::unix::net::UnixDatagram::from(mine);
+        let mut buffer = [0; 512];
+        let mut lines = Vec::new();
+        while let Ok(len @ 1..) = mine.recv(&mut buffer) {
+            lines.extend(keeper.line(&buffer[..len]));
+        }
+        let local = "a local address, which only an IP rule reaches";
+        assert_eq!(
+            lines,
+            [
+                format!("deny   updates.tool.dev:80  {local}"),
+                format!("deny   api.anthropic.com:443  {local}"),
+                format!("deny   tool.dev:443  {local}"),
+                format!("deny   updates.tool.dev:80  {local}"),
+                "deny   updates.tool.dev:80  cloud metadata, which only an IP rule reaches"
+                    .to_owned(),
+                "allow  updates.tool.dev:80  NETWORK +10.20.0.0/16".to_owned(),
             ]
         );
     }

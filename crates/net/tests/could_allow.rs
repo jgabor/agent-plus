@@ -239,6 +239,7 @@ fn a_url_rule_path_matches_unescaped_when_the_resolver_decides() {
                 scheme: agentfile::Scheme::Https,
                 target,
             }),
+            on_your_host: false,
         };
         let decision = net::decide(&network.rules, network.default, &connection);
         assert_eq!(decision.sign, agentfile::Sign::Deny, "{target}");

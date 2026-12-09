@@ -31,6 +31,7 @@ fn allows(network: &Network, blocked: &Blocked) -> bool {
                 address: *address,
                 port: *port,
                 request: None,
+                on_your_host: false,
             };
             proxied(network, HARNESS, &connection).allows()
         }
@@ -93,7 +94,7 @@ fn the_rule_for_a_name_allows_that_name_and_no_other() {
     // allows.
     suggests(
         "NETWORK -\nNETWORK +example.com:22\n",
-        connection(Some("example.com"), "192.0.2.1", 443),
+        connection(Some("example.com"), "93.184.215.14", 443),
         "+example.com",
         &others,
     );
@@ -143,9 +144,9 @@ fn a_port_rule_is_suggested_where_a_rule_for_the_host_denies() {
     // `+example.com` would tie with the `-` rule, and a tie denies.
     suggests(
         "NETWORK +\nNETWORK -example.com\n",
-        connection(Some("example.com"), "192.0.2.1", 443),
+        connection(Some("example.com"), "93.184.215.14", 443),
         "+example.com:443",
-        &[connection(Some("example.com"), "192.0.2.1", 80)],
+        &[connection(Some("example.com"), "93.184.215.14", 80)],
     );
     suggests(
         "NETWORK +\nNETWORK -192.0.2.0/24\n",
@@ -165,7 +166,7 @@ fn a_port_rule_is_suggested_where_a_rule_for_the_host_denies() {
 fn no_rule_is_suggested_where_none_would_allow() {
     // An equally specific `-` rule ties with any `+` rule for the host.
     let denied = network("NETWORK +\nNETWORK -example.com:443\n");
-    let blocked = connection(Some("example.com"), "192.0.2.1", 443);
+    let blocked = connection(Some("example.com"), "93.184.215.14", 443);
     assert_eq!(allowing(&denied, HARNESS, &blocked), None);
     // No IP rule reaches your host's loopback.
     let closed = network("NETWORK -\n");
@@ -182,12 +183,13 @@ fn a_request_gets_a_rule_only_where_the_rule_would_allow_the_request() {
     );
     let request = |target| Connection {
         name: Some("example.com"),
-        address: "192.0.2.1".parse().unwrap(),
+        address: "93.184.215.14".parse().unwrap(),
         port: 443,
         request: Some(Request {
             scheme: Scheme::Https,
             target,
         }),
+        on_your_host: false,
     };
     // The default denied it, so a rule for the host allows it.
     let rule = allowing_request(&rules, HARNESS, &request("/other"));

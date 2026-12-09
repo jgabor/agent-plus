@@ -805,6 +805,9 @@ session's log from then on, as `ap logs` prints it, and sends no input.
 - Where a host or URL rule, or a harness host, would allow a connection to
   a cloud metadata address that the default `-` denies, the rule is cloud
   metadata.
+- Where a host or URL rule, or a harness host, would allow a connection to
+  a local address that isn't cloud metadata, and the default `-` denies it,
+  the rule is a local address.
 - On a host with URL rules, the rule can also be the request path, or, for
   traffic that isn't HTTP, the host's URL rules.
 - On a host the proxy decrypts that has no URL rules, the rule for UDP that
@@ -3002,6 +3005,22 @@ the link-local blocks, `169.254.0.0/16` and `fe80::/10`, and the addresses
 outside them where clouds serve metadata or credentials: `100.100.100.200`,
 `168.63.129.16`, `fd00:ec2::254`, `fd00:ec2::23`, `fd20:ce::254`,
 `fd00:c1::a9fe:a9fe`, `fd00:a9fe:a9fe::1`, and `fd00:42::42`.
+
+**Local addresses.** A host or URL rule, or a harness host, never allows a
+connection whose real destination is a local address. As for cloud
+metadata, the IP rules decide such a connection, or else the default, and a
+`-` host or URL rule still denies it. So under `NETWORK -`, a name you allow
+reaches only public addresses that aren't your host's, unless an IP rule
+allows the address. An internal name, such as `git.corp.example`, then
+needs an IP rule for its addresses as well, such as
+`NETWORK +10.20.0.0/16`. The local addresses are those that IANA's
+special-purpose address registries mark as not globally reachable,
+multicast addresses, and each address on one of your host's own interfaces
+at the time of the connection. An IPv6 address that carries an IPv4
+address, as IPv4-mapped, IPv4-compatible, NAT64 (`64:ff9b::/96`), and 6to4
+(`2002::/16`) addresses do, is local exactly when that IPv4 address is.
+When `ap` can't list your host's addresses, it counts each address that a
+name resolves to as one of them.
 
 **Enforcement.**
 

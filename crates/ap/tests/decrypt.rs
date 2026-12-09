@@ -2319,9 +2319,10 @@ fn a_harness_host_takes_a_key_the_agent_brought_itself() {
     let closed = Network::read(&parse("AGENT claude\nNETWORK -\n").unwrap()).unwrap();
     let connection = ::net::Connection {
         name: Some("api.example.com"),
-        address: "203.0.113.9".parse().unwrap(),
+        address: "93.184.215.14".parse().unwrap(),
         port: 443,
         request: None,
+        on_your_host: false,
     };
     let decided = ::net::proxied(&closed, &["api.example.com"], &connection);
     assert!(matches!(decided, ::net::Proxied::Harness), "{decided:?}");

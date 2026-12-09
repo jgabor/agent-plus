@@ -5136,6 +5136,7 @@ fn allowed(target: &str) -> bool {
             scheme: agentfile::Scheme::Https,
             target,
         }),
+        on_your_host: false,
     };
     net::proxied(network, &[], &connection).allows()
 }
@@ -5362,6 +5363,7 @@ fn net_input(input: &str) -> usize {
             address,
             port,
             request: request.map(|(scheme, target)| net::Request { scheme, target }),
+            on_your_host: false,
         };
         if let Some((_, target)) = request {
             let path = target.split(['?', '#']).next().unwrap_or_default();

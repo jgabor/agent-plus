@@ -5,12 +5,12 @@ use crate::journey::Outcome;
 use crate::report::ISSUE_TITLE;
 use crate::{
     Problem, Verdict, base, bench, bisect, fuzz, gate, journey, ledger, limit, lock, mutation,
-    report, roadmap, workspace,
+    report, roadmap, sandbox, workspace,
 };
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::{env, fs, io};
+use std::{env, fs, io, thread};
 
 const ISSUE_BODY: &str = "Each night's report is a comment on this issue.";
 const STATUS: &str = "xtask/nightly";
@@ -40,8 +40,8 @@ pub const PINS: &str = "crates/t2/harnesses.lock";
 const CHANNELS: [(&str, &str); 2] = [("claude", "claude:stable"), ("codex", "codex:latest")];
 
 pub fn run() -> Result<Verdict, Problem> {
-    let deadline =
-        limit::Deadline::after(limit::seconds(SECONDS_OVERRIDE, SECONDS)?, REPORT_SECONDS);
+    let seconds = limit::seconds(SECONDS_OVERRIDE, SECONDS)?;
+    let deadline = limit::Deadline::after(seconds, REPORT_SECONDS);
     let root = workspace::root()?;
     let commit = tested_commit(&root)?;
     gate::require_tools(&root)?;
@@ -51,6 +51,13 @@ pub fn run() -> Result<Verdict, Problem> {
     // `main` with itself only measures it, which is why the bench comes first,
     // on the quietest machine.
     let mut checks = vec![("bench", state(bench::compare(&root, Some(""), &|_| Ok(()))))];
+    // The warm sandbox is built in a sandbox of its own, while the checks
+    // below run here, so it takes nothing here. It waits for the bench, which
+    // measures on the quietest machine. Its sandbox lives as long as the run.
+    let building = {
+        let (root, commit) = (root.clone(), commit.clone());
+        thread::spawn(move || sandbox::build(&root, &commit, seconds, deadline))
+    };
     // Between its checks, the job lets waiting work go first, as each run of
     // the tests does between packages. A check that a bench waits for too
     // long, such as fuzzing, pauses for it.
@@ -88,6 +95,9 @@ pub fn run() -> Result<Verdict, Problem> {
     let mutated = mutation::run(&root, &hold, deadline).transpose();
     checks.push(("mutation", mutated.map_or(SKIP, state)));
     drop((giving_way, hold));
+    let panicked = |_| Err(Problem("the warm sandbox's build panicked".to_string()));
+    let warmed = building.join().unwrap_or_else(panicked);
+    checks.push(("sandbox", warmed.transpose().map_or(SKIP, state)));
 
     // A report that can't be built still leaves its result on the commit.
     let built = report::build(&root)

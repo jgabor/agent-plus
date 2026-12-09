@@ -1,10 +1,12 @@
 //! `gate --sandbox` and `run --sandbox`, which run the gate, or `cargo xtask
-//! run <command>`, in a fork of the warm boat.dev sandbox, as Worker in
-//! HARNESS.md says. Nothing here takes a place, a lock, or a target
-//! directory. When no fork gives the command's exit status, the command runs
-//! here, as it would without `--sandbox`.
+//! run <command>`, in a fork of the warm boat.dev sandbox, and the nightly
+//! job's build of the warm sandbox, as Worker in HARNESS.md says. Nothing
+//! here takes a place, a lock, or a target directory. When no fork gives the
+//! command's exit status, the command runs here, as it would without
+//! `--sandbox`.
 
 use crate::json::{self, Json};
+use crate::limit::Deadline;
 use crate::{Problem, Verdict, base, gate, lock, merge, workspace};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -16,6 +18,19 @@ use std::time::Duration;
 /// The name of the warm sandbox, a stopped sandbox that the nightly job
 /// makes. While it replaces one, two can have the name, and the newer is warm.
 const WARM: &str = "agent-plus-warm";
+/// The name of the sandbox that the nightly job builds, until it becomes the
+/// warm one. No fork looks for it, so a build that is killed leaves the warm
+/// sandbox as it was, and the next build that passes deletes what it left.
+const BUILD: &str = "agent-plus-build";
+/// The script that readies a fresh sandbox, and where `boat new` writes it in
+/// the sandbox, which a stop doesn't keep.
+const SETUP: &str = "harness/sandbox/setup.sh";
+const SETUP_THERE: &str = "/tmp/setup.sh";
+/// How many seconds the build waits between two looks at its stop.
+const LOOK_AGAIN: u64 = 5;
+/// Starts each line that a command in the build's sandbox prints, in the
+/// nightly job's log, so that no line reads as one of the job's own.
+const MARK: &str = "sandbox: ";
 /// Set on every call to `boat`, which then doesn't update itself, because a
 /// worker installs nothing on the machine.
 const NO_UPDATE: &str = "BOAT_NO_UPDATE";
@@ -45,6 +60,144 @@ pub fn run(command: &[&str]) -> Result<Verdict, Problem> {
     }
     let arguments: Vec<&str> = ["run"].iter().chain(command).copied().collect();
     sandboxed(&arguments, || lock::run(command))
+}
+
+/// Makes the warm sandbox again, as the nightly job does, from a fresh
+/// sandbox with none of the account's stored secrets, and runs the gate
+/// there at `commit`, which is `main`. The sandbox lives for `lifetime`, and
+/// the build stops at `deadline`. Only once the gate passed, and the
+/// sandbox's stop has finished its snapshot, does it become the warm sandbox,
+/// and only then do the sandboxes it replaces go. Otherwise it is deleted,
+/// and the warm sandbox stays as it was. A repository without the setup
+/// script has nothing to build.
+pub fn build(
+    root: &Path,
+    commit: &str,
+    lifetime: u64,
+    deadline: Deadline,
+) -> Result<Option<Verdict>, Problem> {
+    let script = root.join(SETUP);
+    if !script.exists() {
+        return Ok(None);
+    }
+    let mut made = None;
+    let warmed = warm_up(&script, commit, lifetime, &deadline, &mut made);
+    let stays = "the warm sandbox stays as it was, because";
+    let built = match (warmed, &made) {
+        (Ok(true), Some(sandbox)) => {
+            return replace(sandbox)
+                .map(|()| Some(Verdict::Pass))
+                .map_err(|why| Problem(format!("{sandbox} is the warm sandbox now, but {why}")));
+        }
+        (Ok(_), sandbox) => {
+            let sandbox = sandbox.as_deref().unwrap_or_default();
+            eprintln!("{MARK}{stays} the gate on main failed in {sandbox}");
+            Ok(Some(Verdict::Fail))
+        }
+        (Err(why), _) => Err(Problem(format!("{stays} {why}"))),
+    };
+    if let Some(sandbox) = &made
+        && let Err(why) = call(&["delete", sandbox, "--yes", "--json"])
+    {
+        eprintln!("{MARK}the next build that passes deletes {sandbox}, because {why}");
+    }
+    built
+}
+
+/// Makes a sandbox to become the warm one, which `made` names as soon as it
+/// is made, sets it up, and runs the gate there at `commit`. Once the gate
+/// passed, stops the sandbox, and once the stop has finished its snapshot,
+/// gives it the warm sandbox's name. Says whether the gate passed.
+fn warm_up(
+    script: &Path,
+    commit: &str,
+    lifetime: u64,
+    deadline: &Deadline,
+    made: &mut Option<String>,
+) -> Result<bool, String> {
+    deadline.limit(lifetime).map_err(|Problem(why)| why)?;
+    signed_in()?;
+    let ttl = lifetime.to_string();
+    let file = format!("{SETUP_THERE}={}", script.display());
+    let arguments = [
+        "new", "--no-env", "--name", BUILD, "--ttl", &ttl, "--file", &file, "--json",
+    ];
+    let sandbox = ready(&arguments, |sandbox| *made = Some(sandbox.to_string()))?;
+    eprintln!("{MARK}builds the warm sandbox again in {sandbox}, at {commit}");
+    let main = Commits {
+        head: commit.to_string(),
+        base: commit.to_string(),
+    };
+    // Runs a step there, until the night's limit, and returns its exit status.
+    let there = |step: &str, argv: &[&str]| {
+        let seconds = deadline.limit(lifetime).map_err(|Problem(why)| why)?;
+        match exec(&sandbox, argv, seconds, Out::Marked)? {
+            Some(Ended::Exited(code)) => Ok(code),
+            Some(Ended::Lost(why)) => Err(format!("{sandbox} was lost before {step} ended: {why}")),
+            None => Err(format!("{step} in {sandbox} ran into the night's limit")),
+        }
+    };
+    for (step, argv) in [
+        ("the setup", &["sh", SETUP_THERE][..]),
+        ("the checkout of main", &checkout(&main)),
+    ] {
+        let code = there(step, argv)?;
+        if code != 0 {
+            return Err(format!("{step} in {sandbox} ended with exit status {code}"));
+        }
+    }
+    if there("the gate on main", &xtask(&["gate"]))? != 0 {
+        return Ok(false);
+    }
+    stop(&sandbox, deadline)?;
+    call(&["rename", &sandbox, WARM, "--json"])?;
+    eprintln!("{MARK}{sandbox} is the warm sandbox now");
+    Ok(true)
+}
+
+/// Stops `sandbox`, and waits until the stop has finished its snapshot, which
+/// each fork starts from, or until the night's `deadline`.
+fn stop(sandbox: &str, deadline: &Deadline) -> Result<(), String> {
+    let asked = answer(&["stop", sandbox, "--json"])?;
+    let operation = asked.get("operation").and_then(|stop| stop.get("id"));
+    let Some(operation) = operation.and_then(Json::as_str) else {
+        return Err(format!("`boat stop {sandbox}` named no stop"));
+    };
+    loop {
+        let looked = answer(&["stop", sandbox, "--status", operation, "--json"])?;
+        let stop = |key| looked.get("stop")?.get(key)?.as_str();
+        match stop("status") {
+            Some("completed") => return Ok(()),
+            // A refused stop is tried again for a while, before it fails.
+            Some("pending" | "failing") => {}
+            status => {
+                return Err(format!(
+                    "the stop of {sandbox} is {}: {}",
+                    status.unwrap_or("unknown"),
+                    stop("error").unwrap_or("`boat stop` gave no reason")
+                ));
+            }
+        }
+        let wait = deadline
+            .limit(LOOK_AGAIN)
+            .map_err(|_| format!("the stop of {sandbox} ran into the night's limit"))?;
+        thread::sleep(Duration::from_secs(wait));
+    }
+}
+
+/// Deletes each sandbox that `warm` replaces: the warm sandboxes before it,
+/// and what an earlier build left.
+fn replace(warm: &str) -> Result<(), String> {
+    let failed: Vec<String> = listed(&["--all"])?
+        .into_iter()
+        .filter(|old| old.id != warm && [WARM, BUILD].contains(&old.name.as_str()))
+        .filter_map(|old| call(&["delete", &old.id, "--yes", "--json"]).err())
+        .collect();
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join(", and "))
+    }
 }
 
 /// Runs `cargo xtask <arguments>` in a fork, at `HEAD`, and exits with its
@@ -179,33 +332,65 @@ fn signed_in() -> Result<(), String> {
     }
 }
 
-/// The id of the warm sandbox, if there is one.
-fn warm() -> Result<Option<String>, String> {
-    let output = boat()
-        .args(["list", "--filter", "s", "--json"])
-        .output()
-        .map_err(couldnt_run)?;
-    if !output.status.success() {
-        return Err(format!(
-            "`boat list` ended with {}: {}",
+/// Runs `boat <arguments>`, and returns what it printed, or why it failed.
+fn call(arguments: &[&str]) -> Result<String, String> {
+    let output = boat().args(arguments).output().map_err(couldnt_run)?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(format!(
+            "`boat {}` ended with {}: {}",
+            arguments.join(" "),
             output.status,
             said(&output)
-        ));
+        ))
     }
-    let listing = json::parse(&String::from_utf8_lossy(&output.stdout))
-        .map_err(|e| format!("`boat list` printed no listing: {e}"))?;
-    let text =
-        |sandbox: &Json, key: &str| sandbox.get(key).and_then(Json::as_str).map(str::to_string);
-    let warm = (listing.get("sandboxes").and_then(Json::as_arr))
-        .unwrap_or_default()
+}
+
+/// What `boat <arguments>` printed, as JSON.
+fn answer(arguments: &[&str]) -> Result<Json, String> {
+    let printed = call(arguments)?;
+    json::parse(&printed).map_err(|e| format!("`boat {}` printed no JSON: {e}", arguments[0]))
+}
+
+/// A sandbox as `boat list` lists it.
+struct Listed {
+    id: String,
+    name: String,
+    state: String,
+    created: String,
+}
+
+/// The sandboxes that `boat list` lists, given `states`, such as `--all`.
+fn listed(states: &[&str]) -> Result<Vec<Listed>, String> {
+    let arguments: Vec<&str> = (["list"].iter().chain(states).chain(&["--json"]))
+        .copied()
+        .collect();
+    let listing = answer(&arguments)?;
+    let text = |sandbox: &Json, key: &str| {
+        let text = sandbox.get(key).and_then(Json::as_str);
+        text.unwrap_or_default().to_string()
+    };
+    let sandboxes = (listing.get("sandboxes").and_then(Json::as_arr)).unwrap_or_default();
+    Ok(sandboxes
         .iter()
-        .filter(|sandbox| {
-            text(sandbox, "name").as_deref() == Some(WARM)
-                && text(sandbox, "state").as_deref() == Some("stopped")
+        .map(|sandbox| Listed {
+            id: text(sandbox, "id"),
+            name: text(sandbox, "name"),
+            state: text(sandbox, "state"),
+            created: text(sandbox, "createdAt"),
         })
-        .filter_map(|sandbox| Some((text(sandbox, "createdAt")?, text(sandbox, "id")?)))
-        .max()
-        .map(|(_, id)| id);
+        .filter(|sandbox| !sandbox.id.is_empty())
+        .collect())
+}
+
+/// The id of the warm sandbox, if there is one.
+fn warm() -> Result<Option<String>, String> {
+    let warm = listed(&["--filter", "s"])?
+        .into_iter()
+        .filter(|sandbox| sandbox.name == WARM && sandbox.state == "stopped")
+        .max_by(|a, b| a.created.cmp(&b.created))
+        .map(|sandbox| sandbox.id);
     Ok(warm)
 }
 
@@ -215,17 +400,25 @@ fn warm() -> Result<Option<String>, String> {
 /// fork is ready.
 fn fork(warm: &str, lifetime: u64, guard: &mut Guard) -> Result<String, String> {
     let lifetime = lifetime.to_string();
+    let arguments = [
+        "fork",
+        warm,
+        "--no-env",
+        "--no-snapshots",
+        "--ttl",
+        &lifetime,
+        "--wait",
+        "--json",
+    ];
+    ready(&arguments, |fork| guard.watch(fork))
+}
+
+/// Runs `boat <arguments>`, which makes a sandbox, waits until it is ready,
+/// and prints a line of JSON for each event. Tells `created` the sandbox's id
+/// as soon as it is made, and returns the id once the sandbox is ready.
+fn ready(arguments: &[&str], mut created: impl FnMut(&str)) -> Result<String, String> {
     let mut child = boat()
-        .args([
-            "fork",
-            warm,
-            "--no-env",
-            "--no-snapshots",
-            "--ttl",
-            &lifetime,
-            "--wait",
-            "--json",
-        ])
+        .args(arguments)
         .stdout(Stdio::piped())
         .spawn()
         .map_err(couldnt_run)?;
@@ -235,7 +428,7 @@ fn fork(warm: &str, lifetime: u64, guard: &mut Guard) -> Result<String, String> 
         match kind(&event) {
             Some("created") => {
                 if let Some(id) = event.get("id").and_then(Json::as_str) {
-                    guard.watch(id);
+                    created(id);
                     made = Some(id.to_string());
                 }
             }
@@ -244,12 +437,13 @@ fn fork(warm: &str, lifetime: u64, guard: &mut Guard) -> Result<String, String> 
             _ => {}
         }
     }
+    let call = arguments[0];
     let status = child
         .wait()
-        .map_err(|e| format!("couldn't wait for `boat fork`: {e}"))?;
+        .map_err(|e| format!("couldn't wait for `boat {call}`: {e}"))?;
     match made {
-        Some(fork) if ready && status.success() => Ok(fork),
-        _ => Err(why.unwrap_or_else(|| format!("`boat fork` ended with {status}"))),
+        Some(sandbox) if ready && status.success() => Ok(sandbox),
+        _ => Err(why.unwrap_or_else(|| format!("`boat {call}` ended with {status}"))),
     }
 }
 
@@ -265,8 +459,7 @@ enum Ended {
 /// the timeout, or why no command there gave one.
 fn command(fork: &str, commits: &Commits, arguments: &[&str], seconds: u64) -> Result<i32, String> {
     let lost = |why| format!("{fork} was lost before its command ended: {why}");
-    let checkout = ["sh", "-c", CHECKOUT, "sh", &commits.head, &commits.base];
-    match exec(fork, &checkout, MARGIN_SECONDS, true)? {
+    match exec(fork, &checkout(commits), MARGIN_SECONDS, Out::Stderr)? {
         Some(Ended::Exited(0)) => {}
         Some(Ended::Exited(code)) => {
             return Err(format!(
@@ -280,12 +473,7 @@ fn command(fork: &str, commits: &Commits, arguments: &[&str], seconds: u64) -> R
             ));
         }
     }
-    let xtask: Vec<&str> = ["sh", "-c", XTASK, "sh"]
-        .iter()
-        .chain(arguments)
-        .copied()
-        .collect();
-    match exec(fork, &xtask, seconds, false)? {
+    match exec(fork, &xtask(arguments), seconds, Out::Own)? {
         Some(Ended::Exited(code)) => Ok(i32::try_from(code).unwrap_or(1)),
         Some(Ended::Lost(why)) => Err(lost(why)),
         None => {
@@ -298,19 +486,53 @@ fn command(fork: &str, commits: &Commits, arguments: &[&str], seconds: u64) -> R
     }
 }
 
-/// Runs `argv` in `fork`, for at most `seconds`, and prints what it prints as
-/// it prints it, each line on its own stream, or all on stderr. Returns how it
-/// ended, or nothing once it is stopped at the timeout.
-fn exec(fork: &str, argv: &[&str], seconds: u64, on_stderr: bool) -> Result<Option<Ended>, String> {
+/// The arguments that check out `commits.head` in a sandbox's clone, with
+/// `origin/main` at `commits.base`.
+fn checkout(commits: &Commits) -> [&str; 6] {
+    ["sh", "-c", CHECKOUT, "sh", &commits.head, &commits.base]
+}
+
+/// The arguments that run `cargo xtask <arguments>` in a sandbox's clone.
+fn xtask<'a>(arguments: &[&'a str]) -> Vec<&'a str> {
+    ["sh", "-c", XTASK, "sh"]
+        .iter()
+        .chain(arguments)
+        .copied()
+        .collect()
+}
+
+/// Where what a command in a sandbox prints goes.
+#[derive(Clone, Copy)]
+enum Out {
+    /// Each stream to its own, as it comes.
+    Own,
+    /// Both streams to stderr, as they come.
+    Stderr,
+    /// Both streams to stderr, a whole line at a time, each after [`MARK`].
+    Marked,
+}
+
+/// Runs `argv` in `sandbox`, for at most `seconds`, and prints what it prints
+/// as `to` says. Returns how it ended, or nothing once it is stopped at the
+/// timeout.
+fn exec(sandbox: &str, argv: &[&str], seconds: u64, to: Out) -> Result<Option<Ended>, String> {
     let mut child = boat()
-        .args(["exec", fork, "--timeout", "0", "--stream", "--json", "--"])
+        .args([
+            "exec",
+            sandbox,
+            "--timeout",
+            "0",
+            "--stream",
+            "--json",
+            "--",
+        ])
         .args(argv)
         .stdout(Stdio::piped())
         .spawn()
         .map_err(couldnt_run)?;
     let out = child.stdout.take().expect("the output is piped");
     let (sender, ended) = mpsc::channel();
-    thread::spawn(move || sender.send(relay(out, on_stderr)));
+    thread::spawn(move || sender.send(relay(out, to)));
     // `relay` doesn't panic, so only the timeout ends the wait with nothing.
     let ended = ended.recv_timeout(Duration::from_secs(seconds)).ok();
     if ended.is_none() {
@@ -320,24 +542,32 @@ fn exec(fork: &str, argv: &[&str], seconds: u64, on_stderr: bool) -> Result<Opti
     Ok(ended)
 }
 
-/// Prints what each frame of `boat exec` says the command printed, on its
-/// stream or on stderr, until the output ends, and returns how the command
-/// ended.
-fn relay(out: impl Read, on_stderr: bool) -> Ended {
+/// Prints what each frame of `boat exec` says the command printed, as `to`
+/// says, until the output ends, and returns how the command ended.
+fn relay(out: impl Read, to: Out) -> Ended {
     let (mut ended, mut why) = (None, None);
+    // What each stream printed after its last whole line, when lines are
+    // marked.
+    let mut unended = [String::new(), String::new()];
     for line in lines(out) {
         let frame = json::parse(&line).unwrap_or(Json::Null);
         let data = frame.get("data").and_then(Json::as_str).unwrap_or_default();
-        match kind(&frame) {
-            Some("stdout") if !on_stderr => pass_on(io::stdout(), data),
-            Some("stdout" | "stderr") => pass_on(io::stderr(), data),
-            Some("exit") => {
+        match (kind(&frame), to) {
+            (Some(stream @ ("stdout" | "stderr")), Out::Marked) => {
+                mark(&mut unended[usize::from(stream == "stderr")], data);
+            }
+            (Some("stdout"), Out::Own) => pass_on(io::stdout(), data),
+            (Some("stdout" | "stderr"), _) => pass_on(io::stderr(), data),
+            (Some("exit"), _) => {
                 let code = frame.get("exitCode").and_then(Json::as_u64);
                 ended = Some(Ended::Exited(code.unwrap_or(1)));
             }
-            Some("error") | None => why = Some(line),
-            Some(_) => {}
+            (Some("error") | None, _) => why = Some(line),
+            (Some(_), _) => {}
         }
+    }
+    for rest in unended.iter().filter(|rest| !rest.is_empty()) {
+        eprintln!("{MARK}{rest}");
     }
     ended.unwrap_or_else(|| {
         Ended::Lost(why.unwrap_or_else(|| "`boat exec` ended with no exit status".to_string()))
@@ -346,6 +576,16 @@ fn relay(out: impl Read, on_stderr: bool) -> Ended {
 
 fn pass_on(mut to: impl Write, data: &str) {
     let _ = to.write_all(data.as_bytes()).and_then(|()| to.flush());
+}
+
+/// Adds `data` to what a stream printed after its last whole line, and prints
+/// each whole line on stderr, after [`MARK`].
+fn mark(unended: &mut String, data: &str) {
+    unended.push_str(data);
+    while let Some(end) = unended.find('\n') {
+        let line: String = unended.drain(..=end).collect();
+        eprint!("{MARK}{line}");
+    }
 }
 
 /// What a line of `boat`'s JSON says it is, as `type` or `event` names it.

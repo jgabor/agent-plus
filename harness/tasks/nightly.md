@@ -31,7 +31,7 @@ edit those issues.
 4. Find the steps that failed:
 
    ```sh
-   grep -E '^fail (bench|gate|t2|release|harnesses|t3|journey|fuzz|mutation)$' target/nightly.log
+   grep -E '^fail (bench|gate|t2|release|harnesses|t3|journey|fuzz|mutation|sandbox)$' target/nightly.log
    ```
 
    Leave out `gate` if the log has a line starting `nightly: filed #`,
@@ -84,6 +84,7 @@ edit those issues.
    | `journey` | `xtask/src/journey.rs` |
    | `fuzz` | `xtask/src/fuzz.rs` |
    | `mutation` | `xtask/src/mutation.rs` |
+   | `sandbox` | `xtask/src/sandbox.rs` |
 
    For `The nightly job can't finish`, the goal is instead that the nightly
    job finishes on `main`, and the check is that `cargo xtask nightly` exits 0.

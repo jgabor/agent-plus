@@ -87,6 +87,7 @@ fn serve() -> Result<libc::c_int, String> {
         .map_err(at(&dir))?;
     let opened = File::open(&dir).map_err(at(&dir))?;
     let lock_path = dir.join(LOCK);
+    // Its lock is held until `ap api` ends.
     let lock_file = (File::options().read(true).write(true).create(true))
         .mode(0o600)
         .open(&lock_path)
@@ -116,8 +117,8 @@ fn serve() -> Result<libc::c_int, String> {
                 break;
             }
             // A connection that a signal couldn't end isn't served.
-            let copy = |stream: UnixStream| Ok((stream.try_clone()?, stream));
-            let Ok((copy, stream)) = stream.and_then(copy) else {
+            let with_copy = |stream: UnixStream| Ok((stream.try_clone()?, stream));
+            let Ok((copy, stream)) = stream.and_then(with_copy) else {
                 continue;
             };
             let number = held.next;

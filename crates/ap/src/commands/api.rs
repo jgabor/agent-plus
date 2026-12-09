@@ -1,0 +1,278 @@
+//! `ap api`, from SPEC.md's `ap api` section. It serves the control API with
+//! [`control::serve`] to each client that connects to its socket,
+//! `ap-api.sock` in the runtime directory, on a thread of its own. Each
+//! session is a run that [`ap::session::start`] starts, as a child of
+//! `ap api`.
+//!
+//! `ap api` holds a POSIX record lock on `ap-api.lock`, beside the socket,
+//! for as long as it runs. The lock ends with its process, and no process
+//! that it starts inherits it. Only the `ap api` that holds it replaces the
+//! socket, and a second one learns the first one's process ID from the
+//! lock, and fails.
+//!
+//! The first signal that ends `ap api` ends what each connection reads, as a
+//! client that hangs up does, so each connection stops its sessions' runs.
+//! Once each run has ended, `ap api` removes its socket, and ends as the
+//! signal would have ended it. A second such signal ends it at once, and
+//! each session's process then stops its run, because its input ended.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs::{self, DirBuilder, File};
+use std::io;
+use std::mem::MaybeUninit;
+use std::net::Shutdown;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+
+use acp::{AgentInfo, Error, RunInfo};
+use agentfile::Settings;
+use ap::output;
+use ap::runs;
+use ap::session::Session;
+use control::{Host, Start, Started};
+use store::{Agents, Runs};
+
+use super::ps;
+use super::run::{end_by, taken_signals};
+
+/// `ap api`'s socket, in the runtime directory. No run's name has a `-`, so
+/// no run's socket has this name.
+const SOCKET: &str = "ap-api.sock";
+/// The file whose lock the running `ap api` holds.
+const LOCK: &str = "ap-api.lock";
+
+/// Reads `ap api`'s arguments, of which there are none.
+pub fn parse(args: &[OsString]) -> Option<()> {
+    args.is_empty().then_some(())
+}
+
+/// Serves the control API until a signal ends `ap api`, and returns the
+/// status to exit with if it can't.
+pub fn run() -> u8 {
+    // Every thread that `ap api` starts has the signals blocked, so the one
+    // that takes them gets each, even one that comes while `ap api` starts.
+    // SAFETY: the set is valid, and the old mask isn't asked for.
+    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &taken_signals(), std::ptr::null_mut()) };
+    match serve() {
+        Ok(signal) => {
+            end_by(signal);
+            // Reached only if the signal didn't end `ap api`.
+            runs::FAILED_STATUS
+        }
+        Err(error) => {
+            output::eprintln(format_args!("ap: {error}"));
+            runs::FAILED_STATUS
+        }
+    }
+}
+
+/// Serves each client that connects, until a signal ends `ap api`, and
+/// returns that signal once each session's run has ended.
+fn serve() -> Result<libc::c_int, String> {
+    let home = std::env::var_os("HOME");
+    let root = ap::store::default_root(
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+        home.as_deref(),
+    )
+    .ok_or("HOME isn't an absolute path, so there's no place for the store")?;
+    let dir = runs::runtime_dir(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), &root);
+    (DirBuilder::new().recursive(true).mode(0o700))
+        .create(&dir)
+        .map_err(at(&dir))?;
+    let opened = File::open(&dir).map_err(at(&dir))?;
+    let lock_path = dir.join(LOCK);
+    let lock_file = (File::options().read(true).write(true).create(true))
+        .mode(0o600)
+        .open(&lock_path)
+        .map_err(at(&lock_path))?;
+    if let Some(first) = hold(&lock_file).map_err(at(&lock_path))? {
+        return Err(format!("another ap api is running, as process {first}"));
+    }
+    // A socket here now is left from an `ap api` that crashed.
+    let socket = dir.join(SOCKET);
+    if let Err(error) = fs::remove_file(&socket)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(at(&socket)(error));
+    }
+    let short = runs::short_path(&opened, SOCKET);
+    let listener = bind(&short).map_err(at(&socket))?;
+    output::println(socket.display());
+
+    let serving = Arc::new(Mutex::new(Serving::default()));
+    let signals = serving.clone();
+    thread::spawn(move || take_signals(&signals, &short));
+    let host = Api { root, dir };
+    thread::scope(|scope| {
+        for stream in listener.incoming() {
+            let mut held = lock(&serving);
+            if held.ended_by.is_some() {
+                break;
+            }
+            // A connection that a signal couldn't end isn't served.
+            let copy = |stream: UnixStream| Ok((stream.try_clone()?, stream));
+            let Ok((copy, stream)) = stream.and_then(copy) else {
+                continue;
+            };
+            let number = held.next;
+            held.next += 1;
+            held.streams.insert(number, copy);
+            drop(held);
+            let (host, serving) = (&host, &serving);
+            scope.spawn(move || {
+                control::serve(host, None, &stream, &stream);
+                lock(serving).streams.remove(&number);
+            });
+        }
+    });
+    let signal = lock(&serving).ended_by;
+    let _ = fs::remove_file(&socket);
+    Ok(signal.expect("only a signal ends the loop"))
+}
+
+/// An error about `path`, which names it.
+fn at(path: &Path) -> impl Fn(io::Error) -> String + '_ {
+    move |error| format!("{}: {error}", path.display())
+}
+
+/// Locks `file` for writing, for as long as this process runs, or gives the
+/// ID of the process that holds its lock.
+fn hold(file: &File) -> io::Result<Option<libc::pid_t>> {
+    loop {
+        // SAFETY: a `flock` is plain integers, for which zeros are valid.
+        let mut lock: libc::flock = unsafe { MaybeUninit::zeroed().assume_init() };
+        // From the start, with a length of 0, is the whole file.
+        lock.l_type = libc::F_WRLCK as libc::c_short;
+        lock.l_whence = libc::SEEK_SET as libc::c_short;
+        // SAFETY: `lock` is valid for the whole call.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &raw const lock) } == 0 {
+            return Ok(None);
+        }
+        let error = io::Error::last_os_error();
+        if !matches!(error.raw_os_error(), Some(libc::EACCES | libc::EAGAIN)) {
+            return Err(error);
+        }
+        // SAFETY: as above, and `F_GETLK` writes only `lock`.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &raw mut lock) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // The process that held it may have ended in between.
+        if lock.l_type != libc::F_UNLCK as libc::c_short {
+            return Ok(Some(lock.l_pid));
+        }
+    }
+}
+
+/// Binds a socket at `path` that only you can read and write. It takes its
+/// mode as it is made, so it is never wider.
+fn bind(path: &Path) -> io::Result<UnixListener> {
+    // No other thread runs yet, to make a file while the umask is this one.
+    // SAFETY: `umask` takes and returns a plain integer.
+    let umask = unsafe { libc::umask(0o177) };
+    let bound = UnixListener::bind(path);
+    // SAFETY: as above.
+    unsafe { libc::umask(umask) };
+    bound
+}
+
+/// The connections that `ap api` serves, so that a signal can end them.
+#[derive(Default)]
+struct Serving {
+    /// A copy of each connection's stream, by its number, until it ends.
+    streams: BTreeMap<u64, UnixStream>,
+    next: u64,
+    /// The signal that ends `ap api`, once one came. No connection starts
+    /// after it.
+    ended_by: Option<libc::c_int>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Takes the signals of [`taken_signals`], which are blocked already. The
+/// first one that ends `ap api` ends what each connection reads, and
+/// connects to `socket`, so that the loop that takes connections sees it,
+/// and stops. The next one ends `ap api` at once.
+fn take_signals(serving: &Mutex<Serving>, socket: &Path) {
+    let set = taken_signals();
+    loop {
+        let mut signal = 0;
+        // SAFETY: both pointers are valid for the whole call.
+        if unsafe { libc::sigwait(&set, &mut signal) } != 0 {
+            return;
+        }
+        if signal == libc::SIGWINCH {
+            continue;
+        }
+        let mut held = lock(serving);
+        if held.ended_by.is_some() {
+            end_by(signal);
+        }
+        held.ended_by = Some(signal);
+        for stream in held.streams.values() {
+            let _ = stream.shutdown(Shutdown::Read);
+        }
+        drop(held);
+        let _ = UnixStream::connect(socket);
+    }
+}
+
+/// What the control API needs of your host: the store at `root`, and the
+/// runs' sockets in `dir`.
+struct Api {
+    root: PathBuf,
+    dir: PathBuf,
+}
+
+impl Host for Api {
+    type Run = Session;
+
+    fn agents(&self) -> Vec<AgentInfo> {
+        let agents = Agents::new(&self.root).list().unwrap_or_else(|error| {
+            self.warn(&format!("can't list the agents: {error}"));
+            Vec::new()
+        });
+        (agents.iter())
+            .filter_map(|agent| {
+                let settings = Settings::read(&ap::store::declared(agent)).ok()?;
+                Some(AgentInfo {
+                    name: agent.name.clone(),
+                    harness: ap::lock::name(settings.agent.harness).to_owned(),
+                })
+            })
+            .collect()
+    }
+
+    fn runs(&self) -> Vec<RunInfo> {
+        let runs = Runs::new(&self.root);
+        let mut active = ps::active(&self.dir, &runs).unwrap_or_else(|error| {
+            self.warn(&format!("can't list the runs: {error}"));
+            Vec::new()
+        });
+        active.sort_by(ps::newest_first);
+        (active.into_iter())
+            .map(|run| RunInfo {
+                started: ps::utc(run.started),
+                run: run.name,
+                agent: run.agent,
+                // No agent calls another yet.
+                caller: None,
+            })
+            .collect()
+    }
+
+    fn start(&self, start: &Start) -> Result<Started<Session>, Error> {
+        ap::session::start(Command::new("/proc/self/exe"), start)
+    }
+
+    fn warn(&self, warning: &str) {
+        output::eprintln(format_args!("ap: {warning}"));
+    }
+}

@@ -23,7 +23,7 @@ pub const JOURNEY_FILE: &str = "harness/journey.toml";
 /// from, except for [`FLOORS`], whose checks a step names. Tests fail while a
 /// package they are built from, or a file that one includes or that a step
 /// names, is missing.
-const READS: [&str; 26] = [
+const READS: [&str; 27] = [
     ".cargo/",
     "Cargo.lock",
     "Cargo.toml",
@@ -33,6 +33,7 @@ const READS: [&str; 26] = [
     "crates/control/",
     "crates/erofs/",
     "crates/extensions/",
+    "crates/fake-client/",
     "crates/fake-harness/",
     "crates/fake-upstream/",
     "crates/git/",
@@ -71,8 +72,10 @@ const STATIC_TARGET: &str = "x86_64-unknown-linux-musl";
 const FAKE_HARNESS: &str = "fake-harness";
 /// The server on your host that step 10 reaches from the guest.
 const FAKE_UPSTREAM: &str = "fake-upstream";
+/// The client of the control API that stands in for a tool of yours.
+const FAKE_CLIENT: &str = "fake-client";
 /// The fakes that the steps run, built beside `ap`.
-const FAKES: [&str; 2] = [FAKE_HARNESS, FAKE_UPSTREAM];
+const FAKES: [&str; 3] = [FAKE_HARNESS, FAKE_UPSTREAM, FAKE_CLIENT];
 /// The step that proves `ap build` fetches the OS layer, so its store starts
 /// empty.
 const FETCHES_OS: i64 = 5;
@@ -499,10 +502,10 @@ fn build_if_present(root: &Path, target: &Path, package: &str) -> Result<Option<
     build_static(root, target, package).map(Some)
 }
 
-/// Builds `ap` for release, and the fake harness and the fake upstream if the
-/// workspace has them, and copies them where the steps will find them. A step
-/// puts the fake harness in an agent itself, and starts the fake upstream on
-/// your host.
+/// Builds `ap` for release, and each of [`FAKES`] that the workspace has,
+/// and copies them where the steps will find them. A step puts the fake
+/// harness in an agent itself, and starts the fake upstream and the fake
+/// client on your host.
 fn install(root: &Path, journey: &Path) -> Result<PathBuf, Problem> {
     let built = build_ap(root, &root.join("target"))?;
     let mut fakes = Vec::new();

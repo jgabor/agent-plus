@@ -159,8 +159,8 @@ fn a_merge_rebases_onto_the_newest_main() {
 
 /// Two PRs merge against one origin, one after the other, as on GitHub. The
 /// second is rebased onto the first one's squash, and `main` ends with a
-/// squash of each, with the tree of the head that its PR recorded. Then the
-/// second PR is merged.
+/// squash of each, with the tree of the head that its PR recorded. A merge
+/// of the second PR then finds it merged.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_second_merge_rebases_onto_the_first_ones_squash() {

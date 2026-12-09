@@ -833,6 +833,12 @@ post_comment() {{
   printf '%s' "$body" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' |
     awk -v at="$at" 'BEGIN {{ printf "[\"o\",\"%s\",\"%s\",\"", at, at }} {{ printf "%s\\n", $0 }} END {{ print "\"]" }}' >> '{bin}/pr-acceptances'
 }}
+# Sets `branch` to PR $1's branch, and `head` to its head on the origin, or
+# to nothing once the branch is gone.
+find_head() {{
+  branch=$(cat "{bin}/branch-$1" 2>/dev/null || echo '{BRANCH}')
+  head=$('{git}' --git-dir '{origin}' rev-parse -q --verify "refs/heads/$branch")
+}}
 # Merges PR $1 as GitHub does under the ruleset on `main`, with the flags of
 # `gh pr merge` after it. It refuses a head that isn't the one
 # `--match-head-commit` names, or that is behind `main`. Otherwise it puts one
@@ -845,8 +851,7 @@ squash() {{
     case "$1" in --match-head-commit) expected=$2 ;; --delete-branch) delete=1 ;; esac
     shift
   done
-  branch=$(cat "{bin}/branch-$number" 2>/dev/null || echo '{BRANCH}')
-  head=$('{git}' --git-dir '{origin}' rev-parse -q --verify "refs/heads/$branch")
+  find_head "$number"
   main=$('{git}' --git-dir '{origin}' rev-parse refs/heads/main)
   if [ -n "$expected" ] && [ "$head" != "$expected" ]; then
     echo 'GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)' >&2
@@ -910,8 +915,7 @@ maybe_kill before
     *autoMergeRequest*) if [ -f "{bin}/merged-$3" ]; then state=MERGED; else state=OPEN; fi
       if [ -f "{bin}/armed-$3" ] && [ ! -f "{bin}/disarmed-$3" ]; then at=$(cat "{bin}/armed-$3")
         auto='{{"mergeMethod":"SQUASH","enabledAt":"'"${{at:-{ARMED_AT}}}"'"}}'; else auto=null; fi
-      branch=$(cat "{bin}/branch-$3" 2>/dev/null || echo '{BRANCH}')
-      head=$('{git}' --git-dir '{origin}' rev-parse -q --verify "refs/heads/$branch" || cat "{bin}/head-$branch")
+      find_head "$3"; [ -n "$head" ] || head=$(cat "{bin}/head-$branch")
       printf '{{"state":"%s","headRefOid":"%s","autoMergeRequest":%s}}\n' "$state" "$head" "$auto" ;;
     *) if [ -f "{bin}/pr-$3.json" ]; then n=$3; pr="{bin}/pr-$3"; else n=9; pr='{bin}/pr'; fi
       if [ -f "{bin}/merged-$n" ]; then pr="$pr-merged"; fi

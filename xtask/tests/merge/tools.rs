@@ -29,7 +29,8 @@ impl Repo {
         assert_eq!(output.status.code(), Some(1), "{}", stderr(output));
         assert!(stderr(output).contains(why), "{}", stderr(output));
         assert_eq!(self.origin(&["rev-parse", "refs/heads/main"]), main);
-        assert_eq!(self.origin(&["rev-parse", "refs/heads/7-x"]), head);
+        let branch = format!("refs/heads/{BRANCH}");
+        assert_eq!(self.origin(&["rev-parse", &branch]), head);
         assert!(!self.bin.join("merged-9").exists());
     }
 }

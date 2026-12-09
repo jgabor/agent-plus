@@ -117,11 +117,11 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const NOT_EXECUTABLE: u8 = 126;
 const NOT_FOUND: u8 = 127;
@@ -207,8 +207,9 @@ static COMPOSITOR_RUNS: AtomicBool = AtomicBool::new(false);
 /// Output waiting to be sent. The bound stops a program from filling the
 /// guest's memory faster than the host reads.
 const QUEUE: usize = 4;
-/// How long a terminal must stay quiet, once its program has ended, before
-/// what it shows is taken as complete, in milliseconds.
+/// How long a terminal, or a relay's connection, must stay quiet, once its
+/// program has ended, before what it holds is taken as complete, in
+/// milliseconds.
 const QUIET: i32 = 50;
 /// The most a terminal is read once its program has ended, so a background
 /// job that keeps writing can't hold back the status. It counts bytes, not
@@ -218,15 +219,24 @@ const LAST_OUTPUT: usize = 1 << 20;
 /// host refused one because it held as many as it can. A command beside the
 /// harness that ends frees one.
 const REFUSED_RETRY: Duration = Duration::from_millis(100);
+/// How long the harness's status waits, once the harness has ended, for the
+/// host to take what each relay has left. A host that doesn't, because your
+/// client doesn't read, or a server that doesn't go quiet, holds the status
+/// no longer. After a stop, it counts from the stop, so a harness that ends
+/// within the host's grace for a stop still gets its status to the host in
+/// time.
+const RELAY_WAIT: Duration = Duration::from_secs(5);
 
 /// What is left to read once a program has ended.
 #[derive(Clone, Copy)]
 enum Left {
     /// A pipe counts what it holds.
     Counted,
-    /// A terminal holds more than it counts, so it is read until it goes
-    /// quiet.
-    UntilQuiet,
+    /// A terminal holds more than it counts, and a connection's server can
+    /// still be sending, so each is read until it goes quiet, for at most
+    /// this many bytes, which can be [`usize::MAX`] where something else
+    /// bounds it.
+    UntilQuiet(usize),
 }
 
 /// A channel whose reading can move to another thread, which a harness in a
@@ -272,15 +282,18 @@ pub fn serve(
                 let (program, args) = argv.split_first().ok_or(ProtocolError::Malformed)?;
                 let mut command = Command::new(OsStr::from_bytes(program));
                 command.args(args.iter().map(|arg| OsStr::from_bytes(arg)));
-                run(command, channel, FromHost::Nothing, exec_refused)?;
+                run(command, channel, FromHost::Nothing, exec_refused, None)?;
             }
             ToGuest::Start(mut start) => {
                 let started = trusted(&mut start)
                     .and_then(|()| desktop(&mut start.env))
                     .and_then(|desktop| {
+                        let relays = Relays::new(RELAY_WAIT)
+                            .map_err(|error| format!("can't relay connections: {error}"))?;
                         let context = Arc::new(Context {
                             env: start.env.clone(),
                             directory: start.directory.clone(),
+                            relays,
                         });
                         if desktop {
                             serve_mcp(Arc::clone(&context))?;
@@ -290,13 +303,13 @@ pub fn serve(
                 if let (Ok((_, context)), Some(connect)) = (&started, connect) {
                     offer_exec(Arc::clone(context), connect);
                 }
-                let command = started.map(|(command, _)| command);
-                match (command, start.terminal) {
-                    (Ok(command), None) => {
+                match (started, start.terminal) {
+                    (Ok((command, context)), None) => {
                         let from_host = FromHost::Stop(channel.split_reader()?);
-                        return run(command, channel, from_host, harness_refused);
+                        let relays = Some(&context.relays);
+                        return run(command, channel, from_host, harness_refused, relays);
                     }
-                    (Ok(command), Some(size)) => {
+                    (Ok((command, context)), Some(size)) => {
                         let keys = connect
                             .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))
                             .and_then(|connect| connect(KEYS_PORT));
@@ -315,6 +328,7 @@ pub fn serve(
                             keys,
                             Some(stops),
                             harness_refused,
+                            Some(&context.relays),
                         );
                     }
                     (Err(reason), _) => ToHost::Failed(reason.into_bytes()).write(channel)?,
@@ -346,6 +360,66 @@ pub fn serve(
 struct Context {
     env: Vec<(Vec<u8>, Vec<u8>)>,
     directory: Vec<u8>,
+    relays: Relays,
+}
+
+/// The connections that [`relay`] passes on beside the harness. When the
+/// harness ends, each sends what is left on its connection, and the
+/// harness's status waits for the host to take it, for at most `wait`,
+/// counted from a stop if one came first.
+struct Relays {
+    /// Closes when the harness ends.
+    ended: PipeReader,
+    /// The other end of `ended`, and what each relay holds a copy of until
+    /// the host has taken everything it sent. The harness's end lets go of
+    /// both.
+    running: Mutex<Option<(PipeWriter, Sender<()>)>>,
+    /// Ends once each copy is let go.
+    finished: Mutex<Receiver<()>>,
+    /// When the host first asked the harness to stop.
+    stopped: Arc<OnceLock<Instant>>,
+    wait: Duration,
+}
+
+impl Relays {
+    fn new(wait: Duration) -> io::Result<Relays> {
+        let (ended, ending) = io::pipe()?;
+        let (running, finished) = mpsc::channel();
+        Ok(Relays {
+            ended,
+            running: Mutex::new(Some((ending, running))),
+            finished: Mutex::new(finished),
+            stopped: Arc::default(),
+            wait,
+        })
+    }
+
+    /// Where [`feed`] records a stop.
+    fn stops(&self) -> Arc<OnceLock<Instant>> {
+        Arc::clone(&self.stopped)
+    }
+
+    fn running(&self) -> MutexGuard<'_, Option<(PipeWriter, Sender<()>)>> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What a relay holds until the host has taken everything it sent, so
+    /// the harness's status waits for it, or `None` once the harness has
+    /// ended.
+    fn start(&self) -> Option<Sender<()>> {
+        self.running().as_ref().map(|(_, running)| running.clone())
+    }
+
+    /// Tells each relay that the harness has ended, and waits for the host
+    /// to take what each has left, for at most `wait`, counted from a stop
+    /// if one came first.
+    fn end(&self) {
+        drop(self.running().take());
+        let since_stop = self.stopped.get().map_or(Duration::ZERO, Instant::elapsed);
+        let finished = self.finished.lock().unwrap_or_else(PoisonError::into_inner);
+        // Nothing is sent: it ends once each relay has let go of its copy.
+        let _ = finished.recv_timeout(self.wait.saturating_sub(since_stop));
+    }
 }
 
 /// Opens a connection to the host, and runs the first command it asks for
@@ -372,7 +446,7 @@ fn offer_exec(context: Arc<Context>, connect: Connect) {
         // A host that hung up has nobody left to tell.
         let _ = match request {
             Ok(Some(ToGuest::Exec(exec))) => run_exec(&exec, &context, &mut channel),
-            Ok(Some(ToGuest::Connect(port))) => relay(port, &mut channel),
+            Ok(Some(ToGuest::Connect(port))) => relay(port, &mut channel, &context.relays),
             _ => Ok(()),
         };
     });
@@ -385,12 +459,18 @@ fn offer_exec(context: Arc<Context>, connect: Connect) {
 /// sends goes to the host as [`ToHost::Stdout`], and its end as
 /// [`ToHost::Exited`] with 0. When the host hangs up, the connection ends
 /// both ways. A connection that can't be made is [`ToHost::Failed`].
-fn relay(port: u16, channel: &mut impl Split) -> Result<(), ProtocolError> {
+///
+/// When the harness ends, what is left on the connection is sent, read until
+/// it goes quiet as a terminal is, and then its end. The host hangs up once
+/// it has taken that, and the harness's status waits for it, as [`Relays`]
+/// says.
+fn relay(port: u16, channel: &mut impl Split, relays: &Relays) -> Result<(), ProtocolError> {
+    let running = relays.start();
     let loopback = [
         SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
         SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
     ];
-    let mut connection = match TcpStream::connect(&loopback[..]) {
+    let connection = match TcpStream::connect(&loopback[..]) {
         Ok(connection) => connection,
         Err(error) => {
             let reason = format!("can't connect to port {port}: {error}");
@@ -400,7 +480,9 @@ fn relay(port: u16, channel: &mut impl Split) -> Result<(), ProtocolError> {
     let mut from_host = channel.split_reader()?;
     let mut to_guest = Some(connection.try_clone()?);
     let ending = connection.try_clone()?;
+    let ended = relays.ended.try_clone()?;
     thread::spawn(move || {
+        let _running = running;
         while let Ok(Some(message)) = ToGuest::read(&mut from_host) {
             match message {
                 // A connection that no longer reads drops the rest, so the
@@ -422,15 +504,12 @@ fn relay(port: u16, channel: &mut impl Split) -> Result<(), ProtocolError> {
         }
         let _ = ending.shutdown(Shutdown::Both);
     });
-    let mut buffer = vec![0; MAX_OUTPUT];
-    loop {
-        match connection.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(count) => ToHost::Stdout(buffer[..count].to_vec()).write(channel)?,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => break,
-        }
-    }
+    let (updates, received) = sync_channel(QUEUE);
+    // No count cuts an answer short. The harness's status waits for this
+    // for `RELAY_WAIT` at most, and the guest powers off after it.
+    let left = Left::UntilQuiet(usize::MAX);
+    forward(connection, ToHost::Stdout, left, updates, ended);
+    drain(&received, channel)?;
     ToHost::Exited(0).write(channel)
 }
 
@@ -442,11 +521,11 @@ fn run_exec(exec: &Exec, context: &Context, channel: &mut File) -> Result<(), Pr
     match exec.terminal {
         None => {
             let input = channel.split_reader()?;
-            run(command, channel, FromHost::Input(input), exec_refused)
+            run(command, channel, FromHost::Input(input), exec_refused, None)
         }
         Some(size) => {
             let keys = channel.split_reader()?;
-            run_in_terminal(command, size, channel, keys, None, exec_refused)
+            run_in_terminal(command, size, channel, keys, None, exec_refused, None)
         }
     }
 }
@@ -1232,12 +1311,14 @@ enum FromHost {
 
 /// Runs `command`, and streams back its output and status. Its input is
 /// what the host sends `from_host`. If it can't be spawned, `refused` says
-/// what to report instead.
+/// what to report instead. Its status waits for `relays`, as [`report`]
+/// says.
 fn run(
     mut command: Command,
     channel: &mut impl Write,
     from_host: FromHost,
     refused: fn(&io::Error) -> ToHost,
+    relays: Option<&Relays>,
 ) -> Result<(), ProtocolError> {
     // Both ends close on exec, so the program can't hold this open.
     let (ended, ended_writer) = io::pipe()?;
@@ -1252,10 +1333,11 @@ fn run(
         Ok(spawned) => spawned,
         Err(error) => return refused(&error).write(channel),
     };
+    let stopped = relays.map(Relays::stops);
     match from_host {
         FromHost::Nothing => {}
-        FromHost::Input(input) => feed(input, child.stdin.take(), child.id()),
-        FromHost::Stop(input) => feed(input, None, child.id()),
+        FromHost::Input(input) => feed(input, child.stdin.take(), child.id(), stopped),
+        FromHost::Stop(input) => feed(input, None, child.id(), stopped),
     }
 
     let (updates, received) = sync_channel(QUEUE);
@@ -1281,14 +1363,20 @@ fn run(
     }
     drop(ended);
     wait(status, updates, ended_writer);
-    report(&received, channel)
+    report(&received, channel, relays)
 }
 
 /// Passes what the host sends to the program's input, if it has one, and
 /// sends the program `pid` `SIGTERM` when the host asks, until the host
 /// hangs up. Once the program stops reading, the rest of its input is
-/// dropped, so the host is never held back.
-fn feed(mut from_host: Box<dyn Read + Send>, mut stdin: Option<ChildStdin>, pid: u32) {
+/// dropped, so the host is never held back. When the host first asks,
+/// `stopped` records it.
+fn feed(
+    mut from_host: Box<dyn Read + Send>,
+    mut stdin: Option<ChildStdin>,
+    pid: u32,
+    stopped: Option<Arc<OnceLock<Instant>>>,
+) {
     thread::spawn(move || {
         let mut keymap = Some(Vec::new());
         while let Ok(Some(message)) = ToGuest::read(&mut from_host) {
@@ -1302,6 +1390,9 @@ fn feed(mut from_host: Box<dyn Read + Send>, mut stdin: Option<ChildStdin>, pid:
                 }
                 ToGuest::EndOfInput => stdin = None,
                 ToGuest::Terminate => {
+                    if let Some(stopped) = &stopped {
+                        stopped.get_or_init(Instant::now);
+                    }
                     // A program that has ended has nothing to stop.
                     let _ = linux::terminate(pid);
                 }
@@ -1339,7 +1430,7 @@ fn keymap_part(so_far: &mut Option<Vec<u8>>, part: &[u8]) -> Option<Vec<u8>> {
 /// Runs `command` in a new terminal of this size, and streams back what the
 /// terminal shows and the status. What the host sends `keys` meanwhile
 /// reaches the terminal, and a request to stop on `stops` sends the program
-/// `SIGTERM`.
+/// `SIGTERM`. The status waits for `relays`, as [`report`] says.
 fn run_in_terminal(
     mut command: Command,
     size: Size,
@@ -1347,6 +1438,7 @@ fn run_in_terminal(
     keys: Box<dyn Read + Send>,
     stops: Option<Box<dyn Read + Send>>,
     refused: fn(&io::Error) -> ToHost,
+    relays: Option<&Relays>,
 ) -> Result<(), ProtocolError> {
     let (controller, terminal) = match linux::open_terminal(size) {
         Ok(pair) => pair,
@@ -1376,16 +1468,16 @@ fn run_in_terminal(
     forward(
         controller.try_clone()?,
         ToHost::Stdout,
-        Left::UntilQuiet,
+        Left::UntilQuiet(LAST_OUTPUT),
         updates.clone(),
         ended,
     );
     type_into(keys, controller);
     if let Some(stops) = stops {
-        feed(stops, None, child.id());
+        feed(stops, None, child.id(), relays.map(Relays::stops));
     }
     wait(status, updates, ended_writer);
-    report(&received, channel)
+    report(&received, channel, relays)
 }
 
 /// Passes what the host types to the terminal, and resizes it, until the
@@ -1408,8 +1500,13 @@ fn type_into(mut from_host: impl Read + Send + 'static, mut terminal: File) {
     });
 }
 
-/// Sends the program's output as it arrives, then its status.
-fn report(received: &Receiver<Update>, channel: &mut impl Write) -> Result<(), ProtocolError> {
+/// Sends the program's output as it arrives, then its status, once the host
+/// has taken what each of `relays` has left, as [`Relays`] says.
+fn report(
+    received: &Receiver<Update>,
+    channel: &mut impl Write,
+    relays: Option<&Relays>,
+) -> Result<(), ProtocolError> {
     let status = loop {
         match received.recv() {
             Ok(Update::Output(output)) => output.write(channel)?,
@@ -1418,10 +1515,13 @@ fn report(received: &Receiver<Update>, channel: &mut impl Write) -> Result<(), P
         }
     };
     drain(received, channel)?;
+    if let Some(relays) = relays {
+        relays.end();
+    }
     ToHost::Exited(status_of_exit(status)).write(channel)
 }
 
-/// Sends what the program left behind, until the forwarding threads finish.
+/// Sends what the forwarding threads send, until they finish.
 fn drain(received: &Receiver<Update>, channel: &mut impl Write) -> Result<(), ProtocolError> {
     while let Ok(Update::Output(output)) = received.recv() {
         output.write(channel)?;
@@ -1432,7 +1532,8 @@ fn drain(received: &Receiver<Update>, channel: &mut impl Write) -> Result<(), Pr
 /// Sends a pipe's output until it closes, or until the program has ended and
 /// what it left has been sent. A background job can hold the pipe open or keep
 /// writing to it, so only what is queued when the end is seen gets sent. That
-/// includes everything the program wrote, however late this thread runs.
+/// includes everything the program wrote, however late this thread runs. A
+/// relay sends its connection this way too, and the harness is its program.
 ///
 /// This thread is the pipe's only reader, so none of its reads can block.
 fn forward(
@@ -1451,8 +1552,7 @@ fn forward(
                 _ => return,
             }
         }
-        if let Left::UntilQuiet = left {
-            let mut allowed = LAST_OUTPUT;
+        if let Left::UntilQuiet(mut allowed) = left {
             while allowed > 0 && readable_within(pipe.as_fd(), QUIET).unwrap_or(false) {
                 match send_some(&mut pipe, &mut buffer, wrap, &updates) {
                     Some(count) => allowed = allowed.saturating_sub(count),
@@ -1616,7 +1716,14 @@ mod tests {
         let mut command = Command::new("sleep");
         command.arg("60");
         let stop: Box<dyn Read + Send> = Box::new(io::Cursor::new(sent));
-        run(command, &mut host, FromHost::Stop(stop), harness_refused).unwrap();
+        run(
+            command,
+            &mut host,
+            FromHost::Stop(stop),
+            harness_refused,
+            None,
+        )
+        .unwrap();
 
         let mut wire = host.received.as_slice();
         let mut status = None;
@@ -1629,8 +1736,9 @@ mod tests {
         assert_eq!(status, Some(SIGNALED + 15));
     }
 
-    /// The guest's end of a connection whose other end the test holds.
-    struct Connected(std::os::unix::net::UnixStream);
+    /// The guest's end of a connection whose other end the test holds. With
+    /// a pipe, its reader is handed over only once the pipe has closed.
+    struct Connected(std::os::unix::net::UnixStream, Option<PipeReader>);
 
     impl Read for Connected {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
@@ -1650,9 +1758,16 @@ mod tests {
 
     impl Split for Connected {
         fn split_reader(&mut self) -> io::Result<Box<dyn Read + Send>> {
+            if let Some(until) = &mut self.1 {
+                io::copy(until, &mut io::sink())?;
+            }
             Ok(Box::new(self.0.try_clone()?))
         }
     }
+
+    /// Far past how long a relay here takes to end, so a wait for one that
+    /// never does fails the test, and doesn't hang it.
+    const HANG: Duration = Duration::from_secs(60);
 
     #[test]
     fn a_relay_passes_bytes_as_they_are_both_ways_until_the_connection_ends() {
@@ -1670,7 +1785,9 @@ mod tests {
             read
         });
         let (guest, mut host) = std::os::unix::net::UnixStream::pair().unwrap();
-        let relaying = thread::spawn(move || relay(port, &mut Connected(guest)).unwrap());
+        let relays = Relays::new(HANG).unwrap();
+        let relaying =
+            thread::spawn(move || relay(port, &mut Connected(guest, None), &relays).unwrap());
         let half = request.len() / 2;
         for message in [
             ToGuest::Input(request[..half].to_vec()),
@@ -1679,16 +1796,10 @@ mod tests {
         ] {
             message.write(&mut host).unwrap();
         }
-        let mut received = Vec::new();
-        let end = loop {
-            match ToHost::read(&mut host).unwrap().unwrap() {
-                ToHost::Stdout(bytes) => received.extend(bytes),
-                other => break other,
-            }
-        };
+        let (received, end) = output_then(&mut host);
         assert_eq!(server.join().unwrap(), request);
         assert_eq!(received, answer);
-        assert_eq!(end, ToHost::Exited(0));
+        assert_eq!(end, Some(ToHost::Exited(0)));
         relaying.join().unwrap();
     }
 
@@ -1697,7 +1808,12 @@ mod tests {
         // Nothing can listen on port 0, over IPv4 or IPv6.
         let port = 0;
         let (guest, mut host) = std::os::unix::net::UnixStream::pair().unwrap();
-        relay(port, &mut Connected(guest)).unwrap();
+        relay(
+            port,
+            &mut Connected(guest, None),
+            &Relays::new(HANG).unwrap(),
+        )
+        .unwrap();
         let Some(ToHost::Failed(reason)) = ToHost::read(&mut host).unwrap() else {
             panic!("not a failure");
         };
@@ -1706,6 +1822,222 @@ mod tests {
             reason.starts_with(&format!("can't connect to port {port}: ")),
             "{reason}"
         );
+    }
+
+    /// A server on the loopback that answers its first connection with
+    /// `answer` at once, and ends, and its port.
+    fn answering(answer: &'static [u8]) -> (u16, thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut connection, _) = listener.accept().unwrap();
+            connection.write_all(answer).unwrap();
+        });
+        (port, server)
+    }
+
+    /// What a harness that ends at once reports, with `relays` beside it.
+    fn end_harness(relays: &Relays) -> Option<ToHost> {
+        let mut host = Host {
+            sent: io::Cursor::new(Vec::new()),
+            received: Vec::new(),
+        };
+        let command = Command::new("true");
+        run(
+            command,
+            &mut host,
+            FromHost::Nothing,
+            harness_refused,
+            Some(relays),
+        )
+        .unwrap();
+        ToHost::read(&mut host.received.as_slice()).unwrap()
+    }
+
+    /// The output that `wire` holds, and the message after it.
+    fn output_then(mut wire: impl Read) -> (Vec<u8>, Option<ToHost>) {
+        let mut output = Vec::new();
+        loop {
+            match ToHost::read(&mut wire).unwrap() {
+                Some(ToHost::Stdout(bytes)) => output.extend(bytes),
+                other => return (output, other),
+            }
+        }
+    }
+
+    // spec(PORT): When the harness exits, the run's end waits for what the server sent on each forwarded connection to reach your client, for 5 seconds at most.
+    #[test]
+    fn what_a_relay_holds_when_the_harness_ends_reaches_the_host_before_its_status() {
+        let answer = b"HTTP/1.1 200 OK\r\n\r\nserved\n";
+        // The server ends once it has answered, as a harness that serves does.
+        let (port, server) = answering(answer);
+        let relays = Arc::new(Relays::new(HANG).unwrap());
+        let (guest, mut host) = std::os::unix::net::UnixStream::pair().unwrap();
+        // The relay is held still until the harness has ended, so it hasn't
+        // read the answer then.
+        let mut held = Connected(guest, Some(relays.ended.try_clone().unwrap()));
+        let relaying = {
+            let relays = Arc::clone(&relays);
+            thread::spawn(move || relay(port, &mut held, &relays).unwrap())
+        };
+        // As the host does, this one hangs up once it has taken the end.
+        let (took, taken) = mpsc::channel();
+        let taking = thread::spawn(move || took.send(output_then(&mut host)).unwrap());
+        server.join().unwrap();
+
+        assert_eq!(end_harness(&relays), Some(ToHost::Exited(0)));
+        let (received, end) = taken.try_recv().expect("the host took the end first");
+        assert_eq!(received, answer);
+        assert_eq!(end, Some(ToHost::Exited(0)));
+        taking.join().unwrap();
+        relaying.join().unwrap();
+    }
+
+    #[test]
+    fn a_relay_that_has_sent_everything_holds_the_harness_s_status_until_the_host_hangs_up() {
+        let (port, server) = answering(b"served");
+        let relays = Relays::new(HANG).unwrap();
+        let (guest, host) = std::os::unix::net::UnixStream::pair().unwrap();
+        // The server ends, so this returns once the relay has sent its end.
+        relay(port, &mut Connected(guest, None), &relays).unwrap();
+        server.join().unwrap();
+
+        // What `end` waits for: every copy let go but the relay's.
+        drop(relays.running().take());
+        let finished = relays.finished.lock().unwrap();
+        assert_eq!(finished.try_recv(), Err(mpsc::TryRecvError::Empty));
+        drop(host);
+        let hung_up = finished.recv_timeout(HANG);
+        assert_eq!(hung_up, Err(mpsc::RecvTimeoutError::Disconnected));
+    }
+
+    /// A host that takes nothing the guest sends it, until the test lets go
+    /// of the sender of `taken`.
+    struct Full {
+        from_host: std::os::unix::net::UnixStream,
+        taken: Receiver<()>,
+    }
+
+    impl Read for Full {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.from_host.read(buffer)
+        }
+    }
+
+    impl Write for Full {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            let _ = self.taken.recv();
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Split for Full {
+        fn split_reader(&mut self) -> io::Result<Box<dyn Read + Send>> {
+            Ok(Box::new(self.from_host.try_clone()?))
+        }
+    }
+
+    // spec(PORT): When the harness exits, the run's end waits for what the server sent on each forwarded connection to reach your client, for 5 seconds at most.
+    #[test]
+    fn a_relay_the_host_takes_nothing_from_holds_the_harness_s_status_only_for_its_wait() {
+        let started = Instant::now();
+        let relays = Relays::new(RELAY_WAIT).unwrap();
+        let status = status_beside_a_full_host(relays, HANG);
+        assert_eq!(status, Some(ToHost::Exited(0)));
+        // The host takes nothing, so the status waited all 5 seconds.
+        assert!(started.elapsed() >= Duration::from_secs(5));
+    }
+
+    // spec(PORT): If you stop the run before the harness exits, those 5 seconds count from `ap stop`.
+    #[test]
+    fn a_stop_a_wait_before_the_harness_ends_leaves_its_status_no_wait() {
+        // Far past how long the status takes when a stop leaves it no wait.
+        let guard = Duration::from_secs(10);
+        // Past the guard, so the status comes only if the stop counts.
+        let wait = 2 * guard;
+        let relays = Relays::new(wait).unwrap();
+        let stopped = Instant::now().checked_sub(wait).expect("up for the wait");
+        relays.stopped.set(stopped).unwrap();
+        let status = status_beside_a_full_host(relays, guard);
+        assert_eq!(status, Some(ToHost::Exited(0)));
+    }
+
+    // spec(PORT): If you stop the run before the harness exits, those 5 seconds count from `ap stop`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stop_from_the_host_reaches_the_relays_with_or_without_a_terminal() {
+        for terminal in [false, true] {
+            let mut sent = Vec::new();
+            ToGuest::Terminate.write(&mut sent).unwrap();
+            let stop: Box<dyn Read + Send> = Box::new(io::Cursor::new(sent));
+            let mut host = Host {
+                sent: io::Cursor::new(Vec::new()),
+                received: Vec::new(),
+            };
+            let mut command = Command::new("sleep");
+            command.arg("60");
+            let relays = Relays::new(HANG).unwrap();
+            // The stop is recorded before `sleep` gets `SIGTERM`, so before
+            // the harness ends.
+            let ran = if terminal {
+                let size = Size {
+                    rows: 30,
+                    columns: 100,
+                };
+                let keys = Box::new(io::empty());
+                let relays = Some(&relays);
+                run_in_terminal(
+                    command,
+                    size,
+                    &mut host,
+                    keys,
+                    Some(stop),
+                    harness_refused,
+                    relays,
+                )
+            } else {
+                run(
+                    command,
+                    &mut host,
+                    FromHost::Stop(stop),
+                    harness_refused,
+                    Some(&relays),
+                )
+            };
+            ran.unwrap();
+            assert!(relays.stopped.get().is_some(), "in a terminal: {terminal}");
+        }
+    }
+
+    /// The status of a harness that ends at once beside a relay whose host
+    /// takes nothing, which comes only once the wait of `relays` is over.
+    /// It fails if the status takes longer than `guard`.
+    fn status_beside_a_full_host(relays: Relays, guard: Duration) -> Option<ToHost> {
+        let (port, server) = answering(b"never taken");
+        let relays = Arc::new(relays);
+        let (guest, _host) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (take, taken) = mpsc::channel();
+        let mut full = Full {
+            from_host: guest,
+            taken,
+        };
+        let relaying = {
+            let relays = Arc::clone(&relays);
+            thread::spawn(move || relay(port, &mut full, &relays))
+        };
+        server.join().unwrap();
+
+        let (ended, status) = mpsc::channel();
+        let ending = thread::spawn(move || ended.send(end_harness(&relays)).unwrap());
+        let status = status.recv_timeout(guard).expect("the status waited");
+        ending.join().unwrap();
+        drop(take);
+        assert!(relaying.join().unwrap().is_err());
+        status
     }
 
     struct Host {
@@ -1766,7 +2098,7 @@ mod tests {
             columns: 100,
         };
         let keys = host.split_reader().unwrap();
-        run_in_terminal(command, size, &mut host, keys, None, harness_refused).unwrap();
+        run_in_terminal(command, size, &mut host, keys, None, harness_refused, None).unwrap();
 
         let mut wire = host.received.as_slice();
         let mut shown = Vec::new();
@@ -1805,6 +2137,7 @@ mod tests {
             &mut host,
             FromHost::Input(input),
             exec_refused,
+            None,
         )
         .unwrap();
 
@@ -1839,7 +2172,8 @@ mod tests {
         let (updates, received) = sync_channel(QUEUE);
         let (ended, program_ended) = pipe().unwrap();
         drop(program_ended);
-        forward(controller, ToHost::Stdout, Left::UntilQuiet, updates, ended);
+        let left = Left::UntilQuiet(LAST_OUTPUT);
+        forward(controller, ToHost::Stdout, left, updates, ended);
         // A host that reads slowly still gets it all.
         thread::sleep(Duration::from_millis(1500));
         assert_eq!(delivered(&received), WRITTEN);

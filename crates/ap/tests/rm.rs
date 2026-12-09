@@ -19,7 +19,7 @@
 mod common;
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -661,8 +661,14 @@ fn a_run_stays_active_while_its_share_server_answers_a_request() {
         share::Mode::CopyOnWrite(kept.as_fd()),
     )];
     let ap = Path::new(env!("CARGO_BIN_EXE_ap"));
-    let share::Servers { mut started, .. } =
-        share::start(ap, &roots, &[], Some(record.as_fd()), io::stderr().as_fd()).unwrap();
+    let share::Servers { mut started, .. } = share::start(
+        ap,
+        &roots,
+        &[],
+        Some(record.as_fd()),
+        ap::output::stderr().as_fd(),
+    )
+    .unwrap();
     let share::Started { process, socket } = started.remove(0);
     let mut process = Killed(process);
     drop((root, kept));
@@ -712,8 +718,14 @@ fn only_the_server_that_keeps_pending_changes_holds_the_record() {
         share::Root::new(root.as_fd(), share::Mode::CopyOnWrite(kept.as_fd())),
     ];
     let ap = Path::new(env!("CARGO_BIN_EXE_ap"));
-    let servers =
-        share::start(ap, &roots, &[], Some(record.as_fd()), io::stderr().as_fd()).unwrap();
+    let servers = share::start(
+        ap,
+        &roots,
+        &[],
+        Some(record.as_fd()),
+        ap::output::stderr().as_fd(),
+    )
+    .unwrap();
     drop((root, kept, record));
     let mut held = Vec::new();
     for server in servers.started {

@@ -7,6 +7,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+use ap::output;
+
 /// What a new Agentfile holds: signed in through the harness's own flow,
 /// with the network and calls to other agents closed.
 const AGENTFILE: &str = "AGENT claude:latest\nAUTH login\nNETWORK -\nPOLICY -\n";
@@ -27,7 +29,7 @@ pub fn run(dir: Option<&PathBuf>) -> u8 {
     match write(dir) {
         Ok(()) => 0,
         Err(message) => {
-            eprintln!("{message}");
+            output::eprintln(message);
             1
         }
     }

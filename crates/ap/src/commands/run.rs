@@ -139,6 +139,7 @@ use ap::approval::{self, Opening};
 use ap::boot::Error;
 use ap::filter::Filter;
 use ap::network::{Hidden, Injection, same_host};
+use ap::output;
 use ap::paths::{self, Entry, HostPath};
 use ap::runs::{self, End, FromRun, LayerName};
 use guest::agent::{HOME, OPENER};
@@ -303,7 +304,9 @@ pub fn run(args: &Args) -> u8 {
         if let Some(home) = &active.home
             && let Err(error) = home.forget()
         {
-            eprintln!("ap: can't leave the sign-in out of the agent's home: {error}");
+            output::eprintln(format_args!(
+                "ap: can't leave the sign-in out of the agent's home: {error}"
+            ));
         }
         drop(active);
         ran
@@ -311,7 +314,7 @@ pub fn run(args: &Args) -> u8 {
     match started {
         Ok(status) => status,
         Err(error) => {
-            eprintln!("ap: {error}");
+            output::eprintln(format_args!("ap: {error}"));
             error.exit_code()
         }
     }
@@ -403,7 +406,8 @@ fn run_agent(
     // What the run's other processes say shows through this process. Dropped
     // after each of their sockets, however this ends, it shows what they said
     // before this process says why the run failed.
-    let (said, stderr) = runs::Said::start(io::stderr()).map_err(fail("can't start the run"))?;
+    let (said, stderr) =
+        runs::Said::start(output::stderr()).map_err(fail("can't start the run"))?;
     let (mut stream, theirs) = UnixStream::pair().map_err(fail("can't start the run"))?;
     // The network process and the share servers end once the run process,
     // which holds the only other end of each one's socket, does.
@@ -524,14 +528,18 @@ fn run_agent(
     // and its URL is printed before your terminal is in raw mode.
     for (listener, forward) in ports {
         execs.forward_all(listener, forward.guest);
-        eprintln!(
+        output::eprintln(format_args!(
             "ap: forwarding http://127.0.0.1:{}/ to port {} in the guest",
             forward.host, forward.guest
-        );
+        ));
     }
     let asking = interactive.then(|| {
         let forwarding = Arc::clone(&execs);
-        Arc::new(Asking::new(io::stdout(), io::stderr(), Some(forwarding)))
+        Arc::new(Asking::new(
+            output::stdout(),
+            output::stderr(),
+            Some(forwarding),
+        ))
     });
     let raw = match interactive {
         true => {
@@ -587,7 +595,7 @@ fn run_agent(
     if let Some(report) = ap::network::report(network, &reports) {
         // As with the run's own output, a failed write doesn't change how
         // the run ends.
-        let _ = io::stderr().write_all(report.as_bytes());
+        let _ = output::stderr().write_all(report.as_bytes());
     }
     ended
 }
@@ -638,7 +646,9 @@ fn share_screen(command: &mut Command) -> io::Result<(Option<Screens>, String, V
     let damage = share::inheritable(command, sharing.damage.as_fd())?;
     let argument = format!("{}:{}", file.as_raw_fd(), damage.as_raw_fd());
     let screens = Screens::new(screen, |reason| {
-        eprintln!("ap: the run sent its screen a bad change: {reason}");
+        output::eprintln(format_args!(
+            "ap: the run sent its screen a bad change: {reason}"
+        ));
     })?;
     Ok((Some(screens), argument, vec![file, damage]))
 }
@@ -685,7 +695,7 @@ pub(super) fn open_window(
     match screen.and_then(|screen| ap::window::Window::open(&title, &screen, desktop)) {
         Ok(window) => Some(window),
         Err(error) => {
-            eprintln!("ap: can't open the window: {error}");
+            output::eprintln(format_args!("ap: can't open the window: {error}"));
             None
         }
     }
@@ -701,7 +711,7 @@ pub(super) fn open_window(
     match screen {
         Ok(screen) => match screen {},
         Err(error) => {
-            eprintln!("ap: can't open the window: {error}");
+            output::eprintln(format_args!("ap: can't open the window: {error}"));
             None
         }
     }
@@ -713,7 +723,7 @@ pub(super) fn close_window(window: Option<Window>) {
     if let Some(window) = window
         && let Err(error) = window.close()
     {
-        eprintln!("ap: can't close the window: {error}");
+        output::eprintln(format_args!("ap: can't close the window: {error}"));
     }
 }
 
@@ -1086,8 +1096,8 @@ fn relay(
                 let _ = runs::write_log(log, stderr, &shown);
                 asking.show(stderr, &shown);
             }
-            (None, false) => show(log, false, &shown, &mut io::stdout()),
-            (None, true) => show(log, true, &shown, &mut io::stderr()),
+            (None, false) => show(log, false, &shown, &mut output::stdout()),
+            (None, true) => show(log, true, &shown, &mut output::stderr()),
         }
     }
 }

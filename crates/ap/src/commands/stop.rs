@@ -15,6 +15,7 @@ use std::os::fd::OwnedFd;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::net::UnixStream;
 
+use ap::output;
 use ap::runs;
 use store::Runs;
 
@@ -31,7 +32,7 @@ pub fn run(name: &str) -> u8 {
     match stop(name) {
         Ok(()) => 0,
         Err(message) => {
-            eprintln!("ap: {message}");
+            output::eprintln(format_args!("ap: {message}"));
             1
         }
     }

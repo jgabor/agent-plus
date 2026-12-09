@@ -5,6 +5,8 @@
 
 use std::ffi::OsString;
 
+use ap::output;
+
 /// Reads `ap ls`'s arguments, of which there are none.
 pub fn parse(args: &[OsString]) -> Option<()> {
     args.is_empty().then_some(())
@@ -14,11 +16,11 @@ pub fn parse(args: &[OsString]) -> Option<()> {
 pub fn run() -> u8 {
     match list() {
         Ok(lines) => {
-            print!("{lines}");
+            output::print(lines);
             0
         }
         Err(message) => {
-            eprintln!("{message}");
+            output::eprintln(message);
             1
         }
     }

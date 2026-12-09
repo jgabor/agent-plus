@@ -12,6 +12,8 @@
 use std::ffi::OsString;
 use std::path::Path;
 
+use ap::output;
+
 /// The arguments of `ap inspect`.
 pub struct Args {
     grants: bool,
@@ -57,11 +59,11 @@ pub fn run(args: &Args) -> u8 {
     }
     match inspect(args) {
         Ok(text) => {
-            print!("{text}");
+            output::print(text);
             0
         }
         Err(message) => {
-            eprintln!("{message}");
+            output::eprintln(message);
             1
         }
     }
@@ -74,7 +76,7 @@ fn ask(name: &str, destination: &str) -> u8 {
     let asked = match ap::network::Asked::read(destination) {
         Ok(asked) => asked,
         Err(message) => {
-            eprintln!("ap: {message}");
+            output::eprintln(format_args!("ap: {message}"));
             return 2;
         }
     };
@@ -91,17 +93,18 @@ fn ask(name: &str, destination: &str) -> u8 {
     let answer = match answer {
         Ok(answer) => answer,
         Err(message) => {
-            eprintln!("{message}");
+            output::eprintln(message);
             return 125;
         }
     };
     let sign = if answer.allows { '+' } else { '-' };
     // The destination was read, so it holds only visible ASCII.
-    println!("{sign} {destination}  {}", answer.rule);
+    let rule = output::chosen(&answer.rule);
+    output::println(format_args!("{sign} {destination}  {rule}"));
     if let (true, ap::network::Asked::Name { name, .. }) = (answer.allows, &asked) {
-        eprintln!(
+        output::eprintln(format_args!(
             "ap: a run can still deny a connection to {name}: by an IP rule, your host's loopback, or cloud metadata, for the address it resolves to, or by the name check"
-        );
+        ));
     }
     if answer.allows { 0 } else { 1 }
 }

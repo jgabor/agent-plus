@@ -63,6 +63,7 @@ use ap::add;
 use ap::fetch::{self, Client, Pin};
 use ap::lock::{self, Companion, Lock, Locked};
 use ap::network::Asked;
+use ap::output;
 use ap::paths::HostPath;
 use ap::source::{self, Credentials};
 use extensions::mcp::{Server, Transport};
@@ -160,13 +161,13 @@ pub fn run(args: &Args) -> u8 {
     match build(args) {
         Ok((name, lines)) => {
             for line in lines {
-                println!("{line}");
+                output::println(line);
             }
-            println!("agent {name}");
+            output::println(format_args!("agent {name}"));
             0
         }
         Err(message) => {
-            eprintln!("{message}");
+            output::eprintln(message);
             1
         }
     }
@@ -322,10 +323,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             return Err(report(warnings.to_vec()));
         }
         for warning in warnings {
-            eprintln!(
-                "{}",
-                at(warning.line, &format!("warning: {}", warning.message))
-            );
+            output::eprintln(at(warning.line, &format!("warning: {}", warning.message)));
         }
         Ok(())
     };

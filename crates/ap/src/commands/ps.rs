@@ -13,6 +13,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 
+use ap::output;
 use store::{Run, Runs};
 
 /// Reads `ap ps`'s arguments: none, or `-a`.
@@ -31,7 +32,7 @@ pub fn run(all: bool) -> u8 {
         std::env::var_os("XDG_DATA_HOME").as_deref(),
         home.as_deref(),
     ) else {
-        eprintln!("ap: HOME isn't an absolute path, so there's no place for the store");
+        output::eprintln("ap: HOME isn't an absolute path, so there's no place for the store");
         return 1;
     };
     let dir = ap::runs::runtime_dir(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), &root);
@@ -46,11 +47,11 @@ pub fn run(all: bool) -> u8 {
     };
     match listed {
         Ok(rows) => {
-            print!("{}", table(rows, all));
+            output::print(table(rows, all));
             0
         }
         Err(error) => {
-            eprintln!("ap: {error}");
+            output::eprintln(format_args!("ap: {error}"));
             1
         }
     }

@@ -24,6 +24,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use ap::output;
+
 /// One `ap secret` subcommand, with the secret's name when it takes one.
 pub enum Secret {
     /// `set <name>`, with its command when `--command` gave one.
@@ -66,7 +68,7 @@ pub fn run(secret: &Secret) -> u8 {
     match subcommand(secret) {
         Ok(()) => 0,
         Err(message) => {
-            eprintln!("ap: {message}");
+            output::eprintln(format_args!("ap: {message}"));
             1
         }
     }
@@ -95,12 +97,12 @@ fn subcommand(secret: &Secret) -> Result<(), String> {
         }
         Secret::Show(name) => {
             let command = commands.get(name).ok_or_else(|| none(name))?;
-            println!("{command}");
+            output::println(command);
             Ok(())
         }
         Secret::Ls => {
             for name in commands.keys() {
-                println!("{name}");
+                output::println(name);
             }
             Ok(())
         }

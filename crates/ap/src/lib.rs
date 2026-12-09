@@ -1,5 +1,11 @@
 //! The `ap` program.
 
+#![deny(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "write through `ap::output`, which escapes what a source, an agent, or a remote chose"
+)]
+
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
 #[cfg(target_os = "macos")]
@@ -14,6 +20,7 @@ pub mod filter;
 pub mod gitignore;
 pub mod lock;
 pub mod network;
+pub mod output;
 pub mod paths;
 pub mod pending;
 pub mod runs;

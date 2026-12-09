@@ -1,12 +1,18 @@
 //! The `ap` command.
 
+#![deny(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "write through `ap::output`, which escapes what a source, an agent, or a remote chose"
+)]
+
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use ap::boot;
+use ap::{boot, output};
 
 mod commands {
     pub mod apply;
@@ -66,7 +72,7 @@ fn main() -> ExitCode {
     if program.as_deref() == Some(OsStr::new(guest::agent::AS_AGENT)) {
         // The guest's init started this to become `agent` and exec the harness.
         let error = guest::agent::exec_as_agent(&args);
-        eprintln!("ap: can't start the harness: {error}");
+        output::eprintln(format_args!("ap: can't start the harness: {error}"));
         // The harness never started, so this is `ap`'s failure, not its.
         return ExitCode::from(125);
     }
@@ -75,7 +81,8 @@ fn main() -> ExitCode {
         // beside the harness, which fails as a shell's would.
         let error = guest::agent::exec_as_agent(&args);
         let name = args.first().map(|name| name.to_string_lossy());
-        eprintln!("ap exec: {}: {error}", name.unwrap_or_default());
+        let name = name.unwrap_or_default();
+        output::eprintln(format_args!("ap exec: {name}: {error}"));
         return ExitCode::from(guest::agent::status_of_failure(&error));
     }
     let name = program.as_deref().map(Path::new).and_then(Path::file_name);
@@ -100,7 +107,7 @@ fn main() -> ExitCode {
         return ExitCode::from(ap::runs::cleanup(&args));
     }
     if args.len() == 1 && args[0] == "--version" {
-        println!("ap {}", env!("CARGO_PKG_VERSION"));
+        output::println(concat!("ap ", env!("CARGO_PKG_VERSION")));
         return ExitCode::SUCCESS;
     }
     if args.first().is_some_and(|command| command == "init")
@@ -199,12 +206,12 @@ fn main() -> ExitCode {
         return match boot::boot_bare(timeout, &command) {
             Ok(status) => ExitCode::from(status),
             Err(error) => {
-                eprintln!("ap: {error}");
+                output::eprintln(format_args!("ap: {error}"));
                 ExitCode::from(error.exit_code())
             }
         };
     }
-    eprintln!("{USAGE}");
+    output::eprintln(USAGE);
     ExitCode::from(2)
 }
 

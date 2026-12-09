@@ -17,6 +17,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ap::filter::Filter;
+use ap::output;
 use ap::runs::{self, End, FromRun};
 use guest::protocol::Exec;
 use store::Runs;
@@ -48,7 +49,7 @@ pub fn run(args: &Args) -> u8 {
     match exec(args) {
         Ok(status) => status,
         Err(message) => {
-            eprintln!("ap: {message}");
+            output::eprintln(format_args!("ap: {message}"));
             runs::FAILED_STATUS
         }
     }
@@ -82,7 +83,7 @@ fn exec(args: &Args) -> Result<u8, String> {
     let name = args.run.to_string_lossy();
     let (_, mut stream) = connect(&name)?;
 
-    let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let terminal = io::stdin().is_terminal() && output::stdout().is_terminal();
     let size = terminal.then(|| {
         // Blocked before the size is read and before any thread starts, a
         // resize from here on waits for the thread that takes it, as does a
@@ -121,7 +122,7 @@ fn exec(args: &Args) -> Result<u8, String> {
     match end {
         Ok(End::Exited(status)) => Ok(status),
         Ok(End::Failed(status, reason)) => {
-            eprintln!("ap: {reason}");
+            output::eprintln(format_args!("ap: {reason}"));
             Ok(status)
         }
         Err(_) => Err(format!("run {name} ended before the command did")),
@@ -136,12 +137,12 @@ fn relay(stream: &mut UnixStream) -> io::Result<End> {
     loop {
         match runs::read_from_run(stream)? {
             Some(FromRun::Stdout(bytes)) => {
-                let mut stdout = io::stdout();
+                let mut stdout = output::stdout();
                 let _ = stdout.write_all(&stdout_filter.push(&bytes));
                 let _ = stdout.flush();
             }
             Some(FromRun::Stderr(bytes)) => {
-                let _ = io::stderr().write_all(&stderr_filter.push(&bytes));
+                let _ = output::stderr().write_all(&stderr_filter.push(&bytes));
             }
             Some(FromRun::End(end)) => return Ok(end),
             Some(FromRun::ForExec(..) | FromRun::Open(_) | FromRun::Attached(_)) | None => {

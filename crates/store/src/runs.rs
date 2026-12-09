@@ -393,15 +393,7 @@ impl Runs {
     /// can't write to is made writable first.
     pub fn discard(&self, name: &str) -> io::Result<()> {
         check_run_name(name)?;
-        let dir = self.pending.join(name);
-        let removed = match fs::remove_dir_all(&dir) {
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                make_writable(&dir)?;
-                fs::remove_dir_all(&dir)
-            }
-            removed => removed,
-        };
-        match removed {
+        match remove_tree(self.pending.join(name)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         }
@@ -554,6 +546,20 @@ fn read_record(name: &str, text: &str) -> Result<Run, String> {
 /// A port from `1` to `65535`, as `ap run` wrote it.
 fn port(text: &str) -> Option<u16> {
     text.parse().ok().filter(|port| *port != 0)
+}
+
+/// Removes `dir` and everything beneath it, as [`fs::remove_dir_all`]
+/// does, following no symlink. A directory you can't write to, such as one
+/// the guest made read-only through a share, is made writable first.
+pub fn remove_tree(dir: impl AsRef<Path>) -> io::Result<()> {
+    let dir = dir.as_ref();
+    match fs::remove_dir_all(dir) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            make_writable(dir)?;
+            fs::remove_dir_all(dir)
+        }
+        removed => removed,
+    }
 }
 
 /// Lets you read, write, and search `dir` and each directory beneath it,

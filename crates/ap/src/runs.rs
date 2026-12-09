@@ -1909,7 +1909,7 @@ pub fn cleanup(args: &[OsString]) -> u8 {
     };
     let mut all = gone(std::fs::remove_file(socket));
     for directory in directories {
-        all &= gone(std::fs::remove_dir_all(directory));
+        all &= gone(::store::remove_tree(directory));
     }
     match all {
         true => 0,

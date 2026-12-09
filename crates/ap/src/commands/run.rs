@@ -113,7 +113,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CString, OsStr, OsString};
-use std::fs::{self, DirBuilder, File};
+use std::fs::{DirBuilder, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::mem::MaybeUninit;
 use std::net::{Shutdown, TcpListener};
@@ -1273,7 +1273,7 @@ struct RunStates(Vec<PathBuf>);
 impl Drop for RunStates {
     fn drop(&mut self) {
         for dir in &self.0 {
-            let _ = fs::remove_dir_all(dir);
+            let _ = ::store::remove_tree(dir);
         }
     }
 }
@@ -2553,6 +2553,7 @@ fn place_rule(
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::fs;
     use std::net::{Ipv4Addr, TcpStream};
     use std::rc::Rc;
 

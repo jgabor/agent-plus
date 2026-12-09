@@ -118,7 +118,7 @@ pub fn remove_ended_run_states(root: &Path, agent: &str) {
         let name = entry.file_name();
         let ended = (name.to_str()).is_some_and(|run| matches!(runs.active(run), Ok(false)));
         if ended {
-            let _ = fs::remove_dir_all(entry.path());
+            let _ = ::store::remove_tree(entry.path());
         }
     }
 }
@@ -136,7 +136,7 @@ fn made(dir: PathBuf) -> io::Result<PathBuf> {
 /// Removes `agent`'s persisted state from the store at `root`, and returns
 /// whether it had any.
 pub fn remove_state(root: &Path, agent: &str) -> io::Result<bool> {
-    match fs::remove_dir_all(state(root, agent)?) {
+    match ::store::remove_tree(state(root, agent)?) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),

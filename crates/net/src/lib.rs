@@ -17,7 +17,7 @@ pub use inject::{LONGEST, Swap, inject};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use agentfile::{
-    Destination, Instruction, Network, NetworkRule, Scheme, Sign, address_rule, masked, name_rule,
+    Destination, Instruction, Network, NetworkRule, Scheme, Sign, address_rule, name_rule,
     name_under, normal_host, refused, unescape_unreserved,
 };
 
@@ -387,9 +387,21 @@ fn local(address: IpAddr) -> bool {
     within(address, &LOCAL) && !within(address, &GLOBAL)
 }
 
-/// Whether `address` is in one of `blocks`.
+/// Whether `address` is in one of `blocks`. `agentfile` has a mask of its
+/// own, but the compositor's published OS layer is built from `agentfile`,
+/// so it stays private there.
 fn within(address: IpAddr, blocks: &[(IpAddr, u8)]) -> bool {
-    (blocks.iter()).any(|&(block, length)| masked(address, length) == Some(block))
+    let bits = |address| match address {
+        IpAddr::V4(v4) => (u128::from(u32::from(v4)), 32_u32),
+        IpAddr::V6(v6) => (u128::from(v6), 128),
+    };
+    let (address, width) = bits(address);
+    blocks.iter().any(|&(block, length)| {
+        let (block, block_width) = bits(block);
+        let host = width.checked_sub(u32::from(length));
+        let differs = |host| (address ^ block).checked_shr(host).unwrap_or(0) != 0;
+        block_width == width && host.is_some_and(|host| !differs(host))
+    })
 }
 
 /// The IPv4 address that `address` carries, as IPv4-mapped,

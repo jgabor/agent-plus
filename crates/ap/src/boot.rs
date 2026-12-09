@@ -281,21 +281,7 @@ impl Input {
     /// too much is queued already, so the harness's pace holds back the
     /// sender.
     pub fn send(&self, message: &ToGuest) -> Result<(), Error> {
-        let mut frame = Vec::new();
-        message
-            .write(&mut frame)
-            .map_err(|error| Error::Failed(format!("can't send input: {error:?}")))?;
-        let mut queued = lock(&self.keys);
-        while queued.len() >= INPUT_WINDOW {
-            queued = self
-                .room
-                .wait(queued)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-        queued.extend_from_slice(&frame);
-        drop(queued);
-        self.waker.wake();
-        Ok(())
+        self.queue(&self.keys, message)
     }
 
     /// Queues one of a session's ACP messages for the harness, after any
@@ -304,11 +290,17 @@ impl Input {
     /// stop waits for none of this, though it reaches the guest after what
     /// is queued.
     pub fn send_acp(&self, message: &[u8]) -> Result<(), Error> {
+        self.queue(&self.stops, &ToGuest::Acp(message.to_vec()))
+    }
+
+    /// Queues `message` on `queue`, once `queue` holds less than
+    /// [`INPUT_WINDOW`].
+    fn queue(&self, queue: &Mutex<Vec<u8>>, message: &ToGuest) -> Result<(), Error> {
         let mut frame = Vec::new();
-        ToGuest::Acp(message.to_vec())
+        message
             .write(&mut frame)
-            .map_err(|error| Error::Failed(format!("can't send the message: {error:?}")))?;
-        let mut queued = lock(&self.stops);
+            .map_err(|error| Error::Failed(format!("can't send input: {error:?}")))?;
+        let mut queued = lock(queue);
         while queued.len() >= INPUT_WINDOW {
             queued = self
                 .room
@@ -562,6 +554,15 @@ fn bare_output(
     }
 }
 
+/// The guest's request to start the harness that `start` says, in a
+/// session that `driver` runs if it has one.
+pub(crate) fn request((start, driver): (Start, Option<Driver>)) -> ToGuest {
+    match driver {
+        None => ToGuest::Start(start),
+        Some(driver) => ToGuest::Session(start, driver),
+    }
+}
+
 /// A run's machine: the agent's layers and `shares`, and a network device
 /// on `link`, as [`boot_linked`] takes it, and a desktop if it has
 /// `desktop`, as [`boot_desktop`] does, with its harness started as `start`
@@ -580,10 +581,7 @@ pub(crate) fn boot_agent(
     input: Option<&Input>,
     output: impl FnMut(FromGuest) + Send + 'static,
 ) -> Result<u8, Error> {
-    let request = Some(match driver {
-        None => ToGuest::Start(start),
-        Some(driver) => ToGuest::Session(start, driver),
-    });
+    let request = Some(request((start, driver)));
     let devices = Devices {
         layers,
         shares,

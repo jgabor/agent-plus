@@ -330,10 +330,7 @@ pub fn send_request(
         let body = format!("{} {}", layer.digest, layer.instruction);
         push_frame(&mut message, LAYER, body.as_bytes());
     }
-    let request = match driver {
-        None => ToGuest::Start(start),
-        Some(driver) => ToGuest::Session(start, driver),
-    };
+    let request = crate::boot::request((start, driver));
     let mut start_frame = Vec::new();
     request
         .write(&mut start_frame)

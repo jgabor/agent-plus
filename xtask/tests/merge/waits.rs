@@ -45,16 +45,52 @@ fn a_pr_that_rewrites_a_spec_sentence_waits() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_pr_that_adds_a_waiver_waits() {
+fn a_pr_that_adds_a_waiver_to_waived_txt_waits() {
     let repo = changing(
-        "waits-waiver",
+        "waits-waived-txt",
         &[],
         &[("harness/waived.txt", "A\tTwo.\tClaims nothing.\n")],
     );
     assert_waits(
         &repo,
-        "it adds a waiver to harness/waived.txt under `A`: Two.",
+        "it waives this sentence of SPEC.md under `A` in harness/waived.txt: Two.",
     );
+}
+
+/// A waiver leaves its sentence's text as it was, so only this reason names
+/// it. A new sentence that comes waived waits too, and one that was waived
+/// already doesn't, whatever its kind.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pr_that_waives_a_promise_waits() {
+    let base = "# A\n\nOne. Two.\n\n<!-- waived: why -->\nFour.\n";
+    let spec = "# A\n\nOne. <!-- waived: term -->Two.\n\n<!-- waived: intro -->\nThree.\n\n<!-- waived: term -->\nFour.\n";
+    let repo = changing("waits-waiver", &[("SPEC.md", base)], &[("SPEC.md", spec)]);
+    assert_waits(
+        &repo,
+        "it waives this sentence of SPEC.md under `A` as `term`: Two.",
+    );
+    let comments = repo.pr_comments();
+    let new = "\n- it waives this sentence of SPEC.md under `A` as `intro`: Three.\n";
+    assert!(comments.contains(new), "{comments}");
+    assert!(!comments.contains("changes or removes"), "{comments}");
+    assert!(!comments.contains("Four."), "{comments}");
+}
+
+/// A sentence that `harness/waived.txt` waives at the base was no promise, so
+/// a waiver beside it in its place lowers no bar.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_waiver_that_moves_from_waived_txt_into_spec_md_merges() {
+    let repo = changing(
+        "free-waiver-moves",
+        &[("harness/waived.txt", "A\tTwo.\tClaims nothing.\n")],
+        &[
+            ("SPEC.md", "# A\n\nOne. <!-- waived: term -->Two.\n"),
+            ("harness/waived.txt", ""),
+        ],
+    );
+    assert_merged(&repo, &repo.merge());
 }
 
 #[cfg(target_os = "linux")]

@@ -130,6 +130,14 @@ gives no reason fails the merge, whatever the counts do.
 - Identical units in one section count once.
 - A `*Proposed*`, `*Proposed:*`, or `**Planned.**` marker covers its whole
   paragraph, list item, or table row. Marked units aren't promises.
+- A [waiver](#waivers-and-audited-build-scripts) is an HTML comment that
+  waives one sentence, which then isn't a promise. On a line of its own, it
+  waives the first sentence of the paragraph or list item on the next line.
+  It ends any paragraph above it, as CommonMark does, so it comes after the
+  end of a sentence. Inside a line, it waives the sentence that starts at the
+  next word. Waivers are taken out before the split, so a waiver changes no
+  unit's text. Only a sentence that would be a promise can be waived, so a
+  table row, a marked unit, and a fragment ending in a colon can't.
 
 A check names its promise in a comment directly above the test, quoting the
 sentence exactly:
@@ -148,9 +156,14 @@ fn missing_src_fails() { /* ... */ }
   a T1 guest is allowed, because it isn't linked into the test.
 - Check function names are unique within a package, which is how a test result
   maps back to its check.
-- Descriptive units are listed in `harness/waived.txt`, each with a reason. A
-  waiver that matches no unit fails the gate, and so does a check that quotes
-  a waived unit.
+- A sentence that claims no behavior is waived, by a waiver beside it, whose
+  kind says why, or by a line of `harness/waived.txt`, with a reason. Either
+  one waives it. The gate fails a waiver that isn't directly before a
+  sentence or that cuts one in two, a second waiver beside one sentence, a
+  kind that isn't on the list, and a waiver at the start of a line with text
+  after it, which GitHub shows as raw HTML. It fails a line of
+  `harness/waived.txt` that matches no unit, and a check that quotes a waived
+  sentence.
 - A PR shows each new check failing before the change that makes it pass. This
   is evidence for the reviewer, not something a program can check.
 - The nightly job runs mutation testing on crates changed that day. A check
@@ -669,7 +682,10 @@ security boundary. A PR waits when it:
   to reach them.
 - changes or removes a SPEC.md unit that `main` has. A unit ignores
   whitespace, so a reflowed paragraph doesn't wait.
-- adds a waiver to `harness/waived.txt`.
+- waives a SPEC.md unit that `main` has as a promise, or doesn't have, by a
+  waiver beside it or a line of `harness/waived.txt`. A waiver leaves its
+  sentence's text as it was, so this is a reason of its own, and `merge`
+  names the sentence, and the waiver's kind or `harness/waived.txt`.
 - raises a target or a band in `harness/budgets.toml`, or removes a budget.
 - adds a line to `harness/build-scripts.txt`.
 - lowers the number of `#[test]` functions under `xtask/`. They are counted,
@@ -756,7 +772,33 @@ band_abs = 2.0
 
 ### Waivers and audited build scripts
 
-`harness/waived.txt` holds one waiver per line,
+A waiver is `<!-- waived: <kind> -->` in SPEC.md, beside the sentence it
+waives, as [Spec coverage](#spec-coverage) says. GitHub hides it there.
+
+```markdown
+<!-- waived: term -->
+Grants are what an Agentfile asks of your host. `ap` asks you to approve
+them before it uses them.
+
+A value is a word. <!-- waived: advice -->Use a fenced block for long text,
+or repeat the instruction.
+```
+
+The kind is one of these:
+
+| Kind | The sentence |
+|---|---|
+| `advice` | Advises the reader, and claims nothing about `ap` |
+| `example` | Illustrates a rule that another sentence states |
+| `intro` | Introduces the page, a section, or what follows |
+| `label` | Is a bold label for what follows |
+| `pointer` | Points to the section that states the behavior |
+| `summary` | Restates what the sentences around it state |
+| `term` | Names or defines a term |
+| `vendor` | Describes another product, not `ap` |
+| `why` | Gives a reason, or records where `ap` departs from a standard |
+
+`harness/waived.txt` waives a sentence too, with one waiver per line,
 `<heading><TAB><unit><TAB><reason>`. `harness/build-scripts.txt` holds one
 audited package per line, `<name> <version> <reason>`. Lines starting with `#`
 are comments. A missing file lists nothing.

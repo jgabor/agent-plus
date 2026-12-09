@@ -832,10 +832,9 @@ run: 48210 in, 912 out, 49122 total, cost 0.31 USD
 
 - `ap trace` takes a session's ID as it takes any run's name, because a
   session's ID is its run's name (see [Sessions](#sessions)).
-- It prints each turn on standard output, as a session's log holds it (see
-  [`ap logs`](#ap-logs)): the prompt, with each of its lines started by
-  `> `, then the agent's text, and a line for each tool call, which reads
-  `tool: <title> (<status>)` with the call's last status in ACP's words.
+- It prints each turn on standard output as `ap logs` prints a session's
+  log, with its prompt, the agent's text, and a line for each tool call (see
+  [`ap logs`](#ap-logs)).
 - After each turn's answer, it prints a line that reads
   `turn: <input> in, <output> out, <total> total, model <model>`, with the
   turn's `inputTokens`, `outputTokens`, and `totalTokens`, and its model.
@@ -853,10 +852,14 @@ run: 48210 in, 912 out, 49122 total, cost 0.31 USD
   output, each turn's stop reason, and the rest of each message's fields.
 - `ap trace --json <run>` prints the whole transcript as `ap` keeps it, and
   nothing else, on standard output.
+- A transcript writes each control character and bidirectional override in
+  a string as a JSON `\u` escape, so `ap trace --json` prints none of them.
 - It prints a run's transcript from its start, for an active run up to that
   moment, and exits 0.
 - If the run doesn't exist, or its transcript was deleted, `ap trace` says
   so on standard error and exits 1.
+- Where the adapter's reader left out something that the harness kept,
+  because it doesn't know what it is, `ap trace` says so on standard error.
 
 A run's transcript holds its turns as the Agent Client Protocol's (ACP)
 messages, as a session of [`ap api`](#ap-api) has them.
@@ -866,10 +869,13 @@ messages, as a session of [`ap api`](#ap-api) has them.
   `session/update` messages that report the turn, then the answer to the
   request, which holds ACP's stop reason.
 - A turn's updates are of the kinds that [Turns](#turns) lists.
-- A turn that hasn't ended has no answer, and neither does one that was
-  still going when its run ended.
+- A turn that hasn't ended has no answer yet.
+- In a session, a turn that its run's end cut short has the answer that its
+  client got, which is an error that says the run ended (see
+  [Turns](#turns)).
+- In any other run, a turn that its run's end cut short has no answer.
 - A transcript holds no other message.
-- Each message's session ID is the run's name.
+- A message's session ID, where it has one, is the run's name.
 - A file's path in an update, as a tool call's location or as a diff's
   `path`, is its host path when the file is inside a share. A guest path
   outside every share is never given as either.
@@ -877,26 +883,29 @@ messages, as a session of [`ap api`](#ap-api) has them.
   session, and a run that another agent called.
 - A headless or an interactive run's transcript is written as the session
   it would have been, with each prompt that its harness took as a turn.
-- A session's transcript holds the turns that `ap` relayed between its
-  client and its run. It leaves out the questions that the session asked,
-  and their answers (see [Questions](#questions)).
+- A session's transcript holds each turn's messages as its client sent and
+  got them, with the `_meta` keys below. It leaves out the questions that
+  the session asked, and their answers (see [Questions](#questions)).
 - The transcript of the run that called another shows the call as a tool
   call.
 - A resumed run's transcript holds only the turns that the run added (see
   [PERSIST](#persist)).
 
-A transcript's messages have three keys of `ap`'s own in their `_meta`, for
-what ACP's stable version can't say: `ap/time`, `ap/usage`, and `ap/model`.
+A transcript's messages have three keys of `ap`'s own, for what ACP's
+stable version can't say: `ap/time`, `ap/usage`, and `ap/model`. They are in
+the `_meta` of a message's `params`, or of its `result` for an answer.
 
 - `ap/time` holds when `ap` kept the message, in RFC 3339 format, in UTC.
 - `ap/time` is on every message but an answer that is an error, because ACP
   gives an error no `_meta`.
-- `ap/usage` and `ap/model` are on a turn's answer, unless it is an error.
+- `ap/usage` and `ap/model` are only on a turn's answer, and never on one
+  that is an error.
 - In a session, `ap/model` is the model that its harness reports as the
   session starts (see [MODEL](#model)).
 - In any other run, `ap/model` is the model that its harness kept with the
-  turn.
-- `ap/model` is absent where the harness reported no model.
+  turn, or else with the run's session.
+- `ap/model` is absent where the harness reported no model, and `ap/usage`
+  where it reported no tokens.
 
 `ap/usage` holds the turn's tokens, added up over each request that the
 harness made to its model for the turn. Its members count these:
@@ -910,7 +919,8 @@ harness made to its model for the turn. Its members count these:
 | `thoughtTokens` | Those of `outputTokens` that were its reasoning |
 | `totalTokens` | `inputTokens` and `outputTokens` added together, and absent when either is |
 
-- A member that the harness didn't report is absent, and is never 0.
+- A member that the harness didn't report in full is absent, and is never
+  0 or a part of its count.
 - A run's cost is the `cost` of the last `usage_update` in its transcript
   that has one, in the unit that the harness gave, such as `USD` or
   `credits`.

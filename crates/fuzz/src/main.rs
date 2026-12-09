@@ -135,13 +135,80 @@ const TARGETS: [Target; 34] = [
         },
         corpus: &[
             "",
-            "# a comment\n\nFROM ubuntu:24.04\n",
-            "SHARE ./out \"a b\" ro\n",
-            "SHARE \"say \\\"hi\\\"\" C:\\work\n",
-            "SYSTEM you are a helper\nPROMPT do the thing\nENV KEY=value\n",
+            // Comments, CRLF line ends, a lowercase name, and quoted arguments.
+            "# a comment\r\n\r\nagent claude\r\nshare ./out \"a b\" ro\r\nSHARE \"say \\\"hi\\\"\" C:\\work\r\n",
+            // Settings, and text values in each form.
+            concat!(
+                "AGENT claude:2.1.319\nOS desktop\nMODEL opus\nEFFORT xhigh\nMODE auto\n",
+                "COMPRESSION -3\nSYSTEM ~/.claude/CLAUDE.md\nSYSTEM Never push to main.\n",
+                "SYSTEM\n```md\nYou review code.\n\n# Not a comment\n```\nPROMPT \"/review\"\n",
+            ),
+            // Sources in each form, with refs, escapes, and names.
+            concat!(
+                "AGENT codex:latest\nADD ./fixtures/database.sqlite\nADD ./prompts /opt/prompts\n",
+                "REPO torvalds/linux\nREPO jgabor/agent-plus history\n",
+                "REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo\n",
+                "REPO https://github.com/jgabor/agent-plus@v0.1 ./pinned history\n",
+                "REPO ssh://git@[::1]:2222/team/tools.git@main\n",
+                "PLUGIN anthropics/claude-plugins-official context7 github\n",
+                "PLUGIN https://github.com/anthropics/claude-plugins-official/tree/main/external_plugins/context7\n",
+                "SKILL anthropics/skills/skills/pdf@main\nSKILL ./skills/my-skill\n",
+                "SKILL https://github.com/anthropics/skills pdf docx\n",
+                "SKILL https://github.com/me/skills/tree/v%C3%A9/caf%C3%A9 café\n",
+                "MCP example https://mcp.example.com/mcp\n",
+                "MCP https://github.com/anthropics/claude-plugins-official/tree/main/external_plugins/github\n",
+            ),
+            // Variables, secrets, and what the guest sees of the host.
+            concat!(
+                "AGENT claude\nAUTH token\nENV LOG_LEVEL debug\nENV EDITOR ${EDITOR:-vi}\n",
+                "ENV PRICE \"\\$5 for $USER\"\nSECRET GITHUB_TOKEN\n",
+                "SECRET STRIPE_API_KEY @api.stripe.com @192.0.2.1\n",
+                "SEAL DEPLOY_TOKEN @deploy.example.com. visible\nSEAL NPM_TOKEN visible\n",
+                "SHARE . rw\nSHARE ./data /data\nSHARE ~/notes ro\nWORKDIR ~/app\n",
+                "PERSIST sessions\nPERMISSIONS -write:.husky\nPERMISSIONS +read:.env.example\n",
+                "PERMISSIONS -read:.env\nPORT 5173\nPORT 8080 9000\n",
+            ),
+            // Network rules of each kind, secrets bound to hosts they allow,
+            // and the agents this one may call.
+            concat!(
+                "AGENT claude\nNETWORK -\nNETWORK +github.com\nNETWORK -gist.github.com:443\n",
+                "NETWORK +https://codeberg.org/forgejo/forgejo\n",
+                "NETWORK +http://example.com:8080/a%20b/\nNETWORK +10.0.0.0/8\n",
+                "NETWORK -[2606:4700::]/32\nNETWORK +[::1]:8080\n",
+                "SECRET GH_TOKEN\nSECRET FORGE_TOKEN @codeberg.org @10.1.2.3\n",
+                "POLICY -\nPOLICY +reviewer\nPOLICY -tester\n",
+            ),
         ],
         words: &[
-            "FROM", "SHARE", "SYSTEM", "PROMPT", "ENV", "--", "--force", "\"\"", "\\\"", "\\\\",
+            "AGENT",
+            "OS",
+            "SYSTEM",
+            "PROMPT",
+            "MODEL",
+            "EFFORT",
+            "MODE",
+            "ADD",
+            "REPO",
+            "PLUGIN",
+            "SKILL",
+            "MCP",
+            "COMPRESSION",
+            "ENV",
+            "SECRET",
+            "SEAL",
+            "AUTH",
+            "SHARE",
+            "WORKDIR",
+            "PERSIST",
+            "PERMISSIONS",
+            "PORT",
+            "NETWORK",
+            "POLICY",
+            "--",
+            "--force",
+            "\"\"",
+            "\\\"",
+            "\\\\",
             " rw",
         ],
     },
@@ -5730,6 +5797,22 @@ mod tests {
 
     fn soon() -> Instant {
         Instant::now() + Duration::from_millis(50)
+    }
+
+    #[test]
+    fn the_agentfile_corpus_parses() {
+        let target = TARGETS.iter().find(|t| t.name == "agentfile").unwrap();
+        let mut used = BTreeSet::new();
+        for input in target.corpus.iter().filter(|input| !input.is_empty()) {
+            let parsed = agentfile::parse(input);
+            let instructions = parsed.unwrap_or_else(|errors| panic!("{input:?}: {errors:?}"));
+            used.extend(instructions.into_iter().map(|instruction| instruction.name));
+        }
+        for definition in agentfile::INSTRUCTIONS {
+            let name = definition.name;
+            assert!(target.words.contains(&name), "no word is {name}");
+            assert!(used.contains(name), "no corpus entry has {name}");
+        }
     }
 
     #[test]

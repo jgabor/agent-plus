@@ -87,8 +87,9 @@ fn serve() -> Result<libc::c_int, String> {
         .map_err(at(&dir))?;
     let opened = File::open(&dir).map_err(at(&dir))?;
     let lock_path = dir.join(LOCK);
-    // Its lock is held until `ap api` ends.
+    // Its lock is held until `ap api` ends, and nothing is written to it.
     let lock_file = (File::options().read(true).write(true).create(true))
+        .truncate(false)
         .mode(0o600)
         .open(&lock_path)
         .map_err(at(&lock_path))?;

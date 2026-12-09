@@ -1,6 +1,0 @@
-# A test waits for the condition it needs, and never for a set time, as
-# HARNESS.md#check-tiers says. Clippy reads only the nearest clippy.toml, so
-# crates/ap/clippy.toml repeats this entry.
-disallowed-methods = [
-    { path = "std::thread::sleep", reason = "wait for the condition with the crate's `wait_until`, not for a set time, as HARNESS.md#check-tiers says" },
-]

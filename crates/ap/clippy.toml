@@ -1,6 +1,7 @@
 # `ap` writes to your terminal only through `ap::output`. This file is the
 # `ap` package's own, so the rule leaves the other crates alone. Clippy reads
-# only the nearest clippy.toml, so this file repeats the workspace's entry.
+# only the nearest clippy.toml, so this file repeats the entry of
+# crates/clippy.toml.
 disallowed-methods = [
     { path = "std::io::stdout", reason = "write through `ap::output`, which escapes what a source, an agent, or a remote chose" },
     { path = "std::io::stderr", reason = "write through `ap::output`, which escapes what a source, an agent, or a remote chose" },

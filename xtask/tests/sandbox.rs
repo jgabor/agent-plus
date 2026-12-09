@@ -208,15 +208,12 @@ impl Repo {
     }
 }
 
-/// The caller's `PATH` with no directory that holds a `boat`, after `first`
-/// and the toolchain.
+/// `first`, then the toolchain and the caller's `PATH`, with no directory
+/// that holds a `boat`.
 fn without_boat(first: Option<&Path>) -> OsString {
-    let rest = env::var_os("PATH").expect("PATH is set");
-    let dirs = first
-        .map(Path::to_path_buf)
-        .into_iter()
-        .chain([common::toolchain()])
-        .chain(env::split_paths(&rest).filter(|dir| !dir.join("boat").exists()));
+    let path = common::path(&[]);
+    let others = env::split_paths(&path).filter(|dir| !dir.join("boat").exists());
+    let dirs = first.map(Path::to_path_buf).into_iter().chain(others);
     env::join_paths(dirs).expect("no directory on PATH holds a colon")
 }
 
@@ -284,12 +281,8 @@ fn a_run_in_a_fork_runs_xtask_run_there() {
     let said = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{said}");
     assert_eq!(stdout(&output), "pass floors\nfail lint\n", "{said}");
-    let calls = repo.calls();
-    assert!(calls[3].ends_with(&repo.checkout()), "{}", calls[3]);
-    let command = " sh run cargo test --workspace";
-    assert!(calls[4].ends_with(command), "{}", calls[4]);
     assert_calls(
-        calls,
+        repo.calls(),
         &[
             "status --check",
             "list --filter s --json",
@@ -299,6 +292,10 @@ fn a_run_in_a_fork_runs_xtask_run_there() {
             "delete bx_fork --yes --json",
         ],
     );
+    let calls = repo.calls();
+    assert!(calls[3].ends_with(&repo.checkout()), "{}", calls[3]);
+    let command = " sh run cargo test --workspace";
+    assert!(calls[4].ends_with(command), "{}", calls[4]);
     assert!(!repo.took_anything_here(), "{said}");
 }
 

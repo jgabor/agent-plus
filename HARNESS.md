@@ -1118,8 +1118,9 @@ the Linux machine.
 - When no sandbox gives an exit status, the command says why on stderr, and
   runs on the Linux machine as it would without `--sandbox`, so the worker
   waits for a place as before. That happens when `boat` is missing or isn't
-  signed in, when there is no warm sandbox, when every try to fork fails, or
-  when the sandbox is lost before its command ends.
+  signed in, when there is no warm sandbox, when the guard can't start, when
+  every try to fork fails, when the fork can't check out `HEAD`, or when the
+  sandbox is lost before its command ends.
 - `xtask` runs `boat` with its automatic update turned off, because a worker
   installs nothing on the machine.
 

@@ -214,6 +214,19 @@ impl System for Linux {
         Ok(())
     }
 
+    fn leave_console(&mut self) -> io::Result<()> {
+        // The kernel opened the console as all three streams, so `/dev/null`
+        // opens above them.
+        let null = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/null")?;
+        for stream in 0..3 {
+            inherit_as(null.as_fd(), stream)?;
+        }
+        Ok(())
+    }
+
     fn stack_layers(&mut self) -> io::Result<()> {
         let command_line = fs::read_to_string(COMMAND_LINE)?;
         let order = root::order(&command_line);

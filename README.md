@@ -137,6 +137,11 @@ desktop in a native window.
 - `ap update [agent]`: re-resolve versions and refs, rewrite
   `Agentfile.lock`, forget the model a session recorded, and rebuild
 - `ap fmt [dir]`: format an Agentfile
+- `ap lint [dir]`: flag what wastes an agent's context or contradicts
+  itself, without building it. With `--cost`, print what each part adds to
+  the context
+- `ap check [dir]`: check an agent's format, lint, and contract in one
+  pass, without building it or changing a file
 - `ap ls`: list built agents
 - `ap inspect <agent>`: show an agent's layers and its approved grants:
   shares, host env vars, secrets, git credentials, network policy, and the
@@ -375,7 +380,8 @@ far v0.1.0 is, and it updates every night.
   `AUTH`, `PERSIST`, `PERMISSIONS`, `POLICY`, the desktop (our Wayland
   compositor, Chromium, and computer-use tools) with a native window, the
   control API with its ACP bridge, the built-in MCP server for agents
-  calling agents, and run transcripts with their tokens and cost.
+  calling agents, and run transcripts with their tokens and cost. `ap lint`
+  and `ap check` find wasted context and mistakes before a build.
 - **Next:** Windows, Claude Desktop as a harness, running inside the
   agent's VM, the remote viewer, registries (`ap push` and `ap pull`), and
   approval on first run for pulled images.

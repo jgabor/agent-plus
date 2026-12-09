@@ -447,6 +447,7 @@ directory) and writes an image into the local store.
 - **Escaping.** Build warnings and errors escape control characters and
   bidirectional overrides in text that a source names, as approval prompts
   do.
+- **Lint.** `ap build` prints no finding of [ap lint](#ap-lint)'s rules.
 - **Network hints.** `ap build` lists the hosts that plugins and MCP servers
   declare, such as a remote MCP server's URL. For each one the network
   policy would deny, it suggests a host rule for that exact host, such as
@@ -665,6 +666,228 @@ Formatting makes these changes:
 fenced block, a comment's text, or the order of lines. A file with errors
 isn't changed: `ap fmt` prints the errors and exits 1. Formatting a formatted
 file changes nothing.
+
+### ap lint
+
+`ap lint [--strict] [--cost] [dir]` reads the Agentfile in `dir`, its
+instructions, and its extensions, without building the agent, and flags what
+wastes the agent's context or contradicts itself. `dir` defaults to the
+current directory.
+
+```
+$ ap lint
+Agentfile:3: warning: duplicate-text: lines 40 to 52 of ./system.md repeat lines 8 to 20
+Agentfile:3: warning: system-size: SYSTEM has 412 lines, over 200
+Agentfile:9: warning: rule-conflict: line 31 of skill style contradicts line 14 of ./system.md
+Agentfile:9: warning: trigger-overlap: skills pdf and pdf-forms share 14 of 17 words
+Agentfile:10: warning: skill-size: skill report has 731 lines, over 500
+$ echo $?
+0
+```
+
+How it prints what it finds:
+
+- A finding is an error or a warning, on one line of standard error. A
+  warning reads `<file>:<line>: warning: <message>`, and an error about a
+  line reads `<file>:<line>: <message>`, as `ap build` prints them.
+- `<file>` is the Agentfile, as `ap fmt` shows its path. `<line>` is the
+  line of the instruction that brought in what the finding is about.
+- A rule's message names what its finding is about: the `SYSTEM` text, a
+  skill, or lines of a file, such as a `SYSTEM` file.
+- A finding about two things has the line of the later one, and its message
+  names the other.
+- Every finding of a rule is a warning, and its message starts with the
+  rule's name and a colon.
+- A message holds names, line numbers, and counts, and never quotes a
+  file's text. It escapes control characters and bidirectional overrides in
+  a name that a source chose, as approval prompts do.
+- Findings come in the order of their lines, then of their messages, so two
+  runs print the same bytes.
+- With no finding, `ap lint` prints nothing. With findings, it prints no
+  summary. Without `--cost`, it prints nothing on standard output.
+- `ap lint` exits 0 when it found no error, and 1 when it found one, so
+  warnings alone leave it at 0.
+- `ap lint --strict` prints the same lines, and exits 1 when it printed any.
+- `ap lint` prints an error only when the error stops it from reading what a
+  rule needs. It prints an error in the Agentfile as `ap fmt` prints it, and
+  one in an extension's file, such as a `SKILL.md` that breaks its format,
+  as `ap build` words it.
+- A missing Agentfile, or one that `ap fmt` can't read because of an error
+  in it, gets what `ap fmt` prints for it, and `ap lint` exits 1 without
+  running a rule.
+- `ap lint` prints none of `ap build`'s warnings, and no rule flags what
+  `ap build` reports, such as a name used twice, or a component that the
+  harness doesn't take.
+
+What it reads:
+
+- `ap lint` reads the Agentfile and `Agentfile.lock`, each `SYSTEM` and
+  `PROMPT` value and the file that a bare path names, and each `SKILL`,
+  `PLUGIN`, and `MCP` source, as `ap build` reads them. It also reads each
+  skill's body.
+- It reads a local source from your disk. It reads a remote source at the
+  commit that `Agentfile.lock` records, from the download cache, where
+  `ap build` keeps what it fetched.
+- It reads a host path outside the build context only when the Agentfile's
+  stored approval covers it, and a source that needs your git credentials
+  only when that approval covers them.
+- It reads each file only up to a fixed size.
+- A `SYSTEM` file past that size gets one finding of `system-size`, which
+  says that the file is past the size, and no other rule reads the `SYSTEM`
+  text.
+- A `SKILL.md` past that size gets one finding of `skill-size`, which says
+  that the file is past the size, and no other rule reads that skill.
+- Any other file past that size gets a `not checked` warning.
+- A rule that depends on the harness's version uses the version that
+  `Agentfile.lock` records, or with no lockfile, the version that `AGENT`
+  names when that is exact.
+- It never asks for approval, fetches, resolves a ref, starts `git` or a VM,
+  or connects to a host.
+- It reads no secret's value, no credential that `AUTH` reads, and no host
+  variable that an `ENV` value reads.
+- It writes nothing, so the directory, `Agentfile.lock`, the store, and the
+  download cache stay as they were.
+
+What it can't read:
+
+- What `ap lint` can't read as above gets a warning whose message starts
+  with `not checked:` and says why.
+- A remote source that `Agentfile.lock` doesn't pin, or whose commit isn't
+  in the download cache, gets one. So does a host path, or a source that
+  needs your git credentials, that the stored approval doesn't cover.
+- A rule that needs the harness's version gets one when neither the
+  lockfile nor `AGENT` gives an exact version.
+- A `not checked` warning names `ap build` when a build would supply what
+  is missing.
+- One thing gets one `not checked` warning, however many rules needed it.
+- Like every warning, it makes `ap lint --strict` exit 1.
+
+Its rules:
+
+| Rule | It flags | Source of its limit |
+|---|---|---|
+| `system-size` | The `SYSTEM` text, as the adapter writes it, has more than 200 lines | [Claude Code's page on memory](https://code.claude.com/docs/en/memory): "target under 200 lines per CLAUDE.md file" |
+| `system-unread` | The `SYSTEM` text, as the adapter writes it, is longer than the harness reads | The harness's publisher |
+| `skill-size` | A skill's `SKILL.md` has more than 500 lines | [The Agent Skills specification](https://agentskills.io/specification): "Keep your main `SKILL.md` under 500 lines" |
+| `duplicate-text` | A paragraph of 20 words or more is twice in the `SYSTEM` text and the skills' bodies | Ours |
+| `trigger-overlap` | Two skills' descriptions share too large a part of their words | Ours |
+| `rule-conflict` | Two lines contradict each other | No limit |
+
+- `system-size` and `system-unread` have the line of the first `SYSTEM`.
+- `duplicate-text` and `rule-conflict` read the `SYSTEM` text and the body
+  of each skill that the harness takes, because those can be in one context
+  together.
+- A line is negative when its first words are `never`, `do not`, `don't`,
+  or `must not`. A negative line contradicts another line when the rest of it
+  is that line, or that line without a leading `always`, `must`, or `do`.
+- `rule-conflict` compares lines in lowercase, without list markers and end
+  punctuation, and outside code fences, so `Never use tabs.` contradicts
+  `Always use tabs.` and `- Use tabs`.
+- `trigger-overlap` compares the descriptions of every two skills that the
+  harness takes, because a harness picks a skill by its description.
+- For `trigger-overlap`, a word is a run of letters and digits, in
+  lowercase, and each word counts once. The share is the number of words
+  that both descriptions have, divided by the number that either has.
+
+**Cost.** `ap lint --cost` prints no rule's finding. In their place, it
+prints a table on standard output of what each part of the agent adds to
+its context, in tokens.
+
+```
+$ ap lint --cost
+START  ON USE  LINE  WHAT
+ 5210       -     3  SYSTEM
+   88    2140     9  skill pdf
+   95    1730     9  skill pdf-forms
+    -       -    11  MCP github, tools not counted
+  640       -     -  ap's own tools
+ 6033                total at start, estimated, without the harness's own prompt and tools
+```
+
+- The table's columns are `START`, `ON USE`, `LINE`, and `WHAT`, in that
+  order.
+- `START` is what the harness loads when a session begins, and `ON USE` is
+  what it loads only when the agent uses the part. `LINE` is the line of the
+  part's instruction, or for the `SYSTEM` text, of the first `SYSTEM`, and
+  `WHAT` names the part.
+- The table has a row for each part that the harness takes, in the order of
+  their lines, then of their names: the `SYSTEM` text, a `PROMPT`, each
+  skill, command, and subagent, and each MCP server.
+- A part that the harness doesn't take, such as a command under
+  `AGENT codex`, has no row.
+- An MCP server's row counts nothing, and says that its tools aren't
+  counted, because a server lists its tools only when it runs.
+- After the parts comes a row for the tools of `ap`'s own server. It counts
+  the tools that the server offers this agent, and is missing when the
+  server offers none (see [MCP](#mcp)).
+- The last row is the total of `START`. It says that the counts are
+  estimates, and that they leave out the harness's own prompt and tools.
+- A cell with nothing to show holds `-`, except in the last row, which holds
+  only the total and its note.
+- A part with a file past the size that `ap lint` reads has a row that says
+  so, with `-` for its counts.
+- A source that is not checked has a row that says so, beside its
+  `not checked` warning.
+- Each count is an estimate of the tokens that the Agentfile adds, and the
+  same text gets the same count under every `AGENT` and `MODEL`.
+- No count gives a finding, and neither does the total.
+- `ap lint --cost` exits 0 unless it found an error. `--cost` with
+  `--strict` is bad usage.
+
+### ap check
+
+`ap check [--strict] [dir]` checks the agent in `dir` in one pass, without
+building it, and changes nothing. `dir` defaults to the current directory.
+
+```
+$ ap check
+ap: Agentfile isn't formatted
+Agentfile:3: warning: system-size: SYSTEM has 412 lines, over 200
+Agentfile:9: warning: ./skills/deploy/SKILL.md allows mcp__github__create_issue, and no server github is registered
+Agentfile:12: warning: MCP server search: NETWORK -mcp.example.com denies its URL
+$ echo $?
+1
+```
+
+It runs three parts, in this order:
+
+1. **Format.** What `ap fmt --check` finds, printed as `ap fmt --check`
+   prints it.
+2. **Lint.** What `ap lint` finds.
+3. **Contract.** Each error and warning that `ap build` gives for the
+   Agentfile, its lockfile, and the files its lines name, in the same words,
+   found without building, for what `ap check` can read. None is about the
+   store, a download, an approval, or a secret's value, which `ap build`
+   reads for a `SEAL`.
+
+- `ap check` runs every part, whatever an earlier part found, unless the
+  Agentfile is missing or `ap fmt` can't read it.
+- It prints each finding once, in the first part that finds it.
+- Within a part, findings come in the order of their lines, then of their
+  messages.
+- Each finding is one line of standard error. The format part's finding is
+  an error, and every other finding has a shape that [ap lint](#ap-lint)
+  gives. A contract finding has the level that `ap build` gives it.
+- An Agentfile that `ap fmt` can't read, because of an error in it, gets the
+  errors that `ap fmt` prints for it, once, and `ap check` exits 1 without
+  running anything else.
+- A missing Agentfile gets what `ap fmt` prints for it, and `ap check`
+  exits 1.
+- `ap check` exits 0 when it found no error, and 1 when it found one.
+- `ap check --strict` prints the same lines, and exits 1 when it printed
+  any.
+- With no finding, `ap check` prints nothing. With findings, it prints no
+  summary. It prints nothing on standard output.
+- It reads what [ap lint](#ap-lint) reads, in the same way. It also checks
+  each `ADD` and `SHARE` path as `ap build` does. One outside the build
+  context that the stored approval doesn't cover gets a `not checked`
+  warning in place of what `ap build` says about it.
+- A file past the size that `ap lint` reads gets what `ap lint` gives it,
+  and no contract finding.
+- It never does what `ap lint` never does, and never reads what `ap lint`
+  never reads, such as a secret's value. It writes nothing.
+- What it can't read gets one `not checked` warning, as `ap lint` says,
+  however many parts needed it.
 
 ### ap ls
 
@@ -2068,6 +2291,21 @@ from a root `plugin.json`. Each component goes where that format keeps it:
   an MCP server's `env`. `MODEL`, `EFFORT`, `MODE`, `ENV`, and `SECRET`
   don't change them, and a `${VAR}` in a server still resolves as
   [MCP](#mcp) says.
+- A tool that a skill, a command, or a subagent allows, written in the
+  harness's form for a tool of an MCP server, gets a build warning when it
+  names a server that no `MCP` line and no plugin registers, and that isn't
+  `ap`'s own. The warning names the component's file, the tool, and the
+  server.
+- It is a warning, and not an error, because the harness also loads the
+  servers that it finds on its own (see [MCP](#mcp)).
+- A tool of `ap`'s own server that such a component allows gets a build
+  warning that names the component's file and the tool when the server
+  doesn't offer it to this agent. That is a tool for calling agents when
+  `POLICY` allows no agent, a computer-use tool outside the `desktop` tier,
+  or a tool that the server doesn't have (see
+  [Agents calling agents](#agents-calling-agents)).
+- Only a component that the harness takes gets these warnings, so a command
+  under `AGENT codex` gets only the warning that it has no equivalent there.
 
 ### SKILL
 
@@ -2110,6 +2348,8 @@ SKILL ./skills/my-skill
   the build, and its name joins the check for two skills with one name.
   From a remote source, each such `SKILL.md` counts toward the 256 skills
   it may install.
+- A tool that a skill allows gets the build warnings that [PLUGIN](#plugin)
+  gives for a tool that a plugin's skill allows.
 
 ### MCP
 
@@ -2142,9 +2382,25 @@ Rules:
   time comes later.
 - `${VAR}` references in server configuration resolve against the guest
   environment, which includes `ENV` values and `SECRET` placeholders.
+- A `${VAR}` without a default, in a server's configuration, gets a build
+  warning that names the server and the variable, unless an `ENV` key, a
+  `SECRET`, or a `SEAL` names it, or
+  [Guest environment](#guest-environment) lists it for this agent. The
+  plugin variables `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA`,
+  `PLUGIN_ROOT`, and `PLUGIN_DATA` get no such warning.
+- A server that the harness doesn't register, such as an `sse` server on
+  Codex, gets no such warning.
+- That warning comes beside any other warning for a server with that
+  `${VAR}`, such as the Codex warning below.
 - Remote servers are reached through the egress proxy, under `NETWORK`.
   `ap build` suggests a rule for each remote server whose host the policy
   denies.
+- A remote server, from an `MCP` line or a plugin, whose URL the network
+  policy denies gets a build warning that names the server and the rule
+  that decides, named as `ap inspect --network` names it.
+- A server whose host a variable stands for gets no such warning, because
+  only a run knows its host. Neither does a server on the guest's own
+  loopback, or one that the harness doesn't register.
 - The adapter writes the servers from `MCP`, and `ap`'s own (see
   [Agents calling agents](#agents-calling-agents)), into a file it manages
   and points the harness at it (`--mcp-config` for Claude Code), so a
@@ -2340,6 +2596,13 @@ configures git in the guest to use it, so `git push` works over HTTPS. If
 both are, git uses `GH_TOKEN`, as the GitHub CLI does.
 
 The real value is never sent to any other host.
+
+A remote MCP server whose header names a hidden `SECRET` or `SEAL`, as
+`${NAME}`, gets a build warning that names the server, the header, and the
+secret when the server's host isn't one of the secret's bound hosts, or when
+the header isn't on the adapter's allowlist, because the server would get the
+placeholder. A server that the harness doesn't register gets no such
+warning.
 
 A placeholder is 32 random hexadecimal characters, new on each run.
 
@@ -2982,6 +3245,11 @@ PERMISSIONS -read:.env
   `-read:.env` also covers `.ENV`.
 - A `+` rule only allows again what a broader `-` rule denied. It can't make
   an `ro` share writable, or open the files that `SHARE` keeps read-only.
+- A `+write` rule for a path in an `ro` share, or for one of the files that
+  `SHARE` keeps read-only in an `rw` share, gets a build warning that names
+  the rule, because it can't make them writable.
+- The build judges a relative rule's path against the working directory of
+  a run without `--share`.
 
 `PERMISSIONS` grants nothing on your host, so it needs no approval. It sees
 files, not commands, so it can't express a rule like "no `git push`".
@@ -3349,6 +3617,24 @@ POLICY +tester
 (see [Paths](#paths)).
 
 The agent runs as `agent`, a non-root user.
+
+Beside `ENV` values and the variables that `SECRET` and `SEAL` name, these
+variables are set for the harness:
+
+| Variable | Set in |
+|---|---|
+| `HOME`, `USER`, and `LOGNAME` | Every run |
+| `PATH` and `BROWSER` | Every run (see [OS](#os) and [Run](#run)) |
+| `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO` | Every run (see [SECRET](#secret)) |
+| `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DISPLAY` | Every run in the `desktop` tier (see [OS](#os)) |
+| `CLAUDE_CODE_SANDBOXED` and `DISABLE_AUTOUPDATER` | Every run of `claude` |
+| `CLAUDE_CONFIG_DIR` | A run of `claude` with `AUTH login` (see [AUTH](#auth)) |
+| `CLAUDE_CODE_EFFORT_LEVEL` | A run of `claude` 2.0.46 to 2.1.37 with `EFFORT` |
+| `CODEX_HOME` | Every run of `codex` |
+| `CODEX_SQLITE_HOME` | A run of `codex` with `PERSIST sessions` and no `PERSIST home` (see [PERSIST](#persist)) |
+| `ANTHROPIC_API_KEY` | A run of `claude` with `AUTH key` (see [AUTH](#auth)) |
+| `CLAUDE_CODE_OAUTH_TOKEN` | A run of `claude` with `AUTH token` |
+| `CODEX_API_KEY` | A run of `codex` with `AUTH key` |
 
 ### Agents calling agents
 

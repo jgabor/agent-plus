@@ -2851,9 +2851,9 @@ fn a_run_has_512_mib_of_memory() {
     );
 }
 
-// spec(Run): **Clock.** When a run starts, the guest's clock shows your host's time, to within a second.
+// spec(Run): **Clock.** When a run starts, the guest's clock agrees with your host's, to within a second.
 #[test]
-fn the_guest_s_clock_shows_the_host_s_time_when_a_run_starts() {
+fn the_guest_s_clock_agrees_with_the_host_s_when_a_run_starts() {
     let scratch = scratch("clock");
     scratch.build("timely", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
     let (_run, name) = start_headless(&scratch, "timely");
@@ -2866,7 +2866,10 @@ fn the_guest_s_clock_shows_the_host_s_time_when_a_run_starts() {
     let after = now();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let shown = String::from_utf8(output.stdout).unwrap();
-    let (seconds, nanos) = (shown.trim().split_once('.')).unwrap_or_else(|| panic!("{shown}"));
+    let (seconds, nanos) = shown
+        .trim()
+        .split_once('.')
+        .unwrap_or_else(|| panic!("{shown}"));
     let guest = Duration::new(seconds.parse().unwrap(), nanos.parse().unwrap());
     let second = Duration::from_secs(1);
     assert!(

@@ -557,7 +557,7 @@ directory) and writes an image into the local store.
   write past that fails with a `No space left on device` error. In the
   `desktop` tier, the VM's memory grows when the desktop starts, and not
   before.
-- **Clock.** When a run starts, the guest's clock shows your host's time,
+- **Clock.** When a run starts, the guest's clock agrees with your host's,
   to within a second.
 - **Updates.** Harness self-updates are disabled. The harness version
   changes only through the Agentfile and the lockfile.

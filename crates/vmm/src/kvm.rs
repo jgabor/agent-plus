@@ -124,9 +124,9 @@ struct Cpuid {
 /// Makes `entry`, which KVM gave for the host CPU that asked, true of the
 /// vCPU. It puts the vCPU's APIC ID, 0, where KVM left the host CPU's, which
 /// a kernel logs as a firmware bug. It also says that the vCPU runs under a
-/// hypervisor, which some hosts' KVM leaves out, as Linux 6.8's does. A
-/// kernel that isn't told looks for none of KVM's features, so it has no
-/// clock but jiffies, and its time starts at 1970.
+/// hypervisor, which KVM leaves out before Linux 6.14. A kernel that isn't
+/// told looks for none of KVM's features, so it has no clock but jiffies,
+/// and its time starts at 1970.
 fn fit_to_vcpu(entry: &mut CpuidEntry) {
     match entry.function {
         // The initial APIC ID, in bits 31 to 24, and the hypervisor bit.

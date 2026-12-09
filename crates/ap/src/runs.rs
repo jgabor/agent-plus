@@ -1006,16 +1006,26 @@ impl Execs {
     /// The harness's screen, for an interactive run, as the escape sequences
     /// that draw it again on another terminal: its text, how each cell is
     /// drawn, the cursor, and the modes that change what your keys send.
-    /// They are filtered as the output they came from was. Nothing for a
-    /// headless run.
+    /// On the alternate screen, the normal screen behind it is drawn first,
+    /// so it shows again when the harness leaves. They are filtered as the
+    /// output they came from was. Nothing for a headless run.
     fn drawn(&self) -> Vec<u8> {
-        match &self.terminal {
-            Some(terminal) => {
-                let drawn = terminal.parser().screen().state_formatted();
-                Filter::default().push(drawn.as_bytes())
-            }
-            None => Vec::new(),
+        let Some(terminal) = &self.terminal else {
+            return Vec::new();
+        };
+        let parser = terminal.parser();
+        let screen = parser.screen();
+        let mut drawn = String::new();
+        if screen.alternate_screen() {
+            let mut normal = vt100::Parser::default();
+            *normal.screen_mut() = screen.clone();
+            // Leaves the alternate screen, and keeps the cursor where it is.
+            normal.process(b"\x1b[?47l");
+            drawn = normal.screen().contents_formatted();
+            drawn.push_str("\x1b[?1049h");
         }
+        drawn.push_str(&screen.state_formatted());
+        Filter::default().push(drawn.as_bytes())
     }
 
     fn clients(&self) -> MutexGuard<'_, BTreeMap<u32, Client>> {
@@ -2137,6 +2147,29 @@ mod tests {
             read_frame(&mut harness).unwrap(),
             Some((INPUT, b"typed".to_vec()))
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_to_the_alternate_screen_draws_the_normal_screen_behind_it() {
+        let (keys, _harness) = UnixStream::pair().unwrap();
+        let (execs, _run) = execs_with(Some(keys));
+        let before = b"\x1b[3;5Hnormal\x1b[?1049h\x1b[5;5Halternate";
+        execs.show(false, before);
+        let (theirs, mut attach) = UnixStream::pair().unwrap();
+        let taking = Arc::clone(&execs);
+        thread::spawn(move || taking.attach(theirs, false));
+        assert_eq!(
+            read_from_run(&mut attach).unwrap(),
+            Some(FromRun::Attached(true))
+        );
+        execs.show(false, b"out");
+        let drawn = read_until(&mut attach, b"out").concat();
+        assert_eq!(drawn_at(SIZE, &drawn), drawn_at(SIZE, before));
+        // Once the harness leaves the alternate screen, your terminal shows
+        // the normal screen, with the cursor where it was.
+        let left = |shown: &[u8]| drawn_at(SIZE, &[shown, b"\x1b[?1049l"].concat());
+        assert_eq!(left(&drawn), left(before));
     }
 
     #[cfg(target_os = "linux")]

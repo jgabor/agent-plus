@@ -1109,9 +1109,27 @@ fn ap_attach_shows_an_interactive_run_s_whole_screen_at_once() {
         drawn(shown, screen) == drawn(&run.screen(), screen)
     });
 
+    // A full-screen interface draws on the alternate screen, and an attach
+    // that comes then shows it, and the normal screen once the harness
+    // leaves it.
+    run.type_line("\x1b[?1049h\x1b[5;5Hon the alternate screen");
+    run.wait_for("\x1b[5;5Hon the alternate screen");
+    let mut later = Interactive::attach(&scratch, &name, screen);
+    later.wait_until("the alternate screen", |shown| {
+        drawn(shown, screen) == drawn(&run.screen(), screen)
+    });
+    run.type_line("\x1b[?1049l");
+    run.wait_for("\x1b[?1049l");
+    for attach in [&attached, &later] {
+        attach.wait_until("the normal screen", |shown| {
+            drawn(shown, screen) == drawn(&run.screen(), screen)
+        });
+    }
+
     run.type_line("exit");
     assert_eq!(run.exit_status().code(), Some(STATUS));
     assert_eq!(attached.exit_status().code(), Some(STATUS));
+    assert_eq!(later.exit_status().code(), Some(STATUS));
 }
 
 // spec(ap attach): Only `ap run`'s terminal asks you about a URL that the guest asks to open, and keys from `ap attach` reach the harness while it does.

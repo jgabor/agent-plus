@@ -32,14 +32,15 @@
 //! sign-in that the adapter lists. What the guest writes at any other name
 //! there goes to a directory of the run's, beside the agent's state, which
 //! is removed when the run ends, by `ap run` or else by the cleanup
-//! process. When neither could, as on a host that crashed, the next run
-//! that makes one removes it. The guest shows the image's files at the names the adapter
-//! manages, and writes Claude Code's first-launch state there only when it
-//! is absent. With `PERSIST sessions`, the harness's conversation history
-//! for the host directory it starts in is one more root after that, a share
-//! of kept state in the store, as [`ap::store::sessions`] says. The guest
-//! mounts each where the adapter says the harness keeps it, so a run with
-//! no `SHARE` starts a share server too.
+//! process. When neither could, as on a host that crashed, the next run of
+//! the agent removes it. The guest shows the image's files at the names
+//! the adapter manages, and writes Claude Code's first-launch state there
+//! only when it is absent. With `PERSIST sessions`, the harness's
+//! conversation history for the host directory it starts in is one more
+//! root after that, a share of kept state in the store, as
+//! [`ap::store::sessions`] says. The guest mounts each where the adapter
+//! says the harness keeps it, so a run with no `SHARE` starts a share
+//! server too.
 //!
 //! With `PERSIST home`, the agent's home is one more root, before the
 //! others, a share of kept state in the store, as [`ap::store::home`] says,
@@ -362,6 +363,7 @@ fn run_agent(
     let record = runs
         .lock(&run.name)
         .map_err(fail("can't lock the run's record"))?;
+    ap::store::remove_ended_run_states(root, name);
     let (shares, run_states) = keep_pending(root, name, &runs, &run.name, shares)?;
     // No process this one starts gets a hidden value, not even through the
     // environment it would inherit.

@@ -2672,6 +2672,10 @@ moving it over the old one, and writes others in place.
 - Only `PERSIST home` keeps the rest of what a harness writes, such as the
   prompts you typed (`~/.claude/history.jsonl` and `~/.codex/history.jsonl`)
   and Claude Code's file snapshots for rewinding.
+- With `AUTH login` and no `PERSIST home`, the rest of what a harness writes
+  in the directory of its sign-in, such as `~/.claude/history.jsonl`, is in
+  the store while the run lasts. `ap run` removes it when the run ends, and
+  the next run of the agent removes what a run left when its host crashed.
 - Persisted state lives in the store, under the agent's name, together with
   the sign-in from `AUTH login`. An image with no local Agentfile keeps it
   under its digest instead (see [Grants](#grants)). It survives rebuilds.

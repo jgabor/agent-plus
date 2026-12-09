@@ -88,11 +88,7 @@ pub fn login(root: &Path, agent: &str, harness: &str) -> io::Result<PathBuf> {
 /// yours alone, which keeps what the guest writes beside the sign-in at a
 /// name that isn't kept. It is beside the agent's state, on its filesystem,
 /// so a file the guest renames between them moves. The run removes it when
-/// it ends. A run that couldn't, as on a host that crashed, left its own,
-/// so this first removes the directory of each run of `agent` that isn't
-/// active, and leaves what it can't remove for a later run. `run` must be
-/// active already, or another run could take its directory for an ended
-/// run's.
+/// it ends, or else [`remove_ended_run_states`] does.
 pub fn run_state(root: &Path, agent: &str, run: &str) -> io::Result<PathBuf> {
     if !::store::valid_run_name(run) {
         return Err(io::Error::new(
@@ -100,19 +96,30 @@ pub fn run_state(root: &Path, agent: &str, run: &str) -> io::Result<PathBuf> {
             format!("{run:?} isn't a run's name"),
         ));
     }
-    let dir = made(state(root, agent)?.join("runs"))?;
+    let dir = made(state(root, agent)?.join("runs"))?.join(run);
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    Ok(dir)
+}
+
+/// Removes the directory from [`run_state`] of each run of `agent` in the
+/// store at `root` that isn't active, which a run that ended without
+/// removing it left, as on a host that crashed. What it can't read or
+/// remove stays, for a later run. A run calls it once it is active, and
+/// before it makes a directory of its own, so that no run takes another's
+/// for an ended run's.
+pub fn remove_ended_run_states(root: &Path, agent: &str) {
+    let Ok(state) = state(root, agent) else {
+        return;
+    };
     let runs = ::store::Runs::new(root);
-    for entry in fs::read_dir(&dir)? {
-        let entry = entry?;
-        let ended = (entry.file_name().to_str())
-            .is_some_and(|other| matches!(runs.active(other), Ok(false)));
+    let entries = fs::read_dir(state.join("runs")).into_iter().flatten();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let ended = (name.to_str()).is_some_and(|run| matches!(runs.active(run), Ok(false)));
         if ended {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
-    let dir = dir.join(run);
-    fs::DirBuilder::new().mode(0o700).create(&dir)?;
-    Ok(dir)
 }
 
 /// `dir`, made with the directories above it if they are missing, each

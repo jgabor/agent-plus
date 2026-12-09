@@ -108,6 +108,19 @@ pub struct Results {
 }
 
 impl Results {
+    /// Results in which each test named by its package and function passed,
+    /// and no other ran.
+    #[cfg(test)]
+    pub fn of_passing(passed: &[(&str, &str)]) -> Results {
+        let by_test = passed
+            .iter()
+            .map(|(package, function)| ((package.to_string(), function.to_string()), true));
+        Results {
+            by_test: by_test.collect(),
+            all_passed: true,
+        }
+    }
+
     pub fn all_passed(&self) -> bool {
         self.all_passed
     }

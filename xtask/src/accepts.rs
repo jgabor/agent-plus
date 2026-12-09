@@ -1328,12 +1328,17 @@ pub fn proves_with_its_own(tree: &Path, main: &str, mode: Mode) -> Result<bool, 
 #[cfg(test)]
 mod tests {
     use super::{
-        BENCHED, Band, Listed, NOT_BENCHED, Posted, UNTESTED, acceptance, acceptances,
-        affects_a_budget, approved, covers, over_band, unapproved,
+        BENCHED, Band, Listed, Mode, NOT_BENCHED, Posted, Scoring, Stack, UNTESTED, acceptance,
+        acceptances, affects_a_budget, approved, covers, over_band, prove, unapproved,
     };
+    use crate::Problem;
+    use crate::forge::PullRequest;
+    use crate::gate::{Failed, Tested};
+    use crate::testrun::Results;
     use crate::{score, workspace};
     use std::fs;
     use std::path::{Component, Path, PathBuf};
+    use std::process::Command;
 
     const OWNER: &str = "o";
 
@@ -1732,5 +1737,180 @@ mod tests {
         let mains = reasons(&["by `main`'s xtask, journey fell from 9 to 8"]);
         assert!(unapproved(Some(&approved), &mains).is_empty());
         assert!(unapproved(Some(&mains), &approved).is_empty());
+    }
+
+    /// The file of the one check in each stack's workspace.
+    const CHECK: &str = "crates/demo/tests/spec.rs";
+    const CHECKED: &str = "// spec(A): One.\n#[test]\nfn one() {}\n";
+
+    /// `origin/main` of each stack: a check of the first of two sentences, and
+    /// the base's record, which counts it proven, and 3 of 4 journey steps
+    /// passing.
+    const MAIN: [(&str, &str); 6] = [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n",
+        ),
+        (".gitignore", "/target\n"),
+        ("SPEC.md", "# A\n\nOne. Two.\n"),
+        (
+            "crates/demo/Cargo.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        ),
+        (CHECK, CHECKED),
+        (
+            "harness/ledger/3.toml",
+            "issue = 3\npr = 2\ncommit = \"c\"\ndate = \"2026-01-01\"\nhost = \"h\"\nspec = { proven = 1, promises = 2 }\njourney = { passing = 3, steps = 4 }\nreason = \"\"\n\n[budgets]\n",
+        ),
+    ];
+
+    /// A repository in `target/unit/<name>`, with `MAIN` at `origin/main`,
+    /// and a PR on it for each of `levels`, the files that it writes, each on
+    /// the one before it. HEAD is the top. Gives the tree, and each PR's
+    /// commit, from the first.
+    fn stack_of(name: &str, levels: &[&[(&str, &str)]]) -> (PathBuf, Vec<String>) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target/unit")
+            .join(name);
+        if root.exists() {
+            fs::remove_dir_all(&root).unwrap();
+        }
+        fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(&root)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        let commit = |files: &[(&str, &str)]| {
+            for (path, content) in files {
+                let path = root.join(path);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, content).unwrap();
+            }
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "-m", "a level"]);
+            git(&["rev-parse", "HEAD"])
+        };
+        git(&["init", "-q"]);
+        let main = commit(&MAIN);
+        git(&["update-ref", "refs/remotes/origin/main", &main]);
+        let gated = levels.iter().map(|files| commit(files)).collect();
+        (root, gated)
+    }
+
+    fn pull_request() -> PullRequest {
+        PullRequest {
+            state: "OPEN".to_string(),
+            from_fork: false,
+            head_ref: "branch".to_string(),
+            base_ref: "main".to_string(),
+            body: String::new(),
+            closing_issues: Vec::new(),
+            changes_requested: false,
+        }
+    }
+
+    /// A PR to merge at each of `gated`, numbered from 11.
+    fn merging<'a>(pr: &'a PullRequest, gated: &'a [String]) -> Vec<Scoring<'a>> {
+        (11..)
+            .zip(gated)
+            .map(|(number, gated)| Scoring {
+                number,
+                issue: number + 10,
+                mode: Mode::Merge,
+                thread: None,
+                pr,
+                actions: &[],
+                gated,
+                kept: None,
+                slot: None,
+            })
+            .collect()
+    }
+
+    /// The first PR's check stops passing, and the top's passes again. Judged
+    /// against `main`, the top's count is level, so only a judgment against
+    /// the level below finds the first PR's fall.
+    #[test]
+    fn a_lower_pr_whose_own_spec_count_falls_is_the_one_judged_to_lower_it() {
+        let renamed = CHECKED.replace("fn one", "fn uno");
+        let levels: [&[(&str, &str)]; 2] = [&[(CHECK, &renamed)], &[(CHECK, CHECKED)]];
+        let (tree, gated) = stack_of("stack-spec", &levels);
+        let pr = pull_request();
+        let merging = merging(&pr, &gated);
+        let stack = Stack::read(&tree, &merging).unwrap();
+        let results = Results::of_passing(&[("demo", "one")]);
+        let score = score::compute(&tree, &results).unwrap();
+        let tested = Tested {
+            score,
+            results: Some(results),
+        };
+        let judged = stack.judge_spec(&tree, tested, false).unwrap();
+        let proven: Vec<usize> = judged.iter().map(|(score, _)| score.proven).collect();
+        assert_eq!(proven, [0, 1]);
+        let failed: Vec<&Failed> = judged.iter().map(|(_, failed)| failed).collect();
+        assert_eq!(failed, [&vec!["hills"], &Vec::new()]);
+    }
+
+    /// The top's diff from `main` holds the first PR's change too.
+    #[test]
+    fn a_lower_pr_whose_diff_waits_for_the_owner_is_the_one_that_waits() {
+        let levels: [&[(&str, &str)]; 2] = [
+            &[(".github/workflows/x.yml", "on: push\n")],
+            &[("docs.txt", "docs\n")],
+        ];
+        let (tree, gated) = stack_of("stack-waits", &levels);
+        let pr = pull_request();
+        let merging = merging(&pr, &gated);
+        let stack = Stack::read(&tree, &merging).unwrap();
+        assert_eq!(
+            stack.levels[0].waiting,
+            ["it changes `.github/workflows/x.yml`"]
+        );
+        assert!(stack.levels[1].waiting.is_empty());
+    }
+
+    #[test]
+    fn the_journey_count_of_the_top_is_pinned_on_the_pr_that_changed_what_it_reads() {
+        let levels: [&[(&str, &str)]; 2] = [
+            &[("docs.txt", "docs\n")],
+            &[("harness/journey/notes.txt", "notes\n")],
+        ];
+        let (tree, gated) = stack_of("stack-journey", &levels);
+        let pr = pull_request();
+        let merging = merging(&pr, &gated);
+        let stack = Stack::read(&tree, &merging).unwrap();
+        assert_eq!(stack.walker, Some(1));
+        let walked = Some((5, 6));
+        assert_eq!(stack.journey_of(0, walked), (3, 4, false));
+        assert_eq!(stack.journey_of(1, walked), (5, 6, true));
+    }
+
+    /// Telling the supervisor that the proof waits for its place is the first
+    /// thing that the gate's part of a proof does.
+    #[test]
+    fn a_stack_where_both_prs_change_what_the_journey_reads_is_refused_before_the_gate() {
+        let levels: [&[(&str, &str)]; 2] = [
+            &[("harness/journey/a.txt", "a\n")],
+            &[("harness/journey/b.txt", "b\n")],
+        ];
+        let (tree, gated) = stack_of("stack-two-walkers", &levels);
+        let pr = pull_request();
+        let merging = merging(&pr, &gated);
+        let telling = |_| -> Result<(), Problem> { Err(Problem("the gate started".to_string())) };
+        let Err(Problem(refused)) = prove(&tree, &merging, &|_| {}, &telling) else {
+            panic!("the stack was proven");
+        };
+        assert_eq!(
+            refused,
+            "PRs 11 and 12 each change what the journey reads, so what the top of their stack measures can't be pinned on either. Prove them apart"
+        );
     }
 }

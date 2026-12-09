@@ -756,7 +756,7 @@ impl Repo {
     }
 
     /// Wrappers for `git`, `cargo`, and `systemd-run`, and the fake `gh`. Each
-    /// but `systemd-run` logs the call.
+    /// one except `systemd-run` logs its call.
     /// `KILL_ON` kills `xtask` at the first call containing it, and
     /// `KILL_WHEN` says whether before or after doing the call. `HANG_ON` makes
     /// a matching call sleep for `HANG_FOR` seconds, or 3, in place of the

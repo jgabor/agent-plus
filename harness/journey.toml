@@ -63,6 +63,11 @@ summary = "Check an agent for wasted context and mistakes, without building it"
 commands = []
 
 [[milestone]]
+name = "Trace"
+summary = "See each step an agent took in a run, with its tokens and cost"
+commands = []
+
+[[milestone]]
 name = "Release"
 summary = "Install it on Linux or macOS, and follow the quick start"
 commands = []
@@ -255,14 +260,28 @@ script = "harness/journey/25-check.sh"
 
 [[step]]
 id = 26
-name = "Every other v0.1.0 host passes the steps above"
-milestone = "Release"
-needs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
-script = "harness/journey/26-hosts.sh"
+name = "`ap trace` shows a headless run and a session as one transcript"
+milestone = "Trace"
+needs = [17]
+script = "harness/journey/26-trace.sh"
 
 [[step]]
 id = 27
+name = "Claude Code's, Codex's, Antigravity's, and OpenCode's runs show as the same transcript"
+milestone = "Trace"
+needs = [8, 19, 22, 26]
+script = "harness/journey/27-trace-harnesses.sh"
+
+[[step]]
+id = 28
+name = "Every other v0.1.0 host passes the steps above"
+milestone = "Release"
+needs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
+script = "harness/journey/28-hosts.sh"
+
+[[step]]
+id = 29
 name = "Installed from a release, the README's quick start works as written"
 milestone = "Release"
-needs = [26]
-script = "harness/journey/27-quick-start.sh"
+needs = [28]
+script = "harness/journey/29-quick-start.sh"

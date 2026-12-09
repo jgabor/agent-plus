@@ -26,6 +26,9 @@ pub enum Access {
     /// No one. Every request gets a 403, as a host answers a client that it
     /// refuses for a reason other than its credentials.
     Forbidden,
+    /// No one. Every request gets a 302 to the same path on the server at
+    /// this port, which is another host to git.
+    Redirect(u16),
 }
 
 /// A server whose thread ends with the test process.
@@ -147,6 +150,11 @@ fn serve(
                 unauthorized.to_vec()
             }
             Access::Forbidden => b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            Access::Redirect(port) => format!(
+                "HTTP/1.1 302 Found\r\nLocation: https://localhost:{port}{target}\r\n\
+                 Content-Length: 0\r\n\r\n"
+            )
+            .into_bytes(),
             Access::Public | Access::Password(..) => {
                 backend(root, &method, &target, &header, &body)?
             }

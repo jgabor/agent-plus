@@ -85,9 +85,10 @@ const STEP_SECONDS_OVERRIDE: &str = "XTASK_JOURNEY_STEP_SECONDS";
 /// The model providers a step can spend on, each with the variable that
 /// carries its paid-check key into the step, as a user's `AUTH key` run gets
 /// it. The first is the one a step spends on when it names none.
-pub const PROVIDERS: [(&str, &str); 2] = [
+pub const PROVIDERS: [(&str, &str); 3] = [
     ("anthropic", "ANTHROPIC_API_KEY"),
     ("openai", "CODEX_API_KEY"),
+    ("google", "GEMINI_API_KEY"),
 ];
 
 /// Each provider's paid-check key, by the provider's name.
@@ -410,7 +411,7 @@ fn read_spend(table: &toml::Table) -> Result<Option<(&'static str, &'static str)
         .into_iter()
         .find(|(known, _)| *known == provider)
         .map(Some)
-        .ok_or("has a `provider` that is neither \"anthropic\" nor \"openai\"")
+        .ok_or("has a `provider` that isn't \"anthropic\", \"openai\", or \"google\"")
 }
 
 /// No milestone repeats a name, no command is listed twice in the file, and

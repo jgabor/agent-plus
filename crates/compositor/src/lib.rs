@@ -2178,6 +2178,10 @@ mod tests {
         drop(writer);
         assert!(!hung_up(reader.as_fd()));
         reader.read_exact(&mut number).unwrap();
+        // A process that another test spawns holds a copy of the writer
+        // until it runs its program, so the test reads to the end, which
+        // comes once that copy has gone too.
+        assert_eq!(reader.read(&mut number).unwrap(), 0);
         assert!(hung_up(reader.as_fd()));
     }
 

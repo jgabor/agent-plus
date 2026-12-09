@@ -1,8 +1,8 @@
 //! A desktop's lazy start, on a real guest. No tier has a desktop yet, so
 //! the machine comes from `boot::boot_desktop`, with `ap`'s own init and a
 //! test client in the initramfs, and the compositor as `t1::desktop` gives
-//! it, unless a check leaves it out. The harness is `desktop-probe`, which
-//! says what it does.
+//! it, unless a check leaves it out or puts the probe in its place. The
+//! harness is `desktop-probe`, which says what it does.
 
 #![cfg(target_os = "linux")]
 
@@ -28,18 +28,27 @@ struct Booted {
     screen: Option<Vec<u8>>,
 }
 
-/// Boots a desktop with the compositor, if `with_compositor`, and starts
-/// `desktop-probe` as the harness with `args`. `input` gets what the host
-/// sends the run.
-fn boot(with_compositor: bool, args: &[&str], input: &Input) -> Booted {
+/// What a desktop machine has at [`COMPOSITOR`].
+enum Compositor {
+    /// The compositor, as `t1::desktop` gives it.
+    Ours,
+    /// Nothing, so it fails to start.
+    Missing,
+    /// `desktop-probe`, which stands in for it as the probe says.
+    Probe,
+}
+
+/// Boots a desktop with `compositor`, and starts `desktop-probe` as the
+/// harness with `args`. `input` gets what the host sends the run.
+fn boot(compositor: Compositor, args: &[&str], input: &Input) -> Booted {
     let image = fs::read(kernel::vmlinux()).unwrap();
     let init = fs::read(guest_binary::ap()).unwrap();
     let probe = fs::read(guest_binary::build("desktop-probe")).unwrap();
     let client = fs::read(guest_binary::build("window-client")).unwrap();
     let x11 = fs::read(guest_binary::build("x11-client")).unwrap();
-    let compositor = match with_compositor {
-        true => desktop::compositor(COMPOSITOR),
-        false => Vec::new(),
+    let ours = match compositor {
+        Compositor::Ours => desktop::compositor(COMPOSITOR),
+        Compositor::Missing | Compositor::Probe => Vec::new(),
     };
     let mut files = vec![
         Entry::File {
@@ -58,7 +67,14 @@ fn boot(with_compositor: bool, args: &[&str], input: &Input) -> Booted {
             contents: &x11,
         },
     ];
-    files.extend(compositor.iter().map(desktop::File::entry));
+    files.extend(ours.iter().map(desktop::File::entry));
+    if let Compositor::Probe = compositor {
+        files.push(Entry::File {
+            path: COMPOSITOR.trim_start_matches('/'),
+            mode: 0o755,
+            contents: &probe,
+        });
+    }
     let mut argv = vec![b"/desktop-probe".to_vec()];
     argv.extend(args.iter().map(|arg| arg.as_bytes().to_vec()));
     let guest = Guest {
@@ -125,7 +141,7 @@ fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
         terminal: None,
     };
     input.send_exec(1, &ToGuest::Exec(beside)).unwrap();
-    let booted = boot(true, &[], &input);
+    let booted = boot(Compositor::Ours, &[], &input);
     let (status, stderr, stdout) = (booted.status, booted.stderr, booted.stdout);
     let marker = b"\nscreenshot ";
     let end = (stdout.windows(marker.len()))
@@ -197,7 +213,7 @@ fn the_init_starts_the_compositor_when_a_program_first_opens_the_display() {
 // spec(OS): An X11 app that connects while the compositor fails to start is refused.
 #[test]
 fn a_program_that_opens_the_display_is_refused_when_the_compositor_fails_to_start() {
-    let booted = boot(false, &["alone"], &Input::new([-1, -1]));
+    let booted = boot(Compositor::Missing, &["alone"], &Input::new([-1, -1]));
     let said = String::from_utf8_lossy(&booted.stdout);
     let (status, stderr) = (booted.status, booted.stderr);
     assert!(
@@ -212,4 +228,22 @@ fn a_program_that_opens_the_display_is_refused_when_the_compositor_fails_to_star
     // the display over TCP.
     assert!(!stderr.contains("lookup address"), "{stderr}");
     assert_eq!(said, "x11 2\nclient 101\n", "{stderr}");
+}
+
+// The kernel gives the init the console's terminal as its standard streams.
+// The serial port never interrupts, so the terminal never drains, and once a
+// page has gone there in all, the next write waits for good. XWayland's
+// keymap compiler warns on its standard error each time it starts, more on
+// some hosts than others, so the compositor's standard error must go
+// somewhere that never fills.
+#[test]
+fn a_compositor_that_writes_more_than_the_console_holds_still_answers() {
+    let booted = boot(Compositor::Probe, &["noisy"], &Input::new([-1, -1]));
+    let said = String::from_utf8_lossy(&booted.stdout);
+    let (status, stderr) = (booted.status, booted.stderr);
+    assert!(
+        matches!(status, Ok(Some(0))),
+        "{status:?}\n{said}\n{stderr}"
+    );
+    assert_eq!(said, "compositor wrote 65536\n", "{stderr}");
 }

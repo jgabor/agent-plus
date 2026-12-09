@@ -71,6 +71,10 @@ impl System for RealReap {
         Ok(())
     }
 
+    fn leave_console(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+
     fn stack_layers(&mut self) -> std::io::Result<()> {
         Ok(())
     }

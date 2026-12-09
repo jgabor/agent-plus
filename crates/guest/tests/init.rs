@@ -25,6 +25,11 @@ impl System for FakeSystem {
         Ok(())
     }
 
+    fn leave_console(&mut self) -> io::Result<()> {
+        self.log.push("leave console".to_string());
+        Ok(())
+    }
+
     fn stack_layers(&mut self) -> io::Result<()> {
         if self.stack_fails {
             return Err(io::Error::from_raw_os_error(2));
@@ -136,7 +141,7 @@ fn one_wake_reaps_every_exited_child() {
     run(&mut system, &mut channel).unwrap();
 
     assert_eq!(
-        system.log[6..],
+        system.log[7..],
         ["reap 10", "reap 11", "reap 12", "power off"]
     );
 }
@@ -158,7 +163,7 @@ fn the_host_is_not_heard_until_the_last_mount_is_done() {
 }
 
 #[test]
-fn the_layers_are_stacked_and_the_link_set_up_before_the_host_is_heard() {
+fn the_console_is_left_the_layers_stacked_and_the_link_set_up_before_the_host_is_heard() {
     let mut system = FakeSystem::default();
     let mut channel = FakeChannel::new(vec![Ok(Event::PowerOff)]);
 
@@ -167,7 +172,7 @@ fn the_layers_are_stacked_and_the_link_set_up_before_the_host_is_heard() {
     assert_eq!(system.log[..4], MOUNTED);
     assert_eq!(
         system.log[4..],
-        ["stack layers", "set up link", "power off"]
+        ["leave console", "stack layers", "set up link", "power off"]
     );
     assert_eq!(channel.reads, 1);
 }
@@ -183,7 +188,10 @@ fn a_failed_link_powers_off_before_the_host_is_heard() {
     let error = run(&mut system, &mut channel).unwrap_err();
 
     assert_eq!(error.raw_os_error(), Some(19));
-    assert_eq!(system.log[4..], ["stack layers", "power off"]);
+    assert_eq!(
+        system.log[4..],
+        ["leave console", "stack layers", "power off"]
+    );
     assert_eq!(channel.reads, 0);
 }
 
@@ -198,7 +206,7 @@ fn a_failed_stack_powers_off_before_the_host_is_heard() {
     let error = run(&mut system, &mut channel).unwrap_err();
 
     assert_eq!(error.raw_os_error(), Some(2));
-    assert_eq!(system.log[4..], ["power off"]);
+    assert_eq!(system.log[4..], ["leave console", "power off"]);
     assert_eq!(channel.reads, 0);
 }
 

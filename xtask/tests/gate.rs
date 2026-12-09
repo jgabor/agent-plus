@@ -226,14 +226,14 @@ fn clippy_configs(repository: &Path) -> BTreeSet<PathBuf> {
             "--others",
             "--exclude-standard",
         ])
-        .args(["--", "Cargo.toml", "*/Cargo.toml"])
         .current_dir(repository)
         .output()
         .unwrap();
     assert!(listed.status.success(), "{}", stderr(&listed));
     let packages: Vec<PathBuf> = (String::from_utf8(listed.stdout).unwrap())
         .split_terminator('\0')
-        .map(|manifest| repository.join(manifest))
+        .map(|path| repository.join(path))
+        .filter(|path| path.file_name().is_some_and(|name| name == "Cargo.toml"))
         .filter(|manifest| fs::read_to_string(manifest).is_ok_and(|m| m.contains("[package]")))
         .map(|manifest| manifest.parent().unwrap().to_path_buf())
         .collect();

@@ -241,7 +241,6 @@ fn answering_listener() -> u16 {
 }
 
 // spec(Sessions): A session is a run, and its ACP session ID is its run name.
-// spec(Sessions): `ap ps`, `ap logs`, `ap exec`, `ap stop`, `ap attach`, `ap diff`, `ap apply`, and `ap discard` take it as they take any run.
 // spec(Sessions): A session is neither headless nor interactive, even for an agent with a `PROMPT`.
 // spec(Sessions): Its harness starts in its own structured mode, takes one prompt after another, and stays open between turns.
 // spec(Sessions): A session never sends the agent's `PROMPT`.

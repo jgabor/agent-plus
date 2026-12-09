@@ -103,7 +103,11 @@ fn with_no_network_line_only_the_harness_hosts_resolve_and_connect() {
             "{host}"
         );
     }
-    for name in ["example.com", "metadata.google.internal", "host.ap.internal"] {
+    for name in [
+        "example.com",
+        "metadata.google.internal",
+        "host.ap.internal",
+    ] {
         assert!(!could_allow(&closed, HARNESS, name), "{name}");
     }
     for (name, address) in [
@@ -122,9 +126,15 @@ fn with_no_network_line_only_the_harness_hosts_resolve_and_connect() {
 fn without_a_bare_plus_a_plus_rule_allows_only_what_it_names() {
     for bare in ["", "NETWORK -\n"] {
         let lines = format!("{bare}NETWORK +example.com\nNETWORK +10.1.0.0/16\n");
-        assert!(allows(&lines, Some("www.example.com"), "93.184.215.14"), "{lines}");
+        assert!(
+            allows(&lines, Some("www.example.com"), "93.184.215.14"),
+            "{lines}"
+        );
         assert!(allows(&lines, None, "10.1.2.3"), "{lines}");
-        assert!(!allows(&lines, Some("example.net"), "93.184.215.14"), "{lines}");
+        assert!(
+            !allows(&lines, Some("example.net"), "93.184.215.14"),
+            "{lines}"
+        );
         assert!(!allows(&lines, None, "10.2.0.1"), "{lines}");
         assert_eq!(
             decided(&network(&lines), Some("example.net"), "93.184.215.14"),

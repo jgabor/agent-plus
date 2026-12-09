@@ -1092,10 +1092,7 @@ fn supervised(
     drop(command);
     let (mut worker, watcher) = started.map_err(|e| couldnt("start the merge", e))?;
     let group = watcher.group();
-    let seconds = env::var(TIMEOUT_OVERRIDE)
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(TIMEOUT_SECONDS);
+    let seconds = timeout_seconds();
     let watch = time_out(reports, group, seconds, run.clone());
     if run.is_some() {
         stop_before_the_slot(Arc::clone(&watch), group);
@@ -1124,6 +1121,14 @@ fn supervised(
         return Ok(process::ExitStatus::from_raw(1 << 8));
     }
     Ok(status)
+}
+
+/// The merge timeout, which a gate in a sandbox gets too.
+pub fn timeout_seconds() -> u64 {
+    env::var(TIMEOUT_OVERRIDE)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(TIMEOUT_SECONDS)
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1496,7 +1501,7 @@ pub fn fetch(root: &Path, branch: &str) -> Result<Fetched, Problem> {
 }
 
 /// The commit that the ref `name` names.
-fn resolve(root: &Path, name: &str) -> Result<String, Problem> {
+pub fn resolve(root: &Path, name: &str) -> Result<String, Problem> {
     Ok(base::git_text(root, &["rev-parse", name])?
         .trim()
         .to_string())

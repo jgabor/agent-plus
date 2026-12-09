@@ -1,0 +1,544 @@
+//! Runs `gate --sandbox` and `run --sandbox` against a fake `boat` on `PATH`,
+//! which records each call and plays back the service's answers, in a
+//! repository whose `origin` is a bare repository beside it. No test reaches
+//! boat.dev, and none finds the real `boat` on `PATH`.
+
+#![cfg(target_os = "linux")]
+
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+mod common;
+
+/// The fake `boat`. It records each call with its `BOAT_NO_UPDATE`, and
+/// answers from the files beside it. A file whose name ends in the number of
+/// the call, such as `fork-2` for the second fork, answers that call alone.
+/// An `exec` records its process id, as `exec-1.pid` for the first, and waits
+/// at the FIFO with its number, such as `hold-2`, if there is one. The first
+/// `exec` in a fork checks out `HEAD`, and the second runs the command.
+const BOAT: &str = r#"#!/bin/sh
+d="$(dirname "$0")"
+echo "${BOAT_NO_UPDATE-unset} $*" >> "$d/calls"
+count() {
+  n=$(($(cat "$d/$1.count" 2>/dev/null || echo 0) + 1))
+  echo "$n" > "$d/$1.count"
+}
+answer() {
+  if [ -f "$d/$1-$n" ]; then cat "$d/$1-$n"; else cat "$d/$1"; fi
+}
+case "$1" in
+  status) exit "$(cat "$d/status")" ;;
+  list) count list; answer list ;;
+  fork) count fork; answer fork; exit "$(answer fork.status)" ;;
+  exec)
+    count exec
+    echo $$ > "$d/exec-$n.pid"
+    answer exec
+    if [ -p "$d/hold-$n" ]; then read _ < "$d/hold-$n"; fi
+    exit "$(answer exec.status)" ;;
+  delete) ;;
+  *) echo "unexpected boat call: $*" >&2; exit 3 ;;
+esac
+"#;
+
+/// Two stopped sandboxes have the warm sandbox's name, and the newer one is
+/// warm. Neither the one with another name nor the running one counts.
+const LIST: &str = r#"{"pageInfo":{"hasMore":false,"limit":200,"nextCursor":null},"sandboxes":[
+{"id":"bx_other","name":"something-else","state":"stopped","createdAt":"2026-12-08T10:00:00.000Z"},
+{"id":"bx_old","name":"agent-plus-warm","state":"stopped","createdAt":"2026-12-07T03:00:00.000Z"},
+{"id":"bx_warm","name":"agent-plus-warm","state":"stopped","createdAt":"2026-12-08T03:00:00.000Z"},
+{"id":"bx_building","name":"agent-plus-warm","state":"running","createdAt":"2026-12-08T09:00:00.000Z"}]}
+"#;
+
+const FORK: &str = r#"{"event":"created","id":"bx_fork"}
+{"event":"state","id":"bx_fork","state":"provisioning"}
+{"event":"state","id":"bx_fork","state":"ready"}
+{"event":"ready","id":"bx_fork","state":"ready","url":"https://box.example"}
+"#;
+
+/// The command's output in the fork, in chunks that split its lines.
+const PRINTED: &str = r#"{"processId":7,"stderrOffset":0,"stdoutOffset":0,"type":"attached"}
+{"data":"pass flo","nextOffset":8,"type":"stdout"}
+{"data":"ors\n","nextOffset":12,"type":"stdout"}
+{"data":"lint: it said \"no\"\n","nextOffset":19,"type":"stderr"}
+{"data":"fail lint\n","nextOffset":22,"type":"stdout"}
+"#;
+
+/// What a lost fork says, as `boat` 1.0.129 said it.
+const LOST: &str = r#"{"error":"box_direct_failed","message":"HTTP error! status: 404","stderrOffset":0,"stdoutOffset":22,"type":"error"}
+"#;
+
+fn exited(code: u8) -> String {
+    format!(
+        "{{\"exitCode\":{code},\"signal\":null,\"status\":\"exited\",\"stderrOffset\":19,\"stdoutOffset\":22,\"type\":\"exit\"}}\n"
+    )
+}
+
+struct Repo {
+    root: PathBuf,
+    bin: PathBuf,
+    temp: PathBuf,
+}
+
+impl Repo {
+    /// A workspace on branch `1-work`, which is pushed to `origin`, as `main`
+    /// is, with the fake `boat` set to fork the warm sandbox, check out `HEAD`
+    /// there, and print [`PRINTED`] there, then exit 0.
+    fn new(name: &str) -> Repo {
+        let parent = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("sandbox")
+            .join(name);
+        if parent.exists() {
+            fs::remove_dir_all(&parent).unwrap();
+        }
+        let repo = Repo {
+            root: parent.join("repo"),
+            bin: parent.join("bin"),
+            temp: parent.join("temp"),
+        };
+        fs::create_dir_all(&repo.bin).unwrap();
+        fs::create_dir_all(repo.temp.join("home")).unwrap();
+        common::write_tool(&repo.bin.join("boat"), BOAT);
+        repo.answer("status", "0\n");
+        repo.answer("list", LIST);
+        repo.answer("fork", FORK);
+        repo.answer("fork.status", "0\n");
+        repo.answer("exec-1", &exited(0));
+        repo.answer("exec", &format!("{PRINTED}{}", exited(0)));
+        repo.answer("exec.status", "0\n");
+        common::write(
+            &repo.root,
+            "Cargo.toml",
+            "[workspace]\nmembers = []\nresolver = \"3\"\n",
+        );
+        common::write(&repo.root, ".gitignore", "/target\n");
+        let origin = parent.join("origin.git");
+        let origin = origin.to_str().unwrap();
+        repo.git(&["init", "-q", "--bare", "-b", "main", origin]);
+        repo.git(&["init", "-q", "-b", "main"]);
+        repo.git(&["remote", "add", "origin", origin]);
+        repo.commit("Start");
+        repo.git(&["push", "-q", "origin", "main"]);
+        repo.git(&["fetch", "-q", "origin"]);
+        repo.git(&["switch", "-q", "-c", "1-work"]);
+        common::write(&repo.root, "work.txt", "work\n");
+        repo.commit("Work");
+        repo.git(&["push", "-q", "origin", "1-work"]);
+        repo
+    }
+
+    /// Sets the fake `boat`'s answer `name`.
+    fn answer(&self, name: &str, content: &str) {
+        fs::write(self.bin.join(name), content).unwrap();
+    }
+
+    /// A command with a `PATH` that finds the fake `boat` first, and no other
+    /// `boat`, and a `HOME` of its own, where no `boat` is signed in.
+    fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+        let mut command = Command::new(program);
+        command
+            .current_dir(&self.root)
+            .env("PATH", without_boat(Some(&self.bin)))
+            .env("HOME", self.temp.join("home"))
+            .env("RUSTUP_HOME", common::rustup_home())
+            .env("CARGO_HOME", common::cargo_home())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .env_remove("BOAT_NO_UPDATE")
+            .env_remove("XTASK_MERGE_TIMEOUT_SECONDS")
+            .env_remove("XTASK_ACTIVITY_HELD")
+            .env_remove("XTASK_PLACE_HELD")
+            .env_remove("XTASK_PLACES")
+            .env_remove("CARGO_TARGET_DIR");
+        command
+    }
+
+    fn xtask(&self, args: &[&str]) -> Command {
+        let mut command = self.command(env!("CARGO_BIN_EXE_xtask"));
+        command.args(args);
+        command
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let output = self.command("git").args(args).output().unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+        stdout(&output).trim().to_string()
+    }
+
+    fn commit(&self, message: &str) {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "-m", message]);
+    }
+
+    /// Each call to the fake `boat`, as `BOAT_NO_UPDATE` and the arguments.
+    fn calls(&self) -> Vec<String> {
+        fs::read_to_string(self.bin.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// How the call that checks out `HEAD` in the fork ends: with `HEAD`,
+    /// and `origin/main` to compare it with.
+    fn checkout(&self) -> String {
+        let head = self.git(&["rev-parse", "HEAD"]);
+        let base = self.git(&["rev-parse", "origin/main"]);
+        format!(" sh {head} {base}")
+    }
+
+    /// The process id of the `exec` call `n`, once it has run so far.
+    fn exec_pid(&self, n: u32) -> String {
+        let pid = fs::read_to_string(self.bin.join(format!("exec-{n}.pid"))).unwrap();
+        pid.trim().to_string()
+    }
+
+    /// Whether this run took a place, a lock, or a target directory here,
+    /// each of which lives in one of these.
+    fn took_anything_here(&self) -> bool {
+        self.root.join(".git/xtask").exists() || self.root.join("target").exists()
+    }
+}
+
+/// `first`, then the toolchain and the caller's `PATH`, with no directory
+/// that holds a `boat`.
+fn without_boat(first: Option<&Path>) -> OsString {
+    let path = common::path(&[]);
+    let others = env::split_paths(&path).filter(|dir| !dir.join("boat").exists());
+    let dirs = first.map(Path::to_path_buf).into_iter().chain(others);
+    env::join_paths(dirs).expect("no directory on PATH holds a colon")
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// Asserts that each call turned off `boat`'s automatic update, and that the
+/// calls, without it, start as `expected` says, each call with the words
+/// given.
+fn assert_calls(calls: Vec<String>, expected: &[&str]) {
+    for call in &calls {
+        assert!(
+            call.starts_with("1 "),
+            "a call to `boat` had its automatic update on: {call}"
+        );
+    }
+    let calls: Vec<&str> = calls.iter().map(|call| &call[2..]).collect();
+    assert_eq!(calls.len(), expected.len(), "{calls:#?}");
+    for (call, expected) in calls.iter().zip(expected) {
+        assert!(call.starts_with(expected), "{call} isn't {expected}");
+    }
+}
+
+#[test]
+fn a_gate_in_a_fork_prints_what_it_printed_there_and_ends_as_it_ended() {
+    common::each(&[0, 1, 2], |&code| {
+        let repo = Repo::new(&format!("gate-{code}"));
+        repo.answer("exec", &format!("{PRINTED}{}", exited(code)));
+        let output = repo.xtask(&["gate", "--sandbox"]).output().unwrap();
+        let said = stderr(&output);
+        assert_eq!(output.status.code(), Some(i32::from(code)), "{said}");
+        assert_eq!(stdout(&output), "pass floors\nfail lint\n", "{said}");
+        assert!(said.contains("lint: it said \"no\"\n"), "{said}");
+        assert_calls(
+            repo.calls(),
+            &[
+                "status --check",
+                "list --filter s --json",
+                "fork bx_warm --no-env --no-snapshots --ttl 2100 --wait --json",
+                "exec bx_fork --timeout 0 --stream --json -- sh -c ",
+                "exec bx_fork --timeout 0 --stream --json -- sh -c ",
+                "delete bx_fork --yes --json",
+            ],
+        );
+        let calls = repo.calls();
+        assert!(calls[3].ends_with(&repo.checkout()), "{}", calls[3]);
+        assert!(calls[4].ends_with(" sh gate"), "{}", calls[4]);
+        assert!(!repo.took_anything_here(), "{said}");
+    });
+}
+
+#[test]
+fn a_run_in_a_fork_runs_xtask_run_there() {
+    let repo = Repo::new("run");
+    repo.answer("exec", &format!("{PRINTED}{}", exited(1)));
+    let output = repo
+        .xtask(&["run", "--sandbox", "cargo", "test", "--workspace"])
+        .output()
+        .unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(stdout(&output), "pass floors\nfail lint\n", "{said}");
+    assert_calls(
+        repo.calls(),
+        &[
+            "status --check",
+            "list --filter s --json",
+            "fork bx_warm ",
+            "exec bx_fork ",
+            "exec bx_fork ",
+            "delete bx_fork --yes --json",
+        ],
+    );
+    let calls = repo.calls();
+    assert!(calls[3].ends_with(&repo.checkout()), "{}", calls[3]);
+    let command = " sh run cargo test --workspace";
+    assert!(calls[4].ends_with(command), "{}", calls[4]);
+    assert!(!repo.took_anything_here(), "{said}");
+}
+
+#[test]
+fn a_worktree_with_changes_is_refused_before_any_fork() {
+    common::each(&["changed", "untracked"], |&change| {
+        let repo = Repo::new(&format!("refused-{change}"));
+        let file = if change == "changed" {
+            "work.txt"
+        } else {
+            "new.txt"
+        };
+        common::write(&repo.root, file, "more\n");
+        let output = repo.xtask(&["gate", "--sandbox"]).output().unwrap();
+        let said = stderr(&output);
+        assert_eq!(output.status.code(), Some(2), "{said}");
+        assert!(said.contains("commit and push them first"), "{said}");
+        assert_calls(repo.calls(), &[]);
+    });
+}
+
+#[test]
+fn a_head_that_github_doesnt_have_is_refused_before_any_fork() {
+    let repo = Repo::new("refused-unpushed");
+    common::write(&repo.root, "work.txt", "more\n");
+    repo.commit("More");
+    let output = repo
+        .xtask(&["run", "--sandbox", "cargo", "test"])
+        .output()
+        .unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(2), "{said}");
+    assert!(said.contains("push it first"), "{said}");
+    assert_calls(repo.calls(), &[]);
+}
+
+#[test]
+fn a_command_that_runs_out_of_the_merge_timeout_fails_and_doesnt_run_here() {
+    let repo = Repo::new("timeout");
+    // The command prints, and runs on.
+    repo.answer("exec", PRINTED);
+    common::fifo(&repo.bin.join("hold-2"));
+    let output = repo
+        .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
+        .env("XTASK_MERGE_TIMEOUT_SECONDS", "1")
+        .output()
+        .unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.contains("1 second timeout"), "{said}");
+    assert!(!stdout(&output).contains("here"), "{said}");
+    // The timeout can stop the command's `boat exec` before it records its
+    // call, so only the calls around it are certain.
+    let calls = (repo.calls().into_iter())
+        .filter(|call| !call.starts_with("1 exec bx_fork "))
+        .collect();
+    assert_calls(
+        calls,
+        &[
+            "status --check",
+            "list --filter s --json",
+            "fork bx_warm --no-env --no-snapshots --ttl 301 --wait --json",
+            "delete bx_fork --yes --json",
+        ],
+    );
+    // Or before it records its process id, or while it writes it.
+    if let Ok(exec) = fs::read_to_string(repo.bin.join("exec-2.pid"))
+        && !exec.trim().is_empty()
+    {
+        let exec = exec.trim();
+        assert!(!common::running(exec), "`boat exec` outlived its timeout");
+    }
+}
+
+#[test]
+fn a_fork_is_deleted_when_xtask_is_killed_while_its_command_runs() {
+    let repo = Repo::new("killed");
+    // The command prints, and runs on.
+    repo.answer("exec", PRINTED);
+    common::fifo(&repo.bin.join("hold-2"));
+    let mut xtask = repo
+        .xtask(&["gate", "--sandbox"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(xtask.stdout.take().unwrap());
+    let xtask = common::Ends(xtask);
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert_eq!(line, "pass floors\n");
+    // The `exec` recorded its process id before it printed.
+    let _exec = common::Killed(repo.exec_pid(2));
+    let killed = Command::new("kill")
+        .args(["-KILL", &xtask.0.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    common::wait_until("the fork outlived its xtask", || {
+        repo.calls()
+            .last()
+            .is_some_and(|call| call == "1 delete bx_fork --yes --json")
+    });
+}
+
+/// Runs `run --sandbox sh -c 'echo here'`, and asserts that it said why on
+/// stderr, ran here, and passed.
+fn assert_runs_here(repo: &Repo, path: OsString, why: &str) -> String {
+    let output = repo
+        .xtask(&["run", "--sandbox", "sh", "-c", "echo here"])
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(stdout(&output).ends_with("here\n"), "{said}");
+    assert!(said.contains(why), "{said}");
+    said
+}
+
+#[test]
+fn without_boat_the_command_runs_here() {
+    let repo = Repo::new("no-boat");
+    assert_runs_here(&repo, without_boat(None), "no `boat` on PATH");
+    assert_calls(repo.calls(), &[]);
+}
+
+#[test]
+fn when_boat_isnt_signed_in_the_command_runs_here() {
+    let repo = Repo::new("signed-out");
+    repo.answer("status", "1\n");
+    assert_runs_here(&repo, without_boat(Some(&repo.bin)), "signed in");
+    assert_calls(repo.calls(), &["status --check"]);
+}
+
+#[test]
+fn without_a_warm_sandbox_the_command_runs_here() {
+    let repo = Repo::new("no-warm");
+    repo.answer(
+        "list",
+        &LIST
+            .replace(
+                "\"bx_old\",\"name\":\"agent-plus-warm\"",
+                "\"bx_old\",\"name\":\"x\"",
+            )
+            .replace(
+                "\"bx_warm\",\"name\":\"agent-plus-warm\"",
+                "\"bx_warm\",\"name\":\"y\"",
+            ),
+    );
+    assert_runs_here(&repo, without_boat(Some(&repo.bin)), "agent-plus-warm");
+    assert_calls(repo.calls(), &["status --check", "list --filter s --json"]);
+}
+
+#[test]
+fn after_three_tries_to_fork_fail_the_command_runs_here() {
+    let repo = Repo::new("forks-fail");
+    for n in 1..=3 {
+        repo.answer(
+            &format!("list-{n}"),
+            &LIST.replace("bx_warm", &format!("bx_warm{n}")),
+        );
+        repo.answer(&format!("fork.status-{n}"), "1\n");
+    }
+    let refused =
+        "{\"code\":\"no_ready_machine\",\"error\":\"no machine is ready\",\"event\":\"error\"}\n";
+    repo.answer("fork", refused);
+    // The second try made a fork before it failed.
+    repo.answer(
+        "fork-2",
+        &format!("{{\"event\":\"created\",\"id\":\"bx_lost\"}}\n{refused}"),
+    );
+    let said = assert_runs_here(&repo, without_boat(Some(&repo.bin)), "3 tries");
+    assert!(said.contains("no machine is ready"), "{said}");
+    assert_calls(
+        repo.calls(),
+        &[
+            "status --check",
+            "list --filter s --json",
+            "fork bx_warm1 ",
+            "list --filter s --json",
+            "fork bx_warm2 ",
+            "delete bx_lost --yes --json",
+            "list --filter s --json",
+            "fork bx_warm3 ",
+        ],
+    );
+}
+
+#[test]
+fn a_fork_lost_before_its_command_ends_is_deleted_and_the_command_runs_here() {
+    let repo = Repo::new("lost");
+    repo.answer("exec", &format!("{PRINTED}{LOST}"));
+    repo.answer("exec.status", "1\n");
+    let said = assert_runs_here(&repo, without_boat(Some(&repo.bin)), "lost");
+    assert!(said.contains("HTTP error! status: 404"), "{said}");
+    assert_calls(
+        repo.calls(),
+        &[
+            "status --check",
+            "list --filter s --json",
+            "fork bx_warm ",
+            "exec bx_fork ",
+            "exec bx_fork ",
+            "delete bx_fork --yes --json",
+        ],
+    );
+}
+
+#[test]
+fn a_fork_that_cant_check_out_head_is_deleted_and_the_command_runs_here() {
+    let repo = Repo::new("no-checkout");
+    let refused = "{\"data\":\"fatal: not a git repository\\n\",\"type\":\"stderr\"}\n";
+    repo.answer("exec-1", &format!("{refused}{}", exited(128)));
+    repo.answer("exec.status-1", "128\n");
+    let said = assert_runs_here(&repo, without_boat(Some(&repo.bin)), "checkout of HEAD");
+    assert!(said.contains("fatal: not a git repository\n"), "{said}");
+    assert_calls(
+        repo.calls(),
+        &[
+            "status --check",
+            "list --filter s --json",
+            "fork bx_warm ",
+            "exec bx_fork ",
+            "delete bx_fork --yes --json",
+        ],
+    );
+}
+
+/// The gate here stops at its first check of the tools, because it can't
+/// run `RUSTC`, which no other step runs.
+#[test]
+fn a_gate_that_no_sandbox_runs_is_the_gate_here() {
+    let repo = Repo::new("gate-here");
+    repo.answer("status", "1\n");
+    let output = repo
+        .xtask(&["gate", "--sandbox"])
+        .env("RUSTC", "no-such-rustc")
+        .output()
+        .unwrap();
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(2), "{said}");
+    let why = said.find("signed in").expect(&said);
+    let here = said.find("couldn't run `no-such-rustc`").expect(&said);
+    assert!(why < here, "{said}");
+}

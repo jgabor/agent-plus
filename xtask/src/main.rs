@@ -26,6 +26,7 @@ mod refresh;
 mod remove;
 mod report;
 mod roadmap;
+mod sandbox;
 mod score;
 mod spec;
 mod testrun;
@@ -40,11 +41,15 @@ const USAGE: &str = "\
 usage: cargo xtask <command>
 
 commands:
-  gate             run the checks a change must pass
+  gate [--sandbox] run the checks a change must pass, here or in a fork of
+                   the warm boat.dev sandbox
   spec             check the spec quotes and waivers, without the tests
   score [--json]   run the tests, and print the scores
   gaps [--json]    list the failing steps, missed budgets, and unproven promises
-  run <command>    run a command under a shared hold of the activity lock
+  run [--sandbox] <command>
+                   run a command under a shared hold of the activity lock, or
+                   run `cargo xtask run <command>` in a fork of the warm
+                   sandbox
   places [--since <hours>]
                    print what held the test places in the last day, or hours,
                    and what holds them now
@@ -92,12 +97,14 @@ pub struct Problem(pub String);
 fn run(args: &[&str]) -> Result<Verdict, Problem> {
     match args {
         ["gate"] => gate::run(),
+        ["gate", "--sandbox"] => sandbox::gate(),
         ["spec"] => score::run_spec(),
         ["score"] => score::run(false),
         ["score", "--json"] => score::run(true),
         ["gaps"] => gaps::run(false),
         ["gaps", "--json"] => gaps::run(true),
         ["gaps", ..] => Err(Problem(format!("`gaps` takes only `--json`\n\n{USAGE}"))),
+        ["run", "--sandbox", command @ ..] => sandbox::run(command),
         ["run", command @ ..] => lock::run(command),
         ["places"] => lock::run_places(None),
         ["places", "--since", hours] => lock::run_places(Some(hours)),

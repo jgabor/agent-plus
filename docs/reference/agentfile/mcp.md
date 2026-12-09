@@ -1,0 +1,148 @@
+---
+title: MCP
+description: Register Model Context Protocol servers with the harness.
+weight: 15
+params:
+  spec: [sources, grants, build, plugin, mcp, network,
+    agents-calling-agents]
+---
+
+```
+MCP <source>
+MCP <name> <url>
+```
+
+`MCP` registers Model Context Protocol servers with the harness.
+
+| Phase | Repeatable |
+|---|---|
+| build | yes |
+
+## Example
+
+```
+MCP https://github.com/anthropics/claude-plugins-official/tree/main/external_plugins/github
+MCP example https://mcp.example.com/mcp
+```
+
+The first line registers the servers that the source declares. The second
+registers one remote server, named `example`.
+
+## Two forms
+
+- `MCP <source>` registers the servers declared in the
+  [source's](sources.md) `.mcp.json` or `mcp.json`. When the source has
+  both, `ap` reads the one native to the harness: `.mcp.json` for `claude`,
+  and `mcp.json` for `codex`. A `.mcp.json` with no `mcpServers` key is
+  read as the servers themselves.
+- `MCP <name> <url>` registers a remote server that speaks MCP over HTTP.
+  A server that needs a header goes in a `.mcp.json` instead, where the
+  header's value can name a [`SECRET`](secret.md) as `${VAR}`.
+
+## Where servers run
+
+- Every server runs in the guest, never on your host. To reach a server
+  that has to live on your host, connect to `host.ap.internal`, which a
+  `NETWORK` rule must allow (see [`NETWORK`](network.md#your-host)).
+- Commands such as `npx` and `uvx` use the OS's toolchains. The packages
+  they download at run time need `NETWORK` to allow the registry, and
+  aren't in the lockfile. Locking them at build time is proposed for
+  later.
+- The proxy carries the connections to a remote server, under `NETWORK`.
+  `ap build` suggests a rule for each remote server whose host the policy
+  denies.
+- The adapter writes the servers from `MCP`, and `ap`'s own, into a file
+  it manages, and points the harness at it, as with `--mcp-config` for
+  Claude Code. So a rebuild's changes reach a persisted home. When `ap`'s
+  own server would offer no tool, the adapter leaves it out.
+- The harness also loads the servers it finds on its own, as it does on
+  your host: a plugin's, a project's `.mcp.json` or Codex project
+  configuration, those kept in Claude Code's `.claude.json`, and claude.ai
+  connectors under a claude.ai sign-in. `NETWORK` applies to all of them.
+
+`ap`'s own server lets the agent call other agents, as
+[`POLICY`](policy.md) allows, and gives it computer-use tools in the
+`desktop` tier.
+
+## Variables in a server
+
+- A `${VAR}` in a server's configuration resolves against the guest's
+  environment, which holds the `ENV` values and the `SECRET` placeholders.
+- Codex expands no `${VAR}`, so the adapter gives Codex the variable's
+  name where Codex reads one from the environment: a stdio server's `env`
+  entry `X` whose value is `${X}`, a header whose value is `${VAR}`, and
+  a server's one `Authorization` header when it is `Bearer ${VAR}`. The
+  name is a letter or `_`, then letters, digits, and `_`. Any other
+  `${VAR}` gets a build warning, and stays as it is.
+- Keys outside what `ap` models, such as Claude Code's `headersHelper` and
+  `oauth`, are dropped, for Claude Code too.
+
+## A local source
+
+`ap build` captures the source's directory, and these refer to files in
+it:
+
+- A stdio server's `command` with a `/` that starts with neither `/` nor
+  `$` names a file in the directory. A bare name is looked up on `PATH`,
+  as the harness does.
+- An argument that is a relative path to a file in the directory names
+  that file, as in `"args": ["./dist/index.js"]`. Every other value is
+  written as it is, so `.` in `args` names the harness's working
+  directory.
+- A relative `cwd`, or one that starts with `${PLUGIN_ROOT}`, names a
+  directory in the source's directory, and the server starts there on both
+  harnesses. Claude Code ignores a `cwd`, so the adapter starts such a
+  server through `/bin/sh`, which changes to the directory first.
+- `${CLAUDE_PLUGIN_ROOT}` in a stdio server's `command`, `args`, or `env`
+  names the source's directory on both harnesses.
+
+Each `MCP` line with a local source has a data directory,
+`~/.local/share/ap/mcp/<id>`, where `<id>` is the first 16 hex digits of
+the SHA-256 of the source as written. So moving the line keeps the
+directory, and another source gets another one.
+
+- `ap build` makes it in the image, empty, and the agent owns it.
+- `${PLUGIN_DATA}` in a stdio server's `args`, `env`, or `cwd` names it on
+  both harnesses, and the adapter sets `PLUGIN_DATA` to it in the
+  server's environment. `ap build` makes a `cwd` inside it too.
+- It is in the agent's home, so [`PERSIST home`](persist.md) keeps what
+  the servers write there, through a rebuild too.
+
+## Defaults
+
+`MCP` has no default. Without it, the harness still has `ap`'s own server
+when it offers a tool, and the servers the harness finds on its own.
+
+## Errors
+
+- a server named `ap`, in any tier, because `ap`'s own server has that
+  name. The error names the server and its line.
+- a server that breaks its file's format. The error names the file and
+  the server.
+- a file with a key twice in one object, even a key `ap` doesn't read.
+  The error names the file and the key.
+- a relative `command` that leaves the source's directory, such as
+  `../tools/server`. The error names the server.
+- two components that the harness shows by the same name, from any
+  `PLUGIN`, `SKILL`, or `MCP` (see [`PLUGIN`](plugin.md#names))
+- with Codex, a server whose name the locked version of Codex won't start.
+  From Codex 0.152.0, a name is ASCII letters, digits, and `_-:@/.`.
+  Before it, a name is ASCII letters, digits, and `_-`.
+
+These are warnings, and errors with `ap build --strict`:
+
+- a server whose transport the harness doesn't have, `sse` or `ws` on
+  Codex. It isn't registered.
+- with Codex, a `${VAR}` that the adapter can't hand to Codex
+
+## Grant
+
+`MCP` asks for no grant of its own. A private source needs your git
+credentials, and a local source outside the
+[build context](paths.md#host-paths) needs your approval, as
+[Sources](sources.md) says. Both are
+[grants](../../get-started/concepts.md#grants).
+
+The agent reaches a remote server only where `NETWORK` allows.
+`NETWORK` is a grant, and a change that widens it makes a build ask
+again.

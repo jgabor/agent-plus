@@ -42,6 +42,7 @@ case "$1 $2" in
     echo "https://github.com/o/r/issues/$3#issuecomment-5" ;;
   "pr create") echo "https://github.com/o/r/pull/90" ;;
   "pr comment") cat >> "$d/pr-comment"; echo "https://github.com/o/r/pull/$3#issuecomment-6" ;;
+  "pr edit") cat > "$d/pr-body-$3" ;;
   "pr view")
     if [ ! -e "$d/pr.json" ]; then echo "no such PR" >&2; exit 1; fi
     case "$*" in

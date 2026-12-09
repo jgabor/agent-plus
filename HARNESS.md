@@ -1377,15 +1377,15 @@ to be staged: teach the reader first, and change the file in a later PR.
    section, as `spec 412 -> 417 of 812, journey 7 of 19, budgets 4 of 5`: the
    proven promises of the base's record, and then the new record's proven
    promises, promises, passing steps, steps, and budgets met, out of those
-   with a target. The section runs from its heading to the next heading, the
-   `<details>` fold, or a line that a program reads: a `Hill:`,
-   `Budget reason:`, or `Owner action:` line, or one that starts with a word
-   that makes GitHub close an issue, such as `Closes`. The score replaces
-   what is there. A body without the section gets it after the `## Change`
-   section, or at its end, and no other line changes. A proof that fails
-   leaves the body as it was. Post `xtask/gate` on the new head. `prepare`
-   stops here, and so does `land` if merging would accept something, so the
-   owner reads it.
+   with a target. The section runs from its heading to the next `#` or `##`
+   heading, the `<details>` fold, or a line that a program reads: a `Hill:`,
+   `Budget reason:`, or `Owner action:` line, or one with a word that makes
+   GitHub close the issue after it, as in `Closes #123`. The score replaces
+   what is there, in the body as GitHub has it then. A body without the
+   section gets it after the `## Change` section, or at its end, and no other
+   line changes. A proof that fails leaves the body as it was. Post
+   `xtask/gate` on the new head. `prepare` stops here, and so does `land` if
+   merging would accept something, so the owner reads it.
 7. Squash-merge with `--match-head-commit`, delete the branch, and release the
    slot.
 

@@ -293,7 +293,7 @@ fn sequence(
     println!("{command}: {}", downloads.show());
     record.seconds = Some(seconds);
     record.downloads = Some(downloads);
-    let scored = with_score(&pr.body, &score(&tree.path, &fetched.main, &record)?);
+    let score = score(&tree.path, &fetched.main, &record)?;
 
     if let Some(why) = again(|| changed_during_proof(&gh, &root, &scoring, &fetched.main))? {
         status.failed(&why);
@@ -331,10 +331,16 @@ fn sequence(
         // twice.
         again(|| hold_back(&gh, number, command, &accepted))?;
     }
-    // The score comes first too.
-    if scored != pr.body {
-        again(|| gh.edit_pr(number, &scored))?;
-    }
+    // The score comes first too. It goes in the body as it is now, so that
+    // an edit since the proof stays.
+    again(|| {
+        let body = gh.pull_request(number)?.body;
+        let scored = with_score(&body, &score);
+        if scored == body {
+            return Ok(());
+        }
+        gh.edit_pr(number, &scored)
+    })?;
     status.passed(&format!(
         "spec {} of {}, journey {} of {}",
         record.proven, record.promises, record.passing, record.steps
@@ -1604,21 +1610,26 @@ fn with_score(body: &str, score: &str) -> String {
 /// What starts a line of a PR's body that the merge reads.
 const READ: [&str; 3] = ["Hill:", "Budget reason:", "Owner action:"];
 
-/// The words that make GitHub close the issue they name.
+/// The words that make GitHub close the issue named after them.
 const CLOSING: [&str; 9] = [
     "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
 ];
 
-/// Whether a line of a PR's body ends the section above it: a heading, the
-/// fold, or a line that the merge or GitHub reads.
+/// Whether a line of a PR's body ends the section above it: a heading of the
+/// first or second level, the fold, or a line that the merge or GitHub reads.
+/// A `###` heading is part of its section.
 fn ends_a_section(line: &str) -> bool {
     let line = line.trim();
-    let word = line.split_whitespace().next().unwrap_or_default();
-    let word = word.trim_end_matches(':').to_ascii_lowercase();
-    line.starts_with('#')
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let closes = words.windows(2).any(|pair| {
+        let word = pair[0].trim_matches(|c: char| !c.is_ascii_alphabetic());
+        let issue = pair[1].contains('#') || pair[1].contains("/issues/");
+        issue && CLOSING.contains(&word.to_ascii_lowercase().as_str())
+    });
+    matches!(words.first(), Some(&("#" | "##")))
         || line.starts_with("<details")
         || READ.iter().any(|read| line.starts_with(read))
-        || CLOSING.contains(&word.as_str())
+        || closes
 }
 
 /// A detached worktree for the rebase and the gate, so that the merge leaves
@@ -2770,10 +2781,14 @@ mod tests {
                 "## Score\nS\n\nBudget reason: x.\nOwner action: #1\n",
             ),
             ("## Score\nold\nFixes: #7.\n", "## Score\nS\n\nFixes: #7.\n"),
+            (
+                "## Score\nold, which also (fixes o/r#12)\n",
+                "## Score\nS\n\nold, which also (fixes o/r#12)\n",
+            ),
             ("## Score\nold\n<details>\n", "## Score\nS\n\n<details>\n"),
             (
-                "## Score\nold\n#12 is next.\n",
-                "## Score\nS\n\n#12 is next.\n",
+                "## Score\nold\n### Old\nFixes the hang.\n#12 is old.\n## Review\n",
+                "## Score\nS\n\n## Review\n",
             ),
             ("P.\n\n## Score\nold\n\n", "P.\n\n## Score\nS\n"),
         ] {
@@ -2792,6 +2807,10 @@ mod tests {
             (
                 "## Change\nC.\nCloses #7.\n",
                 "## Change\nC.\n\n## Score\nS\n\nCloses #7.\n",
+            ),
+            (
+                "## Change\nFixes the hang.\n### Why\n#1990 shows it.\n# Decisions\n",
+                "## Change\nFixes the hang.\n### Why\n#1990 shows it.\n\n## Score\nS\n\n# Decisions\n",
             ),
             ("## Change\nC.", "## Change\nC.\n\n## Score\nS\n"),
             ("Closes #7.", "Closes #7.\n\n## Score\nS\n"),

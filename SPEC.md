@@ -2498,9 +2498,12 @@ attributes, because those can run commands.
     stands. When the agent's `HEAD` names no commit, or the commit your
     `HEAD` was at when the run started, and the agent left no files
     uncommitted, there is no branch. Your working tree, hooks, and config
-    are not touched. Neither are your `HEAD` and your index. If the branch
-    already exists, `ap apply` refuses the import, says so, and everything
-    stays pending.
+    are not touched. Neither are your `HEAD` and your index. An `ap apply`
+    stopped after it wrote the branch leaves it. A later `ap apply` of the
+    run takes the branch, as it stands, as the import while it names the
+    commit that the last `ap apply` to write it gave it. Otherwise, if the
+    branch already exists, `ap apply` refuses the import, says so, and
+    everything stays pending.
   - Before the agent's objects or the branch move in, `ap apply` writes the
     objects to a quarantine directory and runs your host's
     `git fsck --strict` on them, against your repository. It never runs

@@ -2782,6 +2782,10 @@ mod tests {
             ),
             ("## Score\nold\nFixes: #7.\n", "## Score\nS\n\nFixes: #7.\n"),
             (
+                "## Score\nold\nCloses https://github.com/o/r/issues/7\n",
+                "## Score\nS\n\nCloses https://github.com/o/r/issues/7\n",
+            ),
+            (
                 "## Score\nold, which also (fixes o/r#12)\n",
                 "## Score\nS\n\nold, which also (fixes o/r#12)\n",
             ),

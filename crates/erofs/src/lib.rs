@@ -110,12 +110,18 @@ impl From<io::Error> for Error {
     }
 }
 
+/// `path` as an error shows it, with each control character as
+/// `\u{<hex>}`, so that a name in a tree from a remote can't drive your
+/// terminal when the error is printed.
 fn show(path: &[u8]) -> String {
     if path.is_empty() {
-        ".".to_owned()
-    } else {
-        String::from_utf8_lossy(path).into_owned()
+        return ".".to_owned();
     }
+    let escape = |c: char| match c.is_control() {
+        true => format!("\\u{{{:x}}}", u32::from(c)),
+        false => c.to_string(),
+    };
+    String::from_utf8_lossy(path).chars().map(escape).collect()
 }
 
 const BLKSZBITS: u8 = 12;

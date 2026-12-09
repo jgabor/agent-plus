@@ -21,7 +21,7 @@ pub use format::format;
 mod grants;
 pub use grants::{
     Grants, Location, PathGrant, Widening, arguments as read_arguments, changes_direction,
-    printed as print_argument,
+    printable, printed as print_argument,
 };
 mod network;
 pub use network::{

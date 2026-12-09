@@ -44,10 +44,9 @@ use std::process::{Command, Output, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use agentfile::printable;
 use git::{Id, Kind, Repository};
 use graviola::hashing::sha2::Sha256Context;
-
-use crate::printable;
 
 /// The ref a source without one names: the remote's default branch.
 pub const DEFAULT: &str = "HEAD";

@@ -47,6 +47,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
+use std::fmt;
 use std::fs;
 use std::io::{self, Cursor, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -298,10 +299,19 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     .ok_or("ap: HOME isn't an absolute path, so there's no place for the store")?;
     let home = home.unwrap_or_default();
 
+    // A message about a line of the Agentfile, with what it quotes escaped
+    // as approval prompts escape it. So it stays one line, and nothing a
+    // source named can drive your terminal, or pass for a line of the
+    // approval prompt that follows.
+    let at = |line: usize, message: &dyn fmt::Display| {
+        format!(
+            "{shown}:{line}: {}",
+            agentfile::printable(&message.to_string())
+        )
+    };
     let report = |errors: Vec<Error>| {
-        let lines: Vec<String> = errors
-            .iter()
-            .map(|error| format!("{shown}:{}: {}", error.line, error.message))
+        let lines: Vec<String> = (errors.iter())
+            .map(|error| at(error.line, &error.message))
             .collect();
         lines.join("\n")
     };
@@ -312,7 +322,10 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             return Err(report(warnings.to_vec()));
         }
         for warning in warnings {
-            eprintln!("{shown}:{}: warning: {}", warning.line, warning.message);
+            eprintln!(
+                "{}",
+                at(warning.line, &format!("warning: {}", warning.message))
+            );
         }
         Ok(())
     };
@@ -406,7 +419,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         let directory = resolved
             .get(&share.source)
             .and_then(|host| host.is_dir())
-            .map_err(|error| format!("{shown}:{}: {error}", share.line))?;
+            .map_err(|error| at(share.line, &error))?;
         kinds.push(::store::Kind {
             source: share.source,
             directory,
@@ -419,7 +432,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     let lock_path = context.join("Agentfile.lock");
     let settle = |lock: &Lock, approving: &mut Approving| {
         settle_sources(&instructions, lock, &cache, approving).map_err(|(line, error)| match line {
-            Some(line) => format!("{shown}:{line}: {error}"),
+            Some(line) => at(line, &error),
             None => error,
         })
     };
@@ -438,7 +451,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                 .is_ok_and(|found| found.is_some())
         },
     )
-    .map_err(|error| format!("{shown}:{agent_line}: {error}"))?;
+    .map_err(|error| at(agent_line, &error))?;
     if sources_changed {
         lock.write(&lock_path)
             .map_err(|error| format!("ap: {error}"))?;
@@ -446,7 +459,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     let changed = changed || sources_changed;
     let codex = (lock.harness.as_ref()).filter(|locked| locked.harness == Harness::Codex);
     if let Some(error) = codex.and_then(|locked| ap::adapter::codex::unsupported(&locked.version)) {
-        return Err(format!("{shown}:{agent_line}: {error}"));
+        return Err(at(agent_line, &error));
     }
     if let Some(warning) = effort_warning(&instructions, &lock) {
         warn(&[warning])?;
@@ -477,9 +490,9 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                     plan(&instructions, &mut resolved, &cached, dir_name).map_err(report)?;
                 // Every source is settled now, so nothing is left out.
                 if let Some(line) = again.left_out {
-                    return Err(format!(
-                        "{shown}:{line}: the download cache doesn't hold the commit that was just fetched"
-                    ));
+                    let missing =
+                        "the download cache doesn't hold the commit that was just fetched";
+                    return Err(at(line, &missing));
                 }
                 // A remote `SKILL` that was left out can warn only now.
                 let new: Vec<Error> = (again.warnings.into_iter())
@@ -843,7 +856,10 @@ fn read_lock(path: &Path, context: &Path) -> Result<Lock, String> {
         .and_then(|mut file| file.read_to_end(&mut bytes))
         .map_err(|error| format!("ap: {shown}: {error}"))?;
     let text = String::from_utf8(bytes).map_err(|_| format!("ap: {shown} isn't UTF-8 text"))?;
-    Lock::read(&text).map_err(|error| format!("{shown}:{}: {}", error.line, error.message))
+    Lock::read(&text).map_err(|error| {
+        let message = agentfile::printable(&error.message);
+        format!("{shown}:{}: {message}", error.line)
+    })
 }
 
 /// Checks the Agentfile against the host, and plans its layers: the OS

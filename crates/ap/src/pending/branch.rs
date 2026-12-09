@@ -9,7 +9,7 @@
 //! only on your repository, and on the agent's objects once it has written
 //! them to a quarantine directory.
 
-use crate::printable;
+use agentfile::printable;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::OsStr;

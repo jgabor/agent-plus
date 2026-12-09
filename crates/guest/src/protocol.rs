@@ -191,6 +191,9 @@ pub enum Driver {
     /// The harness speaks ACP itself, and the driver passes the session's
     /// messages through, as [`crate::session`] says.
     PassThrough,
+    /// The harness is Claude Code, and the driver translates its
+    /// `stream-json` into ACP, as [`crate::claude`] says.
+    Claude,
 }
 
 impl Driver {
@@ -198,12 +201,14 @@ impl Driver {
     fn byte(self) -> u8 {
         match self {
             Driver::PassThrough => 1,
+            Driver::Claude => 2,
         }
     }
 
     fn from_byte(byte: u8) -> Result<Driver, ProtocolError> {
         match byte {
             1 => Ok(Driver::PassThrough),
+            2 => Ok(Driver::Claude),
             _ => Err(ProtocolError::Malformed),
         }
     }

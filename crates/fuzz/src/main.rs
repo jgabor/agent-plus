@@ -14,6 +14,7 @@ use guest::protocol::{
     Computer, FromCompositor, MAX_ACP, MAX_BODY, MAX_TEXT, ProtocolError, ToCompositor, ToGuest,
     ToHost,
 };
+use guest::session::Drive;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
@@ -3203,17 +3204,17 @@ fn pass_through_input(input: &str) -> (usize, bool) {
             Some(_) if passed.host_ended => continue,
             Some("!") => {
                 passed.host_ended = true;
-                driver.end()
+                driver.host_ended()
             }
             Some(message) => {
                 passed.host_sends(message);
-                driver.from_host(message.as_bytes())
+                driver.host_message(message.as_bytes())
             }
             None => {
                 passed.harness_says(line);
                 let (first, second) = line.as_bytes().split_at(line.len() / 2);
-                let mut sent = driver.from_harness(first);
-                sent.extend(driver.from_harness(&[second, b"\n"].concat()));
+                let mut sent = driver.harness_output(first);
+                sent.extend(driver.harness_output(&[second, b"\n"].concat()));
                 sent
             }
         };
@@ -3221,7 +3222,7 @@ fn pass_through_input(input: &str) -> (usize, bool) {
     }
     if !passed.host_ended {
         passed.host_ended = true;
-        passed.check(input, driver.end());
+        passed.check(input, driver.host_ended());
     }
     assert!(passed.ended || !passed.opened, "{input:?}");
     (passed.reached, passed.failed)

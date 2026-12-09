@@ -115,7 +115,7 @@ use crate::protocol::{
     Driver, EXEC_PORT, Exec, GuestFile, KEYS_PORT, MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT,
     ProtocolError, Size, Start, ToCompositor, ToGuest, ToHost,
 };
-use crate::session::{Out, PassThrough};
+use crate::session::{self, Drive, Out};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, PipeReader, PipeWriter, Read, Write};
@@ -1520,9 +1520,7 @@ fn run(
                 child.id(),
                 stopped,
             );
-            let driver = match driver {
-                Driver::PassThrough => PassThrough::new(&cwd),
-            };
+            let driver = session::start(driver, &cwd);
             session = Some((driver, passed, write_lines(child.stdin.take())));
         }
     }
@@ -1583,7 +1581,7 @@ fn write_lines(stdin: Option<ChildStdin>) -> Sender<Option<Vec<u8>>> {
 fn converse(
     received: &Receiver<Update>,
     channel: &mut impl Write,
-    (mut driver, mut sent): (PassThrough, Vec<Out>),
+    (mut driver, mut sent): (Box<dyn Drive>, Vec<Out>),
     passed: &Mutex<Option<SyncSender<Update>>>,
     to_harness: &Sender<Option<Vec<u8>>>,
     relays: Option<&Relays>,
@@ -1603,13 +1601,13 @@ fn converse(
             }
         }
         sent = match received.recv() {
-            Ok(Update::Output(ToHost::Stdout(output))) => driver.from_harness(&output),
+            Ok(Update::Output(ToHost::Stdout(output))) => driver.harness_output(&output),
             Ok(Update::Output(output)) => {
                 output.write(channel)?;
                 Vec::new()
             }
-            Ok(Update::Acp(Some(message))) => driver.from_host(&message),
-            Ok(Update::Acp(None)) => driver.end(),
+            Ok(Update::Acp(Some(message))) => driver.host_message(&message),
+            Ok(Update::Acp(None)) => driver.host_ended(),
             Ok(Update::Ended(ended)) => {
                 status = Some(ended?);
                 // The updates end once the forwarding threads finish.

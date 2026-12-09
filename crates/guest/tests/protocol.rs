@@ -239,6 +239,13 @@ fn session(message: ToGuest) -> ToGuest {
     ToGuest::Session(start, Driver::PassThrough)
 }
 
+fn claude(message: ToGuest) -> ToGuest {
+    let ToGuest::Start(start) = message else {
+        panic!("not a start");
+    };
+    ToGuest::Session(start, Driver::Claude)
+}
+
 fn in_terminal(message: ToGuest, rows: u16, columns: u16) -> ToGuest {
     let ToGuest::Start(start) = message else {
         panic!("not a start");
@@ -297,6 +304,7 @@ fn every_message_survives_the_wire() {
         ToGuest::Layout(u32::MAX),
         session(start(None)),
         session(without_files(without_authority(start(None)))),
+        claude(start(None)),
         ToGuest::Acp(br#"{"jsonrpc":"2.0","method":"session/cancel"}"#.to_vec()),
         ToGuest::Acp(Vec::new()),
         ToGuest::Acp(vec![b'x'; MAX_ACP]),
@@ -1381,7 +1389,7 @@ fn a_session_with_a_terminal_a_prompt_or_an_unknown_driver_is_refused() {
     for body in [
         [&[SESSION, 1][..], &prompted[5..]].concat(),
         [&[SESSION, 0][..], &wire_of(start(None))[5..]].concat(),
-        [&[SESSION, 2][..], &wire_of(start(None))[5..]].concat(),
+        [&[SESSION, 3][..], &wire_of(start(None))[5..]].concat(),
         vec![SESSION],
         vec![SESSION, 1],
     ] {

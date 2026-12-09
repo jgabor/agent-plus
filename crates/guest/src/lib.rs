@@ -1,6 +1,7 @@
 //! The guest's init: the work of PID 1 inside the microVM.
 
 pub mod agent;
+pub mod claude;
 pub mod linux;
 pub mod mcp;
 pub mod net;

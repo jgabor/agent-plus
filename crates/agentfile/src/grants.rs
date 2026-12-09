@@ -757,17 +757,25 @@ pub fn changes_direction(c: char) -> bool {
     )
 }
 
+/// `text` with each control character, bidirectional control, and
+/// whitespace other than a space as `\u{<hex>}`, as [`printed`] shows them,
+/// so that nothing a remote or an agent named can drive your terminal, or
+/// change how the text around it shows, when it is printed.
+pub fn printable(text: &str) -> String {
+    let mut escaped = String::new();
+    for c in text.chars() {
+        match hidden(c) {
+            true => escaped.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
+            false => escaped.push(c),
+        }
+    }
+    escaped
+}
+
 /// One argument as printed: escaped, and quoted when the argument reader
 /// needs it.
 pub fn printed(value: &str) -> String {
-    let mut escaped = String::new();
-    for c in value.chars() {
-        match c {
-            '\\' => escaped.push_str("\\\\"),
-            c if hidden(c) => escaped.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
-            c => escaped.push(c),
-        }
-    }
+    let escaped = printable(&value.replace('\\', "\\\\"));
     if !escaped.is_empty() && !escaped.contains([' ', '"']) {
         return escaped;
     }

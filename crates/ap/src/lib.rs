@@ -23,17 +23,6 @@ pub mod unified;
 #[cfg(target_os = "linux")]
 pub mod window;
 
-/// `text` with each control character escaped, so that nothing an agent or
-/// a remote named, such as a file, can drive your terminal when it is
-/// printed.
-pub(crate) fn printable(text: &str) -> String {
-    let escape = |c: char| match c.is_control() {
-        true => c.escape_default().to_string(),
-        false => c.to_string(),
-    };
-    text.chars().map(escape).collect()
-}
-
 /// Binds `port` on your host's `127.0.0.1` and listens on it, for a `PORT`
 /// line or a sign-in callback. A port that another program holds there, or
 /// on every address, fails with [`io::ErrorKind::AddrInUse`].

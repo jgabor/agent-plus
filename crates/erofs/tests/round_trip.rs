@@ -658,6 +658,19 @@ fn bad_names_modes_and_targets_are_refused() {
 }
 
 #[test]
+fn a_refused_path_prints_with_its_control_characters_escaped() {
+    // A name that sets your clipboard when a terminal prints it.
+    let link = Symlink {
+        mode: 0o777,
+        target: Vec::new(),
+    };
+    let err = refused(root_with(b"\x1b]52;c;eA==\x07", Node::Symlink(link)));
+    let shown = err.to_string();
+    assert!(!shown.contains(char::is_control), "{shown:?}");
+    assert!(shown.starts_with("\\u{1b}]52;c;eA==\\u{7}: "), "{shown:?}");
+}
+
+#[test]
 fn content_of_the_wrong_length_is_an_error() {
     for (size, data) in [(5, vec![1; 4]), (5, vec![1; 6])] {
         let root = root_with(

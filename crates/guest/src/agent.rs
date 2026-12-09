@@ -82,18 +82,21 @@
 //! compositor of, the init makes the desktop's Wayland socket before the
 //! harness starts, at [`DISPLAY`] in [`RUNTIME_DIRECTORY`], and names it in
 //! the harness's environment, so every command beside the harness has it
-//! too. It starts no compositor yet. When a program first connects, it
-//! accepts the connection, adds the rest of the guest's memory, and starts
-//! the compositor as `agent`, with the socket as its standard input and the
-//! connection as its standard output, and starts nothing else. `agent` owns the display and input
-//! devices, so the compositor can draw on and read them, and so can any
-//! other program of the agent's, which can keep the compositor from the
-//! display. When the compositor ends, the next connection starts it again.
-//! A compositor that fails takes the connection that started it along.
-//! The compositor starts XWayland, which serves X11 programs at
-//! [`X11_DISPLAY`], and the init names that display in the harness's
-//! environment too. XWayland binds its socket in [`X11_SOCKETS`], which the
-//! init makes, so the socket exists only while the compositor runs.
+//! too. It makes the socket of X11's display [`X11_DISPLAY`] in
+//! [`X11_SOCKETS`] too, and names that display in the environment. It
+//! starts no compositor yet. When a program first connects to either, it
+//! adds the rest of the guest's memory, and starts the compositor as
+//! `agent`, with the Wayland socket as its standard input, a Wayland
+//! connection, which it accepts, as its standard output, and the X11
+//! socket as descriptor 3, and starts nothing else. It accepts no X11
+//! connection, because XWayland, which the compositor starts, takes those
+//! from the socket. `agent` owns the display and input devices, so the
+//! compositor can draw on and read them, and so can any other program of
+//! the agent's, which can keep the compositor from the display. When the
+//! compositor ends, the init binds the X11 socket again, and the next
+//! connection to either starts it again. A compositor that fails takes the
+//! Wayland connection and the X11 socket along, with the connections that
+//! wait on it.
 //! Before the harness starts, the init also serves the built-in MCP server,
 //! as [`mcp`] says, and writes a random machine id at [`MACHINE_ID`], in
 //! place of what the root had there, so that a program can start a D-Bus
@@ -117,9 +120,11 @@ use std::fs::{self, File};
 use std::io::{self, IsTerminal, PipeReader, PipeWriter, Read, Write};
 use std::mem;
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt, chown, fchown};
+use std::os::unix::fs::{
+    FileExt, MetadataExt, OpenOptionsExt, PermissionsExt, chown, fchown, lchown, symlink,
+};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -197,9 +202,15 @@ const RANDOM_UUID: &str = "/proc/sys/kernel/random/uuid";
 /// The number of the X11 display that the compositor's XWayland serves,
 /// which `DISPLAY` names.
 pub const X11_DISPLAY: u32 = 0;
-/// Where XWayland binds its socket. Anyone may add a socket there, and only
+/// The descriptor that the compositor gets the socket of display
+/// [`X11_DISPLAY`] as, from the init.
+pub const X11_SOCKET_FD: RawFd = 3;
+/// Where X11's display sockets are. Anyone may add a socket there, and only
 /// its owner may remove it, as on any system with X11.
 const X11_SOCKETS: &str = "/tmp/.X11-unix";
+/// The directory that holds only `Xwayland`, a link to the compositor, which
+/// the compositor runs XWayland through, as it says.
+pub const XWAYLAND_DIRECTORY: &str = "/run/ap-xwayland";
 /// The display device that the compositor draws on.
 const DISPLAY_DEVICE: &str = "/dev/dri/card0";
 /// Where the keyboard and the pointer that the compositor reads are.
@@ -865,8 +876,11 @@ fn desktop(env: &mut Vec<(Vec<u8>, Vec<u8>)>) -> Result<bool, String> {
         .map_err(|error| format!("can't write {CHROMIUM_ACCESSIBILITY}: {error}"))?;
     let socket =
         display_socket().map_err(|error| format!("can't make the desktop's socket: {error}"))?;
+    let x11 = x11_socket().map_err(|error| format!("can't make X11's socket: {error}"))?;
+    xwayland_link(&compositor)
+        .map_err(|error| format!("can't link {XWAYLAND_DIRECTORY}/Xwayland: {error}"))?;
     name_display(env);
-    thread::spawn(move || start_on_connection(&socket, &compositor));
+    thread::spawn(move || start_on_connection(&socket, Some(x11), &compositor));
     Ok(true)
 }
 
@@ -965,6 +979,36 @@ fn display_socket() -> io::Result<UnixListener> {
     Ok(socket)
 }
 
+/// Binds the socket of display [`X11_DISPLAY`] in [`X11_SOCKETS`], in place
+/// of what is there, and gives it to `agent`. Smithay, in the compositor,
+/// replaces it with XWayland's own as XWayland starts, which it can do only
+/// to a socket of `agent`'s.
+fn x11_socket() -> io::Result<UnixListener> {
+    let path = Path::new(X11_SOCKETS).join(format!("X{X11_DISPLAY}"));
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let socket = UnixListener::bind(&path)?;
+    // Nothing of the agent's can swap the path meanwhile, because the
+    // socket is root's until here, in a directory where only its owner may
+    // remove it.
+    lchown(&path, Some(ID), Some(ID))?;
+    Ok(socket)
+}
+
+/// Makes [`XWAYLAND_DIRECTORY`], and in it `Xwayland`, a link to
+/// `compositor`, in place of what was there.
+fn xwayland_link(compositor: &Path) -> io::Result<()> {
+    make_directory(Path::new(XWAYLAND_DIRECTORY))?;
+    let link = Path::new(XWAYLAND_DIRECTORY).join("Xwayland");
+    match fs::remove_file(&link) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    symlink(compositor, link)
+}
+
 /// Makes the directory `path`, and the ones it is in, unless it is there,
 /// and refuses one that is a symlink, which would hand its target to the
 /// agent.
@@ -1033,19 +1077,25 @@ pub fn name_display(env: &mut Vec<(Vec<u8>, Vec<u8>)>) {
     );
 }
 
-/// Accepts a connection to `socket`, then adds the guest's memory, and runs
-/// `compositor` as `agent`, with the socket and that connection, until it
-/// ends. Then accepts the next. Each start takes one connection, which goes
-/// with a compositor that fails, so a compositor that can't start never
-/// starts again for nothing. When it can't be run at all, the init closes
-/// the socket, so no program waits for it.
-fn start_on_connection(socket: &UnixListener, compositor: &Path) {
+/// Waits for a connection to the Wayland socket `socket`, or to the X11
+/// socket `x11`, then adds the guest's memory, and runs `compositor` as
+/// `agent`, with both sockets, and the Wayland connection, which it
+/// accepts, until it ends. Then binds the X11 socket again, and waits for
+/// the next. Each start takes a Wayland connection, or the X11 socket with
+/// the connections that wait on it, which go with a compositor that fails,
+/// so a compositor that can't start never starts again for nothing. When it
+/// can't be run at all, the init closes the sockets, so no program waits
+/// for it.
+fn start_on_connection(socket: &UnixListener, mut x11: Option<UnixListener>, compositor: &Path) {
     loop {
-        // The compositor makes the socket non-blocking, so a connection is
-        // waited for here.
-        let first = readable_within(socket.as_fd(), linux::FOREVER).and_then(|_| socket.accept());
-        let first = match first {
-            Ok((first, _)) => first,
+        let ready = match &x11 {
+            Some(x11) => linux::readable([socket.as_fd(), x11.as_fd()]).map(|[wayland, _]| wayland),
+            None => readable_within(socket.as_fd(), linux::FOREVER),
+        };
+        // The compositor makes the Wayland socket non-blocking, so a
+        // connection is waited for above.
+        let first = match ready.and_then(|wayland| wayland.then(|| socket.accept()).transpose()) {
+            Ok(first) => first.map(|(first, _)| first),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
             Err(error) => {
                 eprintln!("ap: can't wait for the desktop's first program: {error}");
@@ -1064,7 +1114,15 @@ fn start_on_connection(socket: &UnixListener, compositor: &Path) {
                 .arg(compositor)
                 .env_clear()
                 .stdin(OwnedFd::from(socket))
-                .stdout(OwnedFd::from(first));
+                .stdout(first.map_or_else(Stdio::null, |first| OwnedFd::from(first).into()));
+            if let Some(x11) = x11.take() {
+                // SAFETY: the hook makes only calls that are safe between a
+                // fork and an exec, as `inherit_as` says. It holds the
+                // init's copy of the socket, which goes with the command.
+                unsafe {
+                    command.pre_exec(move || linux::inherit_as(x11.as_fd(), X11_SOCKET_FD));
+                }
+            }
             linux::spawn(&mut command)
         });
         let ended = started.map(|(_, ended)| drop(ended.recv()));
@@ -1073,6 +1131,9 @@ fn start_on_connection(socket: &UnixListener, compositor: &Path) {
             eprintln!("ap: can't start the compositor: {error}");
             return;
         }
+        x11 = (x11_socket())
+            .inspect_err(|error| eprintln!("ap: can't make X11's socket again: {error}"))
+            .ok();
     }
 }
 

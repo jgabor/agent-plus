@@ -116,7 +116,13 @@ ap attach --gui k3x9q2mf
 ```
 
 `ap attach --gui` connects your terminal to the run, and opens the window.
-`Ctrl-]` ends `ap attach`, and the run goes on.
+If the window can't open, `ap attach` says why, and stays attached.
+
+- Closing the window leaves `ap attach` attached.
+- `Ctrl-]` ends `ap attach`, and closes its window. The run goes on.
+- The window of `ap run --gui` and the window of each `ap attach --gui`
+  can be open at once. Each shows the same screen, and your pointer and
+  keys in each reach the desktop.
 
 ## Open the app in your browser
 

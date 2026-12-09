@@ -133,10 +133,13 @@ MCP ./notes-server
 ap build ~/agents/helper
 ```
 
-- **Network hints.** For each host that a plugin or MCP server declares,
-  and the network policy would deny, `ap build` suggests a rule for that
+- **Network hints.** `ap build` lists each host that a plugin or MCP
+  server declares, on a line such as `host mcp.example.com`. When the
+  network policy would deny the host, its line suggests a rule for that
   exact host, such as `NETWORK +mcp.context7.com`. It never adds one. Add
   the rules for hosts you trust, build again, and approve the wider policy.
+  A host that a variable stands for, as in `https://${MCP_HOST}/mcp`, isn't
+  listed, because only a run knows it.
 - **Warnings.** What the harness has no place for, such as a command or a
   subagent under Codex, is a build warning that names it.
   `ap build --strict` makes each warning an error.
@@ -154,7 +157,8 @@ Change `AGENT claude` to `AGENT codex`, and build again. The same lines
 install the same plugins, skills, and servers, written for Codex, and the
 warnings say what didn't carry over. Two plugins' MCP servers that share a
 name work under Claude Code, which shows each with its plugin's name, but
-are an error under Codex.
+are an error under Codex. So is a plugin's MCP server named `ap`, because
+the guest's own server has that name.
 
 ## Try a plugin of your own
 

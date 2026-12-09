@@ -984,7 +984,7 @@ impl<'s, 'a> Stack<'s, 'a> {
     ) -> Result<Result<Vec<Proof>, Failed>, Problem> {
         let budgets = bench::read_budgets(tree)?;
         let bencher = self.bencher.filter(|_| benched);
-        let measured = if benched {
+        let measured_base = if benched {
             ledger::measured_base(tree, self.top().gated, &self.main)?
         } else {
             None
@@ -1025,7 +1025,7 @@ impl<'s, 'a> Stack<'s, 'a> {
                 Some(under) => records.get(under),
                 None => self.base.as_ref(),
             };
-            let measured = measured.as_ref().filter(|_| bencher == Some(at));
+            let measured = measured_base.as_ref().filter(|_| bencher == Some(at));
             match compare_counts(&budgets, below, measured, record, level.scoring) {
                 Ok(fell) => {
                     let mut accepted = level.waiting.clone();

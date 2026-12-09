@@ -44,7 +44,12 @@
 //! abstract name, so the socket exists only while the compositor runs, and
 //! an XWayland that hasn't yet seen its compositor end holds nothing the
 //! next one needs.
-//! Override-redirect windows, such as an X11 app's menus, aren't shown.
+//!
+//! An X11 app's override-redirect windows, such as its menus and tooltips,
+//! are its popups. Each shows where X puts it as it maps, over its
+//! window, even when the window is raised, and stays there until it
+//! unmaps. It has no ID, so the tools don't list it, and a click on it
+//! leaves the keyboard where it was.
 #![cfg(target_os = "linux")]
 
 pub mod atspi;
@@ -69,6 +74,7 @@ use smithay::backend::renderer::buffer_dimensions;
 use smithay::backend::renderer::utils::{
     RendererSurfaceStateUserData, on_commit_buffer_handler, with_renderer_surface_state,
 };
+use smithay::desktop::space::RenderZindex;
 use smithay::desktop::{
     PopupKind, PopupManager, Space, Window, WindowSurface, WindowSurfaceType,
     find_popup_root_surface,
@@ -135,7 +141,8 @@ const REFRESH: i32 = 60_000;
 /// compositor tells its windows to draw.
 const FRAME: Duration = Duration::from_nanos(1_000_000_000_000 / REFRESH as u64);
 
-/// A window's ID, which its [`Window`]'s user data holds.
+/// A window's ID, which its [`Window`]'s user data holds. An X11 app's
+/// menu or tooltip has none.
 struct Id(u32);
 
 /// Whether a window had a buffer when the compositor last looked, which
@@ -1537,11 +1544,15 @@ impl State {
         self.in_frame = true;
     }
 
-    /// Raises the window under the pointer, and gives it the keyboard.
+    /// Raises the window under the pointer, and gives it the keyboard. An
+    /// X11 app's menu or tooltip takes neither.
     fn focus_under_pointer(&mut self) {
         let Some((window, _)) = self.space.element_under(self.cursor) else {
             return;
         };
+        if (window.x11_surface()).is_some_and(X11Surface::is_override_redirect) {
+            return;
+        }
         let window = window.clone();
         self.focus_window(&window);
     }
@@ -2070,7 +2081,15 @@ impl XwmHandler for State {
         self.add(Window::new_x11_window(x11));
     }
 
-    fn mapped_override_redirect_window(&mut self, _: XwmId, _: X11Surface) {}
+    /// An X11 app's menu or tooltip shows where X put it, with no ID. Its
+    /// z-index keeps it over the windows in the space, which sorts them by
+    /// it, so raising its window doesn't cover it.
+    fn mapped_override_redirect_window(&mut self, _: XwmId, x11: X11Surface) {
+        let at = x11.geometry().loc;
+        let window = Window::new_x11_window(x11);
+        window.override_z_index(RenderZindex::Overlay.into());
+        self.space.map_element(window, at, false);
+    }
 
     fn unmapped_window(&mut self, _: XwmId, x11: X11Surface) {
         self.unmap_x11(&x11);

@@ -829,6 +829,69 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
     );
 }
 
+// spec(OS): A window's popups, such as its menus and tooltips, show over it, where its app puts them.
+// spec(OS): A click on an X11 app's menu or tooltip leaves the keyboard where it was.
+#[test]
+fn an_x11_app_s_menu_shows_over_its_window_and_a_click_on_it_keeps_the_keyboard() {
+    let compositor = desktop::compositor(COMPOSITOR);
+    let client = fs::read(guest_binary::build("x11-client")).unwrap();
+    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
+    files.push(Entry::File {
+        path: "x11-client",
+        mode: 0o755,
+        contents: &client,
+    });
+    let (status, stdout, stderr) = boot(true, "x11-menu", &files, None);
+    let (answers, rest) = frames(&stdout, "answer");
+    assert_eq!(
+        (status, answers.len(), rest),
+        (Some(0), 4, &b""[..]),
+        "{}\n{stderr}",
+        String::from_utf8_lossy(&stdout)
+    );
+    let results: Vec<Value> = (answers.into_iter())
+        .map(|bytes| {
+            let (status, body) = answer(bytes);
+            assert_eq!(status, 200, "{body:?}");
+            at(&body, &["result"]).clone()
+        })
+        .collect();
+
+    // The menu, an override-redirect window, shows where the client put
+    // it, over the client's window, and partly past it, though focus
+    // raised the window after the menu opened.
+    assert_eq!(text(&results[0], &["content", "0", "text"]), SETTLED);
+    let png = STANDARD
+        .decode(text(&results[1], &["content", "0", "data"]))
+        .unwrap();
+    let (pixels, ..) = decoded(&png);
+    let mut expected = vec![0; (WIDTH * HEIGHT * 3) as usize];
+    for (x, y, width, height, color) in [
+        (0, 0, 300, 200, [0x33, 0x66, 0xcc]),
+        (250, 150, 200, 100, [0xcc, 0x66, 0x33]),
+    ] {
+        for row in y..y + height {
+            let at = ((row * WIDTH + x) * 3) as usize;
+            for pixel in expected[at..at + width as usize * 3].chunks_mut(3) {
+                pixel.copy_from_slice(&color);
+            }
+        }
+    }
+    assert_eq!(
+        first_difference(&pixels, &expected),
+        None,
+        "the first pixel that differs, as x and y\n{stderr}"
+    );
+
+    // A click on the menu leaves the keyboard with the client's window,
+    // and the menu isn't a window the tools list.
+    assert_eq!(text(&results[2], &["content", "0", "text"]), SETTLED);
+    assert_eq!(
+        listed(&results[3]),
+        ["1 x11-client x11-client 0 0 300 200 true"]
+    );
+}
+
 // spec(OS): | `batch` | `steps`, each a tool's name and its arguments | Runs the steps in order as one call, stops at the first that fails, and returns how many ran and the last one's result |
 // spec(OS): **Batched actions.** A sequence of clicks and keys runs in one call with one result, instead of a model round trip for each step.
 // spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.

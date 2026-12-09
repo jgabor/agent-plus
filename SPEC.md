@@ -1291,7 +1291,8 @@ when to draw its next frame no more often than that. The compositor draws no
 panel, no wallpaper, and no window decorations of its own. A new window opens
 inside the screen, at the size it asks for, with each side no longer than the
 screen's. New windows open at the screen's top left corner. A window's popups,
-such as its menus and tooltips, show over it, where its app puts them. The
+such as its menus and tooltips, show over it, where its app puts them. A
+click on an X11 app's menu or tooltip leaves the keyboard where it was. The
 tools' coordinates are screen pixels, counted from the top left corner.
 
 The VMM implements the pixel-level tools: screenshots, pointer, keyboard,

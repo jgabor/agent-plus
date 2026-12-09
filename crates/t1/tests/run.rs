@@ -3571,20 +3571,28 @@ fn claude_codes_state_trusts_the_directory_a_symlinked_working_directory_resolve
     );
     scratch.build("linked", &fake(&workdir));
     let (run, name, _) = start_reporting(&scratch, "linked", &[]);
-    let trusted: String = ["/", "/home", "/home/agent", "/home/agent/work"]
-        .into_iter()
-        .chain(["/home/agent/work/current", "/home/agent/work/repos"])
-        .chain(["/home/agent/work/repos/app"])
+    printed(
+        &scratch.exec(&name, &["cat", "/home/agent/.claude.json"], b""),
+        &prepared_state(&[
+            "/",
+            "/home",
+            "/home/agent",
+            "/home/agent/work",
+            "/home/agent/work/current",
+            "/home/agent/work/repos",
+            "/home/agent/work/repos/app",
+        ]),
+    );
+    drop(run);
+}
+
+/// The `.claude.json` a run prepares, which trusts each of `trusted`.
+fn prepared_state(trusted: &[&str]) -> String {
+    let trusted = (trusted.iter())
         .map(|path| format!("    \"{path}\": {{\n      \"hasTrustDialogAccepted\": true\n    }}"))
         .collect::<Vec<_>>()
         .join(",\n");
-    printed(
-        &scratch.exec(&name, &["cat", "/home/agent/.claude.json"], b""),
-        &format!(
-            "{{\n  \"hasCompletedOnboarding\": true,\n  \"projects\": {{\n{trusted}\n  }}\n}}\n"
-        ),
-    );
-    drop(run);
+    format!("{{\n  \"hasCompletedOnboarding\": true,\n  \"projects\": {{\n{trusted}\n  }}\n}}\n")
 }
 
 // spec(SECRET): A missing value makes the run fail, and the error names the secret.
@@ -4474,6 +4482,7 @@ fn auth_login_trusts_the_working_directory_in_a_kept_claude_json() {
 // once the harness keeps its own `.claude.json` there, it hides the one the
 // run writes before the shares are mounted.
 // spec(PERSIST): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says, and changes nothing else the file holds.
+// spec(PERSIST): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
 #[test]
 fn persist_home_trusts_the_working_directory_in_a_kept_claude_json() {
     let scratch = scratch("persist-home-trust");
@@ -4489,6 +4498,14 @@ fn persist_home_trusts_the_working_directory_in_a_kept_claude_json() {
     scratch.build("kept", &fake(&workdir));
     scratch.run(&["kept", "-p", PROMPT]);
     assert_eq!(fs::read_to_string(&kept).unwrap(), trusted_state());
+
+    // Where the agent deleted its own, the home keeps a whiteout, and the
+    // next run prepares one there.
+    scratch.build("kept", &fake("PERSIST home\n"));
+    scratch.run(&["kept", "-p", "delete .claude.json"]);
+    scratch.run(&["kept", "-p", PROMPT]);
+    let prepared = prepared_state(&["/", "/home", "/home/agent"]);
+    assert_eq!(fs::read_to_string(&kept).unwrap(), prepared);
 }
 
 // spec(PERSIST): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it |

@@ -22,7 +22,7 @@ pub use approvals::Approvals;
 pub use layers::{LayerLock, LayerWriter, Layers, WrittenLayer, hex, sha256};
 pub use runs::{
     Forward, Held, NAME_ALPHABET, NAME_LEN, PendingShare, Run, Runs, random_name, record_exit,
-    record_ports, valid_run_name,
+    record_ports, remove_tree, valid_run_name,
 };
 
 /// Compresses `data` into one zstd frame at a zstd level: `1` to `22`, or a

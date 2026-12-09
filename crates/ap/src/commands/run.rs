@@ -1273,7 +1273,7 @@ struct RunStates(Vec<PathBuf>);
 impl Drop for RunStates {
     fn drop(&mut self) {
         for dir in &self.0 {
-            let _ = fs::remove_dir_all(dir);
+            let _ = ::store::remove_tree(dir);
         }
     }
 }

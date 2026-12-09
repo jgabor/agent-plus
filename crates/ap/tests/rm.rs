@@ -38,7 +38,8 @@ struct Scratch {
 impl Scratch {
     fn new(name: &str) -> Scratch {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("rm").join(name);
-        let _ = fs::remove_dir_all(&root);
+        // A test that failed can leave a directory you can't write to.
+        let _ = store::remove_tree(&root);
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();
         common::seed_os(&home.join(".local/share/ap"));
@@ -240,6 +241,33 @@ fn rm_removes_the_agent_s_persisted_state_and_no_other() {
     scratch.ok_in(&scratch.root, &["rm", "gone"]);
     assert!(!store.join("state/gone").exists());
     assert_eq!(scratch.ap(&["rm", "gone"]).status.code(), Some(1));
+}
+
+// spec(ap rm): `ap rm <agent>` removes an agent and its persisted state.
+#[test]
+fn rm_removes_persisted_state_the_agent_made_read_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("read-only-state");
+    let store = scratch.store();
+    let dir = scratch.project("one", SIMPLE, "one");
+    scratch.build(&dir, SIMPLE_GRANTS);
+    // The share server applies the guest's modes on the host: Go makes each
+    // module it downloads read-only, and overlayfs makes its work directory
+    // with no permissions at all.
+    let home = ap::store::home(&store, "one").unwrap();
+    for (path, mode) in [
+        ("upper/go/pkg/mod/example.com/m@v1", 0o555),
+        ("work/work", 0),
+    ] {
+        let made = home.join(path);
+        fs::create_dir_all(&made).unwrap();
+        fs::write(made.join("file"), "").unwrap();
+        fs::set_permissions(&made, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    scratch.ok_in(&scratch.root, &["rm", "one"]);
+
+    assert!(!store.join("state/one").exists());
 }
 
 // spec(ap rm): While a run of the agent is active, `ap rm` keeps the agent's persisted state, as it keeps the run's log, and a later `ap rm <agent>` removes it.

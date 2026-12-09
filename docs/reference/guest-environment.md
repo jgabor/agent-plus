@@ -3,7 +3,7 @@ title: The guest environment
 description: What an agent finds in its microVM, including the ap MCP server.
 weight: 3
 params:
-  spec: [paths, run, questions, os, env, secret, seal, auth,
+  spec: [paths, run, sessions, questions, os, env, secret, seal, auth,
     guest-environment, agents-calling-agents]
 ---
 
@@ -58,7 +58,7 @@ full.
 
 The harness starts in the first of these that applies:
 
-1. the directory that `ap run --share` shares
+1. the directory that `ap run --share` shares, or a session's `cwd`
 2. the Agentfile's `WORKDIR`
 3. the Agentfile's only directory `SHARE` or `REPO`
 4. `/home/agent`
@@ -70,9 +70,9 @@ how each adapter marks it as trusted.
 ## The operating system
 
 The userland is Debian 13 ("trixie"). The kernel and the init are Agent+'s
-own, and there is no systemd. The OS image is read-only, and the agent's
-lockfile pins it. `ap update` moves the agent to a newer image, with the
-security fixes it has.
+own, and there is no systemd. The OS image is read-only, comes with each
+`ap` release, and the agent's lockfile pins it. Security fixes reach an
+agent when `ap update` moves it to an image that has them.
 
 `OS` picks one of three tiers, and the default is `desktop`:
 
@@ -98,7 +98,8 @@ In the `desktop` tier:
   agent makes a computer-use call, or a window opens with `--gui`. Until
   then, it takes disk space, and no memory.
 - It is one screen of 1280 by 800 pixels. X11 apps run through XWayland,
-  at display `:0`.
+  at display `:0`. An X11 app finds no display until the desktop has
+  started.
 - Chromium that the `launch` tool starts listens for DevTools on
   `127.0.0.1:9222`, where MCP browser tools in the guest can use it.
 
@@ -126,7 +127,7 @@ The harness finds these in its environment:
 | `HOME` | `/home/agent` |
 | `USER`, `LOGNAME` | Set by `ap` for every run, as `HOME` is |
 | `PATH` | Starts with the directories of `ap`'s own `xdg-open`, and in `standard` and `desktop`, of each toolchain |
-| `BROWSER` | `xdg-open`, through which the harness asks `ap` to open a URL on your host. `ap` asks you first, on `ap run`'s terminal, or in a session, through its client |
+| `BROWSER` | `xdg-open`, through which the harness asks `ap` to open an `https://` URL on your host. `ap` asks you first, on `ap run`'s terminal, or in a session, through its client. A headless run opens nothing |
 | `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` | In the `desktop` tier, the display's socket |
 | `DISPLAY` | In the `desktop` tier, XWayland's display, `:0` |
 | `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` | The certificate authority that `ap` makes for each run. `ap` also puts it in the system store and Chromium's policy. These variables are for the many tools that ignore the system store |
@@ -138,7 +139,8 @@ the agent sends it in an `Authorization` or `x-api-key` header, over TLS,
 to one of the secret's [bound hosts](glossary.md#bound-host), the
 [egress proxy](glossary.md#egress-proxy) swaps in the real value.
 Anywhere else, the placeholder stays as it is. With `AUTH key`, the
-harness's API key is a placeholder in the same way.
+harness's API key is a placeholder in the same way. With `AUTH token`, the
+agent reads the real token.
 
 The adapter sets more variables for its harness, such as Claude Code's
 `CLAUDE_CODE_SANDBOXED`, and its `CLAUDE_CONFIG_DIR` with `AUTH login`.
@@ -211,6 +213,8 @@ run calls through the server, and each run that those call.
 - A called run is a session. It stays open after it answers, so the
   caller can message it again. Only the run that started it can message or
   stop it, and it stops when that run ends.
+- A called run can't complete a sign-in, so a called agent that isn't
+  signed in ends with its harness's error.
 - A message to a run whose turn goes on is an error, and so is a message
   to a run that has stopped.
 - The `ap` process of the chain's first run starts every called run, so

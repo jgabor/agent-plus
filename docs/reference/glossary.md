@@ -51,9 +51,10 @@ the value in only on TLS connections to the secret's bound hosts. See the
 
 ## Build context
 
-The directory that holds the Agentfile. A relative host path resolves
-against it, and a host path outside it is a grant. See the paths entry in
-the [Agentfile reference](agentfile/_index.md).
+The directory that holds the Agentfile, or, when the Agentfile is a
+symlink, the directory of the file it links to. A relative host path
+resolves against it, and a host path outside it is a grant. See the paths
+entry in the [Agentfile reference](agentfile/_index.md).
 
 ## Build instruction
 
@@ -163,8 +164,9 @@ terminal. `ap run -i` makes a run with a prompt interactive too. See
 
 ## Layer
 
-One part of an image, made by one build instruction. The store keeps each
-layer once, by its content, and every agent that needs it shares it. See
+One part of an image. Each build instruction makes a layer of its own.
+The store keeps each layer once, by its content, and every agent that
+needs it shares it. See
 [Images and layers](../get-started/concepts.md#images-and-layers).
 
 ## Lockfile
@@ -249,7 +251,8 @@ entry in the [Agentfile reference](agentfile/_index.md).
 
 A run that a client of the control API, such as an editor, starts and
 drives. It takes one prompt after another, and stays open between turns.
-A called run is a session too. See [`ap` commands](cli/_index.md).
+It is neither headless nor interactive. A called run is a session too.
+See [`ap` commands](cli/_index.md).
 
 ## Share
 

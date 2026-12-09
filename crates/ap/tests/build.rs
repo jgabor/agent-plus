@@ -259,11 +259,6 @@ fn layer_lines(out: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The label of each layer in `lines`.
-fn labels(lines: &[(String, String)]) -> Vec<String> {
-    lines.iter().map(|(_, label)| label.clone()).collect()
-}
-
 /// Whether `image` holds `text` as one run of bytes, which is how an
 /// uncompressed EROFS image keeps a small file.
 fn holds(image: &[u8], text: &str) -> bool {
@@ -487,6 +482,9 @@ fn a_rebuild_with_nothing_changed_is_a_hit_and_writes_nothing() {
     let before = snapshot(&scratch.store());
 
     let second = layer_lines(&scratch.build(&dir, &[]));
+    let labels = |lines: &[(String, String)]| -> Vec<String> {
+        lines.iter().map(|(_, label)| label.clone()).collect()
+    };
     assert_eq!(labels(&second), labels(&first));
     assert!(
         second.iter().all(|(status, _)| status == "hit"),
@@ -529,7 +527,6 @@ fn rebuilt(out: &str) -> Vec<String> {
         .collect()
 }
 
-// spec(Build): **Layers.** The agent's lowest layers are those of its tier's OS image.
 // spec(Build): `AGENT` produces one layer, and so does each `ADD`, `REPO`, `SKILL`, `PLUGIN`, and `MCP <source>`.
 // spec(Build): `SYSTEM`, `PROMPT`, `MODEL`, `EFFORT`, `MODE`, and `COMPRESSION` produce no layer of their own.
 #[test]
@@ -551,33 +548,27 @@ fn which_instructions_produce_a_layer_of_their_own() {
     skill(&dir.join("review"));
     claude_plugin(&dir.join("lint"), Some("lint"));
     mcp_source(&dir.join("servers"), ".mcp.json", JOT_MCP);
-    let out = scratch.build(&dir, &[]);
+    // The layers the store records for the agent, lowest first.
+    let layers = || -> Vec<String> {
+        (scratch.agent("notes").layers.into_iter())
+            .map(|layer| layer.instruction)
+            .collect()
+    };
     let repo = format!("REPO {}", remote.url);
-    assert_eq!(
-        labels(&layer_lines(&out)),
-        [
-            "OS minimal",
-            "OS standard",
-            "AGENT claude:2.1.3",
-            "ADD ./a",
-            repo.as_str(),
-            "SKILL ./review",
-            "ADD ./b",
-            "PLUGIN ./lint",
-            "MCP ./servers",
-            "harness configuration",
-        ],
-        "{out}"
-    );
-    let pinned: Vec<String> = (ap::lock::pinned(Os::Standard).into_iter())
-        .map(|image| image.sha256)
-        .collect();
-    let layers = scratch.agent("notes").layers;
-    let lowest: Vec<String> = layers[..2]
-        .iter()
-        .map(|layer| layer.digest.clone())
-        .collect();
-    assert_eq!(lowest, pinned);
+    let each = [
+        "OS minimal",
+        "OS standard",
+        "AGENT claude:2.1.3",
+        "ADD ./a",
+        repo.as_str(),
+        "SKILL ./review",
+        "ADD ./b",
+        "PLUGIN ./lint",
+        "MCP ./servers",
+        "harness configuration",
+    ];
+    scratch.build(&dir, &[]);
+    assert_eq!(layers(), each);
 
     scratch.write_agentfile(
         &dir,
@@ -586,13 +577,8 @@ fn which_instructions_produce_a_layer_of_their_own() {
              MODEL opus\nEFFORT high\nMODE full\nCOMPRESSION 9\n{lines}"
         ),
     );
-    let settled = scratch.build(&dir, &[]);
-    assert_eq!(
-        labels(&layer_lines(&settled)),
-        labels(&layer_lines(&out)),
-        "{settled}"
-    );
-    assert_eq!(scratch.agent("notes").layers.len(), layers.len());
+    scratch.build(&dir, &[]);
+    assert_eq!(layers(), each);
 }
 
 // spec(Build): A layer is keyed by the instruction, its arguments, and its resolved inputs: commit SHAs, URL digests, and file hashes.
@@ -613,22 +599,19 @@ fn a_layer_is_built_again_when_its_instruction_an_argument_or_an_input_changes()
     let out = scratch.build(&dir, &[]);
     assert!(rebuilt(&out).is_empty(), "{out}");
 
-    // A file hash.
-    fs::write(dir.join("b"), "three").unwrap();
-    assert_eq!(rebuilt(&scratch.build(&dir, &[])), ["ADD ./b"]);
+    // The instruction, with the same arguments and files. No two
+    // instructions put their content in the same place, so the content
+    // changes too.
+    scratch.write_agentfile(&dir, &agentfile("ADD ./a /opt/a", "SKILL ./review"));
+    assert_eq!(rebuilt(&scratch.build(&dir, &[])), ["SKILL ./review"]);
 
     // An argument: the same file, from another path, to the same place. The
     // layer holds what it held, and is built again all the same.
     let before = layer_image(&scratch, "notes", "ADD ./a /opt/a");
     fs::write(dir.join("c"), "one").unwrap();
-    scratch.write_agentfile(&dir, &agentfile("ADD ./c /opt/a", "ADD ./review"));
+    scratch.write_agentfile(&dir, &agentfile("ADD ./c /opt/a", "SKILL ./review"));
     assert_eq!(rebuilt(&scratch.build(&dir, &[])), ["ADD ./c /opt/a"]);
     assert_eq!(layer_image(&scratch, "notes", "ADD ./c /opt/a"), before);
-
-    // The instruction, with the same arguments. No two instructions put
-    // their content in the same place, so the content changes too.
-    scratch.write_agentfile(&dir, &agentfile("ADD ./c /opt/a", "SKILL ./review"));
-    assert_eq!(rebuilt(&scratch.build(&dir, &[])), ["SKILL ./review"]);
 
     // A commit SHA, which `ap update` resolves again.
     remote.advance("three\n");
@@ -651,6 +634,10 @@ fn a_layer_is_built_again_when_its_instruction_an_argument_or_an_input_changes()
     );
     fs::write(&path, lock.replacen(&old, &new, 1)).unwrap();
     assert_eq!(rebuilt(&scratch.build(&dir, &[])), ["AGENT claude:2.1.3"]);
+
+    // A file hash.
+    fs::write(dir.join("b"), "three").unwrap();
+    assert_eq!(rebuilt(&scratch.build(&dir, &[])), ["ADD ./b"]);
 }
 
 // spec(Build): A final, small layer holds the harness configuration rendered from `SYSTEM`, `PROMPT`, and `MCP`, and from `MODE` for Claude Code and `PLUGIN` for Codex.
@@ -1446,6 +1433,7 @@ fn a_bad_lockfile_fails() {
 // spec(OS): `OS` chooses one of three curated operating system images.
 // spec(OS): The default is `desktop`.
 // spec(Build): A lockfile that records another tier's OS image, because `OS` changed, gets the image `ap` pins for the new tier.
+// spec(Build): **Layers.** The agent's lowest layers are those of its tier's OS image.
 #[test]
 fn each_tier_builds_on_the_layers_of_its_image() {
     let scratch = Scratch::new("os-tiers");

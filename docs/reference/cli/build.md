@@ -106,9 +106,25 @@ them. It prints the Agentfile's errors, and its warnings, such as what the
 adapter couldn't translate.
 
 It also lists the hosts that plugins and MCP servers declare, such as a
-remote MCP server's URL. For each one the network policy would deny, it
-suggests a rule for that exact host, such as `NETWORK +mcp.context7.com`.
-It never adds a rule itself.
+remote MCP server's URL. The list goes to standard output, after a line
+for each layer, with a line for each host in alphabetical order:
+
+```
+host mcp.context7.com, which NETWORK denies. Allow it with NETWORK +mcp.context7.com
+host mcp.example.com
+```
+
+- A host that the network policy would deny gets a rule for that exact
+  host on its line. Where no rule for the host alone would allow it, such
+  as under `NETWORK -mcp.context7.com`, its line says so.
+- A host on the guest's own loopback, such as `localhost`, gets no rule,
+  because a connection to it never leaves the guest.
+- A host that a variable stands for, as in `https://${MCP_HOST}/mcp`,
+  isn't listed, because only a run knows it. Neither is the host of a
+  server that the harness doesn't register, such as an `sse` server on
+  Codex.
+
+`ap build` never adds a rule itself.
 
 ## Exit status
 

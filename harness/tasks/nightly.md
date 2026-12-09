@@ -37,9 +37,10 @@ edit those issues.
    Leave out `gate` if the log has a line starting `nightly: filed #`,
    `nightly: picking up #`, or a line ending `already covers the failing
    gate`. The command has already filed that issue, so never file a second.
-   Then leave out `sandbox` too if the log has a line starting `sandbox: the
-   warm sandbox stays as it was, because the gate on main failed`, because
-   that is the same failure.
+   If the grep found `fail gate`, leave out `sandbox` too when the log has a
+   line starting `sandbox: the warm sandbox stays as it was, because the gate
+   on main failed`, because that is the same failure. A gate that fails only
+   in the sandbox keeps `sandbox`.
 
 5. For each step left, the issue's title is ``The nightly `<step>` step
    fails``. If no step failed but the exit wasn't 0, or the command was

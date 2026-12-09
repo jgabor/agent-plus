@@ -353,6 +353,163 @@ fn a_check_quoting_a_waived_unit_fails() {
     assert_eq!(stdout(&output), "spec 0 of 2\n");
 }
 
+/// `SPEC`, with `Two.` waived by a waiver inside its line.
+const WAIVED_TWO: &str = "# A\n\nOne. <!-- waived: term -->Two.\n\n## B\n\nThree.\n";
+
+#[test]
+fn a_waiver_inside_a_line_waives_the_sentence_after_it() {
+    let root = workspace("waived-inline", WAIVED_TWO, CHECK_ONE, &[]);
+    let output = xtask(&root, &["score"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "spec 1 of 2\n");
+}
+
+#[test]
+fn a_waiver_on_a_line_of_its_own_waives_the_first_sentence_after_it() {
+    let spec = "# A\n\n<!-- waived: intro -->\nOne. Two.\n\n## B\n\nThree.\n";
+    let lib = "// spec(A): Two.\n#[test]\nfn two() {}\n";
+    let root = workspace("waived-own-line", spec, lib, &[]);
+    let output = xtask(&root, &["score"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "spec 1 of 2\n");
+}
+
+/// A sentence is waived when a waiver beside it or a line of
+/// `harness/waived.txt` waives it, and when both do.
+#[test]
+fn a_waiver_and_a_line_of_waived_txt_waive_one_sentence() {
+    let root = with_waivers("waived-both", WAIVED_TWO, CHECK_ONE, "A\tTwo.\treason\n");
+    let output = xtask(&root, &["score"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "spec 1 of 2\n");
+}
+
+/// `cargo xtask spec` fails each SPEC.md, and names the line and the problem.
+#[track_caller]
+fn assert_waivers_fail(name: &str, specs: &[(&str, &str)]) {
+    for (index, (spec, finding)) in specs.iter().enumerate() {
+        let root = workspace(&format!("{name}-{index}"), spec, "", &[]);
+        let output = xtask(&root, &["spec"]);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{spec:?}: {}",
+            stderr(&output)
+        );
+        let finding = format!("spec: SPEC.md:{finding}");
+        assert!(
+            stderr(&output).contains(&finding),
+            "{spec:?}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn a_waiver_that_isnt_directly_before_a_sentence_fails() {
+    let misplaced = "this waiver isn't directly before a sentence";
+    let at = |line: usize| format!("{line}: {misplaced}");
+    assert_waivers_fail(
+        "waiver-misplaced",
+        &[
+            ("# A\n\n<!-- waived: term -->\n\nOne.\n", &at(3)),
+            ("# A\n\nOne <!-- waived: term -->more. Two.\n", &at(3)),
+            ("# A\n\nOne.\nTwo. <!-- waived: term -->\n", &at(4)),
+            ("# A\n\n<!-- waived: term -->\n## B\n\nOne.\n", &at(3)),
+            (
+                "# A\n\n<!-- waived: term -->\n| H |\n|---|\n| a |\n",
+                &at(3),
+            ),
+            ("# A\n\n| H |\n|---|\n| <!-- waived: term -->a |\n", &at(5)),
+            ("# A\n\n<!-- waived: term -->\nThese apply:\n", &at(3)),
+            ("# A\n\n<!-- waived: term -->\n*Proposed:* One.\n", &at(3)),
+            ("Stray. <!-- waived: term -->Text.\n\n# A\n\nOne.\n", &at(1)),
+        ],
+    );
+}
+
+/// A waiver on a line of its own ends the paragraph above it, so it would cut
+/// a sentence there in two, and change it.
+#[test]
+fn a_waiver_that_cuts_a_sentence_in_two_fails() {
+    assert_waivers_fail(
+        "waiver-cuts",
+        &[(
+            "# A\n\nThing one\n<!-- waived: term -->\nthing two.\n",
+            "4: this waiver isn't directly before a sentence",
+        )],
+    );
+}
+
+#[test]
+fn a_second_waiver_before_one_sentence_fails() {
+    assert_waivers_fail(
+        "waiver-second",
+        &[(
+            "# A\n\nOne. <!-- waived: term --><!-- waived: why -->Two.\n",
+            "3: this waiver isn't directly before a sentence",
+        )],
+    );
+}
+
+#[test]
+fn a_waiver_of_a_kind_not_on_the_list_fails() {
+    let kind = |line: usize, comment: &str| {
+        format!("{line}: the waiver `{comment}` names no kind on the list")
+    };
+    assert_waivers_fail(
+        "waiver-kind",
+        &[
+            (
+                "# A\n\nOne. <!-- waived: because -->Two.\n",
+                &kind(3, "<!-- waived: because -->"),
+            ),
+            (
+                "# A\n\n<!-- waived term -->\nOne.\n",
+                &kind(3, "<!-- waived term -->"),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_waiver_at_the_start_of_a_line_with_text_after_it_fails() {
+    let start = "a waiver at the start of a line with text after it";
+    assert_waivers_fail(
+        "waiver-start",
+        &[
+            (
+                "# A\n\nOne.\n<!-- waived: term -->Two.\n",
+                &format!("4: {start}"),
+            ),
+            (
+                "# A\n\n- <!-- waived: term -->One.\n",
+                &format!("3: {start}"),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_check_quoting_a_sentence_a_waiver_waives_fails() {
+    let lib = "// spec(A): Two.\n#[test]\nfn two() {}\n";
+    let root = workspace("waiver-marker-quoted", WAIVED_TWO, lib, &[]);
+    let output = xtask(&root, &["score"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    let finding = "this sentence under `A` is waived, so it isn't a promise: Two.";
+    assert!(stderr(&output).contains(finding), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "spec 0 of 2\n");
+}
+
+#[test]
+fn a_misplaced_waiver_fails_the_gate() {
+    let spec = "# A\n\nOne. Two. <!-- waived: term -->\n\n## B\n\nThree.\n";
+    let root = workspace("waiver-marker-gate", spec, CHECK_ONE, &[]);
+    let output = xtask(&root, &["gate"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(stdout(&output).contains("fail spec"), "{}", stdout(&output));
+}
+
 #[test]
 fn this_repository_merges_waivers_by_union() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

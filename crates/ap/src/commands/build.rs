@@ -438,7 +438,8 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     };
     let sources = settle(&lock, &mut approving)?;
     let sources_changed = sources != on_disk;
-    // The first plan used the lock's sources, which `ap update` forgot.
+    // Whether the sources settled differently from the lock the first plan
+    // used, which for `ap update` holds no source.
     let plan_stale = sources != lock.sources;
     lock.sources = sources;
     let changed = lock::settle(

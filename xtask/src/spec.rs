@@ -1,27 +1,48 @@
 //! Extracts the units of SPEC.md, by the rule in HARNESS.md.
 
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unit {
     pub heading: String,
     pub text: String,
+    /// The kind of its waiver, or `None` if it has none.
+    pub waived: Option<&'static str>,
+}
+
+/// The units of SPEC.md, and what is wrong with its waivers.
+#[derive(Debug)]
+pub struct Extracted {
+    pub units: Vec<Unit>,
+    /// Each waiver that waives no sentence, names no kind on the list, or
+    /// starts a line with text after it, by its line.
+    pub findings: Vec<(usize, String)>,
 }
 
 const MARKERS: [&str; 3] = ["*Proposed*", "*Proposed:*", "**Planned.**"];
 
-/// Returns the units that are promises or waivable, in document order.
-/// Marked units are left out.
-pub fn extract(spec: &str) -> Result<Vec<Unit>, String> {
+/// What a waiver, `<!-- waived: <kind> -->`, can say its sentence is.
+/// HARNESS.md says what each means.
+pub const KINDS: [&str; 9] = [
+    "advice", "example", "intro", "label", "pointer", "summary", "term", "vendor", "why",
+];
+
+const MISPLACED: &str = "this waiver isn't directly before a sentence. Put it on a line of its own above a paragraph or a list item, to waive its first sentence, or just before a sentence inside a line";
+const STARTS_LINE: &str = "a waiver at the start of a line with text after it turns that line into raw HTML. Put the waiver on a line of its own, or at the end of the line before";
+
+/// Returns the units that are promises or waived, in document order, and
+/// what is wrong with the waivers. Marked units are left out.
+pub fn extract(spec: &str) -> Result<Extracted, String> {
     extract_with(spec, false)
 }
 
 /// Returns every unit, marked or not, in document order.
 pub fn extract_all(spec: &str) -> Result<Vec<Unit>, String> {
-    extract_with(spec, true)
+    extract_with(spec, true).map(|extracted| extracted.units)
 }
 
-fn extract_with(spec: &str, keep_marked: bool) -> Result<Vec<Unit>, String> {
+fn extract_with(spec: &str, keep_marked: bool) -> Result<Extracted, String> {
     let lines: Vec<&str> = spec.lines().collect();
     let mut extractor = Extractor {
         keep_marked,
@@ -62,7 +83,7 @@ fn extract_with(spec: &str, keep_marked: bool) -> Result<Vec<Unit>, String> {
             extractor.flush();
             let next_is_separator = lines.get(index + 1).is_some_and(|l| is_separator(l));
             if !next_is_separator && !is_separator(line) {
-                extractor.block.push(trimmed);
+                extractor.push(trimmed, index);
                 extractor.flush_whole();
             }
         } else {
@@ -74,31 +95,74 @@ fn extract_with(spec: &str, keep_marked: bool) -> Result<Vec<Unit>, String> {
                     n.trim_start_matches('0') == "1" || extractor.block.is_empty() || left.is_some()
                 })
             });
+            // CommonMark reads a line that starts with a comment as raw HTML,
+            // which hides nothing only when the comment is all of it. That
+            // comment ends the paragraph before it.
+            if let Some((comment, rest)) = leading_waiver(item.map_or(body, |(item, _)| item)) {
+                if !rest.trim().is_empty() {
+                    extractor
+                        .findings
+                        .push((index + 1, STARTS_LINE.to_string()));
+                } else if item.is_none() {
+                    // A sentence that the waiver cut in two would change.
+                    if (extractor.block.last()).is_some_and(|line| !ends_sentence(line.trim_end()))
+                    {
+                        extractor.misplaced(index + 1);
+                    }
+                    extractor.flush();
+                    let kind = extractor.kind(comment, index + 1);
+                    extractor.pending = kind.map(|kind| Waiver {
+                        at: 0,
+                        line: index + 1,
+                        kind,
+                    });
+                    continue;
+                }
+            }
             if let Some((item, number)) = item {
-                extractor.flush();
+                // An empty block keeps the waiver on the line above.
+                if !extractor.block.is_empty() {
+                    extractor.flush();
+                }
                 extractor.marked_item = false;
                 extractor.in_item = true;
                 if let Some(number) = number {
                     extractor.numbered = Some(indent + number.len() + 2);
                 }
-                extractor.block.push(item);
+                extractor.push(item, index);
             } else {
                 if !extractor.block.is_empty() {
                     extractor.numbered = extractor.numbered.or(left);
                 }
-                extractor.block.push(body);
+                extractor.push(body, index);
             }
         }
     }
     extractor.flush();
-    Ok(extractor.units)
+    let mut findings = extractor.findings;
+    findings.sort();
+    Ok(Extracted {
+        units: extractor.units,
+        findings,
+    })
+}
+
+/// A waiver, and the sentence it waives: the one that starts at `at` in its
+/// block's text.
+struct Waiver {
+    at: usize,
+    line: usize,
+    kind: &'static str,
 }
 
 #[derive(Default)]
 struct Extractor<'a> {
     heading: Option<String>,
     block: Vec<&'a str>,
-    seen: HashSet<(String, String)>,
+    /// The line, from 1, that the current block starts on.
+    block_line: usize,
+    /// Each unit's index in `units`.
+    seen: HashMap<(String, String), usize>,
     units: Vec<Unit>,
     /// The current block began as a list item.
     in_item: bool,
@@ -107,45 +171,173 @@ struct Extractor<'a> {
     /// A marker earlier in this list item covers what follows it.
     marked_item: bool,
     keep_marked: bool,
+    /// A waiver on a line of its own, for the first sentence of the next block.
+    pending: Option<Waiver>,
+    findings: Vec<(usize, String)>,
 }
 
-impl Extractor<'_> {
-    fn take_text(&mut self) -> Option<String> {
-        let text = self.block.join(" ");
+impl<'a> Extractor<'a> {
+    fn push(&mut self, text: &'a str, index: usize) {
+        if self.block.is_empty() {
+            self.block_line = index + 1;
+        }
+        self.block.push(text);
+    }
+
+    /// The block's text, with the waivers taken out, and the waivers.
+    fn take_text(&mut self) -> Option<(String, Vec<Waiver>)> {
+        let lines = self.block.join("\n");
         self.block.clear();
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (text, mut waivers) = self.strip(&lines);
+        if let Some(pending) = self.pending.take() {
+            waivers.insert(0, pending);
+        }
         let marked = MARKERS.iter().any(|m| text.contains(m)) || self.marked_item;
         self.marked_item = marked && (self.in_item || self.marked_item);
         self.in_item = false;
-        (!text.is_empty() && (self.keep_marked || !marked)).then_some(text)
+        if text.is_empty() || (marked && !self.keep_marked) {
+            for waiver in waivers {
+                self.misplaced(waiver.line);
+            }
+            return None;
+        }
+        Some((text, waivers))
+    }
+
+    /// Takes each waiver out of a block's lines, before they are split, so
+    /// that no unit's text changes. Collapses the whitespace, and places each
+    /// waiver at the first word after it.
+    fn strip(&mut self, lines: &str) -> (String, Vec<Waiver>) {
+        let mut comments = Vec::new();
+        let mut after = 0;
+        for at in outside_code(lines) {
+            if at < after || lines.as_bytes()[at] != b'<' {
+                continue;
+            }
+            if let Some((comment, rest)) = leading_waiver(&lines[at..]) {
+                after = lines.len() - rest.len();
+                comments.push((at, after, comment));
+            }
+        }
+        let mut comments = comments.into_iter().peekable();
+        let mut text = String::new();
+        let mut waivers = Vec::new();
+        let mut waiting = Vec::new();
+        let mut space = false;
+        let mut after = 0;
+        for (at, c) in lines.char_indices() {
+            if at < after {
+                continue;
+            }
+            if let Some((_, end, comment)) = comments.next_if(|(start, ..)| *start == at) {
+                after = end;
+                let line = self.block_line + lines[..at].matches('\n').count();
+                waiting.extend(self.kind(comment, line).map(|kind| (line, kind)));
+            } else if c.is_whitespace() {
+                space = !text.is_empty();
+            } else {
+                if space {
+                    text.push(' ');
+                    space = false;
+                }
+                let at = text.len();
+                waivers.extend(
+                    waiting
+                        .drain(..)
+                        .map(|(line, kind)| Waiver { at, line, kind }),
+                );
+                text.push(c);
+            }
+        }
+        for (line, _) in waiting {
+            self.misplaced(line);
+        }
+        (text, waivers)
+    }
+
+    /// The kind that the waiver `comment`, on `line`, names. A kind not on
+    /// the list is a finding.
+    fn kind(&mut self, comment: &str, line: usize) -> Option<&'static str> {
+        let named = comment.trim().strip_prefix("waived:").map(str::trim);
+        let kind = KINDS.into_iter().find(|kind| Some(*kind) == named);
+        if kind.is_none() {
+            self.findings.push((
+                line,
+                format!(
+                    "the waiver `<!--{comment}-->` names no kind on the list. Write `<!-- waived: <kind> -->`, where the kind is one of {}",
+                    KINDS.join(", ")
+                ),
+            ));
+        }
+        kind
+    }
+
+    fn misplaced(&mut self, line: usize) {
+        self.findings.push((line, MISPLACED.to_string()));
     }
 
     /// Ends a paragraph or list item, which holds any number of sentences.
     fn flush(&mut self) {
-        if let Some(text) = self.take_text() {
-            for sentence in sentences(&text) {
-                self.add(sentence);
+        let Some((text, waivers)) = self.take_text() else {
+            return;
+        };
+        let mut waivers = waivers.into_iter().peekable();
+        for (start, sentence) in sentences(&text) {
+            let mut here: Option<Waiver> = None;
+            while let Some(waiver) = waivers.next_if(|waiver| waiver.at <= start) {
+                if waiver.at != start {
+                    self.misplaced(waiver.line);
+                } else if let Some(earlier) = here.replace(waiver) {
+                    self.misplaced(earlier.line);
+                }
             }
+            let kind = here.as_ref().map(|waiver| waiver.kind);
+            if !self.add(sentence.to_string(), kind)
+                && let Some(waiver) = here
+            {
+                self.misplaced(waiver.line);
+            }
+        }
+        for waiver in waivers {
+            self.misplaced(waiver.line);
         }
     }
 
     /// Ends a table row, which is one unit however many full stops it has.
+    /// The row starts with `|`, so no waiver is directly before it.
     fn flush_whole(&mut self) {
-        if let Some(text) = self.take_text() {
-            self.add(text);
+        if let Some((text, waivers)) = self.take_text() {
+            for waiver in waivers {
+                self.misplaced(waiver.line);
+            }
+            self.add(text, None);
         }
     }
 
-    fn add(&mut self, text: String) {
+    /// Adds a unit, or waives the one it repeats. Says whether `text` is a
+    /// unit.
+    fn add(&mut self, text: String, waived: Option<&'static str>) -> bool {
         let Some(heading) = &self.heading else {
-            return;
+            return false;
         };
-        if !text.ends_with(':') && self.seen.insert((heading.clone(), text.clone())) {
-            self.units.push(Unit {
-                heading: heading.clone(),
-                text,
-            });
+        if text.ends_with(':') {
+            return false;
         }
+        match self.seen.entry((heading.clone(), text.clone())) {
+            Entry::Occupied(seen) => {
+                let unit = &mut self.units[*seen.get()];
+                unit.waived = unit.waived.or(waived);
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(self.units.len());
+                self.units.push(Unit {
+                    heading: heading.clone(),
+                    text,
+                    waived,
+                });
+            }
+        }
+        true
     }
 }
 
@@ -334,35 +526,64 @@ pub fn closing_run(bytes: &[u8], from: usize, length: usize) -> Option<usize> {
     None
 }
 
-/// Splits after `.`, `?`, or `!` followed by a space, outside code spans.
-fn sentences(text: &str) -> Vec<String> {
+/// The offset of each byte of `text` outside code spans, past each backslash
+/// escape.
+fn outside_code(text: &str) -> impl Iterator<Item = usize> + '_ {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while at < bytes.len() {
+            match bytes[at] {
+                b'\\' => at += 2,
+                b'`' => {
+                    let run = backticks(&bytes[at..]);
+                    at = closing_run(bytes, at + run, run).unwrap_or(at + run);
+                }
+                _ => {
+                    at += 1;
+                    return Some(at - 1);
+                }
+            }
+        }
+        None
+    })
+}
+
+/// Splits after `.`, `?`, or `!` followed by a space, outside code spans, and
+/// gives each sentence with its offset.
+fn sentences(text: &str) -> Vec<(usize, &str)> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut start = 0;
-    let mut at = 0;
-    while at < bytes.len() {
-        if bytes[at] == b'\\' {
-            at += 2;
-            continue;
-        }
-        if bytes[at] == b'`' {
-            let run = backticks(&bytes[at..]);
-            at = closing_run(bytes, at + run, run).unwrap_or(at + run);
-            continue;
-        }
+    for at in outside_code(text) {
         if matches!(bytes[at], b'.' | b'?' | b'!') && bytes.get(at + 1) == Some(&b' ') {
             let sentence = &text[start..=at];
-            if !sentence.ends_with("e.g.") && !sentence.ends_with("i.e.") {
-                out.push(sentence.to_string());
+            if ends_sentence(sentence) {
+                out.push((start, sentence));
                 start = at + 2;
             }
         }
-        at += 1;
     }
     if start < text.len() {
-        out.push(text[start..].to_string());
+        out.push((start, &text[start..]));
     }
     out
+}
+
+/// Whether `text` ends with the end of a sentence: `.`, `?`, or `!`, but not
+/// `e.g.` or `i.e.`.
+fn ends_sentence(text: &str) -> bool {
+    text.ends_with(['.', '?', '!']) && !text.ends_with("e.g.") && !text.ends_with("i.e.")
+}
+
+/// What a waiver that starts `text` says between `<!--` and `-->`, and the
+/// text after it. A comment is a waiver when it starts with `waived`.
+fn leading_waiver(text: &str) -> Option<(&str, &str)> {
+    let (comment, rest) = text.strip_prefix("<!--")?.split_once("-->")?;
+    comment
+        .trim_start()
+        .starts_with("waived")
+        .then_some((comment, rest))
 }
 
 #[cfg(test)]
@@ -422,7 +643,25 @@ mod tests {
     }
 
     fn texts(spec: &str) -> Vec<String> {
-        extract(spec).unwrap().into_iter().map(|u| u.text).collect()
+        extract(spec)
+            .unwrap()
+            .units
+            .into_iter()
+            .map(|u| u.text)
+            .collect()
+    }
+
+    fn waived(spec: &str) -> Vec<(String, Option<&'static str>)> {
+        let extracted = extract(spec).unwrap();
+        assert_eq!(extracted.findings, []);
+        let units = extracted.units.into_iter();
+        units.map(|unit| (unit.text, unit.waived)).collect()
+    }
+
+    /// The line of each finding.
+    fn findings(spec: &str) -> Vec<usize> {
+        let found = extract(spec).unwrap().findings.into_iter();
+        found.map(|(line, _)| line).collect()
     }
 
     #[test]
@@ -437,7 +676,7 @@ mod tests {
     #[test]
     fn a_unit_belongs_to_the_nearest_heading() {
         let spec = "# A\n\nOne.\n\n## B\n\nTwo.\n";
-        let units = extract(spec).unwrap();
+        let units = extract(spec).unwrap().units;
         assert_eq!(units[0].heading, "A");
         assert_eq!(units[1].heading, "B");
     }
@@ -619,6 +858,122 @@ mod tests {
         assert_eq!(texts(spec), ["Yes.", "Also yes."]);
     }
 
+    fn unit(text: &str, waived: Option<&'static str>) -> (String, Option<&'static str>) {
+        (text.to_string(), waived)
+    }
+
+    #[test]
+    fn a_waiver_inside_a_line_waives_the_sentence_after_it() {
+        let spec = "# A\n\nOne. <!-- waived: term -->Two. Three.\n";
+        assert_eq!(
+            waived(spec),
+            [
+                unit("One.", None),
+                unit("Two.", Some("term")),
+                unit("Three.", None)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_waiver_on_a_line_of_its_own_waives_the_first_sentence_after_it() {
+        let spec = "# A\n\nOne.\n<!-- waived: intro -->\nTwo. Three.\n\n<!-- waived: advice -->\n- Four.\n- Five.\n";
+        assert_eq!(
+            waived(spec),
+            [
+                unit("One.", None),
+                unit("Two.", Some("intro")),
+                unit("Three.", None),
+                unit("Four.", Some("advice")),
+                unit("Five.", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_waived_sentence_keeps_its_text() {
+        let plain = "# A\n\nOne. Two\nwraps. Three.\n\n- Four.\n\n> Five.\n";
+        let spec = "# A\n\nOne. <!-- waived: why -->Two\nwraps. <!-- waived: term -->\nThree.\n\n<!-- waived: intro -->\n- Four.\n\n> <!-- waived: vendor -->\n> Five.\n";
+        assert_eq!(texts(spec), texts(plain));
+        let kinds: Vec<_> = waived(spec).into_iter().map(|(_, kind)| kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                None,
+                Some("why"),
+                Some("term"),
+                Some("intro"),
+                Some("vendor")
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_comment_that_starts_with_waived_is_a_waiver() {
+        let spec = "# A\n\nOne <!-- note -->here. Then `<!-- waived: term -->` stays.\n";
+        assert_eq!(
+            waived(spec),
+            [
+                unit("One <!-- note -->here.", None),
+                unit("Then `<!-- waived: term -->` stays.", None)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_waiver_of_a_repeated_sentence_waives_its_one_unit() {
+        let spec = "# A\n\nSame.\n\n<!-- waived: term -->\nSame.\n";
+        assert_eq!(waived(spec), [unit("Same.", Some("term"))]);
+    }
+
+    #[test]
+    fn a_waiver_directly_before_no_sentence_is_a_finding() {
+        let spec = "# A\n\n<!-- waived: term -->\n\nOne <!-- waived: term -->more.\nTwo. <!-- waived: term -->\n\n<!-- waived: term -->\n## B\n\n<!-- waived: term -->\nThese:\n\n<!-- waived: term -->\n**Planned.** Later.\n\n<!-- waived: term -->\n| H |\n|---|\n| <!-- waived: term -->a |\n";
+        assert_eq!(findings(spec), [3, 5, 6, 8, 11, 14, 17, 20]);
+        let found = extract(spec).unwrap().findings;
+        assert!(found.iter().all(|(_, finding)| finding == MISPLACED));
+        assert_eq!(texts(spec), ["One more.", "Two.", "| a |"]);
+    }
+
+    /// A waiver on a line of its own ends the paragraph before it, as in
+    /// CommonMark, so a sentence that it cut in two would change.
+    #[test]
+    fn a_waiver_on_a_line_of_its_own_comes_after_the_end_of_a_sentence() {
+        let spec = "# A\n\nThing one\n<!-- waived: term -->\nthing two. Three.\n\nSee e.g.\n<!-- waived: term -->\nFoo.\n\nOne.\n<!-- waived: term -->\nTwo.\n";
+        assert_eq!(findings(spec), [4, 8]);
+    }
+
+    #[test]
+    fn a_second_waiver_before_one_sentence_is_a_finding() {
+        let spec = "# A\n\nOne. <!-- waived: term --><!-- waived: why -->Two.\n";
+        assert_eq!(findings(spec), [3]);
+    }
+
+    #[test]
+    fn a_waiver_at_the_start_of_a_line_with_text_after_it_is_a_finding() {
+        let spec = "# A\n\nOne.\n<!-- waived: term -->Two.\n\n- <!-- waived: term -->Three.\n";
+        let found = extract(spec).unwrap().findings;
+        let lines: Vec<_> = found.iter().map(|(line, _)| *line).collect();
+        assert_eq!(lines, [4, 6]);
+        assert!(found.iter().all(|(_, finding)| finding == STARTS_LINE));
+    }
+
+    #[test]
+    fn a_waiver_of_a_kind_not_on_the_list_is_a_finding() {
+        let spec = "# A\n\nOne. <!-- waived: because -->Two.\n\n<!--waived-->\nThree.\n";
+        let found = extract(spec).unwrap().findings;
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found[0].0, 3);
+        assert!(
+            found[0]
+                .1
+                .starts_with("the waiver `<!-- waived: because -->`")
+        );
+        assert_eq!(found[1].0, 5);
+        assert!(found[1].1.starts_with("the waiver `<!--waived-->`"));
+        assert_eq!(texts(spec), ["One.", "Two.", "Three."]);
+    }
+
     #[test]
     fn an_unmatched_backtick_opens_no_span() {
         let spec = "# A\n\nA literal ` character. Next sentence.\n";
@@ -639,10 +994,29 @@ mod tests {
         );
     }
 
+    /// HARNESS.md says what each kind means, in a table.
+    #[test]
+    fn harness_md_lists_the_kinds() {
+        let harness = include_str!("../../HARNESS.md");
+        let (_, section) = harness
+            .split_once("### Waivers and audited build scripts")
+            .unwrap();
+        let listed: Vec<&str> = section
+            .lines()
+            .skip_while(|line| !line.starts_with("| Kind |"))
+            .skip(2)
+            .take_while(|line| line.starts_with("| `"))
+            .filter_map(|line| line.split('`').nth(1))
+            .collect();
+        assert_eq!(listed, KINDS);
+    }
+
     #[test]
     fn the_real_spec_extracts() {
         let spec = include_str!("../../SPEC.md");
-        let units = extract(spec).unwrap();
+        let extracted = extract(spec).unwrap();
+        assert_eq!(extracted.findings, []);
+        let units = extracted.units;
         assert!(units.len() > 500, "only {} units", units.len());
         assert!(units.iter().all(|u| !u.text.contains('\n')));
         assert!(units.iter().all(|u| !u.text.contains("*Proposed")));

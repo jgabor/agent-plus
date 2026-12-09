@@ -11,7 +11,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-const WAIVERS: &str = "harness/waived.txt";
+pub const WAIVERS: &str = "harness/waived.txt";
 
 /// A SPEC.md heading, and a unit's text under it.
 pub type Sentence = (String, String);
@@ -98,18 +98,27 @@ pub fn before_tests(root: &Path) -> Result<Score, Problem> {
 fn tally(root: &Path, results: Option<&Results>) -> Result<Score, Problem> {
     let text = fs::read_to_string(root.join("SPEC.md"))
         .map_err(|e| Problem(format!("couldn't read SPEC.md: {e}")))?;
-    let units = spec::extract(&text).map_err(|e| Problem(format!("SPEC.md: {e}")))?;
-    let ordered: Vec<Sentence> = units.into_iter().map(|u| (u.heading, u.text)).collect();
+    let extracted = spec::extract(&text).map_err(|e| Problem(format!("SPEC.md: {e}")))?;
+    let mut findings: Vec<String> = (extracted.findings.into_iter())
+        .map(|(line, finding)| format!("SPEC.md:{line}: {finding}"))
+        .collect();
+    let mut ordered: Vec<Sentence> = Vec::new();
+    let mut promises = HashSet::new();
+    for unit in extracted.units {
+        let sentence = (unit.heading, unit.text);
+        if unit.waived.is_none() {
+            promises.insert(sentence.clone());
+        }
+        ordered.push(sentence);
+    }
     let units: HashSet<Sentence> = ordered.iter().cloned().collect();
 
     let mut proven = HashSet::new();
     let mut quoted = HashMap::new();
-    let mut findings = Vec::new();
     // The gate runs T2 only for an adapter change, so a promise that only a
     // T2 check proves would leave the score whenever T2 doesn't run.
     let mut in_t2: HashMap<Sentence, (String, usize)> = HashMap::new();
     let mut elsewhere = HashSet::new();
-    let mut promises = units.clone();
     for (line, sentence) in read_waivers(root)? {
         if !units.contains(&sentence) {
             findings.push(format!(
@@ -289,11 +298,16 @@ fn command_findings(root: &Path, spec: &str) -> Result<Vec<String>, Problem> {
 
 /// Each waived sentence, with its line number. A missing file waives nothing.
 fn read_waivers(root: &Path) -> Result<Vec<(usize, Sentence)>, Problem> {
-    let text = match fs::read_to_string(root.join(WAIVERS)) {
-        Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(Problem(format!("couldn't read {WAIVERS}: {e}"))),
-    };
+    match fs::read_to_string(root.join(WAIVERS)) {
+        Ok(text) => waivers_in(&text).map_err(Problem),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(Problem(format!("couldn't read {WAIVERS}: {e}"))),
+    }
+}
+
+/// Each sentence that `text`, as `harness/waived.txt`, waives, with its line
+/// number.
+pub fn waivers_in(text: &str) -> Result<Vec<(usize, Sentence)>, String> {
     let mut waivers = Vec::new();
     for (index, line) in text.lines().enumerate() {
         if line.trim().is_empty() || line.starts_with('#') {
@@ -305,10 +319,10 @@ fn read_waivers(root: &Path) -> Result<Vec<(usize, Sentence)>, Problem> {
                 waivers.push((index + 1, (heading.to_string(), unit.to_string())));
             }
             _ => {
-                return Err(Problem(format!(
+                return Err(format!(
                     "{WAIVERS}:{}: expected `<heading><TAB><unit><TAB><reason>`, got `{line}`",
                     index + 1
-                )));
+                ));
             }
         }
     }

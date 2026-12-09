@@ -8,12 +8,12 @@
 
 use crate::accepts::{self, Budget};
 use crate::forge::OpenIssue;
-use crate::{Problem, base, spec};
+use crate::score::{Sentence, WAIVERS};
+use crate::{Problem, base, score, spec};
 use std::collections::HashSet;
 use std::path::Path;
 
 const SPEC: &str = "SPEC.md";
-const WAIVERS: &str = "harness/waived.txt";
 const BUDGETS: &str = "harness/budgets.toml";
 const BUILD_SCRIPTS: &str = "harness/build-scripts.txt";
 const GATE_TESTS: &str = "xtask/";
@@ -85,17 +85,8 @@ pub fn reasons(
     let changed: Vec<&str> = listing.split('\0').filter(|p| !p.is_empty()).collect();
     let touched = |path: &str| changed.contains(&path);
     let mut reasons = actions.to_vec();
-    if touched(SPEC) {
-        reasons.extend(rewritten_units(root, commit, head)?);
-    }
-    if touched(WAIVERS) {
-        let fields = |line: &str| line.splitn(3, '\t').take(2).collect::<Vec<_>>().join("\t");
-        for added in added_entries(root, commit, head, WAIVERS, fields)? {
-            let (heading, sentence) = added.split_once('\t').unwrap_or((&added, ""));
-            reasons.push(format!(
-                "it adds a waiver to {WAIVERS} under `{heading}`: {sentence}"
-            ));
-        }
+    if touched(SPEC) || touched(WAIVERS) {
+        reasons.extend(spec_changes(root, commit, head)?);
     }
     if touched(BUDGETS) {
         let before = budgets_at(root, commit, "base")?;
@@ -196,27 +187,56 @@ pub fn file_at(root: &Path, commit: &str, path: &str) -> Result<Option<String>, 
     )?))
 }
 
-/// The units of SPEC.md in the base that `head` doesn't have. A unit ignores
-/// whitespace, so a reflowed paragraph keeps its units.
-fn rewritten_units(root: &Path, commit: &str, head: &str) -> Result<Vec<String>, Problem> {
-    let units = |at: &str| -> Result<Vec<spec::Unit>, Problem> {
-        let text = file_at(root, at, SPEC)?.unwrap_or_default();
-        spec::extract(&text).map_err(|e| Problem(format!("SPEC.md at {at}: {e}")))
-    };
-    let after: HashSet<(String, String)> = units(head)?
-        .into_iter()
-        .map(|unit| (unit.heading, unit.text))
+/// The units of SPEC.md in the base that `head` doesn't have, and those that
+/// `head` waives and the base doesn't, because they were promises there or
+/// weren't there. A unit ignores whitespace, so a reflowed paragraph keeps its
+/// units, and a waiver leaves the text of its unit as it was.
+fn spec_changes(root: &Path, commit: &str, head: &str) -> Result<Vec<String>, Problem> {
+    let (before, after) = (waived_units(root, commit)?, waived_units(root, head)?);
+    let kept: HashSet<&Sentence> = after.iter().map(|(unit, _)| unit).collect();
+    let waived: HashSet<&Sentence> = (before.iter())
+        .filter(|(_, how)| how.is_some())
+        .map(|(unit, _)| unit)
         .collect();
-    Ok(units(commit)?
-        .into_iter()
-        .filter(|unit| !after.contains(&(unit.heading.clone(), unit.text.clone())))
-        .map(|unit| {
-            format!(
-                "it changes or removes this sentence of SPEC.md under `{}`: {}",
-                unit.heading, unit.text
-            )
+    let mut reasons: Vec<String> = (before.iter())
+        .filter(|(unit, _)| !kept.contains(unit))
+        .map(|((heading, text), _)| {
+            format!("it changes or removes this sentence of SPEC.md under `{heading}`: {text}")
         })
-        .collect())
+        .collect();
+    for (unit, how) in &after {
+        if let Some(how) = how
+            && !waived.contains(unit)
+        {
+            let (heading, text) = unit;
+            reasons.push(format!(
+                "it waives this sentence of SPEC.md under `{heading}` {how}: {text}"
+            ));
+        }
+    }
+    Ok(reasons)
+}
+
+/// Each unit of SPEC.md at `at`, and how it is waived, if it is: as the kind
+/// of the waiver beside it, or in `harness/waived.txt`.
+fn waived_units(root: &Path, at: &str) -> Result<Vec<(Sentence, Option<String>)>, Problem> {
+    let text = file_at(root, at, SPEC)?.unwrap_or_default();
+    let extracted = spec::extract(&text).map_err(|e| Problem(format!("SPEC.md at {at}: {e}")))?;
+    let listed = file_at(root, at, WAIVERS)?.unwrap_or_default();
+    let listed: HashSet<Sentence> = (score::waivers_in(&listed))
+        .map_err(|e| Problem(format!("at {at}, {e}")))?
+        .into_iter()
+        .map(|(_, unit)| unit)
+        .collect();
+    let units = extracted.units.into_iter().map(|unit| {
+        let sentence = (unit.heading, unit.text);
+        let how = match unit.waived {
+            Some(kind) => Some(format!("as `{kind}`")),
+            None => listed.contains(&sentence).then(|| format!("in {WAIVERS}")),
+        };
+        (sentence, how)
+    });
+    Ok(units.collect())
 }
 
 /// The entries of a list file that `head` has and the base doesn't, each as

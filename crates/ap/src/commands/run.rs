@@ -1306,7 +1306,8 @@ pub(super) fn take_signals(resize: Option<Box<dyn Fn(Size) -> io::Result<()> + S
     });
 }
 
-/// Puts your terminal back, and ends `ap run` with `signal`'s own action.
+/// Puts your terminal back, if `ap run` set it, and ends this process with
+/// `signal`'s own action.
 pub(super) fn end_by(signal: libc::c_int) {
     if let Some(modes) = SAVED_MODES.get() {
         restore(modes);

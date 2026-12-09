@@ -1346,6 +1346,8 @@ it, and stay commands.
 - Only you can read and write the socket.
 - It prints the socket's path on standard output, and runs in the foreground
   until you end it.
+- When a signal ends `ap api`, it removes its socket and ends each session.
+  Once each session's run has ended, it ends as that signal would.
 - A client connects to the socket and speaks ACP on it as on the standard
   input and output of `ap acp`: one JSON-RPC message per line, in UTF-8.
 - ACP lets an implementation add a transport of its own, and asks that it be
@@ -1353,6 +1355,8 @@ it, and stay commands.
 - Any process of yours can connect, as any can start `ap run`.
 - While one `ap api` runs, a second one fails with status 125, and names the
   first one's process ID.
+- When `ap api` can't serve for any other reason, it says why on standard
+  error and exits with status 125.
 - A socket that no running `ap api` holds, as after a crash, is replaced.
 - `ap api` with no session starts no VM.
 

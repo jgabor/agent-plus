@@ -7,10 +7,10 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
@@ -39,15 +39,17 @@ fn scratch(test: &str) -> Scratch {
 }
 
 /// `ap api` in `scratch`, once it printed its socket's path, which it
-/// returns. It runs as you start it, with no `timeout` around it, because
-/// `timeout` passes a signal on to each process of its group, a session's
-/// too: only `ap api` gets the signal that ends it.
+/// returns. It leads a process group of its own, as a job that your shell
+/// starts does, so that a check can send the group what a Ctrl-C at your
+/// terminal sends. It has no `timeout` around it, which would pass its own
+/// signal on to the whole group.
 fn api(scratch: &Scratch) -> (Started, String) {
     let mut api = Command::new(guest_binary::ap());
     api.arg("api")
         .env_clear()
         .env("HOME", &scratch.home)
         .env("XDG_RUNTIME_DIR", &scratch.runtime)
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped());
     let mut api = Started(api.spawn().unwrap());
@@ -138,7 +140,14 @@ impl Client {
     /// it to exit, which it does once `ap api` hangs up.
     fn hang_up(mut self) {
         drop(self.script.take());
-        while self.lines.recv_timeout(LINE_WAIT).is_ok() {}
+        // Its output ends as it exits.
+        loop {
+            match self.lines.recv_timeout(LINE_WAIT) {
+                Ok(_) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => panic!("the client didn't exit"),
+            }
+        }
         let status = self.process.0.wait().unwrap();
         assert_eq!(status.code(), Some(0), "{status:?}");
     }
@@ -156,9 +165,10 @@ fn result(answer: &Value) -> String {
     json::line(result).unwrap()
 }
 
-/// The rows that `ap ps` lists, each split into its columns.
-fn ps(scratch: &Scratch) -> Vec<Vec<String>> {
-    let listed = scratch.ap(&["ps"]);
+/// The rows that `ap ps` lists, each split into its columns, with the runs
+/// that ended too if `all`.
+fn ps(scratch: &Scratch, all: bool) -> Vec<Vec<String>> {
+    let listed = scratch.ap(if all { &["ps", "-a"] } else { &["ps"] });
     assert_eq!(listed.status.code(), Some(0), "{listed:?}");
     let stdout = String::from_utf8(listed.stdout).unwrap();
     (stdout.lines().skip(1))
@@ -168,6 +178,8 @@ fn ps(scratch: &Scratch) -> Vec<Vec<String>> {
 
 // spec(The socket): `ap api` binds a Unix socket, `ap-api.sock`, in the directory that holds the runs' sockets: `ap` in `$XDG_RUNTIME_DIR`, or else `runtime` in the store.
 // spec(The socket): It prints the socket's path on standard output, and runs in the foreground until you end it.
+// spec(The socket): When a signal ends `ap api`, it removes its socket and ends each session.
+// spec(The socket): Once each session's run has ended, it ends as that signal would.
 // spec(The socket): A client connects to the socket and speaks ACP on it as on the standard input and output of `ap acp`: one JSON-RPC message per line, in UTF-8.
 // spec(Messages): `_ap/agents` answers with `agents`, an array with an object for each agent in your store, sorted by name, whose fields are `name` and `harness`, the harness that its `AGENT` names.
 // spec(Messages): `_ap/runs` answers with `runs`, an array with an object for each active run, newest first, as `ap ps` lists them.
@@ -192,7 +204,7 @@ fn a_client_takes_turns_in_a_session_on_ap_api_s_socket() {
     );
     let session = client.new_session("sessions", &project);
     // While the session is open, `ap ps` and `_ap/runs` list it.
-    let rows = ps(&scratch);
+    let rows = ps(&scratch, false);
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0][..2], [session.clone(), "sessions".to_owned()]);
     let (_, runs) = client.request("_ap/runs", "{}");
@@ -228,22 +240,32 @@ fn a_client_takes_turns_in_a_session_on_ap_api_s_socket() {
     let close = format!(r#"{{"sessionId":{}}}"#, json::string(&session));
     let (_, closed) = client.request("session/close", &close);
     assert_eq!(result(&closed), "{}");
-    assert_eq!(ps(&scratch), Vec::<Vec<String>>::new());
+    assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
 
     // A session ends when its connection closes.
     client.new_session("sessions", &project);
-    assert_eq!(ps(&scratch).len(), 1);
+    assert_eq!(ps(&scratch, false).len(), 1);
     client.hang_up();
-    assert_eq!(ps(&scratch), Vec::<Vec<String>>::new());
+    assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
 
-    // And when `ap api` ends, which takes its socket with it.
+    // And when `ap api` ends, as a Ctrl-C at your terminal ends it: the
+    // signal goes to each process of its job, its sessions' too, which
+    // block it as `ap api` does.
     let mut client = Client::start(&socket);
-    client.new_session("sessions", &project);
-    assert_eq!(ps(&scratch).len(), 1);
-    guest::linux::terminate(api.0.id()).unwrap();
+    let last = client.new_session("sessions", &project);
+    assert_eq!(ps(&scratch, false).len(), 1);
+    let group = libc::pid_t::try_from(api.0.id()).unwrap();
+    // SAFETY: a negative ID names the process group that `ap api` leads.
+    assert_eq!(unsafe { libc::kill(-group, libc::SIGINT) }, 0);
     let status = api.0.wait().unwrap();
-    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
-    assert_eq!(ps(&scratch), Vec::<Vec<String>>::new());
+    assert_eq!(status.signal(), Some(libc::SIGINT), "{status:?}");
+    assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
+    // The session stopped its run, as `ap stop` would, and recorded how it
+    // ended: the harness's status after `SIGTERM`. A session that died with
+    // `ap api` would leave no status, and `?` in its place.
+    let ended = ps(&scratch, true);
+    let row = (ended.iter().find(|row| row[0] == last)).unwrap_or_else(|| panic!("{ended:?}"));
+    assert_eq!(row[3..], ["exited", "143"], "{ended:?}");
     assert!(!Path::new(&socket).exists());
     client.hang_up();
 }

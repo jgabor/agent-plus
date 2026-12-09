@@ -10,11 +10,11 @@
 //! socket, and a second one learns the first one's process ID from the
 //! lock, and fails.
 //!
-//! The first signal that ends `ap api` ends what each connection reads, as a
-//! client that hangs up does, so each connection stops its sessions' runs.
-//! Once each run has ended, `ap api` removes its socket, and ends as the
-//! signal would have ended it. A second such signal ends it at once, and
-//! each session's process then stops its run, because its input ended.
+//! A signal that ends `ap api` ends each connection both ways, as a client
+//! that hangs up does, so each connection stops its sessions' runs, and a
+//! client that stopped reading holds nothing up. `ap api` removes its socket
+//! at once, and once each run has ended, it ends as the signal would have
+//! ended it. It takes no other signal, so a second one changes nothing.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -57,6 +57,9 @@ pub fn parse(args: &[OsString]) -> Option<()> {
 pub fn run() -> u8 {
     // Every thread that `ap api` starts has the signals blocked, so the one
     // that takes them gets each, even one that comes while `ap api` starts.
+    // Each session's process inherits the block, so a Ctrl-C at your
+    // terminal, which goes to each process of the job, ends a session only
+    // through `ap api`.
     // SAFETY: the set is valid, and the old mask isn't asked for.
     unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &taken_signals(), std::ptr::null_mut()) };
     match serve() {
@@ -132,9 +135,11 @@ fn serve() -> Result<libc::c_int, String> {
                 lock(serving).streams.remove(&number);
             });
         }
+        // Nothing connects while the sessions' runs end.
+        drop(listener);
+        let _ = fs::remove_file(&socket);
     });
     let signal = lock(&serving).ended_by;
-    let _ = fs::remove_file(&socket);
     Ok(signal.expect("only a signal ends the loop"))
 }
 
@@ -198,32 +203,29 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Takes the signals of [`taken_signals`], which are blocked already. The
-/// first one that ends `ap api` ends what each connection reads, and
-/// connects to `socket`, so that the loop that takes connections sees it,
-/// and stops. The next one ends `ap api` at once.
+/// Takes the signals of [`taken_signals`], which are blocked already, until
+/// one that ends `ap api`. It ends each connection both ways, and connects
+/// to `socket`, so that the loop that takes connections sees it, and stops.
+/// Each signal after it stays blocked, and changes nothing.
 fn take_signals(serving: &Mutex<Serving>, socket: &Path) {
     let set = taken_signals();
-    loop {
+    let signal = loop {
         let mut signal = 0;
         // SAFETY: both pointers are valid for the whole call.
         if unsafe { libc::sigwait(&set, &mut signal) } != 0 {
             return;
         }
-        if signal == libc::SIGWINCH {
-            continue;
+        if signal != libc::SIGWINCH {
+            break signal;
         }
-        let mut held = lock(serving);
-        if held.ended_by.is_some() {
-            end_by(signal);
-        }
-        held.ended_by = Some(signal);
-        for stream in held.streams.values() {
-            let _ = stream.shutdown(Shutdown::Read);
-        }
-        drop(held);
-        let _ = UnixStream::connect(socket);
+    };
+    let mut held = lock(serving);
+    held.ended_by = Some(signal);
+    for stream in held.streams.values() {
+        let _ = stream.shutdown(Shutdown::Both);
     }
+    drop(held);
+    let _ = UnixStream::connect(socket);
 }
 
 /// What the control API needs of your host: the store at `root`, and the

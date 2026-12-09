@@ -228,6 +228,8 @@ fn line(value: &Value) -> String {
 // spec(The socket): `ap api` binds a Unix socket, `ap-api.sock`, in the directory that holds the runs' sockets: `ap` in `$XDG_RUNTIME_DIR`, or else `runtime` in the store.
 // spec(The socket): Only you can read and write the socket.
 // spec(The socket): It prints the socket's path on standard output, and runs in the foreground until you end it.
+// spec(The socket): When a signal ends `ap api`, it removes its socket and ends each session.
+// spec(The socket): Once each session's run has ended, it ends as that signal would.
 // spec(The socket): A client connects to the socket and speaks ACP on it as on the standard input and output of `ap acp`: one JSON-RPC message per line, in UTF-8.
 // spec(The socket): Any process of yours can connect, as any can start `ap run`.
 #[test]
@@ -270,6 +272,24 @@ fn a_second_ap_api_fails_with_status_125_and_names_the_first() {
     );
     // The first goes on, on its own socket.
     first.connect();
+}
+
+// spec(The socket): When `ap api` can't serve for any other reason, it says why on standard error and exits with status 125.
+#[test]
+fn an_ap_api_that_can_t_serve_says_why_and_fails_with_status_125() {
+    let scratch = Scratch::new("no-store", true);
+    // A relative `HOME` gives the store no place.
+    let failed = scratch
+        .command(&["api"])
+        .env("HOME", "home")
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(125), "{failed:?}");
+    assert!(failed.stdout.is_empty(), "{failed:?}");
+    assert_eq!(
+        String::from_utf8(failed.stderr).unwrap(),
+        "ap: HOME isn't an absolute path, so there's no place for the store\n"
+    );
 }
 
 // spec(The socket): A socket that no running `ap api` holds, as after a crash, is replaced.

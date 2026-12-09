@@ -627,7 +627,12 @@ fn private_source(scratch: &Scratch, name: &str) {
     fs::create_dir_all(src.join("deep")).unwrap();
     fs::write(src.join("private.txt"), "private").unwrap();
     fs::write(src.join("deep/added.txt"), "added").unwrap();
-    for (path, mode) in [("", 0o700), ("deep", 0o700), ("private.txt", 0o600)] {
+    for (path, mode) in [
+        ("", 0o700),
+        ("deep", 0o700),
+        ("private.txt", 0o600),
+        ("deep/added.txt", 0o644),
+    ] {
         fs::set_permissions(src.join(path), fs::Permissions::from_mode(mode)).unwrap();
     }
 }

@@ -77,9 +77,20 @@ fn bind(path: &Path) -> UnixListener {
     socket.unwrap()
 }
 
+/// Writes `text` at `path` with mode 644, and makes each directory above it
+/// that is missing with mode 755, whatever the umask.
 fn write(path: &Path, text: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    make_dirs(path.parent().unwrap());
     fs::write(path, text).unwrap();
+    chmod(path, 0o644);
+}
+
+fn make_dirs(path: &Path) {
+    if !path.exists() {
+        make_dirs(path.parent().unwrap());
+        fs::create_dir(path).unwrap();
+        chmod(path, 0o755);
+    }
 }
 
 fn chmod(path: &Path, mode: u32) {

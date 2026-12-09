@@ -31,6 +31,11 @@ const AT_ONCE_OVERRIDE: &str = "XTASK_PACKAGES_AT_ONCE";
 const THREADS: &str = "RUST_TEST_THREADS";
 /// What a job selects to build a package's tests and run none.
 const BUILD: &str = "--no-run";
+/// The shell script that runs each job's `cargo test`, which are its
+/// arguments, under umask 002. Ubuntu and Fedora give their users that umask,
+/// and others 022, so every host runs the tests under 002, and a test that
+/// assumes 022 fails on every host, not just on some.
+const UNDER_UMASK: &str = "umask 002 && exec \"$@\"";
 /// What cargo's run of the doc tests is called among a package's programs.
 const DOC_TESTS: &str = "doc-tests";
 /// What libtest adds to a test's name in its line for some tests.
@@ -494,13 +499,17 @@ fn start(
     Ok(())
 }
 
-/// Starts the job's `cargo test`. `CC` and `CXX` point at a program that
-/// fails, as in the gate. The job's build and tests share one memory limit,
-/// and a test that goes over it is killed, which fails the run. In a merge,
-/// our input is the pipe to the supervisor, which the tests mustn't reach.
-/// Each test program runs `threads` tests at once.
+/// Starts the job's `cargo test`, under `UNDER_UMASK`. `CC` and `CXX` point
+/// at a program that fails, as in the gate. The job's build and tests share
+/// one memory limit, and a test that goes over it is killed, which fails the
+/// run. In a merge, our input is the pipe to the supervisor, which the tests
+/// mustn't reach. Each test program runs `threads` tests at once.
 fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<Child, Problem> {
     let mut arguments = vec![
+        "-c",
+        UNDER_UMASK,
+        "sh",
+        "cargo",
         "test",
         "--package",
         job.package,
@@ -508,7 +517,7 @@ fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<
         "--no-fail-fast",
     ];
     arguments.extend(job.selects.iter().map(String::as_str));
-    let mut command = limit::scope("cargo", &arguments, None)?;
+    let mut command = limit::scope("sh", &arguments, None)?;
     command
         .current_dir(root)
         .env("CC", "false")
@@ -641,8 +650,10 @@ fn program_of(line: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Clock, Outcome, Program, Tests, assign, function_of, parse_result, program_of, show,
+        Clock, Outcome, Program, Tests, UNDER_UMASK, assign, function_of, parse_result, program_of,
+        show,
     };
+    use std::process::Command;
     use std::time::{Duration, Instant};
 
     /// Hears `lines` on stdout, each with its second after `start`, and gives
@@ -673,6 +684,17 @@ mod tests {
         (2.5, "test c ... ok\n"),
         (2.5, "test result: ok. 3 passed\n"),
     ];
+
+    #[test]
+    fn a_job_runs_under_umask_002_whatever_umask_it_starts_with() {
+        let output = Command::new("sh")
+            .args(["-c", "umask 077 && exec \"$@\"", "sh"])
+            .args(["sh", "-c", UNDER_UMASK, "sh", "sh", "-c", "umask"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "0002\n");
+    }
 
     #[test]
     fn a_test_starts_as_the_test_threads_places_before_it_ends() {

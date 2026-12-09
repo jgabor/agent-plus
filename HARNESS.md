@@ -583,7 +583,8 @@ examples, and benches, or its doc tests. So no package's integration tests
 wait for each other, and the run is bound by the CPUs, not by its longest
 package. A part that fails fails the run, and the others finish. A package
 that doesn't build runs no part. Each line of a part's output reaches the
-run's stderr whole.
+run's stderr whole. Each `cargo test` of a run has umask 002, which Ubuntu
+and Fedora give their users, so a test that assumes 022 fails on every host.
 
 **Fuzzing.** The nightly job fuzzes the Agentfile parser, network rule
 matching, and device input from the guest. A target for code with an oracle

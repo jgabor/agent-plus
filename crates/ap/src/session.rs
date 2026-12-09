@@ -211,7 +211,7 @@ impl FromClient {
 
 /// A question that `ap` asks a session's client itself. The IDs of its
 /// request and of its tool call are random, so the guest can't answer it, or
-/// make a question of its own look like it.
+/// change what the client shows of it with an update.
 pub struct Question {
     id: String,
 }

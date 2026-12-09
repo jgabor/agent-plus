@@ -406,7 +406,12 @@ fn take_standard_streams() -> io::Result<(File, File)> {
 fn run_prepared(args: &Args, prepared: Prepared, client: Option<Client>) -> Result<u8, Error> {
     let (name, root, layers, shares, start, network, injection, active, ports, os, pending) =
         prepared;
-    let client = client.map(|client| (client, pending));
+    // Only a session's client is asked about what is pending.
+    let client = match (client, pending) {
+        (Some(client), pending) => Some((client, pending)),
+        (None, None) => None,
+        (None, Some(pending)) => return Err(Error::Failed(pending.refused())),
+    };
     let ran = run_agent(
         &name, &root, args, layers, shares, start, &network, injection, ports, os, client,
     );
@@ -611,7 +616,11 @@ fn run_agent(
             // As with a run's output, a client that went away changes
             // nothing: the end of its input stops the run.
             let _ = ToClient::Started(&run.name, &workspace).send(client.output);
-            let held = approve_in_turn(&mut client, &run.name, pending, root)?;
+            let held = approve_in_turn(&mut client, &run.name, pending, root);
+            // A run that never started leaves no record behind.
+            let held = held.inspect_err(|_| {
+                let _ = runs.remove(&run.name);
+            })?;
             Some((client, Some(held)))
         }
         Some((client, None)) => Some((client, None)),

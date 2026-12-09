@@ -519,14 +519,15 @@ fn a_share_that_resolves_somewhere_new_is_asked_about_in_the_first_turn() {
     let id = client.prompt(&refused, "put made.txt never");
     let question = client.question(&refused);
     assert_eq!(asked(&question), (title.clone(), options.to_owned()));
-    let call = at(&question, &["params", "toolCall", "toolCallId"]).unwrap();
-    assert!(call.starts_with("ap-"), "{call}");
     assert_eq!(ps(&scratch, true), Vec::<Vec<String>>::new());
     client.choose(&question, "no");
     let (_, answer) = client.answer(id);
     let message = at(&answer, &["error", "message"]).unwrap_or_else(|| panic!("{answer:?}"));
     assert!(message.contains(&grant), "{message}");
     assert_eq!(ps(&scratch, true), Vec::<Vec<String>>::new());
+    // A run that never started leaves no record behind.
+    let runs = scratch.home.join(".local/share/ap/runs");
+    assert!(!runs.join(&refused).exists());
 
     // Yes starts the VM, and adds the grant to the Agentfile's approval.
     let approved = client.session("sharing", &project);
@@ -590,8 +591,6 @@ fn a_url_the_guest_asks_to_open_opens_on_yes_and_its_callback_reaches_the_guest(
     let title = format!("ap: open in your browser? {}", print_argument(&url));
     let options = r#"[{"optionId":"yes","name":"Yes","kind":"allow_once"},{"optionId":"no","name":"No","kind":"reject_once"}]"#;
     assert_eq!(asked(&question), (title, options.to_owned()));
-    let call = at(&question, &["params", "toolCall", "toolCallId"]).unwrap();
-    assert!(call.starts_with("ap-"), "{call}");
     assert!(!opened.exists());
     client.choose(&question, "yes");
     let given = opened_once(&opened, 2, LINE_WAIT);

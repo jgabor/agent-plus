@@ -6,8 +6,8 @@
 //! `acp`'s strict and bounded reader, and answers it. A session is a run that
 //! the host starts, and its ID is the run's name. A session's run gives the
 //! bytes of each ACP message that its guest sends, and the guest chose every
-//! byte, and of each question that `ap` asks the client itself, which the
-//! server takes as it takes the guest's. Of those, the server passes the
+//! byte. It also gives each question that `ap` asks the client itself, which
+//! the server takes as it takes the guest's. Of those, the server passes the
 //! client only a session's update, a permission request, and the answer to
 //! a prompt, and drops every other message. It writes the fields that it
 //! owns over what the guest sent: the session's ID, and the host path of a

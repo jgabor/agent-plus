@@ -156,10 +156,7 @@ impl Shares {
         paths: Vec<PathGrant>,
     ) -> Result<Shares, String> {
         let shown = print_argument(shown);
-        let approved = approvals
-            .get(agentfile)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("nothing is approved for {shown}. Build it again"))?;
+        let approved = approval_of(approvals, agentfile, &shown)?;
         // Only the paths differ, so only they can widen.
         let now = Grants {
             paths,
@@ -214,10 +211,7 @@ impl Shares {
         if self.approved() {
             return Ok(());
         }
-        let mut kept = approvals
-            .get(&self.agentfile)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("nothing is approved for {}. Build it again", self.shown))?;
+        let mut kept = approval_of(approvals, &self.agentfile, &self.shown)?;
         for path in self.now.paths {
             match kept.paths.iter_mut().find(|old| old.path == path.path) {
                 Some(old) => old.write |= path.write,
@@ -238,6 +232,15 @@ impl Shares {
             indented(self.wider.iter().map(ToString::to_string))
         )
     }
+}
+
+/// What you approved for the Agentfile at the canonical path `agentfile`,
+/// which errors call `shown`, escaped.
+fn approval_of(approvals: &Approvals, agentfile: &Path, shown: &str) -> Result<Grants, String> {
+    approvals
+        .get(agentfile)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("nothing is approved for {shown}. Build it again"))
 }
 
 /// What a question about grants asks, after the grants it lists.

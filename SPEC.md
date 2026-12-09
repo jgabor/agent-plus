@@ -876,9 +876,11 @@ messages, as a session of [`ap api`](#ap-api) has them.
 - Where turns overlap, as when a client sends a prompt before the last one
   is answered, each update belongs to the earliest turn that has no answer
   yet.
+- An update that comes when no turn is open is kept where it comes, as part
+  of no turn.
 - A turn that hasn't ended has no answer yet.
 - In a session, a turn that its run's end cut short has the answer that its
-  client got (see [Turns](#turns)).
+  client got, if it got one (see [Turns](#turns)).
 - In any other run, a turn that its run's end cut short has no answer.
 - A transcript holds no other message.
 - A message's session ID, where it has one, is the run's name.
@@ -907,7 +909,8 @@ the `_meta` of a message's `params`, or of its `result` for an answer.
 - `ap/usage` and `ap/model` are only on a turn's answer, and never on one
   that is an error.
 - In a session, `ap/model` is the model that its harness reports as the
-  session starts, when its name is one that [MODEL](#model) accepts.
+  session starts, when its name is 1 to 256 bytes of printable ASCII with no
+  space, as [MODEL](#model) says, and is absent otherwise.
 - In any other run, `ap/model` is the model that its harness kept with the
   turn, or else with the run's session.
 - `ap/model` is absent where the harness reported no model, and `ap/usage`

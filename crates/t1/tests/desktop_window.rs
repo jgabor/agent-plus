@@ -56,6 +56,15 @@ fn the_desktop_uses_your_keyboard_layout_and_takes_a_new_one() {
     );
 }
 
+// spec(Run): Your pointer and keys in the window reach the desktop, which uses your keyboard layout.
+#[test]
+fn the_desktop_uses_the_layout_you_select_of_your_keymap_s_layouts() {
+    again(
+        "the_desktop_uses_the_layout_you_select_of_your_keymap_s_layouts",
+        check_selected_layout,
+    );
+}
+
 // spec(OS): When `key` or `type` presses keys for a keysym, those keys give it in the desktop's keyboard layout, alone or with Shift, AltGr, or both held, and a keysym that no key gives that way is refused.
 #[test]
 fn computer_use_presses_the_keys_of_your_keyboard_layout() {
@@ -404,6 +413,90 @@ fn check_layout() {
             "{status:?}\n{rest:#?}\n{stderr}"
         );
         window.wait().unwrap();
+    });
+    compositor.stop().unwrap();
+}
+
+/// The check of a keymap of two layouts, US English and then German, with
+/// the compositor's socket in the environment, as a session has it whose
+/// input sources are those two. A key reaches the guest's client as the
+/// keysym it types, under the layout of the keymap that the client last
+/// heard was selected.
+fn check_selected_layout() {
+    let compositor = host_compositor();
+    // You selected the second of your session's layouts.
+    compositor.layout("us,de").unwrap();
+    compositor.select_layout(1);
+    let machine = Machine::new();
+    let input = Arc::new(Input::new([-1, -1]));
+    let (screen, sharing) = Screen::new().unwrap();
+    // The window opens before the machine boots, so the desktop starts
+    // with your keymap, in the layout you selected.
+    let window = Window::open(TITLE, &screen, Arc::clone(&input)).unwrap();
+    let (said, lines) = mpsc::channel();
+    thread::scope(|scope| {
+        let machine = scope.spawn(|| {
+            let shared = Shared::new(&sharing.file, sharing.damage).unwrap();
+            machine.boot("window-layout", &input, Some(shared), &said)
+        });
+        let next = || {
+            lines
+                .recv_timeout(TIMEOUT)
+                .unwrap_or_else(|error| panic!("the probe said nothing more: {error}"))
+        };
+        let event = |kind, code, value| Event {
+            kind,
+            code,
+            value,
+            time: 0,
+        };
+        let pressed = |code| vec![event(EV_KEY, code, 1), event(EV_KEY, code, 0)];
+
+        // The key that types `y` in US English types `z` in German.
+        assert_eq!(next(), "shown 1280 300");
+        compositor.input(pressed(KEY_Y));
+        assert_eq!(next(), "key 21 1 z");
+        assert_eq!(next(), "key 21 0 z");
+
+        // You switch to the first layout, and so does the desktop.
+        compositor.select_layout(0);
+        assert_eq!(next(), "layout English (US)");
+        compositor.input(pressed(KEY_Y));
+        assert_eq!(next(), "key 21 1 y");
+        assert_eq!(next(), "key 21 0 y");
+
+        // A window opened again sends the same keymap, which starts at its
+        // first layout, so the desktop leaves the second you selected
+        // before.
+        compositor.select_layout(1);
+        assert_eq!(next(), "layout German");
+        compositor.close(1);
+        window.wait().unwrap();
+        compositor.select_layout(0);
+        let second = Window::open(TITLE, &screen, Arc::clone(&input)).unwrap();
+        assert_eq!(next(), "layout English (US)");
+        compositor.input(pressed(KEY_Y));
+        assert_eq!(next(), "key 21 1 y");
+        assert_eq!(next(), "key 21 0 y");
+
+        // A click ends the client, and with it the run, which closes the
+        // window.
+        let report = event(EV_SYN, SYN_REPORT, 0);
+        compositor.input(vec![
+            event(EV_ABS, ABS_X, 100),
+            event(EV_ABS, ABS_Y, 50),
+            event(EV_KEY, BTN_LEFT, 1),
+            report,
+            event(EV_KEY, BTN_LEFT, 0),
+            report,
+        ]);
+        let (status, stderr) = machine.join().unwrap();
+        let rest: Vec<String> = lines.try_iter().collect();
+        assert!(
+            matches!(status, Ok(Some(0))),
+            "{status:?}\n{rest:#?}\n{stderr}"
+        );
+        second.wait().unwrap();
     });
     compositor.stop().unwrap();
 }

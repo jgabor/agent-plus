@@ -90,7 +90,8 @@ use smithay::desktop::{
     find_popup_root_surface,
 };
 use smithay::input::keyboard::{
-    FilterResult, KeyboardHandle, KeyboardTarget, Keycode, KeysymHandle, ModifiersState, XkbConfig,
+    FilterResult, KeyboardHandle, KeyboardTarget, Keycode, KeysymHandle, Layout, ModifiersState,
+    XkbConfig,
 };
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle};
 use smithay::input::{Seat, SeatHandler, SeatState};
@@ -431,6 +432,19 @@ impl Headless {
         let (reply, answer) = mpsc::channel();
         self.ask(Request::Change(change, reply));
         answer.recv().expect("the compositor ended")
+    }
+
+    /// Selects the layout at `index`, from 0, of those the keyboard has, as
+    /// a session on your machine switches between its input sources, and
+    /// returns once it has.
+    pub fn select_layout(&self, index: u32) {
+        let (reply, answer) = mpsc::channel();
+        let change: Change = Box::new(move |state| {
+            state.select_layout(index);
+            Ok(())
+        });
+        self.ask(Request::Change(change, reply));
+        let _ = answer.recv().expect("the compositor ended");
     }
 
     /// Makes `change`, with no word of what became of it.
@@ -1286,6 +1300,13 @@ impl State {
         let default = keyboard.set_xkb_config(self, XkbConfig::default());
         (default.map_err(|error| error.to_string()).and(taken))
             .inspect_err(|reason| eprintln!("compositor: {reason}"))
+    }
+
+    /// Selects the keyboard's layout at `index`, from 0, which tells the
+    /// client with the keyboard when that changes it.
+    fn select_layout(&mut self, index: u32) {
+        let keyboard = self.keyboard.clone();
+        keyboard.with_xkb_state(self, |mut xkb| xkb.set_layout(Layout(index)));
     }
 
     /// Raises the window with the ID `id`, and gives it the keyboard.

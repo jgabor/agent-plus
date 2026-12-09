@@ -72,12 +72,6 @@ const PRINTED: &str = r#"{"processId":7,"stderrOffset":0,"stdoutOffset":0,"type"
 const LOST: &str = r#"{"error":"box_direct_failed","message":"HTTP error! status: 404","stderrOffset":0,"stdoutOffset":22,"type":"error"}
 "#;
 
-fn exited(code: u8) -> String {
-    format!(
-        "{{\"exitCode\":{code},\"signal\":null,\"status\":\"exited\",\"stderrOffset\":19,\"stdoutOffset\":22,\"type\":\"exit\"}}\n"
-    )
-}
-
 struct Repo {
     root: PathBuf,
     bin: PathBuf,
@@ -107,8 +101,8 @@ impl Repo {
         repo.answer("list", LIST);
         repo.answer("fork", FORK);
         repo.answer("fork.status", "0\n");
-        repo.answer("exec-1", &exited(0));
-        repo.answer("exec", &format!("{PRINTED}{}", exited(0)));
+        repo.answer("exec-1", &common::exited(0));
+        repo.answer("exec", &format!("{PRINTED}{}", common::exited(0)));
         repo.answer("exec.status", "0\n");
         common::write(
             &repo.root,
@@ -225,34 +219,17 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-/// Asserts that each call turned off `boat`'s automatic update, and that the
-/// calls, without it, start as `expected` says, each call with the words
-/// given.
-fn assert_calls(calls: Vec<String>, expected: &[&str]) {
-    for call in &calls {
-        assert!(
-            call.starts_with("1 "),
-            "a call to `boat` had its automatic update on: {call}"
-        );
-    }
-    let calls: Vec<&str> = calls.iter().map(|call| &call[2..]).collect();
-    assert_eq!(calls.len(), expected.len(), "{calls:#?}");
-    for (call, expected) in calls.iter().zip(expected) {
-        assert!(call.starts_with(expected), "{call} isn't {expected}");
-    }
-}
-
 #[test]
 fn a_gate_in_a_fork_prints_what_it_printed_there_and_ends_as_it_ended() {
     common::each(&[0, 1, 2], |&code| {
         let repo = Repo::new(&format!("gate-{code}"));
-        repo.answer("exec", &format!("{PRINTED}{}", exited(code)));
+        repo.answer("exec", &format!("{PRINTED}{}", common::exited(code)));
         let output = repo.xtask(&["gate", "--sandbox"]).output().unwrap();
         let said = stderr(&output);
         assert_eq!(output.status.code(), Some(i32::from(code)), "{said}");
         assert_eq!(stdout(&output), "pass floors\nfail lint\n", "{said}");
         assert!(said.contains("lint: it said \"no\"\n"), "{said}");
-        assert_calls(
+        common::assert_boat_calls(
             repo.calls(),
             &[
                 "status --check",
@@ -273,7 +250,7 @@ fn a_gate_in_a_fork_prints_what_it_printed_there_and_ends_as_it_ended() {
 #[test]
 fn a_run_in_a_fork_runs_xtask_run_there() {
     let repo = Repo::new("run");
-    repo.answer("exec", &format!("{PRINTED}{}", exited(1)));
+    repo.answer("exec", &format!("{PRINTED}{}", common::exited(1)));
     let output = repo
         .xtask(&["run", "--sandbox", "cargo", "test", "--workspace"])
         .output()
@@ -281,7 +258,7 @@ fn a_run_in_a_fork_runs_xtask_run_there() {
     let said = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{said}");
     assert_eq!(stdout(&output), "pass floors\nfail lint\n", "{said}");
-    assert_calls(
+    common::assert_boat_calls(
         repo.calls(),
         &[
             "status --check",
@@ -313,7 +290,7 @@ fn a_worktree_with_changes_is_refused_before_any_fork() {
         let said = stderr(&output);
         assert_eq!(output.status.code(), Some(2), "{said}");
         assert!(said.contains("commit and push them first"), "{said}");
-        assert_calls(repo.calls(), &[]);
+        common::assert_boat_calls(repo.calls(), &[]);
     });
 }
 
@@ -329,7 +306,7 @@ fn a_head_that_github_doesnt_have_is_refused_before_any_fork() {
     let said = stderr(&output);
     assert_eq!(output.status.code(), Some(2), "{said}");
     assert!(said.contains("push it first"), "{said}");
-    assert_calls(repo.calls(), &[]);
+    common::assert_boat_calls(repo.calls(), &[]);
 }
 
 #[test]
@@ -352,7 +329,7 @@ fn a_command_that_runs_out_of_the_merge_timeout_fails_and_doesnt_run_here() {
     let calls = (repo.calls().into_iter())
         .filter(|call| !call.starts_with("1 exec bx_fork "))
         .collect();
-    assert_calls(
+    common::assert_boat_calls(
         calls,
         &[
             "status --check",
@@ -420,7 +397,7 @@ fn assert_runs_here(repo: &Repo, path: OsString, why: &str) -> String {
 fn without_boat_the_command_runs_here() {
     let repo = Repo::new("no-boat");
     assert_runs_here(&repo, without_boat(None), "no `boat` on PATH");
-    assert_calls(repo.calls(), &[]);
+    common::assert_boat_calls(repo.calls(), &[]);
 }
 
 #[test]
@@ -428,7 +405,7 @@ fn when_boat_isnt_signed_in_the_command_runs_here() {
     let repo = Repo::new("signed-out");
     repo.answer("status", "1\n");
     assert_runs_here(&repo, without_boat(Some(&repo.bin)), "signed in");
-    assert_calls(repo.calls(), &["status --check"]);
+    common::assert_boat_calls(repo.calls(), &["status --check"]);
 }
 
 #[test]
@@ -447,7 +424,7 @@ fn without_a_warm_sandbox_the_command_runs_here() {
             ),
     );
     assert_runs_here(&repo, without_boat(Some(&repo.bin)), "agent-plus-warm");
-    assert_calls(repo.calls(), &["status --check", "list --filter s --json"]);
+    common::assert_boat_calls(repo.calls(), &["status --check", "list --filter s --json"]);
 }
 
 #[test]
@@ -470,7 +447,7 @@ fn after_three_tries_to_fork_fail_the_command_runs_here() {
     );
     let said = assert_runs_here(&repo, without_boat(Some(&repo.bin)), "3 tries");
     assert!(said.contains("no machine is ready"), "{said}");
-    assert_calls(
+    common::assert_boat_calls(
         repo.calls(),
         &[
             "status --check",
@@ -492,7 +469,7 @@ fn a_fork_lost_before_its_command_ends_is_deleted_and_the_command_runs_here() {
     repo.answer("exec.status", "1\n");
     let said = assert_runs_here(&repo, without_boat(Some(&repo.bin)), "lost");
     assert!(said.contains("HTTP error! status: 404"), "{said}");
-    assert_calls(
+    common::assert_boat_calls(
         repo.calls(),
         &[
             "status --check",
@@ -509,11 +486,11 @@ fn a_fork_lost_before_its_command_ends_is_deleted_and_the_command_runs_here() {
 fn a_fork_that_cant_check_out_head_is_deleted_and_the_command_runs_here() {
     let repo = Repo::new("no-checkout");
     let refused = "{\"data\":\"fatal: not a git repository\\n\",\"type\":\"stderr\"}\n";
-    repo.answer("exec-1", &format!("{refused}{}", exited(128)));
+    repo.answer("exec-1", &format!("{refused}{}", common::exited(128)));
     repo.answer("exec.status-1", "128\n");
     let said = assert_runs_here(&repo, without_boat(Some(&repo.bin)), "checkout of HEAD");
     assert!(said.contains("fatal: not a git repository\n"), "{said}");
-    assert_calls(
+    common::assert_boat_calls(
         repo.calls(),
         &[
             "status --check",

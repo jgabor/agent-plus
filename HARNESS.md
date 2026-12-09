@@ -1708,8 +1708,11 @@ does the following on `main`:
    place, lock, or target directory here. It is the `sandbox` check, which
    fails when the build does, and the job's log says why. In the log, each
    line that a command in the sandbox printed starts with `sandbox: `, so
-   that no line reads as one of the job's own. A tree without the setup
-   script skips the check.
+   that no line reads as one of the job's own. When the build fails, or is
+   killed, the warm sandbox from before stays. A build that fails deletes
+   the sandbox it made. One that is killed leaves it, named
+   `agent-plus-build`, and the next build that passes deletes it. A tree
+   without the setup script skips the check.
 3. Run the gate with T2, the ignored t1 tests that download from a real
    release, the check of each harness's channel, T3, the journey, fuzzing,
    and mutation testing. T2 and journey step 8 test the harnesses at their

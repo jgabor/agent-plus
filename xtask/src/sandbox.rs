@@ -91,7 +91,7 @@ pub fn build(
         }
         (Ok(_), sandbox) => {
             let sandbox = sandbox.as_deref().unwrap_or_default();
-            eprintln!("{MARK}{stays} the gate on main failed in {sandbox}");
+            say(&format!("{stays} the gate on main failed in {sandbox}"));
             Ok(Some(Verdict::Fail))
         }
         (Err(why), _) => Err(Problem(format!("{stays} {why}"))),
@@ -99,7 +99,9 @@ pub fn build(
     if let Some(sandbox) = &made
         && let Err(why) = call(&["delete", sandbox, "--yes", "--json"])
     {
-        eprintln!("{MARK}the next build that passes deletes {sandbox}, because {why}");
+        say(&format!(
+            "the next build that passes deletes {sandbox}, because {why}"
+        ));
     }
     built
 }
@@ -123,7 +125,9 @@ fn warm_up(
         "new", "--no-env", "--name", BUILD, "--ttl", &ttl, "--file", &file, "--json",
     ];
     let sandbox = ready(&arguments, |sandbox| *made = Some(sandbox.to_string()))?;
-    eprintln!("{MARK}builds the warm sandbox again in {sandbox}, at {commit}");
+    say(&format!(
+        "builds the warm sandbox again in {sandbox}, at {commit}"
+    ));
     let main = Commits {
         head: commit.to_string(),
         base: commit.to_string(),
@@ -151,7 +155,7 @@ fn warm_up(
     }
     stop(&sandbox, deadline)?;
     call(&["rename", &sandbox, WARM, "--json"])?;
-    eprintln!("{MARK}{sandbox} is the warm sandbox now");
+    say(&format!("{sandbox} is the warm sandbox now"));
     Ok(true)
 }
 
@@ -567,7 +571,7 @@ fn relay(out: impl Read, to: Out) -> Ended {
         }
     }
     for rest in unended.iter().filter(|rest| !rest.is_empty()) {
-        eprintln!("{MARK}{rest}");
+        say(rest);
     }
     ended.unwrap_or_else(|| {
         Ended::Lost(why.unwrap_or_else(|| "`boat exec` ended with no exit status".to_string()))
@@ -578,14 +582,21 @@ fn pass_on(mut to: impl Write, data: &str) {
     let _ = to.write_all(data.as_bytes()).and_then(|()| to.flush());
 }
 
-/// Adds `data` to what a stream printed after its last whole line, and prints
-/// each whole line on stderr, after [`MARK`].
+/// Adds `data` to what a stream printed after its last whole line, and says
+/// each whole line.
 fn mark(unended: &mut String, data: &str) {
     unended.push_str(data);
     while let Some(end) = unended.find('\n') {
         let line: String = unended.drain(..=end).collect();
-        eprint!("{MARK}{line}");
+        say(&line);
     }
+}
+
+/// Prints `line` on stderr after [`MARK`], in one write, so that nothing that
+/// another process writes there comes between the mark and the line.
+fn say(line: &str) {
+    let line = format!("{MARK}{}\n", line.strip_suffix('\n').unwrap_or(line));
+    let _ = io::stderr().lock().write_all(line.as_bytes());
 }
 
 /// What a line of `boat`'s JSON says it is, as `type` or `event` names it.

@@ -1571,11 +1571,6 @@ fn printed(stream: &str, data: &str) -> String {
     format!("{{\"type\":\"{stream}\",\"data\":{data:?}}}\n")
 }
 
-/// The frame of `boat exec` in which the command ended with `code`.
-fn exited(code: u8) -> String {
-    format!("{{\"type\":\"exit\",\"exitCode\":{code},\"signal\":null}}\n")
-}
-
 /// What the gate prints in the sandbox, with a line split across frames, and
 /// how it ends. Its result lines read as the night's own, unless the log
 /// marks them.
@@ -1586,7 +1581,7 @@ fn gate_there(code: u8) -> String {
         printed("stdout", "ors\n"),
         printed("stderr", "t2: it said \"no\"\n"),
         printed("stdout", &format!("{word} t2\ngate: {word}\n")),
-        exited(code),
+        common::exited(code),
     ]
     .concat()
 }
@@ -1599,28 +1594,13 @@ fn sandbox_repo(name: &str) -> Repo {
     let repo = Repo::with(name, "fn main() {}\n", &[setup]);
     repo.set_boat("boat-status", "0\n");
     repo.set_boat("sandboxes", SANDBOXES);
-    let set_up = printed("stdout", "set up\n") + &exited(0);
+    let set_up = printed("stdout", "set up\n") + &common::exited(0);
     repo.set_boat("exec-1", &set_up);
     repo.set_boat("exec-3", &gate_there(0));
-    repo.set_boat("exec", &exited(0));
+    repo.set_boat("exec", &common::exited(0));
     repo.set_boat("stop-status-1", "pending\n");
     repo.set_boat("stop-status", "completed\n");
     repo
-}
-
-/// Asserts that each call to `boat` turned off its automatic update, and that
-/// the calls, without it, start as `expected` says.
-#[track_caller]
-fn assert_boat_calls(repo: &Repo, expected: &[&str]) {
-    let calls = repo.boat_calls();
-    for call in &calls {
-        assert!(call.starts_with("1 "), "the update was on: {call}");
-    }
-    let calls: Vec<&str> = calls.iter().map(|call| &call[2..]).collect();
-    assert_eq!(calls.len(), expected.len(), "{calls:#?}");
-    for (call, expected) in calls.iter().zip(expected) {
-        assert!(call.starts_with(expected), "{call} isn't {expected}");
-    }
 }
 
 /// The calls that build a sandbox and run the gate there, at `head`, up to
@@ -1712,7 +1692,7 @@ fn the_nightly_makes_the_warm_sandbox_again_once_its_gate_passes_on_main() {
         .map(str::to_string),
     );
     let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
-    assert_boat_calls(&repo, &expected);
+    common::assert_boat_calls(repo.boat_calls(), &expected);
     assert_gated_at_head(&repo);
     assert_eq!(
         repo.read_bin("sandboxes"),
@@ -1738,7 +1718,7 @@ fn a_gate_that_fails_in_the_new_sandbox_keeps_the_warm_sandbox_from_before() {
     let mut expected = build_calls(&repo);
     expected.push("delete bx_new --yes --json".to_string());
     let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
-    assert_boat_calls(&repo, &expected);
+    common::assert_boat_calls(repo.boat_calls(), &expected);
     assert_gated_at_head(&repo);
     assert_eq!(repo.read_bin("sandboxes"), SANDBOXES.trim_end());
     // The log says why, and the gate's result lines there don't read as the
@@ -1805,7 +1785,11 @@ fn a_build_stops_at_the_night_s_limit_and_keeps_the_warm_sandbox_from_before() {
     assert_eq!(output.status.code(), Some(1), "{said}");
     let comment = repo.comment();
     assert_eq!(check_state(&comment, "sandbox"), "fail", "{comment}");
-    assert!(said.contains("the night's limit"), "{said}");
+    let why = "nightly: the warm sandbox stays as it was, because ";
+    let stopped = said
+        .lines()
+        .any(|line| line.starts_with(why) && line.ends_with("the night's limit"));
+    assert!(stopped, "{said}");
     // A busy machine can leave the build no time to make a sandbox at all.
     assert_eq!(repo.read_bin("sandboxes"), SANDBOXES.trim_end());
     let calls = repo.boat_calls();
@@ -1827,7 +1811,7 @@ fn the_sandbox_check_fails_and_says_why_when_boat_isnt_signed_in() {
     let comment = repo.comment();
     assert_eq!(check_state(&comment, "sandbox"), "fail", "{comment}");
     assert!(said.contains("boat isn't signed in"), "{said}");
-    assert_boat_calls(&repo, &["status --check"]);
+    common::assert_boat_calls(repo.boat_calls(), &["status --check"]);
     assert_eq!(repo.read_bin("sandboxes"), SANDBOXES.trim_end());
 }
 

@@ -1,0 +1,74 @@
+  to codex: {"id":0,"method":"initialize","params":{"clientInfo":{"name":"ap","version":"0.0.0"}}}
+codex> {"id":0,"result":{"userAgent":"ap/0.171.0 (Linux; x86_64) unknown (ap; 0.0.0)","codexHome":"/home/agent/.codex","platformFamily":"unix","platformOs":"linux"}}
+  to codex: {"method":"initialized"}
+  to codex: {"id":1,"method":"thread/start","params":{"cwd":"/work","config":{"bypass_hook_trust":true}}}
+codex> {"id":1,"result":{"thread":{"id":"thr_1","cwd":"/work","status":{"type":"idle"}},"model":"gpt-5.5","cwd":"/work","approvalPolicy":"on-request"}}
+# A turn that Codex completes ends with end_turn.
+host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"One"}]}}
+  to codex: {"id":2,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"One","text_elements":[]}]}}
+codex> {"id":2,"result":{"turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"userMessage","id":"item_turn_1","clientId":null,"content":[{"type":"text","text":"One","text_elements":[]}]}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"userMessage","id":"item_turn_1","clientId":null,"content":[{"type":"text","text":"One","text_elements":[]}]}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"agentMessage","moderation":null,"id":"msg_1","text":"","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}}
+codex> {"method":"item/agentMessage/delta","params":{"threadId":"thr_1","turnId":"turn_1","itemId":"msg_1","delta":"1"}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"1"}}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"agentMessage","moderation":null,"id":"msg_1","text":"1","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+  to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}
+# A cancel interrupts the turn, which ends with cancelled.
+host> {"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Count"}]}}
+  to codex: {"id":3,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"Count","text_elements":[]}]}}
+codex> {"id":3,"result":{"turn":{"id":"turn_2","rootTurnId":"turn_2","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_2","rootTurnId":"turn_2","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_2","item":{"type":"userMessage","id":"item_turn_2","clientId":null,"content":[{"type":"text","text":"Count","text_elements":[]}]}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_2","item":{"type":"userMessage","id":"item_turn_2","clientId":null,"content":[{"type":"text","text":"Count","text_elements":[]}]}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_2","item":{"type":"commandExecution","id":"call_1","pluginId":null,"scriptPath":null,"command":"/usr/bin/bash -lc 'for i in 1 2 3; do echo $i; sleep 1; done'","cwd":"/work","processId":null,"source":"unifiedExecStartup","status":"inProgress","commandActions":[{"type":"unknown","command":"for i in 1 2 3; do echo $i; sleep 1; done"}],"aggregatedOutput":null,"exitCode":null,"durationMs":null}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"for i in 1 2 3; do echo $i; sleep 1; done","kind":"execute","status":"pending","content":[],"locations":[],"rawInput":{"command":"/usr/bin/bash -lc 'for i in 1 2 3; do echo $i; sleep 1; done'","cwd":"/work"}}}}
+codex> {"method":"item/commandExecution/outputDelta","params":{"threadId":"thr_1","turnId":"turn_2","itemId":"call_1","delta":"1\n"}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"in_progress","content":[{"type":"content","content":{"type":"text","text":"1\u000a"}}]}}}
+host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
+  to codex: {"id":4,"method":"turn/interrupt","params":{"threadId":"thr_1","turnId":"turn_2"}}
+codex> {"method":"item/commandExecution/outputDelta","params":{"threadId":"thr_1","turnId":"turn_2","itemId":"call_1","delta":"2\n"}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"in_progress","content":[{"type":"content","content":{"type":"text","text":"1\u000a2\u000a"}}]}}}
+codex> {"id":4,"result":{}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_2","rootTurnId":"turn_2","items":[],"itemsView":"notLoaded","status":"interrupted","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+  to host: {"jsonrpc":"2.0","id":2,"result":{"stopReason":"cancelled"}}
+# A turn that Codex interrupts by itself ends with cancelled too.
+host> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Three"}]}}
+  to codex: {"id":5,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"Three","text_elements":[]}]}}
+codex> {"id":5,"result":{"turn":{"id":"turn_3","rootTurnId":"turn_3","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_3","rootTurnId":"turn_3","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_3","item":{"type":"userMessage","id":"item_turn_3","clientId":null,"content":[{"type":"text","text":"Three","text_elements":[]}]}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_3","item":{"type":"userMessage","id":"item_turn_3","clientId":null,"content":[{"type":"text","text":"Three","text_elements":[]}]}}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_3","rootTurnId":"turn_3","items":[],"itemsView":"notLoaded","status":"interrupted","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+  to host: {"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}
+# A turn that fails ends with an error that holds Codex's message, and the session takes the next prompt.
+host> {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Four"}]}}
+  to codex: {"id":6,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"Four","text_elements":[]}]}}
+codex> {"id":6,"result":{"turn":{"id":"turn_4","rootTurnId":"turn_4","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_4","rootTurnId":"turn_4","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_4","item":{"type":"userMessage","id":"item_turn_4","clientId":null,"content":[{"type":"text","text":"Four","text_elements":[]}]}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_4","item":{"type":"userMessage","id":"item_turn_4","clientId":null,"content":[{"type":"text","text":"Four","text_elements":[]}]}}}
+codex> {"method":"error","params":{"threadId":"thr_1","turnId":"turn_4","error":{"message":"{\"error\": {\"message\": \"The model `gpt-5.5` does not exist or you do not have access to it.\", \"type\": \"invalid_request_error\", \"code\": null}}","codexErrorInfo":"other","additionalDetails":null,"misalignment":null},"willRetry":false}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_4","rootTurnId":"turn_4","items":[],"itemsView":"notLoaded","status":"failed","error":{"message":"{\"error\": {\"message\": \"The model `gpt-5.5` does not exist or you do not have access to it.\", \"type\": \"invalid_request_error\", \"code\": null}}","codexErrorInfo":"other","additionalDetails":null,"misalignment":null},"startedAt":null,"completedAt":null,"durationMs":null}}}
+  to host: {"jsonrpc":"2.0","id":4,"error":{"code":-32603,"message":"{\"error\": {\"message\": \"The model `gpt-5.5` does not exist or you do not have access to it.\", \"type\": \"invalid_request_error\", \"code\": null}}"}}
+# So does a turn that Codex refuses to start.
+host> {"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Five"}]}}
+  to codex: {"id":7,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"Five","text_elements":[]}]}}
+codex> {"id":7,"error":{"code":-32600,"message":"input exceeds the maximum length"}}
+  to host: {"jsonrpc":"2.0","id":5,"error":{"code":-32603,"message":"input exceeds the maximum length"}}
+host> {"jsonrpc":"2.0","id":6,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Six"}]}}
+  to codex: {"id":8,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"Six","text_elements":[]}]}}
+codex> {"id":8,"result":{"turn":{"id":"turn_6","rootTurnId":"turn_6","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_6","rootTurnId":"turn_6","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_6","item":{"type":"userMessage","id":"item_turn_6","clientId":null,"content":[{"type":"text","text":"Six","text_elements":[]}]}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_6","item":{"type":"userMessage","id":"item_turn_6","clientId":null,"content":[{"type":"text","text":"Six","text_elements":[]}]}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_6","item":{"type":"agentMessage","moderation":null,"id":"msg_6","text":"","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}}
+codex> {"method":"item/agentMessage/delta","params":{"threadId":"thr_1","turnId":"turn_6","itemId":"msg_6","delta":"6"}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"6"}}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_6","item":{"type":"agentMessage","moderation":null,"id":"msg_6","text":"6","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_6","rootTurnId":"turn_6","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+  to host: {"jsonrpc":"2.0","id":6,"result":{"stopReason":"end_turn"}}
+host>
+  end

@@ -1,0 +1,51 @@
+  to codex: {"id":0,"method":"initialize","params":{"clientInfo":{"name":"ap","version":"0.0.0"}}}
+# Codex starts a thread in the session's working directory.
+codex> {"id":0,"result":{"userAgent":"ap/0.171.0 (Linux; x86_64) unknown (ap; 0.0.0)","codexHome":"/home/agent/.codex","platformFamily":"unix","platformOs":"linux"}}
+  to codex: {"method":"initialized"}
+  to codex: {"id":1,"method":"thread/start","params":{"cwd":"/work","config":{"bypass_hook_trust":true}}}
+codex> {"id":1,"result":{"thread":{"id":"thr_1","cwd":"/work","status":{"type":"idle"}},"model":"gpt-5.5","cwd":"/work","approvalPolicy":"on-request"}}
+# The prompt's text, link, and file reach Codex as text.
+host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Read the notes"},{"type":"resource_link","uri":"/work/notes.md","name":"notes.md"},{"type":"resource","resource":{"uri":"/work/todo.txt","text":"ship it"}}]}}
+  to codex: {"id":2,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"Read the notes","text_elements":[]},{"type":"text","text":"/work/notes.md","text_elements":[]},{"type":"text","text":"<context ref=\"/work/todo.txt\">\u000aship it\u000a</context>","text_elements":[]}]}}
+codex> {"id":2,"result":{"turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"thread/status/changed","params":{"threadId":"thr_1","status":{"type":"active","activeFlags":[]}}}
+codex> {"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"userMessage","id":"item_turn_1","clientId":null,"content":[{"type":"text","text":"Read the notes","text_elements":[]}]}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"userMessage","id":"item_turn_1","clientId":null,"content":[{"type":"text","text":"Read the notes","text_elements":[]}]}}}
+# The summary of the model's reasoning is the agent's thought, with a paragraph between its parts.
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"reasoning","id":"rs_1","summary":[],"content":[]}}}
+codex> {"method":"item/reasoning/summaryPartAdded","params":{"threadId":"thr_1","turnId":"turn_1","itemId":"rs_1","summaryIndex":0}}
+codex> {"method":"item/reasoning/summaryTextDelta","params":{"threadId":"thr_1","turnId":"turn_1","itemId":"rs_1","delta":"The notes ","summaryIndex":0}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"The notes "}}}}
+codex> {"method":"item/reasoning/summaryTextDelta","params":{"threadId":"thr_1","turnId":"turn_1","itemId":"rs_1","delta":"are short.","summaryIndex":0}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"are short."}}}}
+codex> {"method":"item/reasoning/summaryPartAdded","params":{"threadId":"thr_1","turnId":"turn_1","itemId":"rs_1","summaryIndex":1}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"\u000a\u000a"}}}}
+codex> {"method":"item/reasoning/summaryTextDelta","params":{"threadId":"thr_1","turnId":"turn_1","itemId":"rs_1","delta":"They want it shipped.","summaryIndex":1}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"They want it shipped."}}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"reasoning","id":"rs_1","summary":["The notes are short.","They want it shipped."],"content":[]}}}
+# The agent's text is its message.
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"agentMessage","moderation":null,"id":"msg_1","text":"","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}}
+codex> {"method":"item/agentMessage/delta","params":{"threadId":"thr_1","turnId":"turn_1","itemId":"msg_1","delta":"They say "}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"They say "}}}}
+codex> {"method":"item/agentMessage/delta","params":{"threadId":"thr_1","turnId":"turn_1","itemId":"msg_1","delta":"to ship it."}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"to ship it."}}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"agentMessage","moderation":null,"id":"msg_1","text":"They say to ship it.","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}}
+# A message or a summary that Codex wrote no part of is sent whole when it ends.
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"reasoning","id":"rs_2","summary":["Nothing else."],"content":[]}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Nothing else."}}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"agentMessage","moderation":null,"id":"msg_2","text":"","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"agentMessage","moderation":null,"id":"msg_2","text":"I shipped it.","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"I shipped it."}}}}
+# What another thread writes, such as a subagent's, goes nowhere.
+codex> {"method":"item/started","params":{"threadId":"thr_2","turnId":"turn_9","item":{"type":"agentMessage","moderation":null,"id":"msg_3","text":"","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}}
+codex> {"method":"item/agentMessage/delta","params":{"threadId":"thr_2","turnId":"turn_9","itemId":"msg_3","delta":"I am the subagent."}}
+codex> {"method":"item/completed","params":{"threadId":"thr_2","turnId":"turn_9","item":{"type":"agentMessage","moderation":null,"id":"msg_3","text":"I am the subagent.","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_2","turn":{"id":"turn_9","rootTurnId":"turn_9","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+# Nor do Codex's other notifications.
+codex> {"method":"thread/tokenUsage/updated","params":{"threadId":"thr_1","turnId":"turn_1","tokenUsage":{"total":{"totalTokens":15,"inputTokens":10,"cachedInputTokens":0,"outputTokens":5,"reasoningOutputTokens":0}}}}
+codex> {"method":"thread/status/changed","params":{"threadId":"thr_1","status":{"type":"idle"}}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+  to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}
+host>
+  end

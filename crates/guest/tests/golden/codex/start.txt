@@ -1,0 +1,11 @@
+  to codex: {"id":0,"method":"initialize","params":{"clientInfo":{"name":"ap","version":"0.0.0"}}}
+# A thread that can't start fails the session.
+host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"One"}]}}
+codex> {"id":0,"result":{"userAgent":"ap/0.171.0 (Linux; x86_64) unknown (ap; 0.0.0)","codexHome":"/home/agent/.codex","platformFamily":"unix","platformOs":"linux"}}
+  to codex: {"method":"initialized"}
+  to codex: {"id":1,"method":"thread/start","params":{"cwd":"/work","config":{"bypass_hook_trust":true}}}
+codex> {"id":1,"error":{"code":-32600,"message":"cwd /work isn't a directory"}}
+  failed: Codex couldn't start a thread: cwd /work isn't a directory
+# Nothing more reaches Codex then, and its input ends when the run stops.
+host> {"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Two"}]}}
+host>

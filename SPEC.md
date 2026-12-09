@@ -1318,6 +1318,8 @@ result. What else each reports differs:
   reasoning.
 - A prompt that Claude Code gets during a turn waits for that turn to end,
   so each `session/prompt` answers for its own turn.
+- A prompt that Codex gets during a turn waits for that turn to end too,
+  because Codex would add it to that turn.
 - When the harness ends a turn with an error and goes on running,
   `session/prompt` answers with an error that holds the harness's message,
   and the session takes the next prompt.

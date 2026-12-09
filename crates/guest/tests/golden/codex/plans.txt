@@ -1,0 +1,27 @@
+  to codex: {"id":0,"method":"initialize","params":{"clientInfo":{"name":"ap","version":"0.0.0"}}}
+codex> {"id":0,"result":{"userAgent":"ap/0.171.0 (Linux; x86_64) unknown (ap; 0.0.0)","codexHome":"/home/agent/.codex","platformFamily":"unix","platformOs":"linux"}}
+  to codex: {"method":"initialized"}
+  to codex: {"id":1,"method":"thread/start","params":{"cwd":"/work","config":{"bypass_hook_trust":true}}}
+codex> {"id":1,"result":{"thread":{"id":"thr_1","cwd":"/work","status":{"type":"idle"}},"model":"gpt-5.5","cwd":"/work","approvalPolicy":"on-request"}}
+host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Plan it"}]}}
+  to codex: {"id":2,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"Plan it","text_elements":[]}]}}
+codex> {"id":2,"result":{"turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"userMessage","id":"item_turn_1","clientId":null,"content":[{"type":"text","text":"Plan it","text_elements":[]}]}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"userMessage","id":"item_turn_1","clientId":null,"content":[{"type":"text","text":"Plan it","text_elements":[]}]}}}
+# update_plan's plan is a plan, each entry with the priority medium.
+codex> {"method":"turn/plan/updated","params":{"threadId":"thr_1","turnId":"turn_1","explanation":"First things first","plan":[{"step":"Read the notes","status":"completed"},{"step":"Ship it","status":"inProgress"},{"step":"Tell the team","status":"pending"}]}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"plan","entries":[{"content":"Read the notes","priority":"medium","status":"completed"},{"content":"Ship it","priority":"medium","status":"in_progress"},{"content":"Tell the team","priority":"medium","status":"pending"}]}}}
+codex> {"method":"turn/plan/updated","params":{"threadId":"thr_1","turnId":"turn_1","explanation":null,"plan":[{"step":"Read the notes","status":"completed"},{"step":"Ship it","status":"completed"},{"step":"Tell the team","status":"inProgress"}]}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"plan","entries":[{"content":"Read the notes","priority":"medium","status":"completed"},{"content":"Ship it","priority":"medium","status":"completed"},{"content":"Tell the team","priority":"medium","status":"in_progress"}]}}}
+# A plan with no steps is an empty plan.
+codex> {"method":"turn/plan/updated","params":{"threadId":"thr_1","turnId":"turn_1","explanation":null,"plan":[]}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"plan","entries":[]}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"agentMessage","moderation":null,"id":"msg_9","text":"","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}}
+codex> {"method":"item/agentMessage/delta","params":{"threadId":"thr_1","turnId":"turn_1","itemId":"msg_9","delta":"done"}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"agentMessage","moderation":null,"id":"msg_9","text":"done","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+  to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}
+host>
+  end

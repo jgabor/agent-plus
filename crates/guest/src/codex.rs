@@ -186,8 +186,12 @@ impl Drive for Codex {
 }
 
 impl Codex {
-    /// What a message from the host sends.
+    /// What a message from the host sends: nothing, once the thread
+    /// couldn't start.
     fn message(&mut self, message: &[u8]) -> Vec<Out> {
+        if let Stage::Failed = self.stage {
+            return Vec::new();
+        }
         match acp::read(message) {
             Ok(Message::Request {
                 id,
@@ -454,7 +458,7 @@ impl Codex {
             (Some(_), _) => true,
             (None, _) => false,
         };
-        let Some(turn) = self.turn.take().filter(|_| ours) else {
+        let Some(turn) = self.turn.take_if(|_| ours) else {
             return Vec::new();
         };
         self.calls.clear();
@@ -508,21 +512,25 @@ impl Codex {
                 let call = self.calls.remove(id);
                 let output = call.as_ref().map_or("", |call| &call.output);
                 let (status, content) = result(item, output)?;
+                let now = started(item)?;
                 match call {
-                    Some(_) => call_update(SessionUpdate::ToolCallUpdate(ToolCallUpdate {
-                        id: id.to_owned(),
-                        status: Some(status),
-                        content: Some(content),
-                        ..ToolCallUpdate::default()
-                    })),
-                    None => {
-                        let call = started(item)?;
-                        call_update(SessionUpdate::ToolCall(ToolCall {
-                            status,
-                            content,
-                            ..call
+                    // The end holds what Codex says of the call only once it
+                    // ended, such as a web search's query.
+                    Some(Call { started, .. }) => {
+                        call_update(SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                            id: id.to_owned(),
+                            title: Some(now.title).filter(|title| *title != started.title),
+                            status: Some(status),
+                            content: Some(content),
+                            raw_input: (now.raw_input).filter(|now| started.raw_input.as_ref() != Some(now)),
+                            ..ToolCallUpdate::default()
                         }))
                     }
+                    None => call_update(SessionUpdate::ToolCall(ToolCall {
+                        status,
+                        content,
+                        ..now
+                    })),
                 }
             }
         }
@@ -831,7 +839,7 @@ fn started(item: &Value) -> Option<ToolCall> {
         "fileChange" => {
             let changes = item.get("changes").and_then(Value::as_array);
             let changes = changes.unwrap_or_default();
-            let paths: Vec<&str> = changes.iter().filter_map(|c| string(c, "path")).collect();
+            let paths: Vec<&str> = changes.iter().filter_map(leaves).collect();
             let locations = (paths.iter())
                 .map(|path| acp::Location {
                     path: (*path).to_owned(),
@@ -853,13 +861,16 @@ fn started(item: &Value) -> Option<ToolCall> {
             ..call(field("tool")?.to_owned(), ToolKind::Other)
         },
         "collabAgentToolCall" => call(field("tool")?.to_owned(), ToolKind::Other),
-        "webSearch" => ToolCall {
-            raw_input: Some(object(vec![("query", input("query")?)])),
-            ..call(
-                format!("Search the web for {}", field("query")?),
-                ToolKind::Fetch,
-            )
-        },
+        "webSearch" => {
+            let title = match field("query")? {
+                "" => "Search the web".to_owned(),
+                query => format!("Search the web for {query}"),
+            };
+            ToolCall {
+                raw_input: Some(object(vec![("query", input("query")?)])),
+                ..call(title, ToolKind::Fetch)
+            }
+        }
         "imageView" => {
             let path = field("path")?;
             ToolCall {
@@ -918,19 +929,16 @@ fn result(item: &Value, output: &str) -> Option<(ToolStatus, Vec<ToolContent>)> 
             None => texts(item.get("result").and_then(|r| r.get("content")), "text"),
         },
         "dynamicToolCall" => texts(item.get("contentItems"), "inputText"),
-        _ => {
-            started(item)?;
-            Vec::new()
-        }
+        _ => Vec::new(),
     };
     Some((status, content))
 }
 
-/// The `diff`s of one file that a patch changes: the file's text when the
-/// patch adds or deletes it, and else each hunk's text before and after,
-/// in the file the patch leaves.
+/// The `diff`s of one file that a patch changes, in the file the patch
+/// leaves: the file's text when the patch adds or deletes it, and else each
+/// hunk's text before and after.
 fn diffs(change: &Value) -> Vec<ToolContent> {
-    let (Some(path), Some(diff)) = (string(change, "path"), string(change, "diff")) else {
+    let (Some(path), Some(diff)) = (leaves(change), string(change, "diff")) else {
         return Vec::new();
     };
     let kind = change.get("kind");
@@ -942,15 +950,18 @@ fn diffs(change: &Value) -> Vec<ToolContent> {
     match kind.and_then(|kind| string(kind, "type")) {
         Some("add") => vec![diff_of(path, None, diff)],
         Some("delete") => vec![diff_of(path, Some(diff), "")],
-        Some("update") => {
-            let moved = kind.and_then(|kind| string(kind, "move_path"));
-            let path = moved.unwrap_or(path);
-            (hunks(diff).iter())
-                .map(|(old, new)| diff_of(path, Some(old), new))
-                .collect()
-        }
+        Some("update") => (hunks(diff).iter())
+            .map(|(old, new)| diff_of(path, Some(old), new))
+            .collect(),
         _ => Vec::new(),
     }
+}
+
+/// The path of the file that a patch's change leaves: where it moves the
+/// file, if it does.
+fn leaves(change: &Value) -> Option<&str> {
+    let moved = change.get("kind").and_then(|kind| string(kind, "move_path"));
+    moved.or_else(|| string(change, "path"))
 }
 
 /// The text before and after each hunk of a unified diff, from its context

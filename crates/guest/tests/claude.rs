@@ -1,125 +1,22 @@
-//! Claude Code's driver, against the golden files in `golden/claude/`. Each
-//! is a session: what the host sent and what Claude Code wrote, a line each,
-//! and below each, indented, what the driver sent.
-//!
-//! A line that starts with `host> ` is a message from the host, and `host>`
-//! alone ends its input. One that starts with `claude> ` is a line that
-//! Claude Code wrote. One that starts with `#` says what follows.
-//!
-//! `AP_BLESS=1 cargo test --test claude` writes what the driver sent into
-//! the golden files, for a change that means to change it. Read the diff
-//! before you commit it.
+//! Claude Code's driver, against the golden files in `golden/claude/`, as
+//! [`driven`] plays them. A line that Claude Code wrote starts with
+//! `claude> `.
+
+mod driven;
 
 use acp::{
-    Content, Message, Notification, OptionKind, PlanEntry, PlanStatus, Priority, Request,
-    SessionUpdate, StopReason, ToolContent, ToolStatus, Value,
+    Content, Message, OptionKind, PlanEntry, PlanStatus, Priority, Request, SessionUpdate,
+    StopReason, ToolContent, ToolStatus, Value,
 };
-use guest::protocol::Driver;
-use guest::session::{self, Out};
-use std::fs;
-use std::path::Path;
+use driven::{answers, path, text, updates};
 
-/// The session in `golden`, played through the driver: each of its lines
-/// that isn't indented, and below each, what the driver sent.
-fn played(golden: &str) -> String {
-    let (mut driver, sent) = session::start(Driver::Claude, "/work");
-    let mut played = String::new();
-    write(&mut played, sent);
-    for line in golden.lines().filter(|line| !line.starts_with("  ")) {
-        played.push_str(line);
-        played.push('\n');
-        let sent = match (line.strip_prefix("host> "), line.strip_prefix("claude> ")) {
-            _ if line == "host>" => driver.host_ended(),
-            (Some(message), _) => driver.host_message(message.as_bytes()),
-            (_, Some(output)) => driver.harness_output(format!("{output}\n").as_bytes()),
-            _ => Vec::new(),
-        };
-        write(&mut played, sent);
-    }
-    played
-}
-
-fn write(played: &mut String, sent: Vec<Out>) {
-    for out in sent {
-        let line = match out {
-            Out::Harness(line) => {
-                let line = String::from_utf8(line).unwrap();
-                let line = line
-                    .strip_suffix('\n')
-                    .expect("a line ends with a line feed");
-                assert!(!line.contains('\n'), "{line}");
-                format!("to claude: {line}")
-            }
-            Out::Host(message) => format!("to host: {}", String::from_utf8(message).unwrap()),
-            Out::Failed(why) => format!("failed: {why}"),
-            Out::End => "end".to_string(),
-        };
-        played.push_str(&format!("  {line}\n"));
-    }
-}
-
-/// Checks the session in `golden/claude/<name>.txt` against what the driver
-/// sends, and returns the messages that the driver sent the host.
 fn golden(name: &str) -> Vec<Message> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/golden/claude")
-        .join(format!("{name}.txt"));
-    let read = || fs::read_to_string(&path).unwrap_or_else(|error| panic!("{name}: {error}"));
-    let played = played(&read());
-    if std::env::var_os("AP_BLESS").is_some() {
-        fs::write(&path, &played).unwrap();
-    }
-    assert_eq!(played, read(), "{name} differs from its golden file");
-    let to_host = played
-        .lines()
-        .filter_map(|line| line.strip_prefix("  to host: "));
-    to_host
-        .map(|line| acp::read(line.as_bytes()).unwrap())
-        .collect()
+    driven::golden("claude", name)
 }
 
 /// What the driver sent Claude Code in `golden/claude/<name>.txt`, as JSON.
 fn to_claude(name: &str) -> Vec<Value> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/golden/claude")
-        .join(format!("{name}.txt"));
-    let golden = fs::read_to_string(path).unwrap();
-    let lines = golden
-        .lines()
-        .filter_map(|line| line.strip_prefix("  to claude: "));
-    let read = |line: &str| extensions::json::parse(line).expect("a line is JSON");
-    lines.map(read).collect()
-}
-
-fn updates(messages: &[Message]) -> Vec<SessionUpdate> {
-    let update = |message: &Message| match message {
-        Message::Notification(Notification::Update { update, .. }) => Some(update.clone()),
-        _ => None,
-    };
-    messages.iter().filter_map(update).collect()
-}
-
-/// Each prompt's answer: its stop reason, or its error's message.
-fn answers(messages: &[Message]) -> Vec<Result<StopReason, String>> {
-    let answer = |message: &Message| match message {
-        Message::Response { result, .. } => Some(match result {
-            Ok(result) => match acp::Answer::read(acp::Method::Prompt, result).unwrap() {
-                acp::Answer::Prompt { stop_reason } => Ok(stop_reason),
-                other => panic!("{other:?}"),
-            },
-            Err(error) => Err(error.message.clone()),
-        }),
-        _ => None,
-    };
-    messages.iter().filter_map(answer).collect()
-}
-
-fn path<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
-    keys.iter().try_fold(value, |value, key| value.get(key))
-}
-
-fn text(value: Option<&Value>) -> Option<&str> {
-    value.and_then(Value::as_str)
+    driven::to_harness("claude", name)
 }
 
 // spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages.

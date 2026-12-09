@@ -5760,11 +5760,15 @@ fn main() -> ExitCode {
     }
 }
 
-/// Splits the time between the targets. False if any of them panicked.
+/// Splits the time between the targets. Each gets an even share of what is
+/// left, so time lost to a pause comes off the targets after it, and the run
+/// still ends `seconds` after it starts. False if any of them panicked.
 fn run_all(targets: &[Target], seconds: u64, seed: u64) -> bool {
-    let share = Duration::from_secs(seconds) / targets.len() as u32;
-    for target in targets {
-        match search(target, seed, Instant::now() + share) {
+    let end = Instant::now() + Duration::from_secs(seconds);
+    for (ran, target) in targets.iter().enumerate() {
+        let now = Instant::now();
+        let share = end.saturating_duration_since(now) / (targets.len() - ran) as u32;
+        match search(target, seed, now + share) {
             Ok(count) => println!("fuzz: {} ran {count} inputs", target.name),
             Err(input) => {
                 eprintln!(
@@ -7111,6 +7115,31 @@ mod tests {
         };
         assert!(run_all(&[counting], 1, 1));
         assert!(RAN.load(Ordering::Relaxed) >= BATCH);
+    }
+
+    /// The first target is held still for longer than the whole run, as the
+    /// nightly holds the fuzzer for a bench, so no time is left for the
+    /// second.
+    #[test]
+    fn time_lost_to_a_pause_comes_off_the_targets_after_it() {
+        static FIRST: AtomicU64 = AtomicU64::new(0);
+        static SECOND: AtomicU64 = AtomicU64::new(0);
+        let paused = Target {
+            check: |_| {
+                if FIRST.fetch_add(1, Ordering::Relaxed) == 0 {
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            },
+            ..CLEAN
+        };
+        let next = Target {
+            check: |_| {
+                SECOND.fetch_add(1, Ordering::Relaxed);
+            },
+            ..CLEAN
+        };
+        assert!(run_all(&[paused, next], 1, 1));
+        assert_eq!(SECOND.load(Ordering::Relaxed), 0);
     }
 
     #[test]

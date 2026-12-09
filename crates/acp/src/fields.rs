@@ -181,7 +181,7 @@ impl<'a> Object<'a> {
 
 /// A JSON number that is a whole number, written as one: `i64`'s parser
 /// refuses a fraction and an exponent.
-pub(crate) fn integer(value: &Value) -> Option<i64> {
+pub fn integer(value: &Value) -> Option<i64> {
     match value {
         Value::Number(text) => text.parse().ok(),
         _ => None,

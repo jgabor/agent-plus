@@ -981,7 +981,8 @@ fn budget_can_change(tree: &Path, commit: &str) -> Result<bool, Problem> {
 /// which the bench builds. A test fails while a package is on neither list,
 /// or while this one isn't what they are built from.
 #[cfg(test)]
-const BENCHED: [&str; 12] = [
+const BENCHED: [&str; 13] = [
+    "acp",
     "agentfile",
     "ap",
     "erofs",
@@ -996,8 +997,7 @@ const BENCHED: [&str; 12] = [
     "vmm",
 ];
 /// The packages under `crates/` that neither is built from.
-const NOT_BENCHED: [&str; 9] = [
-    "acp",
+const NOT_BENCHED: [&str; 8] = [
     "compositor",
     "control",
     "counting-alloc",

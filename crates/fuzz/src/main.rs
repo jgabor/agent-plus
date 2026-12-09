@@ -153,6 +153,7 @@ const TARGETS: [Target; 34] = [
                 "PLUGIN anthropics/claude-plugins-official context7 github\n",
                 "PLUGIN https://github.com/anthropics/claude-plugins-official/tree/main/external_plugins/context7\n",
                 "SKILL anthropics/skills/skills/pdf@main\nSKILL ./skills/my-skill\n",
+                "SKILL https://github.com/anthropics/skills pdf docx\n",
                 "SKILL https://github.com/me/skills/tree/v%C3%A9/caf%C3%A9 café\n",
                 "MCP example https://mcp.example.com/mcp\n",
                 "MCP https://github.com/anthropics/claude-plugins-official/tree/main/external_plugins/github\n",
@@ -167,12 +168,14 @@ const TARGETS: [Target; 34] = [
                 "PERSIST sessions\nPERMISSIONS -write:.husky\nPERMISSIONS +read:.env.example\n",
                 "PERMISSIONS -read:.env\nPORT 5173\nPORT 8080 9000\n",
             ),
-            // Network rules of each kind, and the agents this one may call.
+            // Network rules of each kind, secrets bound to hosts they allow,
+            // and the agents this one may call.
             concat!(
                 "AGENT claude\nNETWORK -\nNETWORK +github.com\nNETWORK -gist.github.com:443\n",
                 "NETWORK +https://codeberg.org/forgejo/forgejo\n",
                 "NETWORK +http://example.com:8080/a%20b/\nNETWORK +10.0.0.0/8\n",
                 "NETWORK -[2606:4700::]/32\nNETWORK +[::1]:8080\n",
+                "SECRET GH_TOKEN\nSECRET FORGE_TOKEN @codeberg.org @10.1.2.3\n",
                 "POLICY -\nPOLICY +reviewer\nPOLICY -tester\n",
             ),
         ],

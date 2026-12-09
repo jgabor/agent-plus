@@ -1888,12 +1888,12 @@ fn a_later_run_removes_the_directory_beside_the_sign_in_that_a_crashed_run_left(
     crashed.0.wait().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     ended(&processes, deadline, "processes outlived the killed ap run");
-    assert_eq!(run_states(&scratch, "signed"), [left.clone()]);
+    assert_eq!(run_states(&scratch, "signed"), std::slice::from_ref(&left));
     assert_eq!(typed(&left).len(), 1);
 
     // The next run removes it.
     let (mut active, name, _) = start_reporting(&scratch, "signed", &[]);
-    assert_eq!(run_states(&scratch, "signed"), [name.clone()]);
+    assert_eq!(run_states(&scratch, "signed"), std::slice::from_ref(&name));
 
     // So does a run without `AUTH login`, which leaves alone the directory
     // of the run that is still active. The same directory stands in for
@@ -1902,7 +1902,7 @@ fn a_later_run_removes_the_directory_beside_the_sign_in_that_a_crashed_run_left(
     fs::write(runs.join(&left).join("history.jsonl"), "typed").unwrap();
     scratch.build("signed", &fake(""));
     scratch.run(&["signed", "-p", PROMPT]);
-    assert_eq!(run_states(&scratch, "signed"), [name.clone()]);
+    assert_eq!(run_states(&scratch, "signed"), std::slice::from_ref(&name));
     printed(&scratch.ap(&["stop", &name]), "");
     wait_within(&mut active, Duration::from_secs(60));
     assert_eq!(run_states(&scratch, "signed"), Vec::<String>::new());

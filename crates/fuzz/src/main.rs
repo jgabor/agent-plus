@@ -129,7 +129,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 36] = [
+const TARGETS: [Target; 37] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -2117,6 +2117,115 @@ const TARGETS: [Target; 36] = [
             "{\"stopReason\":\"end_turn\"}",
         ],
     },
+    Target {
+        name: "claude-driver",
+        check: |input| {
+            claude_input(input);
+        },
+        corpus: &[
+            "",
+            // A turn with thinking, text, a tool call and its result, a
+            // question and its answer, and the turn's end, then a cancel
+            // that comes too late, and the end of the host's input.
+            concat!(
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hm"},{"type":"text","text":"hi"}]},"parent_tool_use_id":null}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"/w/a","old_string":"a","new_string":"b"}}]},"parent_tool_use_id":null}"#,
+                "\n",
+                r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"/w/a"},"permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"}],"tool_use_id":"t1"}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":1,"result":{"outcome":{"outcome":"selected","optionId":"allow_always"}}}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},"tool_use_result":{"filePath":"/w/a"}}"#,
+                "\n",
+                r#"{"type":"result","subtype":"success","is_error":false,"result":"done","stop_reason":"end_turn"}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"run"}}"#,
+                "\n>!",
+            ),
+            // Three prompts, so two wait, a cancel that interrupts the turn
+            // and ends those that wait, and the interrupted turn's end.
+            concat!(
+                r#">{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"a"}]}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"resource_link","uri":"/w/a","name":"a"}]}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"run","prompt":[]}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"run"}}"#,
+                "\n",
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"ap-1"}}"#,
+                "\n",
+                r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["Request was aborted."]}"#,
+            ),
+            // A plan, a question that wants more than a yes or a no, an MCP
+            // server's form, another request, and a turn that fails.
+            concat!(
+                r#">{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"a"}]}}"#,
+                "\n>!\n",
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"TaskCreate","input":{"subject":"s"}}]}}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},"tool_use_result":{"task":{"id":"1","subject":"s"}}}"#,
+                "\n",
+                r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{},"tool_use_id":"t2"}}"#,
+                "\n",
+                r#"{"type":"control_request","request_id":"r2","request":{"subtype":"elicitation","mcp_server_name":"m","message":"?"}}"#,
+                "\n",
+                r#"{"type":"control_request","request_id":3,"request":{"subtype":"hook_callback"}}"#,
+                "\n",
+                r#"{"type":"result","subtype":"success","is_error":true,"result":"API Error"}"#,
+            ),
+        ],
+        words: &[
+            "\n",
+            ">",
+            ">!",
+            "{",
+            "}",
+            ",",
+            "\"",
+            "null",
+            "true",
+            "\"type\":\"assistant\",",
+            "\"type\":\"user\",",
+            "\"type\":\"result\",",
+            "\"type\":\"control_request\",",
+            "\"type\":\"control_cancel_request\",",
+            "\"type\":\"tool_use\",",
+            "\"type\":\"tool_result\",",
+            "\"type\":\"text\",",
+            "\"type\":\"thinking\",",
+            "\"message\":{\"content\":[",
+            "\"parent_tool_use_id\":\"t1\",",
+            "\"tool_use_id\":\"t1\",",
+            "\"id\":\"t1\",",
+            "\"is_error\":true,",
+            "\"request_id\":\"r1\",",
+            "\"request\":{\"subtype\":\"can_use_tool\",",
+            "\"subtype\":\"interrupt\"",
+            "\"subtype\":\"elicitation\"",
+            "\"requires_user_interaction\":true,",
+            "\"suppress_always_allow_rule\":true,",
+            "\"permission_suggestions\":[{}],",
+            "\"stop_reason\":\"max_tokens\",",
+            "\"stop_reason\":\"refusal\",",
+            "\"name\":\"Write\",",
+            "\"name\":\"NotebookEdit\",",
+            "\"name\":\"TodoWrite\",",
+            "\"name\":\"TaskUpdate\",",
+            "\"input\":{\"todos\":[{\"content\":\"c\",\"status\":\"pending\"}]}",
+            "\"input\":{\"taskId\":\"1\",\"status\":\"deleted\"}",
+            "\"tool_use_result\":{\"originalFile\":\"o\"}",
+            "\"id\":1,",
+            "\"id\":7,",
+            "\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"allow_once\"}}",
+            "\"result\":{\"outcome\":{\"outcome\":\"cancelled\"}}",
+            "\"method\":\"session/prompt\",",
+            "\"method\":\"session/cancel\",",
+        ],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -3360,6 +3469,186 @@ impl PassedThrough {
             }
         }
     }
+}
+
+/// Plays `input` through Claude Code's driver, as [`pass_through_input`]
+/// plays it through the pass-through driver, where each line that isn't
+/// the host's is Claude Code's. Returns how many messages reached the host,
+/// and whether Claude Code's input ended.
+fn claude_input(input: &str) -> (usize, bool) {
+    let (mut driver, sent) = guest::session::start(guest::protocol::Driver::Claude, "/work");
+    let mut drove = Drove::default();
+    drove.check(input, sent);
+    for line in input.split('\n') {
+        let sent = match line.strip_prefix('>') {
+            Some(_) if drove.host_ended => continue,
+            Some("!") => {
+                drove.host_ended = true;
+                driver.host_ended()
+            }
+            Some(message) => {
+                drove.host_sends(message);
+                driver.host_message(message.as_bytes())
+            }
+            None => {
+                drove.claude_says(line);
+                let (first, second) = line.as_bytes().split_at(line.len() / 2);
+                let mut sent = driver.harness_output(first);
+                sent.extend(driver.harness_output(&[second, b"\n"].concat()));
+                sent
+            }
+        };
+        drove.check(input, sent);
+    }
+    if !drove.host_ended {
+        drove.host_ended = true;
+        drove.check(input, driver.host_ended());
+    }
+    (drove.reached, drove.ended)
+}
+
+/// What each side sent Claude Code's driver, and what it sent on.
+#[derive(Default)]
+struct Drove {
+    /// The IDs of the host's prompts that no answer has reached.
+    prompts: Vec<acp::Id>,
+    /// How many of the host's prompts haven't reached Claude Code, or
+    /// ended without it.
+    unsent: usize,
+    /// Whether a prompt has reached Claude Code that no `result` has ended.
+    turn: bool,
+    /// Whether the host has cancelled since the last prompt reached Claude
+    /// Code.
+    cancelled: bool,
+    /// The IDs of Claude Code's requests that nothing has answered, as JSON.
+    asked: Vec<String>,
+    host_ended: bool,
+    reached: usize,
+    /// Whether Claude Code's input has ended.
+    ended: bool,
+}
+
+impl Drove {
+    fn host_sends(&mut self, message: &str) {
+        match acp::read(message.as_bytes()) {
+            Ok(acp::Message::Request {
+                id,
+                request: acp::Request::Prompt { .. },
+            }) => {
+                self.prompts.push(id);
+                self.unsent += 1;
+            }
+            Ok(acp::Message::Notification(acp::Notification::Cancel { .. })) => {
+                self.cancelled = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn claude_says(&mut self, line: &str) {
+        let Ok(message) = extensions::json::object(line.as_bytes(), acp::MAX_MESSAGE) else {
+            return;
+        };
+        match message.get("type").and_then(acp::Value::as_str) {
+            Some("result") => self.turn = false,
+            Some("control_request") => {
+                if let Some(id) = message.get("request_id") {
+                    self.asked.push(extensions::json::line(id).unwrap());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Checks that the host gets only a session's update, a permission
+    /// request, and the answer to one of its prompts, once, and that
+    /// Claude Code gets only a line of JSON each time: one of the host's
+    /// prompts, when no other turn runs, an interrupt after a cancel, and
+    /// an answer to a request it made, once. Its input ends once, after the
+    /// host's has, and once no prompt waits.
+    fn check(&mut self, input: &str, sent: Vec<guest::session::Out>) {
+        for out in sent {
+            match out {
+                guest::session::Out::Host(message) => {
+                    assert!(message.len() <= acp::MAX_MESSAGE, "{input:?}");
+                    match acp::read(&message) {
+                        Ok(acp::Message::Notification(acp::Notification::Update { .. }))
+                        | Ok(acp::Message::Request {
+                            request: acp::Request::RequestPermission(_),
+                            ..
+                        }) => {}
+                        Ok(acp::Message::Response { id, .. }) => {
+                            answered(&mut self.prompts, &id, input);
+                        }
+                        other => panic!("the host got {other:?} from {input:?}"),
+                    }
+                    self.reached += 1;
+                }
+                guest::session::Out::Harness(line) => {
+                    assert!(
+                        !self.ended,
+                        "Claude Code got {line:?} after its input ended in {input:?}"
+                    );
+                    let Some((b'\n', message)) = line.split_last() else {
+                        panic!("Claude Code got {line:?} from {input:?}");
+                    };
+                    assert!(!message.contains(&b'\n'), "{input:?}");
+                    let message = extensions::json::object(message, usize::MAX);
+                    let message = message.unwrap_or_else(|_| panic!("{line:?} from {input:?}"));
+                    let request = message.get("request");
+                    let response = message.get("response");
+                    match text(message.get("type")) {
+                        Some("user") => {
+                            assert!(
+                                !self.turn && self.unsent > 0,
+                                "Claude Code got a prompt during a turn, or one the host didn't send, in {input:?}"
+                            );
+                            self.turn = true;
+                            self.cancelled = false;
+                            self.unsent -= 1;
+                        }
+                        Some("control_request")
+                            if text(request.and_then(|r| r.get("subtype")))
+                                == Some("interrupt") =>
+                        {
+                            assert!(self.turn && self.cancelled, "{input:?}");
+                        }
+                        Some("control_response") => {
+                            let id = response.and_then(|r| r.get("request_id")).unwrap();
+                            let id = extensions::json::line(id).unwrap();
+                            let at = self.asked.iter().position(|asked| *asked == id);
+                            let at = at.unwrap_or_else(|| {
+                                panic!(
+                                    "an answer to {id}, which Claude Code didn't ask, in {input:?}"
+                                )
+                            });
+                            self.asked.remove(at);
+                        }
+                        _ => panic!("Claude Code got {line:?} from {input:?}"),
+                    }
+                }
+                guest::session::Out::End => {
+                    assert!(self.host_ended && !self.ended, "{input:?}");
+                    self.ended = true;
+                }
+                guest::session::Out::Failed(why) => panic!("{why} from {input:?}"),
+            }
+        }
+        // A prompt waits only behind a turn, and a cancel ends those that
+        // wait, so with no turn, none waits.
+        if !self.turn && self.cancelled {
+            self.unsent = 0;
+        }
+        assert!(
+            !self.host_ended || self.turn || self.ended,
+            "Claude Code's input didn't end in {input:?}"
+        );
+    }
+}
+
+/// The string that `value` is, if it is one.
+fn text(value: Option<&acp::Value>) -> Option<&str> {
+    value.and_then(acp::Value::as_str)
 }
 
 /// Takes `id` from `asked`, where it must be.
@@ -6818,6 +7107,38 @@ mod tests {
             .map(|input| pass_through_input(input))
             .collect();
         assert_eq!(passed, [(0, false), (3, false), (1, false), (0, true)]);
+    }
+
+    #[test]
+    fn the_claude_driver_corpus_reaches_the_host_and_ends_claude_code_s_input() {
+        let target = TARGETS.iter().find(|t| t.name == "claude-driver").unwrap();
+        let drove: Vec<_> = (target.corpus.iter())
+            .map(|input| claude_input(input))
+            .collect();
+        assert_eq!(drove, [(0, true), (6, true), (3, true), (2, true)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the host got")]
+    fn a_request_from_claude_code_that_reaches_the_host_as_it_is_is_found() {
+        let mut drove = Drove::default();
+        let request = br#"{"jsonrpc":"2.0","id":1,"method":"fs/read_text_file","params":{"sessionId":"s","path":"/etc/passwd"}}"#;
+        drove.check("", vec![guest::session::Out::Host(request.to_vec())]);
+    }
+
+    #[test]
+    #[should_panic(expected = "Claude Code got")]
+    fn a_second_prompt_that_reaches_claude_code_during_a_turn_is_found() {
+        let prompt = b"{\"type\":\"user\"}\n".to_vec();
+        let mut drove = Drove {
+            unsent: 2,
+            ..Drove::default()
+        };
+        let sent = vec![
+            guest::session::Out::Harness(prompt.clone()),
+            guest::session::Out::Harness(prompt),
+        ];
+        drove.check("", sent);
     }
 
     #[test]

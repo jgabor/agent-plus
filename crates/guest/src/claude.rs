@@ -10,7 +10,7 @@
 //! and files all reach Claude Code as text. A `session/cancel` interrupts
 //! the turn, and the prompts that wait behind it end as cancelled at once.
 //! When the host's input ends, so does Claude Code's, once every prompt
-//! that waits has reached it.
+//! that waits has reached it, and nothing more reaches Claude Code.
 //!
 //! The main agent's text and thinking become `agent_message_chunk` and
 //! `agent_thought_chunk`. Each tool call, a subagent's too, becomes a
@@ -67,6 +67,9 @@ pub struct Claude {
     tasks: Vec<(String, PlanEntry)>,
     /// Whether the host's input has ended.
     ended: bool,
+    /// Whether Claude Code's input has ended, so that nothing more reaches
+    /// it.
+    closed: bool,
 }
 
 /// A tool call that the model made.
@@ -96,6 +99,7 @@ impl Claude {
             sent: 0,
             tasks: Vec::new(),
             ended: false,
+            closed: false,
         }
     }
 }
@@ -108,6 +112,40 @@ impl Default for Claude {
 
 impl Drive for Claude {
     fn host_message(&mut self, message: &[u8]) -> Vec<Out> {
+        let sent = self.from_host(message);
+        self.closing(sent)
+    }
+
+    fn host_ended(&mut self) -> Vec<Out> {
+        self.ended = true;
+        let sent = match self.queued.is_empty() {
+            true => vec![Out::End],
+            false => Vec::new(),
+        };
+        self.closing(sent)
+    }
+
+    fn harness_output(&mut self, output: &[u8]) -> Vec<Out> {
+        let lines = self.lines.split(output);
+        let sent = lines.iter().flat_map(|line| self.line(line)).collect();
+        self.closing(sent)
+    }
+}
+
+impl Claude {
+    /// `sent`, without what would reach Claude Code once its input has
+    /// ended.
+    fn closing(&mut self, sent: Vec<Out>) -> Vec<Out> {
+        let open = |out: &Out| {
+            let kept = !self.closed || matches!(out, Out::Host(_));
+            self.closed |= matches!(out, Out::End);
+            kept
+        };
+        sent.into_iter().filter(open).collect()
+    }
+
+    /// What a message from the host sends.
+    fn from_host(&mut self, message: &[u8]) -> Vec<Out> {
         match acp::read(message) {
             Ok(Message::Request {
                 id,
@@ -131,21 +169,6 @@ impl Drive for Claude {
         }
     }
 
-    fn host_ended(&mut self) -> Vec<Out> {
-        self.ended = true;
-        match self.queued.is_empty() {
-            true => vec![Out::End],
-            false => Vec::new(),
-        }
-    }
-
-    fn harness_output(&mut self, output: &[u8]) -> Vec<Out> {
-        let lines = self.lines.split(output);
-        lines.iter().flat_map(|line| self.line(line)).collect()
-    }
-}
-
-impl Claude {
     /// Sends Claude Code the prompt that waits first, if there is one, and
     /// ends its input once none waits and the host's has ended.
     fn next_turn(&mut self) -> Vec<Out> {

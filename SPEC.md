@@ -692,8 +692,8 @@ How it prints what it finds:
   `<file>:<line>: warning: <message>`, as `ap build` prints them.
 - `<file>` is the Agentfile, as `ap fmt` shows its path. `<line>` is the
   line of the instruction that brought in what the finding is about.
-- A message names what its finding is about: the `SYSTEM` text, a skill, or
-  lines of a file, such as a `SYSTEM` file.
+- A rule's message names what its finding is about: the `SYSTEM` text, a
+  skill, or lines of a file, such as a `SYSTEM` file.
 - A finding about two things has the line of the later one, and its message
   names the other.
 - Every finding of a rule is a warning, and its message starts with the
@@ -734,7 +734,7 @@ What it reads:
 - It reads each file only up to a fixed size.
 - A `SYSTEM` file or a `SKILL.md` past that size gets one finding of its
   size rule, which says that the file is past the size, and no other
-  finding. Any other file past that size is not checked.
+  finding. Any other file past that size gets a `not checked` warning.
 - A rule that depends on the harness's version uses the version that
   `Agentfile.lock` records, or with no lockfile, the version that `AGENT`
   names when that is exact.
@@ -805,7 +805,8 @@ START  ON USE  LINE  WHAT
   order.
 - `START` is what the harness loads when a session begins, and `ON USE` is
   what it loads only when the agent uses the part. `LINE` is the line of the
-  part's instruction, and `WHAT` names the part.
+  part's instruction, or for the `SYSTEM` text, of the first `SYSTEM`, and
+  `WHAT` names the part.
 - The table has a row for each part that the harness takes, in the order of
   their lines, then of their names: the `SYSTEM` text, a `PROMPT`, each
   skill, command, and subagent, and each MCP server.
@@ -818,7 +819,10 @@ START  ON USE  LINE  WHAT
   server offers none (see [MCP](#mcp)).
 - The last row is the total of `START`. It says that the counts are
   estimates, and that they leave out the harness's own prompt and tools.
-- A cell with nothing to count holds `-`.
+- A cell with nothing to show holds `-`, except in the last row, which holds
+  only the total and its note.
+- A part with a file past the size that `ap lint` reads has a row that says
+  so, with `-` for its counts.
 - A source that is not checked has a row that says so, beside its
   `not checked` warning.
 - Each count is an estimate of the tokens that the Agentfile adds, and the
@@ -847,9 +851,10 @@ It runs three parts, in this order:
 1. **Format.** What `ap fmt --check` finds, printed as `ap fmt --check`
    prints it.
 2. **Lint.** What `ap lint` finds.
-3. **Contract.** Each error and warning that `ap build` gives for the same
-   directory before it asks for approval, fetches, or writes, in the same
-   words. None is about the store, a download, or an approval.
+3. **Contract.** Each error and warning that `ap build` gives for the
+   Agentfile, its lockfile, and the files its lines name, in the same words,
+   found without building. None is about the store, a download, or an
+   approval.
 
 - `ap check` runs every part, whatever an earlier part found, and prints
   each finding once, in the first part that finds it.
@@ -869,12 +874,13 @@ It runs three parts, in this order:
 - With no finding, `ap check` prints nothing. With findings, it prints no
   summary. It prints nothing on standard output.
 - It reads what [ap lint](#ap-lint) reads, in the same way. It also checks
-  each `ADD` and `SHARE` path as `ap build` does, and reads one outside the
-  build context only when the stored approval covers it.
+  each `ADD` and `SHARE` path as `ap build` does. One outside the build
+  context that the stored approval doesn't cover gets a `not checked`
+  warning in place of what `ap build` says about it.
 - Like `ap lint`, it never asks for approval, fetches, resolves a ref,
-  starts `git` or a VM, connects to a host, reads a secret's value, a
+  starts `git` or a VM, connects to a host, or reads a secret's value, a
   credential that `AUTH` reads, or a host variable that an `ENV` value
-  reads, or writes anything.
+  reads. It writes nothing.
 - What it can't read gets one `not checked` warning, as `ap lint` says,
   however many parts needed it.
 
@@ -2377,8 +2383,8 @@ Rules:
   [Guest environment](#guest-environment) lists it for this agent. The
   plugin variables `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA`,
   `PLUGIN_ROOT`, and `PLUGIN_DATA` get no such warning.
-- That warning comes beside any other warning about the same `${VAR}`, such
-  as the one below for a `${VAR}` that Codex doesn't read.
+- That warning comes beside any other warning for a server with that
+  `${VAR}`, such as the Codex warning below.
 - Remote servers are reached through the egress proxy, under `NETWORK`.
   `ap build` suggests a rule for each remote server whose host the policy
   denies.

@@ -112,7 +112,7 @@ impl Default for Claude {
 
 impl Drive for Claude {
     fn host_message(&mut self, message: &[u8]) -> Vec<Out> {
-        let sent = self.from_host(message);
+        let sent = self.message(message);
         self.closing(sent)
     }
 
@@ -145,7 +145,7 @@ impl Claude {
     }
 
     /// What a message from the host sends.
-    fn from_host(&mut self, message: &[u8]) -> Vec<Out> {
+    fn message(&mut self, message: &[u8]) -> Vec<Out> {
         match acp::read(message) {
             Ok(Message::Request {
                 id,
@@ -201,9 +201,11 @@ impl Claude {
         sent
     }
 
-    /// What one line of Claude Code's sends.
+    /// What one line of Claude Code's sends. A line that names a member
+    /// twice sends nothing, as ACP's reader takes no such message.
     fn line(&mut self, line: &[u8]) -> Vec<Out> {
-        let Ok(message) = json::object(line, MAX_MESSAGE) else {
+        let message = json::object(line, MAX_MESSAGE);
+        let Some(message) = message.ok().filter(|message| message.repeated().is_none()) else {
             return Vec::new();
         };
         let blocks = || {

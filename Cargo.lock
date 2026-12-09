@@ -2000,8 +2000,11 @@ dependencies = [
 name = "t2"
 version = "0.0.0"
 dependencies = [
+ "acp",
  "agentfile",
  "ap",
+ "control",
+ "extensions",
  "guest",
  "t1",
 ]

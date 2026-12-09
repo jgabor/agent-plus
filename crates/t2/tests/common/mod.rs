@@ -99,7 +99,7 @@ impl Scratch {
 
     /// The static `ap` as `program` starts it, with only `HOME`,
     /// `XDG_CACHE_HOME`, and `XDG_RUNTIME_DIR` in its environment.
-    fn command(&self, program: &Path) -> Command {
+    pub fn command(&self, program: &Path) -> Command {
         let mut command = Command::new(program);
         command
             .env_clear()

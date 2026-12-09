@@ -25,5 +25,8 @@ claude> {"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_4","status":"completed","content":[{"type":"content","content":{"type":"text","text":"An example."}}]}}}
 claude> {"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_5","type":"tool_result","content":[{"type":"text","text":"notes.md"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0K"}},{"type":"text","text":"todo.txt"}]}]},"parent_tool_use_id":null,"session_id":"9f0c","uuid":"u10"}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_5","status":"completed","content":[{"type":"content","content":{"type":"text","text":"notes.md"}},{"type":"content","content":{"type":"text","text":"todo.txt"}}]}}}
+# A line that names a member twice, which JSON readers read in different
+# ways, is ignored.
+claude> {"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_6","name":"Read","input":{"file_path":"/home/agent/a","file_path":"/home/agent/b"}}]},"parent_tool_use_id":null}
 claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":5200,"duration_api_ms":5100,"num_turns":5,"result":"Done.","stop_reason":"end_turn","session_id":"9f0c","total_cost_usd":0.02,"uuid":"u11"}
   to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}

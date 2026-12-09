@@ -36,11 +36,12 @@ jobs:
       - uses: ./.github/actions/runner-setup
       # The compositor links libxkbcommon, which HARNESS.md's C floor allows
       # it and no other crate. The desktop's checks give their guests the
-      # host's XWayland, which the compositor starts.
-      - name: Install libxkbcommon's development files and XWayland
+      # host's XWayland, which the compositor starts, and the libEGL that
+      # XWayland loads as it runs. XWayland's package doesn't bring libEGL.
+      - name: Install libxkbcommon's development files, XWayland, and libEGL
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends libxkbcommon-dev xwayland
+          sudo apt-get install --yes --no-install-recommends libxkbcommon-dev xwayland libegl1
       # The merge timeout, because a hang is one of the faults this job is
       # for. A step that runs out of time fails, so the report below runs.
       - run: cargo xtask gate

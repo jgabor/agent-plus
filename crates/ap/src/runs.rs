@@ -275,13 +275,13 @@ pub enum Logged {
 }
 
 /// Adds output that `ap run` showed, on standard error if `stderr`, to the
-/// run's log. It is one write, so a reader sees all of it or none.
+/// run's log, in messages no longer than [`read_log`] reads. It is one
+/// write, so no other write lands between them.
 pub fn write_log(log: &mut impl Write, stderr: bool, bytes: &[u8]) -> io::Result<()> {
-    if bytes.is_empty() {
-        return Ok(());
-    }
     let mut message = Vec::new();
-    push_frame(&mut message, if stderr { STDERR } else { STDOUT }, bytes);
+    for part in bytes.chunks(MAX_BODY) {
+        push_frame(&mut message, if stderr { STDERR } else { STDOUT }, part);
+    }
     log.write_all(&message)
 }
 
@@ -2535,6 +2535,26 @@ mod tests {
         let mut other = Vec::new();
         push_frame(&mut other, EXITED, &[0]);
         assert!(read_log(&mut &other[..]).is_err());
+    }
+
+    #[test]
+    fn output_longer_than_a_message_reads_back_whole() {
+        // A session's transcript, such as a long prompt, can be longer than
+        // the most a reader of the log takes in one message.
+        let long: Vec<u8> = (0..2 * MAX_BODY + 1).map(|i| i as u8).collect();
+        let mut log = Vec::new();
+        write_log(&mut log, false, &long).unwrap();
+        write_log(&mut log, true, b"err").unwrap();
+        let mut reader = &log[..];
+        let mut read = Vec::new();
+        let after = loop {
+            match read_log(&mut reader).unwrap() {
+                Some(Logged::Stdout(bytes)) => read.extend(bytes),
+                other => break other,
+            }
+        };
+        assert_eq!(read, long);
+        assert_eq!(after, Some(Logged::Stderr(b"err".to_vec())));
     }
 
     #[test]

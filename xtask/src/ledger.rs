@@ -17,6 +17,9 @@ pub struct Record {
     commit: String,
     /// The `main` commit this was measured on. Older records have none.
     base: Option<String>,
+    /// The batch whose one proof covered this record. A record proven alone
+    /// has none.
+    batch: Option<Batch>,
     date: String,
     host: String,
     pub proven: usize,
@@ -35,6 +38,14 @@ pub struct Record {
     pub seconds: Option<Seconds>,
     /// What the proof fetched. Older records have none.
     pub downloads: Option<Downloads>,
+}
+
+/// A proof that covered several PRs: the head that was gated, and the PRs it
+/// covered, in the order they merged.
+#[derive(Debug, PartialEq)]
+pub struct Batch {
+    pub top: String,
+    pub prs: Vec<usize>,
 }
 
 /// Where a proof's time went, in seconds. It decides nothing.
@@ -243,10 +254,21 @@ impl Record {
         let base = self.base.as_deref().map_or(String::new(), |base| {
             format!("base = {}\n", toml::quoted(base))
         });
+        let batch = self
+            .batch
+            .as_ref()
+            .map_or(String::new(), |Batch { top, prs }| {
+                let prs: Vec<String> = prs.iter().map(usize::to_string).collect();
+                format!(
+                    "batch = {{ top = {}, prs = [{}] }}\n",
+                    toml::quoted(top),
+                    prs.join(", ")
+                )
+            });
         let tested = if self.tested { "" } else { ", tested = false" };
         let walked = if self.walked { "" } else { ", walked = false" };
         let mut text = format!(
-            "issue = {}\npr = {}\ncommit = {}\n{base}date = {}\nhost = {}\nspec = {{ proven = {}, promises = {}{tested} }}\njourney = {{ passing = {}, steps = {}{walked} }}\nreason = {}\n\n[budgets]\n",
+            "issue = {}\npr = {}\ncommit = {}\n{base}{batch}date = {}\nhost = {}\nspec = {{ proven = {}, promises = {}{tested} }}\njourney = {{ passing = {}, steps = {}{walked} }}\nreason = {}\n\n[budgets]\n",
             self.issue,
             self.pr,
             toml::quoted(&self.commit),
@@ -283,6 +305,17 @@ impl Record {
                 Some(_) => Some(string(&table, "base")?),
                 None => None,
             },
+            batch: optional(&table, "batch", |batch| {
+                Ok(Batch {
+                    top: string(batch, "top")?,
+                    prs: batch
+                        .ints("prs")
+                        .and_then(|prs| {
+                            prs.into_iter().map(|pr| usize::try_from(pr).ok()).collect()
+                        })
+                        .ok_or_else(|| "`prs` isn't a list of PRs".to_string())?,
+                })
+            })?,
             date: string(&table, "date")?,
             host: string(&table, "host")?,
             proven: count(spec, "proven")?,
@@ -525,6 +558,7 @@ pub fn compose(
         pr,
         commit: commit.to_string(),
         base: base.map(str::to_string),
+        batch: None,
         date: date.trim().to_string(),
         host: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
         proven: scores.proven,
@@ -687,8 +721,9 @@ fn read_at(root: &Path, commit: &str, path: &str) -> Result<Record, Problem> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Downloads, Measured, Program, Record, Seconds, Tests};
+    use super::{Batch, Downloads, Measured, Program, Record, Seconds, Tests, read, store};
     use std::collections::BTreeMap;
+    use std::fs;
 
     fn sample(reason: &str) -> Record {
         Record {
@@ -696,6 +731,7 @@ mod tests {
             pr: 130,
             commit: "abc1234".to_string(),
             base: None,
+            batch: None,
             date: "2026-11-20".to_string(),
             host: "linux-x86_64".to_string(),
             proven: 417,
@@ -762,6 +798,61 @@ mod tests {
             record.render(),
             "issue = 123\npr = 130\ncommit = \"abc1234\"\ndate = \"2026-11-20\"\nhost = \"linux-x86_64\"\nspec = { proven = 417, promises = 812 }\njourney = { passing = 7, steps = 19 }\nreason = \"\"\n\n[budgets]\nboot_ms = 141.2\nrun_ms = 930\n"
         );
+    }
+
+    /// The sample as the second of three PRs that one proof covered.
+    fn batched() -> Record {
+        Record {
+            base: Some("def5678".to_string()),
+            batch: Some(Batch {
+                top: "fed9876".to_string(),
+                prs: vec![129, 130, 131],
+            }),
+            ..sample("")
+        }
+    }
+
+    #[test]
+    fn a_batch_round_trips_through_the_ledger_and_a_record_without_one_reads() {
+        let root = std::env::temp_dir().join(format!("xtask-ledger-{}-batch", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let record = batched();
+        let path = store(&root, &record).unwrap();
+        let text = fs::read_to_string(root.join(path)).unwrap();
+        assert!(
+            text.contains(
+                "base = \"def5678\"\nbatch = { top = \"fed9876\", prs = [129, 130, 131] }\ndate ="
+            ),
+            "{text}"
+        );
+        assert_eq!(read(&root, 123).unwrap(), record);
+        let alone = sample("");
+        store(&root, &alone).unwrap();
+        assert_eq!(read(&root, 123).unwrap(), alone);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_batch_with_a_missing_or_mistyped_field_is_an_error() {
+        let good = batched().render();
+        let prs = "prs = [129, 130, 131]";
+        for (from, to) in [
+            (
+                "{ top = \"fed9876\", prs = [129, 130, 131] }",
+                "\"fed9876\"",
+            ),
+            ("top = \"fed9876\", ", ""),
+            ("top = \"fed9876\"", "top = 9876"),
+            (", prs = [129, 130, 131]", ""),
+            (prs, "prs = 129"),
+            (prs, "prs = [\"129\"]"),
+            (prs, "prs = [-129]"),
+            (prs, "prs = [129.5]"),
+        ] {
+            assert!(good.contains(from), "{from}");
+            let text = good.replace(from, to);
+            assert!(Record::parse(&text).is_err(), "{text}");
+        }
     }
 
     fn spent() -> (Seconds, Downloads) {

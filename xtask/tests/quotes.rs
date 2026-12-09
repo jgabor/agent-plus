@@ -436,7 +436,7 @@ fn a_waiver_that_cuts_a_sentence_in_two_fails() {
         "waiver-cuts",
         &[(
             "# A\n\nThing one\n<!-- waived: term -->\nthing two.\n",
-            "4: this waiver isn't directly before a sentence",
+            "4: this waiver ends the paragraph above it in the middle of a sentence",
         )],
     );
 }
@@ -447,7 +447,7 @@ fn a_second_waiver_before_one_sentence_fails() {
         "waiver-second",
         &[(
             "# A\n\nOne. <!-- waived: term --><!-- waived: why -->Two.\n",
-            "3: this waiver isn't directly before a sentence",
+            "3: another waiver follows this one before the same sentence",
         )],
     );
 }

@@ -136,7 +136,8 @@ gives no reason fails the merge, whatever the counts do.
   It ends any paragraph above it, as CommonMark does, so it comes after the
   end of a sentence. Inside a line, it waives the sentence that starts at the
   next word. Waivers are taken out before the split, so a waiver changes no
-  unit's text.
+  unit's text. Only a sentence that would be a promise can be waived, so a
+  table row, a marked unit, and a fragment ending in a colon can't.
 
 A check names its promise in a comment directly above the test, quoting the
 sentence exactly:
@@ -158,10 +159,11 @@ fn missing_src_fails() { /* ... */ }
 - A sentence that claims no behavior is waived, by a waiver beside it, whose
   kind says why, or by a line of `harness/waived.txt`, with a reason. Either
   one waives it. The gate fails a waiver that isn't directly before a
-  sentence or that cuts one in two, a second waiver of one sentence, a kind
-  that isn't on the list, and a waiver at the start of a line with text after
-  it, which GitHub shows as raw HTML. It fails a line of `harness/waived.txt`
-  that matches no unit, and a check that quotes a waived sentence.
+  sentence or that cuts one in two, a second waiver beside one sentence, a
+  kind that isn't on the list, and a waiver at the start of a line with text
+  after it, which GitHub shows as raw HTML. It fails a line of
+  `harness/waived.txt` that matches no unit, and a check that quotes a waived
+  sentence.
 - A PR shows each new check failing before the change that makes it pass. This
   is evidence for the reviewer, not something a program can check.
 - The nightly job runs mutation testing on crates changed that day. A check

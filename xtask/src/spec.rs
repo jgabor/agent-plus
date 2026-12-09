@@ -29,6 +29,8 @@ pub const KINDS: [&str; 9] = [
 ];
 
 const MISPLACED: &str = "this waiver isn't directly before a sentence. Put it on a line of its own above a paragraph or a list item, to waive its first sentence, or just before a sentence inside a line";
+const CUTS: &str = "this waiver ends the paragraph above it in the middle of a sentence, which would change that sentence. Put it just before the sentence it waives";
+const SECOND: &str = "another waiver follows this one before the same sentence. Keep one of them";
 const STARTS_LINE: &str = "a waiver at the start of a line with text after it turns that line into raw HTML. Put the waiver on a line of its own, or at the end of the line before";
 
 /// Returns the units that are promises or waived, in document order, and
@@ -107,7 +109,7 @@ fn extract_with(spec: &str, keep_marked: bool) -> Result<Extracted, String> {
                     // A sentence that the waiver cut in two would change.
                     if (extractor.block.last()).is_some_and(|line| !ends_sentence(line.trim_end()))
                     {
-                        extractor.misplaced(index + 1);
+                        extractor.findings.push((index + 1, CUTS.to_string()));
                     }
                     extractor.flush();
                     let kind = extractor.kind(comment, index + 1);
@@ -288,7 +290,7 @@ impl<'a> Extractor<'a> {
                 if waiver.at != start {
                     self.misplaced(waiver.line);
                 } else if let Some(earlier) = here.replace(waiver) {
-                    self.misplaced(earlier.line);
+                    self.findings.push((earlier.line, SECOND.to_string()));
                 }
             }
             let kind = here.as_ref().map(|waiver| waiver.kind);
@@ -941,12 +943,15 @@ mod tests {
     fn a_waiver_on_a_line_of_its_own_comes_after_the_end_of_a_sentence() {
         let spec = "# A\n\nThing one\n<!-- waived: term -->\nthing two. Three.\n\nSee e.g.\n<!-- waived: term -->\nFoo.\n\nOne.\n<!-- waived: term -->\nTwo.\n";
         assert_eq!(findings(spec), [4, 8]);
+        let found = extract(spec).unwrap().findings;
+        assert!(found.iter().all(|(_, finding)| finding == CUTS));
     }
 
     #[test]
     fn a_second_waiver_before_one_sentence_is_a_finding() {
         let spec = "# A\n\nOne. <!-- waived: term --><!-- waived: why -->Two.\n";
-        assert_eq!(findings(spec), [3]);
+        let found = extract(spec).unwrap().findings;
+        assert_eq!(found, [(3, SECOND.to_string())]);
     }
 
     #[test]

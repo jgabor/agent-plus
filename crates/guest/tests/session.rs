@@ -311,7 +311,7 @@ mod harness {
                 .env("CODEX_HOME", directory.join("configuration"));
             let cwd = directory.as_os_str().as_encoded_bytes().to_vec();
             let guest = thread::spawn(move || {
-                agent::session(command, &cwd, Driver::PassThrough, &mut Guest(guest))
+                agent::session(command, &cwd, Driver::PassThrough, &mut Guest(guest), None)
             });
             let mut reader = channel.try_clone().unwrap();
             let (sender, reports) = mpsc::channel();

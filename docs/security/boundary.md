@@ -103,19 +103,19 @@ any of them can reach with the grants, `SHARE` modes, and `PERMISSIONS`.
 The [network policy](network.md#what-it-lets-through) page lists what
 `NETWORK` can't stop.
 
-## Two open defaults
+## Closed defaults
 
-Two grants are open when an Agentfile doesn't mention them:
+Two grants are closed when an Agentfile doesn't mention them:
 
-- Without a `NETWORK` line, the agent may reach any destination, including
+- Without a `NETWORK` line, the agent reaches only the hosts its harness
+  needs for its model and sign-in. `NETWORK +` opens the network, including
   your local network, services on your host's network addresses, and cloud
   metadata endpoints when your host runs in a cloud.
-- Without a `POLICY` line, the agent may call any agent in your store.
+- Without a `POLICY` line, the agent may call no other agent. `POLICY +`
+  lets it call any agent in your store.
 
-`ap init` writes `NETWORK -` and `POLICY -` into the Agentfiles that it
-makes, so they start closed. `ap build` lists both grants, defaults
-included, before you approve them. Read the `NETWORK` and `POLICY` lines
-of any Agentfile you didn't write.
+`ap build` lists both grants, defaults included, before you approve them.
+Read the `NETWORK` and `POLICY` lines of any Agentfile you didn't write.
 
 ## See also
 

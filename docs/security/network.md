@@ -25,7 +25,7 @@ NETWORK +https://codeberg.org/forgejo/forgejo
 
 A bare `NETWORK -` denies every destination that no rule allows, and a
 bare `NETWORK +` allows every destination that no rule denies. Without a
-bare rule, the default is `+`. A rule names a host and its subdomains, an
+bare rule, the default is `-`. A rule names a host and its subdomains, an
 IP address or a CIDR block, or a URL prefix. The most specific rule that
 matches decides, but when a host or URL rule and an IP rule both match a
 connection and disagree, it is denied.
@@ -35,13 +35,14 @@ entry for `NETWORK`, with every kind of rule.
 
 ## What it lets through
 
-Under the default `+`, the agent may reach anything, including your local
-network, services on your host's network addresses, and cloud metadata
-endpoints when your host runs in a cloud.
+Under the default `-`, the agent may reach only what a `+` rule allows,
+and the hosts that its harness needs for its model and sign-in. Those
+follow from `AGENT`, and stay allowed unless a `-` rule names one. So with
+no `NETWORK` line at all, it reaches only its harness's hosts.
 
-Under `NETWORK -`, it may reach only what a `+` rule allows, and the hosts
-that its harness needs for its model and sign-in. Those follow from
-`AGENT`, and stay allowed unless a `-` rule names one.
+Under a bare `NETWORK +`, the agent may reach anything, including your
+local network, services on your host's network addresses, and cloud
+metadata endpoints when your host runs in a cloud.
 
 Under either default:
 
@@ -66,7 +67,7 @@ What `NETWORK` can't stop:
   starts after the text that opens a connection, as PostgreSQL's does, is
   neither checked nor decrypted. A client can end that text on purpose,
   with a control character that its server ignores.
-- **Deny rules under `+`.** Under the default `+`, a `-` rule for a name
+- **Deny rules under `+`.** Under a bare `NETWORK +`, a `-` rule for a name
   is best effort, because a client can connect to an IP address without a
   name, and then only IP rules apply.
 - **Connections the agent doesn't make itself.** The agent can ask an

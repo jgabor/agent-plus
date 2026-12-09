@@ -192,7 +192,7 @@ fn yes_on_a_terminal_builds_and_keeps_the_approval() {
     assert_eq!(run.code, Some(0), "{}", run.screen);
     assert!(
         run.screen
-            .contains("asks for these grants:\n  AGENT claude\n  NETWORK -\n  NETWORK +github.com\n  POLICY +\n"),
+            .contains("asks for these grants:\n  AGENT claude\n  NETWORK -\n  NETWORK +github.com\n  POLICY -\n"),
         "{}",
         run.screen
     );
@@ -205,7 +205,7 @@ fn yes_on_a_terminal_builds_and_keeps_the_approval() {
     assert!(scratch.built("notes"));
     assert_eq!(
         scratch.approved(&dir).as_deref(),
-        Some("AGENT claude\nNETWORK -\nNETWORK +github.com\nPOLICY +\n")
+        Some("AGENT claude\nNETWORK -\nNETWORK +github.com\nPOLICY -\n")
     );
 }
 
@@ -341,7 +341,7 @@ fn another_harness_under_network_deny_asks_again_and_lists_its_hosts() {
     let inspect = scratch.ap(&dir, &["inspect", "--grants", "notes"]);
     assert_eq!(
         stdout(&inspect),
-        "AGENT codex\nNETWORK -\nNETWORK +github.com\nPOLICY +\n",
+        "AGENT codex\nNETWORK -\nNETWORK +github.com\nPOLICY -\n",
         "{}",
         stderr(&inspect)
     );
@@ -411,11 +411,65 @@ fn without_a_terminal_a_first_build_fails_and_lists_the_grants() {
     assert_eq!(stdout(&output), "");
     assert_eq!(
         stderr(&output),
-        "ap: Agentfile asks for these grants:\n  AGENT claude\n  NETWORK -\n  NETWORK +github.com\n  POLICY +\n\
+        "ap: Agentfile asks for these grants:\n  AGENT claude\n  NETWORK -\n  NETWORK +github.com\n  POLICY -\n\
          ap: approve them on a terminal, or with `--approve=<file>`\n"
     );
     assert!(!scratch.built("notes"));
     assert_eq!(scratch.approved(&dir), None);
+}
+
+// spec(POLICY): `ap build` lists who the agent may call, even when that is no agent.
+#[test]
+fn an_agentfile_with_neither_line_asks_as_one_with_network_and_policy_deny() {
+    let scratch = Scratch::new("neither");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nADD ./data\n");
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "ap: Agentfile asks for these grants:\n  AGENT claude\n  NETWORK -\n  POLICY -\n\
+         ap: approve them on a terminal, or with `--approve=<file>`\n"
+    );
+    assert_eq!(scratch.on_terminal(&dir, &["build"], "y\n").code, Some(0));
+    // Another harness adds its hosts, and each line that opens a default
+    // widens, so the build asks again.
+    let codex = "AGENT codex:0.169.0\nOS minimal\nADD ./data\n";
+    for (lines, asked) in [
+        (
+            "",
+            "AGENT codex, which may reach api.openai.com, auth.openai.com, and chatgpt.com",
+        ),
+        ("NETWORK +\n", "NETWORK + replaces NETWORK -"),
+        ("POLICY +\n", "POLICY + replaces POLICY -"),
+    ] {
+        let agentfile = if lines.is_empty() {
+            codex.to_owned()
+        } else {
+            format!("AGENT claude\nOS minimal\nADD ./data\n{lines}")
+        };
+        fs::write(dir.join("Agentfile"), agentfile).unwrap();
+        common::pin_harness(&scratch.home, &dir);
+        let run = scratch.on_terminal(&dir, &["build"], "n\n");
+        assert_eq!(run.code, Some(1), "{asked}: {}", run.screen);
+        assert!(
+            run.screen.contains(&format!(
+                "asks for more than you approved:\n  {asked}\nApprove them? [y/N] "
+            )),
+            "{}",
+            run.screen
+        );
+    }
+    // A `-` rule on its own changes nothing, and nothing warns about it.
+    let stranger = scratch.project(
+        "stranger",
+        "AGENT claude\nOS minimal\nADD ./data\nPOLICY -stranger\n",
+    );
+    let output = scratch.ap(&stranger, &["build"]);
+    assert_eq!(
+        stderr(&output),
+        "ap: Agentfile asks for these grants:\n  AGENT claude\n  NETWORK -\n  POLICY -\n  \
+         POLICY -stranger\nap: approve them on a terminal, or with `--approve=<file>`\n"
+    );
 }
 
 // spec(Grants): `--approve=<file>`, on `ap build` and `ap run`, approves exactly the grants listed in `<file>`, in the format that `ap inspect --grants` prints, and fails if the Agentfile asks for more.
@@ -425,7 +479,7 @@ fn approve_with_a_file_builds_or_lists_what_is_more() {
     let dir = scratch.project("notes", NOTES);
     let file = scratch.root.join("grants");
     let approve = format!("--approve={}", file.display());
-    fs::write(&file, "AGENT claude\nNETWORK -\nPOLICY +\n").unwrap();
+    fs::write(&file, "AGENT claude\nNETWORK -\nPOLICY -\n").unwrap();
     let output = scratch.ap(&dir, &["build", &approve]);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
@@ -439,7 +493,7 @@ fn approve_with_a_file_builds_or_lists_what_is_more() {
 
     fs::write(
         &file,
-        "# CI\nAGENT claude\nNETWORK -\nNETWORK +github.com\nPOLICY +\n",
+        "# CI\nAGENT claude\nNETWORK -\nNETWORK +github.com\nPOLICY -\n",
     )
     .unwrap();
     let output = scratch.ap(&dir, &["build", &approve]);

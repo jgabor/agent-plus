@@ -98,16 +98,17 @@ build that only narrows grants, or touches none, doesn't ask. What you type
 on the command line, such as `ap run --share .`, is already your choice,
 and needs no approval. `ap inspect <agent>` shows the grants you approved.
 
-Two defaults are open:
+Both defaults are closed:
 
-- Without a `NETWORK` line, the agent may reach any destination, including
+- Without a `NETWORK` line, the agent reaches only the hosts its harness
+  needs for its model and sign-in. `NETWORK +` opens the network, including
   your local network and services on your host's network addresses.
-- Without a `POLICY` line, the agent may call any other agent in your
-  store, and that agent acts with its own grants.
+- Without a `POLICY` line, the agent may call no other agent. `POLICY +`
+  lets it call any agent in your store, and that agent acts with its own
+  grants.
 
-`ap init` writes `NETWORK -` and `POLICY -` into the Agentfiles it creates,
-so they start closed. Read the `NETWORK` and `POLICY` lines of any
-Agentfile you didn't write.
+`ap init` writes `NETWORK -` and `POLICY -` into the Agentfiles it creates.
+Read the `NETWORK` and `POLICY` lines of any Agentfile you didn't write.
 
 ## Shares
 

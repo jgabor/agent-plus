@@ -29,7 +29,7 @@ mkdir -p "$XDG_CACHE_HOME/ap"
 cp "$fake" "$XDG_CACHE_HOME/ap/$digest"
 echo "HARNESS claude 0.0.0 $digest" >notes/Agentfile.lock
 # The approval of these grants is step 6's.
-printf 'NETWORK +\nPOLICY +\n' >grants
+printf 'AGENT claude\nNETWORK -\nPOLICY -\n' >grants
 
 ap build --approve=grants notes >first
 if ! grep -qx 'fetched OS minimal' first || [ "$(grep -c '^built ' first)" -ne 4 ] ||

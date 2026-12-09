@@ -87,7 +87,7 @@ build() {
     exit 1
   fi
   version=$(cut -d' ' -f3 "$1/Agentfile.lock")
-  printf 'AGENT %s\nNETWORK -\nPOLICY +\n' "$1" >"$1.grants"
+  printf 'AGENT %s\nNETWORK -\nPOLICY -\n' "$1" >"$1.grants"
   printf 'AGENT %s:%s\nOS minimal\nNETWORK -\nPLUGIN ./plugin\nSKILL ./skills/tidy-notes\nMCP ./mcp\n' \
     "$1" "$version" >"$1/Agentfile"
   if [ $# -gt 2 ]; then

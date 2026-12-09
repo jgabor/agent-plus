@@ -17,15 +17,15 @@ Agentfile has no `POLICY` line.
 
 | Agentfile | May call |
 |---|---|
-| no `POLICY` line | every agent in your store |
+| no `POLICY` line | no agent |
 | `POLICY +` | every agent in your store |
 | `POLICY -` | no agent |
 | `POLICY +reviewer` | `reviewer` only |
-| `POLICY -stranger` | every agent except `stranger` |
+| `POLICY +` with `POLICY -stranger` | every agent except `stranger` |
 
-Without a bare `+` or `-`, any `+<agent>` rule makes the default `-`, so
-naming the agents it may call means only those. A rule names an agent
-exactly, and can name one you haven't built yet. Plugins can't add rules.
+Without a bare `+` or `-`, the default is `-`, so naming the agents it may
+call means only those. A rule names an agent exactly, and can name one you
+haven't built yet. Plugins can't add rules.
 
 The [Agentfile reference](../reference/agentfile/_index.md) will have an
 entry for `POLICY`.
@@ -62,15 +62,15 @@ environment of the `ap` process that started the first run of the chain.
 
 ## What `ap build` shows
 
-The list names the agents it may call, even when that is every agent in
-your store. A later build asks again when a `POLICY` change lets the agent
-call an agent it couldn't before.
+The list names the agents it may call, even when that is no agent. A later
+build asks again when a `POLICY` change lets the agent call an agent it
+couldn't before.
 
 ## Keeping it narrow
 
-- Use `POLICY -`, as `ap init` writes, unless the agent needs help from
-  another agent. With it, the server offers none of its tools for calling
-  agents.
+- Leave out `POLICY +`, or write `POLICY -` as `ap init` does, unless the
+  agent needs help from another agent. Then the server offers none of its
+  tools for calling agents.
 - Name the agents it may call, such as `POLICY +reviewer`, rather than
   allowing every agent.
 - Before you allow an agent, check what it can reach, with

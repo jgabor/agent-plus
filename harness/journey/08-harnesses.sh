@@ -30,7 +30,7 @@ pinned() {
 # harness, which its grants name under `NETWORK -`.
 build() {
   mkdir -p "$1"
-  printf 'AGENT %s\nNETWORK -\nPOLICY +\n' "$1" >"$1.grants"
+  printf 'AGENT %s\nNETWORK -\nPOLICY -\n' "$1" >"$1.grants"
   printf 'AGENT %s\nOS minimal\nNETWORK -\n' "$2" >"$1/Agentfile"
   if ! ap build --approve="$1.grants" "$1" </dev/null >/dev/null 2>"$1.build"; then
     echo "ap build $1 failed for AGENT $2:" >&2

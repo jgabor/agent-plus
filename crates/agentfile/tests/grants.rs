@@ -219,7 +219,7 @@ fn the_network_policy_is_a_grant_with_its_default() {
     assert_eq!(
         grants_of("").network,
         Network {
-            default: Sign::Allow,
+            default: Sign::Deny,
             rules: Vec::new(),
         },
     );
@@ -235,7 +235,8 @@ fn the_network_policy_is_a_grant_with_its_default() {
             },
         }],
     );
-    assert!(round_trip(&grants_of("")).contains("NETWORK +\n"));
+    assert!(round_trip(&grants_of("")).contains("NETWORK -\n"));
+    assert!(round_trip(&grants_of("NETWORK +")).contains("NETWORK +\n"));
 }
 
 // spec(Grants): | Other agents it may call | `POLICY`, including the default |
@@ -244,10 +245,11 @@ fn the_agents_it_may_call_are_a_grant_with_the_default() {
     assert_eq!(
         grants_of("").policy,
         Policy {
-            default: Sign::Allow,
+            default: Sign::Deny,
             rules: Vec::new(),
         },
     );
+    assert_eq!(grants_of("POLICY +").policy.default, Sign::Allow);
     assert_eq!(
         grants_of("POLICY +reviewer").policy,
         Policy {
@@ -284,7 +286,7 @@ fn a_source_that_needs_your_git_credentials_is_a_grant() {
         text.ends_with(
             "CREDENTIALS https://git.test/me/other\n\
              CREDENTIALS https://git.test/me/private\n\
-             NETWORK +\nPOLICY +\n"
+             NETWORK -\nPOLICY -\n"
         ),
         "{text}"
     );
@@ -321,10 +323,11 @@ fn a_source_that_newly_needs_your_git_credentials_widens() {
 fn the_harness_is_a_grant_only_under_network_deny() {
     assert_eq!(grants_of("NETWORK +").harness, None);
     assert_eq!(grants_of("NETWORK -").harness, Some(Harness::Claude));
+    assert_eq!(grants_of("").harness, Some(Harness::Claude));
     let instructions = parse("AGENT codex:0.169.0\nNETWORK -").unwrap();
     let grants = Grants::read(&instructions, resolve).unwrap();
     assert_eq!(grants.harness, Some(Harness::Codex));
-    assert_eq!(round_trip(&grants), "AGENT codex\nNETWORK -\nPOLICY +\n");
+    assert_eq!(round_trip(&grants), "AGENT codex\nNETWORK -\nPOLICY -\n");
 }
 
 #[test]

@@ -21,7 +21,7 @@ else
 fi
 mkdir -p "$XDG_CACHE_HOME/ap" desk
 cp "$fake" "$XDG_CACHE_HOME/ap/$digest"
-printf 'AGENT claude\nNETWORK -\nPOLICY +\n' >grants
+printf 'AGENT claude\nNETWORK -\nPOLICY -\n' >grants
 
 # The page's button fills most of the window, so a click at (640, 300) of
 # the screen finds it under Chromium's own bar. Pressing it counts, and

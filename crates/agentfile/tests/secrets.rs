@@ -844,6 +844,13 @@ fn a_bound_host_that_the_closed_default_denies_is_an_error() {
             "T",
             &["api.a.com"],
         ),
+        // Without a bare rule, the default is `-`.
+        (
+            "SECRET STRIPE_API_KEY @api.stripe.com\n",
+            "STRIPE_API_KEY",
+            &["api.stripe.com"],
+        ),
+        ("SEAL T @a.com\nNETWORK +b.com\n", "T", &["a.com"]),
     ] {
         assert_denied(lines, name, hosts);
     }
@@ -854,6 +861,7 @@ fn a_bound_host_that_some_request_reaches_is_allowed() {
     for lines in [
         "SECRET T @api.a.com\nNETWORK +\n",
         "SECRET T @api.a.com\nNETWORK -\nNETWORK +a.com\n",
+        "SECRET T @api.a.com\nNETWORK +a.com\n",
         "SECRET T @api.a.com\nNETWORK -\nNETWORK +api.a.com:443\n",
         "SECRET T @api.a.com\nNETWORK -\nNETWORK +https://api.a.com/v1\n",
         "SECRET T @api.a.com\nNETWORK +\nNETWORK -a.com\nNETWORK +api.a.com\n",

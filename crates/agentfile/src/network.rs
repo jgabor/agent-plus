@@ -102,7 +102,7 @@ impl NetworkRule {
 /// The `NETWORK` rules of an Agentfile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Network {
-    /// What a bare rule set, or `Allow` without one.
+    /// What a bare rule set, or `Deny` without one.
     pub default: Sign,
     /// The rules in file order. Order never changes what they decide.
     pub rules: Vec<NetworkRule>,
@@ -114,7 +114,7 @@ impl Network {
     pub fn read(instructions: &[Instruction]) -> Result<Network, Vec<Error>> {
         let (bare, rules) = read_lines(instructions, "NETWORK", rule)?;
         Ok(Network {
-            default: bare.unwrap_or(Sign::Allow),
+            default: bare.unwrap_or(Sign::Deny),
             rules,
         })
     }
@@ -651,8 +651,7 @@ fn canonical(destination: Destination) -> Destination {
 /// The `POLICY` rules of an Agentfile: which agents this one may call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Policy {
-    /// What a bare rule set. Without one, `Deny` if any rule allows an
-    /// agent, and `Allow` otherwise.
+    /// What a bare rule set, or `Deny` without one.
     pub default: Sign,
     /// Each named agent and its sign, in file order.
     pub rules: Vec<(Sign, String)>,
@@ -663,12 +662,10 @@ impl Policy {
     /// returned, and returns every error it finds, in line order.
     pub fn read(instructions: &[Instruction]) -> Result<Policy, Vec<Error>> {
         let (bare, rules) = read_lines(instructions, "POLICY", agent_rule)?;
-        let default = bare.unwrap_or(if rules.iter().any(|(sign, _)| *sign == Sign::Allow) {
-            Sign::Deny
-        } else {
-            Sign::Allow
-        });
-        Ok(Policy { default, rules })
+        Ok(Policy {
+            default: bare.unwrap_or(Sign::Deny),
+            rules,
+        })
     }
 
     /// Whether this agent may call the agent named `agent`. Rules with

@@ -95,7 +95,7 @@ fn init_writes_auth_login() {
     assert!(instructions(&agentfile).contains(&"AUTH login"));
 }
 
-// spec(NETWORK): `ap init` writes `NETWORK -` into new Agentfiles, so the agents you create start closed.
+// spec(NETWORK): `ap init` writes `NETWORK -` into new Agentfiles.
 #[test]
 fn init_writes_network_closed() {
     let scratch = Scratch::new("network");
@@ -107,7 +107,7 @@ fn init_writes_network_closed() {
     assert_eq!(network, ["NETWORK -"]);
 }
 
-// spec(POLICY): `ap init` writes `POLICY -` into new Agentfiles, so the agents you create start closed.
+// spec(POLICY): `ap init` writes `POLICY -` into new Agentfiles.
 #[test]
 fn init_writes_policy_closed() {
     let scratch = Scratch::new("policy");

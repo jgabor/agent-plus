@@ -84,7 +84,7 @@ AGENT claude
 SECRET SECRET @host.ap.internal
 NETWORK -
 NETWORK +host.ap.internal
-POLICY +
+POLICY -
 EOF
 if ! ap build --approve=hidden.grants hidden </dev/null >/dev/null \
   2>hidden.build; then

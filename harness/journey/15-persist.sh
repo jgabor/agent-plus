@@ -20,7 +20,7 @@ else
 fi
 mkdir -p "$XDG_CACHE_HOME/ap"
 cp "$fake" "$XDG_CACHE_HOME/ap/$digest"
-printf 'AGENT claude\nNETWORK -\nPOLICY +\n' >grants
+printf 'AGENT claude\nNETWORK -\nPOLICY -\n' >grants
 
 # Builds the agent `$1`, with the lines in `$2` after the ones every agent
 # here has.

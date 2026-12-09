@@ -3,10 +3,11 @@
 //!
 //! A message marks each value that a source, an agent, or a remote chose
 //! with [`chosen`], so that nothing the value holds can drive your terminal
-//! or change how the text around it shows. What `ap` writes itself, such as
-//! the newline that ends a message, shows as it is. So does the harness's
-//! output, which the run's terminal relay writes to [`stdout`] and
-//! [`stderr`] after [`crate::filter`] has filtered it.
+//! or change how the text around it shows. Everything else shows as it is:
+//! what `ap` writes itself, such as the newline that ends a message, and
+//! what a caller writes to [`stdout`] or [`stderr`]. The run's terminal
+//! relay writes the harness's output there, after [`crate::filter`] has
+//! filtered it.
 
 #![expect(
     clippy::print_stdout,
@@ -51,13 +52,15 @@ pub fn eprintln(text: impl Display) {
 }
 
 /// Standard output, for a caller that writes bytes, or that handles a write
-/// that fails.
+/// that fails. What it writes shows as it is, so the caller escapes what a
+/// source, an agent, or a remote chose.
 pub fn stdout() -> io::Stdout {
     io::stdout()
 }
 
 /// Standard error, for a caller that writes bytes, or that handles a write
-/// that fails.
+/// that fails. What it writes shows as it is, so the caller escapes what a
+/// source, an agent, or a remote chose.
 pub fn stderr() -> io::Stderr {
     io::stderr()
 }

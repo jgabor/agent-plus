@@ -635,8 +635,8 @@ fn start_xwayland(
 ) -> io::Result<()> {
     let mut env = Vec::new();
     if let Some(x11) = &x11 {
-        // XWayland inherits it, and the compositor's copy goes below, before
-        // anything else can.
+        // XWayland inherits it. The compositor's copy goes once XWayland
+        // has started, and the compositor starts nothing else meanwhile.
         // SAFETY: `fcntl` with `F_SETFD` takes no pointer.
         if unsafe { libc::fcntl(x11.as_raw_fd(), libc::F_SETFD, 0) } < 0 {
             return Err(io::Error::last_os_error());
@@ -653,6 +653,7 @@ fn start_xwayland(
         Stdio::inherit(),
         |_| (),
     )?;
+    // XWayland holds the only copy now.
     drop(x11);
     // XWayland writes to this pipe once it is ready, or closes it as it
     // ends. Smithay's own source takes a closed pipe for one that isn't
@@ -693,8 +694,8 @@ fn start_xwayland(
 /// Runs the real XWayland, where Smithay runs the compositor as
 /// [`XWAYLAND`], with `args`, the arguments Smithay gave, and with the
 /// socket that [`X11_SOCKET`] names as one more to listen on, when it names
-/// one. The environment is what Smithay gave, without `PATH` and
-/// [`X11_SOCKET`], as the compositor's own isn't. Returns only if that
+/// one. XWayland gets the environment that Smithay gave, less `PATH` and
+/// [`X11_SOCKET`], as it would without the socket. Returns only if that
 /// fails.
 pub fn exec_xwayland(args: impl IntoIterator<Item = std::ffi::OsString>) -> io::Error {
     let mut command = Command::new(XWAYLAND_PROGRAM);

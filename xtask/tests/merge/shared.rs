@@ -563,6 +563,11 @@ impl Repo {
         self.head_of(BRANCH)
     }
 
+    /// The tree of `commit` on the origin.
+    pub fn tree(&self, commit: &str) -> String {
+        self.origin(&["rev-parse", &format!("{commit}^{{tree}}")])
+    }
+
     /// A shell command that moves a ref on the origin.
     pub fn update_ref(&self, name: &str, value: &str) -> String {
         format!(
@@ -806,7 +811,8 @@ impl Repo {
     /// status. It posts a comment with `post_comment`, at the next minute of
     /// `clock`. It merges a PR as `squash` says, and a PR whose branch is
     /// gone has the head that the branch's `head-` file names, as GitHub
-    /// keeps it. Each workflow run that it lists has passed, and each release
+    /// keeps it. It says of a PR with no `pr-` file of its own what it says of
+    /// PR 9. Each workflow run that it lists has passed, and each release
     /// holds a layer whose digest is `LAYER_DIGEST`.
     /// `STAND_IN_PROOF` stands in for the proof's cargo work, and for the
     /// scopes its tests run in, as the comments of `STAND_IN_PROOF` and
@@ -907,8 +913,8 @@ maybe_kill before
       branch=$(cat "{bin}/branch-$3" 2>/dev/null || echo '{BRANCH}')
       head=$('{git}' --git-dir '{origin}' rev-parse -q --verify "refs/heads/$branch" || cat "{bin}/head-$branch")
       printf '{{"state":"%s","headRefOid":"%s","autoMergeRequest":%s}}\n' "$state" "$head" "$auto" ;;
-    *) pr="{bin}/pr-$3"; [ -f "$pr.json" ] || pr='{bin}/pr'
-      if [ -f "{bin}/merged-$3" ]; then pr="$pr-merged"; fi
+    *) if [ -f "{bin}/pr-$3.json" ]; then n=$3; pr="{bin}/pr-$3"; else n=9; pr='{bin}/pr'; fi
+      if [ -f "{bin}/merged-$n" ]; then pr="$pr-merged"; fi
       cat "$pr.json" ;;
   esac ;;
   "pr list") if [ -f '{bin}/prs.json' ]; then cat '{bin}/prs.json'; else echo '[]'; fi ;;

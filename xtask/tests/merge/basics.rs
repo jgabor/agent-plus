@@ -177,9 +177,8 @@ fn a_second_merge_rebases_onto_the_first_ones_squash() {
     let squashes: Vec<&str> = squashes.lines().collect();
     let heads = [repo.head(), repo.head_of("8-y")];
     assert_eq!(squashes.len(), heads.len(), "{squashes:?}");
-    let tree = |commit: &str| repo.origin(&["rev-parse", &format!("{commit}^{{tree}}")]);
     for (squash, head) in squashes.iter().zip(&heads) {
-        assert_eq!(tree(squash), tree(head));
+        assert_eq!(repo.tree(squash), repo.tree(head));
     }
     let below = repo.origin(&["rev-parse", &format!("{}~2", heads[1])]);
     assert_eq!(below, squashes[0]);

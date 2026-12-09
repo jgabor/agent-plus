@@ -173,7 +173,8 @@ ap diff reviewer
 are now, in the form `git diff` prints. It works during a run too.
 
 - A binary file, a mode change, and a symlink each get one line, and so does
-  a file that `ap apply` would skip, with the reason.
+  a file that `ap apply` would skip, other than a git-ignored one, with the
+  reason.
 - When the share's root holds a `.git` directory, the first line says how
   many commits the agent's branch would carry.
 - Paths are relative to the share's root. With more than one copy-on-write

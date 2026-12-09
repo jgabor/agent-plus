@@ -114,11 +114,11 @@ run: your terminal for `ap run`, or the client of a
 [session](#runs-that-a-program-drives). With no one to ask, the request is
 denied.
 
-`MODE` covers the harness's own tools. Hooks, MCP servers, and other code in
-the agent aren't bound by it. Whatever the mode, the agent can change what
-its `rw` shares and its persisted state hold, and reach what
-[`NETWORK`](../reference/agentfile/_index.md) allows. Narrow those with
-share modes, [`PERMISSIONS`](../reference/agentfile/_index.md), and network
+`MODE` covers the harness's own tools. Hooks, MCP servers, and other code in the
+agent aren't bound by it. Whatever the mode, the agent can change what its `rw`
+shares and its persisted state hold, use its secrets on their bound hosts, and
+reach what [`NETWORK`](../reference/agentfile/_index.md) allows. Narrow those
+with share modes, [`PERMISSIONS`](../reference/agentfile/_index.md), and network
 rules, which hold for every process in the guest.
 
 ## What a run keeps
@@ -231,7 +231,8 @@ Each session that a client opens is a new run of an agent:
   another. A session never sends the agent's `PROMPT`.
 - The directory that the client names as the session's working directory is
   shared with the run, as `ap run --share` would share it, and the harness
-  starts there. The client can ask for no share.
+  starts there. If the Agentfile already shares that directory, its own
+  share and mode stand. The client can ask for no share.
 - Questions reach the client: a grant that needs approval as the run starts,
   a request the harness makes under `MODE`, and a sign-in page the guest
   asks to open.

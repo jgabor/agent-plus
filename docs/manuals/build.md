@@ -5,7 +5,7 @@ weight: 1
 params:
   spec: [overview, format, arguments, text-values, paths, sources, grants,
     build, ap-build, ap-update, ap-fmt, agent, os, system, prompt, model,
-    effort, mode, add, repo, plugin, skill, mcp, compression]
+    effort, mode, add, repo, plugin, skill, mcp, compression, seal]
 ---
 
 [`ap build`](../reference/cli/_index.md) reads an Agentfile and writes an
@@ -145,14 +145,15 @@ PLUGIN ./my-plugin
 - A local path is a directory on your host, which the build copies as `ADD`
   would. Use one to try a plugin or a skill you are writing.
 
-The build fetches every remote source with the `git` on your host, and
-resolves each ref to a commit. It fetches without credentials first. When
-that fails, `ap` asks you before it fetches again with your git credentials:
-your ssh-agent and your git credential helpers. They are used on your host,
-during the build, and never reach the guest. Using them is a
+The build fetches every remote source with the `git` on your host, and resolves
+each ref to a commit. It fetches without credentials first. When that fails,
+`ap` asks you before it fetches again with your git credentials: your ssh-agent
+and your git credential helpers. They are used on your host, during the build,
+and never reach the guest. With them, `git` also reads your system and global
+git configuration and your `~/.netrc`, as it always does. Using them is a
 [grant](#approving-grants), because an Agentfile could otherwise copy your
-private code into its agent. The lockfile records that the source needs
-them, so a later build asks before it fetches.
+private code into its agent. The lockfile records that the source needs them, so
+a later build asks before it fetches.
 
 ## Paths
 
@@ -297,8 +298,17 @@ that the lockfile records for it.
 OS images are versioned with `ap`'s releases, so security fixes in the OS,
 including Chromium's, reach an agent when you update it.
 
-The lockfile covers what `ap` installs at build time. What the agent
-downloads while it runs, such as an `npx` package, isn't in it.
+A [session](run.md#runs-that-a-program-drives) can add one line to the
+lockfile: the model that the harness reported, as in
+`MODEL opus claude-opus-5-5`, and `ap` says so on standard error. When a
+later session's harness reports another model, `ap` prints a line that names
+both models and `ap update`, and the lockfile stays as it is. `ap update`
+drops the line, so the next session records the model again. An interactive
+or headless [`ap run`](../reference/cli/_index.md) records nothing.
+
+Apart from that line, the lockfile covers what `ap` installs at build time.
+What the agent downloads while it runs, such as an `npx` package, isn't in
+it.
 
 ## Exporting an agent
 

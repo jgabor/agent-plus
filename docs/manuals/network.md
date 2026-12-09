@@ -237,6 +237,8 @@ PORT 8080 9000
 - With one port, `ap` uses the same number on your host, or the next free
   one, and prints the URL. With two, the second is your host's port, and a
   port that is taken is an error.
+- A port that `ap` can't bind for another reason, such as one below 1024
+  that your user may not bind, is an error either way.
 - `PORT` isn't a grant, so it needs no approval.
   [`ap ps`](../reference/cli/_index.md) shows the ports each run forwards.
 

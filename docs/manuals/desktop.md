@@ -91,10 +91,10 @@ The basic tools work as a person at the screen would:
 | `key` | Presses keys together, such as `ctrl+l` or `Return` |
 | `type` | Types text |
 
-The VMM carries these out. It takes screenshots from the guest's
-framebuffer, and sends input through virtual devices, so capture and input
-happen outside the guest. The tools run one at a time, and a call that comes
-while another runs waits for it.
+`ap`'s virtual machine monitor, on your host, carries these out. It takes
+screenshots from the guest's framebuffer, and sends input through virtual
+devices, so capture and input happen outside the guest. The tools run one at a
+time, and a call that comes while another runs waits for it.
 
 `key` and `type` use the desktop's keyboard layout. A key name is `ctrl`,
 `alt`, `shift`, `super`, or an XKB keysym name, and a keysym that no key in

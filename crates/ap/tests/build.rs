@@ -515,10 +515,6 @@ fn changing_one_added_file_rebuilds_only_its_layer() {
     assert_eq!(scratch.layer_files().len(), 5);
 }
 
-/// A Claude Code `.mcp.json` with one stdio server, `jot`, whose command is
-/// the script beside it, and whose name no plugin in these tests has.
-const JOT_MCP: &str = r#"{"mcpServers": {"jot": {"command": "./server.sh"}}}"#;
-
 /// The label of each layer that `ap build` didn't find in the store.
 fn rebuilt(out: &str) -> Vec<String> {
     (layer_lines(out).into_iter())
@@ -527,6 +523,7 @@ fn rebuilt(out: &str) -> Vec<String> {
         .collect()
 }
 
+// spec(Build): **Layers.** The agent's lowest layers are those of its tier's OS image.
 // spec(Build): `AGENT` produces one layer, and so does each `ADD`, `REPO`, `SKILL`, `PLUGIN`, and `MCP <source>`.
 // spec(Build): `SYSTEM`, `PROMPT`, `MODEL`, `EFFORT`, `MODE`, and `COMPRESSION` produce no layer of their own.
 #[test]
@@ -547,7 +544,7 @@ fn which_instructions_produce_a_layer_of_their_own() {
     fs::write(dir.join("b"), "two").unwrap();
     skill(&dir.join("review"));
     claude_plugin(&dir.join("lint"), Some("lint"));
-    mcp_source(&dir.join("servers"), ".mcp.json", JOT_MCP);
+    mcp_source(&dir.join("servers"), "mcp.json", MORE_MCP);
     // The layers the store records for the agent, lowest first.
     let layers = || -> Vec<String> {
         (scratch.agent("notes").layers.into_iter())
@@ -613,8 +610,9 @@ fn a_layer_is_built_again_when_its_instruction_an_argument_or_an_input_changes()
     assert_eq!(rebuilt(&scratch.build(&dir, &[])), ["ADD ./c /opt/a"]);
     assert_eq!(layer_image(&scratch, "notes", "ADD ./c /opt/a"), before);
 
-    // A commit SHA, which `ap update` resolves again.
-    remote.advance("three\n");
+    // A commit SHA, which `ap update` resolves again, with the same files.
+    common::repo::run(&remote.work, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+    remote.push();
     let output = scratch.ap(&dir, &["update"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(rebuilt(&stdout(&output)), [repo.as_str()]);
@@ -635,8 +633,8 @@ fn a_layer_is_built_again_when_its_instruction_an_argument_or_an_input_changes()
     fs::write(&path, lock.replacen(&old, &new, 1)).unwrap();
     assert_eq!(rebuilt(&scratch.build(&dir, &[])), ["AGENT claude:2.1.3"]);
 
-    // A file hash.
-    fs::write(dir.join("b"), "three").unwrap();
+    // A file hash, with the same size.
+    fs::write(dir.join("b"), "owt").unwrap();
     assert_eq!(rebuilt(&scratch.build(&dir, &[])), ["ADD ./b"]);
 }
 
@@ -688,7 +686,7 @@ fn the_last_layer_holds_the_configuration_the_adapter_renders() {
         // layer holds.
         let big = 1 << 20;
         fs::write(dir.join("big"), vec![b'x'; big]).unwrap();
-        mcp_source(&dir.join("servers"), ".mcp.json", JOT_MCP);
+        mcp_source(&dir.join("servers"), "mcp.json", MORE_MCP);
         agent_plugin(&dir.join("tools"), "tools");
         agent_plugin(&dir.join("tidy"), "tidy");
         scratch.build(&dir, &[]);
@@ -699,7 +697,7 @@ fn the_last_layer_holds_the_configuration_the_adapter_renders() {
         let file = |path: &str| configured(&scratch, "notes", path).unwrap_or_default();
         assert!(file(instructions).contains("Be careful."), "{agent}");
         assert_eq!(file("/etc/ap/prompt"), "Take notes.", "{agent}");
-        assert!(file(servers).contains("jot"), "{agent}: {}", file(servers));
+        assert!(file(servers).contains("more"), "{agent}: {}", file(servers));
         assert!(
             file(servers).contains("one.test"),
             "{agent}: {}",

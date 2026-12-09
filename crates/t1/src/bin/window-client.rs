@@ -55,6 +55,7 @@ mod client {
     use std::ffi::CString;
     use std::fs::{File, OpenOptions};
     use std::io::Write;
+    use std::mem;
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::fs::FileExt;
     use wayrs_client::protocol::wl_buffer::WlBuffer;
@@ -476,12 +477,16 @@ mod client {
         })?;
         let mut rest = &keymap[keymap.find(&format!("key <{name}>"))?..];
         rest = &rest[..rest.find("};")?];
-        let mut lists = Vec::new();
+        let (mut lists, mut actions) = (Vec::new(), false);
         while let Some(open) = rest.find('[') {
             let close = open + rest[open..].find(']')?;
-            let inside = &rest[open + 1..close];
+            let (before, inside) = (&rest[..open], &rest[open + 1..close]);
             rest = &rest[close + 1..];
-            if !rest.starts_with('=') {
+            if rest.starts_with('=') {
+                // A group's number names the list after it, which may hold
+                // the key's actions, and not its keysyms.
+                actions = before.trim_end().ends_with("actions");
+            } else if !mem::take(&mut actions) {
                 lists.push(inside);
             }
         }
@@ -614,6 +619,7 @@ xkb_symbols "pc_us_de_2_inet(evdev)" {
 	key <ESC> {	[ 0xff1b ] };
 	key <AD06> {
 		symbols[1]= [ 0x79, 0x59 ],
+		actions[1]= [ NoAction(), NoAction() ],
 		symbols[2]= [ 0x7a, 0x5a, 0x8fb, 0xa5 ]
 	};
 	key <AB01> {

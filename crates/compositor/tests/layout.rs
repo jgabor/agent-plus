@@ -295,10 +295,11 @@ fn each_layout_of_a_keymap_of_several_gives_what_libxkbcommon_gives() {
         let keymap = keymap(layouts, variants, options);
         let numbers = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
         let names = named_keysyms(&numbers);
-        for selected in 0..keymap.num_layouts() {
-            let layout = keymap.layout_get_name(selected);
+        // One past the last, which wraps around to the first.
+        for selected in 0..=keymap.num_layouts() {
             for (form, text) in [("numbers", &numbers), ("names", &names)] {
-                let name = format!("{layout} of {layouts}({variants}) {options} with {form}");
+                let name =
+                    format!("layout {selected} of {layouts}({variants}) {options} with {form}");
                 let ours = Layout::from_keymap(text, selected);
                 let ours = ours.unwrap_or_else(|| panic!("{name} has no keys"));
                 check_layout(&name, &ours, &keymap, selected);

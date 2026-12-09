@@ -1290,9 +1290,10 @@ impl State {
     /// default layout when there is none there, and selects the layout of
     /// it whose index, from 0, `layout` holds as decimal text, or its first
     /// when there is none there. A keymap the same as the one the keyboard
-    /// has stays as it is, with the modifiers and the layout it holds.
-    /// Taking it again would start those again, and Smithay tells clients
-    /// nothing of a keymap they have, so they would go on with the old.
+    /// has stays as it is, so that its state is what clients last heard.
+    /// Taking it again would start that again, and Smithay tells clients
+    /// nothing of a keymap they have, so they would go on with the old, and
+    /// not hear the layout selected after it when that is the first.
     /// It gives the default layout, and says why on standard error, when
     /// the keymap can't be read or doesn't compile, and selects the first
     /// layout, and says why, when the index can't be read.

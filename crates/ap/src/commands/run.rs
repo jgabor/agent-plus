@@ -345,7 +345,7 @@ pub fn session(args: &[OsString]) -> u8 {
     let (input, mut output) = match take_standard_streams() {
         Ok(streams) => streams,
         Err(error) => {
-            eprintln!("ap: can't start the session: {error}");
+            output::eprintln(format_args!("ap: can't start the session: {error}"));
             return runs::FAILED_STATUS;
         }
     };
@@ -385,7 +385,7 @@ pub fn session(args: &[OsString]) -> u8 {
 /// to standard error, so nothing else reads or writes a message.
 fn take_standard_streams() -> io::Result<(File, File)> {
     let input = io::stdin().as_fd().try_clone_to_owned()?;
-    let output = io::stdout().as_fd().try_clone_to_owned()?;
+    let output = output::stdout().as_fd().try_clone_to_owned()?;
     let null = File::open("/dev/null")?;
     for (from, to) in [
         (null.as_raw_fd(), libc::STDIN_FILENO),
@@ -411,7 +411,9 @@ fn run_prepared(args: &Args, prepared: Prepared, client: Option<Client>) -> Resu
     if let Some(home) = &active.home
         && let Err(error) = home.forget()
     {
-        eprintln!("ap: can't leave the sign-in out of the agent's home: {error}");
+        output::eprintln(format_args!(
+            "ap: can't leave the sign-in out of the agent's home: {error}"
+        ));
     }
     drop(active);
     ran

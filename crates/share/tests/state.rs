@@ -139,7 +139,7 @@ fn the_next_server_shows_what_the_guest_wrote() {
 // so that its size isn't 0 on any filesystem.
 #[test]
 fn a_file_the_host_replaced_with_another_kind_is_one_the_guest_cant_open() {
-    let dir = state("replaced");
+    let dir = state("another-kind");
     let mut guest = serve(&dir);
     for name in [&b"dir"[..], b"link", b"pipe"] {
         write_new(&mut guest, 1, name, b"kept");

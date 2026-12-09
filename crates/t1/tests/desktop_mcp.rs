@@ -723,9 +723,9 @@ fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_
 }
 
 // spec(OS): **Compositor.** The desktop runs our own Wayland compositor, built on Smithay, with XWayland for X11 apps.
-// spec(OS): An X11 app finds no display until the desktop has started.
+// spec(OS): An X11 app that connects to display `:0` before the desktop has started starts it.
 #[test]
-fn an_x11_app_opens_a_window_through_xwayland_once_the_desktop_has_started() {
+fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
     let compositor = desktop::compositor(COMPOSITOR);
     let client = fs::read(guest_binary::build("x11-client")).unwrap();
     let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
@@ -736,9 +736,7 @@ fn an_x11_app_opens_a_window_through_xwayland_once_the_desktop_has_started() {
     });
     let (status, stdout, stderr) = boot(true, "x11", &files, None);
     let printed = String::from_utf8_lossy(&stdout);
-    // The client exits with 2 when it can't connect.
-    let rest = (stdout.strip_prefix(b"early 2\n")).unwrap_or_else(|| panic!("{printed}\n{stderr}"));
-    let (answers, rest) = frames(rest, "answer");
+    let (answers, rest) = frames(&stdout, "answer");
     assert_eq!(
         (status, answers.len(), rest),
         (Some(0), 3, &b""[..]),
@@ -752,18 +750,25 @@ fn an_x11_app_opens_a_window_through_xwayland_once_the_desktop_has_started() {
         })
         .collect();
 
-    // Once the desktop has started, the client's window opens as a Wayland
-    // window does, and the tools see it, with its class as its app ID.
-    // `launch` finds it though the client doesn't name its process.
-    assert_eq!(listed(&results[0]), Vec::<String>::new());
+    // The client's own connection started the desktop, and its window
+    // opens as a Wayland window does, and the tools see it, with its class
+    // as its app ID. `launch` finds a second though the client doesn't name
+    // its process.
+    assert_eq!(
+        listed(&results[0]),
+        ["1 x11-client x11-client 0 0 300 200 true"]
+    );
     assert_eq!(
         text(&results[1], &["content", "0", "text"]),
-        "Opened window 1. The screen settled.",
+        "Opened window 2. The screen settled.",
         "{stderr}"
     );
     assert_eq!(
         listed(&results[2]),
-        ["1 x11-client x11-client 0 0 300 200 true"]
+        [
+            "1 x11-client x11-client 0 0 300 200 false",
+            "2 x11-client x11-client 0 0 300 200 true",
+        ]
     );
 }
 

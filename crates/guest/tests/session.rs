@@ -300,18 +300,23 @@ mod harness {
 
     impl Host {
         /// Runs a session of the harness at `harness` in `directory`, as the
-        /// Codex adapter starts its harness in its structured mode.
-        fn start(harness: &Path, directory: &Path) -> Host {
+        /// adapter whose harness `driver` drives starts its harness in its
+        /// structured mode: Claude Code's, or else Codex's.
+        fn start(harness: &Path, directory: &Path, driver: Driver) -> Host {
             let (channel, guest) = UnixStream::pair().unwrap();
             let mut command = Command::new(harness);
-            command
-                .args(["app-server", "--"])
-                .current_dir(directory)
-                .env_clear()
-                .env("CODEX_HOME", directory.join("configuration"));
+            command.current_dir(directory).env_clear();
+            match driver {
+                Driver::Claude => command
+                    .args(["-p", "--input-format", "stream-json", "--"])
+                    .env("CLAUDE_CONFIG_DIR", directory.join("configuration")),
+                Driver::PassThrough => command
+                    .args(["app-server", "--"])
+                    .env("CODEX_HOME", directory.join("configuration")),
+            };
             let cwd = directory.as_os_str().as_encoded_bytes().to_vec();
             let guest = thread::spawn(move || {
-                agent::session(command, &cwd, Driver::PassThrough, &mut Guest(guest), None)
+                agent::session(command, &cwd, driver, &mut Guest(guest), None)
             });
             let mut reader = channel.try_clone().unwrap();
             let (sender, reports) = mpsc::channel();
@@ -366,8 +371,18 @@ mod harness {
         fn turn(
             &mut self,
             prompt: &Id,
-            mut answer: impl FnMut() -> Outcome,
+            answer: impl FnMut() -> Outcome,
         ) -> (Vec<SessionUpdate>, Value) {
+            let (updates, result) = self.ended(prompt, answer);
+            (updates, result.unwrap())
+        }
+
+        /// What [`Host::turn`] gives, with the prompt's error if it has one.
+        fn ended(
+            &mut self,
+            prompt: &Id,
+            mut answer: impl FnMut() -> Outcome,
+        ) -> (Vec<SessionUpdate>, Result<Value, acp::Error>) {
             let mut updates = Vec::new();
             loop {
                 match self.message() {
@@ -382,7 +397,7 @@ mod harness {
                         self.send(&Message::Response { id, result });
                     }
                     Message::Response { id, result } if id == *prompt => {
-                        return (updates, result.unwrap());
+                        return (updates, result);
                     }
                     other => panic!("{other:?} after {updates:?}"),
                 }
@@ -460,7 +475,7 @@ mod harness {
     fn the_host_gets_a_turn_s_updates_questions_and_answer_and_the_harness_s_exit() {
         let (_turn, harness) = turn();
         let directory = empty_directory("turn");
-        let mut host = Host::start(&harness, &directory);
+        let mut host = Host::start(&harness, &directory, Driver::PassThrough);
         // The prompt may come before the harness's session opens, and then
         // waits for it.
         let prompt = host.prompt("ask to write it\nput it.txt yes\nask again");
@@ -494,7 +509,7 @@ mod harness {
     fn a_prompt_sent_with_the_end_of_the_host_s_input_is_answered_before_the_harness_ends() {
         let (_turn, harness) = turn();
         let directory = empty_directory("end");
-        let mut host = Host::start(&harness, &directory);
+        let mut host = Host::start(&harness, &directory, Driver::PassThrough);
         // The end may come before the harness's session opens, and then
         // waits for the prompt to reach it.
         let prompt = host.prompt("put it.txt yes");
@@ -522,7 +537,7 @@ mod harness {
     fn the_harness_s_requests_for_files_terminals_and_anything_else_never_reach_the_host() {
         let (_turn, harness) = turn();
         let directory = empty_directory("refused");
-        let mut host = Host::start(&harness, &directory);
+        let mut host = Host::start(&harness, &directory, Driver::PassThrough);
         let requests = [
             r#"fs/read_text_file {"sessionId":"fake-1","path":"/etc/hostname"}"#,
             r#"fs/write_text_file {"sessionId":"fake-1","path":"it.txt","content":"no"}"#,
@@ -545,6 +560,44 @@ mod harness {
             .collect();
         assert_eq!(said(&updates), refused);
         assert!(!directory.join("it.txt").exists());
+        assert_eq!(host.end(), [ToHost::Exited(0)]);
+    }
+
+    /// Claude Code's driver, with the fake harness in Claude Code's
+    /// structured mode, which speaks `stream-json`.
+    #[test]
+    fn claude_code_s_driver_takes_turns_of_a_harness_that_speaks_stream_json() {
+        let (_turn, harness) = turn();
+        let directory = empty_directory("claude");
+        let mut host = Host::start(&harness, &directory, Driver::Claude);
+        let prompt = host.prompt("ask to write it\nput it.txt yes\nask again");
+        let mut answers = ["allow_once", "reject_once"].into_iter();
+        let (updates, result) = host.turn(&prompt, || {
+            Outcome::Selected(answers.next().expect("two questions").to_string())
+        });
+        assert_eq!(stop_reason(&result), "end_turn");
+        assert_eq!(answers.next(), None);
+        let Some(SessionUpdate::AgentMessage(Content::Text(report))) = updates.first() else {
+            panic!("{updates:?}");
+        };
+        let shown = format!("\"directory\":\"{}\"", directory.display());
+        assert!(report.contains(&shown), "{report}");
+        assert_eq!(
+            said(&updates),
+            ["allowed to write it\n", "", "rejected again\n"]
+        );
+        assert!(directory.join("it.txt").exists());
+
+        // A step that fails ends the turn with the harness's error, and the
+        // session takes the next prompt.
+        let prompt = host.prompt("delete absent.txt");
+        let (_, result) = host.ended(&prompt, || panic!("no question"));
+        let failed = result.unwrap_err().message;
+        assert!(failed.contains("couldn't delete absent.txt"), "{failed}");
+        let prompt = host.prompt("put two.txt yes");
+        let (_, result) = host.turn(&prompt, || panic!("no question"));
+        assert_eq!(stop_reason(&result), "end_turn");
+        assert!(directory.join("two.txt").exists());
         assert_eq!(host.end(), [ToHost::Exited(0)]);
     }
 }

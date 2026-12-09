@@ -2597,17 +2597,7 @@ fn harness_argv<'a>(
             match taking {
                 Taking::Headless => argv.push("-p".to_owned()),
                 Taking::Interactive => {}
-                Taking::Session => argv.extend(
-                    [
-                        "-p",
-                        "--input-format",
-                        "stream-json",
-                        "--output-format",
-                        "stream-json",
-                        "--verbose",
-                    ]
-                    .map(str::to_owned),
-                ),
+                Taking::Session => argv.extend(ap::adapter::claude::session_arguments()),
             }
             argv.extend(ap::adapter::claude::arguments(
                 version,

@@ -461,6 +461,29 @@ fn json_object(table: &BTreeMap<String, String>) -> String {
     format!("{{\n{}\n      }}", members.join(",\n"))
 }
 
+/// The arguments that start Claude Code in its structured mode, for a
+/// session, as SPEC.md's `ap acp` says. Claude Code 2.1.323 then takes one
+/// user message after another in `stream-json` on its input, and writes
+/// `stream-json` on its output, with its questions about tool calls, and a
+/// summary of the model's thinking, which the API leaves out otherwise for
+/// Opus 4.7 and later. They turn on no plan tool.
+pub fn session_arguments() -> Vec<String> {
+    [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-prompt-tool",
+        "stdio",
+        "--thinking-display",
+        "summarized",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
 /// The arguments that point Claude Code at [`MCP_CONFIG`]. Claude Code
 /// 2.1.331 reads each file that `--mcp-config` names, and loads the servers
 /// it finds on its own too.

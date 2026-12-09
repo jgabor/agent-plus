@@ -1,6 +1,6 @@
-//! The session mode, in which the harness speaks ACP itself on standard
-//! input and output, one message to a line, as an agent that SPEC.md calls
-//! "a harness that speaks ACP itself" does.
+//! Codex's structured mode, in which the harness speaks ACP itself on
+//! standard input and output, one message to a line, as an agent that
+//! SPEC.md calls "a harness that speaks ACP itself" does.
 //!
 //! It answers `initialize` with ACP's version 1 and none of its
 //! capabilities, and `session/new` with a new session's ID, once it has

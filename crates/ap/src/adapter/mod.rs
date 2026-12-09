@@ -61,13 +61,14 @@ pub fn reserved(harness: Harness) -> Reserved<'static> {
     }
 }
 
-/// The driver that runs a session of `harness` in the guest. Only the fake
-/// harness, which stands in for either harness in the checks, has one yet,
-/// and it speaks ACP itself, so either harness's session passes ACP's
-/// messages through until its own driver translates them.
+/// The driver that runs a session of `harness` in the guest. Claude Code's
+/// translates its `stream-json`. Codex has no driver of its own yet, so its
+/// session passes ACP's messages through, which only the fake harness,
+/// standing in for it in the checks, speaks.
 pub fn driver(harness: Harness) -> Driver {
     match harness {
-        Harness::Claude | Harness::Codex => Driver::PassThrough,
+        Harness::Claude => Driver::Claude,
+        Harness::Codex => Driver::PassThrough,
     }
 }
 

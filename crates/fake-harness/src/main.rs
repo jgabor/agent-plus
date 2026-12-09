@@ -81,11 +81,12 @@
 //! with the size again, and anything else with the line itself, unescaped.
 //! The end of input, or `exit`, stops it.
 //!
-//! Started in the structured mode of the harness it stands in for, with
-//! Codex's `app-server` or Claude Code's `--input-format stream-json` among
-//! its arguments before any `--`, it speaks ACP itself instead, as
-//! [`session`] says. Of the variables, only `FAKE_HARNESS_IGNORE_TERM` and
-//! `FAKE_HARNESS_WAIT` steer it there.
+//! Started in the structured mode of the harness it stands in for, it takes
+//! its prompts there instead. With Codex's `app-server` among its arguments
+//! before any `--`, it speaks ACP itself, as [`session`] says, and with
+//! Claude Code's `--input-format stream-json`, it speaks Claude Code's
+//! `stream-json`, as [`stream`] says. Of the variables, only
+//! `FAKE_HARNESS_IGNORE_TERM` and `FAKE_HARNESS_WAIT` steer it there.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -98,6 +99,7 @@ use std::thread;
 
 mod session;
 mod steps;
+mod stream;
 use std::time::Duration;
 
 const TIOCGWINSZ: c_ulong = 0x5413;
@@ -118,9 +120,16 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    if structured(&arguments) {
-        session::serve(&arguments);
-        return ExitCode::SUCCESS;
+    match structured(&arguments) {
+        Some(Structured::Acp) => {
+            session::serve(&arguments);
+            return ExitCode::SUCCESS;
+        }
+        Some(Structured::StreamJson) => {
+            stream::serve(&arguments);
+            return ExitCode::SUCCESS;
+        }
+        None => {}
     }
     let terminal = io::stdin().is_terminal();
     println!("{}", report(&arguments));
@@ -163,14 +172,25 @@ fn main() -> ExitCode {
     }
 }
 
-/// Whether `arguments` start the harness it stands in for in its own
-/// structured mode: Codex's `app-server`, or Claude Code's `--input-format
-/// stream-json`, before any `--`.
-fn structured(arguments: &[String]) -> bool {
+/// A harness's structured mode, by what it speaks.
+enum Structured {
+    /// Codex's `app-server`.
+    Acp,
+    /// Claude Code's `--input-format stream-json`.
+    StreamJson,
+}
+
+/// The structured mode that `arguments` start the harness it stands in for
+/// in, by what they hold before any `--`.
+fn structured(arguments: &[String]) -> Option<Structured> {
     let options = arguments.split(|argument| argument == "--").next();
     let options = options.unwrap_or_default();
-    options.iter().any(|option| option == "app-server")
-        || (options.windows(2)).any(|pair| pair[0] == "--input-format" && pair[1] == "stream-json")
+    if options.iter().any(|option| option == "app-server") {
+        return Some(Structured::Acp);
+    }
+    (options.windows(2))
+        .any(|pair| pair[0] == "--input-format" && pair[1] == "stream-json")
+        .then_some(Structured::StreamJson)
 }
 
 /// What the harness can see, as one line of JSON: its `arguments`, working

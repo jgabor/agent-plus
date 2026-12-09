@@ -327,9 +327,10 @@ impl Layer {
                 dir => format!("{dir}/"),
             };
             let paths = (files.keys()).filter_map(|path| path.strip_prefix(prefix.as_str()));
-            let mut plugin =
-                extensions::plugin::read(&name, paths, harness, |path| read(&inside(path)))
-                    .map_err(|error| plugin_error(error, |path| at(&inside(path)), &shown))?;
+            let mut plugin = extensions::plugin::read(&name, paths, harness, |path| {
+                read_listed(&files, &inside(path))
+            })
+            .map_err(|error| plugin_error(error, |path| at(&inside(path)), &shown))?;
             if crate::adapter::plugin::own(harness, plugin.format) {
                 // The plugin goes in as it is, so the harness could read a
                 // component through a symlink that the reader didn't follow.

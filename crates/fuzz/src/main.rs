@@ -2125,7 +2125,7 @@ fn plugin_input(input: &str) -> usize {
             let paths = PLUGIN_FILES.iter().map(|(path, _)| *path);
             plugin::read("fuzz", paths.chain([manifest]), target, |path| {
                 let file = PLUGIN_FILES.iter().find(|(name, _)| *name == path);
-                Ok(file.map_or(input, |(_, text)| text).as_bytes().to_vec())
+                Ok(file.map_or(input, |(_, text)| text).as_bytes())
             })
         };
         match (

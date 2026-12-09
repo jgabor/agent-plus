@@ -20,6 +20,7 @@ use std::{env, fs, io, mem, ptr, thread};
 
 const WNOHANG: c_int = 1;
 const ECHILD: i32 = 10;
+const ESRCH: i32 = 3;
 /// A restart, which ends the VM. `RB_POWER_OFF` would only halt the CPU,
 /// because the kernel has no ACPI, and the host would never find out.
 const RB_AUTOBOOT: c_int = 0x0123_4567;
@@ -723,7 +724,6 @@ pub fn terminate(pid: u32) -> io::Result<()> {
 /// Whether the process group `group` holds a process, which includes one
 /// that has ended and isn't reaped yet.
 pub fn group_runs(group: u32) -> bool {
-    const ESRCH: c_int = 3;
     let Ok(group) = c_int::try_from(group) else {
         return false;
     };

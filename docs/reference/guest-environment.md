@@ -26,6 +26,7 @@ The harness runs as `agent`, a user without root. Its home is
 | `~/git/<repo>` | A repository that `REPO` cloned |
 | `~/<path>` | Files and directories that `ADD` copied, and files and directories that `SHARE` shares |
 | `~/.claude`, `~/.codex`, `~/.agents/skills` | The harness's configuration, which the adapter wrote from the Agentfile |
+| `~/.claude.json` | Claude Code's first-launch state, which the adapter wrote |
 | `/etc/ssl/certs/ca-certificates.crt` | Debian's CA certificates, in every tier |
 | `/etc/machine-id` | In the `desktop` tier, a machine id of the run's own, so a program can start a D-Bus session bus |
 
@@ -48,6 +49,7 @@ A destination can't be one of these paths, or be inside one, or hold one:
 - the harness's configuration directories, such as `~/.claude` and
   `~/.codex`. Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`, and `PERSIST` for them
   instead
+- `~/.claude.json`, Claude Code's first-launch state
 
 The [Agentfile reference](agentfile/_index.md) has the rules for paths in
 full.

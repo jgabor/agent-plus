@@ -61,7 +61,8 @@
 //!   with `<text>` and a newline. Then it prints `answered` and its URL,
 //!   and goes on once the client hangs up.
 //! - `await <path>` looks for a file at `<path>` until there is one, for as
-//!   long as `FAKE_HARNESS_WAIT` says, and then fails.
+//!   long as `FAKE_HARNESS_WAIT` says, and then fails. It fails at once
+//!   when it can't look.
 //!
 //! Each path is relative to the working directory. Other lines are left
 //! alone, and the first step that fails stops it with status 1.

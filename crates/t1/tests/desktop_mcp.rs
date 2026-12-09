@@ -1108,17 +1108,22 @@ const title = async (window, want) => {
 };
 "#;
 
-/// What the guest runs after [`CALLS`], which launches Chromium on
-/// [`PAGE`], waits for the button in the window's UI tree, and presses it
-/// with `ui_act`, then with `ui_act` in a batch, and then with a click at
-/// the middle of its place. It prints each result, and the window's title
-/// after each press. Then it asks for what isn't there.
-const BROWSE: &str = r#"
+/// What the guest runs after [`CALLS`]: it launches Chromium on the page in
+/// its first argument, and prints what `launch` said.
+const LAUNCH: &str = r#"
 const [page] = process.argv.slice(1);
-const find = (element, found) =>
-  found(element) ? element : element.children.map((child) => find(child, found)).find(Boolean);
 const launched = await call("launch", { command: ["chromium", page] });
 console.log(`launch ${said(launched)}`);
+"#;
+
+/// What the guest runs after [`CALLS`] and [`LAUNCH`] on [`PAGE`]: it waits
+/// for the button in the window's UI tree, and presses it with `ui_act`,
+/// then with `ui_act` in a batch, and then with a click at the middle of its
+/// place. It prints each result, and the window's title after each press.
+/// Then it asks for what isn't there.
+const BROWSE: &str = r#"
+const find = (element, found) =>
+  found(element) ? element : element.children.map((child) => find(child, found)).find(Boolean);
 const window = Number(/Opened window (\d+)/.exec(said(launched))[1]);
 let button, tree;
 for (let tries = 0; tries < 240 && !button; tries++) {
@@ -1167,7 +1172,7 @@ fn a_program_in_the_guest_presses_chromium_s_button_by_its_name_in_the_ui_tree()
         &mut scratch.command(&["run", "browser", "-p", "Browse."]),
     );
 
-    let script = format!("{CALLS}{BROWSE}");
+    let script = format!("{CALLS}{LAUNCH}{BROWSE}");
     let args = [
         "exec",
         &name,
@@ -1226,12 +1231,15 @@ console.log(`title ${await title(Number(window), want)}`);
 #[test]
 fn the_fake_harness_presses_chromium_s_button_by_its_name_from_its_prompt() {
     let scratch = scratch("presser");
-    let agentfile = "AGENT claude:0.0.0\nOS desktop\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
+    // `act` waits for Chromium to start, and then for its button, so it waits
+    // 2 minutes, a guard far past the seconds both take. A failed `act` still
+    // ends the run within [`RUN_TIMEOUT`].
+    let agentfile = "AGENT claude:0.0.0\nOS desktop\nNETWORK -\n\
+        ENV FAKE_HARNESS_SLEEP 300\nENV FAKE_HARNESS_WAIT 120\n";
     scratch.build("presser", agentfile);
-    // The compositor numbers windows from 1, so Chromium's is 1. The button
-    // isn't in the tree as soon as the window opens, so `act` waits for it.
-    let launch = format!(r#"{{"command":["chromium",{}]}}"#, json::string(PAGE));
-    let prompt = format!("call ap launch {launch}\nact ap 1 Go press");
+    // The compositor numbers windows from 1, so Chromium's is 1. Neither the
+    // window nor its button is there when the harness starts, so `act` waits
+    // for them.
     let Run {
         process: mut run,
         mut stdout,
@@ -1239,25 +1247,28 @@ fn the_fake_harness_presses_chromium_s_button_by_its_name_from_its_prompt() {
         ..
     } = Run::start(
         &scratch,
-        &mut scratch.command(&["run", "presser", "-p", &prompt]),
+        &mut scratch.command(&["run", "presser", "-p", "act ap 1 Go press"]),
     );
-    let mut lines = [String::new(), String::new()];
-    for line in &mut lines {
-        stdout.read_line(line).unwrap();
-    }
-    // A step that fails ends the run, so these come first.
-    let [launched, acted] = &lines;
-    assert!(launched.starts_with("called ap launch "), "{lines:?}");
-    assert!(launched.contains("Opened window 1."), "{lines:?}");
+    // A program beside the harness launches Chromium, so the prompt doesn't
+    // depend on whether the window opens before `launch` stops waiting. On a
+    // busy machine it may not.
+    let node = ["exec", &name, "node", "--input-type=module", "-e"];
+    let script = format!("{CALLS}{LAUNCH}");
+    let launched = scratch.ap(&[&node[..], &[script.as_str(), PAGE]].concat());
+    let launched = String::from_utf8_lossy(&launched.stdout).into_owned()
+        + &String::from_utf8_lossy(&launched.stderr);
+    let mut acted = String::new();
+    stdout.read_line(&mut acted).unwrap();
+    // A step that fails ends the run, so this check comes before anything
+    // that needs the run.
     let result = (acted.trim_end().strip_prefix("called ap ui_act "))
         .and_then(json::parse)
-        .unwrap_or_else(|| panic!("{lines:?}"));
+        .unwrap_or_else(|| panic!("{acted:?}\n{launched}"));
     let said = text(&result, &["content", "0", "text"]);
-    assert!([SETTLED, UNSETTLED].contains(&said), "{lines:?}");
+    assert!([SETTLED, UNSETTLED].contains(&said), "{acted}");
 
     let script = format!("{CALLS}{TITLED}");
-    let args = ["exec", &name, "node", "--input-type=module", "-e", &script];
-    let titled = scratch.ap(&[&args[..], &["1", "Pressed 1 - Chromium"]].concat());
+    let titled = scratch.ap(&[&node[..], &[script.as_str(), "1", "Pressed 1 - Chromium"]].concat());
     let stopped = scratch.ap(&["stop", &name]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     let _ = run.0.wait();

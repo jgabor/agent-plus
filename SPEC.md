@@ -687,9 +687,9 @@ $ echo $?
 
 How it prints what it finds:
 
-- A finding is an error or a warning, on one line of standard error. An
-  error reads `<file>:<line>: <message>`, and a warning reads
-  `<file>:<line>: warning: <message>`, as `ap build` prints them.
+- A finding is an error or a warning, on one line of standard error. A
+  warning reads `<file>:<line>: warning: <message>`, and an error about a
+  line reads `<file>:<line>: <message>`, as `ap build` prints them.
 - `<file>` is the Agentfile, as `ap fmt` shows its path. `<line>` is the
   line of the instruction that brought in what the finding is about.
 - A rule's message names what its finding is about: the `SYSTEM` text, a
@@ -732,9 +732,12 @@ What it reads:
   stored approval covers it, and a source that needs your git credentials
   only when that approval covers them.
 - It reads each file only up to a fixed size.
-- A `SYSTEM` file or a `SKILL.md` past that size gets one finding of its
-  size rule, which says that the file is past the size, and no other
-  finding. Any other file past that size gets a `not checked` warning.
+- A `SYSTEM` file past that size gets one finding of `system-size`, which
+  says that the file is past the size, and no other rule reads the `SYSTEM`
+  text.
+- A `SKILL.md` past that size gets one finding of `skill-size`, which says
+  that the file is past the size, and no other rule reads that skill.
+- Any other file past that size gets a `not checked` warning.
 - A rule that depends on the harness's version uses the version that
   `Agentfile.lock` records, or with no lockfile, the version that `AGENT`
   names when that is exact.
@@ -853,11 +856,13 @@ It runs three parts, in this order:
 2. **Lint.** What `ap lint` finds.
 3. **Contract.** Each error and warning that `ap build` gives for the
    Agentfile, its lockfile, and the files its lines name, in the same words,
-   found without building. None is about the store, a download, or an
-   approval.
+   found without building, for what `ap check` can read. None is about the
+   store, a download, an approval, or a secret's value, which `ap build`
+   reads for a `SEAL`.
 
-- `ap check` runs every part, whatever an earlier part found, and prints
-  each finding once, in the first part that finds it.
+- `ap check` runs every part, whatever an earlier part found, unless the
+  Agentfile is missing or `ap fmt` can't read it.
+- It prints each finding once, in the first part that finds it.
 - Within a part, findings come in the order of their lines, then of their
   messages.
 - Each finding is one line of standard error. The format part's finding is
@@ -877,10 +882,10 @@ It runs three parts, in this order:
   each `ADD` and `SHARE` path as `ap build` does. One outside the build
   context that the stored approval doesn't cover gets a `not checked`
   warning in place of what `ap build` says about it.
-- Like `ap lint`, it never asks for approval, fetches, resolves a ref,
-  starts `git` or a VM, connects to a host, or reads a secret's value, a
-  credential that `AUTH` reads, or a host variable that an `ENV` value
-  reads. It writes nothing.
+- A file past the size that `ap lint` reads gets what `ap lint` gives it,
+  and no contract finding.
+- It never does what `ap lint` never does, and never reads what `ap lint`
+  never reads, such as a secret's value. It writes nothing.
 - What it can't read gets one `not checked` warning, as `ap lint` says,
   however many parts needed it.
 
@@ -2383,6 +2388,8 @@ Rules:
   [Guest environment](#guest-environment) lists it for this agent. The
   plugin variables `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA`,
   `PLUGIN_ROOT`, and `PLUGIN_DATA` get no such warning.
+- A server that the harness doesn't register, such as an `sse` server on
+  Codex, gets no such warning.
 - That warning comes beside any other warning for a server with that
   `${VAR}`, such as the Codex warning below.
 - Remote servers are reached through the egress proxy, under `NETWORK`.
@@ -2594,7 +2601,8 @@ A remote MCP server whose header names a hidden `SECRET` or `SEAL`, as
 `${NAME}`, gets a build warning that names the server, the header, and the
 secret when the server's host isn't one of the secret's bound hosts, or when
 the header isn't on the adapter's allowlist, because the server would get the
-placeholder.
+placeholder. A server that the harness doesn't register gets no such
+warning.
 
 A placeholder is 32 random hexadecimal characters, new on each run.
 

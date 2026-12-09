@@ -78,9 +78,9 @@ pub trait Channel {
 pub trait System {
     fn mount(&mut self, mount: &Mount) -> io::Result<()>;
     /// Points the init's standard streams at `/dev/null`, so that no program
-    /// it starts writes to the console. The console's terminal drains only
-    /// when the serial port interrupts, which the VMM's never does, so a
-    /// write past the page it holds would wait for good.
+    /// it starts writes to the console. The VMM's serial port never
+    /// interrupts, so the console's terminal never drains, and once a page
+    /// has gone there in all, the next write waits for good.
     fn leave_console(&mut self) -> io::Result<()>;
     /// Makes the agent's layers the root, if the host attached any, and moves
     /// the filesystems in [`MOUNTS`] into it, but for `/tmp`, which it makes

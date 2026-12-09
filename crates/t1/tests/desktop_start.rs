@@ -230,11 +230,12 @@ fn a_program_that_opens_the_display_is_refused_when_the_compositor_fails_to_star
     assert_eq!(said, "x11 2\nclient 101\n", "{stderr}");
 }
 
-// The init's own standard error is the console's terminal, which drains only
-// once the serial port interrupts, and it never does. XWayland's keymap
-// compiler warns there as it starts, more on some hosts than the terminal's
-// page holds, and a write past it would wait for good. So the compositor
-// writes its standard error somewhere that never fills.
+// The kernel gives the init the console's terminal as its standard streams.
+// The serial port never interrupts, so the terminal never drains, and once a
+// page has gone there in all, the next write waits for good. XWayland's
+// keymap compiler warns on its standard error each time it starts, more on
+// some hosts than others, so the compositor's standard error must go
+// somewhere that never fills.
 #[test]
 fn a_compositor_that_writes_more_than_the_console_holds_still_answers() {
     let booted = boot(Compositor::Probe, &["noisy"], &Input::new([-1, -1]));

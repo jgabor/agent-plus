@@ -21,7 +21,9 @@
 //!   FIFO "pipe" 644
 //!   CHAR "null" 666 1 3
 //!   DELETE "notes.txt"
-//!   MOVE "src/lib.rs" 5678 3
+//!   MOVE "src/lib.rs" 5678 2
+//!   FILE "src/lib.rs" 644
+//!   DELETE "src/old.rs"
 //!   MOVED "src/lib.rs"
 //!   ```
 //!
@@ -1486,17 +1488,10 @@ impl Cow {
     }
 
     /// Takes the extended attributes of `path` and of everything beneath
-    /// it away, and returns them by what follows `path` in each path.
-    fn take_xattrs(&mut self, path: &[u8]) -> Vec<(Vec<u8>, Xattrs)> {
-        let found: Vec<_> = (self.xattrs.keys())
-            .filter(|key| *key == path || beneath(key, path))
-            .cloned()
-            .collect();
-        let taken = found.into_iter().filter_map(|key| {
-            let held = self.xattrs.remove(&key)?;
-            Some((key[path.len()..].to_vec(), held))
-        });
-        taken.collect()
+    /// it away.
+    fn take_xattrs(&mut self, path: &[u8]) {
+        self.xattrs
+            .retain(|key, _| *key != path && !beneath(key, path));
     }
 
     /// Records that `path`, just made in the tree, is `entry`, or removes it
@@ -2097,22 +2092,9 @@ impl Cow {
         self.make(parent, &name, entry)
     }
 
-    /// Takes every entry beneath `path` away, and returns each one that
-    /// isn't a deletion, by what follows `path` in its own path.
-    fn take_beneath(&mut self, path: &[u8]) -> Vec<(Vec<u8>, Entry)> {
-        let found: Vec<_> = self
-            .entries
-            .keys()
-            .filter(|key| beneath(key, path))
-            .cloned()
-            .collect();
-        found
-            .into_iter()
-            .filter_map(|key| {
-                let entry = self.entries.remove(&key)?;
-                (entry != Entry::Deleted).then(|| (key[path.len()..].to_vec(), entry))
-            })
-            .collect()
+    /// Takes every entry beneath `path` away.
+    fn take_beneath(&mut self, path: &[u8]) {
+        self.entries.retain(|key, _| !beneath(key, path));
     }
 
     /// What the records hold at `path` and beneath it, as a move to `to`

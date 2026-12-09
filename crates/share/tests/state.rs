@@ -873,6 +873,8 @@ fn a_server_stopped_inside_a_move_leaves_each_file_at_one_of_its_names() {
             rename: ("d", "e", 0),
             after: &[("e", None), ("e/one", Some("1"))],
         },
+        // `shown` leaves out the whiteout at `a`, which a stop after the
+        // move loses, as #2119 says.
         Move {
             label: "whiteout",
             before: a,

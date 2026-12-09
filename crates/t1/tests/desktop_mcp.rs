@@ -1231,7 +1231,11 @@ console.log(`title ${await title(Number(window), want)}`);
 #[test]
 fn the_fake_harness_presses_chromium_s_button_by_its_name_from_its_prompt() {
     let scratch = scratch("presser");
-    let agentfile = "AGENT claude:0.0.0\nOS desktop\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
+    // `act` waits for Chromium to start, and then for its button, so it waits
+    // 2 minutes, a guard far past the seconds both take. A failed `act` still
+    // ends the run within [`RUN_TIMEOUT`].
+    let agentfile = "AGENT claude:0.0.0\nOS desktop\nNETWORK -\n\
+        ENV FAKE_HARNESS_SLEEP 300\nENV FAKE_HARNESS_WAIT 120\n";
     scratch.build("presser", agentfile);
     // The compositor numbers windows from 1, so Chromium's is 1. Neither the
     // window nor its button is there when the harness starts, so `act` waits
@@ -1255,7 +1259,8 @@ fn the_fake_harness_presses_chromium_s_button_by_its_name_from_its_prompt() {
         + &String::from_utf8_lossy(&launched.stderr);
     let mut acted = String::new();
     stdout.read_line(&mut acted).unwrap();
-    // A step that fails ends the run, so this comes first.
+    // A step that fails ends the run, so this check comes before anything
+    // that needs the run.
     let result = (acted.trim_end().strip_prefix("called ap ui_act "))
         .and_then(json::parse)
         .unwrap_or_else(|| panic!("{acted:?}\n{launched}"));

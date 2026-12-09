@@ -10,9 +10,9 @@
 //! pixel, and draws the file scaled to its own size. Its pointer, scaled
 //! back to the screen, and its keys, as key positions, go to the desktop's
 //! keyboard and pointer. The keymap of your keyboard layout, which your
-//! session gives the window's keyboard, goes to the desktop too, so that
-//! those positions type what they type for you. Its title is the caller's
-//! alone.
+//! session gives the window's keyboard, goes to the desktop too, and so
+//! does the layout of it that your session selects, so that those positions
+//! type what they type for you. Its title is the caller's alone.
 //!
 //! The window runs on a thread of its own. It closes when you close it, when
 //! [`Window::close`] closes it, or once the VMM's end of the stream hangs
@@ -341,8 +341,12 @@ pub trait Desktop: Send + 'static {
     /// one.
     fn send(&self, device: Kind, events: &[InputEvent]);
     /// Gives the keyboard your layout's keymap, as XKB text of at most
-    /// [`MAX_KEYMAP`] bytes, or its default layout for an empty one.
+    /// [`MAX_KEYMAP`] bytes, or its default layout for an empty one. A
+    /// keymap starts at its first layout.
     fn keymap(&self, keymap: &[u8]);
+    /// Selects the layout at `index`, from 0, of the keymap the keyboard
+    /// last got, as your session selected it.
+    fn select_layout(&self, index: u32);
     /// Tells you what the window did in place of what you asked, on
     /// standard error.
     fn tell(&self, message: &str) {
@@ -513,6 +517,10 @@ struct State {
     /// The keymap the window's keyboard last got, for the desktop, or why
     /// the desktop doesn't take it.
     keymap: Option<Result<Vec<u8>, String>>,
+    /// The layout of the keymap that your session last selected, by its
+    /// index from 0, and whether the desktop has yet to hear it. A keymap
+    /// starts at its first, for the desktop as for the window.
+    layout: (u32, bool),
     /// Whether the seat's pointer and keyboard are bound.
     seated: bool,
 }
@@ -539,7 +547,23 @@ impl State {
         }
     }
 
-    /// Sends `desktop` what the pointer and the keys did.
+    /// Takes the keymap the window's keyboard got, as [`read_keymap`]
+    /// read it, for the desktop.
+    fn keymap(&mut self, keymap: Result<Vec<u8>, String>) {
+        self.keymap = Some(keymap);
+        self.layout = (0, false);
+    }
+
+    /// Takes the layout of the keymap at `index` that your session
+    /// selected, for the desktop, when it is another.
+    fn select_layout(&mut self, index: u32) {
+        if index != self.layout.0 {
+            self.layout = (index, true);
+        }
+    }
+
+    /// Sends `desktop` your keymap, and the layout of it you selected, and
+    /// what the pointer and the keys did.
     fn pass_on(&mut self, desktop: &dyn Desktop) {
         match self.keymap.take() {
             Some(Ok(keymap)) => desktop.keymap(&keymap),
@@ -548,6 +572,9 @@ impl State {
                 desktop.keymap(&[]);
             }
             None => {}
+        }
+        if mem::take(&mut self.layout.1) {
+            desktop.select_layout(self.layout.0);
         }
         for (device, events) in self.events.drain(..) {
             desktop.send(device, &events);
@@ -893,14 +920,13 @@ fn keyboard(ctx: EventCtx<State, WlKeyboard>) {
         }
         // What is held as the window loses the keyboard is let go of.
         wl_keyboard::Event::Leave(_) => state.let_go(),
-        wl_keyboard::Event::Keymap(keymap) => {
-            state.keymap = Some(match keymap.format {
-                wl_keyboard::KeymapFormat::XkbV1 => {
-                    read_keymap(&File::from(keymap.fd), keymap.size)
-                }
-                _ => Ok(Vec::new()),
-            });
-        }
+        wl_keyboard::Event::Keymap(keymap) => state.keymap(match keymap.format {
+            wl_keyboard::KeymapFormat::XkbV1 => read_keymap(&File::from(keymap.fd), keymap.size),
+            _ => Ok(Vec::new()),
+        }),
+        // GNOME and KDE put each of your input sources in one keymap, and
+        // select one by its group.
+        wl_keyboard::Event::Modifiers(modifiers) => state.select_layout(modifiers.group),
         _ => {}
     }
 }
@@ -1251,6 +1277,7 @@ mod tests {
         fn open_display(&self) {}
         fn send(&self, _: Kind, _: &[InputEvent]) {}
         fn keymap(&self, _: &[u8]) {}
+        fn select_layout(&self, _: u32) {}
     }
 
     /// A desktop that keeps what the window asks of it.
@@ -1263,6 +1290,9 @@ mod tests {
         fn keymap(&self, keymap: &[u8]) {
             let keymap = format!("keymap {}", String::from_utf8_lossy(keymap));
             self.0.lock().unwrap().push(keymap);
+        }
+        fn select_layout(&self, index: u32) {
+            self.0.lock().unwrap().push(format!("layout {index}"));
         }
         fn tell(&self, message: &str) {
             self.0.lock().unwrap().push(message.to_owned());
@@ -1291,6 +1321,28 @@ mod tests {
         };
         state.pass_on(&kept);
         assert_eq!(*kept.0.lock().unwrap(), ["keymap xkb_keymap {};"]);
+    }
+
+    #[test]
+    fn the_layout_you_select_reaches_the_desktop_after_its_keymap() {
+        let kept = Kept::default();
+        let mut state = State::default();
+        // A keymap starts at its first layout, so selecting that is no news.
+        state.keymap(Ok(b"one".to_vec()));
+        state.select_layout(0);
+        state.pass_on(&kept);
+        state.select_layout(1);
+        state.select_layout(1);
+        state.pass_on(&kept);
+        // A new keymap starts at its first layout again, so the second,
+        // selected before, is news.
+        state.keymap(Ok(b"two".to_vec()));
+        state.select_layout(1);
+        state.pass_on(&kept);
+        state.select_layout(1);
+        state.pass_on(&kept);
+        let told = ["keymap one", "layout 1", "keymap two", "layout 1"];
+        assert_eq!(*kept.0.lock().unwrap(), told);
     }
 
     // spec(Run): If your layout's keymap is larger than 256 KiB, `ap` says so, and the desktop uses its default layout.

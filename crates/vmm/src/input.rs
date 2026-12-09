@@ -492,16 +492,20 @@ impl Default for Layout {
 }
 
 impl Layout {
-    /// The layout that the first group of `keymap` holds, as XKB text of
-    /// the kind libxkbcommon writes, with each keysym a number or a name
-    /// that [`Layout::key_events`] takes. A keysym is in it when a key
+    /// The layout that the group at `layout`, from 0, of `keymap` holds,
+    /// as XKB text of the kind libxkbcommon writes, with each keysym a
+    /// number or a name that [`Layout::key_events`] takes. As in
+    /// libxkbcommon's state, an index past the keymap's groups wraps around
+    /// to its first, and a key with fewer groups than that, such as one
+    /// that only the first group has, gives its own at that index wrapped
+    /// around in the same way. A keysym is in it when a key
     /// gives it alone, or held with Shift, AltGr, or both, which are the
     /// keys that give `Shift_L` and `ISO_Level3_Shift` alone, and isn't
     /// held. Of the keys that give a
     /// keysym, the layout presses the one held with the least, in that
     /// order, and then the one with the lowest code. Only keys with a code
     /// in [`KEYS`] count. `None` if no key gives a keysym.
-    pub fn from_keymap(keymap: &str) -> Option<Self> {
+    pub fn from_keymap(keymap: &str, layout: u32) -> Option<Self> {
         let words = words(keymap);
         let keymap = (split(&words, ";").into_iter())
             .find(|statement| statement.first() == Some(&"xkb_keymap"))
@@ -528,30 +532,57 @@ impl Layout {
                 types.insert(name.trim_matches('"'), Type::read(body));
             }
         }
-        let mut keys = Vec::new();
+        // Each key's name, the type it names for every group, and the type
+        // and the list of symbols it gives each group, by the group's number
+        // from 1. A list that names no group is the first's.
+        let mut listed = Vec::new();
         for statement in split(section("xkb_symbols"), ";") {
             let (["key", name, ..], Some(body)) = (statement, inside(statement, "{", "}")) else {
                 continue;
             };
-            let (mut named, mut symbols) = (None, None);
+            let (mut every, mut named, mut lists) = (None, BTreeMap::new(), BTreeMap::new());
             for item in split(body, ",") {
                 match item {
-                    ["type", "=", kind] => named = Some(*kind),
-                    ["type", "[", group, "]", "=", kind] if numbered(group, "group") == Some(1) => {
-                        named = Some(*kind);
+                    ["type", "=", kind] => every = Some(*kind),
+                    ["type", "[", group, "]", "=", kind] => {
+                        if let Some(group) = numbered(group, "group") {
+                            named.insert(group, *kind);
+                        }
                     }
-                    ["symbols", "[", group, "]", "=", list @ ..]
-                        if numbered(group, "group") == Some(1) =>
-                    {
-                        symbols = inside(list, "[", "]");
+                    ["symbols", "[", group, "]", "=", list @ ..] => {
+                        if let (Some(group), Some(list)) =
+                            (numbered(group, "group"), inside(list, "[", "]"))
+                        {
+                            lists.insert(group, list);
+                        }
                     }
-                    ["[", ..] if symbols.is_none() => symbols = inside(item, "[", "]"),
+                    ["[", ..] => {
+                        if let Some(list) = inside(item, "[", "]") {
+                            lists.entry(1).or_insert(list);
+                        }
+                    }
                     _ => {}
                 }
             }
-            let (Some(code), Some(symbols)) = (codes.get(name), symbols) else {
+            listed.push((*name, every, named, lists));
+        }
+        // A key has as many groups as the number of its last list, and the
+        // keymap as many as the key with the most.
+        let groups = (listed.iter())
+            .filter_map(|(.., lists)| lists.keys().next_back().copied())
+            .max()
+            .unwrap_or(1);
+        let layout = layout as usize % groups.max(1);
+        let mut keys = Vec::new();
+        for (name, every, named, lists) in listed {
+            let Some(&groups) = lists.keys().next_back() else {
                 continue;
             };
+            let group = layout % groups.max(1) + 1;
+            let (Some(code), Some(symbols)) = (codes.get(name), lists.get(&group)) else {
+                continue;
+            };
+            let named = named.get(&group).or(every.as_ref());
             let levels = split(symbols, ",");
             let kind = match named {
                 Some(named) => types.get(named.trim_matches('"')).cloned(),
@@ -1325,12 +1356,36 @@ xkb_symbols "test" {
         let expected = Layout {
             keys: BTreeMap::from(expected),
         };
-        assert_eq!(Layout::from_keymap(KEYMAP), Some(expected));
+        assert_eq!(Layout::from_keymap(KEYMAP, 0), Some(expected));
+    }
+
+    #[test]
+    fn a_keymap_s_layout_at_an_index_is_the_keys_of_that_group_wrapped_around() {
+        let first = Layout::from_keymap(KEYMAP, 0).unwrap();
+        let mut keys = first.keys.clone();
+        for keysym in ['q', '@', 'Q', 'z', 'Z']
+            .map(u32::from)
+            .into_iter()
+            .chain([0x7d9])
+        {
+            keys.remove(&keysym);
+        }
+        // The second group's symbols, of its own type, or of the type that
+        // it would pick as the first group's would. The keys that have one
+        // group give it in the second too, as Shift's and AltGr's do here.
+        keys.extend([
+            (u32::from('x'), vec![16]),
+            (u32::from('X'), vec![KEY_LEFTSHIFT, 16]),
+            (u32::from('y'), vec![21]),
+        ]);
+        assert_eq!(Layout::from_keymap(KEYMAP, 1), Some(Layout { keys }));
+        // Past the keymap's last group, the index wraps around to its first.
+        assert_eq!(Layout::from_keymap(KEYMAP, 2), Some(first));
     }
 
     #[test]
     fn a_keymap_s_keys_type_and_press_as_its_layout_has_them() {
-        let layout = Layout::from_keymap(KEYMAP).unwrap();
+        let layout = Layout::from_keymap(KEYMAP, 0).unwrap();
         assert_eq!(
             layout.type_events("Q").unwrap(),
             [
@@ -1367,7 +1422,7 @@ xkb_symbols "test" {
         );
         // `shift` is the key that gives `Shift_L` alone, or else `Shift_R`.
         let right = KEYMAP.replace("[         Shift_L,       Caps_Lock ]", "[ Shift_R ]");
-        let right = Layout::from_keymap(&right).unwrap();
+        let right = Layout::from_keymap(&right, 0).unwrap();
         assert_eq!(
             right.key_events("shift").unwrap(),
             [pressed(KEY_LEFTSHIFT), released(KEY_LEFTSHIFT)]
@@ -1382,10 +1437,10 @@ xkb_symbols "test" {
             "type \"CONTROL\" {",
             &format!("{keypad} type \"CONTROL\" {{"),
         );
-        let layout = Layout::from_keymap(&keymap).unwrap();
+        let layout = Layout::from_keymap(&keymap, 0).unwrap();
         assert_eq!(layout.keys(u32::from('=')), Some(&[KEY_LEFTSHIFT, 83][..]));
         assert_eq!(
-            Layout::from_keymap(KEYMAP).unwrap().keys(u32::from('=')),
+            Layout::from_keymap(KEYMAP, 0).unwrap().keys(u32::from('=')),
             None
         );
     }
@@ -1394,7 +1449,7 @@ xkb_symbols "test" {
     fn alt_gr_is_pressed_first_where_shift_would_change_what_its_key_gives() {
         let multi = "[ 0xfe03, Multi_key ]";
         let keymap = KEYMAP.replace("[ 0xfe03 ]", multi);
-        let layout = Layout::from_keymap(&keymap).unwrap();
+        let layout = Layout::from_keymap(&keymap, 0).unwrap();
         assert_eq!(
             layout.keys(u32::from('Q')),
             Some(&[84, KEY_LEFTSHIFT, 16][..])
@@ -1403,7 +1458,7 @@ xkb_symbols "test" {
         // neither order holds both.
         let shift = "type= \"SHIFT_LAST\", [ Shift_L, Caps_Lock, Caps_Lock, Caps_Lock ]";
         let keymap = keymap.replace("[         Shift_L,       Caps_Lock ]", shift);
-        let neither = Layout::from_keymap(&keymap).unwrap();
+        let neither = Layout::from_keymap(&keymap, 0).unwrap();
         assert_eq!(neither.keys(u32::from('@')), Some(&[84, 16][..]));
         assert_eq!(neither.keys(u32::from('Q')), None);
     }
@@ -1414,7 +1469,7 @@ xkb_symbols "test" {
             .replace("[         Shift_L,       Caps_Lock ]", "[ NoSymbol ]")
             .replace("[ 0xfe03 ]", "[ NoSymbol ]")
             .replace("[ ISO_Level3_Shift ]", "[ NoSymbol ]");
-        let layout = Layout::from_keymap(&without).unwrap();
+        let layout = Layout::from_keymap(&without, 0).unwrap();
         assert_eq!(layout.keys(u32::from('1')), Some(&[2][..]));
         for keysym in [
             u32::from('Z'),
@@ -1437,7 +1492,7 @@ xkb_symbols "test" {
             "xkb_symbols \"alone\" { key <AE01> { [ 1 ] }; };",
             &KEYMAP.replace("xkb_keycodes", "xkb_other"),
         ] {
-            assert_eq!(Layout::from_keymap(keymap), None, "{keymap:?}");
+            assert_eq!(Layout::from_keymap(keymap, 0), None, "{keymap:?}");
         }
     }
 

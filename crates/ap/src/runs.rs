@@ -167,6 +167,9 @@ const ATTACH: u8 = 21;
 /// `ap run` has taken an `ap attach`, and says whether the run is
 /// interactive. The run's screen comes with it, for an `ap attach --gui`.
 const ATTACHED: u8 = 22;
+/// The layout of your keymap that you selected, from a window, for the
+/// desktop.
+const LAYOUT: u8 = 23;
 
 /// How long `ap run` waits for the one connection to a sign-in's callback,
 /// by **Sign-in** under SPEC.md's Run section.
@@ -327,6 +330,14 @@ pub fn send_open_display(stream: &mut impl Write) -> io::Result<()> {
 pub fn send_keymap(stream: &mut impl Write, keymap: &[u8]) -> io::Result<()> {
     let mut message = Vec::new();
     push_frame(&mut message, KEYMAP, keymap);
+    stream.write_all(&message)
+}
+
+/// Sends the run process the layout at `index` of your keymap that you
+/// selected, for the desktop, as [`Input::select_layout`] takes it.
+pub fn send_layout(stream: &mut impl Write, index: u32) -> io::Result<()> {
+    let mut message = Vec::new();
+    push_frame(&mut message, LAYOUT, &index.to_le_bytes());
     stream.write_all(&message)
 }
 
@@ -556,6 +567,9 @@ pub enum FromExec {
     /// The keymap of your keyboard layout, from `ap attach`'s window, of at
     /// most [`MAX_KEYMAP`] bytes.
     Keymap(Vec<u8>),
+    /// The layout of your keymap that you selected, from `ap attach`'s
+    /// window.
+    Layout(u32),
     /// Events from `ap attach`'s window for the desktop's keyboard or
     /// pointer.
     Events(Kind, Vec<InputEvent>),
@@ -584,6 +598,7 @@ pub fn read_from_exec(stream: &mut impl Read) -> io::Result<Option<FromExec>> {
         // What the run process would refuse, and stop reading for, is
         // refused here.
         (KEYMAP, _) if body.len() <= MAX_KEYMAP => FromExec::Keymap(body),
+        (LAYOUT, [a, b, c, d]) => FromExec::Layout(u32::from_le_bytes([*a, *b, *c, *d])),
         (EVENTS, _) => match read_events(&body) {
             Some((device, events)) => FromExec::Events(device, events),
             None => return Err(bad_message()),
@@ -992,6 +1007,7 @@ impl Execs {
                 Ok(Some(FromExec::Keymap(keymap))) if watching => {
                     send_keymap(&mut *to_run(), &keymap)
                 }
+                Ok(Some(FromExec::Layout(index))) if watching => send_layout(&mut *to_run(), index),
                 Ok(Some(FromExec::Events(device, events))) if watching => {
                     send_events(&mut *to_run(), device, &events)
                 }
@@ -1930,6 +1946,7 @@ fn pass_input(mut source: File, input: Arc<Input>, output: Arc<ToRun>) {
                 }
                 (DISPLAY, []) => input.open_display(),
                 (KEYMAP, keymap) => input.keymap(keymap),
+                (LAYOUT, [a, b, c, d]) => input.select_layout(u32::from_le_bytes([*a, *b, *c, *d])),
                 (EVENTS, body) => match read_events(body) {
                     Some((device, events)) => {
                         input.send_events(device, &events);
@@ -2314,11 +2331,16 @@ mod tests {
         }];
         send_open_display(&mut &attach).unwrap();
         send_keymap(&mut &attach, b"keymap").unwrap();
+        send_layout(&mut &attach, 1).unwrap();
         send_events(&mut &attach, Kind::Pointer, &events).unwrap();
         assert_eq!(read_frame(&mut run).unwrap(), Some((DISPLAY, Vec::new())));
         assert_eq!(
             read_frame(&mut run).unwrap(),
             Some((KEYMAP, b"keymap".to_vec()))
+        );
+        assert_eq!(
+            read_frame(&mut run).unwrap(),
+            Some((LAYOUT, 1_u32.to_le_bytes().to_vec()))
         );
         let (tag, body) = read_frame(&mut run).unwrap().unwrap();
         assert_eq!(tag, EVENTS);
@@ -2458,6 +2480,22 @@ mod tests {
             send_keymap(&mut message, keymap).unwrap();
             let read = read_frame(&mut &message[..]).unwrap();
             assert_eq!(read, Some((KEYMAP, keymap.to_vec())));
+        }
+    }
+
+    #[test]
+    fn a_layout_goes_as_its_index_in_a_frame_of_its_own() {
+        for index in [0, 3, u32::MAX] {
+            let mut message = Vec::new();
+            send_layout(&mut message, index).unwrap();
+            let read = read_from_exec(&mut &message[..]).unwrap();
+            assert_eq!(read, Some(FromExec::Layout(index)));
+        }
+        // Anything but four bytes is refused.
+        for body in [&[1, 0, 0][..], &[1, 0, 0, 0, 0]] {
+            let mut message = Vec::new();
+            push_frame(&mut message, LAYOUT, body);
+            assert!(read_from_exec(&mut &message[..]).is_err(), "{body:?}");
         }
     }
 

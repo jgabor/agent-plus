@@ -60,8 +60,9 @@
 //! request to connect to the desktop's Wayland socket, as a program would,
 //! and close the connection, which starts a desktop that isn't running.
 //! It keeps the last keymap that [`ToGuest::Keymap`] brings at [`KEYMAP`],
-//! where the compositor reads it when it starts, and tells a running
-//! compositor to read it again.
+//! and the layout of it that [`ToGuest::Layout`] selects at [`LAYOUT`],
+//! where the compositor reads them when it starts, and tells a running
+//! compositor to read them again.
 //! Once the harness ends, nothing more is served.
 //!
 //! Once the harness has started, the agent keeps one connection of its own
@@ -220,8 +221,12 @@ const INPUT_DEVICES: &str = "/dev/input";
 /// Where the init keeps the keymap of your keyboard layout, as XKB text,
 /// which the compositor reads. Only root can write there.
 pub const KEYMAP: &str = "/run/ap-keymap";
+/// Where the init keeps the index, from 0, of the layout of [`KEYMAP`] that
+/// you selected, as decimal text, which the compositor reads with it. With
+/// none there, the keymap's first is selected. Only root can write there.
+pub const LAYOUT: &str = "/run/ap-layout";
 /// Whether a compositor runs, or is starting, so that it reads
-/// [`KEYMAP`] again when that changes.
+/// [`KEYMAP`] and [`LAYOUT`] again when they change.
 static COMPOSITOR_RUNS: AtomicBool = AtomicBool::new(false);
 
 /// Output waiting to be sent. The bound stops a program from filling the
@@ -319,6 +324,7 @@ pub fn serve(
             | ToGuest::Terminate
             | ToGuest::OpenDisplay
             | ToGuest::Keymap(_)
+            | ToGuest::Layout(_)
             | ToGuest::Png(_)
             | ToGuest::Done
             | ToGuest::Unsettled
@@ -1032,21 +1038,37 @@ fn open_display() -> io::Result<()> {
 }
 
 /// Keeps `keymap` at [`KEYMAP`], in place of the one kept before, or keeps
-/// none for an empty one, and tells a running compositor to read it again.
-/// A compositor that isn't running reads it when it starts, so nothing
-/// starts one here.
+/// none for an empty one, and keeps no layout at [`LAYOUT`], because a
+/// keymap starts at its first. Then tells a running compositor to read them
+/// again, as [`keep_layout`] does.
 fn keep_keymap(keymap: &[u8]) {
-    let kept = match keymap.is_empty() {
-        true => remove_if_there(Path::new(KEYMAP)),
-        false => {
-            // A compositor that reads it meanwhile reads it whole.
-            let new = format!("{KEYMAP}.new");
-            let mut options = File::options();
-            let written = open_in(Path::new("/"), &new, options.write(true).truncate(true));
-            (written.and_then(|mut file| file.write_all(keymap)))
-                .and_then(|()| fs::rename(&new, KEYMAP))
-        }
-    };
+    let kept = keep(KEYMAP, keymap).and_then(|()| remove_if_there(Path::new(LAYOUT)));
+    read_again(kept);
+}
+
+/// Keeps `index` at [`LAYOUT`], in place of the one kept before, and tells
+/// a running compositor to read it again with the keymap. A compositor that
+/// isn't running reads them when it starts, so nothing starts one here.
+fn keep_layout(index: u32) {
+    read_again(keep(LAYOUT, index.to_string().as_bytes()));
+}
+
+/// Keeps `bytes` at `path`, in place of what was there, or keeps nothing
+/// there for none.
+fn keep(path: &str, bytes: &[u8]) -> io::Result<()> {
+    if bytes.is_empty() {
+        return remove_if_there(Path::new(path));
+    }
+    // A compositor that reads it meanwhile reads it whole.
+    let new = format!("{path}.new");
+    let mut options = File::options();
+    let written = open_in(Path::new("/"), &new, options.write(true).truncate(true));
+    (written.and_then(|mut file| file.write_all(bytes))).and_then(|()| fs::rename(&new, path))
+}
+
+/// Tells a running compositor to read the keymap and the layout again, once
+/// they are `kept`, or says why they aren't.
+fn read_again(kept: io::Result<()>) {
     if let Err(error) = kept {
         eprintln!("ap: can't keep your keyboard layout: {error}");
         return;
@@ -1647,6 +1669,7 @@ fn feed(
                         keep_keymap(&whole);
                     }
                 }
+                ToGuest::Layout(index) => keep_layout(index),
                 _ => break,
             }
         }

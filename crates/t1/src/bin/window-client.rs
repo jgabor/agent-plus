@@ -22,11 +22,14 @@
 //!   with 0 for a side the compositor leaves to it.
 //! - `key <code> <state> <keysym>` for each key it gets, with the evdev
 //!   code, and the keysym that the key types with no modifier under the
-//!   keymap the client last got: a letter or a digit as itself, `Escape`,
-//!   `Control_L`, and `ISO_Level3_Shift` as their numbers, another keysym
-//!   as XKB text gives it, or `?`.
+//!   keymap the client last got, in the layout of it last selected: a
+//!   letter or a digit as itself, `Escape`, `Control_L`, and
+//!   `ISO_Level3_Shift` as their numbers, another keysym as XKB text gives
+//!   it, or `?`.
 //! - `keymap <layout>` for each keymap it gets once it has said `shown`,
-//!   with the name of the keymap's first layout.
+//!   with the name of the keymap's first layout, which a keymap starts at.
+//! - `layout <layout>` each time the compositor selects another layout of
+//!   the keymap once the client has said `shown`, with that layout's name.
 //! - `button <code> <state> at <x> <y>` for each button it gets, where it
 //!   last saw the pointer, in the window's own pixels.
 //! - `popup <x> <y> <width> <height>` each time the compositor has drawn
@@ -52,6 +55,7 @@ mod client {
     use std::ffi::CString;
     use std::fs::{File, OpenOptions};
     use std::io::Write;
+    use std::mem;
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::fs::FileExt;
     use wayrs_client::protocol::wl_buffer::WlBuffer;
@@ -157,6 +161,9 @@ mod client {
         has_keyboard: bool,
         /// The keymap the compositor last gave the keyboard, as XKB text.
         keymap: String,
+        /// The layout of the keymap that the compositor last selected, by
+        /// its index from 0.
+        layout: u32,
         /// Whether the client has said `shown` at the size it asks for now.
         said_shown: bool,
         pointer: (f64, f64),
@@ -390,13 +397,24 @@ mod client {
                 File::from(keymap.fd).read_exact_at(&mut text, 0).unwrap();
                 let text = String::from_utf8(text).unwrap();
                 ctx.state.keymap = text.trim_end_matches('\0').to_owned();
+                ctx.state.layout = 0;
                 if ctx.state.said_shown {
-                    say(&format!("keymap {}", layout(&ctx.state.keymap)));
+                    say(&format!("keymap {}", layout(&ctx.state.keymap, 0)));
+                }
+            }
+            wl_keyboard::Event::Modifiers(modifiers) if modifiers.group != ctx.state.layout => {
+                ctx.state.layout = modifiers.group;
+                if ctx.state.said_shown {
+                    say(&format!(
+                        "layout {}",
+                        layout(&ctx.state.keymap, modifiers.group)
+                    ));
                 }
             }
             wl_keyboard::Event::Key(key) => {
                 let pressed = key.state == wl_keyboard::KeyState::Pressed;
-                let keysym = keysym(&ctx.state.keymap, key.key).unwrap_or_else(|| "?".into());
+                let keysym = keysym(&ctx.state.keymap, key.key, ctx.state.layout)
+                    .unwrap_or_else(|| "?".into());
                 say(&format!("key {} {} {keysym}", key.key, u8::from(pressed)));
                 ctx.state.key_released |= !pressed;
             }
@@ -404,11 +422,17 @@ mod client {
         }
     }
 
-    /// The name of the first layout in `keymap`, as XKB text names it.
-    fn layout(keymap: &str) -> &str {
-        let named = (keymap.split_once("name[")).and_then(|(_, rest)| rest.split_once("]=\""));
-        let name = named.and_then(|(_, rest)| rest.split_once('"'));
-        name.map_or("?", |(name, _)| name)
+    /// The name of the layout at `index`, from 0, in `keymap`, as XKB text
+    /// names it in `name[Group1]=`, or in `name[1]=`, as libxkbcommon 1.12
+    /// and later write it.
+    fn layout(keymap: &str, index: u32) -> &str {
+        let group = (index + 1).to_string();
+        let named = keymap.lines().find_map(|line| {
+            let (named, name) = line.trim().strip_prefix("name[")?.split_once("]=")?;
+            let named = named.strip_prefix("Group").unwrap_or(named);
+            (named == group).then(|| name.trim_end_matches(';').trim_matches('"'))
+        });
+        named.unwrap_or("?")
     }
 
     /// The keysyms other than letters and digits that keys type with no
@@ -422,14 +446,16 @@ mod client {
     ];
 
     /// The keysym that the key with the evdev code `code` types with no
-    /// modifier in `keymap`: the first in the key's first list of symbols.
-    /// A list that `symbols[1]=` names counts, and the bracket of that name
-    /// doesn't. XKB text gives a keysym as a number, as libxkbcommon 1.12
-    /// and later write it, or by its name, as earlier versions do. A letter
-    /// or a digit is its own character, and a name in [`NUMBERED`] is its
-    /// number, so that either form gives the same.
-    fn keysym(keymap: &str, code: u32) -> Option<String> {
-        let keysym = named_keysym(keymap, code)?;
+    /// modifier in the layout at `layout`, from 0, of `keymap`: the first in
+    /// the key's list of symbols for that layout. A list that `symbols[2]=`
+    /// names counts, and the bracket of that name doesn't. A key with fewer
+    /// lists than that wraps around to its first, as XKB does. XKB text
+    /// gives a keysym as a number, as libxkbcommon 1.12 and later write it,
+    /// or by its name, as earlier versions do. A letter or a digit is its
+    /// own character, and a name in [`NUMBERED`] is its number, so that
+    /// either form gives the same.
+    fn keysym(keymap: &str, code: u32, layout: u32) -> Option<String> {
+        let keysym = named_keysym(keymap, code, layout)?;
         let keysym = (NUMBERED.iter())
             .find(|(name, _)| *name == keysym)
             .map_or(keysym, |(_, number)| number);
@@ -443,22 +469,29 @@ mod client {
     }
 
     /// The keysym that [`keysym`] finds, as XKB text gives it.
-    fn named_keysym(keymap: &str, code: u32) -> Option<&str> {
+    fn named_keysym(keymap: &str, code: u32, layout: u32) -> Option<&str> {
         let code = format!("= {};", code + 8);
         let name = keymap.lines().find_map(|line| {
             let name = line.trim().strip_suffix(&code)?.trim();
             name.strip_prefix('<')?.strip_suffix('>')
         })?;
         let mut rest = &keymap[keymap.find(&format!("key <{name}>"))?..];
-        loop {
-            let open = rest.find('[')?;
+        rest = &rest[..rest.find("};")?];
+        let (mut lists, mut actions) = (Vec::new(), false);
+        while let Some(open) = rest.find('[') {
             let close = open + rest[open..].find(']')?;
-            let inside = &rest[open + 1..close];
+            let (before, inside) = (&rest[..open], &rest[open + 1..close]);
             rest = &rest[close + 1..];
-            if !rest.starts_with('=') {
-                return inside.split(',').next().map(str::trim);
+            if rest.starts_with('=') {
+                // A group's number names the list after it, which may hold
+                // the key's actions, and not its keysyms.
+                actions = before.trim_end().ends_with("actions");
+            } else if !mem::take(&mut actions) {
+                lists.push(inside);
             }
         }
+        let list = lists.get(layout as usize % lists.len().max(1))?;
+        list.split(',').next().map(str::trim)
     }
 
     fn pointer(ctx: EventCtx<Client, WlPointer>) {
@@ -557,10 +590,62 @@ xkb_symbols "pc_de_inet(evdev)" {
                 (84, "0xfe03"),
             ] {
                 for (form, keymap) in [("names", NAMES), ("numbers", NUMBERS)] {
-                    let keysym = keysym(keymap, code);
+                    let keysym = keysym(keymap, code, 0);
                     assert_eq!(keysym.as_deref(), Some(expected), "{code} with {form}");
                 }
             }
+        }
+
+        /// The lines of a keymap of two layouts, US English and German, as
+        /// libxkbcommon 1.13 writes them, of keys that each has, and of one
+        /// that only the first has.
+        const TWO: &str = r#"xkb_keymap {
+xkb_keycodes "evdev_aliases(qwerty)" {
+	<ESC> = 9;
+	<AD06> = 29;
+	<AB01> = 52;
+};
+
+xkb_types "complete" {
+	type "ONE_LEVEL" {
+		level_name[1]= "Any";
+	};
+};
+
+xkb_symbols "pc_us_de_2_inet(evdev)" {
+	name[1]="English (US)";
+	name[2]="German";
+
+	key <ESC> {	[ 0xff1b ] };
+	key <AD06> {
+		symbols[1]= [ 0x79, 0x59 ],
+		actions[1]= [ NoAction(), NoAction() ],
+		symbols[2]= [ 0x7a, 0x5a, 0x8fb, 0xa5 ]
+	};
+	key <AB01> {
+		type[2]= "FOUR_LEVEL",
+		symbols[1]= [ 0x7a, 0x5a ],
+		symbols[2]= [ 0x79, 0x59, 0xbb, 0x100203a ]
+	};
+};
+
+};
+"#;
+
+        #[test]
+        fn a_key_gives_its_keysym_in_the_layout_selected() {
+            for (layout, name, expected) in [
+                (0, "English (US)", ["0xff1b", "y", "z"]),
+                (1, "German", ["0xff1b", "z", "y"]),
+            ] {
+                assert_eq!(super::layout(TWO, layout), name);
+                for (code, expected) in [1, 21, 44].into_iter().zip(expected) {
+                    let keysym = keysym(TWO, code, layout);
+                    assert_eq!(keysym.as_deref(), Some(expected), "{code} in {name}");
+                }
+            }
+            assert_eq!(super::layout(NAMES, 0), "German");
+            assert_eq!(super::layout(TWO, 2), "?");
         }
     }
 }

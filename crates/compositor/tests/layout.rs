@@ -1,9 +1,10 @@
 //! `vmm::input::Layout`, which `ap` reads from your keymap's XKB text,
 //! against libxkbcommon, whose author didn't write it. Each keymap is the
-//! text that libxkbcommon writes for a layout, as a Wayland session sends
-//! it, with its keysyms as numbers, as libxkbcommon 1.12 and later write
-//! them, and by their names, as earlier versions do. The keys that the
-//! layout presses are pressed in libxkbcommon's own state of that keymap.
+//! text that libxkbcommon writes for a layout, or for several, as a Wayland
+//! session sends it, with its keysyms as numbers, as libxkbcommon 1.12 and
+//! later write them, and by their names, as earlier versions do. The keys
+//! that the layout presses are pressed in libxkbcommon's own state of that
+//! keymap, with the layout selected that `Layout` was read from.
 
 #![cfg(target_os = "linux")]
 
@@ -36,6 +37,16 @@ const LAYOUTS: [(&str, &str, &str); 20] = [
     ("us", "", "lv3:lalt_switch"),
     ("th", "", "numpad:pc,keypad:atm"),
     ("th", "", "numpad:mac,keypad:atm"),
+];
+
+/// Keymaps of several layouts, by their names, variants, and options, as a
+/// session has them whose input sources are those layouts. Their layouts
+/// give their keys different groups, and keep AltGr, and the options' keys,
+/// on keys of one group, or of a group that only some of them have.
+const SEVERAL: [(&str, &str, &str); 3] = [
+    ("us,de", "", ""),
+    ("us,de", "dvorak,", "lv3:ralt_switch"),
+    ("de,fr,ru", "", "grp:alt_shift_toggle"),
 ];
 
 /// The modifiers' names, the modifier that each holds, as libxkbcommon
@@ -153,10 +164,19 @@ fn keycode(code: u16) -> Keycode {
     Keycode::new(u32::from(code) + 8)
 }
 
-/// The keysym that the last key `events` press gives, in libxkbcommon's
-/// state of `keymap`, with the events before it applied.
-fn last_pressed(keymap: &xkb::Keymap, events: &[Event]) -> Keysym {
+/// libxkbcommon's state of `keymap`, with the layout at `selected`, from 0,
+/// selected, as a session selects it.
+fn state(keymap: &xkb::Keymap, selected: u32) -> xkb::State {
     let mut state = xkb::State::new(keymap);
+    state.update_mask(0, 0, 0, 0, 0, selected);
+    state
+}
+
+/// The keysym that the last key `events` press gives, in libxkbcommon's
+/// state of `keymap` with the layout at `selected`, and with the events
+/// before it applied.
+fn last_pressed(keymap: &xkb::Keymap, selected: u32, events: &[Event]) -> Keysym {
+    let mut state = state(keymap, selected);
     let mut last = Keysym::NoSymbol;
     for event in events {
         assert_eq!(event.kind, EV_KEY, "{events:?}");
@@ -173,20 +193,20 @@ fn last_pressed(keymap: &xkb::Keymap, events: &[Event]) -> Keysym {
 }
 
 /// The first key that gives `keysym` alone in libxkbcommon's state of
-/// `keymap`.
-fn first(keymap: &xkb::Keymap, keysym: Keysym) -> Option<Keycode> {
-    let alone = xkb::State::new(keymap);
+/// `keymap` with the layout at `selected`.
+fn first(keymap: &xkb::Keymap, selected: u32, keysym: Keysym) -> Option<Keycode> {
+    let alone = state(keymap, selected);
     KEYS.map(keycode)
         .find(|key| alone.key_get_one_sym(*key) == keysym)
 }
 
-/// Each keysym that a key gives in libxkbcommon's state of `keymap`,
-/// alone, or with Shift, AltGr, or both held, in either order, other than
-/// the keys held. Shift and AltGr are the first keys that give `Shift_L`
-/// and `ISO_Level3_Shift` alone.
-fn given(keymap: &xkb::Keymap) -> BTreeSet<u32> {
-    let shift = first(keymap, Keysym::Shift_L);
-    let alt_gr = first(keymap, Keysym::ISO_Level3_Shift);
+/// Each keysym that a key gives in libxkbcommon's state of `keymap` with
+/// the layout at `selected`, alone, or with Shift, AltGr, or both held, in
+/// either order, other than the keys held. Shift and AltGr are the first
+/// keys that give `Shift_L` and `ISO_Level3_Shift` alone.
+fn given(keymap: &xkb::Keymap, selected: u32) -> BTreeSet<u32> {
+    let shift = first(keymap, selected, Keysym::Shift_L);
+    let alt_gr = first(keymap, selected, Keysym::ISO_Level3_Shift);
     let mut given = BTreeSet::new();
     let orders = [vec![shift, alt_gr], vec![alt_gr, shift]];
     for held in [vec![], vec![shift], vec![alt_gr]]
@@ -196,7 +216,7 @@ fn given(keymap: &xkb::Keymap) -> BTreeSet<u32> {
         let Some(held) = held.into_iter().collect::<Option<Vec<Keycode>>>() else {
             continue;
         };
-        let mut state = xkb::State::new(keymap);
+        let mut state = state(keymap, selected);
         for key in &held {
             state.update_key(*key, KeyDirection::Down);
         }
@@ -209,17 +229,17 @@ fn given(keymap: &xkb::Keymap) -> BTreeSet<u32> {
 
 /// Checks that `layout` types each printable ASCII character, a newline,
 /// and a tab, and presses each name that `key` takes, as libxkbcommon's
-/// `keymap` gives it, and refuses each that no key gives with at most Shift
-/// and AltGr.
-fn check_layout(name: &str, layout: &Layout, keymap: &xkb::Keymap) {
-    let given = given(keymap);
+/// `keymap` gives it with the layout at `selected`, and refuses each that no
+/// key gives with at most Shift and AltGr.
+fn check_layout(name: &str, layout: &Layout, keymap: &xkb::Keymap, selected: u32) {
+    let given = given(keymap, selected);
     for character in ' '..='~' {
         let keysym = xkb::utf32_to_keysym(u32::from(character));
         let typed = layout.type_events(&character.to_string());
         match given.contains(&keysym.raw()) {
             true => {
                 let events = typed.unwrap_or_else(|error| panic!("{name}: {error}"));
-                let pressed = last_pressed(keymap, &events);
+                let pressed = last_pressed(keymap, selected, &events);
                 assert_eq!(pressed, keysym, "{character:?} in {name}: {events:?}");
             }
             false => assert_eq!(
@@ -234,7 +254,7 @@ fn check_layout(name: &str, layout: &Layout, keymap: &xkb::Keymap) {
     // A newline is the key that gives `Return`, and a tab `Tab`.
     for (character, keysym) in [('\n', Keysym::Return), ('\t', Keysym::Tab)] {
         let events = layout.type_events(&character.to_string()).unwrap();
-        assert_eq!(last_pressed(keymap, &events), keysym, "{name}");
+        assert_eq!(last_pressed(keymap, selected, &events), keysym, "{name}");
     }
     let characters = (' '..='~').map(|character| xkb::utf32_to_keysym(u32::from(character)));
     let names = (characters.map(xkb::keysym_get_name)).chain(NAMED.map(str::to_owned));
@@ -244,7 +264,7 @@ fn check_layout(name: &str, layout: &Layout, keymap: &xkb::Keymap) {
         match given.contains(&keysym.raw()) {
             true => {
                 let events = pressed.unwrap_or_else(|error| panic!("{name}: {error}"));
-                let pressed = last_pressed(keymap, &events);
+                let pressed = last_pressed(keymap, selected, &events);
                 assert_eq!(pressed, keysym, "{named} in {name}: {events:?}");
             }
             false => assert_eq!(pressed, Err(format!("no key is named {named:?}")), "{name}"),
@@ -261,8 +281,29 @@ fn each_layout_s_keys_give_what_libxkbcommon_gives() {
         let names = named_keysyms(&numbers);
         for (form, text) in [("numbers", numbers), ("names", names)] {
             let name = format!("{layout}({variant}) {options} with {form}");
-            let ours = Layout::from_keymap(&text).unwrap_or_else(|| panic!("{name} has no keys"));
-            check_layout(&name, &ours, &keymap);
+            let ours = Layout::from_keymap(&text, 0);
+            let ours = ours.unwrap_or_else(|| panic!("{name} has no keys"));
+            check_layout(&name, &ours, &keymap, 0);
+        }
+    }
+}
+
+// spec(OS): When `key` or `type` presses keys for a keysym, those keys give it in the desktop's keyboard layout, alone or with Shift, AltGr, or both held, and a keysym that no key gives that way is refused.
+#[test]
+fn each_layout_of_a_keymap_of_several_gives_what_libxkbcommon_gives() {
+    for (layouts, variants, options) in SEVERAL {
+        let keymap = keymap(layouts, variants, options);
+        let numbers = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
+        let names = named_keysyms(&numbers);
+        // One past the last, which wraps around to the first.
+        for selected in 0..=keymap.num_layouts() {
+            for (form, text) in [("numbers", &numbers), ("names", &names)] {
+                let name =
+                    format!("layout {selected} of {layouts}({variants}) {options} with {form}");
+                let ours = Layout::from_keymap(text, selected);
+                let ours = ours.unwrap_or_else(|| panic!("{name} has no keys"));
+                check_layout(&name, &ours, &keymap, selected);
+            }
         }
     }
 }
@@ -274,19 +315,23 @@ fn each_modifier_is_the_key_that_holds_it_in_each_layout() {
         let name = format!("{layout}({variant}) {options}");
         let keymap = keymap(layout, variant, options);
         let text = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
-        let ours = Layout::from_keymap(&text).unwrap();
+        let ours = Layout::from_keymap(&text, 0).unwrap();
         for (modifier, held, sides) in MODIFIERS {
             let pressed = ours.key_events(modifier);
             let Some(side) = sides
                 .into_iter()
-                .find(|side| first(&keymap, *side).is_some())
+                .find(|side| first(&keymap, 0, *side).is_some())
             else {
                 let refused = Err(format!("no key is named {modifier:?}"));
                 assert_eq!(pressed, refused, "{name}");
                 continue;
             };
             let events = pressed.unwrap_or_else(|error| panic!("{name}: {error}"));
-            assert_eq!(last_pressed(&keymap, &events), side, "{modifier} in {name}");
+            assert_eq!(
+                last_pressed(&keymap, 0, &events),
+                side,
+                "{modifier} in {name}"
+            );
             let [press, _] = &events[..] else {
                 panic!("{modifier} in {name} is {events:?}");
             };
@@ -302,10 +347,10 @@ fn each_modifier_is_the_key_that_holds_it_in_each_layout() {
 fn the_default_layout_is_libxkbcommon_s_us_english() {
     let us = keymap("us", "", "");
     // Each name that `key` takes is a key on it.
-    let given = given(&us);
+    let given = given(&us, 0);
     for named in NAMED {
         let keysym = xkb::keysym_from_name(named, xkb::KEYSYM_NO_FLAGS);
         assert!(given.contains(&keysym.raw()), "{named}");
     }
-    check_layout("the default", &Layout::default(), &us);
+    check_layout("the default", &Layout::default(), &us, 0);
 }

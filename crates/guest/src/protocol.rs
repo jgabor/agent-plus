@@ -100,6 +100,7 @@ const TREE: u8 = 33;
 const KEYMAP: u8 = 34;
 const ACP: u8 = 35;
 const SESSION: u8 = 36;
+const LAYOUT: u8 = 37;
 
 const SCREENSHOT: u8 = 1;
 const POINTER_MOVE: u8 = 2;
@@ -170,8 +171,12 @@ pub enum ToGuest {
     /// window on the host sends when its keyboard gets one. The parts come
     /// in order, each at most [`MAX_OUTPUT`] bytes, and an empty part ends
     /// the keymap. A keymap with no other part is the desktop's default
-    /// layout, and one past [`MAX_KEYMAP`] bytes is dropped.
+    /// layout, and one past [`MAX_KEYMAP`] bytes is dropped. A keymap
+    /// starts at its first layout.
     Keymap(Vec<u8>),
+    /// Selects the layout at this index, from 0, of the last keymap, which
+    /// a window on the host sends when your session selects another.
+    Layout(u32),
     /// Starts the harness as [`ToGuest::Start`] does, for a session that
     /// the driver talks with, as [`crate::session`] says. A session's
     /// harness has no terminal and no prompt.
@@ -502,7 +507,9 @@ pub enum ToCompositor {
         action: String,
     },
     /// Takes the keymap that the init keeps at [`crate::agent::KEYMAP`]
-    /// again, or the default layout when there is none there.
+    /// again, or the default layout when there is none there, and selects
+    /// the layout of it that the init keeps at [`crate::agent::LAYOUT`], or
+    /// its first when there is none there.
     Keymap,
 }
 
@@ -698,7 +705,8 @@ fn read_text(text: &[u8]) -> Result<String, ProtocolError> {
     }
 }
 
-/// A window's ID, a little-endian 32-bit number that is all of `payload`.
+/// A little-endian 32-bit number that is all of `payload`, such as a
+/// window's ID.
 fn read_id(payload: &[u8]) -> Result<u32, ProtocolError> {
     match payload.try_into() {
         Ok(id) => Ok(u32::from_le_bytes(id)),
@@ -803,6 +811,7 @@ impl ToGuest {
             OPEN_DISPLAY if payload.is_empty() => Ok(Some(ToGuest::OpenDisplay)),
             OPEN_DISPLAY => Err(ProtocolError::Malformed),
             KEYMAP => Ok(Some(ToGuest::Keymap(payload.to_vec()))),
+            LAYOUT => Ok(Some(ToGuest::Layout(read_id(payload)?))),
             CONNECT => match payload.try_into() {
                 Ok(port) => Ok(Some(ToGuest::Connect(u16::from_le_bytes(port)))),
                 Err(_) => Err(ProtocolError::Malformed),
@@ -872,6 +881,7 @@ impl ToGuest {
             ToGuest::Terminate => write_frame(writer, TERMINATE, &[]),
             ToGuest::OpenDisplay => write_frame(writer, OPEN_DISPLAY, &[]),
             ToGuest::Keymap(part) => write_frame(writer, KEYMAP, part),
+            ToGuest::Layout(index) => write_frame(writer, LAYOUT, &index.to_le_bytes()),
             ToGuest::Connect(port) => write_frame(writer, CONNECT, &port.to_le_bytes()),
             ToGuest::Png(part) => write_frame(writer, PNG, part),
             ToGuest::Done => write_frame(writer, DONE, &[]),

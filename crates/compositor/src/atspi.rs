@@ -254,12 +254,15 @@ struct Found {
 
 impl Found {
     /// Takes `ids`, the elements under the element just read, as the next
-    /// ones to read.
+    /// ones to read, and keeps room only for those that fit.
     fn push(&mut self, ids: Vec<String>) {
         self.elements += ids.len();
         self.text += ids.iter().map(String::len).sum::<usize>();
         self.left.push(ids.into());
         self.fit();
+        if let Some(ids) = self.left.last_mut() {
+            ids.shrink_to_fit();
+        }
     }
 
     /// The next element to read under the element being read.
@@ -303,6 +306,9 @@ pub struct App {
     buffer: Vec<u8>,
     /// When the call in progress gives up.
     deadline: Instant,
+    /// How long one call of [`App::window`] or [`App::act`] waits for the
+    /// app at most, in all, which is [`TIME_LIMIT`].
+    limit: Duration,
     /// The bytes still to pass over of a message longer than
     /// [`MAX_MESSAGE`].
     skip: usize,
@@ -322,6 +328,7 @@ impl App {
             stream,
             buffer: Vec::new(),
             deadline: Instant::now() + TIME_LIMIT,
+            limit: TIME_LIMIT,
             skip: 0,
             lost: false,
         };
@@ -362,7 +369,7 @@ impl App {
     /// first element under the app's root with that name, as an app names
     /// each of its windows' elements by the window's title.
     pub fn window(&mut self, title: &str) -> io::Result<Element> {
-        self.deadline = Instant::now() + TIME_LIMIT;
+        self.deadline = Instant::now() + self.limit;
         let [children] = self.calls([call(ROOT, ACCESSIBLE, "GetChildren", &())?])?;
         let children = body::<Vec<(String, OwnedObjectPath)>>(&children)?;
         if children.len() > MAX_ELEMENTS {
@@ -394,7 +401,7 @@ impl App {
 
     /// Asks the element `id` to take the action named `action`.
     pub fn act(&mut self, id: &str, action: &str) -> io::Result<()> {
-        self.deadline = Instant::now() + TIME_LIMIT;
+        self.deadline = Instant::now() + self.limit;
         let names = self.actions(id)?;
         let Some(index) = names.iter().position(|name| name == action) else {
             return Err(io::Error::new(
@@ -748,7 +755,6 @@ pub(crate) mod tests {
     use std::thread;
     use zbus::connection::{self, Connection};
     use zbus::interface;
-    use zbus::wire::Variant;
 
     const WINDOW: &str = "/org/a11y/atspi/accessible/0";
     const BUTTON: &str = "/org/a11y/atspi/accessible/1";
@@ -967,31 +973,20 @@ pub(crate) mod tests {
     #[test]
     fn a_tree_past_the_element_limit_is_read_up_to_the_first_element_that_does_not_fit() {
         // The panel's last child is the first element past the limit, and the
-        // button after the panel comes after it. The app answers each call
-        // itself, because a served app is too slow to give this many elements
-        // well within the time limit on a busy machine.
-        let children = |path: &str| {
-            let child = |path| (String::new(), OwnedObjectPath::try_from(path).unwrap());
-            match path {
-                ROOT => vec![child(WINDOW)],
-                WINDOW => vec![child(PANEL), child(BUTTON)],
-                PANEL => vec![child(BUTTON); MAX_ELEMENTS - 1],
-                _ => Vec::new(),
-            }
+        // button after the panel comes after it.
+        let root = Node {
+            children: vec![PANEL, BUTTON],
+            ..Node::default()
         };
-        let mut app = answering(move |call| {
-            let header = call.header();
-            let reply = Message::method_return(&header);
-            let reply = match header.member().unwrap().as_str() {
-                "GetChildren" => reply.build(&children(header.path().unwrap())),
-                "GetInterfaces" => reply.build(&vec![ACCESSIBLE]),
-                "GetRole" => reply.build(&0u32),
-                // Each name is empty, and no element has a place or actions,
-                // so the other replies aren't read.
-                _ => reply.build(&Variant::from("")),
-            };
-            reply.unwrap().data().bytes().to_vec()
-        });
+        let panel = Node {
+            children: vec![BUTTON; MAX_ELEMENTS - 1],
+            ..Node::default()
+        };
+        let objects = [(WINDOW, root), (PANEL, panel), (BUTTON, Node::default())];
+        let (mut app, _served, _) = serve(&objects);
+        // A guard against a hang, far past the second that this read takes,
+        // so that a busy machine can't make it late.
+        app.limit = Duration::from_secs(60);
         let window = app.window("").unwrap();
         let [panel] = &window.children[..] else {
             panic!("{:?}", window.children);
@@ -1032,24 +1027,54 @@ pub(crate) mod tests {
     // spec(OS): An element whose `children` leaves out some of the elements under it has `unread` too, the number that it leaves out.
     #[test]
     fn a_tree_past_the_text_limit_is_read_up_to_the_first_element_that_does_not_fit() {
-        // The window's element and the button each fit, but not both, and
-        // the panel after the button fits too.
-        let name = "x".repeat(MAX_TEXT / 2).leak();
-        let root = Node {
-            name,
-            children: vec![PANEL, BUTTON, PANEL],
-            ..Node::default()
+        // The window's element and the button hold the text, `MAX_TEXT` bytes
+        // and `extra` more with the elements' IDs. Returns the IDs that the
+        // window's element has under it, and its `unread`.
+        let read = |extra: usize| {
+            let ids = WINDOW.len() + 2 * PANEL.len() + BUTTON.len();
+            let name = "x".repeat(MAX_TEXT / 2).leak();
+            let root = Node {
+                name,
+                children: vec![PANEL, BUTTON, PANEL],
+                ..Node::default()
+            };
+            let button = Node {
+                name: "x".repeat(MAX_TEXT - name.len() - ids + extra).leak(),
+                ..Node::default()
+            };
+            let objects = [(WINDOW, root), (BUTTON, button), (PANEL, Node::default())];
+            let (mut app, _served, _) = serve(&objects);
+            let window = app.window(name).unwrap();
+            let read: Vec<String> = window.children.into_iter().map(|child| child.id).collect();
+            (read, window.unread)
         };
-        let button = Node {
-            name,
-            ..Node::default()
+        // At the limit, the whole tree fits.
+        let (ids, unread) = read(0);
+        assert_eq!(ids, [PANEL, BUTTON, PANEL]);
+        assert_eq!(unread, 0);
+        // A byte past it, the last panel is the first element that doesn't fit.
+        let (ids, unread) = read(1);
+        assert_eq!(ids, [PANEL, BUTTON]);
+        assert_eq!(unread, 1);
+        // Then the button, so the panel after it is left out, though it
+        // would fit.
+        let (ids, unread) = read(PANEL.len() + 1);
+        assert_eq!(ids, [PANEL]);
+        assert_eq!(unread, 2);
+    }
+
+    #[test]
+    fn a_tree_keeps_room_only_for_the_elements_still_to_read_that_fit() {
+        let mut found = Found {
+            elements: 1,
+            text: 0,
+            left: Vec::new(),
         };
-        let objects = [(WINDOW, root), (BUTTON, button), (PANEL, Node::default())];
-        let (mut app, _served, _) = serve(&objects);
-        let window = app.window(name).unwrap();
-        let read: Vec<_> = window.children.iter().map(|child| &child.id[..]).collect();
-        assert_eq!(read, [PANEL]);
-        assert_eq!(window.unread, 2);
+        // Ten times as many as fit, which one message can hold.
+        found.push(vec![String::new(); 10 * MAX_ELEMENTS]);
+        let ids = &found.left[0];
+        assert_eq!(ids.len(), MAX_ELEMENTS - 1);
+        assert!(ids.capacity() < 2 * MAX_ELEMENTS, "{}", ids.capacity());
     }
 
     // spec(OS): A window whose element alone holds more than a mebibyte of text is a tool error, and so is an element that takes more than 32 actions, or an app that doesn't finish answering within 5 seconds.

@@ -470,7 +470,7 @@ fn a_policy_that_opens_its_default_widens() {
 // spec(Grants): A build that only narrows grants does not ask, and neither does a change that touches no grant, such as a new `PLUGIN`.
 #[test]
 fn a_policy_that_only_narrows_widens_nothing() {
-    assert_eq!(widened("", "POLICY -stranger\n"), []);
+    assert_eq!(widened("POLICY +\n", "POLICY +\nPOLICY -stranger\n"), []);
     assert_eq!(widened("POLICY +\n", "POLICY +reviewer\n"), []);
     assert_eq!(widened("POLICY +a\nPOLICY +b\n", "POLICY +a\n"), []);
     assert_eq!(widened("POLICY +a\n", "POLICY +a\nPOLICY -a\n"), []);

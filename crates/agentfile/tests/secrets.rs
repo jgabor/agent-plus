@@ -1130,7 +1130,7 @@ fn rules_that_decrypt_no_harness_host_pass() {
         // The `-` rule decides the harness host, so nothing decrypts it.
         "NETWORK +harness.example\nNETWORK -api.harness.example",
         // Under `NETWORK +`, a `-` rule on its own never decrypts.
-        "NETWORK -other.harness.example",
+        "NETWORK +\nNETWORK -other.harness.example",
         // A broader `-` rule allows nothing to decrypt.
         "NETWORK -harness.example\nNETWORK +api.harness.example",
         // Rules for two ports of one name are disjoint, so neither is

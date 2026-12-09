@@ -218,7 +218,7 @@ fn inspect_grants_escapes_what_it_prints() {
 fn inspect_shows_the_approval_of_the_agentfile_the_build_read() {
     let scratch = Scratch::new("symlink");
     let file = scratch.root.join("grants");
-    let wide = scratch.project("wide", "AGENT claude\nOS minimal\n");
+    let wide = scratch.project("wide", "AGENT claude\nOS minimal\nNETWORK +\nPOLICY +\n");
     fs::write(&file, "NETWORK +\nPOLICY +\n").unwrap();
     scratch.build(&scratch.home, &wide, &file);
     let real = scratch.project("real", "AGENT claude\nOS minimal\nNETWORK -\nPOLICY -\n");

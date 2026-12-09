@@ -397,17 +397,18 @@ impl Work {
     /// credentials it follows no redirect, which would ask your credential
     /// helpers for another host. Your configuration can set that for `url`
     /// itself, which is more specific than a setting for every URL, so this
-    /// sets both. It sets them in the environment, where an `=` in `url`
-    /// can't end the name.
+    /// sets both. The one for every URL is an argument, as the rest are, so
+    /// that a `git` older than 2.31, which reads no configuration from the
+    /// environment, still has it. The one for `url` is in the environment,
+    /// where an `=` in `url` can't end the name.
     fn remote(&self, credentials: Credentials, url: &str) -> Command {
         let mut command = self.git(credentials);
         if credentials == Credentials::Yours {
             command
-                .env("GIT_CONFIG_COUNT", "2")
-                .env("GIT_CONFIG_KEY_0", "http.followRedirects")
-                .env("GIT_CONFIG_VALUE_0", "false")
-                .env("GIT_CONFIG_KEY_1", format!("http.{url}.followRedirects"))
-                .env("GIT_CONFIG_VALUE_1", "false");
+                .args(["-c", "http.followRedirects=false"])
+                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", format!("http.{url}.followRedirects"))
+                .env("GIT_CONFIG_VALUE_0", "false");
         }
         command
     }

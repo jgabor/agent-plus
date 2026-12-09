@@ -3935,7 +3935,8 @@ fn a_remote_that_refuses_for_another_reason_is_not_asked_with_credentials() {
 /// A source whose server redirects to a private repository on another host
 /// gets none of your credentials for that host, even once you approve them
 /// for the source, and even when your configuration follows every redirect,
-/// or the source's own.
+/// or the source's own. A source pinned to a commit skips `git ls-remote`,
+/// and `git fetch` follows no redirect either.
 // spec(Sources): With them, `git` follows no redirect, so they reach only the host of the source you approved them for.
 // spec(Sources): With them, a source whose server redirects fails with an error that says so.
 #[test]
@@ -3953,24 +3954,29 @@ fn a_source_that_redirects_gets_none_of_your_credentials() {
         &scratch.home.join(".gitconfig"),
         &format!("[http]\n{follow}[http \"{url}\"]\n{follow}"),
     );
-    let dir = scratch.project("notes", &with_repo(&format!("REPO {url}\n")));
-    let output = scratch.ap_granting(&dir, &["build"], &[], &format!("CREDENTIALS {url}\n"));
-    assert!(redirect.requests() > 0);
-    assert!(
-        private.server.authorizations().iter().all(Option::is_none),
-        "{:?}",
-        private.server.authorizations()
-    );
-    assert!(!marker.exists(), "a credential helper ran");
-    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-    let message = stderr(&output);
-    assert!(message.starts_with("Agentfile:3: "), "{message}");
-    assert!(
-        message.contains(url.as_str()) && message.contains("redirected"),
-        "{message}"
-    );
-    assert!(source_lines(&dir).is_empty());
-    assert!(scratch.agents().list().unwrap().is_empty());
+    let pinned = format!("{url}@{}", private.head());
+    for (source, what) in [(url.as_str(), "ls-remote"), (&pinned, "fetch")] {
+        let dir = scratch.project("notes", &with_repo(&format!("REPO {source}\n")));
+        let requests = redirect.requests();
+        let output = scratch.ap_granting(&dir, &["build"], &[], &format!("CREDENTIALS {url}\n"));
+        assert!(redirect.requests() > requests);
+        assert!(
+            private.server.authorizations().iter().all(Option::is_none),
+            "{:?}",
+            private.server.authorizations()
+        );
+        assert!(!marker.exists(), "a credential helper ran");
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        let message = stderr(&output);
+        assert!(message.starts_with("Agentfile:3: "), "{message}");
+        let redirected = format!("git {what} failed, because the source redirected");
+        assert!(
+            message.contains(url.as_str()) && message.contains(&redirected),
+            "{message}"
+        );
+        assert!(source_lines(&dir).is_empty());
+        assert!(scratch.agents().list().unwrap().is_empty());
+    }
 }
 
 // spec(Sources): A private source then uses your own git credentials: your ssh-agent and the credential helpers in your system and global git configuration.

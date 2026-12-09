@@ -442,7 +442,19 @@ directory) and writes an image into the local store.
 - **Network hints.** `ap build` lists the hosts that plugins and MCP servers
   declare, such as a remote MCP server's URL. For each one the network
   policy would deny, it suggests a host rule for that exact host, such as
-  `NETWORK +mcp.context7.com`. It never adds rules itself.
+  `NETWORK +mcp.context7.com`. It never adds rules itself. It prints the
+  list on standard output, after a line for each layer, as a line for each
+  host in alphabetical order, such as `host mcp.example.com`. A host that
+  the policy would deny gets its rule on its line, such as
+  `host mcp.context7.com, which NETWORK denies. Allow it with NETWORK
+  +mcp.context7.com`. Where no rule for the host alone would allow it,
+  such as under `NETWORK -mcp.context7.com`, its line says so. A host on
+  the guest's own loopback, `localhost` or a loopback or unspecified
+  address, gets no rule, because a connection to it never leaves the
+  guest. A host that a variable stands for, as in
+  `https://${MCP_HOST}/mcp`, isn't listed, because only a run knows it.
+  Neither is the host of a server that the harness doesn't register, such
+  as an `sse` server on Codex.
 - **Working directory.** The working directory can depend on how many
   directories an Agentfile has (see [Run](#run)). To tell directories from
   files, `ap build` checks every share source, so a missing source is a

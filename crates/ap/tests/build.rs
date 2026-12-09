@@ -251,7 +251,7 @@ fn stderr(output: &Output) -> String {
 /// What `ap build` said about each layer: `hit` or `built`, by label.
 fn layer_lines(out: &str) -> Vec<(String, String)> {
     out.lines()
-        .filter(|line| !line.starts_with("agent "))
+        .filter(|line| !line.starts_with("agent ") && !line.starts_with("host "))
         .map(|line| {
             let (status, label) = line.split_once(' ').unwrap();
             (status.to_string(), label.to_string())
@@ -7506,4 +7506,244 @@ fn a_plugin_s_mcp_server_named_ap_fails_only_under_codex() {
     let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
     let servers = file_text(&found, ".mcp.json");
     assert!(servers.contains("\"ap\""), "{servers}");
+}
+
+/// Writes a Claude Code plugin named `tools` at `dir`, as [`claude_plugin`]
+/// does, whose `.mcp.json` holds the servers `servers`, a JSON object.
+fn plugin_with_servers(dir: &Path, servers: &str) {
+    claude_plugin(dir, Some("tools"));
+    fs::write(
+        dir.join(".mcp.json"),
+        format!("{{\"mcpServers\": {servers}}}\n"),
+    )
+    .unwrap();
+}
+
+/// The lines of `ap build`'s output that list hosts.
+fn host_lines(out: &str) -> Vec<&str> {
+    out.lines()
+        .filter(|line| line.starts_with("host "))
+        .collect()
+}
+
+/// The rule that a host line suggests, if it suggests one.
+fn suggested(line: &str) -> Option<&str> {
+    line.split_once("Allow it with ").map(|(_, rule)| rule)
+}
+
+// spec(Build): **Network hints.** `ap build` lists the hosts that plugins and MCP servers declare, such as a remote MCP server's URL.
+// spec(Build): It prints the list on standard output, after a line for each layer, as a line for each host in alphabetical order, such as `host mcp.example.com`.
+// spec(Build): A host that a variable stands for, as in `https://${MCP_HOST}/mcp`, isn't listed, because only a run knows it.
+#[test]
+fn build_lists_the_hosts_that_plugins_and_mcp_servers_declare() {
+    let scratch = Scratch::new("hosts-listed");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\n\
+         MCP docs https://mcp.example.com/mcp\n\
+         PLUGIN ./tools\n\
+         MCP more https://MCP.example.com:8443/more\n",
+    );
+    // A stdio server, and URLs whose host a variable stands for, declare
+    // no host that the build can name.
+    plugin_with_servers(
+        &dir.join("tools"),
+        r#"{"notes": {"command": "${CLAUDE_PLUGIN_ROOT}/server.sh"},
+            "api": {"type": "http", "url": "https://api.tools.dev/mcp"},
+            "later": {"type": "http", "url": "${API_URL}/mcp"},
+            "hosted": {"type": "http", "url": "https://${MCP_HOST}/mcp"}}"#,
+    );
+    let out = scratch.build(&dir, &[]);
+    let lines: Vec<&str> = out.lines().collect();
+    let (layers, rest) = lines.split_at(lines.len() - 3);
+    assert_eq!(
+        rest,
+        ["host api.tools.dev", "host mcp.example.com", "agent notes"],
+        "{out}"
+    );
+    assert!(!layers.is_empty(), "{out}");
+    for line in layers {
+        let (status, _) = line.split_once(' ').unwrap();
+        assert!(["hit", "built", "fetched"].contains(&status), "{out}");
+    }
+}
+
+// spec(Build): For each one the network policy would deny, it suggests a host rule for that exact host, such as `NETWORK +mcp.context7.com`.
+// spec(Build): A host that the policy would deny gets its rule on its line, such as `host mcp.context7.com, which NETWORK denies. Allow it with NETWORK +mcp.context7.com`.
+// spec(MCP): `ap build` suggests a rule for each remote server whose host the policy denies.
+#[test]
+fn build_suggests_a_rule_for_each_host_the_policy_would_deny() {
+    let scratch = Scratch::new("hosts-denied");
+    let agentfile = "AGENT claude\nOS minimal\nNETWORK -\nNETWORK +example.com\n\
+                     MCP docs https://mcp.example.com/mcp\n\
+                     MCP context7 https://MCP.Context7.com/mcp\n\
+                     MCP lan https://10.0.0.5/mcp\n\
+                     MCP six https://[2001:db8::1]:8443/mcp\n\
+                     MCP model https://api.anthropic.com/mcp\n\
+                     PLUGIN ./tools\n";
+    let dir = scratch.project("notes", agentfile);
+    plugin_with_servers(
+        &dir.join("tools"),
+        r#"{"api": {"type": "http", "url": "https://api.tools.dev/mcp"}}"#,
+    );
+    let out = scratch.build(&dir, &[]);
+    let denied = |host: &str, rule: &str| {
+        format!("host {host}, which NETWORK denies. Allow it with NETWORK +{rule}")
+    };
+    assert_eq!(
+        host_lines(&out),
+        [
+            denied("10.0.0.5", "10.0.0.5"),
+            // An IPv6 address goes in brackets in its rule.
+            denied("2001:db8::1", "[2001:db8::1]"),
+            // The harness's own host stays allowed under `NETWORK -`.
+            "host api.anthropic.com".to_string(),
+            denied("api.tools.dev", "api.tools.dev"),
+            denied("mcp.context7.com", "mcp.context7.com"),
+            // `+example.com` allows it, so it gets no rule.
+            "host mcp.example.com".to_string(),
+        ],
+        "{out}"
+    );
+
+    // A second build takes each rule as a `NETWORK` line, and then the
+    // policy denies none of the hosts.
+    let rules: String = (host_lines(&out).into_iter())
+        .filter_map(suggested)
+        .map(|rule| format!("{rule}\n"))
+        .collect();
+    scratch.write_agentfile(&dir, &format!("{agentfile}{rules}"));
+    let out = scratch.build(&dir, &[]);
+    assert_eq!(
+        host_lines(&out),
+        [
+            "host 10.0.0.5",
+            "host 2001:db8::1",
+            "host api.anthropic.com",
+            "host api.tools.dev",
+            "host mcp.context7.com",
+            "host mcp.example.com",
+        ],
+        "{out}"
+    );
+}
+
+// spec(Build): It never adds rules itself.
+#[test]
+fn build_adds_no_rule_that_it_suggests() {
+    let scratch = Scratch::new("hosts-no-rule");
+    let agentfile =
+        "AGENT claude\nOS minimal\nNETWORK -\nMCP context7 https://mcp.context7.com/mcp\n";
+    let dir = scratch.project("notes", agentfile);
+    let out = scratch.build(&dir, &[]);
+    assert_eq!(
+        suggested(host_lines(&out)[0]),
+        Some("NETWORK +mcp.context7.com"),
+        "{out}"
+    );
+    assert_eq!(
+        fs::read(dir.join("Agentfile")).unwrap(),
+        agentfile.as_bytes()
+    );
+    let network: Vec<Declared> = (scratch.agent("notes").declared.into_iter())
+        .filter(|declared| declared.name == "NETWORK")
+        .collect();
+    assert_eq!(network, [declared("NETWORK", &["-"])]);
+    // The approved rules, which a run uses, still deny the host.
+    let output = scratch.ap(&dir, &["inspect", "notes", "--network=mcp.context7.com"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stdout(&output).starts_with("- mcp.context7.com "),
+        "{}",
+        stdout(&output)
+    );
+}
+
+// spec(Build): A host on the guest's own loopback, `localhost` or a loopback or unspecified address, gets no rule, because a connection to it never leaves the guest.
+#[test]
+fn a_host_on_the_guest_s_loopback_gets_no_rule() {
+    let scratch = Scratch::new("hosts-loopback");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nNETWORK -\n\
+         MCP four http://127.0.0.1:8080/mcp\n\
+         MCP six http://[::1]:8080/mcp\n\
+         MCP any http://0.0.0.0:8080/mcp\n\
+         PLUGIN ./tools\n",
+    );
+    plugin_with_servers(
+        &dir.join("tools"),
+        r#"{"local": {"type": "http", "url": "http://LocalHost:3000/mcp"}}"#,
+    );
+    let out = scratch.build(&dir, &[]);
+    assert_eq!(
+        host_lines(&out),
+        [
+            "host 0.0.0.0",
+            "host 127.0.0.1",
+            "host ::1",
+            "host localhost"
+        ],
+        "{out}"
+    );
+}
+
+// spec(Build): Where no rule for the host alone would allow it, such as under `NETWORK -mcp.context7.com`, its line says so.
+#[test]
+fn a_host_that_no_rule_alone_would_allow_gets_no_rule() {
+    let scratch = Scratch::new("hosts-no-rule-alone");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nNETWORK -mcp.context7.com\n\
+         MCP context7 https://mcp.context7.com/mcp\n",
+    );
+    let out = scratch.build(&dir, &[]);
+    // `+mcp.context7.com` would tie with the `-` rule, and a tie denies.
+    assert_eq!(
+        host_lines(&out),
+        ["host mcp.context7.com, which NETWORK denies. No rule for this host alone allows it"],
+        "{out}"
+    );
+}
+
+// spec(Build): Neither is the host of a server that the harness doesn't register, such as an `sse` server on Codex.
+#[test]
+fn a_server_the_harness_doesn_t_register_has_no_host_listed() {
+    let scratch = Scratch::new("hosts-unregistered");
+    let dir = scratch.project(
+        "notes",
+        "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\nPLUGIN ./tools\n",
+    );
+    mcp_source(
+        &dir.join("servers"),
+        ".mcp.json",
+        r#"{"mcpServers": {
+          "events": {"type": "sse", "url": "https://events.example.com/sse"},
+          "socket": {"type": "ws", "url": "wss://socket.example.com/ws"},
+          "docs": {"type": "http", "url": "https://mcp.example.com/mcp"}
+        }}"#,
+    );
+    plugin_with_servers(
+        &dir.join("tools"),
+        r#"{"stream": {"type": "sse", "url": "https://stream.example.com/sse"}}"#,
+    );
+    let out = scratch.build(&dir, &[]);
+    assert_eq!(host_lines(&out), ["host mcp.example.com"], "{out}");
+
+    // Claude Code registers them all.
+    scratch.write_agentfile(
+        &dir,
+        "AGENT claude\nOS minimal\nMCP ./servers\nPLUGIN ./tools\n",
+    );
+    let out = scratch.build(&dir, &[]);
+    assert_eq!(
+        host_lines(&out),
+        [
+            "host events.example.com",
+            "host mcp.example.com",
+            "host socket.example.com",
+            "host stream.example.com",
+        ],
+        "{out}"
+    );
 }

@@ -4537,8 +4537,8 @@ fn persist_home_trusts_the_working_directory_in_a_kept_claude_json() {
     assert_eq!(fs::read_to_string(&kept).unwrap(), prepared);
 }
 
-// A key's placeholder is new on each run, and the kept home shows the
-// harness's own `.claude.json` over the run's, which approves it.
+// A key's placeholder is new on each run. The run's own `.claude.json`
+// approves it, but the kept home shows the harness's own over that one.
 // spec(AUTH): With Claude Code, the run's `~/.claude.json` approves the placeholder, so an interactive run doesn't ask whether to use the key.
 // spec(PERSIST): With `AUTH key`, it also approves the run's placeholder there, beside the keys the file approves already, as [AUTH](#auth) says.
 // spec(PERSIST): It changes nothing else the file holds.
@@ -4562,7 +4562,9 @@ fn persist_home_with_auth_key_approves_the_runs_placeholder_in_a_kept_claude_jso
 
     let workdir = format!("PERSIST home\nAUTH key\n{}", linked_work(&scratch, "kept"));
     scratch.build("kept", &fake(&workdir));
-    let placeholder = seen(&keyed(PROMPT), "ANTHROPIC_API_KEY");
+    let report = keyed(PROMPT);
+    let placeholder = seen(&report, "ANTHROPIC_API_KEY");
+    assert_eq!(placeholder.len(), 32, "{report}");
     // Claude Code approves a key by its last 20 characters.
     let approved = &placeholder[12..];
     assert_eq!(

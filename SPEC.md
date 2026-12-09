@@ -842,8 +842,11 @@ run: 48210 in, 912 out, 49122 total, cost 0.31 USD
   `run: <input> in, <output> out, <total> total, cost <cost>`, with the
   totals of the turns above it, and the run's cost.
 - Each total adds up its count over the turns that report it.
-- A count, a model, or a cost that the harness didn't report prints as `-`,
-  and so does a total that no turn reports.
+- Where a turn with an answer didn't report a count that the `run:` line
+  shows, `ap trace` says on standard error how many such turns the run's
+  totals leave out.
+- A count, a model, or a cost that the transcript doesn't hold prints as
+  `-`, and so does a total that no turn reports.
 - A newline in a prompt or in the agent's text starts a new line. Every
   other control character and bidirectional override that the transcript
   holds prints escaped, as approval prompts show them (see
@@ -853,7 +856,8 @@ run: 48210 in, 912 out, 49122 total, cost 0.31 USD
 - `ap trace --json <run>` prints the whole transcript as `ap` keeps it, and
   nothing else, on standard output.
 - A transcript writes each control character and bidirectional override in
-  a string as a JSON `\u` escape, so `ap trace --json` prints none of them.
+  a string as a JSON `\u` escape, so `ap trace --json` prints none of them
+  inside a message.
 - It prints a run's transcript from its start, for an active run up to that
   moment, and exits 0.
 - If the run doesn't exist, or its transcript was deleted, `ap trace` says
@@ -869,10 +873,12 @@ messages, as a session of [`ap api`](#ap-api) has them.
   `session/update` messages that report the turn, then the answer to the
   request, which holds ACP's stop reason.
 - A turn's updates are of the kinds that [Turns](#turns) lists.
+- Where turns overlap, as when a client sends a prompt before the last one
+  is answered, each update belongs to the earliest turn that has no answer
+  yet.
 - A turn that hasn't ended has no answer yet.
 - In a session, a turn that its run's end cut short has the answer that its
-  client got, which is an error that says the run ended (see
-  [Turns](#turns)).
+  client got (see [Turns](#turns)).
 - In any other run, a turn that its run's end cut short has no answer.
 - A transcript holds no other message.
 - A message's session ID, where it has one, is the run's name.
@@ -883,9 +889,9 @@ messages, as a session of [`ap api`](#ap-api) has them.
   session, and a run that another agent called.
 - A headless or an interactive run's transcript is written as the session
   it would have been, with each prompt that its harness took as a turn.
-- A session's transcript holds each turn's messages as its client sent and
-  got them, with the `_meta` keys below. It leaves out the questions that
-  the session asked, and their answers (see [Questions](#questions)).
+- A session's transcript holds the messages of each turn that its client
+  sent and got. It leaves out the questions that the session asked, and
+  their answers (see [Questions](#questions)).
 - The transcript of the run that called another shows the call as a tool
   call.
 - A resumed run's transcript holds only the turns that the run added (see
@@ -901,7 +907,7 @@ the `_meta` of a message's `params`, or of its `result` for an answer.
 - `ap/usage` and `ap/model` are only on a turn's answer, and never on one
   that is an error.
 - In a session, `ap/model` is the model that its harness reports as the
-  session starts (see [MODEL](#model)).
+  session starts, when its name is one that [MODEL](#model) accepts.
 - In any other run, `ap/model` is the model that its harness kept with the
   turn, or else with the run's session.
 - `ap/model` is absent where the harness reported no model, and `ap/usage`

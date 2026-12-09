@@ -254,7 +254,7 @@ struct Found {
 
 impl Found {
     /// Takes `ids`, the elements under the element just read, as the next
-    /// ones to read, and keeps room only for those that fit.
+    /// ones to read, and keeps room only for those of them that fit now.
     fn push(&mut self, ids: Vec<String>) {
         self.elements += ids.len();
         self.text += ids.iter().map(String::len).sum::<usize>();

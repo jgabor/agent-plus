@@ -7751,71 +7751,74 @@ fn a_server_the_harness_doesn_t_register_has_no_host_listed() {
 // spec(Build): **Escaping.** Build warnings and errors escape control characters and bidirectional overrides in text that a source names, as approval prompts do.
 #[test]
 fn what_a_source_names_prints_escaped_in_build_messages() {
-    // Each source names the third text in a warning or an error. Printed
-    // as it is, it would drive your terminal, or show a line of its own
-    // above the approval prompt.
-    let cases: [(&str, &str, &str, fn(&Path)); 4] = [
-        (
-            "escape-command",
-            "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n",
-            "\x1b[8m\nhi\u{202e}",
-            |dir| {
-                claude_plugin(&dir.join("tools"), Some("tools"));
-                let manifest = concat!(
-                    r#"{"name": "tools", "commands": "#,
-                    r#"{"\u001b[8m\nhi\u202e": {"content": "Say hi."}}}"#,
-                );
-                fs::write(dir.join("tools/.claude-plugin/plugin.json"), manifest).unwrap();
-            },
-        ),
-        (
-            "escape-hook",
-            "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n",
-            "x\x1b[8m",
-            |dir| {
-                claude_plugin(&dir.join("tools"), Some("tools"));
-                plugin_hooks(&dir.join("tools"), &["x\\u001b[8m"]);
-            },
-        ),
-        (
-            "escape-server",
-            "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\n",
-            "x\x1b[8m",
-            |dir| {
-                let servers = concat!(
-                    r#"{"mcpServers": {"x\u001b[8m": "#,
-                    r#"{"type": "sse", "url": "https://events.example.com/sse"}}}"#,
-                );
-                mcp_source(&dir.join("servers"), ".mcp.json", servers);
-            },
-        ),
-        (
-            "escape-skill",
-            "AGENT claude\nOS minimal\nSKILL ./review\n",
-            "\x1b]52;c;aGk=\x07",
-            |dir| {
-                fs::create_dir_all(dir.join("review")).unwrap();
-                let front =
-                    "---\nname: \"\\e]52;c;aGk=\\a\"\ndescription: Reviews.\n---\n\nReview.\n";
-                fs::write(dir.join("review/SKILL.md"), front).unwrap();
-            },
-        ),
-    ];
+    // Each source names a text that would drive your terminal, or show a
+    // line of its own above the approval prompt, if it were printed as it
+    // is.
+    let command = printed_raw(
+        "escape-command",
+        "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n",
+        "\x1b[8m\nhi\u{202e}",
+        |dir| {
+            claude_plugin(&dir.join("tools"), Some("tools"));
+            let manifest = concat!(
+                r#"{"name": "tools", "commands": "#,
+                r#"{"\u001b[8m\nhi\u202e": {"content": "Say hi."}}}"#,
+            );
+            fs::write(dir.join("tools/.claude-plugin/plugin.json"), manifest).unwrap();
+        },
+    );
+    let hook = printed_raw(
+        "escape-hook",
+        "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n",
+        "x\x1b[8m",
+        |dir| {
+            claude_plugin(&dir.join("tools"), Some("tools"));
+            plugin_hooks(&dir.join("tools"), &["x\\u001b[8m"]);
+        },
+    );
+    let server = printed_raw(
+        "escape-server",
+        "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\n",
+        "x\x1b[8m",
+        |dir| {
+            let servers = concat!(
+                r#"{"mcpServers": {"x\u001b[8m": "#,
+                r#"{"type": "sse", "url": "https://events.example.com/sse"}}}"#,
+            );
+            mcp_source(&dir.join("servers"), ".mcp.json", servers);
+        },
+    );
+    let skill = printed_raw(
+        "escape-skill",
+        "AGENT claude\nOS minimal\nSKILL ./review\n",
+        "\x1b]52;c;aGk=\x07",
+        |dir| {
+            fs::create_dir_all(dir.join("review")).unwrap();
+            let front = "---\nname: \"\\e]52;c;aGk=\\a\"\ndescription: Reviews.\n---\n\nReview.\n";
+            fs::write(dir.join("review/SKILL.md"), front).unwrap();
+        },
+    );
+    let raw: Vec<String> = [command, hook, server, skill]
+        .into_iter()
+        .flatten()
+        .collect();
+    assert!(raw.is_empty(), "{raw:#?}");
+}
+
+/// Builds `agentfile`, in a project where `source` writes what it names,
+/// with no terminal, so approval fails after the warnings print. Gives what
+/// `ap build` printed, if a message in it holds a control character or a
+/// bidirectional override, or doesn't show `named` as `print_argument`
+/// escapes it.
+fn printed_raw(name: &str, agentfile: &str, named: &str, source: fn(&Path)) -> Option<String> {
+    let scratch = Scratch::new(name);
+    let dir = scratch.project("notes", agentfile);
+    source(&dir);
+    let output = scratch.ap_command(&dir).arg("build").output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{name}");
+    let message = stderr(&output);
     // A newline ends a message, and every other one is inside it.
     let hidden = |c: char| c != '\n' && (c.is_control() || agentfile::changes_direction(c));
-    let mut raw = Vec::new();
-    for (name, agentfile, named, source) in cases {
-        let scratch = Scratch::new(name);
-        let dir = scratch.project("notes", agentfile);
-        source(&dir);
-        // With no terminal, approval fails after the warnings print.
-        let output = scratch.ap_command(&dir).arg("build").output().unwrap();
-        assert_eq!(output.status.code(), Some(1), "{name}");
-        let message = stderr(&output);
-        let shown = agentfile::print_argument(named);
-        if message.contains(hidden) || !message.contains(&shown) {
-            raw.push(format!("{name}: {message:?}"));
-        }
-    }
-    assert!(raw.is_empty(), "{raw:#?}");
+    let shown = agentfile::print_argument(named);
+    (message.contains(hidden) || !message.contains(&shown)).then(|| format!("{name}: {message:?}"))
 }

@@ -309,9 +309,6 @@ One or two sentences.
 ## Change
 How this solves it.
 
-## Score
-spec 412 -> 417 of 812, journey 7 of 19, budgets level
-
 ## Decisions
 Choices the owner may want to overrule that no user can observe.
 
@@ -331,6 +328,9 @@ Closes #123.
 Created with <model> in <harness>.
 ```
 
+- `prepare` and `merge` add a `## Score` section after `## Change`, with the
+  [counts](HARNESS.md#hills) that their proof measured, such as
+  `spec 412 -> 417 of 812, journey 7 of 19, budgets 4 of 5`. Don't write one.
 - The fold keeps the body short for the owner, with the evidence one click
   away. Leave a blank line after `<summary>`, or GitHub shows the Markdown
   inside as plain text. Keep the lines a program reads outside the fold:

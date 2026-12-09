@@ -358,6 +358,13 @@ impl Gh {
         Ok(())
     }
 
+    /// Replaces a PR's body.
+    pub fn edit_pr(&self, number: u64, body: &str) -> Result<(), Problem> {
+        let number = number.to_string();
+        self.text(&["pr", "edit", &number, "--body-file", "-"], Some(body))?;
+        Ok(())
+    }
+
     pub fn comment_on_pr(&self, number: u64, body: &str) -> Result<(), Problem> {
         let number = number.to_string();
         self.text(&["pr", "comment", &number, "--body-file", "-"], Some(body))?;

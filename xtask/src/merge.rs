@@ -293,6 +293,7 @@ fn sequence(
     println!("{command}: {}", downloads.show());
     record.seconds = Some(seconds);
     record.downloads = Some(downloads);
+    let score = score(&tree.path, &fetched.main, &record)?;
 
     if let Some(why) = again(|| changed_during_proof(&gh, &root, &scoring, &fetched.main))? {
         status.failed(&why);
@@ -330,6 +331,16 @@ fn sequence(
         // twice.
         again(|| hold_back(&gh, number, command, &accepted))?;
     }
+    // The score comes first too. It goes in the body as it is now, so that
+    // an edit since `changed_during_proof` read it stays.
+    again(|| {
+        let body = gh.pull_request(number)?.body;
+        let scored = with_score(&body, &score);
+        if scored == body {
+            return Ok(());
+        }
+        gh.edit_pr(number, &scored)
+    })?;
     status.passed(&format!(
         "spec {} of {}, journey {} of {}",
         record.proven, record.promises, record.passing, record.steps
@@ -1548,6 +1559,79 @@ fn changed_during_proof(
     Ok(None)
 }
 
+/// What the `## Score` section of the PR's body says: the proven promises of
+/// the base's record and of this proof's, and this proof's journey and
+/// budgets, by the names that HARNESS.md gives its hills.
+fn score(tree: &Path, main: &str, record: &ledger::Record) -> Result<String, Problem> {
+    let proven = ledger::newest(tree, main)?.map_or(0, |base| base.proven);
+    let (met, targets) = accepts::met(&bench::read_budgets(tree)?, &record.budgets);
+    Ok(format!(
+        "spec {proven} -> {} of {}, journey {} of {}, budgets {met} of {targets}",
+        record.proven, record.promises, record.passing, record.steps
+    ))
+}
+
+const SCORE: &str = "## Score";
+
+/// `body` with its `## Score` section saying `score`. A section runs from its
+/// heading to the next heading, the fold, or a line that a program reads, so
+/// a `Hill:` line that a worker wrote in it stays. A body without the section
+/// gets it after its `## Change` section, as AGENTS.md shows, or at its end.
+/// No other line changes.
+fn with_score(body: &str, score: &str) -> String {
+    let lines: Vec<&str> = body.split_inclusive('\n').collect();
+    let heading = |name: &str| lines.iter().position(|line| line.trim() == name);
+    let end = |start: usize| {
+        let after = lines[start + 1..]
+            .iter()
+            .position(|line| ends_a_section(line));
+        after.map_or(lines.len(), |at| start + 1 + at)
+    };
+    let (from, to) = match heading(SCORE) {
+        Some(start) => (start, end(start)),
+        None => {
+            let at = heading("## Change").map_or(lines.len(), end);
+            (at, at)
+        }
+    };
+    let mut scored = lines[..from].concat();
+    // A blank line comes before the heading, and after the section.
+    while !scored.is_empty() && !scored.ends_with("\n\n") && !scored.ends_with("\n\r\n") {
+        scored.push('\n');
+    }
+    scored.push_str(&format!("{SCORE}\n{score}\n"));
+    if to < lines.len() {
+        scored.push('\n');
+    }
+    scored.extend(lines[to..].iter().copied());
+    scored
+}
+
+/// What starts a line of a PR's body that the merge reads.
+const READ: [&str; 3] = ["Hill:", "Budget reason:", "Owner action:"];
+
+/// The words that make GitHub close the issue named after them.
+const CLOSING: [&str; 9] = [
+    "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
+];
+
+/// Whether a line of a PR's body ends the section above it: a heading of the
+/// first or second level, the fold, or a line that the merge or GitHub reads.
+/// A `###` heading is part of its section.
+fn ends_a_section(line: &str) -> bool {
+    let line = line.trim();
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let closes = words.windows(2).any(|pair| {
+        let word = pair[0].trim_matches(|c: char| !c.is_ascii_alphabetic());
+        let issue = pair[1].contains('#') || pair[1].contains("/issues/");
+        issue && CLOSING.contains(&word.to_ascii_lowercase().as_str())
+    });
+    matches!(words.first(), Some(&("#" | "##")))
+        || line.starts_with("<details")
+        || READ.iter().any(|read| line.starts_with(read))
+        || closes
+}
+
 /// A detached worktree for the rebase and the gate, so that the merge leaves
 /// the caller's checkout alone. It goes away with the merge. It sits outside
 /// the checkout, because Cargo reads `.cargo/config.toml` from every parent
@@ -2674,10 +2758,72 @@ mod layer {
 
 #[cfg(test)]
 mod tests {
-    use super::{Clock, GOING, SLOT, TREE_PATH, WAITING, keep_target, left_after, long, spent_on};
+    use super::{
+        Clock, GOING, SLOT, TREE_PATH, WAITING, keep_target, left_after, long, spent_on, with_score,
+    };
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
+
+    #[test]
+    fn the_score_replaces_its_section_up_to_a_line_that_a_program_reads() {
+        for (body, scored) in [
+            (
+                "## Change\nC.\n\n## Score\nold\nmore\n\nHill: none, x.\nafter\n\n## Decisions\nD.\n",
+                "## Change\nC.\n\n## Score\nS\n\nHill: none, x.\nafter\n\n## Decisions\nD.\n",
+            ),
+            (
+                "## Score\nHill: none, x.\n",
+                "## Score\nS\n\nHill: none, x.\n",
+            ),
+            (
+                "## Score\n\nold\nBudget reason: x.\nOwner action: #1\n",
+                "## Score\nS\n\nBudget reason: x.\nOwner action: #1\n",
+            ),
+            ("## Score\nold\nFixes: #7.\n", "## Score\nS\n\nFixes: #7.\n"),
+            (
+                "## Score\nold\nCloses https://github.com/o/r/issues/7\n",
+                "## Score\nS\n\nCloses https://github.com/o/r/issues/7\n",
+            ),
+            (
+                "## Score\nold, which also (fixes o/r#12)\n",
+                "## Score\nS\n\nold, which also (fixes o/r#12)\n",
+            ),
+            ("## Score\nold\n<details>\n", "## Score\nS\n\n<details>\n"),
+            (
+                "## Score\nold\n### Old\nFixes the hang.\n#12 is old.\n## Review\n",
+                "## Score\nS\n\n## Review\n",
+            ),
+            ("P.\n\n## Score\nold\n\n", "P.\n\n## Score\nS\n"),
+        ] {
+            assert_eq!(with_score(body, "S"), scored, "{body:?}");
+            assert_eq!(with_score(scored, "S"), scored, "{scored:?}");
+        }
+    }
+
+    #[test]
+    fn a_body_without_a_score_gets_one_after_its_change_or_at_its_end() {
+        for (body, scored) in [
+            (
+                "## Change\r\nC.\r\n\r\n## Decisions\r\nD.\r\n",
+                "## Change\r\nC.\r\n\r\n## Score\nS\n\n## Decisions\r\nD.\r\n",
+            ),
+            (
+                "## Change\nC.\nCloses #7.\n",
+                "## Change\nC.\n\n## Score\nS\n\nCloses #7.\n",
+            ),
+            (
+                "## Change\nFixes the hang.\n### Why\n#1990 shows it.\n# Decisions\n",
+                "## Change\nFixes the hang.\n### Why\n#1990 shows it.\n\n## Score\nS\n\n# Decisions\n",
+            ),
+            ("## Change\nC.", "## Change\nC.\n\n## Score\nS\n"),
+            ("Closes #7.", "Closes #7.\n\n## Score\nS\n"),
+            ("", "## Score\nS\n"),
+        ] {
+            assert_eq!(with_score(body, "S"), scored, "{body:?}");
+            assert_eq!(with_score(scored, "S"), scored, "{scored:?}");
+        }
+    }
 
     #[test]
     fn the_clock_lists_each_wait_then_each_phase_in_the_order_it_began() {

@@ -2627,8 +2627,15 @@ fn harness_argv<'a>(
             argv.extend(ap::adapter::claude::plugin_arguments(plugins));
             argv.extend(ap::adapter::claude::workspace(&workspace));
         }
-        // Its driver gives the app server the rest, in its own requests.
-        Harness::Codex if taking == Taking::Session => argv.push("app-server".to_owned()),
+        Harness::Codex if taking == Taking::Session => {
+            argv.extend(ap::adapter::codex::session_arguments(
+                version,
+                model,
+                settings.effort,
+                settings.mode,
+                &workspace,
+            ));
+        }
         Harness::Codex => {
             argv.extend(ap::adapter::codex::arguments(
                 version,

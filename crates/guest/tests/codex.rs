@@ -32,6 +32,7 @@ fn methods(sent: &[Value]) -> Vec<&str> {
 
 // spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages.
 // spec(ap acp): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it |
+// spec(Run): In a session, where `codex app-server` takes no such flag, the session's driver turns on the same setting (`bypass_hook_trust`) as Codex's thread starts, so Codex runs such a hook without asking you to review it there too.
 #[test]
 fn the_agents_text_and_the_summary_of_its_reasoning_become_chunks() {
     let sent = golden("text");

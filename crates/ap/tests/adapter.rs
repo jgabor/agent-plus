@@ -332,6 +332,8 @@ fn neither_harness_gets_its_plan_tool() {
                 given.push_str(&arguments.join(" "));
             }
             given.push_str(&codex::workspace(&["/work"], mode).join(" "));
+            let session = codex::session_arguments(version, None, None, mode, &["/work"]);
+            given.push_str(&session.join(" "));
         }
     }
     for (path, content) in codex::files(&[b"Be brief".to_vec()]) {
@@ -519,6 +521,48 @@ fn each_codex_mode_is_set_on_the_command_line() {
         }
     }
     golden_in("codex", "mode.txt", lines.as_bytes());
+}
+
+// spec(MODE): In a session, `codex app-server` takes only `-c` overrides.
+// spec(MODE): So `full` is the `danger-full-access` sandbox and approval `never`, which `--dangerously-bypass-approvals-and-sandbox` sets, and with `edit` and `auto`, the Codex adapter sets `sandbox_workspace_write.writable_roots` to the workspace, in place of `--add-dir`.
+#[test]
+fn a_codex_session_sets_what_an_interactive_run_does_with_overrides() {
+    let (model, effort) = (Some("gpt-5.5-codex"), Some(Effort::High));
+    let directories = ["/work", "/srv/data"];
+    let mut lines = String::new();
+    for version in CODEX_VERSIONS {
+        for mode in MODES {
+            let session = codex::session_arguments(version, model, effort, mode, &directories);
+            lines.push_str(&format!("{version} {}: {session:?}\n", mode_name(mode)));
+            // The interactive run's options, each as its override.
+            let mut expected = vec!["app-server".to_owned()];
+            let interactive = codex::arguments(version, model, effort, mode, true);
+            let mut given = interactive.iter();
+            while let Some(option) = given.next() {
+                let set: &[&str] = match option.as_str() {
+                    "-c" => match given.next().unwrap().as_str() {
+                        "sandbox_workspace_write.writable_roots=[]" => {
+                            &[r#"sandbox_workspace_write.writable_roots=["/work", "/srv/data"]"#]
+                        }
+                        value => &[value],
+                    },
+                    "--model" => &[&format!("model=\"{}\"", given.next().unwrap())],
+                    "--dangerously-bypass-approvals-and-sandbox" => {
+                        &["sandbox_mode=\"danger-full-access\"", "approval_policy=\"never\""]
+                    }
+                    "--no-daemon" | "--dangerously-bypass-hook-trust" => &[],
+                    other => panic!("{version} {mode:?}: {other}"),
+                };
+                for value in set {
+                    expected.extend(["-c".to_owned(), (*value).to_owned()]);
+                }
+            }
+            let workspace = codex::workspace(&directories, mode);
+            expected.extend(workspace[workspace.len() - 2..].iter().cloned());
+            assert_eq!(session, expected, "{version} {mode:?}");
+        }
+    }
+    golden_in("codex", "session.txt", lines.as_bytes());
 }
 
 // spec(MODE): With `edit` and `auto`, the Codex adapter also empties `sandbox_workspace_write.writable_roots`, so a project's settings can't add directories the sandbox lets the agent write.

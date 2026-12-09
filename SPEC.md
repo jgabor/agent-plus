@@ -532,7 +532,11 @@ directory) and writes an image into the local store.
   Codex's sandbox. A hook that Codex takes from a linked worktree's main
   checkout also runs without asking you to review it, in a headless and an
   interactive run, and outside Codex's sandbox. In a headless run, Codex
-  warns that the flag is on. The Claude Code adapter marks `/` as trusted
+  warns that the flag is on. In a session, where `codex app-server` takes no
+  such flag, the session's driver turns on the same setting
+  (`bypass_hook_trust`) as Codex's thread starts, so Codex runs such a hook
+  without asking you to review it there too. The Claude Code adapter marks
+  `/` as trusted
   (`projects["/"].hasTrustDialogAccepted` in `~/.claude.json`), so an
   interactive run whose working directory isn't in a git repository doesn't
   ask whether to trust it. Each run also marks its working directory and
@@ -2035,6 +2039,11 @@ default is `auto`.
   guest kernel has to support that sandbox.
 - In a headless Codex run, `MODE auto` uses `codex exec --approve-for-me`,
   which selects the same sandbox, approval policy, and reviewer.
+- In a session, `codex app-server` takes only `-c` overrides. So `full` is
+  the `danger-full-access` sandbox and approval `never`, which
+  `--dangerously-bypass-approvals-and-sandbox` sets, and with `edit` and
+  `auto`, the Codex adapter sets `sandbox_workspace_write.writable_roots` to
+  the workspace, in place of `--add-dir`.
 
 When the harness needs an approval, the request goes to whoever started the
 run: your terminal for `ap run`, or the control API client. A run that

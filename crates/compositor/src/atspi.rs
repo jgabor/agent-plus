@@ -906,7 +906,6 @@ pub(crate) mod tests {
         assert_eq!(acted.recv().unwrap(), 0);
     }
 
-    // spec(OS): A tree of more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, or with an element that takes more than 32 actions, is a tool error, and so is an app that doesn't finish answering within 5 seconds.
     #[test]
     fn a_tree_with_more_elements_than_the_limit_is_an_error() {
         let root = Node {
@@ -918,7 +917,6 @@ pub(crate) mod tests {
         assert_eq!(error.kind(), ErrorKind::QuotaExceeded, "{error}");
     }
 
-    // spec(OS): A tree of more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, or with an element that takes more than 32 actions, is a tool error, and so is an app that doesn't finish answering within 5 seconds.
     #[test]
     fn a_tree_deeper_than_the_limit_is_an_error() {
         // The element is its own child, so the tree never ends.
@@ -932,7 +930,6 @@ pub(crate) mod tests {
         assert!(error.to_string().contains("levels deep"), "{error}");
     }
 
-    // spec(OS): A tree of more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, or with an element that takes more than 32 actions, is a tool error, and so is an app that doesn't finish answering within 5 seconds.
     #[test]
     fn a_tree_with_more_text_than_the_limit_is_an_error() {
         // Each name fits in a message, but not both in a tree.
@@ -952,7 +949,7 @@ pub(crate) mod tests {
         assert!(error.to_string().contains("text"), "{error}");
     }
 
-    // spec(OS): A tree of more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, or with an element that takes more than 32 actions, is a tool error, and so is an app that doesn't finish answering within 5 seconds.
+    // spec(OS): A window whose element alone holds more than a mebibyte of text is a tool error, and so is an element that takes more than 32 actions, or an app that doesn't finish answering within 5 seconds.
     #[test]
     fn an_element_with_more_actions_than_the_limit_is_an_error() {
         let root = Node {
@@ -1081,7 +1078,7 @@ pub(crate) mod tests {
         assert!(error.to_string().contains("org.example.Error"), "{error}");
     }
 
-    // spec(OS): A tree of more than 2000 elements, more than 64 levels under the window's element, or more than a mebibyte of text in its IDs, names, and actions, or with an element that takes more than 32 actions, is a tool error, and so is an app that doesn't finish answering within 5 seconds.
+    // spec(OS): A window whose element alone holds more than a mebibyte of text is a tool error, and so is an element that takes more than 32 actions, or an app that doesn't finish answering within 5 seconds.
     #[test]
     fn an_app_that_does_not_answer_in_time_is_an_error() {
         let (theirs, ours) = UnixStream::pair().unwrap();

@@ -56,9 +56,8 @@ and Node.js through Vite+ (`vp`).
 apps. The screen is 1280 by 800 pixels.
 
 - The desktop starts when it is first needed: when a program in the guest
-  opens the display, on the first computer-use call, or when
-  `ap run --gui` opens a window. Until then, it costs disk space, not
-  memory.
+  opens the display, on the first computer-use call, or when a window
+  opens with `--gui`. Until then, it costs disk space, not memory.
 - `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` name the display's socket, and
   `DISPLAY` names XWayland's display, `:0`, for the harness and for each
   command that `ap exec` runs.
@@ -70,8 +69,8 @@ apps. The screen is 1280 by 800 pixels.
 - `ap run --gui <agent>` opens the desktop in a window on your host. On
   Linux, it needs a Wayland session.
 
-The [Manuals](../../manuals/_index.md) will cover the desktop and its
-tools in depth.
+For the desktop and its tools in depth, see the
+[Manuals](../../manuals/_index.md).
 
 ## How the images are made
 
@@ -99,7 +98,8 @@ Without `OS`, the tier is `desktop`.
 - a lockfile that records an OS image older than the oldest one `ap`
   builds with. `ap build` refuses it, and says to run `ap update`.
 - `ap run --gui` with any tier but `desktop`, which fails with status 125
-  before the run starts, and names the agent's tier
+  before the run starts, and names the agent's tier. `ap attach --gui`
+  fails with status 125 in the same case.
 
 ## Grant
 

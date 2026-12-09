@@ -178,7 +178,7 @@ connection against the rules.
   the value. It never decrypts a harness host for a rule.
 - UDP follows the same rules. ICMP isn't carried, so `ping` gets no reply.
 
-The [Manuals](../../manuals/_index.md) will cover enforcement in depth.
+For enforcement in depth, see the [Manuals](../../manuals/_index.md).
 
 ## Limits
 

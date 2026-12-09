@@ -70,10 +70,10 @@ credential helpers in your system and global git configuration.
 - A source that needs them is a
   [grant](../../get-started/concepts.md#grants), because an Agentfile
   could otherwise copy your private code into its agent.
-- The first time, `ap build` finds out that a source needs them only when
-  its fetch without them fails. It asks you for the grant then, before it
-  uses them. The lockfile records that the source needs them, so a later
-  build asks before it fetches.
+- When the lockfile doesn't record that a source needs them, `ap build`
+  finds out only when its fetch without them fails. It asks you for the
+  grant then, before it uses them. The lockfile records that the source
+  needs them, so a later build asks before it fetches.
 - With your credentials, `git` also reads the rest of your system and
   global git configuration, and your `~/.netrc`, as it always does. `ssh`
   signs in only with your ssh-agent, and reads none of your ssh

@@ -6,10 +6,10 @@ params:
   spec: [overview, example]
 ---
 
-An Agentfile is a text file, named `Agentfile`, that declares an agent:
-which harness it runs, what it knows, what it can reach on your host, and
-what it keeps between runs. `ap build` reads it and builds the agent's
-image.
+An Agentfile is a text file that declares an agent: which harness it
+runs, what it knows, what it can reach on your host, and what it keeps
+between runs. Its default name is `Agentfile`. `ap build` reads it and
+builds the agent's image.
 
 Each instruction has an entry here, with its syntax, what it does, its
 defaults and errors, the grant it asks for, if any, and an example.

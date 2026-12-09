@@ -151,6 +151,10 @@ read as a Claude Code plugin.
   such a folder. The error names it. A symlink inside a skill's folder is
   a file of the skill, and is fine.
 - two components with one name, as [Names](#names) says
+- with `AGENT codex`, a plugin's MCP server named `ap`, in any tier,
+  because `ap`'s own server has that name. The error names the server,
+  its plugin, and its line. With `AGENT claude`, the server is installed,
+  because Claude Code shows it as `plugin:<plugin>:ap`.
 - an MCP server in both `.mcp.json` and a Claude Code manifest's
   `mcpServers`
 - two plugins with the same name

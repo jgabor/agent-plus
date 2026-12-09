@@ -57,6 +57,7 @@ Without names, `SKILL` installs every skill under `<source>`.
   the same name, from any `PLUGIN`, `SKILL`, or `MCP` (see
   [`PLUGIN`](plugin.md#names))
 - with `AGENT codex`, an invalid `SKILL.md` inside a skill
+- with `AGENT claude` and `ap build --strict`, a skill named `synced`
 
 A remote source fails the build, with an error that names it, when:
 

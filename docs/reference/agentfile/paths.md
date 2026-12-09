@@ -3,7 +3,7 @@ title: Paths
 description: How host and guest paths resolve, and where files land by default.
 weight: 2
 params:
-  spec: [paths, grants]
+  spec: [paths, grants, guest-environment]
 ---
 
 An Agentfile names two kinds of paths. A **host path** names a file or
@@ -86,3 +86,4 @@ path:
   - the harness's configuration directories, such as `~/.claude` and
     `~/.codex`. Use `PLUGIN`, `SKILL`, `MCP`, `AUTH`, and `PERSIST` to
     put things there.
+  - `~/.claude.json`, where Claude Code keeps its first-launch state

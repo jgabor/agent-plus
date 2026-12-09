@@ -6,8 +6,8 @@
 //! names, separated by `:`, creating or emptying it in place. It waits as
 //! many seconds as `FAKE_HARNESS_SLEEP` says, and exits with the status in
 //! `FAKE_HARNESS_STATUS`, or 0. With `FAKE_HARNESS_IGNORE_TERM` set, it
-//! ignores `SIGTERM`. `FAKE_HARNESS_WAIT` is how many seconds `wait` and
-//! `act` look again, or 60.
+//! ignores `SIGTERM`. `FAKE_HARNESS_WAIT` is how many seconds `wait`, `act`,
+//! and `await` look again, or 60.
 //!
 //! Its prompt, the last argument, steers it too. After those writes, it
 //! takes each line of the prompt that starts with a step's word, in order:
@@ -60,6 +60,9 @@
 //!   port for 0, prints `serving` and its URL, and answers one HTTP request
 //!   with `<text>` and a newline. Then it prints `answered` and its URL,
 //!   and goes on once the client hangs up.
+//! - `await <path>` looks for a file at `<path>` until there is one, for as
+//!   long as `FAKE_HARNESS_WAIT` says, and then fails. It fails at once
+//!   when it can't look.
 //!
 //! Each path is relative to the working directory. Other lines are left
 //! alone, and the first step that fails stops it with status 1.

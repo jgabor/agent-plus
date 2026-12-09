@@ -32,7 +32,8 @@
 //! sign-in that the adapter lists. What the guest writes at any other name
 //! there goes to a directory of the run's, beside the agent's state, which
 //! is removed when the run ends, by `ap run` or else by the cleanup
-//! process. The guest shows the image's files at the names the adapter
+//! process. When neither could, as on a host that crashed, the next run
+//! that makes one removes it. The guest shows the image's files at the names the adapter
 //! manages, and writes Claude Code's first-launch state there only when it
 //! is absent. With `PERSIST sessions`, the harness's conversation history
 //! for the host directory it starts in is one more root after that, a share
@@ -353,6 +354,14 @@ fn run_agent(
         let forwards: Vec<Forward> = ports.iter().map(|(_, forward)| *forward).collect();
         ::store::record_ports(&adding, &forwards).map_err(fail("can't record the run"))?;
     }
+    // The run is active from here until the run process and the share
+    // server that keeps pending changes have exited, because each holds a
+    // copy of what this locked. A copy can only read the record. It is
+    // active before it makes its directories in the store, so that another
+    // run never takes one for an ended run's.
+    let record = runs
+        .lock(&run.name)
+        .map_err(fail("can't lock the run's record"))?;
     let (shares, run_states) = keep_pending(root, name, &runs, &run.name, shares)?;
     // No process this one starts gets a hidden value, not even through the
     // environment it would inherit.
@@ -406,12 +415,6 @@ fn run_agent(
     start.authority = authority;
     // The values live in the network process alone from here.
     drop(injection);
-    // The run is active from here until the run process and the share
-    // server that keeps pending changes have exited, because each holds a
-    // copy of what this locked. A copy can only read the record.
-    let record = runs
-        .lock(&run.name)
-        .map_err(fail("can't lock the run's record"))?;
     let roots: Vec<_> = shares.iter().map(share::Root::as_fd).collect();
     let share::Servers { started, serving } =
         share::start(exe, &roots, &names, Some(record.as_fd()), stderr.as_fd())

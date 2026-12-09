@@ -1861,6 +1861,46 @@ fn killing_ap_run_removes_the_run_s_directory_beside_the_sign_in() {
     assert_eq!(run_states(&scratch, "signed"), Vec::<String>::new());
 }
 
+// spec(PERSIST): Only `PERSIST home` keeps the rest of what a harness writes, such as the prompts you typed (`~/.claude/history.jsonl` and `~/.codex/history.jsonl`) and Claude Code's file snapshots for rewinding.
+#[test]
+fn a_later_run_removes_the_directory_beside_the_sign_in_that_a_crashed_run_left() {
+    let scratch = scratch("crashed-login");
+    scratch.build("signed", &fake("AUTH login\nENV FAKE_HARNESS_SLEEP 300\n"));
+
+    // A run whose cleanup process dies with it, as on a host that crashed,
+    // leaves its directory, with what the guest wrote there.
+    let (mut crashed, left, _) = start_reporting(&scratch, "signed", &[]);
+    let typed = "printf typed > /home/agent/.claude/history.jsonl";
+    printed(&scratch.exec(&left, &["sh", "-c", typed], b""), "");
+    let processes = descendants(crashed.0.id());
+    let cleanup = started_as(crashed.0.id(), b"ap-run-cleanup\0");
+    // SAFETY: `kill` takes no pointer. `ap run` hasn't reaped its cleanup
+    // process, so the id is still that process's.
+    let killed = unsafe { libc::kill(cleanup as libc::pid_t, libc::SIGKILL) };
+    assert_eq!(killed, 0, "{}", io::Error::last_os_error());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    ended(&[cleanup], deadline, "the cleanup process outlived SIGKILL");
+    crashed.0.kill().unwrap();
+    crashed.0.wait().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    ended(&processes, deadline, "processes outlived the killed ap run");
+    assert_eq!(run_states(&scratch, "signed"), [left.clone()]);
+    let runs = state(&scratch, "signed").join("runs");
+    assert_eq!(found(&runs.join(&left), "history.jsonl").len(), 1);
+
+    // The next run removes it.
+    let (mut active, name, _) = start_reporting(&scratch, "signed", &[]);
+    assert_eq!(run_states(&scratch, "signed"), [name.clone()]);
+
+    // A run while that one is active leaves its directory alone.
+    scratch.build("signed", &fake("AUTH login\n"));
+    scratch.run(&["signed", "-p", PROMPT]);
+    assert_eq!(run_states(&scratch, "signed"), [name.clone()]);
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut active, Duration::from_secs(60));
+    assert_eq!(run_states(&scratch, "signed"), Vec::<String>::new());
+}
+
 /// A test that fails while `ap run` lasts, under `timeout` as most of these
 /// tests start it, has stopped that `ap run` by the time its guard drops,
 /// whether or not `timeout` gives `ap run` a signal when `timeout` dies. The

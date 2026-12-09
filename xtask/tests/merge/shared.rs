@@ -755,7 +755,8 @@ impl Repo {
         format!("{CLOCK}T{:02}:{:02}:00Z", tick / 60, tick % 60)
     }
 
-    /// Wrappers for `git` and `cargo`, and the fake `gh`. Each logs the call.
+    /// Wrappers for `git`, `cargo`, and `systemd-run`, and the fake `gh`. Each
+    /// one except `systemd-run` logs its call.
     /// `KILL_ON` kills `xtask` at the first call containing it, and
     /// `KILL_WHEN` says whether before or after doing the call. `HANG_ON` makes
     /// a matching call sleep for `HANG_FOR` seconds, or 3, in place of the
@@ -770,8 +771,9 @@ impl Repo {
     /// `clock`. A PR whose branch is gone has the head that its `head-` file
     /// names, as GitHub keeps it. Each workflow run that it lists has passed,
     /// and each release holds a layer whose digest is `LAYER_DIGEST`.
-    /// `STAND_IN_PROOF` stands in for the proof's cargo work, as its own
-    /// comment says.
+    /// `STAND_IN_PROOF` stands in for the proof's cargo work, and for the
+    /// scopes its tests run in, as the comments of `STAND_IN_PROOF` and
+    /// `STAND_IN_SCOPE` say.
     fn write_tools(&self) {
         let bin = self.bin.display();
         let prelude = format!(
@@ -874,6 +876,11 @@ exit $code
         );
         let file = self.bin.join("gh");
         common::write_tool(&file, &gh);
+        let scope = format!(
+            "#!/bin/sh\n{STAND_IN_SCOPE}exec '{}' \"$@\"\n",
+            real("systemd-run")
+        );
+        common::write_tool(&self.bin.join("systemd-run"), &scope);
     }
 }
 
@@ -917,6 +924,18 @@ const STAND_IN_PROOF: &str = r#"if [ -n "$STAND_IN_PROOF" ]; then
       maybe_kill after
       exit $code ;;
   esac
+fi
+"#;
+
+/// With `STAND_IN_PROOF` set, `systemd-run` starts the proof's tests as plain
+/// children, in no scope. A busy machine can stall the user manager for
+/// seconds at a time, and each of the scopes that a proof's tests start waits
+/// for it, which once took 37 seconds of a stand-in proof. It logs no call,
+/// because the `cargo` call that it starts logs its own.
+const STAND_IN_SCOPE: &str = r#"if [ -n "$STAND_IN_PROOF" ]; then
+  while [ "$1" != -- ]; do shift; done
+  shift
+  exec "$@"
 fi
 "#;
 

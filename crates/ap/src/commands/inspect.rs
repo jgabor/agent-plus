@@ -100,7 +100,7 @@ fn ask(name: &str, destination: &str) -> u8 {
     println!("{sign} {destination}  {}", answer.rule);
     if let (true, ap::network::Asked::Name { name, .. }) = (answer.allows, &asked) {
         eprintln!(
-            "ap: a run can still deny a connection to {name}: by an IP rule or your host's loopback, for the address it resolves to, or by the name check"
+            "ap: a run can still deny a connection to {name}: by an IP rule, your host's loopback, or cloud metadata, for the address it resolves to, or by the name check"
         );
     }
     if answer.allows { 0 } else { 1 }

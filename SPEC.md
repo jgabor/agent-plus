@@ -697,9 +697,9 @@ $ ap inspect myagent --network=https://gist.github.com/x
   so a path the proxy denies for its form is denied here too.
 - For an address, it gives what the IP rules and your host's loopback say.
 - For a name, it gives the decision by name. When that is `+`, it says on
-  standard error that a run can still deny the connection: by an IP rule or
-  your host's loopback, for the address the name resolves to, or by the name
-  check.
+  standard error that a run can still deny the connection: by an IP rule,
+  your host's loopback, or cloud metadata, for the address the name resolves
+  to, or by the name check.
 - If the agent doesn't exist, or has no approved grants, it says so on
   standard error and exits with status 125.
 

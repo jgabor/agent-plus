@@ -247,14 +247,22 @@ The [Security](../security/_index.md) section explains each grant, and
 ## Network hints
 
 Plugins and MCP servers can declare the hosts they need, such as a remote
-MCP server's URL. For each one that the network policy would deny,
-`ap build` prints the rule that would allow that exact host:
+MCP server's URL. After its layers, `ap build` lists each declared host, in
+alphabetical order. For a host that the network policy would deny, the line
+gives the rule that would allow that exact host:
 
 ```
-NETWORK +mcp.context7.com
+host mcp.context7.com, which NETWORK denies. Allow it with NETWORK +mcp.context7.com
 ```
 
-It never adds a rule itself. [The network](network.md) explains the rules.
+Where no rule for the host alone would allow it, as under
+`NETWORK -mcp.context7.com`, the line says so. A host on the guest's own
+loopback, such as `localhost`, gets no rule, because a connection to it
+never leaves the guest. A host that a variable stands for, as in
+`https://${MCP_HOST}/mcp`, isn't listed, because only a run knows it.
+
+`ap build` never adds a rule itself. [The network](network.md) explains the
+rules.
 
 ## Errors
 

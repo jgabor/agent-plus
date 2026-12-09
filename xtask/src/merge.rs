@@ -1566,14 +1566,6 @@ pub fn resolve(root: &Path, name: &str) -> Result<String, Problem> {
         .to_string())
 }
 
-/// Updates a branch's remote-tracking branch, and says where it is now.
-fn fetch_branch(root: &Path, branch: &str) -> Result<String, Problem> {
-    let remote = format!("refs/remotes/origin/{branch}");
-    let spec = format!("+refs/heads/{branch}:{remote}");
-    base::git_text(root, &["fetch", "-q", "origin", &spec])?;
-    resolve(root, &remote)
-}
-
 /// Updates `main`'s remote-tracking branch, and says where it is now.
 pub fn fetch_main(root: &Path) -> Result<String, Problem> {
     let spec = format!("+refs/heads/main:{MAIN}");
@@ -2151,7 +2143,8 @@ fn before_the_slot(
 /// `main` and the branch, fetched before the slot into refs of this run's
 /// own. So the fetch never holds a lock that the merge in the slot needs, and
 /// it fetches no tags and starts no maintenance, which would take locks too.
-/// It leaves the caller's `FETCH_HEAD` alone.
+/// It leaves the caller's `FETCH_HEAD` alone. A batch fetches a queued PR's
+/// branch with it too, so that it moves no ref the PR's own run reads.
 /// The refs go when this does.
 struct Early<'a> {
     root: &'a Path,
@@ -2436,9 +2429,9 @@ pub fn prove_here(pr: &str, mode: &str, keep: Option<&str>) -> Result<Verdict, P
 /// merge sequence says. Whether a PR may join is for `accepts::joins` to say.
 mod batch {
     use super::{
-        GATE, Status, again, changed_during_proof, commit_record, costs, drop_earlier_record,
-        fetch_branch, fetch_main, head, post_gate, push, rebase, refuse, report_slot, resolve,
-        run_url, green, tell_supervisor, wanted_layer,
+        Early, GATE, Status, again, changed_during_proof, commit_record, costs,
+        drop_earlier_record, fetch_main, head, post_gate, push, rebase, refuse, report_slot,
+        resolve, run_url, green, tell_supervisor, wanted_layer,
     };
     use crate::accepts::{self, Decision, Mode, Proof, Scoring, decide, prove};
     use crate::forge::{Gh, PullRequest};
@@ -2579,7 +2572,12 @@ mod batch {
                 Decision::Refused(why) => return Err(why),
                 Decision::Merged => return Err("it is merged already".to_string()),
             };
-            let shown = fetch_branch(self.root, &pr.head_ref).map_err(problem)?;
+            // Into refs of this run's own, as before the slot, so that the
+            // remote-tracking branch is its own run's to move.
+            let fetched = Early::fetch(self.root, number, &pr.head_ref).map_err(problem)?;
+            let shown = fetched
+                .map(|fetched| fetched.branch.clone())
+                .ok_or_else(|| "its branch can't be fetched".to_string())?;
             if split_at(self.root, number, &shown) {
                 return Err("a batch split at its head".to_string());
             }

@@ -21,6 +21,7 @@ use graviola::hashing::sha2::Sha256Context;
 
 use crate::gitignore::Gitignore;
 use crate::paths::HostPath;
+use crate::pending::{beneath, join};
 
 /// The mode of a directory the guest path needs above the content.
 const PARENT: u16 = 0o755;
@@ -47,15 +48,7 @@ pub fn owner(path: &[u8]) -> erofs::Owner {
 
 /// Whether `path` is `dir` or inside it.
 fn within(path: &[u8], dir: &[u8]) -> bool {
-    path == dir || crate::pending::beneath(path, dir)
-}
-
-/// Adds `name` to the relative `path`, below what it names.
-fn join(path: &mut Vec<u8>, name: &[u8]) {
-    if !path.is_empty() {
-        path.push(b'/');
-    }
-    path.extend_from_slice(name);
+    path == dir || beneath(path, dir)
 }
 
 /// What one `ADD`, `SKILL`, `MCP`, or `PLUGIN` puts in the image.

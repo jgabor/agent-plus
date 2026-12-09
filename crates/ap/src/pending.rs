@@ -260,6 +260,15 @@ pub(crate) fn beneath(path: &[u8], dir: &[u8]) -> bool {
     path.len() > dir.len() && path.starts_with(dir) && path[dir.len()] == b'/'
 }
 
+/// Adds `name` to the relative `path`, below what it names, or at the root
+/// when `path` is empty.
+pub(crate) fn join(path: &mut Vec<u8>, name: &[u8]) {
+    if !path.is_empty() {
+        path.push(b'/');
+    }
+    path.extend_from_slice(name);
+}
+
 /// The entries git finds a bare repository by, as your filesystem names
 /// them, and folded.
 const BARE: [&[u8]; 4] = [b"HEAD", b"objects", b"refs", b"commondir"];
@@ -326,10 +335,8 @@ impl<'a> Bare<'a> {
             if made[at] || failed.is_some() {
                 return true;
             }
-            let path = match dir.is_empty() {
-                true => BARE[at].to_vec(),
-                false => [dir, b"/", BARE[at]].concat(),
-            };
+            let mut path = dir.to_vec();
+            join(&mut path, BARE[at]);
             match host.stat(&path) {
                 Ok(found) => found.is_some(),
                 Err(error) => {
@@ -551,7 +558,9 @@ impl Host {
             return Ok(());
         }
         for name in self.names(path)? {
-            self.beneath(&[path, b"/", &name].concat(), found)?;
+            let mut inner = path.to_vec();
+            join(&mut inner, &name);
+            self.beneath(&inner, found)?;
         }
         Ok(())
     }
@@ -657,7 +666,9 @@ impl Host {
             return;
         }
         for name in self.names(path).unwrap_or_default() {
-            self.prune(records, bare, conflicts, &[path, b"/", &name].concat());
+            let mut inner = path.to_vec();
+            join(&mut inner, &name);
+            self.prune(records, bare, conflicts, &inner);
         }
         if let View::Agent(Entry::Dir { .. }) = view {
             return;
@@ -760,7 +771,8 @@ impl Host {
             }
         };
         if let Some(journal) = &self.journal {
-            let at = branch::beneath(parent, temp.to_bytes());
+            let mut at = parent.to_vec();
+            join(&mut at, temp.to_bytes());
             journal.borrow_mut().temp(&at)?;
         }
         let made = make(&dir, &temp).and_then(|()| match rename() {
@@ -1511,7 +1523,9 @@ fn kept_beneath(
         if name.eq_ignore_ascii_case(b".git") {
             return Ok(repository);
         }
-        if let Some(why) = kept_beneath(host, ignore, bare, &[path, b"/", &name].concat())? {
+        let mut inner = path.to_vec();
+        join(&mut inner, &name);
+        if let Some(why) = kept_beneath(host, ignore, bare, &inner)? {
             return Ok(Some(why));
         }
     }
@@ -1548,10 +1562,8 @@ fn prune_tree(tree: &Path, path: &[u8], keep: &BTreeSet<Vec<u8>>) -> io::Result<
     for entry in fs::read_dir(tree.join(bytes_path(path)))? {
         let entry = entry?;
         let name = entry.file_name();
-        let child = match path.is_empty() {
-            true => name.as_bytes().to_vec(),
-            false => [path, b"/", name.as_bytes()].concat(),
-        };
+        let mut child = path.to_vec();
+        join(&mut child, name.as_bytes());
         let at = tree.join(bytes_path(&child));
         if entry.file_type()?.is_dir() {
             match prune_tree(tree, &child, keep)? {
@@ -1885,6 +1897,15 @@ pub fn ignored_line(count: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_joins_the_root_bare_and_a_directory_after_a_slash() {
+        let mut path = Vec::new();
+        join(&mut path, b"src");
+        assert_eq!(path, b"src");
+        join(&mut path, b"main.rs");
+        assert_eq!(path, b"src/main.rs");
+    }
 
     #[test]
     fn records_read_back_in_order() {

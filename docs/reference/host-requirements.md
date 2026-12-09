@@ -1,0 +1,74 @@
+---
+title: Host requirements
+description: The hosts that ap runs on, and what each one needs.
+weight: 4
+params:
+  spec: [sources, build, run, ap-attach, share, host-requirements]
+---
+
+The host is the machine that you run `ap` on. This page lists what it
+needs to build and run agents. [Install ap](../get-started/install.md)
+walks through the same checks as you set up.
+
+## Hosts
+
+| Host | Status | Needs |
+|---|---|---|
+| Linux x86_64 | v0.1.0 | Read and write access to `/dev/kvm` |
+| macOS on Apple Silicon | v0.1.0 | Hypervisor.framework |
+| Linux arm64 | next | Read and write access to `/dev/kvm` |
+| Windows x86_64 | next | Windows Hypervisor Platform turned on |
+| macOS on Intel | not planned | |
+
+Agent+ has no release yet. v0.1.0, the first release, will support the
+two hosts marked with it.
+
+On Linux, this prints `ok` when your user can use KVM:
+
+```sh
+test -r /dev/kvm && test -w /dev/kvm && echo ok
+```
+
+The guest's CPU architecture is always the host's, so an x86_64 host runs
+x86_64 agents, and an arm64 host runs arm64 agents. Debian builds the same
+packages for both.
+
+## CPU
+
+graviola, the TLS library in `ap`, needs these CPU features:
+
+- **x86_64:** AES-NI, SSSE3, AVX, AVX2, ADX, BMI2, and PCLMULQDQ. Intel
+  Broadwell and AMD Zen, and newer CPUs, have them.
+- **arm64:** AES, SHA2, PMULL, and NEON, the ARMv8 crypto extensions.
+  Apple M1 and newer have them. A Raspberry Pi 4 doesn't.
+
+On Linux x86_64, this prints a line for each of the seven features that
+your CPU has, so it prints seven lines when it has them all:
+
+```sh
+grep -o -w -E 'aes|ssse3|avx|avx2|adx|bmi2|pclmulqdq' /proc/cpuinfo | sort -u
+```
+
+## git
+
+`ap` runs the `git` on your host for two jobs:
+
+- `ap build` fetches each remote source with it. A remote source is any
+  source but a local path, such as a plugin on GitHub. Without `git`, a
+  build with a remote source fails, and says that it needs `git`.
+- `ap apply` imports an agent's work with it, as a new branch, when the
+  share's root holds a `.git` directory. Without `git`, the import fails,
+  `ap apply` says so, and the changes stay pending.
+
+Otherwise, `ap build` needs nothing beyond `ap`. It assembles layers, and
+never runs a compiler, so an Agentfile with no remote source builds with
+`ap` alone.
+
+## A desktop window
+
+`ap run --gui` and `ap attach --gui` show the desktop of an agent whose
+`OS` is `desktop` in a window on your host. On Linux, `ap` draws that
+window through Wayland alone, so they need a Wayland session. In a session
+with no Wayland socket, `ap run --gui` fails with status 125 before the run
+starts, and says that it needs one. `ap attach --gui` fails with status
+125 there too.

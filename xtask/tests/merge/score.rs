@@ -17,7 +17,10 @@ fn raising(name: &str) -> Repo {
             ("harness/ledger/3.toml", base.as_str()),
             ("harness/budgets.toml", budgets),
         ],
-        &[(JOURNEY_READS, "x\n"), ("crates/demo/tests/one.rs", CHECK_ONE)],
+        &[
+            (JOURNEY_READS, "x\n"),
+            ("crates/demo/tests/one.rs", CHECK_ONE),
+        ],
     );
     repo.set_pr(&Pr {
         body: WRITTEN,
@@ -29,7 +32,12 @@ fn raising(name: &str) -> Repo {
 /// It goes in before the green, so that a green PR always has it.
 #[track_caller]
 fn assert_scored_before_green(repo: &Repo, scored: &str) {
-    assert_eq!(repo.edited_body().as_deref(), Some(scored), "{}", repo.calls());
+    assert_eq!(
+        repo.edited_body().as_deref(),
+        Some(scored),
+        "{}",
+        repo.calls()
+    );
     let calls = repo.calls();
     let edited = calls.find("gh pr edit 9 --body-file -");
     assert!(edited.is_some(), "{calls}");
@@ -79,6 +87,10 @@ fn a_failed_proof_leaves_the_body_as_it_was() {
     repo.change_branch("crates/demo/src/lib.rs", "pub  fn f( ) {}\n");
     let output = repo.prepare();
     assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
-    assert!(last_post(&repo).starts_with("failure Failed: "), "{}", repo.calls());
+    assert!(
+        last_post(&repo).starts_with("failure Failed: "),
+        "{}",
+        repo.calls()
+    );
     assert_eq!(repo.edited_body(), None, "{}", repo.calls());
 }

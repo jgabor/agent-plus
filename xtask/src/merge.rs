@@ -1576,7 +1576,9 @@ fn with_score(body: &str, score: &str) -> String {
     let lines: Vec<&str> = body.split_inclusive('\n').collect();
     let heading = |name: &str| lines.iter().position(|line| line.trim() == name);
     let end = |start: usize| {
-        let after = lines[start + 1..].iter().position(|line| ends_a_section(line));
+        let after = lines[start + 1..]
+            .iter()
+            .position(|line| ends_a_section(line));
         after.map_or(lines.len(), |at| start + 1 + at)
     };
     let (from, to) = match heading(SCORE) {
@@ -2769,7 +2771,10 @@ mod tests {
             ),
             ("## Score\nold\nFixes: #7.\n", "## Score\nS\n\nFixes: #7.\n"),
             ("## Score\nold\n<details>\n", "## Score\nS\n\n<details>\n"),
-            ("## Score\nold\n#12 is next.\n", "## Score\nS\n\n#12 is next.\n"),
+            (
+                "## Score\nold\n#12 is next.\n",
+                "## Score\nS\n\n#12 is next.\n",
+            ),
             ("P.\n\n## Score\nold\n\n", "P.\n\n## Score\nS\n"),
         ] {
             assert_eq!(with_score(body, "S"), scored, "{body:?}");
@@ -2784,7 +2789,10 @@ mod tests {
                 "## Change\r\nC.\r\n\r\n## Decisions\r\nD.\r\n",
                 "## Change\r\nC.\r\n\r\n## Score\nS\n\n## Decisions\r\nD.\r\n",
             ),
-            ("## Change\nC.\nCloses #7.\n", "## Change\nC.\n\n## Score\nS\n\nCloses #7.\n"),
+            (
+                "## Change\nC.\nCloses #7.\n",
+                "## Change\nC.\n\n## Score\nS\n\nCloses #7.\n",
+            ),
             ("## Change\nC.", "## Change\nC.\n\n## Score\nS\n"),
             ("Closes #7.", "Closes #7.\n\n## Score\nS\n"),
             ("", "## Score\nS\n"),

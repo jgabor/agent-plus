@@ -131,7 +131,7 @@ pub const EFFORT_VARIABLE: &str = "CLAUDE_CODE_EFFORT_LEVEL";
 /// decide whether a repository's permission rules apply, and background
 /// sessions it starts get the variable too. A working directory that a
 /// symlink leads to has its records only once the guest has mounted the
-/// shares the link may lead through, from [`trust`].
+/// shares the link may lead through, from [`added`].
 ///
 /// Claude Code 2.1.94 is the first version that reads the variable. The
 /// records in [`STATE`] still count with it set: Claude Code 2.1.323 skips
@@ -231,6 +231,10 @@ pub fn files(system: &[Vec<u8>], mode: Mode) -> Vec<(&'static str, Vec<u8>)> {
 /// How many of a key's last characters Claude Code keeps to approve it.
 const APPROVED_CHARACTERS: usize = 20;
 
+/// The member of [`STATE`] whose `approved` lists the keys Claude Code
+/// approves.
+const RESPONSES: &str = "customApiKeyResponses";
+
 /// The member of a record in [`STATE`]'s `projects` that trusts its
 /// directory.
 const TRUSTED: &str = "hasTrustDialogAccepted";
@@ -249,45 +253,86 @@ const TRUSTED: &str = "hasTrustDialogAccepted";
 /// uses a key from its environment without asking only when its state lists
 /// the key's last 20 characters in `customApiKeyResponses.approved`.
 pub fn state(directory: &str, placeholder: Option<&[u8]>) -> Vec<u8> {
-    let mut state = vec![
+    let mut state = Value::Object(vec![
         ("hasCompletedOnboarding".to_owned(), Value::Bool(true)),
         ("projects".to_owned(), Value::Object(Vec::new())),
-    ];
-    if let Some(placeholder) = placeholder {
+    ]);
+    let key = placeholder.map(|placeholder| {
         let kept = &placeholder[placeholder.len().saturating_sub(APPROVED_CHARACTERS)..];
-        let kept = Value::String(String::from_utf8_lossy(kept).into_owned());
-        let approved = vec![("approved".to_owned(), Value::Array(vec![kept]))];
-        state.push(("customApiKeyResponses".to_owned(), Value::Object(approved)));
-    }
-    let mut state = Value::Object(state);
+        Value::String(String::from_utf8_lossy(kept).into_owned())
+    });
+    approving(&mut state, key.as_slice());
     trusting(&mut state, directory);
     format!("{}\n", json::text(&state, Layout::Indented)).into_bytes()
 }
 
 /// `state`, Claude Code's first-launch state as [`STATE`] holds it, with
-/// `directory` and every directory above it trusted too, or `None` when it
-/// trusts them all already, or isn't a JSON object whose `projects`, and
-/// each record there, are objects. A record it lacks comes after the ones it
-/// has. The rest of what it holds stays the same, in the layout Claude Code
-/// writes, with what came after its closing brace, though a string can be
-/// escaped as [`json_string`] escapes it. Where a name appears twice, the
-/// last one counts, as in Claude Code.
+/// what a run adds to it, or `None` when it holds that already, or isn't a
+/// JSON object whose `projects`, and each record there, are objects. The run
+/// trusts `directory` and every directory above it, and approves each key
+/// that `run`, the state it made from [`state`], approves. With a key to
+/// approve, it is `None` too when `state`'s `customApiKeyResponses` isn't an
+/// object, or the `approved` there isn't an array. A record or a key it
+/// lacks comes after the ones it has. The rest of what it holds stays the
+/// same, in the layout Claude Code writes, with what came after its closing
+/// brace, though a string can be escaped as [`json_string`] escapes it.
+/// Where a name appears twice, the last one counts, as in Claude Code.
 ///
 /// The guest gives `directory` once its shares are mounted, as the run's
 /// working directory and as the path that resolves to. Claude Code 2.1.323
 /// loads the MCP servers and hooks that an agent definition in a project's
 /// `.claude/agents` declares only when the folder that holds that `.claude`
 /// has a record, and looks the record up by the path the kernel resolves.
-pub fn trust(state: &[u8], directory: &str) -> Option<Vec<u8>> {
+/// A key's placeholder is new on each run, so a state the agent keeps
+/// approves it only once a run adds it.
+pub fn added(state: &[u8], run: &[u8], directory: &str) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(state).ok()?;
     let mut state = json::parse(text)?;
     let after = &text[text.trim_ascii_end().len()..];
-    trusting(&mut state, directory)?
+    let keys = (std::str::from_utf8(run).ok())
+        .and_then(json::parse)
+        .and_then(|run| {
+            run.get(RESPONSES)?
+                .get("approved")?
+                .as_array()
+                .map(<[_]>::to_vec)
+        })
+        .unwrap_or_default();
+    let trusted = trusting(&mut state, directory)?;
+    let approved = approving(&mut state, &keys)?;
+    (trusted || approved)
         .then(|| format!("{}{after}", json::text(&state, Layout::Indented)).into_bytes())
 }
 
+/// Approves each of `keys` in `state`, after the keys it approves already,
+/// and whether that changed it, or `None` when there is a key to approve
+/// and `state` isn't an object whose `customApiKeyResponses`, and the
+/// `approved` there, are an object and an array.
+fn approving(state: &mut Value, keys: &[Value]) -> Option<bool> {
+    if keys.is_empty() {
+        return Some(false);
+    }
+    let Value::Object(state) = state else {
+        return None;
+    };
+    let Value::Object(responses) = member(state, RESPONSES, Value::Object(Vec::new())) else {
+        return None;
+    };
+    let Value::Array(approved) = member(responses, "approved", Value::Array(Vec::new())) else {
+        return None;
+    };
+    let mut changed = false;
+    for key in keys {
+        if !approved.contains(key) {
+            approved.push(key.clone());
+            changed = true;
+        }
+    }
+    Some(changed)
+}
+
 /// Marks `directory` and every directory above it as trusted in `state`, as
-/// [`trust`] says, and whether that changed it, or `None` when `state`
+/// [`added`] says, and whether that changed it, or `None` when `state`
 /// isn't an object whose `projects`, and each record there, are objects.
 fn trusting(state: &mut Value, directory: &str) -> Option<bool> {
     let Value::Object(state) = state else {

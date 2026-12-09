@@ -2711,12 +2711,16 @@ moving it over the old one, and writes others in place.
   credential file, and the adapter prepares it only when it is absent.
   When the agent keeps a `.claude.json` already, a run marks its working
   directory, the directory it resolves to, and every directory above each,
-  as trusted there, as [Run](#run) says, and changes nothing else the file
-  holds. It writes the file in the layout Claude Code writes, and can escape
-  a character in a string another way, such as a newline as `\u000a`. It
-  leaves alone a kept `.claude.json` that isn't a regular file holding a
-  JSON object that `ap` can read, or whose `projects`, if it has one, or a
-  record there, isn't an object.
+  as trusted there, as [Run](#run) says. With `AUTH key`, it also approves
+  the run's placeholder there, beside the keys the file approves already, as
+  [AUTH](#auth) says. It changes nothing else the file holds. It writes the
+  file in the layout Claude Code writes, and can escape a character in a
+  string another way, such as a newline as `\u000a`. It leaves alone a kept
+  `.claude.json` that isn't a regular file holding a JSON object that `ap`
+  can read, or whose `projects`, if it has one, or a record there, isn't an
+  object. With `AUTH key`, it also leaves alone one whose
+  `customApiKeyResponses`, if it has one, isn't an object, or whose
+  `approved` there, if it has one, isn't an array.
 - Without `AUTH login`, the login files are in the store while a run with
   `PERSIST home` lasts. `ap run` removes them when the run ends, and the
   next run removes what a killed run left.

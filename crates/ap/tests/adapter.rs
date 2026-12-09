@@ -1230,7 +1230,7 @@ fn a_runs_state_also_trusts_the_directory_its_working_directory_resolves_to() {
     );
     let (path, given) = (files.written[0].0.as_bytes(), &files.written[0].1);
     let resolved = |directory: &str| {
-        ap::adapter::resolved_file(path, given, directory.as_bytes())
+        ap::adapter::resolved_file(path, given, given, directory.as_bytes())
             .map(|state| String::from_utf8(state).unwrap())
     };
     let state = resolved("/home/agent/work/a \"b\" \\c").expect("no new records");
@@ -1256,9 +1256,9 @@ fn a_runs_state_also_trusts_the_directory_its_working_directory_resolves_to() {
     // file change nothing.
     assert_eq!(resolved("/home/agent/work"), None);
     assert_eq!(resolved("/home/agent/work/current/"), None);
-    let text = ap::adapter::resolved_file(path, given, b"/home/agent/\xff");
+    let text = ap::adapter::resolved_file(path, given, given, b"/home/agent/\xff");
     assert_eq!(text, None);
-    let other = ap::adapter::resolved_file(claude::SETTINGS.as_bytes(), given, b"/x");
+    let other = ap::adapter::resolved_file(claude::SETTINGS.as_bytes(), given, given, b"/x");
     assert_eq!(other, None);
     // With `AUTH login`, the state the run writes only when it is absent
     // trusts that directory too.
@@ -1269,7 +1269,7 @@ fn a_runs_state_also_trusts_the_directory_its_working_directory_resolves_to() {
         true,
     );
     let (path, given) = (files.absent[0].0.as_bytes(), &files.absent[0].1);
-    let state = ap::adapter::resolved_file(path, given, b"/home/agent/work/a");
+    let state = ap::adapter::resolved_file(path, given, given, b"/home/agent/work/a");
     let state = String::from_utf8(state.expect("no new records")).unwrap();
     assert!(
         trusted(&state).ends_with(&["/home/agent/work/a".to_owned()]),
@@ -1280,14 +1280,16 @@ fn a_runs_state_also_trusts_the_directory_its_working_directory_resolves_to() {
 // Claude Code keeps a record for each directory it ran in, which trusts it
 // only once you accept the trust dialog, and writes its state as
 // `JSON.stringify(state, null, 2)` does.
-// spec(PERSIST): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says, and changes nothing else the file holds.
+// spec(PERSIST): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says.
+// spec(PERSIST): It changes nothing else the file holds.
 // spec(PERSIST): It writes the file in the layout Claude Code writes, and can escape a character in a string another way, such as a newline as `\u000a`.
 // spec(PERSIST): It leaves alone a kept `.claude.json` that isn't a regular file holding a JSON object that `ap` can read, or whose `projects`, if it has one, or a record there, isn't an object.
 #[test]
 fn a_kept_state_gains_only_the_trust_it_lacks() {
     let path = claude::LOGIN_STATE.as_bytes();
+    let given = claude::state("/", None);
     let trust = |kept: &str, directory: &str| {
-        ap::adapter::resolved_file(path, kept.as_bytes(), directory.as_bytes())
+        ap::adapter::resolved_file(path, &given, kept.as_bytes(), directory.as_bytes())
             .map(|state| String::from_utf8(state).unwrap())
     };
     let kept = "{\n  \"tips\": {\n    \"a\": 1.50e3,\n    \"b\": [\n      null,\n      \"\\u00e9 \\\"x\\\"\"\n    ]\n  },\n  \
@@ -1347,6 +1349,68 @@ fn a_kept_state_gains_only_the_trust_it_lacks() {
     ] {
         assert_eq!(trust(kept, "/"), None, "{kept}");
     }
+}
+
+// A key's placeholder is new on each run. Claude Code keeps each key you
+// approve after the ones before, and each key you refuse in `rejected`.
+// spec(PERSIST): With `AUTH key`, it also approves the run's placeholder there, beside the keys the file approves already, as [AUTH](#auth) says.
+// spec(PERSIST): It changes nothing else the file holds.
+// spec(PERSIST): With `AUTH key`, it also leaves alone one whose `customApiKeyResponses`, if it has one, isn't an object, or whose `approved` there, if it has one, isn't an array.
+#[test]
+fn a_kept_state_gains_the_runs_approval_beside_its_own() {
+    let placeholder = b"0123456789abcdef0123456789abcdef";
+    let files = ap::adapter::run_files(agentfile::Harness::Claude, "/", Some(placeholder), false);
+    let (path, given) = (files.written[0].0.as_bytes(), &files.written[0].1);
+    let added = |kept: &str| {
+        ap::adapter::resolved_file(path, given, kept.as_bytes(), b"/")
+            .map(|state| String::from_utf8(state).unwrap())
+    };
+    // Claude Code approves a key by its last 20 characters.
+    let approved = "\"cdef0123456789abcdef\"";
+    let trusted =
+        "\"projects\": {\n    \"/\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  }";
+    let kept = format!(
+        "{{\n  {trusted},\n  \"customApiKeyResponses\": {{\n    \"approved\": [\n      \
+         \"an-earlier-key-12345\"\n    ],\n    \"rejected\": [\n      \"a-refused-key-123456\"\n    \
+         ]\n  }}\n}}"
+    );
+    let state = added(&kept).expect("no approval");
+    let earlier = "\"an-earlier-key-12345\"";
+    let both = format!("{earlier},\n      {approved}");
+    assert_eq!(state, kept.replace(earlier, &both));
+    assert_eq!(added(&state), None);
+
+    // Where nothing lists the approved keys, the list goes last.
+    let kept = format!(
+        "{{\n  {trusted},\n  \"customApiKeyResponses\": {{\n    \"rejected\": []\n  }}\n}}"
+    );
+    let list = format!("\"rejected\": [],\n    \"approved\": [\n      {approved}\n    ]");
+    assert_eq!(added(&kept), Some(kept.replace("\"rejected\": []", &list)));
+    let kept = format!("{{\n  {trusted}\n}}\n");
+    let responses = format!(
+        "{trusted},\n  \"customApiKeyResponses\": {{\n    \"approved\": [\n      {approved}\n    ]\n  }}"
+    );
+    assert_eq!(added(&kept), Some(kept.replace(trusted, &responses)));
+
+    // A state whose approved keys aren't a list in an object stays as it
+    // was, though it lacks the trust too.
+    for kept in [
+        "{\"customApiKeyResponses\": []}",
+        "{\"customApiKeyResponses\": {\"approved\": {}}}",
+        "{\"customApiKeyResponses\": {\"approved\": \"cdef0123456789abcdef\"}}",
+        "{\"customApiKeyResponses\": {}, \"customApiKeyResponses\": null}",
+    ] {
+        assert_eq!(added(kept), None, "{kept}");
+    }
+    // A run with no key leaves them as they are.
+    let unkeyed = claude::state("/", None);
+    let kept = "{\"customApiKeyResponses\": []}";
+    let state = ap::adapter::resolved_file(path, &unkeyed, kept.as_bytes(), b"/");
+    let state = String::from_utf8(state.expect("no new records")).unwrap();
+    assert!(
+        state.starts_with("{\n  \"customApiKeyResponses\": [],\n"),
+        "{state}"
+    );
 }
 
 /// The directories that `state`, Claude Code's, trusts, in its order.

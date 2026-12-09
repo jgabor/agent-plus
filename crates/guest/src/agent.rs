@@ -278,10 +278,11 @@ impl Split for File {
 /// Opens a new connection to this port on the host.
 pub type Connect = fn(u32) -> io::Result<File>;
 
-/// What a file holds instead, when the working directory is at this path,
-/// or `None` when it holds the same. The file is one the host gave, or the
-/// one the agent keeps in place of it.
-pub type Resolved = fn(&GuestFile, &[u8]) -> Option<Vec<u8>>;
+/// What a file the host gave holds instead, when it holds these contents and
+/// the working directory is at this path, or `None` when it holds the same.
+/// The contents are the host's, or those of the file the agent keeps in
+/// place of it.
+pub type Resolved = fn(&GuestFile, &[u8], &[u8]) -> Option<Vec<u8>>;
 
 /// Serves requests until the host hangs up, or until a harness has ended.
 /// With `connect`, a harness that starts can have commands run beside it,
@@ -746,19 +747,15 @@ fn add_to_kept(
     }
     let mut contents = Vec::new();
     (&kept).read_to_end(&mut contents)?;
-    let mut kept = GuestFile {
-        path: file.path.clone(),
-        contents,
-    };
     let mut changed = false;
     for directory in directories {
-        if let Some(contents) = resolved(&kept, directory) {
-            kept.contents = contents;
+        if let Some(added) = resolved(file, &contents, directory) {
+            contents = added;
             changed = true;
         }
     }
     if changed {
-        place_by_rename(path, &kept.contents, metadata.mode() & 0o777, true)?;
+        place_by_rename(path, &contents, metadata.mode() & 0o777, true)?;
     }
     Ok(true)
 }
@@ -1214,7 +1211,7 @@ fn harness(start: &Start, session: bool, resolved: Resolved) -> Result<Command, 
     let moved = real.as_os_str() != directory;
     let resolve = |file| {
         moved
-            .then(|| resolved(file, real.as_os_str().as_bytes()))
+            .then(|| resolved(file, &file.contents, real.as_os_str().as_bytes()))
             .flatten()
     };
     for (file, handle) in start.files.iter().zip(&written) {

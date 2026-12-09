@@ -1918,11 +1918,15 @@ impl Channel for Host {
     }
 }
 
-/// What `file` holds when the run's working directory resolves to
-/// `directory`, from the adapter.
+/// What `file` holds when it holds `contents` and the run's working
+/// directory resolves to `directory`, from the adapter.
 #[cfg(target_os = "linux")]
-fn resolved(file: &guest::protocol::GuestFile, directory: &[u8]) -> Option<Vec<u8>> {
-    crate::adapter::resolved_file(&file.path, &file.contents, directory)
+fn resolved(
+    file: &guest::protocol::GuestFile,
+    contents: &[u8],
+    directory: &[u8],
+) -> Option<Vec<u8>> {
+    crate::adapter::resolved_file(&file.path, &file.contents, contents, directory)
 }
 
 #[cfg(target_os = "linux")]

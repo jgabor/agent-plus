@@ -681,18 +681,24 @@ pub fn run_files(
     }
 }
 
-/// What a file from [`run_files`], at the guest path `path`, holds when it
-/// holds `contents` and the run's working directory is at `directory` in the
-/// guest, or `None` when it holds the same: Claude Code's first-launch state
-/// trusts `directory` too, from [`claude::trust`]. The guest gives the path
-/// the working directory resolves to, and for a file the agent keeps, the
-/// working directory too.
-pub fn resolved_file(path: &[u8], contents: &[u8], directory: &[u8]) -> Option<Vec<u8>> {
+/// What a file from [`run_files`], at the guest path `path`, that the run
+/// gave as `given`, holds when it holds `contents` and the run's working
+/// directory is at `directory` in the guest, or `None` when it holds the
+/// same: Claude Code's first-launch state trusts `directory` too, and
+/// approves the keys `given` approves, from [`claude::added`]. The guest
+/// gives the path the working directory resolves to, and for a file the
+/// agent keeps, the working directory too.
+pub fn resolved_file(
+    path: &[u8],
+    given: &[u8],
+    contents: &[u8],
+    directory: &[u8],
+) -> Option<Vec<u8>> {
     let directory = std::str::from_utf8(directory).ok()?;
     [claude::STATE, claude::LOGIN_STATE]
         .iter()
         .any(|state| path == state.as_bytes())
-        .then(|| claude::trust(contents, directory))
+        .then(|| claude::added(contents, given, directory))
         .flatten()
 }
 

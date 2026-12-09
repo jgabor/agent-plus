@@ -4432,7 +4432,8 @@ fn trusted_state() -> String {
     trusted
 }
 
-// spec(PERSIST): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says, and changes nothing else the file holds.
+// spec(PERSIST): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says.
+// spec(PERSIST): It changes nothing else the file holds.
 // spec(PERSIST): It writes the file in the layout Claude Code writes, and can escape a character in a string another way, such as a newline as `\u000a`.
 // spec(PERSIST): It leaves alone a kept `.claude.json` that isn't a regular file holding a JSON object that `ap` can read, or whose `projects`, if it has one, or a record there, isn't an object.
 // spec(Run): Each run also marks its working directory and every directory above it as trusted, so an interactive run whose working directory is in a git repository doesn't ask whether to trust it.
@@ -4508,7 +4509,8 @@ fn auth_login_trusts_the_working_directory_in_a_kept_claude_json() {
 // The kept home is the upper layer of an overlay on the image's home, so
 // once the harness keeps its own `.claude.json` there, it hides the one the
 // run writes before the shares are mounted.
-// spec(PERSIST): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says, and changes nothing else the file holds.
+// spec(PERSIST): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says.
+// spec(PERSIST): It changes nothing else the file holds.
 // spec(PERSIST): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
 #[test]
 fn persist_home_trusts_the_working_directory_in_a_kept_claude_json() {
@@ -4533,6 +4535,58 @@ fn persist_home_trusts_the_working_directory_in_a_kept_claude_json() {
     scratch.run(&["kept", "-p", PROMPT]);
     let prepared = prepared_state(&["/", "/home", "/home/agent"]);
     assert_eq!(fs::read_to_string(&kept).unwrap(), prepared);
+}
+
+// A key's placeholder is new on each run. The run's own `.claude.json`
+// approves it, but the kept home shows the harness's own over that one.
+// spec(AUTH): With Claude Code, the run's `~/.claude.json` approves the placeholder, so an interactive run doesn't ask whether to use the key.
+// spec(PERSIST): With `AUTH key`, it also approves the run's placeholder there, beside the keys the file approves already, as [AUTH](#auth) says.
+// spec(PERSIST): It changes nothing else the file holds.
+#[test]
+fn persist_home_with_auth_key_approves_the_runs_placeholder_in_a_kept_claude_json() {
+    let scratch = scratch("persist-home-key");
+    let keyed = |prompt: &str| {
+        let key = [("ANTHROPIC_API_KEY", "sk-ant-api03-key-8d1c")];
+        let output = (run_command(&scratch, "kept", prompt, &key).output()).unwrap();
+        assert_eq!(output.status.code(), Some(STATUS), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    // The first run makes the home, and the harness keeps its own state
+    // there, which approves a key of its own.
+    scratch.build("kept", &fake("PERSIST home\nAUTH key\n"));
+    keyed("put .claude.json kept");
+    let kept = state(&scratch, "kept").join("home/tree/upper/.claude.json");
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "kept\n");
+    let earlier = "an-earlier-key-12345";
+    fs::write(&kept, approving(KEPT_STATE, &[earlier])).unwrap();
+
+    let workdir = format!("PERSIST home\nAUTH key\n{}", linked_work(&scratch, "kept"));
+    scratch.build("kept", &fake(&workdir));
+    let report = keyed(PROMPT);
+    let placeholder = seen(&report, "ANTHROPIC_API_KEY");
+    assert_eq!(placeholder.len(), 32, "{report}");
+    // Claude Code approves a key by its last 20 characters.
+    let approved = &placeholder[12..];
+    assert_eq!(
+        fs::read_to_string(&kept).unwrap(),
+        approving(&trusted_state(), &[earlier, approved])
+    );
+}
+
+/// `state`, which holds [`KEPT_STATE`]'s `oauthAccount`, once Claude Code
+/// has approved each of `keys`, as it keeps them.
+fn approving(state: &str, keys: &[&str]) -> String {
+    let keys: Vec<String> = (keys.iter())
+        .map(|key| format!("\n      \"{key}\""))
+        .collect();
+    let responses = format!(
+        "\"customApiKeyResponses\": {{\n    \"approved\": [{}\n    ],\n    \
+         \"rejected\": []\n  }},\n  \"oauthAccount\"",
+        keys.join(",")
+    );
+    let approved = state.replace("\"oauthAccount\"", &responses);
+    assert_ne!(approved, state);
+    approved
 }
 
 // spec(PERSIST): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it |

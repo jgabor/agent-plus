@@ -23,12 +23,17 @@ fn empty_directory(name: &str) -> PathBuf {
 /// Runs the fake harness in `directory` headless, with `prompt` last, as the
 /// Claude Code adapter passes it.
 fn harness(directory: &Path, prompt: &str) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_fake-harness"))
+    harness_command(directory, prompt).output().unwrap()
+}
+
+/// The command that [`harness`] runs.
+fn harness_command(directory: &Path, prompt: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fake-harness"));
+    command
         .args(["-p", "--", prompt])
         .current_dir(directory)
-        .env_clear()
-        .output()
-        .unwrap()
+        .env_clear();
+    command
 }
 
 fn steps(directory: &Path, prompt: &str) {
@@ -109,6 +114,7 @@ fn it_fails_a_step_it_cant_take() {
         "commit Nothing to commit",
         "serve 8080",
         "serve http hello",
+        "await",
     ] {
         let output = harness(&directory, prompt);
         assert!(!output.status.success(), "{prompt}");
@@ -133,10 +139,7 @@ impl Drop for Started {
 fn it_serves_its_text_on_the_loopback() {
     let directory = empty_directory("serve");
     let mut harness = Started(
-        Command::new(env!("CARGO_BIN_EXE_fake-harness"))
-            .args(["-p", "--", "serve 0 hello from the guest"])
-            .current_dir(&directory)
-            .env_clear()
+        harness_command(&directory, "serve 0 hello from the guest")
             .stdout(Stdio::piped())
             .spawn()
             .unwrap(),
@@ -175,6 +178,34 @@ fn it_serves_its_text_on_the_loopback() {
     assert!(harness.0.try_wait().unwrap().is_none());
     drop(connection);
     assert!(harness.0.wait().unwrap().success());
+}
+
+#[test]
+fn it_waits_until_there_is_a_file_at_a_path() {
+    let directory = empty_directory("await");
+    let mut harness = Started(
+        harness_command(&directory, "await go")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    // The file comes after the report, so the harness may look more than
+    // once.
+    let mut report = String::new();
+    (BufReader::new(harness.0.stdout.take().unwrap()).read_line(&mut report)).unwrap();
+    fs::write(directory.join("go"), "").unwrap();
+    assert!(harness.0.wait().unwrap().success());
+
+    // With no time to wait, it looks once, and gives up.
+    let output = harness_command(&directory, "await gone")
+        .env("FAKE_HARNESS_WAIT", "0")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "fake-harness: no file is at gone\n"
+    );
 }
 
 #[test]

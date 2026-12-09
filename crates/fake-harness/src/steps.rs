@@ -1,6 +1,6 @@
 //! The steps a prompt asks for: `put`, `delete`, `commit`, `mcp`, `call`,
-//! `wait`, `act`, `session`, `say`, `lock`, `sign-in`, `signed-in`, and
-//! `serve`.
+//! `wait`, `act`, `session`, `say`, `lock`, `sign-in`, `signed-in`,
+//! `serve`, and `await`.
 
 use extensions::json::{self, Layout, Value};
 use git::{Id, Kind, Object, Repository, Target, TreeEntry};
@@ -88,6 +88,8 @@ pub fn take(prompt: &str, arguments: &[String]) -> Result<(), String> {
             "sign-in" => return Err(format!("`{line}` needs some text")),
             "signed-in" => signed_in()?,
             "serve" => serve(line, rest)?,
+            "await" if !rest.is_empty() => await_file(rest)?,
+            "await" => return Err(format!("`{line}` needs a path")),
             _ => {}
         }
     }
@@ -183,9 +185,9 @@ fn call(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
     called(arguments, name, tool, input)
 }
 
-/// When `wait` and `act` stop looking again: as long as a call waits from
-/// now, far past the time an app takes to react, unless `FAKE_HARNESS_WAIT`
-/// says how many seconds.
+/// When `wait`, `act`, and `await` stop looking again: as long as a call
+/// waits from now, far past the time an app takes to react, unless
+/// `FAKE_HARNESS_WAIT` says how many seconds.
 fn deadline() -> Result<Instant, String> {
     let wait = match env::var("FAKE_HARNESS_WAIT") {
         Err(_) => Some(CALL_WAIT),
@@ -197,7 +199,7 @@ fn deadline() -> Result<Instant, String> {
     })
 }
 
-/// How long `wait` and `act` wait before they call a tool again.
+/// How long `wait`, `act`, and `await` wait before they look again.
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
 
 /// Calls a tool from `rest`, a `<server> <tool> <arguments> holds <text>`,
@@ -244,6 +246,20 @@ fn wait(arguments: &[String], line: &str, rest: &str) -> Result<(), String> {
             ));
         }
         thread::sleep(LOOK_AGAIN);
+    }
+}
+
+/// Waits until there is a file at `path`, as a harness that waits for you
+/// does. It looks again until the [`deadline`].
+fn await_file(path: &str) -> Result<(), String> {
+    let deadline = deadline()?;
+    loop {
+        match Path::new(path).try_exists() {
+            Ok(true) => return Ok(()),
+            Ok(false) if Instant::now() < deadline => thread::sleep(LOOK_AGAIN),
+            Ok(false) => return Err(format!("no file is at {path}")),
+            Err(e) => return Err(format!("couldn't look for {path}: {e}")),
+        }
     }
 }
 

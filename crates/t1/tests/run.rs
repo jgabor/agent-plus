@@ -2666,10 +2666,12 @@ fn signal(signal: &str, target: impl std::fmt::Display) {
 #[test]
 fn a_run_whose_run_process_ended_is_not_listed_while_ap_run_is_stopped() {
     let scratch = scratch("stopped");
-    scratch.build("brief", &fake("ENV FAKE_HARNESS_SLEEP 1\n"));
+    let out = scratch.root.join("brief/out");
+    fs::create_dir_all(&out).unwrap();
+    scratch.build("brief", &fake("SHARE ./out /out rw\n"));
     let mut run = Started(
         Command::new(guest_binary::ap())
-            .args(["run", "brief", "-p", PROMPT])
+            .args(["run", "brief", "-p", "await /out/end"])
             .env_clear()
             .env("HOME", &scratch.home)
             .env("XDG_RUNTIME_DIR", &scratch.runtime)
@@ -2687,9 +2689,14 @@ fn a_run_whose_run_process_ended_is_not_listed_while_ap_run_is_stopped() {
     // wouldn't let it do.
     signal("-STOP", run.0.id());
     let processes = descendants(run.0.id());
-    assert_eq!(processes.len(), 3, "{processes:?}");
+    // The cleanup process, the run process, the network process, and the
+    // share server.
+    assert_eq!(processes.len(), 4, "{processes:?}");
     let vm = run_process(run.0.id());
     let network = network_process(run.0.id());
+    // The harness ends once there is a file at `/out/end`. The share server
+    // is a process of its own, so it answers while `ap run` is stopped.
+    fs::write(out.join("end"), "").unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     ended(&[vm], deadline, "the run process didn't end");
     // A run that ends stops its network process, even while `ap run` can't.

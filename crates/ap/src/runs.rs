@@ -427,19 +427,21 @@ pub fn send_exec(stream: &mut impl Write, exec: Exec) -> io::Result<()> {
     stream.write_all(&message)
 }
 
-/// Sends `ap run` a request to stop the run.
+/// Sends a request to stop the run: to `ap run` from `ap stop`, or to a
+/// session's process from its client.
 pub fn send_stop(stream: &mut impl Write) -> io::Result<()> {
     let mut message = Vec::new();
     push_frame(&mut message, STOP, &[]);
     stream.write_all(&message)
 }
 
-/// Sends the run process of a session one ACP message for the harness, on
-/// the pair that a terminal's keys take.
-pub fn send_acp(keys: &mut impl Write, message: &[u8]) -> io::Result<()> {
+/// Sends one ACP message for a session's harness: to the run process, on
+/// the pair that a terminal's keys take, or to the session's process from
+/// its client.
+pub fn send_acp(stream: &mut impl Write, message: &[u8]) -> io::Result<()> {
     let mut frame = Vec::new();
     push_frame(&mut frame, ACP, message);
-    keys.write_all(&frame)
+    stream.write_all(&frame)
 }
 
 /// Sends `ap run` a request to attach to the run, and with `gui`, for the

@@ -393,26 +393,28 @@ fn a_session_that_ap_stop_ends_during_a_turn_answers_the_prompt_with_an_error() 
 }
 
 // spec(Sessions): Where the Agentfile already shares `cwd`, its own share and mode stand, and the harness starts in that share.
+// spec(Sessions): A `cwd` inside a directory that the Agentfile shares is shared already, and the harness starts at its place in the innermost such share.
 #[test]
 fn a_session_in_a_directory_that_the_agentfile_shares_starts_in_that_share() {
     let scratch = scratch("shared");
     let project = scratch.root.join("project");
-    fs::create_dir(&project).unwrap();
+    let cwd = project.join("src");
+    fs::create_dir_all(&cwd).unwrap();
     scratch.build(
         "shares",
         "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nSHARE ../project /work rw\n",
     );
     let mut client = Client::start(&scratch);
 
-    let started = client.new_session("shares", &project, "");
+    let started = client.new_session("shares", &cwd, "");
     let session = at(&started, &["result", "sessionId"]).unwrap_or_else(|| panic!("{started:?}"));
     let (updates, reason) = client.turn(&session, "put made.txt through the share");
     assert_eq!(reason, "end_turn");
-    assert_eq!(string(&report(&updates), &["directory"]), "/work");
+    assert_eq!(string(&report(&updates), &["directory"]), "/work/src");
     // The share is `rw`, so the file is on your host already.
-    let made = fs::read_to_string(project.join("made.txt")).unwrap();
+    let made = fs::read_to_string(cwd.join("made.txt")).unwrap();
     assert_eq!(made, "through the share\n");
     // And `cwd` has no share of its own beside it.
-    let unshared = scratch.ap(&["exec", &session, "test", "!", "-e", "/home/agent/project"]);
+    let unshared = scratch.ap(&["exec", &session, "test", "!", "-e", "/home/agent/src"]);
     assert_eq!(unshared.status.code(), Some(0), "{unshared:?}");
 }

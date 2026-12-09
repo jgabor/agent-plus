@@ -937,6 +937,38 @@ fn only_a_directory_apply_makes_gets_the_agent_s_mode() {
     assert_eq!(modes, (0o700, 0o555));
 }
 
+/// The agent removed your file and made a directory there, which holds
+/// nothing, or only a FIFO, which is never applied. The share server
+/// records such a directory as opaque, because you had a file there.
+/// `ap apply` reads a plain record of it the same way, so the first is
+/// plain.
+// spec(SHARE): `ap apply` makes a directory only to hold what it applies, and gives each file it writes and each directory it makes the permission bits the agent gave it.
+#[test]
+fn a_directory_in_place_of_your_file_that_holds_nothing_applied_is_not_made() {
+    let scratch = Scratch::new("emptied");
+    let share = &scratch.share;
+    fs::write(share.join("was-a-file"), "yours\n").unwrap();
+    fs::write(share.join("piped"), "yours\n").unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    delete(share, &pending, "was-a-file");
+    dir(&pending, "was-a-file", 0o755);
+    delete(share, &pending, "piped");
+    fs::create_dir(pending.join("tree/piped")).unwrap();
+    record(&pending, "DIR \"piped\" 755 opaque");
+    fs::write(pending.join("tree/piped/pipe"), "").unwrap();
+    record(&pending, "FIFO \"piped/pipe\" 644");
+
+    let output = scratch.ap(&["apply", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "skipped piped/pipe: it is a fifo, and special files are never applied\n"
+    );
+    assert!(!scratch.exists("was-a-file"));
+    assert!(!scratch.exists("piped"));
+}
+
 // spec(SHARE): Git-ignored files are neither shown nor applied.
 // spec(SHARE): `ap diff` and `ap apply` report how many files they skipped, and why.
 // spec(SHARE): Your `.gitignore` files in the share decide which files are git-ignored, and ones the agent wrote don't.

@@ -1,5 +1,5 @@
-//! The merge slot, the fake tools, and what a merge keeps. What the programs
-//! of the merge tests share is in merge/shared.rs.
+//! The merge slot, batches, the fake tools, and what a merge keeps. What the
+//! programs of the merge tests share is in merge/shared.rs.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -14,6 +14,9 @@
 mod shared;
 
 use shared::*;
+
+#[path = "merge/batch.rs"]
+mod batch;
 
 #[path = "merge/kept.rs"]
 mod kept;

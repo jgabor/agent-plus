@@ -66,10 +66,16 @@ pub fn run() -> Result<Verdict, Problem> {
     for (at, pr, queued) in &ready {
         let row = &mut rows[*at];
         // One lock orders this PR's proof and squash with every other merge.
-        // The turn keeps its place while its `prepare` holds the slot.
-        let mut slot = lock::merge_slot(&root, false, || {
+        // The turn keeps its place while its `prepare` holds the slot. A
+        // batch passes over its ticket.
+        let waiter = lock::Waiter {
+            command: "refresh".to_string(),
+            pr: pr.number,
+            thread: None,
+        };
+        let mut slot = lock::merge_slot(&root, Some(&waiter), || {
             if let Some(head) = queued {
-                merge::post_gate(&gh, head, "pending", "Waiting: the merge slot");
+                merge::post_gate(&gh, head, "pending", merge::SLOT_WAIT);
             }
             eprintln!(
                 "refresh: PR {} waits for the merge slot, which another run holds",
@@ -116,7 +122,7 @@ pub fn run() -> Result<Verdict, Problem> {
             drop(slot);
             let prepared = prepare(&root, pr.number, &turn);
             row.took = Some(started.elapsed());
-            slot = lock::merge_slot(&root, true, || {})?;
+            slot = lock::merge_slot(&root, None, || {})?;
             proven = prepared?;
             match current_head(&root, &gh, pr) {
                 Some(now) => head = now,

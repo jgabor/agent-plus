@@ -1230,8 +1230,10 @@ merge can't keep the slot.
 The slot is a queue. `merge`, `prepare`, `land`, and the refresh get it in the
 order they began to wait for it. Each waiter takes the next number, a file it
 locks in the same directory, and waits until no lower number is locked, so
-only the first in the queue waits on the slot itself. A waiter that is killed
-loses its number, and holds no one up.
+only the first in the queue waits on the slot itself. The file names the
+command, its PR, and the thread it was given, so the merge in the slot can
+read who waits, in order. A waiter that is killed loses its number, and holds
+no one up.
 
 `cargo xtask merge` runs every step. `cargo xtask prepare` stops before the
 squash, and leaves the owner a complete PR to merge with any button. `cargo
@@ -1368,9 +1370,9 @@ to be staged: teach the reader first, and change the file in a later PR.
    current head and pushes nothing more.
 5. Read the PR again, and stop if it would now be refused or `main` has moved.
    Commit the ledger record, whose `commit` is the gated head and whose `base`
-   is the `main` it was tested on, and push with `--force-with-lease`.
-6. Verify that the new head differs from the gated head only by that record.
-   If the PR waits for the owner, a count fell, or the PR is an exact revert,
+   is the `main` it was tested on. Verify that the new head differs from the
+   gated head only by that record, and push with `--force-with-lease`.
+6. If the PR waits for the owner, a count fell, or the PR is an exact revert,
    comment on the PR naming what merging accepts. If the PR's auto-merge is
    armed, and the comment names what the owner's approval doesn't cover, as
    [Refresh](#refresh) says, turn auto-merge off. Write the PR's `## Score`
@@ -1389,6 +1391,51 @@ to be staged: teach the reader first, and change the file in a later PR.
 7. Squash-merge with `--match-head-commit`, delete the branch, and release the
    slot.
 
+A `merge` that holds the slot proves the first 3 queued merges with its own
+PR, as one batch, so a batch holds 4 PRs at most. It reads the queue in order,
+and passes over each `prepare`, `land`, and refresh in it. Once step 3 has
+rebased its own PR onto `main`, it decides on each queued merge as that
+merge's own run would, with that run's thread, and rebases it onto the PR
+before it in the batch. A PR joins the batch only if, on that level:
+
+- it rebases, once any record an earlier attempt left at its tip is dropped,
+- it doesn't [wait for the owner](#what-waits-for-the-owner), and its `Hill:`
+  line passes, as step 4 checks before the gate,
+- it doesn't change `xtask/` outside `xtask/tests/`, since it is proven twice,
+- no PR before it closes the issue that it closes,
+- it isn't the second PR of the batch that changes what the journey reads, or
+  the second that can change a budget, and
+- no batch split at the head that it shows.
+
+A PR that doesn't join keeps its place in the queue, and the merge says why on
+stderr. The merge leads a batch only if its own PR could join one, and proves
+its PR alone when no queued merge joins.
+
+The batch runs one proof, on the top PR's rebased head, and the layer check
+runs there too. The proof judges each PR's counts against the level below it,
+which is `main` with the PRs before it. The journey and the bench run once, on
+the top, and count for the PR that changed what they read, and for each PR
+above it. While the batch proves them, each other PR shows `Proving: in PR 5's
+batch`.
+
+Once the proof passes, the batch merges each PR in queue order, with steps 5
+to 7. Each PR after the first is rebased onto the squash that merged the PR
+before it, and its tree must then differ from its level only by the records of
+the PRs before it. Its record names the batch, as
+[Ledger record](#ledger-record) says. If a step fails for a PR, the batch stops
+before it, and its own run proves it again. A step that fails for the merge's
+own PR fails that PR, as it would alone. Each other PR that the batch didn't
+merge shows `Waiting: the merge slot` again. The queued run of a PR that the
+batch merged says so, and exits 0. A queued run that stops once its PR has
+joined leaves the PR in the batch, which merges it all the same.
+
+The batch splits when its proof fails or stops with an error, when merging one
+of its PRs accepts something, or when the compositor's layer needs a new
+build, which only a PR's own run publishes. The merge then notes the head of
+each other PR, gives each back `Waiting: the merge slot`, and proves its own
+PR alone, in the same hold of the slot. Each other PR's own run proves it
+alone later, and it joins no batch at that head again.
+
 GitHub can fail a call that it takes a moment later. So once the proof has
 passed, each call in steps 5 and 6 that can fail is tried once more, two
 seconds later, and a comment that a failed call posted all the same isn't
@@ -1401,6 +1448,8 @@ status:
 | When | State | Description |
 |---|---|---|
 | The merge waits for the merge slot | `pending` | `Waiting: the merge slot` |
+| Another merge's batch proves the PR | `pending` | `Proving: in PR 5's batch` |
+| That batch ends without merging the PR | `pending` | `Waiting: the merge slot` |
 | The merge waits for a place, or for the activity lock | `pending` | `Waiting: a place`, `Waiting: the activity lock` |
 | The merge waits for the compositor's layer to build | `pending` | `Waiting: the compositor's layer` |
 | A wait during the proof ends | `pending` | What the proof is doing, as `Proving: lint` |
@@ -1442,18 +1491,18 @@ trees and builds the xtask of `main` before that. It stops too once the xtask
 of `main` has ended, while the command removes trees again. It stops while
 `main`'s xtask waits to take the slot again, because the slot is let go as
 the merge starts that xtask.
-The timeout starts again when `main`'s xtask takes the slot, and when a PR's own
-xtask starts its proof, so each proof gets all of it. The PR's own xtask can't
-start it again. It stops while a proof waits for a place, and while `main`'s
-xtask then waits for a shared hold of the activity lock, for its gate or to
-build the PR's own xtask. It starts again once the proof has both. It also
-stops while the proof's bench waits to hold the activity lock alone, because
-other work holds that lock for as long as it runs, and then goes on from where
-it stopped. A PR's own xtask can't stop the timeout either. It tells `main`'s
-xtask when its bench waits, and the timeout stops only while `main`'s xtask
-also sees, by trying the locks, that a bench waits for work that shares the
-activity lock. So its bench's wait behind another bench counts, and so does
-any wait it only claims.
+The timeout starts again when `main`'s xtask takes the slot, when a batch
+splits, and when a PR's own xtask starts its proof, so each proof gets all of
+it. The PR's own xtask can't start it again. It stops while a proof waits for a
+place, and while `main`'s xtask then waits for a shared hold of the activity
+lock, for its gate or to build the PR's own xtask. It starts again once the
+proof has both. It also stops while the proof's bench waits to hold the activity
+lock alone, because other work holds that lock for as long as it runs, and then
+goes on from where it stopped. A PR's own xtask can't stop the timeout either.
+It tells `main`'s xtask when its bench waits, and the timeout stops only while
+`main`'s xtask also sees, by trying the locks, that a bench waits for work that
+shares the activity lock. So its bench's wait behind another bench counts, and
+so does any wait it only claims.
 A `gh pr merge` that is still running keeps the slot until it finishes, so the
 next merge can't start on a `main` that is about to move.
 
@@ -1513,6 +1562,8 @@ the slot ahead of every other merge, as the xtask of `main` does in a merge.
 The refresh takes
 the slot back the same way for the squash. So no merge moves `main` between a
 PR's proof and its squash. The refresh lets both go before it proves `main`.
+The refresh proves each PR alone: a [batch](#merge-sequence) passes over it in
+the queue, and the `prepare` that it runs leads none.
 
 1. Find each open PR whose issue has `land-needed` and whose auto-merge is
    armed, oldest first. Every other PR, and its status, is left alone.

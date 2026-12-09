@@ -641,21 +641,26 @@ pub fn claim_slot(root: &Path) -> Result<Hold, Problem> {
 /// Held for a whole merge, so that only one runs at a time and each is tested
 /// on top of the last. `waiting` runs before a wait, if another run holds it,
 /// or waits for it first. Those that wait get it in the order they came, as
-/// `Ticket` says. While a merge keeps its turn, another that gets the slot
-/// lets it go, and waits for the turn to end, and keeps its place in the
-/// queue. The merge whose turn it is passes `ahead`, and skips the queue. A
-/// merge reserves the last place from before it waits, as `RESERVED` says.
-pub fn merge_slot(root: &Path, ahead: bool, waiting: impl FnOnce()) -> Result<Hold, Problem> {
+/// `Ticket` says, and the ticket says what `waiter` says. While a merge keeps
+/// its turn, another that gets the slot lets it go, and waits for the turn to
+/// end, and keeps its place in the queue. The merge whose turn it is passes no
+/// `waiter`, and skips the queue. A merge reserves the last place from before
+/// it waits, as `RESERVED` says.
+pub fn merge_slot(
+    root: &Path,
+    waiter: Option<&Waiter>,
+    waiting: impl FnOnce(),
+) -> Result<Hold, Problem> {
     let directory = directory(root)?;
     let reserving = reserve(root, &directory)?;
     let mut waiting = Some(waiting);
     let mut wait = || waiting.take().map_or((), |waiting| waiting());
     // Given back once this holds the slot, so the next in the queue waits on
     // the slot itself.
-    let _ticket = if ahead {
-        None
-    } else {
-        Some(Ticket::take(&directory, &mut wait)?)
+    let ahead = waiter.is_none();
+    let _ticket = match waiter {
+        Some(waiter) => Some(Ticket::take(&directory, waiter, &mut wait)?),
+        None => None,
     };
     loop {
         let mut slot = slot(&directory, "merge.lock", &mut wait)?;
@@ -671,25 +676,84 @@ pub fn merge_slot(root: &Path, ahead: bool, waiting: impl FnOnce()) -> Result<Ho
     }
 }
 
+/// What a waiter's ticket says of it: the command it runs, its PR, and the
+/// thread it passed with `--thread`, if any. So the merge that holds the slot
+/// can read who waits, in order, as a batch does.
+#[derive(Debug, PartialEq)]
+pub struct Waiter {
+    pub command: String,
+    pub pr: u64,
+    pub thread: Option<String>,
+}
+
+impl Waiter {
+    /// A line for each field, and an empty one for no thread.
+    fn written(&self) -> String {
+        let thread = self.thread.as_deref().unwrap_or_default();
+        format!("{}\n{}\n{thread}\n", self.command, self.pr)
+    }
+
+    fn read(text: &str) -> Option<Waiter> {
+        let mut lines = text.lines();
+        let command = lines.next()?.to_string();
+        let pr = lines.next()?.parse().ok()?;
+        let thread = lines.next().filter(|thread| !thread.is_empty());
+        Some(Waiter {
+            command,
+            pr,
+            thread: thread.map(str::to_string),
+        })
+    }
+}
+
+/// Who waits for the merge slot, in the order they came, by what their
+/// tickets say. A ticket that says nothing that reads, as an older xtask's,
+/// is left out.
+pub fn waiters(root: &Path) -> Result<Vec<Waiter>, Problem> {
+    let directory = directory(root)?;
+    let couldnt = |e: io::Error| Problem(format!("couldn't read the queue for the slot: {e}"));
+    let queue = directory.join(QUEUE);
+    fs::create_dir_all(&queue).map_err(couldnt)?;
+    // So that each ticket is whole.
+    let numbering = open(&directory, NUMBERING)?;
+    numbering.lock().map_err(couldnt)?;
+    let mut waiters = Vec::new();
+    for number in numbers(&queue)? {
+        let name = ticket(number);
+        if !kept(&queue, &name)? {
+            continue;
+        }
+        // Gone as it was read, when its waiter took the slot.
+        if let Ok(text) = fs::read_to_string(queue.join(&name)) {
+            waiters.extend(Waiter::read(&text));
+        }
+    }
+    Ok(waiters)
+}
+
+/// Held while a waiter takes a number and writes its ticket, and while
+/// `waiters` reads the tickets.
+const NUMBERING: &str = "merge-queue.lock";
+
 /// A place in the queue for the merge slot: a numbered file in `QUEUE`,
-/// which its waiter keeps locked. A waiter takes the number after the highest,
-/// and waits until no lower number is kept. `flock` wakes waiters in no set
-/// order, so only the first in the queue waits on the slot itself. The kernel
-/// frees a killed waiter's lock, so it holds no one up, and the next to take a
-/// number removes its file.
+/// which its waiter keeps locked, and which says what its `Waiter` says. A
+/// waiter takes the number after the highest, and waits until no lower number
+/// is kept. `flock` wakes waiters in no set order, so only the first in the
+/// queue waits on the slot itself. The kernel frees a killed waiter's lock, so
+/// it holds no one up, and the next to take a number removes its file.
 struct Ticket {
     path: PathBuf,
     _file: File,
 }
 
 impl Ticket {
-    fn take(directory: &Path, wait: &mut impl FnMut()) -> Result<Ticket, Problem> {
+    fn take(directory: &Path, waiter: &Waiter, wait: &mut impl FnMut()) -> Result<Ticket, Problem> {
         let couldnt = |e: io::Error| Problem(format!("couldn't join the queue for the slot: {e}"));
         let queue = directory.join(QUEUE);
         fs::create_dir_all(&queue).map_err(couldnt)?;
         // So that no other waiter takes the same number, or removes a new
         // file before its waiter locks it.
-        let numbering = open(directory, "merge-queue.lock")?;
+        let numbering = open(directory, NUMBERING)?;
         numbering.lock().map_err(couldnt)?;
         let existing = numbers(&queue)?;
         for &number in &existing {
@@ -699,10 +763,12 @@ impl Ticket {
         }
         let number = existing.last().map_or(0, |last| last + 1);
         let path = queue.join(ticket(number));
-        let file = OpenOptions::new()
+        let mut file = OpenOptions::new()
             .create_new(true)
             .write(true)
             .open(&path)
+            .map_err(couldnt)?;
+        file.write_all(waiter.written().as_bytes())
             .map_err(couldnt)?;
         file.lock().map_err(couldnt)?;
         drop(numbering);
@@ -1583,8 +1649,9 @@ fn summary(takes: &[Taken], now: u64, hours: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bench, Held, Hold, Ticket, Unlocking, Who, bench_waits, free, merge_slot, merge_turn, now,
-        open, places, reserved, take_exclusive, take_place, take_shared,
+        Bench, Held, Hold, QUEUE, Ticket, Unlocking, Waiter, Who, bench_waits, free, merge_slot,
+        merge_turn, now, open, places, reserved, take_exclusive, take_place, take_shared, ticket,
+        waiters,
     };
     use crate::json::{self, Json};
     use std::fs::{self, TryLockError};
@@ -1901,7 +1968,7 @@ mod tests {
         let (told, heard) = channel();
         let r = root.clone();
         let merge = thread::spawn(move || {
-            merge_slot(&r, false, move || told.send(()).unwrap())
+            merge_slot(&r, Some(&merge_9()), move || told.send(()).unwrap())
                 .map_err(|e| e.0)
                 .unwrap()
         });
@@ -1939,7 +2006,7 @@ mod tests {
         let root = directory("reserve-forked");
         let path = super::directory(&root).map_err(|e| e.0).unwrap();
         let reserved = || reserved(&path).map_err(|e| e.0).unwrap();
-        let slot = merge_slot(&root, true, || {}).map_err(|e| e.0).unwrap();
+        let slot = merge_slot(&root, None, || {}).map_err(|e| e.0).unwrap();
         let turn = merge_turn(&root).map_err(|e| e.0).unwrap();
         let reservation = |hold: &Hold| {
             let reservation = hold.reservation.as_ref().unwrap();
@@ -1966,7 +2033,9 @@ mod tests {
     fn the_record_has_a_merges_reservation_and_the_place_of_its_proof() {
         let root = directory("record-merge");
         let path = super::directory(&root).map_err(|e| e.0).unwrap();
-        let slot = merge_slot(&root, false, || {}).map_err(|e| e.0).unwrap();
+        let slot = merge_slot(&root, Some(&merge_9()), || {})
+            .map_err(|e| e.0)
+            .unwrap();
         let mut proof = Hold::new(&path);
         proof.ahead = true;
         proof
@@ -2035,13 +2104,59 @@ mod tests {
             names.sort();
             names
         };
-        let ticket = Ticket::take(&path, &mut || panic!("it waited"))
+        let ticket = Ticket::take(&path, &merge_9(), &mut || panic!("it waited"))
             .map_err(|e| e.0)
             .unwrap();
         assert_eq!(names(), ["5.lock"]);
         drop(ticket);
         assert!(names().is_empty(), "{:?}", names());
         fs::remove_dir_all(&path).unwrap();
+    }
+
+    /// A waiter for the merge slot, as `merge 9` takes a ticket.
+    fn merge_9() -> Waiter {
+        Waiter {
+            command: "merge".to_string(),
+            pr: 9,
+            thread: None,
+        }
+    }
+
+    /// The queue says who waits, by what each live ticket says, in the order
+    /// they came. A ticket that an older xtask left empty says nothing, and a
+    /// killed waiter's is no one's.
+    #[test]
+    fn the_queue_says_who_waits_in_order() {
+        let root = directory("waiters");
+        let path = super::directory(&root).map_err(|e| e.0).unwrap();
+        let queue = path.join(QUEUE);
+        fs::create_dir_all(&queue).unwrap();
+        let merge = Waiter {
+            command: "merge".to_string(),
+            pr: 10,
+            thread: Some("a thread".to_string()),
+        };
+        let refresh = Waiter {
+            command: "refresh".to_string(),
+            pr: 11,
+            thread: None,
+        };
+        let keep = |number: u64, said: &str| {
+            let file = queue.join(ticket(number));
+            fs::write(&file, said).unwrap();
+            let kept = fs::File::open(&file).unwrap();
+            kept.lock().unwrap();
+            kept
+        };
+        let _kept = [
+            keep(12, &refresh.written()),
+            keep(3, &merge.written()),
+            keep(7, ""),
+        ];
+        fs::write(queue.join(ticket(5)), merge_9().written()).unwrap();
+        let waiters = waiters(&root).map_err(|e| e.0).unwrap();
+        assert_eq!(waiters, [merge, refresh]);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

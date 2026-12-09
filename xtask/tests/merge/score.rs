@@ -33,7 +33,7 @@ fn raising(name: &str) -> Repo {
 #[track_caller]
 fn assert_scored_before_green(repo: &Repo, scored: &str) {
     assert_eq!(
-        repo.edited_body().as_deref(),
+        repo.edited_body(9).as_deref(),
         Some(scored),
         "{}",
         repo.calls()
@@ -92,5 +92,5 @@ fn a_failed_proof_leaves_the_body_as_it_was() {
         "{}",
         repo.calls()
     );
-    assert_eq!(repo.edited_body(), None, "{}", repo.calls());
+    assert_eq!(repo.edited_body(9), None, "{}", repo.calls());
 }

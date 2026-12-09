@@ -42,14 +42,14 @@ pub struct Record {
 
 /// A proof that covered several PRs: the head that was gated, and the PRs it
 /// covered, in the order they merged.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Batch {
     pub top: String,
     pub prs: Vec<usize>,
 }
 
 /// Where a proof's time went, in seconds. It decides nothing.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Seconds {
     /// Each wait, then each phase that ran, as `lint` or `own_xtask`.
     pub spent: Vec<(String, f64)>,
@@ -85,7 +85,7 @@ pub struct Tests {
 /// What the journey and the bench fetched: the pinned OS layers that their
 /// stores gained, and the other files that they and the journey's download
 /// cache gained.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Downloads {
     pub layers: usize,
     pub files: usize,
@@ -250,6 +250,15 @@ fn number_at(table: &Table, key: &str) -> Result<f64, String> {
 }
 
 impl Record {
+    /// Moves a record of a batch onto `commit`, its PR's own level rebased
+    /// onto `base`, the squash that merged the PR before it, or `main` for the
+    /// first, and names the `batch` whose proof covered it.
+    pub fn rebased(&mut self, commit: &str, base: &str, batch: Batch) {
+        self.commit = commit.to_string();
+        self.base = Some(base.to_string());
+        self.batch = Some(batch);
+    }
+
     fn render(&self) -> String {
         let base = self.base.as_deref().map_or(String::new(), |base| {
             format!("base = {}\n", toml::quoted(base))

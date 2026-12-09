@@ -797,17 +797,26 @@ struct Stack<'s, 'a> {
 }
 
 impl<'s, 'a> Stack<'s, 'a> {
+    /// Reads what each PR's own diff changes, and refuses a stack that can't
+    /// be proven together, as `sorted` says.
+    fn read(tree: &Path, stack: &'s [Scoring<'a>]) -> Result<Stack<'s, 'a>, Problem> {
+        Stack::sorted(tree, stack)?.map_err(Problem)
+    }
+
     /// Reads what each PR's own diff changes. Only `merge` proves more than one
     /// PR at once, and a stack where two PRs change what the journey reads, or
-    /// two can change a budget, is refused, because what the top measures
-    /// can't be pinned on either.
-    fn read(tree: &Path, stack: &'s [Scoring<'a>]) -> Result<Stack<'s, 'a>, Problem> {
+    /// two can change a budget, can't be proven together, because what the
+    /// top measures can't be pinned on either. Says why, if it can't.
+    fn sorted(
+        tree: &Path,
+        stack: &'s [Scoring<'a>],
+    ) -> Result<Result<Stack<'s, 'a>, String>, Problem> {
         if stack.is_empty() {
             return Err(Problem("there is no PR to prove".to_string()));
         }
         if stack.len() > 1 && stack.iter().any(|scoring| scoring.mode != Mode::Merge) {
-            return Err(Problem(
-                "only `merge` proves more than one PR at once".to_string(),
+            return Ok(Err(
+                "only `merge` proves more than one PR at once".to_string()
             ));
         }
         let main = base::find(tree)?
@@ -851,21 +860,21 @@ impl<'s, 'a> Stack<'s, 'a> {
         let place = |places: &[usize], what: &str| match places {
             [] => Ok(None),
             [one] => Ok(Some(*one)),
-            [first, second, ..] => Err(Problem(format!(
+            [first, second, ..] => Err(format!(
                 "PRs {} and {} each {what}, so what the top of their stack measures can't be pinned on either. Prove them apart",
                 stack[*first].number, stack[*second].number
-            ))),
+            )),
         };
-        let walker = place(&walkers, "change what the journey reads")?;
-        let bencher = place(&benchers, "can change a budget")?;
-        Ok(Stack {
+        let places = place(&walkers, "change what the journey reads")
+            .and_then(|walker| Ok((walker, place(&benchers, "can change a budget")?)));
+        Ok(places.map(|(walker, bencher)| Stack {
             levels,
             main,
             base: held.map(|(record, _)| record),
             untested,
             walker,
             bencher,
-        })
+        }))
     }
 
     fn top(&self) -> &'s Scoring<'a> {
@@ -1091,33 +1100,97 @@ pub fn fails_early(
     body: &str,
     mode: Mode,
 ) -> Result<Option<Failed>, Problem> {
+    let early = before_the_gate(root, commit, head, waiting, number, body, mode)?;
+    let Some((check, said)) = early else {
+        return Ok(None);
+    };
+    for line in said {
+        eprintln!("{line}");
+    }
     let mut failed = Failed::new();
+    gate::record(check, false, &mut failed);
+    Ok(Some(failed))
+}
+
+/// The check that `fails_early` fails, if one, and what it says on stderr.
+fn before_the_gate(
+    root: &Path,
+    commit: &str,
+    head: &str,
+    waiting: &[String],
+    number: u64,
+    body: &str,
+    mode: Mode,
+) -> Result<Option<(&'static str, Vec<String>)>, Problem> {
     if mode == Mode::Merge && !waiting.is_empty() {
-        for reason in waiting {
-            eprintln!("owner: {reason}");
-        }
-        eprintln!(
+        let mut said: Vec<String> = waiting
+            .iter()
+            .map(|reason| format!("owner: {reason}"))
+            .collect();
+        said.push(format!(
             "owner: so the owner merges PR {number}. Run `cargo xtask prepare {number}` instead"
-        );
-        gate::record("owner", false, &mut failed);
-        return Ok(Some(failed));
+        ));
+        return Ok(Some(("owner", said)));
     }
     if declares_no_hill(body) {
         return Ok(None);
     }
-    if has_hill_line(body) {
-        eprintln!(
+    let said = if has_hill_line(body) {
+        format!(
             "hills: the `Hill:` line of PR {number} gives no reason, so its body needs a `Hill: none, <reason>` line"
-        );
+        )
     } else if !can_raise_a_count(root, commit, head)? {
-        eprintln!(
+        format!(
             "hills: PR {number} changes only paths that no count comes from, so its body needs a `Hill: none, <reason>` line"
-        );
+        )
     } else {
         return Ok(None);
+    };
+    Ok(Some(("hill-line", vec![said])))
+}
+
+/// Whether the PR at the top of `stack`, stacked as `prove` takes it, may be
+/// proven with the PRs below it in one proof, as HARNESS.md's merge sequence
+/// says. Says why not, if it may not. On the level below it, it may not wait
+/// for the owner, its `Hill:` line must pass, and it may not change `xtask/`
+/// outside `xtask/tests/`, because such a PR is proven twice. It may not
+/// close an issue that a PR below it closes, because a record is named by its
+/// issue, and it may not be the second PR of the stack that changes what the
+/// journey reads, or the second that can change a budget. A stack of one says
+/// whether its PR may lead a batch.
+pub fn joins(tree: &Path, stack: &[Scoring]) -> Result<Option<String>, Problem> {
+    let Some((top, lower)) = stack.split_last() else {
+        return Err(Problem("there is no PR to prove".to_string()));
+    };
+    if lower.iter().any(|scoring| scoring.issue == top.issue) {
+        return Ok(Some(format!(
+            "it closes issue {}, as a PR before it does",
+            top.issue
+        )));
     }
-    gate::record("hill-line", false, &mut failed);
-    Ok(Some(failed))
+    let stack = match Stack::sorted(tree, stack)? {
+        Ok(stack) => stack,
+        Err(why) => return Ok(Some(why)),
+    };
+    let level = stack.levels.last().expect("a stack has a PR");
+    if changes_xtask(tree, &level.below, top.gated)? {
+        return Ok(Some(
+            "it changes `xtask/` outside `xtask/tests/`, so it is proven twice".to_string(),
+        ));
+    }
+    let Scoring {
+        number, pr, mode, ..
+    } = *top;
+    let early = before_the_gate(
+        tree,
+        &level.below,
+        top.gated,
+        &level.waiting,
+        number,
+        &pr.body,
+        mode,
+    )?;
+    Ok(early.map(|(check, _)| format!("on the level below it, it fails `{check}`")))
 }
 
 /// The spec count is compared by the gate. This compares the two that need the
@@ -1289,14 +1362,14 @@ fn affects_a_budget(path: &str) -> bool {
     )
 }
 
-/// Whether the PR changes the xtask that proves it. Its tests aren't part of
-/// it, and the gate runs them either way.
-fn changes_xtask(tree: &Path, main: &str) -> Result<bool, Problem> {
+/// Whether the change from `from` to `to` changes the xtask that proves it.
+/// Its tests aren't part of it, and the gate runs them either way.
+fn changes_xtask(tree: &Path, from: &str, to: &str) -> Result<bool, Problem> {
     let args = [
         "diff",
         "--name-only",
-        main,
-        "HEAD",
+        from,
+        to,
         "--",
         "xtask/",
         ":(exclude)xtask/tests/",
@@ -1322,14 +1395,15 @@ impl Proof {
 /// back an xtask that was already measured, and that may not know how to
 /// `prove`.
 pub fn proves_with_its_own(tree: &Path, main: &str, mode: Mode) -> Result<bool, Problem> {
-    Ok(changes_xtask(tree, main)? && !(mode != Mode::Merge && base::is_exact_revert(tree, main)?))
+    Ok(changes_xtask(tree, main, "HEAD")?
+        && !(mode != Mode::Merge && base::is_exact_revert(tree, main)?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         BENCHED, Band, Listed, Mode, NOT_BENCHED, Posted, Scoring, Stack, UNTESTED, acceptance,
-        acceptances, affects_a_budget, approved, covers, over_band, prove, unapproved,
+        acceptances, affects_a_budget, approved, covers, joins, over_band, prove, unapproved,
     };
     use crate::Problem;
     use crate::forge::PullRequest;
@@ -1929,6 +2003,69 @@ mod tests {
         assert_eq!(
             refused("stack-two-benchers", &levels),
             "PRs 11 and 12 each can change a budget, so what the top of their stack measures can't be pinned on either. Prove them apart"
+        );
+    }
+
+    /// Each PR's body, which declares that it raises no count.
+    const NO_HILL: &str = "Hill: none, a test";
+    const DOCS: &[(&str, &str)] = &[("docs.txt", "docs\n")];
+
+    /// Why the top of the stack of `levels`, each PR of which has `body`,
+    /// doesn't join the PRs below it, if it doesn't.
+    fn joining(name: &str, levels: &[&[(&str, &str)]], body: &str) -> Option<String> {
+        let (tree, gated) = stack_of(name, levels);
+        let pr = PullRequest {
+            body: body.to_string(),
+            ..pull_request()
+        };
+        joins(&tree, &merging(&pr, &gated)).unwrap()
+    }
+
+    /// On the level below it, a PR joins only if its own run would prove it
+    /// there: it doesn't wait for the owner, and its `Hill:` line passes. And
+    /// it doesn't change the xtask that proves it, which its own run proves
+    /// twice. A PR alone that does can't lead a batch.
+    #[test]
+    fn a_pr_joins_a_batch_only_where_its_own_run_would_prove_it() {
+        let notes: &[(&str, &str)] = &[("notes.txt", "notes\n")];
+        assert_eq!(joining("joins", &[DOCS, notes], NO_HILL), None);
+        let workflow: &[(&str, &str)] = &[(".github/workflows/x.yml", "on: push\n")];
+        assert_eq!(
+            joining("joins-owner", &[DOCS, workflow], NO_HILL).as_deref(),
+            Some("on the level below it, it fails `owner`")
+        );
+        let tests: &[(&str, &str)] = &[("xtask/tests/x.rs", "\n")];
+        assert_eq!(joining("joins-tests", &[DOCS, tests], NO_HILL), None);
+        assert_eq!(
+            joining("joins-hill", &[DOCS, tests], "").as_deref(),
+            Some("on the level below it, it fails `hill-line`")
+        );
+        let xtask: &[(&str, &str)] = &[("xtask/src/x.rs", "\n")];
+        let twice = "it changes `xtask/` outside `xtask/tests/`, so it is proven twice";
+        assert_eq!(
+            joining("joins-xtask", &[DOCS, xtask], NO_HILL).as_deref(),
+            Some(twice)
+        );
+        assert_eq!(
+            joining("joins-alone", &[xtask], NO_HILL).as_deref(),
+            Some(twice)
+        );
+    }
+
+    /// The two would write one record, which is named by its issue.
+    #[test]
+    fn a_pr_that_closes_the_issue_of_a_pr_below_it_doesnt_join() {
+        let notes: &[(&str, &str)] = &[("notes.txt", "notes\n")];
+        let (tree, gated) = stack_of("joins-issue", &[DOCS, notes]);
+        let pr = PullRequest {
+            body: NO_HILL.to_string(),
+            ..pull_request()
+        };
+        let mut stack = merging(&pr, &gated);
+        stack[1].issue = stack[0].issue;
+        assert_eq!(
+            joins(&tree, &stack).unwrap().as_deref(),
+            Some("it closes issue 21, as a PR before it does")
         );
     }
 }

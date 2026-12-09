@@ -606,7 +606,7 @@ fn kept_aps(root: &Path) -> Result<PathBuf, Problem> {
     Ok(temp_outside(root)?.join(name))
 }
 
-fn tree_of(root: &Path, commit: &str) -> Result<String, Problem> {
+pub fn tree_of(root: &Path, commit: &str) -> Result<String, Problem> {
     let tree = base::git_text(root, &["rev-parse", &format!("{commit}^{{tree}}")])?;
     Ok(tree.trim().to_string())
 }

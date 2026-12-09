@@ -55,7 +55,12 @@
 //! name, from the `PATH` it is given. So the compositor gives it
 //! `guest::agent::XWAYLAND_DIRECTORY`, where the init links that name to
 //! the compositor, which runs the real XWayland with the socket, as
-//! [`exec_xwayland`] says.
+//! [`exec_xwayland`] says. XWayland shows what is drawn in a window only if
+//! the root window's children are redirected as it maps, and Smithay's
+//! window manager redirects them a round trip after it owns `WM_S0`. So
+//! the compositor redirects them first, on a connection of its own that
+//! XWayland takes as it starts, and holds that connection while XWayland
+//! runs. Smithay's redirect is then refused, which it only logs.
 //!
 //! An X11 app's override-redirect windows, such as its menus and tooltips,
 //! are its popups. Each shows where X puts it as it maps, over its
@@ -107,6 +112,9 @@ use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
+use smithay::reexports::x11rb::connection::Connection as _;
+use smithay::reexports::x11rb::protocol::composite::{ConnectionExt as _, Redirect};
+use smithay::reexports::x11rb::rust_connection::{DefaultStream, RustConnection};
 use smithay::utils::{IsAlive, Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
@@ -131,7 +139,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::fs::{self, File};
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -148,6 +156,9 @@ const XWAYLAND_PROGRAM: &str = "/usr/bin/Xwayland";
 /// The variable that names the descriptor of X11's socket, for
 /// [`exec_xwayland`].
 const X11_SOCKET: &str = "AP_X11_SOCKET";
+/// The variable that names the descriptor of the socket that XWayland
+/// takes the compositor's own connection on, for [`exec_xwayland`].
+const X11_INIT_SOCKET: &str = "AP_X11_INIT_SOCKET";
 
 /// How long the compositor waits for the init to send its request, or to
 /// read the answer.
@@ -649,15 +660,23 @@ fn start_xwayland(
     x11: Option<UnixListener>,
 ) -> io::Result<()> {
     let mut env = Vec::new();
-    if let Some(x11) = &x11 {
-        // XWayland inherits it. The compositor's copy goes once XWayland
+    let init = x11.as_ref().map(|_| autobound()).transpose()?;
+    // It waits there until XWayland takes it, as XWayland starts.
+    let mut early = (init.as_ref())
+        .map(|init| UnixStream::connect_addr(&init.local_addr()?))
+        .transpose()?;
+    if let (Some(x11), Some(init)) = (&x11, &init) {
+        // XWayland inherits them. The compositor's copies go once XWayland
         // has started, and the compositor starts nothing else meanwhile.
-        // SAFETY: `fcntl` with `F_SETFD` takes no pointer.
-        if unsafe { libc::fcntl(x11.as_raw_fd(), libc::F_SETFD, 0) } < 0 {
-            return Err(io::Error::last_os_error());
+        for socket in [x11.as_raw_fd(), init.as_raw_fd()] {
+            // SAFETY: `fcntl` with `F_SETFD` takes no pointer.
+            if unsafe { libc::fcntl(socket, libc::F_SETFD, 0) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
         }
         env.push(("PATH", XWAYLAND_DIRECTORY.to_owned()));
         env.push((X11_SOCKET, x11.as_raw_fd().to_string()));
+        env.push((X11_INIT_SOCKET, init.as_raw_fd().to_string()));
     }
     let (xwayland, client) = XWayland::spawn(
         &state.display,
@@ -668,8 +687,8 @@ fn start_xwayland(
         Stdio::inherit(),
         |_| (),
     )?;
-    // XWayland holds the only copy now.
-    drop(x11);
+    // XWayland holds the only copies now.
+    drop((x11, init));
     // XWayland writes to this pipe once it is ready, or closes it as it
     // ends. Smithay's own source takes a closed pipe for one that isn't
     // ready yet, and wakes the loop without end, so the compositor waits
@@ -680,8 +699,16 @@ fn start_xwayland(
         .insert_source(readable(ready), move |_, pipe, state: &mut State| {
             match state.xwayland.as_mut().map(XWayland::take_socket) {
                 Some(Ok(Some(x11_socket))) => {
-                    match X11Wm::start_wm(windows.clone(), x11_socket, client.clone()) {
-                        Ok(wm) => state.xwm = Some(wm),
+                    let redirect = early.take().map(redirect_children).transpose();
+                    let started = redirect.and_then(|redirect| {
+                        let wm = X11Wm::start_wm(windows.clone(), x11_socket, client.clone())?;
+                        Ok((redirect, wm))
+                    });
+                    match started {
+                        Ok((redirect, wm)) => {
+                            state.redirect = redirect;
+                            state.xwm = Some(wm);
+                        }
                         // XWayland goes, so nothing it sends reaches a window
                         // manager that isn't there.
                         Err(error) => {
@@ -706,19 +733,61 @@ fn start_xwayland(
     Ok(())
 }
 
+/// A socket that listens at an abstract address that the kernel picks, so
+/// that no address an earlier XWayland still holds is in its way.
+fn autobound() -> io::Result<UnixListener> {
+    // SAFETY: `socket` and `listen` take no pointer. `bind` reads only the
+    // family from `family`, as the size given says, which outlives the
+    // call, and that size makes the kernel pick the address. The new
+    // descriptor is owned here alone.
+    unsafe {
+        let socket = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        if socket < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let socket = OwnedFd::from_raw_fd(socket);
+        let family = libc::AF_UNIX as libc::sa_family_t;
+        let size = mem::size_of::<libc::sa_family_t>() as libc::socklen_t;
+        if libc::bind(socket.as_raw_fd(), (&raw const family).cast(), size) < 0
+            || libc::listen(socket.as_raw_fd(), 1) < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(UnixListener::from(socket))
+    }
+}
+
+/// Speaks X11 on `stream`, a connection that XWayland takes as it starts,
+/// and redirects the root window's children through it, as the window
+/// manager would, so that each window that maps from then on has a surface
+/// that shows what is drawn in it. Returns the connection, which holds the
+/// redirect while it lasts.
+fn redirect_children(stream: UnixStream) -> Result<RustConnection, Box<dyn std::error::Error>> {
+    let (stream, _) = DefaultStream::from_unix_stream(stream)?;
+    let connection = RustConnection::connect_to_stream(stream, 0)?;
+    let root = connection.setup().roots[0].root;
+    (connection.composite_redirect_subwindows(root, Redirect::MANUAL)?).check()?;
+    Ok(connection)
+}
+
 /// Runs the real XWayland, where Smithay runs the compositor as
-/// [`XWAYLAND`], with `args`, the arguments Smithay gave, and with the
-/// socket that [`X11_SOCKET`] names as one more to listen on, when it names
-/// one. XWayland gets the environment that Smithay gave, less `PATH` and
-/// [`X11_SOCKET`], as it would without the socket. Returns only if that
-/// fails.
+/// [`XWAYLAND`], with `args`, the arguments Smithay gave. It listens on the
+/// socket that [`X11_SOCKET`] names too, and takes connections from its
+/// start on the one that [`X11_INIT_SOCKET`] names, when they name one.
+/// XWayland gets the environment that Smithay gave, less `PATH` and those
+/// two, as it would without the sockets. Returns only if that fails.
 pub fn exec_xwayland(args: impl IntoIterator<Item = std::ffi::OsString>) -> io::Error {
     let mut command = Command::new(XWAYLAND_PROGRAM);
     command.arg0(XWAYLAND).args(args);
     if let Some(socket) = std::env::var_os(X11_SOCKET) {
         command.arg("-listenfd").arg(socket);
     }
-    command.env_remove("PATH").env_remove(X11_SOCKET).exec()
+    if let Some(socket) = std::env::var_os(X11_INIT_SOCKET) {
+        command.arg("-initfd").arg(socket);
+    }
+    (command.env_remove("PATH").env_remove(X11_SOCKET))
+        .env_remove(X11_INIT_SOCKET)
+        .exec()
 }
 
 /// Whether nothing writes to the pipe `pipe` any more, and nothing is left
@@ -1050,6 +1119,10 @@ struct State {
     xwayland: Option<XWayland>,
     /// What manages XWayland's windows, once XWayland is ready.
     xwm: Option<X11Wm>,
+    /// The connection that redirects the root window's children, from
+    /// before the window manager starts, as the module says. The redirect
+    /// goes with it.
+    redirect: Option<RustConnection>,
     shm: ShmState,
     seat_state: SeatState<Self>,
     keyboard: KeyboardHandle<Self>,
@@ -1142,6 +1215,7 @@ impl State {
             xwayland_shell: XWaylandShellState::new::<Self>(&handle),
             xwayland: None,
             xwm: None,
+            redirect: None,
             shm: ShmState::new::<Self>(&handle, []),
             seat_state,
             keyboard,
@@ -2256,6 +2330,7 @@ impl XwmHandler for State {
     /// XWayland has ended, and its windows with it.
     fn disconnected(&mut self, _: XwmId) {
         self.xwm = None;
+        self.redirect = None;
         self.xwayland = None;
         let x11: Vec<Window> = (self.space.elements())
             .filter(|window| window.is_x11())

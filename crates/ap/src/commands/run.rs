@@ -2262,11 +2262,14 @@ fn check_shares(
         resolved.insert(share.source.as_str(), (directory, host.clone()));
         checked.push((host, directory));
     }
-    let only_shares: Vec<Instruction> = (instructions.iter())
-        .filter(|instruction| instruction.name == "SHARE")
+    // The grants of the smallest Agentfile that holds the shares: its `AGENT`
+    // line and its `SHARE` lines. Under a closed `NETWORK` default, they
+    // name the harness, so without `AGENT` they can't be read.
+    let smallest: Vec<Instruction> = (instructions.iter())
+        .filter(|instruction| matches!(instruction.name.as_str(), "AGENT" | "SHARE"))
         .cloned()
         .collect();
-    let grants = ap::approval::grants(&only_shares, |text| {
+    let grants = ap::approval::grants(&smallest, |text| {
         resolved
             .get(text)
             .map(|(_, host)| host.clone())

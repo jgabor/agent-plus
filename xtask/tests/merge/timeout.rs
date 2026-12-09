@@ -165,6 +165,10 @@ fn the_wait_for_a_place_does_not_count_against_the_timeout() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a wait past the merge's timeout is what this test is about"
+    )]
     thread::sleep(PAST_THE_TIMEOUT);
     if merge.try_wait().unwrap().is_some() {
         let output = repo.ended(merge);
@@ -216,6 +220,10 @@ fn the_proofs_wait_for_the_activity_lock_does_not_count_against_the_timeout() {
     place.unlock().unwrap();
     common::wait_until("the merge never took the place", || !common::locked(&ahead));
     // The wait alone now outlasts the timeout.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a wait past the merge's timeout is what this test is about"
+    )]
     thread::sleep(PAST_THE_TIMEOUT);
     if let Some(status) = merge.try_wait().unwrap() {
         panic!(
@@ -294,6 +302,10 @@ fn the_build_of_its_own_xtask_waits_for_the_activity_lock_off_the_timeout() {
     let activity = lock("activity.lock");
     activity.lock().unwrap();
     // The wait alone now outlasts the timeout.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a wait past the merge's timeout is what this test is about"
+    )]
     thread::sleep(PAST_THE_TIMEOUT);
     if let Some(status) = merge.try_wait().unwrap() {
         panic!(
@@ -451,6 +463,10 @@ fn the_wait_for_the_slot_in_the_xtask_of_main_does_not_count_against_the_timeout
         if merge.try_wait().unwrap().is_some() || Instant::now() > deadline {
             ended(&mut merge, "the merge never ran the xtask of `main`");
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(100));
     }
     // The merge reads `main` under the slot before it runs the xtask of `main`.
@@ -472,6 +488,10 @@ fn the_wait_for_the_slot_in_the_xtask_of_main_does_not_count_against_the_timeout
     }
     fs::write(&held, "").unwrap();
     // The wait alone now outlasts the timeout.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a wait past the merge's timeout is what this test is about"
+    )]
     thread::sleep(PAST_THE_TIMEOUT);
     if merge.try_wait().unwrap().is_some() {
         ended(&mut merge, "the merge didn't wait for the slot");
@@ -485,6 +505,10 @@ fn the_wait_for_the_slot_in_the_xtask_of_main_does_not_count_against_the_timeout
         if Instant::now() > deadline {
             ended(&mut merge, "the merge didn't end once it had the slot");
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(100));
     };
     let output = Output {
@@ -608,12 +632,20 @@ fn outwait_the_timeout(repo: &Repo, holding_from: Option<&str>, bench_from: &str
         if merge.try_wait().unwrap().is_some() || Instant::now() > deadline {
             ended(&mut merge, "the merge's bench never waited for the lock");
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(100));
         if !holding && holding_from.is_some_and(|from| repo.calls().contains(from)) {
             activity.lock_shared().unwrap();
             holding = true;
         }
         if holding && repo.calls().contains(bench_from) && held() {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "waits for a set time, until #2281 replaces it"
+            )]
             thread::sleep(Duration::from_millis(200));
             if held() {
                 break;
@@ -621,6 +653,10 @@ fn outwait_the_timeout(repo: &Repo, holding_from: Option<&str>, bench_from: &str
         }
     }
     // The wait alone now outlasts the timeout.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a wait past the merge's timeout is what this test is about"
+    )]
     thread::sleep(PAST_THE_TIMEOUT);
     if merge.try_wait().unwrap().is_some() {
         ended(&mut merge, "the merge didn't wait for the activity lock");
@@ -638,6 +674,10 @@ fn outwait_the_timeout(repo: &Repo, holding_from: Option<&str>, bench_from: &str
         if Instant::now() > deadline {
             ended(&mut merge, "the merge didn't end once it had the lock");
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(100));
     };
     // Once the wait ends, the proof says again what it does.

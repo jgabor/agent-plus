@@ -1005,6 +1005,10 @@ impl Share<'_> {
             if start.elapsed() > PATIENCE {
                 return Err(io::Error::other(why));
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the agent of an active run can change the share between two reads, so the diff reads it again after a pause"
+            )]
             std::thread::sleep(PAUSE);
         }
     }

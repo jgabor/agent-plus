@@ -336,6 +336,10 @@ impl Guest {
                 }
                 _ => {}
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
             thread::sleep(Duration::from_millis(1));
         }
         Err("timed out".to_owned())
@@ -380,6 +384,10 @@ fn destination_after(tls: Option<Arc<ServerConfig>>, delay: Duration) -> (u16, S
             let Ok(stream) = stream else { continue };
             let (tls, noted) = (tls.clone(), Arc::clone(&noted));
             thread::spawn(move || {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a slow destination is what this test is about"
+                )]
                 thread::sleep(delay);
                 stream.set_read_timeout(Some(WAIT)).unwrap();
                 match tls {
@@ -440,6 +448,10 @@ fn answer<S: Read + Write>(stream: &mut S, noted: &Seen, how: impl Fn(&S) -> Str
 
 /// What the fake destination saw, once nothing more came for a while.
 fn settled(seen: &Seen) -> Vec<String> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "waits for a set time, until #2279 replaces it"
+    )]
     thread::sleep(Duration::from_millis(300));
     seen.lock().unwrap().clone()
 }
@@ -450,6 +462,10 @@ fn until_noted(guest: &mut Guest, seen: &Seen, count: usize) {
     let deadline = Instant::now() + WAIT;
     while seen.lock().unwrap().len() < count && Instant::now() < deadline {
         guest.poll();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(1));
     }
 }
@@ -626,6 +642,10 @@ impl Guest {
                     }
                 }
                 tokio::task::yield_now().await;
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "polls for the condition it waits for"
+                )]
                 thread::sleep(Duration::from_millis(1));
             }
             let answers = match asking.is_finished() {
@@ -733,6 +753,10 @@ fn serve_h2(stream: TcpStream, config: Arc<ServerConfig>, noted: Seen) {
                 }
             }
             tokio::task::yield_now().await;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
             thread::sleep(Duration::from_millis(1));
         }
     });
@@ -936,6 +960,10 @@ fn handshake(guest: &mut Guest, handle: SocketHandle, tls: &mut ClientConnection
             tls.read_tls(&mut &buffer[..n]).unwrap();
             tls.process_new_packets().unwrap();
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(1));
     }
     assert!(!tls.is_handshaking());
@@ -972,6 +1000,10 @@ fn a_guest_that_ends_before_any_request_leaves_no_connection_open() {
             if guest.sockets.get_mut::<tcp::Socket>(handle).state() == tcp::State::Closed {
                 break;
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
             thread::sleep(Duration::from_millis(1));
         }
         let state = guest.sockets.get_mut::<tcp::Socket>(handle).state();
@@ -1033,10 +1065,18 @@ fn send_raw(guest: &mut Guest, handle: SocketHandle, bytes: &[u8]) {
             let n = socket.send_slice(unsent).unwrap();
             unsent = &unsent[n..];
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(1));
     }
     for _ in 0..100 {
         guest.poll();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "waits for a set time, until #2279 replaces it"
+        )]
         thread::sleep(Duration::from_millis(1));
     }
 }
@@ -1069,6 +1109,10 @@ fn bytes_after_either_side_ends_tls_hold_up_no_other_connection() {
             }
             bytes.extend(after_close());
             let _ = stream.write_all(&bytes);
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "waits for a set time, until #2279 replaces it"
+            )]
             thread::sleep(Duration::from_secs(1));
         }
     });
@@ -1242,6 +1286,10 @@ fn a_plus_rule_with_a_narrower_minus_rule_beneath_it_is_decrypted() {
             let n = socket.recv_slice(&mut buffer).unwrap();
             greeted.extend_from_slice(&buffer[..n]);
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(greeted, b"220 greeting\r\n");
@@ -1336,6 +1384,10 @@ fn echoed(guest: &mut Guest, port: u16) -> bool {
         if socket.can_recv() {
             return true;
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(1));
     }
     false
@@ -1457,6 +1509,10 @@ impl Clock {
     fn now(&self) -> Instant {
         while self.held.load(Ordering::SeqCst) {
             self.waiting.store(true, Ordering::SeqCst);
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
             thread::sleep(Duration::from_millis(1));
         }
         let ahead = Duration::from_millis(self.ahead.load(Ordering::SeqCst));
@@ -1476,6 +1532,10 @@ impl Clock {
         let deadline = Instant::now() + WAIT;
         while self.reads.load(Ordering::SeqCst) < read + 6 {
             assert!(Instant::now() < deadline, "the proxy took no turn");
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
             thread::sleep(Duration::from_millis(1));
         }
     }
@@ -1488,6 +1548,10 @@ impl Clock {
         let deadline = Instant::now() + WAIT;
         while !self.waiting.load(Ordering::SeqCst) {
             assert!(Instant::now() < deadline, "the proxy never read the clock");
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
             thread::sleep(Duration::from_millis(1));
         }
     }
@@ -1544,6 +1608,10 @@ impl Flow {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => panic!("{error}"),
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
             thread::sleep(Duration::from_millis(1));
         }
     }
@@ -1570,6 +1638,10 @@ impl Flow {
                 assert_eq!(got, payload);
                 return true;
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
             thread::sleep(Duration::from_millis(1));
         }
         false
@@ -1723,6 +1795,10 @@ fn the_server_reaches_the_guest_only_once_a_request_is_allowed() {
         guest.poll();
         let socket = guest.sockets.get_mut::<tcp::Socket>(silent);
         assert!(!socket.can_recv(), "the greeting reached the guest");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "waits for a set time, until #2279 replaces it"
+        )]
         thread::sleep(Duration::from_millis(1));
     }
     let answer = guest.exchange(silent, None, b"w\r\n\r\n");
@@ -2009,6 +2085,10 @@ fn a_bound_host_s_server_may_still_speak_first() {
             let n = socket.recv_slice(&mut buffer).unwrap();
             greeted.extend_from_slice(&buffer[..n]);
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(1));
     }
     assert!(!greeted.is_empty());
@@ -2025,6 +2105,10 @@ fn a_guest_that_waits_before_its_hello_still_gets_the_value() {
     let until = Instant::now() + Duration::from_millis(600);
     while Instant::now() < until {
         guest.poll();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a guest that waits past the quarter second is what this test is about"
+        )]
         thread::sleep(Duration::from_millis(1));
     }
     let mut tls = Guest::tls(&guest.authority.clone());
@@ -2052,6 +2136,10 @@ fn a_client_hello_that_never_ends_is_reset() {
         if guest.sockets.get_mut::<tcp::Socket>(handle).state() == tcp::State::Closed {
             return;
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(5));
     }
     panic!("the connection is still open");
@@ -2178,6 +2266,10 @@ fn a_key_s_server_never_speaks_first() {
         guest.poll();
         let socket = guest.sockets.get_mut::<tcp::Socket>(handle);
         assert!(!socket.can_recv(), "the server spoke first");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "waits for a set time, until #2279 replaces it"
+        )]
         thread::sleep(Duration::from_millis(1));
     }
 }

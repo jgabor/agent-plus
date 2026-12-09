@@ -944,6 +944,10 @@ const AGAIN: Duration = Duration::from_secs(2);
 fn again<T>(mut call: impl FnMut() -> Result<T, Problem>) -> Result<T, Problem> {
     call().or_else(|Problem(why)| {
         eprintln!("merge: {why}, so it is tried again");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "GitHub can fail a call that it takes a moment later, so the second try waits that moment"
+        )]
         thread::sleep(AGAIN);
         call()
     })
@@ -2658,6 +2662,10 @@ mod layer {
                 }
                 break;
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "nothing tells when GitHub's build of the layer ends, so the merge looks again"
+            )]
             thread::sleep(LOOK_AGAIN);
         }
         let release = read(&format!("repos/{repository}/releases/tags/{tag}"))?;

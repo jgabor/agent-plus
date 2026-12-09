@@ -126,6 +126,10 @@ fn a_signal_does_not_end_the_wait_for_a_program() {
     let waiter = thread::spawn(move || program_has_ended(output.as_fd(), ended.as_fd()));
 
     for _ in 0..10 {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "waits for a set time, until #2282 replaces it"
+        )]
         thread::sleep(Duration::from_millis(20));
         // SAFETY: the thread can't be joined before this loop ends.
         assert_eq!(unsafe { pthread_kill(waiter.as_pthread_t(), SIGUSR1) }, 0);

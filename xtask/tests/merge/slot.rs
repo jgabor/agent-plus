@@ -170,6 +170,10 @@ if [ ! -d '{worktrees}' ]; then echo "fatal: could not create directory of '{wor
     let deadline = Instant::now() + Duration::from_secs(120);
     while !led.exists() {
         assert!(Instant::now() < deadline, "{}", repo.calls());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
     // A tree that a killed run left, which the next run clears.
@@ -221,6 +225,10 @@ fn a_merge_waits_for_the_merge_slot() {
         }
     }
     // It says so before it waits, so give it time to go on if it didn't wait.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "waits for a set time, until #2281 replaces it"
+    )]
     thread::sleep(Duration::from_millis(500));
     let calls = repo.calls();
     assert!(!calls.contains("refs/remotes/origin/"), "{calls}");
@@ -466,6 +474,10 @@ fn a_killed_waiter_holds_no_one_up() {
             break;
         }
         assert!(Instant::now() < deadline, "the killed waiter still waits");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
     held.unlock().unwrap();
@@ -497,6 +509,10 @@ fn a_merge_whose_xtask_of_main_cant_start_ends_its_wait() {
     let deadline = Instant::now() + Duration::from_secs(60);
     while posts(&repo).is_empty() {
         assert!(Instant::now() < deadline, "{}", repo.calls());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
     held.unlock().unwrap();
@@ -562,11 +578,19 @@ fn the_pr_is_read_again_after_the_slot() {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !repo.calls().contains("gh issue view") {
         assert!(Instant::now() < deadline, "{}", repo.calls());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
     let waiting = "pending Waiting: the merge slot";
     while !posts(&repo).iter().any(|(_, said)| said == waiting) {
         assert!(Instant::now() < deadline, "{}", repo.calls());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
     repo.set_pr(&Pr {
@@ -614,6 +638,10 @@ fn the_xtask_of_main_ends_the_wait_that_the_merge_posted() {
     let waiting = "pending Waiting: the merge slot";
     while !posts(&repo).iter().any(|(_, said)| said == waiting) {
         assert!(Instant::now() < deadline, "{}", repo.calls());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
     held.unlock().unwrap();
@@ -692,6 +720,10 @@ fn run_while_the_slot_is_held_for_a_moment(repo: &Repo) -> Output {
         .contains("waits for the merge slot")
     {
         assert!(Instant::now() < deadline, "{}", repo.calls());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
     held.unlock().unwrap();
@@ -712,6 +744,10 @@ fn wait_for_the_early_check(repo: &Repo) {
         < 2
     {
         assert!(Instant::now() < deadline, "{}", repo.calls());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -736,6 +772,10 @@ fn run_while_the_slot_is_held(repo: &Repo, args: &[&str]) -> Output {
         if Instant::now() > deadline {
             break false;
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(50));
     };
     held.unlock().unwrap();

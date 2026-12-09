@@ -274,6 +274,10 @@ fn floor_closed_network() {
     // and `running` can read it while that happens.
     let deadline = Instant::now() + Duration::from_secs(5);
     while running(network) && Instant::now() < deadline {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
     assert!(!running(network), "the network process outlived its run");

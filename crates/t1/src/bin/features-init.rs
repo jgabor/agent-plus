@@ -124,6 +124,10 @@ fn main() {
         .expect("the init should log");
     // The kernel's log is polled out to the serial port by a worker of its
     // own, which power off can cut short.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "waits for a set time, until #2280 replaces it"
+    )]
     thread::sleep(FLUSH);
     system.power_off().expect("the init should power off");
 }

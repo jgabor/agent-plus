@@ -35,6 +35,10 @@ impl Drop for Started {
                 if Instant::now() >= deadline {
                     break;
                 }
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "polls for the condition it waits for"
+                )]
                 thread::sleep(Duration::from_millis(10));
             }
         }

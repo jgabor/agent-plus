@@ -878,6 +878,10 @@ impl Repo {
         let deadline = Instant::now() + Duration::from_secs(60);
         while !fs::read_to_string(&said).unwrap().contains(waits) {
             assert!(Instant::now() < deadline, "{}", self.calls());
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
             thread::sleep(Duration::from_millis(10));
         }
         meanwhile();
@@ -903,6 +907,10 @@ fn a_refresh_waits_for_the_merge_slot() {
     let head = repo.head();
     let output = repo.refresh_waiting(|| {
         // It says so before it waits, so give it time to go on if it didn't.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "waits for a set time, until #2281 replaces it"
+        )]
         thread::sleep(Duration::from_millis(500));
         let calls = repo.calls();
         assert!(!calls.contains("gh pr view"), "{calls}");

@@ -5,6 +5,7 @@
     expect(dead_code, reason = "the tests that use them need Linux")
 )]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -211,6 +212,67 @@ fn a_lint_warning_that_only_macos_builds_fails() {
     let out = stdout(&output);
     assert!(out.contains("pass lint\n"), "{out:?}");
     assert!(out.contains("fail lint-macos"), "{out:?}");
+}
+
+/// The config that clippy reads for each package of `repository`, which is
+/// the nearest `.clippy.toml` or `clippy.toml` above its manifest. A package
+/// is a manifest with a `[package]` that git tracks, or would.
+fn clippy_configs(repository: &Path) -> BTreeSet<PathBuf> {
+    let listed = Command::new("git")
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .current_dir(repository)
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let packages: Vec<PathBuf> = (String::from_utf8(listed.stdout).unwrap())
+        .split_terminator('\0')
+        .map(|path| repository.join(path))
+        .filter(|path| path.file_name().is_some_and(|name| name == "Cargo.toml"))
+        .filter(|manifest| fs::read_to_string(manifest).is_ok_and(|m| m.contains("[package]")))
+        .map(|manifest| manifest.parent().unwrap().to_path_buf())
+        .collect();
+    assert!(!packages.is_empty());
+    let nearest = |package: &PathBuf| {
+        (package.ancestors())
+            .take_while(|dir| dir.starts_with(repository))
+            .flat_map(|dir| [".clippy.toml", "clippy.toml"].map(|name| dir.join(name)))
+            .find(|config| config.is_file())
+            .unwrap_or_else(|| panic!("{package:?} reads no clippy.toml"))
+    };
+    packages.iter().map(nearest).collect()
+}
+
+/// A test that waits for a set time fails the lint under the config each
+/// package reads, which says to wait for the condition, as
+/// HARNESS.md#check-tiers says.
+#[test]
+fn a_test_that_waits_for_a_set_time_fails_the_lint() {
+    let waits =
+        "#[test]\nfn waits() {\n    std::thread::sleep(std::time::Duration::from_millis(1));\n}\n";
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    for (index, config) in clippy_configs(repository).iter().enumerate() {
+        let root = workspace(&format!("sleeps-{index}"), GOOD);
+        fs::copy(config, root.join("clippy.toml")).unwrap();
+        common::write(&root, "demo/tests/waits.rs", waits);
+        let output = xtask(&root, &["gate"]);
+        let (out, err) = (stdout(&output), stderr(&output));
+        assert_eq!(output.status.code(), Some(1), "{config:?}: {err}");
+        assert!(out.contains("fail lint\n"), "{config:?}: {out}");
+        assert!(
+            err.contains("use of a disallowed method `std::thread::sleep`"),
+            "{config:?}: {err}"
+        );
+        assert!(
+            err.contains("`wait_until`") && err.contains("HARNESS.md#check-tiers"),
+            "{config:?}: {err}"
+        );
+    }
 }
 
 #[test]

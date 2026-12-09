@@ -93,6 +93,10 @@ impl Channel for Probe {
         }
         if Path::new("/stop-early").exists() {
             // The kernel sends what was written from a worker of its own.
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "waits for a set time, until #2280 replaces it"
+            )]
             thread::sleep(FLUSH);
         } else {
             drain(&mut host);

@@ -1,0 +1,5 @@
+# The entry of crates/clippy.toml, which says why it is there. Clippy reads
+# only the nearest clippy.toml above a package.
+disallowed-methods = [
+    { path = "std::thread::sleep", reason = "wait for the condition with the crate's `wait_until`, not for a set time, as HARNESS.md#check-tiers says" },
+]

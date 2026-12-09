@@ -2277,6 +2277,10 @@ mod tests {
         let start = Instant::now();
         let mut relay = Relay::start(Deadline::after(Duration::from_secs(10)), move |report| {
             if let FromGuest::Report(Report::Stdout(bytes)) = report {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a slow writer, which finishing waits for, is what this test is about"
+                )]
                 thread::sleep(Duration::from_millis(1));
                 seen.send(bytes.to_vec()).unwrap();
             }

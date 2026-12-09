@@ -232,9 +232,17 @@ fn a_stop_doesn_t_count_toward_a_vcpu_s_deadline() {
             break;
         }
         assert!(Instant::now() < guard, "the guest's process didn't stop");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
     // A stop longer than the limit, which is what this test is about.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a stop longer than the limit is what this test is about"
+    )]
     thread::sleep(HOLD);
     // SAFETY: `kill` takes and returns plain integers. The child is
     // unreaped, so its id is still its own.
@@ -244,6 +252,10 @@ fn a_stop_doesn_t_count_toward_a_vcpu_s_deadline() {
             break status;
         }
         assert!(Instant::now() < guard, "the guest's process didn't end");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     };
     let mut stderr = String::new();

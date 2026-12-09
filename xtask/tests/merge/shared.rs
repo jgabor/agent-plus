@@ -102,6 +102,10 @@ pub fn ended_unless(mut child: Child, mut hung: impl FnMut() -> bool) -> Result<
                 Err(mpsc::RecvTimeoutError::Disconnected) => open = false,
             }
         } else {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
             thread::sleep(Duration::from_millis(10));
         }
         if !open && child.try_wait().unwrap().is_some() {
@@ -1206,6 +1210,10 @@ pub fn during(repo: &Repo, first: &[&str], then: &[&[&str]]) -> (Output, Vec<Out
     let deadline = Instant::now() + Duration::from_secs(120);
     while !building.exists() {
         assert!(Instant::now() < deadline, "{}", repo.calls());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
     let waiters: Vec<Waiter> = then

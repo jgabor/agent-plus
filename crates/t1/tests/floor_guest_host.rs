@@ -1595,6 +1595,10 @@ fn wait_or_kill(mut owner: Child) -> ExitStatus {
             owner.kill().unwrap();
             return owner.wait().unwrap();
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(20));
     }
 }

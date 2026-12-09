@@ -1243,6 +1243,10 @@ impl Execs {
                             error.kind(),
                             io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
                         ) => {}
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "a failure that isn't the connection's own, such as a full table of files, passes, so the forward waits for it rather than spin"
+                    )]
                     Err(_) => thread::sleep(ACCEPT_PAUSE),
                 }
             }

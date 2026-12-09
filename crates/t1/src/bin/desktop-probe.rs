@@ -170,6 +170,10 @@ fn wait_for_x11_socket(was: u64) {
             .is_ok_and(|socket| socket.ino() != was && socket.uid() == agent)
     };
     while !bound() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -177,6 +181,10 @@ fn wait_for_x11_socket(was: u64) {
 /// Waits until a compositor runs, which nothing in the guest starts.
 fn wait_for_compositor() {
     while t1::compositors().is_empty() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         std::thread::sleep(Duration::from_millis(10));
     }
 }

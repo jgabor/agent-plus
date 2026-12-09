@@ -770,6 +770,10 @@ fn until(done: impl Fn() -> bool, message: &str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !done() {
         assert!(std::time::Instant::now() < deadline, "{message}");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }

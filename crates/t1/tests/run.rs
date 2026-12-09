@@ -165,6 +165,10 @@ const LATER: Duration = Duration::from_secs(30);
 #[track_caller]
 fn ended(pids: &[u32], deadline: Instant, what: &str) {
     while pids.iter().any(|pid| running(*pid)) && Instant::now() < deadline {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
     let left: Vec<u32> = pids.iter().copied().filter(|pid| running(*pid)).collect();
@@ -183,6 +187,10 @@ fn ended(pids: &[u32], deadline: Instant, what: &str) {
                 *ending = Some(failed.elapsed());
             }
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
     for (pid, ending) in left.iter().zip(endings) {
@@ -433,6 +441,10 @@ fn a_process_that_outlives_its_check_names_what_holds_its_socket() {
     let asleep = || stat(reader_pid, 0).as_deref() == Some("S");
     let deadline = Instant::now() + Duration::from_secs(3);
     while !asleep() && Instant::now() < deadline {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
     assert!(asleep(), "the reader didn't wait");
@@ -778,6 +790,10 @@ impl Interactive {
         let deadline = Instant::now() + SHOWN_WITHIN;
         while !attached.raw() {
             assert!(Instant::now() < deadline, "{:?}", attached.screen());
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
             thread::sleep(Duration::from_millis(10));
         }
         attached
@@ -883,6 +899,10 @@ impl Interactive {
                 Instant::now() < deadline,
                 "the terminal never showed {what:?}: {screen:?}"
             );
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -903,6 +923,10 @@ fn wait_within(run: &mut Started, limit: Duration) -> ExitStatus {
             return status;
         }
         assert!(Instant::now() < deadline, "it didn't exit within {limit:?}");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -948,6 +972,10 @@ fn a_run_without_a_prompt_opens_the_harness_in_a_terminal_that_follows_yours() {
     while !run.screen().contains("size 40x120") {
         assert!(Instant::now() < deadline, "{:?}", run.screen());
         run.type_line("size");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(100));
     }
 
@@ -1222,6 +1250,10 @@ fn ap_attach_streams_a_headless_run_s_output_from_then_on() {
     while !output().contains(&format!("answered http://127.0.0.1:{port}/")) {
         assert!(Instant::now() < deadline, "{:?}", output());
         request(port);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(ASK_EVERY);
     }
     // The report came before `ap attach` did.
@@ -1267,6 +1299,10 @@ fn opened_once(opened: &Path, lines: usize) -> String {
             return text;
         }
         assert!(Instant::now() < deadline, "only {text:?} was opened");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -2185,6 +2221,10 @@ fn ap_stop_powers_the_vm_off_when_the_harness_ignores_sigterm() {
     let stop = thread::scope(|scope| {
         let stop = scope.spawn(|| scratch.ap(&["stop", &name]));
         // The run takes commands until the VM is off.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "waits for a set time, until #2280 replaces it"
+        )]
         thread::sleep(Duration::from_secs(2));
         printed(&scratch.exec(&name, &["echo", "still"], b""), "still\n");
         stop.join().unwrap()
@@ -2325,6 +2365,10 @@ fn ap_stop_resumes_a_suspended_ap_run_and_stops_the_run() {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !ignores_job_control(run.0.id()) {
         assert!(Instant::now() < deadline, "the stop didn't reach ap run");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
     // Then `ap run` resumes the run's other processes.
@@ -2332,6 +2376,10 @@ fn ap_stop_resumes_a_suspended_ap_run_and_stops_the_run() {
     let deadline = Instant::now() + Duration::from_secs(10);
     while others.iter().any(|pid| stopped(*pid)) {
         assert!(Instant::now() < deadline, "ap run didn't resume the run");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
     // Job control suspends them again, as a thread of `ap run` that found
@@ -2472,6 +2520,10 @@ fn paused_within(processes: &[u32], limit: Duration) {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -2500,6 +2552,10 @@ fn ap_stop_stops_a_run_whose_ap_run_its_terminal_suspends_again() {
             break (run, rows);
         }
         assert!(Instant::now() < deadline, "the run didn't pause: {found:?}");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     };
     let vm = run_process(run);
@@ -2573,6 +2629,10 @@ fn ap_stop_leaves_the_shells_modes_when_it_stops_a_run_from_the_background() {
             break (run, rows);
         }
         assert!(Instant::now() < deadline, "the run didn't start");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     };
     let vm = run_process(run);
@@ -2586,6 +2646,10 @@ fn ap_stop_leaves_the_shells_modes_when_it_stops_a_run_from_the_background() {
             Instant::now() < deadline,
             "the shell didn't change the modes"
         );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
     let modes = stty(&terminal, &["-g"]);
@@ -2672,6 +2736,10 @@ fn an_interactive_run_that_ignores_job_control_goes_on_in_the_background() {
             "the harness never showed: {:?}",
             String::from_utf8_lossy(&held.lock().unwrap())
         );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(10));
     }
     drop(stop_reading);
@@ -3040,6 +3108,10 @@ fn type_until_held_back(mut to: impl Write + Send + 'static) -> usize {
     let deadline = Instant::now() + SHOWN_WITHIN;
     let mut before = 0;
     loop {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "waits for a set time, until #2280 replaces it"
+        )]
         thread::sleep(Duration::from_secs(1));
         let now = typed.load(Ordering::Relaxed);
         if now == before {
@@ -3173,6 +3245,10 @@ fn a_killed_ap_exec_whose_command_never_reads_input_lets_go_of_its_guest_connect
             Instant::now() < deadline,
             "the command still has its connection: {released:?}"
         );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
         thread::sleep(Duration::from_millis(200));
     }
     drop(output);

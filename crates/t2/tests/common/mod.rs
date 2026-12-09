@@ -234,6 +234,10 @@ impl Interactive {
                 Instant::now() < deadline,
                 "waited {within:?} for {what}: {shown}"
             );
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
             thread::sleep(Duration::from_millis(100));
         }
     }

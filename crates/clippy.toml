@@ -1,8 +1,8 @@
 # A test waits for the condition it needs, and never for a set time, as
 # HARNESS.md#check-tiers says. Clippy reads only the nearest clippy.toml above
 # a package, so xtask/clippy.toml and crates/ap/clippy.toml repeat this entry.
-# None is at the root, which holds the target directory, where xtask's tests
-# build workspaces of their own that must not read it.
+# No clippy.toml is at the root, which holds the target directory, where
+# xtask's tests build workspaces of their own that must not read it.
 disallowed-methods = [
     { path = "std::thread::sleep", reason = "wait for the condition with the crate's `wait_until`, not for a set time, as HARNESS.md#check-tiers says" },
 ]

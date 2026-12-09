@@ -214,25 +214,29 @@ fn a_lint_warning_that_only_macos_builds_fails() {
     assert!(out.contains("fail lint-macos"), "{out:?}");
 }
 
-/// Adds the directory of each package under `dir` to `found`, apart from
-/// build output.
-fn package_dirs(dir: &Path, found: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_string_lossy();
-        if path.is_dir() && name != "target" && !name.starts_with('.') {
-            package_dirs(&path, found);
-        } else if name == "Cargo.toml" && fs::read_to_string(&path).unwrap().contains("[package]") {
-            found.push(dir.to_path_buf());
-        }
-    }
-}
-
 /// The config that clippy reads for each package of `repository`, which is
-/// the nearest `.clippy.toml` or `clippy.toml` above its manifest.
+/// the nearest `.clippy.toml` or `clippy.toml` above its manifest. A package
+/// is a manifest with a `[package]` that git tracks, or would.
 fn clippy_configs(repository: &Path) -> BTreeSet<PathBuf> {
-    let mut packages = Vec::new();
-    package_dirs(repository, &mut packages);
+    let listed = Command::new("git")
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .args(["--", "Cargo.toml", "*/Cargo.toml"])
+        .current_dir(repository)
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let packages: Vec<PathBuf> = (String::from_utf8(listed.stdout).unwrap())
+        .split_terminator('\0')
+        .map(|manifest| repository.join(manifest))
+        .filter(|manifest| fs::read_to_string(manifest).is_ok_and(|m| m.contains("[package]")))
+        .map(|manifest| manifest.parent().unwrap().to_path_buf())
+        .collect();
     assert!(!packages.is_empty());
     let nearest = |package: &PathBuf| {
         (package.ancestors())

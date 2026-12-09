@@ -58,6 +58,11 @@ summary = "Start OpenCode in the machine, with the model provider you choose"
 commands = []
 
 [[milestone]]
+name = "Lint"
+summary = "Check an agent for wasted context and mistakes, without building it"
+commands = []
+
+[[milestone]]
 name = "Release"
 summary = "Install it on Linux or macOS, and follow the quick start"
 commands = []
@@ -236,14 +241,28 @@ spend = true
 
 [[step]]
 id = 24
-name = "Every other v0.1.0 host passes the steps above"
-milestone = "Release"
-needs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
-script = "harness/journey/24-hosts.sh"
+name = "`ap lint` flags wasted context and conflicts, and prints what an agent's context costs"
+milestone = "Lint"
+needs = [2, 5]
+script = "harness/journey/24-lint.sh"
 
 [[step]]
 id = 25
+name = "`ap check` finds format, lint, and contract mistakes in one pass, and changes nothing"
+milestone = "Lint"
+needs = [2, 5, 24]
+script = "harness/journey/25-check.sh"
+
+[[step]]
+id = 26
+name = "Every other v0.1.0 host passes the steps above"
+milestone = "Release"
+needs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
+script = "harness/journey/26-hosts.sh"
+
+[[step]]
+id = 27
 name = "Installed from a release, the README's quick start works as written"
 milestone = "Release"
-needs = [24]
-script = "harness/journey/25-quick-start.sh"
+needs = [26]
+script = "harness/journey/27-quick-start.sh"

@@ -3,8 +3,8 @@ title: Approving grants
 description: When ap asks for approval, and what to do without a terminal.
 weight: 2
 params:
-  spec: [grants, run, ap-build, ap-inspect, questions, share, permissions,
-    port, agents-calling-agents]
+  spec: [grants, run, ap-build, ap-inspect, questions, ap-pull, share,
+    permissions, port, agents-calling-agents]
 ---
 
 A grant is something an Agentfile asks of your host. `ap` asks you to
@@ -44,8 +44,9 @@ that a run makes.
 ## What needs no approval
 
 Options that you type on the command line, such as `ap run --share .`,
-need no approval, and neither do `PORT` and `PERMISSIONS`.
-[The boundary](boundary.md#what-crosses) says why.
+need no approval, and neither does `PORT`.
+[The boundary](boundary.md#what-crosses) says why. `PERMISSIONS` needs
+none either, because it grants nothing on your host.
 
 ## Without a terminal
 

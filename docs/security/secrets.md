@@ -3,7 +3,8 @@ title: Secrets
 description: Credentials an agent can use, and by default can't read.
 weight: 6
 params:
-  spec: [grants, ap-secret, env, secret, seal, auth, network]
+  spec: [grants, ap-build, ap-secret, ap-push, env, secret, seal, auth,
+    network]
 ---
 
 A secret is a credential that the agent can use, and by default can't
@@ -66,8 +67,9 @@ exact host, not its subdomains. A few names have bound hosts by default:
 | `OPENAI_API_KEY`, `CODEX_API_KEY` | `api.openai.com` |
 | `GITHUB_TOKEN`, `GH_TOKEN` | `github.com`, `api.github.com` |
 
-With `GITHUB_TOKEN` or `GH_TOKEN` bound to `github.com`, `ap` sets git up
-in the VM to use it, so `git push` works over HTTPS.
+An `@<host>` list replaces these defaults. With `GITHUB_TOKEN` or
+`GH_TOKEN` bound to `github.com`, `ap` sets git up in the VM to use it, so
+`git push` works over HTTPS.
 
 The agent can't read a hidden secret, but it can use it. During a run, any
 code in the VM can call the secret's bound hosts with it.

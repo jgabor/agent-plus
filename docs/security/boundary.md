@@ -43,7 +43,7 @@ grants:
 | Way through | What crosses | Grant |
 |---|---|---|
 | Files that the build copies | Your files, into the image | [Host paths](host-paths.md), for a path outside the Agentfile's directory |
-| Shares | A live view of your files, while the agent runs | [Host paths](host-paths.md), and [write access](write-access.md) for `rw` |
+| Shares | A live view of your files, while the agent runs | [Host paths](host-paths.md), for a path outside the Agentfile's directory, and [write access](write-access.md) for `rw` |
 | `ENV` values | The value of a variable from your environment | [Host environment variables](environment-variables.md) |
 | Secrets | A credential, or a placeholder that stands for it | [Secrets](secrets.md) |
 | Private sources | Code that your git credentials fetch, while they stay on your host | [Git credentials](git-credentials.md) |

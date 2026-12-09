@@ -3,7 +3,8 @@ title: Network policy
 description: The destinations an agent may reach, which NETWORK decides.
 weight: 8
 params:
-  spec: [grants, build, run, ap-inspect, ap-logs, secret, network, policy]
+  spec: [grants, build, run, ap-inspect, ap-logs, agent, secret, network,
+    policy]
 ---
 
 Every connection that the agent makes goes through `ap`, which runs the
@@ -25,8 +26,9 @@ NETWORK +https://codeberg.org/forgejo/forgejo
 A bare `NETWORK -` denies every destination that no rule allows, and a
 bare `NETWORK +` allows every destination that no rule denies. Without a
 bare rule, the default is `+`. A rule names a host and its subdomains, an
-IP address or a CIDR block, or a URL prefix, and the most specific rule
-that matches decides.
+IP address or a CIDR block, or a URL prefix. The most specific rule that
+matches decides, but when a host or URL rule and an IP rule both match a
+connection and disagree, it is denied.
 
 The [Agentfile reference](../reference/agentfile/_index.md) will have an
 entry for `NETWORK`, with every kind of rule.
@@ -95,7 +97,9 @@ such as `NETWORK +mcp.context7.com`. It never adds a rule itself.
   host's subdomains, and a URL rule covers only paths under its prefix,
   on that exact host.
 - Use URL rules where a server's other names matter. They make the proxy
-  decrypt that host's traffic, so it sees each request.
+  decrypt that host's traffic, so it sees each request. The proxy never
+  decrypts the harness's hosts for a rule, so a URL rule for one of them
+  is a build error.
 - When a run ends, `ap run` lists the hosts that the policy blocked, and
   the rule that would allow each one. `ap logs <run>` shows every network
   decision, and the rule that made it.

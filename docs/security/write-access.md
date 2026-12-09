@@ -45,11 +45,12 @@ Some entries stay read-only to the agent, because your host acts on them:
   git directory or a bare repository either.
 - A file with more than one hard link can't be changed in place, because
   another of its names may be one of these.
-- The agent can't make a device, a FIFO, or a socket, change a file's
-  owner, or set an extended attribute.
 
 These names match whatever their case. A change that these rules refuse
 fails with an `Operation not permitted` error.
+
+The agent also can't make a device, a FIFO, or a socket, change a file's
+owner, or set an extended attribute.
 
 Anything else the agent changes in an `rw` share, it changes for real.
 That includes files that your tools run later, such as build scripts, and

@@ -1,0 +1,37 @@
+issue = 1866
+pr = 2241
+commit = "a8fac726972c3be43b7757d974f2c5380eece99d"
+base = "c6cd92baa633a630f155443c611ec236ac56d17e"
+date = "2026-12-09"
+host = "linux-x86_64"
+spec = { proven = 1181, promises = 1516 }
+journey = { passing = 14, steps = 20 }
+reason = ""
+
+[budgets]
+binary_bytes = 10425296
+boot_ms = 115.28
+desktop_idle_mib = 0.15
+idle_mib = 51.25
+kernel_bytes = 15654944
+noop_build_ms = 1.29
+os_bytes = 183574528
+run_ms = 137.25
+version_ms = 0.3
+
+[seconds]
+slot = 1930.1
+place = 0.0
+activity_lock = 0.0
+handoff = 15.6
+start = 6.4
+lint = 14.2
+tests = 220.1
+journey = 343.8
+bench = 38.1
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.5, 5 = 16.7, 6 = 0.1, 7 = 0.4, 8 = 43.4, 9 = 0.7, 10 = 5.0, 11 = 6.8, 14 = 14.6, 15 = 2.8, 16 = 240.5, 17 = 0.0 }
+programs = [{ package = "xtask", name = "tests/merge_prepare.rs", seconds = 71.9, tests = 60, longest = { name = "counts::the_bench_runs_only_when_a_budget_can_be_affected", seconds = 50.9 }, sum = 951.0 }, { package = "xtask", name = "tests/merge_refresh.rs", seconds = 70.9, tests = 78, longest = { name = "refresh::a_refresh_keeps_a_pr_that_github_fails_after_its_proof", seconds = 39.5 }, sum = 1062.7 }, { package = "xtask", name = "tests/merge_timeout.rs", seconds = 65.2, tests = 23, longest = { name = "timeout::a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout", seconds = 59.1 }, sum = 772.5 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 65.0, tests = 35, longest = { name = "slot::a_label_the_checks_do_not_read_can_change_during_the_proof", seconds = 55.8 }, sum = 676.0 }, { package = "xtask", name = "tests/merge_mains_xtask.rs", seconds = 62.2, tests = 37, longest = { name = "mains_xtask::a_checkout_behind_main_proves_a_pr_with_the_xtask_of_main", seconds = 48.4 }, sum = 683.2 }, { package = "xtask", name = "tests/nightly.rs", seconds = 61.4, tests = 99, longest = { name = "a_fuzz_failure_fails_the_step", seconds = 24.7 }, sum = 919.7 }, { package = "xtask", name = "tests/bisect.rs", seconds = 32.4, tests = 17, longest = { name = "the_break_is_found_wherever_it_is", seconds = 32.4 }, sum = 368.9 }, { package = "t1", name = "tests/desktop_tier.rs", seconds = 31.4, tests = 9, longest = { name = "an_agent_with_no_os_line_runs_on_the_desktop_tier_s_layers", seconds = 31.4 }, sum = 268.6 }, { package = "ap", name = "tests/decrypt.rs", seconds = 30.0, tests = 36, longest = { name = "a_client_hello_that_never_ends_is_reset", seconds = 30.0 }, sum = 63.3 }, { package = "t1", name = "tests/floor_guest_host.rs", seconds = 28.7 }]
+
+[downloads]
+layers = 4
+files = 4

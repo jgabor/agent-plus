@@ -638,10 +638,11 @@ fn an_agentfile_cannot_move_codex_home() {
 
 #[test]
 fn one_harness_may_use_what_the_other_keeps() {
-    let claude =
-        "ENV CODEX_API_KEY x\nENV CODEX_HOME x\nSECRET OPENAI_API_KEY\nSECRET MINE @chatgpt.com\n";
+    let claude = "ENV CODEX_API_KEY x\nENV CODEX_HOME x\nSECRET OPENAI_API_KEY\n\
+                  SECRET MINE @chatgpt.com\nNETWORK +\n";
     assert!(reserved_errors("claude", claude).is_empty());
-    let codex = "ENV CLAUDE_CONFIG_DIR x\nSECRET ANTHROPIC_API_KEY\nSECRET MINE @claude.ai\n";
+    let codex =
+        "ENV CLAUDE_CONFIG_DIR x\nSECRET ANTHROPIC_API_KEY\nSECRET MINE @claude.ai\nNETWORK +\n";
     assert!(reserved_errors("codex", codex).is_empty());
     assert_eq!(reserved_errors("claude", codex).len(), 3);
     assert_eq!(reserved_errors("codex", claude).len(), 4);
@@ -1154,7 +1155,7 @@ fn another_providers_names_are_not_claude_codes_sign_in() {
             format!("SECRET {name} @example.com"),
             format!("SECRET {name} visible"),
         ] {
-            let source = format!("AGENT claude\nOS minimal\n{line}\n");
+            let source = format!("AGENT claude\nOS minimal\n{line}\nNETWORK +\n");
             let parsed = agentfile::parse_for(&source, ap::adapter::reserved);
             assert!(parsed.is_ok(), "{line}: {parsed:?}");
         }
@@ -1164,7 +1165,7 @@ fn another_providers_names_are_not_claude_codes_sign_in() {
         "SECRET ANTHROPIC_CUSTOM_HEADERS @example.com",
         "SECRET ANTHROPIC_CUSTOM_HEADERS visible",
     ] {
-        let source = format!("AGENT claude\nOS minimal\n{line}\n");
+        let source = format!("AGENT claude\nOS minimal\n{line}\nNETWORK +\n");
         let errors = agentfile::parse_for(&source, ap::adapter::reserved).unwrap_err();
         assert_eq!(errors.len(), 1, "{line}: {errors:?}");
         assert_eq!(errors[0].line, 3, "{line}");

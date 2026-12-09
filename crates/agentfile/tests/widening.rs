@@ -46,6 +46,15 @@ fn widened(approved: &str, now: &str) -> Vec<Widening> {
     grants_of(now).widening(&grants_of(approved), adapter)
 }
 
+/// What `now` widens, compared with `approved`, with a `NETWORK +` line
+/// before each, so that `NETWORK` denies no bound host.
+fn widened_open(approved: &str, now: &str) -> Vec<Widening> {
+    widened(
+        &format!("NETWORK +\n{approved}"),
+        &format!("NETWORK +\n{now}"),
+    )
+}
+
 fn host(sign: Sign, name: &str) -> NetworkRule {
     NetworkRule {
         sign,
@@ -145,7 +154,7 @@ fn a_new_host_environment_variable_widens() {
 #[test]
 fn a_new_secret_widens() {
     assert_eq!(
-        widened("", "SECRET GITHUB_TOKEN\n"),
+        widened_open("", "SECRET GITHUB_TOKEN\n"),
         [Widening::Secret {
             secret: Secret {
                 name: "GITHUB_TOKEN".to_string(),
@@ -172,7 +181,7 @@ fn a_new_secret_widens() {
 #[test]
 fn a_new_bound_host_widens() {
     assert_eq!(
-        widened("SECRET T @a.com\n", "SECRET T @a.com @b.com\n"),
+        widened_open("SECRET T @a.com\n", "SECRET T @a.com @b.com\n"),
         [Widening::Host {
             secret: "T".to_string(),
             host: "b.com".to_string(),
@@ -181,23 +190,23 @@ fn a_new_bound_host_widens() {
     // An `@<host>` list replaces the adapter's defaults, so dropping it
     // brings them back.
     assert_eq!(
-        widened("SECRET GITHUB_TOKEN @github.com\n", "SECRET GITHUB_TOKEN\n"),
+        widened_open("SECRET GITHUB_TOKEN @github.com\n", "SECRET GITHUB_TOKEN\n"),
         [Widening::Host {
             secret: "GITHUB_TOKEN".to_string(),
             host: "api.github.com".to_string(),
         }]
     );
     // A bound host matches in any case, with or without a final dot.
-    assert_eq!(widened("SECRET T @a.com\n", "SECRET T @A.COM\n"), []);
-    assert_eq!(widened("SECRET T @a.com\n", "SECRET T @a.com.\n"), []);
-    assert_eq!(widened("SECRET T @A.com.\n", "SECRET T @a.COM\n"), []);
+    assert_eq!(widened_open("SECRET T @a.com\n", "SECRET T @A.COM\n"), []);
+    assert_eq!(widened_open("SECRET T @a.com\n", "SECRET T @a.com.\n"), []);
+    assert_eq!(widened_open("SECRET T @A.com.\n", "SECRET T @a.COM\n"), []);
 }
 
 // spec(Grants): a new secret, a new bound host, or a secret that becomes `visible` or moves from `SECRET` to `SEAL`
 #[test]
 fn a_secret_that_becomes_visible_widens() {
     assert_eq!(
-        widened("SECRET T @a.com\n", "SECRET T @a.com visible\n"),
+        widened_open("SECRET T @a.com\n", "SECRET T @a.com visible\n"),
         [Widening::Visible("T".to_string())]
     );
 }
@@ -206,7 +215,7 @@ fn a_secret_that_becomes_visible_widens() {
 #[test]
 fn a_secret_that_moves_from_secret_to_seal_widens() {
     assert_eq!(
-        widened("SECRET T @a.com\n", "SEAL T @a.com\n"),
+        widened_open("SECRET T @a.com\n", "SEAL T @a.com\n"),
         [Widening::Sealed("T".to_string())]
     );
 }
@@ -216,7 +225,7 @@ fn a_secret_that_moves_from_secret_to_seal_widens() {
 fn a_secret_that_narrows_widens_nothing() {
     let approved = "SECRET T @a.com @b.com visible\nSEAL S @c.com\nSECRET GONE @d.com\n";
     let now = "SECRET T @a.com\nSECRET S @c.com\n";
-    assert_eq!(widened(approved, now), []);
+    assert_eq!(widened_open(approved, now), []);
 }
 
 // spec(Grants): adding `AUTH key` or `AUTH token`, or changing one to the other
@@ -438,7 +447,7 @@ fn a_policy_that_lets_the_agent_call_a_new_agent_widens() {
         [Widening::Call("tester".to_string())]
     );
     assert_eq!(
-        widened("POLICY -stranger\n", "POLICY +\n"),
+        widened("POLICY +\nPOLICY -stranger\n", "POLICY +\n"),
         [Widening::Call("stranger".to_string())]
     );
     // Opposite signs for one name deny it, so dropping the deny allows it.
@@ -453,7 +462,7 @@ fn a_policy_that_lets_the_agent_call_a_new_agent_widens() {
 fn a_policy_that_opens_its_default_widens() {
     assert_eq!(widened("POLICY -\n", "POLICY +\n"), [Widening::CallAny]);
     assert_eq!(
-        widened("POLICY +reviewer\n", "POLICY -stranger\n"),
+        widened("POLICY +reviewer\n", "POLICY +\nPOLICY -stranger\n"),
         [Widening::CallAny]
     );
 }

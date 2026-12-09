@@ -16,11 +16,11 @@ fn denies(lines: &str, host: &str, expected: bool) {
 #[test]
 fn a_port_that_no_rule_names_can_still_be_allowed() {
     denies(
-        "NETWORK -kagi.com:80\nNETWORK -kagi.com:443\n",
+        "NETWORK +\nNETWORK -kagi.com:80\nNETWORK -kagi.com:443\n",
         "kagi.com",
         false,
     );
-    denies("NETWORK -kagi.com\n", "kagi.com", true);
+    denies("NETWORK +\nNETWORK -kagi.com\n", "kagi.com", true);
 }
 
 // spec(NETWORK): If both decisions exist and disagree, deny.

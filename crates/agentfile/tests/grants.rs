@@ -182,7 +182,8 @@ fn variables_in_env_values_are_grants() {
 #[test]
 fn secrets_seals_and_their_hosts_are_grants() {
     let grants = grants_of(
-        "SECRET STRIPE_KEY @api.stripe.com @stripe.com\n\
+        "NETWORK +\n\
+         SECRET STRIPE_KEY @api.stripe.com @stripe.com\n\
          SECRET GITHUB_TOKEN\n\
          SECRET NOTE visible\n\
          SEAL NPM_TOKEN @registry.npmjs.org visible",

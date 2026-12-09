@@ -1121,7 +1121,8 @@ fn instructions_that_are_not_built_yet_fail() {
          REPO ./local\n\
          PLUGIN anthropics/claude-plugins-official/external_plugins/context7\n\
          MCP anthropics/claude-plugins-official/external_plugins/github\n\
-         SEAL GITHUB_TOKEN @api.github.com\n",
+         SEAL GITHUB_TOKEN @api.github.com\n\
+         NETWORK +\n",
     );
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));
@@ -2779,7 +2780,7 @@ fn a_secret_cannot_bind_a_harness_host_or_use_a_sign_in_name() {
     ] {
         let dir = scratch.project(
             &format!("{agent}-{named}"),
-            &format!("AGENT {agent}\nOS minimal\nSECRET OK @example.com\n{line}\n"),
+            &format!("AGENT {agent}\nOS minimal\nSECRET OK @example.com\n{line}\nNETWORK +\n"),
         );
         let output = scratch.ap(&dir, &["build", "-t", "notes"]);
         assert_eq!(output.status.code(), Some(1), "{agent} {line}");
@@ -2886,7 +2887,7 @@ fn a_secret_cannot_use_a_name_ap_or_the_adapter_sets() {
     ] {
         let dir = scratch.project(
             &format!("{agent}-{named}"),
-            &format!("AGENT {agent}\nOS minimal\nSECRET OK @example.com\n{line}\n"),
+            &format!("AGENT {agent}\nOS minimal\nSECRET OK @example.com\n{line}\nNETWORK +\n"),
         );
         let output = scratch.ap(&dir, &["build", "-t", "notes"]);
         assert_eq!(output.status.code(), Some(1), "{agent} {line}");
@@ -2934,7 +2935,7 @@ fn a_seal_cannot_use_a_reserved_name_or_bind_a_harness_host() {
     ] {
         let dir = scratch.project(
             &format!("{agent}-{named}"),
-            &format!("AGENT {agent}\nOS minimal\nSEAL OK @example.com\n{line}\n"),
+            &format!("AGENT {agent}\nOS minimal\nSEAL OK @example.com\n{line}\nNETWORK +\n"),
         );
         let output = scratch.ap(&dir, &["build", "-t", "notes"]);
         assert_eq!(output.status.code(), Some(1), "{agent} {line}");
@@ -7847,7 +7848,7 @@ fn build_lists_the_hosts_that_plugins_and_mcp_servers_declare() {
     let scratch = Scratch::new("hosts-listed");
     let dir = scratch.project(
         "notes",
-        "AGENT claude\nOS minimal\n\
+        "AGENT claude\nOS minimal\nNETWORK +\n\
          MCP docs https://mcp.example.com/mcp\n\
          PLUGIN ./tools\n\
          MCP more https://MCP.example.com:8443/more\n",
@@ -8020,7 +8021,7 @@ fn a_server_the_harness_doesn_t_register_has_no_host_listed() {
     let scratch = Scratch::new("hosts-unregistered");
     let dir = scratch.project(
         "notes",
-        "AGENT codex:0.171.0\nOS minimal\nMCP ./servers\nPLUGIN ./tools\n",
+        "AGENT codex:0.171.0\nOS minimal\nNETWORK +\nMCP ./servers\nPLUGIN ./tools\n",
     );
     mcp_source(
         &dir.join("servers"),
@@ -8041,7 +8042,7 @@ fn a_server_the_harness_doesn_t_register_has_no_host_listed() {
     // Claude Code registers them all.
     scratch.write_agentfile(
         &dir,
-        "AGENT claude\nOS minimal\nMCP ./servers\nPLUGIN ./tools\n",
+        "AGENT claude\nOS minimal\nNETWORK +\nMCP ./servers\nPLUGIN ./tools\n",
     );
     let out = scratch.build(&dir, &[]);
     assert_eq!(

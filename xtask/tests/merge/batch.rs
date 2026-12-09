@@ -164,6 +164,14 @@ fn queued_merges_are_proven_with_the_merge_in_the_slot_and_squashed_in_order() {
     );
     let alone = record_on(&repo, "4-u", 13);
     assert!(!alone.contains("batch ="), "{alone}");
+    // Each PR's body has the score that its own run would write, as the
+    // fifth's does.
+    let scored = repo.edited_body(13).unwrap_or_default();
+    assert!(scored.contains("\n## Score\nspec "), "{scored:?}\n{calls}");
+    for number in [9, 10, 11, 12] {
+        let body = repo.edited_body(number);
+        assert_eq!(body.as_ref(), Some(&scored), "PR {number}\n{calls}");
+    }
     for head in &fetched {
         let said = posted_on(&repo, head);
         assert!(

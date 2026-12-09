@@ -335,16 +335,8 @@ fn sequence(
         // twice.
         again(|| hold_back(&gh, number, command, &accepted))?;
     }
-    // The score comes first too. It goes in the body as it is now, so that
-    // an edit since `changed_during_proof` read it stays.
-    again(|| {
-        let body = gh.pull_request(number)?.body;
-        let scored = with_score(&body, &score);
-        if scored == body {
-            return Ok(());
-        }
-        gh.edit_pr(number, &scored)
-    })?;
+    // The score comes first too.
+    write_score(&gh, number, &score)?;
     status.passed(&green(&record))?;
     if mode == Mode::Prepare {
         println!("prepare: PR {number} is ready to merge at {recorded}");
@@ -1632,6 +1624,20 @@ fn score(tree: &Path, main: &str, record: &ledger::Record) -> Result<String, Pro
 
 const SCORE: &str = "## Score";
 
+/// Writes `score` in the `## Score` section of PR `number`'s body. It goes in
+/// the body as it is now, so that an edit since `changed_during_proof` read it
+/// stays.
+fn write_score(gh: &Gh, number: u64, score: &str) -> Result<(), Problem> {
+    again(|| {
+        let body = gh.pull_request(number)?.body;
+        let scored = with_score(&body, score);
+        if scored == body {
+            return Ok(());
+        }
+        gh.edit_pr(number, &scored)
+    })
+}
+
 /// `body` with its `## Score` section saying `score`. A section runs from its
 /// heading to the next heading, the fold, or a line that a program reads, so
 /// a `Hill:` line that a worker wrote in it stays. A body without the section
@@ -2435,8 +2441,8 @@ pub fn prove_here(pr: &str, mode: &str, keep: Option<&str>) -> Result<Verdict, P
 mod batch {
     use super::{
         Early, GATE, SLOT_WAIT, Status, again, changed_during_proof, commit_record, costs,
-        drop_earlier_record, fetch_main, head, post_gate, push, rebase, refuse, report_slot,
-        resolve, run_url, green, tell_supervisor, wanted_layer,
+        drop_earlier_record, fetch_main, green, head, post_gate, push, rebase, refuse, report_slot,
+        resolve, run_url, score, tell_supervisor, wanted_layer, write_score,
     };
     use crate::accepts::{self, Decision, Mode, Proof, Scoring, decide, prove};
     use crate::forge::{Gh, PullRequest};
@@ -2719,11 +2725,11 @@ mod batch {
         }
 
         /// Merges one PR of the proven batch: rebases its level onto the
-        /// squash before it, commits its record, pushes it, posts its green,
-        /// and squashes it. Gives its head with the record, or says why it
-        /// can't merge: it changed during the proof, or its level doesn't
-        /// rebase onto that squash with nothing more than the records before
-        /// it.
+        /// squash before it, commits its record, pushes it, writes its score,
+        /// posts its green, and squashes it. Gives its head with the record,
+        /// or says why it can't merge: it changed during the proof, or its
+        /// level doesn't rebase onto that squash with nothing more than the
+        /// records before it.
         fn merge_one(
             &self,
             step: Step,
@@ -2759,6 +2765,7 @@ mod batch {
                 }
             };
             record.rebased(&rebased, below, batch.clone());
+            let score = score(self.tree, below, &record)?;
             let recorded = commit_record(self.tree, &rebased, &record)?;
             let lease = joiner.map_or(self.head, |joiner| joined[joiner].head.as_str());
             push(self.tree, &scoring.pr.head_ref, lease)?;
@@ -2771,6 +2778,8 @@ mod batch {
                 // takes the `ap`.
                 bench::keep_candidate(self.tree, &batch.top, self.main, &recorded);
             }
+            // The score comes first, as it does alone.
+            write_score(self.gh, scoring.number, &score)?;
             let said = green(&record);
             match joiner {
                 None => self.status.passed(&said)?,

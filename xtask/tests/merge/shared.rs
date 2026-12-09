@@ -653,9 +653,9 @@ impl Repo {
         fs::read_to_string(self.bin.join("pr-comments")).unwrap_or_default()
     }
 
-    /// The body that `gh pr edit` last gave PR 9, if it ran.
-    pub fn edited_body(&self) -> Option<String> {
-        fs::read_to_string(self.bin.join("pr-body-9")).ok()
+    /// The body that `gh pr edit` last gave PR `number`, if it ran.
+    pub fn edited_body(&self, number: u64) -> Option<String> {
+        fs::read_to_string(self.bin.join(format!("pr-body-{number}"))).ok()
     }
 
     /// What merges have left in the temporary directory.

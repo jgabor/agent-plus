@@ -803,8 +803,8 @@ files = 2
 
 | Field | Meaning |
 |---|---|
-| `commit` | The rebased head that was gated, or in a batch, the PR's own. The merge is that tree plus this record |
-| `batch` | Only in a record whose proof covered other PRs too. `top` is the head that was gated, and `prs` are the PRs that its proof covered, in the order they merged. `base` is then the squash that merged the PR before it, or `main` for the first, so the record is [trusted](#merge-sequence). Its counts are those of its own level of the stack, which is `main` and the PRs up to its own. `seconds` and `downloads` are those of the batch's proof |
+| `commit` | The rebased head that was gated. In a batch, it is the PR's own rebased head. The merge is that tree plus this record |
+| `batch` | Only in a record whose proof covered other PRs too. `top` is the head that was gated, and `prs` are the PRs that its proof covered, in the order they merged. `base` is then the squash that merged the PR before it, or `main` for the first, so the record is [trusted](#merge-sequence). Its counts are those of its own level of the stack, which is `main` with the PRs before it and its own. `seconds` and `downloads` are those of the batch's proof |
 | `spec`, `journey` | Scores at that commit. `spec` adds `tested = false` when the proof ran no test, and `journey` adds `walked = false` when it walked no step. The counts are then its base record's |
 | `reason` | Required when a budget is outside its band, otherwise empty |
 | `budgets` | Every budget's latest value. One this change didn't measure carries over from the previous record. The pinned sizes are read for every record whose proof ran the tests |

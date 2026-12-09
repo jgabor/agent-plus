@@ -611,7 +611,10 @@ fn a_layer_is_built_again_when_its_instruction_an_argument_or_an_input_changes()
     assert_eq!(layer_image(&scratch, "notes", "ADD ./c /opt/a"), before);
 
     // A commit SHA, which `ap update` resolves again, with the same files.
-    common::repo::run(&remote.work, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+    common::repo::run(
+        &remote.work,
+        &["commit", "-q", "--allow-empty", "-m", "empty"],
+    );
     remote.push();
     let output = scratch.ap(&dir, &["update"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));

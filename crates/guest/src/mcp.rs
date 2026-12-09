@@ -5,8 +5,9 @@
 //! out each pixel-level one through the host, and asks the compositor for
 //! the rest, as [`carry_out`] says. `launch` starts its program as the
 //! [`Launch`] it is given says, before it asks the compositor for the
-//! program's first window. `batch` calls the other tools in turn, as
-//! [`batch`] says.
+//! program's first window, and stops waiting for it once the program, and
+//! every process in its group, has ended. `batch` calls the other tools in
+//! turn, as [`batch`] says.
 //!
 //! Any program in the guest can send it anything, so the reader is strict
 //! and bounded. A request is an HTTP/1.1 `POST` to [`PATH`], with a head of
@@ -24,7 +25,7 @@
 //! session. A bad argument, and a refusal from the host, are tool errors,
 //! which the model sees.
 
-use crate::agent::{DISPLAY, RUNTIME_DIRECTORY};
+use crate::agent::{self, DISPLAY, RUNTIME_DIRECTORY};
 use crate::linux;
 use crate::protocol::{
     Button, COMPUTER_PORT, Computer, FromCompositor, LAUNCH_WAIT, MAX_TEXT, Point, ToCompositor,
@@ -33,12 +34,16 @@ use crate::protocol::{
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use extensions::json::{self, Value};
+use std::ffi::c_int;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::process::ExitStatus;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -78,6 +83,10 @@ pub const MAX_STEPS: usize = 32;
 /// How long the server waits for the compositor's whole answer, which may
 /// first have to start, past the [`LAUNCH_WAIT`] that `launch` waits.
 const COMPOSITOR_ANSWER: Duration = Duration::from_secs(10);
+/// How often, in milliseconds, `launch` checks whether its program, and
+/// every process in its group, has ended, while it waits for the
+/// compositor's answer.
+const ENDED_CHECK: c_int = 50;
 /// The most header fields a request may have.
 const HEADERS: usize = 32;
 /// The versions of MCP the server speaks, newest first. A client that asks
@@ -139,7 +148,8 @@ const TOOLS: &str = concat!(
     r#""inputSchema":{"type":"object","properties":{},"additionalProperties":false}},"#,
     r#"{"name":"launch","description":"Starts the program, with no shell, and "#,
     r#"returns the ID of the first window it opens, or says that none opened "#,
-    r#"within 10 seconds.","#,
+    r#"within 10 seconds, or that the program ended first, with its exit "#,
+    r#"status.","#,
     r#""inputSchema":{"type":"object","properties":{"command":{"type":"array","#,
     r#""items":{"type":"string"},"minItems":1,"description":"The program, then "#,
     r#"its arguments."}},"required":["command"],"additionalProperties":false}},"#,
@@ -230,8 +240,9 @@ pub enum Carried {
 pub type Host<'a> = &'a dyn Fn(&Tool) -> Result<Carried, String>;
 
 /// Starts a program, from its name and its arguments, in a process group of
-/// its own, and returns that group's ID.
-pub type Launch<'a> = &'a dyn Fn(&[String]) -> io::Result<u32>;
+/// its own, and returns that group's ID, and where the program's status
+/// arrives once it ends.
+pub type Launch<'a> = &'a dyn Fn(&[String]) -> io::Result<(u32, Receiver<io::Result<ExitStatus>>)>;
 
 /// What carries out each tool for every connection.
 type Shared = Arc<dyn Fn(&Tool) -> Result<Carried, String> + Send + Sync>;
@@ -964,21 +975,31 @@ impl<'a> Arguments<'a> {
 /// the first computer-use call starts the desktop, whichever tool it is.
 /// The compositor answers once it runs, so it runs when the tool goes on.
 /// `launch` starts the program that `launch` the tool names, and the
-/// compositor says which window it opened first. It runs as root, as the
-/// init does, because the compositor answers only root.
+/// compositor says which window it opened first, unless the program, and
+/// every process in its group, ends before the compositor answers. It runs
+/// as root, as the init does, because the compositor answers only root.
 pub fn carry_out(tool: &Tool, launch: Launch) -> Result<Carried, String> {
     match tool {
         Tool::Host(request) => {
             // A compositor that can't start says why itself, and the host
             // carries out the tool without it.
-            let _ = ask_compositor(&ToCompositor::Windows);
+            let _ = ask_compositor(&ToCompositor::Windows, || None);
             ask_host(request)
         }
-        Tool::Compositor(request) => ask_compositor(request),
+        Tool::Compositor(request) => ask_compositor(request, || None),
         Tool::Launch(command) => {
-            let group = launch(command)
+            let (group, reaped) = launch(command)
                 .map_err(|error| format!("can't start {:?}: {error}", command[0]))?;
-            ask_compositor(&ToCompositor::Launched(group))
+            // The status comes once, and a program that the program started
+            // can go on in its group after it.
+            let mut exited = None;
+            let ended = || {
+                exited = exited.or_else(|| reaped.try_recv().ok()?.ok());
+                let status = exited.filter(|_| !linux::group_runs(group))?;
+                let status = agent::status_of_exit(status);
+                Some(format!("{:?} ended with status {status}", command[0]))
+            };
+            ask_compositor(&ToCompositor::Launched(group), ended)
         }
     }
 }
@@ -1014,10 +1035,15 @@ pub fn ask_host(request: &Computer) -> Result<Carried, String> {
 
 /// Asks the compositor for `request`, on a connection of its own to the
 /// desktop's Wayland socket, and returns its answer, as
-/// [`compositor_answer`] takes it. The compositor tells this connection
-/// from a client's because it comes from root, and a connection to the
-/// socket starts a compositor that isn't running, as [`crate::agent`] says.
-fn ask_compositor(request: &ToCompositor) -> Result<Carried, String> {
+/// [`compositor_answer`] takes it. Until the answer begins, it asks `ended`
+/// every [`ENDED_CHECK`] milliseconds, and returns the reason that `ended`
+/// gives in its place. The compositor tells this connection from a
+/// client's because it comes from root, and a connection to the socket
+/// starts a compositor that isn't running, as [`crate::agent`] says.
+fn ask_compositor(
+    request: &ToCompositor,
+    mut ended: impl FnMut() -> Option<String>,
+) -> Result<Carried, String> {
     let failed = |error: io::Error| format!("can't ask the compositor: {error}");
     let waits = match request {
         ToCompositor::Launched(_) => LAUNCH_WAIT,
@@ -1030,6 +1056,14 @@ fn ask_compositor(request: &ToCompositor) -> Result<Carried, String> {
     request
         .write(&mut compositor)
         .map_err(|error| format!("can't ask the compositor: {error:?}"))?;
+    let unread = |error| format!("can't read the compositor's answer: {error}");
+    while !linux::readable_within(compositor.as_fd(), ENDED_CHECK).map_err(unread)?
+        && Instant::now() < deadline
+    {
+        if let Some(reason) = ended() {
+            return Err(reason);
+        }
+    }
     compositor_answer(&mut Until(&compositor, deadline), request)
 }
 

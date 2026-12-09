@@ -14,7 +14,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use extensions::json::{self, Value};
 use guest::mcp::MAX_BODY;
-use guest::protocol::{Exec, Start, ToGuest};
+use guest::protocol::{Exec, LAUNCH_WAIT, Start, ToGuest};
 use std::fs;
 use std::io::BufRead;
 use std::time::Duration;
@@ -602,6 +602,7 @@ fn listed(result: &Value) -> Vec<String> {
 // spec(OS): `launch` runs the program in a process group of its own, with the harness's environment and working directory, as `ap exec` runs a command, with an empty input, and its output goes nowhere.
 // spec(OS): A program that `launch` starts has `AT_SPI_BUS_ADDRESS` in its environment too, which names the compositor's accessibility bus, and `ACCESSIBILITY_ENABLED` set to `1`.
 // spec(OS): The first window that a process in that group opens is the program's, and `launch` waits 10 seconds at most for it.
+// spec(OS): `launch` stops waiting once the program, and every process in its group, has ended, and says that the program ended, with the status that `ap exec` would exit with.
 // spec(OS): A window stays wholly on the screen, so one that is moved or grows where it wouldn't fit goes as far left and up as it must.
 #[test]
 fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_built_in_server() {
@@ -617,9 +618,17 @@ fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_
     let (first, rest) = frames(&stdout, "answer");
     let (launched, rest) = frames(rest, "launched");
     let (answers, rest) = frames(rest, "answer");
+    let (took, rest) = frames(rest, "took");
     assert_eq!(
-        (status, first.len(), launched.len(), answers.len(), rest),
-        (Some(0), 1, 1, 13, &b""[..]),
+        (
+            status,
+            first.len(),
+            launched.len(),
+            answers.len(),
+            took.len(),
+            rest
+        ),
+        (Some(0), 1, 1, 14, 1, &b""[..]),
         "{}\n{stderr}",
         String::from_utf8_lossy(&stdout)
     );
@@ -656,22 +665,32 @@ fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_
         ["1 a b; c window-client 0 0 640 200 true"]
     );
 
-    // A program that opens no window is a tool error, once the time limit
-    // passes.
+    // A program that isn't there ends at once, with the status that `ap
+    // exec` gives it, and `launch` says so well before the time limit.
     assert_eq!(
         said(&results[2]),
+        failed("\"/absent\" ended with status 127")
+    );
+    let took = Duration::from_millis(String::from_utf8_lossy(took[0]).parse().unwrap());
+    assert!(took < LAUNCH_WAIT, "{took:?}");
+
+    // A program that ended, but left one in its group that opens no window,
+    // is a tool error once the time limit passes.
+    assert_eq!(
+        said(&results[3]),
         failed("no window opened within 10 seconds")
     );
 
-    // The second window opens over the first, and takes the keyboard, and
-    // focus gives it back.
+    // A program that ended, and left one in its group to open its window,
+    // gets that window. The second window opens over the first, and takes
+    // the keyboard, and focus gives it back.
     assert_eq!(
-        said(&results[3]),
+        said(&results[4]),
         done("Opened window 2. The screen settled.")
     );
-    assert_eq!(said(&results[4]), done(SETTLED));
+    assert_eq!(said(&results[5]), done(SETTLED));
     assert_eq!(
-        listed(&results[5]),
+        listed(&results[6]),
         [
             "1 a b; c window-client 0 0 640 200 true",
             "2 inverted window-client 0 0 300 500 false",
@@ -680,10 +699,10 @@ fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_
 
     // Each move keeps the window wholly on the screen, and the second takes
     // the size it was given.
-    assert_eq!(said(&results[6]), done(SETTLED));
     assert_eq!(said(&results[7]), done(SETTLED));
+    assert_eq!(said(&results[8]), done(SETTLED));
     assert_eq!(
-        listed(&results[8]),
+        listed(&results[9]),
         [
             "1 a b; c window-client 640 600 640 200 true",
             "2 inverted window-client 1080 700 200 100 false",
@@ -691,14 +710,14 @@ fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_
     );
 
     // The client closes its window when it is asked to.
-    assert_eq!(said(&results[9]), done(SETTLED));
+    assert_eq!(said(&results[10]), done(SETTLED));
     assert_eq!(
-        listed(&results[10]),
+        listed(&results[11]),
         ["1 a b; c window-client 640 600 640 200 true"]
     );
 
     // Each fails for a window that isn't there.
-    for result in &results[11..] {
+    for result in &results[12..] {
         assert_eq!(said(result), failed("no window has the ID 99"));
     }
 }

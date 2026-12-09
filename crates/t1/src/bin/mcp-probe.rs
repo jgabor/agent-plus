@@ -35,13 +35,23 @@
 //! each of these, and prints each answer as above:
 //!
 //! 1. `windows`.
-//! 2. `launch` for `/mcp-probe absent`, which opens no window.
-//! 3. `launch` for `/window-client` asking for 300 by 500, inverted.
-//! 4. `focus` for window 1, then `windows`.
-//! 5. `move` for window 1 to 1279 and 799, then for window 2 to 1100 and
+//! 2. `launch` for `/absent`, which isn't there.
+//! 3. `launch` for `/mcp-probe spawn /mcp-probe linger`, which ends, and
+//!    leaves a program in its group that opens no window.
+//! 4. `launch` for `/mcp-probe spawn /window-client` asking for 300 by 500,
+//!    inverted, which ends, and leaves the client to open the window.
+//! 5. `focus` for window 1, then `windows`.
+//! 6. `move` for window 1 to 1279 and 799, then for window 2 to 1100 and
 //!    700 at 200 by 100, then `windows` until window 2 has that size.
-//! 6. `close` for window 2, then `windows` until window 2 has gone.
-//! 7. `focus`, `move`, and `close` for window 99.
+//! 7. `close` for window 2, then `windows` until window 2 has gone.
+//! 8. `focus`, `move`, and `close` for window 99.
+//!
+//! Last, it prints `took`, its length, a newline, and how many milliseconds
+//! the call for `/absent` took.
+//!
+//! With `spawn` and a command as its arguments, it starts the command, which
+//! stays in its process group, and ends without waiting for it. With
+//! `linger` as its argument, it waits until the machine powers off.
 //!
 //! With `x11` as its argument, it starts `/x11-client`, and prints `early
 //! <status>` and a newline once the client has ended. Then it calls
@@ -479,13 +489,26 @@ fn launch() -> Vec<u8> {
     let mut stdout = framed("answer", &ask(&call("launch", &command(&titled))));
     stdout.extend(framed("launched", launched(&titled).as_bytes()));
     let windows = || ask(&call("windows", "{}"));
+    let mut answers = vec![windows()];
+    let asked = Instant::now();
+    answers.push(ask(&call("launch", &command(&["/absent"]))));
+    let took = asked.elapsed();
     let resized = r#""id":2,"title":"inverted","app_id":"window-client","x":1080,"y":700,"width":200,"height":100"#;
-    for answer in [
-        windows(),
-        ask(&call("launch", &command(&["/mcp-probe", "absent"]))),
+    answers.extend([
         ask(&call(
             "launch",
-            &command(&["/window-client", "300", "500", "inverted"]),
+            &command(&["/mcp-probe", "spawn", "/mcp-probe", "linger"]),
+        )),
+        ask(&call(
+            "launch",
+            &command(&[
+                "/mcp-probe",
+                "spawn",
+                "/window-client",
+                "300",
+                "500",
+                "inverted",
+            ]),
         )),
         ask(&call("focus", r#"{"window":1}"#)),
         windows(),
@@ -500,9 +523,11 @@ fn launch() -> Vec<u8> {
         ask(&call("focus", r#"{"window":99}"#)),
         ask(&call("move", r#"{"window":99,"x":0,"y":0}"#)),
         ask(&call("close", r#"{"window":99}"#)),
-    ] {
+    ]);
+    for answer in answers {
         stdout.extend(framed("answer", &answer));
     }
+    stdout.extend(framed("took", took.as_millis().to_string().as_bytes()));
     stdout
 }
 
@@ -755,6 +780,23 @@ fn main() {
     if argument == "descriptors" {
         io::stdout().write_all(&descriptors()).unwrap();
         return;
+    }
+    if argument == "spawn" {
+        let command: Vec<String> = std::env::args().skip(2).collect();
+        #[expect(
+            clippy::zombie_processes,
+            reason = "the probe ends at once, and leaves the command to the init"
+        )]
+        Command::new(&command[0])
+            .args(&command[1..])
+            .spawn()
+            .unwrap();
+        return;
+    }
+    if argument == "linger" {
+        loop {
+            thread::park();
+        }
     }
     if argument == "descriptors-of" {
         let name = std::env::args().nth(2).unwrap();

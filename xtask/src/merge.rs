@@ -332,7 +332,7 @@ fn sequence(
         again(|| hold_back(&gh, number, command, &accepted))?;
     }
     // The score comes first too. It goes in the body as it is now, so that
-    // an edit since the proof stays.
+    // an edit since `changed_during_proof` read it stays.
     again(|| {
         let body = gh.pull_request(number)?.body;
         let scored = with_score(&body, &score);

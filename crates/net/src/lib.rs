@@ -17,7 +17,7 @@ pub use inject::{LONGEST, Swap, inject};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use agentfile::{
-    Destination, Instruction, Network, NetworkRule, Scheme, Sign, address_rule, name_rule,
+    Destination, Instruction, Network, NetworkRule, Scheme, Sign, address_rule, masked, name_rule,
     name_under, normal_host, refused, unescape_unreserved,
 };
 
@@ -389,17 +389,7 @@ fn local(address: IpAddr) -> bool {
 
 /// Whether `address` is in one of `blocks`.
 fn within(address: IpAddr, blocks: &[(IpAddr, u8)]) -> bool {
-    let bits = |address| match address {
-        IpAddr::V4(v4) => (u128::from(u32::from(v4)), 32_u32),
-        IpAddr::V6(v6) => (u128::from(v6), 128),
-    };
-    let (address, width) = bits(address);
-    blocks.iter().any(|&(block, length)| {
-        let (block, block_width) = bits(block);
-        let host = width.checked_sub(u32::from(length));
-        let differs = |host| (address ^ block).checked_shr(host).unwrap_or(0) != 0;
-        block_width == width && host.is_some_and(|host| !differs(host))
-    })
+    (blocks.iter()).any(|&(block, length)| masked(address, length) == Some(block))
 }
 
 /// The IPv4 address that `address` carries, as IPv4-mapped,
@@ -409,10 +399,11 @@ fn carried(address: IpAddr) -> IpAddr {
     let IpAddr::V6(v6) = address else {
         return address;
     };
+    if let Some(v4) = v6.to_ipv4() {
+        return IpAddr::V4(v4);
+    }
     match v6.segments() {
-        [0, 0, 0, 0, 0, 0 | 0xffff, high, low]
-        | [0x64, 0xff9b, 0, 0, 0, 0, high, low]
-        | [0x2002, high, low, ..] => {
+        [0x64, 0xff9b, 0, 0, 0, 0, high, low] | [0x2002, high, low, ..] => {
             IpAddr::V4(Ipv4Addr::from(u32::from(high) << 16 | u32::from(low)))
         }
         _ => address,

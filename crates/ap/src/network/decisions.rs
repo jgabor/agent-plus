@@ -527,7 +527,7 @@ pub(super) mod tests {
         );
     }
 
-    // spec(ap logs): Where one would allow a connection to a local address that isn't cloud metadata, and the default `-` denies it, the rule is a local address.
+    // spec(ap logs): Where a host or URL rule, or a harness host, would allow a connection to a local address that isn't cloud metadata, and the default `-` denies it, the rule is a local address.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_name_refused_at_a_local_address_names_a_local_address() {

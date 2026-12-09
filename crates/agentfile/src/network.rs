@@ -541,7 +541,7 @@ fn most_specific<'a, K: Ord>(
 
 /// `address` with the bits past `prefix` cleared, or `None` when the prefix
 /// is longer than the address.
-fn masked(address: IpAddr, prefix: u8) -> Option<IpAddr> {
+pub fn masked(address: IpAddr, prefix: u8) -> Option<IpAddr> {
     let prefix = u32::from(prefix);
     Some(match address {
         IpAddr::V4(address) => {

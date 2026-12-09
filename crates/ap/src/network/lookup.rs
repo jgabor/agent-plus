@@ -71,7 +71,7 @@ pub fn answer_lookups(socket: OwnedFd, answers: bool, mut keeper: Option<Keeper>
                     true => Ok(Vec::new()),
                     false => yours(),
                 };
-                let _ = socket.send(&write_answer(id, &found, yours.as_deref().ok()));
+                let _ = socket.send(&write_answer(id, &found, &yours));
             }
         });
         // With no thread to answer, a connection to a name fails, as it
@@ -197,12 +197,13 @@ fn read_question(message: &[u8]) -> Option<(u32, String)> {
 /// The answer `id` with `addresses`, each marked as your host's if it is
 /// one of `yours`, or if `yours` is `None` because they couldn't be
 /// listed.
-fn write_answer(id: u32, addresses: &[IpAddr], yours: Option<&[IpAddr]>) -> Vec<u8> {
+fn write_answer(id: u32, addresses: &[IpAddr], yours: &io::Result<Vec<IpAddr>>) -> Vec<u8> {
     let mut message = id.to_be_bytes().to_vec();
     for &address in addresses.iter().take(MOST_ADDRESSES) {
-        let mark = match yours.is_none_or(|yours| net::of_your_host(address, yours)) {
-            true => YOURS,
-            false => 0,
+        // An address that may be your host's counts as one.
+        let mark = match yours {
+            Ok(yours) if !net::of_your_host(address, yours) => 0,
+            _ => YOURS,
         };
         match address {
             IpAddr::V4(v4) => {
@@ -300,21 +301,45 @@ mod tests {
             vec!["192.0.2.1".parse().unwrap(), "2001:db8::1".parse().unwrap()];
         // Each address says whether it is your host's own.
         assert_eq!(
-            read_answer(&write_answer(9, &addresses, Some(&addresses[1..]))),
+            read_answer(&write_answer(9, &addresses, &Ok(addresses[1..].to_vec()))),
             Some((9, vec![(addresses[0], false), (addresses[1], true)]))
         );
         assert_eq!(
-            read_answer(&write_answer(8, &addresses, Some(&[]))),
+            read_answer(&write_answer(8, &addresses, &Ok(Vec::new()))),
             Some((8, vec![(addresses[0], false), (addresses[1], false)]))
         );
-        // Where `ap run` can't list your host's addresses, each one is.
         assert_eq!(
-            read_answer(&write_answer(7, &addresses, None)),
-            Some((7, vec![(addresses[0], true), (addresses[1], true)]))
+            read_answer(&write_answer(3, &[], &Ok(Vec::new()))),
+            Some((3, vec![]))
         );
-        assert_eq!(read_answer(&write_answer(3, &[], None)), Some((3, vec![])));
         assert_eq!(read_answer(&[0, 0, 0, 1, 4, 1, 2]), None);
         assert_eq!(read_answer(&[0, 0, 0, 1, 5]), None);
+    }
+
+    // spec(NETWORK): When `ap` can't list your host's addresses, it counts each address that a name resolves to as one of them.
+    #[test]
+    fn where_your_host_s_addresses_can_t_be_listed_each_answered_one_is_yours() {
+        let addresses: Vec<IpAddr> = vec![
+            "93.184.215.14".parse().unwrap(),
+            "2606:4700::1111".parse().unwrap(),
+        ];
+        let failed = Err(io::Error::other("no list"));
+        assert_eq!(
+            read_answer(&write_answer(7, &addresses, &failed)),
+            Some((7, vec![(addresses[0], true), (addresses[1], true)]))
+        );
+    }
+
+    // spec(NETWORK): The local addresses are those that IANA's special-purpose address registries mark as not globally reachable, multicast addresses, and each address on one of your host's own interfaces at the time of the connection.
+    #[test]
+    fn your_host_s_addresses_include_its_loopback() {
+        let yours = yours().unwrap();
+        let loopback = Ipv4Addr::LOCALHOST.into();
+        assert!(yours.contains(&loopback), "{yours:?}");
+        // Where IPv6 is on, its loopback is listed too.
+        if std::net::UdpSocket::bind("[::1]:0").is_ok() {
+            assert!(yours.contains(&Ipv6Addr::LOCALHOST.into()), "{yours:?}");
+        }
     }
 
     /// Asks `localhost` on a link to [`answer_lookups`], reports a host,

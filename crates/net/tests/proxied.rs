@@ -728,7 +728,7 @@ fn local_addresses_are_what_iana_marks_not_globally_reachable_multicast_and_your
     }
 }
 
-// spec(NETWORK): An IPv6 address that carries an IPv4 address, as IPv4-mapped, IPv4-compatible, NAT64 (`64:ff9b::/96`), and 6to4 (`2002::/16`) addresses do, counts as that IPv4 address.
+// spec(NETWORK): An IPv6 address that carries an IPv4 address, as IPv4-mapped, IPv4-compatible, NAT64 (`64:ff9b::/96`), and 6to4 (`2002::/16`) addresses do, is local when that IPv4 address is.
 #[test]
 fn an_ipv6_address_that_carries_an_ipv4_address_counts_as_it() {
     let closed = network("NETWORK -\nNETWORK +updates.tool.dev\n");

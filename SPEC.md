@@ -805,8 +805,9 @@ session's log from then on, as `ap logs` prints it, and sends no input.
 - Where a host or URL rule, or a harness host, would allow a connection to
   a cloud metadata address that the default `-` denies, the rule is cloud
   metadata.
-- Where one would allow a connection to a local address that isn't cloud
-  metadata, and the default `-` denies it, the rule is a local address.
+- Where a host or URL rule, or a harness host, would allow a connection to
+  a local address that isn't cloud metadata, and the default `-` denies it,
+  the rule is a local address.
 - On a host with URL rules, the rule can also be the request path, or, for
   traffic that isn't HTTP, the host's URL rules.
 - On a host the proxy decrypts that has no URL rules, the rule for UDP that
@@ -3017,9 +3018,9 @@ special-purpose address registries mark as not globally reachable,
 multicast addresses, and each address on one of your host's own interfaces
 at the time of the connection. An IPv6 address that carries an IPv4
 address, as IPv4-mapped, IPv4-compatible, NAT64 (`64:ff9b::/96`), and 6to4
-(`2002::/16`) addresses do, counts as that IPv4 address. When `ap` can't
-list your host's addresses, it counts each address that a name resolves to
-as one of them.
+(`2002::/16`) addresses do, is local when that IPv4 address is. When `ap`
+can't list your host's addresses, it counts each address that a name
+resolves to as one of them.
 
 **Enforcement.**
 

@@ -184,12 +184,10 @@ fn no_milestone_is_named_once_every_step_passes() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_waived_sentence_is_not_a_gap() {
+    let spec = SPEC.replace("Zulu.", "<!-- waived: term -->\nZulu.");
     let root = repository(
         "waived",
-        &[
-            ("harness/ledger/3.toml", RECORD),
-            ("harness/waived.txt", "A\tZulu.\tnot a promise\n"),
-        ],
+        &[("harness/ledger/3.toml", RECORD), ("SPEC.md", &spec)],
     );
     let output = stdout(&gaps(&root, &[]));
     assert!(!output.contains("Zulu"), "{output}");

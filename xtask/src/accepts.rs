@@ -1893,24 +1893,42 @@ mod tests {
         assert_eq!(stack.journey_of(1, walked), (5, 6, true));
     }
 
-    /// Telling the supervisor that the proof waits for its place is the first
-    /// thing that the gate's part of a proof does.
-    #[test]
-    fn a_stack_where_both_prs_change_what_the_journey_reads_is_refused_before_the_gate() {
-        let levels: [&[(&str, &str)]; 2] = [
-            &[("harness/journey/a.txt", "a\n")],
-            &[("harness/journey/b.txt", "b\n")],
-        ];
-        let (tree, gated) = stack_of("stack-two-walkers", &levels);
+    /// Why `prove` refused the stack of `levels` before the gate. Telling the
+    /// supervisor that the proof waits for its place is the first thing that
+    /// the gate's part of a proof does.
+    fn refused(name: &str, levels: &[&[(&str, &str)]]) -> String {
+        let (tree, gated) = stack_of(name, levels);
         let pr = pull_request();
         let merging = merging(&pr, &gated);
         let telling = |_| -> Result<(), Problem> { Err(Problem("the gate started".to_string())) };
         let Err(Problem(refused)) = prove(&tree, &merging, &|_| {}, &telling) else {
             panic!("the stack was proven");
         };
+        refused
+    }
+
+    #[test]
+    fn a_stack_where_both_prs_change_what_the_journey_reads_is_refused_before_the_gate() {
+        let levels: [&[(&str, &str)]; 2] = [
+            &[("harness/journey/a.txt", "a\n")],
+            &[("harness/journey/b.txt", "b\n")],
+        ];
         assert_eq!(
-            refused,
+            refused("stack-two-walkers", &levels),
             "PRs 11 and 12 each change what the journey reads, so what the top of their stack measures can't be pinned on either. Prove them apart"
+        );
+    }
+
+    /// The journey reads neither package.
+    #[test]
+    fn a_stack_where_both_prs_can_change_a_budget_is_refused_before_the_gate() {
+        let levels: [&[(&str, &str)]; 2] = [
+            &[("crates/demo/src/lib.rs", "\n")],
+            &[("crates/other/src/lib.rs", "\n")],
+        ];
+        assert_eq!(
+            refused("stack-two-benchers", &levels),
+            "PRs 11 and 12 each can change a budget, so what the top of their stack measures can't be pinned on either. Prove them apart"
         );
     }
 }

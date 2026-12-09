@@ -398,10 +398,7 @@ fn relative(path: &Path) -> Vec<u8> {
         if part == Component::CurDir {
             continue;
         }
-        if !rel.is_empty() {
-            rel.push(b'/');
-        }
-        rel.extend_from_slice(part.as_os_str().as_encoded_bytes());
+        crate::pending::join(&mut rel, part.as_os_str().as_encoded_bytes());
     }
     rel
 }

@@ -312,7 +312,8 @@ impl<'a> Agent<'a> {
     ) -> Result<bool, git::Error> {
         let mut holds = false;
         for entry in self.entries(path, &tree)?.iter() {
-            let inner = beneath(path, &entry.name);
+            let mut inner = path.to_vec();
+            join(&mut inner, &entry.name);
             let removed = removed || self.records.deleted.contains(&inner);
             // As `left_at` does, this walks down from the root, so a path
             // costs time in its length, not its depth squared. As `verdict`
@@ -517,7 +518,8 @@ impl<'a> Agent<'a> {
         }
         let mut tree = Vec::new();
         for (name, head) in entries {
-            let inner = beneath(path, &name);
+            let mut inner = path.to_vec();
+            join(&mut inner, &name);
             // Git keeps no `.git`, and the agent's history comes as commits.
             let left = match name.eq_ignore_ascii_case(b".git") {
                 true => head,
@@ -535,15 +537,6 @@ impl<'a> Agent<'a> {
             return Ok(head);
         }
         Ok(Some((TREE, self.make(tree))))
-    }
-}
-
-/// The path of `name` in the directory `path`, or at the root when `path`
-/// is empty.
-pub(super) fn beneath(path: &[u8], name: &[u8]) -> Vec<u8> {
-    match path.is_empty() {
-        true => name.to_vec(),
-        false => [path, b"/", name].concat(),
     }
 }
 

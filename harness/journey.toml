@@ -60,7 +60,7 @@ commands = []
 [[milestone]]
 name = "Lint"
 summary = "Check an agent for wasted context and mistakes, without building it"
-commands = []
+commands = ["ap lint", "ap check"]
 
 [[milestone]]
 name = "Trace"

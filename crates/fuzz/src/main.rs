@@ -167,7 +167,7 @@ const TARGETS: [Target; 36] = [
                 "SEAL DEPLOY_TOKEN @deploy.example.com. visible\nSEAL NPM_TOKEN visible\n",
                 "SHARE . rw\nSHARE ./data /data\nSHARE ~/notes ro\nWORKDIR ~/app\n",
                 "PERSIST sessions\nPERMISSIONS -write:.husky\nPERMISSIONS +read:.env.example\n",
-                "PERMISSIONS -read:.env\nPORT 5173\nPORT 8080 9000\n",
+                "PERMISSIONS -read:.env\nPORT 5173\nPORT 8080 9000\nNETWORK +\n",
             ),
             // Network rules of each kind, secrets bound to hosts they allow,
             // and the agents this one may call.

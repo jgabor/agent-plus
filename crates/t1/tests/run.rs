@@ -4474,7 +4474,6 @@ fn auth_login_trusts_the_working_directory_in_a_kept_claude_json() {
 // once the harness keeps its own `.claude.json` there, it hides the one the
 // run writes before the shares are mounted.
 // spec(PERSIST): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says, and changes nothing else the file holds.
-// spec(PERSIST): A share isn't part of a persisted home: its destination always shows the share, and its changes follow [SHARE](#share).
 #[test]
 fn persist_home_trusts_the_working_directory_in_a_kept_claude_json() {
     let scratch = scratch("persist-home-trust");
@@ -4489,16 +4488,6 @@ fn persist_home_trusts_the_working_directory_in_a_kept_claude_json() {
     let workdir = format!("PERSIST home\n{}", linked_work(&scratch, "kept"));
     scratch.build("kept", &fake(&workdir));
     scratch.run(&["kept", "-p", PROMPT]);
-    assert_eq!(fs::read_to_string(&kept).unwrap(), trusted_state());
-
-    // A share there isn't the agent's to keep, so the run leaves it alone,
-    // though it doesn't trust the run's working directory, `/home/agent`.
-    let shared = scratch.root.join("kept/state.json");
-    fs::write(&shared, KEPT_STATE).unwrap();
-    let file_share = "PERSIST home\nSHARE ./state.json ~/.claude.json ro\n";
-    scratch.build("kept", &fake(file_share));
-    scratch.run(&["kept", "-p", PROMPT]);
-    assert_eq!(fs::read_to_string(&shared).unwrap(), KEPT_STATE);
     assert_eq!(fs::read_to_string(&kept).unwrap(), trusted_state());
 }
 

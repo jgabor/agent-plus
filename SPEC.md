@@ -1091,6 +1091,10 @@ result. What else each reports differs:
   gives one.
 - A file that a shell command changes, such as with `sed -i`, is in no
   `diff`.
+- Claude Code reports a subagent's tool calls, and not its text or its
+  reasoning.
+- A prompt that Claude Code gets during a turn waits for that turn to end,
+  so each `session/prompt` answers for its own turn.
 - When the harness ends a turn with an error and goes on running,
   `session/prompt` answers with an error that holds the harness's message,
   and the session takes the next prompt.

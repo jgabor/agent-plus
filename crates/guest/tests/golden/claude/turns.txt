@@ -1,0 +1,32 @@
+# Each prompt waits for the turn before it to end.
+host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"One"}]}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"One"}]},"parent_tool_use_id":null,"session_id":""}
+host> {"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Two"}]}}
+host> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Three"}]}}
+claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":900,"duration_api_ms":800,"num_turns":1,"result":"1","stop_reason":"end_turn","session_id":"9f0c","total_cost_usd":0.01,"uuid":"u1"}
+  to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Two"}]},"parent_tool_use_id":null,"session_id":""}
+# A cancel interrupts the turn, and ends the prompts that wait.
+host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
+  to host: {"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}
+  to claude: {"type":"control_request","request_id":"ap-1","request":{"subtype":"interrupt"}}
+claude> {"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":900,"duration_api_ms":800,"num_turns":1,"stop_reason":null,"session_id":"9f0c","total_cost_usd":0.01,"uuid":"u2","errors":["Request was aborted."]}
+  to host: {"jsonrpc":"2.0","id":2,"result":{"stopReason":"cancelled"}}
+# A cancel between turns has nothing to interrupt, and the host's other messages are nothing.
+host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
+host> {"jsonrpc":"2.0","id":8,"method":"session/close","params":{"sessionId":"s"}}
+host> {"jsonrpc":"2.0","id":9,"result":{"outcome":{"outcome":"cancelled"}}}
+host> not json
+# The host's input ends once what waits has reached Claude Code.
+host> {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Four"}]}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Four"}]},"parent_tool_use_id":null,"session_id":""}
+host> {"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Five"}]}}
+host>
+claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":900,"duration_api_ms":800,"num_turns":1,"result":"4","stop_reason":"end_turn","session_id":"9f0c","total_cost_usd":0.01,"uuid":"u3"}
+  to host: {"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Five"}]},"parent_tool_use_id":null,"session_id":""}
+  end
+# Once Claude Code's input has ended, nothing more reaches it.
+claude> {"type":"control_request","request_id":"r1","request":{"subtype":"elicitation","mcp_server_name":"notes","message":"Which folder?","mode":"form"}}
+claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":900,"duration_api_ms":800,"num_turns":1,"result":"5","stop_reason":"end_turn","session_id":"9f0c","total_cost_usd":0.01,"uuid":"u4"}
+  to host: {"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}

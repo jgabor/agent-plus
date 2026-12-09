@@ -3,7 +3,7 @@
 //! fake host, with no VM.
 
 use acp::{Content, Error, Id, Message, Notification, Request, VERSION};
-use guest::session::{Out, PassThrough};
+use guest::session::{Drive, Out, PassThrough};
 
 /// The driver's line for the harness.
 fn line(out: &Out) -> Message {
@@ -46,7 +46,7 @@ fn opened() -> PassThrough {
     };
     assert_eq!(protocol_version, VERSION);
     let Id::Number(id) = id else { panic!() };
-    let sent = driver.from_harness(&result(id, r#"{"protocolVersion":1}"#));
+    let sent = driver.harness_output(&result(id, r#"{"protocolVersion":1}"#));
     let [new] = &sent[..] else {
         panic!("{sent:?}");
     };
@@ -60,7 +60,7 @@ fn opened() -> PassThrough {
     assert_eq!(new.cwd, "/work");
     assert!(new.mcp_servers.is_empty());
     let Id::Number(id) = id else { panic!() };
-    let sent = driver.from_harness(&result(id, r#"{"sessionId":"harness"}"#));
+    let sent = driver.harness_output(&result(id, r#"{"sessionId":"harness"}"#));
     assert_eq!(sent, []);
     driver
 }
@@ -68,17 +68,17 @@ fn opened() -> PassThrough {
 #[test]
 fn the_host_s_prompts_wait_for_the_harness_s_session_and_then_name_it() {
     let (mut driver, _) = PassThrough::new("/work");
-    assert_eq!(driver.from_host(&prompt(7, "run", "first")), []);
+    assert_eq!(driver.host_message(&prompt(7, "run", "first")), []);
     let cancel = br#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"run"}}"#;
-    assert_eq!(driver.from_host(cancel), []);
-    let sent = driver.from_harness(&result(0, r#"{"protocolVersion":1}"#));
+    assert_eq!(driver.host_message(cancel), []);
+    let sent = driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
     assert!(matches!(&sent[..], [Out::Harness(_)]), "{sent:?}");
     // The answer comes in two parts, and its session opens once its line
     // ends.
     let answer = result(1, r#"{"sessionId":"harness"}"#);
     let (first, second) = answer.split_at(10);
-    assert_eq!(driver.from_harness(first), []);
-    let sent: Vec<_> = driver.from_harness(second).iter().map(line).collect();
+    assert_eq!(driver.harness_output(first), []);
+    let sent: Vec<_> = driver.harness_output(second).iter().map(line).collect();
     assert_eq!(
         sent,
         [
@@ -100,10 +100,10 @@ fn the_host_s_prompts_wait_for_the_harness_s_session_and_then_name_it() {
 fn the_end_of_the_host_s_input_reaches_the_harness_after_what_the_host_sent() {
     // Before the session opens, the end waits for it.
     let (mut driver, _) = PassThrough::new("/work");
-    assert_eq!(driver.from_host(&prompt(7, "run", "first")), []);
-    assert_eq!(driver.end(), []);
-    driver.from_harness(&result(0, r#"{"protocolVersion":1}"#));
-    let sent = driver.from_harness(&result(1, r#"{"sessionId":"harness"}"#));
+    assert_eq!(driver.host_message(&prompt(7, "run", "first")), []);
+    assert_eq!(driver.host_ended(), []);
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    let sent = driver.harness_output(&result(1, r#"{"sessionId":"harness"}"#));
     let [prompt, Out::End] = &sent[..] else {
         panic!("{sent:?}");
     };
@@ -112,12 +112,12 @@ fn the_end_of_the_host_s_input_reaches_the_harness_after_what_the_host_sent() {
         "{prompt:?}"
     );
     // Once it is open, the end comes at once.
-    assert_eq!(opened().end(), [Out::End]);
+    assert_eq!(opened().host_ended(), [Out::End]);
     // A session that couldn't open has ended the harness's input already.
     let (mut driver, _) = PassThrough::new("/work");
-    let sent = driver.from_harness(&result(0, r#"{"protocolVersion":2}"#));
+    let sent = driver.harness_output(&result(0, r#"{"protocolVersion":2}"#));
     assert!(matches!(&sent[..], [Out::Failed(_)]), "{sent:?}");
-    assert_eq!(driver.end(), []);
+    assert_eq!(driver.host_ended(), []);
 }
 
 #[test]
@@ -145,19 +145,19 @@ fn a_session_that_can_t_open_fails_and_drops_what_the_host_sent() {
         ),
     ] {
         let (mut driver, _) = PassThrough::new("/work");
-        assert_eq!(driver.from_host(&prompt(7, "run", "first")), []);
+        assert_eq!(driver.host_message(&prompt(7, "run", "first")), []);
         let sent: Vec<_> = answers
             .iter()
-            .flat_map(|a| driver.from_harness(a))
+            .flat_map(|a| driver.harness_output(a))
             .collect();
         let Some(Out::Failed(failed)) = sent.last() else {
             panic!("{sent:?}");
         };
         assert!(failed.starts_with(why), "{failed}");
         // What the host sends, before or after, goes nowhere.
-        assert_eq!(driver.from_host(&prompt(8, "run", "second")), []);
+        assert_eq!(driver.host_message(&prompt(8, "run", "second")), []);
         let update = br#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"harness","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}"#;
-        assert_eq!(driver.from_harness(&[&update[..], b"\n"].concat()), []);
+        assert_eq!(driver.harness_output(&[&update[..], b"\n"].concat()), []);
     }
 }
 
@@ -165,21 +165,21 @@ fn a_session_that_can_t_open_fails_and_drops_what_the_host_sent() {
 fn only_answers_to_what_the_harness_asked_reach_it() {
     let mut driver = opened();
     let answer = br#"{"jsonrpc":"2.0","id":"asked","result":{"outcome":{"outcome":"cancelled"}}}"#;
-    assert_eq!(driver.from_host(answer), []);
+    assert_eq!(driver.host_message(answer), []);
     let ask = r#"{"jsonrpc":"2.0","id":"asked","method":"session/request_permission","params":{"sessionId":"harness","toolCall":{"toolCallId":"call"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}}"#;
-    let sent = driver.from_harness(format!("{ask}\n").as_bytes());
+    let sent = driver.harness_output(format!("{ask}\n").as_bytes());
     assert_eq!(sent, [Out::Host(ask.as_bytes().to_vec())]);
-    let sent = driver.from_host(answer);
+    let sent = driver.host_message(answer);
     assert_eq!(
         sent.iter().map(line).collect::<Vec<_>>(),
         [acp::read(answer).unwrap()]
     );
     // Each question takes one answer.
-    assert_eq!(driver.from_host(answer), []);
+    assert_eq!(driver.host_message(answer), []);
     // Nor does the host's own request for anything but a prompt.
     let new =
         br#"{"jsonrpc":"2.0","id":9,"method":"session/new","params":{"cwd":"/","mcpServers":[]}}"#;
-    assert_eq!(driver.from_host(new), []);
+    assert_eq!(driver.host_message(new), []);
 }
 
 #[test]
@@ -199,7 +199,7 @@ fn the_harness_s_other_requests_are_refused_and_its_answers_to_none_dropped() {
             Error::INVALID_PARAMS,
         ),
     ] {
-        let sent = driver.from_harness(format!("{request}\n").as_bytes());
+        let sent = driver.harness_output(format!("{request}\n").as_bytes());
         let [refusal] = &sent[..] else {
             panic!("{sent:?}");
         };
@@ -216,11 +216,11 @@ fn the_harness_s_other_requests_are_refused_and_its_answers_to_none_dropped() {
     let mut output = result(7, r#"{"stopReason":"end_turn"}"#);
     output.extend(vec![b' '; acp::MAX_MESSAGE + 1]);
     output.extend(b"\n");
-    assert_eq!(driver.from_harness(&output), []);
-    let sent = driver.from_host(&prompt(7, "run", "next"));
+    assert_eq!(driver.harness_output(&output), []);
+    let sent = driver.host_message(&prompt(7, "run", "next"));
     assert_eq!(sent.len(), 1, "{sent:?}");
     let answer = result(7, r#"{"stopReason":"end_turn"}"#);
-    let sent = driver.from_harness(&answer);
+    let sent = driver.harness_output(&answer);
     assert_eq!(sent, [Out::Host(answer[..answer.len() - 1].to_vec())]);
 }
 
@@ -300,18 +300,23 @@ mod harness {
 
     impl Host {
         /// Runs a session of the harness at `harness` in `directory`, as the
-        /// Codex adapter starts its harness in its structured mode.
-        fn start(harness: &Path, directory: &Path) -> Host {
+        /// adapter whose harness `driver` drives starts its harness in its
+        /// structured mode: Claude Code's, or else Codex's.
+        fn start(harness: &Path, directory: &Path, driver: Driver) -> Host {
             let (channel, guest) = UnixStream::pair().unwrap();
             let mut command = Command::new(harness);
-            command
-                .args(["app-server", "--"])
-                .current_dir(directory)
-                .env_clear()
-                .env("CODEX_HOME", directory.join("configuration"));
+            command.current_dir(directory).env_clear();
+            match driver {
+                Driver::Claude => command
+                    .args(["-p", "--input-format", "stream-json", "--"])
+                    .env("CLAUDE_CONFIG_DIR", directory.join("configuration")),
+                Driver::PassThrough => command
+                    .args(["app-server", "--"])
+                    .env("CODEX_HOME", directory.join("configuration")),
+            };
             let cwd = directory.as_os_str().as_encoded_bytes().to_vec();
             let guest = thread::spawn(move || {
-                agent::session(command, &cwd, Driver::PassThrough, &mut Guest(guest), None)
+                agent::session(command, &cwd, driver, &mut Guest(guest), None)
             });
             let mut reader = channel.try_clone().unwrap();
             let (sender, reports) = mpsc::channel();
@@ -366,8 +371,18 @@ mod harness {
         fn turn(
             &mut self,
             prompt: &Id,
-            mut answer: impl FnMut() -> Outcome,
+            answer: impl FnMut() -> Outcome,
         ) -> (Vec<SessionUpdate>, Value) {
+            let (updates, result) = self.ended(prompt, answer);
+            (updates, result.unwrap())
+        }
+
+        /// What [`Host::turn`] gives, with the prompt's error if it has one.
+        fn ended(
+            &mut self,
+            prompt: &Id,
+            mut answer: impl FnMut() -> Outcome,
+        ) -> (Vec<SessionUpdate>, Result<Value, acp::Error>) {
             let mut updates = Vec::new();
             loop {
                 match self.message() {
@@ -382,7 +397,7 @@ mod harness {
                         self.send(&Message::Response { id, result });
                     }
                     Message::Response { id, result } if id == *prompt => {
-                        return (updates, result.unwrap());
+                        return (updates, result);
                     }
                     other => panic!("{other:?} after {updates:?}"),
                 }
@@ -460,7 +475,7 @@ mod harness {
     fn the_host_gets_a_turn_s_updates_questions_and_answer_and_the_harness_s_exit() {
         let (_turn, harness) = turn();
         let directory = empty_directory("turn");
-        let mut host = Host::start(&harness, &directory);
+        let mut host = Host::start(&harness, &directory, Driver::PassThrough);
         // The prompt may come before the harness's session opens, and then
         // waits for it.
         let prompt = host.prompt("ask to write it\nput it.txt yes\nask again");
@@ -494,7 +509,7 @@ mod harness {
     fn a_prompt_sent_with_the_end_of_the_host_s_input_is_answered_before_the_harness_ends() {
         let (_turn, harness) = turn();
         let directory = empty_directory("end");
-        let mut host = Host::start(&harness, &directory);
+        let mut host = Host::start(&harness, &directory, Driver::PassThrough);
         // The end may come before the harness's session opens, and then
         // waits for the prompt to reach it.
         let prompt = host.prompt("put it.txt yes");
@@ -522,7 +537,7 @@ mod harness {
     fn the_harness_s_requests_for_files_terminals_and_anything_else_never_reach_the_host() {
         let (_turn, harness) = turn();
         let directory = empty_directory("refused");
-        let mut host = Host::start(&harness, &directory);
+        let mut host = Host::start(&harness, &directory, Driver::PassThrough);
         let requests = [
             r#"fs/read_text_file {"sessionId":"fake-1","path":"/etc/hostname"}"#,
             r#"fs/write_text_file {"sessionId":"fake-1","path":"it.txt","content":"no"}"#,
@@ -545,6 +560,44 @@ mod harness {
             .collect();
         assert_eq!(said(&updates), refused);
         assert!(!directory.join("it.txt").exists());
+        assert_eq!(host.end(), [ToHost::Exited(0)]);
+    }
+
+    /// Claude Code's driver, with the fake harness in Claude Code's
+    /// structured mode, which speaks `stream-json`.
+    #[test]
+    fn claude_code_s_driver_takes_turns_of_a_harness_that_speaks_stream_json() {
+        let (_turn, harness) = turn();
+        let directory = empty_directory("claude");
+        let mut host = Host::start(&harness, &directory, Driver::Claude);
+        let prompt = host.prompt("ask to write it\nput it.txt yes\nask again");
+        let mut answers = ["allow_once", "reject_once"].into_iter();
+        let (updates, result) = host.turn(&prompt, || {
+            Outcome::Selected(answers.next().expect("two questions").to_string())
+        });
+        assert_eq!(stop_reason(&result), "end_turn");
+        assert_eq!(answers.next(), None);
+        let Some(SessionUpdate::AgentMessage(Content::Text(report))) = updates.first() else {
+            panic!("{updates:?}");
+        };
+        let shown = format!("\"directory\":\"{}\"", directory.display());
+        assert!(report.contains(&shown), "{report}");
+        assert_eq!(
+            said(&updates),
+            ["allowed to write it\n", "", "rejected again\n"]
+        );
+        assert!(directory.join("it.txt").exists());
+
+        // A step that fails ends the turn with the harness's error, and the
+        // session takes the next prompt.
+        let prompt = host.prompt("delete absent.txt");
+        let (_, result) = host.ended(&prompt, || panic!("no question"));
+        let failed = result.unwrap_err().message;
+        assert!(failed.contains("couldn't delete absent.txt"), "{failed}");
+        let prompt = host.prompt("put two.txt yes");
+        let (_, result) = host.turn(&prompt, || panic!("no question"));
+        assert_eq!(stop_reason(&result), "end_turn");
+        assert!(directory.join("two.txt").exists());
         assert_eq!(host.end(), [ToHost::Exited(0)]);
     }
 }

@@ -12,10 +12,20 @@
 )]
 
 use std::fs;
+use std::io::{self, BufRead, BufReader, PipeWriter, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+use std::sync::mpsc::{self, Receiver};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use acp::{AgentInfo, Error, RunInfo};
 use agentfile::Mode;
+use ap::session::Session;
+use control::{Host, Start, Started};
+use extensions::json::{self, Value};
+use t1::guest_binary;
 
 mod common;
 use common::{
@@ -370,6 +380,235 @@ fn claude_code_runs_a_tool_in_the_guest() {
         .filter(|request| request.contains(r#""type":"tool_result""#))
         .collect();
     assert_eq!(results.len(), 1, "{shown}{kept:?}");
+}
+
+// The fake model calls `Bash` until it has a tool's result, so the first
+// turn calls it, and the second, whose history holds that result, doesn't.
+// spec(ap acp): In a session (see [Sessions](#sessions)), the adapter drives its harness through the harness's own structured mode, and translates what the harness writes into ACP's messages.
+// spec(ap acp): Both harnesses report the agent's text, a tool call's start, and its result.
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
+    let scratch = Scratch::new("claude-session");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let pin = pin("claude");
+    scratch.build(
+        "claude",
+        &format!(
+            "AGENT claude:{}\nOS minimal\nMODE ask\nAUTH key\n\
+             ENV ANTHROPIC_BASE_URL https://host.ap.internal:{port}\n{UPSTREAM_LINES}",
+            pin.version
+        ),
+        &pin.lock,
+    );
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let mut command = scratch.command(&guest_binary::ap());
+    command
+        .env("SSL_CERT_FILE", upstream.join("ca.pem"))
+        .env("UPSTREAM", "unused")
+        .env("ANTHROPIC_API_KEY", FAKE_KEY);
+    let mut client = Client::start(command);
+    let params = format!(
+        r#"{{"cwd":{},"mcpServers":[],"_meta":{{"ap/agent":"claude"}}}}"#,
+        json::string(project.to_str().unwrap()),
+    );
+    let id = client.request("session/new", &params);
+    let started = client.answer(id).1;
+    let session = at(&started, &["result", "sessionId"]).unwrap_or_else(|| panic!("{started:?}"));
+
+    let (first, reason) = client.turn(&session, "Run the tool.");
+    assert_eq!(reason, "end_turn", "{first:?}");
+    // Claude Code may ask while it reports the call, or after. The call
+    // ends only once it is allowed, and the model's text comes last.
+    let order = kinds(&first);
+    let place = |kind: &str| order.iter().position(|given| given == kind);
+    let places = (
+        place("tool_call"),
+        place("session/request_permission"),
+        place("tool_call_update"),
+    );
+    let (Some(call), Some(asked), Some(ended)) = places else {
+        panic!("{first:?}");
+    };
+    assert!(call < ended && asked < ended, "{order:?}");
+    assert_eq!(order.len(), 4, "{first:?}");
+    assert_eq!(order[3], "agent_message_chunk", "{first:?}");
+    let (call, asked, ended) = (&first[call], &first[asked], &first[ended]);
+    let title = at(call, &["params", "update", "title"]);
+    assert_eq!(title.as_deref(), Some("echo the tool ran > tool-ran"));
+    let id = at(call, &["params", "update", "toolCallId"]);
+    assert_eq!(at(asked, &["params", "toolCall", "toolCallId"]), id);
+    let options = asked.get("params").and_then(|params| params.get("options"));
+    let options = options.and_then(Value::as_array).unwrap_or_default();
+    let options: Vec<String> = (options.iter())
+        .filter_map(|option| at(option, &["optionId"]))
+        .collect();
+    assert!(options.contains(&"allow_once".to_owned()), "{options:?}");
+    assert!(options.contains(&"reject_once".to_owned()), "{options:?}");
+    assert_eq!(at(ended, &["params", "update", "toolCallId"]), id);
+    let status = at(ended, &["params", "update", "status"]);
+    assert_eq!(status.as_deref(), Some("completed"), "{first:?}");
+    let text = at(&first[3], &["params", "update", "content", "text"]);
+    assert_eq!(text.as_deref(), Some("done"));
+    // The tool ran once it was allowed, in the copy of the session's `cwd`.
+    let wrote = scratch.ap(&["exec", &session, "cat", "/home/agent/project/tool-ran"]);
+    assert_eq!(wrote.stdout, b"the tool ran\n", "{wrote:?}");
+
+    let (second, reason) = client.turn(&session, "Say that it's done.");
+    assert_eq!(reason, "end_turn", "{second:?}");
+    assert_eq!(kinds(&second), ["agent_message_chunk"], "{second:?}");
+    let text = at(&second[0], &["params", "update", "content", "text"]);
+    assert_eq!(text.as_deref(), Some("done"));
+}
+
+/// What the control API needs of your host, to start one session, whose
+/// run this command starts with the static `ap`.
+struct OneSession(Mutex<Option<Command>>);
+
+impl Host for OneSession {
+    type Run = Session;
+
+    fn agents(&self) -> Vec<AgentInfo> {
+        Vec::new()
+    }
+
+    fn runs(&self) -> Vec<RunInfo> {
+        Vec::new()
+    }
+
+    fn start(&self, start: &Start) -> Result<Started<Session>, Error> {
+        let command = self.0.lock().unwrap().take().ok_or_else(|| Error {
+            code: Error::INTERNAL,
+            message: "this host starts one session".to_owned(),
+            data: None,
+        })?;
+        ap::session::start(command, start)
+    }
+
+    fn warn(&self, warning: &str) {
+        eprintln!("{warning}");
+    }
+}
+
+/// A client of the control API, served on a thread of its own, which
+/// answers each question with `allow_once`.
+struct Client {
+    to_server: Option<PipeWriter>,
+    lines: Receiver<String>,
+    server: Option<JoinHandle<()>>,
+    sent: i64,
+}
+
+impl Client {
+    /// A client that has sent `initialize`, and read its answer, whose
+    /// session's run `command` starts.
+    fn start(command: Command) -> Client {
+        let (from_client, to_server) = io::pipe().unwrap();
+        let (from_server, to_client) = io::pipe().unwrap();
+        let host = OneSession(Mutex::new(Some(command)));
+        let server = thread::spawn(move || control::serve(&host, None, from_client, to_client));
+        let (lines, received) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(from_server).lines() {
+                if lines.send(line.unwrap()).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut client = Client {
+            to_server: Some(to_server),
+            lines: received,
+            server: Some(server),
+            sent: 0,
+        };
+        let initialize = client.request("initialize", r#"{"protocolVersion":1}"#);
+        client.answer(initialize);
+        client
+    }
+
+    fn send(&mut self, line: &str) {
+        writeln!(self.to_server.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    /// Sends a request for `method` with `params`, and returns its ID.
+    fn request(&mut self, method: &str, params: &str) -> i64 {
+        self.sent += 1;
+        let line = format!(
+            r#"{{"jsonrpc":"2.0","id":{},"method":"{method}","params":{params}}}"#,
+            self.sent
+        );
+        self.send(&line);
+        self.sent
+    }
+
+    /// The messages from the server before the answer to the request `id`,
+    /// with each question answered, and the answer.
+    fn answer(&mut self, id: i64) -> (Vec<Value>, Value) {
+        let mut before = Vec::new();
+        loop {
+            let line = self.lines.recv_timeout(STARTS_WITHIN);
+            let line = line.expect("the server's next line");
+            let message = json::parse(&line).unwrap_or_else(|| panic!("not JSON: {line}"));
+            let method = message.get("method").and_then(Value::as_str);
+            match (message.get("id"), method) {
+                (Some(Value::Number(answered)), None) if *answered == id.to_string() => {
+                    return (before, message);
+                }
+                (Some(asked), Some("session/request_permission")) => {
+                    let asked = json::line(asked).unwrap();
+                    self.send(&format!(
+                        r#"{{"jsonrpc":"2.0","id":{asked},"result":{{"outcome":{{"outcome":"selected","optionId":"allow_once"}}}}}}"#
+                    ));
+                }
+                _ => {}
+            }
+            before.push(message);
+        }
+    }
+
+    /// Takes a turn of `session` with `text`, and returns its updates and
+    /// questions, and its stop reason.
+    fn turn(&mut self, session: &str, text: &str) -> (Vec<Value>, String) {
+        let params = format!(
+            r#"{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}"#,
+            json::string(session),
+            json::string(text),
+        );
+        let id = self.request("session/prompt", &params);
+        let (before, answer) = self.answer(id);
+        let reason = at(&answer, &["result", "stopReason"]);
+        (before, reason.unwrap_or_else(|| panic!("{answer:?}")))
+    }
+}
+
+impl Drop for Client {
+    /// Hangs up, which stops the session's run, and waits for the server,
+    /// which returns once the run has ended.
+    fn drop(&mut self) {
+        drop(self.to_server.take());
+        if let Some(server) = self.server.take() {
+            let _ = server.join();
+        }
+    }
+}
+
+/// The string at `path` in `value`.
+fn at(value: &Value, path: &[&str]) -> Option<String> {
+    let found = path.iter().try_fold(value, |value, name| value.get(name))?;
+    found.as_str().map(str::to_owned)
+}
+
+/// The kind of each update of `messages`, and the method of each other one.
+fn kinds(messages: &[Value]) -> Vec<String> {
+    (messages.iter())
+        .map(|message| {
+            (at(message, &["params", "update", "sessionUpdate"]))
+                .or_else(|| at(message, &["method"]))
+                .unwrap_or_default()
+        })
+        .collect()
 }
 
 #[test]

@@ -4,15 +4,17 @@
 //! [`ToHost::Acp`].
 //!
 //! A driver passes them between the host and the harness, and does no I/O
-//! itself. [`PassThrough`] drives a harness that speaks ACP itself, on its
-//! standard input and output, one message to a line. The guest agent is
-//! that harness's ACP client: it sends `initialize` and `session/new`
-//! itself, with the run's working directory as `cwd`, and offers the
-//! harness no files and no terminals, which an `initialize` without the
-//! client's capabilities says. What the host sends waits until the
-//! harness's session is open.
+//! itself. [`start`] makes the one that a [`Driver`] names. [`Claude`]
+//! drives Claude Code, as its module says.
 //!
-//! Then the driver passes the host's prompts and cancels to the harness,
+//! [`PassThrough`] drives a harness that speaks ACP itself, on its standard
+//! input and output, one message to a line. It is that harness's ACP
+//! client: it sends `initialize` and `session/new` itself, with the run's
+//! working directory as `cwd`, and offers the harness no files and no
+//! terminals, which an `initialize` without the client's capabilities says.
+//! What the host sends waits until the harness's session is open.
+//!
+//! Then it passes the host's prompts and cancels to the harness,
 //! each for the harness's session, and the host's answer to each of the
 //! harness's permission requests. When the host's input ends, so does the
 //! harness's, once what the host sent has reached it. It passes to the
@@ -24,10 +26,34 @@
 //! [`ToGuest::Acp`]: crate::protocol::ToGuest::Acp
 //! [`ToHost::Acp`]: crate::protocol::ToHost::Acp
 
+use crate::claude::Claude;
+use crate::protocol::Driver;
 use acp::{
     Answer, Error, Id, MAX_MESSAGE, Message, Method, NewSession, Notification, Refusal, Request,
     VERSION, Value,
 };
+
+/// What each side of a session sends a driver, and what that sends.
+pub trait Drive {
+    /// What a message from the host sends.
+    fn host_message(&mut self, message: &[u8]) -> Vec<Out>;
+    /// What the end of the host's input sends.
+    fn host_ended(&mut self) -> Vec<Out>;
+    /// What the harness's output sends, in whatever parts it comes.
+    fn harness_output(&mut self, output: &[u8]) -> Vec<Out>;
+}
+
+/// The driver that `driver` names, for a session whose working directory
+/// is `cwd`, and what it sends first.
+pub fn start(driver: Driver, cwd: &str) -> (Box<dyn Drive>, Vec<Out>) {
+    match driver {
+        Driver::PassThrough => {
+            let (driver, sent) = PassThrough::new(cwd);
+            (Box::new(driver), sent)
+        }
+        Driver::Claude => (Box::new(Claude::new()), Vec::new()),
+    }
+}
 
 /// What a driver sends, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,9 +80,7 @@ pub struct PassThrough {
     /// The IDs of the harness's permission requests that the host hasn't
     /// answered.
     asked: Vec<Id>,
-    /// The harness's output since its last line feed, or `None` while the
-    /// rest of a line too long to be a message is skipped.
-    line: Option<Vec<u8>>,
+    lines: Lines,
     /// Whether the host's input has ended.
     ended: bool,
 }
@@ -87,7 +111,7 @@ impl PassThrough {
             held: Vec::new(),
             prompts: Vec::new(),
             asked: Vec::new(),
-            line: Some(Vec::new()),
+            lines: Lines::new(),
             ended: false,
         };
         let initialize = Message::Request {
@@ -98,9 +122,10 @@ impl PassThrough {
         };
         (driver, to_harness(&initialize).into_iter().collect())
     }
+}
 
-    /// What a message from the host sends.
-    pub fn from_host(&mut self, message: &[u8]) -> Vec<Out> {
+impl Drive for PassThrough {
+    fn host_message(&mut self, message: &[u8]) -> Vec<Out> {
         let session = match &self.stage {
             Stage::Open(session) => session.clone(),
             Stage::Initializing | Stage::Opening => {
@@ -151,12 +176,11 @@ impl PassThrough {
         sent.into_iter().collect()
     }
 
-    /// What the end of the host's input sends: the end of the harness's,
-    /// at once, or once its session opens and what the host sent reaches
-    /// it. A session that can't open has ended the harness's input already,
-    /// and a harness that never answers keeps its input until the host
-    /// stops the run.
-    pub fn end(&mut self) -> Vec<Out> {
+    /// The end of the harness's input, at once, or once its session opens
+    /// and what the host sent reaches it. A session that can't open has
+    /// ended the harness's input already, and a harness that never answers
+    /// keeps its input until the host stops the run.
+    fn host_ended(&mut self) -> Vec<Out> {
         self.ended = true;
         match self.stage {
             Stage::Open(_) => vec![Out::End],
@@ -164,29 +188,13 @@ impl PassThrough {
         }
     }
 
-    /// What the harness's output sends, in whatever parts it comes.
-    pub fn from_harness(&mut self, mut output: &[u8]) -> Vec<Out> {
-        let mut sent = Vec::new();
-        while !output.is_empty() {
-            let end = output.iter().position(|byte| *byte == b'\n');
-            let (part, rest) = output.split_at(end.unwrap_or(output.len()));
-            if let Some(line) = &mut self.line {
-                match line.len() + part.len() > MAX_MESSAGE {
-                    true => self.line = None,
-                    false => line.extend_from_slice(part),
-                }
-            }
-            output = rest;
-            if let Some((_, rest)) = output.split_first() {
-                output = rest;
-                if let Some(line) = self.line.replace(Vec::new()) {
-                    sent.extend(self.message(&line));
-                }
-            }
-        }
-        sent
+    fn harness_output(&mut self, output: &[u8]) -> Vec<Out> {
+        let lines = self.lines.split(output);
+        lines.iter().flat_map(|line| self.message(line)).collect()
     }
+}
 
+impl PassThrough {
     /// What one message from the harness sends.
     fn message(&mut self, bytes: &[u8]) -> Vec<Out> {
         let open = matches!(self.stage, Stage::Open(_));
@@ -254,7 +262,7 @@ impl PassThrough {
                         self.stage = Stage::Open(session_id);
                         let held = std::mem::take(&mut self.held);
                         let mut sent: Vec<Out> = (held.iter())
-                            .flat_map(|message| self.from_host(message))
+                            .flat_map(|message| self.host_message(message))
                             .collect();
                         sent.extend(self.ended.then_some(Out::End));
                         sent
@@ -312,6 +320,43 @@ impl PassThrough {
     }
 }
 
+/// A harness's output, cut into lines. A line longer than an ACP message
+/// is skipped, so a driver never holds more than one message's bytes.
+pub(crate) struct Lines {
+    /// The output since its last line feed, or `None` while the rest of a
+    /// line that is too long is skipped.
+    line: Option<Vec<u8>>,
+}
+
+impl Lines {
+    pub(crate) fn new() -> Lines {
+        Lines {
+            line: Some(Vec::new()),
+        }
+    }
+
+    /// Each line that `output` ends, without its line feed.
+    pub(crate) fn split(&mut self, mut output: &[u8]) -> Vec<Vec<u8>> {
+        let mut lines = Vec::new();
+        while !output.is_empty() {
+            let end = output.iter().position(|byte| *byte == b'\n');
+            let (part, rest) = output.split_at(end.unwrap_or(output.len()));
+            if let Some(line) = &mut self.line {
+                match line.len() + part.len() > MAX_MESSAGE {
+                    true => self.line = None,
+                    false => line.extend_from_slice(part),
+                }
+            }
+            output = rest;
+            if let Some((_, rest)) = output.split_first() {
+                output = rest;
+                lines.extend(self.line.replace(Vec::new()));
+            }
+        }
+        lines
+    }
+}
+
 /// `message` as a line for the harness, or nothing if it is too long to
 /// write.
 fn to_harness(message: &Message) -> Option<Out> {
@@ -320,7 +365,7 @@ fn to_harness(message: &Message) -> Option<Out> {
 }
 
 /// `message` for the host, or nothing if it is too long to write.
-fn to_host(message: &Message) -> Option<Out> {
+pub(crate) fn to_host(message: &Message) -> Option<Out> {
     Some(Out::Host(message.write().ok()?.into_bytes()))
 }
 

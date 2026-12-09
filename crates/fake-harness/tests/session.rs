@@ -39,9 +39,8 @@ struct Harness {
 }
 
 impl Harness {
-    /// Starts the harness as the Claude Code adapter starts its own in its
-    /// structured mode, in a directory of its own, with nothing of yours
-    /// in its environment.
+    /// Starts the harness with `arguments`, in a directory of its own, with
+    /// nothing of yours in its environment.
     fn start(directory: &Path, arguments: &[&str]) -> Harness {
         let mut child = Command::new(env!("CARGO_BIN_EXE_fake-harness"))
             .args(arguments)
@@ -74,7 +73,7 @@ impl Harness {
     fn open(directory: &Path) -> (Harness, String, PathBuf) {
         let work = directory.join("work");
         fs::create_dir(&work).unwrap();
-        let mut harness = Harness::start(directory, &["-p", "--input-format", "stream-json", "--"]);
+        let mut harness = Harness::start(directory, &["app-server", "--"]);
         let initialize = Request::Initialize {
             protocol_version: acp::VERSION,
         };

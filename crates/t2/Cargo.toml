@@ -6,8 +6,12 @@ license.workspace = true
 publish.workspace = true
 
 [dev-dependencies]
+# The control API's client and server, for the check of a session.
+acp = { path = "../acp" }
 agentfile = { path = "../agentfile" }
 ap = { path = "../ap" }
+control = { path = "../control" }
+extensions = { path = "../extensions" }
 guest = { path = "../guest" }
 t1 = { path = "../t1" }
 

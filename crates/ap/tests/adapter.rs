@@ -270,6 +270,79 @@ fn each_mode_is_set_on_the_command_line() {
     golden("mode.txt", lines.as_bytes());
 }
 
+// spec(ap acp): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it |
+#[test]
+fn a_session_asks_claude_code_for_its_questions_and_its_thinking() {
+    let arguments = claude::session_arguments("2.1.94");
+    for pair in [
+        ["--permission-prompt-tool", "stdio"],
+        ["--thinking-display", "summarized"],
+        ["--input-format", "stream-json"],
+        ["--output-format", "stream-json"],
+    ] {
+        assert!(
+            arguments.windows(2).any(|given| given == pair),
+            "{pair:?} in {arguments:?}"
+        );
+    }
+}
+
+// 2.1.92's `cli.js` has no `--thinking-display`, which 2.1.94's defines,
+// and no 2.1.93 was published.
+#[test]
+fn a_session_of_claude_code_before_its_thinking_display_asks_for_none() {
+    for version in ["2.0.45", "2.1.92"] {
+        let arguments = claude::session_arguments(version);
+        assert!(
+            !arguments.contains(&"--thinking-display".to_owned()),
+            "{version}: {arguments:?}"
+        );
+        assert!(
+            (arguments.windows(2)).any(|given| given == ["--permission-prompt-tool", "stdio"]),
+            "{version}: {arguments:?}"
+        );
+    }
+}
+
+// spec(ap acp): The adapter turns on neither harness's plan tool.
+#[test]
+fn neither_harness_gets_its_plan_tool() {
+    // Claude Code turns `TodoWrite` and its task tools on for every model
+    // with this variable, and Codex turns `update_plan` on with
+    // `tools.update_plan.enabled`.
+    let mut given = claude::session_arguments("2.1.323").join(" ");
+    for version in VERSIONS {
+        for mode in MODES {
+            let arguments = claude::arguments(version, Some("opus"), Some(Effort::High), mode);
+            given.push_str(&arguments.join(" "));
+            for (path, content) in claude::files(&[b"Be brief".to_vec()], mode) {
+                given.push_str(&format!("{path} {}", String::from_utf8_lossy(&content)));
+            }
+        }
+        for (name, value) in claude::environment(version, Some(Effort::High)) {
+            given.push_str(&format!("{name}={value}"));
+        }
+    }
+    assert!(!given.contains("CLAUDE_CODE_ENABLE_TODO_TOOLS"), "{given}");
+    let mut given = String::new();
+    for version in CODEX_VERSIONS {
+        for mode in MODES {
+            for interactive in [false, true] {
+                let arguments = codex::arguments(version, None, None, mode, interactive);
+                given.push_str(&arguments.join(" "));
+            }
+            given.push_str(&codex::workspace(&["/work"], mode).join(" "));
+        }
+    }
+    for (path, content) in codex::files(&[b"Be brief".to_vec()]) {
+        given.push_str(&format!("{path} {}", String::from_utf8_lossy(&content)));
+    }
+    for (name, value) in codex::environment() {
+        given.push_str(&format!("{name}={value}"));
+    }
+    assert!(!given.contains("update_plan"), "{given}");
+}
+
 // spec(MODE): The default is `auto`.
 #[test]
 fn an_agentfile_without_mode_starts_in_auto() {

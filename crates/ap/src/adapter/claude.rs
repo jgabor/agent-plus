@@ -21,7 +21,8 @@
 //! | 2.1.38 to 2.1.110 | `--effort` | `low`, `medium`, `high`, `max` |
 //! | 2.1.111 on | `--effort` | and `xhigh` |
 //!
-//! `--permission-mode` takes `auto` from 2.1.71.
+//! `--permission-mode` takes `auto` from 2.1.71, and a session asks for a
+//! summary of the model's thinking with `--thinking-display` from 2.1.94.
 
 use std::collections::BTreeMap;
 
@@ -200,6 +201,9 @@ const EFFORT_FROM: [u64; 3] = [2, 1, 38];
 const XHIGH_FROM: [u64; 3] = [2, 1, 111];
 /// The first version whose `--permission-mode` takes `auto`.
 const AUTO_FROM: [u64; 3] = [2, 1, 71];
+/// The first version that has `--thinking-display`. 2.1.92 has none, and
+/// no 2.1.93 was published.
+const THINKING_DISPLAY_FROM: [u64; 3] = [2, 1, 94];
 
 /// The files the adapter puts in the configuration layer, by guest path, in
 /// path order: `SYSTEM`'s values in [`INSTRUCTIONS`], if there are any, then
@@ -459,6 +463,30 @@ fn json_object(table: &BTreeMap<String, String>) -> String {
         .map(|(key, value)| format!("        {}: {}", json_string(key), json_string(value)))
         .collect();
     format!("{{\n{}\n      }}", members.join(",\n"))
+}
+
+/// The arguments that start Claude Code `version_text` in its structured
+/// mode, for a session, as SPEC.md's `ap acp` says. Claude Code then takes
+/// one user message after another in `stream-json` on its input, and writes
+/// `stream-json` on its output, with its questions about tool calls, and,
+/// from [`THINKING_DISPLAY_FROM`], a summary of the model's thinking, which
+/// the API leaves out otherwise for Opus 4.7 and later. They turn on no plan
+/// tool.
+pub fn session_arguments(version_text: &str) -> Vec<String> {
+    let mut arguments = vec![
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-prompt-tool",
+        "stdio",
+    ];
+    if version(version_text).as_slice() >= THINKING_DISPLAY_FROM.as_slice() {
+        arguments.extend(["--thinking-display", "summarized"]);
+    }
+    arguments.into_iter().map(str::to_owned).collect()
 }
 
 /// The arguments that point Claude Code at [`MCP_CONFIG`]. Claude Code

@@ -381,7 +381,7 @@ far v0.1.0 is, and it updates every night.
   compositor, Chromium, and computer-use tools) with a native window, the
   control API with its ACP bridge, the built-in MCP server for agents
   calling agents, and run transcripts with their tokens and cost. `ap lint`
-  and `ap check`, which find wasted context and mistakes before a build.
+  and `ap check` find wasted context and mistakes before a build.
 - **Next:** Windows, Claude Desktop as a harness, running inside the
   agent's VM, the remote viewer, registries (`ap push` and `ap pull`), and
   approval on first run for pulled images.

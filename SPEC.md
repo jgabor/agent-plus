@@ -685,15 +685,15 @@ $ echo $?
 0
 ```
 
-**Findings.**
+How it prints what it finds:
 
 - A finding is an error or a warning, on one line of standard error. An
   error reads `<file>:<line>: <message>`, and a warning reads
   `<file>:<line>: warning: <message>`, as `ap build` prints them.
 - `<file>` is the Agentfile, as `ap fmt` shows its path. `<line>` is the
   line of the instruction that brought in what the finding is about.
-- A finding about a file that an instruction reads, such as a `SYSTEM` file
-  or a skill's `SKILL.md`, names that file in its message.
+- A message names what its finding is about: the `SYSTEM` text, a skill, or
+  lines of a file, such as a `SYSTEM` file.
 - A finding about two things has the line of the later one, and its message
   names the other.
 - Every finding of a rule is a warning, and its message starts with the
@@ -719,7 +719,7 @@ $ echo $?
   `ap build` reports, such as a name used twice, or a component that the
   harness doesn't take.
 
-**What it reads.**
+What it reads:
 
 - `ap lint` reads the Agentfile and `Agentfile.lock`, each `SYSTEM` and
   `PROMPT` value and the file that a bare path names, and each `SKILL`,
@@ -731,19 +731,21 @@ $ echo $?
 - It reads a host path outside the build context only when the Agentfile's
   stored approval covers it, and a source that needs your git credentials
   only when that approval covers them.
-- It reads each file only up to a fixed size. A `SYSTEM` file or a
-  `SKILL.md` past that size gets the finding of its size rule, and no other.
+- It reads each file only up to a fixed size.
+- A `SYSTEM` file or a `SKILL.md` past that size gets one finding of its
+  size rule, which says that the file is past the size, and no other
+  finding. Any other file past that size is not checked.
 - A rule that depends on the harness's version uses the version that
   `Agentfile.lock` records, or with no lockfile, the version that `AGENT`
   names when that is exact.
 - It never asks for approval, fetches, resolves a ref, starts `git` or a VM,
   or connects to a host.
-- It reads no secret's value, and no host variable that an `ENV` value
-  reads.
+- It reads no secret's value, no credential that `AUTH` reads, and no host
+  variable that an `ENV` value reads.
 - It writes nothing, so the directory, `Agentfile.lock`, the store, and the
   download cache stay as they were.
 
-**Not checked.**
+What it can't read:
 
 - What `ap lint` can't read as above gets a warning whose message starts
   with `not checked:` and says why.
@@ -757,7 +759,7 @@ $ echo $?
 - One thing gets one `not checked` warning, however many rules needed it.
 - Like every warning, it makes `ap lint --strict` exit 1.
 
-**Rules.**
+Its rules:
 
 | Rule | It flags | Source of its limit |
 |---|---|---|
@@ -772,8 +774,8 @@ $ echo $?
 - `duplicate-text` and `rule-conflict` read the `SYSTEM` text and the body
   of each skill that the harness takes, because those can be in one context
   together.
-- A line is negative when it starts with `never`, `do not`, `don't`, or
-  `must not`. A negative line contradicts another line when the rest of it
+- A line is negative when its first words are `never`, `do not`, `don't`,
+  or `must not`. A negative line contradicts another line when the rest of it
   is that line, or that line without a leading `always`, `must`, or `do`.
 - `rule-conflict` compares lines in lowercase, without list markers and end
   punctuation, and outside code fences, so `Never use tabs.` contradicts
@@ -796,14 +798,17 @@ START  ON USE  LINE  WHAT
    95    1730     9  skill pdf-forms
     -       -    11  MCP github, tools not counted
   640       -     -  ap's own tools
- 6033                total at start, without the harness's own prompt and tools
+ 6033                total at start, estimated, without the harness's own prompt and tools
 ```
 
+- The table's columns are `START`, `ON USE`, `LINE`, and `WHAT`, in that
+  order.
 - `START` is what the harness loads when a session begins, and `ON USE` is
-  what it loads only when the agent uses the part.
+  what it loads only when the agent uses the part. `LINE` is the line of the
+  part's instruction, and `WHAT` names the part.
 - The table has a row for each part that the harness takes, in the order of
-  their lines: the `SYSTEM` text, a `PROMPT`, each skill, command, and
-  subagent, and each MCP server.
+  their lines, then of their names: the `SYSTEM` text, a `PROMPT`, each
+  skill, command, and subagent, and each MCP server.
 - A part that the harness doesn't take, such as a command under
   `AGENT codex`, has no row.
 - An MCP server's row counts nothing, and says that its tools aren't
@@ -811,8 +816,8 @@ START  ON USE  LINE  WHAT
 - After the parts comes a row for the tools of `ap`'s own server. It counts
   the tools that the server offers this agent, and is missing when the
   server offers none (see [MCP](#mcp)).
-- The last row is the total of `START`, and says that it leaves out the
-  harness's own prompt and tools.
+- The last row is the total of `START`. It says that the counts are
+  estimates, and that they leave out the harness's own prompt and tools.
 - A cell with nothing to count holds `-`.
 - A source that is not checked has a row that says so, beside its
   `not checked` warning.
@@ -831,7 +836,7 @@ building it, and changes nothing. `dir` defaults to the current directory.
 $ ap check
 ap: Agentfile isn't formatted
 Agentfile:3: warning: system-size: SYSTEM has 412 lines, over 200
-Agentfile:9: warning: skill deploy: SKILL.md allows mcp__github__create_issue, and no server github is registered
+Agentfile:9: warning: ./skills/deploy/SKILL.md allows mcp__github__create_issue, and no server github is registered
 Agentfile:12: warning: MCP server search: NETWORK -mcp.example.com denies its URL
 $ echo $?
 1
@@ -863,11 +868,13 @@ It runs three parts, in this order:
   any.
 - With no finding, `ap check` prints nothing. With findings, it prints no
   summary. It prints nothing on standard output.
-- It reads what [ap lint](#ap-lint) reads, in the same way, and what the
-  contract part needs, such as a `SHARE` source.
+- It reads what [ap lint](#ap-lint) reads, in the same way. It also checks
+  each `ADD` and `SHARE` path as `ap build` does, and reads one outside the
+  build context only when the stored approval covers it.
 - Like `ap lint`, it never asks for approval, fetches, resolves a ref,
-  starts `git` or a VM, connects to a host, reads a secret's value or a host
-  variable that an `ENV` value reads, or writes anything.
+  starts `git` or a VM, connects to a host, reads a secret's value, a
+  credential that `AUTH` reads, or a host variable that an `ENV` value
+  reads, or writes anything.
 - What it can't read gets one `not checked` warning, as `ap lint` says,
   however many parts needed it.
 
@@ -2284,7 +2291,7 @@ from a root `plugin.json`. Each component goes where that format keeps it:
   warning that names the component's file and the tool when the server
   doesn't offer it to this agent. That is a tool for calling agents when
   `POLICY` allows no agent, a computer-use tool outside the `desktop` tier,
-  and a name that the server has no tool by (see
+  or a tool that the server doesn't have (see
   [Agents calling agents](#agents-calling-agents)).
 - Only a component that the harness takes gets these warnings, so a command
   under `AGENT codex` gets only the warning that it has no equivalent there.
@@ -2370,6 +2377,8 @@ Rules:
   [Guest environment](#guest-environment) lists it for this agent. The
   plugin variables `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA`,
   `PLUGIN_ROOT`, and `PLUGIN_DATA` get no such warning.
+- That warning comes beside any other warning about the same `${VAR}`, such
+  as the one below for a `${VAR}` that Codex doesn't read.
 - Remote servers are reached through the egress proxy, under `NETWORK`.
   `ap build` suggests a rule for each remote server whose host the policy
   denies.
@@ -3225,6 +3234,8 @@ PERMISSIONS -read:.env
 - A `+write` rule for a path in an `ro` share, or for one of the files that
   `SHARE` keeps read-only in an `rw` share, gets a build warning that names
   the rule, because it can't make them writable.
+- The build judges a relative rule's path against the working directory of
+  a run without `--share`.
 
 `PERMISSIONS` grants nothing on your host, so it needs no approval. It sees
 files, not commands, so it can't express a rule like "no `git push`".
@@ -3599,7 +3610,7 @@ variables are set for the harness:
 | Variable | Set in |
 |---|---|
 | `HOME`, `USER`, and `LOGNAME` | Every run |
-| `PATH` and `BROWSER` | Every run (see [Run](#run)) |
+| `PATH` and `BROWSER` | Every run (see [OS](#os) and [Run](#run)) |
 | `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO` | Every run (see [SECRET](#secret)) |
 | `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DISPLAY` | Every run in the `desktop` tier (see [OS](#os)) |
 | `CLAUDE_CODE_SANDBOXED` and `DISABLE_AUTOUPDATER` | Every run of `claude` |

@@ -1862,7 +1862,7 @@ fn killing_ap_run_removes_the_run_s_directory_beside_the_sign_in() {
 }
 
 // spec(PERSIST): With `AUTH login` and no `PERSIST home`, the rest of what a harness writes in the directory of its sign-in, such as `~/.claude/history.jsonl`, is in the store while the run lasts.
-// spec(PERSIST): `ap run` removes it when the run ends, and the next run of the agent removes what a run left when its host crashed.
+// spec(PERSIST): `ap run` removes it when the run ends, and the next run of the agent removes what an ended run left, as on a host that crashed.
 #[test]
 fn a_later_run_removes_the_directory_beside_the_sign_in_that_a_crashed_run_left() {
     let scratch = scratch("crashed-login");

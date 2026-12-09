@@ -88,7 +88,8 @@ pub fn login(root: &Path, agent: &str, harness: &str) -> io::Result<PathBuf> {
 /// yours alone, which keeps what the guest writes beside the sign-in at a
 /// name that isn't kept. It is beside the agent's state, on its filesystem,
 /// so a file the guest renames between them moves. The run removes it when
-/// it ends, or else [`remove_ended_run_states`] does.
+/// it ends, or else [`remove_ended_run_states`] does. `run` must be active
+/// already, or another run removes it as an ended run's.
 pub fn run_state(root: &Path, agent: &str, run: &str) -> io::Result<PathBuf> {
     if !::store::valid_run_name(run) {
         return Err(io::Error::new(

@@ -1,8 +1,10 @@
 //! `ap attach [--gui] <run>`, from SPEC.md's `ap attach` section. It connects
 //! to the run's socket, which the run's `ap run` serves, as [`ap::runs`]
 //! says, and asks to attach. `ap run` says whether the run is interactive,
-//! then sends the output it shows from then on, filtered already, which `ap
-//! attach` writes to its own.
+//! then, for an interactive run, sends the harness's whole screen, drawn
+//! again as `ap run`'s terminal shows it. Then it sends the output it shows
+//! from then on. All of it is filtered already, and `ap attach` writes it to
+//! its own output.
 //!
 //! For an interactive run, what you type goes to the harness, as `ap run`'s
 //! keys do, and your terminal, if your input is one, is put in raw mode for

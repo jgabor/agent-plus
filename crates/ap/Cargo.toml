@@ -24,6 +24,9 @@ vmm = { path = "../vmm" }
 webpki-roots = "1"
 rcgen = { version = "0.14", default-features = false, features = ["pem"] }
 time = { version = "0.3", default-features = false }
+# The harness's screen, which `ap attach` draws first. Without `std`, its
+# parser keeps at most 1 KiB of a string that the guest sends.
+vt100 = { version = "0.18.1", default-features = false }
 
 # The window, which only a Wayland session has.
 [target.'cfg(target_os = "linux")'.dependencies]

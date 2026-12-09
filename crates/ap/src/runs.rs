@@ -76,7 +76,10 @@
 //!
 //! `ap attach` connects too, and asks to attach. `ap run` sends it what it
 //! shows of the run's output from then on, and passes its keys to the
-//! harness. `ap attach --gui` asks for the run's screen too, which comes
+//! harness. For an interactive run, `ap run` keeps the harness's screen as
+//! your terminal shows it, from that output and your terminal's sizes, and
+//! an `ap attach` gets it first, drawn again, and filtered as the output
+//! is. `ap attach --gui` asks for the run's screen too, which comes
 //! with the answer as descriptors, a screen of the desktop's own for one
 //! more window. `ap run` reads what that window sends as strictly as the
 //! run process would, and passes it on.
@@ -95,6 +98,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::num::NonZeroU16;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -111,6 +115,7 @@ use vmm::gpu::Shared;
 use vmm::input::{Event as InputEvent, Kind};
 
 use crate::boot::{self, Desktop, EXEC_WINDOW, Error, Input, Layer, Report, Shares};
+use crate::filter::Filter;
 
 /// The `argv[0]` that starts `ap` as a run process.
 pub const RUN_PROCESS: &str = "ap-run-process";
@@ -653,12 +658,14 @@ pub struct Execs {
     to_run: Arc<Mutex<UnixStream>>,
     clients: Mutex<BTreeMap<u32, Client>>,
     next: AtomicU32,
-    /// The stream your keys go to the run process on, which `ap run` writes
-    /// to as well, for an interactive run, and `None` for a headless one.
-    keys: Option<Arc<Mutex<UnixStream>>>,
+    /// The harness's terminal, for an interactive run, and `None` for a
+    /// headless one.
+    terminal: Option<Terminal>,
     /// What each `ap attach --gui` gets of the run's screen.
     screens: ShareScreen,
-    /// Each `ap attach` that still gets the run's output.
+    /// Each `ap attach` that still gets the run's output. Output reaches the
+    /// harness's screen only under this lock too, so what an `ap attach`
+    /// draws first and the output it gets from then on meet.
     attached: Mutex<Vec<Attached>>,
     /// A copy goes to the thread that writes to each `ap attach`, until the
     /// run has ended, and [`Execs::finish`] waits for them all to go.
@@ -670,6 +677,38 @@ pub struct Execs {
 /// and the window's end of a stream of its own that says what changed, as
 /// `window::Screen` has them. Or why the run shares none.
 pub type ShareScreen = Box<dyn Fn() -> Result<[OwnedFd; 2], String> + Send + Sync>;
+
+/// The terminal of an interactive run's harness.
+struct Terminal {
+    /// The stream your keys go to the run process on, which `ap run` writes
+    /// to as well.
+    keys: Arc<Mutex<UnixStream>>,
+    /// What keeps the harness's screen, as your terminal shows it, with no
+    /// scrollback.
+    parser: Mutex<vt100::Parser>,
+}
+
+impl Terminal {
+    /// A terminal of `size`, with nothing on its screen yet, whose keys go
+    /// to `keys`.
+    fn new(keys: Arc<Mutex<UnixStream>>, size: Size) -> Terminal {
+        let (rows, columns) = dimensions(size);
+        Terminal {
+            keys,
+            parser: Mutex::new(vt100::Parser::new(rows, columns, 0)),
+        }
+    }
+
+    fn parser(&self) -> MutexGuard<'_, vt100::Parser> {
+        self.parser.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The rows and columns of a screen of `size`, at least one of each.
+fn dimensions(size: Size) -> (NonZeroU16, NonZeroU16) {
+    let at_least_one = |count| NonZeroU16::new(count).unwrap_or(NonZeroU16::MIN);
+    (at_least_one(size.rows), at_least_one(size.columns))
+}
 
 /// One `ap attach`.
 struct Attached {
@@ -734,12 +773,13 @@ impl Window {
 impl Execs {
     /// Takes each `ap exec` that connects to `listener`, on a thread of its
     /// own, for as long as this process lives. An interactive run passes
-    /// the stream for its `keys`, which an `ap attach`'s keys go to as well.
+    /// the stream for its `keys`, which an `ap attach`'s keys go to as well,
+    /// and the size of your terminal, which the harness's screen starts at.
     /// Each `ap attach --gui` gets what `screens` shares.
     pub fn serve(
         listener: UnixListener,
         to_run: Arc<Mutex<UnixStream>>,
-        keys: Option<Arc<Mutex<UnixStream>>>,
+        keys: Option<(Arc<Mutex<UnixStream>>, Size)>,
         screens: ShareScreen,
     ) -> Arc<Execs> {
         let (writing, written) = mpsc::channel();
@@ -747,7 +787,7 @@ impl Execs {
             to_run,
             clients: Mutex::new(BTreeMap::new()),
             next: AtomicU32::new(1),
-            keys,
+            terminal: keys.map(|(keys, size)| Terminal::new(keys, size)),
             screens,
             attached: Mutex::new(Vec::new()),
             writing: Mutex::new(Some(writing)),
@@ -793,10 +833,15 @@ impl Execs {
     }
 
     /// Hands output that `ap run` shows, on standard error if `stderr`, to
-    /// each `ap attach`. One that is [`ATTACH_WINDOW`] messages behind is
-    /// cut off, and one that hung up is let go.
+    /// each `ap attach`, and to the harness's screen of an interactive run,
+    /// because your terminal shows both streams. An `ap attach` that is
+    /// [`ATTACH_WINDOW`] messages behind is cut off, and one that hung up is
+    /// let go.
     pub fn show(&self, stderr: bool, bytes: &[u8]) {
         let mut attached = self.attached();
+        if let Some(terminal) = &self.terminal {
+            terminal.parser().process(bytes);
+        }
         if attached.is_empty() {
             return;
         }
@@ -815,6 +860,20 @@ impl Execs {
                 Err(TrySendError::Disconnected(_)) => false,
             }
         });
+    }
+
+    /// Follows your terminal to its new `size`, for an interactive run: the
+    /// harness's screen takes the size as your terminal did, and the run
+    /// process gets it, after the keys sent before it. A headless run has no
+    /// terminal to follow.
+    pub fn resize(&self, size: Size) -> io::Result<()> {
+        let Some(terminal) = &self.terminal else {
+            return Ok(());
+        };
+        let (rows, columns) = dimensions(size);
+        terminal.parser().set_size(rows, columns);
+        let mut keys = terminal.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        send_resize(&mut *keys, size)
     }
 
     /// Lets each `ap attach` take the output it hasn't yet, then hangs up on
@@ -843,12 +902,13 @@ impl Execs {
 
     /// Takes one `ap attach`: tells it whether the run is interactive, with
     /// the run's screen if it asked for the screen with `gui`, then sends it
-    /// the run's output from then on. It passes the keys it sends to the
-    /// harness if the run is interactive, and what its window sends to the
-    /// desktop if it got the screen. It is hung up on once it falls behind,
-    /// with the reason, or once [`Execs::finish`] says the run has ended.
-    /// One that asks for a screen the run doesn't share is told why, and
-    /// hung up on, and the run goes on.
+    /// the harness's screen if the run is interactive, and the run's output
+    /// from then on. It passes the keys it sends to the harness if the run
+    /// is interactive, and what its window sends to the desktop if it got
+    /// the screen. It is hung up on once it falls behind, with the reason,
+    /// or once [`Execs::finish`] says the run has ended. One that asks for a
+    /// screen the run doesn't share is told why, and hung up on, and the run
+    /// goes on.
     fn attach(&self, stream: UnixStream, gui: bool) {
         let Ok(mut writer) = stream.try_clone() else {
             return;
@@ -867,27 +927,39 @@ impl Execs {
         let watching = screen.is_some();
         let (output, shown) = mpsc::sync_channel(ATTACH_WINDOW);
         let behind = Arc::new(AtomicBool::new(false));
-        let writing = {
+        let (writing, drawn) = {
             let mut attached = self.attached();
             let writing = self.writing().clone();
             // Taken before it hears that it is, so it misses nothing after,
-            // unless the run has ended.
-            match writing {
-                Some(_) => attached.push(Attached {
-                    output,
-                    behind: Arc::clone(&behind),
-                }),
-                None => drop(output),
-            }
-            writing
+            // unless the run has ended. The harness's screen is drawn under
+            // the same lock, so the output from then on starts where it ends.
+            let drawn = match writing {
+                Some(_) => {
+                    attached.push(Attached {
+                        output,
+                        behind: Arc::clone(&behind),
+                    });
+                    self.drawn()
+                }
+                None => {
+                    drop(output);
+                    Vec::new()
+                }
+            };
+            (writing, drawn)
         };
         // Sent before the thread that sends the output starts.
-        if send_attached(&stream, self.keys.is_some(), screen).is_err() {
+        if send_attached(&stream, self.terminal.is_some(), screen).is_err() {
             return;
         }
         thread::spawn(move || {
             let _writing = writing;
-            for message in shown {
+            // The screen comes first, in pieces no larger than the run
+            // process's own.
+            let drawn = drawn
+                .chunks(MAX_OUTPUT)
+                .map(|part| FromRun::Stdout(part.to_vec()));
+            for message in drawn.chain(shown) {
                 if send_to_exec(&mut writer, &message).is_err() {
                     return;
                 }
@@ -902,16 +974,16 @@ impl Execs {
             }
             let _ = writer.shutdown(Shutdown::Both);
         });
-        if self.keys.is_none() && !watching {
+        if self.terminal.is_none() && !watching {
             return;
         }
         let to_run = || self.to_run.lock().unwrap_or_else(PoisonError::into_inner);
         let mut reader = &stream;
         loop {
             let passed = match read_from_exec(&mut reader) {
-                Ok(Some(FromExec::Input(bytes))) => match &self.keys {
-                    Some(keys) => {
-                        let mut keys = keys.lock().unwrap_or_else(PoisonError::into_inner);
+                Ok(Some(FromExec::Input(bytes))) => match &self.terminal {
+                    Some(terminal) => {
+                        let mut keys = terminal.keys.lock().unwrap_or_else(PoisonError::into_inner);
                         send_input(&mut *keys, &bytes)
                     }
                     None => return,
@@ -929,6 +1001,31 @@ impl Execs {
                 return;
             }
         }
+    }
+
+    /// The harness's screen, for an interactive run, as the escape sequences
+    /// that draw it again on another terminal: its text, how each cell is
+    /// drawn, the cursor, and the modes that change what your keys send.
+    /// On the alternate screen, the normal screen behind it is drawn first,
+    /// so it shows again when the harness leaves. They are filtered as the
+    /// output they came from was. Nothing for a headless run.
+    fn drawn(&self) -> Vec<u8> {
+        let Some(terminal) = &self.terminal else {
+            return Vec::new();
+        };
+        let parser = terminal.parser();
+        let screen = parser.screen();
+        let mut drawn = String::new();
+        if screen.alternate_screen() {
+            let mut normal = vt100::Parser::default();
+            *normal.screen_mut() = screen.clone();
+            // Leaves the alternate screen, and keeps the cursor where it is.
+            normal.process(b"\x1b[?47l");
+            drawn = normal.screen().contents_formatted();
+            drawn.push_str("\x1b[?1049h");
+        }
+        drawn.push_str(&screen.state_formatted());
+        Filter::default().push(drawn.as_bytes())
     }
 
     fn clients(&self) -> MutexGuard<'_, BTreeMap<u32, Client>> {
@@ -1989,26 +2086,126 @@ mod tests {
         assert_eq!(TIMEOUT, Duration::from_secs(24 * 60 * 60));
     }
 
+    /// The size of the terminal of an interactive run in a test.
+    #[cfg(target_os = "linux")]
+    const SIZE: Size = Size {
+        rows: 24,
+        columns: 80,
+    };
+
+    /// The screen that a terminal of `size` shows once it has drawn `shown`,
+    /// as the escape sequences that draw it again.
+    #[cfg(target_os = "linux")]
+    fn drawn_at(size: Size, shown: &[u8]) -> String {
+        let (rows, columns) = dimensions(size);
+        let mut terminal = vt100::Parser::new(rows, columns, 0);
+        terminal.process(shown);
+        terminal.screen().state_formatted()
+    }
+
+    /// Reads an attach's messages until one that holds `last` of the run's
+    /// output, and returns what came before it, each a piece of standard
+    /// output.
+    #[cfg(target_os = "linux")]
+    fn read_until(attach: &mut UnixStream, last: &[u8]) -> Vec<Vec<u8>> {
+        let mut pieces = Vec::new();
+        loop {
+            match read_from_run(attach).unwrap() {
+                Some(FromRun::Stdout(bytes)) if bytes == last => return pieces,
+                Some(FromRun::Stdout(bytes)) => pieces.push(bytes),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
-    fn an_attach_gets_the_output_from_then_on_and_its_keys_reach_the_harness() {
+    fn an_attach_draws_the_screen_then_gets_the_output_and_its_keys_reach_the_harness() {
         let (keys, mut harness) = UnixStream::pair().unwrap();
         let (execs, _run) = execs_with(Some(keys));
-        execs.show(false, b"before");
+        let before = b"\x1b[2J\x1b[3;5Hbefore \x1b[31mred\x1b[?2004h\x1b[12;40H";
+        execs.show(false, before);
         let (theirs, mut attach) = UnixStream::pair().unwrap();
         let taking = Arc::clone(&execs);
         thread::spawn(move || taking.attach(theirs, false));
-        let mut read = || read_from_run(&mut attach).unwrap();
-        assert_eq!(read(), Some(FromRun::Attached(true)));
+        assert_eq!(
+            read_from_run(&mut attach).unwrap(),
+            Some(FromRun::Attached(true))
+        );
+        // The screen comes first, as your terminal shows it, with the modes
+        // that change what your keys send. The output from then on follows.
         execs.show(false, b"out");
+        let drawn = read_until(&mut attach, b"out").concat();
+        assert_eq!(String::from_utf8(drawn).unwrap(), drawn_at(SIZE, before));
         execs.show(true, b"err");
-        assert_eq!(read(), Some(FromRun::Stdout(b"out".to_vec())));
-        assert_eq!(read(), Some(FromRun::Stderr(b"err".to_vec())));
+        assert_eq!(
+            read_from_run(&mut attach).unwrap(),
+            Some(FromRun::Stderr(b"err".to_vec()))
+        );
         send_input(&mut attach, b"typed").unwrap();
         assert_eq!(
             read_frame(&mut harness).unwrap(),
             Some((INPUT, b"typed".to_vec()))
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_to_the_alternate_screen_draws_the_normal_screen_behind_it() {
+        let (keys, _harness) = UnixStream::pair().unwrap();
+        let (execs, _run) = execs_with(Some(keys));
+        let before = b"\x1b[3;5Hnormal\x1b[?1049h\x1b[5;5Halternate";
+        execs.show(false, before);
+        let (theirs, mut attach) = UnixStream::pair().unwrap();
+        let taking = Arc::clone(&execs);
+        thread::spawn(move || taking.attach(theirs, false));
+        assert_eq!(
+            read_from_run(&mut attach).unwrap(),
+            Some(FromRun::Attached(true))
+        );
+        execs.show(false, b"out");
+        let drawn = read_until(&mut attach, b"out").concat();
+        assert_eq!(drawn_at(SIZE, &drawn), drawn_at(SIZE, before));
+        // Once the harness leaves the alternate screen, your terminal shows
+        // the normal screen, with the cursor where it was.
+        let left = |shown: &[u8]| drawn_at(SIZE, &[shown, b"\x1b[?1049l"].concat());
+        assert_eq!(left(&drawn), left(before));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_resize_reaches_the_harness_s_screen_and_the_run() {
+        let (keys, mut harness) = UnixStream::pair().unwrap();
+        let (execs, _run) = execs_with(Some(keys));
+        let size = Size {
+            rows: 100,
+            columns: 300,
+        };
+        execs.resize(size).unwrap();
+        let mut body = 100u16.to_le_bytes().to_vec();
+        body.extend_from_slice(&300u16.to_le_bytes());
+        assert_eq!(read_frame(&mut harness).unwrap(), Some((RESIZE, body)));
+        // Each cell is in another color than the one before, so the screen
+        // takes many pieces to draw, and only a screen of the new size holds
+        // them all.
+        let mut shown = Vec::new();
+        for cell in 0..100 * 300 {
+            shown.extend_from_slice(format!("\x1b[{}mx", 31 + cell % 2).as_bytes());
+        }
+        execs.show(false, &shown);
+        let (theirs, mut attach) = UnixStream::pair().unwrap();
+        let taking = Arc::clone(&execs);
+        thread::spawn(move || taking.attach(theirs, false));
+        assert_eq!(
+            read_from_run(&mut attach).unwrap(),
+            Some(FromRun::Attached(true))
+        );
+        execs.show(false, b"out");
+        let pieces = read_until(&mut attach, b"out");
+        assert!(pieces.len() > 1, "{}", pieces.len());
+        assert!(pieces.iter().all(|piece| piece.len() <= MAX_OUTPUT));
+        let drawn = String::from_utf8(pieces.concat()).unwrap();
+        assert_eq!(drawn, drawn_at(size, &shown));
     }
 
     #[cfg(target_os = "linux")]
@@ -2321,8 +2518,8 @@ mod tests {
         execs_with(None)
     }
 
-    /// `Execs` as [`execs`] makes them, for an interactive run if it has
-    /// `keys`.
+    /// `Execs` as [`execs`] makes them, for an interactive run in a
+    /// terminal of [`SIZE`] if it has `keys`.
     #[cfg(target_os = "linux")]
     fn execs_with(keys: Option<UnixStream>) -> (Arc<Execs>, UnixStream) {
         let (to_run, run) = UnixStream::pair().unwrap();
@@ -2331,7 +2528,7 @@ mod tests {
             to_run: Arc::new(Mutex::new(to_run)),
             clients: Mutex::new(BTreeMap::new()),
             next: AtomicU32::new(1),
-            keys: keys.map(|keys| Arc::new(Mutex::new(keys))),
+            terminal: keys.map(|keys| Terminal::new(Arc::new(Mutex::new(keys)), SIZE)),
             attached: Mutex::new(Vec::new()),
             writing: Mutex::new(Some(writing)),
             written: Mutex::new(written),

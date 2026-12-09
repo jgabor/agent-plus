@@ -504,7 +504,8 @@ fn run_agent(
     let keeper = ap::network::Keeper::new(network, keeper);
     let lookups = ap::network::answer_lookups(lookups, ap::network::asks(network), Some(keeper));
 
-    let interactive = start.terminal.is_some();
+    let terminal = start.terminal;
+    let interactive = terminal.is_some();
     runs::send_request(&mut stream, &layers, start).map_err(fail("lost the run"))?;
     let writer = stream.try_clone().map_err(fail("can't start the run"))?;
     let writer = Arc::new(Mutex::new(writer));
@@ -516,7 +517,7 @@ fn run_agent(
     let execs = runs::Execs::serve(
         listener,
         Arc::clone(&writer),
-        interactive.then(|| Arc::clone(&keys)),
+        terminal.map(|size| (Arc::clone(&keys), size)),
         share_with_attach(name, os, screens),
     );
     // SPEC.md's PORT: each one is forwarded for as long as the run lasts,
@@ -537,8 +538,9 @@ fn run_agent(
             // Raw mode comes first, so a signal taken from here on finds the
             // modes to put back, and nothing changes them after.
             let raw = RawMode::start().map_err(fail("can't set up your terminal"))?;
-            pass_keys(Arc::clone(&keys), false, asking.clone(), None);
-            take_signals(Some(keys));
+            pass_keys(keys, false, asking.clone(), None);
+            let resizing = Arc::clone(&execs);
+            take_signals(Some(Box::new(move |size| resizing.resize(size))));
             Some(raw)
         }
         false => None,
@@ -953,19 +955,18 @@ pub(super) fn pass_keys(
 
 /// Takes the signals of [`taken_signals`], which are blocked already, so
 /// this thread is the one that gets them. A signal that ends `ap run` puts
-/// your terminal back first, then ends it as it would have. A resize goes to
-/// `writer`, if there is one, from a thread of its own, because sending it
-/// can wait behind your keys, and this thread must stay free to take the
-/// next signal.
-pub(super) fn take_signals(writer: Option<Arc<Mutex<UnixStream>>>) {
+/// your terminal back first, then ends it as it would have. Your terminal's
+/// new size goes to `resize`, if there is one, from a thread of its own,
+/// because sending it can wait behind your keys, and this thread must stay
+/// free to take the next signal.
+pub(super) fn take_signals(resize: Option<Box<dyn Fn(Size) -> io::Result<()> + Send>>) {
     let (resizes, resized) = mpsc::channel();
-    if let Some(writer) = writer {
+    if let Some(resize) = resize {
         thread::spawn(move || {
             while resized.recv().is_ok() {
                 // Only the latest size matters.
                 while resized.try_recv().is_ok() {}
-                let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
-                if runs::send_resize(&mut *writer, terminal_size()).is_err() {
+                if resize(terminal_size()).is_err() {
                     return;
                 }
             }

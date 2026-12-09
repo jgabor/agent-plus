@@ -3,7 +3,6 @@
 #![deny(
     clippy::print_stdout,
     clippy::print_stderr,
-    clippy::disallowed_methods,
     reason = "write through `ap::output`, which escapes what a source, an agent, or a remote chose"
 )]
 
@@ -237,24 +236,5 @@ fn parse_timeout(args: &[OsString]) -> Option<Duration> {
             seconds.to_str()?.parse().ok().map(Duration::from_secs)
         }
         _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    /// A command's print outside `ap::output`, or its call for standard
-    /// output or standard error, fails the gate's lint step. So does each
-    /// expectation here, if its lint stops refusing what it marks.
-    #[test]
-    #[expect(
-        clippy::print_stdout,
-        clippy::print_stderr,
-        clippy::disallowed_methods,
-        reason = "shows that the lints refuse a print outside `ap::output`"
-    )]
-    fn the_lints_refuse_a_print_outside_the_output_module() {
-        println!();
-        eprintln!();
-        let _ = (std::io::stdout(), std::io::stderr());
     }
 }

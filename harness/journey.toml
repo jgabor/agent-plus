@@ -53,6 +53,11 @@ summary = "Start Antigravity in the machine, as you start Claude Code or Codex"
 commands = []
 
 [[milestone]]
+name = "OpenCode"
+summary = "Start OpenCode in the machine, with the model provider you choose"
+commands = []
+
+[[milestone]]
 name = "Release"
 summary = "Install it on Linux or macOS, and follow the quick start"
 commands = []
@@ -216,14 +221,29 @@ provider = "google"
 
 [[step]]
 id = 22
-name = "Every other v0.1.0 host passes the steps above"
-milestone = "Release"
-needs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
-script = "harness/journey/22-hosts.sh"
+name = "OpenCode starts in the guest with no credentials, and a session reaches it"
+milestone = "OpenCode"
+needs = [7, 17]
+script = "harness/journey/22-opencode.sh"
 
 [[step]]
 id = 23
+name = "The same Agentfile works on OpenCode, with only its harness and model changed"
+milestone = "OpenCode"
+needs = [12, 22]
+script = "harness/journey/23-opencode-prompt.sh"
+spend = true
+
+[[step]]
+id = 24
+name = "Every other v0.1.0 host passes the steps above"
+milestone = "Release"
+needs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+script = "harness/journey/24-hosts.sh"
+
+[[step]]
+id = 25
 name = "Installed from a release, the README's quick start works as written"
 milestone = "Release"
-needs = [22]
-script = "harness/journey/23-quick-start.sh"
+needs = [24]
+script = "harness/journey/25-quick-start.sh"

@@ -254,6 +254,34 @@ fn ap_api_binds_its_socket_beside_the_runs_sockets_and_prints_its_path() {
     }
 }
 
+// spec(The socket): Once each session's run has ended, it ends as that signal would.
+#[test]
+fn a_client_that_stops_reading_holds_up_no_end_of_ap_api() {
+    let scratch = Scratch::new("unread", true);
+    let mut api = Api::start(&scratch);
+    let mut client = api.connect();
+    // The client sends requests that each get a longer answer, and reads
+    // none, until its own writes would wait. `ap api` then has more to
+    // write than its socket holds, whatever the size of the sockets'
+    // buffers, which match.
+    client.stream.set_nonblocking(true).unwrap();
+    let request = b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"x\"}\n";
+    loop {
+        match client.stream.write(request) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+            Err(error) => panic!("{error}"),
+        }
+    }
+    guest::linux::terminate(api.process.id()).unwrap();
+    let mut status = None;
+    common::wait_until("ap api's end", || {
+        status = api.process.try_wait().unwrap();
+        status.is_some()
+    });
+    assert_eq!(status.unwrap().signal(), Some(libc::SIGTERM), "{status:?}");
+}
+
 // spec(The socket): While one `ap api` runs, a second one fails with status 125, and names the first one's process ID.
 #[test]
 fn a_second_ap_api_fails_with_status_125_and_names_the_first() {

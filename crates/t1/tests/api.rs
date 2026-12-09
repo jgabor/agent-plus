@@ -6,7 +6,7 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{ChildStdin, Command, Stdio};
@@ -41,8 +41,10 @@ fn scratch(test: &str) -> Scratch {
 /// `ap api` in `scratch`, once it printed its socket's path, which it
 /// returns. It leads a process group of its own, as a job that your shell
 /// starts does, so that a check can send the group what a Ctrl-C at your
-/// terminal sends. It has no `timeout` around it, which would pass its own
-/// signal on to the whole group.
+/// terminal sends. A job is out of reach of a kill of the test's process
+/// group, so `ap api` dies with the thread that starts it. It has no
+/// `timeout` around it, which would pass its own signal on to the whole
+/// group.
 fn api(scratch: &Scratch) -> (Started, String) {
     let mut api = Command::new(guest_binary::ap());
     api.arg("api")
@@ -52,6 +54,15 @@ fn api(scratch: &Scratch) -> (Started, String) {
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped());
+    // SAFETY: `prctl` takes and returns plain integers.
+    unsafe {
+        api.pre_exec(
+            || match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            },
+        )
+    };
     let mut api = Started(api.spawn().unwrap());
     let mut path = String::new();
     let stdout = api.0.stdout.take().unwrap();
@@ -257,6 +268,10 @@ fn a_client_takes_turns_in_a_session_on_ap_api_s_socket() {
     let group = libc::pid_t::try_from(api.0.id()).unwrap();
     // SAFETY: a negative ID names the process group that `ap api` leads.
     assert_eq!(unsafe { libc::kill(-group, libc::SIGINT) }, 0);
+    // A second signal changes nothing. Of two that wait, `ap api` takes the
+    // lower first, `SIGINT`.
+    // SAFETY: as above, with the process ID of `ap api` alone.
+    assert_eq!(unsafe { libc::kill(group, libc::SIGTERM) }, 0);
     let status = api.0.wait().unwrap();
     assert_eq!(status.signal(), Some(libc::SIGINT), "{status:?}");
     assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());

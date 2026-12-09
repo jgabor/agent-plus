@@ -107,6 +107,7 @@ dependencies = [
  "time",
  "tokio",
  "vmm",
+ "vt100",
  "wayrs-client",
  "wayrs-protocols",
  "webpki-roots",

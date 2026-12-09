@@ -14,7 +14,7 @@ use std::fs::File;
 use std::io::{self, IsTerminal, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ap::filter::Filter;
 use ap::runs::{self, End, FromRun};
@@ -105,7 +105,10 @@ fn exec(args: &Args) -> Result<u8, String> {
             let raw =
                 RawMode::start().map_err(|error| format!("can't set up your terminal: {error}"))?;
             pass_keys(Arc::clone(&writer), false, None, None);
-            take_signals(Some(writer));
+            take_signals(Some(Box::new(move |size| {
+                let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
+                runs::send_resize(&mut *writer, size)
+            })));
             Some(raw)
         }
         false => {

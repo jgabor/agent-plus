@@ -49,6 +49,15 @@
 //! each tool the host refuses. It prints each line the client prints, until
 //! the client says `Escape`'s key is released, and then clicks the window
 //! at 100 by 50, and prints the client's lines until it is done.
+//!
+//! With `noisy`, it connects to the desktop's Wayland socket, which starts
+//! the compositor, and prints `compositor <line>` with the first line the
+//! compositor says on that connection.
+//!
+//! Run as the compositor, by the path that the kernel command line names, it
+//! writes [`NOISE`] bytes to the standard error the init gave it. Then it
+//! says `wrote <count>` on the connection that started it, which is its
+//! standard output, and ends.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -61,6 +70,8 @@ use guest::protocol::{Button, Computer, Point};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::Duration;
 use t1::devices::Devices;
@@ -68,6 +79,10 @@ use t1::devices::Devices;
 /// Where a command beside the harness writes its variables, and the
 /// harness reads them.
 const FIFO: &str = "/tmp/variables";
+
+/// What the probe writes to its standard error as the compositor: many
+/// times the page that the console's terminal holds.
+const NOISE: usize = 64 << 10;
 
 /// The desktop's variables, as `name=value` words.
 fn variables() -> String {
@@ -229,12 +244,35 @@ fn window() {
     read_until(&devices, &released[1..]);
 }
 
+/// Stands in for the compositor, as the module says.
+fn noisy_compositor() {
+    io::stderr().write_all(&[b'.'; NOISE]).unwrap();
+    // The connection the init accepted, which started the compositor.
+    say(&format!("wrote {NOISE}"));
+}
+
+/// Opens the display, and says what the compositor says first.
+fn noisy() {
+    let directory = std::env::var_os("XDG_RUNTIME_DIR").unwrap();
+    let display = std::env::var_os("WAYLAND_DISPLAY").unwrap();
+    let connection = UnixStream::connect(Path::new(&directory).join(display)).unwrap();
+    let mut said = String::new();
+    BufReader::new(connection).read_line(&mut said).unwrap();
+    say(&format!("compositor {}", said.trim_end()));
+}
+
 /// This runs only in the Linux guest.
 #[cfg(not(target_os = "linux"))]
 fn main() {}
 
 #[cfg(target_os = "linux")]
 fn main() {
+    if std::env::args_os().next().map(PathBuf::from) == guest::linux::compositor().unwrap() {
+        return noisy_compositor();
+    }
+    if std::env::args().nth(1).as_deref() == Some("noisy") {
+        return noisy();
+    }
     if std::env::args().nth(1).as_deref() == Some("alone") {
         // First, so that its connection is the one that starts the
         // compositor.

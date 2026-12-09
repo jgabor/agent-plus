@@ -962,7 +962,7 @@ fn a_name_the_agent_chose_prints_no_control_characters() {
     assert_eq!(shown.lines().count(), 1, "{shown:?}");
 }
 
-// spec(Grants): `ap diff` and `ap logs` do the same for names that an agent chose.
+// spec(Grants): `ap diff`, `ap logs`, and `ap trace` do the same for names that an agent chose.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_path_the_agent_chose_prints_with_controls_and_overrides_escaped() {

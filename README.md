@@ -151,6 +151,8 @@ desktop in a native window.
 - `ap ps`: list running agents, with their forwarded ports
 - `ap attach <run>`: attach to a running agent's terminal
 - `ap logs <run>`: show a run's output and network decisions
+- `ap trace <run>`: show what the agent did in a run, turn by turn, with
+  its tokens and cost
 - `ap exec <run> <command>`: run a command inside a running agent
 - `ap stop <run>`: stop a run
 
@@ -378,8 +380,8 @@ far v0.1.0 is, and it updates every night.
   store, grant approval, copy-on-write shares, network rules, secrets,
   `AUTH`, `PERSIST`, `PERMISSIONS`, `POLICY`, the desktop (our Wayland
   compositor, Chromium, and computer-use tools) with a native window, the
-  control API with its ACP bridge, and the built-in MCP server for agents
-  calling agents.
+  control API with its ACP bridge, the built-in MCP server for agents
+  calling agents, and run transcripts with their tokens and cost.
 - **Next:** Windows, Claude Desktop as a harness, running inside the
   agent's VM, the remote viewer, registries (`ap push` and `ap pull`), and
   approval on first run for pulled images.

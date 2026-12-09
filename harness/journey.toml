@@ -65,7 +65,7 @@ commands = []
 [[milestone]]
 name = "Trace"
 summary = "See each step an agent took in a run, with its tokens and cost"
-commands = []
+commands = ["ap trace"]
 
 [[milestone]]
 name = "Release"

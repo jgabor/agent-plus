@@ -63,7 +63,7 @@ fn logs_prints_a_run_under_a_name_shorter_or_longer_than_a_new_one() {
     }
 }
 
-// spec(Grants): `ap diff` and `ap logs` do the same for names that an agent chose.
+// spec(Grants): `ap diff`, `ap logs`, and `ap trace` do the same for names that an agent chose.
 #[test]
 fn a_name_the_agent_chose_prints_with_controls_and_overrides_escaped() {
     let scratch = Scratch::new("escaped");

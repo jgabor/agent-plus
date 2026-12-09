@@ -13,6 +13,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -268,6 +269,12 @@ impl Guest {
     }
 
     pub fn call_share(&mut self, share: u32, opcode: u32, node: u64, body: &[u8]) -> Reply {
+        self.answer(share, opcode, node, body).unwrap()
+    }
+
+    /// The server's answer to a request, or what failed the relay, as a
+    /// server that stopped does.
+    pub fn answer(&mut self, share: u32, opcode: u32, node: u64, body: &[u8]) -> io::Result<Reply> {
         self.unique += 2;
         let mut request = Vec::new();
         request.extend(((40 + body.len()) as u32).to_le_bytes());
@@ -276,9 +283,9 @@ impl Guest {
         request.extend(node.to_le_bytes());
         request.extend([0; 16]);
         request.extend(body);
-        let answer = self.raw(share, &request);
+        let answer = self.relay.call(share, &request)?;
         if answer.is_empty() {
-            return (0, answer);
+            return Ok((0, answer));
         }
         assert_eq!(
             u32::from_le_bytes(answer[..4].try_into().unwrap()) as usize,
@@ -286,7 +293,7 @@ impl Guest {
         );
         assert_eq!(answer[8..16], self.unique.to_le_bytes());
         let error = -i32::from_le_bytes(answer[4..8].try_into().unwrap());
-        (error, answer[16..].to_vec())
+        Ok((error, answer[16..].to_vec()))
     }
 
     pub fn call(&mut self, opcode: u32, node: u64, body: &[u8]) -> Reply {
@@ -377,6 +384,23 @@ impl Drop for Guest {
             server.join().unwrap();
         }
     }
+}
+
+/// The opcode and body that rename `old`, in a directory, to `new` in the
+/// directory `to`, with `flags`.
+fn renaming(old: &[u8], to: u64, new: &[u8], flags: u32) -> (u32, Vec<u8>) {
+    let mut body = to.to_le_bytes().to_vec();
+    let opcode = match flags {
+        0 => RENAME,
+        _ => {
+            body.extend(flags.to_le_bytes());
+            body.extend([0; 4]);
+            RENAME2
+        }
+    };
+    body.extend(named(old));
+    body.extend(named(new));
+    (opcode, body)
 }
 
 pub fn kind(mode: u32) -> u32 {
@@ -512,18 +536,30 @@ impl Guest {
     }
 
     pub fn rename(&mut self, from: u64, old: &[u8], to: u64, new: &[u8], flags: u32) -> i32 {
-        let mut body = to.to_le_bytes().to_vec();
-        let opcode = match flags {
-            0 => RENAME,
-            _ => {
-                body.extend(flags.to_le_bytes());
-                body.extend([0; 4]);
-                RENAME2
-            }
-        };
-        body.extend(named(old));
-        body.extend(named(new));
+        let (opcode, body) = renaming(old, to, new, flags);
         self.call(opcode, from, &body).0
+    }
+
+    /// Renames as [`Guest::rename`] does, through a server that may stop on
+    /// the way. Returns the error it answers, or `None` once it stopped and
+    /// its thread ended.
+    pub fn rename_or_stop(
+        &mut self,
+        from: u64,
+        old: &[u8],
+        to: u64,
+        new: &[u8],
+        flags: u32,
+    ) -> Option<i32> {
+        let (opcode, body) = renaming(old, to, new, flags);
+        match self.answer(0, opcode, from, &body) {
+            Ok((error, _)) => Some(error),
+            Err(_) => {
+                let server = self.server.take().expect("the server has a thread");
+                assert!(server.join().is_err(), "the server ended with no panic");
+                None
+            }
+        }
     }
 
     pub fn setattr(&mut self, node: u64, valid: u32, size: u64, mode: u32) -> i32 {
@@ -710,7 +746,34 @@ pub fn file_id(path: &Path) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+/// Where a server stops in a move: how many of its steps are left until
+/// it stops, or none while it shouldn't. A panic ends its thread there, as a
+/// kill ends `ap run`'s share server wherever it is.
+#[derive(Clone, Default)]
+pub struct Stop(Arc<AtomicUsize>);
+
+impl Stop {
+    /// Stops the server at the `step`th step of a move from now, counting
+    /// from 1.
+    pub fn at(&self, step: usize) {
+        self.0.store(step, Ordering::SeqCst);
+    }
+}
+
 impl Guest {
+    /// A guest of a server of `root`, which stops where `stop` says.
+    pub fn stopping(root: Root, stop: Stop) -> Self {
+        Self::made(move || {
+            share::when_a_move_steps(Some(Box::new(move || {
+                let left = stop.0.load(Ordering::SeqCst);
+                if left > 0 && stop.0.fetch_sub(1, Ordering::SeqCst) == 1 {
+                    panic!("the share server stops here");
+                }
+            })));
+            Server::new(vec![root]).unwrap()
+        })
+    }
+
     /// A guest of a server of `root`, and what the server syncs.
     pub fn syncing(root: Root) -> (Self, Synced) {
         let synced = Synced::default();

@@ -188,6 +188,18 @@ impl Records {
                     kind: String::from_utf8_lossy(word).into_owned(),
                 }
             }
+            // It heads the records of a move, which say what it changed.
+            b"MOVE" => {
+                number(words.bare()?)?;
+                number(words.bare()?)?;
+                words.end()?;
+                return Some(());
+            }
+            // It says that the tree shows the move.
+            b"MOVED" => {
+                words.end()?;
+                return Some(());
+            }
             b"DELETE" => {
                 let beneath: Vec<Vec<u8>> = (self.entries.keys())
                     .filter(|other| beneath(other, &path))
@@ -380,9 +392,9 @@ fn bare_by(mut holds: impl FnMut(usize) -> bool) -> bool {
 
 /// How long `ap diff` keeps reading a share again when a file its records
 /// name has gone from the tree, or is no longer a file, as happens while
-/// the agent moves it, and how long it waits between reads. The share
-/// server changes the tree, then the records, and can be held up between
-/// the two on a busy machine.
+/// the agent moves or removes it, and how long it waits between reads. The
+/// share server changes the tree and the records one after the other, and
+/// can be held up between the two on a busy machine.
 const PATIENCE: Duration = Duration::from_secs(2);
 const PAUSE: Duration = Duration::from_millis(1);
 
@@ -1007,9 +1019,11 @@ impl Share<'_> {
     }
 
     /// The share's records, by their name in the share's pending
-    /// directory.
+    /// directory, as much of them as counts by its tree.
     fn read(&self, name: &str) -> io::Result<Records> {
-        Records::read(&self.text(name)?).map_err(io::Error::other)
+        let text = self.text(name)?;
+        let counted = records::counted_in(&text, &self.dir.join("tree"));
+        Records::read(&text[..counted]).map_err(io::Error::other)
     }
 
     /// The share's journal: what an `ap apply` left at each path it
@@ -1912,6 +1926,7 @@ mod tests {
     fn records_read_back_in_order() {
         let text = concat!(
             "BASE \"src/main.rs\" 1234 210 1794567729.123456789 1794567729.000000001\n",
+            "MOVE \"src/main.rs\" 5678 1\n",
             "FILE \"src/main.rs\" 644\n",
             "DIR \"src/new\" 755\n",
             "DIR \"build\" 755 opaque\n",
@@ -1982,6 +1997,7 @@ mod tests {
             "FILE \"a\" 644 more\n",
             "DIR \"a\" 755 shut\n",
             "MOVE \"a\" 644\n",
+            "MOVE \"../a\" 5678 1\n",
             "BASE \"a\" 1 2 3 4\n",
             "SYMLINK \"a\" \"b\\q\"\n",
         ] {

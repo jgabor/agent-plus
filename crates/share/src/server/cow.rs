@@ -9,8 +9,8 @@
 //!   agent made has an empty regular file there, so nothing in it is a
 //!   symlink or a device.
 //! - `records`, a line for each change, in the Agentfile's line syntax, read
-//!   in order. Each line but `BASE` sets what its path is now, and `DELETE`
-//!   removes a path with everything beneath it:
+//!   in order. Each line but `BASE`, `MOVE`, and `MOVED` sets what its path
+//!   is now, and `DELETE` removes a path with everything beneath it:
 //!
 //!   ```text
 //!   BASE "src/main.rs" 1234 210 1794567729.123456789 1794567729.123456789
@@ -21,6 +21,10 @@
 //!   FIFO "pipe" 644
 //!   CHAR "null" 666 1 3
 //!   DELETE "notes.txt"
+//!   MOVE "src/lib.rs" 5678 2
+//!   FILE "src/lib.rs" 644
+//!   DELETE "src/old.rs"
+//!   MOVED "src/lib.rs"
 //!   ```
 //!
 //!   `BASE` comes once for each path, before the agent first changes it,
@@ -29,6 +33,14 @@
 //!   change time, which no tool sets. An `opaque` directory hides what you
 //!   have at its path. A path is quoted, with `\"`, `\\`, and `\xNN` for a
 //!   control character or a byte that isn't UTF-8.
+//!
+//!   A rename or an exchange is recorded before it moves a copy in the
+//!   tree, in one write: `MOVE`, with where the copy goes, its inode, and
+//!   how many records follow, and then those records, which say what the
+//!   move changes. `MOVED` follows once the tree shows the move. Each
+//!   reader counts the group once it is all there, and one that nothing
+//!   follows only once the tree holds that inode there, so a server that
+//!   stopped inside a move leaves the change made or not made.
 //!
 //! When the share's root holds a `.git` directory, the pending directory
 //! also holds `git`, a copy of everything in it but `objects`, made when the
@@ -89,7 +101,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
-use crate::records::{Words, mode, number, quote, valid_path};
+use crate::records::{self, Words, mode, number, quote, valid_path};
 use crate::times::Times;
 
 const TREE: &CStr = c"tree";
@@ -482,6 +494,23 @@ fn sized(value: Vec<u8>, size: u32) -> Answer {
     }
 }
 
+/// What a move puts at a place: each entry, and the extended attributes of
+/// each path that has any, by path.
+struct Moved {
+    entries: Vec<(Vec<u8>, Entry)>,
+    xattrs: Vec<(Vec<u8>, Xattrs)>,
+}
+
+impl Moved {
+    /// Adds the records that put it there to `lines`.
+    fn lines(&self, lines: &mut Vec<Vec<u8>>) {
+        lines.extend((self.entries.iter()).map(|(path, entry)| line(path, entry)));
+        for (path, held) in &self.xattrs {
+            lines.extend((held.iter()).map(|(name, value)| xattr_line(path, name, Some(value))));
+        }
+    }
+}
+
 /// What the records of a share of kept state hold, read from them, and how
 /// far they have been read.
 #[derive(Default)]
@@ -493,12 +522,14 @@ struct Kept {
 
 impl Kept {
     /// Reads what `records` holds past what has been read, in order, with
-    /// its `flock` held, and returns each path a `DELETE` removed. A last
-    /// line with no newline is then one that a server stopped writing, so it
-    /// goes. A record of a path that `ours` refuses is read and left out.
+    /// its `flock` held, and returns each path a `DELETE` removed. What
+    /// doesn't count of it, by `tree`, is then what a server that stopped
+    /// left, so it goes. A record of a path that `ours` refuses is read and
+    /// left out.
     fn read(
         &mut self,
         records: BorrowedFd,
+        tree: BorrowedFd,
         ours: &dyn Fn(&[u8]) -> bool,
     ) -> io::Result<Vec<Vec<u8>>> {
         let mut deleted = Vec::new();
@@ -513,10 +544,11 @@ impl Kept {
                 len => text.extend_from_slice(&chunk[..len]),
             }
         }
-        let len = text
-            .iter()
-            .rposition(|&byte| byte == b'\n')
-            .map_or(0, |end| end + 1);
+        let len = records::counted(&text, |path, ino| {
+            let copy = sys::open_beneath(tree, &c(path), PATH_FLAGS);
+            copy.and_then(|copy| sys::fstat(copy.as_fd()))
+                .is_ok_and(|stat| stat.st_ino == ino)
+        });
         if len < text.len() {
             sys::ftruncate(records, self.len + len as u64)?;
         }
@@ -579,6 +611,18 @@ impl Kept {
                         .retain(|other, _| *other != path && !beneath(other, &path));
                 }
                 Entry::Deleted
+            }
+            // It heads the records of a move, which say what it changed.
+            b"MOVE" => {
+                number(words.bare()?)?;
+                number(words.bare()?)?;
+                words.end()?;
+                return Some(None);
+            }
+            // It says that the tree shows the move.
+            b"MOVED" => {
+                words.end()?;
+                return Some(None);
             }
             b"XATTR" => {
                 let name = words.quoted()?;
@@ -765,6 +809,9 @@ thread_local! {
     /// What runs on this thread with each descriptor a sync syncs.
     static SYNCING: std::cell::RefCell<Option<Syncing>> =
         const { std::cell::RefCell::new(None) };
+    /// What runs on this thread at each step of a rename or an exchange.
+    static STEPPING: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Runs `hook` each time a capture of `.git` on this thread has listed it,
@@ -796,6 +843,19 @@ pub fn when_a_write_opens(hook: Option<Box<dyn FnMut()>>) {
 #[doc(hidden)]
 pub fn when_a_descriptor_syncs(hook: Option<Syncing>) {
     SYNCING.with(|syncing| *syncing.borrow_mut() = hook);
+}
+
+/// Runs `hook` at each step of a rename or an exchange on this thread: once
+/// it has changed the tree, and once it has made each record, until it is
+/// set again. A test stops the server there with it.
+#[doc(hidden)]
+pub fn when_a_move_steps(hook: Option<Box<dyn FnMut()>>) {
+    STEPPING.with(|stepping| *stepping.borrow_mut() = hook);
+}
+
+/// A step of a rename or an exchange, where a test can stop the server.
+fn step() {
+    STEPPING.with(|hook| hook.borrow_mut().as_mut().map(|hook| hook()));
 }
 
 /// Syncs `fd`, or with `data_only`, only what reading it back needs.
@@ -1125,7 +1185,7 @@ impl Cow {
         hold_records(records.as_fd())?;
         let mut kept = Kept::default();
         let read = kept
-            .read(records.as_fd(), &ours)
+            .read(records.as_fd(), tree.as_fd(), &ours)
             .and_then(|_| prune(tree.as_fd(), b"", &kept.entries, &ours));
         let_records_go(records.as_fd())?;
         read?;
@@ -1220,7 +1280,8 @@ impl Cow {
             len: self.shared().recorded.get(),
         };
         let ours = |path: &[u8]| self.listed.is_none() || self.is_listed(path);
-        let read = kept.read(self.shared().records.as_fd(), &ours);
+        let shared = self.shared();
+        let read = kept.read(shared.records.as_fd(), shared.tree.as_fd(), &ours);
         (self.entries, self.xattrs) = (kept.entries, kept.xattrs);
         self.shared().recorded.set(kept.len);
         match read {
@@ -1378,6 +1439,43 @@ impl Cow {
         Err(written.map_or_else(errno, |_| libc::EIO))
     }
 
+    /// Records `lines`, what a move changes, before the move: as one group
+    /// in the store that holds `path`, after a `MOVE` record of the copy
+    /// with inode `ino` moving to `path` in the tree. Returns how long the
+    /// records were before, for [`Cow::take_back`].
+    fn record_move(&self, path: &[u8], ino: u64, lines: &[Vec<u8>]) -> Result<u64, i32> {
+        let before = self.store(path).recorded.get();
+        let mut group = b"MOVE".to_vec();
+        quote(&mut group, path);
+        group.extend(format!(" {ino} {}", lines.len()).bytes());
+        for line in lines {
+            group.push(b'\n');
+            group.extend(line);
+        }
+        self.record(path, group)?;
+        step();
+        Ok(before)
+    }
+
+    /// Records that the tree shows the move to `path`, so that the group
+    /// [`Cow::record_move`] wrote counts whatever the tree holds later.
+    fn record_moved(&self, path: &[u8]) -> Result<(), i32> {
+        let mut line = b"MOVED".to_vec();
+        quote(&mut line, path);
+        self.record(path, line)?;
+        step();
+        Ok(())
+    }
+
+    /// Takes back what the store that holds `path` recorded since it was
+    /// `len` long, for a move that failed.
+    fn take_back(&self, path: &[u8], len: u64) {
+        let store = self.store(path);
+        if sys::ftruncate(store.records.as_fd(), len).is_ok() {
+            store.recorded.set(len);
+        }
+    }
+
     /// Records that `path` is now `entry`. A deleted path's extended
     /// attributes go with it, and those of everything beneath it.
     fn set(&mut self, path: &[u8], entry: Entry) -> Result<(), i32> {
@@ -1390,26 +1488,10 @@ impl Cow {
     }
 
     /// Takes the extended attributes of `path` and of everything beneath
-    /// it away, and returns them by what follows `path` in each path.
-    fn take_xattrs(&mut self, path: &[u8]) -> Vec<(Vec<u8>, Xattrs)> {
-        let found: Vec<_> = (self.xattrs.keys())
-            .filter(|key| *key == path || beneath(key, path))
-            .cloned()
-            .collect();
-        let taken = found.into_iter().filter_map(|key| {
-            let held = self.xattrs.remove(&key)?;
-            Some((key[path.len()..].to_vec(), held))
-        });
-        taken.collect()
-    }
-
-    /// Records each of `held`, the extended attributes of `path`.
-    fn set_xattrs(&mut self, path: &[u8], held: Xattrs) -> Result<(), i32> {
-        for (name, value) in &held {
-            self.record(path, xattr_line(path, name, Some(value)))?;
-        }
-        self.xattrs.insert(path.to_vec(), held);
-        Ok(())
+    /// it away.
+    fn take_xattrs(&mut self, path: &[u8]) {
+        self.xattrs
+            .retain(|key, _| *key != path && !beneath(key, path));
     }
 
     /// Records that `path`, just made in the tree, is `entry`, or removes it
@@ -1427,8 +1509,18 @@ impl Cow {
     /// Records your file at `path` as it is before the agent's first change
     /// there. `stat` is your file's, if the caller has it.
     fn base(&mut self, path: &[u8], stat: Option<&libc::stat>) -> Result<(), i32> {
+        if let Some(line) = self.base_record(path, stat) {
+            self.record(path, line)?;
+            self.based.insert(path.to_vec());
+        }
+        Ok(())
+    }
+
+    /// The `BASE` record of your file at `path`, which [`Cow::base`] makes,
+    /// unless the path has one, or the share keeps state.
+    fn base_record(&self, path: &[u8], stat: Option<&libc::stat>) -> Option<Vec<u8>> {
         if self.kept() || self.based.contains(path) {
-            return Ok(());
+            return None;
         }
         let found;
         let stat = match stat {
@@ -1441,9 +1533,7 @@ impl Cow {
                 found.as_ref()
             }
         };
-        self.record(path, base_line(path, stat))?;
-        self.based.insert(path.to_vec());
-        Ok(())
+        Some(base_line(path, stat))
     }
 
     /// Makes `path`'s directory in the tree.
@@ -2002,22 +2092,50 @@ impl Cow {
         self.make(parent, &name, entry)
     }
 
-    /// Takes every entry beneath `path` away, and returns each one that
-    /// isn't a deletion, by what follows `path` in its own path.
-    fn take_beneath(&mut self, path: &[u8]) -> Vec<(Vec<u8>, Entry)> {
-        let found: Vec<_> = self
-            .entries
-            .keys()
-            .filter(|key| beneath(key, path))
-            .cloned()
-            .collect();
-        found
-            .into_iter()
-            .filter_map(|key| {
-                let entry = self.entries.remove(&key)?;
-                (entry != Entry::Deleted).then(|| (key[path.len()..].to_vec(), entry))
-            })
-            .collect()
+    /// Takes every entry beneath `path` away.
+    fn take_beneath(&mut self, path: &[u8]) {
+        self.entries.retain(|key, _| !beneath(key, path));
+    }
+
+    /// What the records hold at `path` and beneath it, as a move to `to`
+    /// puts it there.
+    fn moved_to(&self, path: &[u8], to: &[u8]) -> Moved {
+        let at = |key: &[u8]| key == path || beneath(key, path);
+        let there = |key: &[u8]| [to, &key[path.len()..]].concat();
+        let entries = (self.entries.iter())
+            .filter(|(key, entry)| at(key) && **entry != Entry::Deleted)
+            .map(|(key, entry)| (there(key), entry.clone()));
+        let xattrs = (self.xattrs.iter())
+            .filter(|(key, _)| at(key))
+            .map(|(key, held)| (there(key), held.clone()));
+        Moved {
+            entries: entries.collect(),
+            xattrs: xattrs.collect(),
+        }
+    }
+
+    /// Takes away what the records hold at `path` and beneath it, as a
+    /// `DELETE` record does.
+    fn clear(&mut self, path: &[u8]) {
+        self.entries.remove(path);
+        self.take_beneath(path);
+        self.take_xattrs(path);
+    }
+
+    /// Puts what a move moved where it moved it.
+    fn put(&mut self, moved: Moved) {
+        self.entries.extend(moved.entries);
+        self.xattrs.extend(moved.xattrs);
+    }
+
+    /// The inode of the copy of `path` in the tree.
+    fn inode_upper(&self, path: &[u8]) -> Result<u64, i32> {
+        Ok(file_id(self.open_upper(path, PATH_FLAGS)?.as_fd())?.1)
+    }
+
+    /// Whether one store holds both `one` and `other`.
+    fn together(&self, one: &[u8], other: &[u8]) -> bool {
+        self.is_listed(one) == self.is_listed(other)
     }
 
     /// Takes the nodes at `path` and beneath it away from their paths, and
@@ -2127,42 +2245,62 @@ impl Cow {
         self.base(&into, None)?;
         let (from_dir, from_name) = self.upper_parent(&from)?;
         let (into_dir, into_name) = self.upper_parent(&into)?;
+        let mut moved = self.moved_to(&from, &into);
+        let Some((_, entry)) = (moved.entries.first_mut()).filter(|(path, _)| *path == into) else {
+            return Err(libc::EIO);
+        };
+        if let Entry::Dir { opaque, .. } = entry {
+            *opaque = self.open_lower(&into, PATH_FLAGS).is_ok();
+        }
+        let mut lines = Vec::new();
+        let mut based = Vec::new();
+        for (path, _) in &moved.entries[1..] {
+            if let Some(line) = self.base_record(path, None) {
+                lines.push(line);
+                based.push(path.clone());
+            }
+        }
+        if target.is_some() || self.entries.keys().any(|key| beneath(key, &into)) {
+            // Read in order, the records drop what was there first.
+            lines.push(line(&into, &Entry::Deleted));
+        }
+        moved.lines(&mut lines);
+        let gone = line(&from, &Entry::Deleted);
+        let together = self.together(&from, &into);
+        if together {
+            lines.push(gone.clone());
+        }
+        let recorded = self.record_move(&into, self.inode_upper(&from)?, &lines)?;
         // A directory there is empty, as the guest sees it, so it is empty in
         // the tree, and the rename replaces it, or fails and leaves it.
-        sys::renameat2(
+        let renamed = sys::renameat2(
             from_dir.as_fd(),
             &c(from_name),
             into_dir.as_fd(),
             &c(into_name),
             0,
-        )
-        .map_err(errno)?;
-        let moved = self.take_beneath(&from);
-        let xattrs = self.take_xattrs(&from);
-        let replaced = target.is_some() || self.entries.keys().any(|key| beneath(key, &into));
-        self.take_beneath(&into);
-        self.take_xattrs(&into);
-        if replaced {
-            // Read in order, the records drop what was there first.
-            self.record(&into, line(&into, &Entry::Deleted))?;
+        );
+        if let Err(error) = renamed {
+            self.take_back(&into, recorded);
+            return Err(errno(error));
         }
-        let mut entry = self.entries.remove(&from).ok_or(libc::EIO)?;
-        if let Entry::Dir { opaque, .. } = &mut entry {
-            *opaque = self.open_lower(&into, PATH_FLAGS).is_ok();
+        step();
+        self.clear(&from);
+        self.clear(&into);
+        self.put(moved);
+        self.entries.insert(from.clone(), Entry::Deleted);
+        self.based.extend(based);
+        self.record_moved(&into)?;
+        if !together {
+            // The other store holds it no more.
+            self.record(&from, gone)?;
+            step();
         }
-        self.set(&into, entry)?;
-        for (rest, entry) in moved {
-            let path = [&into[..], &rest].concat();
-            self.base(&path, None)?;
-            self.set(&path, entry)?;
-        }
-        for (rest, held) in xattrs {
-            self.set_xattrs(&[&into[..], &rest].concat(), held)?;
-        }
-        self.set(&from, Entry::Deleted)?;
         if whiteout {
             self.create_upper(&from, libc::O_WRONLY)?;
+            step();
             self.keep(&from, WHITEOUT)?;
+            step();
         }
         self.move_nodes(&into, None);
         self.move_nodes(&from, Some(&into));
@@ -2186,30 +2324,51 @@ impl Cow {
         }
         let (from_dir, from_name) = self.upper_parent(from)?;
         let (into_dir, into_name) = self.upper_parent(into)?;
-        sys::renameat2(
+        // Each place takes what the other held, and its records drop what
+        // was there first.
+        let sides = [(from, into), (into, from)].map(|(at, to)| (at, to, self.moved_to(at, to)));
+        let mut groups: Vec<(_, _, Vec<_>)> = Vec::new();
+        for (at, to, moved) in &sides {
+            let mut lines = vec![line(to, &Entry::Deleted)];
+            moved.lines(&mut lines);
+            match groups.first_mut() {
+                Some((_, _, first)) if self.together(from, into) => first.extend(lines),
+                _ => groups.push((*to, self.inode_upper(at)?, lines)),
+            }
+        }
+        let mut recorded = Vec::new();
+        for (to, ino, lines) in &groups {
+            match self.record_move(to, *ino, lines) {
+                Ok(len) => recorded.push((*to, len)),
+                Err(error) => {
+                    for (to, len) in recorded {
+                        self.take_back(to, len);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        let exchanged = sys::renameat2(
             from_dir.as_fd(),
             &c(from_name),
             into_dir.as_fd(),
             &c(into_name),
             libc::RENAME_EXCHANGE,
-        )
-        .map_err(errno)?;
-        let mut taken = Vec::new();
-        for path in [from, into] {
-            let mut entries = vec![(Vec::new(), self.entries.remove(path).ok_or(libc::EIO)?)];
-            entries.extend(self.take_beneath(path));
-            taken.push((entries, self.take_xattrs(path)));
+        );
+        if let Err(error) = exchanged {
+            for (to, len) in recorded {
+                self.take_back(to, len);
+            }
+            return Err(errno(error));
         }
-        // Read in order, the records drop what was at both places first.
-        self.record(from, line(from, &Entry::Deleted))?;
-        self.record(into, line(into, &Entry::Deleted))?;
-        for ((entries, xattrs), to) in taken.into_iter().zip([into, from]) {
-            for (rest, entry) in entries {
-                self.set(&[to, &rest].concat(), entry)?;
-            }
-            for (rest, held) in xattrs {
-                self.set_xattrs(&[to, &rest].concat(), held)?;
-            }
+        step();
+        self.clear(from);
+        self.clear(into);
+        for (_, _, moved) in sides {
+            self.put(moved);
+        }
+        for (to, _) in recorded {
+            self.record_moved(to)?;
         }
         let paths: Vec<_> = (self.paths.keys())
             .filter(|key| [from, into].iter().any(|at| *key == at || beneath(key, at)))

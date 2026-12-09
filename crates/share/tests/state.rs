@@ -10,6 +10,7 @@ mod guest;
 
 use guest::*;
 use share::{Mode, Names, Root, Server};
+use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -34,6 +35,12 @@ const OPAQUE: &[u8] = b"trusted.overlay.opaque";
 
 fn serve(dir: &Path) -> Guest {
     Guest::with(dir, Mode::State)
+}
+
+/// Serves the share of kept state in `dir`, and stops where `stop` says.
+fn serve_stopping(dir: &Path, stop: Stop) -> Guest {
+    let root = OwnedFd::from(File::open(dir).unwrap());
+    Guest::stopping(Root::new(root, Mode::State), stop)
 }
 
 fn setxattr(guest: &mut Guest, node: u64, name: &[u8], value: &[u8], flags: u32) -> i32 {
@@ -661,6 +668,21 @@ fn a_path_forgotten_while_no_server_serves_is_gone_for_the_next_one() {
     assert_eq!(fs::read(&records).unwrap(), text);
 }
 
+// `forget` drops the records of a move that a stopped server never made,
+// so the `DELETE` it adds after them doesn't make them count.
+#[test]
+fn forget_leaves_a_move_that_was_never_made_undone() {
+    let dir = state("forget-unmoved");
+    let stop = Stop::default();
+    let mut guest = serve_stopping(&dir, stop.clone());
+    make(&mut guest, &[("a", Some("A")), ("other", Some("O"))]);
+    stop.at(1);
+    assert_eq!(guest.rename_or_stop(1, b"a", 1, b"b", 0), None);
+    drop(guest);
+    share::records::forget(&dir, &[b"other"]).unwrap();
+    assert_eq!(shown(&mut serve(&dir)), contents(&[("a", Some("A"))]));
+}
+
 // The next server prunes a copy that no record names, so an fsync syncs the
 // records that name what it syncs. In a share that keeps only the names it
 // lists, the run's own records go when the run ends, so only the records
@@ -690,4 +712,250 @@ fn an_fsync_of_a_directory_the_other_server_replaced_answers() {
     assert_eq!(two.remove(RMDIR, 1, b"made"), 0);
     two.create(1, b"made", 0).unwrap();
     assert_eq!(one.fsync(FSYNCDIR, made, listing), 0);
+}
+
+/// What a share shows: each directory, as `None`, and each regular file,
+/// with what it holds, by path. A name that can't be looked up or read
+/// shows its error, and a whiteout or another special file shows nothing.
+fn shown(guest: &mut Guest) -> BTreeMap<String, Option<String>> {
+    let mut shown = BTreeMap::new();
+    let mut dirs = vec![(1, String::new())];
+    while let Some((node, dir)) = dirs.pop() {
+        for name in guest.list(node) {
+            if name == "." || name == ".." {
+                continue;
+            }
+            let path = match dir.is_empty() {
+                true => name.clone(),
+                false => format!("{dir}/{name}"),
+            };
+            let seen = match guest.lookup(node, name.as_bytes()) {
+                Err(error) => Some(format!("error {error}")),
+                Ok((child, mode)) if kind(mode) == S_IFDIR => {
+                    dirs.push((child, path.clone()));
+                    None
+                }
+                Ok((_, mode)) if kind(mode) == S_IFREG => Some(match guest.read_file(&path) {
+                    Ok(data) => String::from_utf8(data).unwrap(),
+                    Err(error) => format!("error {error}"),
+                }),
+                Ok(_) => continue,
+            };
+            shown.insert(path, seen);
+        }
+    }
+    shown
+}
+
+/// A share's contents, as [`shown`] gives them, from a list of paths, each
+/// with what it holds, or `None` for a directory.
+fn contents(paths: &[(&str, Option<&str>)]) -> BTreeMap<String, Option<String>> {
+    (paths.iter())
+        .map(|(path, data)| (path.to_string(), data.map(String::from)))
+        .collect()
+}
+
+/// Makes each of `paths` in the share, in order, as [`contents`] lists
+/// them.
+fn make(guest: &mut Guest, paths: &[(&str, Option<&str>)]) {
+    for (path, data) in paths {
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let parent = guest.walk(parent).unwrap();
+        match data {
+            None => drop(guest.mkdir(parent, name.as_bytes()).unwrap()),
+            Some(data) => write_new(guest, parent, name.as_bytes(), data.as_bytes()),
+        }
+    }
+}
+
+/// A move, from the paths the share holds before it, to the paths it holds
+/// after: the old name and the new one, at the root, and the flags.
+struct Move<'a> {
+    label: &'a str,
+    before: &'a [(&'a str, Option<&'a str>)],
+    rename: (&'a str, &'a str, u32),
+    after: &'a [(&'a str, Option<&'a str>)],
+}
+
+/// Stops a server of a share of kept state at each step of `moving` in
+/// turn, from the first, and checks that the next server shows what the
+/// share keeps of it, which `keeps` says, as it was before the move, or as
+/// it is after it. The last time, the move ends. `serve` gives a server of
+/// the share in its first directory, with the second as the run's own, a
+/// new directory for each server.
+fn stop_at_each_step(
+    moving: &Move,
+    keeps: impl Fn(&str) -> bool,
+    serve: impl Fn(&Path, &Path, Stop) -> Guest,
+) {
+    let (old, new, flags) = moving.rename;
+    let [before, after] = [moving.before, moving.after].map(|paths| {
+        let mut kept = contents(paths);
+        kept.retain(|path, _| keeps(path));
+        kept
+    });
+    for step in 1..=64 {
+        let label = format!("stop-{}-{step}", moving.label);
+        let (dir, runs) = (state(&label), state(&format!("{label}-runs")));
+        let (first, next) = (runs.join("first"), runs.join("next"));
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&next).unwrap();
+        let stop = Stop::default();
+        let mut guest = serve(&dir, &first, stop.clone());
+        make(&mut guest, moving.before);
+        stop.at(step);
+        let answer = guest.rename_or_stop(1, old.as_bytes(), 1, new.as_bytes(), flags);
+        drop(guest);
+
+        let shows = shown(&mut serve(&dir, &next, Stop::default()));
+        assert!(
+            shows == before || shows == after,
+            "{} stopped at step {step}: {shows:?}",
+            moving.label
+        );
+        if let Some(error) = answer {
+            assert_eq!(error, 0, "{}", moving.label);
+            assert_eq!(shows, after, "{}", moving.label);
+            return;
+        }
+    }
+    panic!("{} never ended", moving.label);
+}
+
+// A server that stops part way through a rename or an exchange, as a kill
+// stops `ap run`'s, leaves each file at its old name or its new one, for the
+// next server.
+// spec(PERSIST): If a run is killed while the agent renames a file or directory, the next run finds the rename either made or not made.
+#[test]
+fn a_server_stopped_inside_a_move_leaves_each_file_at_one_of_its_names() {
+    let a = &[("a", Some("A"))][..];
+    let both = &[("a", Some("A")), ("b", Some("B"))][..];
+    let tree = &[
+        ("d", None),
+        ("d/one", Some("1")),
+        ("d/sub", None),
+        ("d/sub/two", Some("2")),
+    ][..];
+    let tree_and_empty = &[("d", None), ("d/one", Some("1")), ("e", None)][..];
+    let sides = &[
+        ("a", None),
+        ("a/one", Some("1")),
+        ("b", None),
+        ("b/two", Some("2")),
+    ][..];
+    let moves = [
+        Move {
+            label: "file",
+            before: a,
+            rename: ("a", "b", 0),
+            after: &[("b", Some("A"))],
+        },
+        Move {
+            label: "replacing",
+            before: both,
+            rename: ("a", "b", 0),
+            after: &[("b", Some("A"))],
+        },
+        Move {
+            label: "directory",
+            before: tree,
+            rename: ("d", "e", 0),
+            after: &[
+                ("e", None),
+                ("e/one", Some("1")),
+                ("e/sub", None),
+                ("e/sub/two", Some("2")),
+            ],
+        },
+        Move {
+            label: "replacing-directory",
+            before: tree_and_empty,
+            rename: ("d", "e", 0),
+            after: &[("e", None), ("e/one", Some("1"))],
+        },
+        // `shown` leaves out the whiteout at `a`, which a stop after the
+        // move loses, as #2119 says.
+        Move {
+            label: "whiteout",
+            before: a,
+            rename: ("a", "b", RENAME_WHITEOUT),
+            after: &[("b", Some("A"))],
+        },
+        Move {
+            label: "exchange",
+            before: sides,
+            rename: ("a", "b", RENAME_EXCHANGE),
+            after: &[
+                ("a", None),
+                ("a/two", Some("2")),
+                ("b", None),
+                ("b/one", Some("1")),
+            ],
+        },
+        Move {
+            label: "exchange-files",
+            before: both,
+            rename: ("a", "b", RENAME_EXCHANGE),
+            after: &[("a", Some("B")), ("b", Some("A"))],
+        },
+    ];
+    for moving in &moves {
+        stop_at_each_step(moving, |_| true, |dir, _, stop| serve_stopping(dir, stop));
+    }
+}
+
+// A rename the server finished counts for every server after it, though
+// the copy it moved is replaced on your host, as a restore from a backup
+// replaces it.
+#[test]
+fn a_finished_rename_stays_when_its_copy_is_replaced() {
+    let dir = state("renamed-then-replaced");
+    let mut guest = serve(&dir);
+    make(&mut guest, &[("a", Some("A"))]);
+    assert_eq!(guest.rename(1, b"a", 1, b"b", 0), 0);
+    drop(guest);
+    let tree = dir.join("tree");
+    fs::copy(tree.join("b"), tree.join("b.new")).unwrap();
+    fs::rename(tree.join("b.new"), tree.join("b")).unwrap();
+    for _ in 0..2 {
+        assert_eq!(shown(&mut serve(&dir)), contents(&[("b", Some("A"))]));
+    }
+}
+
+// A harness replaces its sign-in by rename, from a name the share doesn't
+// keep to one it keeps, so the run's own directory holds the new copy until
+// the rename moves it. A move the other way, or an exchange, crosses the
+// same two directories.
+// spec(PERSIST): If a run is killed while the agent renames a file or directory, the next run finds the rename either made or not made.
+#[test]
+fn a_server_stopped_inside_a_rename_to_a_kept_name_keeps_the_old_file_or_the_new() {
+    let names = [".credentials.json"];
+    let both = &[(".credentials.json", Some("old")), ("new", Some("new"))][..];
+    let moves = [
+        Move {
+            label: "names",
+            before: both,
+            rename: ("new", ".credentials.json", 0),
+            after: &[(".credentials.json", Some("new"))],
+        },
+        Move {
+            label: "names-out",
+            before: &[(".credentials.json", Some("old"))],
+            rename: (".credentials.json", "old", 0),
+            after: &[("old", Some("old"))],
+        },
+        Move {
+            label: "names-exchange",
+            before: both,
+            rename: ("new", ".credentials.json", RENAME_EXCHANGE),
+            after: &[(".credentials.json", Some("new")), ("new", Some("old"))],
+        },
+    ];
+    for moving in &moves {
+        stop_at_each_step(
+            moving,
+            |path| names.contains(&path),
+            |kept, run, stop| Guest::stopping(names_root(kept, run, &names), stop),
+        );
+    }
 }

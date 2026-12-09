@@ -58,9 +58,10 @@
 //! [`exec_xwayland`] says. XWayland shows what is drawn in a window only if
 //! the root window's children are redirected as it maps, and Smithay's
 //! window manager redirects them a round trip after it owns `WM_S0`. So
-//! the compositor redirects them first, on a connection of its own that
-//! XWayland takes as it starts, and holds that connection while XWayland
-//! runs. Smithay's redirect is then refused, which it only logs.
+//! when the compositor is given X11's socket, it redirects them first, on
+//! a connection of its own that XWayland takes as it starts, and holds
+//! that connection while XWayland runs. Smithay's redirect is then
+//! refused, which it only logs.
 //!
 //! An X11 app's override-redirect windows, such as its menus and tooltips,
 //! are its popups. Each shows where X puts it as it maps, over its
@@ -1121,7 +1122,8 @@ struct State {
     xwm: Option<X11Wm>,
     /// The connection that redirects the root window's children, from
     /// before the window manager starts, as the module says. The redirect
-    /// goes with it.
+    /// goes with it. Nothing reads it, so the 32 bytes that X sends every
+    /// client for each new keymap wait there.
     redirect: Option<RustConnection>,
     shm: ShmState,
     seat_state: SeatState<Self>,

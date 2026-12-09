@@ -5,7 +5,7 @@
 //!
 //! A driver passes them between the host and the harness, and does no I/O
 //! itself. [`start`] makes the one that a [`Driver`] names. [`Claude`]
-//! drives Claude Code, as its module says.
+//! drives Claude Code, and [`Codex`] drives Codex, as their modules say.
 //!
 //! [`PassThrough`] drives a harness that speaks ACP itself, on its standard
 //! input and output, one message to a line. It is that harness's ACP
@@ -27,11 +27,14 @@
 //! [`ToHost::Acp`]: crate::protocol::ToHost::Acp
 
 use crate::claude::Claude;
+use crate::codex::Codex;
 use crate::protocol::Driver;
 use acp::{
-    Answer, Error, Id, MAX_MESSAGE, Message, Method, NewSession, Notification, Refusal, Request,
-    VERSION, Value,
+    Answer, Content, Error, Id, MAX_MESSAGE, Message, Method, NewSession, Notification, OptionKind,
+    PermissionOption, Refusal, Request, RequestPermission, Resource, SessionUpdate, StopReason,
+    ToolCall, ToolCallUpdate, VERSION, Value,
 };
+use extensions::json;
 
 /// What each side of a session sends a driver, and what that sends.
 pub trait Drive {
@@ -52,6 +55,10 @@ pub fn start(driver: Driver, cwd: &str) -> (Box<dyn Drive>, Vec<Out>) {
             (Box::new(driver), sent)
         }
         Driver::Claude => (Box::new(Claude::new()), Vec::new()),
+        Driver::Codex => {
+            let (driver, sent) = Codex::new(cwd);
+            (Box::new(driver), sent)
+        }
     }
 }
 
@@ -380,4 +387,132 @@ fn refusal(id: Id, code: i32, why: &str) -> Message {
         id,
         result: Err(error),
     }
+}
+
+/// What a translating driver sends, with nothing more for the harness once
+/// it has sent [`Out::End`].
+#[derive(Default)]
+pub(crate) struct Closing {
+    closed: bool,
+}
+
+impl Closing {
+    /// `sent`, without what would reach the harness once its input has
+    /// ended.
+    pub(crate) fn pass(&mut self, sent: Vec<Out>) -> Vec<Out> {
+        let open = |out: &Out| {
+            let kept = !self.closed || matches!(out, Out::Host(_));
+            self.closed |= matches!(out, Out::End);
+            kept
+        };
+        sent.into_iter().filter(open).collect()
+    }
+}
+
+/// What one block of a prompt reaches a translating driver's harness as:
+/// text, a link's address, or a file's text, inside a tag that names it.
+pub(crate) fn prompt_text(content: &Content) -> String {
+    match content {
+        Content::Text(said) => said.clone(),
+        Content::Link { uri, .. } | Content::Resource(Resource::Blob { uri, .. }) => uri.clone(),
+        Content::Resource(Resource::Text { uri, text, .. }) => {
+            format!("<context ref=\"{uri}\">\n{text}\n</context>")
+        }
+    }
+}
+
+/// The answer to the prompt `id`.
+pub(crate) fn answer(id: Id, stopped: Result<StopReason, Error>) -> Option<Out> {
+    let result = stopped.map(|stop_reason| Answer::Prompt { stop_reason }.value());
+    to_host(&Message::Response { id, result })
+}
+
+/// A session's update, for the host.
+pub(crate) fn update(update: SessionUpdate) -> Option<Out> {
+    to_host(&Message::Notification(Notification::Update {
+        session_id: String::new(),
+        update,
+    }))
+}
+
+/// A tool call's update, or, if that is too long for a message, the same
+/// with no content and no input.
+pub(crate) fn call_update(call: SessionUpdate) -> Option<Out> {
+    let bare = match &call {
+        SessionUpdate::ToolCall(call) => SessionUpdate::ToolCall(ToolCall {
+            content: Vec::new(),
+            raw_input: None,
+            ..call.clone()
+        }),
+        SessionUpdate::ToolCallUpdate(call) => SessionUpdate::ToolCallUpdate(bare(call)),
+        other => other.clone(),
+    };
+    update(call).or_else(|| update(bare))
+}
+
+/// `call`, with no content and no input.
+fn bare(call: &ToolCallUpdate) -> ToolCallUpdate {
+    ToolCallUpdate {
+        content: call.content.as_ref().map(|_| Vec::new()),
+        raw_input: None,
+        ..call.clone()
+    }
+}
+
+/// The options of a harness's question about a tool call: allow it once,
+/// always too if `always`, or reject it.
+pub(crate) fn options(always: bool) -> Vec<PermissionOption> {
+    let option = |kind: OptionKind, name: &str| PermissionOption {
+        id: kind.name().to_owned(),
+        name: name.to_owned(),
+        kind,
+    };
+    let mut options = vec![option(OptionKind::AllowOnce, "Allow")];
+    if always {
+        options.push(option(OptionKind::AllowAlways, "Always allow"));
+    }
+    options.push(option(OptionKind::RejectOnce, "Reject"));
+    options
+}
+
+/// The request `id` that asks the host about the tool call `call`, or, if
+/// that is too long for a message, about the same call with no content
+/// and no input. Nothing, if even that is too long.
+pub(crate) fn ask(id: i64, call: ToolCallUpdate, options: Vec<PermissionOption>) -> Option<Out> {
+    let request = |tool_call| Message::Request {
+        id: Id::Number(id),
+        request: Request::RequestPermission(RequestPermission {
+            session_id: String::new(),
+            tool_call,
+            options: options.clone(),
+        }),
+    };
+    let bare = bare(&call);
+    to_host(&request(call)).or_else(|| to_host(&request(bare)))
+}
+
+/// `value` as a line for a translating driver's harness, or nothing if it
+/// nests too deep to write.
+pub(crate) fn json_line(value: &Value) -> Option<Out> {
+    let line = json::line(value)?;
+    Some(Out::Harness(format!("{line}\n").into_bytes()))
+}
+
+/// A JSON object with `members`, in order.
+pub(crate) fn object(members: Vec<(&str, Value)>) -> Value {
+    let members = members.into_iter();
+    Value::Object(
+        members
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    )
+}
+
+pub(crate) fn text(text: &str) -> Value {
+    Value::String(text.to_owned())
+}
+
+/// The string that `value` holds as `key`, if it is one.
+pub(crate) fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
 }

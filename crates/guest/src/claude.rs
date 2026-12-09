@@ -31,11 +31,14 @@
 //! other request from Claude Code gets an error, and the driver drops
 //! everything else that either side sends.
 
-use crate::session::{Drive, Lines, Out, to_host};
+use crate::session::{
+    Closing, Drive, Lines, Out, answer, ask, call_update, json_line as to_harness, object, options,
+    prompt_text, string, text, update,
+};
 use acp::{
     Answer, Content, Error, Id, MAX_MESSAGE, Message, Method, Notification, OptionKind, Outcome,
-    PermissionOption, PlanEntry, PlanStatus, Priority, Request, RequestPermission, Resource,
-    SessionUpdate, StopReason, ToolCall, ToolCallUpdate, ToolContent, ToolKind, ToolStatus, Value,
+    PlanEntry, PlanStatus, Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
+    ToolContent, ToolKind, ToolStatus, Value,
 };
 use extensions::json;
 use std::collections::{BTreeMap, VecDeque};
@@ -74,9 +77,7 @@ pub struct Claude {
     tasks: Vec<(String, PlanEntry)>,
     /// Whether the host's input has ended.
     ended: bool,
-    /// Whether Claude Code's input has ended, so that nothing more reaches
-    /// it.
-    closed: bool,
+    closing: Closing,
 }
 
 /// A tool call that the model made.
@@ -106,7 +107,7 @@ impl Claude {
             sent: 0,
             tasks: Vec::new(),
             ended: false,
-            closed: false,
+            closing: Closing::default(),
         }
     }
 }
@@ -120,7 +121,7 @@ impl Default for Claude {
 impl Drive for Claude {
     fn host_message(&mut self, message: &[u8]) -> Vec<Out> {
         let sent = self.message(message);
-        self.closing(sent)
+        self.closing.pass(sent)
     }
 
     fn host_ended(&mut self) -> Vec<Out> {
@@ -129,28 +130,17 @@ impl Drive for Claude {
             true => vec![Out::End],
             false => Vec::new(),
         };
-        self.closing(sent)
+        self.closing.pass(sent)
     }
 
     fn harness_output(&mut self, output: &[u8]) -> Vec<Out> {
         let lines = self.lines.split(output);
         let sent = lines.iter().flat_map(|line| self.line(line)).collect();
-        self.closing(sent)
+        self.closing.pass(sent)
     }
 }
 
 impl Claude {
-    /// `sent`, without what would reach Claude Code once its input has
-    /// ended.
-    fn closing(&mut self, sent: Vec<Out>) -> Vec<Out> {
-        let open = |out: &Out| {
-            let kept = !self.closed || matches!(out, Out::Host(_));
-            self.closed |= matches!(out, Out::End);
-            kept
-        };
-        sent.into_iter().filter(open).collect()
-    }
-
     /// What a message from the host sends.
     fn message(&mut self, message: &[u8]) -> Vec<Out> {
         match acp::read(message) {
@@ -423,16 +413,6 @@ impl Claude {
             request.get("suppress_always_allow_rule"),
             Some(Value::Bool(true))
         );
-        let option = |kind: OptionKind, name: &str| PermissionOption {
-            id: kind.name().to_owned(),
-            name: name.to_owned(),
-            kind,
-        };
-        let mut options = vec![option(OptionKind::AllowOnce, "Allow")];
-        if suggests && !suppressed {
-            options.push(option(OptionKind::AllowAlways, "Always allow"));
-        }
-        options.push(option(OptionKind::RejectOnce, "Reject"));
         let call = started(id, tool, &input);
         let full = ToolCallUpdate {
             id: call.id,
@@ -444,17 +424,8 @@ impl Claude {
             raw_input: call.raw_input,
             raw_output: None,
         };
-        let bare = bare(&full);
         self.sent += 1;
-        let ask = |tool_call| Message::Request {
-            id: Id::Number(self.sent),
-            request: Request::RequestPermission(RequestPermission {
-                session_id: String::new(),
-                tool_call,
-                options: options.clone(),
-            }),
-        };
-        let Some(sent) = to_host(&ask(full)).or_else(|| to_host(&ask(bare))) else {
+        let Some(sent) = ask(self.sent, full, options(suggests && !suppressed)) else {
             return to_harness(&success(request_id, deny(UNSENT)))
                 .into_iter()
                 .collect();
@@ -605,18 +576,9 @@ fn failure(result: &Value) -> Error {
 /// The user message that brings `prompt` to Claude Code, as a line.
 fn user_message(prompt: &[Content]) -> Vec<u8> {
     let block = |content: &Content| {
-        let said = match content {
-            Content::Text(said) => said.clone(),
-            Content::Link { uri, .. } | Content::Resource(Resource::Blob { uri, .. }) => {
-                uri.clone()
-            }
-            Content::Resource(Resource::Text { uri, text, .. }) => {
-                format!("<context ref=\"{uri}\">\n{text}\n</context>")
-            }
-        };
         object(vec![
-            ("type", self::text("text")),
-            ("text", self::text(&said)),
+            ("type", text("text")),
+            ("text", text(&prompt_text(content))),
         ])
     };
     let message = object(vec![
@@ -684,63 +646,3 @@ fn success(request_id: &Value, response: Value) -> Value {
     ])
 }
 
-/// The answer to the prompt `id`.
-fn answer(id: Id, stopped: Result<StopReason, Error>) -> Option<Out> {
-    let result = stopped.map(|stop_reason| Answer::Prompt { stop_reason }.value());
-    to_host(&Message::Response { id, result })
-}
-
-/// A session's update, for the host.
-fn update(update: SessionUpdate) -> Option<Out> {
-    to_host(&Message::Notification(Notification::Update {
-        session_id: String::new(),
-        update,
-    }))
-}
-
-/// A tool call's update, or, if that is too long for a message, the same
-/// with no content and no input.
-fn call_update(call: SessionUpdate) -> Option<Out> {
-    let bare = match &call {
-        SessionUpdate::ToolCall(call) => SessionUpdate::ToolCall(ToolCall {
-            content: Vec::new(),
-            raw_input: None,
-            ..call.clone()
-        }),
-        SessionUpdate::ToolCallUpdate(call) => SessionUpdate::ToolCallUpdate(bare(call)),
-        other => other.clone(),
-    };
-    update(call).or_else(|| update(bare))
-}
-
-fn bare(call: &ToolCallUpdate) -> ToolCallUpdate {
-    ToolCallUpdate {
-        content: call.content.as_ref().map(|_| Vec::new()),
-        raw_input: None,
-        ..call.clone()
-    }
-}
-
-/// `value` as a line for Claude Code.
-fn to_harness(value: &Value) -> Option<Out> {
-    let line = json::line(value)?;
-    Some(Out::Harness(format!("{line}\n").into_bytes()))
-}
-
-fn object(members: Vec<(&str, Value)>) -> Value {
-    let members = members.into_iter();
-    Value::Object(
-        members
-            .map(|(name, value)| (name.to_owned(), value))
-            .collect(),
-    )
-}
-
-fn text(text: &str) -> Value {
-    Value::String(text.to_owned())
-}
-
-/// The string that `value` holds as `key`, if it is one.
-fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}

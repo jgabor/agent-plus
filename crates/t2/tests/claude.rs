@@ -37,6 +37,12 @@ use common::{
 /// seconds on a loaded machine in journey step 8.
 const STARTS_WITHIN: Duration = Duration::from_secs(600);
 
+/// How long the probe has Claude Code wait for each MCP server to connect.
+/// On a busy machine, a server took longer than the 2 seconds Claude Code
+/// waits by default. This is half the time `ap exec` may take, so a server
+/// that never connects still shows in the `init` event.
+const CONNECTS_WITHIN: Duration = Duration::from_secs(300);
+
 /// `screen` without escape sequences and whitespace.
 fn visible(screen: &str) -> String {
     let mut text = String::new();
@@ -204,11 +210,22 @@ fn linked(scratch: &Scratch) -> PathBuf {
 
 /// The `init` event of Claude Code, run with `arguments` in the run `name`.
 /// HARNESS.md's harness probe: Claude Code reports it before it needs a
-/// sign-in, and then exits 1, with no credentials.
+/// sign-in, and then exits 1, with no credentials. Claude Code 2.1.323
+/// reports it once its first turn stops waiting for MCP servers to connect,
+/// by default after 2 seconds, or 30 with `--mcp-config`, and lists a server
+/// that hasn't connected by then as `pending`. It gives up on a server after
+/// 30 seconds. So the probe has it wait for each server, and give each one,
+/// [`CONNECTS_WITHIN`].
 fn init_event(scratch: &Scratch, name: &str, arguments: &[&str]) -> String {
+    let within = CONNECTS_WITHIN.as_millis();
+    let wait = format!("CLAUDE_CODE_MCP_STARTUP_WAIT_MS={within}");
+    let connect = format!("MCP_TIMEOUT={within}");
     let mut args = vec![
         "exec",
         name,
+        "env",
+        &wait,
+        &connect,
         "/usr/local/bin/claude",
         "-p",
         "Say what you can see.",

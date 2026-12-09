@@ -170,11 +170,13 @@ exist, with no parent and no label, and add `Blocked by #<n>.` to the body of
 yours. Name an issue, never a PR. Set your status to parked, then run `gh
 issue edit <issue> --remove-label in-progress`, and run it again until it
 succeeds. `cargo xtask next` offers your issue again on its branch once that
-issue closes, and the planner adopts the one you filed.
+issue closes, and the planner adopts the one you filed. A new thread takes
+your issue then, so settle this one as the last paragraph says.
 
-When you stop for good and this thread has no open PR, settle it, before you
-remove any worktree. Load `mcp__t3-code__t3_thread_organize` with ToolSearch,
-and call it with `action` set to `settle` and no `threadId`. This covers a lost
-claim, a lost lease, and parking before a PR. A thread with an open PR settles
-when the PR merges. If you stopped on an error that no issue records, such as
-`claim` exiting 2, leave the thread unsettled so that the owner sees it.
+When you stop for good and this thread has no open PR, or you parked behind
+another issue, settle it, before you remove any worktree. Load
+`mcp__t3-code__t3_thread_organize` with ToolSearch, and call it with `action`
+set to `settle` and no `threadId`. This covers a lost claim, a lost lease, and
+parking before a PR. Any other thread with an open PR settles when the PR
+merges. If you stopped on an error that no issue records, such as `claim`
+exiting 2, leave the thread unsettled so that the owner sees it.

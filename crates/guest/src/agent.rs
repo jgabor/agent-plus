@@ -886,11 +886,14 @@ fn serve_mcp(context: Arc<Context>) -> Result<(), String> {
 /// environment names the compositor's accessibility bus too, as
 /// `AT_SPI_BUS_ADDRESS`, and has `ACCESSIBILITY_ENABLED`, which Chromium
 /// reads, so the compositor can read its windows' UI trees. Returns the
-/// group's ID, which is the program's process ID. Nothing waits for it but
-/// [`linux::spawn`]'s reaper.
-fn launch(command: &[String], context: &Context) -> io::Result<u32> {
+/// group's ID, which is the program's process ID, and where
+/// [`linux::spawn`]'s reaper sends its status once it ends.
+fn launch(
+    command: &[String],
+    context: &Context,
+) -> io::Result<(u32, Receiver<io::Result<ExitStatus>>)> {
     let bus = format!("unix:path={RUNTIME_DIRECTORY}/{ACCESSIBILITY_BUS}");
-    let (child, _) = linux::spawn(
+    let (child, status) = linux::spawn(
         beside_harness(command, context)
             .env("AT_SPI_BUS_ADDRESS", bus)
             .env("ACCESSIBILITY_ENABLED", "1")
@@ -899,7 +902,7 @@ fn launch(command: &[String], context: &Context) -> io::Result<u32> {
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     )?;
-    Ok(child.id())
+    Ok((child.id(), status))
 }
 
 /// Makes [`RUNTIME_DIRECTORY`] and the socket in it, and gives both, the
@@ -1617,7 +1620,10 @@ pub fn status_of_failure(error: &io::Error) -> u8 {
     }
 }
 
-fn status_of_exit(status: ExitStatus) -> u8 {
+/// The status that `ap exec` exits with for a program that ended with
+/// `status`: its own, or 128 and the signal's number for one that a signal
+/// ended, as a shell gives it.
+pub fn status_of_exit(status: ExitStatus) -> u8 {
     match (status.code(), status.signal()) {
         (Some(code), _) => code as u8,
         (None, Some(signal)) => SIGNALED + signal as u8,

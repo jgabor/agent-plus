@@ -20,6 +20,7 @@ use std::{env, fs, io, mem, ptr, thread};
 
 const WNOHANG: c_int = 1;
 const ECHILD: i32 = 10;
+const ESRCH: i32 = 3;
 /// A restart, which ends the VM. `RB_POWER_OFF` would only halt the CPU,
 /// because the kernel has no ACPI, and the host would never find out.
 const RB_AUTOBOOT: c_int = 0x0123_4567;
@@ -718,6 +719,20 @@ pub fn terminate(pid: u32) -> io::Result<()> {
     // SAFETY: `kill` takes no pointer.
     checked(unsafe { kill(pid, SIGTERM) })?;
     Ok(())
+}
+
+/// Whether the process group `group` holds a process, which includes one
+/// that has ended and isn't reaped yet.
+pub fn group_runs(group: u32) -> bool {
+    let Ok(group) = c_int::try_from(group) else {
+        return false;
+    };
+    // SAFETY: `kill` takes no pointer, and signal 0 only checks that a
+    // process is there.
+    match checked(unsafe { kill(-group, 0) }) {
+        Ok(_) => true,
+        Err(error) => error.raw_os_error() != Some(ESRCH),
+    }
 }
 
 /// Starts a session whose controlling terminal is standard input, as a

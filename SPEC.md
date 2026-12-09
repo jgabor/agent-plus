@@ -1393,11 +1393,13 @@ error, and so is an app that doesn't finish answering within 5 seconds.
 environment and working directory, as `ap exec` runs a command, with an
 empty input, and its output goes nowhere. The first window that a process
 in that group opens is the program's, and `launch` waits 10 seconds at most
-for it. `move` takes `width` and `height` together, or neither. It keeps
-the window's place among the windows over and under it. `move` refuses a
-point off the screen, and cuts a size larger than the screen's to the
-screen's. A window stays wholly on the screen, so one that is moved or
-grows where it wouldn't fit goes as far left and up as it must.
+for it. `launch` stops waiting once the program, and every process in its
+group, has ended, and says that the program ended, with the status that
+`ap exec` would exit with. `move` takes `width` and `height` together, or
+neither. It keeps the window's place among the windows over and under it.
+`move` refuses a point off the screen, and cuts a size larger than the
+screen's to the screen's. A window stays wholly on the screen, so one that
+is moved or grows where it wouldn't fit goes as far left and up as it must.
 
 `batch` takes from 1 to 32 steps, each an object with a tool's `name`, and
 its `arguments` if it has any. Steps that don't fit this are a bad argument,

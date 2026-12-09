@@ -2067,14 +2067,10 @@ fn a_journal_cut_short_is_read_and_added_to() {
     let output = command.output().unwrap();
 
     assert_eq!(output.status.signal(), Some(libc::SIGXFSZ));
-    for name in scratch.names("") {
-        if name != "a" {
-            fs::remove_file(share.join(name)).unwrap();
-        }
-    }
     let output = scratch.ap(&["apply", &run]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(stdout(&output), "");
+    assert_eq!(scratch.names(""), ["a", "big"]);
     assert_eq!(scratch.read("a"), "a\n");
     assert_eq!(fs::read(share.join("big")).unwrap(), large);
     assert!(!scratch.store().join("pending").join(&run).exists());
@@ -2105,7 +2101,9 @@ fn a_file_a_stopped_apply_landed_is_left_as_it_is() {
 
 /// An `ap apply` killed while it writes leaves your file as it was, and
 /// everything pending, so the next one lands it, and finds the file the
-/// first one landed already the agent's.
+/// first one landed already the agent's. It removes what the killed write
+/// left beside your file.
+// spec(SHARE): An `ap apply` killed while it writes a file can leave a copy of it in the same directory, and the next `ap apply` of the run removes the copy.
 #[test]
 fn an_interrupted_write_leaves_your_file_as_it_was() {
     use std::os::unix::process::ExitStatusExt;
@@ -2132,20 +2130,63 @@ fn an_interrupted_write_leaves_your_file_as_it_was() {
     assert_eq!(scratch.read("b/file"), "b\n");
     assert_eq!(scratch.read("big"), "yours\n");
     assert!(scratch.runs().has_pending(&run).unwrap());
-    // What the killed write left beside your file was never your file.
-    for name in scratch.names("") {
-        if name != "a" && name != "b" && name != "big" {
-            fs::remove_file(share.join(name)).unwrap();
-        }
-    }
+    let names = scratch.names("");
+    assert!(
+        names.iter().any(|name| name.starts_with(".ap-")),
+        "{names:?}"
+    );
     let output = scratch.ap(&["apply", &run]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let sealed = mode(&share.join("b"));
     writable(share);
     assert_eq!(stdout(&output), "");
+    assert_eq!(scratch.names(""), ["a", "b", "big"]);
     assert_eq!(fs::read(share.join("big")).unwrap(), large);
     assert_eq!(scratch.read("b/file"), "b\n");
     assert_eq!(sealed, 0o555);
+    assert!(!scratch.store().join("pending").join(&run).exists());
+}
+
+/// An `ap apply` killed while it writes a file in a directory the agent
+/// made in place of yours leaves a copy there. The next one removes it
+/// before it looks for what you put beneath the directory since, so it
+/// doesn't report the copy as yours, and neither does `ap diff` before it.
+// spec(SHARE): An `ap apply` killed while it writes a file can leave a copy of it in the same directory, and the next `ap apply` of the run removes the copy.
+#[test]
+fn an_interrupted_write_in_a_directory_the_agent_made_again_lands_later() {
+    use std::os::unix::process::ExitStatusExt;
+    let scratch = Scratch::new("interrupted-remade");
+    let share = &scratch.share;
+    fs::create_dir(share.join("e")).unwrap();
+    fs::write(share.join("e/x"), "yours\n").unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    let large = vec![b'x'; 1 << 20];
+    // The agent removes `e` with what is in it, and makes it again.
+    delete(share, &pending, "e/x");
+    delete(share, &pending, "e");
+    record(&pending, "DIR \"e\" 755 opaque");
+    write(&pending, "e/big", 0o644, &large);
+
+    let mut command = scratch.command(&["apply", &run]);
+    limit_file_size(&mut command, libc::SIG_DFL);
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.signal(), Some(libc::SIGXFSZ));
+    let names = scratch.names("e");
+    assert!(
+        names.iter().any(|name| name.starts_with(".ap-")),
+        "{names:?}"
+    );
+    let output = scratch.ap(&["diff", &run]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let shown = stdout(&output);
+    let named: Vec<&str> = shown.lines().filter(|line| line.contains(".ap-")).collect();
+    assert_eq!(named, Vec::<&str>::new());
+    let output = scratch.ap(&["apply", &run]);
+    assert_eq!(stdout(&output), "");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(scratch.names("e"), ["big"]);
+    assert_eq!(fs::read(share.join("e/big")).unwrap(), large);
     assert!(!scratch.store().join("pending").join(&run).exists());
 }
 
@@ -2175,15 +2216,10 @@ fn an_interrupted_apply_lands_a_file_where_it_removed_your_directory() {
     assert_eq!(output.status.signal(), Some(libc::SIGXFSZ));
     assert!(!scratch.exists("d"));
     assert_eq!(scratch.read("big"), "yours\n");
-    // What the killed write left beside your file was never your file.
-    for name in scratch.names("") {
-        if name != "big" {
-            fs::remove_file(share.join(name)).unwrap();
-        }
-    }
     let output = scratch.ap(&["apply", &run]);
     assert_eq!(stdout(&output), "");
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(scratch.names(""), ["big", "d"]);
     assert_eq!(scratch.read("d"), "the agent's\n");
     assert_eq!(fs::read(share.join("big")).unwrap(), large);
     assert!(!scratch.store().join("pending").join(&run).exists());
@@ -2230,12 +2266,6 @@ fn an_interrupted_apply_that_emptied_your_directory_in_part_goes_on() {
         fs::set_permissions(sub, fs::Permissions::from_mode(0o755)).unwrap();
     }
     fs::write(share.join("e/sub/y"), "yours, again\n").unwrap();
-    // What the killed write left beside your file was never your file.
-    for name in scratch.names("") {
-        if !["big", "d", "e"].contains(&name.as_str()) {
-            fs::remove_file(share.join(name)).unwrap();
-        }
-    }
     let output = scratch.ap(&["apply", &run]);
     let why = "it changed on your side after the agent first changed it";
     assert_eq!(
@@ -2243,6 +2273,7 @@ fn an_interrupted_apply_that_emptied_your_directory_in_part_goes_on() {
         format!("skipped e: {why}\nskipped e/sub/y: {why}\n")
     );
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(scratch.names(""), ["big", "d", "e"]);
     assert_eq!(scratch.read("d"), "the agent's\n");
     assert_eq!(scratch.read("e/sub/y"), "yours, again\n");
     assert_eq!(fs::read(share.join("big")).unwrap(), large);
@@ -2277,12 +2308,6 @@ fn an_interrupted_apply_skips_your_directory_with_an_ignored_file_again() {
 
     assert_eq!(output.status.signal(), Some(libc::SIGXFSZ));
     assert_eq!(scratch.names("d"), ["old.log"]);
-    // What the killed write left beside your file was never your file.
-    for name in scratch.names("") {
-        if ![".gitignore", "big", "d"].contains(&name.as_str()) {
-            fs::remove_file(share.join(name)).unwrap();
-        }
-    }
     let output = scratch.ap(&["apply", &run]);
     let why = "it would replace a directory that holds a git-ignored file";
     assert_eq!(
@@ -2290,6 +2315,7 @@ fn an_interrupted_apply_skips_your_directory_with_an_ignored_file_again() {
         format!("skipped d: {why}\nskipped 1 git-ignored file\n")
     );
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(scratch.names(""), [".gitignore", "big", "d"]);
     assert_eq!(scratch.read("d/old.log"), "old\n");
     assert_eq!(fs::read(share.join("big")).unwrap(), large);
     assert!(!scratch.store().join("pending").join(&run).exists());
@@ -2324,12 +2350,6 @@ fn an_interrupted_apply_keeps_what_you_changed_pending() {
 
     assert_eq!(output.status.signal(), Some(libc::SIGXFSZ));
     assert_eq!(scratch.read("a"), "a\n");
-    // What the killed write left beside your file was never your file.
-    for name in scratch.names("") {
-        if !["a", "big", "d"].contains(&name.as_str()) {
-            fs::remove_file(share.join(name)).unwrap();
-        }
-    }
     fs::remove_file(share.join("a")).unwrap();
     let why = "it changed on your side after the agent first changed it";
     for _ in 0..2 {
@@ -2339,7 +2359,7 @@ fn an_interrupted_apply_keeps_what_you_changed_pending() {
             format!("skipped a: {why}\nskipped d: {why}\n")
         );
         assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-        assert!(!scratch.exists("a"));
+        assert_eq!(scratch.names(""), ["big"]);
         assert_eq!(fs::read(share.join("big")).unwrap(), large);
     }
 }

@@ -43,6 +43,48 @@ pub fn rustup_home() -> PathBuf {
     )
 }
 
+/// The XDG base directories, which default to places in `HOME`, and which a
+/// caller can name for itself.
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+pub const XDG: [&str; 4] = [
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+];
+
+/// The environment of a caller whose home is `home`, with each XDG directory
+/// in it.
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+pub fn caller(home: &Path) -> Vec<(&'static str, String)> {
+    let mut env = vec![("HOME", home.display().to_string())];
+    env.extend(XDG.map(|name| (name, home.join(name).display().to_string())));
+    env
+}
+
+/// Checks `seen`, the environment of a command that xtask started, one
+/// `NAME=value` a line. Its `HOME` is a directory in `target`, cargo and
+/// rustup have the homes `cargo` and `rustup`, and no XDG directory is set.
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+pub fn assert_scratch_home(seen: &str, target: &Path, cargo: &Path, rustup: &Path) {
+    let seen: std::collections::HashMap<&str, &str> = seen
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .collect();
+    let home = Path::new(seen.get("HOME").expect("HOME is set"));
+    assert!(
+        home.starts_with(target) && home.is_dir(),
+        "HOME is {}, not a directory in {}",
+        home.display(),
+        target.display()
+    );
+    assert_eq!(seen.get("CARGO_HOME").map(Path::new), Some(cargo));
+    assert_eq!(seen.get("RUSTUP_HOME").map(Path::new), Some(rustup));
+    for name in XDG {
+        assert_eq!(seen.get(name), None, "{name} is set");
+    }
+}
+
 /// A cargo home for each cargo a test starts that resolves dependencies,
 /// itself or through xtask. Such a cargo takes the package-cache lock in its
 /// home, and in the owner's `~/.cargo` a download or a cache cleanup can hold

@@ -135,6 +135,31 @@ fn run_passes_when_the_command_passes() {
     assert_eq!(run(&root, &["true"]).status.code(), Some(0));
 }
 
+/// The command runs with a home of its own in the target directory. Cargo and
+/// rustup keep the homes they would find in the caller's, as they take an
+/// empty variable for an unset one. The toolchain comes first on `PATH`,
+/// because rustup's proxy would look for it in that home.
+#[test]
+fn run_gives_the_command_a_scratch_home() {
+    let root = workspace("scratch-home");
+    let caller = root.join("caller");
+    let output = xtask(&root, &["run", "env"])
+        .envs(common::caller(&caller))
+        .env("PATH", common::path(&[]))
+        .env("CARGO_HOME", "")
+        .env_remove("RUSTUP_HOME")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{err}");
+    common::assert_scratch_home(
+        &String::from_utf8_lossy(&output.stdout),
+        &root.join("target"),
+        &caller.join(".cargo"),
+        &caller.join(".rustup"),
+    );
+}
+
 #[test]
 fn run_fails_when_the_command_fails() {
     let root = workspace("fails");

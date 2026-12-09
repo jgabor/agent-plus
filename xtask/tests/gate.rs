@@ -313,6 +313,32 @@ fn a_failing_package_fails_the_run_and_the_others_finish() {
     assert!(root.join("finished").exists(), "{}", stderr(&output));
 }
 
+const SEES: &str = r#"#[test]
+fn writes_its_environment() {
+    let seen: String = std::env::vars_os()
+        .map(|(name, value)| format!("{}={}\n", name.display(), value.display()))
+        .collect();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    std::fs::write(root.join("environment"), seen).unwrap();
+}
+"#;
+
+/// The tests run with a home of their own in the target directory, and with
+/// the caller's homes for cargo and rustup, which find their toolchain there.
+#[test]
+fn the_tests_run_with_a_scratch_home() {
+    let root = packages("scratch-home", &[("a", SEES)]);
+    let rustup = common::rustup_home();
+    let mut env = common::caller(&root.join("caller"));
+    env.push(("RUSTUP_HOME", rustup.display().to_string()));
+    let env: Vec<(&str, &str)> = env.iter().map(|(name, value)| (*name, &**value)).collect();
+    let output = xtask_with(&root, &["gate"], &env);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let seen = fs::read_to_string(root.join("environment")).unwrap();
+    let target = root.join("target");
+    common::assert_scratch_home(&seen, &target, &common::cargo_home(), &rustup);
+}
+
 /// Tests that take about 0, 4, and 7 seconds. In name order, `c` starts as
 /// the first of `a` and `b` ends, so with two threads it starts with the
 /// other running. As `a` ends, it holds the gate's xtask still for 0.6

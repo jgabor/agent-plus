@@ -4,7 +4,7 @@
 //! beside the places says who held each, and for how long.
 
 use crate::json::{self, Json, quoted};
-use crate::{Problem, Verdict, limit, refresh, workspace};
+use crate::{Problem, Verdict, limit, refresh, testrun, workspace};
 use std::collections::HashMap;
 use std::env;
 use std::ffi::OsStr;
@@ -860,9 +860,11 @@ pub fn run(command: &[&str]) -> Result<Verdict, Problem> {
             "couldn't run `{program}`: no such interpreter `{interpreter}`"
         )));
     }
-    let hold = testing_heard(&workspace::root()?)?;
+    let root = workspace::root()?;
+    let hold = testing_heard(&root)?;
     let mut child = limit::scope(program, arguments, None)?;
     hold.pass_to(&mut child);
+    testrun::scratch_home(&root, &mut child)?;
     let _giving_way = hold.give_way()?;
     let status = child
         .status()

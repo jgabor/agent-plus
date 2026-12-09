@@ -390,14 +390,15 @@ fn local(address: IpAddr) -> bool {
 /// Whether `address` is in one of `blocks`.
 fn within(address: IpAddr, blocks: &[(IpAddr, u8)]) -> bool {
     let bits = |address| match address {
-        IpAddr::V4(v4) => (u128::from(u32::from(v4)), 32),
+        IpAddr::V4(v4) => (u128::from(u32::from(v4)), 32_u32),
         IpAddr::V6(v6) => (u128::from(v6), 128),
     };
     let (address, width) = bits(address);
     blocks.iter().any(|&(block, length)| {
         let (block, block_width) = bits(block);
-        let host = width - u32::from(length);
-        block_width == width && (address ^ block).checked_shr(host).unwrap_or(0) == 0
+        let host = width.checked_sub(u32::from(length));
+        let differs = |host| (address ^ block).checked_shr(host).unwrap_or(0) != 0;
+        block_width == width && host.is_some_and(|host| !differs(host))
     })
 }
 

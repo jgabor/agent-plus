@@ -220,7 +220,9 @@ fn write_answer(id: u32, addresses: &[IpAddr], yours: Option<&[IpAddr]>) -> Vec<
 
 /// The id and the addresses of an answer, each with whether it is one of
 /// your host's own.
-pub(super) fn read_answer(message: &[u8]) -> Option<(u32, Vec<(IpAddr, bool)>)> {
+pub(super) type Answer = (u32, Vec<(IpAddr, bool)>);
+
+pub(super) fn read_answer(message: &[u8]) -> Option<Answer> {
     let (id, mut rest) = message.split_at_checked(4)?;
     let mut addresses = Vec::new();
     while let Some((&family, after)) = rest.split_first() {
@@ -270,7 +272,7 @@ impl Asker {
 
     /// The next answer, if one has come. Once `ap run` has ended, it is an
     /// error of the kind [`io::ErrorKind::UnexpectedEof`].
-    pub(super) fn answer(&mut self) -> io::Result<Option<(u32, Vec<(IpAddr, bool)>)>> {
+    pub(super) fn answer(&mut self) -> io::Result<Option<Answer>> {
         let mut buffer = [0; LONGEST];
         match super::proxy::recv(self.socket.as_raw_fd(), &mut buffer)? {
             None => Ok(None),

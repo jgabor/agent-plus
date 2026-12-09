@@ -477,6 +477,7 @@ impl Decrypted {
                 address,
                 port,
                 request: Some(Request { scheme, target }),
+                // `decide` knows your host's addresses.
                 on_your_host: false,
             }),
             // The connection's own decision decides its requests, each of

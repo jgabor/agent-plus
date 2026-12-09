@@ -14,8 +14,9 @@
 //! so every key reaches the harness. Its resizes follow.
 //!
 //! When the guest asks to open a URL, an interactive run asks you about it
-//! on the bottom line of your terminal, as [`Asking`] says, and a headless
-//! one, which reads none of your keys, opens nothing.
+//! on the bottom line of your terminal, as [`Asking`] says, a session's run
+//! asks its client, as [`AskingClient`] says, and any other headless one,
+//! which reads none of your keys, opens nothing.
 //!
 //! An agent's shares are checked again, then opened, and share servers
 //! serve those handles to the run: one for its `rw` shares, and one for the

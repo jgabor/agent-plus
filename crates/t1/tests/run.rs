@@ -3565,26 +3565,34 @@ fn auth_key_approves_only_the_runs_placeholder() {
 #[test]
 fn claude_codes_state_trusts_the_directory_a_symlinked_working_directory_resolves_to() {
     let scratch = scratch("trust-resolved");
-    let work = scratch.root.join("linked/work");
-    fs::create_dir_all(work.join("repos/app")).unwrap();
-    std::os::unix::fs::symlink("repos/app", work.join("current")).unwrap();
-    let workdir = "ENV FAKE_HARNESS_SLEEP 300\nSHARE ./work\nWORKDIR ~/work/current\n";
-    scratch.build("linked", &fake(workdir));
+    let workdir = format!(
+        "ENV FAKE_HARNESS_SLEEP 300\n{}",
+        linked_work(&scratch, "linked")
+    );
+    scratch.build("linked", &fake(&workdir));
     let (run, name, _) = start_reporting(&scratch, "linked", &[]);
-    let trusted: String = ["/", "/home", "/home/agent", "/home/agent/work"]
-        .into_iter()
-        .chain(["/home/agent/work/current", "/home/agent/work/repos"])
-        .chain(["/home/agent/work/repos/app"])
+    printed(
+        &scratch.exec(&name, &["cat", "/home/agent/.claude.json"], b""),
+        &prepared_state(&[
+            "/",
+            "/home",
+            "/home/agent",
+            "/home/agent/work",
+            "/home/agent/work/current",
+            "/home/agent/work/repos",
+            "/home/agent/work/repos/app",
+        ]),
+    );
+    drop(run);
+}
+
+/// The `.claude.json` a run prepares, which trusts each of `trusted`.
+fn prepared_state(trusted: &[&str]) -> String {
+    let trusted = (trusted.iter())
         .map(|path| format!("    \"{path}\": {{\n      \"hasTrustDialogAccepted\": true\n    }}"))
         .collect::<Vec<_>>()
         .join(",\n");
-    printed(
-        &scratch.exec(&name, &["cat", "/home/agent/.claude.json"], b""),
-        &format!(
-            "{{\n  \"hasCompletedOnboarding\": true,\n  \"projects\": {{\n{trusted}\n  }}\n}}\n"
-        ),
-    );
-    drop(run);
+    format!("{{\n  \"hasCompletedOnboarding\": true,\n  \"projects\": {{\n{trusted}\n  }}\n}}\n")
 }
 
 // spec(SECRET): A missing value makes the run fail, and the error names the secret.
@@ -4354,9 +4362,49 @@ fn auth_login_keeps_claude_code_s_sign_in_between_runs() {
     assert_eq!(names_in(&tree), [".claude.json", ".credentials.json"]);
 }
 
-// Claude Code writes its state as `JSON.stringify(state, null, 2)` does,
-// with no newline at the end, and keeps a record for each directory it ran
-// in, which trusts it only once you accept the trust dialog.
+/// Makes `./work` beside the Agentfile of the agent `name`, where `current`
+/// links to `repos/app`, and gives the lines that share it and start the
+/// harness in `~/work/current`.
+fn linked_work(scratch: &Scratch, name: &str) -> &'static str {
+    let work = scratch.root.join(name).join("work");
+    fs::create_dir_all(work.join("repos/app")).unwrap();
+    std::os::unix::fs::symlink("repos/app", work.join("current")).unwrap();
+    "SHARE ./work\nWORKDIR ~/work/current\n"
+}
+
+/// A `.claude.json` that Claude Code kept. It writes its state as
+/// `JSON.stringify(state, null, 2)` does, with no newline at the end, and
+/// keeps a record for each directory it ran in, which trusts it only once
+/// you accept the trust dialog.
+const KEPT_STATE: &str = "{\n  \"numStartups\": 3,\n  \"projects\": {\n    \
+                          \"/home/agent/old\": {\n      \"allowedTools\": [],\n      \
+                          \"hasTrustDialogAccepted\": true\n    },\n    \
+                          \"/home/agent/work\": {\n      \"allowedTools\": [\n        \"Bash\"\n      \
+                          ],\n      \"hasTrustDialogAccepted\": false,\n      \
+                          \"projectOnboardingSeenCount\": 1\n    }\n  },\n  \
+                          \"oauthAccount\": {\n    \"emailAddress\": \"agent@example.com\"\n  }\n}";
+
+/// [`KEPT_STATE`] once a run in [`linked_work`] has trusted its working
+/// directory, the directory it resolves to, and every directory above
+/// each.
+fn trusted_state() -> String {
+    let added: String = ["/", "/home", "/home/agent", "/home/agent/work/current"]
+        .into_iter()
+        .chain(["/home/agent/work/repos", "/home/agent/work/repos/app"])
+        .map(|path| {
+            format!(",\n    \"{path}\": {{\n      \"hasTrustDialogAccepted\": true\n    }}")
+        })
+        .collect();
+    let trusted = KEPT_STATE
+        .replace(
+            "\"hasTrustDialogAccepted\": false",
+            "\"hasTrustDialogAccepted\": true",
+        )
+        .replace("1\n    }\n  },", &format!("1\n    }}{added}\n  }},"));
+    assert_ne!(trusted, KEPT_STATE);
+    trusted
+}
+
 // spec(PERSIST): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says, and changes nothing else the file holds.
 // spec(PERSIST): It writes the file in the layout Claude Code writes, and can escape a character in a string another way, such as a newline as `\u000a`.
 // spec(PERSIST): It leaves alone a kept `.claude.json` that isn't a regular file holding a JSON object that `ap` can read, or whose `projects`, if it has one, or a record there, isn't an object.
@@ -4365,39 +4413,16 @@ fn auth_login_keeps_claude_code_s_sign_in_between_runs() {
 #[test]
 fn auth_login_trusts_the_working_directory_in_a_kept_claude_json() {
     let scratch = scratch("login-trust");
-    let work = scratch.root.join("kept/work");
-    fs::create_dir_all(work.join("repos/app")).unwrap();
-    std::os::unix::fs::symlink("repos/app", work.join("current")).unwrap();
-    let workdir = "AUTH login\nSHARE ./work\nWORKDIR ~/work/current\n";
-    scratch.build("kept", &fake(workdir));
-    let kept = "{\n  \"numStartups\": 3,\n  \"projects\": {\n    \
-                \"/home/agent/old\": {\n      \"allowedTools\": [],\n      \
-                \"hasTrustDialogAccepted\": true\n    },\n    \
-                \"/home/agent/work\": {\n      \"allowedTools\": [\n        \"Bash\"\n      \
-                ],\n      \"hasTrustDialogAccepted\": false,\n      \
-                \"projectOnboardingSeenCount\": 1\n    }\n  },\n  \
-                \"oauthAccount\": {\n    \"emailAddress\": \"agent@example.com\"\n  }\n}";
+    let workdir = format!("AUTH login\n{}", linked_work(&scratch, "kept"));
+    scratch.build("kept", &fake(&workdir));
     // The first run makes the sign-in's directory, and the harness keeps
     // its own state there.
     not_signed_in(&scratch, "kept");
     let tree = sign_in(&scratch, "kept", "claude");
-    fs::write(tree.join(".claude.json"), kept).unwrap();
+    fs::write(tree.join(".claude.json"), KEPT_STATE).unwrap();
 
     not_signed_in(&scratch, "kept");
-    let added: String = ["/", "/home", "/home/agent", "/home/agent/work/current"]
-        .into_iter()
-        .chain(["/home/agent/work/repos", "/home/agent/work/repos/app"])
-        .map(|path| {
-            format!(",\n    \"{path}\": {{\n      \"hasTrustDialogAccepted\": true\n    }}")
-        })
-        .collect();
-    let trusted = kept
-        .replace(
-            "\"hasTrustDialogAccepted\": false",
-            "\"hasTrustDialogAccepted\": true",
-        )
-        .replace("1\n    }\n  },", &format!("1\n    }}{added}\n  }},"));
-    assert_ne!(trusted, kept);
+    let trusted = trusted_state();
     assert_eq!(
         fs::read_to_string(tree.join(".claude.json")).unwrap(),
         trusted
@@ -4451,6 +4476,36 @@ fn auth_login_trusts_the_working_directory_in_a_kept_claude_json() {
         };
         printed(&made, shown);
     }
+}
+
+// The kept home is the upper layer of an overlay on the image's home, so
+// once the harness keeps its own `.claude.json` there, it hides the one the
+// run writes before the shares are mounted.
+// spec(PERSIST): When the agent keeps a `.claude.json` already, a run marks its working directory, the directory it resolves to, and every directory above each, as trusted there, as [Run](#run) says, and changes nothing else the file holds.
+// spec(PERSIST): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
+#[test]
+fn persist_home_trusts_the_working_directory_in_a_kept_claude_json() {
+    let scratch = scratch("persist-home-trust");
+    scratch.build("kept", &fake("PERSIST home\n"));
+    // The first run makes the home, and the harness keeps its own state
+    // there.
+    scratch.run(&["kept", "-p", "put .claude.json kept"]);
+    let kept = state(&scratch, "kept").join("home/tree/upper/.claude.json");
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "kept\n");
+    fs::write(&kept, KEPT_STATE).unwrap();
+
+    let workdir = format!("PERSIST home\n{}", linked_work(&scratch, "kept"));
+    scratch.build("kept", &fake(&workdir));
+    scratch.run(&["kept", "-p", PROMPT]);
+    assert_eq!(fs::read_to_string(&kept).unwrap(), trusted_state());
+
+    // Where the agent deleted its own, the home keeps a whiteout, and the
+    // next run prepares one there.
+    scratch.build("kept", &fake("PERSIST home\n"));
+    scratch.run(&["kept", "-p", "delete .claude.json"]);
+    scratch.run(&["kept", "-p", PROMPT]);
+    let prepared = prepared_state(&["/", "/home", "/home/agent"]);
+    assert_eq!(fs::read_to_string(&kept).unwrap(), prepared);
 }
 
 // spec(PERSIST): | Sign-in | `AUTH login` | `~/.claude/.credentials.json`, replaced by rename | `~/.codex/auth.json`, replaced by rename, and the locks `auth.lock` and `auth.json.lock` beside it |

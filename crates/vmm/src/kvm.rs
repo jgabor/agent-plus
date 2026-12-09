@@ -121,13 +121,19 @@ struct Cpuid {
     entries: [CpuidEntry; MAX_CPUID_ENTRIES],
 }
 
-/// Puts the vCPU's APIC ID, 0, where KVM left the one of the host CPU that
-/// asked for `entry`. A kernel that finds another ID there logs a firmware
-/// bug.
-fn give_apic_id_0(entry: &mut CpuidEntry) {
+/// Makes `entry`, which KVM gave for the host CPU that asked, true of the
+/// vCPU. It puts the vCPU's APIC ID, 0, where KVM left the host CPU's, which
+/// a kernel logs as a firmware bug. It also says that the vCPU runs under a
+/// hypervisor, which some hosts' KVM leaves out, as Linux 6.8's does. A
+/// kernel that isn't told looks for none of KVM's features, so it has no
+/// clock but jiffies, and its time starts at 1970.
+fn fit_to_vcpu(entry: &mut CpuidEntry) {
     match entry.function {
-        // The initial APIC ID, in bits 31 to 24.
-        0x1 => entry.ebx &= 0x00FF_FFFF,
+        // The initial APIC ID, in bits 31 to 24, and the hypervisor bit.
+        0x1 => {
+            entry.ebx &= 0x00FF_FFFF;
+            entry.ecx |= 1 << 31;
+        }
         // The x2APIC ID, in each subleaf.
         0xB | 0x1F => entry.edx = 0,
         _ => {}
@@ -488,8 +494,9 @@ impl Vm {
         }
     }
 
-    /// Shows `vcpu` every CPU feature that KVM supports on this host. A vCPU
-    /// starts with none, and a kernel refuses to run on that.
+    /// Shows `vcpu` every CPU feature that KVM supports on this host, and
+    /// that it runs under KVM. A vCPU starts with none, and a kernel refuses
+    /// to run on that.
     pub fn expose_cpu_features(&self, vcpu: &Vcpu) -> io::Result<()> {
         let mut cpuid = Box::new(Cpuid {
             nent: MAX_CPUID_ENTRIES as u32,
@@ -501,7 +508,7 @@ impl Vm {
         // is as many as this request may write.
         unsafe { ioctl_pointer(kvm, KVM_GET_SUPPORTED_CPUID, &raw mut *cpuid) }?;
         let written = cpuid.nent as usize;
-        cpuid.entries[..written].iter_mut().for_each(give_apic_id_0);
+        cpuid.entries[..written].iter_mut().for_each(fit_to_vcpu);
         // SAFETY: the kernel wrote `nent` entries, within those that fit, and
         // this request reads only those.
         unsafe { ioctl_pointer(vcpu.fd.as_raw_fd(), KVM_SET_CPUID2, &raw mut *cpuid) }
@@ -1108,7 +1115,7 @@ mod tests {
                 edx: 0x0000_000A,
                 ..CpuidEntry::default()
             };
-            give_apic_id_0(&mut entry);
+            fit_to_vcpu(&mut entry);
             [entry.eax, entry.ebx, entry.ecx, entry.edx]
         };
         let host = [0x1111_1111, 0x0A10_0800, 0x3333_3333, 0x0000_000A];

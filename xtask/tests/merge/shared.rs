@@ -30,7 +30,7 @@ pub mod common;
 
 const SPEC: &str = "# A\n\nOne. Two.\n";
 pub const CHECK_ONE: &str = "// spec(A): One.\n#[test]\nfn one() {}\n";
-const NO_CHECK: &str = "pub fn f() {}\n";
+pub const NO_CHECK: &str = "pub fn f() {}\n";
 pub const FAST: &str = "fn main() {}\n";
 pub const SLOW: &str =
     "fn main() {\n    std::thread::sleep(std::time::Duration::from_millis(150));\n}\n";
@@ -429,27 +429,37 @@ impl Repo {
     }
 
     pub fn set_issue(&self, labels: &[&str]) {
-        fs::write(
-            self.bin.join("issue.json"),
-            format!(
-                "{{\"number\":7,\"state\":\"OPEN\",\"body\":\"\",\"labels\":{},\"comments\":[]}}\n",
-                labels_json(labels)
-            ),
-        )
-        .unwrap();
+        self.write_issue("issue", 7, labels, None);
     }
 
     /// An issue that `thread` claimed, with a lease that ends at `lease`.
     pub fn set_held_issue(&self, labels: &[&str], thread: &str, lease: &str) {
-        let body = format!(
-            "<!-- status -->\n**State:** working\n**Thread:** {thread}\n**Branch:** `7-x`\n**Lease until:** {lease}\n"
-        );
-        fs::write(
-            self.bin.join("issue.json"),
+        self.write_issue("issue", 7, labels, Some((thread, lease)));
+    }
+
+    /// Issue `number`, which the fake `gh` gives for that number in place of
+    /// issue 7, claimed by `thread` with a lease that lasts, if one is given.
+    pub fn set_issue_of(&self, number: u64, labels: &[&str], thread: Option<&str>) {
+        let claim = thread.map(|thread| (thread, LIVE));
+        self.write_issue(&format!("issue-{number}"), number, labels, claim);
+    }
+
+    /// What the fake `gh issue view` says, in `name.json`.
+    fn write_issue(&self, name: &str, number: u64, labels: &[&str], claim: Option<(&str, &str)>) {
+        let comments = claim.map_or_else(String::new, |(thread, lease)| {
+            let body = format!(
+                "<!-- status -->\n**State:** working\n**Thread:** {thread}\n**Branch:** `7-x`\n**Lease until:** {lease}\n"
+            );
             format!(
-                "{{\"number\":7,\"state\":\"OPEN\",\"body\":\"\",\"labels\":{},\"comments\":[{{\"url\":\"https://github.com/o/r/issues/7#issuecomment-40\",\"author\":{{\"login\":\"o\"}},\"body\":{}}}]}}\n",
-                labels_json(labels),
+                "{{\"url\":\"https://github.com/o/r/issues/{number}#issuecomment-40\",\"author\":{{\"login\":\"o\"}},\"body\":{}}}",
                 quoted(&body)
+            )
+        });
+        fs::write(
+            self.bin.join(format!("{name}.json")),
+            format!(
+                "{{\"number\":{number},\"state\":\"OPEN\",\"body\":\"\",\"labels\":{},\"comments\":[{comments}]}}\n",
+                labels_json(labels)
             ),
         )
         .unwrap();
@@ -692,14 +702,30 @@ impl Repo {
 
     /// A branch for another PR, cut from `main`. `pr` is what `gh pr view` says.
     pub fn other_pr(&self, number: u64, branch: &str, pr: &Pr) {
+        self.other_pr_with(number, branch, pr, &[(&format!("{branch}.txt"), "x\n")]);
+    }
+
+    /// The same, for a branch that writes `files`.
+    pub fn other_pr_with(&self, number: u64, branch: &str, pr: &Pr, files: &[(&str, &str)]) {
         self.git(&["checkout", "-q", "main"]);
         self.git(&["checkout", "-q", "-b", branch]);
-        self.write(&format!("{branch}.txt"), "x\n");
+        for (path, content) in files {
+            self.write(path, content);
+        }
         self.commit();
         self.git(&["push", "-q", "origin", branch]);
         self.git(&["checkout", "-q", BRANCH]);
         self.write_pr(&format!("pr-{number}"), pr, branch);
         fs::write(self.bin.join(format!("branch-{number}")), branch).unwrap();
+    }
+
+    /// Pushes a commit to another PR's `branch` that writes `path`.
+    pub fn change_other(&self, branch: &str, path: &str, content: &str) {
+        self.git(&["checkout", "-q", branch]);
+        self.write(path, content);
+        self.commit();
+        self.git(&["push", "-q", "origin", branch]);
+        self.git(&["checkout", "-q", BRANCH]);
     }
 
     /// What the fake `gh` does with the squash of PR 9 at `head`, which
@@ -938,7 +964,7 @@ maybe_kill before
   "pr merge") case "$*" in *--disable-auto*) : > "{bin}/disarmed-$3"; exit 0 ;; esac
     if [ -f '{bin}/merge-fails' ]; then echo 'no merge' >&2; exit 1; fi
     shift 2; squash "$@" ;;
-  "issue view") cat '{bin}/issue.json' ;;
+  "issue view") if [ -f "{bin}/issue-$3.json" ]; then cat "{bin}/issue-$3.json"; else cat '{bin}/issue.json'; fi ;;
   "api -X") case "$4" in */labels*) n="${{4%/labels*}}"; n="${{n##*/}}"
       if [ -f "{bin}/refuse-label-$n" ]; then echo 'gh: Resource not accessible by integration (HTTP 403)' >&2; exit 1; fi
       exit 0 ;;
@@ -1196,10 +1222,22 @@ pub fn pause(paused: &Path, go: &Path) -> String {
 /// one before it says that it waits for the slot, and lets `first` go on once
 /// the last says so. Gives back how each ended.
 pub fn during(repo: &Repo, first: &[&str], then: &[&[&str]]) -> (Output, Vec<Output>) {
+    let xtask = || repo.command(env!("CARGO_BIN_EXE_xtask"));
+    during_with(repo, &xtask, first, then, || {})
+}
+
+/// [`during`], with each run started from `xtask`, and with `meanwhile` run
+/// once the last of `then` waits, before `first` goes on.
+pub fn during_with(
+    repo: &Repo,
+    xtask: &dyn Fn() -> Command,
+    first: &[&str],
+    then: &[&[&str]],
+    meanwhile: impl FnOnce(),
+) -> (Output, Vec<Output>) {
     let building = repo.bin.join("building");
     let go = repo.bin.join("go");
-    let first = repo
-        .command(env!("CARGO_BIN_EXE_xtask"))
+    let first = xtask()
         .args(first)
         .env("RUN_ON", MAIN_UNDER_THE_SLOT)
         .env("RUN_COMMAND", pause(&building, &go))
@@ -1218,12 +1256,13 @@ pub fn during(repo: &Repo, first: &[&str], then: &[&[&str]]) -> (Output, Vec<Out
     }
     let waiters: Vec<Waiter> = then
         .iter()
-        .map(|args| Waiter::start(repo, args, deadline))
+        .map(|args| Waiter::start_as(&mut xtask(), args, deadline))
         .collect();
-    fs::write(&go, "").unwrap();
     let mut pids = vec![first.id()];
     pids.extend(waiters.iter().map(|waiter| waiter.child.id()));
     let done = bounded(pids);
+    meanwhile();
+    fs::write(&go, "").unwrap();
     let first = repo.ended(first);
     let then = waiters.into_iter().map(|waiter| waiter.end(repo)).collect();
     let _ = done.send(());

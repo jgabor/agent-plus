@@ -115,8 +115,10 @@ impl Client {
     /// Sends a request for `method` with `params`, and returns its ID.
     fn request(&mut self, method: &str, params: &str) -> i64 {
         self.sent += 1;
-        let line =
-            format!(r#"{{"jsonrpc":"2.0","id":{},"method":"{method}","params":{params}}}"#, self.sent);
+        let line = format!(
+            r#"{{"jsonrpc":"2.0","id":{},"method":"{method}","params":{params}}}"#,
+            self.sent
+        );
         let to_server = self.to_server.as_mut().unwrap();
         writeln!(to_server, "{line}").unwrap();
         self.sent
@@ -161,6 +163,13 @@ impl Client {
             json::string(text),
         );
         self.request("session/prompt", &params)
+    }
+
+    /// Closes `session`, and returns the answer.
+    fn close(&mut self, session: &str) -> Value {
+        let params = format!(r#"{{"sessionId":{}}}"#, json::string(session));
+        let id = self.request("session/close", &params);
+        self.answer(id).1
     }
 
     /// Takes a turn of `session` with `text`, and returns its updates and
@@ -247,7 +256,6 @@ fn answering_listener() -> u16 {
 // spec(Sessions): Each turn's prompt is the one that its client sent, as `-p` replaces `PROMPT`.
 // spec(Sessions): A session's `cwd` is what `--share <cwd>` is to `ap run`: a copy-on-write share that becomes the harness's working directory, and needs no approval, because your client sent it for you, as your shell would (see [SHARE](#share)).
 // spec(Sessions): `ap/network` in the same `_meta` is an array of rules, each as `ap run --network` takes one, and does for the session what that option does for a run.
-// spec(Sessions): A session also ends with `session/close`, with `ap stop`, and after the 24 hours of [Run](#run), as any run does.
 // spec(ap ps): A session (see [ap api](#ap-api)) is listed as any run is.
 // spec(ap logs): A session's log holds each turn's prompt, with each of its lines started by `> `, then the agent's text, and a line for each tool call, which reads `tool: <title> (<status>)` with the call's last status in ACP's words, such as `completed`.
 // spec(ap logs): `ap logs` writes it to standard output.
@@ -284,9 +292,20 @@ fn a_session_takes_turns_in_a_copy_of_its_cwd_until_it_closes() {
     assert_eq!(string(&seen, &["directory"]), "/home/agent/project");
     assert!(seen.contains(r#""terminal":null"#), "{seen}");
     let arguments = array(&seen, &["arguments"]);
-    assert!(arguments.windows(2).any(|pair| pair == ["--input-format", "stream-json"]));
-    assert_eq!(arguments.last().map(String::as_str), Some("--"), "{arguments:?}");
-    assert!(array(&seen, &["files"]).contains(&"seen.txt".to_owned()), "{seen}");
+    assert!(
+        arguments
+            .windows(2)
+            .any(|pair| pair == ["--input-format", "stream-json"])
+    );
+    assert_eq!(
+        arguments.last().map(String::as_str),
+        Some("--"),
+        "{arguments:?}"
+    );
+    assert!(
+        array(&seen, &["files"]).contains(&"seen.txt".to_owned()),
+        "{seen}"
+    );
     // The share is copy-on-write: the guest sees what it wrote, and your
     // host's directory is unchanged.
     let made = "/home/agent/project/made.txt";
@@ -295,16 +314,17 @@ fn a_session_takes_turns_in_a_copy_of_its_cwd_until_it_closes() {
     assert_eq!(exec.stdout, b"by the session\n");
     assert!(!project.join("made.txt").exists());
     // `ap/network` let the guest reach your host, which `NETWORK -` doesn't.
-    let reach = format!(
-        "exec 3<>/dev/tcp/host.ap.internal/{port} && timeout 20 head -n 1 <&3"
-    );
+    let reach = format!("exec 3<>/dev/tcp/host.ap.internal/{port} && timeout 20 head -n 1 <&3");
     let reached = scratch.ap(&["exec", &session, "bash", "-c", &reach]);
     assert_eq!(reached.stdout, b"from your host\n", "{reached:?}");
 
     let second = "put again.txt and again";
     let (updates, reason) = client.turn(&session, second);
     assert_eq!(reason, "end_turn");
-    assert_eq!(string(&report(&updates), &["directory"]), "/home/agent/project");
+    assert_eq!(
+        string(&report(&updates), &["directory"]),
+        "/home/agent/project"
+    );
     assert!(!report(&updates).contains("from-the-prompt"));
     let logged = logs(&scratch, &session);
     let expected = format!(
@@ -313,9 +333,7 @@ fn a_session_takes_turns_in_a_copy_of_its_cwd_until_it_closes() {
     );
     assert_eq!(logged, expected);
 
-    let close = format!(r#"{{"sessionId":{}}}"#, json::string(&session));
-    let close = client.request("session/close", &close);
-    let (_, closed) = client.answer(close);
+    let closed = client.close(&session);
     assert!(closed.get("result").is_some(), "{closed:?}");
     assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
     assert_eq!(logs(&scratch, &session), expected);
@@ -325,6 +343,7 @@ fn a_session_takes_turns_in_a_copy_of_its_cwd_until_it_closes() {
 // spec(Sessions): A `session/new` that `ap run` would refuse, such as one that names an agent that isn't in your store, or a `cwd` that isn't a directory, is an error, and starts nothing.
 // spec(Turns): When a session's run ends during a turn, for any other reason, `session/prompt` answers with an error that says the run ended.
 // spec(Turns): A later request with its session ID is an error.
+// spec(Sessions): A session also ends with `session/close`, with `ap stop`, and after the 24 hours of [Run](#run), as any run does.
 #[test]
 fn a_session_that_ap_stop_ends_during_a_turn_answers_the_prompt_with_an_error() {
     let scratch = scratch("stopped");
@@ -349,7 +368,10 @@ fn a_session_that_ap_stop_ends_during_a_turn_answers_the_prompt_with_an_error() 
     let update = client.next();
     let seen = at(&update, &["params", "update", "content", "text"]).unwrap();
     assert_eq!(string(&seen, &["directory"]), "/home/agent");
-    assert!(!array(&seen, &["files"]).contains(&"seen.txt".to_owned()), "{seen}");
+    assert!(
+        !array(&seen, &["files"]).contains(&"seen.txt".to_owned()),
+        "{seen}"
+    );
     let stopped = scratch.ap(&["stop", &session]);
     assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
     let (_, answer) = client.answer(id);
@@ -358,6 +380,15 @@ fn a_session_that_ap_stop_ends_during_a_turn_answers_the_prompt_with_an_error() 
     let later = client.prompt(&session, "say again");
     let (_, answer) = client.answer(later);
     assert!(answer.get("error").is_some(), "{answer:?}");
+    assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
+
+    // The time limit is any run's, so `session/close` is the other end to
+    // show.
+    let started = client.new_session("sessions", &project, "");
+    let other = at(&started, &["result", "sessionId"]).unwrap_or_else(|| panic!("{started:?}"));
+    assert_eq!(ps(&scratch, false).len(), 1);
+    let closed = client.close(&other);
+    assert!(closed.get("result").is_some(), "{closed:?}");
     assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
 }
 
@@ -381,4 +412,7 @@ fn a_session_in_a_directory_that_the_agentfile_shares_starts_in_that_share() {
     // The share is `rw`, so the file is on your host already.
     let made = fs::read_to_string(project.join("made.txt")).unwrap();
     assert_eq!(made, "through the share\n");
+    // And `cwd` has no share of its own beside it.
+    let unshared = scratch.ap(&["exec", &session, "test", "!", "-e", "/home/agent/project"]);
+    assert_eq!(unshared.status.code(), Some(0), "{unshared:?}");
 }

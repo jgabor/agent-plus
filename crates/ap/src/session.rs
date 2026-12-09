@@ -27,7 +27,7 @@ use acp::{Content, Error, Message, Notification, Request, Resource, SessionUpdat
 use control::{Run, Share, Start, Started};
 
 use crate::filter::Filter;
-use crate::runs::{self, ACP, EXITED, End, FAILED, REFUSED, STARTED, STOP};
+use crate::runs::{self, ACP, End, FromRun, REFUSED, STARTED, STOP};
 
 /// The `argv[0]` that starts `ap` as a session process, whose arguments are
 /// the agent, the client's `cwd`, [`SHARED`] or [`UNSHARED`], then each
@@ -38,10 +38,12 @@ pub const SHARED: &str = "share";
 /// The argument that leaves the client's `cwd` unshared.
 pub const UNSHARED: &str = "-";
 
-/// The most tool calls a session's log keeps open. Past it, the oldest one's
-/// line is written as it stands, so a guest that starts calls without end
+/// The most tool calls a session's log keeps open, and the most bytes their
+/// IDs and titles hold. Past either, the oldest one's line is written as it
+/// stands, so a guest that starts calls without end, or with long titles,
 /// holds a bounded amount of your host's memory.
 const MOST_OPEN: usize = 256;
+const MOST_HELD: usize = 1 << 20;
 
 /// A session's run, which the session process holds.
 pub struct Session {
@@ -50,10 +52,10 @@ pub struct Session {
     output: Mutex<Output>,
 }
 
-/// What the session process sends, and why the run ended, once it has.
-struct Output {
-    stdout: BufReader<ChildStdout>,
-    ended: Option<String>,
+/// What the session process sends, until the run has ended, and then why.
+enum Output {
+    Reading(BufReader<ChildStdout>),
+    Ended(String),
 }
 
 /// Starts the run that `start` asks for, with `command`, which runs `ap`,
@@ -82,18 +84,15 @@ pub fn start(mut command: Command, start: &Start) -> Result<Started<Session>, Er
     let started = match runs::read_frame(&mut stdout) {
         Ok(Some((STARTED, body))) => read_started(&body),
         Ok(Some((REFUSED, why))) => Err(error(Error::INVALID_PARAMS, crate::boot::shown(&why))),
-        Ok(Some((FAILED, body))) => Err(failed(crate::boot::shown(body.get(1..).unwrap_or(&[])))),
-        _ => Err(failed(
+        Ok(Some((tag, body))) => Err(failed(ended(runs::from_run(tag, body).map(Some)))),
+        Ok(None) | Err(_) => Err(failed(
             "the session's process ended before its run started".to_owned(),
         )),
     };
     let session = Session {
         process,
         input: Mutex::new(Some(input)),
-        output: Mutex::new(Output {
-            stdout,
-            ended: None,
-        }),
+        output: Mutex::new(Output::Reading(stdout)),
     };
     // Dropped, a session that didn't start leaves nothing running.
     let (name, shares) = started?;
@@ -143,16 +142,14 @@ fn started(name: &str, shares: &[Share]) -> Vec<u8> {
     body
 }
 
-/// What the session process sends to [`start`] and [`Session`].
+/// What the session process first sends to [`start`]. Then it sends each
+/// of the harness's messages and how the run ended, as the run process
+/// sends them to `ap run`, with [`runs::send_to_exec`].
 pub enum ToClient<'a> {
     /// The run started, with this name and these shares.
     Started(&'a str, &'a [Share]),
     /// `ap run` would refuse the session, for this reason.
     Refused(&'a str),
-    /// One of the harness's ACP messages.
-    Acp(&'a [u8]),
-    /// How the run ended.
-    Ended(&'a End),
 }
 
 impl ToClient<'_> {
@@ -164,16 +161,21 @@ impl ToClient<'_> {
                 runs::push_frame(&mut message, STARTED, &started(name, shares));
             }
             ToClient::Refused(why) => runs::push_frame(&mut message, REFUSED, why.as_bytes()),
-            ToClient::Acp(acp) => runs::push_frame(&mut message, ACP, acp),
-            ToClient::Ended(End::Exited(status)) => {
-                runs::push_frame(&mut message, EXITED, &[*status]);
-            }
-            ToClient::Ended(End::Failed(status, why)) => {
-                let body = [&[*status], why.as_bytes()].concat();
-                runs::push_frame(&mut message, FAILED, &body);
-            }
         }
         output.write_all(&message)
+    }
+}
+
+/// Why the run ended, from what the session process sent in place of one
+/// of the harness's messages.
+fn ended(sent: io::Result<Option<FromRun>>) -> String {
+    match sent {
+        Ok(Some(FromRun::End(End::Exited(status)))) => {
+            format!("the harness exited with status {status}")
+        }
+        Ok(Some(FromRun::End(End::Failed(_, why)))) => why,
+        Ok(None) => "the session's process ended before its run did".to_owned(),
+        Ok(Some(_)) | Err(_) => "the session's process sent a malformed message".to_owned(),
     }
 }
 
@@ -232,20 +234,16 @@ impl Run for Session {
 
     fn receive(&self) -> Result<Vec<u8>, String> {
         let mut output = lock(&self.output);
-        if let Some(why) = &output.ended {
-            return Err(why.clone());
-        }
-        let why = match runs::read_frame(&mut output.stdout) {
-            Ok(Some((ACP, message))) => return Ok(message),
-            Ok(Some((EXITED, body))) => match body.as_slice() {
-                [status] => format!("the harness exited with status {status}"),
-                _ => "the session's process sent a malformed message".to_owned(),
-            },
-            Ok(Some((FAILED, body))) => crate::boot::shown(body.get(1..).unwrap_or(&[])),
-            Ok(Some(_)) | Err(_) => "the session's process sent a malformed message".to_owned(),
-            Ok(None) => "the session's process ended before its run did".to_owned(),
+        let sent = match &mut *output {
+            Output::Reading(stdout) => runs::read_from_run(stdout),
+            Output::Ended(why) => return Err(why.clone()),
         };
-        output.ended = Some(why.clone());
+        if let Ok(Some(FromRun::Acp(message))) = sent {
+            return Ok(message);
+        }
+        let why = ended(sent);
+        // What the process sends from here goes nowhere, and never waits.
+        *output = Output::Ended(why.clone());
         Err(why)
     }
 
@@ -256,9 +254,11 @@ impl Run for Session {
 
 impl Drop for Session {
     /// Ends the session process's input, which stops a run that hasn't
-    /// ended, and waits for the process to exit.
+    /// ended, and its output, so that it never waits to send, and waits for
+    /// the process to exit.
     fn drop(&mut self) {
         drop(lock(&self.input).take());
+        *lock(&self.output) = Output::Ended(String::new());
         let _ = self.process.wait();
     }
 }
@@ -377,12 +377,17 @@ impl Transcript {
         if matches!(status, ToolStatus::Completed | ToolStatus::Failed) {
             return self.line(&title, status);
         }
-        let mut added = Vec::new();
-        if self.open.len() >= MOST_OPEN {
-            let (_, oldest, was) = self.open.remove(0);
-            added = self.line(&oldest, was);
-        }
         self.open.push((id, title, status));
+        let held = |open: &[(String, String, ToolStatus)]| -> usize {
+            (open.iter())
+                .map(|(id, title, _)| id.len() + title.len())
+                .sum()
+        };
+        let mut added = Vec::new();
+        while self.open.len() > MOST_OPEN || held(&self.open) > MOST_HELD {
+            let (_, oldest, was) = self.open.remove(0);
+            added.extend(self.line(&oldest, was));
+        }
         added
     }
 
@@ -544,6 +549,31 @@ mod tests {
             String::from_utf8(log).unwrap(),
             "tool: call 0 (in_progress)\n"
         );
+    }
+
+    #[test]
+    fn a_guest_that_opens_calls_with_long_titles_holds_a_bounded_number_of_bytes() {
+        let mut transcript = Transcript::default();
+        // Two calls' one-byte IDs and these titles make the most.
+        let title = "x".repeat(MOST_HELD / 2 - 1);
+        let mut log = Vec::new();
+        for id in 0..3 {
+            let started = call(&id.to_string(), &title, ToolStatus::InProgress);
+            log.extend(transcript.from_guest(&started));
+        }
+        // The third call makes more than the most, so the first call's line
+        // is written.
+        assert_eq!(transcript.open.len(), 2);
+        assert_eq!(log, format!("tool: {title} (in_progress)\n").into_bytes());
+        // A call longer than the most alone is written at once.
+        let longer = "y".repeat(MOST_HELD + 1);
+        let started = call("3", &longer, ToolStatus::InProgress);
+        assert!(
+            transcript
+                .from_guest(&started)
+                .ends_with(b"y (in_progress)\n")
+        );
+        assert!(transcript.open.is_empty());
     }
 
     #[test]

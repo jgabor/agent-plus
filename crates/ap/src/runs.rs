@@ -640,7 +640,8 @@ pub fn read_from_exec(stream: &mut impl Read) -> io::Result<Option<FromExec>> {
     }))
 }
 
-/// Sends `ap exec` what its command did, or `ap attach` what the run does.
+/// Sends `ap exec` what its command did, `ap attach` what the run does, or
+/// a session's client the harness's messages and how the run ended.
 pub fn send_to_exec(stream: &mut impl Write, message: &FromRun) -> io::Result<()> {
     let mut frame = Vec::new();
     match message {
@@ -657,7 +658,8 @@ pub fn send_to_exec(stream: &mut impl Write, message: &FromRun) -> io::Result<()
         FromRun::Attached(interactive) => {
             push_frame(&mut frame, ATTACHED, &[(*interactive).into()])
         }
-        FromRun::ForExec(..) | FromRun::Open(_) | FromRun::Acp(_) => return Err(bad_message()),
+        FromRun::Acp(message) => push_frame(&mut frame, ACP, message),
+        FromRun::ForExec(..) | FromRun::Open(_) => return Err(bad_message()),
     }
     stream.write_all(&frame)
 }
@@ -673,7 +675,7 @@ pub fn read_from_run(stream: &mut impl Read) -> io::Result<Option<FromRun>> {
 }
 
 /// The message that the run process sent in a frame of `tag` and `body`.
-fn from_run(tag: u8, body: Vec<u8>) -> io::Result<FromRun> {
+pub(crate) fn from_run(tag: u8, body: Vec<u8>) -> io::Result<FromRun> {
     Ok(match (tag, body.as_slice()) {
         (STDOUT, _) => FromRun::Stdout(body),
         (STDERR, _) => FromRun::Stderr(body),

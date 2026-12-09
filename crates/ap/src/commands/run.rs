@@ -372,10 +372,11 @@ pub fn session(args: &[OsString]) -> u8 {
         Ok(status) => End::Exited(status),
         Err(error) => End::Failed(error.exit_code(), error.to_string()),
     };
-    let _ = ToClient::Ended(&end).send(&mut output);
-    match end {
+    let status = match end {
         End::Exited(status) | End::Failed(status, _) => status,
-    }
+    };
+    let _ = runs::send_to_exec(&mut output, &FromRun::End(end));
+    status
 }
 
 /// This process's standard input and output, for a session's messages
@@ -441,9 +442,10 @@ impl SessionLog {
 /// Passes what a session's client sends on to its run: each ACP message to
 /// the run process on `keys`, once a prompt in it is in `log`, and a stop
 /// on `to_run`. The end of the client's input, or anything else it sends,
-/// stops the run too. One thread reads the client, and another writes to
-/// the run, so the client never waits for the guest, and what the guest
-/// hasn't read yet waits in memory.
+/// stops the run too. One thread reads the client until its input ends,
+/// and another writes to the run, so the client never waits for the guest,
+/// even once the run is stopping, and what the guest hasn't read yet waits
+/// in memory.
 fn pass_client(
     mut input: File,
     keys: Arc<Mutex<UnixStream>>,
@@ -460,14 +462,23 @@ fn pass_client(
         }
     });
     thread::spawn(move || {
-        while let Some(FromClient::Acp(message)) = FromClient::read(&mut input) {
-            log.add(|transcript| transcript.from_client(&message));
-            if messages.send(message).is_err() {
-                break;
+        loop {
+            match FromClient::read(&mut input) {
+                Some(FromClient::Acp(message)) => {
+                    log.add(|transcript| transcript.from_client(&message));
+                    // Once the run process has stopped reading, a message
+                    // goes nowhere.
+                    let _ = messages.send(message);
+                }
+                stop => {
+                    let mut to_run = to_run.lock().unwrap_or_else(PoisonError::into_inner);
+                    let _ = runs::send_stop(&mut *to_run);
+                    if stop.is_none() {
+                        return;
+                    }
+                }
             }
         }
-        let mut to_run = to_run.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = runs::send_stop(&mut *to_run);
     });
 }
 
@@ -1281,7 +1292,7 @@ fn relay(
             Some(FromRun::Acp(message)) => {
                 if let Some((client, log)) = &mut session {
                     log.add(|transcript| transcript.from_guest(&message));
-                    let _ = ToClient::Acp(&message).send(client);
+                    let _ = runs::send_to_exec(client, &FromRun::Acp(message));
                 }
                 continue;
             }

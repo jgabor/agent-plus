@@ -3934,9 +3934,10 @@ fn a_remote_that_refuses_for_another_reason_is_not_asked_with_credentials() {
 
 /// A source whose server redirects to a private repository on another host
 /// gets none of your credentials for that host, even once you approve them
-/// for the source, and even when your configuration follows every redirect.
+/// for the source, and even when your configuration follows every redirect,
+/// or the source's own.
 // spec(Sources): With them, `git` follows no redirect, so they reach only the host of the source you approved them for.
-// spec(Sources): A source whose server redirects then fails with an error that says so.
+// spec(Sources): With them, a source whose server redirects fails with an error that says so.
 #[test]
 fn a_source_that_redirects_gets_none_of_your_credentials() {
     let scratch = Scratch::new("repo-redirect");
@@ -3946,11 +3947,12 @@ fn a_source_that_redirects_gets_none_of_your_credentials() {
     let redirect =
         common::git_server::GitServer::start(&empty, Access::Redirect(private.server.port));
     let marker = credential_helper(&scratch);
+    let url = redirect.url("secret.git");
+    let follow = "\tfollowRedirects = true\n";
     append(
         &scratch.home.join(".gitconfig"),
-        "[http]\n\tfollowRedirects = true\n",
+        &format!("[http]\n{follow}[http \"{url}\"]\n{follow}"),
     );
-    let url = redirect.url("secret.git");
     let dir = scratch.project("notes", &with_repo(&format!("REPO {url}\n")));
     let output = scratch.ap_granting(&dir, &["build"], &[], &format!("CREDENTIALS {url}\n"));
     assert!(redirect.requests() > 0);

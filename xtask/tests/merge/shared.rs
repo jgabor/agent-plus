@@ -643,6 +643,11 @@ impl Repo {
         fs::read_to_string(self.bin.join("pr-comments")).unwrap_or_default()
     }
 
+    /// The body that `gh pr edit` last gave PR 9, if it ran.
+    pub fn edited_body(&self) -> Option<String> {
+        fs::read_to_string(self.bin.join("pr-body-9")).ok()
+    }
+
     /// What merges have left in the temporary directory.
     pub fn merge_trees(&self) -> Vec<String> {
         fs::read_dir(&self.temp)
@@ -809,14 +814,14 @@ impl Repo {
     /// which would pause the timeout. The fake `gh` keeps the newest state
     /// posted on each commit, and gives it back when asked for that commit's
     /// status. It posts a comment with `post_comment`, at the next minute of
-    /// `clock`. It merges a PR as `squash` says, and a PR whose branch is
-    /// gone has the head that the branch's `head-` file names, as GitHub
-    /// keeps it. It says of a PR with no `pr-` file of its own what it says of
-    /// PR 9. Each workflow run that it lists has passed, and each release
-    /// holds a layer whose digest is `LAYER_DIGEST`.
-    /// `STAND_IN_PROOF` stands in for the proof's cargo work, and for the
-    /// scopes its tests run in, as the comments of `STAND_IN_PROOF` and
-    /// `STAND_IN_SCOPE` say.
+    /// `clock`, and keeps the body that `gh pr edit` gives a PR. It merges a
+    /// PR as `squash` says, and a PR whose branch is gone has the head that
+    /// the branch's `head-` file names, as GitHub keeps it. It says of a PR
+    /// with no `pr-` file of its own what it says of PR 9. Each workflow run
+    /// that it lists has passed, and each release holds a layer whose digest
+    /// is `LAYER_DIGEST`. `STAND_IN_PROOF` stands in for the proof's cargo
+    /// work, and for the scopes its tests run in, as the comments of
+    /// `STAND_IN_PROOF` and `STAND_IN_SCOPE` say.
     fn write_tools(&self) {
         let bin = self.bin.display();
         let git = real("git");
@@ -923,6 +928,7 @@ maybe_kill before
   esac ;;
   "pr list") if [ -f '{bin}/prs.json' ]; then cat '{bin}/prs.json'; else echo '[]'; fi ;;
   "issue list") cat '{bin}/issues.json' ;;
+  "pr edit") cat > "{bin}/pr-body-$3" ;;
   "pr comment") if [ -f '{bin}/comment-fails' ]; then echo 'gh: no comment (HTTP 403)' >&2; exit 1; fi
     post_comment; echo 'https://github.com/o/r/pull/9#issuecomment-5' ;;
   "pr merge") case "$*" in *--disable-auto*) : > "{bin}/disarmed-$3"; exit 0 ;; esac

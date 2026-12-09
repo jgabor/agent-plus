@@ -3144,6 +3144,7 @@ mod tests {
         }
     }
 
+    // spec(Sessions): A `cwd` inside a directory that the Agentfile shares is shared already, and the harness starts at its place in the innermost such share.
     #[test]
     fn a_session_in_a_directory_that_a_share_holds_starts_in_the_nearest_share() {
         let shares = [

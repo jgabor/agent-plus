@@ -1887,6 +1887,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_name_joins_the_root_bare_and_a_directory_after_a_slash() {
+        let mut path = Vec::new();
+        join(&mut path, b"src");
+        assert_eq!(path, b"src");
+        join(&mut path, b"main.rs");
+        assert_eq!(path, b"src/main.rs");
+    }
+
+    #[test]
     fn records_read_back_in_order() {
         let text = concat!(
             "BASE \"src/main.rs\" 1234 210 1794567729.123456789 1794567729.000000001\n",

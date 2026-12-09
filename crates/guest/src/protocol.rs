@@ -1151,6 +1151,14 @@ fn most(tag: u8) -> usize {
     }
 }
 
+/// The most bytes that a body holds, which `start`, its first bytes, can
+/// say: once its tag has come, as [`ToHost::read`] reads it, and before, as
+/// any body may. A reader that gathers a whole frame before it reads it
+/// waits for no more.
+pub fn most_in_body(start: &[u8]) -> usize {
+    start.first().map_or(1 + MAX_ACP, |tag| most(*tag))
+}
+
 fn write_frame(writer: &mut impl Write, tag: u8, payload: &[u8]) -> Result<(), ProtocolError> {
     let length = payload.len() + 1;
     if length > most(tag) {

@@ -8,7 +8,9 @@ publish.workspace = true
 [dependencies]
 graviola = "0.4"
 libc = "0.2"
+acp = { path = "../acp" }
 agentfile = { path = "../agentfile" }
+control = { path = "../control" }
 extensions = { path = "../extensions" }
 erofs = { path = "../erofs" }
 git = { path = "../git" }

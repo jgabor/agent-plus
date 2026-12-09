@@ -145,7 +145,10 @@ fn relay(stream: &mut UnixStream) -> io::Result<End> {
                 let _ = output::stderr().write_all(&stderr_filter.push(&bytes));
             }
             Some(FromRun::End(end)) => return Ok(end),
-            Some(FromRun::ForExec(..) | FromRun::Open(_) | FromRun::Attached(_)) | None => {
+            Some(
+                FromRun::ForExec(..) | FromRun::Open(_) | FromRun::Attached(_) | FromRun::Acp(_),
+            )
+            | None => {
                 return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
             }
         }

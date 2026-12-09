@@ -1,0 +1,595 @@
+//! A session's run, as SPEC.md's `Sessions` says, behind the control API's
+//! [`Run`] trait.
+//!
+//! [`start`] starts `ap` again as [`PROGRAM`], the session process, which
+//! starts the run as `ap run` does, with no terminal and no prompt, and in
+//! the harness's structured mode. It holds the run as `ap run` does, so the
+//! run's socket takes `ap exec`, `ap stop`, and `ap attach`, and it writes
+//! the session's log, as [`Transcript`] makes it.
+//!
+//! The two processes speak in messages framed as a run's processes frame
+//! theirs, on the session process's standard input and output. It first
+//! sends that the run started, with the run's name and its shares, or why it
+//! started nothing. Then it sends each of the harness's ACP messages, and
+//! last, how the run ended. The other way go the client's ACP messages for
+//! the harness, and a stop. The end of its input stops the run too, so a
+//! client that dies leaves no VM running.
+
+use std::ffi::OsStr;
+use std::io::{self, BufReader, Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use acp::{Content, Error, Message, Notification, Request, Resource, SessionUpdate, ToolStatus};
+use control::{Run, Share, Start, Started};
+
+use crate::filter::Filter;
+use crate::runs::{self, ACP, EXITED, End, FAILED, REFUSED, STARTED, STOP};
+
+/// The `argv[0]` that starts `ap` as a session process, whose arguments are
+/// the agent, the client's `cwd`, [`SHARED`] or [`UNSHARED`], then each
+/// network rule.
+pub const PROGRAM: &str = "ap-session";
+/// The argument that shares the client's `cwd`.
+pub const SHARED: &str = "share";
+/// The argument that leaves the client's `cwd` unshared.
+pub const UNSHARED: &str = "-";
+
+/// The most tool calls a session's log keeps open. Past it, the oldest one's
+/// line is written as it stands, so a guest that starts calls without end
+/// holds a bounded amount of your host's memory.
+const MOST_OPEN: usize = 256;
+
+/// A session's run, which the session process holds.
+pub struct Session {
+    process: Child,
+    input: Mutex<Option<ChildStdin>>,
+    output: Mutex<Output>,
+}
+
+/// What the session process sends, and why the run ended, once it has.
+struct Output {
+    stdout: BufReader<ChildStdout>,
+    ended: Option<String>,
+}
+
+/// Starts the run that `start` asks for, with `command`, which runs `ap`,
+/// and returns once it has started, or with the error that answers the
+/// session's `session/new`: [`Error::INVALID_PARAMS`] for a session that
+/// `ap run` would refuse, and [`Error::INTERNAL`] for a run that couldn't
+/// start. Either way, nothing of it is left running.
+pub fn start(mut command: Command, start: &Start) -> Result<Started<Session>, Error> {
+    command
+        .arg0(PROGRAM)
+        .arg(&start.agent)
+        .arg(&start.cwd)
+        .arg(if start.share { SHARED } else { UNSHARED })
+        .args(&start.network)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut process = command
+        .spawn()
+        .map_err(|error| failed(format!("can't start the session's run: {error}")))?;
+    let (Some(input), Some(stdout)) = (process.stdin.take(), process.stdout.take()) else {
+        let _ = process.kill();
+        let _ = process.wait();
+        return Err(failed("can't start the session's run".to_owned()));
+    };
+    let mut stdout = BufReader::new(stdout);
+    let started = match runs::read_frame(&mut stdout) {
+        Ok(Some((STARTED, body))) => read_started(&body),
+        Ok(Some((REFUSED, why))) => Err(error(Error::INVALID_PARAMS, crate::boot::shown(&why))),
+        Ok(Some((FAILED, body))) => Err(failed(crate::boot::shown(body.get(1..).unwrap_or(&[])))),
+        _ => Err(failed(
+            "the session's process ended before its run started".to_owned(),
+        )),
+    };
+    let session = Session {
+        process,
+        input: Mutex::new(Some(input)),
+        output: Mutex::new(Output {
+            stdout,
+            ended: None,
+        }),
+    };
+    // Dropped, a session that didn't start leaves nothing running.
+    let (name, shares) = started?;
+    Ok(Started {
+        name,
+        shares,
+        run: session,
+    })
+}
+
+/// The run's name and shares, from the body of a [`STARTED`] message, as
+/// [`started`] writes them.
+fn read_started(body: &[u8]) -> Result<(String, Vec<Share>), Error> {
+    let malformed = || failed("the session's process sent a malformed message".to_owned());
+    let body = body.strip_suffix(&[0]).ok_or_else(malformed)?;
+    let mut parts = body.split(|byte| *byte == 0);
+    let name = parts.next().ok_or_else(malformed)?;
+    let name = String::from_utf8(name.to_vec()).map_err(|_| malformed())?;
+    let paths: Vec<PathBuf> = parts
+        .map(|part| PathBuf::from(OsStr::from_bytes(part)))
+        .collect();
+    let (pairs, rest) = paths.as_chunks::<2>();
+    if !rest.is_empty() || paths.iter().any(|path| !path.is_absolute()) {
+        return Err(malformed());
+    }
+    let shares = (pairs.iter())
+        .map(|[guest, host]| Share {
+            guest: guest.clone(),
+            host: host.clone(),
+        })
+        .collect();
+    Ok((name, shares))
+}
+
+/// The body of a [`STARTED`] message: the run's `name`, then the guest and
+/// the host path of each of `shares`, each ended by a NUL, which no name or
+/// path holds.
+fn started(name: &str, shares: &[Share]) -> Vec<u8> {
+    let mut body = name.as_bytes().to_vec();
+    body.push(0);
+    for share in shares {
+        for path in [&share.guest, &share.host] {
+            body.extend_from_slice(path.as_os_str().as_bytes());
+            body.push(0);
+        }
+    }
+    body
+}
+
+/// What the session process sends to [`start`] and [`Session`].
+pub enum ToClient<'a> {
+    /// The run started, with this name and these shares.
+    Started(&'a str, &'a [Share]),
+    /// `ap run` would refuse the session, for this reason.
+    Refused(&'a str),
+    /// One of the harness's ACP messages.
+    Acp(&'a [u8]),
+    /// How the run ended.
+    Ended(&'a End),
+}
+
+impl ToClient<'_> {
+    /// Sends the message, in one write.
+    pub fn send(&self, output: &mut impl Write) -> io::Result<()> {
+        let mut message = Vec::new();
+        match self {
+            ToClient::Started(name, shares) => {
+                runs::push_frame(&mut message, STARTED, &started(name, shares));
+            }
+            ToClient::Refused(why) => runs::push_frame(&mut message, REFUSED, why.as_bytes()),
+            ToClient::Acp(acp) => runs::push_frame(&mut message, ACP, acp),
+            ToClient::Ended(End::Exited(status)) => {
+                runs::push_frame(&mut message, EXITED, &[*status]);
+            }
+            ToClient::Ended(End::Failed(status, why)) => {
+                let body = [&[*status], why.as_bytes()].concat();
+                runs::push_frame(&mut message, FAILED, &body);
+            }
+        }
+        output.write_all(&message)
+    }
+}
+
+/// What [`Session`] sends the session process.
+pub enum FromClient {
+    /// An ACP message for the harness.
+    Acp(Vec<u8>),
+    /// A stop.
+    Stop,
+}
+
+impl FromClient {
+    /// The next message on `input`, or `None` at its end, or at anything
+    /// that isn't one of these.
+    pub fn read(input: &mut impl Read) -> Option<FromClient> {
+        match runs::read_frame(input) {
+            Ok(Some((ACP, message))) => Some(FromClient::Acp(message)),
+            Ok(Some((STOP, body))) if body.is_empty() => Some(FromClient::Stop),
+            _ => None,
+        }
+    }
+}
+
+fn error(code: i32, message: String) -> Error {
+    Error {
+        code,
+        message,
+        data: None,
+    }
+}
+
+fn failed(message: String) -> Error {
+    error(Error::INTERNAL, message)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Session {
+    /// Sends the session process a message, unless it is gone.
+    fn send_message(&self, tag: u8, body: &[u8]) {
+        let mut message = Vec::new();
+        runs::push_frame(&mut message, tag, body);
+        if let Some(input) = lock(&self.input).as_mut() {
+            // A process that is gone has ended its run, which says why.
+            let _ = input.write_all(&message);
+        }
+    }
+}
+
+impl Run for Session {
+    fn send(&self, line: &str) {
+        self.send_message(ACP, line.as_bytes());
+    }
+
+    fn receive(&self) -> Result<Vec<u8>, String> {
+        let mut output = lock(&self.output);
+        if let Some(why) = &output.ended {
+            return Err(why.clone());
+        }
+        let why = match runs::read_frame(&mut output.stdout) {
+            Ok(Some((ACP, message))) => return Ok(message),
+            Ok(Some((EXITED, body))) => match body.as_slice() {
+                [status] => format!("the harness exited with status {status}"),
+                _ => "the session's process sent a malformed message".to_owned(),
+            },
+            Ok(Some((FAILED, body))) => crate::boot::shown(body.get(1..).unwrap_or(&[])),
+            Ok(Some(_)) | Err(_) => "the session's process sent a malformed message".to_owned(),
+            Ok(None) => "the session's process ended before its run did".to_owned(),
+        };
+        output.ended = Some(why.clone());
+        Err(why)
+    }
+
+    fn stop(&self) {
+        self.send_message(STOP, &[]);
+    }
+}
+
+impl Drop for Session {
+    /// Ends the session process's input, which stops a run that hasn't
+    /// ended, and waits for the process to exit.
+    fn drop(&mut self) {
+        drop(lock(&self.input).take());
+        let _ = self.process.wait();
+    }
+}
+
+/// A session's log, as SPEC.md's `ap logs` says: each turn's prompt, with
+/// each of its lines started by `> `, then the agent's text, and a line for
+/// each tool call, `tool: <title> (<status>)`. A call's line comes once its
+/// status is `completed` or `failed`, or with the status it has when its
+/// turn, or the run, ends. Each method returns what to add to the log.
+///
+/// The agent chose its text and each title, and the client the prompt, so
+/// none of it can drive the terminal that `ap logs` writes to: the text and
+/// the prompt are filtered as a run's output is, and each title is escaped
+/// as `ap logs` escapes a name.
+pub struct Transcript {
+    /// The calls without their line yet, by ID, with each one's title and
+    /// status, the oldest first.
+    open: Vec<(String, String, ToolStatus)>,
+    text: Filter,
+    /// Whether the log is empty, or ends a line.
+    at_line_start: bool,
+}
+
+impl Default for Transcript {
+    fn default() -> Self {
+        Transcript {
+            open: Vec::new(),
+            text: Filter::default(),
+            at_line_start: true,
+        }
+    }
+}
+
+impl Transcript {
+    /// What a message from the client adds: a prompt.
+    pub fn from_client(&mut self, message: &[u8]) -> Vec<u8> {
+        let Ok(Message::Request {
+            request: Request::Prompt { prompt, .. },
+            ..
+        }) = acp::read(message)
+        else {
+            return Vec::new();
+        };
+        let parts: Vec<&str> = (prompt.iter())
+            .map(|content| match content {
+                Content::Text(text) => text.as_str(),
+                Content::Link { uri, .. } => uri.as_str(),
+                Content::Resource(Resource::Text { uri, .. } | Resource::Blob { uri, .. }) => {
+                    uri.as_str()
+                }
+            })
+            .collect();
+        // Each prompt gets a filter of its own, so that nothing it left
+        // unfinished reaches the next part of the log.
+        let text = Filter::default().push(parts.join("\n").as_bytes());
+        let text = text.strip_suffix(b"\n").unwrap_or(&text);
+        let mut added = self.line_start();
+        for line in text.split(|byte| *byte == b'\n') {
+            added.extend_from_slice(b"> ");
+            added.extend_from_slice(line);
+            added.push(b'\n');
+        }
+        added
+    }
+
+    /// What a message from the guest adds: the agent's text, and a tool
+    /// call's line. The answer to a prompt ends its turn.
+    pub fn from_guest(&mut self, message: &[u8]) -> Vec<u8> {
+        let update = match acp::read(message) {
+            Ok(Message::Notification(Notification::Update { update, .. })) => update,
+            Ok(Message::Response { .. }) => return self.end(),
+            _ => return Vec::new(),
+        };
+        match update {
+            SessionUpdate::AgentMessage(Content::Text(text)) => {
+                let added = self.text.push(text.as_bytes());
+                if let Some(last) = added.last() {
+                    self.at_line_start = *last == b'\n';
+                }
+                added
+            }
+            SessionUpdate::ToolCall(call) => {
+                self.call(call.id, Some(call.title), Some(call.status))
+            }
+            SessionUpdate::ToolCallUpdate(update) => {
+                self.call(update.id, update.title, update.status)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// What the end of a turn, or of the run, adds: the line of each call
+    /// still open, with the status it has.
+    pub fn end(&mut self) -> Vec<u8> {
+        let mut added = Vec::new();
+        for (_, title, status) in std::mem::take(&mut self.open) {
+            added.extend(self.line(&title, status));
+        }
+        added
+    }
+
+    /// What a call's start or its update adds: its line, once its status
+    /// is `completed` or `failed`, if it has a title.
+    fn call(&mut self, id: String, title: Option<String>, status: Option<ToolStatus>) -> Vec<u8> {
+        let at = self.open.iter().position(|(open, ..)| *open == id);
+        let (title, status) = match at {
+            Some(at) => {
+                let (_, held, was) = self.open.remove(at);
+                (title.unwrap_or(held), status.unwrap_or(was))
+            }
+            None => match title {
+                Some(title) => (title, status.unwrap_or(ToolStatus::Pending)),
+                None => return Vec::new(),
+            },
+        };
+        if matches!(status, ToolStatus::Completed | ToolStatus::Failed) {
+            return self.line(&title, status);
+        }
+        let mut added = Vec::new();
+        if self.open.len() >= MOST_OPEN {
+            let (_, oldest, was) = self.open.remove(0);
+            added = self.line(&oldest, was);
+        }
+        self.open.push((id, title, status));
+        added
+    }
+
+    fn line(&mut self, title: &str, status: ToolStatus) -> Vec<u8> {
+        let mut added = self.line_start();
+        let title = agentfile::printable(title);
+        added.extend_from_slice(format!("tool: {title} ({})\n", status.name()).as_bytes());
+        added
+    }
+
+    /// A line feed if the log doesn't end a line, so that what comes next
+    /// starts one.
+    fn line_start(&mut self) -> Vec<u8> {
+        let added = match self.at_line_start {
+            true => Vec::new(),
+            false => b"\n".to_vec(),
+        };
+        self.at_line_start = true;
+        added
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prompt(text: &str) -> Vec<u8> {
+        let prompt = Message::Request {
+            id: acp::Id::Number(1),
+            request: Request::Prompt {
+                session_id: "s".to_owned(),
+                prompt: vec![Content::Text(text.to_owned())],
+            },
+        };
+        prompt.write().unwrap().into_bytes()
+    }
+
+    fn update(update: SessionUpdate) -> Vec<u8> {
+        let update = Notification::Update {
+            session_id: "s".to_owned(),
+            update,
+        };
+        Message::Notification(update).write().unwrap().into_bytes()
+    }
+
+    fn text(text: &str) -> Vec<u8> {
+        update(SessionUpdate::AgentMessage(Content::Text(text.to_owned())))
+    }
+
+    fn call(id: &str, title: &str, status: ToolStatus) -> Vec<u8> {
+        update(SessionUpdate::ToolCall(acp::ToolCall {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            kind: acp::ToolKind::Other,
+            status,
+            content: Vec::new(),
+            locations: Vec::new(),
+            raw_input: None,
+            raw_output: None,
+        }))
+    }
+
+    fn call_update(id: &str, status: ToolStatus) -> Vec<u8> {
+        update(SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate {
+            id: id.to_owned(),
+            status: Some(status),
+            ..acp::ToolCallUpdate::default()
+        }))
+    }
+
+    fn answer() -> Vec<u8> {
+        let answer = Message::Response {
+            id: acp::Id::Number(1),
+            result: Ok(acp::Answer::Prompt {
+                stop_reason: acp::StopReason::EndTurn,
+            }
+            .value()),
+        };
+        answer.write().unwrap().into_bytes()
+    }
+
+    /// Writes what each message adds, from the client when it says so.
+    fn log(messages: &[(bool, Vec<u8>)]) -> String {
+        let mut transcript = Transcript::default();
+        let mut log = Vec::new();
+        for (client, message) in messages {
+            log.extend(match client {
+                true => transcript.from_client(message),
+                false => transcript.from_guest(message),
+            });
+        }
+        log.extend(transcript.end());
+        String::from_utf8(log).unwrap()
+    }
+
+    // spec(ap logs): A session's log holds each turn's prompt, with each of its lines started by `> `, then the agent's text, and a line for each tool call, which reads `tool: <title> (<status>)` with the call's last status in ACP's words, such as `completed`.
+    #[test]
+    fn a_session_s_log_holds_each_prompt_the_agent_s_text_and_each_tool_call() {
+        let logged = log(&[
+            (true, prompt("Look around.\nThen say so.")),
+            (false, text("Looking")),
+            (false, call("1", "ls", ToolStatus::Pending)),
+            (false, call_update("1", ToolStatus::InProgress)),
+            (false, call_update("1", ToolStatus::Completed)),
+            (false, text("I see a file.\n")),
+            (false, call("2", "cat file", ToolStatus::InProgress)),
+            (false, answer()),
+            (true, prompt("Again.")),
+            (false, call("3", "rm file", ToolStatus::Failed)),
+        ]);
+        assert_eq!(
+            logged,
+            "> Look around.\n> Then say so.\nLooking\ntool: ls (completed)\n\
+             I see a file.\ntool: cat file (in_progress)\n> Again.\ntool: rm file (failed)\n"
+        );
+    }
+
+    #[test]
+    fn a_call_still_open_when_the_run_ends_shows_its_status_then() {
+        let logged = log(&[
+            (true, prompt("Wait.")),
+            (false, call("1", "wait", ToolStatus::InProgress)),
+        ]);
+        assert_eq!(logged, "> Wait.\ntool: wait (in_progress)\n");
+    }
+
+    #[test]
+    fn nothing_the_agent_or_the_client_chose_drives_the_terminal() {
+        let logged = log(&[
+            (true, prompt("copy \x1b]52;c;aGk=\x07this")),
+            (false, text("text \x1b]52;c;aGk=\x07here\n")),
+            (
+                false,
+                call("1", "a\x1b[2Jb\u{202e}c", ToolStatus::Completed),
+            ),
+        ]);
+        assert!(!logged.contains("\x1b]52"), "{logged:?}");
+        assert!(!logged.contains('\u{202e}'), "{logged:?}");
+        assert!(
+            logged.contains("tool: a\\u{1b}[2Jb\\u{202e}c (completed)"),
+            "{logged:?}"
+        );
+    }
+
+    #[test]
+    fn a_guest_that_opens_calls_without_end_holds_a_bounded_number() {
+        let mut transcript = Transcript::default();
+        let mut log = Vec::new();
+        for id in 0..=MOST_OPEN {
+            let started = call(
+                &id.to_string(),
+                &format!("call {id}"),
+                ToolStatus::InProgress,
+            );
+            log.extend(transcript.from_guest(&started));
+        }
+        assert_eq!(transcript.open.len(), MOST_OPEN);
+        assert_eq!(
+            String::from_utf8(log).unwrap(),
+            "tool: call 0 (in_progress)\n"
+        );
+    }
+
+    #[test]
+    fn a_link_or_a_file_in_a_prompt_shows_as_its_uri() {
+        let prompt = Message::Request {
+            id: acp::Id::Number(1),
+            request: Request::Prompt {
+                session_id: "s".to_owned(),
+                prompt: vec![
+                    Content::Text("Read these.".to_owned()),
+                    Content::Link {
+                        uri: "file:///a".to_owned(),
+                        name: "a".to_owned(),
+                        mime_type: None,
+                        size: None,
+                    },
+                    Content::Resource(Resource::Text {
+                        uri: "file:///b".to_owned(),
+                        text: "held".to_owned(),
+                        mime_type: None,
+                    }),
+                ],
+            },
+        };
+        let prompt = prompt.write().unwrap().into_bytes();
+        assert_eq!(
+            log(&[(true, prompt)]),
+            "> Read these.\n> file:///a\n> file:///b\n"
+        );
+    }
+
+    #[test]
+    fn a_started_message_holds_the_name_and_each_share() {
+        let share = |guest: &str, host: &str| Share {
+            guest: PathBuf::from(guest),
+            host: PathBuf::from(host),
+        };
+        let shares = [
+            share("/home/agent/project", "/src/project"),
+            share("/home/agent/notes.txt", "/src/notes.txt"),
+        ];
+        let (name, read) = read_started(&started("agent-1", &shares)).unwrap();
+        assert_eq!(name, "agent-1");
+        assert_eq!(read, shares);
+        assert!(read_started(b"agent-1\0/home/agent\0").is_err());
+        assert!(read_started(b"agent-1\0/home/agent\0\0").is_err());
+        assert!(read_started(b"agent-1").is_err());
+    }
+}

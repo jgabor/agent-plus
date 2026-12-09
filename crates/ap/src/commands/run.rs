@@ -142,9 +142,10 @@ use ap::network::{Hidden, Injection, same_host};
 use ap::output;
 use ap::paths::{self, Entry, HostPath};
 use ap::runs::{self, End, FromRun, LayerName};
+use ap::session::{FromClient, ToClient, Transcript};
 use guest::agent::{HOME, OPENER};
 use guest::protocol::Share as GuestShare;
-use guest::protocol::{GuestFile, Size, Start};
+use guest::protocol::{Driver, GuestFile, Size, Start};
 
 /// The `PATH` the harness gets, unless `ENV` sets one.
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
@@ -203,6 +204,8 @@ pub struct Args {
     approve: Option<PathBuf>,
     /// The first flag that isn't built yet.
     not_built: Option<&'static str>,
+    /// Whether the run is a session, as [`session`] runs one.
+    session: bool,
 }
 
 /// Reads `ap run`'s arguments: the agent, `-i`, `--resume`, `--gui`, and
@@ -240,6 +243,7 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
                 network,
                 approve,
                 not_built: Some(not_built),
+                session: false,
             });
         }
         if (arg == "-p" || arg == "--prompt") && prompt.is_none() {
@@ -281,6 +285,34 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
         network,
         approve,
         not_built: None,
+        session: false,
+    })
+}
+
+/// Reads the session process's arguments, as [`ap::session`] gives them:
+/// the agent's name, the client's `cwd`, whether to share it, then each
+/// network rule. The `cwd` it shares is what `--share` is to `ap run`.
+fn parse_session(args: &[OsString]) -> Option<Args> {
+    let [agent, cwd, share, network @ ..] = args else {
+        return None;
+    };
+    let shares = match share.to_str()? {
+        ap::session::SHARED => vec![cwd.clone()],
+        ap::session::UNSHARED => Vec::new(),
+        _ => return None,
+    };
+    Some(Args {
+        agent: agent.clone(),
+        name: None,
+        prompt: None,
+        interactive: false,
+        resume: false,
+        gui: false,
+        shares,
+        network: network.to_vec(),
+        approve: None,
+        not_built: None,
+        session: true,
     })
 }
 
@@ -295,29 +327,148 @@ fn is_path(agent: &OsStr) -> bool {
 
 /// Runs the agent, and returns the harness's status, or `ap`'s own.
 pub fn run(args: &Args) -> u8 {
-    let started = start(args).and_then(|prepared| {
-        let (name, root, layers, shares, start, network, injection, active, ports, os) = prepared;
-        let ran = run_agent(
-            &name, &root, args, layers, shares, start, &network, injection, ports, os,
-        );
-        // The run is active in its history and its home until it has ended.
-        if let Some(home) = &active.home
-            && let Err(error) = home.forget()
-        {
-            output::eprintln(format_args!(
-                "ap: can't leave the sign-in out of the agent's home: {error}"
-            ));
-        }
-        drop(active);
-        ran
-    });
-    match started {
+    match start(args).and_then(|prepared| run_prepared(args, prepared, None)) {
         Ok(status) => status,
         Err(error) => {
             output::eprintln(format_args!("ap: {error}"));
             error.exit_code()
         }
     }
+}
+
+/// The session process, as [`ap::session`] says. Its arguments are the
+/// session's, and its standard input and output carry the messages it
+/// passes between its client and the run, which it starts as [`run`] does,
+/// with no terminal and no prompt. It returns the harness's status, or
+/// `ap`'s own, and sends the client how the run ended.
+pub fn session(args: &[OsString]) -> u8 {
+    let (input, mut output) = match take_standard_streams() {
+        Ok(streams) => streams,
+        Err(error) => {
+            eprintln!("ap: can't start the session: {error}");
+            return runs::FAILED_STATUS;
+        }
+    };
+    // As with a run's output, a client that went away changes nothing: the
+    // end of its input stops the run.
+    let Some(args) = parse_session(args) else {
+        let _ = ToClient::Refused("the session's arguments are malformed").send(&mut output);
+        return runs::FAILED_STATUS;
+    };
+    let ran = match start(&args) {
+        Ok(prepared) => {
+            let client = Client {
+                input,
+                output: &mut output,
+            };
+            run_prepared(&args, prepared, Some(client))
+        }
+        Err(error) => {
+            let _ = ToClient::Refused(&error.to_string()).send(&mut output);
+            return error.exit_code();
+        }
+    };
+    let end = match ran {
+        Ok(status) => End::Exited(status),
+        Err(error) => End::Failed(error.exit_code(), error.to_string()),
+    };
+    let _ = ToClient::Ended(&end).send(&mut output);
+    match end {
+        End::Exited(status) | End::Failed(status, _) => status,
+    }
+}
+
+/// This process's standard input and output, for a session's messages
+/// alone: each moves to a descriptor that no process this one starts
+/// inherits. Standard input becomes `/dev/null`, and standard output goes
+/// to standard error, so nothing else reads or writes a message.
+fn take_standard_streams() -> io::Result<(File, File)> {
+    let input = io::stdin().as_fd().try_clone_to_owned()?;
+    let output = io::stdout().as_fd().try_clone_to_owned()?;
+    let null = File::open("/dev/null")?;
+    for (from, to) in [
+        (null.as_raw_fd(), libc::STDIN_FILENO),
+        (libc::STDERR_FILENO, libc::STDOUT_FILENO),
+    ] {
+        // SAFETY: both descriptors are open, and `to` is one of this
+        // process's standard streams, whose old file the copies above keep.
+        if unsafe { libc::dup2(from, to) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok((File::from(input), File::from(output)))
+}
+
+/// Runs the agent as `start` prepared it, for `client` if the run is a
+/// session, and returns the harness's status.
+fn run_prepared(args: &Args, prepared: Prepared, client: Option<Client>) -> Result<u8, Error> {
+    let (name, root, layers, shares, start, network, injection, active, ports, os) = prepared;
+    let ran = run_agent(
+        &name, &root, args, layers, shares, start, &network, injection, ports, os, client,
+    );
+    // The run is active in its history and its home until it has ended.
+    if let Some(home) = &active.home
+        && let Err(error) = home.forget()
+    {
+        eprintln!("ap: can't leave the sign-in out of the agent's home: {error}");
+    }
+    drop(active);
+    ran
+}
+
+/// A session's client, as the session process has it: what the client
+/// sends, and where the run's messages for it go.
+struct Client<'a> {
+    input: File,
+    output: &'a mut File,
+}
+
+/// A session's log, which the client's prompts and the guest's messages
+/// add to from threads of their own, each in its turn, as [`Transcript`]
+/// writes it.
+struct SessionLog(Mutex<(File, Transcript)>);
+
+impl SessionLog {
+    /// Adds what `add` makes of the transcript. As with a run's output, a
+    /// failed write changes nothing.
+    fn add(&self, add: impl FnOnce(&mut Transcript) -> Vec<u8>) {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (log, transcript) = &mut *held;
+        let _ = runs::write_log(log, false, &add(transcript));
+    }
+}
+
+/// Passes what a session's client sends on to its run: each ACP message to
+/// the run process on `keys`, once a prompt in it is in `log`, and a stop
+/// on `to_run`. The end of the client's input, or anything else it sends,
+/// stops the run too. One thread reads the client, and another writes to
+/// the run, so the client never waits for the guest, and what the guest
+/// hasn't read yet waits in memory.
+fn pass_client(
+    mut input: File,
+    keys: Arc<Mutex<UnixStream>>,
+    to_run: Arc<Mutex<UnixStream>>,
+    log: Arc<SessionLog>,
+) {
+    let (messages, received) = mpsc::channel::<Vec<u8>>();
+    thread::spawn(move || {
+        while let Ok(message) = received.recv() {
+            let mut keys = keys.lock().unwrap_or_else(PoisonError::into_inner);
+            if runs::send_acp(&mut *keys, &message).is_err() {
+                return;
+            }
+        }
+    });
+    thread::spawn(move || {
+        while let Some(FromClient::Acp(message)) = FromClient::read(&mut input) {
+            log.add(|transcript| transcript.from_client(&message));
+            if messages.send(message).is_err() {
+                break;
+            }
+        }
+        let mut to_run = to_run.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = runs::send_stop(&mut *to_run);
+    });
 }
 
 /// Names the run of the agent `name`, starts its processes, and relays its
@@ -327,7 +478,9 @@ pub fn run(args: &Args) -> u8 {
 /// forwards, bound. A run on the `desktop` tier `os` shares its screen,
 /// from the start, so that a window can show it whenever one opens: with
 /// `--gui`, from once the request is sent until the run ends, and with
-/// each `ap attach --gui`.
+/// each `ap attach --gui`. A session's run, which `driver` drives, tells
+/// `client` that it started, and passes the session's messages between
+/// them.
 #[expect(clippy::too_many_arguments, reason = "each is one part of the run")]
 fn run_agent(
     name: &str,
@@ -335,11 +488,12 @@ fn run_agent(
     args: &Args,
     (layers, held_layers): (Vec<LayerName>, File),
     shares: Vec<Opened>,
-    mut start: Start,
+    (mut start, driver): (Start, Option<Driver>),
     network: &[OsString],
     injection: Injection,
     ports: Vec<(TcpListener, Forward)>,
     os: Os,
+    client: Option<Client>,
 ) -> Result<u8, Error> {
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -367,6 +521,15 @@ fn run_agent(
         .lock(&run.name)
         .map_err(fail("can't lock the run's record"))?;
     ap::store::remove_ended_run_states(root, name);
+    // A session's client says a file's host path by these. Kept state is no
+    // part of the agent's workspace.
+    let workspace: Vec<control::Share> = (start.shares.iter().zip(&shares))
+        .filter(|(_, opened)| !matches!(opened.mode, share::Mode::State | share::Mode::Names(_)))
+        .map(|(guest, opened)| control::Share {
+            guest: PathBuf::from(OsStr::from_bytes(&guest.path)),
+            host: opened.host.clone(),
+        })
+        .collect();
     let (shares, run_states) = keep_pending(root, name, &runs, &run.name, shares)?;
     // No process this one starts gets a hidden value, not even through the
     // environment it would inherit.
@@ -510,7 +673,7 @@ fn run_agent(
 
     let terminal = start.terminal;
     let interactive = terminal.is_some();
-    runs::send_request(&mut stream, &layers, start).map_err(fail("lost the run"))?;
+    runs::send_request(&mut stream, &layers, (start, driver)).map_err(fail("lost the run"))?;
     let writer = stream.try_clone().map_err(fail("can't start the run"))?;
     let writer = Arc::new(Mutex::new(writer));
     let window = match (&screens, args.gui) {
@@ -541,6 +704,25 @@ fn run_agent(
             Some(forwarding),
         ))
     });
+    let mut session = match client {
+        None => None,
+        Some(Client { input, output }) => {
+            // As with a run's output, a client that went away changes
+            // nothing: the end of its input stops the run.
+            let _ = ToClient::Started(&run.name, &workspace).send(output);
+            let log = log
+                .try_clone()
+                .map_err(fail("can't create the run's log"))?;
+            let log = Arc::new(SessionLog(Mutex::new((log, Transcript::default()))));
+            pass_client(
+                input,
+                Arc::clone(&keys),
+                Arc::clone(&writer),
+                Arc::clone(&log),
+            );
+            Some((output, log))
+        }
+    };
     let raw = match interactive {
         true => {
             // Raw mode comes first, so a signal taken from here on finds the
@@ -553,7 +735,20 @@ fn run_agent(
         }
         false => None,
     };
-    let end = relay(&mut stream, &execs, &mut log, asking.as_deref()).map_err(fail("lost the run"));
+    let end = relay(
+        &mut stream,
+        &execs,
+        &mut log,
+        asking.as_deref(),
+        session
+            .as_mut()
+            .map(|(output, log)| (&mut **output, &**log)),
+    )
+    .map_err(fail("lost the run"));
+    // A call still open when the run ends shows the status it has.
+    if let Some((_, log)) = &session {
+        log.add(Transcript::end);
+    }
     // SPEC.md's Run, under **Desktop**: the run's end closes the window.
     close_window(window);
     // A question still open goes with the run, and what it held back shows.
@@ -1055,14 +1250,16 @@ pub(super) fn terminal_size() -> Size {
 /// Writes the run's output, filtered, to the run's log and then to this
 /// process's, as [`show`] does, and hands each `ap exec` what is for it,
 /// until the run ends. An interactive run shows its output through `asking`,
-/// which asks you about each URL the guest asks to open. Write errors are
-/// ignored: a reader that went away, or a full disk, shouldn't change what
-/// the harness does or how it ends.
+/// which asks you about each URL the guest asks to open. A session's run
+/// sends each of the harness's ACP messages to its client, and adds them to
+/// its log. Write errors are ignored: a reader that went away, or a full
+/// disk, shouldn't change what the harness does or how it ends.
 fn relay(
     stream: &mut UnixStream,
     execs: &runs::Execs,
     log: &mut File,
     asking: Option<&Asking>,
+    mut session: Option<(&mut File, &SessionLog)>,
 ) -> io::Result<End> {
     let mut stdout_filter = Filter::default();
     let mut stderr_filter = Filter::default();
@@ -1078,6 +1275,14 @@ fn relay(
             }
             Some(FromRun::ForExec(id, tag, body)) => {
                 execs.deliver(id, tag, body);
+                continue;
+            }
+            // Only a session's run sends one.
+            Some(FromRun::Acp(message)) => {
+                if let Some((client, log)) = &mut session {
+                    log.add(|transcript| transcript.from_guest(&message));
+                    let _ = ToClient::Acp(&message).send(client);
+                }
                 continue;
             }
             Some(FromRun::End(end)) => return Ok(end),
@@ -1352,7 +1557,8 @@ type Prepared = (
     PathBuf,
     (Vec<LayerName>, File),
     Vec<Opened>,
-    Start,
+    // A session's run has a driver.
+    (Start, Option<Driver>),
     Vec<OsString>,
     Injection,
     Active,
@@ -1493,9 +1699,9 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         fail("HOME isn't an absolute path, so there's no place for the store".to_owned())
     })?;
     // SPEC.md's Run: a path is built as `ap build` builds it, then run by
-    // the name the build gives it.
+    // the name the build gives it. A session names its agent.
     let name = match args.agent.as_bytes().strip_prefix(b"~/") {
-        _ if !is_path(&args.agent) => args.agent.to_string_lossy().into_owned(),
+        _ if args.session || !is_path(&args.agent) => args.agent.to_string_lossy().into_owned(),
         None => rebuild(PathBuf::from(&args.agent), args)?,
         Some(rest) => {
             let home = (home.as_deref().filter(|home| home.is_absolute())).ok_or_else(|| {
@@ -1670,16 +1876,34 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         })
         .collect::<Result<_, _>>()?;
     // SPEC.md's `SHARE`: the share from `ap run --share` is copy-on-write,
-    // needs no approval, and maps to `~/<directory name>`.
+    // needs no approval, and maps to `~/<directory name>`. SPEC.md's
+    // Sessions: a session's `cwd` is that share, but where one of the
+    // Agentfile's directory shares holds it already, the harness starts in
+    // that share.
     let mut typed_host = None;
+    let mut inside = None;
     let typed = match typed {
         None => None,
-        Some(typed) => {
-            let shown = format!("`--share {}`", typed.to_string_lossy());
+        Some(typed) => 'typed: {
+            let shown = match args.session {
+                true => format!("the session's cwd {}", typed.to_string_lossy()),
+                false => format!("`--share {}`", typed.to_string_lossy()),
+            };
             let opened = |error: io::Error| fail(format!("{shown}: {error}"));
             let host = HostPath::resolve_typed(Path::new(typed)).map_err(opened)?;
             if !host.is_dir().map_err(opened)? {
                 return Err(fail(format!("{shown}: it isn't a directory")));
+            }
+            if args.session {
+                let directory_shares: Vec<(&Path, &str)> = (checked.iter().zip(&shares))
+                    .filter(|((_, directory), _)| *directory)
+                    .map(|((host, _), guest)| (host.path(), guest.as_str()))
+                    .collect();
+                inside = starts_inside(host.path(), &directory_shares)
+                    .map_err(|message| fail(format!("{shown}: {message}")))?;
+                if inside.is_some() {
+                    break 'typed None;
+                }
             }
             let name = (host.path().file_name())
                 .ok_or_else(|| fail(format!("{shown}: it has no name to map to")))?
@@ -1733,12 +1957,19 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         .declared
         .iter()
         .any(|declared| declared.name == "PROMPT");
-    // SPEC.md's PERSIST: a resumed session gets no `PROMPT`.
-    let interactive = args.interactive
-        || args
-            .prompt
-            .as_ref()
-            .map_or(args.resume || !built_prompt, |prompt| prompt.is_empty());
+    // SPEC.md's PERSIST: a resumed session gets no `PROMPT`. SPEC.md's
+    // Sessions: a session is neither headless nor interactive.
+    let interactive = !args.session
+        && (args.interactive
+            || args
+                .prompt
+                .as_ref()
+                .map_or(args.resume || !built_prompt, |prompt| prompt.is_empty()));
+    let taking = match (args.session, interactive) {
+        (true, _) => Taking::Session,
+        (false, true) => Taking::Interactive,
+        (false, false) => Taking::Headless,
+    };
     let terminal = match interactive {
         true if !io::stdin().is_terminal() => {
             return Err(fail(
@@ -1787,7 +2018,11 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         .filter(|(_, (_, directory))| *directory)
         .map(|(path, _)| path)
         .collect();
-    let directory = working_directory(typed.as_deref(), files.workdir.as_ref(), &directory_shares);
+    let directory = working_directory(
+        inside.as_deref().or(typed.as_deref()),
+        files.workdir.as_ref(),
+        &directory_shares,
+    );
     // SPEC.md's PERSIST: one history for each host directory, which is the
     // directory share the harness starts in, or one it starts beneath, or
     // else one for the agent.
@@ -1932,8 +2167,9 @@ fn start(args: &Args) -> Result<Prepared, Error> {
             }
         })
         .collect();
-    let placed =
-        place_rules(&files.permissions, &directory, typed_share, &mounts).map_err(unreadable)?;
+    // A session's `cwd` moves the working directory as `--share` does.
+    let moved = typed_share || inside.is_some();
+    let placed = place_rules(&files.permissions, &directory, moved, &mounts).map_err(unreadable)?;
     for (opened, mut rules) in roots.iter_mut().zip(placed) {
         // A file share's server sees the file by its name in its root.
         if let Some(name) = &opened.file {
@@ -1979,7 +2215,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
     let argv = harness_argv(
         &settings,
         version,
-        interactive,
+        taking,
         (mcp, plugins),
         shared
             .iter()
@@ -2003,13 +2239,17 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         absent_files: guest_files(absent),
         // The network process makes the run's authority, once it starts.
         authority: Vec::new(),
-        // A resumed session gets no `PROMPT`, as `interactive` says.
+        // A resumed session gets no `PROMPT`, as `interactive` says. A
+        // session's prompts are ACP's.
         prompt: match args.resume {
             true => Some(args.prompt.clone().unwrap_or_default()),
             false => args.prompt.clone(),
         },
         terminal,
     };
+    let driver = args
+        .session
+        .then(|| ap::adapter::driver(settings.agent.harness));
     let hosts = ap::adapter::reserved(settings.agent.harness).hosts;
     let network = ap::network::arguments(hosts, &merged);
     let injection = Injection {
@@ -2024,7 +2264,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         root,
         (layers, held_layers),
         roots,
-        start,
+        (start, driver),
         network,
         injection,
         active,
@@ -2138,9 +2378,21 @@ fn guest_files(files: Vec<(&str, Vec<u8>)>) -> Vec<GuestFile> {
         .collect()
 }
 
-/// The harness's command line up to the prompt, for the `version` the build
-/// locked and the guest paths of the run's shares and repositories, each
-/// with whether it is a directory. SPEC.md's MODE section: each of them
+/// How a harness takes its prompts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Taking {
+    /// One, as its last argument, with pipes.
+    Headless,
+    /// What you type in its terminal.
+    Interactive,
+    /// One after another, in its own structured mode, as SPEC.md's `ap acp`
+    /// says a session's harness does.
+    Session,
+}
+
+/// The harness's command line up to the prompt, taking its prompts as
+/// `taking` says, for the `version` the build locked and the guest paths of
+/// the run's shares and repositories, each with whether it is a directory. SPEC.md's MODE section: each of them
 /// joins the harness's workspace. SPEC.md's MCP section: when the agent has
 /// an `MCP` line (the first of `extensions`), or its tier has `ap`'s own
 /// server, as [`ap::adapter::has_own_server`] says, Claude Code is pointed
@@ -2152,7 +2404,7 @@ fn guest_files(files: Vec<(&str, Vec<u8>)>) -> Vec<GuestFile> {
 fn harness_argv<'a>(
     settings: &Settings,
     version: &str,
-    interactive: bool,
+    taking: Taking,
     (mcp, plugins): (bool, usize),
     shares: impl IntoIterator<Item = (&'a str, bool)>,
     resumed: Option<&str>,
@@ -2162,8 +2414,20 @@ fn harness_argv<'a>(
     let model = settings.model.as_deref();
     match settings.agent.harness {
         Harness::Claude => {
-            if !interactive {
-                argv.push("-p".to_owned());
+            match taking {
+                Taking::Headless => argv.push("-p".to_owned()),
+                Taking::Interactive => {}
+                Taking::Session => argv.extend(
+                    [
+                        "-p",
+                        "--input-format",
+                        "stream-json",
+                        "--output-format",
+                        "stream-json",
+                        "--verbose",
+                    ]
+                    .map(str::to_owned),
+                ),
             }
             argv.extend(ap::adapter::claude::arguments(
                 version,
@@ -2177,13 +2441,15 @@ fn harness_argv<'a>(
             argv.extend(ap::adapter::claude::plugin_arguments(plugins));
             argv.extend(ap::adapter::claude::workspace(&workspace));
         }
+        // Its driver gives the app server the rest, in its own requests.
+        Harness::Codex if taking == Taking::Session => argv.push("app-server".to_owned()),
         Harness::Codex => {
             argv.extend(ap::adapter::codex::arguments(
                 version,
                 model,
                 settings.effort,
                 settings.mode,
-                interactive,
+                taking == Taking::Interactive,
             ));
             argv.extend(ap::adapter::codex::workspace(&workspace, settings.mode));
         }
@@ -2333,6 +2599,21 @@ pub(super) fn working_directory(
         (None, None, [only]) => (*only).clone(),
         (None, None, _) => HOME.to_owned(),
     }
+}
+
+/// Where a session whose `cwd` is `host`, a canonical path, starts in the
+/// guest when one of `shares`, the Agentfile's directory shares, each as
+/// its canonical host path and its guest path, holds it: in the nearest
+/// one, at the rest of `cwd` beneath it.
+fn starts_inside(host: &Path, shares: &[(&Path, &str)]) -> Result<Option<String>, String> {
+    let nearest = (shares.iter())
+        .filter_map(|(share, guest)| Some((host.strip_prefix(share).ok()?, *guest)))
+        .min_by_key(|(rest, _)| rest.as_os_str().len());
+    let Some((rest, guest)) = nearest else {
+        return Ok(None);
+    };
+    let rest = rest.to_str().ok_or("its path isn't UTF-8")?;
+    Ok(Some(GuestPath::absolute(&format!("{guest}/{rest}"))))
 }
 
 /// A place in the guest that a `PERMISSIONS` rule can cover: a share's
@@ -2783,11 +3064,11 @@ mod tests {
         ] {
             let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
             let settings = Settings::read(&instructions).unwrap();
-            for interactive in [false, true] {
-                let argv = harness_argv(&settings, "0.0.0", interactive, (false, 0), shares, None);
+            for taking in [Taking::Headless, Taking::Interactive] {
+                let argv = harness_argv(&settings, "0.0.0", taking, (false, 0), shares, None);
                 let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
                 let tail = [&workspace[..], &["--"]].concat();
-                assert!(argv.ends_with(&tail), "{agent} {interactive}: {argv:?}");
+                assert!(argv.ends_with(&tail), "{agent} {taking:?}: {argv:?}");
             }
         }
     }
@@ -2810,14 +3091,66 @@ mod tests {
         {
             let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n{os}")).unwrap();
             let settings = Settings::read(&instructions).unwrap();
-            for (mcp, interactive) in [(false, false), (true, false), (true, true)] {
-                let argv = harness_argv(&settings, "0.0.0", interactive, (mcp, 0), [], None);
+            for (mcp, taking) in [
+                (false, Taking::Headless),
+                (true, Taking::Headless),
+                (true, Taking::Interactive),
+            ] {
+                let argv = harness_argv(&settings, "0.0.0", taking, (mcp, 0), [], None);
                 let pointed = (argv.windows(2)).any(|pair| pair == pointer);
                 // Codex reads `/etc/codex/config.toml` on its own.
                 let expected = (mcp || own) && agent == "claude";
                 assert_eq!(pointed, expected, "{agent} {os:?} {mcp}: {argv:?}");
             }
         }
+    }
+
+    // spec(ap acp): For Claude Code, that is `claude -p` with `stream-json` for its input and its output.
+    // spec(ap acp): For Codex, it is `codex app-server`.
+    #[test]
+    fn a_session_starts_the_harness_in_its_structured_mode() {
+        for (agent, structured) in [
+            (
+                "claude",
+                &[
+                    "-p",
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json",
+                ][..],
+            ),
+            ("codex", &["app-server"][..]),
+        ] {
+            let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
+            let settings = Settings::read(&instructions).unwrap();
+            let argv = harness_argv(&settings, "0.0.0", Taking::Session, (false, 0), [], None);
+            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+            assert!(argv[1..].starts_with(structured), "{agent}: {argv:?}");
+            assert_eq!(argv.last(), Some(&"--"), "{agent}: {argv:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_in_a_directory_that_a_share_holds_starts_in_the_nearest_share() {
+        let shares = [
+            (Path::new("/src"), "/work"),
+            (Path::new("/src/project"), "/home/agent/project"),
+            (Path::new("/srcs"), "/other"),
+        ];
+        let inside = |cwd: &str| starts_inside(Path::new(cwd), &shares).unwrap();
+        assert_eq!(
+            inside("/src/project"),
+            Some("/home/agent/project".to_owned())
+        );
+        assert_eq!(
+            inside("/src/project/a/b"),
+            Some("/home/agent/project/a/b".to_owned())
+        );
+        assert_eq!(inside("/src/notes"), Some("/work/notes".to_owned()));
+        assert_eq!(inside("/src"), Some("/work".to_owned()));
+        assert_eq!(inside("/srcx"), None);
+        assert_eq!(inside("/elsewhere"), None);
     }
 
     // SPEC.md's PLUGIN: Claude Code loads each plugin from the directory
@@ -2827,7 +3160,7 @@ mod tests {
         for agent in ["claude", "codex"] {
             let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
             let settings = Settings::read(&instructions).unwrap();
-            let argv = harness_argv(&settings, "0.0.0", false, (false, 2), [], None);
+            let argv = harness_argv(&settings, "0.0.0", Taking::Headless, (false, 2), [], None);
             let pointed: Vec<&str> = (argv.windows(2))
                 .filter(|pair| pair[0] == "--plugin-dir")
                 .map(|pair| pair[1].as_str())

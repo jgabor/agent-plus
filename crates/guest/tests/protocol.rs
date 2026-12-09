@@ -3,6 +3,7 @@
 use guest::protocol::{
     Button, Computer, Driver, Exec, FromCompositor, GuestFile, MAX_ACP, MAX_BODY, MAX_OUTPUT,
     MAX_TEXT, Point, ProtocolError, Share, Size, Start, ToCompositor, ToGuest, ToHost, Window,
+    most_in_body,
 };
 use std::io::{self, Cursor, Read};
 
@@ -1344,6 +1345,18 @@ fn an_acp_message_holds_at_most_4_mib() {
         Err(ProtocolError::TooLarge(_))
     ));
     assert!(wire.is_empty());
+}
+
+/// A reader that gathers a frame before it reads it waits for no more than
+/// its tag lets the body hold, and before the tag comes, for no more than
+/// any body holds.
+#[test]
+fn a_body_s_tag_says_how_much_of_it_to_wait_for() {
+    assert_eq!(most_in_body(&[]), 1 + MAX_ACP);
+    assert_eq!(most_in_body(&[ACP]), 1 + MAX_ACP);
+    assert_eq!(most_in_body(&[ACP, b'{']), 1 + MAX_ACP);
+    assert_eq!(most_in_body(&[STDOUT]), MAX_BODY);
+    assert_eq!(most_in_body(&[EXITED, 0]), MAX_BODY);
 }
 
 #[test]

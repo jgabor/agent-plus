@@ -171,7 +171,7 @@ yours. Name an issue, never a PR. Set your status to parked, then run `gh
 issue edit <issue> --remove-label in-progress`, and run it again until it
 succeeds. `cargo xtask next` offers your issue again on its branch once that
 issue closes, and the planner adopts the one you filed. A new thread continues
-your issue, so settle this one as the last paragraph says.
+your issue, so settle this one, unless the last paragraph says not to.
 
 When you stop for good and this thread has no open PR, as after a lost claim,
 a lost lease, or parking before a PR, settle it, before you remove any

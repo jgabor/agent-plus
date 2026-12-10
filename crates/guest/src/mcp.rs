@@ -2131,10 +2131,16 @@ mod tests {
         ];
         let mut sent = String::new();
         let mut said = Vec::new();
-        for (id, (setting, (tool, arguments))) in
-            (1..).zip(configures.iter().flat_map(|setting| tools.map(|tool| (setting, tool))))
-        {
-            sent.push_str(&call(id, tool, &format!(r#"{{{arguments},"{setting}":"+"}}"#)));
+        for (id, (setting, (tool, arguments))) in (1..).zip(
+            configures
+                .iter()
+                .flat_map(|setting| tools.map(|tool| (setting, tool))),
+        ) {
+            sent.push_str(&call(
+                id,
+                tool,
+                &format!(r#"{{{arguments},"{setting}":"+"}}"#),
+            ));
             said.push(format!("{tool} takes no argument named {setting:?}"));
         }
         let results = results_offering(&sent, CALLING, &|tool| host.carry_out(tool));

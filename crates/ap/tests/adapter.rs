@@ -1920,9 +1920,10 @@ fn each_adapter_writes_aps_own_server_where_the_guest_offers_a_tool() {
     }
 }
 
-// Each harness waits as long as a run runs, and a call ends with the run
-// that makes it, so no harness still ends a call to `ap`'s own server at a
-// time limit, and no call needs to return before one.
+// Each harness waits as long as a run may run, and a call ends with the run
+// that makes it, so no harness ends a call to `ap`'s own server at a time
+// limit while the run goes on, and no call needs to return before one. A
+// suspension during a call is the exception, #2342.
 // spec(Agents calling agents): The adapter raises the harness's time limit for this server's tools.
 // spec(Agents calling agents): Where the harness still ends a tool call at a time limit, `start_agent`, `message_agent`, and `wait_agent` return before it, with `stop` set to `null`, and `wait_agent` waits for the rest.
 // spec(Agents calling agents): | `claude` | About 28 hours in all, 60 seconds to the first byte of an HTTP server's answer, and 5 minutes in which an HTTP server sends neither its answer nor a progress notification | 24 hours for each, the time limit of a run, as the server's `timeout` |

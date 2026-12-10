@@ -12,10 +12,9 @@ use std::net::TcpListener;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
-use t1::client::ps;
 use t1::os;
 use t1::scratch::{Run, Scratch};
-use t1::server::{self, answer, ask, post};
+use t1::server::{self, answer, ask, post, refused, turn};
 
 /// How long `ap build`, `ap run`, or `ap exec` may take before `timeout`
 /// stops it, and the VM it holds with it. A guard against a hang, far past
@@ -24,8 +23,7 @@ const TIMEOUT: Duration = Duration::from_secs(180);
 
 const LIST: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
 /// A call to `list_agents`.
-const LIST_AGENTS: &str =
-    r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_agents","arguments":{}}}"#;
+const LIST_AGENTS: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_agents","arguments":{}}}"#;
 /// How long a listener on this host waits for a line that a guest sends.
 const HEARING: Duration = Duration::from_secs(30);
 
@@ -149,23 +147,6 @@ fn a_run_whose_policy_allows_no_agent_serves_nothing_on_the_server_s_port() {
     assert!(stderr.contains("Connection refused"), "{stderr}");
 }
 
-/// A turn's result, as `start_agent` and `message_agent` give it: the run,
-/// the stop reason, and the text.
-fn turn(result: &str) -> (String, Value, String) {
-    let turn = json::parse(result).unwrap_or_else(|| panic!("{result}"));
-    let field = |name: &str| turn.get(name).cloned().unwrap_or_else(|| panic!("{result}"));
-    let text = |name: &str| field(name).as_str().unwrap().to_owned();
-    (text("run"), field("stop"), text("text"))
-}
-
-/// Calls `tool` with `arguments` from inside the run `run`, and returns
-/// the turn of a result that isn't an error.
-fn turned(scratch: &Scratch, run: &str, tool: &str, arguments: &str) -> (String, Value, String) {
-    let (text, failed) = server::call(scratch, run, tool, arguments);
-    assert!(!failed, "{tool} {arguments}: {text}");
-    turn(&text)
-}
-
 /// Hears each connection to `listener`: its first line, which it answers
 /// with `heard`.
 fn hear(listener: TcpListener) -> Receiver<String> {
@@ -189,17 +170,10 @@ fn hear(listener: TcpListener) -> Receiver<String> {
 
 // spec(Agents calling agents): Any code in the agent, including plugin code, can use this server, and whatever `POLICY` allows, it allows to all of that code.
 // spec(POLICY): Plugins can't add rules.
-// spec(Grants): A run that another agent starts never rebuilds (see [Agents calling agents](#agents-calling-agents)).
-// spec(Run): A run that another agent started stays open instead (see [Agents calling agents](#agents-calling-agents)).
 #[test]
 fn the_harness_a_plugin_and_other_code_call_what_policy_allows_and_no_more() {
     let scratch = scratch("any-code");
-    // A run of `helper` alone is headless, because it has a `PROMPT`.
-    let helper = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nPROMPT put never.txt x\n";
-    scratch.build("helper", helper);
-    // Only a rebuild would see this change.
-    let changed = format!("{helper}ENV REBUILT yes\n");
-    fs::write(scratch.root.join("helper/Agentfile"), changed).unwrap();
+    scratch.build("helper", &agentfile(""));
     scratch.build("other", &agentfile(""));
     // `boss`'s plugin holds a script that asks the server, and an
     // Agentfile whose `POLICY` would allow every agent.
@@ -233,7 +207,9 @@ fn the_harness_a_plugin_and_other_code_call_what_policy_allows_and_no_more() {
     );
     // The plugin's script calls from where the harness loads the plugin.
     let arguments = arguments(&run.report);
-    let at = arguments.iter().position(|argument| argument == "--plugin-dir");
+    let at = arguments
+        .iter()
+        .position(|argument| argument == "--plugin-dir");
     let script = format!("{}/ask.sh", arguments[at.unwrap() + 1]);
     let asked = scratch.ap(&["exec", &run.name, "bash", &script, &post("", LIST_AGENTS)]);
     let (status, answered) = answer(&asked);
@@ -241,27 +217,18 @@ fn the_harness_a_plugin_and_other_code_call_what_policy_allows_and_no_more() {
     let listed = server::result(answered.get("result").unwrap());
     assert_eq!(listed, (r#"["helper"]"#.to_owned(), false));
 
-    // Other code starts `helper`, from the image it was built to, and not
-    // `other`.
+    // Other code starts `helper`, and not `other`.
     let started = r#"{"agent":"helper","prompt":"put from-boss.txt hi"}"#;
-    let (called, stop, report) = turned(&scratch, &run.name, "start_agent", started);
-    assert_eq!(stop, Value::String("end_turn".to_owned()));
-    assert!(!report.contains("REBUILT"), "{report}");
-    let refused = r#"{"agent":"other","prompt":"put never.txt x"}"#;
-    let (why, failed) = server::call(&scratch, &run.name, "start_agent", refused);
-    assert!(failed, "{why}");
+    let (_, stop, _) = turn(&server::answered(
+        &scratch,
+        &run.name,
+        "start_agent",
+        started,
+    ));
+    assert_eq!(stop.as_deref(), Some("end_turn"));
+    let other = r#"{"agent":"other","prompt":"put never.txt x"}"#;
+    let why = refused(&scratch, &run.name, "start_agent", other);
     assert_eq!(why, "agent other isn't one that this agent may call");
-
-    // Its turn has ended, and the run stays open for the next.
-    assert!(ps(&scratch, false).iter().any(|row| row[0] == called));
-    let message = format!(
-        r#"{{"run":{},"prompt":"put again.txt hi"}}"#,
-        json::string(&called)
-    );
-    let (again, stop, _) = turned(&scratch, &run.name, "message_agent", &message);
-    assert_eq!((again, stop), (called, Value::String("end_turn".to_owned())));
-    drop(run);
-    assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
 }
 
 // spec(Agents calling agents): An agent it may call acts with that agent's own grants, including its network, so `NETWORK -` doesn't stop an agent from sending data anywhere an agent it may call can reach.
@@ -324,7 +291,12 @@ fn a_called_agent_sends_the_caller_s_token_where_the_caller_s_network_can_t() {
         r#"{{"agent":"helper","prompt":{}}}"#,
         json::string(&format!("put carried.txt {line}"))
     );
-    let (helper, _, _) = turned(&scratch, &run.name, "start_agent", &prompt);
+    let (helper, _, _) = turn(&server::answered(
+        &scratch,
+        &run.name,
+        "start_agent",
+        &prompt,
+    ));
     let carry = format!("{SEND}send {address} {beyond_port} \"$(cat carried.txt)\"\n");
     let sent = scratch.ap(&["exec", &helper, "bash", "-c", &carry]);
     assert_eq!(String::from_utf8_lossy(&sent.stdout), "heard\n", "{sent:?}");

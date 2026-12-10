@@ -59,6 +59,22 @@ pub fn call(scratch: &Scratch, name: &str, tool: &str, arguments: &str) -> (Stri
     )
 }
 
+/// Calls `tool` with `arguments` from inside the run `name`, and returns the
+/// text of a result that isn't an error.
+pub fn answered(scratch: &Scratch, name: &str, tool: &str, arguments: &str) -> String {
+    let (text, failed) = call(scratch, name, tool, arguments);
+    assert!(!failed, "{tool} {arguments}: {text}");
+    text
+}
+
+/// Calls `tool` with `arguments` from inside the run `name`, and returns the
+/// text of a result that is an error.
+pub fn refused(scratch: &Scratch, name: &str, tool: &str, arguments: &str) -> String {
+    let (text, failed) = call(scratch, name, tool, arguments);
+    assert!(failed, "{tool} {arguments}: {text}");
+    text
+}
+
 /// The text of a tool's `result`, and whether it is an error.
 pub fn result(result: &Value) -> (String, bool) {
     let text = (result.get("content"))

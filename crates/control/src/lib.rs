@@ -68,7 +68,7 @@ const CAPABILITIES: AgentCapabilities = AgentCapabilities {
 /// What the server needs of your host: what your store holds, what runs, and
 /// a way to start a session's run.
 pub trait Host: Sync {
-    type Run: Run;
+    type Run: Run + 'static;
 
     /// The agents in your store, in any order.
     fn agents(&self) -> Vec<AgentInfo>;

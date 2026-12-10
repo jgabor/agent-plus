@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
-use extensions::json::{self, Value};
+use extensions::json::{self, Layout, Value};
 
 use crate::guest_binary;
 use crate::report::string;
@@ -78,6 +78,20 @@ impl Client {
             }
             before.push(message);
         }
+    }
+
+    /// Has the client answer `question`, a request that it got, with the
+    /// option whose ID is `chosen`. The answer is no request, so the client
+    /// waits for nothing after it.
+    pub fn choose(&mut self, question: &Value, chosen: &str) {
+        let id = json::text(question.get("id").unwrap(), Layout::Compact);
+        let script = self.script.as_mut().unwrap();
+        writeln!(
+            script,
+            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"outcome":{{"outcome":"selected","optionId":{}}}}}}}"#,
+            json::string(chosen)
+        )
+        .unwrap();
     }
 
     /// Starts a session of `agent` in `cwd`, and returns its ID.

@@ -19,13 +19,14 @@
 //! running.
 //!
 //! A run that an agent called is a session whose client is the `ap` process
-//! of its chain's first run, which answers its calls, as
-//! [`control::calls`] says. Its session process gets the chain, the names
-//! of the runs from the first one down to its caller.
+//! of its chain's first run, which answers its calls, and asks you its
+//! questions, as [`control::calls`] says. Its session process gets the
+//! chain, the names of the runs from the first one down to its caller.
 //!
 //! The session process asks the client `ap`'s own questions among the
 //! harness's messages, as [`Question`]s, by SPEC.md's Questions section,
-//! and takes their answers out of what goes to the harness. A run whose
+//! and takes their answers out of what goes to the harness. When its run is
+//! a chain's first, a called run's questions are among them. A run whose
 //! shares need approval sends that it started before its VM starts, and
 //! asks in its first turn.
 
@@ -274,26 +275,20 @@ pub struct Question {
     id: String,
 }
 
-/// The ID of a question's option that says yes.
-const YES: &str = "yes";
+/// The ID of the option of [`Question::yes_and_no`] that says yes.
+pub(crate) const YES: &str = "yes";
 
 impl Question {
     /// Asks the client of the session `session_id` about `title`, with
-    /// `random` in its IDs. It offers yes as an option of the kind `allow`,
-    /// and no as `reject_once`. Returns the question, and the message that
-    /// asks it, unless the message is too long to send.
+    /// `random` in its IDs, and `options`. Returns the question, and the
+    /// message that asks it, unless the message is too long to send.
     pub fn new(
         session_id: &str,
         title: String,
-        allow: OptionKind,
+        options: Vec<PermissionOption>,
         random: &str,
     ) -> Option<(Question, Vec<u8>)> {
         let id = format!("ap-{random}");
-        let option = |id: &str, name: &str, kind| PermissionOption {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            kind,
-        };
         let request = Request::RequestPermission(RequestPermission {
             session_id: session_id.to_owned(),
             tool_call: ToolCallUpdate {
@@ -301,10 +296,7 @@ impl Question {
                 title: Some(title),
                 ..ToolCallUpdate::default()
             },
-            options: vec![
-                option(YES, "Yes", allow),
-                option("no", "No", OptionKind::RejectOnce),
-            ],
+            options,
         });
         let message = Message::Request {
             id: Id::String(id.clone()),
@@ -314,10 +306,24 @@ impl Question {
         Some((Question { id }, message))
     }
 
+    /// The options of a question that says yes or no: yes as an option of
+    /// the kind `allow`, and no as `reject_once`.
+    pub fn yes_and_no(allow: OptionKind) -> Vec<PermissionOption> {
+        let option = |id: &str, name: &str, kind| PermissionOption {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            kind,
+        };
+        vec![
+            option(YES, "Yes", allow),
+            option("no", "No", OptionKind::RejectOnce),
+        ]
+    }
+
     /// Whether `message`, from the client, answers the question, and if it
-    /// does, whether it says yes. Any answer but the yes option, such as
-    /// `cancelled`, or an error, says no.
-    pub fn answer(&self, message: &[u8]) -> Option<bool> {
+    /// does, what it chose. An answer that isn't an outcome, such as an
+    /// error, is `cancelled`.
+    pub fn outcome(&self, message: &[u8]) -> Option<Outcome> {
         let Ok(Message::Response {
             id: Id::String(id),
             result,
@@ -329,11 +335,17 @@ impl Question {
             return None;
         }
         let answer = result.map(|result| Answer::read(Method::RequestPermission, &result));
-        let yes = matches!(
-            answer,
-            Ok(Ok(Answer::RequestPermission(Outcome::Selected(option)))) if option == YES
-        );
-        Some(yes)
+        match answer {
+            Ok(Ok(Answer::RequestPermission(chosen))) => Some(chosen),
+            _ => Some(Outcome::Cancelled),
+        }
+    }
+
+    /// Whether `message`, from the client, answers a question of
+    /// [`Question::yes_and_no`], and if it does, whether it says yes. Any
+    /// answer but the yes option, such as `cancelled`, or an error, says no.
+    pub fn answer(&self, message: &[u8]) -> Option<bool> {
+        Some(self.outcome(message)? == Outcome::Selected(YES.to_owned()))
     }
 }
 
@@ -789,8 +801,8 @@ mod tests {
     #[test]
     fn a_question_offers_yes_and_no_with_its_ids_from_the_random_part() {
         let title = "ap: open in your browser? https://example.com/".to_owned();
-        let (_, message) =
-            Question::new("agent-1", title.clone(), OptionKind::AllowOnce, "0f").unwrap();
+        let yes_and_no = Question::yes_and_no(OptionKind::AllowOnce);
+        let (_, message) = Question::new("agent-1", title.clone(), yes_and_no, "0f").unwrap();
         let option = |id: &str, name: &str, kind| PermissionOption {
             id: id.to_owned(),
             name: name.to_owned(),
@@ -814,13 +826,13 @@ mod tests {
         assert_eq!(acp::read(&message).unwrap(), asked);
         // A title too long to send makes no question.
         let long = "a".repeat(acp::MAX_MESSAGE);
-        assert!(Question::new("agent-1", long, OptionKind::AllowOnce, "0f").is_none());
+        assert!(Question::new("agent-1", long, Vec::new(), "0f").is_none());
     }
 
     #[test]
     fn only_the_yes_option_in_the_answer_to_the_question_says_yes() {
-        let (question, _) =
-            Question::new("agent-1", "t".to_owned(), OptionKind::AllowAlways, "0f").unwrap();
+        let yes_and_no = Question::yes_and_no(OptionKind::AllowAlways);
+        let (question, _) = Question::new("agent-1", "t".to_owned(), yes_and_no, "0f").unwrap();
         let response = |id: &str, result| {
             let id = Id::String(id.to_owned());
             (Message::Response { id, result }.write().unwrap()).into_bytes()

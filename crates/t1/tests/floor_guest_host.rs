@@ -2347,9 +2347,9 @@ fn vm_owner_process() {
         let input = &input;
         let host = &host;
         scope.spawn(move || {
-            calls::serve(host, first, taken, |id, frames: &[u8]| {
-                input.answer_call(id, frames);
-            });
+            let answer = |id, frames: &[u8]| input.answer_call(id, frames);
+            // No one answers a called run's question here, so each says no.
+            calls::serve(host, first, taken, answer, drop);
         });
         let result = match shared {
             Some(shared) => boot::boot_desktop(guest, Some(shared), &mut None, on_report),

@@ -12,6 +12,8 @@
 //! A run also asks you before it opens a URL that the guest asks it to, by
 //! **Sign-in** under SPEC.md's Run section. [`Opening`] decides what to ask,
 //! and [`open`] opens what you said yes to, and binds the callback it names.
+//! A chain's first run asks you a called run's questions too, as SPEC.md's
+//! `Agents calling agents` says, one open at a time with a URL's.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -24,11 +26,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{ptr, thread};
 
+use acp::Outcome;
+use agentfile::printable;
 use agentfile::{Error, Grants, Instruction, Location, PathGrant, Widening, print_argument};
+use control::calls::Question;
 use store::Approvals;
 
 use crate::output;
 use crate::paths::HostPath;
+use crate::session::YES;
 
 /// Lists what the instructions ask of the host. `resolve` resolves a host
 /// path, as [`HostPath::resolve`] does.
@@ -292,12 +298,26 @@ const OPENER: &str = "xdg-open";
 /// What a question about a URL asks, before the URL.
 pub const OPEN: &str = "ap: open in your browser?";
 
-/// The question about a URL that the guest asked to open, of which one is
-/// open at a time.
+/// What a called run's question asks, before what the run asks: which
+/// agent's run asks it.
+pub fn called(agent: &str, run: &str) -> String {
+    format!(
+        "ap: approve for agent {}, run {}?",
+        printable(agent),
+        printable(run)
+    )
+}
+
+/// The question that `ap` asks you, of which one is open at a time: about a
+/// URL that the guest asked to open, or a called run's question.
 #[derive(Default)]
 pub struct Opening {
-    /// The URL the open question is about.
-    asked: Option<String>,
+    asked: Option<Asked>,
+}
+
+enum Asked {
+    Url(String),
+    Called(Question),
 }
 
 impl Opening {
@@ -309,8 +329,21 @@ impl Opening {
             return None;
         }
         let url = openable(url)?;
-        self.asked = Some(url.to_owned());
+        self.asked = Some(Asked::Url(url.to_owned()));
         Some(print_argument(url))
+    }
+
+    /// Takes a called run's question. Returns what it asks, as [`called`]
+    /// says it, and what the run asks, escaped, or `None` when a question is
+    /// open, which drops the question, so it says no.
+    pub fn ask_called(&mut self, question: Question) -> Option<(String, String)> {
+        if self.asked.is_some() {
+            return None;
+        }
+        let asks = called(&question.agent, &question.run);
+        let what = printable(question.title.as_deref().unwrap_or_default());
+        self.asked = Some(Asked::Called(question));
+        Some((asks, what))
     }
 
     pub fn is_open(&self) -> bool {
@@ -324,9 +357,29 @@ impl Opening {
     }
 
     /// Closes the question with your answer. Returns the URL to open on yes.
+    /// A called run's question is answered with the option that yes or no
+    /// picks.
     pub fn close(&mut self, yes: bool) -> Option<String> {
-        let url = self.asked.take()?;
-        yes.then_some(url)
+        match self.asked.take()? {
+            Asked::Url(url) => yes.then_some(url),
+            Asked::Called(question) => {
+                question.answer_yes(yes);
+                None
+            }
+        }
+    }
+
+    /// Closes the question with what a session's client chose. Returns the
+    /// URL to open when it chose yes. A called run's question is answered
+    /// with what the client chose of its own options.
+    pub fn choose(&mut self, chosen: Outcome) -> Option<String> {
+        match self.asked.take()? {
+            Asked::Url(url) => (chosen == Outcome::Selected(YES.to_owned())).then_some(url),
+            Asked::Called(question) => {
+                question.answer(chosen);
+                None
+            }
+        }
     }
 }
 

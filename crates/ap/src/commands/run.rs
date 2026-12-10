@@ -16,7 +16,10 @@
 //! When the guest asks to open a URL, an interactive run asks you about it
 //! on the bottom line of your terminal, as [`Asking`] says, a session's run
 //! asks its client, as [`AskingClient`] says, and any other headless one,
-//! which reads none of your keys, opens nothing.
+//! which reads none of your keys, opens nothing. A chain's first run asks
+//! you each question of a run that its chain called in the same way, one
+//! open at a time with a URL's, and a headless one says no to each, as
+//! [`asker`] says.
 //!
 //! An agent's shares are checked again, then opened, and share servers
 //! serve those handles to the run: one for its `rw` shares, and one for the
@@ -144,7 +147,7 @@ use ap::output;
 use ap::paths::{self, Entry, HostPath};
 use ap::runs::{self, End, FromRun, LayerName};
 use ap::session::{FromClient, Question, ToClient, Transcript};
-use control::calls::First;
+use control::calls::{self, First};
 use guest::agent::{HOME, OPENER};
 use guest::protocol::Share as GuestShare;
 use guest::protocol::{Call, Driver, GuestFile, Size, Start};
@@ -581,20 +584,25 @@ fn approve_in_turn(
         held.push(message);
         if prompt && asked.is_none() {
             let cant = || Error::Failed("can't ask the session's client".to_owned());
+            let yes_and_no = Question::yes_and_no(acp::OptionKind::AllowAlways);
             let (question, message) =
-                ask_client(session, pending.question(), acp::OptionKind::AllowAlways)
-                    .ok_or_else(cant)?;
+                ask_client(session, pending.question(), yes_and_no).ok_or_else(cant)?;
             runs::send_to_exec(client.output, &FromRun::Acp(message)).map_err(|_| cant())?;
             asked = Some(question);
         }
     }
 }
 
-/// A question about `title` for the client of the session `session`, as
-/// [`Question::new`] makes one, with random IDs, unless it can't be made.
-fn ask_client(session: &str, title: String, allow: acp::OptionKind) -> Option<(Question, Vec<u8>)> {
+/// A question about `title`, with `options`, for the client of the session
+/// `session`, as [`Question::new`] makes one, with random IDs, unless it
+/// can't be made.
+fn ask_client(
+    session: &str,
+    title: String,
+    options: Vec<acp::PermissionOption>,
+) -> Option<(Question, Vec<u8>)> {
     let random = random_placeholder().ok()?;
-    Question::new(session, title, allow, &String::from_utf8_lossy(&random))
+    Question::new(session, title, options, &String::from_utf8_lossy(&random))
 }
 
 /// Names the run of the agent `name`, starts its processes, and relays its
@@ -857,7 +865,7 @@ fn run_agent(
             Some(forwarding),
         ))
     });
-    let mut session = match client {
+    let session = match client {
         None => None,
         Some((Client { input, output }, held)) => {
             // Unless it was told before it was asked.
@@ -871,15 +879,23 @@ fn run_agent(
                 written: Mutex::new((log, Transcript::default())),
                 execs: Arc::clone(&execs),
             });
-            let opening = Arc::new(AskingClient::new(&run.name, Arc::clone(&execs)));
+            // From here, each thread writes to the client through this.
+            let output = output
+                .try_clone()
+                .map_err(fail("can't start the session"))?;
+            let client = Arc::new(AskingClient::new(
+                &run.name,
+                Some(Arc::clone(&execs)),
+                output,
+            ));
             pass_client(
                 input,
                 held.unwrap_or_default(),
                 (Arc::clone(&keys), Arc::clone(&writer)),
                 Arc::clone(&log),
-                Arc::clone(&opening),
+                Arc::clone(&client),
             );
-            Some((output, log, opening))
+            Some((log, client))
         }
     };
     let raw = match interactive {
@@ -895,7 +911,7 @@ fn run_agent(
         false => None,
     };
     // A called run's client answers its calls. A first run answers its
-    // chain's.
+    // chain's, and asks you its questions.
     let mut calls = Calls {
         first: args.chain.is_empty().then(|| {
             let first = First {
@@ -907,7 +923,9 @@ fn run_agent(
                 root: root.to_owned(),
                 dir: dir.clone(),
             };
-            (first, host, Arc::clone(&writer))
+            let client = session.as_ref().map(|(_, client)| client);
+            let asker = asker(asking.as_ref(), client);
+            (first, host, Arc::clone(&writer), asker)
         }),
         chain: None,
     };
@@ -916,15 +934,13 @@ fn run_agent(
         &execs,
         &mut log,
         asking.as_deref(),
-        session
-            .as_mut()
-            .map(|(output, log, opening)| (&mut **output, &**log, &**opening)),
+        session.as_ref().map(|(log, client)| (&**log, &**client)),
         &mut calls,
     )
     .map_err(fail("lost the run"));
     calls.end();
     // A call still open when the run ends shows the status it has.
-    if let Some((_, log, _)) = &session {
+    if let Some((log, _)) = &session {
         log.add(Transcript::end);
     }
     // SPEC.md's Run, under **Desktop**: the run's end closes the window.
@@ -979,11 +995,33 @@ fn run_agent(
 /// so a run that calls no agent starts nothing more. A called run sends
 /// each of its calls to its client, the first run's `ap`.
 struct Calls {
-    /// For a first run whose chain hasn't started: the run, your host, and
-    /// where its answers go, to the run process.
-    first: Option<(First, Api, Arc<Mutex<UnixStream>>)>,
+    /// For a first run whose chain hasn't started: the run, your host, where
+    /// its answers go, to the run process, and who its called runs'
+    /// questions go to.
+    first: Option<(First, Api, Arc<Mutex<UnixStream>>, Asker)>,
     /// The first run's chain, once it started.
     chain: Option<Chain>,
+}
+
+/// Who a called run's questions go to.
+type Asker = Box<dyn Fn(calls::Question) + Send + Sync>;
+
+/// Who a called run's questions go to, by SPEC.md's `Agents calling
+/// agents`: your terminal, which `asking` asks on, or the session's
+/// `client`. A headless run reads none of your keys, so it drops each one,
+/// which says no.
+fn asker(asking: Option<&Arc<Asking>>, client: Option<&Arc<AskingClient>>) -> Asker {
+    match (asking, client) {
+        (Some(asking), _) => {
+            let asking = Arc::clone(asking);
+            Box::new(move |question| asking.ask_called(question, terminal_size()))
+        }
+        (None, Some(client)) => {
+            let client = Arc::clone(client);
+            Box::new(move |question| client.ask_called(question))
+        }
+        (None, None) => Box::new(drop),
+    }
 }
 
 /// A first run's chain: where its calls go, and the thread that answers
@@ -992,15 +1030,16 @@ type Chain = (mpsc::Sender<(u32, Call)>, thread::JoinHandle<()>);
 
 impl Calls {
     /// Passes on the call with this id: to the chain, or to `client`.
-    fn call(&mut self, id: u32, call: Call, client: Option<&mut File>) {
-        if let Some((first, host, to_run)) = self.first.take() {
+    fn call(&mut self, id: u32, call: Call, client: Option<&AskingClient>) {
+        if let Some((first, host, to_run, asker)) = self.first.take() {
             let (calls, taken) = mpsc::channel();
             let served = thread::spawn(move || {
-                control::calls::serve(&host, first, taken, |id, frames: &[u8]| {
+                let answer = |id, frames: &[u8]| {
                     let mut to_run = to_run.lock().unwrap_or_else(PoisonError::into_inner);
                     // A run process that has gone needs no answer.
                     let _ = runs::send_answer(&mut *to_run, id, frames);
-                });
+                };
+                calls::serve(&host, first, taken, answer, asker);
             });
             self.chain = Some((calls, served));
         }
@@ -1008,10 +1047,7 @@ impl Calls {
             (Some((calls, _)), _) => {
                 let _ = calls.send((id, call));
             }
-            (None, Some(client)) => {
-                // A client that went away has stopped the run.
-                let _ = runs::send_to_exec(client, &FromRun::Call(id, call));
-            }
+            (None, Some(client)) => client.send(&FromRun::Call(id, call)),
             // Only a session's run is a called run.
             (None, None) => {}
         }
@@ -1494,7 +1530,7 @@ fn relay(
     execs: &runs::Execs,
     log: &mut File,
     asking: Option<&Asking>,
-    mut session: Option<(&mut File, &SessionLog, &AskingClient)>,
+    session: Option<(&SessionLog, &AskingClient)>,
     calls: &mut Calls,
 ) -> io::Result<End> {
     let mut stdout_filter = Filter::default();
@@ -1506,10 +1542,8 @@ fn relay(
             Some(FromRun::Open(url)) => {
                 if let Some(asking) = asking {
                     asking.ask(&url, terminal_size());
-                } else if let Some((client, _, opening)) = &mut session
-                    && let Some(question) = opening.ask(&url)
-                {
-                    let _ = runs::send_to_exec(client, &FromRun::Acp(question));
+                } else if let Some((_, client)) = session {
+                    client.ask(&url);
                 }
                 continue;
             }
@@ -1519,15 +1553,14 @@ fn relay(
             }
             // Only a session's run sends one.
             Some(FromRun::Acp(message)) => {
-                if let Some((client, log, _)) = &mut session {
+                if let Some((log, client)) = session {
                     log.add(|transcript| transcript.from_guest(&message));
-                    let _ = runs::send_to_exec(client, &FromRun::Acp(message));
+                    client.send(&FromRun::Acp(message));
                 }
                 continue;
             }
             Some(FromRun::Call(id, call)) => {
-                let client = session.as_mut().map(|(client, _, _)| &mut **client);
-                calls.call(id, call, client);
+                calls.call(id, call, session.map(|(_, client)| client));
                 continue;
             }
             Some(FromRun::End(end)) => return Ok(end),
@@ -1557,12 +1590,13 @@ fn relay(
     }
 }
 
-/// The question about a URL that the guest asked to open, as [`Opening`]
-/// decides it, on the bottom line of your terminal. While it is open, the
-/// guest's output is held back, so that nothing draws over it, and what you
-/// type next answers it and reaches nothing else. Output past [`HELD`]
-/// bytes closes it as a no, so that the run never waits for you, and so
-/// does the end of your keys. Write errors are ignored, as [`relay`] says.
+/// The question about a URL that the guest asked to open, or a called run's
+/// question, as [`Opening`] decides it, on the bottom line of your
+/// terminal. While it is open, the guest's output is held back, so that
+/// nothing draws over it, and what you type next answers it and reaches
+/// nothing else. Output past [`HELD`] bytes closes it as a no, so that the
+/// run never waits for you, and so does the end of your keys. Write errors
+/// are ignored, as [`relay`] says.
 pub(super) struct Asking<O = io::Stdout, E = io::Stderr>(Mutex<Asked<O, E>>);
 
 struct Asked<O, E> {
@@ -1629,10 +1663,20 @@ impl<O: Write, E: Write> Asking<O, E> {
             return;
         }
         if let Some(shown) = asked.opening.ask(url) {
-            asked.row = size.rows;
-            let question = format!("{} [y/N] {shown}", approval::OPEN);
-            let line = bottom_line(size.rows, &question, size.columns);
-            asked.write(false, line.as_bytes());
+            asked.show_question(&format!("{} [y/N] {shown}", approval::OPEN), size);
+        }
+    }
+
+    /// Asks you a called run's question on the bottom row of a terminal of
+    /// `size`, unless one is open, or nothing reads your keys, which drops
+    /// it, so it says no.
+    fn ask_called(&self, question: calls::Question, size: Size) {
+        let mut asked = self.lock();
+        if asked.ended {
+            return;
+        }
+        if let Some((asks, what)) = asked.opening.ask_called(question) {
+            asked.show_question(&format!("{asks} [y/N] {what}"), size);
         }
     }
 
@@ -1665,6 +1709,14 @@ impl<O: Write, E: Write> Asking<O, E> {
 }
 
 impl<O: Write, E: Write> Asked<O, E> {
+    /// Shows the question that was just opened, `question`, on the bottom
+    /// row of a terminal of `size`.
+    fn show_question(&mut self, question: &str, size: Size) {
+        self.row = size.rows;
+        let line = bottom_line(size.rows, question, size.columns);
+        self.write(false, line.as_bytes());
+    }
+
     /// Closes the open question with `key` as the answer: clears its line,
     /// and shows what it held back. Returns the URL to open on yes.
     fn close(&mut self, key: u8) -> Option<String> {
@@ -1686,59 +1738,94 @@ impl<O: Write, E: Write> Asked<O, E> {
     }
 }
 
-/// The question about a URL that the guest asked a session's run to open, as
-/// [`Opening`] decides it, which the session's client answers. The thread
-/// that relays the run asks it, and the one that reads the client answers
-/// it.
-struct AskingClient {
+/// A session's client, as the run's threads reach it: each sends its
+/// messages through this, one at a time. The client answers the question
+/// that is open for it, about a URL that the guest asked the run to open,
+/// or a called run's, as [`Opening`] decides it. The thread that relays the
+/// run asks about a URL, a thread of the chain asks a called run's
+/// question, and the one that reads the client answers it.
+struct AskingClient<W = File> {
     session: String,
     /// What forwards the callback of a URL the client said yes to.
-    forwarding: Arc<runs::Execs>,
+    forwarding: Option<Arc<runs::Execs>>,
+    output: Mutex<W>,
     asked: Mutex<(Opening, Option<Question>)>,
 }
 
-impl AskingClient {
-    fn new(session: &str, forwarding: Arc<runs::Execs>) -> Self {
+impl<W: Write> AskingClient<W> {
+    fn new(session: &str, forwarding: Option<Arc<runs::Execs>>, output: W) -> Self {
         AskingClient {
             session: session.to_owned(),
             forwarding,
+            output: Mutex::new(output),
             asked: Mutex::new((Opening::default(), None)),
         }
     }
 
-    /// The message that asks the client about `url`, unless [`Opening`]
-    /// refuses it or drops it, or it can't be made.
-    fn ask(&self, url: &[u8]) -> Option<Vec<u8>> {
+    /// Sends `message` to the client. A client that went away has stopped
+    /// the run, so an error changes nothing.
+    fn send(&self, message: &FromRun) {
+        let mut output = self.output.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = runs::send_to_exec(&mut *output, message);
+    }
+
+    /// Asks the client about `url`, unless [`Opening`] refuses it or drops
+    /// it.
+    fn ask(&self, url: &[u8]) {
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        let shown = asked.0.ask(url)?;
+        let Some(shown) = asked.0.ask(url) else {
+            return;
+        };
         let title = format!("{} {shown}", approval::OPEN);
-        let Some((question, message)) =
-            ask_client(&self.session, title, acp::OptionKind::AllowOnce)
-        else {
+        let yes_and_no = Question::yes_and_no(acp::OptionKind::AllowOnce);
+        self.put(asked, title, yes_and_no);
+    }
+
+    /// Asks the client a called run's question, with the run's own options,
+    /// unless one is open, which drops it, so it says no.
+    fn ask_called(&self, question: calls::Question) {
+        let options = question.options.clone();
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((asks, what)) = asked.0.ask_called(question) else {
+            return;
+        };
+        self.put(asked, format!("{asks} {what}"), options);
+    }
+
+    /// Sends the client the question that `asked` just opened, about `title`
+    /// with `options`, or closes it as a no if it can't be made. It is sent
+    /// once `asked` is let go, so that a client slow to read holds up no
+    /// answer.
+    fn put(
+        &self,
+        mut asked: MutexGuard<'_, (Opening, Option<Question>)>,
+        title: String,
+        options: Vec<acp::PermissionOption>,
+    ) {
+        let Some((question, message)) = ask_client(&self.session, title, options) else {
             asked.0.close(false);
-            return None;
+            return;
         };
         asked.1 = Some(question);
-        Some(message)
+        drop(asked);
+        self.send(&FromRun::Acp(message));
     }
 
     /// Takes `message`, from the client, as the answer to the open question,
-    /// if it is one, and returns whether it was. On yes, the URL opens, and
-    /// the callback it names is forwarded to the guest.
+    /// if it is one, and returns whether it was. On yes to a URL, the URL
+    /// opens, and the callback it names is forwarded to the guest. A called
+    /// run's question gets the option that the client chose.
     fn answer(&self, message: &[u8]) -> bool {
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        let answer = asked
-            .1
-            .as_ref()
-            .and_then(|question| question.answer(message));
-        let Some(yes) = answer else {
+        let chosen = (asked.1.as_ref()).and_then(|question| question.outcome(message));
+        let Some(chosen) = chosen else {
             return false;
         };
         asked.1 = None;
-        let url = asked.0.close(yes);
+        let url = asked.0.choose(chosen);
         drop(asked);
         if let Some(url) = url {
-            open_and_forward(&url, Some(&self.forwarding));
+            open_and_forward(&url, self.forwarding.as_ref());
         }
         true
     }
@@ -3545,7 +3632,11 @@ mod tests {
 
     impl Sent {
         fn take(&self) -> String {
-            String::from_utf8(std::mem::take(&mut *self.0.lock().unwrap())).unwrap()
+            String::from_utf8(self.take_bytes()).unwrap()
+        }
+
+        fn take_bytes(&self) -> Vec<u8> {
+            std::mem::take(&mut *self.0.lock().unwrap())
         }
     }
 
@@ -3719,6 +3810,196 @@ mod tests {
         assert!(asking.answer(b"n"));
         assert_eq!(stdout.take(), on_the_bottom_row("") + &"o".repeat(1001));
         assert_eq!(stderr.take(), "e");
+    }
+
+    /// A run that an agent called, which keeps each line `ap` sent it.
+    #[derive(Default)]
+    struct CalledRun(Mutex<Vec<String>>);
+
+    impl CalledRun {
+        /// The option that answered the run's question, or `cancelled`, or
+        /// nothing until it was answered.
+        fn answered(&self) -> Option<String> {
+            let sent = self.0.lock().unwrap();
+            assert!(sent.len() <= 1, "{sent:?}");
+            let line = sent.first()?;
+            let Ok(acp::Message::Response { result, .. }) = acp::read(line.as_bytes()) else {
+                panic!("{line}");
+            };
+            let answer = acp::Answer::read(acp::Method::RequestPermission, &result.unwrap());
+            match answer {
+                Ok(acp::Answer::RequestPermission(acp::Outcome::Selected(option))) => Some(option),
+                Ok(acp::Answer::RequestPermission(acp::Outcome::Cancelled)) => {
+                    Some("cancelled".to_owned())
+                }
+                _ => panic!("{line}"),
+            }
+        }
+    }
+
+    impl control::Run for CalledRun {
+        fn send(&self, line: &str) {
+            self.0.lock().unwrap().push(line.to_owned());
+        }
+
+        fn receive(&self) -> Result<control::Received, String> {
+            Err("ended".to_owned())
+        }
+
+        fn answer(&self, _: u32, _: &[u8]) {}
+
+        fn stop(&self) {}
+    }
+
+    /// The options that the fake harness offers: allow once, and reject
+    /// once.
+    fn harness_options() -> Vec<acp::PermissionOption> {
+        let option = |kind: acp::OptionKind| acp::PermissionOption {
+            id: kind.name().to_owned(),
+            name: kind.name().to_owned(),
+            kind,
+        };
+        vec![
+            option(acp::OptionKind::AllowOnce),
+            option(acp::OptionKind::RejectOnce),
+        ]
+    }
+
+    /// A question of `run`, the run `helper-1` of `helper`, that asks a line
+    /// feed too.
+    fn called_question(run: &Arc<CalledRun>) -> calls::Question {
+        let asked = acp::RequestPermission {
+            session_id: "helper-1".to_owned(),
+            tool_call: acp::ToolCallUpdate {
+                id: "c1".to_owned(),
+                title: Some("Run `ls`\n".to_owned()),
+                ..acp::ToolCallUpdate::default()
+            },
+            options: harness_options(),
+        };
+        calls::Question::new("helper", "helper-1", asked, run, acp::Id::Number(7))
+    }
+
+    // spec(Agents calling agents): When the first run is an interactive `ap run`, a called run's questions are asked on the bottom line of its terminal, as the question to open a URL is (see [Run](#run)).
+    // spec(Agents calling agents): One question is open at a time, and a called run's question that arrives while one is open is denied.
+    #[test]
+    fn a_called_run_s_question_is_on_the_bottom_row_and_your_key_answers_it() {
+        let (stdout, stderr) = (Sent::default(), Sent::default());
+        let asking = Asking::new(stdout.clone(), stderr, None);
+        let (first, second, third) = (Arc::default(), Arc::default(), Arc::default());
+        asking.ask_called(called_question(&first), SIZE);
+        let question = r"ap: approve for agent helper, run helper-1? [y/N] Run `ls`\u{a}";
+        assert_eq!(stdout.take(), on_the_bottom_row(question));
+        asking.show(false, b"held");
+        assert_eq!(stdout.take(), "");
+
+        // Another question, and a URL, while it is open: the question is
+        // denied, and the URL dropped, and neither draws anything.
+        asking.ask_called(called_question(&second), SIZE);
+        assert_eq!(second.answered().as_deref(), Some("reject_once"));
+        asking.ask(b"https://example.com", SIZE);
+        assert_eq!(stdout.take(), "");
+        assert_eq!(first.answered(), None);
+
+        // `y` picks the option that allows, and the line clears.
+        assert!(asking.answer(b"y"));
+        assert_eq!(first.answered().as_deref(), Some("allow_once"));
+        assert_eq!(stdout.take(), on_the_bottom_row("") + "held");
+
+        // Once nothing reads your keys, a question is denied, and draws
+        // nothing.
+        asking.end();
+        asking.ask_called(called_question(&third), SIZE);
+        assert_eq!(third.answered().as_deref(), Some("reject_once"));
+        assert_eq!(stdout.take(), "");
+    }
+
+    #[test]
+    fn a_url_s_question_while_a_called_run_s_is_open_is_dropped_and_n_says_no() {
+        let (stdout, stderr) = (Sent::default(), Sent::default());
+        let asking = Asking::new(stdout.clone(), stderr, None);
+        let run = Arc::default();
+        asking.ask(b"https://example.com", SIZE);
+        stdout.take();
+        // A called run's question while a URL's is open is denied.
+        asking.ask_called(called_question(&run), SIZE);
+        assert_eq!(run.answered().as_deref(), Some("reject_once"));
+        assert_eq!(stdout.take(), "");
+        assert!(asking.answer(b"n"));
+
+        let run = Arc::default();
+        asking.ask_called(called_question(&run), SIZE);
+        assert!(asking.answer(b"n"));
+        assert_eq!(run.answered().as_deref(), Some("reject_once"));
+    }
+
+    /// The message that `client` sent, as one ACP request for permission:
+    /// its ID, and what it asks.
+    fn asked_of(client: &Sent) -> (acp::Id, acp::RequestPermission) {
+        let sent = client.take_bytes();
+        let mut frames = sent.as_slice();
+        let Ok(Some(FromRun::Acp(message))) = runs::read_from_run(&mut frames) else {
+            panic!("{sent:?}");
+        };
+        assert!(frames.is_empty(), "{sent:?}");
+        match acp::read(&message) {
+            Ok(acp::Message::Request {
+                id,
+                request: acp::Request::RequestPermission(asked),
+            }) => (id, asked),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The client's answer to the question with this ID: the option `chosen`.
+    fn chose(id: &acp::Id, chosen: &str) -> Vec<u8> {
+        let chosen = acp::Outcome::Selected(chosen.to_owned());
+        let result = Ok(acp::Answer::RequestPermission(chosen).value());
+        let id = id.clone();
+        (acp::Message::Response { id, result }.write().unwrap()).into_bytes()
+    }
+
+    // spec(Agents calling agents): When the chain's first run is a session, its client gets a called run's questions, in the first run's session, with a tool call of `ap`'s own whose title names the called agent and its run (see [Questions](#questions)).
+    // spec(Agents calling agents): One question is open at a time, and a called run's question that arrives while one is open is denied.
+    #[test]
+    fn a_session_s_client_gets_a_called_run_s_question_with_its_options() {
+        let sent = Sent::default();
+        let client = AskingClient::new("boss-1", None, sent.clone());
+        let (first, second) = (Arc::default(), Arc::default());
+        client.ask_called(called_question(&first));
+        let (id, asked) = asked_of(&sent);
+        assert_eq!(asked.session_id, "boss-1");
+        // The tool call is `ap`'s own, so the guest can't answer it.
+        assert!(asked.tool_call.id.starts_with("ap-"), "{asked:?}");
+        assert_eq!(id, acp::Id::String(asked.tool_call.id.clone()));
+        assert_eq!(
+            asked.tool_call.title.as_deref(),
+            Some(r"ap: approve for agent helper, run helper-1? Run `ls`\u{a}")
+        );
+        assert_eq!(asked.options, harness_options());
+
+        // Another question, and a URL, while it is open: the question is
+        // denied, and neither reaches the client.
+        client.ask_called(called_question(&second));
+        assert_eq!(second.answered().as_deref(), Some("reject_once"));
+        client.ask(b"https://example.com");
+        assert_eq!(sent.take_bytes(), b"");
+
+        // An answer to another question isn't its answer. The client's goes
+        // to the run that asked, with the option it chose.
+        assert!(!client.answer(&chose(&acp::Id::String("ap-0f".to_owned()), "allow_once")));
+        assert_eq!(first.answered(), None);
+        assert!(client.answer(&chose(&id, "allow_once")));
+        assert_eq!(first.answered().as_deref(), Some("allow_once"));
+        assert!(!client.answer(&chose(&id, "allow_once")));
+    }
+
+    // spec(Agents calling agents): A headless `ap run` reads none of your keys, so a called run's questions are denied there.
+    #[test]
+    fn a_headless_run_denies_a_called_run_s_question() {
+        let run = Arc::default();
+        asker(None, None)(called_question(&run));
+        assert_eq!(run.answered().as_deref(), Some("reject_once"));
     }
 
     /// The rules that `rules` give each mount, as `(argument, path)`

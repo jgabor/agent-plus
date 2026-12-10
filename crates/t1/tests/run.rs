@@ -1454,12 +1454,11 @@ fn a_headless_run_s_harness_is_denied_what_it_asks() {
     let scratch = scratch("denied");
     scratch.build("asker", &fake("MODE ask\n"));
     // You start it on your terminal, but a headless run gives its harness
-    // none, and reads none of your keys, so the `y` answers nothing.
+    // none, so no one can answer what it asks.
     let prompt = "ask may I?\nask again?";
     let mut run = Interactive::start(&scratch, &["asker", "-p", prompt], size(24, 80));
-    run.type_line("y");
-    assert_eq!(run.exit_status().code(), Some(STATUS), "{:?}", run.screen());
-    let screen = run.screen();
+    let screen = run.wait_for("rejected again?");
+    assert_eq!(run.exit_status().code(), Some(STATUS), "{screen:?}");
     assert_eq!(
         array(&screen, &["arguments"]),
         ["-p", "--permission-mode", "default", "--", prompt],

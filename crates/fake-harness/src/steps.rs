@@ -40,7 +40,8 @@ pub trait Turn {
 
 /// A turn that prints what its steps say, as the harness does outside a
 /// session, where nothing can answer a question. So each question is denied,
-/// as Claude Code's print mode denies a call that needs your approval.
+/// as a headless harness, such as Claude Code in its print mode, denies a
+/// call that needs your approval.
 pub struct Printing;
 
 impl Turn for Printing {

@@ -67,8 +67,8 @@
 //!   `session/request_permission`, which offers to allow it once or to
 //!   reject it once, and prints `allowed <text>` or `rejected <text>`, as
 //!   the client answers. Outside a session nothing can answer, so it
-//!   prints `rejected <text>`, as Claude Code's print mode denies a call
-//!   that needs your approval.
+//!   prints `rejected <text>`, as a headless harness, such as Claude Code
+//!   in its print mode, denies a call that needs your approval.
 //! - `request <method> <params>` sends a session's client a request for
 //!   `<method>` with `<params>`, a JSON value, and prints `answered`, the
 //!   method, and its result, or `refused`, the method, and its error, as

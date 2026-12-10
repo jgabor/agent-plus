@@ -75,12 +75,7 @@ impl Client {
         text: &str,
         chosen: &str,
     ) -> (Vec<Value>, Value) {
-        let prompt = format!(
-            r#"{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}"#,
-            json::string(session),
-            json::string(text)
-        );
-        self.request_answering("session/prompt", &prompt, Some(chosen))
+        self.request_answering("session/prompt", &prompt(session, text), Some(chosen))
     }
 
     /// [`Client::request`], which answers each question that comes before
@@ -143,11 +138,7 @@ impl Client {
     /// Takes a turn of the last session that the client started, with
     /// `text`, and returns its updates, once it has ended with `end_turn`.
     pub fn turn(&mut self, text: &str) -> Vec<Value> {
-        let prompt = format!(
-            r#"{{"sessionId":"{{session}}","prompt":[{{"type":"text","text":{}}}]}}"#,
-            json::string(text)
-        );
-        let (updates, answer) = self.request("session/prompt", &prompt);
+        let (updates, answer) = self.request("session/prompt", &prompt("{session}", text));
         assert_eq!(
             at(&answer, &["result", "stopReason"]).as_deref(),
             Some("end_turn"),
@@ -220,6 +211,15 @@ pub fn editor(acp: &Command) -> Command {
                 .filter_map(|(key, value)| Some((key, value?))),
         );
     editor
+}
+
+/// The params of a `session/prompt` to the session `session` with `text`.
+fn prompt(session: &str, text: &str) -> String {
+    format!(
+        r#"{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}"#,
+        json::string(session),
+        json::string(text)
+    )
 }
 
 /// `line`, which must be one JSON-RPC message.

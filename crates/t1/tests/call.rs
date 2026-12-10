@@ -518,6 +518,8 @@ fn options(question: &Value) -> String {
 // spec(Agents calling agents): One question is open at a time, and a called run's question that arrives while one is open is denied.
 // spec(Grants): When it needs approval, `ap` asks you, on the terminal or control API client that started the first run, never the calling agent.
 // spec(MODE): A run that another agent started sends its requests to whoever started the first run in the chain, never to the calling agent.
+// spec(Agents calling agents): A called run's question names its agent and run as `ap: approve for agent <agent>, run <run>?`, and shows the run's own title after it, escaped as approval prompts are.
+// spec(Agents calling agents): A session's client gets the options that the run offers, and its choice goes back to the run.
 #[test]
 fn a_called_run_s_questions_go_to_the_first_run_s_client_and_never_to_the_caller() {
     let scratch = scratch("questions");

@@ -3780,6 +3780,13 @@ for this server, are these:
 - When the chain's first run is a session, its client gets a called run's
   questions, in the first run's session, with a tool call of `ap`'s own whose
   title names the called agent and its run (see [Questions](#questions)).
+- A called run's question names its agent and run as
+  `ap: approve for agent <agent>, run <run>?`, and shows the run's own title
+  after it, escaped as approval prompts are. A session's client gets the
+  options that the run offers, and its choice goes back to the run. On a
+  terminal, `y` picks the run's option that allows once, or else the one that
+  allows always, and any other key picks the one that rejects once, or else
+  always. A question that offers no option to pick is cancelled.
 - When the first run is an interactive `ap run`, a called run's questions are
   asked on the bottom line of its terminal, as the question to open a URL is
   (see [Run](#run)). One question is open at a time, and a called run's

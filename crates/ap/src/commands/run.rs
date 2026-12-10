@@ -3882,6 +3882,8 @@ mod tests {
 
     // spec(Agents calling agents): When the first run is an interactive `ap run`, a called run's questions are asked on the bottom line of its terminal, as the question to open a URL is (see [Run](#run)).
     // spec(Agents calling agents): One question is open at a time, and a called run's question that arrives while one is open is denied.
+    // spec(Agents calling agents): A called run's question names its agent and run as `ap: approve for agent <agent>, run <run>?`, and shows the run's own title after it, escaped as approval prompts are.
+    // spec(Agents calling agents): On a terminal, `y` picks the run's option that allows once, or else the one that allows always, and any other key picks the one that rejects once, or else always.
     #[test]
     fn a_called_run_s_question_is_on_the_bottom_row_and_your_key_answers_it() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
@@ -3914,6 +3916,8 @@ mod tests {
         assert_eq!(stdout.take(), "");
     }
 
+    // spec(Agents calling agents): One question is open at a time, and a called run's question that arrives while one is open is denied.
+    // spec(Agents calling agents): On a terminal, `y` picks the run's option that allows once, or else the one that allows always, and any other key picks the one that rejects once, or else always.
     #[test]
     fn a_url_s_question_while_a_called_run_s_is_open_is_dropped_and_n_says_no() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
@@ -3961,6 +3965,8 @@ mod tests {
 
     // spec(Agents calling agents): When the chain's first run is a session, its client gets a called run's questions, in the first run's session, with a tool call of `ap`'s own whose title names the called agent and its run (see [Questions](#questions)).
     // spec(Agents calling agents): One question is open at a time, and a called run's question that arrives while one is open is denied.
+    // spec(Agents calling agents): A called run's question names its agent and run as `ap: approve for agent <agent>, run <run>?`, and shows the run's own title after it, escaped as approval prompts are.
+    // spec(Agents calling agents): A session's client gets the options that the run offers, and its choice goes back to the run.
     #[test]
     fn a_session_s_client_gets_a_called_run_s_question_with_its_options() {
         let sent = Sent::default();

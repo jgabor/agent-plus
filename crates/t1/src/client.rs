@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
@@ -105,9 +105,14 @@ impl Client {
         updates
     }
 
-    /// Ends the client's script, which ends what it sends, and waits for it
-    /// to exit, which it does once the other side hangs up, with status 0.
-    pub fn hang_up(mut self) {
+    /// The client's process ID.
+    pub fn id(&self) -> u32 {
+        self.process.0.id()
+    }
+
+    /// Ends the client's script, which ends what it sends, and returns the
+    /// status that the client exits with, once the other side hangs up.
+    pub fn end(mut self) -> ExitStatus {
         drop(self.script.take());
         // Its output ends as it exits.
         loop {
@@ -117,7 +122,13 @@ impl Client {
                 Err(RecvTimeoutError::Timeout) => panic!("the client didn't exit"),
             }
         }
-        let status = self.process.0.wait().unwrap();
+        self.process.0.wait().unwrap()
+    }
+
+    /// Ends the client's script, as [`Client::end`] does, and the client
+    /// exits with status 0.
+    pub fn hang_up(self) {
+        let status = self.end();
         assert_eq!(status.code(), Some(0), "{status:?}");
     }
 }

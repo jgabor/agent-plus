@@ -1,16 +1,20 @@
 //! `ap acp` with the static `ap` in a scratch home, and the fake client in
 //! place of an editor, which starts `ap acp` as its agent. The client opens
 //! two sessions, takes two turns in the first, and then ends its input, as
-//! an editor that quits does.
+//! an editor that quits does. A second client opens a session, and then a
+//! signal goes to each process of `ap acp`'s job.
 
 #![cfg(target_os = "linux")]
 
 use std::fs::{self, File};
+use std::io::{self, Read};
 use std::process::Command;
+use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 
 use extensions::json;
-use t1::client::{Client, at, ps, report};
+use t1::client::{Client, LINE_WAIT, at, ps, report};
 use t1::report::string;
 use t1::scratch::Scratch;
 use t1::{guest_binary, os};
@@ -28,6 +32,7 @@ const AGENTFILE: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\n";
 // spec(ap acp): It writes its own messages, such as a warning, to standard error.
 // spec(ap acp): Each session that the editor opens is a new run of `<agent>`.
 // spec(ap acp): When its standard input closes, `ap acp` ends, and every run it started ends with it.
+// spec(ap acp): When a signal ends `ap acp`, each run it started ends as `ap stop` would end it, even if the signal reached each process of its job, as a Ctrl-C at your terminal does.
 // spec(Sessions): A session that a connection started ends when that connection closes, when `ap api` ends, or when the standard input of `ap acp` closes, so a client that dies leaves no VM running.
 #[test]
 fn an_editor_takes_turns_in_sessions_of_ap_acp() {
@@ -103,4 +108,37 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     let errors = fs::read_to_string(&errors).unwrap();
     let warning = "ap: ap starts none of the 1 MCP servers that the client sent, because an agent's MCP servers come from its Agentfile\n";
     assert!(errors.contains(warning), "{errors}");
+
+    // A Ctrl-C at your terminal goes to each process of the job, so here
+    // the signal goes to each process of `ap acp`'s, its sessions' too.
+    // They write to a pipe, which ends once each of them has ended.
+    let (mut pipe, written) = io::pipe().unwrap();
+    editor.stderr(written);
+    let mut client = Client::start(&mut editor);
+    drop(editor);
+    let last = client.new_session("sessions", &project);
+    assert_eq!(ps(&scratch, false).len(), 1);
+    // `ap acp` runs under `timeout`, the client's one child, which leads a
+    // process group of its own.
+    let id = client.id();
+    let child = fs::read_to_string(format!("/proc/{id}/task/{id}/children")).unwrap();
+    let group: libc::pid_t = child.trim().parse().unwrap();
+    // SAFETY: a negative ID names the process group that `timeout` leads.
+    assert_eq!(unsafe { libc::kill(-group, libc::SIGINT) }, 0);
+    // The client exits with `ap acp`'s status, as a shell gives it.
+    let status = client.end();
+    assert_eq!(status.code(), Some(128 + libc::SIGINT), "{status:?}");
+    let (read, all) = mpsc::channel();
+    thread::spawn(move || {
+        let mut text = String::new();
+        let _ = pipe.read_to_string(&mut text);
+        let _ = read.send(text);
+    });
+    let errors = all.recv_timeout(LINE_WAIT).expect("each process to end");
+    assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new(), "{errors}");
+    // The session stopped its run, as `ap stop` would. A session that the
+    // signal ended would leave no status, and `?` in its place.
+    let ended = ps(&scratch, true);
+    let row = (ended.iter().find(|row| row[0] == last)).unwrap_or_else(|| panic!("{ended:?}"));
+    assert_eq!(row[3..], ["exited", "143"], "{ended:?}\n{errors}");
 }

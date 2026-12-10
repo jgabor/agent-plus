@@ -31,12 +31,7 @@ const AGENTFILE: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\n";
 // spec(Sessions): A session that a connection started ends when that connection closes, when `ap api` ends, or when the standard input of `ap acp` closes, so a client that dies leaves no VM running.
 #[test]
 fn an_editor_takes_turns_in_sessions_of_ap_acp() {
-    let scratch = Scratch::new(
-        env!("CARGO_TARGET_TMPDIR"),
-        "acp-turns",
-        os::put,
-        TIMEOUT,
-    );
+    let scratch = Scratch::new(env!("CARGO_TARGET_TMPDIR"), "acp-turns", os::put, TIMEOUT);
     scratch.build("sessions", AGENTFILE);
     let project = scratch.root.join("project");
     fs::create_dir(&project).unwrap();
@@ -50,7 +45,10 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
         .arg(acp.get_program())
         .args(acp.get_args())
         .env_clear()
-        .envs(acp.get_envs().filter_map(|(key, value)| Some((key, value?))))
+        .envs(
+            acp.get_envs()
+                .filter_map(|(key, value)| Some((key, value?))),
+        )
         .stderr(File::create(&errors).unwrap());
     // Each line the client got is one JSON-RPC message, or it fails.
     let mut client = Client::start(&mut editor);
@@ -85,7 +83,9 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
     listed.sort();
     let mut sessions = [first, second];
     sessions.sort();
-    let expected = sessions.clone().map(|session| [session, "sessions".to_owned()]);
+    let expected = sessions
+        .clone()
+        .map(|session| [session, "sessions".to_owned()]);
     assert_eq!(listed, expected, "{rows:?}");
 
     // The client ends `ap acp`'s input, and exits with its status once it

@@ -60,6 +60,32 @@ impl Client {
     /// returns what it got before the answer, and the answer. In `params`,
     /// `{session}` is the ID of the last session that the client started.
     pub fn request(&mut self, method: &str, params: &str) -> (Vec<Value>, Value) {
+        self.request_answering(method, params, None)
+    }
+
+    /// Sends a prompt with `text` to the session `session`, and answers each
+    /// question that comes before the prompt's answer with the option whose
+    /// ID is `chosen`. Returns what it got before the answer, and the
+    /// answer. Only a client that [`Client::start`] started on `ap acp`
+    /// itself can answer then, because the fake client sends its next line
+    /// only once its request has an answer.
+    pub fn prompt_answering(
+        &mut self,
+        session: &str,
+        text: &str,
+        chosen: &str,
+    ) -> (Vec<Value>, Value) {
+        self.request_answering("session/prompt", &prompt(session, text), Some(chosen))
+    }
+
+    /// [`Client::request`], which answers each question that comes before
+    /// the answer with the option whose ID is `chosen`, if it is given.
+    fn request_answering(
+        &mut self,
+        method: &str,
+        params: &str,
+        chosen: Option<&str>,
+    ) -> (Vec<Value>, Value) {
         self.sent += 1;
         let script = self.script.as_mut().unwrap();
         writeln!(
@@ -75,6 +101,10 @@ impl Client {
             let id = Value::Number(self.sent.to_string());
             if message.get("id") == Some(&id) && message.get("method").is_none() {
                 return (before, message);
+            }
+            let asks = at(&message, &["method"]).as_deref() == Some("session/request_permission");
+            if let Some(chosen) = chosen.filter(|_| asks) {
+                self.choose(&message, chosen);
             }
             before.push(message);
         }
@@ -108,11 +138,7 @@ impl Client {
     /// Takes a turn of the last session that the client started, with
     /// `text`, and returns its updates, once it has ended with `end_turn`.
     pub fn turn(&mut self, text: &str) -> Vec<Value> {
-        let prompt = format!(
-            r#"{{"sessionId":"{{session}}","prompt":[{{"type":"text","text":{}}}]}}"#,
-            json::string(text)
-        );
-        let (updates, answer) = self.request("session/prompt", &prompt);
+        let (updates, answer) = self.request("session/prompt", &prompt("{session}", text));
         assert_eq!(
             at(&answer, &["result", "stopReason"]).as_deref(),
             Some("end_turn"),
@@ -185,6 +211,15 @@ pub fn editor(acp: &Command) -> Command {
                 .filter_map(|(key, value)| Some((key, value?))),
         );
     editor
+}
+
+/// The params of a `session/prompt` to the session `session` with `text`.
+fn prompt(session: &str, text: &str) -> String {
+    format!(
+        r#"{{"sessionId":{},"prompt":[{{"type":"text","text":{}}}]}}"#,
+        json::string(session),
+        json::string(text)
+    )
 }
 
 /// `line`, which must be one JSON-RPC message.

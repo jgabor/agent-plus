@@ -39,7 +39,9 @@ pub trait Turn {
 }
 
 /// A turn that prints what its steps say, as the harness does outside a
-/// session, where nothing can answer a question.
+/// session, where nothing can answer a question. So each question is denied,
+/// as a headless harness, such as Claude Code in its print mode, denies a
+/// call that needs your approval.
 pub struct Printing;
 
 impl Turn for Printing {
@@ -54,7 +56,7 @@ impl Turn for Printing {
     }
 
     fn ask(&mut self) -> Result<bool, String> {
-        Err(NO_CLIENT.to_string())
+        Ok(false)
     }
 
     fn request(&mut self, _: &str, _: Value) -> Result<Result<Value, Error>, String> {

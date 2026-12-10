@@ -8,7 +8,7 @@ use acp::{
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
@@ -425,20 +425,31 @@ fn it_exits_when_its_input_closes_before_any_session() {
     assert!(harness.close().success());
 }
 
+/// Runs the harness outside a session, with `prompt`, as a headless run
+/// starts it.
+fn headless(prompt: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fake-harness"))
+        .args(["-p", "--", prompt])
+        .current_dir(empty_directory("headless"))
+        .env_clear()
+        .output()
+        .unwrap()
+}
+
 #[test]
-fn ask_and_request_fail_outside_a_session() {
-    let directory = empty_directory("headless");
-    for prompt in ["ask to write it", "request x/y {}"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_fake-harness"))
-            .args(["-p", "--", prompt])
-            .current_dir(&directory)
-            .env_clear()
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(1));
-        assert_eq!(
-            String::from_utf8_lossy(&output.stderr),
-            "fake-harness: only a session has a client to ask\n"
-        );
-    }
+fn outside_a_session_ask_is_denied_and_request_fails() {
+    // Nothing can answer, so each question is denied, and the steps go on.
+    let output = headless("ask to write it\nask again");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    // The report comes first.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let said: Vec<&str> = stdout.lines().skip(1).collect();
+    assert_eq!(said, ["rejected to write it", "rejected again"], "{stdout}");
+
+    let output = headless("request x/y {}");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "fake-harness: only a session has a client to ask\n"
+    );
 }

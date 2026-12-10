@@ -1420,6 +1420,57 @@ fn a_headless_run_denies_a_called_run_s_question() {
     assert_eq!(stop.as_deref(), Some("end_turn"), "{text}");
 }
 
+// spec(MODE): When the harness needs an approval, the request goes to whoever started the run: your terminal for `ap run`, or the control API client.
+#[test]
+fn an_interactive_run_s_harness_asks_you_on_your_terminal() {
+    let scratch = scratch("asks-you");
+    scratch.build("asker", &fake("MODE ask\n"));
+    let mut run = Interactive::start(&scratch, &["asker"], size(24, 80));
+    let screen = run.wait_for_report();
+    assert_eq!(
+        array(&screen, &["arguments"]),
+        ["--permission-mode", "default", "--"],
+        "{screen:?}"
+    );
+
+    // The harness asks in its own interface, which is on your terminal, and
+    // the key you type answers it.
+    run.type_line("ask may I?");
+    run.wait_for("may I? [y/N] ");
+    run.type_line("y");
+    run.wait_for("allowed may I?");
+    run.type_line("ask again?");
+    run.wait_for("again? [y/N] ");
+    run.type_line("n");
+    run.wait_for("rejected again?");
+
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+}
+
+// spec(MODE): When there is no one to ask, requests are denied.
+#[test]
+fn a_headless_run_s_harness_is_denied_what_it_asks() {
+    let scratch = scratch("denied");
+    scratch.build("asker", &fake("MODE ask\n"));
+    // You start it on your terminal, but a headless run gives its harness
+    // none, so no one can answer what it asks.
+    let prompt = "ask may I?\nask again?";
+    let mut run = Interactive::start(&scratch, &["asker", "-p", prompt], size(24, 80));
+    let screen = run.wait_for("rejected again?");
+    assert_eq!(run.exit_status().code(), Some(STATUS), "{screen:?}");
+    assert_eq!(
+        array(&screen, &["arguments"]),
+        ["-p", "--permission-mode", "default", "--", prompt],
+        "{screen:?}"
+    );
+    assert!(screen.contains(r#""terminal":null"#), "{screen:?}");
+    for denied in ["rejected may I?", "rejected again?"] {
+        assert!(screen.contains(denied), "{screen:?}");
+    }
+    assert!(!screen.contains("allowed"), "{screen:?}");
+}
+
 /// A program for the guest that listens on its loopback, at the address and
 /// port its arguments name, and prints `listening`. Then it answers one HTTP
 /// request with `signed in`, as a harness's sign-in callback does, and prints

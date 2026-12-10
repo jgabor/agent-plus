@@ -1504,10 +1504,11 @@ it, and stay commands.
   hours of [Run](#run), as any run does.
 - When the agent isn't signed in, its run ends with the harness's error, and
   `session/prompt` answers with an error that says so, and names
-  `ap run <agent> -p ""`, where you sign in.
+  `ap run <agent> -p ""`, where you sign in, except under OpenCode with no
+  `MODEL` (see [MODEL](#model)).
 - OpenCode answers a prompt whose provider refuses the credentials with
   ACP's `auth_required` error, and goes on, so the OpenCode adapter ends
-  the run then. With no `MODEL`, see [MODEL](#model).
+  the run then.
 
 #### Turns
 
@@ -1966,14 +1967,15 @@ Without `MODEL`, the harness uses its default model.
 Under OpenCode, `<model>` names a provider and a model, as
 `<provider>/<model>`, such as `anthropic/claude-haiku-5-5`. The provider is
 the part before the first `/`, so `openrouter/anthropic/claude-haiku-5-5`
-names the `openrouter` provider. A `MODEL` that OpenCode can't read as
-`<provider>/<model>`, such as one with no `/`, is a build error under
-OpenCode, and the error names the line.
+names the `openrouter` provider. A `MODEL` with no `/`, or with nothing
+before its first `/`, or between that `/` and a `#` or the end, is a build
+error under OpenCode, and the error names the line.
 
 Under OpenCode, with no `MODEL` and no provider signed in, the default is a
-model of OpenCode's own `opencode` provider, at `opencode.ai`. That is no
-harness host, so under `NETWORK -`, unless a rule allows it, OpenCode
-retries each turn for up to an hour, and then the turn fails.
+free model of OpenCode's own `opencode` provider, at `opencode.ai`, which
+needs no sign-in. That is no harness host, so under `NETWORK -`, unless a
+rule allows it, OpenCode retries each turn for up to an hour, and then the
+turn fails, and the run goes on.
 
 A [session](#sessions) records the model that its harness reports as the
 session starts, which is the first model it reports (see [AGENT](#agent)),
@@ -2029,8 +2031,9 @@ EFFORT high
 - Under OpenCode, `EFFORT` becomes the variant of the model that `MODEL`
   names, as `<provider>/<model>#<level>`. A variant belongs to a model, so
   `EFFORT` with no `MODEL` is a build error under OpenCode, and the error
-  says that `EFFORT` needs `MODEL`. So is `EFFORT` with a `MODEL` that
-  already names a variant, after a `#`.
+  says that `EFFORT` needs `MODEL`. `EFFORT` with a `MODEL` that already
+  names a variant, after a `#`, is a build error under OpenCode too, and
+  the error names both lines.
 - The adapter knows which levels each harness version accepts. A level the
   harness doesn't accept is a build warning, and the adapter uses the
   nearest lower level, or the harness's lowest level if none is lower.
@@ -2333,7 +2336,7 @@ plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead,
 because Codex loads no hooks from a root `plugin.json`. OpenCode has no
 format for a plugin of these components, so for OpenCode, each component
 is written where OpenCode reads that kind of file. Each component goes
-here:
+where this table says:
 
 | Component | `claude` | `codex` | `opencode` |
 |---|---|---|---|
@@ -2432,12 +2435,12 @@ here:
   build warning that names it, and isn't installed. One with a `${VAR}`
   that Codex doesn't set, any but `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`,
   produces a build warning that names it, and gets the text as it is.
-- Except for those fields under OpenCode, `ap` writes each component's
-  fields as its plugin sets them, such as a command's `model` and allowed
-  tools, a skill's or subagent's `model`, and
-  an MCP server's `env`. `MODEL`, `EFFORT`, `MODE`, `ENV`, and `SECRET`
-  don't change them, and a `${VAR}` in a server still resolves as
-  [MCP](#mcp) says.
+- Except for a field that OpenCode can't take (see above), `ap` writes
+  each component's fields as its plugin sets them, such as a command's
+  `model` and allowed tools, a skill's or subagent's `model`, and an MCP
+  server's `env`. `MODEL`, `EFFORT`, `MODE`, `ENV`, and `SECRET` don't
+  change them, and a `${VAR}` in a server still resolves as [MCP](#mcp)
+  says.
 - A tool that a skill, a command, or a subagent allows, written in the
   harness's form for a tool of an MCP server, gets a build warning when it
   names a server that no `MCP` line and no plugin registers, and that isn't
@@ -2561,7 +2564,7 @@ Rules:
   `local` server, and an HTTP server a `remote` one, with OAuth off.
 - The OpenCode adapter sets `codemode` to false for each server in its
   file, a plugin's included, so OpenCode offers the server's tools to the
-  model as tools of their own, as Claude Code and Codex do, and not through
+  model as tools of their own, as Claude Code does, and not through
   OpenCode's `execute` tool.
 - When `ap`'s own server would offer no tool, the adapter leaves it out of
   that file.
@@ -2944,9 +2947,10 @@ the other hosts that OpenCode's own sign-in to that provider needs.
   error. The error says to write a `SECRET` line for the provider's key,
   bound to its host, and a `NETWORK` rule for that host, in its place.
 - The `opencode` and `opencode-go` providers send the key for a model in
-  Google's format, such as a Gemini model, in `x-goog-api-key`, which isn't
-  on the adapter's allowlist (see [SECRET](#secret)). So with `AUTH key`,
-  such a model gets the placeholder, and the provider refuses it.
+  Google's format, such as a Gemini model, only in `x-goog-api-key`, which
+  isn't on the adapter's allowlist (see [SECRET](#secret)). So with
+  `AUTH key`, the proxy refuses such a model's requests, because they carry
+  the placeholder in no header on that list (see [NETWORK](#network)).
 
 **`AUTH token`** uses a subscription token you created, such as one from
 `claude setup-token`. On your host, `ap` reads `CLAUDE_CODE_OAUTH_TOKEN`
@@ -2955,9 +2959,10 @@ With any harness but Claude Code, it is a build error.
 
 - `AUTH key` and `AUTH token` are [grants](#grants).
 - A headless run can't complete a login flow, so one that isn't signed in,
-  including a called run, ends with the harness's error and status. Sign an
-  agent with a `PROMPT` in with `ap run <agent> -p ""`. <!-- waived: advice -->
-  In CI, use `AUTH key`. With Claude Code, `AUTH token` works too.
+  including a called run, ends with the harness's error and status, except
+  under OpenCode with no `MODEL` (see [MODEL](#model)). Sign an agent with a
+  `PROMPT` in with `ap run <agent> -p ""`. <!-- waived: advice -->In CI, use
+  `AUTH key`. With Claude Code, `AUTH token` works too.
 - The adapter never turns off a sign-in method the harness offers.
 - With `AUTH login` or `AUTH token`, any code in the agent, including plugin
   code, can read the credential and send it anywhere the agent can reach.
@@ -3618,26 +3623,24 @@ command-line rules win ties against Agentfile rules. The checks that
 rules, and a failure fails the run.
 
 **Harness hosts.** The hosts the harness needs for its model API and sign-in
-stay allowed under `NETWORK -`, so an agent never loses its own model,
-except under OpenCode with no `MODEL`, or with a provider outside the table
-under [AUTH](#auth). An
-explicit `-` rule for such a host still wins. For Claude Code and Codex, the
-hosts follow from `AGENT`, so the grants you approve name the harness, not
-its hosts. A build that changes the harness under `NETWORK -` asks again,
-and names the hosts the new harness adds. It leaves out a host that the
-approved rules already allow on every connection, so with
-`+api.openai.com` approved, a change to `AGENT codex` names only
-`auth.openai.com` and `chatgpt.com`. A host stays in the list when no name
-rule allows it on every port, or when a `-` rule denies some connection to
-it. So does a host whose traffic the proxy reads: one with a URL rule, one
-under a `+` rule with a narrower `-` rule, and a secret's bound host. When
-the approved rules allow every host that the new harness adds, the build
-doesn't ask. These hosts are an exfiltration path: code in the agent can
-send data to them with a key it brought itself. With `AUTH key`, the proxy
-allows only requests that carry the key's placeholder on the key's hosts.
-On a key's host, each header on the adapter's allowlist that a request
-carries must hold the key's placeholder. The other harness hosts stay an
-exfiltration path.
+stay allowed under `NETWORK -`, so an agent never loses its own model, except
+under OpenCode with no `MODEL`, or with a provider outside the table under
+[AUTH](#auth). An explicit `-` rule for such a host still wins. For Claude Code
+and Codex, the hosts follow from `AGENT`, so the grants you approve name the
+harness, not its hosts. A build that changes the harness under `NETWORK -` asks
+again, and names the hosts the new harness adds. It leaves out a host that the
+approved rules already allow on every connection, so with `+api.openai.com`
+approved, a change to `AGENT codex` names only `auth.openai.com` and
+`chatgpt.com`. A host stays in the list when no name rule allows it on every
+port, or when a `-` rule denies some connection to it. So does a host whose
+traffic the proxy reads: one with a URL rule, one under a `+` rule with a
+narrower `-` rule, and a secret's bound host. When the approved rules allow
+every host that the new harness adds, the build doesn't ask. These hosts are an
+exfiltration path: code in the agent can send data to them with a key it
+brought itself. With `AUTH key`, the proxy allows only requests that carry the
+key's placeholder on the key's hosts. On a key's host, each header on the
+adapter's allowlist that a request carries must hold the key's placeholder. The
+other harness hosts stay an exfiltration path.
 
 Under OpenCode, the harness hosts follow from `AGENT` and from the provider
 that `MODEL` names, so the grants you approve name the harness and the

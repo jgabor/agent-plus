@@ -231,8 +231,9 @@ An Agentfile describes intent, not one harness's file layout. `SYSTEM`
 becomes `CLAUDE.md` for Claude Code, and `AGENTS.md` for Codex and
 OpenCode. A plugin written for one harness is translated for the others.
 `AUTH login` maps to whatever file the harness keeps its sign-in in. To try
-the same setup in a different harness, change one line. OpenCode also needs
-a `MODEL` that names the provider.
+the same setup in a different harness, change one line. With OpenCode,
+`AUTH key` and the default closed network also need a `MODEL` that names
+the provider.
 
 Every harness gets the same machine: the same Debian-based OS, the same
 toolchains (Rust, Go, Python, and Node through `vp`), Chromium, and the same

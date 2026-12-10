@@ -69,3 +69,21 @@ pub fn result(result: &Value) -> (String, bool) {
     let failed = result.get("isError") == Some(&Value::Bool(true));
     (text.to_owned(), failed)
 }
+
+/// A turn's result, as `start_agent`, `message_agent`, and `wait_agent`
+/// give it: the run, the stop reason, and the text.
+pub fn turn(result: &str) -> (String, Option<String>, String) {
+    let turn = json::parse(result).unwrap_or_else(|| panic!("{result}"));
+    let field = |name: &str| turn.get(name).unwrap_or_else(|| panic!("{result}"));
+    let text = |value: &Value| {
+        value
+            .as_str()
+            .unwrap_or_else(|| panic!("{result}"))
+            .to_owned()
+    };
+    let stop = match field("stop") {
+        Value::Null => None,
+        stop => Some(text(stop)),
+    };
+    (text(field("run")), stop, text(field("text")))
+}

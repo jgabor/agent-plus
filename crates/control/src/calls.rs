@@ -14,16 +14,20 @@
 //! every byte the guest chose. It returns [`Effect`]s, which [`serve`]
 //! carries out with no lock held. The chain has a thread that takes the
 //! first run's calls, and each called run has one that reads it.
+//!
+//! A called run's questions go to whoever started the first run, never to
+//! the run that called it: [`serve`] gives each [`Question`] to the asker
+//! that `ap` gives it, which asks you, or drops it, which answers no.
 
 use crate::{Host, Received, Run, Start, Started, lock, next, outcome_line};
 use acp::{Answer, Content, Error, Id, Message, Method, Notification, Outcome, Request};
-use acp::{SessionUpdate, StopReason};
+use acp::{OptionKind, PermissionOption, RequestPermission, SessionUpdate, StopReason};
 use agentfile::Policy;
 use guest::protocol::{Call, MAX_OUTPUT, MAX_TEXT, ToGuest};
 use std::collections::BTreeMap;
 use std::mem;
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, Scope};
 
 /// How many calls below its chain's first run a called run can be.
@@ -79,6 +83,94 @@ pub enum Effect<R> {
     Relay(String, Arc<R>),
     /// Stops a called run.
     Stop(Arc<R>),
+    /// Gives a called run's question to whoever started the first run.
+    Ask(Question),
+}
+
+/// A question that a called run asks, such as its harness's request under
+/// `MODE ask`, for whoever started the chain's first run to answer. One
+/// that is dropped unanswered is answered no.
+pub struct Question {
+    /// The agent of the run that asks.
+    pub agent: String,
+    /// The run that asks, by name.
+    pub run: String,
+    /// What it asks: the title of its tool call, as the guest wrote it.
+    pub title: Option<String>,
+    /// The options that it offers, as the guest wrote them.
+    pub options: Vec<PermissionOption>,
+    /// The run, which the question doesn't keep from ending, and the ID of
+    /// its request, until the question is answered.
+    asked: Option<(Weak<dyn Run>, Id)>,
+}
+
+impl Question {
+    /// The question that `asked`, the request with this ID, asks of the run
+    /// `run` of `agent`, which `to` is.
+    pub fn new<R: Run + 'static>(
+        agent: &str,
+        run: &str,
+        asked: RequestPermission,
+        to: &Arc<R>,
+        id: Id,
+    ) -> Question {
+        let to: Weak<dyn Run> = Arc::<R>::downgrade(to);
+        Question {
+            agent: agent.to_owned(),
+            run: run.to_owned(),
+            title: asked.tool_call.title,
+            options: asked.options,
+            asked: Some((to, id)),
+        }
+    }
+
+    /// Whether the run that asks has ended, so that no answer reaches it.
+    pub fn is_gone(&self) -> bool {
+        (self.asked.as_ref()).is_none_or(|(run, _)| run.strong_count() == 0)
+    }
+
+    /// Answers the question with `chosen`, such as an option it offers.
+    pub fn answer(mut self, chosen: Outcome) {
+        self.send(chosen);
+    }
+
+    /// Answers the question yes or no, as [`yes_or_no`] picks an option.
+    pub fn answer_yes(mut self, yes: bool) {
+        let chosen = yes_or_no(&self.options, yes);
+        self.send(chosen);
+    }
+
+    fn send(&mut self, chosen: Outcome) {
+        if let Some((run, id)) = self.asked.take()
+            && let Some(run) = run.upgrade()
+            && let Some(line) = outcome_line(id, chosen)
+        {
+            run.send(&line);
+        }
+    }
+}
+
+impl Drop for Question {
+    fn drop(&mut self) {
+        let no = yes_or_no(&self.options, false);
+        self.send(no);
+    }
+}
+
+/// The answer, yes or no, to a question that offers `options`: yes picks the
+/// first option that allows once, or else the first that allows always, and
+/// no the first that rejects once, or else always. With no such option, the
+/// question is cancelled, which says no.
+fn yes_or_no(options: &[PermissionOption], yes: bool) -> Outcome {
+    let kinds = match yes {
+        true => [OptionKind::AllowOnce, OptionKind::AllowAlways],
+        false => [OptionKind::RejectOnce, OptionKind::RejectAlways],
+    };
+    (kinds.iter())
+        .find_map(|kind| options.iter().find(|option| option.kind == *kind))
+        .map_or(Outcome::Cancelled, |option| {
+            Outcome::Selected(option.id.clone())
+        })
 }
 
 /// A chain: the runs that it called, and what each one does. It decides
@@ -139,7 +231,7 @@ struct Starting {
     prompt: String,
 }
 
-impl<R> Chain<R> {
+impl<R: Run + 'static> Chain<R> {
     /// A chain whose first run is `first`, which has called no run yet.
     pub fn new(first: First) -> Self {
         Chain {
@@ -390,8 +482,8 @@ impl<R> Chain<R> {
 
     /// What a message from the called run `name` does: the agent's text adds
     /// to its turn's, the answer to the turn's prompt ends the turn, and a
-    /// question is answered as cancelled, because no one answers a called
-    /// run's questions yet. Anything else is dropped.
+    /// question goes to whoever started the first run. Anything else is
+    /// dropped.
     pub fn from_run(&mut self, name: &str, bytes: &[u8]) -> Vec<Effect<R>> {
         let Some(called) = self.runs.get_mut(name) else {
             return Vec::new();
@@ -411,11 +503,14 @@ impl<R> Chain<R> {
             }
             Ok(Message::Request {
                 id,
-                request: Request::RequestPermission(_),
-            }) => (outcome_line(id, Outcome::Cancelled))
-                .map(|line| Effect::Send(run, line))
-                .into_iter()
-                .collect(),
+                request: Request::RequestPermission(asked),
+            }) => vec![Effect::Ask(Question::new(
+                &called.agent,
+                name,
+                asked,
+                &run,
+                id,
+            ))],
             Ok(Message::Response {
                 id: Id::Number(answered),
                 result,
@@ -603,18 +698,21 @@ fn keep_last(text: &mut String, part: &str) {
 
 /// Answers the calls of the chain whose first run is `first`, which come on
 /// `calls` with their IDs, with `answer`, until `calls` ends, as it does
-/// once the first run ends. Then it stops each run that the chain called,
-/// and returns once each one has ended.
+/// once the first run ends. Each called run's question goes to `ask`. Then
+/// it stops each run that the chain called, and returns once each one has
+/// ended.
 pub fn serve<H: Host>(
     host: &H,
     first: First,
     calls: Receiver<(u32, Call)>,
     answer: impl Fn(u32, &[u8]) + Sync,
+    ask: impl Fn(Question) + Sync,
 ) {
     let driver = Driver {
         host,
         chain: Mutex::new(Chain::new(first)),
         answer,
+        ask,
     };
     thread::scope(|scope| {
         for (id, call) in calls {
@@ -626,13 +724,14 @@ pub fn serve<H: Host>(
 }
 
 /// What the threads of one chain share.
-struct Driver<'a, H: Host, A> {
+struct Driver<'a, H: Host, A, Q> {
     host: &'a H,
     chain: Mutex<Chain<H::Run>>,
     answer: A,
+    ask: Q,
 }
 
-impl<H: Host, A: Fn(u32, &[u8]) + Sync> Driver<'_, H, A> {
+impl<H: Host, A: Fn(u32, &[u8]) + Sync, Q: Fn(Question) + Sync> Driver<'_, H, A, Q> {
     /// Carries out the call with this ID that `from` made.
     fn call<'scope>(
         &'scope self,
@@ -678,6 +777,7 @@ impl<H: Host, A: Fn(u32, &[u8]) + Sync> Driver<'_, H, A> {
                     scope.spawn(move || self.relay(scope, &name, &*run));
                 }
                 Effect::Stop(run) => run.stop(),
+                Effect::Ask(question) => (self.ask)(question),
             }
         }
     }

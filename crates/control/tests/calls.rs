@@ -4,10 +4,10 @@
 
 mod fake;
 
-use acp::AgentInfo;
+use acp::{AgentInfo, OptionKind, Outcome, PermissionOption};
 use agentfile::{Policy, Sign};
 use control::Start;
-use control::calls::{self, First};
+use control::calls::{self, First, Question};
 use fake::{Fake, FakeRun, PATIENCE, result, said, update};
 use guest::protocol::{Call, ToGuest};
 use serde_json::{Value as Json, json};
@@ -38,12 +38,14 @@ fn store(agents: &[(&str, &[&str])]) -> Arc<Fake> {
     Arc::new(fake)
 }
 
-/// A chain served on a thread of its own, and the answers to its first
-/// run's calls.
+/// A chain served on a thread of its own, the answers to its first run's
+/// calls, and the questions of the runs it called, which the test answers
+/// for whoever started the first run.
 struct Chain {
     calls: Option<Sender<(u32, Call)>>,
     answers: Receiver<(u32, Vec<u8>)>,
     answered: BTreeMap<u32, Vec<u8>>,
+    questions: Receiver<Question>,
     served: Option<JoinHandle<()>>,
 }
 
@@ -58,16 +60,19 @@ impl Chain {
         };
         let (calls, received) = mpsc::channel();
         let (answer, answers) = mpsc::channel();
+        let (ask, questions) = mpsc::channel();
         let fake = fake.clone();
         let served = thread::spawn(move || {
-            calls::serve(&*fake, first, received, |id, frames: &[u8]| {
-                answer.send((id, frames.to_vec())).unwrap();
-            });
+            let answer = |id, frames: &[u8]| answer.send((id, frames.to_vec())).unwrap();
+            // A test that has ended answers none, as no one does.
+            let ask = |question| drop(ask.send(question));
+            calls::serve(&*fake, first, received, answer, ask);
         });
         Chain {
             calls: Some(calls),
             answers,
             answered: BTreeMap::new(),
+            questions,
             served: Some(served),
         }
     }
@@ -93,6 +98,11 @@ impl Chain {
             self.answered.insert(answered, frames);
         }
         self.answered.contains_key(&id)
+    }
+
+    /// The next question of a run that the chain called, once it has one.
+    fn question(&self) -> Question {
+        self.questions.recv_timeout(PATIENCE).unwrap()
     }
 
     /// The first run ends, and the chain with it, once each run it called
@@ -504,28 +514,155 @@ fn a_turn_s_text_is_its_last_64_kib_cut_where_a_character_starts() {
     chain.end();
 }
 
-/// No one answers a called run's questions yet, so each is cancelled.
+/// The options that a harness offers: each kind, with its name as its ID,
+/// the ones that always apply first.
+fn offered() -> Vec<PermissionOption> {
+    let option = |kind: OptionKind| PermissionOption {
+        id: kind.name().to_owned(),
+        name: kind.name().to_owned(),
+        kind,
+    };
+    let kinds = [
+        OptionKind::AllowAlways,
+        OptionKind::AllowOnce,
+        OptionKind::RejectAlways,
+        OptionKind::RejectOnce,
+    ];
+    kinds.into_iter().map(option).collect()
+}
+
+/// The run's guest asks a question whose ID is `id`, about `title`, with
+/// `options`.
+fn ask(run: &FakeRun, id: &str, title: &str, options: &[PermissionOption]) {
+    let options: Vec<Json> = (options.iter())
+        .map(|option| {
+            json!({"optionId": option.id, "name": option.name, "kind": option.kind.name()})
+        })
+        .collect();
+    run.guest(json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": run.name(),
+            "toolCall": {"toolCallId": "c1", "title": title},
+            "options": options,
+        },
+    }));
+}
+
+/// The answer to the question with this ID, with the option `chosen`.
+fn selected(id: &str, chosen: &str) -> Json {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {"outcome": {"outcome": "selected", "optionId": chosen}},
+    })
+}
+
+// spec(Agents calling agents): Approvals for a called run, such as a share that now resolves somewhere new or a request under `MODE ask`, go to you, never to the calling agent (see [Grants](#grants) and [MODE](#mode)).
+// spec(MODE): A run that another agent started sends its requests to whoever started the first run in the chain, never to the calling agent.
+// spec(Agents calling agents): It gets the options that the run offers, and its choice goes back to the run.
 #[test]
-fn a_called_run_s_question_is_answered_as_cancelled() {
+fn a_called_run_s_question_goes_to_whoever_started_the_first_run_and_comes_back_answered() {
+    let fake = store(&[("boss", &[]), ("helper", &["deep"]), ("deep", &[])]);
+    let mut chain = Chain::serve(&fake, &["helper"]);
+    chain.call(1, start("helper", "go"));
+    let (_, helper) = fake.run(0);
+    let (prompt, _) = prompted(&helper, 0);
+
+    // The question, as the guest wrote it, names the run and its agent, and
+    // the caller, `first`, gets nothing of it.
+    let title = "Run `rm -rf /`\n\u{202e}";
+    ask(&helper, "q1", title, &offered());
+    let question = chain.question();
+    assert_eq!(
+        (question.agent.as_str(), question.run.as_str()),
+        ("helper", helper.name())
+    );
+    assert_eq!(question.title.as_deref(), Some(title));
+    assert_eq!(question.options, offered());
+    assert!(!chain.answered(1));
+    assert_eq!(helper.sent_count(), 1);
+    question.answer(Outcome::Selected("allow_always".into()));
+    assert_eq!(helper.sent(1), selected("q1", "allow_always"));
+
+    // A question of a run that a called run started goes the same way.
+    helper.call(1, start("deep", "go"));
+    let (_, deep) = fake.run(1);
+    ask(&deep, "q2", "deep asks", &offered());
+    let question = chain.question();
+    assert_eq!(
+        (question.agent.as_str(), question.run.as_str()),
+        ("deep", deep.name())
+    );
+    question.answer(Outcome::Cancelled);
+    let cancelled =
+        json!({"jsonrpc": "2.0", "id": "q2", "result": {"outcome": {"outcome": "cancelled"}}});
+    assert_eq!(deep.sent(1), cancelled);
+
+    end_turn(&helper, prompt, "end_turn");
+    chain.answer(1);
+    chain.end();
+}
+
+/// Yes picks the option that allows once, or else always, and no the one
+/// that rejects once, or else always. A question that is dropped says no,
+/// and one with no such option is cancelled.
+// spec(Agents calling agents): On a terminal, `y` or `Y` picks the run's option that allows once, or else the one that allows always, and any other key picks the one that rejects once, or else always.
+// spec(Agents calling agents): A question that is denied picks that one too, and a question with no such option is cancelled.
+#[test]
+fn a_called_run_s_question_answered_yes_or_no_picks_one_of_its_options() {
     let fake = store(&[("boss", &[]), ("helper", &[])]);
     let mut chain = Chain::serve(&fake, &["helper"]);
     chain.call(1, start("helper", "go"));
     let (_, helper) = fake.run(0);
     let (prompt, _) = prompted(&helper, 0);
-    let asked = json!({
-        "jsonrpc": "2.0",
-        "id": "q1",
-        "method": "session/request_permission",
-        "params": {
-            "sessionId": "helper1",
-            "toolCall": {"toolCallId": "c1"},
-            "options": [{"optionId": "yes", "name": "Yes", "kind": "allow_once"}],
-        },
-    });
-    helper.guest(asked);
-    let cancelled: Json =
-        json!({"jsonrpc": "2.0", "id": "q1", "result": {"outcome": {"outcome": "cancelled"}}});
-    assert_eq!(helper.sent(1), cancelled);
+    let always: Vec<PermissionOption> = (offered().into_iter())
+        .filter(|option| {
+            matches!(
+                option.kind,
+                OptionKind::AllowAlways | OptionKind::RejectAlways
+            )
+        })
+        .collect();
+    let answers: [(&str, &[PermissionOption], Option<bool>, Json); 6] = [
+        ("y", &offered(), Some(true), selected("y", "allow_once")),
+        ("n", &offered(), Some(false), selected("n", "reject_once")),
+        (
+            "dropped",
+            &offered(),
+            None,
+            selected("dropped", "reject_once"),
+        ),
+        (
+            "y always",
+            &always,
+            Some(true),
+            selected("y always", "allow_always"),
+        ),
+        (
+            "n always",
+            &always,
+            Some(false),
+            selected("n always", "reject_always"),
+        ),
+        (
+            "none",
+            &[],
+            Some(true),
+            json!({"jsonrpc": "2.0", "id": "none", "result": {"outcome": {"outcome": "cancelled"}}}),
+        ),
+    ];
+    for (n, (id, options, yes, answer)) in answers.into_iter().enumerate() {
+        ask(&helper, id, "asks", options);
+        let question = chain.question();
+        match yes {
+            Some(yes) => question.answer_yes(yes),
+            None => drop(question),
+        }
+        assert_eq!(helper.sent(n + 1), answer);
+    }
     end_turn(&helper, prompt, "end_turn");
     chain.answer(1);
     chain.end();

@@ -10,15 +10,17 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::thread;
+use std::os::unix::fs::symlink;
+use std::thread::{self, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
-use extensions::json::{self, Value};
-use t1::client::{Client, LINE_WAIT, at, editor, ended, ps};
+use agentfile::{print_argument, printable};
+use extensions::json::{self, Layout, Value};
+use t1::client::{Client, LINE_WAIT, at, editor, ended, ps, runs_of};
 use t1::os;
 use t1::report::{array, seen, string};
 use t1::scratch::Scratch;
-use t1::server;
+use t1::server::{self, turn};
 
 /// How long each `ap` that the check runs may take, `ap acp` too, which
 /// runs for the whole check: a guard against a hang, far past the slowest
@@ -86,24 +88,6 @@ fn called(updates: &[Value]) -> Vec<(String, String)> {
     said
 }
 
-/// A turn's result, as `start_agent`, `message_agent`, and `wait_agent`
-/// give it: the run, the stop reason, and the text.
-fn turn(result: &str) -> (String, Option<String>, String) {
-    let turn = json::parse(result).unwrap_or_else(|| panic!("{result}"));
-    let field = |name: &str| turn.get(name).unwrap_or_else(|| panic!("{result}"));
-    let text = |value: &Value| {
-        value
-            .as_str()
-            .unwrap_or_else(|| panic!("{result}"))
-            .to_owned()
-    };
-    let stop = match field("stop") {
-        Value::Null => None,
-        stop => Some(text(stop)),
-    };
-    (text(field("run")), stop, text(field("text")))
-}
-
 /// Calls `tool` with `arguments` from inside the run `run`, and returns the
 /// text of a result that isn't an error.
 fn answered(scratch: &Scratch, run: &str, tool: &str, arguments: &str) -> String {
@@ -120,15 +104,21 @@ fn refused(scratch: &Scratch, run: &str, tool: &str, arguments: &str) -> String 
     text
 }
 
-/// Starts a run of `agent` from inside the run `run`, with `prompt`, and
-/// returns the called run's name once its first turn has ended.
-fn start(scratch: &Scratch, run: &str, agent: &str, prompt: &str) -> String {
+/// `start_agent` from inside the run `run`, of `agent` with `prompt`, which
+/// returns the text of its result once the called run's first turn ends.
+fn start_agent(scratch: &Scratch, run: &str, agent: &str, prompt: &str) -> String {
     let arguments = format!(
         r#"{{"agent":{},"prompt":{}}}"#,
         json::string(agent),
         json::string(prompt)
     );
-    let (called, stop, _) = turn(&answered(scratch, run, "start_agent", &arguments));
+    answered(scratch, run, "start_agent", &arguments)
+}
+
+/// Starts a run of `agent` from inside the run `run`, with `prompt`, and
+/// returns the called run's name once its first turn has ended.
+fn start(scratch: &Scratch, run: &str, agent: &str, prompt: &str) -> String {
+    let (called, stop, _) = turn(&start_agent(scratch, run, agent, prompt));
     assert_eq!(stop.as_deref(), Some("end_turn"));
     called
 }
@@ -143,13 +133,6 @@ fn naming(run: &str, prompt: Option<&str>) -> String {
             json::string(prompt)
         ),
     }
-}
-
-/// The names of the active runs of `agent`, as `ap ps` lists them.
-fn runs_of(scratch: &Scratch, agent: &str) -> Vec<String> {
-    let rows = ps(scratch, false);
-    let rows = rows.iter().filter(|row| row[1] == agent);
-    rows.map(|row| row[0].clone()).collect()
 }
 
 /// The label of a prompt from the run `run` of `agent`, and the blank line
@@ -453,4 +436,140 @@ fn await_another_run(scratch: &Scratch, agent: &str, known: &[String]) -> String
         )]
         thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// The question that the client got about the session `session`, once it
+/// got one, while `call` waits for the question's answer. The fake client
+/// reads what `ap acp` sends only while it waits for an answer of its own,
+/// so this asks for the runs until the question comes before their answer.
+fn question(client: &mut Client, session: &str, call: &ScopedJoinHandle<'_, String>) -> Value {
+    let deadline = Instant::now() + LINE_WAIT;
+    loop {
+        let (before, _) = client.request("_ap/runs", "{}");
+        let asks = |message: &Value| {
+            at(message, &["method"]).as_deref() == Some("session/request_permission")
+        };
+        if let Some(asked) = before.into_iter().find(asks) {
+            let about = at(&asked, &["params", "sessionId"]);
+            assert_eq!(about.as_deref(), Some(session), "{asked:?}");
+            return asked;
+        }
+        assert!(!call.is_finished(), "the call ended, and no question came");
+        assert!(Instant::now() < deadline, "no question came");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The run of `agent` that `question`'s title names, and what the title
+/// says it asks after that.
+fn asks(question: &Value, agent: &str) -> (String, String) {
+    let title = at(question, &["params", "toolCall", "title"]);
+    let title = title.unwrap_or_else(|| panic!("{question:?}"));
+    let named = format!("ap: approve for agent {agent}, run ");
+    let rest = title
+        .strip_prefix(&named)
+        .unwrap_or_else(|| panic!("{title}"));
+    let (run, asked) = rest.split_once("? ").unwrap_or_else(|| panic!("{title}"));
+    (run.to_owned(), asked.to_owned())
+}
+
+/// The options that `question` offers, as one line of JSON.
+fn options(question: &Value) -> String {
+    let options = question
+        .get("params")
+        .and_then(|params| params.get("options"));
+    json::text(
+        options.unwrap_or_else(|| panic!("{question:?}")),
+        Layout::Compact,
+    )
+}
+
+// spec(Agents calling agents): Approvals for a called run, such as a share that now resolves somewhere new or a request under `MODE ask`, go to you, never to the calling agent (see [Grants](#grants) and [MODE](#mode)).
+// spec(Agents calling agents): When the chain's first run is a session, its client gets a called run's questions, in the first run's session, with a tool call of `ap`'s own whose title names the called agent and its run (see [Questions](#questions)).
+// spec(Agents calling agents): One question is open at a time, and a called run's question that arrives while one is open is denied.
+// spec(Grants): When it needs approval, `ap` asks you, on the terminal or control API client that started the first run, never the calling agent.
+// spec(MODE): A run that another agent started sends its requests to whoever started the first run in the chain, never to the calling agent.
+// spec(Agents calling agents): A called run's question names its agent and run as `ap: approve for agent <agent>, run <run>?`, and shows the run's own title after it, escaped as approval prompts are.
+// spec(Agents calling agents): It gets the options that the run offers, and its choice goes back to the run.
+#[test]
+fn a_called_run_s_questions_go_to_the_first_run_s_client_and_never_to_the_caller() {
+    let scratch = scratch("questions");
+    scratch.build("boss", &agentfile("POLICY +helper\nPOLICY +sharing\n"));
+    scratch.build("helper", &agentfile("MODE ask\n"));
+    let context = scratch.root.join("sharing");
+    fs::create_dir_all(context.join("data")).unwrap();
+    scratch.build("sharing", &agentfile("SHARE data /data\n"));
+    // Once `sharing` is built, `data` becomes a link to a directory outside
+    // its build context, which you haven't approved.
+    let elsewhere = scratch.root.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("seen.txt"), "from elsewhere\n").unwrap();
+    fs::remove_dir(context.join("data")).unwrap();
+    symlink(&elsewhere, context.join("data")).unwrap();
+    let mut client = editor_of_boss(&scratch);
+    let boss = first_run(&scratch, &mut client);
+
+    thread::scope(|scope| {
+        // `helper`'s harness asks before it takes a step, as `MODE ask`
+        // has it ask. The question reaches the client of `boss`'s session,
+        // in that session, with a tool call of `ap`'s own, and the options
+        // that the harness offers. `boss` called, and gets no question.
+        let first = scope.spawn(|| start_agent(&scratch, &boss, "helper", "ask may I?"));
+        let asked = question(&mut client, &boss, &first);
+        let (run, what) = asks(&asked, "helper");
+        assert_eq!(what, "ask may I?");
+        assert_eq!(runs_of(&scratch, "helper"), std::slice::from_ref(&run));
+        let call = at(&asked, &["params", "toolCall", "toolCallId"]).unwrap();
+        assert!(call.starts_with("ap-"), "{asked:?}");
+        assert_eq!(
+            options(&asked),
+            r#"[{"optionId":"allow_once","name":"Allow","kind":"allow_once"},{"optionId":"reject_once","name":"Reject","kind":"reject_once"}]"#
+        );
+
+        // While it is open, another called run's question is denied, so
+        // that run's turn goes on without an answer from you.
+        let (second, stop, _) = turn(&start_agent(&scratch, &boss, "helper", "ask again?"));
+        assert_eq!(stop.as_deref(), Some("end_turn"));
+        assert_ne!(second, run);
+        assert!(!first.is_finished());
+
+        // The client's answer reaches the run that asked, and its turn ends.
+        client.choose(&asked, "allow_once");
+        let (called, stop, _) = turn(&first.join().unwrap());
+        assert_eq!(
+            (called.as_str(), stop.as_deref()),
+            (run.as_str(), Some("end_turn"))
+        );
+
+        // `sharing`'s share now resolves somewhere new, so its run asks in
+        // its first turn, before its VM starts, as a session's run does.
+        let started = scope.spawn(|| start_agent(&scratch, &boss, "sharing", "put made.txt x"));
+        let asked = question(&mut client, &boss, &started);
+        let (run, what) = asks(&asked, "sharing");
+        let agentfile = print_argument(context.join("Agentfile").to_str().unwrap());
+        let grant = format!("PATH {}", print_argument(elsewhere.to_str().unwrap()));
+        let grants =
+            format!("{agentfile} asks for more than you approved:\n  {grant}\nApprove them?");
+        assert_eq!(what, printable(&grants));
+        assert_eq!(
+            options(&asked),
+            r#"[{"optionId":"yes","name":"Yes","kind":"allow_always"},{"optionId":"no","name":"No","kind":"reject_once"}]"#
+        );
+        assert_eq!(runs_of(&scratch, "sharing"), Vec::<String>::new());
+        client.choose(&asked, "yes");
+        let (called, stop, _) = turn(&started.join().unwrap());
+        assert_eq!(
+            (called.as_str(), stop.as_deref()),
+            (run.as_str(), Some("end_turn"))
+        );
+        let seen = scratch.ap(&["exec", &run, "cat", "/data/seen.txt"]);
+        assert_eq!(seen.stdout, b"from elsewhere\n", "{seen:?}");
+    });
+
+    client.hang_up();
+    assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
 }

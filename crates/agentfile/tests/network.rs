@@ -3,7 +3,9 @@
 
 use std::net::IpAddr;
 
-use agentfile::{Destination, Error, Network, NetworkRule, Policy, Scheme, Sign, parse};
+use agentfile::{
+    Destination, Error, INSTRUCTIONS, Network, NetworkRule, Phase, Policy, Scheme, Sign, parse,
+};
 
 /// Parses `lines` after an `AGENT` line, and returns its network rules.
 fn network_of(lines: &str) -> Network {
@@ -546,6 +548,20 @@ fn policy_bare_rules_that_disagree_are_an_error() {
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0].line, 3, "{errors:?}");
     assert!(errors[0].message.contains("line 2"), "{errors:?}");
+}
+
+// spec(Overview): | [`POLICY`](#policy) | run | yes | Choose which other agents this agent may call. |
+#[test]
+fn policy_is_a_run_instruction_that_can_repeat() {
+    let definition = INSTRUCTIONS.iter().find(|d| d.name == "POLICY").unwrap();
+    assert_eq!(definition.phase, Phase::Run);
+    assert!(definition.repeatable);
+    // Each line chooses another agent that this one may call, or may not.
+    let policy = policy_of("POLICY +reviewer\nPOLICY +tester\nPOLICY -stranger\n");
+    assert!(policy.allows("reviewer"));
+    assert!(policy.allows("tester"));
+    assert!(!policy.allows("stranger"));
+    assert!(!policy.allows("writer"));
 }
 
 #[test]

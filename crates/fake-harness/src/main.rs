@@ -66,8 +66,9 @@
 //! - `ask <text>` asks a session's client for a permission, with
 //!   `session/request_permission`, which offers to allow it once or to
 //!   reject it once, and prints `allowed <text>` or `rejected <text>`, as
-//!   the client answers. Outside a session it fails, because nothing can
-//!   answer.
+//!   the client answers. Outside a session nothing can answer, so it
+//!   prints `rejected <text>`, as Claude Code's print mode denies a call
+//!   that needs your approval.
 //! - `request <method> <params>` sends a session's client a request for
 //!   `<method>` with `<params>`, a JSON value, and prints `answered`, the
 //!   method, and its result, or `refused`, the method, and its error, as
@@ -79,7 +80,10 @@
 //! In a terminal, as an interactive harness is, its report has the
 //! terminal's size, and before it exits it answers each line typed: `size`
 //! with the size again, and anything else with the line itself, unescaped.
-//! The end of input, or `exit`, stops it.
+//! `ask <text>` asks there instead, as the harness's own interface would:
+//! it writes `<text> [y/N] `, and prints `allowed <text>` when the next line
+//! typed is `y`, or else `rejected <text>`. The end of input, or `exit`,
+//! stops it.
 //!
 //! Started in the structured mode of the harness it stands in for, it takes
 //! its prompts there instead. With Codex's `app-server` among its arguments
@@ -246,18 +250,28 @@ fn report(arguments: &[String], prompt: Option<&str>) -> String {
     )
 }
 
-/// Answers each line typed, until `exit` or the end of input.
+/// Answers each line typed, until `exit` or the end of input. `ask <text>`
+/// asks on the terminal, and the next line typed answers it.
 fn answer() {
     let mut stdout = io::stdout();
-    for line in io::stdin().lock().lines() {
-        let Ok(line) = line else {
-            return;
-        };
+    let mut lines = io::stdin().lock().lines();
+    while let Some(Ok(line)) = lines.next() {
         let line = line.trim_end_matches('\r');
-        let answer = match line {
-            "exit" => return,
-            "size" => format!("size {}", size()),
-            line => format!("typed {line}"),
+        let answer = match line.strip_prefix("ask ") {
+            _ if line == "exit" => return,
+            _ if line == "size" => format!("size {}", size()),
+            Some(text) if !text.is_empty() => {
+                let _ = write!(stdout, "{text} [y/N] ");
+                let _ = stdout.flush();
+                let Some(Ok(reply)) = lines.next() else {
+                    return;
+                };
+                match reply.trim_end_matches('\r') {
+                    "y" => format!("allowed {text}"),
+                    _ => format!("rejected {text}"),
+                }
+            }
+            _ => format!("typed {line}"),
         };
         let _ = writeln!(stdout, "{answer}");
         let _ = stdout.flush();

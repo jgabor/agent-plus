@@ -1,0 +1,160 @@
+//! The fake client, in place of a tool of yours or an editor, for the checks
+//! of the control API, and what those checks read of what it got.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
+
+use extensions::json::{self, Value};
+
+use crate::scratch::Scratch;
+use crate::started::Started;
+
+/// How long a check waits for the client's next line: a guard against a
+/// hang, far past the slowest boot and turn seen.
+pub const LINE_WAIT: Duration = Duration::from_secs(180);
+
+/// The fake client, which reads its script from the check, and whose lines
+/// come through a channel, so that the check waits for each with a guard
+/// against a hang. Each line it got is one JSON-RPC message, or the check
+/// fails.
+pub struct Client {
+    process: Started,
+    script: Option<ChildStdin>,
+    lines: Receiver<String>,
+    sent: i64,
+}
+
+impl Client {
+    /// The client that `command` starts, once it has sent `initialize`, and
+    /// read its answer.
+    pub fn start(command: &mut Command) -> Client {
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut process = Started(command.spawn().unwrap());
+        let script = process.0.stdin.take();
+        let stdout = BufReader::new(process.0.stdout.take().unwrap());
+        let (lines, received) = mpsc::channel();
+        thread::spawn(move || {
+            for line in stdout.lines() {
+                if lines.send(line.unwrap()).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut client = Client {
+            process,
+            script,
+            lines: received,
+            sent: 0,
+        };
+        client.request("initialize", r#"{"protocolVersion":1}"#);
+        client
+    }
+
+    /// Has the client send a request for `method` with `params`, and
+    /// returns what it got before the answer, and the answer. In `params`,
+    /// `{session}` is the ID of the last session that the client started.
+    pub fn request(&mut self, method: &str, params: &str) -> (Vec<Value>, Value) {
+        self.sent += 1;
+        let script = self.script.as_mut().unwrap();
+        writeln!(
+            script,
+            r#"{{"jsonrpc":"2.0","id":{},"method":"{method}","params":{params}}}"#,
+            self.sent
+        )
+        .unwrap();
+        let mut before = Vec::new();
+        loop {
+            let line = self.lines.recv_timeout(LINE_WAIT).expect("the next line");
+            let message = message(&line);
+            let id = Value::Number(self.sent.to_string());
+            if message.get("id") == Some(&id) && message.get("method").is_none() {
+                return (before, message);
+            }
+            before.push(message);
+        }
+    }
+
+    /// Starts a session of `agent` in `cwd`, and returns its ID.
+    pub fn new_session(&mut self, agent: &str, cwd: &Path) -> String {
+        let params = format!(
+            r#"{{"cwd":{},"mcpServers":[],"_meta":{{"ap/agent":{}}}}}"#,
+            json::string(cwd.to_str().unwrap()),
+            json::string(agent),
+        );
+        let (_, answer) = self.request("session/new", &params);
+        at(&answer, &["result", "sessionId"]).unwrap_or_else(|| panic!("{answer:?}"))
+    }
+
+    /// Takes a turn of the last session that the client started, with
+    /// `text`, and returns its updates, once it has ended with `end_turn`.
+    pub fn turn(&mut self, text: &str) -> Vec<Value> {
+        let prompt = format!(
+            r#"{{"sessionId":"{{session}}","prompt":[{{"type":"text","text":{}}}]}}"#,
+            json::string(text)
+        );
+        let (updates, answer) = self.request("session/prompt", &prompt);
+        assert_eq!(
+            at(&answer, &["result", "stopReason"]).as_deref(),
+            Some("end_turn"),
+            "{answer:?}"
+        );
+        updates
+    }
+
+    /// Ends the client's script, which ends what it sends, and waits for it
+    /// to exit, which it does once the other side hangs up, with status 0.
+    pub fn hang_up(mut self) {
+        drop(self.script.take());
+        // Its output ends as it exits.
+        loop {
+            match self.lines.recv_timeout(LINE_WAIT) {
+                Ok(line) => drop(message(&line)),
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => panic!("the client didn't exit"),
+            }
+        }
+        let status = self.process.0.wait().unwrap();
+        assert_eq!(status.code(), Some(0), "{status:?}");
+    }
+}
+
+/// `line`, which must be one JSON-RPC message.
+fn message(line: &str) -> Value {
+    let message = json::parse(line).unwrap_or_else(|| panic!("not JSON: {line}"));
+    let version = message.get("jsonrpc").and_then(Value::as_str);
+    assert_eq!(version, Some("2.0"), "not JSON-RPC: {line}");
+    message
+}
+
+/// The string at `path` in `value`.
+pub fn at(value: &Value, path: &[&str]) -> Option<String> {
+    let found = path.iter().try_fold(value, |value, name| value.get(name))?;
+    found.as_str().map(str::to_owned)
+}
+
+/// The fake harness's report, which is the first update of each of its
+/// turns, as the agent's text.
+pub fn report(updates: &[Value]) -> String {
+    at(&updates[0], &["params", "update", "content", "text"]).unwrap()
+}
+
+/// The `result` of `answer`, as one line of JSON.
+pub fn result(answer: &Value) -> String {
+    let result = answer.get("result").unwrap_or_else(|| panic!("{answer:?}"));
+    json::line(result).unwrap()
+}
+
+/// The rows that `ap ps` lists, each split into its columns, with the runs
+/// that ended too if `all`.
+pub fn ps(scratch: &Scratch, all: bool) -> Vec<Vec<String>> {
+    let listed = scratch.ap(if all { &["ps", "-a"] } else { &["ps"] });
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    let stdout = String::from_utf8(listed.stdout).unwrap();
+    (stdout.lines().skip(1))
+        .map(|row| row.split_whitespace().map(str::to_owned).collect())
+        .collect()
+}

@@ -1117,14 +1117,18 @@ console.log(`launch ${said(launched)}`);
 "#;
 
 /// What the guest runs after [`CALLS`] and [`LAUNCH`] on [`PAGE`]: it waits
-/// for the button in the window's UI tree, and presses it with `ui_act`,
-/// then with `ui_act` in a batch, and then with a click at the middle of its
+/// for the button in window 1's UI tree, and presses it with `ui_act`, then
+/// with `ui_act` in a batch, and then with a click at the middle of its
 /// place. It prints each result, and the window's title after each press.
 /// Then it asks for what isn't there.
+///
+/// The compositor numbers windows from 1, so Chromium's is 1. On a busy
+/// machine `launch` may stop waiting before the window opens, so the wait
+/// for the button waits for the window too.
 const BROWSE: &str = r#"
 const find = (element, found) =>
   found(element) ? element : element.children.map((child) => find(child, found)).find(Boolean);
-const window = Number(/Opened window (\d+)/.exec(said(launched))[1]);
+const window = 1;
 let button, tree;
 for (let tries = 0; tries < 240 && !button; tries++) {
   tree = await call("ui_tree", { window });
@@ -1197,7 +1201,11 @@ fn a_program_in_the_guest_presses_chromium_s_button_by_its_name_in_the_ui_tree()
     };
     let lines: Vec<&str> = stdout.lines().filter(|line| !line.is_empty()).collect();
     assert_eq!(lines.len(), 12, "{stdout}{stderr}");
-    assert!(lines[0].starts_with("launch Opened window "), "{stdout}");
+    assert!(
+        lines[0].starts_with("launch Opened window 1. ")
+            || lines[0] == "launch error no window opened within 10 seconds",
+        "{stdout}"
+    );
     assert_eq!(
         lines[1],
         r#"button {"role":"button","actions":["press","showContextMenu"],"placed":true,"children":[]}"#

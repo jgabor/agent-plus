@@ -1843,6 +1843,7 @@ const TARGETS: [Target; 40] = [
             "file:///a%FF",
             "file://server/a",
             "file:a",
+            "file:///home/me/a b/é.md",
         ],
         words: &[
             "file:",
@@ -2788,13 +2789,21 @@ fn callback_input(input: &str) -> bool {
 /// Whether `ours`, the host path that `ap` reads from `uri`, a link that a
 /// client sent, is the one iri-string reads: the path of a `file:` URI with
 /// no host but `localhost`, which starts with `/`, with each escape decoded.
-/// A path that decodes to bytes that aren't UTF-8 is none. Where iri-string
-/// refuses `uri`, `ap` may still read a path from text that no URI holds,
-/// such as a space, but never past a broken escape in the path.
+/// A path that decodes to bytes that aren't UTF-8 is none. Text that no URI
+/// holds, such as a space, reads as its escape would. Where iri-string
+/// refuses `uri` even so, `ap` never reads past a broken escape in the path.
 fn same_file_path(uri: &str, ours: Option<&str>) {
     use iri_string::percent_encode::decode::decode_whatwg_bytes;
     use iri_string::types::UriReferenceStr;
-    let Ok(parsed) = UriReferenceStr::new(uri) else {
+    // RFC 3986 allows these in a URI, and `%` starts an escape.
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&b);
+    let escaped: String = (uri.bytes())
+        .map(|b| match allowed(b) {
+            true => char::from(b).to_string(),
+            false => format!("%{b:02X}"),
+        })
+        .collect();
+    let Ok(parsed) = UriReferenceStr::new(&escaped) else {
         let path = uri.split(['?', '#']).next().unwrap_or_default();
         let broken = path.match_indices('%').any(|(at, _)| {
             let hex = path.as_bytes().get(at + 1..at + 3);
@@ -7204,7 +7213,9 @@ mod tests {
     #[test]
     fn the_file_link_corpus_reads_as_iri_string_reads_it() {
         let target = TARGETS.iter().find(|target| target.name == "file-link");
-        let read: Vec<Option<String>> = (target.unwrap().corpus.iter())
+        let target = target.unwrap();
+        target.corpus.iter().for_each(|uri| (target.check)(uri));
+        let read: Vec<Option<String>> = (target.corpus.iter())
             .map(|uri| control::file_path(uri))
             .collect();
         let path = |path: &str| Some(path.to_string());
@@ -7220,8 +7231,15 @@ mod tests {
                 None,
                 None,
                 None,
+                path("/home/me/a b/é.md"),
             ]
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "iri-string")]
+    fn a_file_path_read_from_a_host_with_a_space_is_found() {
+        same_file_path("file://my host/a", Some("/a"));
     }
 
     #[test]

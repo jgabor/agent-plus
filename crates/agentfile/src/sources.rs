@@ -455,7 +455,7 @@ fn host_of(authority: &str) -> &str {
 /// Decodes the `%XX` escapes in a part of a URL, the URL `text`.
 fn decode(text: &str, part: &str) -> Result<String, String> {
     percent_decoded(part)
-        .ok_or_else(|| format!("a URL has an escape that isn't valid UTF-8, in `{text}`"))
+        .ok_or_else(|| format!("a URL has a broken escape, or one that isn't UTF-8, in `{text}`"))
 }
 
 /// `part`, a part of a URL, with each escape of `%` and two hex digits

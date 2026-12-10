@@ -838,9 +838,14 @@ pub fn file_path(uri: &str) -> Option<String> {
     agentfile::percent_decoded(path)
 }
 
-/// The guest path of `path`, a host path, as [`across`] gives it.
+/// The guest path of `path`, a host path, as [`across`] gives it. The path
+/// of a directory that ends with `/` keeps it.
 fn guest_path(path: &str, shares: &[Share]) -> Option<String> {
-    across(path, shares, |share| (&share.host, &share.guest))
+    let (path, slash) = match path.strip_suffix('/') {
+        Some(directory) if !directory.is_empty() => (directory, "/"),
+        _ => (path, ""),
+    };
+    across(path, shares, |share| (&share.host, &share.guest)).map(|guest| guest + slash)
 }
 
 /// `update`, with each file's guest path made its host path, and with no file

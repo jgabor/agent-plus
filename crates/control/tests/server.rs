@@ -1094,6 +1094,10 @@ fn a_link_to_a_file_inside_a_share_reaches_the_run_as_its_guest_path() {
         ),
         ("file:///home/me/my%20project", "/home/agent/my project"),
         (
+            "file:///home/me/my%20project/src/",
+            "/home/agent/my project/src/",
+        ),
+        (
             "file:///home/me/my%20project/caf%C3%A9.md",
             "/home/agent/my project/café.md",
         ),

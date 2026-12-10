@@ -1790,7 +1790,11 @@ fn a_build_stops_at_the_night_s_limit_and_keeps_the_warm_sandbox_from_before() {
     assert_eq!(output.status.code(), Some(1), "{said}");
     let comment = repo.comment();
     assert_eq!(check_state(&comment, "sandbox"), "fail", "{comment}");
-    assert_stopped_at_the_limit(&said);
+    let why = "nightly: the warm sandbox stays as it was, because ";
+    let stopped = said
+        .lines()
+        .any(|line| line.starts_with(why) && line.ends_with("the night's limit"));
+    assert!(stopped, "{said}");
     // A busy machine can leave the build no time to make a sandbox at all.
     assert_eq!(repo.read_bin("sandboxes"), SANDBOXES.trim_end());
     let calls = repo.boat_calls();
@@ -1825,7 +1829,12 @@ fn a_call_to_boat_that_hangs_leaves_the_build_behind_at_the_night_s_limit() {
     assert_eq!(output.status.code(), Some(1), "{said}");
     let comment = repo.comment();
     assert_eq!(check_state(&comment, "sandbox"), "fail", "{comment}");
-    assert_stopped_at_the_limit(&said);
+    let why = if made {
+        "nightly: the warm sandbox's build ran into the night's limit"
+    } else {
+        "nightly: the warm sandbox stays as it was, because no time is left before the night's limit"
+    };
+    assert!(said.lines().any(|line| line == why), "{said}");
     // The night left the build behind, as a kill does.
     assert!(
         !calls
@@ -1841,17 +1850,6 @@ fn a_call_to_boat_that_hangs_leaves_the_build_behind_at_the_night_s_limit() {
     let sandboxes = format!("{SANDBOXES}{left}");
     assert_eq!(repo.read_bin("sandboxes"), sandboxes.trim_end());
     assert_forks(&repo, "bx_warm");
-}
-
-/// Asserts that the night's log says that the warm sandbox stays as it was,
-/// because its build ran into the night's limit.
-#[track_caller]
-fn assert_stopped_at_the_limit(said: &str) {
-    let why = "nightly: the warm sandbox stays as it was, because ";
-    let stopped = said
-        .lines()
-        .any(|line| line.starts_with(why) && line.ends_with("the night's limit"));
-    assert!(stopped, "{said}");
 }
 
 #[cfg(target_os = "linux")]

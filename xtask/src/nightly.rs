@@ -104,9 +104,9 @@ pub fn run() -> Result<Verdict, Problem> {
     let left = deadline.limit(u64::MAX).unwrap_or(0) + limit::STOP_SECONDS;
     let warmed = match building.recv_timeout(Duration::from_secs(left)) {
         Ok(warmed) => warmed,
+        // What it left behind may still finish before the job ends.
         Err(RecvTimeoutError::Timeout) => Err(Problem(
-            "the warm sandbox stays as it was, because its build ran into the night's limit"
-                .to_string(),
+            "the warm sandbox's build ran into the night's limit".to_string(),
         )),
         Err(RecvTimeoutError::Disconnected) => {
             Err(Problem("the warm sandbox's build panicked".to_string()))

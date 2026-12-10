@@ -1,13 +1,16 @@
 //! The guest's built-in MCP server, which SPEC.md's `Agents calling agents`
-//! names. In a boot with a desktop, the init serves it on [`PORT`] of the
-//! guest's loopback, over MCP's streamable HTTP transport, at [`PATH`]. It
-//! gives the computer-use tools that SPEC.md's `OS` tables name, and carries
-//! out each pixel-level one through the host, and asks the compositor for
-//! the rest, as [`carry_out`] says. `launch` starts its program as the
-//! [`Launch`] it is given says, before it asks the compositor for the
-//! program's first window, and stops waiting for it once the program, and
-//! every process in its group, has ended. `batch` calls the other tools in
-//! turn, as [`batch`] says.
+//! names. In a boot with a desktop, or whose agent may call an agent, the
+//! init serves it on [`PORT`] of the guest's loopback, over MCP's streamable
+//! HTTP transport, at [`PATH`], with the tools that the boot has, as
+//! [`Offered`] says. An agent that may call an agent gets the tools that call
+//! one, which the host carries out, as [`call_host`] says. A boot with a
+//! desktop gets the computer-use tools that SPEC.md's `OS` tables name, and
+//! the server carries out each pixel-level one through the host, and asks the
+//! compositor for the rest, as [`carry_out`] says. `launch` starts its
+//! program as the [`Launch`] it is given says, before it asks the compositor
+//! for the program's first window, and stops waiting for it once the
+//! program, and every process in its group, has ended. `batch` calls the
+//! other tools in turn, as [`batch`] says.
 //!
 //! Any program in the guest can send it anything, so the reader is strict
 //! and bounded. A request is an HTTP/1.1 `POST` to [`PATH`], with a head of
@@ -28,8 +31,8 @@
 use crate::agent::{self, DISPLAY, RUNTIME_DIRECTORY};
 use crate::linux;
 use crate::protocol::{
-    Button, COMPUTER_PORT, Computer, FromCompositor, LAUNCH_WAIT, MAX_TEXT, Point, ToCompositor,
-    ToGuest, ToHost, Window,
+    Button, CALL_PORT, COMPUTER_PORT, Call, Computer, FromCompositor, LAUNCH_WAIT, MAX_PROMPT,
+    MAX_TEXT, Point, ProtocolError, ToCompositor, ToGuest, ToHost, Window, is_name,
 };
 use acp::{Envelope, Error, Id};
 use base64::Engine;
@@ -60,8 +63,10 @@ pub const NAME: &str = "ap";
 /// The most bytes a request's head may take.
 pub const MAX_HEAD: usize = 8 * 1024;
 /// The most bytes a request's body may take. It holds the longest key names
-/// or text a tool takes, [`MAX_TEXT`] bytes, at six bytes to each one as
-/// JSON escapes it, and room for the rest of the message.
+/// or text a computer-use tool takes, [`MAX_TEXT`] bytes, at six bytes to
+/// each one as JSON escapes it, and room for the rest of the message. It
+/// holds the longest prompt a call takes, [`MAX_PROMPT`] bytes, too, unless
+/// JSON escapes most of them.
 pub const MAX_BODY: usize = 64 * 1024;
 /// The most connections the server holds at once. It answers one past that
 /// with 503, and closes it.
@@ -94,10 +99,42 @@ const HEADERS: usize = 32;
 /// for another gets the newest.
 const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
-/// What `tools/list` answers: each computer-use tool in SPEC.md's `OS`
-/// tables that the server has, with its arguments.
-const TOOLS: &str = concat!(
-    r#"{"tools":["#,
+/// Each tool that calls an agent, from SPEC.md's `Agents calling agents`,
+/// with its arguments, as `tools/list` lists them.
+const AGENT_TOOLS: &str = concat!(
+    r#"{"name":"list_agents","description":"Returns the names of the agents you "#,
+    r#"may call, as a JSON array, sorted.","#,
+    r#""inputSchema":{"type":"object","properties":{},"additionalProperties":false}},"#,
+    r#"{"name":"start_agent","description":"Starts a run of the agent, with the "#,
+    r#"prompt as its first turn, and returns when that turn ends, as a JSON object "#,
+    r#"of run, the run's name, stop, the turn's stop reason, or null while the turn "#,
+    r#"goes on, and text, what the agent wrote in the turn so far. The run stays "#,
+    r#"open for message_agent until you stop it, or your own run ends.","#,
+    r#""inputSchema":{"type":"object","properties":{"agent":{"type":"string","#,
+    r#""description":"The agent's name, as list_agents gives it."},"#,
+    r#""prompt":{"type":"string"}},"#,
+    r#""required":["agent","prompt"],"additionalProperties":false}},"#,
+    r#"{"name":"message_agent","description":"Sends the prompt to a run that you "#,
+    r#"started, and returns when that turn ends, as start_agent does.","#,
+    r#""inputSchema":{"type":"object","properties":{"run":{"type":"string","#,
+    r#""description":"The run's name, as start_agent gives it."},"#,
+    r#""prompt":{"type":"string"}},"#,
+    r#""required":["run","prompt"],"additionalProperties":false}},"#,
+    r#"{"name":"wait_agent","description":"Returns when the turn of a run that you "#,
+    r#"started ends, as start_agent does. Call it when a turn returned with a null "#,
+    r#"stop.","#,
+    r#""inputSchema":{"type":"object","properties":{"run":{"type":"string","#,
+    r#""description":"The run's name, as start_agent gives it."}},"#,
+    r#""required":["run"],"additionalProperties":false}},"#,
+    r#"{"name":"stop_agent","description":"Stops a run that you started.","#,
+    r#""inputSchema":{"type":"object","properties":{"run":{"type":"string","#,
+    r#""description":"The run's name, as start_agent gives it."}},"#,
+    r#""required":["run"],"additionalProperties":false}}"#,
+);
+
+/// Each computer-use tool in SPEC.md's `OS` tables that the server has,
+/// with its arguments, as `tools/list` lists them.
+const COMPUTER_TOOLS: &str = concat!(
     r#"{"name":"screenshot","description":"Returns the whole screen as a PNG.","#,
     r#""inputSchema":{"type":"object","properties":{},"additionalProperties":false}},"#,
     r#"{"name":"pointer_move","description":"Moves the pointer. Coordinates are "#,
@@ -193,17 +230,32 @@ const TOOLS: &str = concat!(
     r#"its own call would, and stops at the first that fails. Each step that sends "#,
     r#"input or changes a window waits for the screen to settle before the next "#,
     r#"starts. Returns how many steps ran, then the last one's result. A step "#,
-    r#"can't be batch.","#,
+    r#"can't be batch, or a tool that calls an agent.","#,
     r#""inputSchema":{"type":"object","properties":{"steps":{"type":"array","#,
     r#""minItems":1,"maxItems":32,"items":{"type":"object","properties":{"#,
     r#""name":{"type":"string","description":"The tool's name."},"#,
     r#""arguments":{"type":"object","description":"The tool's arguments."}},"#,
     r#""required":["name"],"additionalProperties":false}}},"#,
     r#""required":["steps"],"additionalProperties":false}}"#,
-    r#"]}"#,
 );
 
-/// What a computer-use tool asks for.
+/// Which tools the server offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Offered {
+    /// The computer-use tools, which a boot with a desktop has.
+    pub computer: bool,
+    /// The tools that call an agent, which an agent whose `POLICY` allows
+    /// an agent has.
+    pub agents: bool,
+}
+
+/// The tools a step of a batch can be.
+const COMPUTER: Offered = Offered {
+    computer: true,
+    agents: false,
+};
+
+/// What a tool asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tool {
     /// A pixel-level tool, which the host carries out.
@@ -213,9 +265,11 @@ pub enum Tool {
     /// Starts the program that the first argument names, with the rest as
     /// its arguments, and waits for its first window.
     Launch(Vec<String>),
+    /// Calls an agent, through the host.
+    Call(Call),
 }
 
-/// What became of a computer-use tool that was carried out.
+/// What became of a tool that was carried out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Carried {
     /// A screenshot's PNG, or a window's.
@@ -233,9 +287,21 @@ pub enum Carried {
     /// The window with this ID opened, and the screen settled, if
     /// `settled`.
     Opened { window: u32, settled: bool },
+    /// The agents the caller may call, in the order the host gave them.
+    Agents(Vec<String>),
+    /// A turn of the called run named `run`, with ACP's stop reason `stop`
+    /// once it ended, or `None` while it goes on, and `text`, what the
+    /// agent wrote in it so far.
+    Turn {
+        run: String,
+        stop: Option<String>,
+        text: String,
+    },
+    /// The called run stopped.
+    Stopped,
 }
 
-/// Carries out a computer-use tool, or says why it wasn't.
+/// Carries out a tool, or says why it wasn't.
 pub type Host<'a> = &'a dyn Fn(&Tool) -> Result<Carried, String>;
 
 /// Starts a program, from its name and its arguments, in a process group of
@@ -247,14 +313,15 @@ pub type Launch<'a> = &'a dyn Fn(&[String]) -> io::Result<(u32, Receiver<io::Res
 type Shared = Arc<dyn Fn(&Tool) -> Result<Carried, String> + Send + Sync>;
 
 /// Listens on [`PORT`] of the guest's loopback, and serves each connection
-/// from a thread of its own, as the module says, with `host` carrying out
-/// each tool.
+/// from a thread of its own, as the module says, with the tools `offered`,
+/// and `host` carrying out each one.
 pub fn start(
+    offered: Offered,
     host: impl Fn(&Tool) -> Result<Carried, String> + Send + Sync + 'static,
 ) -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT))?;
     let host: Shared = Arc::new(host);
-    thread::spawn(move || accept(&listener, &host));
+    thread::spawn(move || accept(&listener, offered, &host));
     Ok(())
 }
 
@@ -267,7 +334,7 @@ impl Drop for Held {
     }
 }
 
-fn accept(listener: &TcpListener, host: &Shared) {
+fn accept(listener: &TcpListener, offered: Offered, host: &Shared) {
     let open = Arc::new(AtomicUsize::new(0));
     loop {
         let mut stream = match listener.accept() {
@@ -297,7 +364,7 @@ fn accept(listener: &TcpListener, host: &Shared) {
             let timed = (stream.set_read_timeout(Some(IDLE)))
                 .and_then(|()| stream.set_write_timeout(Some(IDLE)));
             if timed.is_ok() {
-                serve(&mut stream, &*host);
+                serve(&mut stream, offered, &*host);
                 linger(&mut stream);
             }
         });
@@ -313,13 +380,14 @@ fn linger(stream: &mut TcpStream) {
     let _ = io::copy(&mut stream.take(limit), &mut io::sink());
 }
 
-/// Answers each request on `stream`, as the module says, until the client
-/// hangs up, asks to close, or sends a request the server refuses.
-pub fn serve(stream: &mut (impl Read + Write), host: Host) {
+/// Answers each request on `stream`, as the module says, with the tools
+/// `offered`, until the client hangs up, asks to close, or sends a request
+/// the server refuses.
+pub fn serve(stream: &mut (impl Read + Write), offered: Offered, host: Host) {
     let mut held = Vec::new();
     loop {
         let (answer, close) = match read_request(stream, &mut held) {
-            Ok(Some(request)) => (respond(&request.body, host), request.close),
+            Ok(Some(request)) => (respond(&request.body, offered, host), request.close),
             Ok(None) | Err(Refused::Ended) => return,
             Err(Refused::Status(status)) => (refusal(status), true),
         };
@@ -515,8 +583,8 @@ fn head(request: &httparse::Request) -> Result<(usize, bool), Refused> {
 }
 
 /// The HTTP answer to a JSON-RPC message.
-fn respond(body: &[u8], host: Host) -> Vec<u8> {
-    let (status, json) = match answer(body, host) {
+fn respond(body: &[u8], offered: Offered, host: Host) -> Vec<u8> {
+    let (status, json) = match answer(body, offered, host) {
         None => return b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n".to_vec(),
         Some(Answer::Result(json)) => ("200 OK", json),
         Some(Answer::Refused(json)) => ("400 Bad Request", json),
@@ -539,7 +607,7 @@ enum Answer {
 
 /// The answer to the JSON-RPC message in `body`, or `None` for one that
 /// takes none: a notification, or a client's answer.
-fn answer(body: &[u8], host: Host) -> Option<Answer> {
+fn answer(body: &[u8], offered: Offered, host: Host) -> Option<Answer> {
     let message = std::str::from_utf8(body).ok().and_then(json::parse);
     let Some(message) = message else {
         let error = error(&Id::Null, Error::PARSE, "the body isn't JSON");
@@ -571,8 +639,8 @@ fn answer(body: &[u8], host: Host) -> Option<Answer> {
     let result = match method.as_str() {
         "initialize" => Ok(initialize(params)),
         "ping" => Ok("{}".to_owned()),
-        "tools/list" => Ok(TOOLS.to_owned()),
-        "tools/call" => call(params, host),
+        "tools/list" => Ok(tools(offered)),
+        "tools/call" => call(params, offered, host),
         _ => Err((
             Error::METHOD_NOT_FOUND,
             format!("no method is named {method:?}"),
@@ -604,9 +672,23 @@ fn initialize(params: Option<&Value>) -> String {
     )
 }
 
+/// What `tools/list` answers: the tools `offered`, those that call an agent
+/// first.
+fn tools(offered: Offered) -> String {
+    let lists = [
+        (offered.agents, AGENT_TOOLS),
+        (offered.computer, COMPUTER_TOOLS),
+    ];
+    let listed: Vec<&str> = (lists.into_iter())
+        .filter(|(offered, tools)| *offered && !tools.is_empty())
+        .map(|(_, tools)| tools)
+        .collect();
+    format!(r#"{{"tools":[{}]}}"#, listed.join(","))
+}
+
 /// What `tools/call` answers: the tool's result, a tool error, or a
-/// JSON-RPC error for a call that names no tool the server has.
-fn call(params: Option<&Value>, host: Host) -> Result<String, (i32, String)> {
+/// JSON-RPC error for a call that names no tool the server offers.
+fn call(params: Option<&Value>, offered: Offered, host: Host) -> Result<String, (i32, String)> {
     let name = params.and_then(|params| params.get("name"));
     let Some(name) = name.and_then(Value::as_str) else {
         return Err((
@@ -616,8 +698,9 @@ fn call(params: Option<&Value>, host: Host) -> Result<String, (i32, String)> {
     };
     let arguments = params.and_then(|params| params.get("arguments"));
     let result = match name {
-        "batch" => batch(arguments, host),
-        _ => carried(name, arguments, host).map_err(|reason| (Error::INVALID_PARAMS, reason))?,
+        "batch" if offered.computer => batch(arguments, offered, host),
+        _ => carried(name, arguments, offered, host)
+            .map_err(|reason| (Error::INVALID_PARAMS, reason))?,
     };
     Ok(result.json())
 }
@@ -651,9 +734,15 @@ impl Outcome {
 }
 
 /// Carries out the tool `name` with `arguments`, and returns its result, a
-/// tool error for a bad argument or a refusal, or why no tool has that name.
-fn carried(name: &str, arguments: Option<&Value>, host: Host) -> Result<Outcome, String> {
-    let request = match tool(name, arguments) {
+/// tool error for a bad argument or a refusal, or why no tool that is
+/// `offered` has that name.
+fn carried(
+    name: &str,
+    arguments: Option<&Value>,
+    offered: Offered,
+    host: Host,
+) -> Result<Outcome, String> {
+    let request = match tool(name, arguments, offered) {
         None => return Err(format!("no tool is named {name:?}")),
         Some(Err(reason)) => return Ok(Outcome::text(&reason, true)),
         Some(Ok(request)) => request,
@@ -675,18 +764,31 @@ fn carried(name: &str, arguments: Option<&Value>, host: Host) -> Result<Outcome,
             "Opened window {window}. {}",
             if settled { SETTLED } else { UNSETTLED }
         )),
+        Ok(Carried::Agents(mut agents)) => {
+            agents.sort();
+            let each: Vec<String> = agents.iter().map(|agent| json::string(agent)).collect();
+            done(&format!("[{}]", each.join(",")))
+        }
+        Ok(Carried::Turn { run, stop, text }) => done(&format!(
+            r#"{{"run":{},"stop":{},"text":{}}}"#,
+            json::string(&run),
+            stop.map_or_else(|| "null".to_owned(), |stop| json::string(&stop)),
+            json::string(&text)
+        )),
+        Ok(Carried::Stopped) => done("The run stopped."),
         Err(reason) => Outcome::text(&reason, true),
     })
 }
 
 /// What `batch` returns. It carries out each step in turn, as its own call
 /// would, so a step that sends input waits for the screen before the next
-/// starts, until a step fails. A step that names no tool, or names `batch`,
-/// fails. The result is a text that says how many steps ran, the failed one
-/// included, and how many there are, and then the last step's result, and
-/// fails when that step failed. Steps that aren't a list of steps are a bad
-/// argument, and run nothing.
-fn batch(arguments: Option<&Value>, host: Host) -> Outcome {
+/// starts, until a step fails. A step that names no computer-use tool, or
+/// names `batch`, fails, so no batch waits on an agent's turn. The result
+/// is a text that says how many steps ran, the failed one included, and
+/// how many there are, and then the last step's result, and fails when that
+/// step failed. Steps that aren't a list of steps are a bad argument, and
+/// run nothing.
+fn batch(arguments: Option<&Value>, offered: Offered, host: Host) -> Outcome {
     let steps = Arguments::read("batch", &["steps"], arguments).and_then(|read| read.steps());
     let steps = match steps {
         Ok(steps) => steps,
@@ -698,9 +800,11 @@ fn batch(arguments: Option<&Value>, host: Host) -> Outcome {
         ran += 1;
         let outcome = match name {
             "batch" => Outcome::text("a step can't be batch", true),
-            _ => {
-                carried(name, arguments, host).unwrap_or_else(|reason| Outcome::text(&reason, true))
+            _ if offered.agents && agent_tool(name, None).is_some() => {
+                Outcome::text("a step can't call an agent", true)
             }
+            _ => carried(name, arguments, COMPUTER, host)
+                .unwrap_or_else(|reason| Outcome::text(&reason, true)),
         };
         if outcome.failed || ran == steps.len() {
             break outcome;
@@ -743,8 +847,50 @@ fn windows_json(windows: &[Window]) -> String {
 }
 
 /// What the tool `name` asks for with `arguments`, or why the arguments are
-/// wrong, or `None` if no tool has that name.
-fn tool(name: &str, arguments: Option<&Value>) -> Option<Result<Tool, String>> {
+/// wrong, or `None` if no tool that is `offered` has that name.
+fn tool(name: &str, arguments: Option<&Value>, offered: Offered) -> Option<Result<Tool, String>> {
+    let computer = (offered.computer).then(|| computer_tool(name, arguments));
+    let agents = || (offered.agents).then(|| agent_tool(name, arguments));
+    computer.flatten().or_else(|| agents().flatten())
+}
+
+/// What the tool that calls an agent named `name` asks for with
+/// `arguments`, or why the arguments are wrong, or `None` if no such tool
+/// has that name.
+fn agent_tool(name: &str, arguments: Option<&Value>) -> Option<Result<Tool, String>> {
+    let names: &[&str] = match name {
+        "list_agents" => &[],
+        "start_agent" => &["agent", "prompt"],
+        "message_agent" => &["run", "prompt"],
+        "wait_agent" | "stop_agent" => &["run"],
+        _ => return None,
+    };
+    Some(
+        Arguments::read(name, names, arguments).and_then(|arguments| {
+            Ok(Tool::Call(match name {
+                "list_agents" => Call::List,
+                "start_agent" => Call::Start {
+                    agent: arguments.name("agent")?,
+                    prompt: arguments.prompt()?,
+                },
+                "message_agent" => Call::Message {
+                    run: arguments.name("run")?,
+                    prompt: arguments.prompt()?,
+                },
+                "wait_agent" => Call::Wait {
+                    run: arguments.name("run")?,
+                },
+                _ => Call::Stop {
+                    run: arguments.name("run")?,
+                },
+            }))
+        }),
+    )
+}
+
+/// What the computer-use tool `name` asks for with `arguments`, or why the
+/// arguments are wrong, or `None` if no such tool has that name.
+fn computer_tool(name: &str, arguments: Option<&Value>) -> Option<Result<Tool, String>> {
     let names: &[&str] = match name {
         "windows" => &[],
         "launch" => &["command"],
@@ -876,12 +1022,33 @@ impl<'a> Arguments<'a> {
 
     /// The text `name`, of at most [`MAX_TEXT`] bytes.
     fn text(&self, name: &str) -> Result<String, String> {
+        self.text_of_at_most(name, MAX_TEXT)
+    }
+
+    /// The text `name`, of at most `most` bytes.
+    fn text_of_at_most(&self, name: &str, most: usize) -> Result<String, String> {
         match self.get(name) {
             None => Err(format!("{} needs {name}", self.tool)),
-            Some(Value::String(text)) if text.len() <= MAX_TEXT => Ok(text.clone()),
-            Some(Value::String(_)) => Err(format!("{name} is at most {MAX_TEXT} bytes")),
+            Some(Value::String(text)) if text.len() <= most => Ok(text.clone()),
+            Some(Value::String(_)) => Err(format!("{name} is at most {most} bytes")),
             Some(_) => Err(format!("{name} is text")),
         }
+    }
+
+    /// The name of an agent or a run, `name`: from 1 to [`MAX_TEXT`]
+    /// bytes, with no NUL.
+    fn name(&self, name: &str) -> Result<String, String> {
+        match self.get(name) {
+            Some(Value::String(text)) if !is_name(text.as_bytes()) => {
+                Err(format!("{name} is from 1 to {MAX_TEXT} bytes, with no NUL"))
+            }
+            _ => self.text(name),
+        }
+    }
+
+    /// The prompt, of at most [`MAX_PROMPT`] bytes.
+    fn prompt(&self) -> Result<String, String> {
+        self.text_of_at_most("prompt", MAX_PROMPT)
     }
 
     /// The list of text `name`, with one or more items, each of at most
@@ -959,10 +1126,11 @@ impl<'a> Arguments<'a> {
     }
 }
 
-/// Carries out `tool`: through the host, for a pixel-level tool, and
-/// through the compositor, for one of its own. A pixel-level tool asks the
-/// compositor for the windows first, and goes on whatever it answers, so
-/// the first computer-use call starts the desktop, whichever tool it is.
+/// Carries out `tool`: through the host, for a pixel-level tool or a call
+/// of an agent, and through the compositor, for one of its own. A
+/// pixel-level tool asks the compositor for the windows first, and goes on
+/// whatever it answers, so the first computer-use call starts the desktop,
+/// whichever tool it is.
 /// The compositor answers once it runs, so it runs when the tool goes on.
 /// `launch` starts the program that `launch` the tool names, and the
 /// compositor says which window it opened first, unless the program, and
@@ -977,6 +1145,11 @@ pub fn carry_out(tool: &Tool, launch: Launch) -> Result<Carried, String> {
             ask_host(request)
         }
         Tool::Compositor(request) => ask_compositor(request, || None),
+        Tool::Call(call) => {
+            let mut host = linux::connect_to_host(CALL_PORT)
+                .map_err(|error| format!("can't ask the host: {error}"))?;
+            call_host(&mut host, call)
+        }
         Tool::Launch(command) => {
             let (group, reaped) = launch(command)
                 .map_err(|error| format!("can't start {:?}: {error}", command[0]))?;
@@ -1022,6 +1195,46 @@ pub fn ask_host(request: &Computer) -> Result<Carried, String> {
         }
     }
 }
+
+/// Asks the host for `call` on `host`, a connection of its own to
+/// [`CALL_PORT`], and returns its answer: for [`Call::List`], each agent
+/// that [`ToGuest::Agent`] names, until [`ToGuest::Done`], for
+/// [`Call::Stop`], [`ToGuest::Done`], and for a call that takes a turn, the
+/// [`ToGuest::Text`] parts, as UTF-8, until [`ToGuest::Turn`]. A refusal is
+/// the host's reason.
+pub fn call_host(host: &mut (impl Read + Write), call: &Call) -> Result<Carried, String> {
+    ToHost::Call(call.clone())
+        .write(host)
+        .map_err(|error| format!("can't ask the host: {error:?}"))?;
+    let turn = matches!(
+        call,
+        Call::Start { .. } | Call::Message { .. } | Call::Wait { .. }
+    );
+    let (mut agents, mut text) = (Vec::new(), Vec::new());
+    loop {
+        match (ToGuest::read(host), call) {
+            (Ok(Some(ToGuest::Agent(agent))), Call::List) => agents.push(agent),
+            (Ok(Some(ToGuest::Done)), Call::List) => return Ok(Carried::Agents(agents)),
+            (Ok(Some(ToGuest::Done)), Call::Stop { .. }) => return Ok(Carried::Stopped),
+            (Ok(Some(ToGuest::Text(part))), _) if turn => text.extend(part),
+            (Ok(Some(ToGuest::Turn { run, stop })), _) if turn => {
+                let text = String::from_utf8(text).map_err(|_| MALFORMED_ANSWER.to_owned())?;
+                return Ok(Carried::Turn { run, stop, text });
+            }
+            (Ok(Some(ToGuest::Refused(reason))), _) => {
+                return Err(String::from_utf8_lossy(&reason).into_owned());
+            }
+            (Ok(None) | Err(ProtocolError::Io(_)), _) => {
+                return Err("the host ended the request with no answer".to_owned());
+            }
+            _ => return Err(MALFORMED_ANSWER.to_owned()),
+        }
+    }
+}
+
+/// What the server says of an answer from the host to a call that it
+/// doesn't take.
+const MALFORMED_ANSWER: &str = "the host's answer is malformed";
 
 /// Asks the compositor for `request`, on a connection of its own to the
 /// desktop's Wayland socket, and returns its answer, as
@@ -1229,9 +1442,27 @@ mod tests {
                     }),
                     _ => Err("no window opened within 10 seconds".to_owned()),
                 },
+                Tool::Call(Call::List) => Ok(Carried::Agents(vec![
+                    "tester".to_owned(),
+                    "reviewer".to_owned(),
+                ])),
+                Tool::Call(Call::Stop { .. }) => Ok(Carried::Stopped),
+                Tool::Call(_) => Ok(Carried::Turn {
+                    run: "ab12cd34".to_owned(),
+                    stop: Some("end_turn".to_owned()),
+                    text: "Done.".to_owned(),
+                }),
             }
         }
     }
+
+    /// The tools of a boot with a desktop, whose agent may call no agent.
+    const DESKTOP: Offered = COMPUTER;
+    /// The tools of a boot with no desktop, whose agent may call an agent.
+    const CALLING: Offered = Offered {
+        computer: false,
+        agents: true,
+    };
 
     /// Two windows, the second with a title that JSON escapes.
     fn windows() -> Vec<Window> {
@@ -1272,15 +1503,26 @@ mod tests {
         ))
     }
 
-    /// Serves what a client sends, `step` bytes a read, and returns each
-    /// answer's status and body.
+    /// Serves what a client sends, `step` bytes a read, with a desktop's
+    /// tools, and returns each answer's status and body.
     fn exchange_in_steps(sent: &str, step: usize, host: &FakeHost) -> Vec<(u16, String)> {
+        exchange_offering(sent, step, DESKTOP, &|request| host.carry_out(request))
+    }
+
+    /// Serves what a client sends, `step` bytes a read, with the tools
+    /// `offered`, and returns each answer's status and body.
+    fn exchange_offering(
+        sent: &str,
+        step: usize,
+        offered: Offered,
+        host: Host,
+    ) -> Vec<(u16, String)> {
         let mut connection = Connection {
             sent: io::Cursor::new(sent.as_bytes().to_vec()),
             step,
             answered: Vec::new(),
         };
-        serve(&mut connection, &|request| host.carry_out(request));
+        serve(&mut connection, offered, host);
         let mut answered = &connection.answered[..];
         let mut answers = Vec::new();
         while !answered.is_empty() {
@@ -1377,15 +1619,17 @@ mod tests {
         tables.map(names).collect()
     }
 
-    // spec(Agents calling agents): In the `desktop` tier, the same server provides the computer-use tools (see [OS](#os)).
-    // spec(OS): The compositor knows more than pixels, so it adds tools that replace the usual loop of screenshot, guess, click, and sleep.
-    #[test]
-    fn tools_list_names_each_computer_use_tool_and_its_arguments() {
-        let answer = result(&post(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#));
-        let tools: Vec<(String, Vec<String>, Vec<String>)> = (answer.get("tools").unwrap())
-            .as_array()
-            .unwrap()
-            .iter()
+    /// What `tools/list` answers with the tools `offered`: each tool's
+    /// name, the arguments it takes, and the ones it needs.
+    fn listed(offered: Offered) -> Vec<(String, Vec<String>, Vec<String>)> {
+        let sent = post(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+        let answers = exchange_offering(&sent, usize::MAX, offered, &|tool| panic!("{tool:?}"));
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        let (status, body) = &answers[0];
+        assert_eq!(*status, 200, "{body}");
+        let answer = json::parse(body).unwrap();
+        let tools = answer.get("result").and_then(|result| result.get("tools"));
+        (tools.unwrap().as_array().unwrap().iter())
             .map(|tool| {
                 let schema = tool.get("inputSchema").unwrap();
                 let names = |value: Option<&Value>| -> Vec<String> {
@@ -1405,7 +1649,14 @@ mod tests {
                     names(schema.get("required")),
                 )
             })
-            .collect();
+            .collect()
+    }
+
+    // spec(Agents calling agents): In the `desktop` tier, the same server provides the computer-use tools (see [OS](#os)).
+    // spec(OS): The compositor knows more than pixels, so it adds tools that replace the usual loop of screenshot, guess, click, and sleep.
+    #[test]
+    fn tools_list_names_each_computer_use_tool_and_its_arguments() {
+        let tools = listed(DESKTOP);
         let owned = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
         let tool = |name: &str, all: &[&str], required: &[&str]| {
             (name.to_owned(), owned(all), owned(required))
@@ -1457,6 +1708,487 @@ mod tests {
                 "batch"
             ]
         );
+    }
+
+    /// Each row of the tool table under SPEC.md's `Agents calling agents`:
+    /// the tool's name, and the arguments that its second column names.
+    fn calling_table() -> Vec<(String, Vec<String>)> {
+        let spec =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../SPEC.md")).unwrap();
+        let section = spec.split("\n### Agents calling agents\n").nth(1).unwrap();
+        let section = section.split("\n## ").next().unwrap();
+        let table = section
+            .split("| Tool | Arguments | What it does |\n")
+            .nth(1)
+            .unwrap();
+        (table.lines())
+            .skip(1)
+            .take_while(|row| row.starts_with('|'))
+            .map(|row| {
+                let cells: Vec<&str> = row.split('|').collect();
+                let name = cells[1].split('`').nth(1).unwrap().to_owned();
+                let quoted = cells[2].split('`').skip(1).step_by(2);
+                (name, quoted.map(str::to_owned).collect())
+            })
+            .collect()
+    }
+
+    // spec(Agents calling agents): Inside every guest, a built-in MCP server lets the agent list, start, and message the agents that [`POLICY`](#policy) allows.
+    // spec(Agents calling agents): | `list_agents` | none | Returns the names of the agents it may call, as a JSON array, sorted |
+    // spec(Agents calling agents): | `start_agent` | `agent` and `prompt` | Starts a run of the agent, with the prompt as its first turn, and returns when that turn ends |
+    // spec(Agents calling agents): | `message_agent` | `run` and `prompt` | Sends the prompt to a run that this agent started, and returns when that turn ends |
+    // spec(Agents calling agents): | `wait_agent` | `run` | Returns when the turn of a run that this agent started ends |
+    // spec(Agents calling agents): | `stop_agent` | `run` | Stops a run that this agent started, as `ap stop` does |
+    #[test]
+    fn tools_list_names_each_tool_that_calls_an_agent_and_its_arguments() {
+        let table = calling_table();
+        let names: Vec<&str> = table.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "list_agents",
+                "start_agent",
+                "message_agent",
+                "wait_agent",
+                "stop_agent"
+            ]
+        );
+        // Each takes the arguments its row names, and needs each of them.
+        let expected: Vec<(String, Vec<String>, Vec<String>)> = (table.into_iter())
+            .map(|(name, arguments)| (name, arguments.clone(), arguments))
+            .collect();
+        assert_eq!(listed(CALLING), expected);
+        // With a desktop, they come before the computer-use tools.
+        let both = listed(Offered {
+            computer: true,
+            agents: true,
+        });
+        assert_eq!(both[..expected.len()], expected[..]);
+        assert_eq!(both[expected.len()..], listed(DESKTOP)[..]);
+    }
+
+    /// The results of the calls in `sent`, with the tools `offered`, which
+    /// `host` carries out, each with its ID in order from 1.
+    fn results_offering(sent: &str, offered: Offered, host: Host) -> Vec<Value> {
+        let answers = exchange_offering(sent, usize::MAX, offered, host);
+        (answers.iter().zip(1..))
+            .map(|((status, body), id)| {
+                assert_eq!(*status, 200, "{body}");
+                let answer = json::parse(body).unwrap();
+                assert_eq!(text(&answer, &["id"]), id.to_string(), "{body}");
+                answer
+                    .get("result")
+                    .unwrap_or_else(|| panic!("{body}"))
+                    .clone()
+            })
+            .collect()
+    }
+
+    // spec(Agents calling agents): | `list_agents` | none | Returns the names of the agents it may call, as a JSON array, sorted |
+    #[test]
+    fn each_tool_that_calls_an_agent_asks_the_host_for_its_call() {
+        let host = FakeHost::default();
+        let calls = [
+            call(1, "list_agents", "{}"),
+            call(
+                2,
+                "start_agent",
+                r#"{"agent":"reviewer","prompt":"Review \"it\".\n"}"#,
+            ),
+            call(3, "message_agent", r#"{"run":"ab12cd34","prompt":""}"#),
+            call(4, "wait_agent", r#"{"run":"ab12cd34"}"#),
+            call(5, "stop_agent", r#"{"run":"ab12cd34"}"#),
+            post(
+                r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"list_agents"}}"#,
+            ),
+        ];
+        let results = results_offering(&calls.concat(), CALLING, &|tool| host.carry_out(tool));
+        let run = || "ab12cd34".to_owned();
+        assert_eq!(
+            *host.0.borrow(),
+            [
+                Tool::Call(Call::List),
+                Tool::Call(Call::Start {
+                    agent: "reviewer".to_owned(),
+                    prompt: "Review \"it\".\n".to_owned(),
+                }),
+                Tool::Call(Call::Message {
+                    run: run(),
+                    prompt: String::new(),
+                }),
+                Tool::Call(Call::Wait { run: run() }),
+                Tool::Call(Call::Stop { run: run() }),
+                Tool::Call(Call::List),
+            ]
+        );
+        let turn = r#"{"run":"ab12cd34","stop":"end_turn","text":"Done."}"#;
+        let said = [
+            r#"["reviewer","tester"]"#,
+            turn,
+            turn,
+            turn,
+            "The run stopped.",
+            r#"["reviewer","tester"]"#,
+        ];
+        assert_eq!(results.len(), said.len());
+        for (result, said) in results.iter().zip(said) {
+            assert_eq!(text(result, &["content", "0", "text"]), said);
+            assert_eq!(result.get("isError"), None);
+        }
+    }
+
+    /// The result of calling `tool` with `arguments`, as a model whose agent
+    /// may call an agent does, when the host answers with `answer` on the
+    /// call's connection, and the call that the server asked the host for
+    /// there.
+    fn called_through_the_host(tool: &str, arguments: &str, answer: &[ToGuest]) -> (Value, ToHost) {
+        let mut sent = Vec::new();
+        for message in answer {
+            message.write(&mut sent).unwrap();
+        }
+        let channel = RefCell::new(Connection {
+            sent: io::Cursor::new(sent),
+            step: 3,
+            answered: Vec::new(),
+        });
+        let host = |tool: &Tool| match tool {
+            Tool::Call(call) => call_host(&mut *channel.borrow_mut(), call),
+            other => panic!("{other:?}"),
+        };
+        let results = results_offering(&call(1, tool, arguments), CALLING, &host);
+        let asked = channel.into_inner().answered;
+        let asked = ToHost::read(&mut &asked[..]).unwrap().unwrap();
+        (results[0].clone(), asked)
+    }
+
+    // spec(Agents calling agents): `start_agent`, `message_agent`, and `wait_agent` return a JSON object whose fields are `run`, the called run's name, `stop`, ACP's stop reason for the turn, or `null` while the turn goes on, and `text`, what the agent wrote in the turn so far.
+    #[test]
+    fn a_turn_is_a_json_object_of_its_run_its_stop_reason_and_its_text() {
+        let run = || "ab12cd34".to_owned();
+        let tools = [
+            (
+                "start_agent",
+                r#"{"agent":"reviewer","prompt":"Review it."}"#,
+                Call::Start {
+                    agent: "reviewer".to_owned(),
+                    prompt: "Review it.".to_owned(),
+                },
+            ),
+            (
+                "message_agent",
+                r#"{"run":"ab12cd34","prompt":"And this?"}"#,
+                Call::Message {
+                    run: run(),
+                    prompt: "And this?".to_owned(),
+                },
+            ),
+            (
+                "wait_agent",
+                r#"{"run":"ab12cd34"}"#,
+                Call::Wait { run: run() },
+            ),
+        ];
+        // The text comes in parts, which may split a character.
+        let e = "é".as_bytes();
+        let parts = [&b"Caf"[..], &e[..1], &e[1..], b" \"ok\"\n"];
+        for (tool, arguments, expected) in tools {
+            for (stop, shown) in [
+                (Some("end_turn"), Value::String("end_turn".to_owned())),
+                (None, Value::Null),
+            ] {
+                let answer: Vec<ToGuest> = (parts.iter())
+                    .map(|part| ToGuest::Text(part.to_vec()))
+                    .chain([ToGuest::Turn {
+                        run: run(),
+                        stop: stop.map(str::to_owned),
+                    }])
+                    .collect();
+                let (result, asked) = called_through_the_host(tool, arguments, &answer);
+                assert_eq!(asked, ToHost::Call(expected.clone()));
+                assert_eq!(result.get("isError"), None, "{result:?}");
+                let turn = json::parse(&text(&result, &["content", "0", "text"])).unwrap();
+                assert_eq!(
+                    turn,
+                    Value::Object(vec![
+                        ("run".to_owned(), Value::String(run())),
+                        ("stop".to_owned(), shown),
+                        ("text".to_owned(), Value::String("Café \"ok\"\n".to_owned())),
+                    ]),
+                    "{tool}"
+                );
+            }
+        }
+        // A turn with no text says so.
+        let (result, _) = called_through_the_host(
+            "wait_agent",
+            r#"{"run":"ab12cd34"}"#,
+            &[ToGuest::Turn {
+                run: run(),
+                stop: None,
+            }],
+        );
+        assert_eq!(
+            text(&result, &["content", "0", "text"]),
+            r#"{"run":"ab12cd34","stop":null,"text":""}"#
+        );
+    }
+
+    #[test]
+    fn list_agents_and_stop_agent_take_the_host_s_answer_from_the_call_s_connection() {
+        let agents = [
+            ToGuest::Agent("tester".to_owned()),
+            ToGuest::Agent("a-reviewer".to_owned()),
+            ToGuest::Agent("reviewer".to_owned()),
+            ToGuest::Done,
+        ];
+        let (result, asked) = called_through_the_host("list_agents", "{}", &agents);
+        assert_eq!(asked, ToHost::Call(Call::List));
+        assert_eq!(
+            text(&result, &["content", "0", "text"]),
+            r#"["a-reviewer","reviewer","tester"]"#
+        );
+        let (result, _) = called_through_the_host("list_agents", "{}", &[ToGuest::Done]);
+        assert_eq!(text(&result, &["content", "0", "text"]), "[]");
+        let (result, asked) =
+            called_through_the_host("stop_agent", r#"{"run":"ab12cd34"}"#, &[ToGuest::Done]);
+        assert_eq!(
+            asked,
+            ToHost::Call(Call::Stop {
+                run: "ab12cd34".to_owned()
+            })
+        );
+        assert_eq!(text(&result, &["content", "0", "text"]), "The run stopped.");
+        assert_eq!(result.get("isError"), None);
+    }
+
+    #[test]
+    fn the_host_s_refusal_of_a_call_or_an_answer_it_doesn_t_take_is_a_tool_error() {
+        let refused = || ToGuest::Refused(b"ap can't call an agent yet".to_vec());
+        let turn = || ToGuest::Turn {
+            run: "r".to_owned(),
+            stop: None,
+        };
+        let cases: [(&str, &str, Vec<ToGuest>, &str); 8] = [
+            (
+                "list_agents",
+                "{}",
+                vec![refused()],
+                "ap can't call an agent yet",
+            ),
+            (
+                "start_agent",
+                r#"{"agent":"a","prompt":"p"}"#,
+                vec![ToGuest::Text(b"so far".to_vec()), refused()],
+                "ap can't call an agent yet",
+            ),
+            (
+                "stop_agent",
+                r#"{"run":"r"}"#,
+                vec![refused()],
+                "ap can't call an agent yet",
+            ),
+            (
+                "list_agents",
+                "{}",
+                vec![ToGuest::Agent("a".to_owned())],
+                "the host ended the request with no answer",
+            ),
+            ("list_agents", "{}", vec![turn()], MALFORMED_ANSWER),
+            (
+                "stop_agent",
+                r#"{"run":"r"}"#,
+                vec![turn()],
+                MALFORMED_ANSWER,
+            ),
+            (
+                "wait_agent",
+                r#"{"run":"r"}"#,
+                vec![ToGuest::Done],
+                MALFORMED_ANSWER,
+            ),
+            (
+                "wait_agent",
+                r#"{"run":"r"}"#,
+                vec![ToGuest::Text(vec![0xff]), turn()],
+                MALFORMED_ANSWER,
+            ),
+        ];
+        for (tool, arguments, answer, said) in cases {
+            let (result, _) = called_through_the_host(tool, arguments, &answer);
+            assert_eq!(text(&result, &["content", "0", "text"]), said, "{tool}");
+            assert_eq!(text(&result, &["isError"]), "true", "{tool}");
+        }
+    }
+
+    // spec(Agents calling agents): A `prompt` longer than 32 KiB is an error, and starts or messages nothing.
+    #[test]
+    fn a_bad_argument_to_a_tool_that_calls_an_agent_is_a_tool_error_and_asks_the_host_nothing() {
+        let host = FakeHost::default();
+        let long = "x".repeat(MAX_TEXT + 1);
+        let prompt = "x".repeat(MAX_PROMPT + 1);
+        let calls = [
+            (
+                call(1, "list_agents", r#"{"agent":"a"}"#),
+                "list_agents takes no argument named \"agent\"",
+            ),
+            (
+                call(2, "start_agent", r#"{"prompt":"p"}"#),
+                "start_agent needs agent",
+            ),
+            (
+                call(3, "start_agent", r#"{"agent":"a"}"#),
+                "start_agent needs prompt",
+            ),
+            (
+                call(4, "start_agent", r#"{"agent":"","prompt":"p"}"#),
+                "agent is from 1 to 4096 bytes, with no NUL",
+            ),
+            (
+                call(5, "start_agent", r#"{"agent":"a\u0000b","prompt":"p"}"#),
+                "agent is from 1 to 4096 bytes, with no NUL",
+            ),
+            (
+                call(
+                    6,
+                    "start_agent",
+                    &format!(r#"{{"agent":"{long}","prompt":"p"}}"#),
+                ),
+                "agent is from 1 to 4096 bytes, with no NUL",
+            ),
+            (
+                call(7, "start_agent", r#"{"agent":1,"prompt":"p"}"#),
+                "agent is text",
+            ),
+            (
+                call(
+                    8,
+                    "message_agent",
+                    &format!(r#"{{"run":"r","prompt":"{prompt}"}}"#),
+                ),
+                "prompt is at most 32768 bytes",
+            ),
+            (
+                call(9, "message_agent", r#"{"run":"r","prompt":["p"]}"#),
+                "prompt is text",
+            ),
+            (call(10, "wait_agent", "{}"), "wait_agent needs run"),
+            (
+                call(11, "stop_agent", r#"{"run":""}"#),
+                "run is from 1 to 4096 bytes, with no NUL",
+            ),
+            (
+                call(
+                    12,
+                    "start_agent",
+                    &format!(r#"{{"agent":"a","prompt":"{prompt}"}}"#),
+                ),
+                "prompt is at most 32768 bytes",
+            ),
+        ];
+        let sent: String = calls.iter().map(|(sent, _)| sent.as_str()).collect();
+        let results = results_offering(&sent, CALLING, &|tool| host.carry_out(tool));
+        assert_eq!(results.len(), calls.len());
+        for (result, (_, said)) in results.iter().zip(calls) {
+            assert_eq!(text(result, &["content", "0", "text"]), said);
+            assert_eq!(text(result, &["isError"]), "true");
+        }
+        assert!(host.0.borrow().is_empty());
+        // The longest prompt reaches the host.
+        let prompt = &prompt[1..];
+        assert_eq!(prompt.len(), 32 * 1024);
+        let sent = call(
+            1,
+            "start_agent",
+            &format!(r#"{{"agent":"a","prompt":"{prompt}"}}"#),
+        );
+        let results = results_offering(&sent, CALLING, &|tool| host.carry_out(tool));
+        assert_eq!(results[0].get("isError"), None, "{:?}", results[0]);
+        let started = Tool::Call(Call::Start {
+            agent: "a".to_owned(),
+            prompt: prompt.to_owned(),
+        });
+        assert_eq!(*host.0.borrow(), [started]);
+    }
+
+    // spec(Agents calling agents): When `POLICY` allows no agent, as with no `POLICY` line or `POLICY -`, the server offers none of these tools, so a model's context holds no tool that can only fail.
+    #[test]
+    fn when_the_agent_may_call_no_agent_the_server_offers_none_of_the_tools_that_call_one() {
+        let calling: Vec<String> = (calling_table().into_iter())
+            .map(|(name, _)| name)
+            .collect();
+        let desktop = listed(DESKTOP);
+        for name in &calling {
+            assert!(
+                !desktop.iter().any(|(tool, ..)| tool == name),
+                "{name}: {desktop:?}"
+            );
+        }
+        // Calling one is calling a tool the server doesn't have, and asks
+        // the host nothing, in a batch too.
+        let host = FakeHost::default();
+        for name in &calling {
+            let answers = exchange(&call(1, name, r#"{"run":"r"}"#), &host);
+            let answer = json::parse(&answers[0].1).unwrap();
+            assert_eq!(text(&answer, &["error", "code"]), "-32602", "{name}");
+            assert_eq!(
+                text(&answer, &["error", "message"]),
+                format!("no tool is named {name:?}")
+            );
+            let steps = [step(name, r#"{"run":"r"}"#)];
+            let ran = results(&batch(2, &steps), &host);
+            assert_eq!(
+                text(&ran[0], &["content", "1", "text"]),
+                format!("no tool is named {name:?}")
+            );
+        }
+        assert!(host.0.borrow().is_empty());
+        // And a boot with no desktop offers no computer-use tool beside
+        // them.
+        let only: Vec<String> = (listed(CALLING).into_iter())
+            .map(|(name, ..)| name)
+            .collect();
+        assert_eq!(only, calling);
+        let answers =
+            exchange_offering(&call(1, "screenshot", "{}"), usize::MAX, CALLING, &|tool| {
+                host.carry_out(tool)
+            });
+        let answer = json::parse(&answers[0].1).unwrap();
+        assert_eq!(text(&answer, &["error", "code"]), "-32602");
+        let answers = exchange_offering(
+            &batch(2, &[step("screenshot", "{}")]),
+            usize::MAX,
+            CALLING,
+            &|tool| host.carry_out(tool),
+        );
+        let answer = json::parse(&answers[0].1).unwrap();
+        assert_eq!(
+            text(&answer, &["error", "message"]),
+            "no tool is named \"batch\""
+        );
+        assert!(host.0.borrow().is_empty());
+    }
+
+    // spec(OS): A step that calls an agent fails the same way, so a batch never waits on another agent's turn.
+    #[test]
+    fn a_step_of_a_batch_can_t_call_an_agent() {
+        let both = Offered {
+            computer: true,
+            agents: true,
+        };
+        let host = FakeHost::default();
+        for (name, arguments) in calling_table() {
+            let arguments: Vec<String> = (arguments.iter())
+                .map(|argument| format!(r#""{argument}":"a""#))
+                .collect();
+            let steps = [step(&name, &format!("{{{}}}", arguments.join(",")))];
+            let ran = results_offering(&batch(1, &steps), both, &|tool| host.carry_out(tool));
+            assert_eq!(
+                text(&ran[0], &["content", "1", "text"]),
+                "a step can't call an agent"
+            );
+            assert_eq!(text(&ran[0], &["isError"]), "true");
+        }
+        assert!(host.0.borrow().is_empty());
     }
 
     /// A step of a batch that calls `tool` with `arguments`.

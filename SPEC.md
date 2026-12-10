@@ -1843,11 +1843,12 @@ is moved or grows where it wouldn't fit goes as far left and up as it must.
 `batch` takes from 1 to 32 steps, each an object with a tool's `name`, and
 its `arguments` if it has any. Steps that don't fit this are a bad argument,
 and none of them runs. A step that names no tool, names `batch`, or has a bad
-argument, fails like a step that the host refuses. The result of a batch
-that ran starts with a text that says how many steps ran, the one that
-failed included, and how many were given. The last step's result follows,
-as that tool's own call returns it, and the batch fails when that step
-fails.
+argument, fails like a step that the host refuses. A step that calls an
+agent fails the same way, so a batch never waits on another agent's turn.
+The result of a batch that ran starts with a text that says how many steps
+ran, the one that failed included, and how many were given. The last step's
+result follows, as that tool's own call returns it, and the batch fails when
+that step fails.
 
 Chromium that `launch` starts listens for DevTools on `127.0.0.1:9222` in
 the guest, where MCP browser tools in the guest can use it.
@@ -3734,6 +3735,8 @@ for this server, are these:
 | `codex` | 300 seconds | 24 hours, the time limit of a run, as the server's `tool_timeout_sec` |
 
 - `message_agent` to a run whose turn goes on is an error.
+- A `prompt` longer than 32 KiB is an error, and starts or messages
+  nothing.
 - `list_agents` lists the agents that are in your store and that `POLICY`
   allows. It leaves out the caller, and every agent in the chain that started
   it.
@@ -3742,6 +3745,8 @@ for this server, are these:
 - When `POLICY` allows no agent, as with no `POLICY` line or `POLICY -`, the
   server offers none of these tools, so a model's context holds no tool that
   can only fail.
+- Outside the `desktop` tier, the guest serves the server only when `POLICY`
+  allows an agent.
 - A called agent runs from its stored image, with its own approved grants.
   A called run never rebuilds it. The caller can send prompts and read
   results, but this server gives it no way to change the called agent's

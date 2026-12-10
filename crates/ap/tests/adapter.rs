@@ -1753,7 +1753,7 @@ fn plugin_layer(
         }
         agentfile::Harness::Codex => {
             for (path, content) in
-                ap::adapter::extension_files(harness, agentfile::Os::Minimal, None, &names)
+                ap::adapter::extension_files(harness, (agentfile::Os::Minimal, false), None, &names)
             {
                 let content = String::from_utf8(content).unwrap();
                 listing.push_str(&format!("=== {path}\n{content}"));
@@ -1864,10 +1864,11 @@ fn each_adapter_writes_mcp_servers_to_its_file() {
 
 // spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages and points the harness at it (`--mcp-config` for Claude Code), so a rebuild's changes reach a persisted home.
 // spec(Agents calling agents): The server is named `ap`, and serves MCP's streamable HTTP transport at `http://127.0.0.1:999/mcp` in the guest.
+// spec(MCP): When `ap`'s own server would offer no tool, the adapter leaves it out of that file.
 #[test]
-fn each_adapter_writes_aps_own_server_in_the_desktop_tier() {
+fn each_adapter_writes_aps_own_server_where_the_guest_offers_a_tool() {
     use agentfile::Harness::{Claude, Codex};
-    use agentfile::Os;
+    use agentfile::Os::{Desktop, Minimal, Standard};
     use extensions::mcp::{Server, Transport};
     let docs = [Server {
         name: "docs".to_owned(),
@@ -1876,27 +1877,45 @@ fn each_adapter_writes_aps_own_server_in_the_desktop_tier() {
             headers: Default::default(),
         },
     }];
+    // Whether an agent with these `POLICY` lines may call an agent.
+    let calls = |policy: &str| {
+        let instructions = agentfile::parse(&format!("AGENT claude\n{policy}")).unwrap();
+        agentfile::Policy::read(&instructions).unwrap().allows_any()
+    };
     for (harness, dir, extension) in [(Claude, "claude", "json"), (Codex, "codex", "toml")] {
         let (path, _) = ap::adapter::mcp_file(harness, &[]);
-        let alone = ap::adapter::extension_files(harness, Os::Desktop, None, &[]);
-        assert_eq!(alone.len(), 1, "{dir}");
-        assert_eq!(alone[0].0, path);
-        golden_in(dir, &format!("desktop-mcp.{extension}"), &alone[0].1);
-        let beside = ap::adapter::extension_files(harness, Os::Desktop, Some(&docs), &[]);
-        assert_eq!(beside.len(), 1, "{dir}");
-        assert_eq!(beside[0].0, path);
-        golden_in(dir, &format!("desktop-mcp-docs.{extension}"), &beside[0].1);
-        // No other tier gets it yet, because the guest serves `ap`'s own
-        // server only in a boot with a desktop.
-        for os in [Os::Minimal, Os::Standard] {
-            let none = ap::adapter::extension_files(harness, os, None, &[]);
-            assert!(none.is_empty(), "{dir} {os:?}");
-            let only = ap::adapter::extension_files(harness, os, Some(&docs), &[]);
-            assert_eq!(
-                only,
-                [ap::adapter::mcp_file(harness, &docs)],
-                "{dir} {os:?}"
-            );
+        // The `desktop` tier has it for its computer-use tools, and every
+        // tier has it for an agent that may call an agent.
+        for (os, policy) in [
+            (Desktop, ""),
+            (Desktop, "POLICY -\n"),
+            (Desktop, "POLICY +helper\n"),
+            (Minimal, "POLICY +helper\n"),
+            (Standard, "POLICY +\n"),
+        ] {
+            let tier = (os, calls(policy));
+            let alone = ap::adapter::extension_files(harness, tier, None, &[]);
+            assert_eq!(alone.len(), 1, "{dir} {os:?} {policy:?}");
+            assert_eq!(alone[0].0, path);
+            golden_in(dir, &format!("own-mcp.{extension}"), &alone[0].1);
+            let beside = ap::adapter::extension_files(harness, tier, Some(&docs), &[]);
+            assert_eq!(beside.len(), 1, "{dir} {os:?} {policy:?}");
+            assert_eq!(beside[0].0, path);
+            golden_in(dir, &format!("own-mcp-docs.{extension}"), &beside[0].1);
+        }
+        // Another tier offers no tool to an agent that may call no agent,
+        // so the guest serves no server, and the file leaves it out.
+        for (os, policy) in [
+            (Minimal, ""),
+            (Minimal, "POLICY -\n"),
+            (Standard, "POLICY -stranger\n"),
+        ] {
+            let tier = (os, calls(policy));
+            let none = ap::adapter::extension_files(harness, tier, None, &[]);
+            assert!(none.is_empty(), "{dir} {os:?} {policy:?}");
+            let only = ap::adapter::extension_files(harness, tier, Some(&docs), &[]);
+            assert_eq!(only, [ap::adapter::mcp_file(harness, &docs)]);
+            golden_in(dir, &format!("no-own-mcp-docs.{extension}"), &only[0].1);
         }
     }
 }
@@ -1918,7 +1937,7 @@ fn each_adapter_lets_the_harness_wait_a_day_for_a_call_to_aps_own_server() {
         },
     }];
     let file = |harness| {
-        let files = ap::adapter::extension_files(harness, Os::Desktop, Some(&docs), &[]);
+        let files = ap::adapter::extension_files(harness, (Os::Desktop, false), Some(&docs), &[]);
         String::from_utf8(files[0].1.clone()).unwrap()
     };
 

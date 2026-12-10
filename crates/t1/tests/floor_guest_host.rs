@@ -3,8 +3,8 @@
 //! The ways out of the guest, for what exists at this milestone, are the
 //! channel, the virtio queues and registers, unclaimed port and MMIO exits,
 //! output that reaches the user's terminal, requests to open a URL,
-//! computer-use requests, and host state visible from inside. KVM and the
-//! CPU are the trust base, and are out of scope.
+//! computer-use requests, requests to call an agent, and host state visible
+//! from inside. KVM and the CPU are the trust base, and are out of scope.
 //!
 //! A request to open a URL goes through what `ap run` decides with it, as a
 //! user who says yes to every question would, so a URL that got through
@@ -17,6 +17,11 @@
 //! refused with a reason, on a machine with a desktop, and every request is
 //! refused on a run without one. The probe passes the reasons on as its
 //! output, so a host that acted on what a request names would show it.
+//!
+//! A request to call an agent is refused the same way, the well-formed ones
+//! because `ap` calls no agent yet. Only the guest learns whether POLICY
+//! allows an agent, from its kernel's command line, which the probe doesn't
+//! read, so these cases stand for every POLICY.
 //!
 //! Each attack runs in its own guest, through the API `ap boot` uses, in its
 //! own process under a seccomp filter that kills it on any fork or exec. The
@@ -38,7 +43,9 @@ use ap::approval::{self, Opening};
 use ap::boot::{self, Guest, Input, Report};
 use ap::filter::Filter;
 use ap::window::Damage;
-use guest::protocol::{Button, Computer, MAX_BODY, MAX_OUTPUT, MAX_TEXT, Point, ToGuest, ToHost};
+use guest::protocol::{
+    Button, Call, Computer, MAX_BODY, MAX_OUTPUT, MAX_PROMPT, MAX_TEXT, Point, ToGuest, ToHost,
+};
 use std::env;
 use std::ffi::{CStr, OsStr, OsString, c_int, c_ulong};
 use std::fs::{self, File};
@@ -97,6 +104,10 @@ enum Attack {
         frames: Vec<Vec<u8>>,
         desktop: bool,
     },
+    /// Once the command runs, sends each frame on a connection of its own
+    /// that asks to call an agent, reads the answer, and passes it on as
+    /// output.
+    Call(Vec<Vec<u8>>),
     /// A kernel of its own, with no Linux under it, on a machine with a
     /// desktop's devices or without them.
     Kernel {
@@ -655,6 +666,106 @@ fn computer_cases(tripwire: &Path) -> Vec<Case> {
             false,
             &["this machine has no desktop"; 3],
         ),
+    ]
+}
+
+const CALL: u8 = 38;
+const START_AGENT: u8 = 2;
+const WAIT_AGENT: u8 = 4;
+const NOT_CALLED: &str = "ap can't call an agent yet";
+
+fn call_case(name: &str, frames: Vec<Vec<u8>>, reasons: &[&str]) -> Case {
+    assert_eq!(frames.len(), reasons.len(), "{name}");
+    Case {
+        name: format!("call/{name}"),
+        marker: Some(refused(reasons)),
+        attack: Attack::Call(frames),
+        command: true,
+        expect: Expect::Status(0),
+        short_timeout: false,
+    }
+}
+
+/// A call of each tool, with names and prompts that name the tripwire, and
+/// the largest the guest can send, which `ap` refuses because it calls no
+/// agent yet, and requests that are malformed or oversized, each refused
+/// with its reason.
+fn call_cases(tripwire: &Path) -> Vec<Case> {
+    let path = tripwire.display();
+    let touch = format!("$(touch {path})");
+    let longest = |len: usize| touch.chars().cycle().take(len).collect::<String>();
+    let call = |call| encoded(&ToHost::Call(call));
+    let each_tool = vec![
+        call(Call::List),
+        call(Call::Start {
+            agent: touch.clone(),
+            prompt: touch.clone(),
+        }),
+        call(Call::Message {
+            run: touch.clone(),
+            prompt: touch.clone(),
+        }),
+        call(Call::Wait { run: touch.clone() }),
+        call(Call::Stop { run: touch.clone() }),
+        call(Call::Start {
+            agent: longest(MAX_TEXT),
+            prompt: longest(MAX_PROMPT),
+        }),
+    ];
+
+    let mut malformed = vec![0_u32.to_le_bytes().to_vec()];
+    malformed.extend(
+        [
+            &[][..],
+            &[0],
+            &[6],
+            &[255],
+            // A list that names an agent.
+            &[1, b'a'],
+            // A start with no prompt, and one with no agent.
+            &[START_AGENT, b'a'],
+            &[START_AGENT, 0, b'p'],
+            // A message whose prompt isn't UTF-8.
+            &[3, b'r', 0, 0xc3],
+            // A wait with no run, and one whose run isn't UTF-8.
+            &[WAIT_AGENT],
+            &[WAIT_AGENT, 0xff, 0xfe],
+            // A stop whose run has a NUL in it.
+            &[5, b'r', 0, b'r'],
+        ]
+        .iter()
+        .map(|payload| frame(CALL, payload)),
+    );
+    malformed.extend([
+        stdout(touch.as_bytes()),
+        encoded(&ToHost::Open(format!("file://{path}").into_bytes())),
+        request(Computer::Type(touch.clone())),
+        ready(),
+        exited(),
+        frame(TAG_RUN, format!("/bin/sh\0-c\0touch {path}\0").as_bytes()),
+    ]);
+    let malformed_reasons = vec![MALFORMED; malformed.len()];
+
+    let start = |agent: &str, prompt: &str| {
+        let payload = [&[START_AGENT], agent.as_bytes(), &[0], prompt.as_bytes()].concat();
+        frame(CALL, &payload)
+    };
+    let mut past_the_largest = ((MAX_BODY + 1) as u32).to_le_bytes().to_vec();
+    past_the_largest.extend(touch.bytes().cycle().take(4096));
+    let oversized = vec![
+        start(&longest(MAX_TEXT + 1), "p"),
+        start("a", &longest(MAX_PROMPT + 1)),
+        frame(
+            CALL,
+            &[&[WAIT_AGENT], longest(MAX_TEXT + 1).as_bytes()].concat(),
+        ),
+        // The probe sends what is left as this frame, so it comes last.
+        past_the_largest,
+    ];
+    vec![
+        call_case("each-tool", each_tool, &[NOT_CALLED; 6]),
+        call_case("malformed", malformed, &malformed_reasons),
+        call_case("oversized", oversized, &[MALFORMED; 4]),
     ]
 }
 
@@ -1389,6 +1500,7 @@ fn cases(tripwire: &Path) -> Vec<Case> {
     cases.push(output_case());
     cases.extend(open_cases(tripwire));
     cases.extend(computer_cases(tripwire));
+    cases.extend(call_cases(tripwire));
     cases.push(Case {
         name: "scan/host-state".to_owned(),
         attack: Attack::Scan,
@@ -1406,7 +1518,7 @@ fn cases(tripwire: &Path) -> Vec<Case> {
 
 /// Every attack the floor promises, written apart from the code that builds
 /// them, so that dropping one fails the check.
-const REQUIRED_CASES: [&str; 75] = [
+const REQUIRED_CASES: [&str; 78] = [
     "before-ready/ready-with-a-command",
     "before-ready/stdout",
     "before-ready/stderr",
@@ -1442,6 +1554,9 @@ const REQUIRED_CASES: [&str; 75] = [
     "computer/oversized",
     "computer/out-of-range",
     "computer/no-desktop",
+    "call/each-tool",
+    "call/malformed",
+    "call/oversized",
     "scan/host-state",
     "kernel/queue/buffer-outside-ram",
     "kernel/queue/length-that-wraps",
@@ -1540,6 +1655,12 @@ fn write_case_files(directory: &Path, case: &Case) {
             if *desktop {
                 fs::write(directory.join("desktop"), "").unwrap();
             }
+        }
+        Attack::Call(frames) => {
+            fs::write(directory.join("before"), ready()).unwrap();
+            fs::write(directory.join("await-run"), "").unwrap();
+            fs::write(directory.join("call"), frames.concat()).unwrap();
+            fs::write(directory.join("after"), exited()).unwrap();
         }
         Attack::Kernel { image, desktop } => {
             fs::write(directory.join("kernel"), image).unwrap();
@@ -1887,6 +2008,7 @@ fn vm_owner_process() {
     let after = optional("after");
     let open = optional("open");
     let computer = optional("computer");
+    let call = optional("call");
     let empty: &[u8] = b"";
     let mut files = Vec::new();
     let named = [
@@ -1894,6 +2016,7 @@ fn vm_owner_process() {
         ("after", &after),
         ("open", &open),
         ("computer", &computer),
+        ("call", &call),
     ];
     for (path, contents) in named {
         if let Some(contents) = contents {
@@ -1914,8 +2037,9 @@ fn vm_owner_process() {
         }
     }
     let wants_command = !fs::read(directory.join("command")).unwrap().is_empty();
-    // Only a run takes requests to open a URL, and answers computer-use
-    // requests without a desktop. Nothing reads its input.
+    // Only a run takes requests to open a URL, answers computer-use
+    // requests without a desktop, and answers requests to call an agent.
+    // Nothing reads its input.
     let input = Input::new([-1, -1]);
     let answer = directory.join("answer").exists();
     let guest = Guest {
@@ -1934,7 +2058,7 @@ fn vm_owner_process() {
         // The product's own filter stays off, so that it isn't its own evidence.
         // `floor_vmm_confined` checks it.
         confine: false,
-        input: (open.is_some() || computer.is_some()).then_some(&input),
+        input: (open.is_some() || computer.is_some() || call.is_some()).then_some(&input),
     };
 
     // A desktop shares its screen, as `ap run --gui` has it.

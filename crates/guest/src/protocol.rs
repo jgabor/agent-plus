@@ -3,13 +3,19 @@
 //! A frame is a body length as a little-endian `u32`, then the body: one tag
 //! byte and a payload. Each direction has its own type and its own tags, so a
 //! request can only travel to the guest. [`ToHost`] reports what happened, and
-//! asks the host for two things only: to open a URL, which [`ToHost::Open`]
-//! carries on a connection of its own to [`OPEN_PORT`], and to carry out a
+//! asks the host for three things only: to open a URL, which [`ToHost::Open`]
+//! carries on a connection of its own to [`OPEN_PORT`], to carry out a
 //! pixel-level computer-use tool on the guest's screen, keyboard, and
 //! pointer, which [`ToHost::Computer`] carries on a connection of its own to
-//! [`COMPUTER_PORT`]. The host answers that one on the same connection, with
-//! [`ToGuest::Png`] for each part of a screenshot, then [`ToGuest::Done`],
-//! with [`ToGuest::Unsettled`], or with [`ToGuest::Refused`].
+//! [`COMPUTER_PORT`], and to call another agent, which [`ToHost::Call`]
+//! carries on a connection of its own to [`CALL_PORT`]. The host answers a
+//! computer-use tool on the same connection, with [`ToGuest::Png`] for each
+//! part of a screenshot, then [`ToGuest::Done`], with
+//! [`ToGuest::Unsettled`], or with [`ToGuest::Refused`]. It answers a call
+//! on the same connection too: with a [`ToGuest::Agent`] for each agent the
+//! guest may call, then [`ToGuest::Done`], with a [`ToGuest::Text`] for each
+//! part of what the called agent wrote in its turn, then [`ToGuest::Turn`],
+//! with [`ToGuest::Done`] once a run stopped, or with [`ToGuest::Refused`].
 //!
 //! Inside the guest, the init asks the desktop's compositor for what only it
 //! knows with a [`ToCompositor`], on a connection of its own to the
@@ -54,12 +60,17 @@ pub const OPEN_PORT: u32 = 1027;
 /// The vsock port that a program in the guest connects to on the host, once
 /// for each computer-use tool it asks the host to carry out.
 pub const COMPUTER_PORT: u32 = 1028;
+/// The vsock port that a program in the guest connects to on the host, once
+/// for each call of another agent that it asks the host for.
+pub const CALL_PORT: u32 = 1029;
 /// The most bytes of key names or of text that one computer-use request
 /// carries.
 pub const MAX_TEXT: usize = 4096;
 /// The most bytes of a keyboard layout's keymap, as XKB text, that the
 /// guest takes. One with four layouts and a few options is about 84 KB.
 pub const MAX_KEYMAP: usize = 256 * 1024;
+/// The most bytes of the prompt that one call of another agent carries.
+pub const MAX_PROMPT: usize = MAX_OUTPUT;
 /// How long the compositor waits for the first window of a program that the
 /// init launched.
 pub const LAUNCH_WAIT: Duration = Duration::from_secs(10);
@@ -101,6 +112,10 @@ const KEYMAP: u8 = 34;
 const ACP: u8 = 35;
 const SESSION: u8 = 36;
 const LAYOUT: u8 = 37;
+const CALL: u8 = 38;
+const AGENT: u8 = 39;
+const TEXT: u8 = 40;
+const TURN: u8 = 41;
 
 const SCREENSHOT: u8 = 1;
 const POINTER_MOVE: u8 = 2;
@@ -109,6 +124,12 @@ const DRAG: u8 = 4;
 const SCROLL: u8 = 5;
 const KEY: u8 = 6;
 const TYPE: u8 = 7;
+
+const LIST_AGENTS: u8 = 1;
+const START_AGENT: u8 = 2;
+const MESSAGE_AGENT: u8 = 3;
+const WAIT_AGENT: u8 = 4;
+const STOP_AGENT: u8 = 5;
 
 /// Why a frame was refused. The stream can't be trusted after any of these.
 #[derive(Debug)]
@@ -183,6 +204,18 @@ pub enum ToGuest {
     Session(Start, Driver),
     /// One ACP message for the session, as JSON with no line feed.
     Acp(Vec<u8>),
+    /// One of the agents that a [`Call::List`] on this connection may call,
+    /// whose name is at most [`MAX_TEXT`] bytes, with no NUL.
+    Agent(String),
+    /// A part of what the called agent wrote in the turn that a call on
+    /// this connection asked for, in order.
+    Text(Vec<u8>),
+    /// The turn that a call on this connection asked for: of the run named
+    /// `run`, and with ACP's stop reason `stop` once it ended, or `None`
+    /// while it goes on. The [`ToGuest::Text`] parts before it are what the
+    /// agent wrote in it. Each value is at most [`MAX_TEXT`] bytes, with no
+    /// NUL.
+    Turn { run: String, stop: Option<String> },
 }
 
 /// How the guest agent talks with a session's harness.
@@ -349,6 +382,89 @@ pub enum ToHost {
     /// One ACP message from the session, as JSON with no line feed. The
     /// guest chose every byte.
     Acp(Vec<u8>),
+    /// Asks the host to call another agent. The guest chose every byte, so
+    /// the host checks each value before it acts.
+    Call(Call),
+}
+
+/// A tool of SPEC.md's `Agents calling agents`, and its arguments. Each
+/// agent's and run's name is from 1 to [`MAX_TEXT`] bytes of UTF-8, with no
+/// NUL, and each prompt at most [`MAX_PROMPT`] bytes of UTF-8. The reader
+/// checks nothing more of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Call {
+    /// Lists the agents the caller may call.
+    List,
+    /// Starts a run of `agent`, with `prompt` as its first turn.
+    Start { agent: String, prompt: String },
+    /// Sends `prompt` to the run named `run`.
+    Message { run: String, prompt: String },
+    /// Waits for the turn of the run named `run` to end.
+    Wait { run: String },
+    /// Stops the run named `run`.
+    Stop { run: String },
+}
+
+impl Call {
+    /// The tool, then the agent's or the run's name, then for a call with a
+    /// prompt, a NUL and the prompt.
+    fn payload(&self) -> Result<Vec<u8>, ProtocolError> {
+        let (tool, name, prompt) = match self {
+            Call::List => return Ok(vec![LIST_AGENTS]),
+            Call::Start { agent, prompt } => (START_AGENT, agent, Some(prompt)),
+            Call::Message { run, prompt } => (MESSAGE_AGENT, run, Some(prompt)),
+            Call::Wait { run } => (WAIT_AGENT, run, None),
+            Call::Stop { run } => (STOP_AGENT, run, None),
+        };
+        if !is_name(name.as_bytes()) || prompt.is_some_and(|prompt| prompt.len() > MAX_PROMPT) {
+            return Err(ProtocolError::Malformed);
+        }
+        let mut payload = [&[tool], name.as_bytes()].concat();
+        if let Some(prompt) = prompt {
+            payload.push(0);
+            payload.extend_from_slice(prompt.as_bytes());
+        }
+        Ok(payload)
+    }
+
+    /// Reads what [`Call::payload`] writes, and nothing else.
+    fn read(payload: &[u8]) -> Result<Call, ProtocolError> {
+        let (tool, rest) = payload.split_first().ok_or(ProtocolError::Malformed)?;
+        let prompted = || {
+            let at = (rest.iter().position(|byte| *byte == 0)).ok_or(ProtocolError::Malformed)?;
+            let prompt = &rest[at + 1..];
+            if prompt.len() > MAX_PROMPT {
+                return Err(ProtocolError::Malformed);
+            }
+            let prompt =
+                String::from_utf8(prompt.to_vec()).map_err(|_| ProtocolError::Malformed)?;
+            Ok((read_name(&rest[..at])?, prompt))
+        };
+        Ok(match *tool {
+            LIST_AGENTS if rest.is_empty() => Call::List,
+            START_AGENT => {
+                let (agent, prompt) = prompted()?;
+                Call::Start { agent, prompt }
+            }
+            MESSAGE_AGENT => {
+                let (run, prompt) = prompted()?;
+                Call::Message { run, prompt }
+            }
+            WAIT_AGENT => Call::Wait {
+                run: read_name(rest)?,
+            },
+            STOP_AGENT => Call::Stop {
+                run: read_name(rest)?,
+            },
+            _ => return Err(ProtocolError::Malformed),
+        })
+    }
+}
+
+/// Whether `name` can name an agent or a run in a [`Call`]: from 1 to
+/// [`MAX_TEXT`] bytes, with no NUL.
+pub fn is_name(name: &[u8]) -> bool {
+    (1..=MAX_TEXT).contains(&name.len()) && !name.contains(&0)
 }
 
 /// A pixel-level computer-use tool, as SPEC.md's `OS` names it, and its
@@ -715,6 +831,14 @@ fn read_text(text: &[u8]) -> Result<String, ProtocolError> {
     }
 }
 
+/// `name` as a name that [`is_name`] takes, in UTF-8.
+fn read_name(name: &[u8]) -> Result<String, ProtocolError> {
+    match is_name(name) {
+        true => String::from_utf8(name.to_vec()).map_err(|_| ProtocolError::Malformed),
+        false => Err(ProtocolError::Malformed),
+    }
+}
+
 /// A little-endian 32-bit number that is all of `payload`, such as a
 /// window's ID.
 fn read_id(payload: &[u8]) -> Result<u32, ProtocolError> {
@@ -852,6 +976,18 @@ impl ToGuest {
             UNSETTLED if payload.is_empty() => Ok(Some(ToGuest::Unsettled)),
             UNSETTLED => Err(ProtocolError::Malformed),
             REFUSED => Ok(Some(ToGuest::Refused(payload.to_vec()))),
+            AGENT => Ok(Some(ToGuest::Agent(read_name(payload)?))),
+            TEXT => Ok(Some(ToGuest::Text(payload.to_vec()))),
+            TURN => {
+                let (run, stop) = match payload.iter().position(|byte| *byte == 0) {
+                    Some(at) => (&payload[..at], Some(read_name(&payload[at + 1..])?)),
+                    None => (payload, None),
+                };
+                Ok(Some(ToGuest::Turn {
+                    run: read_name(run)?,
+                    stop,
+                }))
+            }
             RESIZE => match payload.try_into() {
                 Ok(size) => Ok(Some(ToGuest::Resize(Size::from_bytes(size)))),
                 Err(_) => Err(ProtocolError::Malformed),
@@ -897,6 +1033,23 @@ impl ToGuest {
             ToGuest::Done => write_frame(writer, DONE, &[]),
             ToGuest::Unsettled => write_frame(writer, UNSETTLED, &[]),
             ToGuest::Refused(reason) => write_frame(writer, REFUSED, reason),
+            ToGuest::Agent(name) if is_name(name.as_bytes()) => {
+                write_frame(writer, AGENT, name.as_bytes())
+            }
+            ToGuest::Text(part) => write_frame(writer, TEXT, part),
+            ToGuest::Turn { run, stop } => {
+                let mut payload = run.as_bytes().to_vec();
+                if let Some(stop) = stop {
+                    payload.push(0);
+                    payload.extend_from_slice(stop.as_bytes());
+                }
+                let names = std::iter::once(run).chain(stop);
+                match names.into_iter().all(|name| is_name(name.as_bytes())) {
+                    true => write_frame(writer, TURN, &payload),
+                    false => Err(ProtocolError::Malformed),
+                }
+            }
+            ToGuest::Agent(_) => Err(ProtocolError::Malformed),
         }
     }
 }
@@ -1105,6 +1258,7 @@ impl ToHost {
             (OPEN, url) => Ok(Some(ToHost::Open(url.to_vec()))),
             (COMPUTER, request) => Ok(Some(ToHost::Computer(Computer::read(request)?))),
             (ACP, message) => Ok(Some(ToHost::Acp(message.to_vec()))),
+            (CALL, call) => Ok(Some(ToHost::Call(Call::read(call)?))),
             (tag, _) => Err(ProtocolError::UnknownTag(tag)),
         }
     }
@@ -1119,6 +1273,7 @@ impl ToHost {
             ToHost::Open(url) => write_frame(writer, OPEN, url),
             ToHost::Computer(request) => write_frame(writer, COMPUTER, &request.payload()?),
             ToHost::Acp(message) => write_frame(writer, ACP, message),
+            ToHost::Call(call) => write_frame(writer, CALL, &call.payload()?),
         }
     }
 }

@@ -615,3 +615,19 @@ fn opposite_rules_for_one_name_resolve_to_deny() {
         assert!(!policy_of(source).allows("reviewer"), "{source}");
     }
 }
+
+#[test]
+fn a_policy_allows_any_agent_when_it_allows_one() {
+    for (source, any) in [
+        ("", false),
+        ("POLICY -\n", false),
+        ("POLICY -stranger\n", false),
+        ("POLICY +reviewer\nPOLICY -reviewer\n", false),
+        ("POLICY +\n", true),
+        ("POLICY +\nPOLICY -stranger\n", true),
+        ("POLICY +reviewer\n", true),
+        ("POLICY +reviewer\nPOLICY -reviewer\nPOLICY +tester\n", true),
+    ] {
+        assert_eq!(policy_of(source).allows_any(), any, "{source:?}");
+    }
+}

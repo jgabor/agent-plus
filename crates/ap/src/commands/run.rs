@@ -132,8 +132,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ::store::Forward;
 use agentfile::{
-    Auth, Files, GuestPath, Harness, Instruction, Network, Os, Part, Port, Rule, Secrets, Settings,
-    Share, ShareMode, Sources, State, Workdir,
+    Auth, Files, GuestPath, Harness, Instruction, Network, Os, Part, Policy, Port, Rule, Secrets,
+    Settings, Share, ShareMode, Sources, State, Workdir,
 };
 use ap::adapter::{Keeps, RunFiles, Taking};
 use ap::approval::{self, Opening};
@@ -404,7 +404,7 @@ fn take_standard_streams() -> io::Result<(File, File)> {
 /// Runs the agent as `start` prepared it, for `client` if the run is a
 /// session, and returns the harness's status.
 fn run_prepared(args: &Args, prepared: Prepared, client: Option<Client>) -> Result<u8, Error> {
-    let (name, root, layers, shares, start, network, injection, active, ports, os, pending) =
+    let (name, root, layers, shares, start, network, injection, active, ports, tier, pending) =
         prepared;
     // Only a session's client is asked about what is pending.
     let client = match (client, pending) {
@@ -413,7 +413,7 @@ fn run_prepared(args: &Args, prepared: Prepared, client: Option<Client>) -> Resu
         (None, Some(pending)) => return Err(Error::Failed(pending.refused())),
     };
     let ran = run_agent(
-        &name, &root, args, layers, shares, start, &network, injection, ports, os, client,
+        &name, &root, args, layers, shares, start, &network, injection, ports, tier, client,
     );
     // The run is active in its history and its home until it has ended.
     if let Some(home) = &active.home
@@ -589,7 +589,7 @@ fn run_agent(
     network: &[OsString],
     injection: Injection,
     ports: Vec<(TcpListener, Forward)>,
-    os: Os,
+    (os, calls): (Os, bool),
     client: Option<(Client, Option<approval::Shares>)>,
 ) -> Result<u8, Error> {
     let started = SystemTime::now()
@@ -751,7 +751,8 @@ fn run_agent(
         .arg(their_keys.as_raw_fd().to_string())
         .arg(their_layers.as_raw_fd().to_string())
         .arg(their_record.as_raw_fd().to_string())
-        .arg(&their_screen.0);
+        .arg(&their_screen.0)
+        .arg(if calls { runs::CALLS } else { "-" });
     for server in serving {
         command.arg(share_sockets[server].as_raw_fd().to_string());
     }
@@ -1744,7 +1745,8 @@ fn keep_pending(
 /// [`::store::Agents::hold_layers`] that keeps them, its shares' roots, how
 /// to start its harness, the network process's arguments, what it puts in
 /// requests, what the run holds while it is active, its ports, bound, its
-/// tier, and what a session's client must approve before its VM starts.
+/// tier and whether its `POLICY` allows it to call an agent, and what a
+/// session's client must approve before its VM starts.
 type Prepared = (
     String,
     PathBuf,
@@ -1756,7 +1758,7 @@ type Prepared = (
     Injection,
     Active,
     Vec<(TcpListener, Forward)>,
-    Os,
+    (Os, bool),
     Option<approval::Shares>,
 );
 
@@ -2118,6 +2120,10 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         }
     };
     let settings = Settings::read(&instructions).map_err(unreadable)?;
+    // SPEC.md's POLICY: from the `POLICY` approved for the agent's image.
+    let calls = Policy::read(&instructions)
+        .map_err(unreadable)?
+        .allows_any();
     if args.gui && settings.os != Os::Desktop {
         return Err(fail(format!(
             "`ap run --gui` needs `OS desktop`, and agent {name} has `OS {}`",
@@ -2406,7 +2412,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         history.lock_shared().map_err(held)?;
     }
     let argv = harness_argv(
-        &settings,
+        (&settings, calls),
         version,
         taking,
         (mcp, plugins),
@@ -2462,7 +2468,7 @@ fn start(args: &Args) -> Result<Prepared, Error> {
         injection,
         active,
         ports,
-        settings.os,
+        (settings.os, calls),
         pending,
     ))
 }
@@ -2572,19 +2578,21 @@ fn guest_files(files: Vec<(&str, Vec<u8>)>) -> Vec<GuestFile> {
         .collect()
 }
 
-/// The harness's command line up to the prompt, taking its prompts as
-/// `taking` says, for the `version` the build locked and the guest paths of
-/// the run's shares and repositories, each with whether it is a directory. SPEC.md's MODE section: each of them
-/// joins the harness's workspace. SPEC.md's MCP section: when the agent has
-/// an `MCP` line (the first of `extensions`), or its tier has `ap`'s own
-/// server, as [`ap::adapter::has_own_server`] says, Claude Code is pointed
-/// at the file the adapter wrote its servers in.
+/// The harness's command line up to the prompt, for the agent's `settings`,
+/// whose `POLICY` allows it to call an agent if `calls`, taking its prompts
+/// as `taking` says, for the `version` the build locked and the guest paths
+/// of the run's shares and repositories, each with whether it is a
+/// directory. SPEC.md's MODE section: each of them joins the harness's
+/// workspace. SPEC.md's MCP section: when the agent has an `MCP` line (the
+/// first of `extensions`), or has `ap`'s own server, as
+/// [`ap::adapter::has_own_server`] says, Claude Code is pointed at the file
+/// the adapter wrote its servers in.
 /// SPEC.md's PLUGIN section: Claude Code is pointed at each of the agent's
 /// plugins, which the second counts. Codex reads both from its own
 /// configuration on every start. SPEC.md's
 /// PERSIST: the session `resumed` is resumed, after every other option.
 fn harness_argv<'a>(
-    settings: &Settings,
+    (settings, calls): (&Settings, bool),
     version: &str,
     taking: Taking,
     (mcp, plugins): (bool, usize),
@@ -2609,7 +2617,7 @@ fn harness_argv<'a>(
                 settings.effort,
                 settings.mode,
             ));
-            if mcp || ap::adapter::has_own_server(settings.os) {
+            if mcp || ap::adapter::has_own_server(settings.os, calls) {
                 argv.extend(ap::adapter::claude::mcp_arguments());
             }
             argv.extend(ap::adapter::claude::plugin_arguments(plugins));
@@ -3252,7 +3260,14 @@ mod tests {
             let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
             let settings = Settings::read(&instructions).unwrap();
             for taking in [Taking::Headless, Taking::Interactive] {
-                let argv = harness_argv(&settings, "0.0.0", taking, (false, 0), shares, None);
+                let argv = harness_argv(
+                    (&settings, false),
+                    "0.0.0",
+                    taking,
+                    (false, 0),
+                    shares,
+                    None,
+                );
                 let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
                 let tail = [&workspace[..], &["--"]].concat();
                 assert!(argv.ends_with(&tail), "{agent} {taking:?}: {argv:?}");
@@ -3265,29 +3280,34 @@ mod tests {
     fn a_run_points_claude_code_at_the_mcp_file_of_an_agent_with_servers() {
         let pointer = ["--mcp-config", "/etc/ap/mcp.json"];
         // With no `OS` line, the tier is `desktop`, whose file holds `ap`'s
-        // own server.
+        // own server, and so does the file of an agent that may call an
+        // agent, in every tier.
         let tiers = [
             ("", true),
             ("OS desktop\n", true),
             ("OS standard\n", false),
             ("OS minimal\n", false),
+            ("OS minimal\nPOLICY -\n", false),
+            ("OS minimal\nPOLICY +helper\n", true),
+            ("OS standard\nPOLICY +\n", true),
         ];
-        for (agent, (os, own)) in ["claude", "codex"]
+        for (agent, (lines, own)) in ["claude", "codex"]
             .into_iter()
             .flat_map(|agent| tiers.map(|tier| (agent, tier)))
         {
-            let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n{os}")).unwrap();
+            let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n{lines}")).unwrap();
             let settings = Settings::read(&instructions).unwrap();
+            let calls = Policy::read(&instructions).unwrap().allows_any();
             for (mcp, taking) in [
                 (false, Taking::Headless),
                 (true, Taking::Headless),
                 (true, Taking::Interactive),
             ] {
-                let argv = harness_argv(&settings, "0.0.0", taking, (mcp, 0), [], None);
+                let argv = harness_argv((&settings, calls), "0.0.0", taking, (mcp, 0), [], None);
                 let pointed = (argv.windows(2)).any(|pair| pair == pointer);
                 // Codex reads `/etc/codex/config.toml` on its own.
                 let expected = (mcp || own) && agent == "claude";
-                assert_eq!(pointed, expected, "{agent} {os:?} {mcp}: {argv:?}");
+                assert_eq!(pointed, expected, "{agent} {lines:?} {mcp}: {argv:?}");
             }
         }
     }
@@ -3311,7 +3331,14 @@ mod tests {
         ] {
             let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
             let settings = Settings::read(&instructions).unwrap();
-            let argv = harness_argv(&settings, "0.0.0", Taking::Session, (false, 0), [], None);
+            let argv = harness_argv(
+                (&settings, false),
+                "0.0.0",
+                Taking::Session,
+                (false, 0),
+                [],
+                None,
+            );
             let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
             assert!(argv[1..].starts_with(structured), "{agent}: {argv:?}");
             assert_eq!(argv.last(), Some(&"--"), "{agent}: {argv:?}");
@@ -3348,7 +3375,14 @@ mod tests {
         for agent in ["claude", "codex"] {
             let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
             let settings = Settings::read(&instructions).unwrap();
-            let argv = harness_argv(&settings, "0.0.0", Taking::Headless, (false, 2), [], None);
+            let argv = harness_argv(
+                (&settings, false),
+                "0.0.0",
+                Taking::Headless,
+                (false, 2),
+                [],
+                None,
+            );
             let pointed: Vec<&str> = (argv.windows(2))
                 .filter(|pair| pair[0] == "--plugin-dir")
                 .map(|pair| pair[1].as_str())

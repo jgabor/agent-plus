@@ -1,6 +1,7 @@
 //! How the host tells the init, on the kernel command line, which disks hold
 //! an agent's layers, in what order to stack them, how much memory the
-//! guest can grow to, and where its desktop's compositor is.
+//! guest can grow to, where its desktop's compositor is, and whether the
+//! agent may call another agent.
 //!
 //! Each layer is a read-only virtio-blk disk whose serial names it. The
 //! kernel command line lists those names, bottom first, so the order comes
@@ -16,6 +17,9 @@ const MEMORY_PARAMETER: &str = "ap.memory=";
 /// The kernel command line parameter that names the compositor's program,
 /// in a boot with a desktop.
 const COMPOSITOR_PARAMETER: &str = "ap.compositor=";
+/// The kernel command line parameter that says the agent's `POLICY` allows
+/// it to call an agent.
+const CALLS_PARAMETER: &str = "ap.calls=";
 
 /// How much of a layer's digest names its disk: all a virtio-blk serial holds.
 pub const NAME_LEN: usize = 20;
@@ -59,6 +63,17 @@ pub fn compositor_parameter(path: &str) -> String {
 /// says. A boot with no desktop has none.
 pub fn compositor(command_line: &str) -> Option<&str> {
     last_value(command_line, COMPOSITOR_PARAMETER).filter(|path| !path.is_empty())
+}
+
+/// The command line parameter that says the agent may call an agent.
+pub fn calls_parameter() -> String {
+    format!("{CALLS_PARAMETER}1")
+}
+
+/// Whether the agent may call an agent, as the command line says. A boot
+/// that doesn't say so may call none.
+pub fn calls(command_line: &str) -> bool {
+    last_value(command_line, CALLS_PARAMETER) == Some("1")
 }
 
 /// The value of the last word of `command_line` that starts with
@@ -144,6 +159,16 @@ mod tests {
         assert_eq!(compositor("console=ttyS0 ap.memory=1024"), None);
         assert_eq!(compositor("xap.compositor=/a"), None);
         assert_eq!(compositor("ap.compositor="), None);
+    }
+
+    #[test]
+    fn the_command_line_says_whether_the_agent_may_call_an_agent() {
+        let line = format!("console=ttyS0 {} reboot=t", calls_parameter());
+        assert!(calls(&line));
+        assert!(!calls("console=ttyS0 ap.memory=1024"));
+        assert!(!calls("xap.calls=1"));
+        assert!(!calls("ap.calls="));
+        assert!(!calls("ap.calls=1 ap.calls=0"));
     }
 
     #[test]

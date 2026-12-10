@@ -101,7 +101,10 @@
 //! Before the harness starts, the init also serves the built-in MCP server,
 //! as [`mcp`] says, and writes a random machine id at [`MACHINE_ID`], in
 //! place of what the root had there, so that a program can start a D-Bus
-//! session bus. A boot with no desktop has none of them.
+//! session bus. A boot with no desktop has none of them, but for the
+//! built-in MCP server in a boot whose kernel command line says the agent
+//! may call an agent, as [`crate::root`] says, which offers only the tools
+//! that call one.
 //!
 //! The init doesn't change user itself. std spawns a program that changes
 //! user through a Unix socket, and the guest kernel has none. So the init
@@ -314,8 +317,9 @@ pub fn serve(
             ToGuest::Start(start) => (start, None),
             ToGuest::Session(start, driver) => (start, Some(driver)),
             // A command beside the harness comes on its own connection, and
-            // only a program that runs takes the rest. A computer-use
-            // request's answer comes on the request's own connection.
+            // only a program that runs takes the rest. The answer to a
+            // computer-use request, or to a call, comes on the request's own
+            // connection.
             ToGuest::Exec(_)
             | ToGuest::Connect(_)
             | ToGuest::Input(_)
@@ -329,6 +333,9 @@ pub fn serve(
             | ToGuest::Done
             | ToGuest::Unsettled
             | ToGuest::Refused(_)
+            | ToGuest::Agent(_)
+            | ToGuest::Text(_)
+            | ToGuest::Turn { .. }
             | ToGuest::Acp(_) => {
                 return Err(ProtocolError::Malformed);
             }
@@ -343,8 +350,14 @@ pub fn serve(
                     directory: start.directory.clone(),
                     relays,
                 });
-                if desktop {
-                    serve_mcp(Arc::clone(&context))?;
+                let calls = linux::calls()
+                    .map_err(|error| format!("can't read the kernel command line: {error}"))?;
+                let offered = mcp::Offered {
+                    computer: desktop,
+                    agents: calls,
+                };
+                if desktop || calls {
+                    serve_mcp(offered, Arc::clone(&context))?;
                 }
                 Ok((harness(&start, driver.is_some(), resolved)?, context))
             });
@@ -932,11 +945,14 @@ pub fn accessible_chromium(root: &Path) -> io::Result<()> {
     .write_all(script.as_bytes())
 }
 
-/// Serves the built-in MCP server, as [`mcp`] says, which launches each
-/// program as `context` says, as a command beside the harness.
-fn serve_mcp(context: Arc<Context>) -> Result<(), String> {
-    mcp::start(move |tool| mcp::carry_out(tool, &|command| launch(command, &context)))
-        .map_err(|error| format!("can't serve the built-in MCP server: {error}"))
+/// Serves the built-in MCP server, as [`mcp`] says, with the tools
+/// `offered`, which launches each program as `context` says, as a command
+/// beside the harness.
+fn serve_mcp(offered: mcp::Offered, context: Arc<Context>) -> Result<(), String> {
+    mcp::start(offered, move |tool| {
+        mcp::carry_out(tool, &|command| launch(command, &context))
+    })
+    .map_err(|error| format!("can't serve the built-in MCP server: {error}"))
 }
 
 /// Starts `command` as `agent`, as a command beside the harness runs, with

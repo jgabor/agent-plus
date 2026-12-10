@@ -681,6 +681,12 @@ impl Policy {
             Some(first) => first == Sign::Allow && signs.all(|sign| sign == Sign::Allow),
         }
     }
+
+    /// Whether this agent may call any agent at all: every agent but the
+    /// ones it denies, or one it names.
+    pub fn allows_any(&self) -> bool {
+        self.default == Sign::Allow || (self.rules.iter()).any(|(_, name)| self.allows(name))
+    }
 }
 
 /// One line of `NETWORK` or `POLICY`: a bare rule, or a rule.

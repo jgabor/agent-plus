@@ -1644,7 +1644,11 @@ fn serve(
             // ended.
             Report::Exec(
                 _,
-                ToHost::Ready(_) | ToHost::Open(_) | ToHost::Computer(_) | ToHost::Acp(_),
+                ToHost::Ready(_)
+                | ToHost::Open(_)
+                | ToHost::Computer(_)
+                | ToHost::Acp(_)
+                | ToHost::Call(_),
             ) => return,
             Report::ExecTook(id) => push_exec_frame(&mut message, id, TOOK, &[]),
             // Passed on as it came. `ap run` checks it.

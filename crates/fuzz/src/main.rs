@@ -9,10 +9,10 @@
 
 #![forbid(unsafe_code)]
 
-use guest::mcp::{Carried, Tool};
+use guest::mcp::{Carried, Offered, Tool};
 use guest::protocol::{
-    Computer, FromCompositor, MAX_ACP, MAX_BODY, MAX_TEXT, ProtocolError, ToCompositor, ToGuest,
-    ToHost,
+    Call, Computer, FromCompositor, MAX_ACP, MAX_BODY, MAX_TEXT, ProtocolError, ToCompositor,
+    ToGuest, ToHost,
 };
 use guest::session::Drive;
 use std::cell::Cell;
@@ -129,7 +129,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 38] = [
+const TARGETS: [Target; 39] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -1562,6 +1562,34 @@ const TARGETS: [Target; 38] = [
         words: &[
             "\0", "\u{ff}", "\x01", "\x02", "\x03", "\x05", "\x20\x03", "\x1f\x03", "+", "ctrl",
             "alt", "shift", "super", "Return", "A", "exclam", "plus", "F12", "\n", "\t", "é",
+        ],
+    },
+    Target {
+        name: "call",
+        check: |input| {
+            call_input(input);
+        },
+        corpus: &[
+            "",
+            "\x01",
+            "\x02reviewer\0Review the diff.",
+            "\x03ab12cd34\0",
+            "\x04ab12cd34",
+            "\x05ab12cd34",
+            "\x02\0Review the diff.",
+            "\x03ab12cd34\0\u{ff}",
+        ],
+        words: &[
+            "\0",
+            "\x01",
+            "\x02",
+            "\x03",
+            "\x04",
+            "\x05",
+            "reviewer",
+            "ab12cd34",
+            "\u{c3}\u{a9}",
+            "\u{ff}",
         ],
     },
     Target {
@@ -4238,6 +4266,28 @@ fn compositor_input(input: &str) -> (bool, bool, bool, bool, bool, bool) {
     (request, listed, captured, changed, launched, tree)
 }
 
+/// Reads `input`, each character as a byte, as the payload of a call from
+/// the guest, as the host does. A call it reads is written back as the same
+/// bytes. Returns whether it read a call.
+fn call_input(input: &str) -> bool {
+    let mut tagged = Vec::new();
+    ToHost::Call(Call::List).write(&mut tagged).unwrap();
+    let mut body = vec![tagged[4]];
+    body.extend(input.chars().map(|c| c as u32 as u8));
+    let mut wire = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+    wire.extend(&body);
+    match ToHost::read(&mut wire.as_slice()) {
+        Ok(Some(ToHost::Call(call))) => {
+            let mut again = Vec::new();
+            ToHost::Call(call.clone()).write(&mut again).unwrap();
+            assert_eq!(again, wire, "{call:?}");
+            true
+        }
+        Ok(other) => panic!("{input:?} read as {other:?}"),
+        Err(_) => false,
+    }
+}
+
 /// Lists `windows` through the built-in server, and reads its answer with
 /// serde_json.
 fn same_windows(windows: &[guest::protocol::Window]) {
@@ -4252,7 +4302,13 @@ fn same_windows(windows: &[guest::protocol::Window]) {
         ),
         answered: Vec::new(),
     };
-    guest::mcp::serve(&mut connection, &|_| Ok(Carried::Windows(windows.to_vec())));
+    let offered = Offered {
+        computer: true,
+        agents: false,
+    };
+    guest::mcp::serve(&mut connection, offered, &|_| {
+        Ok(Carried::Windows(windows.to_vec()))
+    });
     let answered = String::from_utf8(connection.answered).unwrap();
     let (_, body) = answered.split_once("\r\n\r\n").unwrap();
     let message: serde_json::Value = serde_json::from_str(body).unwrap();
@@ -4306,7 +4362,11 @@ fn server_input(input: &str) -> bool {
         answered: Vec::new(),
     };
     let asked = std::cell::RefCell::new(Vec::new());
-    guest::mcp::serve(&mut connection, &|tool| {
+    let offered = Offered {
+        computer: true,
+        agents: true,
+    };
+    guest::mcp::serve(&mut connection, offered, &|tool: &Tool| {
         asked.borrow_mut().push(tool.clone());
         match tool {
             Tool::Host(Computer::Screenshot) | Tool::Compositor(ToCompositor::Capture(_)) => {
@@ -4322,6 +4382,13 @@ fn server_input(input: &str) -> bool {
                 window: 1,
                 settled: true,
             }),
+            Tool::Call(Call::List) => Ok(Carried::Agents(vec!["b".to_owned(), "a".to_owned()])),
+            Tool::Call(Call::Stop { .. }) => Ok(Carried::Stopped),
+            Tool::Call(_) => Ok(Carried::Turn {
+                run: "r".to_owned(),
+                stop: None,
+                text: "\"\u{0}é".to_owned(),
+            }),
         }
     });
     for tool in asked.into_inner() {
@@ -4335,6 +4402,7 @@ fn server_input(input: &str) -> bool {
                     _ => Err(ProtocolError::Malformed),
                 }
             }
+            Tool::Call(call) => ToHost::Call(call.clone()).write(&mut Vec::new()),
         };
         written.unwrap_or_else(|error| panic!("{tool:?}: {error:?}"));
     }
@@ -6933,6 +7001,13 @@ mod tests {
         let computer = TARGETS.iter().find(|t| t.name == "computer").unwrap();
         let done: Vec<bool> = computer.corpus.iter().map(|i| computer_input(i)).collect();
         assert_eq!(done, [false, true, true, true, true, true, true, true]);
+    }
+
+    #[test]
+    fn the_call_corpus_is_read_but_for_the_empty_input_and_the_malformed_ones() {
+        let call = TARGETS.iter().find(|t| t.name == "call").unwrap();
+        let read: Vec<bool> = call.corpus.iter().map(|i| call_input(i)).collect();
+        assert_eq!(read, [false, true, true, true, true, true, false, false]);
     }
 
     #[test]

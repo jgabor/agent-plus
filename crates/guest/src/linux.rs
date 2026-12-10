@@ -910,6 +910,11 @@ pub fn compositor() -> io::Result<Option<PathBuf>> {
     Ok(root::compositor(&line).map(PathBuf::from))
 }
 
+/// Whether the agent may call an agent, as the kernel command line says.
+pub fn calls() -> io::Result<bool> {
+    Ok(root::calls(&fs::read_to_string(COMMAND_LINE)?))
+}
+
 /// Adds the memory that the host mapped past what the guest booted with, as
 /// the kernel command line says, and brings it online. The kernel takes
 /// memory a block at a time, so a part of a block at the end is left out. A

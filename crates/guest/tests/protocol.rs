@@ -1,8 +1,9 @@
 //! The frames, and what the guest and the host refuse to read.
 
 use guest::protocol::{
-    Button, Computer, Driver, Exec, FromCompositor, GuestFile, MAX_ACP, MAX_BODY, MAX_OUTPUT,
-    MAX_TEXT, Point, ProtocolError, Share, Size, Start, ToCompositor, ToGuest, ToHost, Window,
+    Button, Call, Computer, Driver, Exec, FromCompositor, GuestFile, MAX_ACP, MAX_BODY, MAX_OUTPUT,
+    MAX_PROMPT, MAX_TEXT, Point, ProtocolError, Share, Size, Start, ToCompositor, ToGuest, ToHost,
+    Window,
 };
 use std::io::{self, Cursor, Read};
 
@@ -42,6 +43,10 @@ const KEYMAP: u8 = 34;
 const ACP: u8 = 35;
 const SESSION: u8 = 36;
 const LAYOUT: u8 = 37;
+const CALL: u8 = 38;
+const AGENT: u8 = 39;
+const TEXT: u8 = 40;
+const TURN: u8 = 41;
 
 fn frame(body: &[u8]) -> Vec<u8> {
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
@@ -232,6 +237,34 @@ fn computer_requests() -> Vec<Computer> {
     ]
 }
 
+fn calls() -> Vec<Call> {
+    vec![
+        Call::List,
+        Call::Start {
+            agent: "reviewer".to_owned(),
+            prompt: "Review the diff.".to_owned(),
+        },
+        Call::Start {
+            agent: "x".repeat(MAX_TEXT),
+            prompt: "é\0🦀".repeat(MAX_PROMPT / 7),
+        },
+        Call::Message {
+            run: "ab12cd34".to_owned(),
+            prompt: String::new(),
+        },
+        Call::Message {
+            run: "r".to_owned(),
+            prompt: "x".repeat(MAX_PROMPT),
+        },
+        Call::Wait {
+            run: "ab12cd34".to_owned(),
+        },
+        Call::Stop {
+            run: "x".repeat(MAX_TEXT),
+        },
+    ]
+}
+
 fn session(message: ToGuest) -> ToGuest {
     driven(message, Driver::PassThrough)
 }
@@ -306,6 +339,19 @@ fn every_message_survives_the_wire() {
         ToGuest::Acp(br#"{"jsonrpc":"2.0","method":"session/cancel"}"#.to_vec()),
         ToGuest::Acp(Vec::new()),
         ToGuest::Acp(vec![b'x'; MAX_ACP]),
+        ToGuest::Agent("reviewer".to_owned()),
+        ToGuest::Agent("x".repeat(MAX_TEXT)),
+        ToGuest::Text("héllo\n".as_bytes().to_vec()),
+        ToGuest::Text(vec![0, 0xff]),
+        ToGuest::Text(Vec::new()),
+        ToGuest::Turn {
+            run: "ab12cd34".to_owned(),
+            stop: Some("end_turn".to_owned()),
+        },
+        ToGuest::Turn {
+            run: "x".repeat(MAX_TEXT),
+            stop: None,
+        },
     ] {
         let mut wire = Vec::new();
         message.write(&mut wire).unwrap();
@@ -326,6 +372,7 @@ fn every_message_survives_the_wire() {
     ]
     .into_iter()
     .chain(computer_requests().into_iter().map(ToHost::Computer))
+    .chain(calls().into_iter().map(ToHost::Call))
     {
         let mut wire = Vec::new();
         message.write(&mut wire).unwrap();
@@ -778,7 +825,7 @@ fn no_message_to_the_host_can_ask_it_to_run_anything() {
 
 #[test]
 fn the_guest_refuses_what_only_the_host_reads() {
-    for tag in [STDOUT, OPEN, COMPUTER] {
+    for tag in [STDOUT, OPEN, COMPUTER, CALL] {
         assert!(matches!(
             to_guest(frame(&[tag, b'x'])),
             Err(ProtocolError::UnknownTag(found)) if found == tag
@@ -788,7 +835,7 @@ fn the_guest_refuses_what_only_the_host_reads() {
 
 #[test]
 fn the_host_refuses_what_only_the_guest_reads() {
-    for tag in [PNG, DONE, UNSETTLED, REFUSED] {
+    for tag in [PNG, DONE, UNSETTLED, REFUSED, AGENT, TEXT, TURN] {
         assert!(matches!(
             to_host(frame(&[tag])),
             Err(ProtocolError::UnknownTag(found)) if found == tag
@@ -885,6 +932,145 @@ fn a_computer_use_request_the_writer_wouldn_t_write_is_refused() {
             ToHost::Computer(request).write(&mut wire),
             Err(ProtocolError::TooLarge(_))
         ));
+    }
+    assert!(wire.is_empty());
+}
+
+#[test]
+fn a_call_is_its_tool_then_a_name_and_a_nul_and_the_prompt_if_it_has_one() {
+    let wire = |call: Call| {
+        let mut wire = Vec::new();
+        ToHost::Call(call).write(&mut wire).unwrap();
+        wire
+    };
+    assert_eq!(wire(Call::List), frame(&[CALL, 1]));
+    let start = Call::Start {
+        agent: "a".to_owned(),
+        prompt: "hi".to_owned(),
+    };
+    assert_eq!(wire(start), frame(b"\x26\x02a\0hi"));
+    let message = Call::Message {
+        run: "r1".to_owned(),
+        prompt: String::new(),
+    };
+    assert_eq!(wire(message), frame(b"\x26\x03r1\0"));
+    let wait = Call::Wait {
+        run: "r1".to_owned(),
+    };
+    assert_eq!(wire(wait), frame(b"\x26\x04r1"));
+    let stop = Call::Stop {
+        run: "r1".to_owned(),
+    };
+    assert_eq!(wire(stop), frame(b"\x26\x05r1"));
+}
+
+/// The host reads a call from the guest, which chose every byte, so it
+/// takes only what the guest's writer writes.
+#[test]
+fn a_call_the_writer_wouldn_t_write_is_refused() {
+    let long_name = [&[CALL, 4][..], &b"x".repeat(MAX_TEXT + 1)].concat();
+    let long_prompt = [&[CALL, 2, b'a', 0][..], &b"x".repeat(MAX_PROMPT + 1)].concat();
+    let bodies: [&[u8]; 15] = [
+        &[CALL],
+        &[CALL, 0],
+        &[CALL, 6],
+        &[CALL, 255],
+        &[CALL, 1, 0],
+        &[CALL, 2, b'a'],
+        &[CALL, 2, 0, b'h', b'i'],
+        &[CALL, 2, 0xc3, 0, b'h', b'i'],
+        &[CALL, 3, b'r', 0, 0xc3],
+        &[CALL, 4],
+        &[CALL, 4, b'r', 0],
+        &[CALL, 5, b'r', 0, b'r'],
+        &[CALL, 5, 0xff],
+        &long_name,
+        &long_prompt,
+    ];
+    for body in bodies {
+        assert!(
+            matches!(to_host(frame(body)), Err(ProtocolError::Malformed)),
+            "{:?}",
+            &body[..body.len().min(8)]
+        );
+    }
+    let mut wire = Vec::new();
+    for call in [
+        Call::Start {
+            agent: String::new(),
+            prompt: "hi".to_owned(),
+        },
+        Call::Start {
+            agent: "a\0b".to_owned(),
+            prompt: "hi".to_owned(),
+        },
+        Call::Message {
+            run: "r".to_owned(),
+            prompt: "x".repeat(MAX_PROMPT + 1),
+        },
+        Call::Wait {
+            run: "x".repeat(MAX_TEXT + 1),
+        },
+        Call::Stop { run: String::new() },
+    ] {
+        assert!(matches!(
+            ToHost::Call(call).write(&mut wire),
+            Err(ProtocolError::Malformed)
+        ));
+    }
+    assert!(wire.is_empty());
+}
+
+#[test]
+fn a_turn_is_its_run_then_a_nul_and_its_stop_reason_if_it_has_one() {
+    let wire = |message: ToGuest| {
+        let mut wire = Vec::new();
+        message.write(&mut wire).unwrap();
+        wire
+    };
+    let ended = ToGuest::Turn {
+        run: "r1".to_owned(),
+        stop: Some("end_turn".to_owned()),
+    };
+    assert_eq!(wire(ended), frame(b"\x29r1\0end_turn"));
+    let going = ToGuest::Turn {
+        run: "r1".to_owned(),
+        stop: None,
+    };
+    assert_eq!(wire(going), frame(b"\x29r1"));
+    assert_eq!(wire(ToGuest::Text(b"hi".to_vec())), frame(b"\x28hi"));
+    assert_eq!(
+        wire(ToGuest::Agent("reviewer".to_owned())),
+        frame(b"\x27reviewer")
+    );
+    for body in [
+        &[TURN][..],
+        &[TURN, 0, b'e'],
+        &[TURN, b'r', 0],
+        &[TURN, b'r', 0, b'e', 0, b'e'],
+        &[TURN, 0xff],
+        &[AGENT],
+        &[AGENT, b'a', 0],
+        &[AGENT, 0xc3],
+    ] {
+        assert!(
+            matches!(to_guest(frame(body)), Err(ProtocolError::Malformed)),
+            "{body:?}"
+        );
+    }
+    let mut wire = Vec::new();
+    for message in [
+        ToGuest::Agent(String::new()),
+        ToGuest::Turn {
+            run: String::new(),
+            stop: None,
+        },
+        ToGuest::Turn {
+            run: "r".to_owned(),
+            stop: Some("a\0b".to_owned()),
+        },
+    ] {
+        assert!(message.write(&mut wire).is_err(), "{message:?}");
     }
     assert!(wire.is_empty());
 }
@@ -1257,6 +1443,9 @@ fn every_unknown_tag_is_refused() {
             LAYOUT,
             ACP,
             SESSION,
+            AGENT,
+            TEXT,
+            TURN,
         ]
         .contains(&tag)
         {
@@ -1265,7 +1454,7 @@ fn every_unknown_tag_is_refused() {
                 Err(ProtocolError::UnknownTag(found)) if found == tag
             ));
         }
-        if !(STDOUT..=READY).contains(&tag) && ![FAILED, OPEN, COMPUTER, ACP].contains(&tag) {
+        if !(STDOUT..=READY).contains(&tag) && ![FAILED, OPEN, COMPUTER, ACP, CALL].contains(&tag) {
             assert!(matches!(
                 to_host(frame(&[tag, 0])),
                 Err(ProtocolError::UnknownTag(found)) if found == tag
